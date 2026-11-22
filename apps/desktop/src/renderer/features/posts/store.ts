@@ -3,6 +3,7 @@
 // are steps of the window's history (app store `post`): back closes it, forward reopens it.
 import type { Content } from "@studio/contract";
 import { create } from "zustand";
+import { refuseDemoId } from "../../lib/demo-ids.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import type { PostFilter, ProfileTab } from "./board.ts";
 import type { MonthKey } from "./dates.ts";
@@ -165,6 +166,7 @@ useAppStore.subscribe((state, previous) => {
  * and the plans view opens on it.
  */
 export function openPlanPage(planId: string, brandId: string | null): void {
+  if (refuseDemoId(planId)) return;
   const app = useAppStore.getState();
   if (brandId && app.currentBrandId !== brandId) app.setCurrentBrand(brandId);
   usePostsStore.setState({ allBrands: false });
@@ -177,5 +179,6 @@ export function openPostDetail(
   contentId: string,
   options?: Partial<Omit<OpenedPost, "contentId">>,
 ): void {
+  if (refuseDemoId(contentId)) return;
   usePostsStore.getState().open(contentId, options);
 }

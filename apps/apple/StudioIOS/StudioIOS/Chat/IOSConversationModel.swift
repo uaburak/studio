@@ -333,7 +333,7 @@ final class IOSConversationModel {
     /// The "Diğer" field that should take the keyboard once its row appears.
     @ObservationIgnored var focusQuestionText: String?
     var selection: AgentSelection {
-        didSet { if selection != oldValue { app.saveSelection(selection, for: id) } }
+        didSet { if selection != oldValue, !isDemo { app.saveSelection(selection, for: id) } }
     }
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     /// A post's own chat (opened from the post): every message starts with the post's line, as
@@ -344,6 +344,12 @@ final class IOSConversationModel {
     @ObservationIgnored var newConversationBrandId: EntityID?
     @ObservationIgnored var placeholderOverride: String?
     @ObservationIgnored var onCreated: ((EntityID) -> Void)?
+    /// The chat demo ("/demo"): its clock and simulated user (nil for a real conversation).
+    private(set) var demo: IOSChatDemo?
+    /// The demo's local service (no API); nil: the app's conversation service.
+    @ObservationIgnored private var serviceOverride: (any ConversationService)?
+    var isDemo: Bool { serviceOverride != nil }
+    var service: any ConversationService { serviceOverride ?? app.conversationService }
 
     init(id: EntityID?, app: IOSAppModel) {
         self.id = id
@@ -352,7 +358,7 @@ final class IOSConversationModel {
         composer.uploader = { [weak self] file, progress in
             guard let self else { throw CancellationError() }
             guard let brandId = self.brandId else { throw StudioAPIError.invalidConfiguration("Görsel eklemek için önce bir marka seç.") }
-            return try await self.app.conversationService.uploadImage(file, brandId: brandId, progress: progress)
+            return try await self.service.uploadImage(file, brandId: brandId, progress: progress)
         }
         composer.onUploaded = { [weak app] asset, thumbnail in app?.images.seed(thumbnail, for: asset.id) }
         refreshComposerState()
@@ -416,7 +422,7 @@ final class IOSConversationModel {
 
     func start() {
         guard streamTask == nil, let id else { return }
-        let stream = app.conversationService.observe(id)
+        let stream = service.observe(id)
         streamTask = Task { [weak self] in
             for await event in stream {
                 guard let self else { return }
@@ -428,8 +434,8 @@ final class IOSConversationModel {
                     self.state = next
                     self.composer.updateConversationAliases(next.aliases)
                     self.refreshComposerState()
-                    if changed { self.app.conversationUpdated(next.conversation) }
-                    self.app.conversationStateChanged(next)
+                    if changed, !self.isDemo { self.app.conversationUpdated(next.conversation) }
+                    if !self.isDemo { self.app.conversationStateChanged(next) }
                 }
             }
         }
@@ -444,6 +450,11 @@ final class IOSConversationModel {
 
     func send() async {
         guard composer.canSend, !isSending else { return }
+        // "/demo" or "/test" in a new chat: the local test conversation instead (nothing is sent).
+        if id == nil, composer.drafts.isEmpty, ChatDemoScript.isCommand(composer.text) {
+            startDemo()
+            return
+        }
         if activeRun != nil {
             error = "Önceki yanıt bitmeden yeni mesaj gönderilemez; önce durdur."
             return
@@ -467,8 +478,8 @@ final class IOSConversationModel {
                 start()
             }
             guard let id else { return }
-            _ = try await app.conversationService.send(message, to: id)
-            app.saveSelection(selection, for: id)
+            _ = try await service.send(message, to: id)
+            if !isDemo { app.saveSelection(selection, for: id) }
             composer.reset()
             error = nil
             Haptics.tap()
@@ -476,6 +487,37 @@ final class IOSConversationModel {
             self.error = IOSAppModel.describe(error)
             Haptics.error()
         }
+    }
+
+    /// A test conversation that builds itself (StudioKit `ChatDemoService`): not created on the
+    /// Mac, not listed in the drawer, gone when another chat opens.
+    func startDemo(speed: Double = 1) {
+        guard id == nil else { return }
+        guard let script = try? ChatDemoScript.bundled() else {
+            error = "Test senaryosu açılamadı."
+            return
+        }
+        let service = ChatDemoService(script: script)
+        serviceOverride = service
+        id = script.conversationId
+        let demo = IOSChatDemo(model: self, service: service, speed: speed)
+        self.demo = demo
+        composer.reset()
+        error = nil
+        start()
+        demo.begin()
+        Haptics.tap()
+    }
+
+    /// Baştan oynat: the cards' drafts of the previous run go.
+    func resetDemoCards() {
+        questionCards = [:]
+        questionErrors = [:]
+        questionTexts = [:]
+        expandedSteps = []
+        expandedPlans = []
+        planNotes = [:]
+        error = nil
     }
 
     /// `/usage` asks the agent for the subscription usage summary.
@@ -492,7 +534,7 @@ final class IOSConversationModel {
         busyConsents.insert(key)
         defer { busyConsents.remove(key) }
         do {
-            _ = try await app.conversationService.decideConsent(
+            _ = try await service.decideConsent(
                 conversationId: id, messageId: message.id, ConsentDecisionCreate(consentId: consent.consentId, allow: allow))
             error = nil
             allow ? Haptics.success() : Haptics.tap()
@@ -532,6 +574,18 @@ final class IOSConversationModel {
 
     func setQuestionText(_ message: Message, _ question: QuestionPart, _ text: String) {
         questionTexts[message.id + question.questionId] = text
+    }
+
+    /// The demo's simulated user types into a question's field: kept like typed text, and shown
+    /// (the draft is observed, so the cell refreshes).
+    func setQuestionTextVisibly(_ message: Message, _ questions: [QuestionPart], _ question: QuestionPart, _ text: String) {
+        setQuestionText(message, question, text)
+        let key = questionCardKey(message, questions)
+        var card = questionCards[key] ?? QuestionCardState()
+        var draft = card.drafts[question.questionId] ?? QuestionDraft()
+        draft.text = text
+        card.drafts[question.questionId] = draft
+        questionCards[key] = card
     }
 
     func showQuestion(_ message: Message, _ questions: [QuestionPart], page: Int) {
@@ -585,9 +639,9 @@ final class IOSConversationModel {
         do {
             if questions.count == 1, let only = body.answers.first {
                 // One answer: the older endpoint (a Mac not updated yet knows it too).
-                _ = try await app.conversationService.answer(conversationId: id, messageId: message.id, only)
+                _ = try await service.answer(conversationId: id, messageId: message.id, only)
             } else {
-                _ = try await app.conversationService.answerAll(conversationId: id, messageId: message.id, body)
+                _ = try await service.answerAll(conversationId: id, messageId: message.id, body)
             }
             questionCards[key] = nil
             questionErrors[key] = nil
@@ -603,10 +657,10 @@ final class IOSConversationModel {
         busyPlans.insert(plan.id)
         defer { busyPlans.remove(plan.id) }
         do {
-            let result = try await app.conversationService.acceptAndGenerateResult(plan, model: selection.model, effort: selection.effort)
+            let result = try await service.acceptAndGenerateResult(plan, model: selection.model, effort: selection.effort)
             planNotes[plan.id] = result.skippedSummary
             Haptics.success()
-            await app.posts.load()
+            if !isDemo { await app.posts.load() }
             error = nil
         } catch {
             self.error = IOSAppModel.describe(error)
@@ -618,9 +672,9 @@ final class IOSConversationModel {
         busyPlans.insert(plan.id)
         defer { busyPlans.remove(plan.id) }
         do {
-            _ = try await app.conversationService.acceptPlan(plan)
+            _ = try await service.acceptPlan(plan)
             Haptics.success()
-            await app.posts.load()
+            if !isDemo { await app.posts.load() }
             error = nil
         } catch {
             self.error = IOSAppModel.describe(error)
@@ -632,7 +686,7 @@ final class IOSConversationModel {
         busyPlans.insert(plan.id)
         defer { busyPlans.remove(plan.id) }
         do {
-            let result = try await app.conversationService.generatePlanResult(plan.id, model: selection.model, effort: selection.effort)
+            let result = try await service.generatePlanResult(plan.id, model: selection.model, effort: selection.effort)
             planNotes[plan.id] = result.skippedSummary
             if result.jobs.isEmpty, result.skippedSummary == nil { planNotes[plan.id] = "Üretilecek post kalmadı." }
             Haptics.success()
@@ -646,7 +700,7 @@ final class IOSConversationModel {
         busyPlans.insert(plan.id)
         defer { busyPlans.remove(plan.id) }
         do {
-            _ = try await app.conversationService.rejectPlan(plan.id, reason: nil)
+            _ = try await service.rejectPlan(plan.id, reason: nil)
         } catch {
             self.error = IOSAppModel.describe(error)
         }
@@ -655,7 +709,7 @@ final class IOSConversationModel {
     func cancelRun() async {
         guard let run = activeRun else { return }
         do {
-            _ = try await app.conversationService.cancelRun(run.id)
+            _ = try await service.cancelRun(run.id)
         } catch {
             self.error = IOSAppModel.describe(error)
         }
@@ -666,7 +720,7 @@ final class IOSConversationModel {
         let name = ImageAlias.normalize(input)
         guard ImageAlias.isValid(name) else { return "Küçük harf, rakam ve tire kullan; harfle başlasın." }
         do {
-            _ = try await app.conversationService.renameAlias(conversationId: id, aliasId: alias.id, to: name)
+            _ = try await service.renameAlias(conversationId: id, aliasId: alias.id, to: name)
             return nil
         } catch {
             if (error as? StudioAPIError)?.code == .conflict { return "“\(name)” bu sohbette kullanılmış." }
@@ -675,12 +729,12 @@ final class IOSConversationModel {
     }
 
     func rename(to title: String) async {
-        guard let id else { return }
+        guard let id, !isDemo else { return }
         do { try await app.renameConversation(id, to: title) } catch { self.error = IOSAppModel.describe(error) }
     }
 
     func archive() async -> Bool {
-        guard let id else { return false }
+        guard let id, !isDemo else { return false }
         do {
             try await app.archiveConversation(id)
             return true

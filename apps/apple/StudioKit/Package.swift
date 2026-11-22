@@ -19,7 +19,9 @@ let package = Package(
     targets: [
         .target(
             name: "StudioKit",
-            path: "Sources/StudioKit"
+            path: "Sources/StudioKit",
+            // The chat demo's script, shared with the Mac (features/chat-demo).
+            resources: [.copy("Sample/ChatDemoScript.json")]
         ),
         .testTarget(
             name: "StudioKitTests",

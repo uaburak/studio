@@ -15,6 +15,8 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
     let home = ChatHomeView()
     let scrollButton = UIButton.glassCircle("arrow.down", label: "En alta git", side: 44, pointSize: 16)
     private let statusChip = UILabel.studio("", size: 13, weight: .medium, color: IOSTheme.textSecondary, style: .footnote)
+    /// "/demo": the test strip (step, Durdur / Devam, Baştan, speed).
+    private let demoBar = IOSChatDemoBar()
     private(set) var drawerItem: UIBarButtonItem!
     private(set) var newChatItem: UIBarButtonItem!
     private(set) var moreItem: UIBarButtonItem!
@@ -98,6 +100,13 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
         view.addSubview(home)
         view.addSubview(scrollButton)
         view.addSubview(composer)
+        view.addSubview(demoBar)
+        NSLayoutConstraint.activate([
+            demoBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
+            demoBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            demoBar.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 12),
+            demoBar.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -12),
+        ])
         let homeCenter = home.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor, constant: -8)
         homeCenter.priority = .defaultHigh
         // Where the composer sits if the keyboard guide is not tracking yet (off screen).
@@ -233,6 +242,9 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
         if model.isNew { model.refreshComposerState() }
         if app.visibleConversationId == nil, view.window != nil { app.visibleConversationId = model.id }
         renderStatusChip()
+        demoBar.configure(model.demo)
+        let topInset: CGFloat = model.demo == nil ? 4 : 48
+        if tableView.contentInset.top != topInset { tableView.contentInset.top = topInset }
 
         var rows: [String] = []
         var newSignatures: [String: Int] = [:]
@@ -416,7 +428,14 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
             model: model,
             onMention: { [weak self] aliasId in self?.previewAlias(id: aliasId) },
             onAttachment: { [weak self] attachment, source in self?.previewAttachment(attachment, source: source) },
-            onOpenPost: { [weak self] ref in self?.app.open(.post(ref.contentId)) },
+            onOpenPost: { [weak self] ref in
+                guard let self else { return }
+                if ChatDemoScript.isDemoID(ref.contentId) {
+                    Toast.show("Test senaryosu · gerçek veri yok", in: self.view)
+                    return
+                }
+                self.app.open(.post(ref.contentId))
+            },
             onEditPlan: { [weak self] _ in
                 guard let self else { return }
                 self.model.composer.placeholder = "Planda neyi değiştireyim?"
@@ -552,6 +571,10 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
 
     /// A tapped `@post` opens the post; `@product` the product.
     private func openEntity(_ mention: MessageEntityMention) {
+        if ChatDemoScript.isDemoID(mention.id) {
+            Toast.show("Test senaryosu · gerçek veri yok", in: view)
+            return
+        }
         switch mention.kind {
         case .content:
             app.open(.post(mention.id))

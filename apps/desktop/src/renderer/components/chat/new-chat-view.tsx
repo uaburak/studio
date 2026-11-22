@@ -5,6 +5,8 @@
 // and a conversation left empty when the view goes away is archived — no empty chats remain.
 import type { Conversation } from "@studio/contract";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { DemoChat } from "../../features/chat-demo/demo-chat.tsx";
+import { isDemoCommand } from "../../features/chat-demo/script.ts";
 import { useMentionCandidates } from "../../features/mentions/mentions-data.ts";
 import { type ErrorDescription, explainError, useApi } from "../../lib/api.ts";
 import { saveChoicePatch } from "../../lib/models.ts";
@@ -47,6 +49,8 @@ export function NewChatView() {
   const [choice, setChoice] = useAgentChoice(null);
   const [error, setError] = useState<ErrorDescription | null>(null);
   const [busy, setBusy] = useState(false);
+  /** "/demo": the local test conversation is on screen (features/chat-demo). */
+  const [demo, setDemo] = useState(false);
   const composer = useRef<ComposerHandle | null>(null);
   /** A first send that failed after the conversation was made reuses it. */
   const created = useRef<{ id: string; brandId: string | null } | null>(null);
@@ -97,6 +101,12 @@ export function NewChatView() {
 
   const send = async (message: OutgoingMessage): Promise<boolean> => {
     if (busy) return false;
+    // "/demo" or "/test": a local test conversation instead (nothing is sent or created).
+    if (message.attachments.length === 0 && isDemoCommand(message.text)) {
+      setError(null);
+      setDemo(true);
+      return true;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -145,6 +155,8 @@ export function NewChatView() {
       setBusy(false);
     }
   };
+
+  if (demo) return <DemoChat onExit={() => setDemo(false)} />;
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">

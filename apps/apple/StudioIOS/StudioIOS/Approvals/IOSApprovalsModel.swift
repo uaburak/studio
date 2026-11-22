@@ -22,6 +22,8 @@ final class IOSApprovalsModel {
     private(set) var busy: Set<EntityID> = []
     @ObservationIgnored private var fetching: Set<EntityID> = []
     @ObservationIgnored private var missing: Set<EntityID> = []
+    /// The chat demo's decisions ("/demo"): its records are local, never the API's.
+    @ObservationIgnored var demoDecider: (@MainActor (ApprovalRequest, ChatDemoApprovalDecision) async -> ApprovalRequest?)?
 
     var pending: [ApprovalRequest] { pendingIds.compactMap { records[$0] } }
     var count: Int { pendingIds.count }
@@ -71,7 +73,7 @@ final class IOSApprovalsModel {
     func isMissing(_ id: EntityID) -> Bool { missing.contains(id) }
 
     private func fetch(_ id: EntityID) {
-        guard let app, !fetching.contains(id), !missing.contains(id) else { return }
+        guard let app, !fetching.contains(id), !missing.contains(id), !ChatDemoScript.isDemoID(id) else { return }
         fetching.insert(id)
         let service = app.dataService
         Task { [weak self] in
@@ -109,19 +111,33 @@ final class IOSApprovalsModel {
 
     /// "Onayla" (`assetId`: which candidate; nil = the first). Returns why it failed.
     func approve(_ approval: ApprovalRequest, assetId: EntityID? = nil) async -> String? {
-        await decide(approval) { service in try await service.approveApproval(approval.id, assetId: assetId) }
+        if ChatDemoScript.isDemoID(approval.id) { return await decideDemo(approval, .approve(assetId: assetId)) }
+        return await decide(approval) { service in try await service.approveApproval(approval.id, assetId: assetId) }
     }
 
     /// "Reddet" with an optional note.
     func reject(_ approval: ApprovalRequest, note: String?) async -> String? {
-        await decide(approval) { service in try await service.rejectApproval(approval.id, note: note) }
+        if ChatDemoScript.isDemoID(approval.id) { return await decideDemo(approval, .reject) }
+        return await decide(approval) { service in try await service.rejectApproval(approval.id, note: note) }
     }
 
     /// "Yeniden üret" / "Etiketi birebir koruyarak yerleştir": the owner's consent (paid).
     func regenerate(_ approval: ApprovalRequest, preserveLabel: Bool, instructions: String?) async -> String? {
-        await decide(approval) { service in
+        if ChatDemoScript.isDemoID(approval.id) { return await decideDemo(approval, .regenerate) }
+        return await decide(approval) { service in
             try await service.regenerateApproval(approval.id, ApprovalRegenerate(preserveLabelComposite: preserveLabel, instructions: instructions))
         }
+    }
+
+    /// A demo card's decision: the demo's local engine records it (no API, no notice).
+    private func decideDemo(_ approval: ApprovalRequest, _ decision: ChatDemoApprovalDecision) async -> String? {
+        guard !busy.contains(approval.id) else { return nil }
+        guard let demoDecider else { return "Test senaryosu · gerçek veri yok" }
+        busy.insert(approval.id)
+        defer { busy.remove(approval.id) }
+        guard let next = await demoDecider(approval, decision) else { return "Test senaryosu · gerçek veri yok" }
+        apply(next)
+        return nil
     }
 
     private func decide(_ approval: ApprovalRequest, _ work: @escaping (any StudioDataService) async throws -> ApprovalActionResult) async -> String? {

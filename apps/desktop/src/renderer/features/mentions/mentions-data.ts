@@ -4,6 +4,7 @@
 import type { MentionCandidate, MessageEntityMention } from "@studio/contract";
 import { useQuery } from "@tanstack/react-query";
 import { useApi } from "../../lib/api.ts";
+import { refuseDemoId } from "../../lib/demo-ids.ts";
 import { focusProduct } from "../../state/focus-requests.ts";
 import { isHostUp, useHost } from "../../state/studio.tsx";
 import { openPostDetail } from "../posts/store.ts";
@@ -32,6 +33,7 @@ export function openEntityMention(
   mention: Pick<MessageEntityMention, "kind" | "id">,
   brandId: string | null,
 ): void {
+  if (refuseDemoId(mention.id)) return;
   if (mention.kind === "content") {
     openPostDetail(mention.id);
     return;
