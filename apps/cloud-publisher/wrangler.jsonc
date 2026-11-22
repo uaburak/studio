@@ -19,7 +19,7 @@
     "PUBLIC_BASE_URL": "https://social.burakkoc.net",
     // Customer portal: Cloudflare Turnstile site key (public). Empty = no widget; the server
     // then refuses logins except on a loopback host (wrangler dev). Owner sets the real key.
-    "TURNSTILE_SITE_KEY": ""
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAGNpEn5UN2MBrNM5"
   },
 
   // Customer portal (src/portal/, docs/MUSTERI-PANELI-PLANI.md). Optional secrets, deliberately
