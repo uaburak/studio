@@ -50,6 +50,7 @@ import { type ContentGenerateDeps, createContentGenerateHandler } from "./genera
 import { createImageGenerateHandler } from "./image/handler.ts";
 import type { Logger } from "./log.ts";
 import { StudioMcpServer } from "./mcp/server.ts";
+import { PortalSync } from "./portal/sync.ts";
 import type { AntigravityProbe } from "./providers/antigravity.ts";
 import type { CodexProbe } from "./providers/codex.ts";
 import { ProvidersController } from "./providers/status.ts";
@@ -129,6 +130,8 @@ export class AgentRuntime {
   readonly usage: UsageTracker;
   readonly claudeAuth: ClaudeAuthController;
   readonly schedulePoller: SchedulePoller;
+  /** Customer portal mirror (docs/MUSTERI-PANELI-PLANI.md Faz 2); idle without a cloud publisher. */
+  readonly portalSync: PortalSync;
   /** Studio's MCP server for chat turns (127.0.0.1, a token per run). */
   readonly mcpServer: StudioMcpServer;
   /** `claude -p /usage` at startup and after each chat turn (≥ 60 s apart). */
@@ -386,6 +389,7 @@ export class AgentRuntime {
     };
 
     this.schedulePoller = new SchedulePoller(this.deps);
+    this.portalSync = new PortalSync(this.deps);
   }
 
   health(): ClaudeHealth {
@@ -582,6 +586,7 @@ export class AgentRuntime {
       (this.options.recheckIntervalMs === 0 ? 0 : this.options.settings.schedulePollIntervalMs);
     if (scheduleInterval > 0) {
       this.schedulePoller.start(scheduleInterval);
+      this.portalSync.start(scheduleInterval);
     }
     if (this.options.recheckIntervalMs !== 0) void this.startMediaBackfill();
     return health;
@@ -717,6 +722,7 @@ export class AgentRuntime {
     this.providers.stop();
     await this.aiUsage.stop();
     await this.schedulePoller.stop();
+    await this.portalSync.stop();
     this.claudeAuth.stop();
     await this.mcpServer.stop();
     const r = this.renderer;

@@ -26,6 +26,8 @@ import { Hono } from "hono";
 import type { z } from "zod";
 import { isAuthorized, verifyMediaSignature } from "./crypto.ts";
 import { portalApi } from "./portal/api.ts";
+import { portalMedia } from "./portal/media.ts";
+import { portalMirror } from "./portal/mirror.ts";
 import type { RpcResult } from "./scheduler.ts";
 
 type AppEnv = { Bindings: Env };
@@ -237,6 +239,9 @@ app.get("/v1/orders/:orderId/log", async (c) =>
 // --- customer portal (src/portal/, own D1; never touches the Scheduler) ---------------------
 
 app.route("/portal/api", portalApi);
+app.route("/portal/media", portalMedia);
+// Mac → cloud mirror; behind the /v1/* bearer check above.
+app.route("/v1/portal", portalMirror);
 
 app.notFound(() => errorResponse("not_found", "route not found"));
 
