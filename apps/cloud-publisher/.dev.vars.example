@@ -8,3 +8,10 @@ PUBLISHER_TOKEN=change-me-local-dev-token
 TOKEN_ENCRYPTION_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 # HMAC key for signed media URLs. Generate: openssl rand -hex 32
 MEDIA_URL_SECRET=change-me-local-media-secret
+#
+# Customer portal (optional). One-time token that creates the first admin
+# (POST /portal/api/bootstrap). Generate: openssl rand -hex 32
+PORTAL_BOOTSTRAP_TOKEN=
+# Cloudflare Turnstile secret key. Leave empty locally: logins are then allowed only
+# on a loopback host (wrangler dev on 127.0.0.1).
+TURNSTILE_SECRET_KEY=
