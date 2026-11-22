@@ -1542,3 +1542,38 @@ export const hostSettingsChanges = sqliteTable(
     check("host_settings_changes_status_check", oneOf(t.status, ENUMS.hostSettingsChangeStatus)),
   ],
 );
+
+/**
+ * Customer notes from the web panel (docs/MUSTERI-PANELI-PLANI.md §6, Faz 4): comments and
+ * revision requests pulled from the cloud by the worker. Kept apart from `post_comments`
+ * (Instagram / Facebook comments). `id` is the cloud's id; a reply written here gets a new id
+ * and `replyPending` until the worker delivered it; `statusPending` holds a status set here.
+ */
+export const customerFeedback = sqliteTable(
+  "customer_feedback",
+  {
+    id: text("id").primaryKey(),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brands.id, { onDelete: "cascade" }),
+    contentId: text("content_id").references(() => contents.id, { onDelete: "set null" }),
+    parentId: text("parent_id"),
+    authorKind: text("author_kind", { enum: ["customer", "admin", "studio"] }).notNull(),
+    authorName: text("author_name").notNull(),
+    body: text("body").notNull(),
+    kind: text("kind", { enum: ["comment", "revision"] }).notNull(),
+    status: text("status", { enum: ["open", "seen", "resolved"] }).notNull(),
+    deleted: integer("deleted", { mode: "boolean" }).notNull().default(false),
+    replyPending: integer("reply_pending", { mode: "boolean" }).notNull().default(false),
+    statusPending: text("status_pending", { enum: ["open", "seen", "resolved"] }),
+    /** Cloud times (when the note was written / last changed there). */
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    receivedAt: integer("received_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    index("customer_feedback_content_idx").on(t.contentId, t.createdAt),
+    index("customer_feedback_brand_status_idx").on(t.brandId, t.status),
+    index("customer_feedback_parent_idx").on(t.parentId),
+  ],
+);

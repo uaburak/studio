@@ -160,6 +160,18 @@ import {
   type ContentCheckRunListQuery,
 } from "./content-check.ts";
 import {
+  CustomerFeedbackList,
+  type CustomerFeedbackReplyCreate,
+  type CustomerFeedbackStatusPut,
+  CustomerFeedbackSummary,
+  type CustomerFeedbackSummaryQuery,
+  CustomerFeedbackThread,
+  WorkerCustomerFeedbackAck,
+  WorkerCustomerFeedbackOutbox,
+  type WorkerCustomerFeedbackOutboxAck,
+  type WorkerCustomerFeedbackReport,
+} from "./customer-feedback.ts";
+import {
   Device,
   DeviceList,
   MacRoutes,
@@ -1580,6 +1592,43 @@ export function createApiClient(options: ApiClientOptions = {}) {
           json: input,
           init,
         }),
+    },
+
+    /** Customer notes from the web panel (Faz 4): read here, answered here, sent by the worker. */
+    customerFeedback: {
+      list: (contentId: string, init?: RequestInit) =>
+        call(CustomerFeedbackList, `/api/contents/${enc(contentId)}/customer-feedback`, { init }),
+      summary: (query?: CustomerFeedbackSummaryQuery, init?: RequestInit) =>
+        call(CustomerFeedbackSummary, "/api/customer-feedback/summary", { query: q(query), init }),
+      reply: (id: string, input: CustomerFeedbackReplyCreate, init?: RequestInit) =>
+        call(CustomerFeedbackThread, `/api/customer-feedback/${enc(id)}/reply`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      setStatus: (id: string, input: CustomerFeedbackStatusPut, init?: RequestInit) =>
+        call(CustomerFeedbackThread, `/api/customer-feedback/${enc(id)}/status`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+    },
+
+    workerCustomerFeedback: {
+      report: (input: WorkerCustomerFeedbackReport, init?: RequestInit) =>
+        call(WorkerCustomerFeedbackAck, "/api/worker/customer-feedback", {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      outbox: (init?: RequestInit) =>
+        call(WorkerCustomerFeedbackOutbox, "/api/worker/customer-feedback/outbox", { init }),
+      ackOutbox: (input: WorkerCustomerFeedbackOutboxAck, init?: RequestInit) =>
+        send("/api/worker/customer-feedback/outbox/ack", {
+          method: "POST",
+          json: input,
+          init,
+        }).then(() => undefined),
     },
 
     workerPublishing: {

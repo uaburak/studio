@@ -12,6 +12,8 @@
  */
 
 import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import {
   type Brand,
   type Content,
@@ -21,6 +23,7 @@ import {
   PORTAL_MEDIA_MAX_SIDE,
   type PortalBrandContentIndex,
   type PortalBrandIndex,
+  type PortalCommentPage,
   type PortalMedia,
   type PortalSyncResult,
   type Schedule,
@@ -37,6 +40,8 @@ export interface PortalSyncDeps {
   settings: Pick<AgentSettings, "parentEnv" | "cloudPublisherUrl" | "cloudPublisherToken">;
   logger: Logger;
   publisherFetch?: typeof fetch;
+  /** Where the comment cursor is kept between restarts (the worker state folder). */
+  stateDir?: string;
 }
 
 export interface PortalRoundReport {
@@ -46,6 +51,8 @@ export interface PortalRoundReport {
   pushed: number;
   deleted: number;
   uploaded: number;
+  /** Customer comments pulled from the cloud / replies and statuses sent back (Faz 4). */
+  comments: { pulled: number; sent: number };
   errors: string[];
 }
 
@@ -189,6 +196,7 @@ export class PortalSync {
       pushed: 0,
       deleted: 0,
       uploaded: 0,
+      comments: { pulled: 0, sent: 0 },
       errors: [],
     };
     const signal = this.controller?.signal;
@@ -233,7 +241,100 @@ export class PortalSync {
         this.deps.logger.warn(`portal sync ${brand.id}: ${(err as Error).message}`);
       }
     }
+    try {
+      await this.syncComments(cloud, report);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      report.errors.push(`comments: ${(err as Error).message}`);
+      this.deps.logger.warn(`portal comments: ${(err as Error).message}`);
+    }
     return report;
+  }
+
+  // --- customer comments (Faz 4) -----------------------------------------------------------
+
+  private commentCursor: string | null | undefined;
+
+  private get cursorFile() {
+    return this.deps.stateDir ? path.join(this.deps.stateDir, "portal-comments.json") : null;
+  }
+
+  private async loadCursor(): Promise<string | null> {
+    if (this.commentCursor !== undefined) return this.commentCursor;
+    this.commentCursor = null;
+    const file = this.cursorFile;
+    if (file) {
+      try {
+        const saved = JSON.parse(await readFile(file, "utf8")) as { cursor?: unknown };
+        if (typeof saved.cursor === "string") this.commentCursor = saved.cursor;
+      } catch {
+        // No saved cursor yet: pull everything once (storing is idempotent).
+      }
+    }
+    return this.commentCursor;
+  }
+
+  private async saveCursor(cursor: string) {
+    this.commentCursor = cursor;
+    const file = this.cursorFile;
+    if (!file) return;
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify({ cursor }));
+  }
+
+  /**
+   * Pulls new / changed customer comments into the Mac (customer_feedback) and acknowledges
+   * them, then sends the replies and statuses the owner set on the Mac. Comments only exist for
+   * linked brands, so this is one pass per round.
+   */
+  private async syncComments(cloud: PortalCloud, report: PortalRoundReport) {
+    const client = this.deps.api.client;
+    let cursor = await this.loadCursor();
+    for (let page = 0; page < 50; page++) {
+      const query = `?limit=200${cursor ? `&after=${encodeURIComponent(cursor)}` : ""}`;
+      let res: PortalCommentPage & { cursor?: string | null };
+      try {
+        res = await cloud.request("GET", `/comments${query}`);
+      } catch (err) {
+        if (err instanceof CloudError && err.status === 404) return; // cloud predates Faz 4
+        throw err;
+      }
+      if (res.items.length > 0) {
+        await client.workerCustomerFeedback.report({ items: res.items });
+        await cloud.request("POST", "/comments/ack", { ids: res.items.map((c) => c.id) });
+        report.comments.pulled += res.items.length;
+      }
+      const next = res.nextCursor ?? res.cursor ?? null;
+      if (next && next !== cursor) await this.saveCursor(next);
+      cursor = next;
+      if (!res.nextCursor) break;
+    }
+
+    const outbox = await client.workerCustomerFeedback.outbox();
+    const replyIds: string[] = [];
+    for (const r of outbox.replies) {
+      try {
+        await cloud.request("POST", "/comments", { id: r.id, parentId: r.parentId, body: r.body });
+        replyIds.push(r.id);
+      } catch (err) {
+        report.errors.push(`reply ${r.id}: ${(err as Error).message}`);
+      }
+    }
+    const statuses: typeof outbox.statuses = [];
+    for (const s of outbox.statuses) {
+      try {
+        await cloud.request("PUT", `/comments/${encodeURIComponent(s.id)}/status`, {
+          status: s.status,
+        });
+        statuses.push(s);
+      } catch (err) {
+        report.errors.push(`status ${s.id}: ${(err as Error).message}`);
+      }
+    }
+    if (replyIds.length || statuses.length) {
+      await client.workerCustomerFeedback.ackOutbox({ replyIds, statuses });
+      report.comments.sent += replyIds.length + statuses.length;
+    }
   }
 
   private async syncHeader(

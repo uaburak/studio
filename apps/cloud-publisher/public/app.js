@@ -45,8 +45,15 @@ export function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+/** replaceChildren that, like h(), skips null / false / undefined (the DOM would print "null"). */
+export function fill(el, ...children) {
+  el.replaceChildren(
+    ...children.flat().filter((c) => c !== null && c !== undefined && c !== false),
+  );
+}
+
 function show(...nodes) {
-  root.replaceChildren(...nodes);
+  fill(root, ...nodes);
   window.scrollTo(0, 0);
 }
 
@@ -416,15 +423,15 @@ async function brandView(s, brandId, active, load) {
   const body = h("div", {}, loading());
   show(brandShell(s, brandId, active, body));
   const render = async () => {
-    body.replaceChildren(loading());
+    fill(body, loading());
     try {
-      body.replaceChildren(...[await load()].flat());
+      fill(body, ...[await load()].flat());
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         session = null;
         return go("/");
       }
-      body.replaceChildren(errorBox(err, render));
+      fill(body, errorBox(err, render));
     }
   };
   await render();
@@ -507,7 +514,8 @@ async function calendarView(s, brandId) {
     const holder = h("div");
     const draw = () => {
       const dayPosts = byDay.get(selected) ?? [];
-      holder.replaceChildren(
+      fill(
+        holder,
         h(
           "div",
           { class: "row spread calendar-head" },
@@ -770,7 +778,8 @@ async function adminView() {
 
   const showLink = (who, invite) => {
     const expires = new Date(invite.expiresAt).toLocaleString("tr-TR");
-    linkOut.replaceChildren(
+    fill(
+      linkOut,
       h(
         "div",
         { class: "card" },
@@ -804,7 +813,8 @@ async function adminView() {
       api("GET", "/admin/brands"),
     ]);
     const customers = users.filter((u) => u.role === "customer" && u.status !== "disabled");
-    usersCard.replaceChildren(
+    fill(
+      usersCard,
       h("h2", {}, "Kullanıcılar"),
       h(
         "ul",
@@ -866,7 +876,8 @@ async function adminView() {
         ),
       ),
     );
-    brandsCard.replaceChildren(
+    fill(
+      brandsCard,
       h("h2", {}, "Markalar ve müşteriler"),
       brands.length === 0
         ? h(

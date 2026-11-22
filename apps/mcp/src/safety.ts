@@ -73,6 +73,11 @@ export const DANGER_RULES: readonly DangerRule[] = [
   },
   {
     method: "POST",
+    path: /^\/api\/customer-feedback\/\{id\}\/reply$/,
+    reason: "müşteri panelinde müşteriye yanıt gönderir (sends a message to the customer)",
+  },
+  {
+    method: "POST",
     path: /^\/api\/comments\/\{id\}\/retry$/,
     reason: "başarısız yanıtı / moderasyonu yeniden gönderir (sends publicly)",
   },

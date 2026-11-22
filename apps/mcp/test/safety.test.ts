@@ -121,6 +121,9 @@ describe("dangerous operation classification", () => {
     expect(dangerFor("POST", "/api/schedules/publish-now")).not.toBeNull();
     expect(dangerFor("POST", "/api/social-accounts/{id}/disconnect")).not.toBeNull();
     expect(dangerFor("POST", "/api/devices/{id}/revoke")).not.toBeNull();
+    // Answering a customer note sends a message to the customer (müşteri paneli Faz 4).
+    expect(dangerFor("POST", "/api/customer-feedback/{id}/reply")).not.toBeNull();
+    expect(dangerFor("POST", "/api/customer-feedback/{id}/status")).toBeNull();
     expect(dangerFor("PUT", "/api/ai/keys/{provider}")).not.toBeNull();
     expect(dangerFor("PUT", "/api/ai/budget")).not.toBeNull();
     expect(dangerFor("POST", "/api/plans/{id}/generate")).not.toBeNull();

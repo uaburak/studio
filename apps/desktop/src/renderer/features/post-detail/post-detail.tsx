@@ -68,6 +68,7 @@ import { PostLinks, usePostConversions } from "../posts/post-links.tsx";
 import { type DetailTab, usePostsStore } from "../posts/store.ts";
 import { ApprovalHeart, type RevokeControl } from "./approval-heart.tsx";
 import { useCancelSchedule } from "./cancel-schedule.tsx";
+import { CustomerNotesPanel } from "./customer-notes.tsx";
 import {
   CaptionCard,
   LayerEditor,
@@ -749,6 +750,7 @@ export function EditorView({ editor, snapshot }: { editor: PostEditor; snapshot:
             {tab === "post" && (
               <div className="flex flex-col gap-4 pb-2">
                 <CaptionCard snapshot={snapshot} editor={editor} />
+                <CustomerNotesPanel contentId={content.id} />
                 <PublishDetailsSection
                   content={content}
                   slides={snapshot.current?.slides ?? []}
