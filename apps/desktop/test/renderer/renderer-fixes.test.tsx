@@ -1351,7 +1351,7 @@ describe("F5.10, F5.11, F5.13, F5.14 — Tools, packaging, PlanProposalCard, Bra
           generatePlan: vi.fn(),
           rejectPlan: vi.fn(),
           decideConsent: vi.fn(),
-          answer: vi.fn(),
+          answerAll: vi.fn(),
         }}
         onEdit={() => {}}
       />,
