@@ -890,6 +890,100 @@ describe("chat.turn handler (Wecra-style tools, MCP bridge & sessions)", () => {
     expect(state.completed).toHaveLength(1);
   });
 
+  it("ask_user asks several questions in one card and waits for all answers", async () => {
+    const { api, state } = createFakeApi({ context: turnContext() });
+    let toolResult: Record<string, unknown> | undefined;
+    const runner: ClaudeRunner = async (options) => {
+      // The owner answers the whole card at once (the batch endpoint).
+      const answer = setInterval(() => {
+        const qs = state.parts.filter((p) => p.type === "question");
+        if (qs.length === 2 && qs.every((q) => q.type === "question" && !q.answer)) {
+          const [first, second] = qs;
+          if (first?.type === "question") {
+            first.answer = { optionIds: ["html"], text: null, answeredAt: NOW };
+          }
+          if (second?.type === "question") {
+            second.answer = { optionIds: [], text: null, answeredAt: NOW, skipped: true };
+          }
+          clearInterval(answer);
+        }
+      }, 10);
+      const out = await callMcpHttpTool(options.agent?.mcpConfigFile ?? "", "ask_user", {
+        questions: [
+          {
+            header: "Motor seçimi uzun",
+            question: "Hangi motorla?",
+            options: [
+              { id: "wecra", label: "Wecra", description: "Tuvalde düzenlenir" },
+              {
+                id: "html",
+                label: "HTML (Önerilen)",
+                description: "Hızlı",
+                recommended: true,
+                preview: "┌──┐\n│  │\n└──┘",
+              },
+            ],
+          },
+          {
+            header: "Adet",
+            question: "Kaç varyant?",
+            options: [
+              { id: "1", label: "1" },
+              { id: "2", label: "2" },
+            ],
+          },
+        ],
+      });
+      toolResult = out.data;
+      return result("Tamam.");
+    };
+    const d = deps(api, runner);
+    d.consentPollIntervalMs = 20;
+    await createChatTurnHandler(d).run(
+      { conversationId: "conv_1", runId: "run_1" },
+      jobContext().ctx,
+    );
+    const questions = state.parts.filter((p) => p.type === "question");
+    expect(questions).toHaveLength(2);
+    // The recommended option moves first, keeps its flag, and loses a typed "(Önerilen)".
+    expect(questions[0]).toMatchObject({
+      header: "Motor seçimi",
+      mode: "single",
+      allowText: true,
+      options: [
+        { id: "html", label: "HTML", recommended: true, preview: "┌──┐\n│  │\n└──┘" },
+        { id: "wecra", label: "Wecra" },
+      ],
+    });
+    expect(
+      (questions[0] as { options: { recommended?: boolean }[] }).options[1]?.recommended,
+    ).toBeUndefined();
+    expect(toolResult).toMatchObject({
+      answered: true,
+      answers: [
+        { header: "Motor seçimi", optionIds: ["html"], labels: ["HTML"] },
+        { header: "Adet", optionIds: [], skipped: true },
+      ],
+    });
+    expect(toolResult).not.toHaveProperty("optionIds");
+  });
+
+  it("ask_user refuses more than four questions", async () => {
+    const { api } = createFakeApi({ context: turnContext() });
+    let out: { data?: Record<string, unknown>; isError?: boolean } | undefined;
+    const runner: ClaudeRunner = async (options) => {
+      out = await callMcpHttpTool(options.agent?.mcpConfigFile ?? "", "ask_user", {
+        questions: Array.from({ length: 5 }, (_, i) => ({ question: `Soru ${i}?` })),
+      });
+      return result("Tamam.");
+    };
+    await createChatTurnHandler(deps(api, runner)).run(
+      { conversationId: "conv_1", runId: "run_1" },
+      jobContext().ctx,
+    );
+    expect(JSON.stringify(out)).toMatch(/Geçersiz soru verisi/);
+  });
+
   it("ask_user gives up after its timeout and tells the model to end the turn", async () => {
     const { api } = createFakeApi({ context: turnContext() });
     let toolResult: Record<string, unknown> | undefined;

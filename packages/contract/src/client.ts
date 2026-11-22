@@ -100,6 +100,7 @@ import {
   PlanProposalResult,
   type QuestionAnswerCreate,
   QuestionAnswerResult,
+  type QuestionAnswersCreate,
   type RunComplete,
   type RunFail,
   TurnContext,
@@ -1300,6 +1301,18 @@ export function createApiClient(options: ApiClientOptions = {}) {
           call(
             QuestionAnswerResult,
             `/api/conversations/${enc(conversationId)}/messages/${enc(messageId)}/answer`,
+            { method: "POST", json: input, init },
+          ),
+        /** Answer / skip several `question` parts of one message at once (one resume). */
+        answers: (
+          conversationId: string,
+          messageId: string,
+          input: QuestionAnswersCreate,
+          init?: RequestInit,
+        ) =>
+          call(
+            QuestionAnswerResult,
+            `/api/conversations/${enc(conversationId)}/messages/${enc(messageId)}/answers`,
             { method: "POST", json: input, init },
           ),
         /** Allow once / deny a `consent` card while its run waits for it. */

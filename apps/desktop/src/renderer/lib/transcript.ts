@@ -49,7 +49,8 @@ export type AssistantBlock =
   | { kind: "steps"; key: string; group: StepGroup }
   | { kind: "images"; key: string; images: ChatImage[] }
   | { kind: "consent"; key: string; consent: ConsentPart; busy: boolean }
-  | { kind: "question"; key: string; question: QuestionPart; busy: boolean }
+  /** One card: the adjacent question parts of a message (one `ask_user` call asks 1–4). */
+  | { kind: "question"; key: string; questions: QuestionPart[]; busy: boolean }
   | {
       kind: "plan";
       key: string;
@@ -329,6 +330,21 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
       if (steps.length > 0) blocks.push({ kind: "progress", key: `progress-${start}`, steps });
       continue;
     }
+    if (part.type === "question") {
+      const questions: QuestionPart[] = [];
+      while (index < parts.length && parts[index]?.type === "question") {
+        questions.push(parts[index] as QuestionPart);
+        index += 1;
+      }
+      const busy = input.busyQuestions ?? EMPTY_SET;
+      blocks.push({
+        kind: "question",
+        key: `question-${questions[0]?.questionId}`,
+        questions,
+        busy: questions.some((q) => busy.has(message.id + q.questionId)),
+      });
+      continue;
+    }
     const at = index;
     index += 1;
     if (isHiddenInChat(part)) continue;
@@ -342,14 +358,6 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
           key: `consent-${part.consentId}`,
           consent: part,
           busy: (input.busyConsents ?? EMPTY_SET).has(message.id + part.consentId),
-        });
-        break;
-      case "question":
-        blocks.push({
-          kind: "question",
-          key: `question-${part.questionId}`,
-          question: part,
-          busy: (input.busyQuestions ?? EMPTY_SET).has(message.id + part.questionId),
         });
         break;
       case "plan_proposal":

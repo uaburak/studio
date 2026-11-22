@@ -361,6 +361,7 @@ function pendingCards(message: Message) {
         kind: "question",
         messageId: message.id,
         questionId: part.questionId,
+        ...(part.header ? { header: part.header } : {}),
         prompt: part.prompt,
         mode: part.mode,
         options: part.options,
@@ -603,8 +604,10 @@ const answerTool: CuratedTool = {
   name: "studio_answer",
   title: "Karta cevap ver",
   description:
-    "Sohbet ajanının sorusunu yanıtlar (questionId + optionIds / text) ya da izin kartına karar " +
-    "verir (consentId + allow). İzin VERMEK (allow: true) sahibin adına onaydır: yalnızca sahip " +
+    "Sohbet ajanının sorusunu yanıtlar (questionId + optionIds / text), çok soruluk bir kartın " +
+    "bütün cevaplarını tek seferde gönderir (answers: [{questionId, optionIds, text}], skipped: " +
+    "[questionId]) ya da izin kartına karar verir (consentId + allow). Çok soruluk kartta her " +
+    "soruyu cevaplayın ya da atlayın; ajan hepsini birlikte okur. İzin VERMEK (allow: true) sahibin adına onaydır: yalnızca sahip " +
     "açıkça istediyse ve confirm: true ile. Reddetmek serbesttir. Ardından tur bitene kadar bekler. " +
     "(Answer a question card, or allow / deny a consent card; allowing needs confirm: true.)",
   inputSchema: {
@@ -617,6 +620,28 @@ const answerTool: CuratedTool = {
       questionId: id("Soru kimliği."),
       optionIds: { type: "array", items: { type: "string" }, maxItems: 12 },
       text: { type: "string", maxLength: 4000, description: "Serbest metin cevap." },
+      answers: {
+        type: "array",
+        maxItems: 64,
+        description:
+          "Aynı mesajdaki birkaç sorunun cevapları (tek seferde, hep birlikte kaydedilir). " +
+          "Answers to several questions of the message, applied together.",
+        items: {
+          type: "object",
+          properties: {
+            questionId: id("Soru kimliği."),
+            optionIds: { type: "array", items: { type: "string" }, maxItems: 12 },
+            text: { type: "string", maxLength: 4000 },
+          },
+          required: ["questionId"],
+        },
+      },
+      skipped: {
+        type: "array",
+        items: { type: "string" },
+        maxItems: 64,
+        description: "Atlanan soruların kimlikleri (Skipped question ids).",
+      },
       confirm: {
         type: "boolean",
         description: "allow: true için gerekli; yalnızca sahip açıkça istediyse.",
@@ -632,8 +657,13 @@ const answerTool: CuratedTool = {
     const messageId = requireStr(args, "messageId");
     const consentId = str(args, "consentId");
     const questionId = str(args, "questionId");
-    if (!!consentId === !!questionId) {
-      throw new ArgumentError("consentId ya da questionId'den tam olarak biri gerekli");
+    const answers = Array.isArray(args.answers) ? args.answers : [];
+    const skipped = Array.isArray(args.skipped) ? args.skipped : [];
+    const batch = answers.length > 0 || skipped.length > 0;
+    if ([!!consentId, !!questionId, batch].filter(Boolean).length !== 1) {
+      throw new ArgumentError(
+        "consentId, questionId ya da answers / skipped'den tam olarak biri gerekli",
+      );
     }
     const base = `/api/conversations/${seg(conversationId)}/messages/${seg(messageId)}`;
     let runId: string | null = null;
@@ -651,6 +681,11 @@ const answerTool: CuratedTool = {
           json: { consentId, allow: args.allow },
         })) as { message: Message };
         runId = result.message.runId;
+      } else if (batch) {
+        const result = (await api(ctx, "POST", `${base}/answers`, {
+          json: { answers, skipped },
+        })) as { message: Message; run: Run | null };
+        runId = result.run?.id ?? result.message.runId;
       } else {
         const body: Record<string, unknown> = {
           questionId,

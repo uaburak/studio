@@ -305,6 +305,7 @@ describe("schema", () => {
       "/api/conversations/{id}",
       "/api/conversations/{id}/messages",
       "/api/conversations/{id}/messages/{messageId}/answer",
+      "/api/conversations/{id}/messages/{messageId}/answers",
       "/api/conversations/{id}/runs",
       "/api/conversations/{id}/stream",
       "/api/agent-runs/{id}/cancel",
@@ -1019,6 +1020,100 @@ describe("rules and edge cases", () => {
       type: "question",
       answer: { optionIds: ["12"] },
     });
+    run.worker.ws.close(1000);
+  });
+
+  it("answers a multi-question card at once: atomic, with skips, one resume", async () => {
+    const conv = await newConversation();
+    const run = await startedRun(conv.id);
+    const question = (questionId: string, header: string) => ({
+      type: "question" as const,
+      questionId,
+      header,
+      prompt: `${header}?`,
+      mode: "single" as const,
+      options: [
+        { id: "a", label: "A", description: "ilki", recommended: true, preview: "[A]" },
+        { id: "b", label: "B" },
+      ],
+      allowText: true,
+    });
+    const ask = await ops(run.run.id, {
+      ops: [
+        { op: "part.set", index: 0, part: question("motor", "Motor") },
+        { op: "part.set", index: 1, part: question("adet", "Adet") },
+        { op: "part.set", index: 2, part: question("ton", "Ton") },
+      ],
+    });
+    expect(ask.status, JSON.stringify(ask.body)).toBe(200);
+    const asked = TurnWriteResult.parse(ask.body).message;
+    expect(asked.parts[0]).toMatchObject({
+      header: "Motor",
+      options: [{ recommended: true, preview: "[A]" }, { id: "b" }],
+    });
+    const messageId = asked.id;
+    await finishTurn(run);
+
+    const url = `/api/conversations/${conv.id}/messages/${messageId}/answers`;
+    // One bad answer: nothing is written.
+    expectError(
+      await api("POST", url, {
+        answers: [
+          { questionId: "motor", optionIds: ["a"] },
+          { questionId: "adet", optionIds: ["zz"] },
+        ],
+      }),
+      400,
+      "validation_error",
+    );
+    expectError(
+      await api("POST", url, { answers: [{ questionId: "nope", optionIds: ["a"] }] }),
+      404,
+      "not_found",
+    );
+    expectError(await api("POST", url, { answers: [], skipped: [] }), 400, "validation_error");
+    let msg = (await messagesOf(conv.id)).find((m) => m.id === messageId);
+    expect(msg?.parts.every((p) => p.type !== "question" || p.answer === null)).toBe(true);
+
+    // Answering one question of three (old endpoint) does not resume yet.
+    const one = await api("POST", `/api/conversations/${conv.id}/messages/${messageId}/answer`, {
+      questionId: "motor",
+      optionIds: ["a"],
+    });
+    expect(one.status, JSON.stringify(one.body)).toBe(200);
+    expect(QuestionAnswerResult.parse(one.body).run).toBeNull();
+
+    // The rest at once (the same motor answer again is a no-op): one run starts.
+    const rest = await api("POST", url, {
+      answers: [
+        { questionId: "motor", optionIds: ["a"] },
+        { questionId: "adet", optionIds: [], text: "  6 tane " },
+      ],
+      skipped: ["ton"],
+    });
+    expect(rest.status, JSON.stringify(rest.body)).toBe(200);
+    const result = QuestionAnswerResult.parse(rest.body);
+    expect(result.run).toMatchObject({ status: "queued", triggerMessageId: messageId });
+    expect(result.message.parts[1]).toMatchObject({ answer: { optionIds: [], text: "6 tane" } });
+    expect(result.message.parts[2]).toMatchObject({
+      answer: { optionIds: [], text: null, skipped: true },
+    });
+    // Sending it again changes nothing and starts no other run; a different answer is 409.
+    expect(
+      QuestionAnswerResult.parse((await api("POST", url, { skipped: ["ton"] })).body).run,
+    ).toBeNull();
+    expectError(
+      await api("POST", url, { answers: [{ questionId: "ton", optionIds: ["b"] }] }),
+      409,
+      "conflict",
+    );
+    msg = (await messagesOf(conv.id)).find((m) => m.id === messageId);
+    expect(msg?.parts.filter((p) => p.type === "question" && p.answer).length).toBe(3);
+    const runs = await api("GET", `/api/conversations/${conv.id}/runs`);
+    const triggered = (runs.body as { items: { triggerMessageId: string }[] }).items.filter(
+      (r) => r.triggerMessageId === messageId,
+    );
+    expect(triggered).toHaveLength(1);
     run.worker.ws.close(1000);
   });
 

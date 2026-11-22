@@ -278,6 +278,43 @@ public actor SampleBackend: ConversationService, StudioDataService {
         return QuestionAnswerResult(message: message, run: run)
     }
 
+    public func answerAll(conversationId: EntityID, messageId: EntityID, _ answers: QuestionAnswersCreate) async throws -> QuestionAnswerResult {
+        guard var list = data.messages[conversationId], let index = list.firstIndex(where: { $0.id == messageId }) else {
+            throw StudioAPIError.server(status: 404, code: .notFound, message: "message not found", issues: [])
+        }
+        var message = list[index]
+        let items = answers.answers.map { ($0.questionId, $0.optionIds, $0.text, false) }
+            + answers.skipped.map { ($0, [String](), String?.none, true) }
+        if items.isEmpty || Set(items.map(\.0)).count != items.count {
+            throw StudioAPIError.server(status: 400, code: .validationError, message: "each question appears once", issues: [])
+        }
+        // Check everything first: all or nothing.
+        for (questionId, optionIds, text, skipped) in items {
+            guard let partIndex = message.parts.firstIndex(where: { if case .question(let q) = $0 { q.questionId == questionId } else { false } }),
+                  case .question(var question) = message.parts[partIndex] else {
+                throw StudioAPIError.server(status: 404, code: .notFound, message: "question not found", issues: [])
+            }
+            if question.answer != nil { continue }
+            if let problem = question.check(optionIds: optionIds, text: text, skipped: skipped) {
+                throw StudioAPIError.server(status: 400, code: .validationError, message: problem, issues: [])
+            }
+            let clean = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+            question.answer = QuestionAnswer(optionIds: optionIds, text: skipped || clean?.isEmpty != false ? nil : clean, answeredAt: now, skipped: skipped ? true : nil)
+            message.parts[partIndex] = .question(question)
+        }
+        list[index] = message
+        data.messages[conversationId] = list
+        let open = message.parts.contains { if case .question(let q) = $0 { q.answer == nil } else { false } }
+        var run: AgentRun?
+        if !open {
+            let started = AgentRun(id: nextId("run"), conversationId: conversationId, triggerMessageId: messageId, status: .queued, createdAt: now, updatedAt: now)
+            data.runs.append(started)
+            run = started
+        }
+        broadcast(conversationId)
+        return QuestionAnswerResult(message: message, run: run)
+    }
+
     public func decideConsent(conversationId: EntityID, messageId: EntityID, _ decision: ConsentDecisionCreate) async throws -> ConsentDecisionResult {
         guard var list = data.messages[conversationId], let index = list.firstIndex(where: { $0.id == messageId }) else {
             throw StudioAPIError.server(status: 404, code: .notFound, message: "message not found", issues: [])

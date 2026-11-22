@@ -12,12 +12,11 @@ import {
   type ConversationState,
   type ConversationStreamMessage,
   type ConversationWatch,
-  checkQuestionAnswer,
   isActiveRunStatus,
   type JobWatchStatus,
   type Message,
   type Plan,
-  type QuestionPart,
+  type QuestionAnswerCreate,
 } from "@studio/contract";
 import { describeError, explainError } from "../lib/api.ts";
 import type { AgentChoice } from "../lib/models.ts";
@@ -530,33 +529,27 @@ export class ConversationController {
     }
   }
 
-  async answer(
+  /**
+   * Every answer and skip of a question card at once (`/answers`: all or nothing, one resume).
+   * Returns the problem to show on the card, or null when it went through.
+   */
+  async answerAll(
     message: Message,
-    question: QuestionPart,
-    optionIds: string[],
-    text: string | null,
-  ): Promise<void> {
-    const problem = checkQuestionAnswer(question, { optionIds, text });
-    if (problem) {
-      this.error = problem;
-      this.errorDetail = null;
-      this.emit();
-      return;
-    }
-    const key = message.id + question.questionId;
-    this.busyQuestions.add(key);
+    batch: { answers: QuestionAnswerCreate[]; skipped: string[] },
+  ): Promise<string | null> {
+    const keys = [...batch.answers.map((a) => a.questionId), ...batch.skipped].map(
+      (id) => message.id + id,
+    );
+    if (keys.length === 0) return "Cevaplanacak soru yok.";
+    for (const key of keys) this.busyQuestions.add(key);
     this.emit();
     try {
-      await this.client.conversations.messages.answer(this.id, message.id, {
-        questionId: question.questionId,
-        optionIds,
-        ...(text?.trim() ? { text: text.trim() } : {}),
-      });
-      this.setError(null);
+      await this.client.conversations.messages.answers(this.id, message.id, batch);
+      return null;
     } catch (error) {
-      this.setError(error);
+      return explainError(error).message;
     } finally {
-      this.busyQuestions.delete(key);
+      for (const key of keys) this.busyQuestions.delete(key);
       this.emit();
     }
   }

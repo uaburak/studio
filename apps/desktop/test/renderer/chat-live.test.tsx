@@ -169,7 +169,7 @@ describe("A2: Onayla ve üret when the generation cannot start", () => {
       generatePlan: vi.fn(),
       rejectPlan: vi.fn(),
       decideConsent: vi.fn(),
-      answer: vi.fn(),
+      answerAll: vi.fn(),
     };
     render(<PlanProposalCard plan={started} busy={false} controller={stub} onEdit={() => {}} />);
     expect(screen.getByText(/Postlar üretime alındı/)).toBeInTheDocument();
@@ -181,7 +181,7 @@ describe("A2: Onayla ve üret when the generation cannot start", () => {
     generatePlan: vi.fn(async () => undefined),
     rejectPlan: vi.fn(async () => undefined),
     decideConsent: vi.fn(async () => undefined),
-    answer: vi.fn(async () => undefined),
+    answerAll: vi.fn(async () => null),
   });
   const handMade = (p: Plan, generate = false): Plan => ({
     ...p,
@@ -487,26 +487,28 @@ describe("question card (A10)", () => {
     answer: null,
   };
   it("Enter answers once, never while the answer is on its way", async () => {
-    const answer = vi.fn(async () => undefined);
-    const actions = {
-      acceptAndGenerate: vi.fn(),
-      acceptPlan: vi.fn(),
-      generatePlan: vi.fn(),
-      rejectPlan: vi.fn(),
-      decideConsent: vi.fn(),
-      answer,
-    };
+    const answerAll = vi.fn(async () => null);
+    const actions = { answerAll };
     const m = message("a1", "assistant", [question as never]);
     const view = render(
-      <QuestionCard message={m} question={question as never} busy={true} controller={actions} />,
+      <QuestionCard message={m} questions={[question as never]} busy={true} controller={actions} />,
     );
-    await userEvent.type(screen.getByPlaceholderText("Yanıtın"), "Salı{Enter}{Enter}");
-    expect(answer).not.toHaveBeenCalled();
+    await userEvent.type(screen.getByPlaceholderText("Kendi cevabını yaz"), "Salı{Enter}{Enter}");
+    expect(answerAll).not.toHaveBeenCalled();
     view.rerender(
-      <QuestionCard message={m} question={question as never} busy={false} controller={actions} />,
+      <QuestionCard
+        message={m}
+        questions={[question as never]}
+        busy={false}
+        controller={actions}
+      />,
     );
-    await userEvent.type(screen.getByPlaceholderText("Yanıtın"), "{Enter}");
-    expect(answer).toHaveBeenCalledTimes(1);
+    await userEvent.type(screen.getByPlaceholderText("Kendi cevabını yaz"), "Salı{Enter}");
+    expect(answerAll).toHaveBeenCalledTimes(1);
+    expect(answerAll).toHaveBeenCalledWith(m, {
+      answers: [{ questionId: "q1", optionIds: [], text: "Salı" }],
+      skipped: [],
+    });
   });
 });
 

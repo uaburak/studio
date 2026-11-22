@@ -24,6 +24,8 @@ import {
   PlanItemInput,
   PlanProposalPut,
   parseContentGenerateJob,
+  QuestionAnswersCreate,
+  QuestionPart,
   QuestionPartInput,
   RunUsage,
   TurnOps,
@@ -164,6 +166,89 @@ describe("chat schemas", () => {
     const text = { mode: "text" as const, allowText: false, options: [] };
     expect(checkQuestionAnswer(text, { optionIds: [], text: "12" })).toBeNull();
     expect(checkQuestionAnswer(text, { optionIds: [], text: " " })).toMatch(/required/);
+  });
+
+  it("takes the card fields (header, recommended, preview) and old parts without them", () => {
+    const q = QuestionPartInput.parse({
+      type: "question",
+      questionId: "q1",
+      header: "Motor",
+      prompt: "Hangi motor?",
+      mode: "single",
+      allowText: true,
+      options: [
+        { id: "wecra", label: "Wecra", description: "Tuvalde", recommended: true, preview: "[ ]" },
+        { id: "html", label: "HTML" },
+      ],
+    });
+    expect(q.header).toBe("Motor");
+    expect(q.options[0]).toMatchObject({ recommended: true, preview: "[ ]" });
+    expect(q.options[1]?.recommended).toBeUndefined();
+    expect(QuestionPartInput.safeParse({ ...q, header: "x".repeat(13) }).success).toBe(false);
+    expect(
+      QuestionPartInput.safeParse({
+        ...q,
+        options: [
+          { id: "a", label: "A", preview: "x".repeat(2_001) },
+          { id: "b", label: "B" },
+        ],
+      }).success,
+    ).toBe(false);
+    // A stored part from before the card fields still parses.
+    const old = QuestionPart.parse({
+      type: "question",
+      questionId: "q0",
+      prompt: "?",
+      mode: "single",
+      options: [
+        { id: "a", label: "A", description: null },
+        { id: "b", label: "B", description: null },
+      ],
+      allowText: false,
+      answer: { optionIds: ["a"], text: null, answeredAt: T },
+    });
+    expect(old.header).toBeUndefined();
+    expect(old.answer?.skipped).toBeUndefined();
+  });
+
+  it("checks batch answers and skips", () => {
+    expect(
+      QuestionAnswersCreate.safeParse({
+        answers: [{ questionId: "q1", optionIds: ["a"] }],
+        skipped: ["q2"],
+      }).success,
+    ).toBe(true);
+    expect(QuestionAnswersCreate.safeParse({ answers: [], skipped: [] }).success).toBe(false);
+    expect(
+      QuestionAnswersCreate.safeParse({
+        answers: [{ questionId: "q1", optionIds: ["a"] }],
+        skipped: ["q1"],
+      }).success,
+    ).toBe(false);
+    expect(
+      QuestionAnswersCreate.safeParse({
+        answers: [
+          { questionId: "q1", optionIds: ["a"] },
+          { questionId: "q1", optionIds: ["b"] },
+        ],
+      }).success,
+    ).toBe(false);
+    const single = {
+      mode: "single" as const,
+      allowText: false,
+      options: [
+        { id: "a", label: "A", description: null },
+        { id: "b", label: "B", description: null },
+      ],
+    };
+    expect(checkQuestionAnswer(single, { optionIds: [], skipped: true })).toBeNull();
+    expect(checkQuestionAnswer(single, { optionIds: ["a"], skipped: true })).toMatch(/skipped/);
+    expect(
+      checkQuestionAnswer(
+        { mode: "text", allowText: false, options: [] },
+        { optionIds: [], text: null, skipped: true },
+      ),
+    ).toBeNull();
   });
 
   it("bounds turn ops", () => {

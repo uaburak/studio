@@ -323,8 +323,15 @@ final class IOSConversationModel {
     var expandedSteps: Set<String> = []
     var busyQuestions: Set<String> = []
     var busyConsents: Set<String> = []
-    /// Options picked on a multiple-choice question before sending (message id + question id).
-    var questionSelections: [String: Set<String>] = [:]
+    /// Question cards being answered (key: `questionCardKey`): the page and each question's draft.
+    var questionCards: [String: QuestionCardState] = [:]
+    /// The card's problem shown inline (a missing pick, or the Mac's refusal).
+    var questionErrors: [String: String] = [:]
+    /// "Diğer" text while typing (message id + question id): kept out of observation so typing
+    /// does not rebuild the cell (and drop the keyboard).
+    @ObservationIgnored var questionTexts: [String: String] = [:]
+    /// The "Diğer" field that should take the keyboard once its row appears.
+    @ObservationIgnored var focusQuestionText: String?
     var selection: AgentSelection {
         didSet { if selection != oldValue { app.saveSelection(selection, for: id) } }
     }
@@ -494,33 +501,101 @@ final class IOSConversationModel {
         }
     }
 
-    func toggleOption(message: Message, question: QuestionPart, optionId: String) {
-        let key = message.id + question.questionId
-        var picked = questionSelections[key] ?? []
-        if picked.contains(optionId) { picked.remove(optionId) } else { picked.insert(optionId) }
-        questionSelections[key] = picked
+    // MARK: Question cards
+
+    struct QuestionCardState: Hashable {
+        var page = 0
+        var drafts: [String: QuestionDraft] = [:]
     }
 
-    func answer(message: Message, question: QuestionPart, optionIds: [String], text: String?) async {
-        guard let id else { return }
-        let key = message.id + question.questionId
-        let cleanText = text?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalText = cleanText?.isEmpty == false ? cleanText : nil
-        if let problem = question.check(optionIds: optionIds, text: finalText) {
-            error = problem
+    func questionCardKey(_ message: Message, _ questions: [QuestionPart]) -> String {
+        message.id + "|" + (questions.first?.questionId ?? "")
+    }
+
+    func questionDraft(_ message: Message, _ questions: [QuestionPart], _ question: QuestionPart) -> QuestionDraft {
+        var draft = questionCards[questionCardKey(message, questions)]?.drafts[question.questionId] ?? QuestionDraft()
+        draft.text = questionTexts[message.id + question.questionId] ?? draft.text
+        return draft
+    }
+
+    func chooseQuestionRow(_ message: Message, _ questions: [QuestionPart], _ question: QuestionPart, rowId: String) {
+        let key = questionCardKey(message, questions)
+        var card = questionCards[key] ?? QuestionCardState()
+        let before = card.drafts[question.questionId] ?? QuestionDraft()
+        let next = QuestionCard.choose(question, before, rowId: rowId)
+        if next.other && !before.other { focusQuestionText = message.id + question.questionId }
+        card.drafts[question.questionId] = next
+        questionCards[key] = card
+        questionErrors[key] = nil
+        Haptics.selection()
+    }
+
+    func setQuestionText(_ message: Message, _ question: QuestionPart, _ text: String) {
+        questionTexts[message.id + question.questionId] = text
+    }
+
+    func showQuestion(_ message: Message, _ questions: [QuestionPart], page: Int) {
+        guard page >= 0, page < questions.count else { return }
+        let key = questionCardKey(message, questions)
+        var card = questionCards[key] ?? QuestionCardState()
+        card.page = page
+        questionCards[key] = card
+        questionErrors[key] = nil
+    }
+
+    /// İleri / Gönder (or Atla with `skip`): record this question, then show the next one or send
+    /// every answer at once.
+    func advanceQuestionCard(_ message: Message, _ questions: [QuestionPart], skip: Bool) async {
+        guard let id, !questions.isEmpty else { return }
+        let key = questionCardKey(message, questions)
+        var card = questionCards[key] ?? QuestionCardState()
+        let page = min(card.page, questions.count - 1)
+        let question = questions[page]
+        var draft = questionDraft(message, questions, question)
+        draft.skipped = skip
+        if !skip, let problem = QuestionCard.problem(question, draft) {
+            questionErrors[key] = problem
             return
         }
-        busyQuestions.insert(key)
-        defer { busyQuestions.remove(key) }
+        card.drafts[question.questionId] = draft
+        if page < questions.count - 1 {
+            card.page = page + 1
+            questionCards[key] = card
+            questionErrors[key] = nil
+            Haptics.selection()
+            return
+        }
+        // Fold the typed texts in; an earlier question left without an answer comes back.
+        for q in questions {
+            var d = card.drafts[q.questionId] ?? QuestionDraft()
+            d.text = questionTexts[message.id + q.questionId] ?? d.text
+            card.drafts[q.questionId] = d
+        }
+        if let missing = questions.firstIndex(where: { QuestionCard.problem($0, card.drafts[$0.questionId] ?? QuestionDraft()) != nil }) {
+            card.page = missing
+            questionCards[key] = card
+            questionErrors[key] = QuestionCard.problem(questions[missing], card.drafts[questions[missing].questionId] ?? QuestionDraft())
+            return
+        }
+        questionCards[key] = card
+        let body = QuestionCard.batch(questions, drafts: card.drafts)
+        let busyKeys = questions.map { message.id + $0.questionId }
+        busyQuestions.formUnion(busyKeys)
+        defer { busyQuestions.subtract(busyKeys) }
         do {
-            _ = try await app.conversationService.answer(
-                conversationId: id, messageId: message.id,
-                QuestionAnswerCreate(questionId: question.questionId, optionIds: optionIds, text: finalText))
-            questionSelections[key] = nil
+            if questions.count == 1, let only = body.answers.first {
+                // One answer: the older endpoint (a Mac not updated yet knows it too).
+                _ = try await app.conversationService.answer(conversationId: id, messageId: message.id, only)
+            } else {
+                _ = try await app.conversationService.answerAll(conversationId: id, messageId: message.id, body)
+            }
+            questionCards[key] = nil
+            questionErrors[key] = nil
+            for q in questions { questionTexts[message.id + q.questionId] = nil }
             error = nil
             Haptics.tap()
         } catch {
-            self.error = IOSAppModel.describe(error)
+            questionErrors[key] = IOSAppModel.describe(error)
         }
     }
 

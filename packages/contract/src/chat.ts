@@ -206,11 +206,21 @@ export const ContentRefPart = z
 export const QuestionMode = z.enum(["single", "multiple", "text"]).meta({ id: "QuestionMode" });
 export type QuestionMode = z.infer<typeof QuestionMode>;
 
+/** Questions one card (one `ask_user` call) holds. */
+export const MAX_QUESTIONS_PER_CARD = 4;
+/** Short chip text above a question ("Motor", "Adet"). */
+export const MAX_QUESTION_HEADER = 12;
+export const MAX_QUESTION_PREVIEW = 2_000;
+
 export const QuestionOption = z
   .object({
     id: PartKey,
     label: z.string().trim().min(1).max(200),
     description: z.string().max(1_000).nullable().default(null),
+    /** The option the agent recommends (listed first; clients add "(Önerilen)" to its label). */
+    recommended: z.boolean().optional(),
+    /** Plain / monospace mock of what the option means, shown under the selected option. */
+    preview: z.string().max(MAX_QUESTION_PREVIEW).nullable().optional(),
   })
   .meta({ id: "QuestionOption" });
 export type QuestionOption = z.output<typeof QuestionOption>;
@@ -220,6 +230,8 @@ export const QuestionAnswer = z
     optionIds: z.array(PartKey),
     text: z.string().nullable(),
     answeredAt: Timestamp,
+    /** True when the owner skipped the question ("Atla"): no options and text null. */
+    skipped: z.boolean().optional(),
   })
   .meta({ id: "QuestionAnswer" });
 export type QuestionAnswer = z.infer<typeof QuestionAnswer>;
@@ -229,6 +241,8 @@ export const QuestionPart = z
     type: z.literal("question"),
     /** Unique inside the message; the answer endpoint addresses the question by it. */
     questionId: PartKey,
+    /** Short chip text (≤12 chars) naming the question in a multi-question card. */
+    header: z.string().max(MAX_QUESTION_HEADER).optional(),
     prompt: z.string(),
     mode: QuestionMode,
     options: z.array(QuestionOption),
@@ -338,6 +352,7 @@ export const QuestionPartInput = z
   .object({
     type: z.literal("question"),
     questionId: PartKey,
+    header: z.string().trim().min(1).max(MAX_QUESTION_HEADER).optional(),
     prompt: z.string().trim().min(1).max(2_000),
     mode: QuestionMode,
     options: z.array(QuestionOption).max(12).default([]),
@@ -502,13 +517,44 @@ export const QuestionAnswerCreate = z
   .meta({ id: "QuestionAnswerCreate" });
 export type QuestionAnswerCreate = z.input<typeof QuestionAnswerCreate>;
 
+/**
+ * Several answers of one message at once (a multi-question card): applied all or nothing, and
+ * the run resumes once. `skipped` questions are recorded as answers with no options, text null
+ * and `skipped: true`.
+ */
+export const QuestionAnswersCreate = z
+  .object({
+    answers: z.array(QuestionAnswerCreate).max(MAX_PARTS_PER_MESSAGE).default([]),
+    skipped: z.array(PartKey).max(MAX_PARTS_PER_MESSAGE).default([]),
+  })
+  .refine((b) => b.answers.length + b.skipped.length > 0, {
+    message: "answer or skip at least one question",
+    path: ["answers"],
+  })
+  .refine(
+    (b) => {
+      const ids = [...b.answers.map((a) => a.questionId), ...b.skipped];
+      return new Set(ids).size === ids.length;
+    },
+    { message: "each question appears once (answered or skipped)", path: ["answers"] },
+  )
+  .meta({ id: "QuestionAnswersCreate" });
+export type QuestionAnswersCreate = z.input<typeof QuestionAnswersCreate>;
+
 /** Answer check shared by the server and clients; returns an error message or null. */
 export function checkQuestionAnswer(
   question: Pick<QuestionPart, "mode" | "options" | "allowText">,
-  answer: { optionIds: readonly string[]; text?: string | null | undefined },
+  answer: {
+    optionIds: readonly string[];
+    text?: string | null | undefined;
+    skipped?: boolean | undefined;
+  },
 ): string | null {
   const text = answer.text?.trim() ?? "";
   const ids = answer.optionIds;
+  if (answer.skipped) {
+    return ids.length > 0 || text ? "a skipped question takes no options or text" : null;
+  }
   if (new Set(ids).size !== ids.length) return "option ids must be unique";
   const known = new Set(question.options.map((o) => o.id));
   const unknown = ids.find((id) => !known.has(id));

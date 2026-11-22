@@ -1,0 +1,355 @@
+// The agent's question card (Claude Code's "needs your input" card in Studio's colours): one to
+// four questions with a pager, option rows (radio / checkbox, bold label, muted description,
+// "(Önerilen)" on the recommended one), a "Diğer" row with its own text field, an optional
+// preview under the picked option, Atla and İleri / Gönder (⌘↩). Answers go out once, together.
+import type { Message, QuestionPart } from "@studio/contract";
+import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  answerSummary,
+  batchOf,
+  chooseRow,
+  draftProblem,
+  emptyDraft,
+  isRowChosen,
+  OTHER_PLACEHOLDER,
+  openQuestions,
+  type QuestionDraft,
+  type QuestionRow,
+  RECOMMENDED_SUFFIX,
+  rowsOf,
+} from "../../lib/question-card.ts";
+import type { ConversationController } from "../../state/conversation.ts";
+import { Button, cn, Kbd, TextField } from "../ui/controls.tsx";
+import { IconCheck, IconChevronLeft, IconChevronRight } from "../ui/icons.tsx";
+
+export type QuestionActions = Pick<ConversationController, "answerAll">;
+
+export function QuestionCard({
+  message,
+  questions,
+  busy,
+  controller,
+}: {
+  message: Message;
+  questions: readonly QuestionPart[];
+  busy: boolean;
+  controller: QuestionActions;
+}) {
+  const open = useMemo(() => openQuestions(questions), [questions]);
+  if (open.length === 0) return <AnsweredCard questions={questions} />;
+  return <OpenCard message={message} questions={open} busy={busy} controller={controller} />;
+}
+
+/** Read-only summary once every question has its answer. */
+function AnsweredCard({ questions }: { questions: readonly QuestionPart[] }) {
+  return (
+    <div className="my-3.5 rounded-[12px] border border-hairline px-4 py-2.5">
+      {questions.map((q) => (
+        <div key={q.questionId} className="flex items-baseline gap-2 py-1 text-body">
+          <IconCheck size={13} className="shrink-0 translate-y-[2px] text-fg-3" />
+          <span className="min-w-0 flex-1">
+            <span className="text-fg-2">{q.header ?? q.prompt}</span>
+            <span className="text-fg-3"> · </span>
+            <span
+              className={cn("selectable", q.answer?.skipped ? "text-fg-3" : "font-medium text-fg")}
+            >
+              {answerSummary(q)}
+            </span>
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function OpenCard({
+  message,
+  questions,
+  busy,
+  controller,
+}: {
+  message: Message;
+  questions: readonly QuestionPart[];
+  busy: boolean;
+  controller: QuestionActions;
+}) {
+  const [page, setPage] = useState(0);
+  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const textRef = useRef<HTMLInputElement | null>(null);
+
+  const at = Math.min(page, questions.length - 1);
+  const question = questions[at] as QuestionPart;
+  const draft = drafts[question.questionId] ?? emptyDraft();
+  const rows = rowsOf(question);
+  const last = at === questions.length - 1;
+  const disabled = busy || sending;
+  const multi = questions.length > 1;
+
+  const update = (next: QuestionDraft) => {
+    setDrafts((all) => ({ ...all, [question.questionId]: next }));
+    setError(null);
+  };
+
+  // "Diğer" picked: its field takes the keys.
+  useEffect(() => {
+    if (draft.other) textRef.current?.focus();
+  }, [draft.other]);
+
+  const goTo = (next: number) => {
+    if (next < 0 || next >= questions.length) return;
+    setPage(next);
+    setError(null);
+  };
+
+  const submit = async (all: Record<string, QuestionDraft>) => {
+    setSending(true);
+    setError(null);
+    try {
+      const problem = await controller.answerAll(message, batchOf(questions, all));
+      if (problem) setError(problem);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  /** İleri / Gönder (or Atla with `skip`): record this question, then the next one or send. */
+  const advance = (skip: boolean) => {
+    if (disabled) return;
+    const current = { ...draft, skipped: skip };
+    if (!skip) {
+      const problem = draftProblem(question, current);
+      if (problem) {
+        setError(problem);
+        return;
+      }
+    }
+    const all = { ...drafts, [question.questionId]: current };
+    setDrafts(all);
+    if (!last) {
+      goTo(at + 1);
+      return;
+    }
+    // Earlier questions left without an answer: show the first one.
+    const missing = questions.findIndex(
+      (q) => draftProblem(q, all[q.questionId] ?? emptyDraft()) !== null,
+    );
+    if (missing >= 0) {
+      setPage(missing);
+      setError(draftProblem(questions[missing] as QuestionPart, emptyDraft()));
+      return;
+    }
+    void submit(all);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLFieldSetElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    const inField = event.target instanceof HTMLInputElement;
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || inField)) {
+      event.preventDefault();
+      advance(false);
+      return;
+    }
+    if (inField) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const focused = rowRefs.current.indexOf(document.activeElement as HTMLButtonElement);
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const next =
+        focused < 0
+          ? step > 0
+            ? 0
+            : rows.length - 1
+          : Math.max(0, Math.min(rows.length - 1, focused + step));
+      rowRefs.current[next]?.focus();
+      return;
+    }
+    if (multi && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      goTo(at + (event.key === "ArrowRight" ? 1 : -1));
+    }
+  };
+
+  return (
+    <div className="my-3.5">
+      <div className="mb-1.5 flex">
+        <span className="inline-flex h-[18px] items-center gap-1.5 rounded-full bg-accent-subtle px-2 text-caption font-medium text-accent-text">
+          <span className="size-1.5 rounded-full bg-accent" />
+          Cevabın bekleniyor
+        </span>
+      </div>
+      {/* Keyboard shortcuts of the whole card (rows, pager, ⌘↩). */}
+      <fieldset
+        aria-label="Ajanın sorusu"
+        onKeyDown={onKeyDown}
+        className="m-0 min-w-0 rounded-[12px] border border-accent/40 bg-accent-subtle/40 p-0"
+      >
+        <div className="flex items-start gap-3 px-4 pt-3 pb-2">
+          <div className="min-w-0 flex-1">
+            {question.header && (
+              <div className="text-caption font-medium text-accent-text">{question.header}</div>
+            )}
+            <div className="selectable text-heading font-semibold text-fg">{question.prompt}</div>
+          </div>
+          {multi && (
+            <div className="flex shrink-0 items-center gap-0.5 text-footnote text-fg-2">
+              <button
+                type="button"
+                aria-label="Önceki soru"
+                disabled={at === 0}
+                onClick={() => goTo(at - 1)}
+                className="no-drag inline-flex size-6 items-center justify-center rounded-full hover:bg-control disabled:opacity-30"
+              >
+                <IconChevronLeft size={14} />
+              </button>
+              <span className="min-w-[34px] text-center tabular-nums" aria-live="polite">
+                {at + 1} / {questions.length}
+              </span>
+              <button
+                type="button"
+                aria-label="Sonraki soru"
+                disabled={last}
+                onClick={() => goTo(at + 1)}
+                className="no-drag inline-flex size-6 items-center justify-center rounded-full hover:bg-control disabled:opacity-30"
+              >
+                <IconChevronRight size={14} />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {rows.length > 0 && (
+          // biome-ignore lint/a11y/useAriaPropsSupportedByRole: role is radiogroup or group, both take a label
+          <div
+            role={question.mode === "single" ? "radiogroup" : "group"}
+            aria-label={question.prompt}
+            className="border-t border-hairline"
+          >
+            {rows.map((row, i) => (
+              <OptionRow
+                key={row.id}
+                ref={(el) => {
+                  rowRefs.current[i] = el;
+                }}
+                row={row}
+                multiple={question.mode === "multiple"}
+                chosen={isRowChosen(draft, row)}
+                disabled={disabled}
+                onChoose={() => update(chooseRow(question, draft, row))}
+              >
+                {row.other && draft.other && (
+                  <TextField
+                    ref={textRef}
+                    className="mt-2"
+                    placeholder={OTHER_PLACEHOLDER}
+                    value={draft.text}
+                    disabled={disabled}
+                    onChange={(e) => update({ ...draft, text: e.target.value })}
+                  />
+                )}
+              </OptionRow>
+            ))}
+          </div>
+        )}
+        {question.mode === "text" && (
+          <div className="border-t border-hairline px-4 py-2.5">
+            <TextField
+              ref={textRef}
+              placeholder={OTHER_PLACEHOLDER}
+              value={draft.text}
+              disabled={disabled}
+              onChange={(e) => update({ ...draft, text: e.target.value })}
+            />
+          </div>
+        )}
+
+        <div className="flex items-center gap-2 border-t border-hairline px-4 py-2.5">
+          {error ? (
+            <span className="min-w-0 flex-1 text-footnote text-danger" role="alert">
+              {error}
+            </span>
+          ) : (
+            <span className="flex-1" />
+          )}
+          <Button variant="secondary" disabled={disabled} onClick={() => advance(true)}>
+            Atla
+          </Button>
+          <Button variant="primary" disabled={disabled} onClick={() => advance(false)}>
+            {sending ? "Gönderiliyor…" : last ? "Gönder" : "İleri"}
+            <Kbd>
+              <span className="text-on-accent/70">⌘↩</span>
+            </Kbd>
+          </Button>
+        </div>
+      </fieldset>
+    </div>
+  );
+}
+
+function OptionRow({
+  ref,
+  row,
+  multiple,
+  chosen,
+  disabled,
+  onChoose,
+  children,
+}: {
+  ref: (el: HTMLButtonElement | null) => void;
+  row: QuestionRow;
+  multiple: boolean;
+  chosen: boolean;
+  disabled: boolean;
+  onChoose(): void;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="border-b border-hairline px-4 py-2 last:border-b-0">
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: role is checkbox or radio, both take aria-checked */}
+      <button
+        ref={ref}
+        type="button"
+        role={multiple ? "checkbox" : "radio"}
+        aria-checked={chosen}
+        disabled={disabled}
+        onClick={onChoose}
+        className="no-drag flex w-full items-start gap-2.5 rounded-[8px] text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60"
+      >
+        <span
+          aria-hidden
+          className={cn(
+            "mt-[3px] inline-flex size-4 shrink-0 items-center justify-center transition-colors duration-150",
+            multiple ? "rounded-[4px]" : "rounded-full",
+            chosen
+              ? "bg-accent text-on-accent"
+              : "bg-field shadow-[inset_0_0_0_1px_var(--border-default)]",
+          )}
+        >
+          {chosen &&
+            (multiple ? (
+              <IconCheck size={12} strokeWidth={2.5} />
+            ) : (
+              <span className="size-1.5 rounded-full bg-on-accent" />
+            ))}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-body font-semibold text-fg">
+            {row.label}
+            {row.recommended && <span className="font-normal text-fg-2">{RECOMMENDED_SUFFIX}</span>}
+          </span>
+          {row.description && (
+            <span className="block text-footnote text-fg-2">{row.description}</span>
+          )}
+        </span>
+      </button>
+      {chosen && row.preview && (
+        <pre className="selectable mt-2 ml-[26px] overflow-x-auto rounded-[8px] bg-control px-3 py-2 font-mono text-mono whitespace-pre text-fg">
+          {row.preview}
+        </pre>
+      )}
+      {children && <div className="ml-[26px]">{children}</div>}
+    </div>
+  );
+}

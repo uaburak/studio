@@ -19,6 +19,7 @@ import {
   MessageListQuery,
   QuestionAnswerCreate,
   QuestionAnswerResult,
+  QuestionAnswersCreate,
   UserMessageCreate,
   UserMessageResult,
 } from "@studio/contract";
@@ -284,7 +285,8 @@ conversationRoutes
       summary: "Answer a question part of an assistant message",
       description:
         "Records the answer on the question part (final; repeating the same answer is a no-op, a " +
-        "different one is 409). When no run is active, the answer starts a new agent run.",
+        "different one is 409). When no run is active and no question of the message is left " +
+        "open, the answer starts a new agent run.",
       request: { params: MessageParams, body: jsonBody(QuestionAnswerCreate) },
       responses: {
         200: json(QuestionAnswerResult, "Answered."),
@@ -297,6 +299,37 @@ conversationRoutes
       const { id, messageId } = c.req.valid("param");
       const result = await runChat(c.env, {
         kind: "answerQuestion",
+        conversationId: id,
+        messageId,
+        input: c.req.valid("json"),
+      });
+      return c.json(QuestionAnswerResult.parse(result), 200);
+    },
+  )
+  .openapi(
+    createRoute({
+      method: "post",
+      path: "/api/conversations/{id}/messages/{messageId}/answers",
+      tags,
+      summary: "Answer / skip several question parts of an assistant message at once",
+      description:
+        "A multi-question card sends every answer here once. All answers are checked first and " +
+        "written together (all or nothing). `skipped` question ids are recorded as answers with " +
+        "no options, text null and `skipped: true`. Repeating an answer already recorded is a " +
+        "no-op, a different one is 409. The asking run reads the answers itself; when no run is " +
+        "active and every question of the message has its answer, one new agent run starts.",
+      request: { params: MessageParams, body: jsonBody(QuestionAnswersCreate) },
+      responses: {
+        200: json(QuestionAnswerResult, "Answered."),
+        400: errors[400],
+        404: errors[404],
+        409: errors[409],
+      },
+    }),
+    async (c) => {
+      const { id, messageId } = c.req.valid("param");
+      const result = await runChat(c.env, {
+        kind: "answerQuestions",
         conversationId: id,
         messageId,
         input: c.req.valid("json"),
