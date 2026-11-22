@@ -227,3 +227,56 @@ export const PortalCommentAck = z
   .strict()
   .meta({ id: "PortalCommentAck" });
 export type PortalCommentAck = z.infer<typeof PortalCommentAck>;
+
+// --- customer chat (Faz 5) ---------------------------------------------------------------------
+
+/** `PUT /v1/portal/chat/config`: the Gemini key and model the Mac uses (sealed in the cloud). */
+export const PortalChatConfigSync = z
+  .object({
+    /** null removes the key (the chat then answers with the contact card only). */
+    geminiApiKey: z.string().trim().min(10).max(256).nullable(),
+    /** A current Gemini Flash model id, from the Mac's resolved model table. */
+    model: z
+      .string()
+      .trim()
+      .regex(/^gemini-[a-z0-9.-]{1,60}$/, "expected a Gemini model id")
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: "PortalChatConfigSync" });
+export type PortalChatConfigSync = z.infer<typeof PortalChatConfigSync>;
+
+/** `GET /v1/portal/chat/config`: never the key, only whether there is one and its fingerprint. */
+export const PortalChatConfigState = z
+  .object({
+    hasKey: z.boolean(),
+    /** First 16 hex of the key's SHA-256: the Mac re-sends only when its key changed. */
+    fingerprint: z.string().nullable(),
+    model: z.string().nullable(),
+    updatedAt: Timestamp.nullable(),
+  })
+  .meta({ id: "PortalChatConfigState" });
+export type PortalChatConfigState = z.infer<typeof PortalChatConfigState>;
+
+/** One answered chat turn's usage (the Mac records it as "müşteri sohbeti" spend). */
+export const PortalChatUsage = z
+  .object({
+    id: EntityId,
+    brandId: EntityId,
+    model: z.string(),
+    inputTokens: z.number().int().min(0),
+    outputTokens: z.number().int().min(0),
+    occurredAt: Timestamp,
+  })
+  .meta({ id: "PortalChatUsage" });
+export type PortalChatUsage = z.infer<typeof PortalChatUsage>;
+
+/** `GET /v1/portal/chat/usage?after=`: oldest first; keep `cursor` for the next call. */
+export const PortalChatUsagePage = z
+  .object({
+    items: z.array(PortalChatUsage),
+    nextCursor: z.string().nullable(),
+    cursor: z.string().nullable(),
+  })
+  .meta({ id: "PortalChatUsagePage" });
+export type PortalChatUsagePage = z.infer<typeof PortalChatUsagePage>;

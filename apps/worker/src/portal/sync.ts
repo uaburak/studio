@@ -23,6 +23,7 @@ import {
   PORTAL_MEDIA_MAX_SIDE,
   type PortalBrandContentIndex,
   type PortalBrandIndex,
+  type PortalChatUsagePage,
   type PortalCommentPage,
   type PortalMedia,
   type PortalSyncResult,
@@ -31,13 +32,18 @@ import {
 import sharp from "sharp";
 import type { AgentSettings } from "../agent.ts";
 import type { StudioApi } from "../api.ts";
+import { getGeminiApiKey } from "../gemini/json-call.ts";
+import { geminiCostUsd, PRICING_CHECKED_AT } from "../gemini/pricing.ts";
 import type { Logger } from "../log.ts";
 import { type CloudPublisherConfig, resolveCloudPublisherConfig } from "../publish/cloud-state.ts";
 import { isPortalVisible, portalHash, projectPlan, projectPost } from "./project.ts";
 
 export interface PortalSyncDeps {
   api: StudioApi;
-  settings: Pick<AgentSettings, "parentEnv" | "cloudPublisherUrl" | "cloudPublisherToken">;
+  settings: Pick<
+    AgentSettings,
+    "parentEnv" | "cloudPublisherUrl" | "cloudPublisherToken" | "geminiApiKey" | "vault"
+  > & { geminiModels?: AgentSettings["geminiModels"] };
   logger: Logger;
   publisherFetch?: typeof fetch;
   /** Where the comment cursor is kept between restarts (the worker state folder). */
@@ -53,6 +59,8 @@ export interface PortalRoundReport {
   uploaded: number;
   /** Customer comments pulled from the cloud / replies and statuses sent back (Faz 4). */
   comments: { pulled: number; sent: number };
+  /** Chat config sent / usage records stored (Faz 5). */
+  chat: { configSent: boolean; usage: number };
   errors: string[];
 }
 
@@ -197,6 +205,7 @@ export class PortalSync {
       deleted: 0,
       uploaded: 0,
       comments: { pulled: 0, sent: 0 },
+      chat: { configSent: false, usage: 0 },
       errors: [],
     };
     const signal = this.controller?.signal;
@@ -248,7 +257,117 @@ export class PortalSync {
       report.errors.push(`comments: ${(err as Error).message}`);
       this.deps.logger.warn(`portal comments: ${(err as Error).message}`);
     }
+    try {
+      await this.syncChat(cloud, report);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      report.errors.push(`chat: ${(err as Error).message}`);
+      this.deps.logger.warn(`portal chat: ${(err as Error).message}`);
+    }
     return report;
+  }
+
+  // --- customer chat (Faz 5) ---------------------------------------------------------------
+
+  private chatState: { pushed?: string; usageCursor?: string | null } | undefined;
+
+  private get chatFile() {
+    return this.deps.stateDir ? path.join(this.deps.stateDir, "portal-chat.json") : null;
+  }
+
+  private async loadChatState() {
+    if (this.chatState) return this.chatState;
+    this.chatState = {};
+    const file = this.chatFile;
+    if (file) {
+      try {
+        const saved = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+        if (typeof saved.pushed === "string") this.chatState.pushed = saved.pushed;
+        if (typeof saved.usageCursor === "string") this.chatState.usageCursor = saved.usageCursor;
+      } catch {
+        // Nothing saved yet.
+      }
+    }
+    return this.chatState;
+  }
+
+  private async saveChatState() {
+    const file = this.chatFile;
+    if (!file || !this.chatState) return;
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify(this.chatState));
+  }
+
+  /**
+   * The customer chat answers with the Gemini key and Flash model set on this Mac (Ayarlar →
+   * Yapay zekâ). They are sent only when they changed since the last send (the cloud seals the
+   * key; it never comes back), so a model an admin picked on the web is not overwritten every
+   * round. Answered turns' tokens come back as "müşteri sohbeti" spend.
+   */
+  private async syncChat(cloud: PortalCloud, report: PortalRoundReport) {
+    const state = await this.loadChatState();
+    const key = getGeminiApiKey(this.deps.settings);
+    const model = this.deps.settings.geminiModels?.["gemini-flash"] ?? null;
+    const fingerprint = key ? createHash("sha256").update(key).digest("hex").slice(0, 16) : null;
+    const local = `${fingerprint ?? "-"}:${model ?? "-"}`;
+    // Never push "no key" before this Mac ever sent one: an admin may have set it on the web.
+    if (local !== state.pushed && (key || state.pushed !== undefined)) {
+      try {
+        await cloud.request("PUT", "/chat/config", { geminiApiKey: key ?? null, model });
+        state.pushed = local;
+        await this.saveChatState();
+        report.chat.configSent = true;
+      } catch (err) {
+        if (err instanceof CloudError && err.status === 404) return; // cloud predates Faz 5
+        throw err;
+      }
+    }
+
+    let cursor = state.usageCursor ?? null;
+    for (let page = 0; page < 20; page++) {
+      let res: PortalChatUsagePage;
+      try {
+        res = await cloud.request(
+          "GET",
+          `/chat/usage${cursor ? `?after=${encodeURIComponent(cursor)}` : ""}`,
+        );
+      } catch (err) {
+        if (err instanceof CloudError && err.status === 404) return;
+        throw err;
+      }
+      for (let i = 0; i < res.items.length; i += 100) {
+        const records = res.items.slice(i, i + 100).map((u) => {
+          const at = new Date(u.occurredAt);
+          return {
+            provider: "gemini" as const,
+            model: u.model.slice(0, 128) || "gemini",
+            kind: "customer-chat",
+            inputTokens: u.inputTokens,
+            outputTokens: u.outputTokens,
+            costUsd: geminiCostUsd(
+              {
+                model: u.model,
+                promptTokens: u.inputTokens,
+                cachedTokens: 0,
+                candidatesTokens: u.outputTokens,
+                thoughtsTokens: 0,
+              },
+              at,
+            ),
+            pricingVersion: PRICING_CHECKED_AT,
+            occurredAt: u.occurredAt,
+          };
+        });
+        await this.deps.api.client.workerAi.reportUsage({ records });
+        report.chat.usage += records.length;
+      }
+      if (res.cursor && res.cursor !== cursor) {
+        state.usageCursor = res.cursor;
+        await this.saveChatState();
+      }
+      cursor = res.cursor;
+      if (!res.nextCursor) break;
+    }
   }
 
   // --- customer comments (Faz 4) -----------------------------------------------------------
