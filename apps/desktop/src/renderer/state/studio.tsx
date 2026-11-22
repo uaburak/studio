@@ -119,9 +119,21 @@ export function useConversationCache(): ConversationCache | null {
   return useContext(LiveContext)?.conversations ?? null;
 }
 
+/**
+ * A conversation that lives only on this page (the chat demo, features/chat-demo): views under
+ * it get this controller for its id instead of one from the app's cache (no stream, no API).
+ */
+const LocalConversationContext = createContext<ConversationController | null>(null);
+export const LocalConversationProvider = LocalConversationContext.Provider;
+
 export function useConversationController(id: string): ConversationController {
-  const { conversations } = useLive();
-  return useMemo(() => conversations.get(id), [conversations, id]);
+  const local = useContext(LocalConversationContext);
+  const live = useContext(LiveContext);
+  return useMemo(() => {
+    if (local && local.id === id) return local;
+    if (!live) throw new Error("LiveContext missing");
+    return live.conversations.get(id);
+  }, [local, live, id]);
 }
 
 export function useConversation(

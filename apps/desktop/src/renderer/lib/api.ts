@@ -33,9 +33,27 @@ export function useApi(): ApiClient {
   return client;
 }
 
+/** Pictures that exist only on this page (the chat demo's generated tiles): id → URL. */
+const localAssetUrls = new Map<string, string>();
+
+/** Serve these assets from the given URLs (data: URLs) instead of the API; returns the undo. */
+export function registerLocalAssetUrls(entries: Readonly<Record<string, string>>): () => void {
+  for (const [id, url] of Object.entries(entries)) localAssetUrls.set(id, url);
+  return () => {
+    for (const [id, url] of Object.entries(entries)) {
+      if (localAssetUrls.get(id) === url) localAssetUrls.delete(id);
+    }
+  };
+}
+
+/** The page-local URL of an asset, when it has one (see registerLocalAssetUrls). */
+export function localAssetUrl(assetId: string): string | undefined {
+  return localAssetUrls.get(assetId);
+}
+
 /** `<img src>` of an asset's bytes (same origin). */
 export function assetUrl(assetId: string): string {
-  return `/api/assets/${encodeURIComponent(assetId)}/content`;
+  return localAssetUrls.get(assetId) ?? `/api/assets/${encodeURIComponent(assetId)}/content`;
 }
 
 export function imageUrl(image: { assetId: string; url?: string | undefined }): string {

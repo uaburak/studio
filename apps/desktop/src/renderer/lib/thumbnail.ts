@@ -2,7 +2,7 @@
 // on the Mac (WebP, cached next to the original) and falls back to the original bytes when a file
 // cannot be resized. Grids ask for their tile's CSS width × the screen's pixel ratio.
 import { assetThumbnailPath, THUMBNAILABLE_MIME_TYPES } from "@studio/contract";
-import { assetUrl } from "./api.ts";
+import { assetUrl, localAssetUrl } from "./api.ts";
 
 /** The device pixel ratio, 2 on Retina; 1 where there is no window (tests). */
 function pixelRatio(): number {
@@ -12,6 +12,8 @@ function pixelRatio(): number {
 
 /** `<img src>` of `assetId` for a tile `cssWidth` px wide. */
 export function thumbUrl(assetId: string, cssWidth: number): string {
+  const local = localAssetUrl(assetId);
+  if (local) return local;
   return assetThumbnailPath(assetId, Math.round(cssWidth * pixelRatio()));
 }
 
