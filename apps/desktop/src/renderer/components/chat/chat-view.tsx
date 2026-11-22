@@ -2,6 +2,8 @@
 // composer floating over it, the status line, "jump to latest".
 import type { Conversation, ConversationAlias, WorkerPresence } from "@studio/contract";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { DemoChat } from "../../features/chat-demo/demo-chat.tsx";
+import { isDemoCommand } from "../../features/chat-demo/script.ts";
 import { openEntityMention, useMentionCandidates } from "../../features/mentions/mentions-data.ts";
 import { ScrollFollower, type ScrollMetrics, showJumpToLatest } from "../../lib/scroll-follow.ts";
 import { buildTranscript, type TranscriptItem } from "../../lib/transcript.ts";
@@ -102,6 +104,8 @@ export function ChatView({ id }: { id: string }) {
   const focusSignal = useAppStore((s) => s.focusComposer);
   const composer = useRef<ComposerHandle | null>(null);
   const [placeholder, setPlaceholder] = useState("Bir şey sor…");
+  /** "/demo": the local test conversation replaces this chat until closed (features/chat-demo). */
+  const [demo, setDemo] = useState(false);
   const follow = useFollowBottom();
   const older = useOlderMessages(controller, conversation, follow.scroller);
   const presence: WorkerPresence | null = state?.presence ?? jobs.presence;
@@ -164,6 +168,7 @@ export function ChatView({ id }: { id: string }) {
   };
 
   const working = conversation.isReplyActive;
+  if (demo) return <DemoChat onExit={() => setDemo(false)} />;
   return (
     <div className="relative min-h-0 flex-1">
       <div
@@ -236,6 +241,11 @@ export function ChatView({ id }: { id: string }) {
                 aliases={aliases}
                 entities={entities}
                 onSend={async (message, { now }) => {
+                  // "/demo" or "/test" in any chat: the local test conversation (nothing is sent).
+                  if (message.attachments.length === 0 && isDemoCommand(message.text)) {
+                    setDemo(true);
+                    return true;
+                  }
                   follow.resume();
                   setPlaceholder("Bir şey sor…");
                   const ok = await controller.send(message);
