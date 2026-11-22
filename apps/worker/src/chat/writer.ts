@@ -162,6 +162,27 @@ export class TurnWriter {
     return at;
   }
 
+  /** Append several parts in one write (they appear together, e.g. a multi-question card). */
+  async appendParts(parts: MessagePartInput[]): Promise<number[]> {
+    await this.flush();
+    const at: number[] = [];
+    await this.enqueue(async () => {
+      for (const _ of parts) at.push(this.nextPartIndex++);
+      this.activeTextIndex = null;
+      this.textSeq = 0;
+      const ops: TurnOp[] = parts.map((part, i) => ({
+        op: "part.set",
+        index: at[i] as number,
+        part,
+      }));
+      for (let i = 0; i < ops.length; i += MAX_TURN_OPS) {
+        await this.send(ops.slice(i, i + MAX_TURN_OPS));
+      }
+    });
+    if (this.failure) throw this.failure;
+    return at;
+  }
+
   async putPlan(input: PlanProposalPut): Promise<PlanProposalResult> {
     await this.flush();
     let result: PlanProposalResult | undefined;

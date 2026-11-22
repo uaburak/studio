@@ -87,24 +87,38 @@ public struct QuestionOption: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var label: String
     public var description: String?
+    /// The option the agent recommends (listed first; the card adds "(Önerilen)" to its label).
+    /// Optional on the wire: older parts do not carry it.
+    public var recommended: Bool?
+    /// Plain / monospace mock of what the option means, shown under the selected option.
+    public var preview: String?
 
-    public init(id: String, label: String, description: String? = nil) {
+    public init(id: String, label: String, description: String? = nil, recommended: Bool? = nil, preview: String? = nil) {
         self.id = id
         self.label = label
         self.description = description
+        self.recommended = recommended
+        self.preview = preview
     }
+
+    public var isRecommended: Bool { recommended == true }
 }
 
 public struct QuestionAnswer: Codable, Sendable, Hashable {
     public var optionIds: [String]
     public var text: String?
     public var answeredAt: Date
+    /// True when the owner skipped the question ("Atla"). Optional on the wire.
+    public var skipped: Bool?
 
-    public init(optionIds: [String], text: String? = nil, answeredAt: Date) {
+    public init(optionIds: [String], text: String? = nil, answeredAt: Date, skipped: Bool? = nil) {
         self.optionIds = optionIds
         self.text = text
         self.answeredAt = answeredAt
+        self.skipped = skipped
     }
+
+    public var isSkipped: Bool { skipped == true }
 }
 
 public enum ProgressState: String, OpenEnum {
@@ -152,6 +166,8 @@ public struct ContentRefPart: Codable, Sendable, Hashable {
 public struct QuestionPart: Codable, Sendable, Hashable {
     /// Unique inside the message; the answer endpoint addresses the question by it.
     public var questionId: String
+    /// Short chip text (at most 12 characters) naming the question in a multi-question card.
+    public var header: String?
     public var prompt: String
     public var mode: QuestionMode
     public var options: [QuestionOption]
@@ -160,8 +176,9 @@ public struct QuestionPart: Codable, Sendable, Hashable {
     /// Nil until the user answers; an answer is final.
     public var answer: QuestionAnswer?
 
-    public init(questionId: String, prompt: String, mode: QuestionMode, options: [QuestionOption], allowText: Bool = false, answer: QuestionAnswer? = nil) {
+    public init(questionId: String, header: String? = nil, prompt: String, mode: QuestionMode, options: [QuestionOption], allowText: Bool = false, answer: QuestionAnswer? = nil) {
         self.questionId = questionId
+        self.header = header
         self.prompt = prompt
         self.mode = mode
         self.options = options
@@ -170,8 +187,11 @@ public struct QuestionPart: Codable, Sendable, Hashable {
     }
 
     /// `checkQuestionAnswer` in chat.ts: nil when the answer is acceptable, else the reason.
-    public func check(optionIds: [String], text: String?) -> String? {
+    public func check(optionIds: [String], text: String?, skipped: Bool = false) -> String? {
         let text = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if skipped {
+            return optionIds.isEmpty && text.isEmpty ? nil : "a skipped question takes no options or text"
+        }
         if Set(optionIds).count != optionIds.count { return "option ids must be unique" }
         let known = Set(options.map(\.id))
         if let unknown = optionIds.first(where: { !known.contains($0) }) { return "unknown option \(unknown)" }
@@ -448,6 +468,18 @@ public struct QuestionAnswerCreate: Encodable, Sendable, Equatable {
         self.questionId = questionId
         self.optionIds = optionIds
         self.text = text
+    }
+}
+
+/// `POST /api/conversations/{id}/messages/{messageId}/answers`: every answer of a multi-question
+/// card at once (all or nothing; the run resumes once). Skipped questions are listed by id.
+public struct QuestionAnswersCreate: Encodable, Sendable, Equatable {
+    public var answers: [QuestionAnswerCreate]
+    public var skipped: [String]
+
+    public init(answers: [QuestionAnswerCreate], skipped: [String] = []) {
+        self.answers = answers
+        self.skipped = skipped
     }
 }
 

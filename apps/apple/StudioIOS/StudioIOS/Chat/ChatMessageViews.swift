@@ -9,7 +9,6 @@ struct ChatCellContext {
     var onAttachment: (AttachmentPart, UIView) -> Void
     var onOpenPost: (ContentRefPart) -> Void
     var onEditPlan: (Plan) -> Void
-    var onAnswerText: (Message, QuestionPart) -> Void
     /// Copy, read aloud and share under a finished reply.
     var onCopy: (Message) -> Void = { _ in }
     var onSpeak: (Message) -> Void = { _ in }
@@ -336,6 +335,16 @@ enum ChatViews {
                 group += 1
                 continue
             }
+            if case .question = parts[index] {
+                // Adjacent questions are one card (one `ask_user` call asks 1–4).
+                var questions: [QuestionPart] = []
+                while index < parts.count, case .question(let question) = parts[index] {
+                    questions.append(question)
+                    index += 1
+                }
+                views.append(questionCard(message: message, questions: questions, context: context))
+                continue
+            }
             let part = parts[index]
             index += 1
             if part.isHiddenInChat { continue }
@@ -399,7 +408,7 @@ enum ChatViews {
         case .approvalRequest(let approvalId):
             return ApprovalViews.card(approvalId, app: context.model.app, host: context.host)
         case .question(let question):
-            return questionCard(message: message, question: question, context: context)
+            return questionCard(message: message, questions: [question], context: context)
         case .planProposal(let planId):
             if let plan = context.model.state?.plan(id: planId) { return planCard(plan, context: context) }
             return statusRow(spinner: true, text: "Plan yükleniyor…")
@@ -617,58 +626,6 @@ enum ChatViews {
             card.stack.addArrangedSubview(statusRow(symbol: "xmark", text: install ? "Kurulmadı" : "Reddedildi"))
         case .expired, .unknown:
             card.stack.addArrangedSubview(statusRow(symbol: "clock", text: "Yanıtlanmadığı için süresi doldu"))
-        }
-        return card
-    }
-
-    static func questionCard(message: Message, question: QuestionPart, context: ChatCellContext) -> UIView {
-        let card = IOSCardView(padding: 16, spacing: 10)
-        card.stack.addArrangedSubview(UILabel.studio(question.prompt, size: 16, weight: .semibold, lines: 0, style: .headline))
-        let key = message.id + question.questionId
-        if let answer = question.answer {
-            let chosen = question.options.filter { answer.optionIds.contains($0.id) }.map(\.label)
-            let text = (chosen + [answer.text].compactMap { $0 }).joined(separator: ", ")
-            card.stack.addArrangedSubview(statusRow(symbol: "checkmark", text: text.isEmpty ? "Yanıtlandı" : "Yanıtın: \(text)"))
-            return card
-        }
-        let busy = context.model.busyQuestions.contains(key)
-        let picked = context.model.questionSelections[key] ?? []
-        let options = UIStackView.v([], spacing: 8, alignment: .leading)
-        for option in question.options {
-            let selected = picked.contains(option.id)
-            let title = question.mode == .multiple ? "\(selected ? "✓ " : "")\(option.label)" : option.label
-            let pill = UIButton.studioPill(title: title, kind: selected ? .ink : .secondary) {
-                if question.mode == .multiple {
-                    context.model.toggleOption(message: message, question: question, optionId: option.id)
-                    Haptics.selection()
-                } else {
-                    Task { await context.model.answer(message: message, question: question, optionIds: [option.id], text: nil) }
-                }
-            }
-            pill.isEnabled = !busy
-            pill.configuration?.titleLineBreakMode = .byWordWrapping
-            if let description = option.description, !description.isEmpty {
-                pill.configuration?.subtitle = description
-            }
-            options.addArrangedSubview(pill)
-        }
-        if !question.options.isEmpty { card.stack.addArrangedSubview(options) }
-        var actions: [UIView] = []
-        if question.allowText || question.mode == .text {
-            actions.append(UIButton.studioPill(title: question.mode == .text ? "Yanıt yaz" : "Başka bir şey…", kind: .secondary, image: "text.cursor") {
-                context.onAnswerText(message, question)
-            })
-        }
-        if question.mode == .multiple {
-            let send = UIButton.studioPill(title: "Gönder", kind: .primary) {
-                Task { await context.model.answer(message: message, question: question, optionIds: Array(picked), text: nil) }
-            }
-            send.isEnabled = !picked.isEmpty && !busy
-            actions.append(send)
-        }
-        if !actions.isEmpty {
-            actions.append(UIView.spacer())
-            card.stack.addArrangedSubview(UIStackView.h(actions, spacing: 8))
         }
         return card
     }

@@ -257,7 +257,6 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
                     hasher.combine(model.busyConsents.contains(message.id + consent.consentId))
                 case .question(let question):
                     hasher.combine(model.busyQuestions.contains(message.id + question.questionId))
-                    hasher.combine(model.questionSelections[message.id + question.questionId])
                 case .contentRef(let ref):
                     hasher.combine(app.posts.card(ref.contentId)?.title)
                 case .toolStep:
@@ -272,6 +271,12 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
                 }
             }
             hasher.combine(model.expandedSteps.filter { $0.hasPrefix(message.id + ":") })
+            // The question cards' pages, picks and problems (typed text is not observed).
+            for (key, card) in model.questionCards where key.hasPrefix(message.id + "|") {
+                hasher.combine(key)
+                hasher.combine(card)
+                hasher.combine(model.questionErrors[key])
+            }
             newSignatures[id] = hasher.finalize()
         }
         if let run = model.activeRun {
@@ -417,7 +422,6 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
                 self.model.composer.placeholder = "Planda neyi değiştireyim?"
                 self.composer.textView.becomeFirstResponder()
             },
-            onAnswerText: { [weak self] message, question in self?.answerWithText(message, question) },
             onCopy: { [weak self] message in
                 UIPasteboard.general.string = message.plainText
                 Haptics.success()
@@ -618,14 +622,6 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
     private func previewAttachment(_ attachment: AttachmentPart, source: UIView) {
         let alias = attachment.aliasId.flatMap { model.state?.alias(id: $0) } ?? model.state?.aliases.first { $0.assetId == attachment.assetId }
         presentPhoto(assetId: attachment.assetId, alias: alias, source: source)
-    }
-
-    private func answerWithText(_ message: Message, _ question: QuestionPart) {
-        let picked = Array(model.questionSelections[message.id + question.questionId] ?? [])
-        prompt(question.prompt, text: nil, placeholder: "Yanıtın", action: "Gönder") { [weak self] text in
-            guard let self else { return }
-            Task { await self.model.answer(message: message, question: question, optionIds: picked, text: text) }
-        }
     }
 
     // MARK: Scrolling

@@ -248,19 +248,41 @@ const CONSENT: ConsentPart = {
   decidedAt: null,
 };
 
-const QUESTION: QuestionPart = {
-  type: "question",
-  questionId: "q1",
-  prompt: "Reels için hangi tonu kullanalım?",
-  mode: "single",
-  options: [
-    { id: "a", label: "Samimi", description: null },
-    { id: "b", label: "Bilgilendirici", description: null },
-    { id: "c", label: "Eğlenceli", description: null },
-  ],
-  allowText: true,
-  answer: null,
-};
+const QUESTIONS: QuestionPart[] = [
+  {
+    type: "question",
+    questionId: "q1",
+    header: "Ton",
+    prompt: "Reels için hangi tonu kullanalım?",
+    mode: "single",
+    options: [
+      {
+        id: "a",
+        label: "Samimi",
+        description: "Sohbet eder gibi, sıcak bir dil",
+        recommended: true,
+        preview: "Merhaba! Bugün tarlada hasat var 🌾",
+      },
+      { id: "b", label: "Bilgilendirici", description: "Rakamlar ve kısa ipuçları" },
+      { id: "c", label: "Eğlenceli", description: "Esprili, hızlı kurgu" },
+    ],
+    allowText: true,
+    answer: null,
+  },
+  {
+    type: "question",
+    questionId: "q2",
+    header: "Platform",
+    prompt: "Hangi hesaplarda paylaşalım?",
+    mode: "multiple",
+    options: [
+      { id: "ig", label: "Instagram", description: "Reels olarak", recommended: true },
+      { id: "fb", label: "Facebook", description: "Aynı video" },
+    ],
+    allowText: false,
+    answer: null,
+  },
+];
 
 const PRESENCE: WorkerPresence = {
   online: true,
@@ -294,7 +316,7 @@ const stub: CardActions = {
   generatePlan: async () => undefined,
   rejectPlan: async () => undefined,
   decideConsent: async () => undefined,
-  answer: async () => undefined,
+  answerAll: async () => null,
 };
 
 const message = {
@@ -765,7 +787,7 @@ export default function Gallery() {
               busy={false}
               controller={stub}
             />
-            <QuestionCard message={message} question={QUESTION} busy={false} controller={stub} />
+            <QuestionCard message={message} questions={QUESTIONS} busy={false} controller={stub} />
           </div>
         </Section>
 

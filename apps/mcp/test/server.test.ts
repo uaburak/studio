@@ -429,6 +429,34 @@ describe("studio_chat and studio_answer", () => {
     expect(parse(out.text)).toMatchObject({ state: "completed" });
   });
 
+  it("answers a multi-question card at once", async () => {
+    h = await startHarness();
+    const state = chatApi(h);
+    state.runStatus = "completed";
+    h.api.routes.set("POST /api/conversations/cv1/messages/m2/answers", (req) => {
+      expect(req.json).toEqual({
+        answers: [{ questionId: "q1", optionIds: ["a"] }],
+        skipped: ["q2"],
+      });
+      return { json: { message: { id: "m2", runId: "r1", parts: [] }, run: { id: "r1" } } };
+    });
+    state.parts = [{ type: "text", text: "Tamam." }];
+    const out = await call(h, "studio_answer", {
+      conversationId: "cv1",
+      messageId: "m2",
+      answers: [{ questionId: "q1", optionIds: ["a"] }],
+      skipped: ["q2"],
+    });
+    expect(parse(out.text)).toMatchObject({ state: "completed" });
+    const both = await call(h, "studio_answer", {
+      conversationId: "cv1",
+      messageId: "m2",
+      questionId: "q1",
+      answers: [{ questionId: "q1", optionIds: ["a"] }],
+    });
+    expect(both.isError).toBe(true);
+  });
+
   it("needs exactly one of consentId / questionId", async () => {
     h = await startHarness();
     const out = await call(h, "studio_answer", { conversationId: "cv1", messageId: "m2" });

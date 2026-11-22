@@ -45,6 +45,7 @@ import {
   type PlanUpdate,
   type QuestionAnswerCreate,
   type QuestionAnswerResult,
+  type QuestionAnswersCreate,
   type QuestionPart,
   type RunComplete,
   type RunFail,
@@ -138,6 +139,12 @@ export type ChatCommand =
       input: z.output<typeof QuestionAnswerCreate>;
     }
   | {
+      kind: "answerQuestions";
+      conversationId: string;
+      messageId: string;
+      input: z.output<typeof QuestionAnswersCreate>;
+    }
+  | {
       kind: "decideConsent";
       conversationId: string;
       messageId: string;
@@ -173,6 +180,7 @@ export interface ChatResults {
   updateConversation: Conversation;
   sendUserMessage: UserMessageResult;
   answerQuestion: QuestionAnswerResult;
+  answerQuestions: QuestionAnswerResult;
   decideConsent: ConsentDecisionResult;
   cancelRun: AgentRun;
   updatePlan: Plan;
@@ -969,6 +977,8 @@ export async function executeChat(
       return sendUserMessage(change, command.conversationId, command.input);
     case "answerQuestion":
       return answerQuestion(change, command.conversationId, command.messageId, command.input);
+    case "answerQuestions":
+      return answerQuestions(change, command.conversationId, command.messageId, command.input);
     case "decideConsent":
       return decideConsent(change, command.conversationId, command.messageId, command.input);
     case "cancelRun":
@@ -1201,6 +1211,52 @@ async function answerQuestion(
   messageId: string,
   input: z.output<typeof QuestionAnswerCreate>,
 ): Promise<QuestionAnswerResult> {
+  return applyAnswers(change, conversationId, messageId, [
+    { questionId: input.questionId, optionIds: input.optionIds, text: input.text, skipped: false },
+  ]);
+}
+
+/** Several answers / skips of one message: all or nothing, one resume. */
+async function answerQuestions(
+  change: Change,
+  conversationId: string,
+  messageId: string,
+  input: z.output<typeof QuestionAnswersCreate>,
+): Promise<QuestionAnswerResult> {
+  return applyAnswers(change, conversationId, messageId, [
+    ...input.answers.map((a) => ({
+      questionId: a.questionId,
+      optionIds: a.optionIds,
+      text: a.text,
+      skipped: false,
+    })),
+    ...input.skipped.map((questionId) => ({
+      questionId,
+      optionIds: [] as string[],
+      text: undefined,
+      skipped: true,
+    })),
+  ]);
+}
+
+interface AnswerInput {
+  questionId: string;
+  optionIds: string[];
+  text: string | undefined;
+  skipped: boolean;
+}
+
+/**
+ * Records answers on the message's question parts. Every answer is checked before anything is
+ * written (all or nothing); repeating an answer already recorded is a no-op, a different one is
+ * 409. When no run is active and no question of the message is left open, one turn starts.
+ */
+async function applyAnswers(
+  change: Change,
+  conversationId: string,
+  messageId: string,
+  inputs: AnswerInput[],
+): Promise<QuestionAnswerResult> {
   const { db, now } = change;
   const conv = await requireConversation(db, conversationId);
   const msg = await db.query.messages.findFirst({
@@ -1208,36 +1264,62 @@ async function answerQuestion(
   });
   if (!msg) throw notFound("message", messageId);
   const parts = [...(msg.parts as MessagePart[])];
-  const index = parts.findIndex((p) => p.type === "question" && p.questionId === input.questionId);
-  const question = parts[index] as QuestionPart | undefined;
-  if (!question) throw notFound(`message ${messageId} question`, input.questionId);
 
-  const text = input.text?.trim() ? input.text.trim() : null;
-  if (question.answer) {
-    const same =
-      stableJson(question.answer.optionIds) === stableJson(input.optionIds) &&
-      question.answer.text === text;
-    if (same) return { message: toMessage(msg), run: null };
-    throw conflict(`question ${input.questionId} was already answered`);
+  const fresh: { index: number; part: QuestionPart }[] = [];
+  for (const [n, input] of inputs.entries()) {
+    const index = parts.findIndex(
+      (p) => p.type === "question" && p.questionId === input.questionId,
+    );
+    const question = parts[index] as QuestionPart | undefined;
+    if (!question) throw notFound(`message ${messageId} question`, input.questionId);
+    const text = input.skipped ? null : input.text?.trim() ? input.text.trim() : null;
+    if (question.answer) {
+      const same =
+        stableJson(question.answer.optionIds) === stableJson(input.optionIds) &&
+        question.answer.text === text &&
+        (question.answer.skipped ?? false) === input.skipped;
+      if (same) continue;
+      throw conflict(`question ${input.questionId} was already answered`);
+    }
+    const problem = checkQuestionAnswer(question, {
+      optionIds: input.optionIds,
+      text,
+      skipped: input.skipped,
+    });
+    if (problem) {
+      const path = inputs.length > 1 ? `answers.${n}.optionIds` : "optionIds";
+      throw badRequest(problem, [{ path, message: problem }]);
+    }
+    fresh.push({
+      index,
+      part: {
+        ...question,
+        answer: {
+          optionIds: input.optionIds,
+          text,
+          answeredAt: iso(now),
+          ...(input.skipped ? { skipped: true } : {}),
+        },
+      },
+    });
   }
+  if (fresh.length === 0) return { message: toMessage(msg), run: null };
   if (conv.status === "archived") {
     throw conflict(`conversation ${conversationId} is archived; unarchive it to continue`);
   }
-  const problem = checkQuestionAnswer(question, { optionIds: input.optionIds, text });
-  if (problem) throw badRequest(problem, [{ path: "optionIds", message: problem }]);
 
-  const answered: QuestionPart = {
-    ...question,
-    answer: { optionIds: input.optionIds, text, answeredAt: iso(now) },
-  };
-  parts[index] = answered;
+  for (const { index, part } of fresh) parts[index] = part;
   const updated: MessageRow = { ...msg, parts, updatedAt: now };
   change.add(db.update(messages).set({ parts, updatedAt: now }).where(eq(messages.id, msg.id)));
-  change.emit(conversationId, { type: "part.updated", messageId, index, part: answered });
+  for (const { index, part } of fresh) {
+    change.emit(conversationId, { type: "part.updated", messageId, index, part });
+  }
 
-  // The asking run (or any other active run) reads the answer itself; otherwise the answer starts a turn.
+  // The asking run (or any other active run) reads the answers itself; otherwise the answers
+  // start one turn, once every question of the message has its answer.
+  const open = parts.some((p) => p.type === "question" && !p.answer);
   let run: AgentRunRow | null = null;
-  if (!(await activeRunOf(db, conversationId))) {
+  if (!open && !(await activeRunOf(db, conversationId))) {
     // Keep the asking run's model / effort choice for the turn the answer starts.
     const asking = msg.runId
       ? await db.query.agentRuns.findFirst({ where: eq(agentRuns.id, msg.runId) })

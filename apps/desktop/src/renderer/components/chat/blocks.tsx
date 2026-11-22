@@ -6,7 +6,6 @@ import type {
   Message,
   Plan,
   ProgressPart,
-  QuestionPart,
   ToolStepPart,
 } from "@studio/contract";
 import { useEffect, useState } from "react";
@@ -26,10 +25,12 @@ import type { ConversationController } from "../../state/conversation.ts";
 /** What the cards need from a conversation (the gallery passes a stub). */
 export type CardActions = Pick<
   ConversationController,
-  "acceptAndGenerate" | "acceptPlan" | "generatePlan" | "rejectPlan" | "decideConsent" | "answer"
+  "acceptAndGenerate" | "acceptPlan" | "generatePlan" | "rejectPlan" | "decideConsent" | "answerAll"
 >;
 
-import { Button, cn, Spinner, TagPill, TextField, WorkingDots } from "../ui/controls.tsx";
+export { QuestionCard } from "./question-card.tsx";
+
+import { Button, cn, Spinner, TagPill, WorkingDots } from "../ui/controls.tsx";
 import {
   IconCheck,
   IconChevronRight,
@@ -458,91 +459,6 @@ export function ConsentCard({
             onClick={() => void controller.decideConsent(message, consent, false)}
           >
             Reddet
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** A question of the agent: options (single / multiple) and / or free text. */
-export function QuestionCard({
-  message,
-  question,
-  busy,
-  controller,
-}: {
-  message: Message;
-  question: QuestionPart;
-  busy: boolean;
-  controller: CardActions;
-}) {
-  const [selected, setSelected] = useState<string[]>([]);
-  const [text, setText] = useState("");
-  const answered = question.answer !== null;
-  const toggle = (id: string) =>
-    setSelected((list) =>
-      question.mode === "single"
-        ? [id]
-        : list.includes(id)
-          ? list.filter((x) => x !== id)
-          : [...list, id],
-    );
-  return (
-    <div className="my-3.5 rounded-[12px] border border-hairline px-4 py-3">
-      <div className="text-body-lg text-fg">{question.prompt}</div>
-      {question.options.length > 0 && (
-        <div className="mt-2.5 flex flex-wrap gap-1.5">
-          {question.options.map((option) => {
-            const chosen = answered
-              ? question.answer?.optionIds.includes(option.id)
-              : selected.includes(option.id);
-            return (
-              <button
-                key={option.id}
-                type="button"
-                disabled={answered || busy}
-                title={option.description ?? undefined}
-                onClick={() => toggle(option.id)}
-                className={cn(
-                  "h-7 rounded-full px-3 text-body transition-colors",
-                  chosen ? "bg-accent text-on-accent" : "bg-control text-fg hover:bg-control-hover",
-                  answered && !chosen && "opacity-50",
-                )}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
-      {answered ? (
-        question.answer?.text && (
-          <div className="mt-2 text-body text-fg-2">“{question.answer.text}”</div>
-        )
-      ) : (
-        <div className="mt-2.5 flex items-center gap-2">
-          {(question.mode === "text" || question.allowText) && (
-            <TextField
-              className="flex-1"
-              placeholder={question.mode === "text" ? "Yanıtın" : "Başka bir şey…"}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                // Once: not again while the answer is on its way, nor while an IME composes.
-                if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-                e.preventDefault();
-                if (busy || (selected.length === 0 && !text.trim())) return;
-                void controller.answer(message, question, selected, text);
-              }}
-            />
-          )}
-          <Button
-            variant="primary"
-            disabled={busy || (selected.length === 0 && !text.trim())}
-            onClick={() => void controller.answer(message, question, selected, text)}
-          >
-            Yanıtla
           </Button>
         </div>
       )}

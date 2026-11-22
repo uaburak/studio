@@ -456,6 +456,11 @@ public final class APIClient: Sendable {
         try await send(QuestionAnswerResult.self, .post, "/api/conversations/\(Self.enc(conversationId))/messages/\(Self.enc(messageId))/answer", body: input)
     }
 
+    /// Every answer (and skip) of a multi-question card at once.
+    public func answerQuestions(conversationId: EntityID, messageId: EntityID, _ input: QuestionAnswersCreate) async throws(StudioAPIError) -> QuestionAnswerResult {
+        try await send(QuestionAnswerResult.self, .post, "/api/conversations/\(Self.enc(conversationId))/messages/\(Self.enc(messageId))/answers", body: input)
+    }
+
     public func decideConsent(conversationId: EntityID, messageId: EntityID, _ decision: ConsentDecisionCreate) async throws(StudioAPIError) -> ConsentDecisionResult {
         try await send(ConsentDecisionResult.self, .post, "/api/conversations/\(Self.enc(conversationId))/messages/\(Self.enc(messageId))/consent", body: decision)
     }

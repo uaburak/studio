@@ -39,6 +39,7 @@ import {
   type Job,
   MAX_GENERATION_VARIANTS,
   MAX_PLAN_ITEM_PRODUCTS,
+  MAX_QUESTIONS_PER_CARD,
   type Plan,
   type PlanningContext,
   type PlanProposalPut,
@@ -46,6 +47,7 @@ import {
   ProductPosition,
   planItemSimilarities,
   productPhotoAngle,
+  type QuestionPart,
   type SlotImageRequest,
   slugify,
 } from "@studio/contract";
@@ -278,31 +280,78 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   {
     name: "ask_user",
     description:
-      "Kullanıcıya sohbette tek ve net bir soru sorar (seçenekli kart) ve cevabını bekler; cevap bu aracın sonucu olarak gelir. Yalnızca gerçekten gerekli bir bilgi eksikse kullan. Uzun süre cevap gelmezse sonuç `answered: false` olur: o zaman turu kısa bir cümleyle bitir (cevap gelince yeni tur başlar).",
+      'Kullanıcıya sohbette seçenekli bir soru kartı gösterir ve cevabını bekler; cevaplar bu aracın sonucu olarak gelir. Birkaç karar gerekiyorsa hepsini TEK çağrıda `questions` ile sor (en çok 4 ilgili soru; kart sayfalı gösterilir, cevaplar birlikte gelir). Her soruda 2–4 seçenek ver, önerdiğin seçeneği ilk sıraya koy ve `recommended: true` işaretle (etiketine "(Önerilen)" yazma, kart kendisi ekler), her seçeneğe tek satırlık `description` yaz. Kart her soruya "Diğer" satırı ekler (serbest metin, `allowText` varsayılan evet). Kendin makul biçimde karar verebileceğin şeyi sorma. Kullanıcı bir soruyu atlayabilir (`skipped: true`): o zaman makul bir varsayımla devam et ve yanıtta belirt. Uzun süre cevap gelmezse sonuç `answered: false` olur: o zaman turu kısa bir cümleyle bitir (cevap gelince yeni tur başlar).',
     inputSchema: {
       type: "object",
-      required: ["question"],
       properties: {
-        question: { type: "string", description: "Sorulacak net Türkçe soru." },
+        questions: {
+          type: "array",
+          description: "Sorular (1–4, aynı kartta). Tek soru için de bunu kullan.",
+          items: {
+            type: "object",
+            required: ["question"],
+            properties: {
+              header: {
+                type: "string",
+                description: 'Sorunun çok kısa adı (en çok 12 karakter; ör. "Motor", "Adet").',
+              },
+              question: { type: "string", description: "Net Türkçe soru." },
+              options: {
+                type: "array",
+                description:
+                  "2–4 seçenek; önerilen ilk sırada. Boşsa yalnızca serbest metin cevabı beklenir.",
+                items: {
+                  type: "object",
+                  required: ["label"],
+                  properties: {
+                    id: { type: "string", description: "Kısa anahtar (a-z0-9_-); boşsa üretilir." },
+                    label: { type: "string", description: "Kısa seçenek adı." },
+                    description: {
+                      type: "string",
+                      description: "Seçeneğin ne demek olduğunu anlatan tek satır.",
+                    },
+                    recommended: {
+                      type: "boolean",
+                      description: "Önerdiğin seçenek (yalnızca biri).",
+                    },
+                    preview: {
+                      type: "string",
+                      description:
+                        "İsteğe bağlı küçük önizleme (düz metin / tek aralıklı taslak; en çok 2000 karakter).",
+                    },
+                  },
+                },
+              },
+              multiple: { type: "boolean", description: "Birden fazla seçenek seçilebilsin mi." },
+              allowText: {
+                type: "boolean",
+                description: '"Diğer" satırıyla serbest metin cevabı (varsayılan evet).',
+              },
+            },
+          },
+        },
+        question: {
+          type: "string",
+          description:
+            "Eski biçim: tek soru (`questions` yerine). Yeni sorularda `questions` kullan.",
+        },
         options: {
           type: "array",
-          description: "Seçenekler (en az 2; boşsa serbest metin cevabı beklenir).",
+          description: "Eski biçim: `question` için seçenekler.",
           items: {
             type: "object",
             required: ["label"],
             properties: {
-              id: { type: "string", description: "Kısa anahtar (a-z0-9_-); boşsa üretilir." },
-              label: { type: "string", description: "Seçenek metni." },
-              description: { type: "string", description: "İsteğe bağlı açıklama." },
+              id: { type: "string" },
+              label: { type: "string" },
+              description: { type: "string" },
+              recommended: { type: "boolean" },
+              preview: { type: "string" },
             },
           },
         },
-        multiple: { type: "boolean", description: "Birden fazla seçenek seçilebilsin mi." },
-        allowText: {
-          type: "boolean",
-          description:
-            "Seçeneklerin yanında serbest metin cevabına da izin verilsin mi (varsayılan evet).",
-        },
+        multiple: { type: "boolean", description: "Eski biçim: çoklu seçim." },
+        allowText: { type: "boolean", description: "Eski biçim: serbest metin (varsayılan evet)." },
       },
     },
   },
@@ -954,20 +1003,45 @@ const AskQuestionInput = z.object({
   allowText: z.boolean().default(false),
 });
 
-const AskUserInput = z.object({
+const AskUserOption = z.object({
+  id: z.string().optional(),
+  label: trimmed(200),
+  description: z.string().optional(),
+  recommended: z.boolean().optional(),
+  preview: z.string().optional(),
+});
+
+const AskUserQuestion = z.object({
+  header: z.string().optional(),
   question: trimmed(2_000).refine((q) => q.length > 0, "Soru boş olamaz"),
-  options: z
-    .array(
-      z.object({
-        id: z.string().optional(),
-        label: trimmed(200),
-        description: z.string().optional(),
-      }),
-    )
-    .default([]),
+  options: z.array(AskUserOption).default([]),
   multiple: z.boolean().default(false),
   allowText: z.boolean().default(true),
 });
+
+/** `questions` (1–4 in one card), or the older single `question` with its options. */
+const AskUserInput = z
+  .object({
+    questions: z.array(AskUserQuestion).min(1).max(MAX_QUESTIONS_PER_CARD).optional(),
+    question: z.string().optional(),
+    options: z.array(AskUserOption).default([]),
+    multiple: z.boolean().default(false),
+    allowText: z.boolean().default(true),
+  })
+  .transform((input, ctx) => {
+    if (input.questions) return input.questions;
+    const single = AskUserQuestion.safeParse({
+      question: input.question ?? "",
+      options: input.options,
+      multiple: input.multiple,
+      allowText: input.allowText,
+    });
+    if (!single.success) {
+      ctx.addIssue({ code: "custom", message: "questions ya da question gerekli" });
+      return z.NEVER;
+    }
+    return [single.data];
+  });
 
 const ListAliasesInput = z.object({ withThumbnails: z.boolean().default(false) });
 const ViewAliasInput = z.object({ alias: z.string().trim().min(1) });
@@ -2085,42 +2159,55 @@ export class StudioToolExecutor {
     };
   }
 
-  /** Question card, then wait for the owner's answer (or give up after the timeout). */
+  /** Question card (1–4 questions), then wait for the owner's answers (or give up after the timeout). */
   private async askUser(args: Record<string, unknown>) {
     const parsed = AskUserInput.safeParse(args);
     if (!parsed.success) {
       throw new Error(`Geçersiz soru verisi: ${z.prettifyError(parsed.error).slice(0, 300)}`);
     }
-    const input = parsed.data;
-    const mode = input.options.length >= 2 ? (input.multiple ? "multiple" : "single") : "text";
-    const n = ++this.questionSeq;
     const suffix = this.options.runId.replace(/[^A-Za-z0-9_-]/g, "").slice(-8) || "run";
-    const questionId = n === 1 ? `q-${suffix}` : `q-${suffix}-${n}`;
-    const part = toQuestionPart(
-      {
-        prompt: input.question,
-        mode,
-        options: input.options.map((o, i) => ({
-          id: o.id?.trim() || `secenek-${i + 1}`,
-          label: o.label,
-          ...(o.description ? { description: o.description } : {}),
-        })),
-        allowText: mode === "text" ? false : input.allowText,
-      },
-      questionId,
-    );
-    if (!part) throw new Error("Soru metni boş olamaz.");
-    await this.options.writer.setPart(part);
+    const parts = parsed.data.map((input) => {
+      const mode = input.options.length >= 2 ? (input.multiple ? "multiple" : "single") : "text";
+      const n = ++this.questionSeq;
+      const questionId = n === 1 ? `q-${suffix}` : `q-${suffix}-${n}`;
+      const part = toQuestionPart(
+        {
+          ...(input.header ? { header: input.header } : {}),
+          prompt: input.question,
+          mode,
+          options: input.options.map((o, i) => ({
+            id: o.id?.trim() || `secenek-${i + 1}`,
+            label: o.label,
+            ...(o.description ? { description: o.description } : {}),
+            ...(o.recommended ? { recommended: true } : {}),
+            ...(o.preview ? { preview: o.preview } : {}),
+          })),
+          allowText: mode === "text" ? false : input.allowText,
+        },
+        questionId,
+      );
+      if (!part) throw new Error("Soru metni boş olamaz.");
+      return part;
+    });
+    // One write: the questions appear together as one card.
+    await this.options.writer.appendParts(parts);
     if (this.outcome.action === "none") this.outcome.action = "question";
 
     const pollMs = Math.max(this.options.consentPollIntervalMs ?? 1_000, 100);
     // A wait, not a business date: the real clock (the injected `now` may be frozen in tests).
     const deadline = Date.now() + (this.options.askTimeoutMs ?? DEFAULT_ASK_TIMEOUT_MS);
-    return this.idle(() => this.pollAnswer(questionId, pollMs, deadline));
+    return this.idle(() =>
+      this.pollAnswers(
+        parts.map((p) => p.questionId),
+        pollMs,
+        deadline,
+      ),
+    );
   }
 
-  /** `ask_user`'s wait for the answer (a turn wait: U1, U6). */
-  private async pollAnswer(questionId: string, pollMs: number, deadline: number) {
+  /** `ask_user`'s wait until every question of the card is answered or skipped (a turn wait: U1, U6). */
+  private async pollAnswers(questionIds: string[], pollMs: number, deadline: number) {
+    const single = questionIds.length === 1;
     for (;;) {
       this.options.signal.throwIfAborted();
       const remaining = deadline - Date.now();
@@ -2129,7 +2216,7 @@ export class StudioToolExecutor {
           data: {
             ok: true,
             answered: false,
-            questionId,
+            ...(single ? { questionId: questionIds[0] } : { questionIds }),
             note: "Kullanıcı henüz cevaplamadı. Turu şimdi tek kısa cümleyle bitir; cevap gelince yeni bir tur başlar.",
           },
           summary: "Cevap gelmedi; tur bitiyor",
@@ -2143,23 +2230,48 @@ export class StudioToolExecutor {
       if (["cancelled", "failed", "completed"].includes(snapshot.run.status)) {
         throw new RunClosedError(`run ${this.options.runId} is ${snapshot.run.status}`);
       }
-      const card = snapshot.message?.parts.find(
-        (p) => p.type === "question" && p.questionId === questionId,
+      const cards = questionIds.map((id) =>
+        snapshot.message?.parts.find((p) => p.type === "question" && p.questionId === id),
       );
-      if (card?.type !== "question" || !card.answer) continue;
-      const labels = card.answer.optionIds.map(
-        (id) => card.options.find((o) => o.id === id)?.label ?? id,
-      );
-      const said = [...labels, card.answer.text ?? ""].filter(Boolean).join(", ");
+      if (cards.some((card) => card?.type !== "question" || !card.answer)) continue;
+      const answers = cards.map((card) => {
+        const q = card as Extract<typeof card, { type: "question" }> & {
+          answer: NonNullable<QuestionPart["answer"]>;
+        };
+        const labels = q.answer.optionIds.map(
+          (id) => q.options.find((o) => o.id === id)?.label ?? id,
+        );
+        return {
+          questionId: q.questionId,
+          ...(q.header ? { header: q.header } : {}),
+          question: q.prompt,
+          optionIds: q.answer.optionIds,
+          labels,
+          text: q.answer.text,
+          ...(q.answer.skipped ? { skipped: true } : {}),
+        };
+      });
+      const said = answers
+        .map((a) =>
+          a.skipped ? "atlandı" : [...a.labels, a.text ?? ""].filter(Boolean).join(", "),
+        )
+        .join(" · ");
       if (this.outcome.action === "question") this.outcome.action = "none";
+      const first = answers[0];
       return {
         data: {
           ok: true,
           answered: true,
-          questionId,
-          optionIds: card.answer.optionIds,
-          labels,
-          text: card.answer.text,
+          ...(single && first
+            ? {
+                questionId: first.questionId,
+                optionIds: first.optionIds,
+                labels: first.labels,
+                text: first.text,
+                ...(first.skipped ? { skipped: true } : {}),
+              }
+            : {}),
+          answers,
         },
         summary: said.slice(0, 140) || "Cevap alındı",
       };

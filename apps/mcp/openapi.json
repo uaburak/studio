@@ -8033,6 +8033,10 @@
             "maxLength": 64,
             "pattern": "^[A-Za-z0-9_.:-]+$"
           },
+          "header": {
+            "type": "string",
+            "maxLength": 12
+          },
           "prompt": {
             "type": "string"
           },
@@ -8076,6 +8080,13 @@
             "type": ["string", "null"],
             "maxLength": 1000,
             "default": null
+          },
+          "recommended": {
+            "type": "boolean"
+          },
+          "preview": {
+            "type": ["string", "null"],
+            "maxLength": 2000
           }
         },
         "required": ["id", "label"]
@@ -8098,6 +8109,9 @@
           "answeredAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "skipped": {
+            "type": "boolean"
           }
         },
         "required": ["optionIds", "text", "answeredAt"]
@@ -8538,6 +8552,30 @@
           }
         },
         "required": ["questionId"]
+      },
+      "QuestionAnswersCreate": {
+        "type": "object",
+        "properties": {
+          "answers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuestionAnswerCreate"
+            },
+            "maxItems": 64,
+            "default": []
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            },
+            "maxItems": 64,
+            "default": []
+          }
+        }
       },
       "ConsentDecisionResult": {
         "type": "object",
@@ -10262,6 +10300,11 @@
             "minLength": 1,
             "maxLength": 64,
             "pattern": "^[A-Za-z0-9_.:-]+$"
+          },
+          "header": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12
           },
           "prompt": {
             "type": "string",
@@ -20301,7 +20344,7 @@
       "post": {
         "tags": ["Conversations"],
         "summary": "Answer a question part of an assistant message",
-        "description": "Records the answer on the question part (final; repeating the same answer is a no-op, a different one is 409). When no run is active, the answer starts a new agent run.",
+        "description": "Records the answer on the question part (final; repeating the same answer is a no-op, a different one is 409). When no run is active and no question of the message is left open, the answer starts a new agent run.",
         "parameters": [
           {
             "schema": {
@@ -20330,6 +20373,87 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/QuestionAnswerCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Answered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionAnswerResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/conversations/{id}/messages/{messageId}/answers": {
+      "post": {
+        "tags": ["Conversations"],
+        "summary": "Answer / skip several question parts of an assistant message at once",
+        "description": "A multi-question card sends every answer here once. All answers are checked first and written together (all or nothing). `skipped` question ids are recorded as answers with no options, text null and `skipped: true`. Repeating an answer already recorded is a no-op, a different one is 409. The asking run reads the answers itself; when no run is active and every question of the message has its answer, one new agent run starts.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "messageId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionAnswersCreate"
               }
             }
           }

@@ -460,9 +460,12 @@ export class ActivityNotices {
       const m = value as { id?: unknown; role?: unknown; status?: unknown; parts?: unknown } | null;
       if (!m || typeof m.id !== "string" || m.role !== "assistant" || !Array.isArray(m.parts))
         return;
-      for (const part of m.parts as Record<string, unknown>[]) {
+      const parts = m.parts as Record<string, unknown>[];
+      for (const [i, part] of parts.entries()) {
         // A question waits only while its reply is still being written.
         if (part?.type === "question" && m.status !== "streaming") continue;
+        // One notice per question card: adjacent questions are one card.
+        if (part?.type === "question" && parts[i - 1]?.type === "question") continue;
         this.announce(waitingNotice(id, entry.title, m.id, part ?? {}));
       }
     };

@@ -276,13 +276,29 @@ export function convertPlan(
   };
 }
 
-/** The model's question as a `question` part; null when it is not a valid question. */
+/** A question as the tools build it: the turn output's shape plus the card fields. */
+export type QuestionDraft = Omit<NonNullable<ChatTurnOutput["question"]>, "options"> & {
+  header?: string | undefined;
+  options: {
+    id: string;
+    label: string;
+    description?: string | undefined;
+    recommended?: boolean | undefined;
+    preview?: string | undefined;
+  }[];
+};
+
+/**
+ * The model's question as a `question` part; null when it is not a valid question. The
+ * recommended option (only the first one flagged counts) moves to the top.
+ */
 export function toQuestionPart(
-  question: NonNullable<ChatTurnOutput["question"]>,
+  question: QuestionDraft,
   questionId: string,
 ): Extract<MessagePartInput, { type: "question" }> | null {
   if (!question.prompt) return null;
   const seen = new Set<string>();
+  let flagged = false;
   const options = question.options
     .map((o, i) => {
       let id =
@@ -292,18 +308,26 @@ export function toQuestionPart(
           .slice(0, 64) || `opt-${i + 1}`;
       if (seen.has(id)) id = `${id}-${i + 1}`;
       seen.add(id);
+      const recommended = o.recommended === true && !flagged;
+      if (recommended) flagged = true;
+      const preview = o.preview?.trim() ? o.preview.replace(/\s+$/, "").slice(0, 2_000) : null;
       return {
         id,
-        label: o.label || id,
+        label: (o.label || id).replace(/\s*\(önerilen\)\s*$/i, "") || id,
         description: o.description?.trim() ? o.description.trim().slice(0, 1_000) : null,
+        ...(recommended ? { recommended: true } : {}),
+        ...(preview ? { preview } : {}),
       };
     })
-    .filter((o) => o.label.length > 0);
+    .filter((o) => o.label.length > 0)
+    .sort((a, b) => Number(b.recommended === true) - Number(a.recommended === true));
   let mode = question.mode;
   if (mode !== "text" && options.length < 2) mode = "text";
+  const header = question.header?.trim().slice(0, 12);
   return {
     type: "question",
     questionId,
+    ...(header ? { header } : {}),
     prompt: question.prompt,
     mode,
     options: mode === "text" ? [] : options.slice(0, 12),

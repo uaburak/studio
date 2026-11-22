@@ -357,7 +357,7 @@ function AssistantBlockView({
       return (
         <QuestionCard
           message={message}
-          question={block.question}
+          questions={block.questions}
           busy={block.busy}
           controller={controller}
         />

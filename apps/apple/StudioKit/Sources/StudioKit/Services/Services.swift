@@ -26,6 +26,8 @@ public protocol ConversationService: PostChatSender {
     /// Send a user message; the server starts an agent run (a `chat.turn` job).
     func send(_ message: OutgoingMessage, to conversationId: EntityID) async throws -> UserMessageResult
     func answer(conversationId: EntityID, messageId: EntityID, _ answer: QuestionAnswerCreate) async throws -> QuestionAnswerResult
+    /// A multi-question card's answers and skips, sent once.
+    func answerAll(conversationId: EntityID, messageId: EntityID, _ answers: QuestionAnswersCreate) async throws -> QuestionAnswerResult
     func decideConsent(conversationId: EntityID, messageId: EntityID, _ decision: ConsentDecisionCreate) async throws -> ConsentDecisionResult
     func cancelRun(_ runId: EntityID) async throws -> AgentRun
     /// Every attachment alias of the conversation, oldest first.
@@ -497,6 +499,10 @@ public struct RemoteConversationService: ConversationService {
 
     public func answer(conversationId: EntityID, messageId: EntityID, _ answer: QuestionAnswerCreate) async throws -> QuestionAnswerResult {
         try await client.answerQuestion(conversationId: conversationId, messageId: messageId, answer)
+    }
+
+    public func answerAll(conversationId: EntityID, messageId: EntityID, _ answers: QuestionAnswersCreate) async throws -> QuestionAnswerResult {
+        try await client.answerQuestions(conversationId: conversationId, messageId: messageId, answers)
     }
 
     public func decideConsent(conversationId: EntityID, messageId: EntityID, _ decision: ConsentDecisionCreate) async throws -> ConsentDecisionResult {
