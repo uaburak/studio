@@ -22,6 +22,7 @@ import { commentRoutes } from "./routes/comments.ts";
 import { contentCheckRoutes } from "./routes/content-checks.ts";
 import { contentRoutes } from "./routes/contents.ts";
 import { conversationRoutes } from "./routes/conversations.ts";
+import { customerFeedbackRoutes } from "./routes/customer-feedback.ts";
 import { deviceRoutes, readRoutes } from "./routes/devices.ts";
 import { hostSettingsRoutes } from "./routes/host-settings.ts";
 import { hubRoutes } from "./routes/hub.ts";
@@ -118,6 +119,7 @@ app.route("/", scheduleRoutes);
 app.route("/", publishDetailRoutes); // /api/contents/{id}/publish-details, /api/brands/{id}/publish-locations (N13)
 app.route("/", insightRoutes); // /api/contents/{id}/performance, /api/brands/{id}/performance|best-times (N15)
 app.route("/", commentRoutes); // /api/comments/* (N16)
+app.route("/", customerFeedbackRoutes); // /api/contents/{id}/customer-feedback, /api/customer-feedback/*, /api/worker/customer-feedback* (müşteri paneli Faz 4)
 app.route("/", approvalRoutes); // /api/approvals/*, /api/worker/approvals (URETIM-RESIM Faz 0)
 app.route("/", publishingRoutes); // /api/publishing/*, /api/publish-logs, /api/worker/publishing/* (P3)
 app.route("/", aiRoutes); // /api/ai/*, /api/worker/ai/* (roadmap 7 + 11)

@@ -571,3 +571,62 @@ a {
     margin-right: 0;
   }
 }
+
+/* --- comments (Faz 4) --- */
+
+textarea {
+  width: 100%;
+  font: inherit;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  resize: vertical;
+}
+
+.comments h2 {
+  margin-bottom: 4px;
+}
+
+.thread {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.comment p {
+  margin: 4px 0;
+}
+
+.replies {
+  margin: 6px 0 0 14px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+}
+
+.composer {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.composer.reply {
+  margin-left: 14px;
+}
+
+.reply-toggle summary {
+  cursor: pointer;
+  color: var(--accent);
+  margin-top: 4px;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.check input {
+  width: auto;
+}

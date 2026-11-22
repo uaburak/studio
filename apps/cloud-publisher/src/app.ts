@@ -26,6 +26,7 @@ import { Hono } from "hono";
 import type { z } from "zod";
 import { isAuthorized, verifyMediaSignature } from "./crypto.ts";
 import { portalApi } from "./portal/api.ts";
+import { portalCommentsMirror } from "./portal/comments.ts";
 import { portalMedia } from "./portal/media.ts";
 import { portalMirror } from "./portal/mirror.ts";
 import type { RpcResult } from "./scheduler.ts";
@@ -242,6 +243,7 @@ app.route("/portal/api", portalApi);
 app.route("/portal/media", portalMedia);
 // Mac → cloud mirror; behind the /v1/* bearer check above.
 app.route("/v1/portal", portalMirror);
+app.route("/v1/portal", portalCommentsMirror);
 
 app.notFound(() => errorResponse("not_found", "route not found"));
 

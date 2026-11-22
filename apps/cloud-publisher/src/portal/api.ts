@@ -14,6 +14,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { isAuthorized } from "../crypto.ts";
 import { portalAdminBrands } from "./admin-brands.ts";
+import { collectPortalComments, portalComments } from "./comments.ts";
 import { portalContent } from "./content.ts";
 import { dummyPasswordHash, hashPassword, TOKEN_RE, verifyPassword } from "./crypto.ts";
 import { csrf, requireRole, requireUser } from "./guard.ts";
@@ -251,6 +252,8 @@ portalApi.get("/brands", async (c) => {
 
 // Brand profile, plans and posts (mirrored from the Mac): src/portal/content.ts.
 portalApi.route("/", portalContent);
+// Comments and revision requests, admin inbox: src/portal/comments.ts.
+portalApi.route("/", portalComments);
 
 // --- admin -----------------------------------------------------------------------------
 
@@ -344,4 +347,5 @@ export async function portalCleanup(env: Pick<Env, "PORTAL_DB" | "MEDIA">, now =
     db.prepare("DELETE FROM portal_rate_limits WHERE window_start <= ?").bind(now - 86_400_000),
   ]);
   await collectPortalMedia(env, now);
+  await collectPortalComments(env);
 }

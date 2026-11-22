@@ -19,6 +19,7 @@ export * from "./comments.ts";
 export * from "./common.ts";
 export * from "./content.ts";
 export * from "./content-check.ts";
+export * from "./customer-feedback.ts";
 export * from "./device.ts";
 export * from "./engagement.ts";
 export * from "./generation.ts";

@@ -155,3 +155,75 @@ export function portalCanonicalJson(value: unknown): string {
   }
   return JSON.stringify(value);
 }
+
+// --- customer comments and revision requests (Faz 4) -----------------------------------------
+
+export const PORTAL_COMMENT_MAX = 2000;
+/** A customer may delete their own comment this long after writing it (no editing). */
+export const PORTAL_COMMENT_DELETE_WINDOW_MS = 10 * 60_000;
+
+export const PortalCommentKind = z.enum(["comment", "revision"]).meta({ id: "PortalCommentKind" });
+export type PortalCommentKind = z.infer<typeof PortalCommentKind>;
+
+export const PortalCommentStatus = z
+  .enum(["open", "seen", "resolved"])
+  .meta({ id: "PortalCommentStatus" });
+export type PortalCommentStatus = z.infer<typeof PortalCommentStatus>;
+
+/** Who wrote it: the customer, an admin on the web panel, or the Mac (Studio). */
+export const PortalCommentAuthorKind = z
+  .enum(["customer", "admin", "studio"])
+  .meta({ id: "PortalCommentAuthorKind" });
+export type PortalCommentAuthorKind = z.infer<typeof PortalCommentAuthorKind>;
+
+/** A comment as the Mac pulls it (`GET /v1/portal/comments`). */
+export const PortalComment = z
+  .object({
+    id: EntityId,
+    brandId: EntityId,
+    postId: EntityId,
+    /** Replies are one level deep: the parent is always a top-level comment. */
+    parentId: EntityId.nullable(),
+    authorKind: PortalCommentAuthorKind,
+    authorName: z.string().max(120),
+    body: z.string().max(PORTAL_COMMENT_MAX),
+    kind: PortalCommentKind,
+    status: PortalCommentStatus,
+    /** Deleted by its author: `body` is empty. */
+    deleted: z.boolean(),
+    createdAt: Timestamp,
+    updatedAt: Timestamp,
+  })
+  .meta({ id: "PortalComment" });
+export type PortalComment = z.infer<typeof PortalComment>;
+
+/** `GET /v1/portal/comments?after=&limit=`: oldest change first; pass `nextCursor` as `after`. */
+export const PortalCommentPage = z
+  .object({ items: z.array(PortalComment), nextCursor: z.string().nullable() })
+  .meta({ id: "PortalCommentPage" });
+export type PortalCommentPage = z.infer<typeof PortalCommentPage>;
+
+/** `POST /v1/portal/comments`: a reply written on the Mac (idempotent by `id`). */
+export const PortalCommentReplySync = z
+  .object({
+    id: EntityId,
+    parentId: EntityId,
+    body: z.string().trim().min(1).max(PORTAL_COMMENT_MAX),
+  })
+  .strict()
+  .meta({ id: "PortalCommentReplySync" });
+export type PortalCommentReplySync = z.infer<typeof PortalCommentReplySync>;
+
+/** `PUT /v1/portal/comments/{id}/status`: "Görüldü" / "Çözüldü" set on the Mac. */
+export const PortalCommentStatusSync = z
+  .object({ status: PortalCommentStatus })
+  .strict()
+  .meta({ id: "PortalCommentStatusSync" });
+export type PortalCommentStatusSync = z.infer<typeof PortalCommentStatusSync>;
+
+/** `POST /v1/portal/comments/ack`: the Mac stored these (sets `pulled_at`). */
+export const PortalCommentAck = z
+  .object({ ids: z.array(EntityId).max(500) })
+  .strict()
+  .meta({ id: "PortalCommentAck" });
+export type PortalCommentAck = z.infer<typeof PortalCommentAck>;
