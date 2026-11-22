@@ -14,6 +14,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { isAuthorized } from "../crypto.ts";
 import { portalAdminBrands } from "./admin-brands.ts";
+import { portalChat } from "./chat/routes.ts";
 import { collectPortalComments, portalComments } from "./comments.ts";
 import { portalContent } from "./content.ts";
 import { dummyPasswordHash, hashPassword, TOKEN_RE, verifyPassword } from "./crypto.ts";
@@ -254,6 +255,8 @@ portalApi.get("/brands", async (c) => {
 portalApi.route("/", portalContent);
 // Comments and revision requests, admin inbox: src/portal/comments.ts.
 portalApi.route("/", portalComments);
+// Customer chat (Gemini, no tools), admin chat config and transcripts: src/portal/chat/.
+portalApi.route("/", portalChat);
 
 // --- admin -----------------------------------------------------------------------------
 
