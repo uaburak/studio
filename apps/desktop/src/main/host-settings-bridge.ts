@@ -25,8 +25,6 @@ export const WORKER_KEY_NAMES = [
   "GEMINI_API_KEY",
   "ELEVENLABS_API_KEY",
   "STUDIO_ELEVENLABS_VOICE_ID",
-  "STUDIO_CLOUD_PUBLISHER_URL",
-  "STUDIO_CLOUD_PUBLISHER_TOKEN",
 ] as const satisfies readonly HostKeyName[];
 
 /** The default chat choice when the Mac has none yet (renderer/lib/models.ts FALLBACK_CHOICE). */
@@ -56,7 +54,7 @@ export interface AccountsPort {
     secret?: string;
   }): Promise<{ ok: true } | { ok: false; message: string }>;
   forgetMetaSecret(): Promise<unknown>;
-  forgetLinkedInSecret(): Promise<void>;
+  forgetLinkedInSecret(): Promise<unknown>;
 }
 
 export interface TunnelTokenPort {
@@ -228,8 +226,49 @@ function errorText(error: unknown): string {
 }
 
 /**
- * Apply one queued change. Values first (one settings update), then the login item, the app
- * credentials and the keys. Each failure is noted; the change is `ok` only when all parts were.
+ * Only the primary Studio instance (`status.kind === "running"`) runs the settings bridge; an
+ * `attached` secondary instance must never push its own settings or consume queued iPhone changes.
+ */
+export function bridgeTarget(
+  snapshot: HostSnapshot,
+  ownerSecret: string,
+): { port: number; ownerSecret: string } | null {
+  const up = snapshot.status.kind === "running";
+  return up && snapshot.apiPort !== null ? { port: snapshot.apiPort, ownerSecret } : null;
+}
+
+/**
+ * Decides whether a desktop settings change requires restarting the whole host (for LAN / gateway
+ * changes) or only the `cloudflared` tunnel (when `lanEnabled` stays `true` or the gateway is
+ * already up). Never asks for both.
+ */
+export function settingsChangeRestart(
+  prev: Pick<DesktopSettings, "lanEnabled" | "remoteControlEnabled" | "remoteHostname">,
+  next: Pick<DesktopSettings, "lanEnabled" | "remoteControlEnabled" | "remoteHostname">,
+  gatewayRunning: boolean,
+): Restart {
+  const lanChanged = next.lanEnabled !== prev.lanEnabled;
+  const remoteChanged = next.remoteControlEnabled !== prev.remoteControlEnabled;
+  const hostnameChanged = next.remoteHostname !== prev.remoteHostname;
+  if (
+    lanChanged ||
+    (remoteChanged && next.remoteControlEnabled && !next.lanEnabled && !gatewayRunning)
+  ) {
+    return "host";
+  }
+  if (
+    (remoteChanged || hostnameChanged) &&
+    ((next.lanEnabled && prev.lanEnabled) || gatewayRunning)
+  ) {
+    return "tunnel";
+  }
+  return null;
+}
+
+/**
+ * Apply one queued change. Tunnel token first (so any settings listener sees the saved token),
+ * then settings, login item, app credentials and worker keys. Each failure is noted; the change is
+ * `ok` only when all parts were.
  */
 export async function applyHostChange(
   change: HostSettingsPendingChange,
@@ -240,6 +279,31 @@ export async function applyHostChange(
   const failures: string[] = [];
   const notes: string[] = [];
   let restart: Restart = null;
+
+  const keyByName = new Map<HostKeyName, HostKeyChange>(change.keys.map((k) => [k.name, k]));
+  let tunnelTokenChanged = false;
+  const tunnel = keyByName.get("CLOUDFLARE_TUNNEL_TOKEN");
+  if (tunnel) {
+    try {
+      if (tunnel.value === null) await ports.tunnelToken.remove();
+      else await ports.tunnelToken.save(tunnel.value);
+      tunnelTokenChanged = true;
+    } catch (error) {
+      failures.push(errorText(error));
+    }
+  }
+
+  let workerKeysChanged = false;
+  for (const k of change.keys) {
+    if (!(WORKER_KEY_NAMES as readonly string[]).includes(k.name)) continue;
+    try {
+      if (k.value === null) ports.workerEnv.remove(k.name);
+      else ports.workerEnv.set(k.name, k.value);
+      workerKeysChanged = true;
+    } catch (error) {
+      failures.push(`${k.name}: ${errorText(error)}`);
+    }
+  }
 
   const patch: SettingsPatch = {};
   if (v.lanEnabled !== undefined) patch.lanEnabled = v.lanEnabled;
@@ -262,13 +326,6 @@ export async function applyHostChange(
       failures.push(`Ayarlar kaydedilemedi: ${errorText(error)}`);
     }
   }
-  if (
-    (v.lanEnabled !== undefined && v.lanEnabled !== before.lanEnabled) ||
-    (v.remoteControlEnabled !== undefined && v.remoteControlEnabled !== before.remoteControlEnabled)
-  ) {
-    restart = "host";
-    notes.push("Sunucu yeniden başlatılıyor.");
-  }
 
   if (v.loginItem !== undefined) {
     const state = ports.loginItem.set(v.loginItem);
@@ -277,7 +334,6 @@ export async function applyHostChange(
   }
 
   // Meta / LinkedIn: the ID and the secret are saved together on the Mac.
-  const keyByName = new Map<HostKeyName, HostKeyChange>(change.keys.map((k) => [k.name, k]));
   const metaSecret = keyByName.get("META_APP_SECRET");
   const linkedInSecret = keyByName.get("LINKEDIN_CLIENT_SECRET");
   if (v.metaAppId !== undefined || metaSecret?.value) {
@@ -299,33 +355,24 @@ export async function applyHostChange(
   }
   if (linkedInSecret && linkedInSecret.value === null) await ports.accounts.forgetLinkedInSecret();
 
-  const tunnel = keyByName.get("CLOUDFLARE_TUNNEL_TOKEN");
-  if (tunnel) {
-    try {
-      if (tunnel.value === null) await ports.tunnelToken.remove();
-      else await ports.tunnelToken.save(tunnel.value);
-      if (restart === null) restart = "tunnel";
-    } catch (error) {
-      failures.push(errorText(error));
-    }
-  }
-
-  let workerKeysChanged = false;
-  for (const k of change.keys) {
-    if (!(WORKER_KEY_NAMES as readonly string[]).includes(k.name)) continue;
-    try {
-      if (k.value === null) ports.workerEnv.remove(k.name);
-      else ports.workerEnv.set(k.name, k.value);
-      workerKeysChanged = true;
-    } catch (error) {
-      failures.push(`${k.name}: ${errorText(error)}`);
-    }
-  }
-  if (v.restartHost) {
+  const nextSettings = {
+    lanEnabled: v.lanEnabled ?? before.lanEnabled,
+    remoteControlEnabled: v.remoteControlEnabled ?? before.remoteControlEnabled,
+    remoteHostname: v.remoteHostname ?? before.remoteHostname,
+  };
+  const gatewayRunning = ports.host.snapshot().services.gateway?.kind === "running";
+  const settingsRestart = settingsChangeRestart(before, nextSettings, gatewayRunning);
+  const needHostRestart = Boolean(v.restartHost) || settingsRestart === "host";
+  if (needHostRestart) {
     restart = "host";
     notes.push("Sunucu yeniden başlatılıyor.");
-  } else if (workerKeysChanged) {
-    notes.push("Worker anahtarları sunucu yeniden başlayınca kullanılır.");
+  } else {
+    if (workerKeysChanged) {
+      notes.push("Worker anahtarları sunucu yeniden başlayınca kullanılır.");
+    }
+    if (settingsRestart === "tunnel" || tunnelTokenChanged) {
+      restart = "tunnel";
+    }
   }
 
   const ok = failures.length === 0;
@@ -384,6 +431,7 @@ export class HostSettingsBridge {
   private async post(): Promise<HostSettingsSyncResult["pending"] | null> {
     const target = this.input.target();
     if (!target) return null;
+    if (this.input.ports.host.snapshot().status.kind !== "running") return null;
     const state = await buildHostState(this.input.ports);
     const results = [...this.results];
     try {

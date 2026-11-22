@@ -23,6 +23,7 @@ export class JobsController {
   private listeners = new Set<() => void>();
   private watch: JobWatch | undefined;
   private approvalListeners = new Set<(approval: ApprovalRequest) => void>();
+  private snapshotListeners = new Set<() => void>();
   /** Called for every job that changed (after the first snapshot). */
   onJobChange: ((job: Job, previous: Job | undefined) => void) | undefined;
 
@@ -39,6 +40,12 @@ export class JobsController {
   onApproval = (listener: (approval: ApprovalRequest) => void): (() => void) => {
     this.approvalListeners.add(listener);
     return () => this.approvalListeners.delete(listener);
+  };
+
+  /** `jobs.snapshot`: initial connect or WebSocket reconnect snapshot arrived. */
+  onSnapshot = (listener: () => void): (() => void) => {
+    this.snapshotListeners.add(listener);
+    return () => this.snapshotListeners.delete(listener);
   };
 
   private set(next: Partial<JobsSnapshot>): void {
@@ -66,6 +73,7 @@ export class JobsController {
     switch (message.type) {
       case "jobs.snapshot":
         this.set({ jobs: message.jobs, presence: message.presence });
+        for (const l of this.snapshotListeners) l();
         return;
       case "job.updated": {
         const jobs = this.snapshotValue.jobs;

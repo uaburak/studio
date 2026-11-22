@@ -11,7 +11,17 @@ import {
   type WorkerToHubMessage,
 } from "@studio/contract";
 import { beforeEach, describe, expect, it } from "vitest";
-import { api, BASE, expectError, localFetch } from "./helpers.ts";
+import {
+  api,
+  approvedContent,
+  BASE,
+  createAccount,
+  createBrand,
+  createContent,
+  expectError,
+  inOneHour,
+  localFetch,
+} from "./helpers.ts";
 
 /* The in-app tool manager's API: the worker's `worker.tools` report, install / uninstall jobs. */
 
@@ -173,5 +183,116 @@ describe("/api/tools", () => {
       payload: { toolId: "cloudflared" },
     });
     w.ws.close(1000);
+  });
+
+  it("blocks direct tool.install/uninstall in POST /api/jobs, lets worker install after consent, and requires owner for uninstall (F1.8)", async () => {
+    const w = await connectWorker();
+    w.send({
+      type: "worker.tools",
+      tools: [
+        tool({ id: "ffmpeg" }),
+        tool({ id: "cloudflared", state: "installed", location: "studio", removable: true }),
+      ],
+    });
+    await w.sync();
+
+    expectError(
+      await api("POST", "/api/jobs", { type: "tool.install", payload: { toolId: "ffmpeg" } }),
+      400,
+      "validation_error",
+    );
+    expectError(
+      await api("POST", "/api/jobs", {
+        type: "tool.uninstall",
+        payload: { toolId: "cloudflared" },
+      }),
+      400,
+      "validation_error",
+    );
+
+    // Worker principal CAN call POST /api/tools/{id}/install (used by install_tool after consent),
+    // but CANNOT call POST /api/tools/{id}/uninstall (owner only).
+    const workerInstall = await localFetch(`${BASE}/api/tools/ffmpeg/install`, {
+      method: "POST",
+      headers: { "X-Studio-Gateway": "1", ...AUTH(), "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(workerInstall.status).toBe(202);
+
+    const workerUninstall = await localFetch(`${BASE}/api/tools/cloudflared/uninstall`, {
+      method: "POST",
+      headers: { "X-Studio-Gateway": "1", ...AUTH() },
+    });
+    expect(workerUninstall.status).toBe(403);
+    w.ws.close(1000);
+  });
+
+  it("validates schedule.publish jobs in POST /api/jobs against existence, contentId, status, and duplicates (F1.8)", async () => {
+    const brand = await createBrand();
+    const account = await createAccount(brand.id);
+    const { content } = await approvedContent(brand.id);
+    const other = await createContent(brand.id);
+
+    expectError(
+      await api("POST", "/api/jobs", {
+        type: "schedule.publish",
+        contentId: content.id,
+        payload: { scheduleId: "missing-schedule" },
+      }),
+      404,
+      "not_found",
+    );
+
+    const schedRes = await api<{ id: string }>("POST", "/api/schedules", {
+      contentId: content.id,
+      socialAccountId: account.id,
+      scheduledAt: inOneHour(),
+    });
+    expect(schedRes.status).toBe(201);
+    const scheduleId = schedRes.body.id;
+
+    // Wrong contentId -> 409 conflict
+    expectError(
+      await api("POST", "/api/jobs", {
+        type: "schedule.publish",
+        contentId: other.id,
+        payload: { scheduleId },
+      }),
+      409,
+      "conflict",
+    );
+
+    // Valid first schedule.publish job -> 201
+    const first = await api("POST", "/api/jobs", {
+      type: "schedule.publish",
+      contentId: content.id,
+      payload: { scheduleId },
+    });
+    expect(first.status).toBe(201);
+    const job = Job.parse(first.body);
+
+    // Duplicate queued/running schedule.publish job -> 409
+    expectError(
+      await api("POST", "/api/jobs", {
+        type: "schedule.publish",
+        contentId: content.id,
+        payload: { scheduleId },
+      }),
+      409,
+      "conflict",
+    );
+
+    // Cancel the job and cancel the schedule -> non-pending schedule rejected with 409
+    await api("POST", `/api/jobs/${job.id}/cancel`);
+    await api("POST", `/api/schedules/${scheduleId}/cancel`);
+    expectError(
+      await api("POST", "/api/jobs", {
+        type: "schedule.publish",
+        contentId: content.id,
+        payload: { scheduleId },
+      }),
+      409,
+      "invalid_transition",
+    );
   });
 });

@@ -1003,4 +1003,59 @@ process.stdin.on("end", () => {
       usage: expect.objectContaining({ inputTokens: 77, outputTokens: 33 }),
     });
   });
+
+  it("writes only prompt to stdin (system via GEMINI_SYSTEM_MD) and never retries text mode after partial stream-json output", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "fake-gemini-partial-"));
+    const stdinCaptureFile = path.join(dir, "stdin.txt");
+    const runsFile = path.join(dir, "runs.txt");
+    const scriptMjs = path.join(dir, "fake-partial.mjs");
+    writeFileSync(
+      scriptMjs,
+      `import { appendFileSync, writeFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(runsFile)}, process.argv.join(" ") + "\\n");
+let stdin = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => { stdin += c; });
+process.stdin.on("end", () => {
+  writeFileSync(${JSON.stringify(stdinCaptureFile)}, stdin, "utf8");
+  process.stdout.write(JSON.stringify({ type: "message", role: "assistant", content: "Kısmi yanıt", delta: true }) + "\\n");
+  process.stderr.write("unknown option --output-format stream-json\\n");
+  process.exit(1);
+});
+`,
+    );
+    const bin = path.join(dir, "gemini");
+    writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${scriptMjs}" "$@"\n`);
+    chmodSync(bin, 0o755);
+
+    const { runGeminiCliTurn } = await import("../src/gemini/cli-runner.ts");
+    const { readFileSync } = await import("node:fs");
+    const workDir = mkdtempSync(path.join(tmpdir(), "gem-bridge-"));
+    const settingsPath = path.join(workDir, "settings.json");
+    writeFileSync(settingsPath, "{}");
+
+    const deltas: string[] = [];
+    await expect(
+      runGeminiCliTurn({
+        bin,
+        modelId: "gemini-2.5-flash-lite",
+        system: "UNIQUE_SYSTEM_PROMPT_MARKER",
+        prompt: "Kullanıcı istemi burada",
+        bridge: {
+          workDir,
+          geminiSettingsPath: settingsPath,
+          close: async () => {},
+        } as unknown as Parameters<typeof runGeminiCliTurn>[0]["bridge"],
+        onTextDelta: (t) => deltas.push(t),
+      }),
+    ).rejects.toThrow(/output-format/);
+
+    // System prompt is carried via GEMINI_SYSTEM_MD, NOT duplicated in stdin!
+    const capturedStdin = readFileSync(stdinCaptureFile, "utf8");
+    expect(capturedStdin).toBe("Kullanıcı istemi burada\n");
+    expect(capturedStdin).not.toContain("UNIQUE_SYSTEM_PROMPT_MARKER");
+    // Only 1 invocation ran: partial stream-json output blocked fallback retry to `--output-format text`.
+    expect(readFileSync(runsFile, "utf8").trim().split("\n")).toHaveLength(1);
+    expect(deltas).toEqual(["Kısmi yanıt"]);
+  });
 });

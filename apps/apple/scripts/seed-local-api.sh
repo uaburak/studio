@@ -189,7 +189,7 @@ req GET "/api/plans/$PLAN" | jq -c '.items[] | {contentId, title, pillar, imageS
   req PATCH "/api/contents/$CID" "$(jq -n --arg c "$(caption_for "$TITLE")" '{caption:$c}')" >/dev/null
   case "$TITLE" in
     "Soru cevap"|"Ay sonu"|"Sezon kapanışı")
-      req POST "/api/contents/$CID/approve" "{\"hash\":\"$HASH\"}" >/dev/null ;;
+      req POST "/api/contents/$CID/approve" "{\"hash\":\"$HASH\",\"acknowledgeChecks\":true}" >/dev/null ;;
   esac
   if [ "$TITLE" = "Sezon kapanışı" ]; then
     req POST /api/schedules "{\"contentId\":\"$CID\",\"socialAccountId\":\"$IG\",\"scheduledAt\":\"2026-11-30T06:00:00.000Z\"}" >/dev/null

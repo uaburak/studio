@@ -1,8 +1,9 @@
 import { type AssetUsage, BLOCKING_ASSET_USAGES } from "@studio/contract";
-import { and, eq, like, or } from "drizzle-orm";
+import { and, eq, inArray, like, or } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
 import type { AssetRow } from "../db/mappers.ts";
 import {
+  approvalRequests,
   brandProducts,
   contents,
   contentTemplateSlides,
@@ -12,8 +13,10 @@ import {
   contentVersions,
   conversationAliases,
   conversations,
+  jobs,
 } from "../db/schema.ts";
 import { readBrandKit } from "../routes/brand-kits.ts";
+import { readPublishDetails } from "./publish-details.ts";
 
 /*
  * Where a stored file is used (delete safety, P7): post versions (rendered slides, canvas
@@ -105,6 +108,102 @@ export async function assetUsages(
       label: versionLabel(r.title, r.version, trashed, `, ${r.position + 1}. karedeki görsel`),
       contentId: r.contentId,
       version: r.version,
+      productId: null,
+      conversationId: null,
+    });
+  }
+
+  // Publish details (N13): Reels cover pictures (`publishDetails.reelCover`).
+  const coverPosts = await db
+    .select({
+      id: contents.id,
+      title: contents.title,
+      deletedAt: contents.deletedAt,
+      publishDetails: contents.publishDetails,
+    })
+    .from(contents)
+    .where(
+      and(eq(contents.brandId, asset.brandId), like(contents.publishDetails, `%${asset.id}%`)),
+    );
+  for (const r of coverPosts) {
+    const details = readPublishDetails(r.publishDetails);
+    if (details?.reelCover?.kind !== "image" || details.reelCover.assetId !== asset.id) continue;
+    const trashed = r.deletedAt !== null;
+    out.push({
+      kind: "slide",
+      blocking: !trashed,
+      label: `${quoted(r.title)} Reels kapağı${trashed ? " (silinmiş post)" : ""}`,
+      contentId: r.id,
+      version: null,
+      productId: null,
+      conversationId: null,
+    });
+  }
+
+  // Approval requests: pending candidates, approved pictures and regenerable request references.
+  const approvals = await db
+    .select({
+      status: approvalRequests.status,
+      contentId: approvalRequests.contentId,
+      productId: approvalRequests.productId,
+      conversationId: approvalRequests.conversationId,
+      assetIds: approvalRequests.assetIds,
+      approvedAssetId: approvalRequests.approvedAssetId,
+      replacesAssetId: approvalRequests.replacesAssetId,
+      request: approvalRequests.request,
+    })
+    .from(approvalRequests)
+    .where(
+      and(
+        eq(approvalRequests.brandId, asset.brandId),
+        or(
+          like(approvalRequests.assetIds, `%"${asset.id}"%`),
+          eq(approvalRequests.approvedAssetId, asset.id),
+          eq(approvalRequests.replacesAssetId, asset.id),
+          like(approvalRequests.request, `%${asset.id}%`),
+        ),
+      ),
+    );
+  for (const a of approvals) {
+    const inPending =
+      a.status === "pending" && (a.assetIds.includes(asset.id) || a.replacesAssetId === asset.id);
+    const isApproved = a.approvedAssetId === asset.id;
+    const inRequest =
+      (a.status === "pending" || a.status === "rejected") &&
+      JSON.stringify(a.request ?? null).includes(asset.id);
+    if (!inPending && !isApproved && !inRequest) continue;
+    out.push({
+      kind: a.productId ? "product" : "version",
+      blocking: true,
+      label: inPending
+        ? "Onay bekleyen görsel isteği"
+        : isApproved
+          ? "Onaylanmış görsel isteği"
+          : "Görsel üretim isteği referansı",
+      contentId: a.contentId,
+      version: null,
+      productId: a.productId,
+      conversationId: a.conversationId,
+    });
+  }
+
+  // Queued or running jobs whose payload references the asset.
+  const activeJobs = await db
+    .select({
+      type: jobs.type,
+      contentId: jobs.contentId,
+      payload: jobs.payload,
+    })
+    .from(jobs)
+    .where(and(inArray(jobs.status, ["queued", "running"]), like(jobs.payload, `%${asset.id}%`)));
+  for (const j of activeJobs) {
+    if (!JSON.stringify(j.payload).includes(asset.id)) continue;
+    out.push({
+      kind: "version",
+      blocking: true,
+      label: `Süren iş (${j.type})`,
+      contentId: j.contentId,
+      version: null,
       productId: null,
       conversationId: null,
     });

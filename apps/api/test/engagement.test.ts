@@ -808,4 +808,30 @@ describe("comment inbox (N16)", () => {
     const res = await api("GET", "/api/worker/engagement/targets?kind=comments");
     expect(res.status).toBe(401);
   });
+
+  it("handles > 100 comments in applyCommentsReport and threadsOf via chunked queries (F3.2)", async () => {
+    const brand = await createBrand({ name: "Büyük Marka" });
+    const account = await connectedAccount(brand.id);
+    const p = await published(brand.id, account.id);
+    const many = Array.from({ length: 115 }, (_, i) => ({
+      externalId: `bulk-c-${i}`,
+      parentExternalId: null,
+      text: `Yorum ${i}`,
+      author: `user${i}`,
+      authorId: `u${i}`,
+      createdAt: new Date(Date.now() - i * 1000).toISOString(),
+      likeCount: 0,
+      hidden: false,
+    }));
+    const report = await worker<{ created: number }>("POST", "/api/worker/engagement/comments", {
+      posts: [{ scheduleId: p.schedule.id, complete: true, comments: many }],
+    });
+    expect(report.status, JSON.stringify(report.body)).toBe(200);
+    expect(report.body.created).toBe(115);
+
+    const list = CommentList.parse(
+      (await api("GET", `/api/comments?brandId=${brand.id}&limit=100`)).body,
+    );
+    expect(list.items).toHaveLength(100);
+  });
 });

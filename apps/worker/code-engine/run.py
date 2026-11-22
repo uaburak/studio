@@ -25,7 +25,6 @@ ALLOWED_MODULES = {
     "math",
     "random",
     "json",
-    "pathlib",
     "studio_brand",
     "colorsys",
     "typing",
@@ -104,6 +103,19 @@ FORBIDDEN_ATTRIBUTES = {
     "gi_frame",
     "cr_frame",
     "tb_frame",
+    # module, filesystem and symlink escapes
+    "os",
+    "sys",
+    "modules",
+    "builtins",
+    "open",
+    "read_bytes",
+    "read_text",
+    "write_bytes",
+    "write_text",
+    "symlink",
+    "symlink_to",
+    "hardlink_to",
     # processes, native code, devices, servers, viewers
     "system",
     "popen",
@@ -164,13 +176,26 @@ def check_program(source):
         return module.split(".")[0] in ALLOWED_MODULES
 
     for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if (alias.name == OS_PATH or alias.name.startswith("os.")) and alias.asname is None:
+                    os_names.add("os")
+
+    safe_os_nodes = set()
+    handled_os_nodes = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in os_names:
+            if node.attr == "path":
+                safe_os_nodes.add(node.value)
+            else:
+                handled_os_nodes.add(node.value)
+
+    for node in ast.walk(tree):
         line = getattr(node, "lineno", "?")
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if not allowed(alias.name):
                     problems.append("line %s: import of %r is not allowed" % (line, alias.name))
-                elif alias.name.startswith("os.") and alias.asname is None:
-                    os_names.add("os")
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             if node.level:
@@ -193,6 +218,13 @@ def check_program(source):
         elif isinstance(node, ast.Name):
             if node.id in FORBIDDEN_NAMES:
                 problems.append("line %s: %r is not allowed" % (line, node.id))
+            elif (
+                isinstance(node.ctx, ast.Load)
+                and node.id in os_names
+                and node not in safe_os_nodes
+                and node not in handled_os_nodes
+            ):
+                problems.append("line %s: 'os' is not allowed (only os.path)" % line)
         elif isinstance(node, ast.Attribute):
             if node.attr in FORBIDDEN_ATTRIBUTES:
                 problems.append("line %s: .%s is not allowed" % (line, node.attr))

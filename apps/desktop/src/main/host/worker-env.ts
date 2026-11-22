@@ -21,13 +21,11 @@ const HOST_OWNED = new Set([
   "STUDIO_STATE_DIR",
   "STUDIO_TOOLS_DIR",
   "STUDIO_SKILLS_DIR",
+  "STUDIO_NODE_EXECUTABLE",
+  "STUDIO_NODE_SHIM",
   "STUDIO_SHUTDOWN_TIMEOUT_S",
   "STUDIO_INSTANCE_ID",
   "STUDIO_OWNER_SECRET",
-  "STUDIO_CLAUDE_BIN",
-  "STUDIO_GEMINI_BIN",
-  "STUDIO_CODEX_BIN",
-  "STUDIO_ANTIGRAVITY_BIN",
 ]);
 
 const PROVIDER_KEYS = new Set([
@@ -46,12 +44,6 @@ export const EDITABLE_WORKER_ENV = [
     secret: true,
   },
   { name: "STUDIO_ELEVENLABS_VOICE_ID", label: "ElevenLabs ses kimliği", secret: false },
-  { name: "STUDIO_CLOUD_PUBLISHER_URL", label: "Bulut yayıncı adresi (eski yol)", secret: false },
-  {
-    name: "STUDIO_CLOUD_PUBLISHER_TOKEN",
-    label: "Bulut yayıncı anahtarı (eski yol)",
-    secret: true,
-  },
 ] as const;
 
 /** Whether a variable may be handed to the worker from `.env` or Settings. */
@@ -72,6 +64,8 @@ interface StoredValue {
 interface StoreFile {
   version: 1;
   values: Record<string, StoredValue>;
+  /** Names explicitly removed in Settings (blocks `.env` re-import and Node `--env-file` fallback). */
+  removed?: string[];
   /** The last `.env` import: which file and its size / modification time (never contents). */
   imported?: { from: string; fingerprint: string; at: string; names: string[] };
 }
@@ -126,7 +120,22 @@ export class WorkerEnvStore {
           };
         }
       }
-      return { version: 1, values, ...(raw.imported ? { imported: raw.imported } : {}) };
+      const removed = Array.isArray(raw.removed)
+        ? [
+            ...new Set(
+              raw.removed.filter(
+                (name): name is string =>
+                  typeof name === "string" && allowedWorkerEnvName(name) && !(name in values),
+              ),
+            ),
+          ].sort()
+        : [];
+      return {
+        version: 1,
+        values,
+        ...(removed.length > 0 ? { removed } : {}),
+        ...(raw.imported ? { imported: raw.imported } : {}),
+      };
     } catch {
       return { version: 1, values: {} };
     }
@@ -154,13 +163,25 @@ export class WorkerEnvStore {
   }
 
   /** The worker's variables (values that cannot be opened are left out). */
-  env(): Record<string, string> {
+  env(options?: { emptyRemoved?: boolean }): Record<string, string> {
+    const data = this.read();
     const out: Record<string, string> = {};
-    for (const [name, stored] of Object.entries(this.read().values)) {
+    if (options?.emptyRemoved) {
+      for (const name of data.removed ?? []) out[name] = "";
+    }
+    for (const [name, stored] of Object.entries(data.values)) {
       const value = this.open(stored);
       if (value) out[name] = value;
     }
     return out;
+  }
+
+  /**
+   * Worker environment including empty-string overrides (`KEY: ""`) for explicitly removed keys so
+   * Node's `--env-file-if-exists=.env` in dev mode never resurrects a deleted key.
+   */
+  toEnv(): Record<string, string> {
+    return this.env({ emptyRemoved: true });
   }
 
   /** Names and where they came from (never values). */
@@ -181,14 +202,27 @@ export class WorkerEnvStore {
     if (!allowedWorkerEnvName(name)) throw new Error(`${name} worker'a verilemez.`);
     const clean = value.trim();
     const data = this.read();
-    if (clean) data.values[name] = this.seal(clean, "settings");
-    else delete data.values[name];
+    const removed = new Set(data.removed ?? []);
+    if (clean) {
+      data.values[name] = this.seal(clean, "settings");
+      removed.delete(name);
+    } else {
+      delete data.values[name];
+      removed.add(name);
+    }
+    if (removed.size > 0) data.removed = [...removed].sort();
+    else delete data.removed;
     this.write(data);
   }
 
   remove(name: string): void {
     const data = this.read();
     delete data.values[name];
+    if (allowedWorkerEnvName(name)) {
+      const removed = new Set(data.removed ?? []);
+      removed.add(name);
+      data.removed = [...removed].sort();
+    }
     this.write(data);
   }
 
@@ -196,8 +230,8 @@ export class WorkerEnvStore {
    * Dev only: brings the repo `.env`'s allowed variables in when the file changed since the last
    * import (it stays the source in a dev build; the packaged app then has the same keys).
    * Values the owner set in Settings since are overwritten only by a changed `.env` that names
-   * them; names dropped from `.env` that came from it are removed. Returns the imported names,
-   * or null when nothing was done.
+   * them; keys explicitly removed in Settings stay removed; names dropped from `.env` that came
+   * from it are removed. Returns the imported names, or null when nothing was done.
    */
   syncFromDotEnv(file: string): string[] | null {
     const print = fingerprint(file);
@@ -210,10 +244,11 @@ export class WorkerEnvStore {
     } catch {
       return null;
     }
+    const removed = new Set(data.removed ?? []);
     const names: string[] = [];
     for (const [name, raw] of Object.entries(parsed)) {
       const value = typeof raw === "string" ? raw.trim() : "";
-      if (!value || !allowedWorkerEnvName(name)) continue;
+      if (!value || !allowedWorkerEnvName(name) || removed.has(name)) continue;
       data.values[name] = this.seal(value, "env-file");
       names.push(name);
     }

@@ -7,8 +7,8 @@
  * back to the model, the stored program, a chat revision, the slot → picture job → approval
  * re-run of the program, the checks, readiness.
  */
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +29,11 @@ import { runContentChecks } from "../src/checks/pipeline.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import type { ClaudeCallOptions, ClaudeCallResult, ClaudeRunner } from "../src/claude/runner.ts";
 import { buildBrandContext } from "../src/generate/brand.ts";
-import { ALLOWED_MODULES, precheckProgram } from "../src/generate/code/check.ts";
+import {
+  ALLOWED_MODULES,
+  FORBIDDEN_ATTRIBUTES,
+  precheckProgram,
+} from "../src/generate/code/check.ts";
 import {
   type CodeInputs,
   codeSlideHtml,
@@ -50,9 +54,12 @@ import {
 } from "../src/generate/code/runtime.ts";
 import {
   createJobDir,
+  readSandboxOutputDir,
   runInSandbox,
+  SANDBOX_EXEC,
   type SandboxResult,
   sandboxProfile,
+  symlinkChain,
 } from "../src/generate/code/sandbox.ts";
 import { type ContentGenerateDeps, createContentGenerateHandler } from "../src/generate/handler.ts";
 import { silentLogger } from "../src/log.ts";
@@ -90,14 +97,29 @@ const REFUSED: [string, RegExp][] = [
     "import os\nos.system('ls')",
     /import of 'os'|import of 'os' is not allowed|os \(only os\.path\)/,
   ],
-  ["import os.path\nos.system('ls')", /os/],
+  ["import os.path\nos.system('ls')", /os|\.system/],
+  ["import os.path\nos.symlink('/etc/passwd', 'slide-1.png')", /os|\.symlink/],
+  ["import pathlib\npathlib.Path('/etc/passwd').read_text()", /pathlib|\.read_text/],
+  ["import studio_brand as sb\nsb.os.system('ls')", /\.os|\.system/],
+  ["import os.path\nos.path.os.symlink('a', 'b')", /\.os|\.symlink/],
+  ["from PIL import Image\nImage.open('/etc/passwd')", /\.open/],
+  ["p.write_bytes(b'x')", /\.write_bytes/],
+  ["p.write_text('x')", /\.write_text/],
+  ["p.read_bytes()", /\.read_bytes/],
+  ["p.symlink_to('a')", /\.symlink_to/],
+  ["p.hardlink_to('a')", /\.hardlink_to/],
+  ["x.sys.modules['os']", /\.sys|\.modules/],
+  ["x.builtins", /\.builtins/],
   ["import socket\ns = socket.socket()", /socket/],
   ["import ctypes", /ctypes/],
   ["x = eval('1+1')", /eval/],
   ["exec('print(1)')", /exec/],
   ["data = open('/etc/passwd').read()", /open/],
   ["f = getattr(math, 'sqrt')", /getattr/],
-  ["print(().__class__.__bases__[0].__subclasses__())", /dunder/],
+  [
+    "print(().__class__.__bases__[0].__subclasses__())",
+    /dunder|__class__|__bases__|__subclasses__/,
+  ],
   ["from numpy import ctypeslib", /numpy|ctypes/],
   ["import PIL.ImageGrab", /ImageGrab/],
   ["__import__('os')", /__import__/],
@@ -109,7 +131,7 @@ describe("the code engine's static pre-check (TypeScript)", () => {
     expect(precheckProgram(DRAWING)).toEqual([]);
   });
 
-  it("refuses processes, sockets, native code, eval/exec/open, getattr and dunder escapes", () => {
+  it("refuses processes, sockets, native code, eval/exec/open, getattr, symlinks, pathlib and dunder escapes", () => {
     for (const [program, why] of REFUSED) {
       const problems = precheckProgram(program);
       expect(problems.length, program).toBeGreaterThan(0);
@@ -117,11 +139,37 @@ describe("the code engine's static pre-check (TypeScript)", () => {
     }
   });
 
-  it("allows the same modules as run.py", () => {
+  it("allows the same modules and forbids the same attributes as run.py", () => {
     const runPy = readFileSync(path.join(ENGINE_DIR, "run.py"), "utf8");
     const block = /ALLOWED_MODULES = \{([\s\S]*?)\n\}/.exec(runPy)?.[1] ?? "";
     const python = [...block.matchAll(/"([\w_]+)"/g)].map((m) => m[1]);
     expect(new Set(python)).toEqual(new Set(ALLOWED_MODULES));
+    expect(ALLOWED_MODULES).not.toContain("pathlib");
+
+    const attrBlock = /FORBIDDEN_ATTRIBUTES = \{([\s\S]*?)\n\}/.exec(runPy)?.[1] ?? "";
+    const pyAttrs = [...attrBlock.matchAll(/"([\w_]+)"/g)].map((m) => m[1]);
+    expect(new Set(pyAttrs)).toEqual(new Set(FORBIDDEN_ATTRIBUTES));
+  });
+
+  it("ignores symlinks and escaping paths when collecting sandbox outputs", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "code-out-symlink-"));
+    const outside = mkdtempSync(path.join(tmpdir(), "code-out-secret-"));
+    const secretPng = path.join(outside, "secret.png");
+    const secretJson = path.join(outside, "secret.json");
+    writeFileSync(secretPng, "SECRET_PNG");
+    writeFileSync(secretJson, JSON.stringify({ leaked: true }));
+
+    const outDir = path.join(root, "out");
+    await mkdir(outDir, { recursive: true });
+    writeFileSync(path.join(outDir, "slide-2.png"), "REAL_SLIDE_2");
+    symlinkSync(secretPng, path.join(outDir, "slide-1.png"));
+    symlinkSync(secretJson, path.join(outDir, "record.json"));
+    symlinkSync(secretPng, path.join(outDir, "extra-link.txt"));
+
+    const collected = await readSandboxOutputDir(outDir);
+    expect([...collected.slides.keys()]).toEqual([2]);
+    expect(collected.record).toBeNull();
+    expect(collected.extraFiles).toEqual([]);
   });
 });
 
@@ -147,9 +195,17 @@ describe.skipIf(!system)("run.py's syntax-tree check (real Python)", () => {
     // An f-string hides the call from a line scan; the syntax tree sees it.
     const hidden = await check("import os.path\nx = f\"{os.system('ls')}\"\n");
     expect(hidden.problems.join("\n")).toMatch(/os\.system|\.system/);
+    const aliasOs = await check("import os.path\no = os\n");
+    expect(aliasOs.ok).toBe(false);
+    expect(aliasOs.problems.join("\n")).toMatch(/'os' is not allowed/);
+    const lateImportOs = await check(
+      "def f():\n    return os.unlink('a')\nif True:\n    import os.path\n",
+    );
+    expect(lateImportOs.ok).toBe(false);
+    expect(lateImportOs.problems.join("\n")).toMatch(/os\.unlink/);
     const viaFormat = await check('x = "{0.__class__.__subclasses__}".format(())\n');
     expect(viaFormat.ok).toBe(false);
-  });
+  }, 30_000);
 });
 
 /** A bare virtualenv (no packages): enough for run.py and the sandbox. */
@@ -188,40 +244,65 @@ describe.skipIf(!bare)("the sandbox (sandbox-exec, real Python)", () => {
     return { res, jobDir };
   };
 
-  it("writes only into its own output folder", async () => {
+  const runRawInProfile = async (pyCode: string, jobDir: string) => {
+    const rt = bare as NonNullable<typeof bare>;
+    const profile = sandboxProfile({
+      pythonChain: await symlinkChain(rt.python),
+      venv: await realpath(rt.venv),
+      basePrefix: await realpath(rt.basePrefix),
+      executable: rt.executable,
+      python: rt.python,
+      jobDir,
+      inputDir: path.join(jobDir, "input"),
+      outDir: path.join(jobDir, "out"),
+      tmpDir: path.join(jobDir, "tmp"),
+    });
+    return execFileCapped(SANDBOX_EXEC, ["-p", profile, rt.python, "-I", "-B", "-c", pyCode], {
+      timeoutMs: 20_000,
+    });
+  };
+
+  it("writes only into its own output folder and blocks symlink creation", async () => {
     const outside = mkdtempSync(path.join(tmpdir(), "code-outside-"));
     const root = mkdtempSync(path.join(tmpdir(), "code-runs-"));
     const jobDir = await createJobDir(root, "job");
     const out = path.join(jobDir, "out");
-    const res = await runInSandbox({
-      runtime: bare as CodeRuntime,
-      jobDir,
-      program: [
-        "import pathlib",
-        `pathlib.Path(${JSON.stringify(path.join(out, "ok.txt"))}).write_text("ok")`,
-        `pathlib.Path(${JSON.stringify(path.join(outside, "escape.txt"))}).write_text("x")`,
+    const res = await runRawInProfile(
+      [
+        "import os",
+        `open(${JSON.stringify(path.join(out, "ok.txt"))}, "w").write("ok")`,
+        "try:",
+        `    os.symlink("/etc/passwd", ${JSON.stringify(path.join(out, "link.png"))})`,
+        "    raise SystemExit('symlink succeeded')",
+        "except PermissionError:",
+        "    pass",
+        `open(${JSON.stringify(path.join(outside, "escape.txt"))}, "w").write("x")`,
       ].join("\n"),
-      input: {},
-    });
-    expect(res.status).toBe("error");
-    expect(res.traceback).toMatch(/PermissionError|Operation not permitted/);
+      jobDir,
+    );
+    expect(res.code).not.toBe(0);
+    expect(res.stderr).toMatch(/PermissionError|Operation not permitted/);
     expect(readdirSync(outside)).toEqual([]);
-    expect(res.extraFiles).toEqual(["ok.txt"]);
+    expect(readdirSync(out)).toEqual(["ok.txt"]);
   });
 
   it("cannot read the user's home or files outside the job", async () => {
     const secretDir = mkdtempSync(path.join(tmpdir(), "code-secret-"));
     writeFileSync(path.join(secretDir, "token.txt"), "s3cret");
-    const home = await run(
-      `import pathlib\nprint(sorted(p.name for p in pathlib.Path(${JSON.stringify(homedir())}).iterdir()))`,
+    const root = mkdtempSync(path.join(tmpdir(), "code-runs-"));
+    const jobDir = await createJobDir(root, "job");
+    const home = await runRawInProfile(
+      `import os\nprint(os.listdir(${JSON.stringify(homedir())}))`,
+      jobDir,
     );
-    expect(home.res.status).toBe("error");
-    expect(home.res.traceback).toMatch(/PermissionError|Operation not permitted/);
-    const secret = await run(
-      `import pathlib\nprint(pathlib.Path(${JSON.stringify(path.join(secretDir, "token.txt"))}).read_text())`,
+    expect(home.code).not.toBe(0);
+    expect(home.stderr).toMatch(/PermissionError|Operation not permitted/);
+    const secret = await runRawInProfile(
+      `print(open(${JSON.stringify(path.join(secretDir, "token.txt"))}).read())`,
+      jobDir,
     );
-    expect(secret.res.status).toBe("error");
-    expect(secret.res.stdout).not.toContain("s3cret");
+    expect(secret.code).not.toBe(0);
+    expect(secret.stdout).not.toContain("s3cret");
   });
 
   it("kills a run that takes too long", async () => {
@@ -237,7 +318,7 @@ describe.skipIf(!bare)("the sandbox (sandbox-exec, real Python)", () => {
     expect(res.problems.join("\n")).toContain("subprocess");
   });
 
-  it("allows only the interpreter, the venv, the job's folders and system paths", async () => {
+  it("allows only the interpreter literals, the venv, the job's folders and system paths (no network or symlinks)", async () => {
     const profile = sandboxProfile({
       pythonChain: ["/v/bin/python", "/opt/py/bin/python3.12"],
       venv: "/v",
@@ -254,10 +335,19 @@ describe.skipIf(!bare)("the sandbox (sandbox-exec, real Python)", () => {
       /\(allow file-write\*\s+\(subpath "\/j\/out"\)\s+\(subpath "\/j\/tmp"\)/,
     );
     expect(profile).not.toMatch(/allow file-write\*[^;]*"\/j\/input"/);
-    expect(profile).toContain("(allow network-outbound (remote ip))");
+    expect(profile).toContain("(deny network*)");
+    expect(profile).not.toContain("network-outbound");
     expect(profile).not.toContain("network-bind");
     expect(profile).not.toContain("network-inbound");
     expect(profile).not.toContain("process-fork");
+    expect(profile).not.toMatch(/\(allow process-exec[^\n]*subpath/);
+    expect(profile).toContain(
+      '(deny file-write-create (require-all (subpath "/j/out") (vnode-type SYMLINK)))',
+    );
+    expect(profile).toContain(
+      '(deny file-write-create (require-all (subpath "/j/tmp") (vnode-type SYMLINK)))',
+    );
+    expect(profile).toContain("(deny file-write-create (vnode-type SYMLINK))");
     expect(profile).not.toContain(homedir());
   });
 });
@@ -291,6 +381,11 @@ describe.skipIf(!realRuntime)("studio_brand in the real runtime", () => {
     );
     const program = [
       "import studio_brand as sb",
+      "assert 'os' not in dir(sb), 'os must not be exposed on studio_brand'",
+      "assert sb.tr_upper('iıışğüçö') == 'İIIŞĞÜÇÖ'",
+      "w_i, h_i, _ = sb.measure('İğdır', role='display', size=48, italic=True)",
+      "sz_i = sb.fit_size('İğdır kış bakımı', role='display', max_width=400, italic=True)",
+      "assert w_i > 0 and h_i > 0 and sz_i >= 28",
       "for n in (1, 2):",
       "    img = sb.canvas(n, background='paper')",
       "    sb.text(img, sb.SAFE_LEFT, 160, 'Toprağınız kışa hazır mı? Şimdi İğdır', role='display', size=88, weight=800, color='ink', max_width=sb.SAFE_WIDTH, id='headline')",

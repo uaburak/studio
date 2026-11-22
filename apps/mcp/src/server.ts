@@ -17,7 +17,7 @@ export const SERVER_NAME = "studio";
 export const SERVER_VERSION = "0.1.0";
 
 export const INSTRUCTIONS = [
-  "Studio (Burak'ın sosyal medya içerik stüdyosu) bu Mac'te çalışır; bu sunucu onun yerel API'sini",
+  "Studio (sosyal medya içerik stüdyosu) bu Mac'te çalışır; bu sunucu onun yerel API'sini",
   "sahip olarak kullanır. Önce studio_status'u çağırın. Sohbet ajanıyla çalışmak için studio_chat,",
   "kartlara cevap için studio_answer, işleri beklemek için studio_wait_job kullanın.",
   "Tehlikeli işlemler (silme, yayınlama / zamanlama, hesap bağlantısını kesme, anahtar / cihaz /",

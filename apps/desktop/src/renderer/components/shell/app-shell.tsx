@@ -49,7 +49,7 @@ import { ResizeHandle } from "./resize-handle.tsx";
 import { Sidebar } from "./sidebar.tsx";
 import { TopBar } from "./top-bar.tsx";
 
-const Gallery = lazy(() => import("../../routes/gallery.tsx"));
+const Gallery = import.meta.env.DEV ? lazy(() => import("../../routes/gallery.tsx")) : null;
 // Full pages of the Takvim / Medya / Marka panes (wave 2B).
 const CalendarPage = lazy(() => import("../../features/calendar/calendar-page.tsx"));
 const MediaPage = lazy(() => import("../../features/media/media-page.tsx"));
@@ -109,7 +109,7 @@ export function runMenuCommand(command: MenuCommand): void {
       s.requestRename();
       break;
     case "gallery":
-      s.navigate({ kind: "gallery" });
+      if (import.meta.env.DEV) s.navigate({ kind: "gallery" });
       break;
     // Git (the AppKit app's menu). ⇧⌘P / ⇧⌘K on the post canvas are Wecra's (pixel preview,
     // place image): the canvas marked the key used.
@@ -338,7 +338,7 @@ export function AppShell() {
             {route.kind === "posts" && <PostsPage />}
             {route.kind === "conversation" && <ChatView key={route.id} id={route.id} />}
             {route.kind === "archive" && <ArchivePage />}
-            {route.kind === "gallery" && (
+            {Gallery && route.kind === "gallery" && (
               <Suspense fallback={null}>
                 <Gallery />
               </Suspense>

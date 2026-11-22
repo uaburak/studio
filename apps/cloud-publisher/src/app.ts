@@ -14,6 +14,7 @@
 import {
   CLOUD_MAX_MEDIA_BYTES,
   CLOUD_PUBLISHER_ERROR_STATUS,
+  type CloudOrder,
   CloudOrderCreate,
   CloudOrderListQuery,
   type CloudPublisherErrorBody,
@@ -195,7 +196,19 @@ app.put("/v1/orders/:orderId/media/:mediaId", async (c) => {
   } catch {
     return errorResponse("validation_error", "upload does not match the declared sha256");
   }
-  return reply(await stub.confirmUpload(orderId, mediaId, sha256));
+  let confirmed: RpcResult<CloudOrder>;
+  try {
+    confirmed = await stub.confirmUpload(orderId, mediaId, sha256);
+  } catch (err) {
+    if (!(await stub.hasActiveMedia(orderId, sha256).catch(() => true))) {
+      await c.env.MEDIA.delete(key);
+    }
+    throw err;
+  }
+  if (!confirmed.ok && !(await stub.hasActiveMedia(orderId, sha256))) {
+    await c.env.MEDIA.delete(key);
+  }
+  return reply(confirmed);
 });
 
 app.post("/v1/orders/:orderId/cancel", async (c) =>

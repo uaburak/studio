@@ -490,11 +490,7 @@ export const contentRoutes = createRouter()
             eq(schedules.contentId, id),
             or(
               inArray(schedules.status, ["pending", "publishing"]),
-              and(
-                eq(schedules.status, "cancelled"),
-                eq(schedules.delivery, "cloud"),
-                isNotNull(schedules.cloudSyncedAt),
-              ),
+              and(eq(schedules.status, "cancelled"), eq(schedules.delivery, "cloud")),
             ),
           ),
         )

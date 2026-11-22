@@ -267,10 +267,13 @@ describe("LocalHost start", () => {
     expect(byName.worker?.env).toMatchObject({
       STUDIO_HUB_URL: "ws://127.0.0.1:8790/api/hub",
       STUDIO_WORKER_TOKEN: token,
-      STUDIO_CLAUDE_BIN: "/opt/homebrew/bin/claude",
+      STUDIO_NODE_EXECUTABLE: "/opt/homebrew/bin/node",
       STUDIO_TOOLS_DIR: join(ctx.stateDir, "tools"),
     });
+    // CLI binaries are resolved dynamically via PATH (<stateDir>/tools/bin first), never pinned at start.
+    expect(byName.worker?.env.STUDIO_CLAUDE_BIN).toBeUndefined();
     expect(byName.worker?.env.STUDIO_GEMINI_BIN).toBeUndefined();
+    expect(byName.worker?.env.STUDIO_NODE_SHIM).toBeUndefined();
     expect(byName.worker?.args).toEqual([
       "--env-file-if-exists=/repo/.env",
       "--import",
@@ -565,6 +568,67 @@ describe("Remote Control tunnel", () => {
     const workers = ctx.launcher.started.filter((p) => p.spec.name === "worker");
     expect(workers).toHaveLength(1);
   });
+
+  it("aborts replaceTunnel cleanly without leaking an orphan cloudflared if host stops or restarts mid-stop", async () => {
+    const ctx = withCloudflared();
+    hosts.push(ctx.host);
+    await ctx.host.start();
+    const firstTunnel = ctx.launcher.started.find((p) => p.spec.name === "tunnel");
+    let releaseTunnelStop!: () => void;
+    if (firstTunnel) {
+      firstTunnel.terminate = () =>
+        new Promise<void>((resolve) => {
+          releaseTunnelStop = () => {
+            firstTunnel.end(143);
+            resolve();
+          };
+        });
+    }
+    const replacing = ctx.host.restartTunnel();
+    await new Promise((r) => setTimeout(r, 0));
+    // Stop and restart the host while `replaceTunnel` is still awaiting `supervisor.stop()`.
+    const stopping = ctx.host.stop();
+    releaseTunnelStop();
+    await Promise.all([replacing, stopping]);
+    expect(ctx.host.status).toEqual({ kind: "stopped" });
+    // No second `tunnel` process was launched by the stale `replaceTunnel()` after `stop()`.
+    expect(ctx.launcher.started.filter((p) => p.spec.name === "tunnel")).toHaveLength(1);
+  });
+
+  it("stops any concurrently created tunnel supervisor before replacing", async () => {
+    let tokenReads = 0;
+    let releaseSlowStop!: () => void;
+    const ctx = withCloudflared({
+      readTunnelToken: async () => {
+        tokenReads += 1;
+        return `eyJhIjoidHVubmVsLXRva2VuLS${tokenReads}xMjM0NTY3ODkwIn0`;
+      },
+    });
+    hosts.push(ctx.host);
+    await ctx.host.start();
+    const firstTunnel = ctx.launcher.started.find((p) => p.spec.name === "tunnel");
+    if (firstTunnel) {
+      firstTunnel.terminate = () =>
+        new Promise<void>((resolve) => {
+          releaseSlowStop = () => {
+            firstTunnel.end(143);
+            resolve();
+          };
+        });
+    }
+    const replacing = ctx.host.restartTunnel();
+    await new Promise((r) => setTimeout(r, 0));
+    // Simulate a concurrent supervisor having been attached while `supervisor.stop()` was in flight.
+    const strayStopped = vi.fn(async () => undefined);
+    (ctx.host as unknown as { supervisors: Record<string, unknown> }).supervisors.tunnel = {
+      isActive: true,
+      stop: strayStopped,
+    };
+    releaseSlowStop();
+    await replacing;
+    expect(strayStopped).toHaveBeenCalledTimes(1);
+    expect(ctx.launcher.started.filter((p) => p.spec.name === "tunnel")).toHaveLength(2);
+  });
 });
 
 describe("buildSpecs", () => {
@@ -627,18 +691,25 @@ describe("LocalHost start and quit (A11)", () => {
     expect(specs.migrate.env.WRANGLER_HIDE_BANNER).toBe("true");
   });
 
-  it("stops every service at once with one grace period, saying “Kapatılıyor…”", async () => {
-    const ctx = setup();
+  it("stops tunnel and worker first (so worker can release jobs), then gateway and API", async () => {
+    const ctx = setup(
+      {
+        which: (tool) =>
+          tool === "node" ? "/n" : tool === "cloudflared" ? "/opt/homebrew/bin/cloudflared" : null,
+        readTunnelToken: async () => "eyJhIjoidHVubmVsLXRva2VuLXZhbHVlIn0",
+      },
+      { remoteControlEnabled: true },
+    );
     hosts.push(ctx.host);
     await ctx.host.start();
     const running = ctx.launcher.started.filter((p) => p.spec.name !== "migrate");
     const asked: { name: string; grace: number }[] = [];
-    const finish: (() => void)[] = [];
+    const finishByName = new Map<string, () => void>();
     for (const p of running) {
       p.terminate = (grace?: number) => {
         asked.push({ name: p.spec.name, grace: grace ?? -1 });
         return new Promise<void>((resolve) => {
-          finish.push(() => {
+          finishByName.set(p.spec.name, () => {
             p.end(143);
             resolve();
           });
@@ -651,11 +722,18 @@ describe("LocalHost start and quit (A11)", () => {
     });
     const stopping = ctx.host.stop({ graceMs: 5_000, message: "Kapatılıyor…" });
     await new Promise((r) => setTimeout(r, 0));
-    // All asked before any finished: not one after another.
-    expect(asked.map((a) => a.name).sort()).toEqual(["api", "gateway", "worker"]);
+    // Phase 1: only tunnel and worker are asked to stop; API and gateway stay up for `job.release`.
+    expect(asked.map((a) => a.name).sort()).toEqual(["tunnel", "worker"]);
     expect(asked.every((a) => a.grace === 5_000)).toBe(true);
     expect(messages).toContain("Kapatılıyor…");
-    for (const f of finish) f();
+    finishByName.get("tunnel")?.();
+    finishByName.get("worker")?.();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    // Phase 2: gateway and API stop after tunnel and worker have exited.
+    expect(asked.map((a) => a.name).sort()).toEqual(["api", "gateway", "tunnel", "worker"]);
+    finishByName.get("gateway")?.();
+    finishByName.get("api")?.();
     await stopping;
     expect(ctx.host.status).toEqual({ kind: "stopped" });
   });
@@ -711,6 +789,8 @@ describe("LocalHost start and quit (A11)", () => {
     ]);
     expect(byName.worker?.args.join(" ")).not.toContain(".env");
     expect(byName.worker?.env.STUDIO_SKILLS_DIR).toBe(join(hostDir, "agent", "skills"));
+    expect(byName.worker?.env.STUDIO_NODE_EXECUTABLE).toBe(app);
+    expect(byName.worker?.env.STUDIO_NODE_SHIM).toBe(join(hostDir, "bin", "node-shim.cjs"));
     expect(byName.worker?.env.GEMINI_API_KEY).toBe("gemini-key-0123456789");
     expect(byName.worker?.env.STUDIO_HUB_URL).toBe("ws://127.0.0.1:8790/api/hub");
     expect(byName.worker?.cwd).toBe(join(ctx.stateDir, "worker"));

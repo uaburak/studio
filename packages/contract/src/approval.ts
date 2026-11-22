@@ -17,7 +17,8 @@ import { Job, JobType } from "./job.ts";
  * - `approve`: `product_image` / `variant` go into the post's picture slot (a new rendered
  *   version, like `image.generate` with `targetSlotId`); `product_photo_upgrade` replaces the
  *   product's photo, the old one goes to the trash (TRASH_RETENTION_DAYS, restorable).
- * - `reject`: nothing is used; the pictures stay in the media library.
+ * - `reject`: nothing is used; unused candidate pictures move to the 30-day trash unless held by
+ *   another version, product, template, or approval request.
  * - `regenerate`: the owner's explicit consent to run the same generation again (paid). The
  *   request becomes `superseded` and a new job is queued; its result is a new request.
  *

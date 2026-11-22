@@ -4,6 +4,7 @@
 // Callable from the Mac app, the iPhone and the chat agent alike: the work always runs on the Mac.
 import { createRoute, z } from "@hono/zod-openapi";
 import {
+  ApiErrorBody,
   Job,
   ToolId,
   ToolInstallRequest,
@@ -17,12 +18,16 @@ import { toJob } from "../db/mappers.ts";
 import { jobs } from "../db/schema.ts";
 import { conflict } from "../lib/errors.ts";
 import { createRouter, errors, json, jsonBody } from "../lib/router.ts";
+import { requireOwner } from "../middleware/access.ts";
 import { createJob, hubStub } from "./jobs.ts";
 
 const tags = ["Tools"];
 const ToolParams = z.object({ id: ToolId });
+const forbidden = json(ApiErrorBody, "Not called by the owner (`forbidden`).");
 
 export const toolRoutes = createRouter();
+
+toolRoutes.use("/api/tools/:id/uninstall", requireOwner);
 
 /** A tool job of this tool that is queued or running (a second click returns it). */
 async function activeToolJob(env: Env, toolId: string): Promise<Job | null> {
@@ -119,11 +124,15 @@ toolRoutes.openapi(
     } else if (manifest.kind === "none" && !manifest.extra) {
       throw conflict(manifest.note ?? `${manifest.label} cannot be installed in the app`);
     }
-    const job = await createJob(c.env, {
-      type: "tool.install",
-      payload: { toolId: id, ...(body.update ? { update: true } : {}) },
-      maxAttempts: 1,
-    });
+    const job = await createJob(
+      c.env,
+      {
+        type: "tool.install",
+        payload: { toolId: id, ...(body.update ? { update: true } : {}) },
+        maxAttempts: 1,
+      },
+      { allowInternal: true },
+    );
     return c.json(job, 202);
   },
 );
@@ -133,12 +142,12 @@ toolRoutes.openapi(
     method: "post",
     path: "/api/tools/{id}/uninstall",
     tags,
-    summary: "Remove Studio's own copy of a tool",
+    summary: "Remove Studio's own copy of a tool (owner)",
     description:
       "Queues a `tool.uninstall` job. A copy the Mac already had (Homebrew, PATH) is never " +
       "touched: 409 when Studio has no copy of its own.",
     request: { params: ToolParams },
-    responses: { 202: json(Job, "The uninstall job."), 409: errors[409] },
+    responses: { 202: json(Job, "The uninstall job."), 403: forbidden, 409: errors[409] },
   }),
   async (c) => {
     const { id } = c.req.valid("param");
@@ -151,11 +160,15 @@ toolRoutes.openapi(
     if (status && !status.removable) {
       throw conflict(`Studio has no copy of ${toolManifest(id).label} to remove`);
     }
-    const job = await createJob(c.env, {
-      type: "tool.uninstall",
-      payload: { toolId: id },
-      maxAttempts: 1,
-    });
+    const job = await createJob(
+      c.env,
+      {
+        type: "tool.uninstall",
+        payload: { toolId: id },
+        maxAttempts: 1,
+      },
+      { allowInternal: true },
+    );
     return c.json(job, 202);
   },
 );

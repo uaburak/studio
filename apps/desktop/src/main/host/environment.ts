@@ -136,8 +136,17 @@ export function baseEnvironment(
     HOME: home,
     LANG: inherited.LANG || "en_US.UTF-8",
   };
-  for (const key of ["USER", "LOGNAME", "TMPDIR", "SHELL"]) {
-    const value = inherited[key];
+  for (const key of [
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "SHELL",
+    "STUDIO_CLAUDE_BIN",
+    "STUDIO_GEMINI_BIN",
+    "STUDIO_CODEX_BIN",
+    "STUDIO_ANTIGRAVITY_BIN",
+  ]) {
+    const value = inherited[key]?.trim();
     if (value) env[key] = value;
   }
   if (!env.USER) {

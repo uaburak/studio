@@ -2,10 +2,12 @@
 // ok / warn / fail), starting with the Mac and keeping it awake, the tools Studio does not carry
 // (each installable from here, through the worker's tool.install job), and the worker's keys from this Mac's secure store.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { HealthItem, PackagingBridge, WorkerEnvView } from "../../../../shared/system-ipc.ts";
 import { Button, Switch, TextField } from "../../../components/ui/controls.tsx";
+import { describeError } from "../../../lib/api.ts";
 import { bridge } from "../../../lib/bridge.ts";
+import { useAppStore } from "../../../state/app-store.ts";
 import { useHost, useSettings } from "../../../state/studio.tsx";
 import { ToolsList } from "../../tools/tools.tsx";
 import { ITEMS } from "../catalog.ts";
@@ -13,6 +15,17 @@ import { FormFooter, Row, Subheader, useConfirm } from "../parts.tsx";
 
 function packaging(): PackagingBridge | null {
   return bridge().packaging ?? null;
+}
+
+function usePackagingChanges(): void {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const off = packaging()?.onChange?.(() => {
+      void queryClient.invalidateQueries({ queryKey: ["login-item"] });
+      void queryClient.invalidateQueries({ queryKey: ["worker-env"] });
+    });
+    return () => off?.();
+  }, [queryClient]);
 }
 
 const STATE_MARK: Record<HealthItem["state"], string> = { ok: "●", warn: "▲", fail: "✕" };
@@ -76,6 +89,7 @@ export function HealthRows() {
 
 /** Starting with the Mac (the login item) and keeping it awake while work is due. */
 export function StartupRows() {
+  usePackagingChanges();
   const p = packaging();
   const { settings, update } = useSettings();
   const queryClient = useQueryClient();
@@ -100,9 +114,16 @@ export function StartupRows() {
           label={ITEMS.loginItem.title}
           checked={state?.enabled === true}
           disabled={!state?.supported}
-          onChange={(on) =>
-            void p.loginItem.set(on).then((next) => queryClient.setQueryData(["login-item"], next))
-          }
+          onChange={(on) => {
+            void (async () => {
+              try {
+                const next = await p.loginItem.set(on);
+                queryClient.setQueryData(["login-item"], next);
+              } catch (e) {
+                useAppStore.getState().showToast({ message: describeError(e), tone: "danger" });
+              }
+            })();
+          }}
         />
       </Row>
       <Row
@@ -132,6 +153,7 @@ const SOURCE_TEXT = { "env-file": "depodaki .env'den", settings: "buradan" } as 
 
 /** The worker's keys from this Mac's secure store (names only; values never come back). */
 export function WorkerKeyRows() {
+  usePackagingChanges();
   const p = packaging();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -171,12 +193,18 @@ export function WorkerKeyRows() {
       setMessage({ text: "Değeri yapıştır.", error: true });
       return;
     }
-    store(await p.workerEnv.set(chosen.name, text));
-    if (value.current) value.current.value = "";
-    setMessage({
-      text: `${chosen.name} kaydedildi; sunucu yeniden başlayınca worker kullanır.`,
-      error: false,
-    });
+    try {
+      store(await p.workerEnv.set(chosen.name, text));
+      if (value.current) value.current.value = "";
+      setMessage({
+        text: `${chosen.name} kaydedildi; sunucu yeniden başlayınca worker kullanır.`,
+        error: false,
+      });
+    } catch (e) {
+      const errText = describeError(e);
+      setMessage({ text: errText, error: true });
+      useAppStore.getState().showToast({ message: errText, tone: "danger" });
+    }
   };
   return (
     <Row
@@ -222,8 +250,14 @@ export function WorkerKeyRows() {
                       confirm: "Sil",
                       danger: true,
                       onConfirm: async () => {
-                        store(await p.workerEnv.remove(chosen.name));
-                        setMessage({ text: `${chosen.name} silindi.`, error: false });
+                        try {
+                          store(await p.workerEnv.remove(chosen.name));
+                          setMessage({ text: `${chosen.name} silindi.`, error: false });
+                        } catch (e) {
+                          const errText = describeError(e);
+                          setMessage({ text: errText, error: true });
+                          useAppStore.getState().showToast({ message: errText, tone: "danger" });
+                        }
                       },
                     })
                   }

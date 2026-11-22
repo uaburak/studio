@@ -209,7 +209,10 @@ export function setupSystemServices(input: SystemServicesInput): SystemServices 
   let toolsCache: { at: number; report: ToolsReport["tools"] } | null = null;
   ipcMain.handle(SYSTEM_IPC.tools, async (_e, refresh: unknown): Promise<ToolsReport> => {
     if (!toolsCache || refresh === true || Date.now() - toolsCache.at > 60_000) {
-      toolsCache = { at: Date.now(), report: detectTools(await loginShellPath(), which) };
+      toolsCache = {
+        at: Date.now(),
+        report: detectTools(await loginShellPath(), which, undefined, input.stateDir),
+      };
     }
     const layout = created.layout();
     const chromium: ChromiumStatus = layout
@@ -247,15 +250,23 @@ export function setupSystemServices(input: SystemServicesInput): SystemServices 
     if (typeof name !== "string" || typeof value !== "string") return view();
     if (!EDITABLE_WORKER_ENV.some((e) => e.name === name)) return view();
     created.workerEnv.set(name, value);
+    input.send(SYSTEM_IPC.changed, undefined);
     return view();
   });
   ipcMain.handle(SYSTEM_IPC.workerEnvRemove, (_e, name: unknown) => {
-    if (typeof name === "string") created.workerEnv.remove(name);
+    if (typeof name === "string") {
+      created.workerEnv.remove(name);
+      input.send(SYSTEM_IPC.changed, undefined);
+    }
     return view();
   });
 
   ipcMain.handle(SYSTEM_IPC.loginItem, () => loginItemState());
-  ipcMain.handle(SYSTEM_IPC.loginItemSet, (_e, enabled: unknown) => setLoginItem(enabled === true));
+  ipcMain.handle(SYSTEM_IPC.loginItemSet, (_e, enabled: unknown) => {
+    const state = setLoginItem(enabled === true);
+    input.send(SYSTEM_IPC.changed, undefined);
+    return state;
+  });
 
   ipcMain.handle(
     SYSTEM_IPC.runtime,

@@ -309,7 +309,12 @@ export class AgentRuntime {
           parentEnv: settings.parentEnv,
         }));
 
-    this.aiUsage = new AiUsageRecorder({ api: this.api, logger, policy: this.aiPolicy });
+    this.aiUsage = new AiUsageRecorder({
+      api: this.api,
+      logger,
+      policy: this.aiPolicy,
+      loadSettings: () => this.refreshAiSettings(),
+    });
     const hermetic = Boolean(options.selfTest);
     this.vision =
       options.vision ??
@@ -654,14 +659,16 @@ export class AgentRuntime {
    * The spend still queued here counts on top of the API's figure.
    */
   async refreshAiSettings(): Promise<void> {
-    try {
-      const settings = await this.api.client.workerAi.settings({
-        tzOffset: new Date().getTimezoneOffset(),
-      });
-      this.aiPolicy.apply(settings, this.aiUsage.pendingCostUsd());
-    } catch (error) {
-      this.options.logger.debug(`ai settings: not read (${(error as Error).message})`);
-    }
+    await this.aiUsage.syncSettings(async () => {
+      try {
+        const settings = await this.api.client.workerAi.settings({
+          tzOffset: new Date().getTimezoneOffset(),
+        });
+        this.aiPolicy.apply(settings, this.aiUsage.pendingCostUsd());
+      } catch (error) {
+        this.options.logger.debug(`ai settings: not read (${(error as Error).message})`);
+      }
+    });
   }
 
   /** Handle `worker.command` `providers.status`. */

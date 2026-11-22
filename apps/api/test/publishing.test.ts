@@ -506,6 +506,25 @@ describe("reschedule, publish now, logs feed", () => {
       409,
       "invalid_transition",
     );
+    // Even though PATCH cleared cloudSyncedAt to null, the cloud publisher still holds the order
+    // (delivery === "cloud"), so /cancelled returns it until the worker confirms cloud cancel (F3.1).
+    const cancelledList = WorkerDueSchedules.parse(
+      (await worker("GET", "/api/worker/schedules/cancelled")).body,
+    );
+    expect(cancelledList.items.map((i) => i.id)).toContain(s.id);
+    const acked = Schedule.parse(
+      (
+        await worker("POST", `/api/worker/schedules/${s.id}/delivery`, {
+          delivery: "local",
+          cloudSyncedAt: null,
+        })
+      ).body,
+    );
+    expect(acked).toMatchObject({ delivery: "local", cloudSyncedAt: null });
+    const afterAck = WorkerDueSchedules.parse(
+      (await worker("GET", "/api/worker/schedules/cancelled")).body,
+    );
+    expect(afterAck.items.map((i) => i.id)).not.toContain(s.id);
   });
 
   it("publish-now creates a schedule and a schedule.publish job; outcomes show in the feed", async () => {
@@ -791,5 +810,136 @@ describe("cloud publisher settings", () => {
 
     const cleared = PublishingStatus.parse((await api("DELETE", "/api/publishing/cloud")).body);
     expect(cleared).toMatchObject({ mode: "local", cloud: { configured: false } });
+  });
+});
+
+describe("publish details, reschedule preflight, and LinkedIn little-text limits (F3.5 & F3.6)", () => {
+  it("validates reelCover JPEG / 8MB, validates pending schedule platforms, and requests sync", async () => {
+    const brand = await createBrand();
+    const account = await createAccount(brand.id);
+    // PNG asset is rejected as reelCover (must be image/jpeg <= 8 MiB).
+    const pngForm = new FormData();
+    pngForm.set("brandId", brand.id);
+    pngForm.set(
+      "file",
+      new File(
+        [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])],
+        "cover.png",
+        { type: "image/png" },
+      ),
+    );
+    const pngRes = await localFetch(`${BASE}/api/assets`, { method: "POST", body: pngForm });
+    expect(pngRes.status).toBe(201);
+    const pngAsset = (await pngRes.json()) as { id: string };
+
+    const reel = await createContent(brand.id, { type: "reel", targetPlatforms: ["instagram"] });
+    const badCover = await api("PUT", `/api/contents/${reel.id}/publish-details`, {
+      reelCover: { kind: "image", assetId: pngAsset.id },
+    });
+    expectError(badCover, 400, "validation_error");
+
+    // Valid JPEG asset passes.
+    const jpegForm = new FormData();
+    jpegForm.set("brandId", brand.id);
+    jpegForm.set(
+      "file",
+      new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46])], "c.jpg", {
+        type: "image/jpeg",
+      }),
+    );
+    const jpegRes = await localFetch(`${BASE}/api/assets`, { method: "POST", body: jpegForm });
+    expect(jpegRes.status).toBe(201);
+    const jpegAsset = (await jpegRes.json()) as { id: string };
+    expect(
+      (
+        await api("PUT", `/api/contents/${reel.id}/publish-details`, {
+          reelCover: { kind: "image", assetId: jpegAsset.id },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Scheduled post: PUT /publish-details triggers cloud sync request and validates pending platforms.
+    const { content } = await approvedContent(brand.id);
+    const s = Schedule.parse(
+      (
+        await api("POST", "/api/schedules", {
+          contentId: content.id,
+          socialAccountId: account.id,
+          scheduledAt: inOneHour(),
+        })
+      ).body,
+    );
+    await env.DB.prepare("update publishing_settings set sync_requested_at = null").run();
+    const updatedDetails = await api("PUT", `/api/contents/${content.id}/publish-details`, {
+      firstComment: "İlk yorum",
+    });
+    expect(updatedDetails.status).toBe(200);
+    expect(
+      PublishingStatus.parse((await api("GET", "/api/publishing/status")).body).cloud
+        .syncRequestedAt,
+    ).not.toBeNull();
+
+    // Moving a schedule past the token's expiry fails preflight (TOKEN_EXPIRES_BEFORE_PUBLISH).
+    const now = new Date();
+    const twoDays = new Date(now.getTime() + 2 * 86_400_000);
+    await createDb(env.DB).insert(socialAccountTokens).values({
+      socialAccountId: account.id,
+      ciphertext: "ct",
+      iv: "iv",
+      keyVersion: 2,
+      scopes: [],
+      expiresAt: twoDays,
+      health: "valid",
+      checkedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const movedPastExpiry = await api("PATCH", `/api/schedules/${s.id}`, {
+      scheduledAt: new Date(twoDays.getTime() + 3_600_000).toISOString(),
+    });
+    expectError(movedPastExpiry, 400, "validation_error");
+  });
+
+  it("checks LinkedIn caption length after toLittleText expansion in preflight", async () => {
+    const brand = await createBrand();
+    const li = await createAccount(brand.id, {
+      platform: "linkedin",
+      handle: "urn:li:organization:999",
+      externalId: "urn:li:organization:999",
+    });
+    // "{a}" in LinkedIn little-text syntax needs escaping as "\\{a\\}" (5 chars vs 3 chars):
+    // 900 * 3 = 2700 raw chars (<= 3000), but toLittleText escapes each { and } -> 900 * 5 = 4500 (> 3000)!
+    const caption = "{a}".repeat(900);
+    const post = await createContent(brand.id, {
+      targetPlatforms: ["linkedin"],
+      caption,
+    });
+    const imgForm = new FormData();
+    imgForm.set("brandId", brand.id);
+    imgForm.set(
+      "file",
+      new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46])], "p.jpg", {
+        type: "image/jpeg",
+      }),
+    );
+    const img = (await (
+      await localFetch(`${BASE}/api/assets`, { method: "POST", body: imgForm })
+    ).json()) as { id: string };
+    const v = await addVersion(post.id, { renderedAssetIds: [img.id] });
+    await api("POST", `/api/contents/${post.id}/approve`, {
+      hash: v.contentHash,
+      acknowledgeChecks: true,
+    });
+    const pf = SchedulePreflight.parse(
+      (
+        await api("POST", "/api/schedules/preflight", {
+          contentId: post.id,
+          socialAccountIds: [li.id],
+          scheduledAt: inOneHour(),
+        })
+      ).body,
+    );
+    expect(pf.ok).toBe(false);
+    expect(pf.targets[0]?.errors.map((e) => e.code)).toContain("CAPTION_TOO_LONG");
   });
 });

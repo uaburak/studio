@@ -138,13 +138,14 @@ function PendingRow({ approval, brandId }: { approval: ApprovalRequest; brandId:
  * The post detail's "Onay bekliyor" (next to its status) with "Onaya git": the newest pending
  * request's chat message. Nothing while the post has none.
  */
-export function PostApprovalTag({ contentId, count }: { contentId: string; count: number }) {
-  const approvals = useContentApprovals(contentId, count > 0);
-  if (count <= 0) return null;
+export function PostApprovalTag({ contentId, count }: { contentId: string; count?: number }) {
+  const approvals = useContentApprovals(contentId, count === undefined || count > 0);
+  const total = count !== undefined ? count : (approvals.data?.length ?? 0);
+  if (total <= 0) return null;
   const first = approvals.data?.[0];
   return (
     <span className="inline-flex items-center gap-1">
-      <TagPill tone="warning">{count > 1 ? `${count} onay bekliyor` : "Onay bekliyor"}</TagPill>
+      <TagPill tone="warning">{total > 1 ? `${total} onay bekliyor` : "Onay bekliyor"}</TagPill>
       {first && (
         <button
           type="button"

@@ -125,10 +125,10 @@ struct StreamTests {
         #expect(titles == ["Kasım planı", "A", "B"])
     }
 
-    @Test func aSeqGapReconnectsFromTheLastGoodSeq() async throws {
+    @Test func aSeqGapReconnectsWithFullSnapshotWithoutEmittingStale() async throws {
         let connector = FakeConnector([
             .frames([try snapshotFrame(seq: 30), try conversationFrame(seq: 33, title: "gap")]),
-            .framesThenHang([try conversationFrame(seq: 31, title: "fixed")]),
+            .framesThenHang([try snapshotFrame(seq: 33), try conversationFrame(seq: 34, title: "fixed")]),
         ])
         let sleeper = SleepRecorder()
         let stream = ConversationStream(deps: deps(connector, sleeper)) { after in
@@ -138,8 +138,8 @@ struct StreamTests {
             if case .conversation(let state) = event { return state.conversation.title == "fixed" }
             return false
         }
-        #expect(connector.recordedURLs.map(\.absoluteString) == ["ws://x.test/s?after=-", "ws://x.test/s?after=30"])
-        #expect(!events.contains { if case .conversation(let s) = $0 { s.conversation.title == "gap" } else { false } })
+        #expect(connector.recordedURLs.map(\.absoluteString) == ["ws://x.test/s?after=-", "ws://x.test/s?after=-"])
+        #expect(!events.contains { if case .conversation(let s) = $0 { s.conversation.title == "gap" || s.stale } else { false } })
         // A gap reconnects immediately, without a backoff sleep.
         #expect(sleeper.recorded.isEmpty)
     }

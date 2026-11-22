@@ -55,14 +55,20 @@ public struct ConversationStream: Sendable {
             onFrame: { text in
                 // Only text that is not a JSON frame at all fails here (it has no seq to step past).
                 guard let frame = try? ConversationStreamMessage.decode(text) else { return .keepReading }
-                let (changed, next) = state.withLock { current -> (Bool, ConversationState?) in
+                let (changed, next, isStale) = state.withLock { current -> (Bool, ConversationState?, Bool) in
                     let next = ConversationState.apply(current, frame)
+                    if next?.stale == true {
+                        // A seq gap requires a full snapshot (`after == nil`) without emitting the partial stale state.
+                        current = nil
+                        return (false, nil, true)
+                    }
                     let changed = next != current
                     current = next.map { var s = $0; s.stale = false; return s } ?? current
-                    return (changed, next)
+                    return (changed, next, false)
                 }
+                if isStale { return .reconnect }
                 if let next, changed { emit(.conversation(next)) }
-                return next?.stale == true ? .reconnect : .keepReading
+                return .keepReading
             })
     }
 }

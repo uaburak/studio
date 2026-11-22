@@ -162,8 +162,8 @@ export interface OpenAiTurnOptions {
   maxRounds?: number;
   fetch?: typeof globalThis.fetch;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
-  /** Before each paid request (the monthly budget check, S7); throwing stops the turn. */
-  beforeRequest?: () => void;
+  /** Before each paid request (the monthly budget check/reservation, S7); throwing stops the turn. */
+  beforeRequest?: () => void | (() => void) | Promise<undefined | (() => void)>;
   /** Each request's tokens (spend tracking, U8). */
   onUsage?: (sample: OpenAiUsageSample) => void;
 }
@@ -328,20 +328,26 @@ async function runOpenAiRounds(options: OpenAiTurnOptions): Promise<OpenAiTurnRe
       ...(tools.length > 0 ? { tools, tool_choice: "auto", parallel_tool_calls: false } : {}),
       ...(previousId ? { previous_response_id: previousId } : {}),
     };
-    options.beforeRequest?.();
-    const res = await post(options, body);
-    if (res.usage) {
-      try {
-        options.onUsage?.({
-          model: res.model ?? options.model,
-          inputTokens: res.usage.input_tokens ?? 0,
-          cachedTokens: res.usage.input_tokens_details?.cached_tokens ?? 0,
-          outputTokens: res.usage.output_tokens ?? 0,
-          reasoningTokens: res.usage.output_tokens_details?.reasoning_tokens ?? 0,
-        });
-      } catch {
-        // spend tracking never breaks a turn
+    const releaseBudget = await options.beforeRequest?.();
+    let res: ResponsesBody;
+    try {
+      res = await post(options, body);
+      if (typeof releaseBudget === "function") releaseBudget();
+      if (res.usage) {
+        try {
+          options.onUsage?.({
+            model: res.model ?? options.model,
+            inputTokens: res.usage.input_tokens ?? 0,
+            cachedTokens: res.usage.input_tokens_details?.cached_tokens ?? 0,
+            outputTokens: res.usage.output_tokens ?? 0,
+            reasoningTokens: res.usage.output_tokens_details?.reasoning_tokens ?? 0,
+          });
+        } catch {
+          // spend tracking never breaks a turn
+        }
       }
+    } finally {
+      if (typeof releaseBudget === "function") releaseBudget();
     }
     if (res.status === "failed" || res.error?.message) {
       const msg = clean(res.error?.message ?? "OpenAI yanıtı başarısız", options.apiKey);

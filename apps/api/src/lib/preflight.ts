@@ -17,8 +17,15 @@ import {
   type SchedulePreflightTarget,
   selectPublishKind,
 } from "@studio/contract";
-import { FACEBOOK_LIMITS, validateRequest } from "@studio/publishers";
-import { and, eq, gt, inArray, lt } from "drizzle-orm";
+import {
+  charCount,
+  FACEBOOK_LIMITS,
+  INSTAGRAM_LIMITS,
+  LINKEDIN_LIMITS,
+  toLittleText,
+  validateRequest,
+} from "@studio/publishers";
+import { and, eq, gt, inArray, lt, ne } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
 import {
   assets,
@@ -60,6 +67,7 @@ interface AssetMeta {
   width: number | null;
   height: number | null;
   durationMs: number | null;
+  deletedAt: Date | null;
 }
 
 async function loadAssetMeta(db: Db, ids: string[]): Promise<Map<string, AssetMeta>> {
@@ -73,6 +81,7 @@ async function loadAssetMeta(db: Db, ids: string[]): Promise<Map<string, AssetMe
       width: assets.width,
       height: assets.height,
       durationMs: assets.durationMs,
+      deletedAt: assets.deletedAt,
     })
     .from(assets)
     .where(inArray(assets.id, unique));
@@ -129,8 +138,26 @@ function buildRequest(
       return { kind, igUserId: externalId, items: images, ...(caption ? { caption } : {}) };
     case "instagram.story":
       return { kind, igUserId: externalId, media: first };
-    case "instagram.reel":
-      return { kind, igUserId: externalId, video: video(), ...(caption ? { caption } : {}) };
+    case "instagram.reel": {
+      const cover =
+        content.publishDetails?.reelCover?.kind === "image"
+          ? content.publishDetails.reelCover
+          : null;
+      const coverMeta = cover ? meta.get(cover.assetId) : undefined;
+      return {
+        kind,
+        igUserId: externalId,
+        video: video(),
+        ...(caption ? { caption } : {}),
+        ...(cover && coverMeta && !coverMeta.deletedAt
+          ? {
+              coverUrl: `${FAKE_ORIGIN}/cover.jpg`,
+              coverMimeType: coverMeta.mimeType,
+              coverBytes: coverMeta.bytes,
+            }
+          : {}),
+      };
+    }
     case "facebook.photo":
       return { kind, pageId: externalId, image: first, ...(caption ? { caption } : {}) };
     case "facebook.multi_photo":
@@ -198,7 +225,12 @@ export function busiestDayWith(times: readonly number[], at: number): number {
 }
 
 /** Times of the Page's Facebook Reels around `at` that are planned, publishing or published. */
-async function facebookReelTimes(db: Db, socialAccountId: string, at: number): Promise<number[]> {
+async function facebookReelTimes(
+  db: Db,
+  socialAccountId: string,
+  at: number,
+  excludeScheduleId?: string,
+): Promise<number[]> {
   const rows = await db
     .select({ scheduledAt: schedules.scheduledAt })
     .from(schedules)
@@ -211,6 +243,7 @@ async function facebookReelTimes(db: Db, socialAccountId: string, at: number): P
         inArray(schedules.status, ["pending", "publishing", "published"]),
         gt(schedules.scheduledAt, new Date(at - DAY_MS)),
         lt(schedules.scheduledAt, new Date(at + DAY_MS)),
+        excludeScheduleId ? ne(schedules.id, excludeScheduleId) : undefined,
       ),
     );
   // A failed schedule does not count: a retry reuses it.
@@ -226,6 +259,8 @@ export async function preflightTargets(args: {
   now?: number;
   /** Planned publish time (per-day limits); default `now`. */
   scheduledAt?: number;
+  /** Existing schedule being moved (`PATCH /api/schedules/{id}`), excluded from per-day count. */
+  excludeScheduleId?: string;
 }): Promise<SchedulePreflightTarget[]> {
   const now = args.now ?? Date.now();
   const at = args.scheduledAt ?? now;
@@ -235,6 +270,11 @@ export async function preflightTargets(args: {
   }
   const videoId = attr(args.content.slides[0]?.html ?? "", "data-video-asset-id");
   if (videoId) ids.push(videoId);
+  const coverAssetId =
+    args.content.publishDetails?.reelCover?.kind === "image"
+      ? args.content.publishDetails.reelCover.assetId
+      : null;
+  if (coverAssetId) ids.push(coverAssetId);
   const meta = await loadAssetMeta(args.db, ids);
 
   const reelTimes = new Map<string, number[]>();
@@ -244,7 +284,10 @@ export async function preflightTargets(args: {
       "facebook.reel"
     )
       continue;
-    reelTimes.set(account.id, await facebookReelTimes(args.db, account.id, at));
+    reelTimes.set(
+      account.id,
+      await facebookReelTimes(args.db, account.id, at, args.excludeScheduleId),
+    );
   }
 
   return args.accounts.map(({ account, token }) => {
@@ -266,6 +309,26 @@ export async function preflightTargets(args: {
       warnings.push({ code: issue.code, path: issue.path, message: issue.message });
     }
 
+    if (kind.startsWith("linkedin.")) {
+      const linkedinText =
+        kind === "linkedin.text"
+          ? args.content.caption?.trim() || args.content.title
+          : args.content.caption?.trim();
+      if (linkedinText) {
+        const len = Math.max(charCount(linkedinText), charCount(toLittleText(linkedinText)));
+        if (
+          len > LINKEDIN_LIMITS.commentary.maxChars &&
+          !errors.some((e) => e.code === "CAPTION_TOO_LONG")
+        ) {
+          errors.push({
+            code: "CAPTION_TOO_LONG",
+            path: "commentary",
+            message: `Açıklama en fazla ${LINKEDIN_LIMITS.commentary.maxChars.toLocaleString("tr-TR")} karakter olabilir (LinkedIn formatında ${len.toLocaleString("tr-TR")}).`,
+          });
+        }
+      }
+    }
+
     // N13: what the publish details ask for on this platform.
     const details = args.content.publishDetails ?? null;
     const detailIssues = publishDetailIssues(details, kind, args.content.slides.length, {
@@ -273,6 +336,37 @@ export async function preflightTargets(args: {
     });
     errors.push(...detailIssues.errors);
     warnings.push(...detailIssues.warnings);
+    if (kind === "instagram.reel" && details?.reelCover?.kind === "image") {
+      const coverMeta = meta.get(details.reelCover.assetId);
+      if (!coverMeta || coverMeta.deletedAt !== null) {
+        errors.push({
+          code: "COVER_MISSING",
+          path: "publishDetails.reelCover.assetId",
+          message: "Reels kapak görseli bulunamadı ya da silinmiş.",
+        });
+      } else {
+        if (
+          !(INSTAGRAM_LIMITS.cover.mimeTypes as readonly string[]).includes(coverMeta.mimeType) &&
+          !errors.some((e) => e.code === "COVER_FORMAT_UNSUPPORTED")
+        ) {
+          errors.push({
+            code: "COVER_FORMAT_UNSUPPORTED",
+            path: "publishDetails.reelCover.assetId",
+            message: "Reels kapak görseli JPEG olmalı.",
+          });
+        }
+        if (
+          coverMeta.bytes > INSTAGRAM_LIMITS.cover.maxBytes &&
+          !errors.some((e) => e.code === "IMAGE_TOO_LARGE" && e.path.startsWith("cover"))
+        ) {
+          errors.push({
+            code: "IMAGE_TOO_LARGE",
+            path: "publishDetails.reelCover.assetId",
+            message: "Reels kapak görseli en fazla 8 MB olabilir.",
+          });
+        }
+      }
+    }
     if (
       args.mode === "local" &&
       kind === "instagram.reel" &&

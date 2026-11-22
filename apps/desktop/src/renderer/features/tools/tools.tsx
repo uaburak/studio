@@ -5,10 +5,13 @@
 // the API, so the iPhone and the chat use the very same path.
 import { formatToolSize, type ToolId, type ToolStatus, toolManifest } from "@studio/contract";
 import { useQuery } from "@tanstack/react-query";
-import { useContext, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { Button, Spinner } from "../../components/ui/controls.tsx";
+import { ConfirmDialog } from "../../components/ui/dialog.tsx";
 import { ApiContext, describeError } from "../../lib/api.ts";
-import { useJobsSnapshot } from "../../state/studio.tsx";
+import { isHostUp, useHost, useJobsSnapshot } from "../../state/studio.tsx";
+import { failureText } from "../posts/failure.ts";
+import { type ConfirmRequest, NO_CONFIRM, useConfirm } from "../settings/parts.tsx";
 
 export interface ToolsView {
   tools: ToolStatus[];
@@ -19,47 +22,54 @@ export interface ToolsView {
   uninstall(id: ToolId): Promise<void>;
   refresh(): Promise<void>;
   error: string | null;
-  busy: ToolId | null;
+  busy: ReadonlySet<ToolId>;
 }
 
 export function useTools(): ToolsView {
   // Outside the app's providers (a component on its own) there is simply nothing to show.
   const api = useContext(ApiContext);
+  const up = isHostUp(useHost());
   const { presence } = useJobsSnapshot();
   const fetched = useQuery({
     queryKey: ["tools"],
     queryFn: () => (api ? api.tools.list() : Promise.resolve(null)),
-    enabled: api !== null,
+    enabled: api !== null && up,
     // Presence carries the live list; the query is the first paint and the fallback.
     staleTime: 30_000,
   });
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<ToolId | null>(null);
+  const [busy, setBusy] = useState<ReadonlySet<ToolId>>(() => new Set());
+  const busyRef = useRef(new Set<ToolId>());
   const tools = presence?.tools ?? fetched.data?.tools ?? [];
   const online = presence?.online ?? fetched.data?.online ?? false;
   const run = async (id: ToolId, fn: () => Promise<unknown>) => {
-    if (!api) return;
+    if (!api || busyRef.current.has(id)) return;
     setError(null);
-    setBusy(id);
+    busyRef.current.add(id);
+    setBusy(new Set(busyRef.current));
     try {
       await fn();
     } catch (e) {
       setError(`${toolManifest(id).label}: ${describeError(e)}`);
     } finally {
-      setBusy(null);
+      busyRef.current.delete(id);
+      setBusy(new Set(busyRef.current));
     }
   };
   return {
     tools,
     online,
     find: (id) => tools.find((t) => t.id === id) ?? null,
-    install: (id, update) =>
-      run(id, () =>
-        (api as NonNullable<typeof api>).tools.install(id, update ? { update: true } : {}),
-      ),
+    install: (id, update) => {
+      const existing = tools.find((t) => t.id === id);
+      const allowUpdate = Boolean(update && existing?.location !== "system");
+      return run(id, () =>
+        (api as NonNullable<typeof api>).tools.install(id, allowUpdate ? { update: true } : {}),
+      );
+    },
     uninstall: (id) => run(id, () => (api as NonNullable<typeof api>).tools.uninstall(id)),
     refresh: async () => {
-      if (!api) return;
+      if (!api || !up) return;
       setError(null);
       try {
         await api.tools.refresh();
@@ -101,8 +111,10 @@ function ProgressBar({ value }: { value: number | null }) {
 
 /** One tool: status, version, source, size, and its buttons. */
 export function ToolRow({ tool, view }: { tool: ToolStatus; view: ToolsView }) {
+  const settingsConfirm = useConfirm();
+  const [localConfirm, setLocalConfirm] = useState<ConfirmRequest | null>(null);
   const installing = tool.state === "installing";
-  const pending = view.busy === tool.id;
+  const pending = view.busy.has(tool.id);
   const canInstall =
     tool.installable && (tool.state === "missing" || tool.state === "failed") && view.online;
   const canUpdate =
@@ -110,6 +122,17 @@ export function ToolRow({ tool, view }: { tool: ToolStatus; view: ToolsView }) {
     tool.installable &&
     (tool.state === "outdated" || tool.state === "installed") &&
     view.online;
+  const askUninstall = () => {
+    const req: ConfirmRequest = {
+      title: `${tool.label} kaldırılsın mı?`,
+      message: `${tool.label} Studio'nun kendi kopyasından silinecek. Gerekirse yeniden kurulabilir.`,
+      confirm: "Kaldır",
+      danger: true,
+      onConfirm: () => void view.uninstall(tool.id),
+    };
+    if (settingsConfirm !== NO_CONFIRM) settingsConfirm(req);
+    else setLocalConfirm(req);
+  };
   const meta = [
     STATE_TEXT[tool.state],
     tool.version ? `sürüm ${tool.version}` : null,
@@ -162,12 +185,7 @@ export function ToolRow({ tool, view }: { tool: ToolStatus; view: ToolsView }) {
             </Button>
           )}
           {tool.removable && !installing && view.online && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={pending}
-              onClick={() => void view.uninstall(tool.id)}
-            >
+            <Button variant="ghost" size="sm" disabled={pending} onClick={askUninstall}>
               Kaldır
             </Button>
           )}
@@ -193,7 +211,26 @@ export function ToolRow({ tool, view }: { tool: ToolStatus; view: ToolsView }) {
       {tool.state === "installed" && tool.path && (
         <div className="selectable truncate pl-6 font-mono text-caption text-fg-3">{tool.path}</div>
       )}
-      {tool.error && <div className="selectable pl-6 text-footnote text-danger">{tool.error}</div>}
+      {tool.error && (
+        <div className="selectable pl-6 text-footnote text-danger">
+          {failureText(tool.error).text}
+        </div>
+      )}
+      {localConfirm && (
+        <ConfirmDialog
+          open={true}
+          title={localConfirm.title}
+          message={localConfirm.message}
+          confirmLabel={localConfirm.confirm}
+          destructive={localConfirm.danger === true}
+          onClose={() => setLocalConfirm(null)}
+          onConfirm={() => {
+            const fn = localConfirm.onConfirm;
+            setLocalConfirm(null);
+            fn();
+          }}
+        />
+      )}
     </li>
   );
 }
@@ -234,7 +271,7 @@ export function ToolsList() {
 export function ToolRequired({ id, className }: { id: ToolId; className?: string }) {
   const view = useTools();
   const tool = view.find(id);
-  if (!tool || tool.state === "installed") return null;
+  if (!tool || tool.state === "installed" || tool.state === "outdated") return null;
   const label = tool.label;
   if (tool.state === "installing") {
     return (
@@ -249,14 +286,15 @@ export function ToolRequired({ id, className }: { id: ToolId; className?: string
   return (
     <div className={`flex flex-wrap items-center gap-2 text-footnote ${className ?? ""}`}>
       <span className="text-accent-text">
-        {label} gerekli{tool.state === "failed" && tool.error ? ` (${tool.error})` : ""}
+        {label} gerekli
+        {tool.state === "failed" && tool.error ? ` (${failureText(tool.error).text})` : ""}
       </span>
       {tool.installable && view.online ? (
         <Button
           size="sm"
           variant="primary"
-          disabled={view.busy === id}
-          onClick={() => void view.install(id, tool.state === "outdated")}
+          disabled={view.busy.has(id)}
+          onClick={() => void view.install(id)}
         >
           Kur · {formatToolSize(tool.sizeBytes)}
         </Button>

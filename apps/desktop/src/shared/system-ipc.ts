@@ -87,12 +87,14 @@ export const SYSTEM_IPC = {
   loginItem: "system:login-item",
   loginItemSet: "system:login-item-set",
   runtime: "system:runtime",
+  changed: "system:changed",
 } as const;
 
 /** `window.studio.packaging` (absent outside Electron and in an older app). */
 export interface PackagingBridge {
   health(): Promise<HostHealth>;
   tools(refresh?: boolean): Promise<ToolsReport>;
+  onChange?(listener: () => void): () => void;
   workerEnv: {
     get(): Promise<WorkerEnvView>;
     set(name: string, value: string): Promise<WorkerEnvView>;

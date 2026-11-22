@@ -6,6 +6,7 @@ import type {
   InsightMetrics,
   PostInsight,
 } from "@studio/contract";
+import { failureText } from "../posts/failure.ts";
 
 const COMPACT = new Intl.NumberFormat("tr-TR", { notation: "compact", maximumFractionDigits: 1 });
 const PLAIN = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 0 });
@@ -133,7 +134,7 @@ export function syncStateText(s: EngagementSyncState, now: Date = new Date()): s
       hour: "2-digit",
       minute: "2-digit",
     })} sonrası yeniden okunacak.`;
-  if (s.error) return s.error;
+  if (s.error) return failureText(s.error).text;
   return `Son okuma: ${ago(s.insightsSyncedAt, now)}`;
 }
 
@@ -143,12 +144,12 @@ export function insightStatusText(p: Pick<PostInsight, "status" | "note">): stri
     case "pending":
       return "Henüz okunmadı; yayından bir saat sonra okunur.";
     case "partial":
-      return p.note ?? "Yalnızca beğeni ve yorum sayıları okunabildi.";
+      return p.note ? failureText(p.note).text : "Yalnızca beğeni ve yorum sayıları okunabildi.";
     case "deleted":
       return "Gönderi platformda bulunamadı; silinmiş görünüyor.";
     case "error":
-      return p.note ?? "Son okuma başarısız; yeniden denenecek.";
+      return p.note ? failureText(p.note).text : "Son okuma başarısız; yeniden denenecek.";
     default:
-      return p.note;
+      return p.note ? failureText(p.note).text : p.note;
   }
 }

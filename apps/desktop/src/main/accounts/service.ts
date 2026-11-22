@@ -137,6 +137,7 @@ export class AccountsService {
       const secret = input.secret?.trim();
       if (secret) await this.deps.secrets.save("meta-app-secret", secret);
       await this.deps.ids.set({ metaAppId: appId });
+      this.changed();
       return { ok: true, value: await this.apps() };
     } catch (error) {
       return { ok: false, message: describeError(error) };
@@ -152,6 +153,7 @@ export class AccountsService {
       const secret = input.secret?.trim();
       if (secret) await this.deps.secrets.save("linkedin-client-secret", secret);
       await this.deps.ids.set({ linkedInClientId: clientId });
+      this.changed();
       return { ok: true, value: await this.apps() };
     } catch (error) {
       return { ok: false, message: describeError(error) };
@@ -160,7 +162,19 @@ export class AccountsService {
 
   async forgetMetaSecret(): Promise<PublishingApps> {
     await this.deps.secrets.delete("meta-app-secret");
+    this.changed();
     return this.apps();
+  }
+
+  async forgetLinkedInSecret(): Promise<PublishingApps> {
+    await this.deps.secrets.delete("linkedin-client-secret");
+    this.changed();
+    return this.apps();
+  }
+
+  /** Notifies listeners after on-disk credentials/accounts are replaced (e.g. backup restore). */
+  reload(): void {
+    this.changed();
   }
 
   // --- flows -------------------------------------------------------------------------------------

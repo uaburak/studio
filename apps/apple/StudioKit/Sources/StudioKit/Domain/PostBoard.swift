@@ -184,7 +184,7 @@ public struct PostCard: Sendable, Hashable, Identifiable {
     /// (running or done) settles it. Mirrors `generationFailure` in the desktop board.
     public var generationFailure: GenerationFailure? {
         var failed: (id: EntityID, error: String?, at: Date)?
-        if let job, job.type == .contentGenerate {
+        if let job, job.type == .contentGenerate || job.type == .canvasCreate {
             guard job.status == .failed else { return nil }
             failed = (job.id, job.error, job.finishedAt ?? job.updatedAt)
         } else if let item = planItem, let generation = item.generation, generation.status == .failed {
@@ -274,7 +274,7 @@ public struct PostBoard: Sendable, Equatable {
             scheduleByContent[schedule.contentId] = schedule
         }
         var jobByContent: [EntityID: Job] = [:]
-        for job in jobs where job.type == .contentGenerate || job.type == .contentRender {
+        for job in jobs where job.type == .contentGenerate || job.type == .contentRender || job.type == .canvasCreate || job.type == .canvasApply {
             guard let id = job.contentId else { continue }
             if let existing = jobByContent[id], existing.createdAt >= job.createdAt { continue }
             jobByContent[id] = job
@@ -332,7 +332,7 @@ public struct PostBoard: Sendable, Equatable {
 public enum PostRefreshPlanner {
     public static func affectedContent(of job: Job) -> EntityID? {
         switch job.type {
-        case .contentGenerate, .contentRender, .contentCheck, .schedulePublish, .canvasApply:
+        case .contentGenerate, .contentRender, .contentCheck, .contentDetails, .schedulePublish, .canvasCreate, .canvasApply:
             return job.contentId
         case .imageGenerate:
             return job.contentId ?? job.payload["targetContentId"]?.stringValue

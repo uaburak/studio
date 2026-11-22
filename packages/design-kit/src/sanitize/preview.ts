@@ -142,6 +142,12 @@ export function rewriteVirtualUrls(html: string, assets: PreviewAssets): string 
       if (href && rewriteUrl(href, assets) !== href)
         replaceAttr(el, "href", rewriteUrl(href, assets));
     }
+    if (el.tagName === "image") {
+      for (const attr of ["href", "xlink:href"] as const) {
+        const val = getAttr(el, attr);
+        if (val && rewriteUrl(val, assets) !== val) replaceAttr(el, attr, rewriteUrl(val, assets));
+      }
+    }
     const style = getAttr(el, "style");
     if (style && /url|\\/i.test(style)) {
       const next = rewriteCss(style, assets);

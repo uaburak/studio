@@ -518,9 +518,22 @@ public struct Asset: Codable, Sendable, Hashable, Identifiable {
 /// Upload allow-list subset the apps send (`ASSET_MIME_RULES` in asset.ts).
 public enum AssetMimeRules {
     public static let imageMaxBytes = 20 * 1024 * 1024
+    public static let svgMaxBytes = 2 * 1024 * 1024
+    public static let fontMaxBytes = 5 * 1024 * 1024
     public static let videoMaxBytes = 50 * 1024 * 1024
     public static let documentMaxBytes = 50 * 1024 * 1024
     public static let audioMaxBytes = 50 * 1024 * 1024
+
+    /// Maximum upload size in bytes for a brand asset / font (`ASSET_MIME_RULES`).
+    public static func maxBytes(forMimeType mimeType: String, isFont: Bool = false) -> Int {
+        if isFont || mimeType.lowercased().hasPrefix("font/") {
+            return fontMaxBytes
+        }
+        if mimeType.caseInsensitiveCompare("image/svg+xml") == .orderedSame {
+            return svgMaxBytes
+        }
+        return imageMaxBytes
+    }
 
     /// Mime types accepted as images, by file extension.
     public static let imageTypes: [String: String] = [

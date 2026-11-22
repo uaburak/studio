@@ -84,8 +84,9 @@ router.use("/api/ai/budget", requireOwner);
 router.use("/api/ai/preferences", async (c, next) =>
   c.req.method === "GET" || c.req.method === "HEAD" ? next() : requireOwner(c, next),
 );
-// The Claude-limit answer ("Gemini ile devam et / Sınırı bekle") may also come from a paired
-// phone: it only picks between two choices the owner already allowed in the preferences.
+// The Claude-limit answer ("Gemini ile devam et / Sınırı bekle") is owner-only (the Mac or a
+// paired phone; never the worker token).
+router.use("/api/ai/claude-limit/decision", requireOwner);
 router.use("/api/worker/ai/*", requireWorkerToken);
 
 /**

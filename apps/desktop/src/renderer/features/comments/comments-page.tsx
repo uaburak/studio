@@ -4,7 +4,7 @@
 // sends — nothing goes out by itself), hide / show or delete. The Mac's worker reads new comments
 // every 15 minutes while it runs and sends what was queued.
 import type { CommentFilter, CommentThread, PostComment } from "@studio/contract";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, cn, SegmentedControl, Spinner, TagPill } from "../../components/ui/controls.tsx";
 import { ConfirmDialog } from "../../components/ui/dialog.tsx";
 import {
@@ -48,6 +48,11 @@ const FILTERS: { value: CommentFilter; label: string }[] = [
 const FIELD =
   "selectable w-full resize-none rounded-[12px] bg-field px-3 py-2 text-body text-fg outline-none shadow-[inset_0_0_0_1px_var(--border-hairline)] placeholder:text-fg-3";
 
+/** How long a card stays in view before its unread comments are queued to be marked read. */
+export const READ_VISIBLE_MS = 1_000;
+/** Coalesces visible cards' unread comment IDs into one `comments.read` request. */
+const READ_BATCH_MS = 80;
+
 export default function CommentsPage() {
   const { brandId, brand } = usePanelBrand();
   if (!brandId) {
@@ -69,11 +74,132 @@ export default function CommentsPage() {
 export function CommentsBody({ brandId, brandName }: { brandId: string; brandName: string }) {
   const [filter, setFilter] = useState<CommentFilter>("all");
   const [contentId, setContentId] = useState<string | null>(null);
+  const [retainedUnread, setRetainedUnread] = useState<CommentThread[]>([]);
+  const knownTitles = useRef(new Map<string, string>());
+  const seenIds = useRef(new Set<string>());
+  const pendingReadIds = useRef(new Set<string>());
+  const batchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const summary = useCommentSummary(brandId);
   const threads = useCommentThreads(brandId, filter, contentId);
-  const actions = useCommentActions(brandId);
+  const rawActions = useCommentActions(brandId);
+  const markReadRef = useRef(rawActions.markRead);
+  markReadRef.current = rawActions.markRead;
+
+  useEffect(
+    () => () => {
+      if (batchTimer.current) clearTimeout(batchTimer.current);
+    },
+    [],
+  );
+
+  const queueMarkRead = useCallback((ids: readonly string[]) => {
+    let added = false;
+    for (const id of ids) {
+      if (seenIds.current.has(id)) continue;
+      seenIds.current.add(id);
+      pendingReadIds.current.add(id);
+      added = true;
+    }
+    if (!added || batchTimer.current !== null) return;
+    batchTimer.current = setTimeout(() => {
+      batchTimer.current = null;
+      const batch = [...pendingReadIds.current];
+      pendingReadIds.current.clear();
+      if (batch.length > 0) void markReadRef.current(batch);
+    }, READ_BATCH_MS);
+  }, []);
+
   const items = useMemo(() => threads.data?.pages.flatMap((p) => p.items) ?? [], [threads.data]);
-  const posts = useMemo(() => postOptions(items, summary.data), [items, summary.data]);
+  for (const t of items) {
+    if (t.contentId && t.contentTitle) knownTitles.current.set(t.contentId, t.contentTitle);
+  }
+
+  // Keep threads rendered while `filter === "unread"` until filter/post/brand changes or manual refresh,
+  // so auto-marking a thread read does not immediately wipe it off screen while reading/replying.
+  useEffect(() => {
+    if (filter !== "unread") {
+      setRetainedUnread((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    if (items.length === 0) return;
+    setRetainedUnread((prev) => {
+      const byId = new Map(items.map((t) => [t.id, t]));
+      const merged: CommentThread[] = [];
+      const included = new Set<string>();
+      for (const existing of prev) {
+        const fresh = byId.get(existing.id);
+        merged.push(fresh ?? existing);
+        included.add(existing.id);
+      }
+      for (const fresh of items) {
+        if (!included.has(fresh.id)) merged.push(fresh);
+      }
+      return merged;
+    });
+  }, [filter, items]);
+
+  const updateRetained = useCallback((updated: CommentThread | null) => {
+    if (!updated) return;
+    setRetainedUnread((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+  }, []);
+
+  const actions = useMemo<Actions>(
+    () => ({
+      ...rawActions,
+      reply: async (id, text) => {
+        const res = await rawActions.reply(id, text);
+        updateRetained(res);
+        return res;
+      },
+      moderate: async (id, action) => {
+        const res = await rawActions.moderate(id, action);
+        updateRetained(res);
+        return res;
+      },
+      retry: async (id) => {
+        const res = await rawActions.retry(id);
+        updateRetained(res);
+        return res;
+      },
+      markAllRead: () => {
+        setRetainedUnread([]);
+        return rawActions.markAllRead();
+      },
+      sync: async () => {
+        setRetainedUnread([]);
+        return rawActions.sync();
+      },
+    }),
+    [rawActions, updateRetained],
+  );
+
+  const displayedItems = useMemo(() => {
+    if (filter !== "unread") return items;
+    if (retainedUnread.length === 0) return items;
+    const byId = new Map(items.map((t) => [t.id, t]));
+    const nowIso = new Date().toISOString();
+    const out = retainedUnread.map((t) => {
+      const fresh = byId.get(t.id);
+      if (fresh) return fresh;
+      return {
+        ...t,
+        readAt: t.readAt ?? (seenIds.current.has(t.id) ? nowIso : null),
+        replies: t.replies.map((r) => ({
+          ...r,
+          readAt: r.readAt ?? (seenIds.current.has(r.id) ? nowIso : null),
+        })),
+      };
+    });
+    for (const fresh of items) {
+      if (!out.some((x) => x.id === fresh.id)) out.push(fresh);
+    }
+    return out;
+  }, [filter, items, retainedUnread]);
+
+  const posts = useMemo(
+    () => postOptions(displayedItems, summary.data, contentId, knownTitles.current),
+    [displayedItems, summary.data, contentId],
+  );
   const unread = summary.data?.unread ?? 0;
 
   return (
@@ -103,7 +229,10 @@ export function CommentsBody({ brandId, brandName }: { brandId: string; brandNam
           <SegmentedControl<CommentFilter>
             label="Yorum süzgeci"
             value={filter}
-            onChange={setFilter}
+            onChange={(next) => {
+              setRetainedUnread([]);
+              setFilter(next);
+            }}
             options={FILTERS.map((f) =>
               f.value === "unread" && unread > 0 ? { ...f, count: unread } : f,
             )}
@@ -112,7 +241,10 @@ export function CommentsBody({ brandId, brandName }: { brandId: string; brandNam
             aria-label="Post"
             className="h-7 max-w-[280px] rounded-[8px] bg-field px-2 text-body text-fg"
             value={contentId ?? ""}
-            onChange={(e) => setContentId(e.target.value || null)}
+            onChange={(e) => {
+              setRetainedUnread([]);
+              setContentId(e.target.value || null);
+            }}
           >
             <option value="">Bütün postlar</option>
             {posts.map((p) => (
@@ -134,15 +266,15 @@ export function CommentsBody({ brandId, brandName }: { brandId: string; brandNam
         )}
       </PageHeader>
       <div className="scroll-area min-h-0 flex-1 px-8 pb-8">
-        {threads.isLoading && (
+        {threads.isLoading && displayedItems.length === 0 && (
           <p className="flex items-center gap-2 text-body text-fg-2">
             <Spinner size={12} /> Yorumlar yükleniyor…
           </p>
         )}
-        {threads.error && (
+        {threads.error && displayedItems.length === 0 && (
           <PaneMessage icon={<IconWarning size={18} />} text={describeError(threads.error)} />
         )}
-        {!threads.isLoading && !threads.error && items.length === 0 && (
+        {!threads.isLoading && !threads.error && displayedItems.length === 0 && (
           <PaneMessage
             icon={<IconComments size={18} />}
             text={
@@ -156,8 +288,14 @@ export function CommentsBody({ brandId, brandName }: { brandId: string; brandNam
           />
         )}
         <div className="flex max-w-[860px] flex-col gap-3">
-          {items.map((t) => (
-            <ThreadCard key={t.id} thread={t} actions={actions} />
+          {displayedItems.map((t) => (
+            <ThreadCard
+              key={t.id}
+              thread={t}
+              actions={actions}
+              seenIds={seenIds.current}
+              onQueueRead={queueMarkRead}
+            />
           ))}
         </div>
         {threads.hasNextPage && (
@@ -177,21 +315,71 @@ export function CommentsBody({ brandId, brandName }: { brandId: string; brandNam
 
 type Actions = ReturnType<typeof useCommentActions>;
 
-export function ThreadCard({ thread, actions }: { thread: CommentThread; actions: Actions }) {
+export function ThreadCard({
+  thread,
+  actions,
+  seenIds,
+  onQueueRead,
+}: {
+  thread: CommentThread;
+  actions: Actions;
+  seenIds?: ReadonlySet<string>;
+  onQueueRead?: (ids: readonly string[]) => void;
+}) {
   const openPost = useAppStore((s) => s.openPost);
   const unreadIds = threadUnreadIds(thread);
   const [replying, setReplying] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<PostComment | null>(null);
-  const reported = useRef(false);
-  // Shown means read (once per card).
+  const cardRef = useRef<HTMLElement | null>(null);
+  const localSeen = useRef(new Set<string>());
+  const unseenKey = unreadIds.filter((id) => !(seenIds ?? localSeen.current).has(id)).join(",");
+
+  // Batched/debounced IntersectionObserver: mark unseen unread comments read once visible >= 1s.
   useEffect(() => {
-    if (reported.current || unreadIds.length === 0) return;
-    reported.current = true;
-    void actions.markRead(unreadIds);
-  }, [unreadIds, actions]);
+    const ids = unseenKey ? unseenKey.split(",") : [];
+    if (ids.length === 0) return;
+    const commit = () => {
+      if (onQueueRead) {
+        onQueueRead(ids);
+      } else {
+        for (const id of ids) localSeen.current.add(id);
+        void actions.markRead(ids);
+      }
+    };
+    const el = cardRef.current;
+    if (typeof IntersectionObserver === "undefined" || !el) {
+      const timer = setTimeout(commit, READ_BATCH_MS);
+      return () => clearTimeout(timer);
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries.some((entry) => entry.isIntersecting);
+        if (visible) {
+          if (timer === null) {
+            timer = setTimeout(() => {
+              timer = null;
+              observer.disconnect();
+              commit();
+            }, READ_VISIBLE_MS);
+          }
+        } else if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      },
+      { threshold: 0.25 },
+    );
+    observer.observe(el);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [unseenKey, actions, onQueueRead]);
 
   return (
     <article
+      ref={cardRef}
       aria-label={`${thread.author ?? "Yorum"}: ${thread.text}`}
       className={cn(
         "flex flex-col gap-2 rounded-[14px] px-4 py-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]",

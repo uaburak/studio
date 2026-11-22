@@ -430,9 +430,12 @@ export const bulkRoutes = createRouter()
             planId: planItem.planId,
             input: PlanGenerate.parse({
               itemIds: [planItem.itemId],
+              force: true,
               ...(payload.data.instructions ? { instructions: payload.data.instructions } : {}),
               ...(payload.data.model ? { model: payload.data.model } : {}),
               ...(payload.data.effort ? { effort: payload.data.effort } : {}),
+              ...(payload.data.engine ? { engine: payload.data.engine } : {}),
+              ...(payload.data.slotImage ? { slotImage: payload.data.slotImage } : {}),
             }),
           });
           const created = result.jobs[0];

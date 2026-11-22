@@ -223,6 +223,7 @@ describe("approval requests", () => {
         },
       ],
     });
+    expect(v.version).toBe(1);
     const picture = await upload(brand.id);
     const req = await createApproval({
       brandId: brand.id,
@@ -235,14 +236,14 @@ describe("approval requests", () => {
       (await api("POST", `/api/approvals/${req.id}/approve`, {})).body,
     );
     expect(result.job).toMatchObject({ type: "content.render", contentId: post.id });
+    expect(result.job?.payload).not.toHaveProperty("version");
     expect(result.job?.payload).toMatchObject({
-      version: v.version,
       slotAssignments: { "ai-image": picture.id },
       note: "Onaylanan görsel SVG yuvasına yerleştirildi",
     });
   });
 
-  it("approving a code post's picture re-runs that version's program with the slot filled", async () => {
+  it("approving a code post's picture re-runs the latest version's program with the slot filled", async () => {
     const brand = await createBrand();
     const post = await createContent(brand.id);
     const record = JSON.stringify({
@@ -263,6 +264,7 @@ describe("approval requests", () => {
         },
       ],
     });
+    expect(v.version).toBe(1);
     const picture = await upload(brand.id);
     const req = await createApproval({
       brandId: brand.id,
@@ -275,11 +277,53 @@ describe("approval requests", () => {
       (await api("POST", `/api/approvals/${req.id}/approve`, {})).body,
     );
     expect(result.job).toMatchObject({ type: "content.render", contentId: post.id });
+    expect(result.job?.payload).not.toHaveProperty("version");
     expect(result.job?.payload).toMatchObject({
-      version: v.version,
       slotAssignments: { "ai-image": picture.id },
       note: "Onaylanan görsel kod motorunun yuvasına yerleştirildi",
     });
+  });
+
+  it("restores deletedAt on chosen asset and rejects approving a purged asset (F1.7)", async () => {
+    const brand = await createBrand();
+    const post = await createContent(brand.id);
+    await addVersion(post.id, {
+      origin: "generated",
+      slides: [
+        {
+          html: '<!doctype html><html><body><div data-slot="hero"></div></body></html>',
+          width: 1080,
+          height: 1080,
+        },
+      ],
+    });
+    const trashedPic = await upload(brand.id);
+    const req1 = await createApproval({
+      brandId: brand.id,
+      kind: "product_image",
+      contentId: post.id,
+      slotId: "hero",
+      assetIds: [trashedPic.id],
+    });
+    await env.DB.prepare("update assets set deleted_at = ? where id = ?")
+      .bind(Date.now(), trashedPic.id)
+      .run();
+    const ok = await api("POST", `/api/approvals/${req1.id}/approve`, {});
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(
+      Asset.parse((await api("GET", `/api/assets/${trashedPic.id}`)).body).deletedAt,
+    ).toBeNull();
+
+    const purgedPic = await upload(brand.id);
+    const req2 = await createApproval({
+      brandId: brand.id,
+      kind: "product_image",
+      contentId: post.id,
+      slotId: "hero",
+      assetIds: [purgedPic.id],
+    });
+    await env.DB.prepare("delete from assets where id = ?").bind(purgedPic.id).run();
+    expectError(await api("POST", `/api/approvals/${req2.id}/approve`, {}), 409, "conflict");
   });
 
   it("approving a product photo upgrade replaces the photo and trashes the old one", async () => {

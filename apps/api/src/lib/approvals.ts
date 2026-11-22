@@ -245,6 +245,12 @@ export async function approveRequest(
       { path: "assetId", message: "not a candidate of this request" },
     ]);
   }
+  const chosenAsset = await db.query.assets.findFirst({
+    where: and(eq(assets.id, chosen), eq(assets.brandId, row.brandId)),
+  });
+  if (!chosenAsset) {
+    throw conflict("Seçilen görsel bulunamadı; kalıcı olarak silinmiş olabilir.");
+  }
 
   if (row.kind === "product_photo_upgrade") {
     const product = await upgradeProductPhoto(db, row, chosen);
@@ -254,6 +260,9 @@ export async function approveRequest(
     await ctx.announce(view);
     return { approval: view, content: null, product, job: null };
   }
+
+  // A picture back from the trash if it was put there meanwhile.
+  await db.update(assets).set({ deletedAt: null }).where(eq(assets.id, chosen));
 
   // A post's picture: fill its slot with a new rendered version (like image.generate's target).
   // A canvas post (its current version is a Wecra document) gets the picture on the canvas:
@@ -279,10 +288,8 @@ export async function approveRequest(
       },
     });
   } else if (row.contentId && row.slotId) {
-    // An SVG engine version (Faz 3): the worker turns the SVG's slot marker into an <image> of
-    // the picture and renders a new version of exactly that version. A code engine version
-    // (Faz 4): the worker re-runs that version's program with the picture assigned to the slot.
-    // An HTML version: the slot is filled by rendering the current version.
+    // An SVG / code / HTML version: omit `version` so sequential slot approvals always render
+    // onto the latest `currentVersion`.
     const engine = await engineSlot(db, row.contentId, row.slotId);
     job = await ctx.createJob({
       type: "content.render",
@@ -291,14 +298,12 @@ export async function approveRequest(
       payload: {
         format: "jpeg",
         slotAssignments: { [row.slotId]: chosen },
-        ...(engine?.engine === "svg"
-          ? { version: engine.version, note: "Onaylanan görsel SVG yuvasına yerleştirildi" }
-          : engine?.engine === "code"
-            ? {
-                version: engine.version,
-                note: "Onaylanan görsel kod motorunun yuvasına yerleştirildi",
-              }
-            : { note: "Onaylanan görsel yerleştirildi" }),
+        note:
+          engine?.engine === "svg"
+            ? "Onaylanan görsel SVG yuvasına yerleştirildi"
+            : engine?.engine === "code"
+              ? "Onaylanan görsel kod motorunun yuvasına yerleştirildi"
+              : "Onaylanan görsel yerleştirildi",
       },
     });
   }

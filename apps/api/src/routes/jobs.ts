@@ -10,11 +10,11 @@ import {
   JobListQuery,
   JobStreamQuery,
 } from "@studio/contract";
-import { and, desc, eq, lt, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, type SQL } from "drizzle-orm";
 import { createDb } from "../db/client.ts";
 import { toJob } from "../db/mappers.ts";
-import { jobs } from "../db/schema.ts";
-import { badRequest, invalidTransition, notFound, zodIssues } from "../lib/errors.ts";
+import { jobs, schedules } from "../db/schema.ts";
+import { badRequest, conflict, invalidTransition, notFound, zodIssues } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { toPage } from "../lib/pagination.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
@@ -32,14 +32,21 @@ export const hubStub = (env: Env) => env.HUB.getByName("main");
  * the commitment: if the notification fails (Hub unreachable), the Hub's
  * periodic sweep or the next worker `hello` still dispatches it.
  */
-export async function createJob(env: Env, input: z.output<typeof JobCreate>): Promise<Job> {
+export async function createJob(
+  env: Env,
+  input: z.output<typeof JobCreate>,
+  options: { allowInternal?: boolean } = {},
+): Promise<Job> {
   const db = createDb(env.DB);
   const needs = JOB_TYPE_REQUIREMENTS[input.type];
-  if ((INTERNAL_JOB_TYPES as readonly string[]).includes(input.type)) {
+  if (!options.allowInternal && (INTERNAL_JOB_TYPES as readonly string[]).includes(input.type)) {
     throw badRequest(`${input.type} jobs are created by the API itself`, [
       {
         path: "type",
-        message: "send a message with POST /api/conversations/{id}/messages instead",
+        message:
+          input.type === "chat.turn"
+            ? "send a message with POST /api/conversations/{id}/messages instead"
+            : "use POST /api/tools/{id}/install or /uninstall instead",
       },
     ]);
   }
@@ -78,6 +85,29 @@ export async function createJob(env: Env, input: z.output<typeof JobCreate>): Pr
           path: `payload.${i.path}`.replace(/\.$/, ""),
         })),
       );
+    }
+  }
+
+  if (input.type === "schedule.publish") {
+    const scheduleId = String(input.payload.scheduleId ?? "");
+    const scheduleRow = await db.query.schedules.findFirst({ where: eq(schedules.id, scheduleId) });
+    if (!scheduleRow) throw notFound("schedule", scheduleId);
+    if (scheduleRow.contentId !== input.contentId) {
+      throw conflict(
+        `schedule ${scheduleId} belongs to content ${scheduleRow.contentId}, not ${input.contentId}`,
+      );
+    }
+    if (scheduleRow.status !== "pending") {
+      throw invalidTransition(
+        `schedule ${scheduleId} is ${scheduleRow.status}; only pending schedules can be published`,
+      );
+    }
+    const activePublishJobs = await db
+      .select({ id: jobs.id, payload: jobs.payload })
+      .from(jobs)
+      .where(and(eq(jobs.type, "schedule.publish"), inArray(jobs.status, ["queued", "running"])));
+    if (activePublishJobs.some((j) => j.payload.scheduleId === scheduleId)) {
+      throw conflict(`schedule ${scheduleId} already has an active publish job`);
     }
   }
 
@@ -208,6 +238,7 @@ jobRoutes
         201: json(Job, "Created."),
         400: errors[400],
         404: errors[404],
+        409: errors[409],
       },
     }),
     async (c) => {

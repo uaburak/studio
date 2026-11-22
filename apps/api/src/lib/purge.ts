@@ -1,5 +1,5 @@
 import { type PurgeResult, TRASH_RETENTION_DAYS } from "@studio/contract";
-import { and, eq, inArray, isNotNull, lte } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
 import type { AssetRow } from "../db/mappers.ts";
 import {
@@ -26,7 +26,6 @@ import { assetHeld } from "./asset-usage.ts";
 const DAY_MS = 86_400_000;
 /** D1 binds at most 100 parameters per statement. */
 const CHUNK = 50;
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 
 export interface PurgeEnv {
   DB: D1Database;
@@ -95,12 +94,11 @@ export async function purgeContent(
   const candidates = new Set<string>();
   for (const ids of chunks(versionIds)) {
     const slides = await db
-      .select({ rendered: contentVersionSlides.renderedAssetId, html: contentVersionSlides.html })
+      .select({ rendered: contentVersionSlides.renderedAssetId })
       .from(contentVersionSlides)
       .where(inArray(contentVersionSlides.versionId, ids));
     for (const s of slides) {
       if (s.rendered) candidates.add(s.rendered);
-      for (const match of s.html.matchAll(UUID)) candidates.add(match[0]);
     }
     const documents = await db
       .select({ assetId: contentVersionDocuments.assetId })
@@ -122,6 +120,7 @@ export async function purgeContent(
           inArray(assets.id, ids),
           eq(assets.brandId, row.brandId),
           eq(assets.source, "generated"),
+          isNull(assets.deletedAt),
         ),
       );
     for (const asset of made) {

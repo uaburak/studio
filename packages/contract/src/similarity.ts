@@ -221,22 +221,30 @@ function segmentsOf(text: string | null | undefined): string[] {
  * later segment ("… · Halil Sezai – Olsun") is the topic itself.
  */
 export function seriesSegments(texts: readonly SimilarityText[]): Set<string> {
-  const df = new Map<string, number>();
+  const byLead = new Map<string, { count: number; distinctRest: Set<string> }>();
   for (const t of texts) {
     const [lead, ...rest] = segmentsOf(t.title);
     if (!lead || rest.length === 0) continue;
-    df.set(lead, (df.get(lead) ?? 0) + 1);
+    let entry = byLead.get(lead);
+    if (!entry) {
+      entry = { count: 0, distinctRest: new Set() };
+      byLead.set(lead, entry);
+    }
+    entry.count++;
+    entry.distinctRest.add(rest.join(" · "));
   }
-  return new Set([...df].filter(([, n]) => n >= 2).map(([seg]) => seg));
+  return new Set(
+    [...byLead].filter(([, v]) => v.count >= 2 && v.distinctRest.size >= 2).map(([seg]) => seg),
+  );
 }
 
-/** The words of a title or hook without its series segments (all kept if nothing else is left). */
+/** The words of a title or hook without its leading series segment (all kept if nothing else is left). */
 function wordsWithoutSeries(
   text: string | null | undefined,
   series: ReadonlySet<string>,
 ): string[] {
   const segs = segmentsOf(text);
-  const kept = segs.filter((s) => !series.has(s));
+  const kept = segs.length > 1 && segs[0] && series.has(segs[0]) ? segs.slice(1) : segs;
   return (kept.length > 0 ? kept : segs).join(" ").split(" ").filter(Boolean);
 }
 

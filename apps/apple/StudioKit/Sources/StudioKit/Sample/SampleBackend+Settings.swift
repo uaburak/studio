@@ -36,8 +36,6 @@ struct SampleSettings: Sendable {
             HostKeyState(name: .geminiAPIKey, label: "Gemini API anahtarı (kasa yoksa)", group: .worker, secret: true, saved: false),
             HostKeyState(name: .elevenLabsAPIKey, label: "ElevenLabs API anahtarı (Reels seslendirme)", group: .worker, secret: true, saved: true, source: .settings),
             HostKeyState(name: .elevenLabsVoiceID, label: "ElevenLabs ses kimliği", group: .worker, secret: false, saved: false),
-            HostKeyState(name: .cloudPublisherURL, label: "Bulut yayıncı adresi (eski yol)", group: .worker, secret: false, saved: false),
-            HostKeyState(name: .cloudPublisherToken, label: "Bulut yayıncı anahtarı (eski yol)", group: .worker, secret: true, saved: false),
             HostKeyState(name: .metaAppSecret, label: "Meta App Secret", group: .accounts, secret: true, saved: true, source: .settings),
             HostKeyState(name: .linkedInClientSecret, label: "LinkedIn Client Secret", group: .accounts, secret: true, saved: false),
         ],

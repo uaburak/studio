@@ -15,7 +15,7 @@ import {
   WorkerSchedulePublishState,
   WorkerStaleSchedulesQuery,
 } from "@studio/contract";
-import { and, asc, eq, gte, isNotNull, isNull, lte, ne, or, type SQL } from "drizzle-orm";
+import { and, asc, eq, gte, isNull, lte, ne, or, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { z } from "zod";
 import { createDb, type Db } from "../db/client.ts";
@@ -452,14 +452,24 @@ workerScheduleRoutes
       const { id } = c.req.valid("param");
       const input = c.req.valid("json");
       const db = createDb(c.env.DB);
-      await requireSchedule(db, id);
+      const schedule = await requireSchedule(db, id);
+      const cloudCancelled =
+        schedule.status === "cancelled" &&
+        (input.delivery === "local" || input.cloudSyncedAt === null);
+      const nextDelivery = cloudCancelled
+        ? "local"
+        : schedule.delivery === "cloud"
+          ? "cloud"
+          : input.delivery;
       await db
         .update(schedules)
         .set({
-          delivery: input.delivery,
-          ...(input.cloudSyncedAt !== undefined
-            ? { cloudSyncedAt: input.cloudSyncedAt ? new Date(input.cloudSyncedAt) : null }
-            : {}),
+          delivery: nextDelivery,
+          ...(cloudCancelled
+            ? { cloudSyncedAt: null }
+            : input.cloudSyncedAt !== undefined
+              ? { cloudSyncedAt: input.cloudSyncedAt ? new Date(input.cloudSyncedAt) : null }
+              : {}),
           ...(input.error !== undefined ? { lastError: input.error } : {}),
           updatedAt: new Date(),
         })
@@ -475,8 +485,8 @@ workerScheduleRoutes
       security,
       summary: "Cancelled schedules whose order is still at the cloud publisher",
       description:
-        "`delivery = cloud` and `cloudSyncedAt` set: the worker cancels the order there and " +
-        "reports `cloudSyncedAt: null`.",
+        "`delivery = cloud`: the worker cancels the order there and confirms cancellation " +
+        "so `delivery` transitions back to `local` and `cloudSyncedAt: null`.",
       request: {
         query: z.object({
           since: z.string().datetime({ offset: true }).optional(),
@@ -491,11 +501,7 @@ workerScheduleRoutes
     }),
     async (c) => {
       const q = c.req.valid("query");
-      const where: SQL[] = [
-        eq(schedules.status, "cancelled"),
-        eq(schedules.delivery, "cloud"),
-        isNotNull(schedules.cloudSyncedAt),
-      ];
+      const where: SQL[] = [eq(schedules.status, "cancelled"), eq(schedules.delivery, "cloud")];
       if (q.since) where.push(gte(schedules.updatedAt, new Date(q.since)));
       const rows = await createDb(c.env.DB)
         .select()

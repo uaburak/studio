@@ -46,8 +46,13 @@ public struct PlanItem: Codable, Sendable, Hashable, Identifiable {
     public var brief: String
     /// Content pillar / theme, e.g. "ürün tanıtımı".
     public var pillar: String?
+    public var productIds: [EntityID]
     public var imageSlot: ImageSlotExpectation
     public var imageBrief: String?
+    public var imageView: String?
+    public var hook: String?
+    public var templateId: EntityID?
+    public var similar: JSONValue?
     /// `false`: the user brings the finished post (image and caption); Studio does not design it
     /// unless asked for it by name. Absent from older servers: designed.
     public var generate: Bool?
@@ -61,11 +66,44 @@ public struct PlanItem: Codable, Sendable, Hashable, Identifiable {
     /// The user makes this post by hand: generation leaves it alone.
     public var isHandMade: Bool { generate == false }
 
+    enum CodingKeys: String, CodingKey {
+        case id, planId, position, date, platforms, contentType, title, brief, pillar
+        case productIds, imageSlot, imageBrief, imageView, hook, templateId, similar
+        case generate, status, contentId, generation, createdAt, updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(EntityID.self, forKey: .id)
+        planId = try c.decode(EntityID.self, forKey: .planId)
+        position = try c.decode(Int.self, forKey: .position)
+        date = try c.decodeIfPresent(CalendarDay.self, forKey: .date)
+        platforms = try c.decode([Platform].self, forKey: .platforms)
+        contentType = try c.decode(ContentType.self, forKey: .contentType)
+        title = try c.decode(String.self, forKey: .title)
+        brief = try c.decode(String.self, forKey: .brief)
+        pillar = try c.decodeIfPresent(String.self, forKey: .pillar)
+        productIds = try c.decodeIfPresent([EntityID].self, forKey: .productIds) ?? []
+        imageSlot = try c.decode(ImageSlotExpectation.self, forKey: .imageSlot)
+        imageBrief = try c.decodeIfPresent(String.self, forKey: .imageBrief)
+        imageView = try c.decodeIfPresent(String.self, forKey: .imageView)
+        hook = try c.decodeIfPresent(String.self, forKey: .hook)
+        templateId = try c.decodeIfPresent(EntityID.self, forKey: .templateId)
+        similar = try c.decodeIfPresent(JSONValue.self, forKey: .similar)
+        generate = try c.decodeIfPresent(Bool.self, forKey: .generate)
+        status = try c.decode(PlanItemStatus.self, forKey: .status)
+        contentId = try c.decodeIfPresent(EntityID.self, forKey: .contentId)
+        generation = try c.decodeIfPresent(PlanItemGeneration.self, forKey: .generation)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+    }
+
     public init(
         id: EntityID, planId: EntityID, position: Int, date: CalendarDay?, platforms: [Platform],
         contentType: ContentType = .post, title: String, brief: String = "", pillar: String? = nil,
-        imageSlot: ImageSlotExpectation = .none, imageBrief: String? = nil, generate: Bool? = nil,
-        status: PlanItemStatus = .planned,
+        productIds: [EntityID] = [], imageSlot: ImageSlotExpectation = .none, imageBrief: String? = nil,
+        imageView: String? = nil, hook: String? = nil, templateId: EntityID? = nil, similar: JSONValue? = nil,
+        generate: Bool? = nil, status: PlanItemStatus = .planned,
         contentId: EntityID? = nil, generation: PlanItemGeneration? = nil, createdAt: Date, updatedAt: Date
     ) {
         self.id = id
@@ -77,8 +115,13 @@ public struct PlanItem: Codable, Sendable, Hashable, Identifiable {
         self.title = title
         self.brief = brief
         self.pillar = pillar
+        self.productIds = productIds
         self.imageSlot = imageSlot
         self.imageBrief = imageBrief
+        self.imageView = imageView
+        self.hook = hook
+        self.templateId = templateId
+        self.similar = similar
         self.generate = generate
         self.status = status
         self.contentId = contentId

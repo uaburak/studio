@@ -10,7 +10,9 @@ import { useRefreshOnJobs } from "../job-refresh.ts";
 import { type ImageRequestForm, imageRequestPayload } from "./media-model.ts";
 
 export const mediaKeys = {
+  all: ["media"] as const,
   assets: (brandId: string | null) => ["media", "assets", brandId] as const,
+  trashed: (brandId: string | null) => ["media", "trashed", brandId] as const,
   similar: (assetId: string | null) => ["media", "similar", assetId] as const,
 };
 
@@ -28,6 +30,26 @@ export function useBrandAssets(brandId: string | null) {
         api.assets.list({ brandId: brandId as string, limit: 100, ...(cursor ? { cursor } : {}) }),
       ),
     enabled: up && brandId !== null,
+    staleTime: 15_000,
+  });
+}
+
+export function useTrashedAssets(brandId: string | null, enabled = true) {
+  const api = useApi();
+  const up = isHostUp(useHost());
+  return useQuery({
+    queryKey: mediaKeys.trashed(brandId),
+    queryFn: (): Promise<Asset[]> =>
+      fetchAllPages((cursor) =>
+        api.assets.list({
+          brandId: brandId as string,
+          trashed: "only",
+          deleted: "only",
+          limit: 100,
+          ...(cursor ? { cursor } : {}),
+        } as Parameters<typeof api.assets.list>[0]),
+      ),
+    enabled: up && brandId !== null && enabled,
     staleTime: 15_000,
   });
 }

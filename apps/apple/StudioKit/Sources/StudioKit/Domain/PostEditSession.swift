@@ -184,9 +184,28 @@ public final class PostEditSession {
     }
 
     public var isCanvasVersion: Bool { canvasOrigin != nil }
+    public var studioEngine: StudioEngine { activeVersion?.studioEngine ?? .html }
+    public var chatOnlyEngine: StudioEngine? { activeVersion.flatMap { StudioKit.chatOnlyEngine(in: $0) } }
 
-    /// Why the design cannot be edited right now (nil = it can).
+    /// Why layer editing is not possible right now (nil = it is).
     public var editBlocker: String? {
+        if content.type == .reel { return "Reels tasarımı telefondan düzenlenmiyor." }
+        if content.status.isLocked { return "Yayındaki post düzenlenemez." }
+        guard activeVersion != nil else { return "Henüz bir tasarım sürümü yok." }
+        if isCanvasVersion { return CanvasOrigin.editNote }
+        switch chatOnlyEngine {
+        case .svg: return StudioEngine.svgEditNote
+        case .code: return StudioEngine.codeEditNote
+        default: break
+        }
+        if !isViewingCurrentVersion { return "Eski bir sürümü görüntülüyorsun; düzenlemek için önce geri yükle." }
+        if case .revising = activity { return "AI düzenlemesi sürüyor." }
+        if activity == .restoring { return "Sürüm geri yükleniyor." }
+        return nil
+    }
+
+    /// Why slot filling is not possible right now (`.svg` and `.code` allow slot filling!).
+    public var slotFillBlocker: String? {
         if content.type == .reel { return "Reels tasarımı telefondan düzenlenmiyor." }
         if content.status.isLocked { return "Yayındaki post düzenlenemez." }
         guard activeVersion != nil else { return "Henüz bir tasarım sürümü yok." }
@@ -198,6 +217,7 @@ public final class PostEditSession {
     }
 
     public var canEdit: Bool { editBlocker == nil }
+    public var canFillSlots: Bool { slotFillBlocker == nil }
     public var canUndo: Bool { !undoStack.isEmpty && !activity.changesVersion }
     public var canRedo: Bool { !redoStack.isEmpty && !activity.changesVersion }
 
@@ -362,7 +382,8 @@ public final class PostEditSession {
 
     /// Versions rendered before layer boxes were stored get measured once (needs the Mac worker).
     public func ensureLayouts() {
-        guard let version = activeVersion, isViewingCurrentVersion, content.type != .reel, !isCanvasVersion,
+        guard let version = activeVersion, isViewingCurrentVersion, content.type != .reel,
+              !isCanvasVersion, chatOnlyEngine == nil,
               version.slides.contains(where: { $0.layers == nil || $0.renderedAssetId == nil }),
               !measuredVersionIds.contains(version.id), activity == .idle, workerOnline()
         else { return }
@@ -474,18 +495,27 @@ public final class PostEditSession {
     /// Upload a picture and put it into an image layer (replace) or a slot (fill).
     /// `slide` defaults to the current slide.
     public func placeImage(_ file: UploadFile, into layerId: String, slide: Int? = nil) {
+        let slideIndex = slide ?? selectedSlideIndex
+        if slides.indices.contains(slideIndex),
+           SlotScanner.slots(inHTML: slides[slideIndex].html, slideIndex: slideIndex).contains(where: { $0.layerId == layerId }) {
+            uploadAndFillSlot(file, slotId: layerId)
+            return
+        }
         guard canEdit else {
             error = editBlocker
             return
         }
-        let slideIndex = slide ?? selectedSlideIndex
         guard slides.indices.contains(slideIndex),
               let layer = SlideLayerScanner.layers(inHTML: slides[slideIndex].html, slideIndex: slideIndex).first(where: { $0.layerId == layerId })
         else {
             error = "Bu tasarımda “\(layerId)” katmanı yok."
             return
         }
-        guard layer.kind == .slot || layer.kind == .image else {
+        if layer.kind == .slot {
+            uploadAndFillSlot(file, slotId: layerId)
+            return
+        }
+        guard layer.kind == .image else {
             error = layer.kind == .logo ? "Logo marka kitinden gelir; buradan değiştirilemez." : "Bu katman bir görsel değil."
             return
         }
@@ -508,8 +538,7 @@ public final class PostEditSession {
                 onAssetUploaded?(asset, file)
                 activity = .idle
                 let src = DesignPatch.mediaSource(assetId: asset.id, mimeType: asset.mimeType)
-                let op: DesignPatch.Operation = layer.kind == .slot ? .fillSlot(layer: layerId, src: src) : .replaceImage(layer: layerId, src: src)
-                submit([DesignPatch(slide: slideIndex, op)], name: layer.kind == .slot ? "Yuvayı doldur" : "Görseli değiştir")
+                submit([DesignPatch(slide: slideIndex, .replaceImage(layer: layerId, src: src))], name: "Görseli değiştir")
             } catch {
                 activity = .idle
                 self.error = Self.describe(error)
@@ -519,11 +548,55 @@ public final class PostEditSession {
 
     /// Fill the best slot (`targetSlot`) with a picture.
     public func fillSlot(with file: UploadFile) {
+        guard canFillSlots else {
+            error = slotFillBlocker
+            return
+        }
         guard let slot = targetSlot, let layerId = slot.layerId else {
             error = "Bu tasarımda görsel yuvası yok."
             return
         }
-        placeImage(file, into: layerId, slide: slot.slideIndex)
+        uploadAndFillSlot(file, slotId: layerId)
+    }
+
+    private func uploadAndFillSlot(_ file: UploadFile, slotId: String) {
+        guard canFillSlots else {
+            error = slotFillBlocker
+            return
+        }
+        guard !activity.changesVersion else {
+            error = "Önceki değişiklik bitince yeniden dene."
+            return
+        }
+        let service = service
+        let brandId = content.brandId
+        activity = .uploading(0)
+        error = nil
+        Task {
+            do {
+                let asset = try await service.uploadImage(file, brandId: brandId) { progress in
+                    Task { @MainActor in
+                        guard case .uploading = self.activity else { return }
+                        self.activity = .uploading(progress)
+                    }
+                }
+                onAssetUploaded?(asset, file)
+                activity = .idle
+                submitSlotAssignments([slotId: asset.id], name: "Yuvayı doldur")
+            } catch {
+                activity = .idle
+                self.error = Self.describe(error)
+            }
+        }
+    }
+
+    private func submitSlotAssignments(_ slotAssignments: [String: EntityID], name: String) {
+        guard canFillSlots else {
+            error = slotFillBlocker
+            return
+        }
+        guard let base = activeVersion?.version else { return }
+        startRenderRequest(ContentRenderRequest(version: base, format: .jpeg, slotAssignments: slotAssignments), base: base, name: name)
     }
 
     public func clearSlot(_ layerId: String) {
@@ -545,6 +618,10 @@ public final class PostEditSession {
 
     private func start(_ patches: [DesignPatch], name: String) {
         guard let base = activeVersion?.version else { return }
+        startRenderRequest(ContentRenderRequest(version: base, patches: patches), base: base, name: name)
+    }
+
+    private func startRenderRequest(_ request: ContentRenderRequest, base: Int, name: String) {
         activity = .rendering("Render ediliyor")
         error = nil
         let service = service
@@ -553,7 +630,7 @@ public final class PostEditSession {
         let interval = pollInterval
         editTask = Task {
             do {
-                let job = try await service.render(contentId: contentId, ContentRenderRequest(version: base, patches: patches))
+                let job = try await service.render(contentId: contentId, request)
                 let done = try await service.waitForJob(job.id, timeout: timeout, interval: interval) { job in
                     Task { @MainActor in
                         guard case .rendering = self.activity, let message = job.progressMessage, !message.isEmpty else { return }
@@ -657,10 +734,14 @@ public final class PostEditSession {
             error = "Önceki değişiklik bitince yeniden dene."
             return
         }
-        // A canvas version's design is its Wecra document (S1): the request goes the Mac's way,
-        // to the post's conversation, where the agent edits that document.
+        // Wecra canvas, SVG, and Code versions route AI revisions through the post's conversation
+        // with engine-specific instructions matching desktop `post-editor/chat.ts`.
         if isCanvasVersion {
-            await sendCanvasRequest(text, base: base)
+            await sendChatRevisionRequest(text, base: base, engine: .wecra)
+            return
+        }
+        if let engine = chatOnlyEngine {
+            await sendChatRevisionRequest(text, base: base, engine: engine)
             return
         }
         activity = .revising("İstek Mac'e gönderiliyor")
@@ -698,15 +779,15 @@ public final class PostEditSession {
     /// "Neyi değiştireyim?" on a canvas version: the same message the Mac's post chat sends (the
     /// post's line with its current version and the canvas note, then the request) to the post's
     /// conversation; the agent's turn ends, and the version it made (if any) is adopted.
-    private func sendCanvasRequest(_ text: String, base: Int) async {
+    private func sendChatRevisionRequest(_ text: String, base: Int, engine: StudioEngine) async {
         guard let chat else {
-            error = CanvasOrigin.chatMissingNote
+            error = engine.chatMissingNote
             return
         }
         activity = .revising("İstek sohbete gönderiliyor")
         error = nil
         let online = workerOnline
-        let message = OutgoingMessage(text: CanvasOrigin.chatRequest(content: content, version: base, instruction: text))
+        let message = OutgoingMessage(text: CanvasOrigin.chatRequest(content: content, version: base, engine: engine, instruction: text))
         do {
             let result: UserMessageResult
             if let known = postConversations.conversationId(for: content.id) {
@@ -728,7 +809,7 @@ public final class PostEditSession {
                         guard let self, case .revising = self.activity else { return }
                         let message = job.status == .queued
                             ? (online() ? "Sırada" : "Mac'teki işçiyi bekliyor")
-                            : "AI tuvalde düzenliyor"
+                            : (engine == .wecra ? "AI tuvalde düzenliyor" : "AI düzenliyor")
                         self.activity = .revising(message)
                     }
                 }

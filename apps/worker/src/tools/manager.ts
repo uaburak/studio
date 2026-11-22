@@ -7,7 +7,7 @@
 // with `codesign`) before anything is unpacked or run; an install is built in `tools/.tmp/` and
 // moved into place with a rename, then `tools/bin/<name>` is switched with a rename of a fresh
 // symlink; a copy the Mac already has (Homebrew, PATH) is never installed over nor removed.
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import {
   chmod,
@@ -15,6 +15,7 @@ import {
   mkdir,
   readdir,
   readlink,
+  realpath,
   rename,
   rm,
   stat,
@@ -58,6 +59,8 @@ export interface InstallRecord {
   binaries: [string, string][];
   /** Extra files (whisper's model), absolute. */
   files?: string[];
+  /** Fallback Node binary recorded for an `npm` launcher wrapper. */
+  nodeExecutable?: string;
   source: string;
   sha256?: string;
   installedAt: string;
@@ -99,7 +102,7 @@ export interface ToolManagerOptions {
   exec?: ExecFn;
   env?: NodeJS.ProcessEnv;
   /** Node to run npm tools with (Electron in Node mode when packaged). */
-  node?: { executable: string; args: string[]; env: Record<string, string> };
+  node?: { executable: string; shim?: string; args: string[]; env: Record<string, string> };
   chromium?: ChromiumHooks;
   python?: PythonHooks;
   whisper?: WhisperHooks;
@@ -126,6 +129,49 @@ const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function unquoteShellSingle(raw: string): string {
+  return raw.replaceAll(`'\\''`, "'");
+}
+
+function parseWrapperFallbackNode(wrapperPath: string): string | null {
+  try {
+    const text = readFileSync(wrapperPath, "utf8");
+    const m = /^FALLBACK_NODE='(.*)'$/m.exec(text);
+    if (m?.[1] !== undefined) return unquoteShellSingle(m[1]);
+    const legacy = /^exec env (?:[A-Za-z0-9_]+='(?:[^']|'\\'')*'\s+)*'((?:[^']|'\\'')+)'/m.exec(
+      text,
+    );
+    if (legacy?.[1] !== undefined) return unquoteShellSingle(legacy[1]);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function extractNodeShim(node: {
+  executable: string;
+  shim?: string;
+  args: string[];
+  env: Record<string, string>;
+}): { fallbackExec: string; fallbackShim: string; extraArgs: string[] } {
+  let fallbackShim = node.shim ?? node.env.STUDIO_NODE_SHIM ?? "";
+  const extraArgs: string[] = [];
+  for (let i = 0; i < node.args.length; i++) {
+    const a = node.args[i] ?? "";
+    if ((a.startsWith("--require=") || a.startsWith("-r=")) && a.includes("node-shim")) {
+      if (!fallbackShim) fallbackShim = a.slice(a.indexOf("=") + 1);
+      continue;
+    }
+    if ((a === "--require" || a === "-r") && node.args[i + 1]?.includes("node-shim")) {
+      if (!fallbackShim) fallbackShim = node.args[i + 1] ?? "";
+      i++;
+      continue;
+    }
+    extraArgs.push(a);
+  }
+  return { fallbackExec: node.executable, fallbackShim, extraArgs };
 }
 
 export class ToolManager {
@@ -179,6 +225,17 @@ export class ToolManager {
     return path.join(this.toolsDir, id, "current.json");
   }
 
+  private resolvedNpmNode(r: InstallRecord): string | null {
+    const envExec = this.env.STUDIO_NODE_EXECUTABLE?.trim();
+    if (envExec) return envExec;
+    if (typeof r.nodeExecutable === "string" && r.nodeExecutable.length > 0) {
+      return r.nodeExecutable;
+    }
+    const firstRel = r.binaries[0]?.[0];
+    if (!firstRel) return null;
+    return parseWrapperFallbackNode(path.join(r.dir, firstRel));
+  }
+
   /** Studio's copy, when its record is there and its binaries / files still exist. */
   record(id: ToolId): InstallRecord | null {
     try {
@@ -188,7 +245,28 @@ export class ToolManager {
         if (!isExecutableFile(path.join(r.dir, rel))) return null;
       }
       for (const f of r.files ?? []) if (!existsSync(f)) return null;
+      const manifestEntry = this.manifest.find((m) => m.id === id);
+      if (manifestEntry?.kind === "npm") {
+        const nodeBin = this.resolvedNpmNode(r);
+        if (!nodeBin || !isExecutableFile(nodeBin)) return null;
+      }
       return r;
+    } catch {
+      return null;
+    }
+  }
+
+  private brokenNpmNodeError(id: ToolId): string | null {
+    const manifestEntry = this.manifest.find((m) => m.id === id);
+    if (manifestEntry?.kind !== "npm") return null;
+    try {
+      const r = JSON.parse(readFileSync(this.recordFile(id), "utf8")) as InstallRecord;
+      if (r.id !== id || typeof r.version !== "string" || !Array.isArray(r.binaries)) return null;
+      const nodeBin = this.resolvedNpmNode(r);
+      if (!nodeBin || !isExecutableFile(nodeBin)) {
+        return `Başlatıcı Node çalışma zamanı bulunamadı (${nodeBin ?? "bilinmiyor"}); aracı yeniden kurun.`;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -229,9 +307,14 @@ export class ToolManager {
   }
 
   async status(id: ToolId): Promise<ToolStatus> {
+    return this.computeStatus(id, false);
+  }
+
+  private async computeStatus(id: ToolId, ignoreActive: boolean): Promise<ToolStatus> {
     const e = this.entry(id);
-    const active = this.active.get(id) ?? null;
-    const failure = this.failures.get(id) ?? null;
+    const active = ignoreActive ? null : (this.active.get(id) ?? null);
+    const brokenNpm = this.brokenNpmNodeError(id);
+    const failure = this.failures.get(id) ?? brokenNpm;
     const base = {
       id,
       label: e.label,
@@ -352,7 +435,7 @@ export class ToolManager {
       path: null,
       location: null,
       installable: e.kind !== "none" && this.installableHere(e),
-      removable: false,
+      removable: Boolean(brokenNpm),
       note: e.kind === "none" ? (e.note ?? null) : null,
     });
   }
@@ -376,30 +459,38 @@ export class ToolManager {
     ctx: InstallContext,
     options: { update?: boolean } = {},
   ): Promise<{ tool: ToolStatus; message: string }> {
-    if (this.active.has(id)) throw new Error(`${this.entry(id).label} zaten kuruluyor.`);
-    const before = await this.status(id);
-    if (before.location === "system" && before.state === "installed" && id !== "python") {
-      return { tool: before, message: `${before.label} Mac'te zaten kurulu (${before.path}).` };
-    }
-    if (before.state === "installed" && before.location === "studio" && !options.update) {
-      return { tool: before, message: `${before.label} zaten kurulu (${before.version}).` };
-    }
-    if (!before.installable && before.state !== "outdated") {
-      throw new Error(before.note ?? `${before.label} uygulama içinden kurulamaz.`);
-    }
+    const entry = this.entry(id);
+    if (this.active.has(id)) throw new Error(`${entry.label} zaten kuruluyor.`);
     this.active.set(id, { jobId: ctx.jobId, progress: 0, message: null });
-    this.failures.delete(id);
     this.changed();
+    let attempted = false;
     try {
+      const before = await this.computeStatus(id, true);
+      if (before.location === "system" && before.state === "installed" && id !== "python") {
+        return { tool: before, message: `${before.label} Mac'te zaten kurulu (${before.path}).` };
+      }
+      if (before.state === "installed" && before.location === "studio" && !options.update) {
+        return { tool: before, message: `${before.label} zaten kurulu (${before.version}).` };
+      }
+      if (!before.installable && before.state !== "outdated") {
+        throw new Error(before.note ?? `${before.label} uygulama içinden kurulamaz.`);
+      }
+      attempted = true;
+      this.failures.delete(id);
       const message = await this.perform(id, ctx, options);
       this.active.delete(id);
       this.changed();
       return { tool: await this.status(id), message };
     } catch (error) {
       this.active.delete(id);
-      if (!ctx.signal.aborted) this.failures.set(id, messageOf(error));
+      if (attempted && !ctx.signal.aborted) this.failures.set(id, messageOf(error));
       this.changed();
       throw error;
+    } finally {
+      if (this.active.has(id)) {
+        this.active.delete(id);
+        this.changed();
+      }
     }
   }
 
@@ -468,25 +559,23 @@ export class ToolManager {
     if (res.code !== 0) throw new Error(`arşiv açılamadı: ${res.stderr.trim().slice(-300)}`);
   }
 
-  /** Apple Developer ID check of a downloaded binary: valid signature of the expected team. */
+  /** Apple Developer ID check of a downloaded binary: valid Apple-anchored signature of the expected team. */
   private async checkSignature(file: string, teamId: string | undefined): Promise<void> {
-    if (!teamId || this.o.skipSignatureCheck) return;
-    const verify = await this.exec("/usr/bin/codesign", ["--verify", "--strict", file], {
-      timeoutMs: 60_000,
-    });
+    if (this.o.skipSignatureCheck) return;
+    if (teamId && !/^[A-Z0-9]{10}$/.test(teamId)) {
+      throw new ToolVerifyError(`geçersiz Apple Team ID (${teamId}); kurulmadı`);
+    }
+    const req = teamId
+      ? `anchor apple generic and certificate leaf[subject.OU] = "${teamId}"`
+      : "anchor apple generic";
+    const verify = await this.exec(
+      "/usr/bin/codesign",
+      ["--verify", "--deep", "--strict", `-R=${req}`, file],
+      { timeoutMs: 60_000 },
+    );
     if (verify.code !== 0) {
       throw new ToolVerifyError(
         `imza doğrulanamadı (${path.basename(file)}): ${verify.stderr.trim().slice(-200)}; kurulmadı`,
-      );
-    }
-    const info = await this.exec("/usr/bin/codesign", ["-dv", "--verbose=2", file], {
-      timeoutMs: 60_000,
-    });
-    const text = `${info.stdout}\n${info.stderr}`;
-    const team = /TeamIdentifier=([A-Z0-9]+)/.exec(text)?.[1] ?? null;
-    if (team !== teamId || !/Authority=Developer ID Application/.test(text)) {
-      throw new ToolVerifyError(
-        `imza beklenen geliştiricinin değil (${team ?? "imzasız"} ≠ ${teamId}); kurulmadı`,
       );
     }
   }
@@ -525,7 +614,7 @@ export class ToolManager {
     version: string,
     built: string,
     binaries: [string, string][],
-    extra: Pick<InstallRecord, "source" | "sha256" | "files">,
+    extra: Pick<InstallRecord, "source" | "sha256" | "files" | "nodeExecutable">,
   ): Promise<InstallRecord> {
     const toolRoot = path.join(this.toolsDir, id);
     const dir = path.join(toolRoot, version);
@@ -557,11 +646,17 @@ export class ToolManager {
       ...extra,
       installedAt: this.now().toISOString(),
     };
-    const recTmp = `${this.recordFile(id)}.tmp`;
+    const recTmp = `${this.recordFile(id)}.${randomUUID()}.tmp`;
     await writeFile(recTmp, `${JSON.stringify(record, null, 2)}\n`);
     await rename(recTmp, this.recordFile(id));
     for (const name of await readdir(toolRoot)) {
-      if (name === version || name === "current.json" || name === "models") continue;
+      if (
+        name === version ||
+        name === "current.json" ||
+        name.startsWith("current.json.") ||
+        name === "models"
+      )
+        continue;
       await rm(path.join(toolRoot, name), { recursive: true, force: true });
     }
     return record;
@@ -595,7 +690,7 @@ export class ToolManager {
       const bin = path.join(root, rel);
       if (!isExecutableFile(bin) && existsSync(bin)) await chmod(bin, 0o755);
       if (!isExecutableFile(bin)) throw new Error(`arşivde ${rel} yok`);
-      await this.checkSignature(bin, e.teamId?.[this.arch]);
+      if (e.teamId?.[this.arch]) await this.checkSignature(bin, e.teamId[this.arch]);
     }
     await this.unquarantine(root);
     this.report(e.id, ctx, 0.9, "Deneniyor…");
@@ -736,13 +831,23 @@ export class ToolManager {
         `${e.label} ${version} artık tek parça değil (bağımlılıkları var); kurulmadı.`,
       );
     }
+    const command = e.commands[0] ?? e.id;
+    const binMap =
+      meta.bin && typeof meta.bin === "object" ? (meta.bin as Record<string, unknown>) : null;
     const binRel =
       typeof meta.bin === "string"
         ? meta.bin
-        : meta.bin && typeof meta.bin === "object"
-          ? Object.values(meta.bin as Record<string, unknown>).find((v) => typeof v === "string")
+        : binMap
+          ? typeof binMap[command] === "string"
+            ? (binMap[command] as string)
+            : Object.values(binMap).find((v): v is string => typeof v === "string")
           : undefined;
-    if (typeof binRel !== "string" || binRel.includes("..")) {
+    if (
+      typeof binRel !== "string" ||
+      !binRel.trim() ||
+      path.isAbsolute(binRel) ||
+      binRel.includes("..")
+    ) {
       throw new ToolVerifyError(`${e.label}: çalıştırılacak dosya bulunamadı.`);
     }
     const file = path.join(tmp, "package.tgz");
@@ -759,24 +864,49 @@ export class ToolManager {
     this.report(e.id, ctx, 0.82, "Doğrulandı, açılıyor…");
     const root = path.join(tmp, "root");
     await this.extract(file, root, ctx.signal);
-    const entry = path.join(root, "package", binRel);
+    const pkgDir = path.join(root, "package");
+    const entry = path.resolve(pkgDir, binRel);
     if (!existsSync(entry)) throw new Error(`paketin içinde ${binRel} yok`);
+    const realPkgDir = await realpath(pkgDir);
+    const realEntry = await realpath(entry);
+    if (!realEntry.startsWith(realPkgDir + path.sep)) {
+      throw new ToolVerifyError(`${e.label}: çalıştırılacak dosya paket dizininin dışına çıkıyor.`);
+    }
+    const cleanRel = path.relative(realPkgDir, realEntry);
     const smokeEnv = {
       PATH: "/usr/bin:/bin",
       HOME: tmp,
       ...node.env,
     };
-    await this.smoke(node.executable, [...node.args, entry, ...e.versionArgs], smokeEnv);
-    // The launcher runs the bundle with Studio's own Node (Electron in Node mode when packaged).
-    const command = e.commands[0] ?? e.id;
-    const finalEntry = path.join(this.toolsDir, e.id, version, "package", binRel);
+    await this.smoke(node.executable, [...node.args, realEntry, ...e.versionArgs], smokeEnv);
+    // The launcher runs the bundle with Studio's current Node (resolved dynamically via env if Studio.app moved).
+    const finalEntry = path.join(this.toolsDir, e.id, version, "package", cleanRel);
     const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
-    const envPrefix = Object.entries(node.env)
-      .map(([k, v]) => `${k}=${q(v)} `)
-      .join("");
-    const launcher = `#!/bin/sh\n# Studio: ${e.npmPackage}@${version} (${tarball})\nexec env ${envPrefix}${q(node.executable)} ${node.args.map(q).join(" ")} ${q(finalEntry)} "$@"\n`;
+    const { fallbackExec, fallbackShim, extraArgs } = extractNodeShim(node);
+    const staticEnvLines = Object.entries(node.env)
+      .filter(([k]) => k !== "STUDIO_NODE_EXECUTABLE" && k !== "STUDIO_NODE_SHIM")
+      .map(([k, v]) => `export ${k}=${q(v)}`);
+    const extraArgTokens = extraArgs.length > 0 ? ` ${extraArgs.map(q).join(" ")}` : "";
+    const shDefault = (envVar: string, fallbackVar: string) => `\${${envVar}:-$${fallbackVar}}`;
+    const launcher = [
+      "#!/bin/sh",
+      `# Studio: ${e.npmPackage}@${version} (${tarball})`,
+      ...staticEnvLines,
+      `FALLBACK_NODE=${q(fallbackExec)}`,
+      `FALLBACK_SHIM=${q(fallbackShim)}`,
+      `NODE_BIN="${shDefault("STUDIO_NODE_EXECUTABLE", "FALLBACK_NODE")}"`,
+      `SHIM="${shDefault("STUDIO_NODE_SHIM", "FALLBACK_SHIM")}"`,
+      'if [ -n "$SHIM" ] && [ -f "$SHIM" ]; then',
+      `  exec "$NODE_BIN" --require "$SHIM"${extraArgTokens} ${q(finalEntry)} "$@"`,
+      "fi",
+      `exec "$NODE_BIN"${extraArgTokens} ${q(finalEntry)} "$@"`,
+      "",
+    ].join("\n");
     await writeFile(path.join(root, command), launcher, { mode: 0o755 });
-    await this.commit(e.id, version, root, [[command, command]], { source: tarball });
+    await this.commit(e.id, version, root, [[command, command]], {
+      source: tarball,
+      nodeExecutable: fallbackExec,
+    });
     this.report(e.id, ctx, 1, "Kuruldu");
     return `${e.label} ${version} kuruldu.`;
   }
@@ -835,8 +965,9 @@ export class ToolManager {
   // --- uninstall -------------------------------------------------------------------------------
 
   async uninstall(id: ToolId, ctx: InstallContext): Promise<{ tool: ToolStatus; message: string }> {
-    if (this.active.has(id)) throw new Error(`${this.entry(id).label} şu an kuruluyor.`);
-    const label = this.entry(id).label;
+    const entry = this.entry(id);
+    if (this.active.has(id)) throw new Error(`${entry.label} şu an kuruluyor.`);
+    const label = entry.label;
     this.active.set(id, { jobId: ctx.jobId, progress: 0, message: "Kaldırılıyor…" });
     this.changed();
     try {
@@ -864,10 +995,11 @@ export class ToolManager {
       this.changed();
       ctx.progress(1, "Kaldırıldı");
       return { tool: await this.status(id), message: `Studio'nun ${label} kopyası kaldırıldı.` };
-    } catch (error) {
-      this.active.delete(id);
-      this.changed();
-      throw error;
+    } finally {
+      if (this.active.has(id)) {
+        this.active.delete(id);
+        this.changed();
+      }
     }
   }
 

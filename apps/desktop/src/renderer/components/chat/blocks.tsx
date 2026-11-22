@@ -251,12 +251,15 @@ export function PlanProposalCard({
   const shown = expanded ? items : items.slice(0, 6);
   const status = PLAN_STATUS[plan.status];
   const open = plan.status === "draft" || plan.status === "proposed";
-  // Only the posts Studio designs are generated; a plan of hand-made posts defaults to
-  // accepting only (see acceptGeneratesByDefault).
+  // Only the posts Studio designs (and not already succeeded) are generated; a plan of hand-made
+  // posts defaults to accepting only (see acceptGeneratesByDefault).
   const designed = designedItems(items);
+  const toGenerate = designed.filter((i) => i.generation?.status !== "succeeded");
   const generatesByDefault = acceptGeneratesByDefault(items);
   const acceptAndGenerate = () =>
-    needsEstimate(designed.length) ? setEstimating(true) : void controller.acceptAndGenerate(plan);
+    needsEstimate(toGenerate.length)
+      ? setEstimating(true)
+      : void controller.acceptAndGenerate(plan);
   const acceptOnly = () => void controller.acceptPlan(plan);
   return (
     <div className="my-3.5 rounded-[12px] border border-hairline">
@@ -366,7 +369,7 @@ export function PlanProposalCard({
                 variant="secondary"
                 disabled={busy}
                 onClick={() =>
-                  needsEstimate(designed.length)
+                  needsEstimate(toGenerate.length)
                     ? setEstimating(true)
                     : void controller.generatePlan(plan)
                 }
@@ -387,12 +390,12 @@ export function PlanProposalCard({
       {estimating && (
         <EstimateDialog
           query={{
-            count: designed.length,
+            count: toGenerate.length,
             brandId: plan.brandId,
-            imageSlots: imageSlotsOf(designed),
+            imageSlots: imageSlotsOf(toGenerate),
           }}
           title="Üretim başlasın mı?"
-          what={`${designed.length} post üretilecek.`}
+          what={`${toGenerate.length} post üretilecek.`}
           confirmLabel={open ? "Onayla ve üret" : "Üret"}
           onClose={() => setEstimating(false)}
           onConfirm={async () => {

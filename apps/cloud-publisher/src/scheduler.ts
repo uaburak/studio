@@ -579,6 +579,14 @@ export class Scheduler extends DurableObject<Env> {
     return { key: mediaKey(id, media.sha256), mimeType: media.mimeType };
   }
 
+  /** Whether an active (non-cancelled, non-purged) order still references this media sha256. */
+  hasActiveMedia(id: string, sha256: string): boolean {
+    const row = this.orderRow(id);
+    if (!row || row.cancelled_at !== null || row.purged) return false;
+    const media = JSON.parse(row.media) as StoredMedia[];
+    return media.some((m) => m.sha256 === sha256);
+  }
+
   // --- wake-ups ------------------------------------------------------------------------
 
   override async alarm(): Promise<void> {
@@ -751,6 +759,16 @@ export class Scheduler extends DurableObject<Env> {
       this.finishFailed(target, target.attempts, deps.clock.now(), {
         code: "INVALID_STATE",
         message: "Yayın durumu okunamadı; gönderiyi platformda kontrol edip yeniden zamanlayın.",
+        action: "manual_check",
+      });
+      return;
+    }
+    const stepNow = deps.clock.now();
+    if (state.intentAt === null && order.not_after !== null && stepNow > order.not_after) {
+      this.finishFailed(target, target.attempts, stepNow, {
+        code: "MISSED",
+        message:
+          "Gecikme sınırı aşıldı: paylaşım saatinden çok geç kalındığı için paylaşılmadı. Yeniden zamanlayın ya da şimdi paylaşın.",
         action: "manual_check",
       });
       return;

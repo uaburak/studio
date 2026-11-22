@@ -8,6 +8,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Content, ContentDetailsOutput, Job, PublishDetails } from "@studio/contract";
+import { ReelSpec } from "@studio/contract";
 import { canvasSlideHtml } from "@studio/design-kit/canvas";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
@@ -18,6 +19,7 @@ import type { ClaudeCallOptions, ClaudeRunner } from "../src/claude/runner.ts";
 import { createContentDetailsHandler, writeDetails } from "../src/details/handler.ts";
 import { silentLogger } from "../src/log.ts";
 import type { JobContext } from "../src/registry.ts";
+import { buildReelVersionSlideHtml } from "../src/video/recipes.ts";
 import { createFakeApi, fakeBrand, NOW } from "./fake-api.ts";
 
 const ANSWER = {
@@ -190,5 +192,81 @@ describe("Bilgileri üret (content.details)", () => {
       firstComment: "ilk",
     });
     expect(r).toMatchObject({ changed: true, manualKept: true, firstComment: false });
+  });
+
+  it("extracts reel spec texts when content.type === 'reel' and handles fields=['hashtags'] vs fields=['caption'] independently", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const png = new Uint8Array(
+      await sharp({ create: { width: 108, height: 192, channels: 3, background: "#000000" } })
+        .png()
+        .toBuffer(),
+    );
+    state.assets.set("asset_cov", { bytes: png, contentType: "image/png" });
+    state.contents.set("content_1", {
+      id: "content_1",
+      brandId: "brand_1",
+      type: "reel",
+      title: "Reels",
+      brief: "Hasat hazırlığı",
+      status: "draft",
+      targetPlatforms: ["instagram"],
+      caption: "Mevcut gövde metni.\n\n#eski1 #eski2",
+      currentVersion: null,
+      approval: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    const reelHtml = buildReelVersionSlideHtml({
+      spec: ReelSpec.parse({
+        recipe: "narration",
+        hook: "Toprağı uyandırın!",
+        cta: "Detaylar profilde",
+        scenes: [
+          {
+            eyebrow: "Adım 1",
+            headline: "Analiz yaptırın",
+            subhead: "Kış öncesi",
+            durationMs: 2000,
+          },
+        ],
+        overlays: [{ startMs: 0, endMs: 1500, text: "Doğru zamanda uygulama" }],
+        narrationScript: "Toprak analizi verimi doğrudan etkiler.",
+        durationMs: 4000,
+      }),
+      videoAssetId: "asset_vid",
+      coverAssetId: "asset_cov",
+    });
+    await api.client.contents.versions.create("content_1", {
+      origin: "generated",
+      slides: [{ html: reelHtml, width: 1080, height: 1920 }],
+      renderedAssetIds: ["asset_cov"],
+    });
+    const contents = api.client.contents as unknown as Record<string, unknown>;
+    contents.setPublishDetails = async () => state.contents.get("content_1");
+
+    // 1. Only hashtags requested -> keeps existing body, replaces hashtags
+    const calls1: ClaudeCallOptions[] = [];
+    const out1 = await run(api, calls1, { fields: ["hashtags"] });
+    const prompt1 = calls1[0]?.content.find(
+      (b) => b.type === "text" && b.text.includes("<tasarimdaki_yazilar>"),
+    );
+    const promptText = prompt1 && "text" in prompt1 ? prompt1.text : "";
+    expect(promptText).toContain("Toprağı uyandırın!");
+    expect(promptText).toContain("Analiz yaptırın");
+    expect(promptText).toContain("Doğru zamanda uygulama");
+    expect(promptText).toContain("Toprak analizi verimi doğrudan etkiler.");
+    expect(out1.written).toEqual(["caption"]);
+    expect(state.contents.get("content_1")?.caption).toBe("Mevcut gövde metni.\n\n#hasat #toprak");
+
+    // 2. Only caption requested -> updates body, preserves existing trailing #hasat #toprak
+    state.contents.set("content_1", {
+      ...(state.contents.get("content_1") as Content),
+      caption: "Eski gövde.\n\n#ozelEtiket #korunacak",
+    });
+    const out2 = await run(api, [], { fields: ["caption"] });
+    expect(out2.written).toEqual(["caption"]);
+    expect(state.contents.get("content_1")?.caption).toBe(
+      "Hasat bitti; toprağınızı kışa hazırlamanın zamanı.\n\n#ozelEtiket #korunacak",
+    );
   });
 });

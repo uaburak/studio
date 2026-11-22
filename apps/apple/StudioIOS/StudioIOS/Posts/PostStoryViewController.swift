@@ -37,7 +37,7 @@ final class PostStoryViewController: PostZoomPage, UIGestureRecognizerDelegate {
     /// How far the current story has run (0...1).
     private var elapsed: TimeInterval = 0
     private var lastTick: CFTimeInterval?
-    private var displayLink: CADisplayLink?
+    nonisolated(unsafe) private var displayLink: CADisplayLink?
     private var holding = false
     private var menuOpen = false
     private var hasAppeared = false
@@ -51,6 +51,10 @@ final class PostStoryViewController: PostZoomPage, UIGestureRecognizerDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    deinit {
+        displayLink?.invalidate()
+    }
 
     override var keepsSystemSwipeBack: Bool { false }
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -281,7 +285,7 @@ final class PostStoryViewController: PostZoomPage, UIGestureRecognizerDelegate {
         let running = hasAppeared && !holding && !menuOpen && !mediaHidden && !isClosing
         if running, displayLink == nil {
             lastTick = nil
-            let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+            let link = CADisplayLink(target: StoryDisplayLinkProxy(self), selector: #selector(StoryDisplayLinkProxy.tick(_:)))
             link.add(to: .main, forMode: .common)
             displayLink = link
         } else if !running {
@@ -290,7 +294,7 @@ final class PostStoryViewController: PostZoomPage, UIGestureRecognizerDelegate {
         }
     }
 
-    @objc private func tick(_ link: CADisplayLink) {
+    fileprivate func tick(_ link: CADisplayLink) {
         // A sheet came up (schedule, share): wait for it.
         if presentedViewController != nil {
             lastTick = nil
@@ -422,5 +426,18 @@ final class StoryMenuButton: UIButton {
     override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
         super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
         onMenu?(false)
+    }
+}
+
+/// Weak proxy so `CADisplayLink` never retains `PostStoryViewController`.
+private final class StoryDisplayLinkProxy {
+    weak var target: PostStoryViewController?
+
+    init(_ target: PostStoryViewController) {
+        self.target = target
+    }
+
+    @MainActor @objc func tick(_ link: CADisplayLink) {
+        target?.tick(link)
     }
 }

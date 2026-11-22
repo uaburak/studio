@@ -116,7 +116,7 @@ public enum CheckCatalog {
         Check(id: "text.banned-words", category: .text, label: "Yasak kelimeler", description: "Markanın yasak kelime listesindeki ifadeler geçmiyor.", source: "deterministic", fixable: false),
         Check(id: "text.language", category: .text, label: "Yazım ve dil bilgisi", description: "Türkçe yazım, noktalama ve dil bilgisi.", source: "model", fixable: false),
         Check(id: "accuracy.products", category: .accuracy, label: "Ürün adları", description: "Ürün adları ve özellikleri Ürünler listesiyle uyumlu.", source: "model", fixable: false),
-        Check(id: "accuracy.claims", category: .accuracy, label: "İddialar ve rakamlar", description: "Rakamlar ve iddialar markanın doğrulanmış bilgilerinde var.", source: "model", fixable: false),
+        Check(id: "accuracy.claims", category: .accuracy, label: "İddialar ve rakamlar", description: "Rakamlar ve iddialar markanın doğrulanmış bilgilerinde var.", source: "both", fixable: false),
         Check(id: "visual.resolution", category: .visual, label: "Çözünürlük", description: "Görseller yeterli çözünürlükte, yükleniyor ve dosya platform sınırında.", source: "deterministic", fixable: false),
         Check(id: "visual.distortion", category: .visual, label: "Bozulma", description: "Görseller esnetilmemiş, yuvalar oranlarına uygun.", source: "deterministic", fixable: false),
         Check(id: "visual.logo-legibility", category: .visual, label: "Logo okunurluğu", description: "Logo okunacak büyüklükte.", source: "deterministic", fixable: false),

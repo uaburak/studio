@@ -42,6 +42,7 @@ import {
   svgSourceForModel,
   svgTexts,
 } from "../src/generate/svg/document.ts";
+import { emptySlots } from "../src/generate/svg/engine.ts";
 import {
   renderSvgSlide,
   SVG_INSPECT_SCRIPT,
@@ -215,6 +216,30 @@ describe("SVG slide sanitiser", () => {
     expect(again.html).not.toContain("asset_pic");
     expect(fillSvgSlot(html, "nope", "/media/x.png").matched).toBe(false);
     expect(() => fillSvgSlot(html, "ai-image", "https://evil.example/x.png")).toThrow();
+
+    // Multi-block @font-face removal via AST, XML-safe svgSourceForModel roundtrip, collision-free clipIds & duplicate slot fill
+    const trickySvg = `<svg width="1080" height="1350"><style>@font-face { font-family: "A"; src: url("data:font/woff2;base64,AAA") format("woff2"); font-feature-settings: "liga" 1; } .t::after { content: "A < B & $1"; }</style><rect data-slot="a:1" x="10" y="10" width="100" height="100" rx="12"/><rect data-slot="a/1" x="200" y="10" width="100" height="100" rx="12"/><rect data-slot="dup" x="10" y="200" width="100" height="100" rx="8"/><rect data-slot="dup" x="200" y="200" width="100" height="100" rx="8"/></svg>`;
+    const trickyOut = prepareSvgSlide(trickySvg, SIZE);
+    expect(trickyOut.html).not.toContain("@font-face");
+    const modelSrc = svgSourceForModel(trickyOut.html) ?? "";
+    const roundtripped = prepareSvgSlide(modelSrc, SIZE);
+    expect(roundtripped.css).toContain('content: "A < B & $1"');
+
+    expect(emptySlots([{ html: trickyOut.html }]).map((s) => s.slotId)).toEqual([
+      "a:1",
+      "a/1",
+      "dup",
+    ]);
+    const f1 = fillSvgSlot(trickyOut.html, "a:1", "/media/asset_1.png");
+    const f2 = fillSvgSlot(f1.html, "a/1", "/media/asset_2.png");
+    const clipIds = [...f2.html.matchAll(/<clipPath id="([^"]+)">/g)].map((m) => m[1]);
+    expect(clipIds).toHaveLength(2);
+    expect(clipIds[0]).not.toBe(clipIds[1]);
+
+    const fDup = fillSvgSlot(f2.html, "dup", "/media/asset_3.png");
+    expect(
+      svgSlots([{ html: fDup.html }]).filter((s) => s.slotId === "dup" && s.state === "filled"),
+    ).toHaveLength(2);
   });
 });
 

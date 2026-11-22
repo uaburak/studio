@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Content, ReelSpec, type ReelSpecInput, readReelVersionInfo } from "@studio/contract";
@@ -561,6 +561,63 @@ describe("voice-over and transcription", () => {
     expect(res.note).toContain("whisper.cpp kurulu değil");
     expect(parseWhisperJson({ transcription: [] }).words).toEqual([]);
   });
+
+  it("Gemini transcription extracts 16 kHz mono WAV slice instead of reading the whole video", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "gem-wav-"));
+    const hugeVideoPath = path.join(dir, "huge.mp4");
+    writeFileSync(hugeVideoPath, "VIDEO_SHOULD_NOT_BE_UPLOADED");
+    const ffmpegCalls: string[][] = [];
+    let uploadedInline: { mimeType?: string; data?: string } | undefined;
+    const transcribe = createDefaultClipTranscriber({
+      ffmpeg: async (args) => {
+        ffmpegCalls.push([...args]);
+        const outWav = args.at(-1);
+        if (outWav?.endsWith(".wav")) writeFileSync(outWav, "SLICED_WAV");
+        return { stdout: new Uint8Array(), stderr: "" };
+      },
+      env: { PATH: "", HOME: "/nonexistent" },
+      geminiApiKey: "gem_test_key",
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          contents: { parts: { inlineData?: { mimeType: string; data: string } }[] }[];
+        };
+        uploadedInline = body.contents[0]?.parts.find((p) => p.inlineData)?.inlineData;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        language: "tr",
+                        text: "Hasat hazır",
+                        segments: [{ text: "Hasat hazır", startMs: 100, endMs: 1200 }],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+            usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 10 },
+          }),
+        );
+      },
+    });
+    const res = await transcribe({
+      path: hugeVideoPath,
+      mimeType: "video/mp4",
+      startMs: 2000,
+      durationMs: 5000,
+    });
+    expect(ffmpegCalls[0]?.join(" ")).toContain(
+      `-ss 2.000 -i ${hugeVideoPath} -t 5.000 -vn -ac 1 -ar 16000`,
+    );
+    expect(uploadedInline?.mimeType).toBe("audio/wav");
+    expect(Buffer.from(uploadedInline?.data ?? "", "base64").toString("utf8")).toBe("SLICED_WAV");
+    expect(res.provider).toBe("gemini");
+    expect(res.segments).toEqual([{ text: "Hasat hazır", startMs: 100, endMs: 1200 }]);
+  });
 });
 
 describe("reel specs and compositions", () => {
@@ -868,6 +925,90 @@ describe("generateAndRenderReel", () => {
       }),
     ).rejects.toThrow(/iptal/);
     expect(state.versionCreates).toHaveLength(0);
+  });
+
+  it("caches ElevenLabs TTS under stateDir/reel-tts/<jobId>-<hash>.mp3 across retries and records jobId", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const content = reelContent("cnt_tts_cache");
+    state.contents.set(content.id, content);
+    const deps = aiDeps(api);
+    const ttsBills: { chars: number; jobId: string | undefined }[] = [];
+    deps.aiUsage = {
+      assertBudget: () => {},
+      reserveBudget: async () => () => {},
+      elevenLabs: (sample: { characters: number }, ctx: { jobId?: string }) => {
+        ttsBills.push({ chars: sample.characters, jobId: ctx.jobId });
+      },
+      gemini: () => {},
+      openAi: () => {},
+    } as unknown as NonNullable<AgentDeps["aiUsage"]>;
+
+    let ttsSynthesizeCalls = 0;
+    let failCaptureOnce = true;
+    const s = seams([], {
+      ttsProvider: {
+        name: "elevenlabs",
+        synthesize: async ({ text, workDir }) => {
+          ttsSynthesizeCalls++;
+          const audioPath = path.join(workDir, "voice.mp3");
+          writeFileSync(audioPath, "CACHED_EL_MP3");
+          return {
+            audioPath,
+            durationMs: 3200,
+            words: estimateWordTimestamps(text, 3200),
+            provider: "elevenlabs",
+            billing: { model: "eleven_multilingual_v2", characters: text.length },
+          };
+        },
+      },
+      frameCapturer: async function* () {
+        if (failCaptureOnce) {
+          failCaptureOnce = false;
+          throw new Error("chromium crashed mid-reel");
+        }
+        yield new Uint8Array([1]);
+      },
+    });
+
+    await expect(
+      generateAndRenderReel({
+        deps,
+        seams: s,
+        jobId: "job_el_retry",
+        brandId: "brand_1",
+        content,
+        title: content.title,
+        brief: content.brief,
+        options: { recipe: "narration" },
+        signal: new AbortController().signal,
+        progress: () => {},
+      }),
+    ).rejects.toThrow("chromium crashed mid-reel");
+
+    const cacheDir = path.join(deps.stateDir, "reel-tts");
+    expect(existsSync(cacheDir)).toBe(true);
+    expect(
+      readdirSync(cacheDir).some((f) => f.startsWith("job_el_retry-") && f.endsWith(".mp3")),
+    ).toBe(true);
+    expect(ttsSynthesizeCalls).toBe(1);
+    expect(ttsBills).toEqual([{ chars: PLAN.narrationScript.length, jobId: "job_el_retry" }]);
+
+    // Retry of the same jobId reuses cached TTS without calling ElevenLabs or billing again!
+    const retried = await generateAndRenderReel({
+      deps,
+      seams: s,
+      jobId: "job_el_retry",
+      brandId: "brand_1",
+      content,
+      title: content.title,
+      brief: content.brief,
+      options: { recipe: "narration" },
+      signal: new AbortController().signal,
+      progress: () => {},
+    });
+    expect(retried.recipe).toBe("narration");
+    expect(ttsSynthesizeCalls).toBe(1);
+    expect(ttsBills).toHaveLength(1);
   });
 });
 

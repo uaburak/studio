@@ -684,3 +684,45 @@ describe("worker usage", () => {
     worker.ws.close(1000);
   });
 });
+
+describe("WebSocket init safety and Mac worker engagement gating (F3.11)", () => {
+  it("closes /conversations socket with 1011 when openConversation fails instead of throwing 500", async () => {
+    const res = await hub().fetch(
+      new Request("https://hub/conversations?conversationId=nonexistent-conv", {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    expect(res.status).toBe(101);
+    const ws = res.webSocket;
+    expect(ws).toBeDefined();
+    const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+      ws?.addEventListener("close", (ev) => resolve({ code: ev.code, reason: ev.reason }));
+    });
+    ws?.accept();
+    await expect(closed).resolves.toEqual({ code: 1011, reason: "init failed" });
+  });
+
+  it("does not run queueEngagementIfDue when only a canvas runner is connected", async () => {
+    await runInDurableObject(hub(), async (_instance, state) => {
+      await state.storage.delete("engagement:checkedAt");
+    });
+    const canvasOnly = await connectWorker({
+      workerId: "canvas-only",
+      capabilities: ["canvas.read", "canvas.apply"],
+    });
+    await runDurableObjectAlarm(hub());
+    const afterCanvas = await runInDurableObject(hub(), async (_instance, state) =>
+      state.storage.get<number>("engagement:checkedAt"),
+    );
+    expect(afterCanvas).toBeUndefined();
+    canvasOnly.ws.close(1000);
+
+    const mac = await connectWorker({ workerId: "mac-main", capabilities: [] });
+    await runDurableObjectAlarm(hub());
+    const afterMac = await runInDurableObject(hub(), async (_instance, state) =>
+      state.storage.get<number>("engagement:checkedAt"),
+    );
+    expect(typeof afterMac).toBe("number");
+    mac.ws.close(1000);
+  });
+});

@@ -27,6 +27,7 @@ final class MediaPicking: NSObject, PHPickerViewControllerDelegate, UIImagePicke
     }
 
     static func library(from presenter: UIViewController, limit: Int = 10, onPick: @escaping (Picked) -> Void) {
+        guard presenter.presentedViewController == nil else { return }
         var config = PHPickerConfiguration(photoLibrary: .shared())
         config.filter = .any(of: [.images, .videos])
         config.selectionLimit = limit
@@ -44,6 +45,7 @@ final class MediaPicking: NSObject, PHPickerViewControllerDelegate, UIImagePicke
             presenter.presentError("Bu cihazda kamera yok.")
             return
         }
+        guard presenter.presentedViewController == nil else { return }
         let picker = UIImagePickerController()
         picker.sourceType = .camera
         picker.mediaTypes = [UTType.image.identifier, UTType.movie.identifier]
@@ -55,6 +57,7 @@ final class MediaPicking: NSObject, PHPickerViewControllerDelegate, UIImagePicke
     }
 
     static func files(from presenter: UIViewController, limit: Int = 10, onPick: @escaping (Picked) -> Void) {
+        guard presenter.presentedViewController == nil else { return }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image, .movie], asCopy: true)
         picker.allowsMultipleSelection = limit > 1
         let handler = MediaPicking()

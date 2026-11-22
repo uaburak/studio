@@ -7,6 +7,7 @@ import { describeError, useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { isHostUp, useHost, useJobList } from "../../state/studio.tsx";
 import { jobSignature } from "../job-refresh.ts";
+import { failureText } from "../posts/failure.ts";
 
 export const performanceKeys = {
   all: ["performance"] as const,
@@ -79,7 +80,10 @@ export function useInsightsSync(target: { brandId?: string; contentId?: string }
     if (!job || running) return;
     void queryClient.invalidateQueries({ queryKey: performanceKeys.all });
     if (job.status === "failed")
-      showToast({ message: job.error ?? "İstatistikler okunamadı.", tone: "danger" });
+      showToast({
+        message: job.error ? failureText(job.error).text : "İstatistikler okunamadı.",
+        tone: "danger",
+      });
     setJobId(null);
   }, [job, running, queryClient, showToast]);
   const start = useCallback(async () => {

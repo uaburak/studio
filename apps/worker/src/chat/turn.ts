@@ -742,7 +742,7 @@ async function runChatTurn(
         // A time cap (none before U8) that stops during the waits, spend and budget (U8, S7).
         timeoutMs: settings.claudeTimeoutMs,
         waits,
-        beforeRequest: () => deps.aiUsage?.assertBudget(),
+        beforeRequest: () => deps.aiUsage?.reserveBudget(0.005),
         onUsage: (sample) =>
           deps.aiUsage?.openai(sample, { kind: "chat", jobId: ctx.jobId, runId: payload.runId }),
         ...(deps.openaiFetch ? { fetch: deps.openaiFetch } : {}),
@@ -848,7 +848,10 @@ async function runChatTurn(
         usage = gemRes.usage;
       } else {
         // With an API key the CLI's calls are billed like the API's: the budget applies (S7).
-        if (getGeminiApiKey(settings)) deps.aiUsage?.assertBudget();
+        const releaseCliBudget =
+          getGeminiApiKey(settings) && deps.aiUsage
+            ? await deps.aiUsage.reserveBudget(0.005)
+            : undefined;
         const bridge = await startMcpBridge(executor, {
           workRoot: path.join(deps.stateDir, "mcp-work"),
           signal,
@@ -878,6 +881,7 @@ async function runChatTurn(
           });
           usedModel = cliRes.model;
           usage = cliRes.usage;
+          releaseCliBudget?.();
           // With an API key the CLI's calls are billed like the API's (a Google sign-in is not).
           if (getGeminiApiKey(settings)) {
             deps.aiUsage?.gemini(
@@ -892,6 +896,7 @@ async function runChatTurn(
             );
           }
         } finally {
+          releaseCliBudget?.();
           await bridge.close();
         }
       }

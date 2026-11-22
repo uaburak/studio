@@ -8,18 +8,32 @@ import {
 import type { OutgoingMessage } from "./transcript.ts";
 
 const WORD_BEFORE = /[\p{L}\p{N}\p{M}_.+\-@/\\=&%#~]/u;
+export const NAME_CHAR = /[\p{L}\p{N}-]/u;
 
 /**
- * The `@query` being typed at `caret` (start = index of `@`), or null. Letters of any language
- * count (`@böro` finds `@boro`); the names themselves are ASCII.
+ * The `@query` being typed at `caret` (start = UTF-16 index of `@`), or null. Uses code-point
+ * safe boundary checks so emojis / surrogate pairs before `@` or inside the query never split
+ * UTF-16 code units.
  */
-export function mentionQuery(text: string, caret: number): { start: number; query: string } | null {
-  let i = caret - 1;
-  while (i >= 0 && /[\p{L}\p{N}-]/u.test(text[i] ?? "")) i--;
-  if (i < 0 || text[i] !== "@") return null;
-  if (i > 0 && WORD_BEFORE.test(text[i - 1] ?? "")) return null;
-  return { start: i, query: text.slice(i + 1, caret).toLocaleLowerCase("tr") };
+export function activeMention(
+  text: string,
+  caret: number,
+): { start: number; query: string } | null {
+  const clamped = Math.max(0, Math.min(caret, text.length));
+  const cps = Array.from(text.slice(0, clamped));
+  let idx = cps.length - 1;
+  let offset = clamped;
+  while (idx >= 0 && NAME_CHAR.test(cps[idx] ?? "")) {
+    offset -= (cps[idx] ?? "").length;
+    idx--;
+  }
+  if (idx < 0 || cps[idx] !== "@") return null;
+  const start = offset - 1;
+  if (idx > 0 && WORD_BEFORE.test(cps[idx - 1] ?? "")) return null;
+  return { start, query: text.slice(start + 1, clamped).toLocaleLowerCase("tr") };
 }
+
+export const mentionQuery = activeMention;
 
 /** What `@` can name: a file of the chat (or one being attached), a product, a post. */
 export type MentionKind = "file" | "product" | "content";
@@ -104,14 +118,33 @@ export function chatMentionCandidates(
   return [...files, ...entityCandidates(entities, new Set(files.map((f) => f.alias)))];
 }
 
-/** Replace `@query` (start…caret) with `@alias ` and return the new text and caret. */
+/** UTF-16 length of contiguous `NAME_CHAR` code points starting at `from`. */
+export function trailingNameLength(text: string, from: number): number {
+  let pos = Math.max(0, Math.min(from, text.length));
+  let len = 0;
+  while (pos < text.length) {
+    const cp = text.codePointAt(pos);
+    if (cp === undefined) break;
+    const ch = String.fromCodePoint(cp);
+    if (!NAME_CHAR.test(ch)) break;
+    pos += ch.length;
+    len += ch.length;
+  }
+  return len;
+}
+
+/**
+ * Replace `@query` (including any contiguous `NAME_CHAR` suffix after `caret` when editing
+ * mid-mention) with `@alias ` and return the new text and caret.
+ */
 export function insertMention(
   text: string,
   start: number,
   caret: number,
   alias: string,
 ): { text: string; caret: number } {
-  let tail = text.slice(caret);
+  const end = caret + trailingNameLength(text, caret);
+  let tail = text.slice(end);
   if (tail.startsWith(" ")) tail = tail.slice(1);
   const head = text.slice(0, start);
   const token = `@${alias} `;
@@ -140,6 +173,8 @@ export interface Draft {
   state: DraftState;
   /** The brand the image was (or is being) uploaded to; the API takes only the chat's brand. */
   brandId?: string | null;
+  /** Monotonic upload attempt token so stale A→B→A uploads are ignored. */
+  attemptId?: number;
 }
 
 export function canSend(text: string, drafts: Draft[]): boolean {

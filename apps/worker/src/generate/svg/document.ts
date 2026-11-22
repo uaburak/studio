@@ -22,6 +22,7 @@
  * x y width height …/>`. `fillSvgSlot` turns the marker into an `<image>` of the approved picture
  * at the same box (cropped to fill; rounded corners kept by a clip path).
  */
+import { createHash } from "node:crypto";
 import { SVG_SLIDE_ATTR } from "@studio/contract";
 import {
   isVirtualAssetUrl,
@@ -169,16 +170,7 @@ function rootSvg(doc: ParentNode): Element | null {
 
 /** CSS the SVG carried: no @import or @font-face (fonts come from brand.css), sanitised. */
 function cleanCss(css: string, findings: string[]): string {
-  let text = css;
-  if (/@import\b/i.test(text)) {
-    findings.push("@import removed from <style> (fonts and colours come from brand.css)");
-    text = text.replace(/@import\b[^;]*;?/gi, "");
-  }
-  if (/@font-face\b/i.test(text)) {
-    findings.push("@font-face removed from <style> (the brand's fonts are loaded by brand.css)");
-    text = text.replace(/@font-face\s*\{[^}]*\}/gi, "");
-  }
-  const res = sanitizeStylesheet(text, { prefixes: SVG_ASSET_PREFIXES });
+  const res = sanitizeStylesheet(css, { prefixes: SVG_ASSET_PREFIXES, allowFontFace: false });
   for (const f of res.findings) findings.push(`<style>: ${f.detail}`);
   return res.css.replace(/<\//g, "<\\/").trim();
 }
@@ -347,12 +339,13 @@ export function readSvgSlide(html: string): { svg: string; css: string } | null 
   return { svg: serializeOuter(svg), css: css.trim() };
 }
 
-/** A stored slide as the model edits it: the `<svg>` with its style back inside. */
+/** A stored slide as the model edits it: the `<svg>` with its style back inside (XML-escaped for foreign content). */
 export function svgSourceForModel(html: string): string | null {
   const read = readSvgSlide(html);
   if (!read) return null;
   if (!read.css) return read.svg;
-  return read.svg.replace(/^(<svg\b[^>]*>)/i, `$1<style>${read.css}</style>`);
+  const xmlSafeCss = read.css.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  return read.svg.replace(/^(<svg\b[^>]*>)/i, (open) => `${open}<style>${xmlSafeCss}</style>`);
 }
 
 export interface SvgSlot {
@@ -433,10 +426,18 @@ const CARRIED = [
   "class",
 ];
 
+function slotClipId(slotId: string, occurrenceIndex: number): string {
+  const base =
+    /^[A-Za-z0-9_-]+$/.test(slotId) && !slotId.startsWith("h-")
+      ? `slot-clip-${slotId}`
+      : `slot-clip-h-${createHash("sha256").update(slotId).digest("hex").slice(0, 16)}`;
+  return occurrenceIndex === 0 ? base : `${base}-${occurrenceIndex + 1}`;
+}
+
 /**
- * Put a picture into an SVG slide's slot: the marker becomes an `<image>` of `src` at the same
- * box (`xMidYMid slice`: it fills the box, cropped; a rounded rect keeps its corners through a
- * clip path). `matched: false` when the slide has no such slot.
+ * Put a picture into an SVG slide's slot: every matching marker becomes an `<image>` of `src` at
+ * the same box (`xMidYMid slice`: it fills the box, cropped; a rounded rect keeps its corners
+ * through a collision-free clip path). `matched: false` when the slide has no such slot.
  */
 export function fillSvgSlot(
   html: string,
@@ -447,43 +448,65 @@ export function fillSvgSlot(
   const doc = parse(html, { sourceCodeLocationInfo: true });
   const svg = rootSvg(doc);
   if (!svg) return { html, matched: false };
-  const el = [...walk(svg)].find((e) => attrOf(e, "data-slot")?.trim() === slotId);
-  const loc = el?.sourceCodeLocation;
-  if (!el || !loc) return { html, matched: false };
-  const tag = el.tagName.toLowerCase();
-  const attrs: string[] = [];
-  const keep = (name: string) => {
-    const v = attrOf(el, name);
-    if (v !== null) attrs.push(`${name}="${escapeAttr(v)}"`);
-  };
-  for (const name of ["x", "y", "width", "height"]) keep(name);
-  for (const name of CARRIED) keep(name);
-  let clip = "";
-  const rx = attrOf(el, "rx");
-  const ry = attrOf(el, "ry");
-  if (tag !== "image" && (rx || ry) && attrOf(el, "clip-path") === null) {
-    const clipId = `slot-clip-${slotId.replace(/[^\w-]/g, "-")}`;
-    // The clip's box is in the image's own user space (its transform applies to both).
-    const box = ["x", "y", "width", "height", "rx", "ry"]
-      .map((n) => {
-        const v = attrOf(el, n);
-        return v === null ? "" : ` ${n}="${escapeAttr(v)}"`;
-      })
-      .join("");
-    clip = `<clipPath id="${clipId}"><rect${box}></rect></clipPath>`;
-    attrs.push(`clip-path="url(#${clipId})"`);
+  const rawMatches = [...walk(svg)].filter(
+    (e) => attrOf(e, "data-slot")?.trim() === slotId && Boolean(e.sourceCodeLocation),
+  );
+  const matchSet = new Set(rawMatches);
+  const matches = rawMatches.filter((e) => {
+    let p = e.parentNode;
+    while (p && "tagName" in p) {
+      if (matchSet.has(p as Element)) return false;
+      p = p.parentNode;
+    }
+    return true;
+  });
+  if (matches.length === 0) return { html, matched: false };
+
+  const replacements = matches.map((el, idx) => {
+    const loc = el.sourceCodeLocation as NonNullable<Element["sourceCodeLocation"]>;
+    const tag = el.tagName.toLowerCase();
+    const attrs: string[] = [];
+    const keep = (name: string) => {
+      const v = attrOf(el, name);
+      if (v !== null) attrs.push(`${name}="${escapeAttr(v)}"`);
+    };
+    for (const name of ["x", "y", "width", "height"]) keep(name);
+    for (const name of CARRIED) keep(name);
+    let clip = "";
+    const rx = attrOf(el, "rx");
+    const ry = attrOf(el, "ry");
+    if (tag !== "image" && (rx || ry) && attrOf(el, "clip-path") === null) {
+      const clipId = slotClipId(slotId, idx);
+      // The clip's box is in the image's own user space (its transform applies to both).
+      const box = ["x", "y", "width", "height", "rx", "ry"]
+        .map((n) => {
+          const v = attrOf(el, n);
+          return v === null ? "" : ` ${n}="${escapeAttr(v)}"`;
+        })
+        .join("");
+      clip = `<clipPath id="${clipId}"><rect${box}></rect></clipPath>`;
+      attrs.push(`clip-path="url(#${clipId})"`);
+    }
+    const preserve = tag === "image" ? attrOf(el, "preserveaspectratio") : null;
+    attrs.push(
+      `preserveAspectRatio="${escapeAttr(preserve && !/^none$/i.test(preserve) ? preserve : "xMidYMid slice")}"`,
+    );
+    attrs.push(
+      `data-slot="${escapeAttr(slotId)}"`,
+      'data-slot-state="filled"',
+      `href="${escapeAttr(src)}"`,
+    );
+    return {
+      startOffset: loc.startOffset,
+      endOffset: loc.endOffset,
+      markup: `${clip}<image ${attrs.join(" ")}></image>`,
+    };
+  });
+
+  let next = html;
+  for (const r of [...replacements].sort((a, b) => b.startOffset - a.startOffset)) {
+    next = next.slice(0, r.startOffset) + r.markup + next.slice(r.endOffset);
   }
-  const preserve = tag === "image" ? attrOf(el, "preserveaspectratio") : null;
-  attrs.push(
-    `preserveAspectRatio="${escapeAttr(preserve && !/^none$/i.test(preserve) ? preserve : "xMidYMid slice")}"`,
-  );
-  attrs.push(
-    `data-slot="${escapeAttr(slotId)}"`,
-    'data-slot-state="filled"',
-    `href="${escapeAttr(src)}"`,
-  );
-  const markup = `${clip}<image ${attrs.join(" ")}></image>`;
-  const next = html.slice(0, loc.startOffset) + markup + html.slice(loc.endOffset);
   return { html: next, matched: true };
 }
 

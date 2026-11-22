@@ -95,7 +95,7 @@ enum ComposerPrimaryAction: Equatable {
 /// model pill (model and effort sheet), the mic and send. Above it: `@` mention suggestions,
 /// starter prompts on an empty chat, and errors. Attachments sit inside the pill.
 final class ChatComposerView: UIView, UITextViewDelegate {
-    private unowned let model: IOSConversationModel
+    private let model: IOSConversationModel
     weak var host: UIViewController?
     var onSendTapped: (() -> Void)?
     /// Starter prompts shown on an empty new chat.
@@ -709,7 +709,7 @@ final class ChatComposerView: UIView, UITextViewDelegate {
 /// "Model seçin": the models with a line on what each is for, then the effort. Picking
 /// applies at once; the composer's pill follows.
 final class ModelPickerViewController: UITableViewController {
-    private unowned let model: IOSConversationModel
+    private let model: IOSConversationModel
     private let efforts = AgentEffort.allCases.filter { $0 != .unknown }
     private var sections: [(title: String?, models: [AgentModel])] {
         [(nil, AgentModel.claudeCases), ("Gemini", AgentModel.geminiCases)]

@@ -358,4 +358,47 @@ describe("media tagging (N12)", () => {
     expect(settings.mediaCaptions).toBe(true);
     await api("PUT", "/api/ai/preferences", { mediaCaptions: false });
   });
+
+  it("paginates GET /api/worker/assets/analysis/pending with cursor/nextCursor past partial newest items (F4.7)", async () => {
+    const brand = await createBrand();
+    const png = await solidPng(8, 8);
+    const older = await uploadFile(brand.id, png, "image/png", "older.png");
+    const mid = await uploadFile(brand.id, png, "image/png", "mid.png");
+    const newest = await uploadFile(brand.id, png, "image/png", "newest.png");
+
+    // Mark newest as partial so includePartial=true keeps returning newest on page 1.
+    await worker(
+      "PUT",
+      `/api/worker/assets/${newest.id}/analysis`,
+      analysis({ status: "partial", featurePrint: null }),
+    );
+
+    const p1 = AssetAnalysisPendingList.parse(
+      (
+        await worker(
+          "GET",
+          `/api/worker/assets/analysis/pending?brandId=${brand.id}&includePartial=true&limit=2`,
+        )
+      ).body,
+    );
+    expect(p1.items.map((a) => a.id)).toEqual([newest.id, mid.id]);
+    expect(p1.nextCursor).not.toBeNull();
+
+    const p2 = AssetAnalysisPendingList.parse(
+      (
+        await worker(
+          "GET",
+          `/api/worker/assets/analysis/pending?brandId=${brand.id}&includePartial=true&limit=2&cursor=${encodeURIComponent(p1.nextCursor ?? "")}`,
+        )
+      ).body,
+    );
+    expect(p2.items.map((a) => a.id)).toEqual([older.id]);
+    expect(p2.nextCursor).toBeNull();
+
+    const bad = await worker(
+      "GET",
+      `/api/worker/assets/analysis/pending?brandId=${brand.id}&cursor=not-a-valid-cursor`,
+    );
+    expect(bad.status).toBe(400);
+  });
 });

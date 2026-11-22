@@ -12,6 +12,7 @@ import {
 } from "../../../components/chat/chat-view.tsx";
 import { StatusLine } from "../../../components/chat/status-line.tsx";
 import { cn, IconButton } from "../../../components/ui/controls.tsx";
+import { ErrorDetail } from "../../../components/ui/error-detail.tsx";
 import { IconChat, IconClose, IconEllipsis } from "../../../components/ui/icons.tsx";
 import { MenuButton } from "../../../components/ui/menu.tsx";
 import { buildTranscript } from "../../../lib/transcript.ts";
@@ -59,6 +60,7 @@ export function ChatPanel({
             isOnline: presence?.online ?? true,
             expandedSteps: snapshot.expandedSteps,
             busyPlans: snapshot.busyPlans,
+            planErrors: snapshot.planErrors,
             busyQuestions: snapshot.busyQuestions,
             busyConsents: snapshot.busyConsents,
             queue: snapshot.queue,
@@ -109,6 +111,7 @@ export function ChatPanel({
               aliases={aliases}
               controller={controller}
               brandId={state?.conversation.brandId ?? null}
+              scroller={follow.scroller}
               onFocusScroll={follow.pause}
               onMention={(aliasId) => {
                 const alias = aliases.find((a) => a.id === aliasId);
@@ -138,10 +141,13 @@ export function ChatPanel({
         )}
         {snapshot?.error && (
           <div
-            className="flex items-center gap-2 px-2.5 py-1 text-footnote text-danger"
+            className="flex items-start gap-2 px-2.5 py-1 text-footnote text-danger"
             role="alert"
           >
-            <span className="min-w-0 flex-1">{snapshot.error}</span>
+            <span className="min-w-0 flex-1">
+              {snapshot.error}
+              <ErrorDetail detail={snapshot.errorDetail} />
+            </span>
             <button
               type="button"
               aria-label="Kapat"

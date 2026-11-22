@@ -398,24 +398,37 @@ export function createMediaAnalyzeHandler(deps: MediaAnalyzeDeps) {
       const attempted = new Set<string>();
       const counts = { complete: 0, partial: 0, failed: 0, errors: 0 };
       let more = false;
+      let cursor: string | undefined;
       ctx.progress(0.02, "Görseller okunuyor");
       for (;;) {
         ctx.signal.throwIfAborted();
-        const { items } = await deps.api.client.workerAssets.pending(
+        const page = await deps.api.client.workerAssets.pending(
           {
             ...(brandId ? { brandId } : {}),
             limit: BATCH,
             ...(includePartial ? { includePartial: "true" } : {}),
+            ...(cursor ? { cursor } : {}),
           },
           { signal: ctx.signal },
         );
-        const fresh = items.filter((a) => !attempted.has(a.id));
-        if (fresh.length === 0) break;
+        const nextCursor = page.nextCursor ?? undefined;
+        const fresh = page.items.filter((a) => !attempted.has(a.id));
+        if (fresh.length === 0) {
+          if (nextCursor && nextCursor !== cursor) {
+            cursor = nextCursor;
+            continue;
+          }
+          break;
+        }
         if (attempted.size >= MAX_PER_JOB) {
           more = true;
           break;
         }
         for (const asset of fresh) {
+          if (attempted.size >= MAX_PER_JOB) {
+            more = true;
+            break;
+          }
           ctx.signal.throwIfAborted();
           attempted.add(asset.id);
           try {
@@ -434,6 +447,8 @@ export function createMediaAnalyzeHandler(deps: MediaAnalyzeDeps) {
           const done = attempted.size;
           ctx.progress(Math.min(0.95, 0.05 + done / (done + BATCH)), `${done} görsel okundu`);
         }
+        if (more || !nextCursor || nextCursor === cursor) break;
+        cursor = nextCursor;
       }
       const total = counts.complete + counts.partial + counts.failed;
       let continuedIn: string | null = null;

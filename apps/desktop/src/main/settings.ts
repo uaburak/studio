@@ -163,6 +163,19 @@ export class SettingsStore {
     return this.value;
   }
 
+  /** Re-reads `desktop-settings.json` from disk (e.g. after restoring a backup) and notifies listeners. */
+  reload(): DesktopSettings {
+    let raw: unknown = {};
+    try {
+      raw = JSON.parse(readFileSync(this.file, "utf8"));
+    } catch {
+      raw = {};
+    }
+    this.value = normalizeSettings(raw, this.defaults);
+    for (const listener of this.listeners) listener(this.value);
+    return this.value;
+  }
+
   onChange(listener: (settings: DesktopSettings) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

@@ -341,6 +341,7 @@ final class BrandTextEditorViewController: UIViewController {
     private let onSave: @MainActor (String) async -> String?
     private let textView = UITextView()
     private let placeholderLabel = UILabel.studio("", size: 16, color: IOSTheme.textTertiary, lines: 0, style: .body)
+    nonisolated(unsafe) private var textObserver: (any NSObjectProtocol)?
 
     init(title: String, text: String, placeholder: String, mono: Bool = false, onSave: @escaping @MainActor (String) async -> String?) {
         self.text = text
@@ -352,6 +353,10 @@ final class BrandTextEditorViewController: UIViewController {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    deinit {
+        if let textObserver { NotificationCenter.default.removeObserver(textObserver) }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -382,7 +387,7 @@ final class BrandTextEditorViewController: UIViewController {
             placeholderLabel.leadingAnchor.constraint(equalTo: textView.leadingAnchor, constant: 17),
             placeholderLabel.trailingAnchor.constraint(equalTo: textView.trailingAnchor, constant: -17),
         ])
-        NotificationCenter.default.addObserver(forName: UITextView.textDidChangeNotification, object: textView, queue: .main) { [weak self] _ in
+        textObserver = NotificationCenter.default.addObserver(forName: UITextView.textDidChangeNotification, object: textView, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.placeholderLabel.isHidden = !(self?.textView.text.isEmpty ?? true) }
         }
         textView.becomeFirstResponder()
@@ -427,6 +432,7 @@ final class BrandFilePicker: NSObject, UIDocumentPickerDelegate {
     static let fontTypes: [String: String] = ["woff2": "font/woff2", "woff": "font/woff", "ttf": "font/ttf", "otf": "font/otf"]
 
     static func pick(from presenter: UIViewController, fonts: Bool, onPick: @escaping ([UploadFile]) -> Void) {
+        guard presenter.presentedViewController == nil else { return }
         let extensions = Array((fonts ? fontTypes : logoTypes).keys)
         var types = extensions.compactMap { UTType(filenameExtension: $0) }
         types.append(fonts ? .font : .image)
@@ -448,14 +454,17 @@ final class BrandFilePicker: NSObject, UIDocumentPickerDelegate {
             var refused: [String] = []
             for url in urls {
                 let ext = url.pathExtension.lowercased()
-                guard let mime = types[ext], let data = try? Data(contentsOf: url), data.count <= AssetMimeRules.imageMaxBytes else {
+                guard let mime = types[ext],
+                      let data = try? Data(contentsOf: url),
+                      data.count <= AssetMimeRules.maxBytes(forMimeType: mime, isFont: fonts) else {
                     refused.append(url.lastPathComponent)
                     continue
                 }
                 files.append(UploadFile(filename: url.lastPathComponent, mimeType: mime, data: data))
             }
             if !refused.isEmpty {
-                presenter?.presentError("Kullanılamayan dosya: \(refused.joined(separator: ", ")). \(fonts ? "WOFF2, WOFF, TTF ya da OTF" : "PNG, SVG, JPEG ya da WebP") seç (en fazla 20 MB).")
+                let limitNote = fonts ? "WOFF2, WOFF, TTF ya da OTF (en fazla 5 MB)" : "PNG, JPEG, WebP (en fazla 20 MB) ya da SVG (en fazla 2 MB)"
+                presenter?.presentError("Kullanılamayan dosya: \(refused.joined(separator: ", ")). \(limitNote) seç.")
             }
             onPick?(files)
             retainSelf = nil

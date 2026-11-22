@@ -38,9 +38,13 @@ export const FEED_PREVIEW: Record<Platform, number> = {
 export function CaptionPanel({
   snapshot,
   editor,
+  onBeforeGenerate,
+  getVersion,
 }: {
   snapshot: EditorSnapshot;
   editor: PostEditor;
+  onBeforeGenerate?: () => Promise<boolean>;
+  getVersion?: () => number | null;
 }) {
   const { content } = snapshot;
   const platforms: Platform[] = content.targetPlatforms.length
@@ -51,7 +55,8 @@ export function CaptionPanel({
   const [body, setBody] = useState(initial.body);
   const [tags, setTags] = useState<string[]>(initial.hashtags);
   const [tagInput, setTagInput] = useState("");
-  const [dirty, setDirty] = useState(false);
+  const [edited, setEdited] = useState(false);
+  const dirty = edited || tagInput.trim().length > 0;
   const locked = isLocked(content);
   const schedules = useContentSchedules(content.id);
 
@@ -62,22 +67,44 @@ export function CaptionPanel({
     setTags(fresh.hashtags);
   }, [content.caption, dirty]);
 
-  const caption = joinCaption({ body: body.trim(), hashtags: tags });
+  const effectiveTags = useMemo(() => {
+    const pending = parseHashtags(tagInput).filter((t) => !tags.includes(t));
+    return pending.length > 0 ? [...tags, ...pending] : tags;
+  }, [tags, tagInput]);
+
+  const caption = joinCaption({ body: body.trim(), hashtags: effectiveTags });
   const count = characterCount(caption);
   const limit = CAPTION_LIMIT[platform];
   const tagLimit = HASHTAG_LIMIT[platform] ?? null;
   const preview = FEED_PREVIEW[platform];
   const bodyCount = characterCount(body);
-  const over = count > limit || (tagLimit !== null && tags.length > tagLimit);
+  const over = count > limit || (tagLimit !== null && effectiveTags.length > tagLimit);
   // The feed cut inside the body: where "…devamı" falls.
   const cutAt = useMemo(
     () => (bodyCount > preview ? Array.from(body).slice(0, preview).join("").length : null),
     [body, bodyCount, preview],
   );
 
+  const commitTagInput = (): string[] => {
+    const trimmed = tagInput.trim();
+    if (!trimmed) return tags;
+    const add = parseHashtags(trimmed).filter((t) => !tags.includes(t));
+    setTagInput("");
+    if (add.length === 0) return tags;
+    const next = [...tags, ...add];
+    setTags(next);
+    setEdited(true);
+    return next;
+  };
+
   const save = async () => {
-    const ok = await editor.saveCaption(caption);
-    if (ok) setDirty(false);
+    const nextTags = commitTagInput();
+    const nextCaption = joinCaption({ body: body.trim(), hashtags: nextTags });
+    const ok = await editor.saveCaption(nextCaption);
+    if (ok) {
+      setEdited(false);
+      setTagInput("");
+    }
   };
 
   return (
@@ -86,7 +113,12 @@ export function CaptionPanel({
         content={content}
         className="flex flex-col gap-1.5 border-b border-hairline px-4 py-3 text-footnote text-fg-2"
       />
-      <DetailsGenerator content={content} captionDirty={dirty} />
+      <DetailsGenerator
+        content={content}
+        captionDirty={dirty}
+        {...(onBeforeGenerate ? { onBeforeGenerate } : {})}
+        {...(getVersion ? { getVersion } : {})}
+      />
       <div className="px-4 pt-3">
         <div role="tablist" aria-label="Platform" className="flex rounded-full bg-field p-0.5">
           {platforms.map((p) => (
@@ -123,7 +155,7 @@ export function CaptionPanel({
               rows={9}
               onChange={(e) => {
                 setBody(e.target.value);
-                setDirty(true);
+                setEdited(true);
               }}
               className="w-full resize-none bg-transparent text-body text-fg outline-none"
             />
@@ -142,10 +174,10 @@ export function CaptionPanel({
           <span
             className={cn(
               "text-footnote tabular-nums",
-              tagLimit !== null && tags.length > tagLimit ? "text-danger" : "text-fg-3",
+              tagLimit !== null && effectiveTags.length > tagLimit ? "text-danger" : "text-fg-3",
             )}
           >
-            {tags.length}
+            {effectiveTags.length}
             {tagLimit !== null ? ` / ${tagLimit}` : ""}
           </span>
         }
@@ -163,7 +195,7 @@ export function CaptionPanel({
                   aria-label={`${t} kaldır`}
                   onClick={() => {
                     setTags(tags.filter((x) => x !== t));
-                    setDirty(true);
+                    setEdited(true);
                   }}
                   className="flex size-4 items-center justify-center rounded-full text-fg-3 hover:bg-control-hover hover:text-fg"
                 >
@@ -178,15 +210,13 @@ export function CaptionPanel({
               placeholder="+ etiket"
               value={tagInput}
               onChange={(e) => setTagInput(e.target.value)}
+              onBlur={() => {
+                commitTagInput();
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === "," || e.key === " ") {
                   e.preventDefault();
-                  const add = parseHashtags(tagInput).filter((t) => !tags.includes(t));
-                  if (add.length) {
-                    setTags([...tags, ...add]);
-                    setDirty(true);
-                  }
-                  setTagInput("");
+                  commitTagInput();
                 }
               }}
               className="h-6 w-24 rounded-full bg-transparent px-2 text-footnote text-fg outline-none placeholder:text-fg-3 focus:bg-field"
@@ -206,11 +236,13 @@ export function CaptionPanel({
         <div className="sticky bottom-0 flex justify-end gap-2 border-t border-hairline bg-page px-4 py-2.5">
           <Button
             variant="ghost"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               const fresh = splitCaption(content.caption);
               setBody(fresh.body);
               setTags(fresh.hashtags);
-              setDirty(false);
+              setTagInput("");
+              setEdited(false);
             }}
           >
             Vazgeç
@@ -218,6 +250,7 @@ export function CaptionPanel({
           <Button
             variant="primary"
             disabled={over || snapshot.savingCaption}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => void save()}
           >
             {snapshot.savingCaption ? "Kaydediliyor…" : "Açıklamayı kaydet"}

@@ -185,6 +185,7 @@ export function ChatView({ id }: { id: string }) {
             aliases={aliases}
             controller={controller}
             brandId={state?.conversation.brandId ?? null}
+            scroller={follow.scroller}
             onFocusScroll={follow.pause}
             onMention={onMention}
             onEditPlan={() => {
@@ -300,6 +301,7 @@ export function useMessageFocus(
    * on screen is shown.
    */
   ensure?: (messageId: string) => Promise<boolean>,
+  scroller?: React.RefObject<HTMLElement | null>,
 ): string | null {
   const request = useFocusRequests((s) => s.message);
   const [highlight, setHighlight] = useState<string | null>(null);
@@ -309,20 +311,24 @@ export function useMessageFocus(
   before.current = onBeforeScroll;
   const ensureRef = useRef(ensure);
   ensureRef.current = ensure;
+  const scrollerRef = useRef(scroller);
+  scrollerRef.current = scroller;
   /** The request whose message is being loaded (older pages). */
   const loading = useRef<number | null>(null);
   useEffect(() => {
-    if (!request || request.conversationId !== conversationId || !ready) return;
+    if (!request || request.conversationId !== conversationId) return;
     const target = request.messageId;
     if (!items.some((i) => itemMessageId(i) === target)) {
       const load = ensureRef.current;
       if (!load) {
-        useFocusRequests.getState().takeMessage(request.nonce);
+        if (ready) useFocusRequests.getState().takeMessage(request.nonce);
         return;
       }
       if (loading.current === request.nonce) return;
       loading.current = request.nonce;
       const { nonce } = request;
+      // Pause bottom-following BEFORE awaiting older pages so live resize/stream doesn't snap down.
+      before.current?.();
       // Found: the grown transcript runs this effect again and it scrolls there.
       void load(target)
         .catch(() => false)
@@ -332,6 +338,7 @@ export function useMessageFocus(
         });
       return;
     }
+    if (!ready) return;
     useFocusRequests.getState().takeMessage(request.nonce);
     setHighlight(target);
     // Scrolled in its own effect: taking the request re-runs this one at once.
@@ -341,7 +348,8 @@ export function useMessageFocus(
     if (!scrollTo) return;
     const frame = requestAnimationFrame(() => {
       before.current?.();
-      const el = [...document.querySelectorAll<HTMLElement>("[data-message-id]")].find(
+      const root = scrollerRef.current?.current ?? document;
+      const el = [...root.querySelectorAll<HTMLElement>("[data-message-id]")].find(
         (node) => node.dataset.messageId === scrollTo.id,
       );
       el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
@@ -473,6 +481,7 @@ export function TranscriptItems({
   aliases,
   controller,
   brandId = null,
+  scroller,
   onFocusScroll,
   onMention,
   onEditPlan,
@@ -483,6 +492,8 @@ export function TranscriptItems({
   controller: ConversationController;
   /** The conversation's brand (an @product chip opens the product on it). */
   brandId?: string | null;
+  /** Scroll container scoping `[data-message-id]` lookups. */
+  scroller?: React.RefObject<HTMLElement | null>;
   /** Called before the view scrolls to a requested message (stop following the bottom). */
   onFocusScroll?: () => void;
   onMention(aliasId: string): void;
@@ -497,6 +508,7 @@ export function TranscriptItems({
     typeof controller.ensureMessage === "function"
       ? (messageId) => controller.ensureMessage(messageId)
       : undefined,
+    scroller,
   );
   // Only the last reply's error offers "Yeniden dene", and only while nothing runs or waits.
   const busy = items.some((i) => i.kind === "working" || i.kind === "queued");

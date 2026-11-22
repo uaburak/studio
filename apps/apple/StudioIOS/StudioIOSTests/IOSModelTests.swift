@@ -250,4 +250,43 @@ struct IOSModelTests {
         media.filter = .videos
         #expect(media.visible.allSatisfy { $0.kind == .video })
     }
+
+    @Test func cancelledPlanGenerationsCanRestartAndCanvasJobsReportActive() async throws {
+        let (app, _, _) = await makeIOSApp()
+        let convModel = app.newConversationModel()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let itemDone = PlanItem(
+            id: "i1", planId: "p1", position: 1, date: CalendarDay(year: 2026, month: 11, day: 21),
+            platforms: [.instagram], title: "Tamamlanan", status: .accepted,
+            contentId: "c1", generation: PlanItemGeneration(jobId: "j1", status: .succeeded),
+            createdAt: now, updatedAt: now)
+        let itemCancelled = PlanItem(
+            id: "i2", planId: "p1", position: 2, date: CalendarDay(year: 2026, month: 11, day: 22),
+            platforms: [.instagram], title: "Durdurulan", status: .accepted,
+            contentId: "c2", generation: PlanItemGeneration(jobId: "j2", status: .cancelled),
+            createdAt: now, updatedAt: now)
+        let plan = Plan(
+            id: "p1", brandId: "b1", conversationId: nil, title: "Kasım",
+            periodStart: CalendarDay(year: 2026, month: 11, day: 1),
+            periodEnd: CalendarDay(year: 2026, month: 11, day: 30),
+            status: .accepted, summary: "", items: [itemDone, itemCancelled],
+            createdAt: now, updatedAt: now)
+
+        #expect(convModel.canStartGeneration(plan))
+        #expect(convModel.generationSummary(plan) == "1 post üretildi · 1 durduruldu")
+
+        // Short widget deep-link `studio://approvals?brand=...` is accepted directly.
+        #expect(app.openLink(URL(string: "studio://approvals?brand=b-koc")!))
+        #expect(app.pendingRoute == .postsFiltered(.ready))
+
+        // Canvas jobs show as active on Postlar cards.
+        await app.posts.load()
+        let firstPostId = try #require(app.posts.board.cards.first?.id)
+        let canvasJob = Job(
+            id: "job-canvas-1", type: .canvasApply, status: .running,
+            brandId: app.currentBrandId, contentId: firstPostId, createdAt: now, updatedAt: now,
+            progressMessage: "Tuval düzenleniyor")
+        app.posts.jobChanged(canvasJob)
+        #expect(app.posts.activeJob(for: firstPostId)?.id == "job-canvas-1")
+    }
 }

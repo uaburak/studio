@@ -8,7 +8,8 @@
  * `content.generate` (type reel) plans with Claude/Gemini; `content.render` with a `reel`
  * patch re-renders an existing spec without any AI call.
  */
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -71,6 +72,7 @@ import {
   type ClipTranscriber,
   createDefaultClipTranscriber,
   type TranscriptionResult,
+  type TranscriptWord,
 } from "./transcribe.ts";
 import { type SayCommandRunner, selectTtsProvider, type TtsProvider } from "./tts.ts";
 
@@ -259,6 +261,7 @@ function extFor(mime: string, fallback: string): string {
 
 interface EngineContext {
   deps: AgentDeps;
+  jobId: string;
   seams: ReelEngineTestSeams | undefined;
   renderer: unknown;
   ffmpeg: FfmpegRunner;
@@ -327,7 +330,10 @@ async function transcribeClip(
       geminiModelId: ctx.deps.settings.geminiModels["gemini-flash"],
       ...(ctx.deps.geminiFetch ? { fetch: ctx.deps.geminiFetch } : {}),
       env: ctx.deps.settings.parentEnv,
-      onGeminiUsage: geminiUsageSink(ctx.deps.aiUsage, { kind: "transcribe" }),
+      onGeminiUsage: geminiUsageSink(ctx.deps.aiUsage, {
+        kind: "transcribe",
+        jobId: ctx.jobId,
+      }),
     });
   const result = await transcriber({
     path: clip.path,
@@ -339,6 +345,38 @@ async function transcribeClip(
   });
   if (result.note) ctx.warnings.push(result.note);
   return result;
+}
+
+interface CachedElevenLabsTts {
+  durationMs: number;
+  words: TranscriptWord[];
+  provider: string;
+  note?: string;
+}
+
+function reelTtsCachePaths(
+  stateDir: string,
+  jobId: string,
+  input: { script: string; voice: string | null | undefined; language: string },
+): { dir: string; mp3Path: string; metaPath: string } {
+  const safeJob = jobId.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80) || "job";
+  const hash = createHash("sha256")
+    .update(
+      JSON.stringify({
+        script: input.script,
+        voice: input.voice ?? "",
+        language: input.language,
+      }),
+    )
+    .digest("hex")
+    .slice(0, 16);
+  const dir = path.join(stateDir, "reel-tts");
+  const base = `${safeJob}-${hash}`;
+  return {
+    dir,
+    mp3Path: path.join(dir, `${base}.mp3`),
+    metaPath: path.join(dir, `${base}.json`),
+  };
 }
 
 /** Voice-over file for the spec (reuses `voiceAssetId`, else synthesises and marks it new). */
@@ -379,19 +417,63 @@ async function ensureVoice(
       ? "Seslendirme üretiliyor (ElevenLabs)"
       : "Seslendirme üretiliyor (macOS)",
   );
+
+  const cache =
+    tts.name === "elevenlabs"
+      ? reelTtsCachePaths(ctx.deps.stateDir, ctx.jobId, {
+          script,
+          voice: spec.voice ?? ctx.deps.settings.elevenLabsVoiceId,
+          language: ctx.brand.brand.defaultLanguage,
+        })
+      : null;
+
+  if (cache) {
+    try {
+      const [mp3Info, rawMeta] = await Promise.all([
+        stat(cache.mp3Path),
+        readFile(cache.metaPath, "utf8"),
+      ]);
+      if (mp3Info.isFile() && mp3Info.size > 0) {
+        const meta = JSON.parse(rawMeta) as CachedElevenLabsTts;
+        if (meta.note) ctx.warnings.push(meta.note);
+        return {
+          path: cache.mp3Path,
+          spec: {
+            ...spec,
+            words: meta.words,
+            durationMs: meta.durationMs + 700,
+            voiceAssetId: null,
+          },
+          newVoice: true,
+          provider: meta.provider,
+        };
+      }
+    } catch {
+      // cache miss — synthesise fresh below
+    }
+  }
+
   const voiceDir = await mkdtemp(path.join(ctx.workDir, "voice-"));
   // ElevenLabs is paid: the monthly budget applies ("bütçe dolunca dur", S7).
-  if (tts.name === "elevenlabs") ctx.deps.aiUsage?.assertBudget();
-  const res = await tts.synthesize({
-    text: script,
-    voice: spec.voice,
-    language: ctx.brand.brand.defaultLanguage,
-    workDir: voiceDir,
-    signal: ctx.signal,
-  });
+  const releaseBudget =
+    tts.name === "elevenlabs" && ctx.deps.aiUsage
+      ? await ctx.deps.aiUsage.reserveBudget(Math.max(0.001, (script.length / 1000) * 0.3))
+      : undefined;
+  let res: Awaited<ReturnType<TtsProvider["synthesize"]>>;
+  try {
+    res = await tts.synthesize({
+      text: script,
+      voice: spec.voice,
+      language: ctx.brand.brand.defaultLanguage,
+      workDir: voiceDir,
+      signal: ctx.signal,
+    });
+  } finally {
+    releaseBudget?.();
+  }
   // ElevenLabs spend (characters, dated price table) in the same store as Gemini's (U8).
   if (res.billing) {
-    ctx.deps.aiUsage?.elevenLabs(res.billing, { kind: "tts" });
+    ctx.deps.aiUsage?.elevenLabs(res.billing, { kind: "tts", jobId: ctx.jobId });
   }
   if (res.note) ctx.warnings.push(res.note);
   const words = res.words
@@ -401,6 +483,25 @@ async function ensureVoice(
       startMs: Math.max(0, w.startMs),
       endMs: Math.max(w.startMs + 40, w.endMs),
     }));
+  if (cache) {
+    try {
+      await mkdir(cache.dir, { recursive: true });
+      const tmpMp3 = `${cache.mp3Path}.${randomUUID()}.tmp`;
+      const tmpMeta = `${cache.metaPath}.${randomUUID()}.tmp`;
+      const meta: CachedElevenLabsTts = {
+        durationMs: res.durationMs,
+        words,
+        provider: res.provider,
+        ...(res.note ? { note: res.note } : {}),
+      };
+      await copyFile(res.audioPath, tmpMp3);
+      await rename(tmpMp3, cache.mp3Path);
+      await writeFile(tmpMeta, JSON.stringify(meta), "utf8");
+      await rename(tmpMeta, cache.metaPath);
+    } catch (error) {
+      ctx.deps.logger.warn(`reel TTS cache write failed: ${(error as Error).message}`);
+    }
+  }
   return {
     path: res.audioPath,
     spec: { ...spec, words, durationMs: res.durationMs + 700, voiceAssetId: null },
@@ -595,6 +696,7 @@ async function renderSpec(
 async function withEngine<T>(
   deps: AgentDeps,
   options: {
+    jobId: string;
     seams: ReelEngineTestSeams | undefined;
     renderer: unknown;
     brandId: string;
@@ -617,6 +719,7 @@ async function withEngine<T>(
   try {
     return await fn({
       deps,
+      jobId: options.jobId,
       seams: options.seams,
       renderer: options.renderer,
       ffmpeg,
@@ -763,6 +866,7 @@ Kurallar:
 async function callPlanner(
   deps: AgentDeps,
   input: {
+    jobId: string;
     label: string;
     system: string;
     prompt: string;
@@ -791,7 +895,7 @@ async function callPlanner(
     timeoutMs: deps.settings.claudeTimeoutMs,
     signal: input.signal,
     ...(deps.geminiFetch ? { geminiFetch: deps.geminiFetch } : {}),
-    onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "reel" }),
+    onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "reel", jobId: input.jobId }),
   });
   const parsed = ReelPlanSchema.safeParse(res.output);
   if (!parsed.success) throw new Error("Model geçerli bir Reels planı döndürmedi.");
@@ -855,6 +959,7 @@ export async function generateAndRenderReel(input: GenerateReelInput): Promise<G
   return withEngine(
     deps,
     {
+      jobId: input.jobId,
       seams: input.seams,
       renderer: input.renderer,
       brandId: input.brandId,
@@ -883,6 +988,7 @@ export async function generateAndRenderReel(input: GenerateReelInput): Promise<G
         }
         input.progress(0.2, "Değişiklik uygulanıyor");
         const planned = await callPlanner(deps, {
+          jobId: input.jobId,
           label: `reel-edit-${input.content.id.slice(-8)}`,
           system: plannerSystem(ctx.brand, baseSpec.recipe, Math.round(baseSpec.durationMs / 1000)),
           prompt: [
@@ -1011,6 +1117,7 @@ export async function generateAndRenderReel(input: GenerateReelInput): Promise<G
       if (aiAvailable(deps)) {
         try {
           const planned = await callPlanner(deps, {
+            jobId: input.jobId,
             label: `reel-${input.content.id.slice(-8)}`,
             system: plannerSystem(ctx.brand, recipe, Math.round(targetMs / 1000)),
             prompt: [
@@ -1194,6 +1301,7 @@ export async function renderExistingReelVersion(input: {
   return withEngine(
     input.deps,
     {
+      jobId: input.jobId,
       seams: input.seams,
       renderer: input.renderer,
       brandId: input.brandId,

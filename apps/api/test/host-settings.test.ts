@@ -10,6 +10,8 @@ import type {
 } from "@studio/contract";
 import { HOST_LOCKOUT_MESSAGES } from "@studio/contract";
 import { beforeEach, describe, expect, it } from "vitest";
+import { createDb } from "../src/db/client.ts";
+import { applySyncResults } from "../src/routes/host-settings.ts";
 import { BASE, LOCAL } from "./helpers.ts";
 
 /*
@@ -242,5 +244,41 @@ describe("host settings bridge", () => {
     const keys = await call<{ items: { hint: string | null }[] }>("GET", "/api/ai/keys", phone);
     expect(keys.status).toBe(200);
     expect(keys.body.items.every((k) => k.hint === null)).toBe(true);
+  });
+
+  it("blocks tunnel lockout mutations even before the Mac has synced its first state (F1.10)", async () => {
+    const token = await pairPhone();
+    const viaTunnel = { ...tunnel(), ...bearer(token) };
+    // No /api/host/settings/sync has run yet, so current === null.
+    for (const body of [
+      { values: { remoteHostname: "other.example.com" } },
+      { values: { remoteHostname: "" } },
+      { values: { remoteControlEnabled: false } },
+      { keys: [{ name: "CLOUDFLARE_TUNNEL_TOKEN", value: "x".repeat(40) }] },
+    ]) {
+      const res = await call<ApiErrorBody>("POST", "/api/host/settings/changes", viaTunnel, body);
+      expect(res.status, JSON.stringify(body)).toBe(409);
+      expect(res.body.error.message).toBe(HOST_LOCKOUT_MESSAGES.tunnel);
+    }
+  });
+
+  it("applies > 100 sync results in chunks without D1 bind-parameter overflow (F3.2)", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 110; i++) {
+      const res = await call<HostSettingsChange>("POST", "/api/host/settings/changes", LOCAL, {
+        values: { keepAwake: i % 2 === 0 },
+      });
+      expect(res.status).toBe(202);
+      ids.push(res.body.id);
+    }
+    await applySyncResults(
+      createDb(env.DB),
+      ids.map((id) => ({ id, ok: true, message: "ok" })),
+    );
+    const sync = await call<HostSettingsSyncResult>("POST", "/api/host/settings/sync", LOCAL, {
+      state: state(),
+    });
+    expect(sync.status, JSON.stringify(sync.body)).toBe(200);
+    expect(sync.body.pending).toEqual([]);
   });
 });

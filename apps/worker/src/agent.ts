@@ -3,7 +3,12 @@
  */
 import type { spawn as nodeSpawn } from "node:child_process";
 import path from "node:path";
-import type { AiProviderStatus, ClaudeAccount, GeminiAccount } from "@studio/contract";
+import {
+  type AiProviderStatus,
+  type ClaudeAccount,
+  type GeminiAccount,
+  isAllowedCloudPublisherUrl,
+} from "@studio/contract";
 import { z } from "zod";
 import type { AiPolicy } from "./ai/policy.ts";
 import type { AiUsageRecorder } from "./ai/usage-recorder.ts";
@@ -73,7 +78,13 @@ const AgentEnv = z.object({
   STUDIO_WHISPER_BIN: z.string().trim().min(1).optional(),
 
   // --- Cloud Publisher & Background Schedule Sync ---
-  STUDIO_CLOUD_PUBLISHER_URL: z.url({ protocol: /^https?$/ }).optional(),
+  STUDIO_CLOUD_PUBLISHER_URL: z
+    .url({ protocol: /^https?$/ })
+    .refine(
+      isAllowedCloudPublisherUrl,
+      "STUDIO_CLOUD_PUBLISHER_URL must use https:// (except localhost/loopback)",
+    )
+    .optional(),
   STUDIO_CLOUD_PUBLISHER_TOKEN: z.string().trim().min(1).optional(),
   STUDIO_SCHEDULE_POLL_INTERVAL_S: z.coerce.number().min(0).max(3600).default(30),
   /** Runtime skills of the chat agent (default: the repo's `agent/skills`). */

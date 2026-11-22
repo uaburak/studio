@@ -326,4 +326,83 @@ describe("purge", () => {
     expect(aliases?.n).toBe(0);
     expect((await api("GET", `/api/assets/${kept.id}`)).status).toBe(200);
   });
+
+  it("preserves user Media Library AI assets referenced in slide HTML on post purge (F1.4)", async () => {
+    const brand = await createBrand();
+    const png = await solidPng(8, 8);
+    const aiLibraryPic = await uploadFile(
+      brand.id,
+      png,
+      "image/png",
+      "ai-image-hero.png",
+      "generated",
+    );
+    const slideRender = await uploadFile(brand.id, png, "image/png", "slide-1.png", "generated");
+    const post = await createContent(brand.id);
+    await addVersion(post.id, {
+      slides: [slide(`<html><body><img src="/media/${aiLibraryPic.id}.png"></body></html>`)],
+      renderedAssetIds: [slideRender.id],
+    });
+
+    expect((await api("DELETE", `/api/contents/${post.id}`)).status).toBe(204);
+    await age("contents", post.id);
+    await api("POST", "/api/maintenance/purge");
+
+    expectError(await api("GET", `/api/contents/${post.id}`), 404, "not_found");
+    expectError(await api("GET", `/api/assets/${slideRender.id}`), 404, "not_found");
+    // Media Library AI asset (deletedAt === null) is NOT deleted just because HTML referenced it!
+    expect((await api("GET", `/api/assets/${aiLibraryPic.id}`)).status).toBe(200);
+    expect(await stored(aiLibraryPic.objectKey)).toBe(true);
+  });
+
+  it("protects assets held by publishDetails.reelCover, approvals, and active jobs (F1.7)", async () => {
+    const brand = await createBrand();
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46]);
+    const coverPic = await uploadFile(brand.id, jpeg, "image/jpeg", "cover.jpg");
+    const approvalPic = await uploadFile(brand.id, jpeg, "image/jpeg", "cand.jpg");
+    const jobPic = await uploadFile(brand.id, jpeg, "image/jpeg", "ref.jpg");
+
+    const reel = await createContent(brand.id, { type: "reel", targetPlatforms: ["instagram"] });
+    expect(
+      (
+        await api("PUT", `/api/contents/${reel.id}/publish-details`, {
+          reelCover: { kind: "image", assetId: coverPic.id },
+        })
+      ).status,
+    ).toBe(200);
+    const coverUsage = AssetUsageList.parse(
+      (await api("GET", `/api/assets/${coverPic.id}/usage`)).body,
+    );
+    expect(coverUsage.deletable).toBe(false);
+    expectError(await api("DELETE", `/api/assets/${coverPic.id}`), 409, "conflict");
+
+    const now = Date.now();
+    await env.DB.prepare(
+      "insert into approval_requests (id, brand_id, kind, status, asset_ids, request, created_at, updated_at) values (?, ?, 'product_image', 'pending', ?, ?, ?, ?)",
+    )
+      .bind(crypto.randomUUID(), brand.id, JSON.stringify([approvalPic.id]), "{}", now, now)
+      .run();
+    const approvalUsage = AssetUsageList.parse(
+      (await api("GET", `/api/assets/${approvalPic.id}/usage`)).body,
+    );
+    expect(approvalUsage.deletable).toBe(false);
+    expectError(await api("DELETE", `/api/assets/${approvalPic.id}`), 409, "conflict");
+
+    await env.DB.prepare(
+      "insert into jobs (id, type, status, brand_id, payload, created_at, updated_at) values (?, 'image.generate', 'queued', ?, ?, ?, ?)",
+    )
+      .bind(
+        crypto.randomUUID(),
+        brand.id,
+        JSON.stringify({ referenceAssetIds: [jobPic.id] }),
+        now,
+        now,
+      )
+      .run();
+    const jobUsage = AssetUsageList.parse(
+      (await api("GET", `/api/assets/${jobPic.id}/usage`)).body,
+    );
+    expect(jobUsage.deletable).toBe(false);
+    expectError(await api("DELETE", `/api/assets/${jobPic.id}`), 409, "conflict");
+  });
 });

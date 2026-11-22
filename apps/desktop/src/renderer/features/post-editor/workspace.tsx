@@ -27,7 +27,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { EditorController } from "@/editor/controller";
-import { useTool } from "@/engine/hooks";
+import { useSelection, useTool } from "@/engine/hooks";
 import {
   Button,
   cn,
@@ -57,10 +57,18 @@ import {
   isViewingCurrent,
   type PostEditor,
 } from "../post-detail/editor.ts";
+import { blankCanvasJob } from "../posts/blank-canvas.ts";
+import { failureText } from "../posts/failure.ts";
 import { usePostChat } from "./chat.ts";
 import { type RenderKitState, useRenderKitState } from "./data.ts";
-import { type EditLock, editLock, unlockWarning, versionJobRunning } from "./edit-lock.ts";
-import { InSlot } from "./slots.tsx";
+import {
+  activeVersionJob,
+  type EditLock,
+  editLock,
+  latestFailedVersionJob,
+  unlockWarning,
+} from "./edit-lock.ts";
+import { InSlot, registerWorkspaceFlush } from "./slots.tsx";
 import { AssetsPanel, type CanvasAssetsContext, useCanvasDrop } from "./ui/canvas-assets.tsx";
 import { CaptionPanel } from "./ui/caption-panel.tsx";
 import { ChatHeader, ChatPanel } from "./ui/chat-panel.tsx";
@@ -267,6 +275,29 @@ export function PostWorkspace(props: WorkspaceProps) {
       }),
     [session],
   );
+  // Approval decisions and export actions flush dirty canvas edits before calling the API.
+  useEffect(() => {
+    const unregister = registerWorkspaceFlush(content.id, () => session.flush());
+    const original = editor.decideApproval.bind(editor);
+    const wrapped = (async <T,>(
+      arg?: { acknowledgeChecks?: boolean } | (() => Promise<T>),
+    ): Promise<boolean | T | null> => {
+      if (session.getState().dirty && !(await session.flush())) {
+        return typeof arg === "function" ? null : false;
+      }
+      if (typeof arg === "function") return original(arg);
+      await editor.whenIdle();
+      await editor.verify();
+      return original(arg);
+    }) as PostEditor["decideApproval"];
+    editor.decideApproval = wrapped;
+    return () => {
+      unregister();
+      if (editor.decideApproval === wrapped) {
+        editor.decideApproval = original;
+      }
+    };
+  }, [content.id, editor, session]);
   // The brand's fonts for Wecra's text engine, before a document opens.
   const fontsFor = useRef<object | null>(null);
   if (kitReady && fontsFor.current !== kit) {
@@ -342,10 +373,13 @@ export function PostWorkspace(props: WorkspaceProps) {
   const [unlockedFor, setUnlockedFor] = useState<string | null>(null);
   const [unlockAsk, setUnlockAsk] = useState<{ openDraft: boolean } | null>(null);
   const { jobs } = useJobsSnapshot();
-  const jobRunning = useMemo(() => versionJobRunning(jobs, content.id), [jobs, content.id]);
+  const activeJob = useMemo(() => activeVersionJob(jobs, content.id), [jobs, content.id]);
+  const failedJob = useMemo(() => latestFailedVersionJob(jobs, content.id), [jobs, content.id]);
+  const jobRunning = activeJob !== null;
   const lock = editLock(snapshot, {
     chatWorking: chat.working,
     jobRunning,
+    activeJob,
     unlocked: unlockedFor === approvalKey,
   });
   const readOnly = lock !== null;
@@ -553,12 +587,75 @@ export function PostWorkspace(props: WorkspaceProps) {
         {ed ? (
           <WecraScope ed={ed}>
             <ToolFollower ed={ed} onEdit={() => mode !== "edit" && setMode("edit")} />
+            <SlideFollower ed={ed} onSlide={(index) => editor.setSlideIndex(index)} />
             <WithChatLayers ed={ed}>{dock}</WithChatLayers>
           </WecraScope>
         ) : (
           dock(NO_LAYERS)
         )}
-        <Status state={ws} kit={kitState} onRetry={() => version && void session.reopen(version)} />
+        <Status
+          state={ws}
+          kit={kitState}
+          noVersion={snapshot.content.currentVersion === null && version === null}
+          busyMessage={
+            snapshot.content.currentVersion === null &&
+            (jobRunning || chat.working || changesVersion(snapshot.activity))
+              ? (lock?.message ?? "Tasarım hazırlanıyor…")
+              : null
+          }
+          missingError={
+            snapshot.content.currentVersion === null &&
+            version === null &&
+            !jobRunning &&
+            !chat.working &&
+            !changesVersion(snapshot.activity)
+              ? failedJob?.error
+                ? failureText(failedJob.error).text
+                : "Tasarım oluşturulamadı."
+              : null
+          }
+          onRetry={() => {
+            if (version) {
+              void session.reopen(version);
+              return;
+            }
+            void (async () => {
+              try {
+                if (failedJob && api.jobs.retry) {
+                  await api.jobs.retry(failedJob.id);
+                } else if (failedJob) {
+                  await api.jobs.create({
+                    type: failedJob.type,
+                    brandId: content.brandId,
+                    contentId: content.id,
+                    payload: failedJob.payload,
+                  });
+                } else {
+                  const kind =
+                    content.type === "carousel"
+                      ? "carousel"
+                      : content.type === "story"
+                        ? "story"
+                        : "post";
+                  await api.jobs.create({
+                    type: "canvas.create",
+                    brandId: content.brandId,
+                    contentId: content.id,
+                    payload: blankCanvasJob({
+                      title: content.title,
+                      kind,
+                      size: "portrait",
+                      slides: kind === "carousel" ? 3 : 1,
+                    }),
+                  });
+                }
+                await editor.refresh();
+              } catch (e) {
+                notify(describeError(e), "error");
+              }
+            })();
+          }}
+        />
         {ws.phase === "ready" && reportOf !== null && ws.version === reportOf && version && (
           <ImportReport report={ws.importReport} versionKey={version.id} />
         )}
@@ -626,11 +723,25 @@ export function PostWorkspace(props: WorkspaceProps) {
         )}
       </InSlot>
       <InSlot name="panel">
-        <div
-          key={mode}
-          data-post-panel={mode}
-          className="flex min-h-0 flex-1 flex-col animate-fade-in"
-        >
+        <div data-post-panel={mode} className="flex min-h-0 flex-1 flex-col animate-fade-in">
+          <div
+            hidden={!(mode === "edit" && editTab === "caption")}
+            className={cn(
+              "scroll-area min-h-0 flex-1",
+              !(mode === "edit" && editTab === "caption") && "hidden",
+            )}
+          >
+            <CaptionPanel
+              snapshot={snapshot}
+              editor={editor}
+              onBeforeGenerate={() => session.flush()}
+              getVersion={() =>
+                latest.current.editor.getSnapshot().content.currentVersion?.version ??
+                session.getState().version ??
+                null
+              }
+            />
+          </div>
           {mode === "chat" ? (
             <ChatPanel chat={chat} onStarter={(text) => chatInput.current?.focus(text)} />
           ) : editTab === "checks" ? (
@@ -644,11 +755,7 @@ export function PostWorkspace(props: WorkspaceProps) {
                 onTab={(t) => useWorkspaceStore.getState().setEditTab(t)}
               />
             </div>
-          ) : editTab === "caption" ? (
-            <div className="scroll-area min-h-0 flex-1">
-              <CaptionPanel snapshot={snapshot} editor={editor} />
-            </div>
-          ) : ed ? (
+          ) : editTab === "caption" ? null : ed ? (
             <WecraScope ed={ed}>
               {assets && <AssetsPanel {...assets} />}
               <WecraDesignPanel className="min-h-0 flex-1" />
@@ -705,6 +812,18 @@ function ToolFollower({ ed, onEdit }: { ed: EditorController; onEdit(): void }) 
   return null;
 }
 
+/** Syncs the active Wecra frame/layer selection's slide index into `PostEditor.setSlideIndex`. */
+function SlideFollower({ ed, onSlide }: { ed: EditorController; onSlide(index: number): void }) {
+  const selection = useSelection(ed.store).refs;
+  useEffect(() => {
+    const first = selection[0];
+    if (!first || ed.engine.destroyed) return;
+    const node = describeNode(ed, first);
+    if (node) onSlide(node.slide);
+  }, [ed, selection, onSlide]);
+  return null;
+}
+
 function WithChatLayers({
   ed,
   children,
@@ -719,28 +838,41 @@ function WithChatLayers({
 function Status({
   state,
   kit,
+  noVersion = false,
+  busyMessage = null,
+  missingError = null,
   onRetry,
 }: {
   state: WecraSessionState;
   kit: Pick<RenderKitState, "status" | "error" | "retry">;
+  noVersion?: boolean;
+  busyMessage?: string | null;
+  missingError?: string | null;
   onRetry(): void;
 }) {
   if (
     kit.status === "ready" &&
+    !noVersion &&
     ((state.phase === "ready" && state.editor) || state.phase === "fallback")
   )
     return null;
-  const error = kit.status === "error" || (kit.status === "ready" && state.phase === "error");
+  const error =
+    kit.status === "error" ||
+    (kit.status === "ready" && (state.phase === "error" || Boolean(missingError)));
   const text =
     kit.status === "error"
       ? `Marka kiti okunamadı; tasarım marka fontları ve renkleri olmadan açılmaz. (${describeError(kit.error)})`
       : kit.status === "loading"
         ? "Marka kiti yükleniyor…"
-        : state.phase === "error"
-          ? state.error
-          : state.phase === "importing"
-            ? "Kareler Wecra katmanlarına aktarılıyor…"
-            : "Tasarım açılıyor…";
+        : missingError
+          ? missingError
+          : busyMessage
+            ? busyMessage
+            : state.phase === "error"
+              ? state.error
+              : state.phase === "importing"
+                ? "Kareler Wecra katmanlarına aktarılıyor…"
+                : "Tasarım açılıyor…";
   return (
     <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
       <div
@@ -818,7 +950,7 @@ function CanvasNotices({
 }: {
   lock: EditLock | null;
   draft: DraftNotice | null;
-  incoming: { version: number } | null;
+  incoming: WecraSessionState["incoming"];
   saving: boolean;
   canDuplicate: boolean;
   onUnlock(): void;

@@ -21,7 +21,6 @@ invisible to the checks, so all copy goes through `text`.
 import atexit
 import json
 import math
-import os
 import random
 
 import numpy as np
@@ -53,6 +52,7 @@ __all__ = [
     "picture",
     "canvas",
     "text",
+    "tr_upper",
     "measure",
     "fit_size",
     "place",
@@ -71,8 +71,24 @@ __all__ = [
 _INPUT_ENV = "STUDIO_CODE_INPUT"
 
 
+def _bind_os():
+    import os as _os
+
+    return (
+        _os.environ.get,
+        _os.path.join,
+        _os.path.basename,
+        _os.replace,
+        _os.listdir,
+    )
+
+
+_env_get, _path_join, _path_basename, _os_replace, _os_listdir = _bind_os()
+del _bind_os
+
+
 def _load_input():
-    path = os.environ.get(_INPUT_ENV)
+    path = _env_get(_INPUT_ENV)
     if not path:
         raise RuntimeError("studio_brand: the job input is missing (run through Studio)")
     with open(path, "r", encoding="utf-8") as fh:
@@ -115,10 +131,10 @@ def _slide_record(n=None):
 
 def _write_record():
     try:
-        tmp = os.path.join(OUTPUT_DIR, ".record.json.tmp")
+        tmp = _path_join(OUTPUT_DIR, ".record.json.tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(_record, fh, ensure_ascii=False)
-        os.replace(tmp, os.path.join(OUTPUT_DIR, "record.json"))
+        _os_replace(tmp, _path_join(OUTPUT_DIR, "record.json"))
     except OSError:
         pass
 
@@ -213,14 +229,14 @@ def _system_faces(family):
     faces = []
     for d in _SYSTEM_FONT_DIRS:
         try:
-            names = sorted(os.listdir(d))
+            names = sorted(_os_listdir(d))
         except OSError:
             continue
         for name in names:
             low = name.lower()
             if not low.endswith((".ttf", ".otf", ".ttc")) or first not in low:
                 continue
-            path = os.path.join(d, name)
+            path = _path_join(d, name)
             for index in range(0, 32):
                 try:
                     f = ImageFont.truetype(path, 12, index=index)
@@ -324,8 +340,8 @@ def _load(path, index, size, weight):
 
 
 def _note_font(role, path):
-    family = FONTS[role].get("family") or os.path.basename(path)
-    _record["fonts"][family] = {"family": family, "status": "loaded", "file": os.path.basename(path)}
+    family = FONTS[role].get("family") or _path_basename(path)
+    _record["fonts"][family] = {"family": family, "status": "loaded", "file": _path_basename(path)}
 
 
 def font(role="text", size=40, weight=None, italic=False):
@@ -418,13 +434,22 @@ def save(img, slide=None):
         base = Image.new("RGBA", (W, H), (255, 255, 255, 255))
         base.alpha_composite(rgba)
         out = base.convert("RGB")
-    out.save(os.path.join(OUTPUT_DIR, "slide-%d.png" % n), "PNG", optimize=False, compress_level=3)
+    out.save(_path_join(OUTPUT_DIR, "slide-%d.png" % n), "PNG", optimize=False, compress_level=3)
     _slide_record(n)["saved"] = True
     _write_record()
     return n
 
 
 # --- text ------------------------------------------------------------------------------------
+
+
+def tr_upper(s):
+    """Uppercase text, preserving Turkish dotted/dotless I when LANG is Turkish."""
+    val = str(s)
+    lang = str(LANG or "").lower()
+    if lang == "tr" or lang.startswith("tr-") or lang.startswith("tr_"):
+        return val.replace("i", "İ").replace("ı", "I").upper()
+    return val.upper()
 
 
 class _Face(object):
@@ -480,12 +505,22 @@ def _tracking_px(tracking, size):
     return float(tracking or 0) * size
 
 
-def measure(text, role="text", size=40, weight=None, max_width=None, line_height=None, tracking=0, uppercase=False):
+def measure(
+    text,
+    role="text",
+    size=40,
+    weight=None,
+    max_width=None,
+    line_height=None,
+    tracking=0,
+    uppercase=False,
+    italic: bool = False,
+):
     """(width, height, lines) the text would take, without drawing it."""
     r = _role(role)
     weight = int(weight or _default_weight(r))
-    f = _Face(r, size, weight, False)
-    s = str(text).upper() if uppercase else str(text)
+    f = _Face(r, size, weight, bool(italic))
+    s = tr_upper(text) if uppercase else str(text)
     tp = _tracking_px(tracking, size)
     lines = _wrap(s, f, max_width, tp)
     adv = size * _leading(r, line_height)
@@ -495,11 +530,26 @@ def measure(text, role="text", size=40, weight=None, max_width=None, line_height
     return int(math.ceil(width)), int(math.ceil(height)), lines
 
 
-def fit_size(text, role="text", max_width=None, max_height=None, start=96, minimum=28, weight=None, line_height=None, max_lines=None, tracking=0, uppercase=False):
+def fit_size(
+    text,
+    role="text",
+    max_width=None,
+    max_height=None,
+    start=96,
+    minimum=28,
+    weight=None,
+    line_height=None,
+    max_lines=None,
+    tracking=0,
+    uppercase=False,
+    italic: bool = False,
+):
     """The largest size (start → minimum, step 2) at which the text fits the box."""
     size = int(start)
     while size > minimum:
-        w, h, lines = measure(text, role, size, weight, max_width, line_height, tracking, uppercase)
+        w, h, lines = measure(
+            text, role, size, weight, max_width, line_height, tracking, uppercase, italic=italic
+        )
         if (max_width is None or w <= max_width) and (max_height is None or h <= max_height) and (
             max_lines is None or len(lines) <= max_lines
         ):
@@ -558,7 +608,7 @@ def text(
     r = _role(role)
     weight = int(weight or _default_weight(r))
     f = _Face(r, size, weight, italic)
-    s = str(text).upper() if uppercase else str(text)
+    s = tr_upper(text) if uppercase else str(text)
     tp = _tracking_px(tracking, size)
     lines = _wrap(s, f, max_width, tp)
     adv = size * _leading(r, line_height)
@@ -745,7 +795,7 @@ def slot(img, x, y, w, h, ratio="4:5", label="AI görsel", id="ai-image", radius
         base = globals()["color"](fill or USAGE.get("slotFill") or ("mist" if "mist" in COLORS else (236, 236, 232)))
         tile = Image.new("RGBA", (max(1, int(round(w))), max(1, int(round(h)))), base)
         if radius:
-            tile.putalpha(rounded_mask(tile.size[0], tile.size[1], radius))
+            tile.putalpha(ImageChops.multiply(tile.getchannel("A"), rounded_mask(tile.size[0], tile.size[1], radius)))
         _composite(img, tile, (int(round(x)), int(round(y))))
     _slide_record()["slots"].append(
         {

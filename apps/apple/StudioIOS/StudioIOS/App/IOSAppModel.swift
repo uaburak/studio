@@ -687,13 +687,61 @@ final class IOSAppModel {
             selectBrand(brandId)
         }
         switch link {
-        case .approvals: open(.postsFiltered(.ready))
-        case .failures: open(.postsFiltered(.failed))
+        case .approvals(let brandId):
+            open(.postsFiltered(.ready))
+            if brandId == nil { selectFirstBrandWithWaitingPostsIfNeeded() }
+        case .failures(let brandId):
+            open(.postsFiltered(.failed))
+            if brandId == nil { selectFirstBrandWithFailedPostsIfNeeded() }
         case .post(let id): open(.post(id))
         case .calendar: open(.calendar)
         case .media: open(.media)
         case .products: open(.products)
         case .conversation(let id): open(.conversation(id))
+        }
+    }
+
+    private func selectFirstBrandWithWaitingPostsIfNeeded() {
+        guard !posts.board.cards.contains(where: { PostListFilter.ready.matches($0.state) }) else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let brandList = self.brands.isEmpty ? ((try? await self.dataService.brands()) ?? []) : self.brands
+            if let current = self.currentBrandId {
+                let own = (try? await self.dataService.contents(brandId: current)) ?? []
+                if own.contains(where: { $0.status.isApprovable && $0.currentVersion != nil && $0.deletedAt == nil }) {
+                    return
+                }
+            }
+            for brand in brandList where brand.id != self.currentBrandId {
+                let items = (try? await self.dataService.contents(brandId: brand.id)) ?? []
+                if items.contains(where: { $0.status.isApprovable && $0.currentVersion != nil && $0.deletedAt == nil }) {
+                    self.selectBrand(brand.id)
+                    await self.posts.load()
+                    return
+                }
+            }
+        }
+    }
+
+    private func selectFirstBrandWithFailedPostsIfNeeded() {
+        guard !posts.board.cards.contains(where: { PostListFilter.failed.matches($0.state) }) else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let brandList = self.brands.isEmpty ? ((try? await self.dataService.brands()) ?? []) : self.brands
+            if let current = self.currentBrandId {
+                let own = (try? await self.dataService.contents(brandId: current)) ?? []
+                if own.contains(where: { $0.status == .failed && $0.deletedAt == nil }) {
+                    return
+                }
+            }
+            for brand in brandList where brand.id != self.currentBrandId {
+                let items = (try? await self.dataService.contents(brandId: brand.id)) ?? []
+                if items.contains(where: { $0.status == .failed && $0.deletedAt == nil }) {
+                    self.selectBrand(brand.id)
+                    await self.posts.load()
+                    return
+                }
+            }
         }
     }
 

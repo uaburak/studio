@@ -14,13 +14,16 @@ if (isElectron()) root.dataset.electron = "";
 const params = new URLSearchParams(window.location.search);
 const theme = params.get("theme");
 if (theme === "dark" || theme === "light") root.dataset.theme = theme;
-if (window.location.hash === "#/gallery" || params.get("route") === "gallery") {
+if (
+  import.meta.env.DEV &&
+  (window.location.hash === "#/gallery" || params.get("route") === "gallery")
+) {
   queueMicrotask(() => useAppStore.getState().navigate({ kind: "gallery" }));
 }
 
 const container = document.getElementById("root");
-if (container && params.get("demo") === "post-editor") {
-  // The canvas post editor on a demo post, no host needed (headless checks).
+if (import.meta.env.DEV && container && params.get("demo") === "post-editor") {
+  // The canvas post editor on a demo post, no host needed (dev / headless checks only).
   void import("./features/post-editor/demo/demo.tsx").then(({ PostEditorDemo }) =>
     createRoot(container).render(
       <StrictMode>

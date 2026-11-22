@@ -27,8 +27,6 @@ public enum HostKeyName: String, OpenEnum {
     case geminiAPIKey = "GEMINI_API_KEY"
     case elevenLabsAPIKey = "ELEVENLABS_API_KEY"
     case elevenLabsVoiceID = "STUDIO_ELEVENLABS_VOICE_ID"
-    case cloudPublisherURL = "STUDIO_CLOUD_PUBLISHER_URL"
-    case cloudPublisherToken = "STUDIO_CLOUD_PUBLISHER_TOKEN"
     case metaAppSecret = "META_APP_SECRET"
     case linkedInClientSecret = "LINKEDIN_CLIENT_SECRET"
     case unknown

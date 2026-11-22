@@ -91,6 +91,17 @@ public enum ContentVersionOrigin: String, OpenEnum {
     case unknown
 }
 
+/// Wecra editor document reference stored on canvas versions (`editorDocument` in content.ts).
+public struct EditorDocumentRef: Codable, Sendable, Hashable {
+    public var assetId: EntityID
+    public var formatVersion: Int
+
+    public init(assetId: EntityID, formatVersion: Int = 1) {
+        self.assetId = assetId
+        self.formatVersion = formatVersion
+    }
+}
+
 /// Version without slide HTML (list responses).
 public struct ContentVersionSummary: Codable, Sendable, Hashable, Identifiable {
     public var id: EntityID
@@ -101,8 +112,11 @@ public struct ContentVersionSummary: Codable, Sendable, Hashable, Identifiable {
     public var slideCount: Int
     public var note: String?
     public var jobId: EntityID?
+    public var editorDocument: EditorDocumentRef?
     public var createdAt: Date
     public var updatedAt: Date
+
+    public var hasEditorDocument: Bool { editorDocument != nil }
 }
 
 public struct ContentVersion: Codable, Sendable, Hashable, Identifiable {
@@ -115,13 +129,17 @@ public struct ContentVersion: Codable, Sendable, Hashable, Identifiable {
     public var slideCount: Int
     public var note: String?
     public var jobId: EntityID?
+    public var editorDocument: EditorDocumentRef?
     public var createdAt: Date
     public var updatedAt: Date
     public var slides: [Slide]
 
+    public var hasEditorDocument: Bool { editorDocument != nil }
+
     public init(
         id: EntityID, contentId: EntityID, version: Int, origin: ContentVersionOrigin = .generated,
-        contentHash: String, note: String? = nil, jobId: EntityID? = nil, createdAt: Date, updatedAt: Date,
+        contentHash: String, note: String? = nil, jobId: EntityID? = nil,
+        editorDocument: EditorDocumentRef? = nil, createdAt: Date, updatedAt: Date,
         slides: [Slide]
     ) {
         self.id = id
@@ -132,6 +150,7 @@ public struct ContentVersion: Codable, Sendable, Hashable, Identifiable {
         self.slideCount = slides.count
         self.note = note
         self.jobId = jobId
+        self.editorDocument = editorDocument
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.slides = slides
@@ -182,6 +201,12 @@ public struct Content: Codable, Sendable, Hashable, Identifiable {
     public var deletedAt: Date?
     /// Approval requests of this post still waiting (above 0: "Onay bekliyor"); nil from older servers.
     public var pendingApprovals: Int?
+    /// Template this content was created from, when any.
+    public var templateId: EntityID?
+    /// Origin metadata (`Content.source` in content.ts).
+    public var source: JSONValue?
+    /// Platform-specific publish configuration (`Content.publishDetails` in content.ts).
+    public var publishDetails: JSONObject?
 
     /// `pendingApprovals`, 0 when the server did not say.
     public var waitingApprovals: Int { max(0, pendingApprovals ?? 0) }
@@ -190,10 +215,14 @@ public struct Content: Codable, Sendable, Hashable, Identifiable {
         id: EntityID, brandId: EntityID, type: ContentType, title: String, brief: String = "",
         status: ContentStatus, targetPlatforms: [Platform], caption: String,
         currentVersion: ContentVersionRef?, approval: ContentApproval? = nil, createdAt: Date, updatedAt: Date,
-        deletedAt: Date? = nil, pendingApprovals: Int? = nil
+        deletedAt: Date? = nil, pendingApprovals: Int? = nil,
+        templateId: EntityID? = nil, source: JSONValue? = nil, publishDetails: JSONObject? = nil
     ) {
         self.deletedAt = deletedAt
         self.pendingApprovals = pendingApprovals
+        self.templateId = templateId
+        self.source = source
+        self.publishDetails = publishDetails
         self.id = id
         self.brandId = brandId
         self.type = type

@@ -148,9 +148,9 @@ export function buildSpecs(input: {
   ownerSecret: string;
   instance: string;
   apiPort: number;
-  claude: string | null;
-  gemini: string | null;
-  /** Codex CLI / Antigravity CLI (`agy`) when installed (optional: older callers omit them). */
+  claude?: string | null;
+  gemini?: string | null;
+  /** Codex CLI / Antigravity CLI (`agy`) when explicitly overridden. */
   codex?: string | null;
   antigravity?: string | null;
   /** Where the children come from (default: `devLayout(repo)`). */
@@ -242,6 +242,10 @@ export function buildSpecs(input: {
     STUDIO_STATE_DIR: join(input.stateDir, "worker"),
     // Studio's own tools (Ayarlar → Gelişmiş → Araçlar), installed by the worker's `tool.install`.
     STUDIO_TOOLS_DIR: studioToolsDir(input.stateDir),
+    STUDIO_NODE_EXECUTABLE: runtime.executable,
+    ...(layout.mode === "packaged"
+      ? { STUDIO_NODE_SHIM: join(layout.root, "bin", "node-shim.cjs") }
+      : {}),
     STUDIO_SHUTDOWN_TIMEOUT_S: "5",
   };
   if (layout.skillsDir) workerEnv.STUDIO_SKILLS_DIR = layout.skillsDir;
@@ -414,11 +418,12 @@ export class LocalHost {
   }
 
   /**
-   * Stop the children, all at once (A11: quitting took 8 s per service one after another): each
-   * gets SIGTERM, and whatever is still alive after `graceMs` is killed. Cancels a start first.
-   * `message` is shown meanwhile ("Kapatılıyor…" when the app quits).
+   * Stop the children in two stages so running jobs are never marooned on the hub: `tunnel` and
+   * `worker` exit first (allowing `worker` to send `job.release` to the still-running API), and
+   * only then `gateway` and `api` stop. Cancels a pending start first.
    */
   async stop(options: { graceMs?: number; message?: string } = {}): Promise<void> {
+    this.lockGeneration += 1;
     const pending = this.startPromise;
     if (pending) {
       this.startAbort?.abort();
@@ -435,11 +440,17 @@ export class LocalHost {
     this.advertisedAddresses = null;
     this.tunnelTarget = null;
     this.deps.advertiser.stop();
-    const running = Object.values(this.supervisors).filter((s) => s !== undefined);
-    if (options.message && running.length > 0) {
+    const first = [this.supervisors.tunnel, this.supervisors.worker].filter(
+      (s): s is ServiceSupervisor => s !== undefined,
+    );
+    const second = [this.supervisors.gateway, this.supervisors.api].filter(
+      (s): s is ServiceSupervisor => s !== undefined,
+    );
+    if (options.message && first.length + second.length > 0) {
       this.status = { kind: "starting", message: options.message };
     }
-    await Promise.all(running.map((s) => s.stop(options.graceMs)));
+    await Promise.all(first.map((s) => s.stop(options.graceMs)));
+    await Promise.all(second.map((s) => s.stop(options.graceMs)));
     this.supervisors = {};
     this.phases = {};
     this.tunnelNote = null;
@@ -545,8 +556,8 @@ export class LocalHost {
     if (deps.lock) {
       const outcome = deps.lock.acquire();
       if (outcome.kind === "held") return this.fail(lockHeldMessage(outcome.holder));
-      this.lockGeneration += 1;
     }
+    this.lockGeneration += 1;
     if (previous && previous.pid !== deps.ownPid && !ownerAlive) {
       await deps.stopLeftovers(layout, stateDir);
       if (signal.aborted) return;
@@ -570,10 +581,6 @@ export class LocalHost {
       return this.fail(`Worker ayarları okunamadı: ${(error as Error).message}`);
     }
     if (signal.aborted) return;
-    const claude = deps.which("claude", path);
-    const gemini = deps.which("gemini", path);
-    const codex = deps.which("codex", path);
-    const antigravity = deps.which("agy", path);
 
     // 3. Secrets (sealed with safeStorage, G10).
     let hostSecrets: secrets.HostSecrets;
@@ -611,7 +618,7 @@ export class LocalHost {
     if (signal.aborted) return;
 
     for (const [name, value] of Object.entries(workerExtra)) {
-      if (/(KEY|TOKEN|SECRET|PASSWORD)/.test(name)) this.redactor.add(value);
+      if (value && /(KEY|TOKEN|SECRET|PASSWORD)/.test(name)) this.redactor.add(value);
     }
     const specs = buildSpecs({
       node: runtime.executable,
@@ -623,10 +630,6 @@ export class LocalHost {
       ownerSecret,
       instance,
       apiPort,
-      claude,
-      gemini,
-      codex,
-      antigravity,
       layout,
       runtime,
       workerExtra,
@@ -743,6 +746,7 @@ export class LocalHost {
   }
 
   private async startTunnel(config: HostConfiguration): Promise<void> {
+    const gen = this.lockGeneration;
     const target = this.tunnelTarget;
     if (!target) return;
     if (target.port === null) {
@@ -769,6 +773,14 @@ export class LocalHost {
       token = await this.deps.readTunnelToken();
     } catch {
       token = null;
+    }
+    if (gen !== this.lockGeneration || !this.tunnelTarget) return;
+    if (this.supervisors.tunnel) {
+      const existing = this.supervisors.tunnel;
+      delete this.supervisors.tunnel;
+      delete this.phases.tunnel;
+      await existing.stop();
+      if (gen !== this.lockGeneration || !this.tunnelTarget) return;
     }
     this.redactor.add(token);
     const base = env.baseEnvironment(target.path);
@@ -810,14 +822,32 @@ export class LocalHost {
 
   private async replaceTunnel(): Promise<void> {
     if (this.statusValue.kind !== "running" || !this.tunnelTarget) return;
+    const gen = this.lockGeneration;
     const supervisor = this.supervisors.tunnel;
     delete this.supervisors.tunnel;
     delete this.phases.tunnel;
     await supervisor?.stop();
+    if (gen !== this.lockGeneration || this.statusValue.kind !== "running" || !this.tunnelTarget) {
+      return;
+    }
+    const concurrent = this.supervisors.tunnel as ServiceSupervisor | undefined;
+    if (concurrent) {
+      delete this.supervisors.tunnel;
+      delete this.phases.tunnel;
+      await concurrent.stop();
+      if (
+        gen !== this.lockGeneration ||
+        this.statusValue.kind !== "running" ||
+        !this.tunnelTarget
+      ) {
+        return;
+      }
+    }
     this.tunnelUrl = null;
     this.tunnelNote = null;
     const config = this.configuration();
     if (config.remoteControlEnabled) await this.startTunnel(config);
+    if (gen !== this.lockGeneration || this.statusValue.kind !== "running") return;
     this.emit();
     await this.publishRoutes();
   }

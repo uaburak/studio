@@ -195,6 +195,20 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         brandButton.configuration = config
         brandButton.accessibilityLabel = "Marka: \(app.currentBrand?.name ?? "seçilmedi")"
         brandButton.sizeToFit()
+        let create = UIBarButtonItem(image: UIImage(systemName: "plus"), menu: UIMenu(children: [
+            UIAction(title: "Sohbette üret", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in self?.app.open(.newConversation) },
+            UIAction(title: "Takvimi aç", image: UIImage(systemName: "calendar")) { [weak self] _ in self?.app.open(.calendar) },
+        ]))
+        create.accessibilityLabel = "Yeni post"
+        if model.filter != .all {
+            let clearFilter = UIBarButtonItem(title: "\(model.filter.label) ×", primaryAction: UIAction { [weak self] _ in
+                self?.model.filter = .all
+            })
+            clearFilter.accessibilityLabel = "\(model.filter.label) filtresini kaldır"
+            navigationItem.rightBarButtonItems = [create, clearFilter]
+        } else {
+            navigationItem.rightBarButtonItems = [create]
+        }
     }
 
     // MARK: Layout
@@ -264,10 +278,10 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
 
     // MARK: Render
 
-    /// Every post of the brand on the tab, newest day first (undated last).
+    /// Every post of the brand on the tab matching the active filter, newest day first (undated last).
     private func cards(on tab: PostTab) -> [PostCard] {
         model.board.cards
-            .filter { tab.matches($0.content.type) }
+            .filter { tab.matches($0.content.type) && model.filter.matches($0.state) }
             .sorted { lhs, rhs in
                 switch (lhs.day, rhs.day) {
                 case let (l?, r?): l != r ? l > r : lhs.title < rhs.title
@@ -282,6 +296,11 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         if app.currentBrandId != lastBrandId {
             lastBrandId = app.currentBrandId
             Task { await model.load() }
+        }
+        if model.filter != .all, !isPaging, cards(on: currentTab).isEmpty,
+           let matchingTab = PostTab.allCases.first(where: { !cards(on: $0).isEmpty }) {
+            currentTab = matchingTab
+            collectionView.collectionViewLayout.invalidateLayout()
         }
         renderBar()
         let counts = Dictionary(uniqueKeysWithValues: PostTab.allCases.map { ($0, cards(on: $0).count) })
@@ -314,6 +333,13 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
             emptyView.isHidden = false
             emptyView.configure(icon: "exclamationmark.triangle", title: "Postlar yüklenemedi", message: error,
                                 actions: [UIButton.studioPill(title: "Yeniden dene", kind: .secondary) { [weak self] in Task { await self?.model.load() } }])
+        } else if cards.isEmpty && model.hasLoaded && model.filter != .all {
+            emptyView.isHidden = false
+            emptyView.configure(
+                icon: "line.3.horizontal.decrease.circle",
+                title: "“\(model.filter.label)” durumunda post yok",
+                message: "Bu sekmede seçili filtreye uyan içerik kalmadı.",
+                actions: [UIButton.studioPill(title: "Tüm postları göster", kind: .secondary) { [weak self] in self?.model.filter = .all }])
         } else if cards.isEmpty && model.hasLoaded {
             emptyView.isHidden = false
             let what = switch currentTab {
@@ -616,12 +642,16 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         if !card.slots.isEmpty, !card.isCanvasVersion {
             var slotActions: [UIMenuElement] = [UIAction(title: "Fotoğraflardan", image: UIImage(systemName: "photo")) { [weak self] _ in
                 guard let self else { return }
-                ImagePicking.photos(from: self) { images in if let first = images.first { self.model.fillSlot(of: card, with: first) } }
+                self.confirmSlotFillIfNeeded(for: card) {
+                    ImagePicking.photos(from: self) { images in if let first = images.first { self.model.fillSlot(of: card, with: first) } }
+                }
             }]
             if ImagePicking.cameraAvailable {
                 slotActions.append(UIAction(title: "Kamerayla çek", image: UIImage(systemName: "camera")) { [weak self] _ in
                     guard let self else { return }
-                    ImagePicking.camera(from: self) { images in if let first = images.first { self.model.fillSlot(of: card, with: first) } }
+                    self.confirmSlotFillIfNeeded(for: card) {
+                        ImagePicking.camera(from: self) { images in if let first = images.first { self.model.fillSlot(of: card, with: first) } }
+                    }
                 })
             }
             primary.append(UIMenu(title: card.needsImage ? "Görsel ekle" : "Görseli değiştir", image: UIImage(systemName: "photo.badge.plus"), children: slotActions))
@@ -659,6 +689,29 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
             UIMenu(options: .displayInline, children: share),
             UIMenu(options: .displayInline, children: manage),
         ])
+    }
+
+    private func confirmSlotFillIfNeeded(for card: PostCard, proceed: @escaping () -> Void) {
+        switch card.content.status {
+        case .approved:
+            let alert = UIAlertController(
+                title: "Onay kaldırılacak",
+                message: "“\(card.title)” onaylanmış durumda. Görseli değiştirmek yeni bir sürüm oluşturur ve mevcut onayı düşürür.",
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Vazgeç", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Devam et", style: .destructive) { _ in proceed() })
+            present(alert, animated: true)
+        case .scheduled:
+            let alert = UIAlertController(
+                title: "Zamanlama ve onay kaldırılacak",
+                message: "“\(card.title)” zamanlanmış durumda. Görseli değiştirmek yeni bir sürüm oluşturur; onay ve zamanlanmış yayınlar iptal edilir.",
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Vazgeç", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Devam et", style: .destructive) { _ in proceed() })
+            present(alert, animated: true)
+        default:
+            proceed()
+        }
     }
 
     private func share(_ card: PostCard, source: UIView?) {

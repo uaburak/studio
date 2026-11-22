@@ -1749,7 +1749,13 @@ async function updatePlan(
     nextItems.map((i) => i.date),
   );
   if (periodProblem) throw badRequest(periodProblem, [{ path: "items", message: periodProblem }]);
-  if (input.items) nextItems = await withMarks(db, next, nextItems);
+  const periodChanged = next.periodStart !== plan.periodStart || next.periodEnd !== plan.periodEnd;
+  if (input.items) {
+    nextItems = await withMarks(db, next, nextItems);
+  } else if (periodChanged && items.length > 0) {
+    nextItems = await withMarks(db, next, items);
+    saveChangedMarks(change, items, nextItems);
+  }
 
   change.add(
     db
@@ -1806,6 +1812,7 @@ async function acceptPlan(
         status: "draft",
         targetPlatforms: item.platforms,
         caption: "",
+        templateId: item.templateId ?? null,
         createdAt: now,
         updatedAt: now,
       }),
@@ -2203,7 +2210,7 @@ function touchPlan(change: Change, plan: PlanRow): PlanRow {
 function draftPostFor(
   change: Change,
   plan: PlanRow,
-  item: Pick<PlanItemRow, "contentType" | "title" | "brief" | "platforms">,
+  item: Pick<PlanItemRow, "contentType" | "title" | "brief" | "platforms" | "templateId">,
 ): string {
   const { db, now } = change;
   const contentId = newId();
@@ -2217,6 +2224,7 @@ function draftPostFor(
       status: "draft",
       targetPlatforms: item.platforms,
       caption: "",
+      templateId: item.templateId ?? null,
       createdAt: now,
       updatedAt: now,
     }),
@@ -2321,6 +2329,13 @@ async function updatePlanItem(
           );
         }
         set.type = fields.contentType;
+      }
+      if (
+        fields.templateId !== undefined &&
+        fields.templateId !== (post.row.templateId ?? null) &&
+        post.row.status === "draft"
+      ) {
+        set.templateId = fields.templateId;
       }
       if (Object.keys(set).length > 0) {
         change.add(

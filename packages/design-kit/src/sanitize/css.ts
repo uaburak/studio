@@ -39,6 +39,8 @@ const DANGEROUS_FUNCTIONS = new Set(["expression", "-moz-binding", "javascript"]
 export interface CssUrlPolicy {
   /** Allowed root-relative prefixes (default `/brand/`, `/media/`). */
   prefixes?: readonly string[];
+  /** Allow `@font-face` rules (default `true`; SVG engine sets `false`). */
+  allowFontFace?: boolean;
 }
 
 /** Why a declaration must go, or `null` when it is safe. */
@@ -103,7 +105,12 @@ function collectRuleSplices(
   findings: CssFinding[],
 ) {
   for (const rule of rules) {
-    if (rule.kind === "at" && rule.name !== null && !ALLOWED_AT_RULES.has(rule.name)) {
+    if (
+      rule.kind === "at" &&
+      rule.name !== null &&
+      (!ALLOWED_AT_RULES.has(rule.name) ||
+        (policy.allowFontFace === false && rule.name === "font-face"))
+    ) {
       findings.push({ kind: "css-at-rule", detail: `@${rule.name} removed` });
       splices.push({ start: rule.start, end: rule.end, text: "" });
       continue;

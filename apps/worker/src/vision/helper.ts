@@ -197,12 +197,26 @@ export function createVisionHelper(options: VisionHelperOptions): VisionHelper {
   let checked: { at: number; info: VersionResult | null } | null = null;
   let checking: Promise<VersionResult | null> | null = null;
 
-  const acquire = async () => {
+  const acquire = async (signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     if (running < MAX_PARALLEL) {
       running++;
       return;
     }
-    await new Promise<void>((resolve) => waiting.push(resolve));
+    await new Promise<void>((resolve, reject) => {
+      const waiter = () => {
+        signal?.removeEventListener("abort", onWaitAbort);
+        resolve();
+      };
+      const onWaitAbort = () => {
+        const idx = waiting.indexOf(waiter);
+        if (idx >= 0) waiting.splice(idx, 1);
+        reject(signal?.reason ?? new Error("aborted"));
+      };
+      waiting.push(waiter);
+      signal?.addEventListener("abort", onWaitAbort, { once: true });
+      if (signal?.aborted) onWaitAbort();
+    });
     running++;
   };
   const release = () => {
@@ -216,7 +230,7 @@ export function createVisionHelper(options: VisionHelperOptions): VisionHelper {
   ): Promise<HelperResponse<T>> {
     if (!bin) throw new VisionHelperError("missing", VISION_HELPER_MISSING);
     opts.signal?.throwIfAborted();
-    await acquire();
+    await acquire(opts.signal);
     try {
       return await new Promise<HelperResponse<T>>((resolve, reject) => {
         const child = doSpawn(bin, [], { stdio: ["pipe", "pipe", "pipe"] });
@@ -246,6 +260,10 @@ export function createVisionHelper(options: VisionHelperOptions): VisionHelper {
           finish(() => reject(opts.signal?.reason ?? new Error("aborted")));
         };
         opts.signal?.addEventListener("abort", onAbort, { once: true });
+        if (opts.signal?.aborted) {
+          onAbort();
+          return;
+        }
         child.stdout?.setEncoding("utf8");
         child.stderr?.setEncoding("utf8");
         child.stdout?.on("data", (chunk: string) => {

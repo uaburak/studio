@@ -8,6 +8,7 @@ import { IconChevronDown, IconClock, IconWarning } from "../../../components/ui/
 import { MenuButton, type MenuEntry } from "../../../components/ui/menu.tsx";
 import { Popover } from "../../../components/ui/popover.tsx";
 import { formatAgo } from "../../../lib/format.ts";
+import { PostApprovalTag } from "../../approvals/approvals-section.tsx";
 import { ApprovalHeart, type RevokeControl } from "../../post-detail/approval-heart.tsx";
 import {
   activeVersion,
@@ -135,6 +136,12 @@ export function TitleBar({
       <span className="hidden shrink-0 @[600px]:inline-flex">
         <TagPill tone={status.tone}>{status.label}</TagPill>
       </span>
+      <PostApprovalTag
+        contentId={snapshot.content.id}
+        {...(snapshot.content.pendingApprovals !== undefined
+          ? { count: snapshot.content.pendingApprovals }
+          : {})}
+      />
       {revoke && <ApprovalHeart state={revoke.state} onRevoke={revoke.onRevoke} />}
       <button
         ref={setChip}
@@ -147,7 +154,7 @@ export function TitleBar({
           versionsOpen ? "bg-control-hover text-fg" : "bg-control text-fg hover:bg-control-hover",
           !viewingCurrent && "text-warning",
         )}
-        title="Sürümler (⇧⌘V)"
+        title="Sürümler"
       >
         <IconClock size={13} />
         {version ? `v${version.version}` : "Sürüm yok"}

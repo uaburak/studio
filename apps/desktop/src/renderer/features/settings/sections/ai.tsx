@@ -193,9 +193,18 @@ function ClaudeRow() {
   );
   const [deciding, setDeciding] = useState<ClaudeLimitChoice | null>(null);
   const [limitError, setLimitError] = useState<string | null>(null);
-  const account = presence?.claude ?? override?.account ?? fetched.data?.account ?? null;
+  const lastPresenceClaude = useRef(presence?.claude);
+  useEffect(() => {
+    if (lastPresenceClaude.current !== presence?.claude) {
+      lastPresenceClaude.current = presence?.claude;
+      setOverride(null);
+    }
+  }, [presence?.claude]);
+  const account = override?.account ?? presence?.claude ?? fetched.data?.account ?? null;
   const online =
-    presence?.online === true || override?.online === true || fetched.data?.online === true;
+    override !== null
+      ? override.online
+      : presence?.online === true || fetched.data?.online === true;
   const status = claudeStatus(account, online, ITEMS.claude.detail);
   const limit: ClaudeLimitState | null = account?.limit ?? null;
   const choice = limit
@@ -376,13 +385,26 @@ function GeminiRow() {
   const fetched = useGeminiControl();
   const [override, setOverride] = useState<GeminiControl | null>(null);
   const [busy, setBusy] = useState(false);
-  const account = presence?.gemini ?? override?.account ?? fetched.data?.account ?? null;
+  const [error, setError] = useState<string | null>(null);
+  const lastPresenceGemini = useRef(presence?.gemini);
+  useEffect(() => {
+    if (lastPresenceGemini.current !== presence?.gemini) {
+      lastPresenceGemini.current = presence?.gemini;
+      setOverride(null);
+    }
+  }, [presence?.gemini]);
+  const account = override?.account ?? presence?.gemini ?? fetched.data?.account ?? null;
   const online =
-    presence?.online === true || override?.online === true || fetched.data?.online === true;
+    override !== null
+      ? override.online
+      : presence?.online === true || fetched.data?.online === true;
+  const lines = [...geminiStatusLines(account, online, ITEMS.gemini.detail)];
+  if (error) lines.push(error);
   return (
     <Row
       item={ITEMS.gemini}
-      detail={geminiStatusLines(account, online, ITEMS.gemini.detail).join("\n")}
+      detail={lines.join("\n")}
+      detailTone={error ? "danger" : "default"}
       footer={
         account && account.cliVersion === null && !account.apiKeyConfigured ? (
           <ToolRequired id="gemini" />
@@ -393,11 +415,13 @@ function GeminiRow() {
         disabled={!online || busy}
         icon={busy ? <Spinner size={12} /> : undefined}
         onClick={async () => {
+          if (busy) return;
           setBusy(true);
+          setError(null);
           try {
             setOverride(await api.workers.geminiRefresh());
-          } catch {
-            // the row keeps the last state
+          } catch (e) {
+            setError(describeError(e));
           } finally {
             setBusy(false);
           }
@@ -580,19 +604,33 @@ function ProviderRow({
   const [override, setOverride] = useState<AiProvidersControl | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastPresenceProviders = useRef(presence?.providers);
+  useEffect(() => {
+    if (lastPresenceProviders.current !== presence?.providers) {
+      lastPresenceProviders.current = presence?.providers;
+      setOverride(null);
+    }
+  }, [presence?.providers]);
   const list: AiProviderStatus[] =
-    presence?.providers ?? override?.providers ?? fetched.data?.providers ?? [];
+    override?.providers ?? presence?.providers ?? fetched.data?.providers ?? [];
   const row = list.find((p) => p.provider === provider);
   const online =
-    presence?.online === true || override?.online === true || fetched.data?.online === true;
+    override !== null
+      ? override.online
+      : presence?.online === true || fetched.data?.online === true;
   // The CLI opens the sign-in page itself; "Bağlantıyı aç" is there when it did not.
   const status = providerStatusLines(row, online, item.detail);
-  const run = async (call: () => Promise<AiProvidersControl>) => {
+  const run = async (call: () => Promise<AiProvidersControl>, openLogin = false) => {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      setOverride(await call());
+      const next = await call();
+      setOverride(next);
+      if (openLogin) {
+        const nextRow = next.providers.find((p) => p.provider === provider);
+        if (nextRow?.loginUrl) void bridge().openExternal(nextRow.loginUrl);
+      }
     } catch (e) {
       setError(describeError(e));
     } finally {
@@ -622,7 +660,7 @@ function ProviderRow({
           variant={row?.state === "signed_out" ? "primary" : "secondary"}
           disabled={!online || busy}
           icon={busy ? <Spinner size={12} /> : undefined}
-          onClick={() => void run(() => login())}
+          onClick={() => void run(() => login(), true)}
         >
           {row?.state === "ready" ? "Hesabı değiştir" : "Giriş yap"}
         </Button>

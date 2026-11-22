@@ -14,6 +14,7 @@ import { describeError, useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { isHostUp, useHost, useJobList } from "../../state/studio.tsx";
 import { useRefreshOnJobList } from "../performance/performance-data.ts";
+import { failureText } from "../posts/failure.ts";
 
 export const commentKeys = {
   all: ["comments"] as const,
@@ -149,7 +150,10 @@ export function useReplySuggestion(comment: Pick<CommentThread, "id">) {
       );
       void queryClient.invalidateQueries({ queryKey: commentKeys.all });
     } else if (job.status === "failed" || job.status === "cancelled") {
-      setState({ kind: "failed", message: job.error ?? "Taslak yazılamadı." });
+      setState({
+        kind: "failed",
+        message: job.error ? failureText(job.error).text : "Taslak yazılamadı.",
+      });
     }
   }, [job, jobId, queryClient]);
   const start = useCallback(

@@ -370,6 +370,60 @@ describe("spend recording (U8)", () => {
     ).toBeCloseTo(0.25, 9);
     expect(aiCallCostUsd({ provider: "claude", model: "opus", inputTokens: 1e6 })).toBe(0);
   });
+
+  it("serializes flush() with syncSettings(), lazy-loads policy once, and reserves in-flight budget", async () => {
+    let serverSpentUsd = 0;
+    let releaseReport!: () => void;
+    let loadCalls = 0;
+    const policy = new AiPolicy();
+    const recorder = new AiUsageRecorder({
+      api: {
+        client: {
+          workerAi: {
+            reportUsage: async (input: { records: { costUsd?: number | null }[] }) => {
+              await new Promise<void>((r) => {
+                releaseReport = r;
+              });
+              for (const r of input.records) serverSpentUsd += r.costUsd ?? 0;
+              return { stored: input.records.length };
+            },
+          },
+        },
+      } as never,
+      logger: silentLogger,
+      policy,
+      flushDelayMs: 60_000,
+      loadSettings: async () => {
+        loadCalls++;
+        policy.apply(
+          settings({ budget: { monthlyUsd: 0.1, stopAtBudget: true, spentUsd: serverSpentUsd } }),
+          recorder.pendingCostUsd(),
+        );
+      },
+    });
+
+    // Lazy loads once before a paid reservation, and blocks parallel overshoot:
+    expect(policy.isLoaded()).toBe(false);
+    const rel1 = await recorder.reserveBudget(0.06);
+    expect(policy.isLoaded()).toBe(true);
+    expect(loadCalls).toBe(1);
+    await expect(recorder.reserveBudget(0.06)).rejects.toThrow(BudgetExceededError);
+    rel1();
+
+    // Record $0.30 spend and start flush; concurrent syncSettings waits for flush so spend is never double-counted
+    recorder.elevenLabs({ model: "eleven_multilingual_v2", characters: 1_000 }, { kind: "tts" });
+    const flushing = recorder.flush();
+    await new Promise((r) => setTimeout(r, 10));
+    const syncing = recorder.syncSettings(async () => {
+      policy.apply(
+        settings({ budget: { monthlyUsd: 5, stopAtBudget: true, spentUsd: serverSpentUsd } }),
+        recorder.pendingCostUsd(),
+      );
+    });
+    releaseReport();
+    await Promise.all([flushing, syncing]);
+    expect(policy.spentUsd()).toBeCloseTo(0.3, 6);
+  });
 });
 
 describe("Gemini 429 (U4)", () => {

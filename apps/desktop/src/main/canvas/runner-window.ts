@@ -37,12 +37,18 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
   private window: BrowserWindow | null = null;
   private ready: Promise<void> | null = null;
   private markReady: (() => void) | null = null;
+  private abortReady: ((why: string) => void) | null = null;
   private seq = 0;
   private readonly pending = new Map<number, Pending>();
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly off: (() => void)[] = [];
 
   constructor(private readonly o: RunnerWindowOptions) {
+    this.ensureListeners();
+  }
+
+  private ensureListeners(): void {
+    if (this.off.length > 0) return;
     const own = (event: IpcMainEvent) =>
       !!this.window && !this.window.isDestroyed() && event.sender === this.window.webContents;
     const onReady = (event: IpcMainEvent) => {
@@ -77,6 +83,7 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
 
   private open(): Promise<void> {
     if (this.window && !this.window.isDestroyed() && this.ready) return this.ready;
+    this.ensureListeners();
     const window = new BrowserWindow({
       show: false,
       width: 1080,
@@ -96,25 +103,40 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
     this.window = window;
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
-    const gone = (why: string) => {
+    let readyTimer: ReturnType<typeof setTimeout> | undefined;
+    let rejectReady: ((error: Error) => void) | null = null;
+    let markReady: (() => void) | null = null;
+    const clearReady = () => {
+      clearTimeout(readyTimer);
+      readyTimer = undefined;
+      if (this.markReady === markReady) this.markReady = null;
+      if (this.abortReady === gone) this.abortReady = null;
+      rejectReady = null;
+    };
+    const gone = (why: string, readyError?: Error) => {
       if (this.window !== window) return;
       this.log(why);
       this.window = null;
       this.ready = null;
+      const reject = rejectReady;
+      clearReady();
+      reject?.(readyError ?? new Error(`Tuval çalıştırıcısı kapandı (${why}).`));
       this.fail(new Error(`Tuval çalıştırıcısı kapandı (${why}).`));
       if (!window.isDestroyed()) window.destroy();
     };
+    this.abortReady = gone;
     window.webContents.on("render-process-gone", (_e, details) => gone(details.reason));
     window.on("closed", () => gone("closed"));
     this.ready = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error("Tuval çalıştırıcısı açılamadı (zaman aşımı)."));
-        gone("not ready");
+      rejectReady = reject;
+      readyTimer = setTimeout(() => {
+        gone("not ready", new Error("Tuval çalıştırıcısı açılamadı (zaman aşımı)."));
       }, this.o.readyTimeoutMs ?? 30_000);
-      this.markReady = () => {
-        clearTimeout(timer);
+      markReady = () => {
+        clearReady();
         resolve();
       };
+      this.markReady = markReady;
     });
     window.loadURL(this.o.url()).catch((e: unknown) => {
       gone(`load failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -161,6 +183,7 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
           if (!this.pending.has(id)) return;
           this.pending.delete(id);
           if (!window.isDestroyed()) window.webContents.send(CANVAS_RUNNER_IPC.cancel, id);
+          this.close();
           reject(new Error("Tuval işi zamanında bitmedi."));
         },
         this.o.jobTimeoutMs ?? 5 * 60_000,
@@ -192,10 +215,13 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
   close(): void {
     clearTimeout(this.idleTimer);
     for (const off of this.off.splice(0)) off();
+    this.abortReady?.("Uygulama kapanıyor.");
     this.fail(new Error("Uygulama kapanıyor."));
     const window = this.window;
     this.window = null;
     this.ready = null;
+    this.markReady = null;
+    this.abortReady = null;
     if (window && !window.isDestroyed()) window.destroy();
   }
 }

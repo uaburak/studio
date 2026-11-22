@@ -108,7 +108,11 @@ describe("publish details in requests (N13)", () => {
       { kind: "instagram.reel", accountExternalId: IG },
       url,
     );
-    expect(withCover).toMatchObject({ coverUrl: url("cover.jpg") });
+    expect(withCover).toMatchObject({
+      coverUrl: url("cover.jpg"),
+      coverMimeType: "image/jpeg",
+      coverBytes: 10,
+    });
     expect(withCover).not.toHaveProperty("thumbOffsetMs");
     expect(withCover.kind === "instagram.reel" && withCover.video.kind).toBe("video");
   });
@@ -196,5 +200,26 @@ describe("cloud orders with details (N13)", () => {
     const ready = await upload("d-3", cover);
     expect(ready.status).toBe(200);
     expect((ready.body as CloudOrder).status).toBe("scheduled");
+
+    // Non-JPEG or oversized Reels cover is rejected at order creation (F3.4 / F3.5).
+    const firstMedia = body.media[0];
+    expect(firstMedia).toBeDefined();
+    if (firstMedia) {
+      const pngCoverBody = {
+        ...body,
+        media: [
+          firstMedia,
+          {
+            id: "cover.png",
+            kind: "image" as const,
+            mimeType: "image/png" as const,
+            bytes: 120,
+            sha256: "e".repeat(64),
+            role: "cover" as const,
+          },
+        ],
+      };
+      expect((await api("PUT", "/v1/orders/d-3-png", pngCoverBody)).status).toBe(400);
+    }
   });
 });

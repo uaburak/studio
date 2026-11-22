@@ -100,9 +100,8 @@ final class ComposerSlideAnimator: NSObject, UIViewControllerAnimatedTransitioni
             shade.removeFromSuperview()
             if cancelled { to.removeFromSuperview() }
             let shown = cancelled ? fromField : toField
-            shown.alpha = 1
-            fromField.alpha = cancelled ? 1 : fromField.alpha
-            toField.alpha = cancelled ? 1 : toField.alpha
+            fromField.alpha = 1
+            toField.alpha = 1
             // The stand-in fades into the real field (which already sits where it was).
             if let window = shown.window {
                 standIn.frame = container.convert(standIn.frame, to: window)

@@ -55,6 +55,19 @@ export function AdvancedSection() {
   const [backupBusy, setBackupBusy] = useState(false);
   useEffect(() => setRepo(settings.repoPath), [settings.repoPath]);
   useEffect(() => setHostname(settings.remoteHostname), [settings.remoteHostname]);
+  useEffect(() => {
+    const offAccounts = bridge().accounts?.onChange(() => {
+      void queryClient.invalidateQueries({ queryKey: tunnelKey });
+      void queryClient.invalidateQueries({ queryKey: ["publishing-apps"] });
+    });
+    const offPackaging = bridge().packaging?.onChange?.(() => {
+      void queryClient.invalidateQueries({ queryKey: tunnelKey });
+    });
+    return () => {
+      offAccounts?.();
+      offPackaging?.();
+    };
+  }, [queryClient]);
 
   const enabled = settings.hostEnabled;
   const status = hostStatusText(host);

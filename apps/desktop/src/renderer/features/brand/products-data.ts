@@ -42,11 +42,13 @@ export function useProductActions(brandId: string) {
     create: async (input: BrandProductCreate) => {
       const product = await api.brandProducts.create(brandId, input);
       put(product);
+      void queryClient.invalidateQueries({ queryKey: ["mention-candidates"] });
       return product;
     },
     update: async (productId: string, input: BrandProductUpdate) => {
       const product = await api.brandProducts.update(brandId, productId, input);
       put(product);
+      void queryClient.invalidateQueries({ queryKey: ["mention-candidates"] });
       return product;
     },
     remove: async (productId: string) => {
@@ -54,6 +56,7 @@ export function useProductActions(brandId: string) {
       queryClient.setQueryData<BrandProduct[]>(key, (list) =>
         list?.filter((p) => p.id !== productId),
       );
+      void queryClient.invalidateQueries({ queryKey: ["mention-candidates"] });
     },
     uploadPhoto: (file: File) =>
       api.assets.upload({ file, brandId, kind: "image", source: "upload" }),

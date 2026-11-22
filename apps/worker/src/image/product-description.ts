@@ -6,7 +6,7 @@
  * cap / closure, transparency and fill level. The description is cached per photo (asset id +
  * content hash), so a photo is read once.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BrandProduct } from "@studio/contract";
@@ -91,7 +91,7 @@ export async function readCachedDescription(
 async function writeCachedDescription(stateDir: string, d: ReferenceDescription): Promise<void> {
   const file = cacheFile(stateDir, d.assetId, d.hash);
   await mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
+  const tmp = `${file}.${randomUUID()}.tmp`;
   await writeFile(tmp, JSON.stringify(d), "utf8");
   await rename(tmp, file);
 }
@@ -163,7 +163,7 @@ function hexOf(v: unknown): string {
   return `#${h}`;
 }
 
-/** OCR lines in reading order (top to bottom, then left to right). */
+/** OCR lines in reading order (top to bottom by row buckets, then left to right). */
 export function ocrReadingOrder(
   lines: readonly {
     text: string;
@@ -171,14 +171,25 @@ export function ocrReadingOrder(
     box: { x: number; y: number; height: number };
   }[],
 ): string[] {
-  return [...lines]
+  const byY = [...lines]
     .filter((l) => l.confidence >= MIN_OCR_CONFIDENCE && l.text.trim())
-    .sort((a, b) => {
-      const rowGap = Math.min(a.box.height, b.box.height) / 2;
-      return Math.abs(a.box.y - b.box.y) > rowGap ? a.box.y - b.box.y : a.box.x - b.box.x;
-    })
-    .map((l) => l.text.trim());
+    .sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
+  const rows: { anchorY: number; anchorHeight: number; items: typeof byY }[] = [];
+  for (const item of byY) {
+    const last = rows.at(-1);
+    const tolerance = last ? Math.min(last.anchorHeight, item.box.height) / 2 : 0;
+    if (last && Math.abs(item.box.y - last.anchorY) <= tolerance) {
+      last.items.push(item);
+    } else {
+      rows.push({ anchorY: item.box.y, anchorHeight: item.box.height, items: [item] });
+    }
+  }
+  return rows.flatMap((r) =>
+    r.items.sort((a, b) => a.box.x - b.box.x || a.box.y - b.box.y).map((l) => l.text.trim()),
+  );
 }
+
+const inFlight = new Map<string, Promise<ReferenceDescription>>();
 
 /**
  * OCR lines are exact; the model's lines that OCR did not read are added after them (a
@@ -207,7 +218,7 @@ export function mergeLabelLines(
   return { lines: lines.slice(0, 80), source };
 }
 
-/** Read one reference photo (cached by asset id + content hash). */
+/** Read one reference photo (cached by asset id + content hash, deduplicated in flight by sha256). */
 export async function describeReference(
   deps: DescribeDeps,
   input: { assetId: string; bytes: Uint8Array; productName?: string },
@@ -216,7 +227,54 @@ export async function describeReference(
   const hash = photoHash(input.bytes);
   const cached = await readCachedDescription(deps.stateDir, input.assetId, hash);
   if (cached) return cached;
+
+  const flightKey = `${path.resolve(deps.stateDir)}:${hash}`;
+  let pending = inFlight.get(flightKey);
+  if (!pending) {
+    pending = runDescribeReference(deps, input, hash).finally(() => {
+      if (inFlight.get(flightKey) === pending) inFlight.delete(flightKey);
+    });
+    pending.catch(() => undefined);
+    inFlight.set(flightKey, pending);
+  }
+
   const signal = options.signal;
+  let result: ReferenceDescription;
+  if (!signal) {
+    result = await pending;
+  } else {
+    let onAbort: (() => void) | undefined;
+    try {
+      result = await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => {
+          onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
+  }
+  if (result.assetId !== input.assetId) {
+    const aliased = { ...result, assetId: input.assetId };
+    if (aliased.model) {
+      await writeCachedDescription(deps.stateDir, aliased).catch(() => undefined);
+    }
+    return aliased;
+  }
+  return result;
+}
+
+async function runDescribeReference(
+  deps: DescribeDeps,
+  input: { assetId: string; bytes: Uint8Array; productName?: string },
+  hash: string,
+): Promise<ReferenceDescription> {
   const notes: string[] = [];
 
   let ocrLines: string[] = [];
@@ -225,11 +283,10 @@ export async function describeReference(
     const dir = await visionWorkDir(deps.stateDir);
     try {
       const file = await writeUpright(dir, "reference-describe.png", input.bytes);
-      const ocr = await deps.vision.ocr(file, signal ? { signal } : {});
+      const ocr = await deps.vision.ocr(file, {});
       ocrLines = ocrReadingOrder(ocr.lines);
       ocrRan = true;
     } catch (error) {
-      if (signal?.aborted) throw error;
       notes.push(`Etiket OCR ile okunamadı (${(error as Error).message}).`);
     } finally {
       await removeDir(dir);
@@ -253,12 +310,11 @@ export async function describeReference(
           await modelPicture(input.bytes),
         ],
         schema: DESCRIBE_SCHEMA,
-        signal: signal ?? new AbortController().signal,
+        signal: new AbortController().signal,
       });
       out = (res.output ?? {}) as Record<string, unknown>;
       model = res.model;
     } catch (error) {
-      if (signal?.aborted) throw error;
       notes.push(`Ürün fotoğrafı yapay zekâyla okunamadı (${(error as Error).message}).`);
     }
   } else {

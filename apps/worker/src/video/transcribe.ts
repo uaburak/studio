@@ -288,60 +288,73 @@ export function createDefaultClipTranscriber(options: DefaultTranscriberOptions)
     }
 
     if (options.geminiApiKey?.trim()) {
-      const bytes = new Uint8Array(await readFile(input.path));
-      const res = await callGeminiJson({
-        onUsage: options.onGeminiUsage,
-        apiKey: options.geminiApiKey,
-        modelId: options.geminiModelId ?? DEFAULT_GEMINI_MODELS["gemini-flash"],
-        system:
-          "You are a precise Turkish audio/video transcriber. Transcribe spoken speech verbatim into short timestamped segments in milliseconds.",
-        content: [
-          {
-            type: "text",
-            text: `Transcribe this clip (expected language: ${lang}). Return JSON: { "language": "${lang}", "text": "...", "segments": [{ "text": "...", "startMs": 0, "endMs": 1800 }] }. If silent, return empty text and segments: [].`,
-          },
-          { type: "inline", mimeType: input.mimeType || "video/mp4", data: bytes },
-        ],
-        schema: {
-          type: "object",
-          required: ["language", "text", "segments"],
-          properties: {
-            language: { type: "string" },
-            text: { type: "string" },
-            segments: {
-              type: "array",
-              items: {
-                type: "object",
-                required: ["text", "startMs", "endMs"],
-                properties: {
-                  text: { type: "string" },
-                  startMs: { type: "number" },
-                  endMs: { type: "number" },
+      const workDir = await mkdtemp(path.join(tmpdir(), "studio-gemini-audio-"));
+      try {
+        const wav = path.join(workDir, "speech.wav");
+        await extractSpeechWav({
+          ffmpeg: options.ffmpeg,
+          inPath: input.path,
+          outPath: wav,
+          ...(input.startMs ? { startMs: input.startMs } : {}),
+          ...(input.durationMs ? { durationMs: input.durationMs } : {}),
+          ...(input.signal ? { signal: input.signal } : {}),
+        });
+        const bytes = new Uint8Array(await readFile(wav));
+        const res = await callGeminiJson({
+          onUsage: options.onGeminiUsage,
+          apiKey: options.geminiApiKey,
+          modelId: options.geminiModelId ?? DEFAULT_GEMINI_MODELS["gemini-flash"],
+          system:
+            "You are a precise Turkish audio/video transcriber. Transcribe spoken speech verbatim into short timestamped segments in milliseconds.",
+          content: [
+            {
+              type: "text",
+              text: `Transcribe this clip (expected language: ${lang}). Return JSON: { "language": "${lang}", "text": "...", "segments": [{ "text": "...", "startMs": 0, "endMs": 1800 }] }. If silent, return empty text and segments: [].`,
+            },
+            { type: "inline", mimeType: "audio/wav", data: bytes },
+          ],
+          schema: {
+            type: "object",
+            required: ["language", "text", "segments"],
+            properties: {
+              language: { type: "string" },
+              text: { type: "string" },
+              segments: {
+                type: "array",
+                items: {
+                  type: "object",
+                  required: ["text", "startMs", "endMs"],
+                  properties: {
+                    text: { type: "string" },
+                    startMs: { type: "number" },
+                    endMs: { type: "number" },
+                  },
                 },
               },
             },
           },
-        },
-        ...(input.signal ? { signal: input.signal } : {}),
-        ...(options.fetch ? { fetch: options.fetch } : {}),
-      });
-      const parsed = GeminiTranscriptSchema.parse(res.output);
-      const start = input.startMs ?? 0;
-      const end = start + (input.durationMs ?? Number.POSITIVE_INFINITY);
-      const segments = parsed.segments
-        .filter((s) => s.endMs > start && s.startMs < end)
-        .map((s) => ({
-          text: s.text,
-          startMs: Math.max(0, s.startMs - start),
-          endMs: Math.max(0, s.endMs - start),
-        }));
-      return {
-        language: parsed.language || lang,
-        text: parsed.text,
-        segments,
-        words: segmentsToWords(segments),
-        provider: "gemini",
-      };
+          ...(input.signal ? { signal: input.signal } : {}),
+          ...(options.fetch ? { fetch: options.fetch } : {}),
+        });
+        const parsed = GeminiTranscriptSchema.parse(res.output);
+        const maxEnd = input.durationMs ?? Number.POSITIVE_INFINITY;
+        const segments = parsed.segments
+          .filter((s) => s.endMs > 0 && s.startMs < maxEnd)
+          .map((s) => {
+            const startMs = Math.max(0, Math.round(s.startMs));
+            const endMs = Math.max(startMs + 40, Math.min(maxEnd, Math.round(s.endMs)));
+            return { text: s.text, startMs, endMs };
+          });
+        return {
+          language: parsed.language || lang,
+          text: parsed.text,
+          segments,
+          words: segmentsToWords(segments),
+          provider: "gemini",
+        };
+      } finally {
+        await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+      }
     }
 
     return {

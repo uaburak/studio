@@ -4,7 +4,7 @@ import UIKit
 /// What a message cell needs from the screen.
 @MainActor
 struct ChatCellContext {
-    unowned let model: IOSConversationModel
+    let model: IOSConversationModel
     var onMention: (EntityID) -> Void
     var onAttachment: (AttachmentPart, UIView) -> Void
     var onOpenPost: (ContentRefPart) -> Void

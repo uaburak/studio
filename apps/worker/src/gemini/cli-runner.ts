@@ -69,10 +69,13 @@ export async function runGeminiCliTurn(
     },
   });
 
+  const streamState = { sawJsonStream: false, emitted: "" };
   try {
-    return await executeCli(options, env, "stream-json");
+    return await executeCli(options, env, "stream-json", streamState);
   } catch (error) {
     if (
+      !streamState.sawJsonStream &&
+      streamState.emitted === "" &&
       error instanceof GeminiError &&
       error.code === "api" &&
       /output-format|stream-json|unknown (?:option|argument)/i.test(error.message)
@@ -87,6 +90,7 @@ function executeCli(
   options: GeminiCliTurnOptions,
   env: Record<string, string>,
   format: "stream-json" | "text",
+  streamState?: { sawJsonStream: boolean; emitted: string },
 ): Promise<GeminiCliTurnResult> {
   const spawn = options.spawn ?? nodeSpawn;
   const bin = options.bin ?? "gemini";
@@ -153,6 +157,16 @@ function executeCli(
       finish(() => reject(options.signal?.reason ?? new Error("aborted")));
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
+
+    const recordEmitted = (delta: string) => {
+      if (!delta) return;
+      emitted += delta;
+      if (streamState) streamState.emitted = emitted;
+    };
 
     const handleLine = (line: string) => {
       if (format !== "stream-json") return;
@@ -163,6 +177,7 @@ function executeCli(
         return;
       }
       sawJsonStream = true;
+      if (streamState) streamState.sawJsonStream = true;
       const type = ev.type;
       if (type === "init" && typeof ev.model === "string") {
         initModel = ev.model;
@@ -174,12 +189,12 @@ function executeCli(
         typeof ev.content === "string"
       ) {
         if (ev.delta === true || emitted === "") {
-          emitted += ev.content;
+          recordEmitted(ev.content);
           options.onTextDelta?.(ev.content);
         } else if (ev.content.startsWith(emitted)) {
           const rest = ev.content.slice(emitted.length);
           if (rest) {
-            emitted += rest;
+            recordEmitted(rest);
             options.onTextDelta?.(rest);
           }
         }
@@ -284,6 +299,6 @@ function executeCli(
     });
 
     child.stdin?.on("error", () => undefined);
-    child.stdin?.end(`${options.system}\n\n${options.prompt}\n`);
+    child.stdin?.end(`${options.prompt}\n`);
   });
 }

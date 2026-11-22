@@ -99,10 +99,19 @@ final class IOSDictation {
     private(set) var transcript = ""
     /// Called with the whole transcript so far, on every partial result.
     @ObservationIgnored var onTranscript: ((String) -> Void)?
-    @ObservationIgnored private var engine: AVAudioEngine?
-    @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
+    @ObservationIgnored nonisolated(unsafe) private var engine: AVAudioEngine?
+    @ObservationIgnored nonisolated(unsafe) private var request: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var recognizer: SFSpeechRecognizer?
-    @ObservationIgnored private var task: SFSpeechRecognitionTask?
+    @ObservationIgnored nonisolated(unsafe) private var task: SFSpeechRecognitionTask?
+
+    deinit {
+        if let engine {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+        }
+        request?.endAudio()
+        task?.cancel()
+    }
 
     static let locale = Locale(identifier: "tr-TR")
 

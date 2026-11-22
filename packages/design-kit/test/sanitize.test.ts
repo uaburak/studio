@@ -372,6 +372,19 @@ describe("preview document", () => {
     expect(
       rewriteVirtualUrls(html, { brand: "https://a.example/", media: "https://b.example/" }),
     ).not.toBe(html);
+    const svgHtml = doc(
+      '<svg width="1080" height="1350"><image href="/media/p.jpg" width="100" height="100"/><image xlink:href="/brand/logos/mark.svg" width="50" height="50"/></svg>',
+    );
+    const svgPreview = buildPreviewDocument(svgHtml, {
+      assets: {
+        brand: "https://studio.example/api/brands/b1/files/",
+        media: "https://media.example/m/",
+      },
+    });
+    expect(svgPreview.srcdoc).toContain('href="https://media.example/m/p.jpg"');
+    expect(svgPreview.srcdoc).toContain(
+      'xlink:href="https://studio.example/api/brands/b1/files/logos/mark.svg"',
+    );
   });
 
   it("the policy forbids scripts, frames, forms, connections and foreign assets", () => {

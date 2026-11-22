@@ -44,7 +44,8 @@ export function skillScore(skill: Pick<BrandSkill, "name" | "description">, task
   const lower = task.toLocaleLowerCase("tr-TR");
   let score = 0;
   const name = skill.name.toLowerCase();
-  if (new RegExp(`(^|[^a-z0-9-])/?${name.replace(/-/g, "\\-")}($|[^a-z0-9-])`).test(lower)) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
+  if (new RegExp(`(^|[^a-z0-9-])/?${escaped}($|[^a-z0-9-])`).test(lower)) {
     score += 100;
   }
   const taskWords = words(task);

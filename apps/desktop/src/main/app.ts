@@ -26,7 +26,9 @@ import {
   type NoticeInput,
   type SettingsPatch,
 } from "../shared/ipc.ts";
+import { SYSTEM_IPC } from "../shared/system-ipc.ts";
 import { validateTunnelToken } from "./accounts/ipc.ts";
+import type { AccountsService } from "./accounts/service.ts";
 import { createSecretStore, safeStorageCipher, setupAccounts } from "./accounts/setup.ts";
 import { ActivityNotices, getOwnerJson, nodeActivitySocket } from "./activity-notices.ts";
 import { BackupService } from "./backup-service.ts";
@@ -47,7 +49,7 @@ import {
   writeOwnerSecret,
 } from "./host/secrets.ts";
 import { EDITABLE_WORKER_ENV } from "./host/worker-env.ts";
-import { HostSettingsBridge } from "./host-settings-bridge.ts";
+import { HostSettingsBridge, settingsChangeRestart } from "./host-settings-bridge.ts";
 import { installMainLog, MainLog } from "./main-log.ts";
 import { buildMenu } from "./menu.ts";
 import { NoticeLog, Notifier } from "./notifications.ts";
@@ -321,10 +323,26 @@ export function startApp(): void {
     }
   }
 
+  let systemServices: SystemServices | null = null;
+  let hostSettingsBridge: HostSettingsBridge | null = null;
+  let accountsRef: AccountsService | null = null;
+  let canvasRunner: CanvasRunnerWindow | null = null;
+  let canvasExecutor: CanvasExecutor | null = null;
+  let quitting = false;
+  let suppressSettingsHostRestart = false;
+
   const backups = new BackupService({
     stateDir,
     version: app.getVersion(),
-    withStoppedHost: (message, task) => host.withStopped(message, task),
+    cipher: safeStorageCipher,
+    withStoppedHost: async (message, task) => {
+      canvasExecutor?.stop();
+      try {
+        return await host.withStopped(message, task);
+      } finally {
+        if (!quitting) canvasExecutor?.start();
+      }
+    },
     readSecrets: () => {
       const sealed = loadOrCreateHostSecrets(stateDir, safeStorageCipher);
       return {
@@ -343,6 +361,16 @@ export function startApp(): void {
       writeOwnerSecret(stateDir, restored.ownerSecret);
       writeInstanceId(stateDir, restored.instanceId);
       ownerSecret = restored.ownerSecret;
+    },
+    onAfterRestore: () => {
+      suppressSettingsHostRestart = true;
+      try {
+        settings.reload();
+      } finally {
+        suppressSettingsHostRestart = false;
+      }
+      accountsRef?.reload();
+      send(SYSTEM_IPC.changed, undefined);
     },
     chooseDestination: async (defaultName) => {
       const options = {
@@ -369,9 +397,6 @@ export function startApp(): void {
       return result.canceled ? null : (result.filePaths[0] ?? null);
     },
   });
-
-  let systemServices: SystemServices | null = null;
-  let hostSettingsBridge: HostSettingsBridge | null = null;
 
   function registerIpc(): void {
     ipcMain.handle(IPC.hostGet, () => host.snapshot());
@@ -437,9 +462,13 @@ export function startApp(): void {
       ownerSecret: currentOwnerSecret,
       userName: () => macUser,
       // A new or removed tunnel token restarts only the tunnel, not the jobs (A9).
-      onTunnelTokenChange: () => void host.restartTunnel(),
+      onTunnelTokenChange: () => {
+        send(SYSTEM_IPC.changed, undefined);
+        void host.restartTunnel();
+      },
       send,
     });
+    accountsRef = accounts;
     // Health, tools, worker keys, login item, keeping the Mac awake (P1, P2, P9).
     systemServices = setupSystemServices({
       ipcMain,
@@ -455,18 +484,41 @@ export function startApp(): void {
     const keepAwake = systemServices.keepAwake;
     hostSettingsBridge = new HostSettingsBridge({
       ports: {
-        settings: { get: () => settings.get(), update: (patch) => settings.update(patch) },
+        settings: {
+          get: () => settings.get(),
+          update: (patch) => {
+            suppressSettingsHostRestart = true;
+            try {
+              settings.update(patch);
+            } finally {
+              suppressSettingsHostRestart = false;
+            }
+          },
+        },
         host: {
           snapshot: () => host.snapshot(),
           macName: () => host.routes()?.macName ?? hostname(),
           tunnel: () => host.tunnelState(),
         },
-        loginItem: { get: () => loginItemState(), set: (on) => setLoginItem(on) },
+        loginItem: {
+          get: () => loginItemState(),
+          set: (on) => {
+            const state = setLoginItem(on);
+            send(SYSTEM_IPC.changed, undefined);
+            return state;
+          },
+        },
         keepAwake: () => ({ active: keepAwake.active, reason: keepAwake.reason }),
         workerEnv: {
           summary: () => created.workerEnv.summary(),
-          set: (name, value) => created.workerEnv.set(name, value),
-          remove: (name) => created.workerEnv.remove(name),
+          set: (name, value) => {
+            created.workerEnv.set(name, value);
+            send(SYSTEM_IPC.changed, undefined);
+          },
+          remove: (name) => {
+            created.workerEnv.remove(name);
+            send(SYSTEM_IPC.changed, undefined);
+          },
           editable: EDITABLE_WORKER_ENV,
         },
         accounts: {
@@ -474,12 +526,18 @@ export function startApp(): void {
           saveMetaApp: (input) => accounts.saveMetaApp(input),
           saveLinkedInApp: (input) => accounts.saveLinkedInApp(input),
           forgetMetaSecret: () => accounts.forgetMetaSecret(),
-          forgetLinkedInSecret: () => secrets.delete("linkedin-client-secret"),
+          forgetLinkedInSecret: () => accounts.forgetLinkedInSecret(),
         },
         tunnelToken: {
           has: () => secrets.has("cloudflare-tunnel-token"),
-          save: (value) => secrets.save("cloudflare-tunnel-token", validateTunnelToken(value)),
-          remove: () => secrets.delete("cloudflare-tunnel-token"),
+          save: async (value) => {
+            await secrets.save("cloudflare-tunnel-token", validateTunnelToken(value));
+            send(SYSTEM_IPC.changed, undefined);
+          },
+          remove: async () => {
+            await secrets.delete("cloudflare-tunnel-token");
+            send(SYSTEM_IPC.changed, undefined);
+          },
         },
         appVersion: app.getVersion(),
         mode: created.mode,
@@ -489,7 +547,7 @@ export function startApp(): void {
       },
       target: () => {
         const snapshot = host.snapshot();
-        const up = snapshot.status.kind === "running" || snapshot.status.kind === "attached";
+        const up = snapshot.status.kind === "running";
         return up && snapshot.apiPort !== null
           ? { port: snapshot.apiPort, ownerSecret: currentOwnerSecret() }
           : null;
@@ -499,22 +557,33 @@ export function startApp(): void {
       log: (message) => mainLog.write("warn", message),
     });
     hostSettingsBridge.start();
-    let tunnelHostname = settings.get().remoteHostname;
+    let prevLanEnabled = settings.get().lanEnabled;
+    let prevRemoteControlEnabled = settings.get().remoteControlEnabled;
+    let prevRemoteHostname = settings.get().remoteHostname;
     settings.onChange((value) => {
       applyAppearance(value.appearance);
       send(IPC.settingsChanged, value);
-      if (value.remoteHostname !== tunnelHostname) {
-        tunnelHostname = value.remoteHostname;
-        void host.restartTunnel();
-      }
+      const prev = {
+        lanEnabled: prevLanEnabled,
+        remoteControlEnabled: prevRemoteControlEnabled,
+        remoteHostname: prevRemoteHostname,
+      };
+      prevLanEnabled = value.lanEnabled;
+      prevRemoteControlEnabled = value.remoteControlEnabled;
+      prevRemoteHostname = value.remoteHostname;
+      if (suppressSettingsHostRestart) return;
+      const action = settingsChangeRestart(
+        prev,
+        value,
+        host.snapshot().services.gateway?.kind === "running",
+      );
+      if (action === "host") void host.restart();
+      else if (action === "tunnel") void host.restartTunnel();
     });
   }
 
   // The canvas runner (S1): the chat agent's canvas jobs run in a hidden page with Wecra's engine,
   // also while no window has the post open (canvas/executor.ts, canvas/runner-window.ts).
-  let canvasRunner: CanvasRunnerWindow | null = null;
-  let canvasExecutor: CanvasExecutor | null = null;
-
   function startCanvasRunner(): void {
     const log = (message: string) => console.warn(message);
     canvasRunner = new CanvasRunnerWindow({
@@ -552,8 +621,6 @@ export function startApp(): void {
     canvasRunner = null;
   }
 
-  let quitting = false;
-
   async function shutdown(): Promise<void> {
     if (quitting) return;
     quitting = true;
@@ -562,12 +629,12 @@ export function startApp(): void {
     stopCanvasRunner();
     activity.stop();
     try {
-      // All services at once, one deadline (A11: it was 8 s per service, one after another).
-      // SIGKILL after 5 s; the app goes at 7 s whatever is left (a child that cannot be reaped).
+      // Two-stage shutdown: tunnel + worker (releasing active jobs) first, then gateway + API.
+      // SIGKILL after 5 s per stage; the app exits at 12 s whatever is left.
       if (host.ownsChildren) {
         await Promise.race([
           host.stop({ graceMs: 5_000, message: "Kapatılıyor…" }),
-          new Promise((resolve) => setTimeout(resolve, 7_000)),
+          new Promise((resolve) => setTimeout(resolve, 12_000)),
         ]);
       } else {
         host.releaseHostFile();

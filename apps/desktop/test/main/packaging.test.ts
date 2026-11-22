@@ -32,6 +32,7 @@ import {
   chromiumRevision,
   detectTools,
   findChromium,
+  findWhisperModel,
   IN_APP,
   toolDirs,
 } from "../../src/main/host/tools.ts";
@@ -325,6 +326,49 @@ describe("worker keys from the app's secure settings", () => {
     expect(store.env()).toEqual({ GEMINI_API_KEY: "plain-key" });
     expect(store.summary().sealed).toBe(false);
   });
+
+  it("tracks explicitly removed keys and emits empty overrides in toEnv() so dev .env cannot resurrect them (F5.11)", () => {
+    const dir = tmp("studio-wenv-");
+    const envFile = join(tmp("studio-repo-"), ".env");
+    writeFileSync(envFile, "GEMINI_API_KEY=from-dotenv\nELEVENLABS_API_KEY=el-1\n");
+    const store = new WorkerEnvStore(dir, cipher);
+    store.syncFromDotEnv(envFile);
+    expect(store.toEnv()).toEqual({
+      GEMINI_API_KEY: "from-dotenv",
+      ELEVENLABS_API_KEY: "el-1",
+    });
+
+    // Deleting in Settings records `removed` and overrides Node's `--env-file-if-exists` with "".
+    store.remove("GEMINI_API_KEY");
+    store.set("ELEVENLABS_API_KEY", "   ");
+    expect(store.summary().entries).toEqual([]);
+    expect(store.env()).toEqual({});
+    expect(store.toEnv()).toEqual({
+      GEMINI_API_KEY: "",
+      ELEVENLABS_API_KEY: "",
+    });
+
+    // Even when `.env` changes later, removed keys stay removed until set again in Settings.
+    writeFileSync(
+      envFile,
+      "GEMINI_API_KEY=from-dotenv-2\nELEVENLABS_API_KEY=el-2\nSTUDIO_LOG_LEVEL=info\n",
+    );
+    utimesSync(envFile, new Date(), new Date(Date.now() + 5_000));
+    expect(store.syncFromDotEnv(envFile)).toEqual(["STUDIO_LOG_LEVEL"]);
+    expect(store.toEnv()).toEqual({
+      GEMINI_API_KEY: "",
+      ELEVENLABS_API_KEY: "",
+      STUDIO_LOG_LEVEL: "info",
+    });
+
+    // Re-setting in Settings clears the tombstone.
+    store.set("GEMINI_API_KEY", "user-new-key");
+    expect(store.toEnv()).toEqual({
+      GEMINI_API_KEY: "user-new-key",
+      ELEVENLABS_API_KEY: "",
+      STUDIO_LOG_LEVEL: "info",
+    });
+  });
 });
 
 describe("tools Studio does not carry", () => {
@@ -385,6 +429,34 @@ describe("tools Studio does not carry", () => {
       install: null,
     });
   });
+
+  it("finds whisper.cpp ggml models in Studio's state folder and ~/.cache/whisper (F5.10)", () => {
+    const home = tmp("studio-whome-");
+    const state = tmp("studio-wstate-");
+    expect(findWhisperModel(home, state)).toBeNull();
+
+    const cacheDir = join(home, ".cache", "whisper");
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(join(cacheDir, "ggml-base.bin"), "");
+    expect(findWhisperModel(home, state)).toBe(join(cacheDir, "ggml-base.bin"));
+
+    const studioModels = join(state, "tools", "whisper", "models-v1", "models");
+    mkdirSync(studioModels, { recursive: true });
+    writeFileSync(join(studioModels, "ggml-small.bin"), "");
+    // Studio's own managed whisper models take precedence.
+    expect(findWhisperModel(home, state)).toBe(join(studioModels, "ggml-small.bin"));
+
+    const detected = detectTools(
+      "/usr/bin",
+      (tool) => (tool === "whisper-cli" ? "/opt/homebrew/bin/whisper-cli" : null),
+      home,
+      state,
+    );
+    expect(detected.find((t) => t.id === "whisper")).toMatchObject({
+      state: "ok",
+      detail: "Klipteki konuşma yazıya dökülebilir.",
+    });
+  });
 });
 
 describe("keeping the Mac awake (P2)", () => {
@@ -439,5 +511,41 @@ describe("keeping the Mac awake (P2)", () => {
     const down = keeper(null);
     await down.k.check();
     expect(down.start).not.toHaveBeenCalled();
+  });
+});
+
+describe("build-host MCP bundle (F5.12)", () => {
+  it("bundles apps/mcp/src/main.ts standalone (ESM, node24) with openapi.json beside it", async () => {
+    const { build } = await import("esbuild");
+    const repo = findRepo(import.meta.dirname);
+    expect(repo).not.toBeNull();
+    const mcpDir = join(repo ?? "", "apps", "mcp");
+    const dest = tmp("studio-mcp-bundle-");
+    const result = await build({
+      entryPoints: [join(mcpDir, "src", "main.ts")],
+      outfile: join(dest, "main.js"),
+      bundle: true,
+      metafile: true,
+      platform: "node",
+      format: "esm",
+      target: "node24",
+      sourcemap: "linked",
+      legalComments: "none",
+      logLevel: "warning",
+      banner: {
+        js: 'import { createRequire as __studioCreateRequire } from "node:module"; const require = __studioCreateRequire(import.meta.url);',
+      },
+      absWorkingDir: mcpDir,
+    });
+    const outMeta = Object.values(result.metafile.outputs).find(
+      (o) => !o.entryPoint?.endsWith(".map") && o.entryPoint,
+    );
+    const externals = (outMeta?.imports ?? []).map((i) => i.path);
+    // Standalone: neither `@studio/contract` nor `@modelcontextprotocol/sdk` remains external.
+    expect(externals.some((p) => p.startsWith("@studio/"))).toBe(false);
+    expect(externals.some((p) => p.startsWith("@modelcontextprotocol/"))).toBe(false);
+    const script = readFileSync(join(repo ?? "", "apps/desktop/scripts/build-host.mjs"), "utf8");
+    expect(script).toContain("buildMcp()");
+    expect(script).toContain('"openapi.json"');
   });
 });

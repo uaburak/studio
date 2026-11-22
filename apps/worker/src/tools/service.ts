@@ -13,10 +13,10 @@ import {
   ToolUninstallPayload,
 } from "@studio/contract";
 import {
+  ensureCodeRuntime,
   findMacPython,
   readyRuntime,
   runtimeRoot,
-  setupRuntime,
 } from "../generate/code/runtime.ts";
 import { defineHandler, type JobHandlerDefinition } from "../registry.ts";
 import { resolveWhisperBin, resolveWhisperModel } from "../video/transcribe.ts";
@@ -25,15 +25,38 @@ import { type ChromiumHooks, ToolManager, type ToolManagerOptions } from "./mana
 import { workerToolsDir } from "./paths.ts";
 
 /** How this process runs Node (the packaged app: Electron in Node mode with its shim). */
-export function ownNodeRuntime(): {
+export function ownNodeRuntime(
+  proc: Pick<NodeJS.Process, "execPath" | "execArgv" | "env"> = process,
+): {
   executable: string;
+  shim?: string;
   args: string[];
   env: Record<string, string>;
 } {
+  const executable = proc.env.STUDIO_NODE_EXECUTABLE?.trim() || proc.execPath;
+  let shim = proc.env.STUDIO_NODE_SHIM?.trim() || undefined;
+  if (!shim) {
+    for (let i = 0; i < proc.execArgv.length; i++) {
+      const a = proc.execArgv[i] ?? "";
+      if ((a.startsWith("--require=") || a.startsWith("-r=")) && a.includes("node-shim")) {
+        shim = a.slice(a.indexOf("=") + 1);
+        break;
+      }
+      if ((a === "--require" || a === "-r") && proc.execArgv[i + 1]?.includes("node-shim")) {
+        shim = proc.execArgv[i + 1];
+        break;
+      }
+    }
+  }
   return {
-    executable: process.execPath,
-    args: process.execArgv.filter((a) => a.startsWith("--require=") && a.includes("node-shim")),
-    env: process.env.ELECTRON_RUN_AS_NODE ? { ELECTRON_RUN_AS_NODE: "1" } : {},
+    executable,
+    ...(shim ? { shim } : {}),
+    args: shim ? ["--require", shim] : [],
+    env: {
+      STUDIO_NODE_EXECUTABLE: executable,
+      ...(shim ? { STUDIO_NODE_SHIM: shim } : {}),
+      ...(proc.env.ELECTRON_RUN_AS_NODE ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+    },
   };
 }
 
@@ -147,7 +170,7 @@ export class ToolService {
     this.manager = new ToolManager({
       toolsDir,
       env,
-      node: ownNodeRuntime(),
+      node: ownNodeRuntime({ execPath: process.execPath, execArgv: process.execArgv, env }),
       chromium: chromiumHooks(toolsDir, env),
       python: {
         async systemPython() {
@@ -156,10 +179,12 @@ export class ToolService {
         },
         ready: async () => (await readyRuntime(o.stateDir)) !== null,
         async setup(python, signal, log) {
-          await setupRuntime(o.stateDir, { python, signal, log });
+          await ensureCodeRuntime(o.stateDir, { python, signal, log });
         },
         async remove() {
-          await rm(runtimeRoot(o.stateDir), { recursive: true, force: true });
+          const root = runtimeRoot(o.stateDir);
+          await rm(path.join(root, "venv"), { recursive: true, force: true });
+          await rm(path.join(root, "runtime.json"), { force: true });
         },
       },
       whisper: {

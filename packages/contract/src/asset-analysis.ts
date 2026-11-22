@@ -118,6 +118,8 @@ export const AssetAnalysisPendingQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   /** Also the `partial` ones (a worker that has the Vision helper redoes them). */
   includePartial: z.enum(["true", "false"]).optional(),
+  /** Page cursor (`createdAt|id` or asset id) to scan past newer partial/failed items. */
+  cursor: z.string().min(1).max(200).optional(),
 });
 export type AssetAnalysisPendingQuery = z.input<typeof AssetAnalysisPendingQuery>;
 

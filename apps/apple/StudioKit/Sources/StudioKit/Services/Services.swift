@@ -521,7 +521,7 @@ public struct RemoteConversationService: ConversationService {
 
     public func acceptAndGenerateResult(_ plan: Plan, model: AgentModel?, effort: AgentEffort?) async throws -> PlanGenerateResult {
         let accepted = try await client.acceptPlan(plan.id, PlanAccept(revision: plan.revision))
-        return try await client.generatePlan(accepted.id, PlanGenerate(model: model, effort: effort))
+        return try await client.generatePlan(accepted.id, PlanGenerate(model: model?.sendable, effort: effort?.sendable))
     }
 
     public func acceptPlan(_ plan: Plan) async throws -> Plan {

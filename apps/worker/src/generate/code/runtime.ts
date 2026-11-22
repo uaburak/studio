@@ -14,7 +14,7 @@
  * the same from a terminal (the one-time setup path when the automatic one fails).
  */
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -252,7 +252,8 @@ export async function setupRuntime(
   const root = runtimeRoot(stateDir);
   await mkdir(root, { recursive: true });
   const venv = path.join(root, "venv");
-  const building = path.join(root, `venv-building-${process.pid}`);
+  const buildId = `${process.pid}-${randomUUID()}`;
+  const building = path.join(root, `venv-building-${buildId}`);
   await rm(building, { recursive: true, force: true });
   const env = { PATH: "/usr/bin:/bin", HOME: root, LANG: "en_US.UTF-8", PIP_NO_INPUT: "1" };
   const step = async (label: string, file: string, args: string[], timeoutMs: number) => {
@@ -270,33 +271,58 @@ export async function setupRuntime(
     return res;
   };
   log(`Python ${base.version} (${base.python})`);
-  await step("venv", base.python, ["-m", "venv", building], 120_000);
-  const py = path.join(building, "bin", "python");
-  await step("pip", py, ["-m", "pip", "install", "--quiet", "--upgrade", "pip"], 300_000);
-  await step(
-    "paketler",
-    py,
-    [
-      "-m",
-      "pip",
-      "install",
-      "--quiet",
-      "--only-binary=:all:",
-      "-r",
-      path.join(engineDir, "requirements.txt"),
-    ],
-    900_000,
-  );
-  await step(
-    "deneme",
-    py,
-    ["-I", "-c", "import PIL, numpy, cv2, skia; print(PIL.__version__, numpy.__version__)"],
-    120_000,
-  );
-  // A venv records its own path in its scripts: move it in place, then rebuild that path's view
-  // by asking the moved interpreter (pyvenv.cfg holds only the base, so the move is safe).
-  await rm(venv, { recursive: true, force: true });
-  await rename(building, venv);
+  try {
+    await step("venv", base.python, ["-m", "venv", building], 120_000);
+    const py = path.join(building, "bin", "python");
+    await step("pip", py, ["-m", "pip", "install", "--quiet", "--upgrade", "pip"], 300_000);
+    await step(
+      "paketler",
+      py,
+      [
+        "-m",
+        "pip",
+        "install",
+        "--quiet",
+        "--only-binary=:all:",
+        "-r",
+        path.join(engineDir, "requirements.txt"),
+      ],
+      900_000,
+    );
+    await step(
+      "deneme",
+      py,
+      ["-I", "-c", "import PIL, numpy, cv2, skia; print(PIL.__version__, numpy.__version__)"],
+      120_000,
+    );
+  } catch (error) {
+    await rm(building, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+  // A venv records its own path in its scripts: swap it atomically in place, then rebuild that
+  // path's view by asking the moved interpreter (pyvenv.cfg holds only the base, so the move is safe).
+  const oldVenv = path.join(root, `venv-old-${buildId}`);
+  let movedOld = false;
+  if (existsSync(venv)) {
+    try {
+      await rename(venv, oldVenv);
+      movedOld = true;
+    } catch {
+      // venv disappeared concurrently
+    }
+  }
+  try {
+    await rename(building, venv);
+  } catch (error) {
+    if (movedOld && !existsSync(venv)) {
+      await rename(oldVenv, venv).catch(() => {});
+    }
+    await rm(building, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+  if (movedOld) {
+    await rm(oldVenv, { recursive: true, force: true }).catch(() => {});
+  }
   const realVenv = await realpath(venv);
   const python = path.join(realVenv, "bin", "python");
   const moved = await probePython(python);
@@ -313,7 +339,9 @@ export async function setupRuntime(
     requirements: await requirementsHash(engineDir),
     createdAt: new Date().toISOString(),
   };
-  await writeFile(path.join(root, "runtime.json"), `${JSON.stringify(record, null, 2)}\n`);
+  const runtimeTmp = path.join(root, `runtime.json.${buildId}.tmp`);
+  await writeFile(runtimeTmp, `${JSON.stringify(record, null, 2)}\n`);
+  await rename(runtimeTmp, path.join(root, "runtime.json"));
   log(`hazır: ${realVenv}`);
   return {
     python,
@@ -333,25 +361,53 @@ const preparing = new Map<string, Promise<CodeRuntime>>();
  */
 export async function ensureCodeRuntime(
   stateDir: string,
-  options: { signal?: AbortSignal; onWait?: () => void; log?: (line: string) => void } = {},
+  options: {
+    signal?: AbortSignal;
+    onWait?: () => void;
+    log?: (line: string) => void;
+    python?: string;
+  } = {},
 ): Promise<CodeRuntime> {
-  const ready = await readyRuntime(stateDir);
-  if (ready) return ready;
-  let p = preparing.get(stateDir);
+  const key = path.resolve(stateDir);
+  const ready = await readyRuntime(key);
+  if (ready) {
+    if (!options.python) return ready;
+    const probed = await probePython(options.python);
+    if (probed && ready.executable === probed.executable) return ready;
+  }
+  let p = preparing.get(key);
   if (!p) {
-    p = setupRuntime(stateDir, options.log ? { log: options.log } : {}).finally(() =>
-      preparing.delete(stateDir),
-    );
-    preparing.set(stateDir, p);
+    p = setupRuntime(key, {
+      ...(options.log ? { log: options.log } : {}),
+      ...(options.python ? { python: options.python } : {}),
+    }).finally(() => {
+      if (preparing.get(key) === p) preparing.delete(key);
+    });
+    p.catch(() => undefined);
+    preparing.set(key, p);
+  } else if (options.python) {
+    p.catch(() => undefined);
+    await p.catch(() => undefined);
+    return ensureCodeRuntime(key, options);
   }
   options.onWait?.();
+  p.catch(() => undefined);
   if (!options.signal) return p;
   const signal = options.signal;
-  return Promise.race([
-    p,
-    new Promise<never>((_, reject) => {
-      if (signal.aborted) reject(signal.reason);
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    }),
-  ]);
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
 }

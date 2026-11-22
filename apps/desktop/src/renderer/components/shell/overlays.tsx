@@ -9,6 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { openPostDetail } from "../../features/posts/store.ts";
 import { useApi } from "../../lib/api.ts";
+import { bridge } from "../../lib/bridge.ts";
 import { formatAgo } from "../../lib/format.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import {
@@ -412,7 +413,7 @@ export function HostBanner() {
             </pre>
           )}
         </div>
-        <Button size="sm" variant="secondary" onClick={() => void window.studio?.host.restart()}>
+        <Button size="sm" variant="secondary" onClick={() => void bridge().host.restart()}>
           Yeniden dene
         </Button>
       </div>

@@ -220,6 +220,22 @@ describe("studio-vision client", () => {
     await expect(none.ocr("/x.png")).rejects.toBeInstanceOf(VisionHelperError);
     await expect(none.ocr("/x.png")).rejects.toThrow(/swift build/);
   });
+
+  it("aborts a queued semaphore waiter immediately without leaking a slot", async () => {
+    const bin = fakeBinary(
+      `setTimeout(() => { console.log(JSON.stringify({ok:true,command:"ocr",helperVersion:"9",timingMs:1,result:{languages:["tr-TR"],unsupportedLanguages:[],lines:[],text:""}})); }, 120);`,
+    );
+    const helper = createVisionHelper({ bin, logger: silentLogger });
+    const first = helper.ocr("/1.png");
+    const second = helper.ocr("/2.png");
+    const ac = new AbortController();
+    const third = helper.ocr("/3.png", { signal: ac.signal });
+    ac.abort(new Error("job_cancelled"));
+    await expect(third).rejects.toThrow("job_cancelled");
+    await Promise.all([first, second]);
+    // Semaphore slots are clean for subsequent calls.
+    await expect(helper.ocr("/4.png")).resolves.toMatchObject({ text: "" });
+  });
 });
 
 describe("media tagging (N12): what sharp and Vision see", () => {
@@ -518,5 +534,75 @@ describe("media.analyze job (N12)", () => {
     const without = make(missingVisionHelper());
     await without.runtime.startMediaBackfill();
     expect(without.state.backfills).toEqual([]);
+  });
+
+  it("advances cursor past 10 partial newest assets so older unanalyzed assets are not starved", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const validPng = await pngOf("#226644");
+    for (let i = 1; i <= 10; i++) {
+      const id = `partial_${i}`;
+      state.assets.set(id, { bytes: validPng, contentType: "image/png" });
+      state.assetRecords.push({
+        id,
+        brandId: "brand_1",
+        kind: "image",
+        source: "upload",
+        objectKey: `k/${id}`,
+        mimeType: "image/png",
+        bytes: 10,
+        sha256: "0".repeat(64),
+        width: 64,
+        height: 48,
+        durationMs: null,
+        originalFilename: `${id}.png`,
+        createdAt: NOW,
+      });
+      state.analyses.set(id, { status: "partial", version: 1 });
+    }
+    for (let i = 1; i <= 3; i++) {
+      const id = `older_${i}`;
+      state.assets.set(id, { bytes: validPng, contentType: "image/png" });
+      state.assetRecords.push({
+        id,
+        brandId: "brand_1",
+        kind: "image",
+        source: "upload",
+        objectKey: `k/${id}`,
+        mimeType: "image/png",
+        bytes: 10,
+        sha256: "0".repeat(64),
+        width: 64,
+        height: 48,
+        durationMs: null,
+        originalFilename: `${id}.png`,
+        createdAt: NOW,
+      });
+    }
+
+    let seenCount = 0;
+    const baseVision = fakeVision({ analyze: { errors: {} } });
+    const vision: VisionHelper = {
+      ...baseVision,
+      analyze: async (imagePath, ops, opts) => {
+        seenCount++;
+        // First 10 (partial_1..10) keep failing one sub-op so they remain `partial` in DB!
+        if (seenCount <= 10) {
+          return {
+            helperVersion: "1",
+            result: { errors: { ocr: { code: "vision_failed", message: "transient" } } },
+          };
+        }
+        return baseVision.analyze(imagePath, ops, opts);
+      },
+    };
+
+    const out = await createMediaAnalyzeHandler(deps(api, vision)).run(
+      { reason: "backfill", includePartial: true },
+      analyzeCtx("brand_1"),
+    );
+    expect(out).toMatchObject({ analyzed: 13, partial: 10, complete: 3 });
+    expect(state.analyses.get("older_1")?.status).toBe("complete");
+    expect(state.analyses.get("older_2")?.status).toBe("complete");
+    expect(state.analyses.get("older_3")?.status).toBe("complete");
   });
 });

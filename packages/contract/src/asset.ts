@@ -287,6 +287,9 @@ export type AssetSimilarList = z.infer<typeof AssetSimilarList>;
 
 /** `GET /api/worker/assets/analysis/pending`: pictures the worker should read. */
 export const AssetAnalysisPendingList = z
-  .object({ items: z.array(Asset) })
+  .object({
+    items: z.array(Asset),
+    nextCursor: z.string().nullable().default(null),
+  })
   .meta({ id: "AssetAnalysisPendingList" });
 export type AssetAnalysisPendingList = z.infer<typeof AssetAnalysisPendingList>;

@@ -44,8 +44,13 @@ export function isText(node: P5Node | null | undefined): node is P5Text {
 
 export function getAttr(el: P5Element, name: string): string | null {
   const lower = name.toLowerCase();
-  for (const a of el.attrs) if (a.name.toLowerCase() === lower && !a.prefix) return a.value;
-  for (const a of el.attrs) if (a.name.toLowerCase() === lower) return a.value;
+  for (const a of el.attrs) {
+    const qualified = a.prefix ? `${a.prefix}:${a.name}` : a.name;
+    if (qualified.toLowerCase() === lower) return a.value;
+  }
+  if (!lower.includes(":")) {
+    for (const a of el.attrs) if (a.name.toLowerCase() === lower) return a.value;
+  }
   return null;
 }
 

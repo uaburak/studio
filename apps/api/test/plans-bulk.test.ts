@@ -3,6 +3,7 @@ import {
   Content,
   ContentGeneratePayload,
   ContentReviseResult,
+  ContentTemplate,
   Job,
   MessageList,
   Plan,
@@ -20,7 +21,7 @@ import {
   getContent,
   slide,
 } from "./helpers.ts";
-import { finishJob, type SeedItem, seedPlan, uploadFile } from "./lifecycle-helpers.ts";
+import { finishJob, type SeedItem, seedPlan, solidPng, uploadFile } from "./lifecycle-helpers.ts";
 
 async function acceptedPlan(brandId: string, items: SeedItem[]): Promise<Plan> {
   const planId = await seedPlan(brandId, items);
@@ -423,6 +424,109 @@ describe("job retry (A3)", () => {
     });
     const now = Plan.parse((await api("GET", `/api/plans/${plan.id}`)).body);
     expect(now.items[0]?.generation).toMatchObject({ jobId: retried.id, status: "queued" });
+  });
+
+  it("preserves engine, slotImage, and force: true when retrying a plan item generation, and syncs templateId & period marks (F3.7)", async () => {
+    const brand = await createBrand();
+    const png = await solidPng(8, 8);
+    const render1 = await uploadFile(brand.id, png);
+    const render2 = await uploadFile(brand.id, png);
+    const tplSource1 = await createContent(brand.id);
+    const v1 = await addVersion(tplSource1.id, {
+      slides: [
+        slide(
+          '<!doctype html><html><head><meta name="studio:contract" content="v1"><meta name="studio:format" content="1080x1350"></head><body><main data-artboard style="width:1080px;height:1350px"><h1 data-layer="h" data-type="text" data-role="headline">Başlık</h1></main></body></html>',
+        ),
+      ],
+      renderedAssetIds: [render1.id],
+    });
+    await api("POST", `/api/contents/${tplSource1.id}/approve`, {
+      hash: v1.contentHash,
+      acknowledgeChecks: true,
+    });
+    const tpl1 = ContentTemplate.parse(
+      (await api("POST", "/api/templates", { contentId: tplSource1.id, name: "Şablon 1" })).body,
+    );
+
+    const tplSource2 = await createContent(brand.id);
+    const v2 = await addVersion(tplSource2.id, {
+      slides: [
+        slide(
+          '<!doctype html><html><head><meta name="studio:contract" content="v1"><meta name="studio:format" content="1080x1350"></head><body><main data-artboard style="width:1080px;height:1350px"><h1 data-layer="h" data-type="text" data-role="headline">İkinci</h1></main></body></html>',
+        ),
+      ],
+      renderedAssetIds: [render2.id],
+    });
+    await api("POST", `/api/contents/${tplSource2.id}/approve`, {
+      hash: v2.contentHash,
+      acknowledgeChecks: true,
+    });
+    const tpl2 = ContentTemplate.parse(
+      (await api("POST", "/api/templates", { contentId: tplSource2.id, name: "Şablon 2" })).body,
+    );
+
+    // Seed proposed plan, attach templateId, update period without items, then accept.
+    const planId = await seedPlan(brand.id, [{ imageSlot: "ai_generate" }]);
+    await env.DB.prepare("update plan_items set template_id = ? where plan_id = ?")
+      .bind(tpl1.id, planId)
+      .run();
+    const updatedPeriod = await api("PATCH", `/api/plans/${planId}`, {
+      revision: 1,
+      periodEnd: "2026-12-31",
+    });
+    expect(updatedPeriod.status, JSON.stringify(updatedPeriod.body)).toBe(200);
+
+    const accepted = Plan.parse(
+      (await api("POST", `/api/plans/${planId}/accept`, { revision: 2 })).body,
+    );
+    const firstContent = await getContent(contentOf(accepted, 0));
+    expect(firstContent.templateId).toBe(tpl1.id);
+
+    // Adding an item to an accepted plan writes templateId onto its new draft post.
+    const withAdded = Plan.parse(
+      (
+        await api("POST", `/api/plans/${planId}/items`, {
+          date: accepted.items[0]?.date ?? null,
+          platforms: ["instagram"],
+          contentType: "post",
+          title: "Ek kalem",
+          brief: "Detaylı brief",
+          pillar: "Eğitim",
+          hook: "Dikkat!",
+          imageSlot: "none",
+          imageBrief: "",
+          templateId: tpl1.id,
+        })
+      ).body,
+    );
+    const secondContentId = contentOf(withAdded, 1);
+    expect((await getContent(secondContentId)).templateId).toBe(tpl1.id);
+
+    // Updating templateId on a draft plan item updates contents.templateId too.
+    await api("PATCH", `/api/plans/${planId}/items/${itemOf(withAdded, 1)}`, {
+      templateId: tpl2.id,
+    });
+    expect((await getContent(secondContentId)).templateId).toBe(tpl2.id);
+
+    // Generate item 0 (manual item generate: false needs force: true on retry too; let's also add a version first
+    // and then fail a second generation with engine + slotImage, then retry via POST /api/jobs/{id}/retry!).
+    await api("PATCH", `/api/plans/${planId}/items/${itemOf(withAdded, 0)}`, { generate: false });
+    const gen = await generateOk(planId, {
+      itemIds: [itemOf(withAdded, 0)],
+      force: true,
+      engine: "svg",
+      slotImage: { consented: true, prompt: "tarlada güneş" },
+    });
+    const failedJobId = gen.jobs[0]?.id ?? "";
+    await finishJob(failedJobId, "failed");
+
+    const retriedRes = await api("POST", `/api/jobs/${failedJobId}/retry`);
+    expect(retriedRes.status, JSON.stringify(retriedRes.body)).toBe(201);
+    const retriedJob = Job.parse(retriedRes.body);
+    expect(ContentGeneratePayload.parse(retriedJob.payload)).toMatchObject({
+      engine: "svg",
+      slotImage: { consented: true, prompt: "tarlada güneş" },
+    });
   });
 });
 

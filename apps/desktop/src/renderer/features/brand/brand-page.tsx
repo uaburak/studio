@@ -20,6 +20,7 @@ import {
   Spinner,
   TextField,
 } from "../../components/ui/controls.tsx";
+import { ConfirmDialog } from "../../components/ui/dialog.tsx";
 import {
   IconClose,
   IconPlus,
@@ -35,6 +36,7 @@ import { useAccounts, useBrands } from "../../state/studio.tsx";
 import { ChecksSettingsSection } from "../checks/checks-settings.tsx";
 import { useBrandAssets } from "../media/media-data.ts";
 import { FieldLabel, PageHeader, TextLink } from "../pane-ui.tsx";
+import { openSettings } from "../settings/store.ts";
 import { ToolRequired } from "../tools/tools.tsx";
 import {
   cardProfile,
@@ -242,6 +244,7 @@ function GeneralTab({ brand }: { brand: Brand }) {
   const [name, setName] = useState(brand.name);
   const [slug, setSlug] = useState(brand.slug);
   const [language, setLanguage] = useState(brand.defaultLanguage);
+  const [confirmArchive, setConfirmArchive] = useState(false);
   const savedEngine = brand.defaultEngine ?? null;
   const savedStyle = brand.imageStylePreset ?? "";
   const [engine, setEngine] = useState<GenerationEngine | null>(savedEngine);
@@ -330,17 +333,33 @@ function GeneralTab({ brand }: { brand: Brand }) {
           <Button
             variant={brand.status === "archived" ? "secondary" : "danger"}
             disabled={busy}
-            onClick={() =>
-              void save(
-                { status: brand.status === "archived" ? "active" : "archived" },
-                brand.status === "archived" ? "Marka arşivden çıkarıldı." : "Marka arşivlendi.",
-              )
-            }
+            onClick={() => {
+              if (brand.status === "archived") {
+                void save({ status: "active" }, "Marka arşivden çıkarıldı.");
+              } else {
+                setConfirmArchive(true);
+              }
+            }}
           >
             {brand.status === "archived" ? "Arşivden çıkar" : "Arşivle"}
           </Button>
         </Row>
       </div>
+      <ConfirmDialog
+        open={confirmArchive}
+        title={`“${brand.name}” arşivlensin mi?`}
+        message="Marka silinmez; aktif marka listelerinden kaldırılır ve istendiğinde yeniden arşivden çıkarılabilir."
+        confirmLabel="Arşivle"
+        destructive
+        busy={busy}
+        onClose={() => {
+          if (!busy) setConfirmArchive(false);
+        }}
+        onConfirm={() => {
+          setConfirmArchive(false);
+          void save({ status: "archived" }, "Marka arşivlendi.");
+        }}
+      />
     </div>
   );
 }
@@ -1130,7 +1149,6 @@ function TokenField({
 // --- Hesaplar ----------------------------------------------------------------------------------------------
 
 function AccountsTab({ lines }: { lines: ReturnType<typeof brandCard>["platforms"] }) {
-  const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   return (
     <div className="flex flex-col">
       {lines.map((line) => (
@@ -1150,7 +1168,7 @@ function AccountsTab({ lines }: { lines: ReturnType<typeof brandCard>["platforms
         </div>
       ))}
       <div className="pt-4">
-        <Button onClick={() => setSettingsOpen(true)}>Hesapları Ayarlar'da yönet</Button>
+        <Button onClick={() => openSettings("accounts")}>Hesapları Ayarlar'da yönet</Button>
       </div>
     </div>
   );

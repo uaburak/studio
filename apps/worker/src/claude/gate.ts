@@ -150,6 +150,8 @@ export class ClaudeGate {
       await this.waitWhileParked(signal, hooks);
       await this.acquire(signal, hooks);
       const slot = { held: true };
+      const callDone = new AbortController();
+      let reacquiring: Promise<void> | undefined;
       // A chat turn waiting on the owner / other jobs frees its slot meanwhile (U6).
       const unsubscribe = options.waits?.on({
         start: () => {
@@ -157,12 +159,27 @@ export class ClaudeGate {
           slot.held = false;
           this.release();
         },
-        end: async () => {
-          if (slot.held || signal?.aborted) return;
-          // It had the slot before: it goes first, so the model is not kept waiting behind a
-          // queue of generation calls (only behind the ones running now).
-          await this.acquire(signal, {}, true);
-          slot.held = true;
+        end: () => {
+          if (slot.held || signal?.aborted || callDone.signal.aborted) return;
+          reacquiring ??= (async () => {
+            const endSignal = signal ? AbortSignal.any([signal, callDone.signal]) : callDone.signal;
+            try {
+              // It had the slot before: it goes first, so the model is not kept waiting behind a
+              // queue of generation calls (only behind the ones running now).
+              await this.acquire(endSignal, {}, true);
+              if (callDone.signal.aborted || signal?.aborted) {
+                this.release();
+                return;
+              }
+              slot.held = true;
+            } catch (err) {
+              if (callDone.signal.aborted && !signal?.aborted) return;
+              throw err;
+            } finally {
+              reacquiring = undefined;
+            }
+          })();
+          return reacquiring;
         },
       });
       let result: ClaudeCallResult;
@@ -189,6 +206,7 @@ export class ClaudeGate {
         }
         throw error;
       } finally {
+        callDone.abort();
         unsubscribe?.();
         if (slot.held) {
           slot.held = false;

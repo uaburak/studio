@@ -9,11 +9,13 @@ import {
   featureDistance,
   featureSimilarity,
 } from "@studio/contract";
-import { and, eq, inArray, isNull, like, lt, or, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, like, lt, or, type SQL, sql } from "drizzle-orm";
 import { createDb, type Db } from "../db/client.ts";
 import { type AssetRow, toAsset } from "../db/mappers.ts";
 import { assetAnalyses, assets, jobs } from "../db/schema.ts";
 import { createJob } from "../routes/jobs.ts";
+import { badRequest } from "./errors.ts";
+import { decodeTimeCursor, encodeTimeCursor, toPage } from "./pagination.ts";
 
 /*
  * Media tagging and search (N12): what Vision read in a picture, the search over it, "Benzerleri"
@@ -247,16 +249,38 @@ function pendingWhere(input: { brandId?: string | undefined; includePartial: boo
 
 export async function pendingAssets(
   db: Db,
-  input: { brandId?: string | undefined; includePartial: boolean; limit: number },
-): Promise<AssetRow[]> {
+  input: {
+    brandId?: string | undefined;
+    includePartial: boolean;
+    limit: number;
+    cursor?: string | undefined;
+  },
+): Promise<{ rows: AssetRow[]; nextCursor: string | null }> {
+  const where = pendingWhere(input);
+  if (input.cursor) {
+    const cur = decodeTimeCursor(input.cursor);
+    if (!cur) {
+      throw badRequest("invalid cursor", [{ path: "cursor", message: "malformed cursor" }]);
+    }
+    const at = new Date(cur.ms);
+    where.push(
+      or(lt(assets.createdAt, at), and(eq(assets.createdAt, at), lt(assets.id, cur.id))) as SQL,
+    );
+  }
   const rows = await db
     .select({ asset: assets })
     .from(assets)
     .leftJoin(assetAnalyses, eq(assetAnalyses.assetId, assets.id))
-    .where(and(...pendingWhere(input)))
-    .orderBy(sql`${assets.id} desc`)
-    .limit(input.limit);
-  return rows.map((r) => r.asset);
+    .where(and(...where))
+    .orderBy(desc(assets.createdAt), desc(assets.id))
+    .limit(input.limit + 1);
+  const page = toPage(
+    rows.map((r) => r.asset),
+    input.limit,
+    (r) => r,
+    (r) => encodeTimeCursor(r.createdAt.getTime(), r.id),
+  );
+  return { rows: page.items, nextCursor: page.nextCursor };
 }
 
 export async function countPending(

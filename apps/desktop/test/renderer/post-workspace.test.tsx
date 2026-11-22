@@ -354,7 +354,7 @@ async function setup(
       </ApiContext.Provider>
     </QueryClientProvider>,
   );
-  return { fake, chat, view, v1 };
+  return { fake, chat, view, v1, queryClient };
 }
 
 /** The shell's parts the post renders into, the board under it, and the right panel. */
@@ -987,5 +987,65 @@ describe("the post's draft on this Mac (S5)", () => {
     await waitFor(() => expect(screen.queryByRole("status", { name: "Taslak" })).toBeNull());
     expect(await screen.findByRole("toolbar", { name: "Wecra araçları" })).toBeInTheDocument();
     await bridge().drafts?.remove("p1");
+  });
+
+  it("keeps CaptionPanel mounted across Tasarım / Açıklama / Kontroller / Sohbet switches (F2.9)", async () => {
+    await setup();
+    await openPost();
+    await screen.findByTestId("wecra-canvas");
+
+    await userEvent.click(within(slot("panel-header")).getByRole("radio", { name: "Açıklama" }));
+    const captionBox = screen.getByRole("textbox", { name: "Açıklama" });
+    await userEvent.clear(captionBox);
+    await userEvent.type(captionBox, "Kaydedilmemiş açıklama taslağı");
+
+    // Switch to Tasarım, Kontroller, and Sohbet, then back to Açıklama:
+    await userEvent.click(within(slot("panel-header")).getByRole("radio", { name: "Tasarım" }));
+    await userEvent.click(within(slot("panel-header")).getByRole("radio", { name: "Kontroller" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Sohbet" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Düzenle" }));
+    await userEvent.click(within(slot("panel-header")).getByRole("radio", { name: "Açıklama" }));
+
+    expect(screen.getByRole("textbox", { name: "Açıklama" })).toHaveValue(
+      "Kaydedilmemiş açıklama taslağı",
+    );
+    expect(screen.getByRole("button", { name: "Açıklamayı kaydet" })).toBeInTheDocument();
+  });
+
+  it("syncs external React Query content updates into Editor and shows retry on failed blank post (F2.7, F2.11)", async () => {
+    const { queryClient, fake } = await setup();
+    await openPost();
+    await screen.findByTestId("wecra-canvas");
+
+    // External update to cached content (e.g. synchronous approvals.approve or status update):
+    const updated: Content = {
+      ...(fake.contents.get("p1") as Content),
+      title: "Güncellenen Başlık",
+      status: "approved",
+      updatedAt: "2026-11-21T12:00:00.000Z",
+    };
+    fake.contents.set("p1", updated);
+    act(() => {
+      queryClient.setQueryData(postKeys.content("p1"), updated);
+    });
+    expect(await within(slot("title")).findByText("Güncellenen Başlık")).toBeInTheDocument();
+
+    // Open a post with currentVersion === null and no running job: shows alert + Yeniden dene!
+    const blank: Content = {
+      ...updated,
+      id: "p-blank",
+      title: "Boş Post",
+      status: "draft",
+      currentVersion: null,
+      approval: null,
+    };
+    fake.contents.set("p-blank", blank);
+    act(() => {
+      queryClient.setQueryData(postKeys.content("p-blank"), blank);
+      usePostsStore.getState().open("p-blank");
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Tasarım oluşturulamadı.");
+    expect(within(alert).getByRole("button", { name: "Yeniden dene" })).toBeInTheDocument();
   });
 });

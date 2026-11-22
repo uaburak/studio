@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import { loadAgentSettings } from "../src/agent.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import { compositeProduct, extractProductCutout } from "../src/image/compose.ts";
 import { createImageGenerateHandler, type ImageGenerateDeps } from "../src/image/handler.ts";
+import { describeReference } from "../src/image/product-description.ts";
 import { silentLogger } from "../src/log.ts";
 import type { JobContext } from "../src/registry.ts";
 import type { RenderCapable } from "../src/render/handler.ts";
@@ -596,5 +597,133 @@ describe("image.generate retries (U7, U4)", () => {
     const out = await createImageGenerateHandler(deps).run(payload, imageJobCtx(payload));
     expect(out).toMatchObject({ assetId: "asset_gen_1" });
     expect(sleeps).toEqual([2_250]);
+  });
+
+  it("saves raw generated image before verification so verify retries do not double-bill, cleans up on non-retryable failure, auto-fetches product photos, and deduplicates describeReference", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const prodPng = await createScenePng(300, 400);
+    state.assets.set("asset_prod_cover", { bytes: prodPng, contentType: "image/png" });
+    state.products.push({
+      id: "prod_1",
+      brandId: "brand_1",
+      name: "Venta Boro",
+      category: "Gübre",
+      description: "Bor çözeltisi",
+      imageAssetIds: ["asset_prod_cover"],
+      tags: [],
+      notes: "",
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+
+    let geminiImageCalls = 0;
+    let uploadAttempts = 0;
+    const realUpload = api.client.assets.upload.bind(api.client.assets);
+    api.client.assets.upload = (async (...args: Parameters<typeof realUpload>) => {
+      uploadAttempts++;
+      if (uploadAttempts === 1) throw new ApiError("temporary storage outage", 503);
+      return realUpload(...args);
+    }) as typeof realUpload;
+    const seenBodies: string[] = [];
+    const deps: ImageGenerateDeps = {
+      ...makeDeps(api, { GEMINI_API_KEY: "secret-img-key" }, async (_url, init) => {
+        geminiImageCalls++;
+        seenBodies.push(String(init?.body ?? ""));
+        return sceneResponse();
+      }),
+      productVision: (kind) => async () => {
+        if (kind === "verify") {
+          return {
+            model: "gemini-pro",
+            output: { passed: true, summary: "Tam uyumlu", issues: [] },
+          };
+        }
+        return {
+          model: "gemini-pro",
+          output: {
+            view: "ön",
+            labelLines: ["VENTA BORO"],
+            brand: "Venta",
+            logo: "",
+            colors: [],
+            patterns: "",
+            materials: "",
+            shape: "şişe",
+            proportions: "",
+            closure: "",
+            transparency: "",
+            otherDetails: "",
+          },
+        };
+      },
+    };
+    const handler = createImageGenerateHandler(deps);
+    const prodPayload = {
+      prompt: "Tarla kenarında ürün",
+      aspectRatio: "4:5" as const,
+      imageSize: "1K" as const,
+      referenceAssetIds: [],
+      productIds: ["prod_1"],
+      preserveProductLabel: false,
+    };
+    await expect(handler.run(prodPayload, imageJobCtx(prodPayload))).rejects.toMatchObject({
+      name: "RetryableError",
+    });
+    expect(geminiImageCalls).toBe(1);
+    // Product photo was automatically attached as inlineData even though referenceAssetIds was []
+    expect(seenBodies[0]).toContain("inlineData");
+
+    // Retry reuses raw.bin without calling Gemini image API a second time!
+    const okOut = await handler.run(prodPayload, imageJobCtx(prodPayload));
+    expect(geminiImageCalls).toBe(1);
+    expect(okOut).toMatchObject({ reusedGeneration: true });
+
+    // Non-retryable failure cleans up image-results/<jobId>
+    const badDeps = makeDeps(
+      api,
+      { GEMINI_API_KEY: "secret-img-key" },
+      async () =>
+        new Response(JSON.stringify({ error: { message: "bad request" } }), { status: 400 }),
+    );
+    const badCtx = imageJobCtx(payload);
+    await expect(createImageGenerateHandler(badDeps).run(payload, badCtx)).rejects.toThrow(/400/);
+    expect(existsSync(path.join(badDeps.stateDir, "image-results", badCtx.jobId))).toBe(false);
+
+    // Concurrent describeReference calls on identical sha256 share one in-flight model call
+    let descCalls = 0;
+    const descStateDir = mkdtempSync(path.join(tmpdir(), "desc-dedup-"));
+    const descDeps = {
+      vision: fakeVision(),
+      stateDir: descStateDir,
+      logger: silentLogger,
+      model: async () => {
+        descCalls++;
+        await new Promise((r) => setTimeout(r, 25));
+        return {
+          model: "gemini-pro",
+          output: {
+            view: "ön",
+            labelLines: ["BORO"],
+            brand: "Venta",
+            logo: "",
+            colors: [],
+            patterns: "",
+            materials: "",
+            shape: "",
+            proportions: "",
+            closure: "",
+            transparency: "",
+            otherDetails: "",
+          },
+        };
+      },
+    };
+    const [d1, d2] = await Promise.all([
+      describeReference(descDeps, { assetId: "a1", bytes: prodPng }),
+      describeReference(descDeps, { assetId: "a2", bytes: prodPng }),
+    ]);
+    expect(descCalls).toBe(1);
+    expect(d1.assetId).toBe("a1");
+    expect(d2.assetId).toBe("a2");
   });
 });

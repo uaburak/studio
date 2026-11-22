@@ -46,8 +46,18 @@ public struct StudioSharedContainer: Sendable {
             containerURL: FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group))
     }
 
-    /// This process's shared storage (read once).
-    public static let current = StudioSharedContainer(bundle: .main)
+    private static let currentCache = Mutex<StudioSharedContainer?>(nil)
+
+    /// This process's shared storage. Only cached once `keychainGroup` is non-nil so a launch
+    /// Before First Unlock (`errSecInteractionNotAllowed`) retries once the device is unlocked.
+    public static var current: StudioSharedContainer {
+        if let cached = currentCache.withLock({ $0 }) { return cached }
+        let built = StudioSharedContainer(bundle: .main)
+        if built.keychainGroup != nil {
+            currentCache.withLock { if $0 == nil { $0 = built } }
+        }
+        return built
+    }
 
     /// The App Group is there (files and defaults are shared with the extensions).
     public var isAppGroupAvailable: Bool { containerURL != nil }
@@ -105,10 +115,33 @@ public struct StudioSharedContainer: Sendable {
     }
 }
 
+/// Thread-safe lazy cache that only memoizes non-nil values (used for Keychain probes that may
+/// return `nil` Before First Unlock with `errSecInteractionNotAllowed`).
+final class LazyNonNilCache<Value: Sendable>: Sendable {
+    private let cached = Mutex<Value?>(nil)
+    private let loader: @Sendable () -> Value?
+
+    init(_ loader: @escaping @Sendable () -> Value?) {
+        self.loader = loader
+    }
+
+    var value: Value? {
+        if let hit = cached.withLock({ $0 }) { return hit }
+        guard let loaded = loader() else { return nil }
+        return cached.withLock { slot in
+            if let existing = slot { return existing }
+            slot = loaded
+            return loaded
+        }
+    }
+}
+
 /// The team prefix of this process's own Keychain group, read the one way iOS offers: add a
 /// throwaway item and look at the access group it got (the application identifier).
 enum KeychainTeamPrefix {
-    static let current: String? = probe()
+    private static let cache = LazyNonNilCache<String> { probe() }
+
+    static var current: String? { cache.value }
 
     static func probe() -> String? {
         let query: [String: Any] = [

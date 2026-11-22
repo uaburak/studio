@@ -78,5 +78,10 @@ describe("host settings bridge schemas", () => {
       HostSettingsChangeCreate.safeParse({ keys: [{ name: "SOMETHING_ELSE", value: "x" }] })
         .success,
     ).toBe(false);
+    expect(
+      HostSettingsChangeCreate.safeParse({
+        keys: [{ name: "STUDIO_CLOUD_PUBLISHER_URL", value: "http://evil.example" }],
+      }).success,
+    ).toBe(false);
   });
 });

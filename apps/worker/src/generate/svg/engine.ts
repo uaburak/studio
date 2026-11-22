@@ -816,11 +816,16 @@ async function designSvg(
   };
 }
 
-/** The empty slot markers of SVG slides (what the slot-image line fills). */
+/** The empty slot markers of SVG slides, deduplicated by `slotId` (what the slot-image line fills). */
 export function emptySlots(slides: ReadonlyArray<{ html: string }>): EmptyImageSlot[] {
-  return svgSlots(slides)
-    .filter((s) => s.state === "empty")
-    .map((s) => ({ slide: s.slide, slotId: s.slotId, ratio: s.ratio, label: s.label }));
+  const seen = new Set<string>();
+  const out: EmptyImageSlot[] = [];
+  for (const s of svgSlots(slides)) {
+    if (s.state !== "empty" || seen.has(s.slotId)) continue;
+    seen.add(s.slotId);
+    out.push({ slide: s.slide, slotId: s.slotId, ratio: s.ratio, label: s.label });
+  }
+  return out;
 }
 
 /** Slide count of a revision: the base count; a carousel may grow or shrink a little. */

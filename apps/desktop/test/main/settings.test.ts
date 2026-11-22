@@ -38,4 +38,18 @@ describe("desktop settings: side panel widths", () => {
     expect(written.session.route).toBe("new");
     expect(new SettingsStore(file, defaults).get().session.panelWidth).toBe(440);
   });
+
+  it("reloads settings from disk and notifies listeners after a backup restore", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "studio-settings-")), "desktop-settings.json");
+    const store = new SettingsStore(file, defaults);
+    const seen: string[] = [];
+    store.onChange((s) => seen.push(s.ownerName));
+    // Simulate `installBackupData` replacing `desktop-settings.json` on disk.
+    const other = new SettingsStore(file, defaults);
+    other.update({ ownerName: "Yedekten Gelen", appearance: "dark" });
+    expect(store.get().ownerName).toBe("");
+    const reloaded = store.reload();
+    expect(reloaded).toMatchObject({ ownerName: "Yedekten Gelen", appearance: "dark" });
+    expect(seen).toEqual(["Yedekten Gelen"]);
+  });
 });

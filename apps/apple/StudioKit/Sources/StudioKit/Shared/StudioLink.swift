@@ -35,8 +35,14 @@ public enum StudioLink: Sendable, Hashable {
     }
 
     public init?(url: URL) {
-        guard url.scheme?.lowercased() == Self.scheme, url.host()?.lowercased() == Self.host else { return nil }
-        let parts = url.pathComponents.filter { $0 != "/" }.map { $0.removingPercentEncoding ?? $0 }
+        guard url.scheme?.lowercased() == Self.scheme, let rawHost = url.host()?.lowercased() else { return nil }
+        let pathParts = url.pathComponents.filter { $0 != "/" }.map { $0.removingPercentEncoding ?? $0 }
+        let parts: [String]
+        if rawHost == Self.host {
+            parts = pathParts
+        } else {
+            parts = [rawHost] + pathParts
+        }
         let brand = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
             .first { $0.name == "brand" }?.value.flatMap { $0.isEmpty ? nil : $0 }
         switch (parts.first?.lowercased(), parts.count) {

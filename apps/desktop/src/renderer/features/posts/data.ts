@@ -448,6 +448,7 @@ export function invalidatePosts(queryClient: QueryClient, contentId?: string): P
     queryClient.invalidateQueries({ queryKey: ["posts", "schedules"] }),
     queryClient.invalidateQueries({ queryKey: CALENDAR_SCHEDULES }),
     queryClient.invalidateQueries({ queryKey: CALENDAR_CONTENTS }),
+    queryClient.invalidateQueries({ queryKey: ["mention-candidates"] }),
     contentId
       ? queryClient.invalidateQueries({ queryKey: postKeys.content(contentId) })
       : Promise.resolve(),

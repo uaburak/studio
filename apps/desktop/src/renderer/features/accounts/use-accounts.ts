@@ -72,12 +72,18 @@ export function useAccountsFlow(): AccountsState {
       if (!alive) return;
       if (revision.current !== null && next.revision !== revision.current) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.accounts });
+        void queryClient.invalidateQueries({ queryKey: appsKey });
+        void queryClient.invalidateQueries({ queryKey: ["tunnel-token"] });
       }
       revision.current = next.revision;
       setState(next);
     };
     void b.state().then(apply);
-    const off = b.onChange(apply);
+    const off = b.onChange((next) => {
+      apply(next);
+      void queryClient.invalidateQueries({ queryKey: appsKey });
+      void queryClient.invalidateQueries({ queryKey: ["tunnel-token"] });
+    });
     return () => {
       alive = false;
       off();
@@ -89,6 +95,14 @@ export function useAccountsFlow(): AccountsState {
 export const appsKey = ["publishing-apps"] as const;
 
 export function usePublishingApps() {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const off = bridge().accounts?.onChange(() => {
+      void queryClient.invalidateQueries({ queryKey: appsKey });
+      void queryClient.invalidateQueries({ queryKey: ["tunnel-token"] });
+    });
+    return () => off?.();
+  }, [queryClient]);
   return useQuery({
     queryKey: appsKey,
     queryFn: () => accountsBridge().apps(),

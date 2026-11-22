@@ -115,6 +115,7 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
     /// Back from the post's chat: the agent may have made a new version meanwhile.
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        bottomBar.alpha = 1
         if hasAppeared { Task { await session.load() } }
         hasAppeared = true
     }
@@ -228,7 +229,7 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
             guard let session else { return "" }
             return CanvasOrigin.postReference(
                 title: session.content.title, contentId: session.content.id,
-                version: session.activeVersion?.version, canvas: session.isCanvasVersion)
+                version: session.activeVersion?.version, engine: session.studioEngine)
         }
         model.placeholderOverride = "Neyi değiştireyim?"
         model.refreshComposerState()
@@ -793,10 +794,10 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
         if ImagePicking.cameraAvailable {
             actions.append(UIButton.studioPill(title: "Kamera", kind: .secondary, image: "camera") { [weak self] in self?.pickSlotImage(camera: true) })
         }
-        if let filled = s.slots.first(where: { !$0.isEmpty && $0.slideIndex == s.selectedSlideIndex }), let id = filled.layerId {
+        if s.canEdit, let filled = s.slots.first(where: { !$0.isEmpty && $0.slideIndex == s.selectedSlideIndex }), let id = filled.layerId {
             actions.append(UIButton.studioPill(title: "Boşalt", kind: .plain) { [weak self] in self?.session.clearSlot(id) })
         }
-        for view in actions { (view as? UIButton)?.isEnabled = s.canEdit && !s.activity.changesVersion }
+        for view in actions { (view as? UIButton)?.isEnabled = s.canFillSlots && !s.activity.changesVersion }
         card.stack.addArrangedSubview(horizontalScroll(actions))
         return card
     }

@@ -13,7 +13,12 @@ import { PageHeader, PaneMessage } from "../pane-ui.tsx";
 import { usePanelBrand } from "../panel-brand.ts";
 import { useAssetDelete } from "./asset-delete.tsx";
 import { ImageGeneratorSheet } from "./image-generator.tsx";
-import { useBrandAssets, useSimilarAssets, useUploadAssets } from "./media-data.ts";
+import {
+  useBrandAssets,
+  useSimilarAssets,
+  useTrashedAssets,
+  useUploadAssets,
+} from "./media-data.ts";
 import {
   filterAssets,
   MEDIA_FILTERS,
@@ -28,6 +33,9 @@ import { VirtualGrid } from "./virtual-grid.tsx";
 
 /** Height under a tile: the figure's gap and the two caption lines. */
 const TILE_CAPTION = 6 + 34;
+const TILE_TRASHED_CAPTION = TILE_CAPTION + 34;
+
+type MediaTab = MediaFilter | "trashed";
 
 export default function MediaPage() {
   const { brandId, brand } = usePanelBrand();
@@ -50,7 +58,9 @@ export default function MediaPage() {
 function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: string }) {
   const assets = useBrandAssets(brandId);
   const { upload, uploading } = useUploadAssets(brandId);
-  const [filter, setFilter] = useState<MediaFilter>("all");
+  const [filter, setFilter] = useState<MediaTab>("all");
+  const isTrashed = filter === "trashed";
+  const trashed = useTrashedAssets(brandId, isTrashed);
   const [query, setQuery] = useState("");
   const [generator, setGenerator] = useState(false);
   const [dropping, setDropping] = useState(false);
@@ -62,14 +72,22 @@ function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: str
   const [similarTo, setSimilarTo] = useState<Asset | null>(null);
   const similar = useSimilarAssets(similarTo?.id ?? null);
   const all = assets.data ?? [];
+  const trashedAll = trashed.data ?? [];
   const counts = useMemo(() => mediaCounts(all), [all]);
   const tags = useMemo(() => topTags(all), [all]);
-  const filtered = useMemo(() => filterAssets(all, query, filter), [all, query, filter]);
+  const filtered = useMemo(
+    () => (isTrashed ? filterAssets(trashedAll, query, "all") : filterAssets(all, query, filter)),
+    [all, trashedAll, query, filter, isTrashed],
+  );
   const shown = useMemo(
-    () => (similarTo ? (similar.data?.items ?? []).map((i) => i.asset) : filtered),
-    [similarTo, similar.data, filtered],
+    () => (!isTrashed && similarTo ? (similar.data?.items ?? []).map((i) => i.asset) : filtered),
+    [isTrashed, similarTo, similar.data, filtered],
   );
   const lightbox = useMediaLightbox(shown);
+  const activeError = isTrashed ? trashed.error : assets.error;
+  const activeLoading = isTrashed
+    ? trashed.isLoading
+    : assets.isLoading || (Boolean(similarTo) && similar.isLoading);
   const showSimilar = (asset: Asset) => {
     setSimilarTo(asset);
     scrollRef.current?.scrollTo({ top: 0 });
@@ -135,14 +153,23 @@ function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: str
         }
       >
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <SegmentedControl<MediaFilter>
+          <SegmentedControl<MediaTab>
             label="Tür"
             value={filter}
-            onChange={setFilter}
-            options={MEDIA_FILTERS.map((f) => ({
-              value: f.id,
-              label: `${f.label} ${counts[f.id]}`,
-            }))}
+            onChange={(next) => {
+              setSimilarTo(null);
+              setFilter(next);
+            }}
+            options={[
+              ...MEDIA_FILTERS.map((f) => ({
+                value: f.id as MediaTab,
+                label: `${f.label} ${counts[f.id]}`,
+              })),
+              {
+                value: "trashed",
+                label: trashed.data ? `Silinenler ${trashedAll.length}` : "Silinenler",
+              },
+            ]}
           />
           <SearchField
             className="w-[260px]"
@@ -155,70 +182,91 @@ function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: str
             }}
           />
         </div>
-        {similarTo ? (
-          <div className="mt-3 flex items-center gap-2 text-footnote text-fg-2">
-            <span className="min-w-0 truncate">
-              “{similarTo.originalFilename ?? "Adsız"}” görseline benzeyenler
-            </span>
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<IconClose size={12} strokeWidth={1.75} />}
-              onClick={() => setSimilarTo(null)}
-            >
-              Temizle
-            </Button>
-          </div>
-        ) : (
-          tags.length > 0 && (
-            <div className="mt-3">
-              <TagChips tags={tags} query={query} onQuery={setQuery} />
+        {!isTrashed &&
+          (similarTo ? (
+            <div className="mt-3 flex items-center gap-2 text-footnote text-fg-2">
+              <span className="min-w-0 truncate">
+                “{similarTo.originalFilename ?? "Adsız"}” görseline benzeyenler
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<IconClose size={12} strokeWidth={1.75} />}
+                onClick={() => setSimilarTo(null)}
+              >
+                Temizle
+              </Button>
             </div>
-          )
-        )}
+          ) : (
+            tags.length > 0 && (
+              <div className="mt-3">
+                <TagChips tags={tags} query={query} onQuery={setQuery} />
+              </div>
+            )
+          ))}
       </PageHeader>
       <div ref={scrollRef} className="scroll-area min-h-0 flex-1 px-8 pb-10">
-        {assets.error ? (
-          <p className="text-body text-danger">{describeError(assets.error)}</p>
-        ) : assets.isLoading || (similarTo && similar.isLoading) ? (
+        {activeError ? (
+          <p className="text-body text-danger">{describeError(activeError)}</p>
+        ) : activeLoading ? (
           <p className="text-body text-fg-3">Yükleniyor…</p>
-        ) : similarTo && similar.error ? (
+        ) : !isTrashed && similarTo && similar.error ? (
           <p className="text-body text-danger">{describeError(similar.error)}</p>
         ) : shown.length === 0 ? (
           <p className="text-body text-fg-3">
-            {similarTo
-              ? (similar.data?.note ?? "Benzer görsel bulunamadı.")
-              : all.length === 0
-                ? "Henüz dosya yok. Yükle ya da dosyaları buraya bırak."
-                : "Bu filtreyle eşleşen dosya yok."}
+            {isTrashed
+              ? trashedAll.length === 0
+                ? "Silinenler boş."
+                : "Bu filtreyle eşleşen silinen dosya yok."
+              : similarTo
+                ? (similar.data?.note ?? "Benzer görsel bulunamadı.")
+                : all.length === 0
+                  ? "Henüz dosya yok. Yükle ya da dosyaları buraya bırak."
+                  : "Bu filtreyle eşleşen dosya yok."}
           </p>
         ) : (
           <VirtualGrid
             items={shown}
             scrollRef={scrollRef}
-            label="Dosyalar"
+            label={isTrashed ? "Silinen dosyalar" : "Dosyalar"}
             minColumn={150}
             columnGap={12}
             rowGap={16}
             aspect={1}
-            extra={TILE_CAPTION}
+            extra={isTrashed ? TILE_TRASHED_CAPTION : TILE_CAPTION}
             keyOf={(asset) => asset.id}
             render={(asset) => (
               <figure className="m-0 flex min-w-0 flex-col gap-1.5">
                 <MediaTile
                   asset={asset}
                   radius={10}
+                  className={isTrashed ? "opacity-75" : undefined}
                   tileRef={lightbox.register(asset.id)}
                   onOpen={() => lightbox.open(asset)}
                   onContextMenu={(event) =>
                     menu.open(
                       event,
-                      mediaMenu(
-                        asset,
-                        () => lightbox.open(asset),
-                        () => void deletion.remove(asset),
-                        () => showSimilar(asset),
-                      ),
+                      isTrashed
+                        ? [
+                            {
+                              id: "restore",
+                              label: "Geri yükle",
+                              onSelect: () => void deletion.restore(asset),
+                            },
+                            { type: "separator" },
+                            {
+                              id: "purge",
+                              label: "Kalıcı sil",
+                              danger: true,
+                              onSelect: () => deletion.askPurge(asset),
+                            },
+                          ]
+                        : mediaMenu(
+                            asset,
+                            () => lightbox.open(asset),
+                            () => void deletion.remove(asset),
+                            () => showSimilar(asset),
+                          ),
                     )
                   }
                 />
@@ -231,6 +279,25 @@ function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: str
                   </div>
                   <div className="truncate text-caption text-fg-3">{tileDetail(asset)}</div>
                 </figcaption>
+                {isTrashed && (
+                  <div className="flex items-center gap-1.5 px-0.5">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => void deletion.restore(asset)}
+                    >
+                      Geri yükle
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-danger"
+                      onClick={() => deletion.askPurge(asset)}
+                    >
+                      Kalıcı sil
+                    </Button>
+                  </div>
+                )}
               </figure>
             )}
           />

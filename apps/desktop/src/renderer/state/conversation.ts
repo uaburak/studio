@@ -50,6 +50,7 @@ export interface ConversationDeps {
   choice(): AgentChoice;
   saveChoice(choice: AgentChoice): void;
   onConversation?(conversation: Conversation): void;
+  onPlansChange?(plans: Plan[], brandId: string | null): void;
   now?(): number;
   newId?(): string;
 }
@@ -105,6 +106,8 @@ export class ConversationController {
   private awaitingRunId: string | null = null;
   private loadingOlder: Promise<boolean> | null = null;
   private olderError: string | null = null;
+  private nextOlderCursor: string | null = null;
+  private lastStaleSeq: number | null = null;
   private watch: ConversationWatch | undefined;
   private listeners = new Set<Listener>();
   private snapshotValue: ConversationSnapshot;
@@ -186,21 +189,31 @@ export class ConversationController {
     const previous = this.stateValue;
     let next = applyConversationStreamMessage(previous, message);
     if (next === previous) return;
-    if (next && message.type === "conversation.snapshot") next = keepOlderMessages(previous, next);
+    if (next && message.type === "conversation.snapshot") {
+      next = keepOlderMessages(previous, next);
+      this.nextOlderCursor = null;
+    }
     if (next?.stale) {
-      // A seq gap: reconnect from the last applied event.
+      // A seq gap: reconnect from the last applied event; if stale repeats on the same seq,
+      // self-heal with a full snapshot (`after: undefined`) instead of a 0ms infinite loop.
+      const repeat = this.lastStaleSeq !== null && this.lastStaleSeq === next.seq;
+      this.lastStaleSeq = repeat ? null : next.seq;
       this.stateValue = { ...next, stale: false };
       this.watch?.close();
       this.watch = undefined;
-      this.open(next.seq);
+      this.open(repeat ? undefined : next.seq);
       return;
     }
+    this.lastStaleSeq = null;
     this.stateValue = next;
     if (!next) {
       this.emit();
       return;
     }
     if (previous?.conversation !== next.conversation) this.deps.onConversation?.(next.conversation);
+    if (previous && previous.plans !== next.plans) {
+      this.deps.onPlansChange?.(next.plans, next.conversation.brandId);
+    }
     this.noteStepStarts(next);
     if (this.awaitingRunId) {
       const awaiting = this.awaitingRunId;
@@ -251,11 +264,12 @@ export class ConversationController {
     const state = this.stateValue;
     if (!state?.hasMoreMessages) return Promise.resolve(false);
     const oldest = state.messages[0]?.id;
+    const cursor = this.nextOlderCursor ?? oldest;
     const load = async (): Promise<boolean> => {
       try {
         const page = await this.client.conversations.messages.list(this.id, {
           limit: OLDER_MESSAGES_PAGE,
-          ...(oldest ? { cursor: oldest } : {}),
+          ...(cursor ? { cursor } : {}),
         });
         const current = this.stateValue;
         if (!current) return false;
@@ -263,13 +277,15 @@ export class ConversationController {
         if (current.messages[0]?.id !== oldest) return current.hasMoreMessages;
         const known = new Set(current.messages.map((m) => m.id));
         const older = page.items.filter((m) => !known.has(m.id)).reverse();
+        const hasMoreMessages = page.nextCursor !== null && page.items.length > 0;
+        this.nextOlderCursor = hasMoreMessages && older.length === 0 ? page.nextCursor : null;
         this.stateValue = {
           ...current,
           messages: [...older, ...current.messages],
-          hasMoreMessages: page.nextCursor !== null && older.length > 0,
+          hasMoreMessages,
         };
         this.olderError = null;
-        return older.length > 0;
+        return older.length > 0 || (hasMoreMessages && page.nextCursor !== cursor);
       } catch (error) {
         this.olderError = describeError(error);
         return false;
@@ -283,18 +299,39 @@ export class ConversationController {
     return this.loadingOlder;
   }
 
+  private waitForInitialState(timeoutMs = 15_000): Promise<ConversationState | null> {
+    if (this.stateValue !== null) return Promise.resolve(this.stateValue);
+    if (this.live === "closed") return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        off();
+        resolve(this.stateValue);
+      }, timeoutMs);
+      const off = this.subscribe(() => {
+        if (this.stateValue !== null || this.live === "closed") {
+          clearTimeout(timer);
+          off();
+          resolve(this.stateValue);
+        }
+      });
+    });
+  }
+
   /**
    * Make sure `messageId` is in the transcript: load older pages until it is (true), or until
    * there is nothing older / a load fails (false).
    */
   async ensureMessage(messageId: string): Promise<boolean> {
+    if (this.stateValue === null) {
+      await this.waitForInitialState();
+    }
     for (let i = 0; i < MAX_OLDER_PAGES; i++) {
       const state = this.stateValue;
       if (!state) return false;
       if (state.messages.some((m) => m.id === messageId)) return true;
       if (!state.hasMoreMessages) return false;
       const grew = await this.loadOlder();
-      if (!grew && this.olderError) return false;
+      if (!grew) return false;
     }
     return this.stateValue?.messages.some((m) => m.id === messageId) ?? false;
   }
@@ -525,19 +562,27 @@ export class ConversationController {
   }
 
   async acceptAndGenerate(plan: Plan): Promise<void> {
-    await this.withPlan(plan.id, async () => {
-      if (plan.status !== "accepted")
-        await this.client.plans.accept(plan.id, { revision: plan.revision });
-      await this.generate(plan.id);
-    });
+    await this.withPlan(
+      plan.id,
+      async () => {
+        if (plan.status !== "accepted")
+          await this.client.plans.accept(plan.id, { revision: plan.revision });
+        await this.generate(plan.id);
+      },
+      plan.brandId,
+    );
   }
 
   /** "Yalnızca onayla (üretme)": the plan's draft posts are made, nothing is generated. */
   async acceptPlan(plan: Plan): Promise<void> {
-    await this.withPlan(plan.id, async () => {
-      if (plan.status !== "accepted")
-        await this.client.plans.accept(plan.id, { revision: plan.revision });
-    });
+    await this.withPlan(
+      plan.id,
+      async () => {
+        if (plan.status !== "accepted")
+          await this.client.plans.accept(plan.id, { revision: plan.revision });
+      },
+      plan.brandId,
+    );
   }
 
   /**
@@ -545,7 +590,7 @@ export class ConversationController {
    * it: only the generate step (the API leaves hand-made items and posts with a version alone).
    */
   async generatePlan(plan: Plan): Promise<void> {
-    await this.withPlan(plan.id, () => this.generate(plan.id));
+    await this.withPlan(plan.id, () => this.generate(plan.id), plan.brandId);
   }
 
   /** Queues the plan's generation; a failure stays on the plan's card (not the general line). */
@@ -563,16 +608,28 @@ export class ConversationController {
   }
 
   async rejectPlan(plan: Plan): Promise<void> {
-    await this.withPlan(plan.id, () => this.client.plans.reject(plan.id, {}).then(() => undefined));
+    await this.withPlan(
+      plan.id,
+      () => this.client.plans.reject(plan.id, {}).then(() => undefined),
+      plan.brandId,
+    );
   }
 
-  private async withPlan(planId: string, run: () => Promise<void>): Promise<void> {
+  private async withPlan(
+    planId: string,
+    run: () => Promise<void>,
+    brandId: string | null = null,
+  ): Promise<void> {
     if (this.busyPlans.has(planId)) return;
     this.busyPlans.add(planId);
     this.emit();
     try {
       await run();
       this.setError(null);
+      this.deps.onPlansChange?.(
+        this.stateValue?.plans ?? [],
+        brandId ?? this.stateValue?.conversation.brandId ?? null,
+      );
     } catch (error) {
       this.setError(error);
     } finally {

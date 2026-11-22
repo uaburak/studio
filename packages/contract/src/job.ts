@@ -576,7 +576,11 @@ export const ContentDetailsOutput = z
 export type ContentDetailsOutput = z.infer<typeof ContentDetailsOutput>;
 
 /** Job types only the API itself creates; `POST /api/jobs` refuses them. */
-export const INTERNAL_JOB_TYPES = ["chat.turn"] as const satisfies readonly JobType[];
+export const INTERNAL_JOB_TYPES = [
+  "chat.turn",
+  "tool.install",
+  "tool.uninstall",
+] as const satisfies readonly JobType[];
 
 /**
  * Job types `POST /api/jobs/{id}/retry` queues again (a new job: same type, brand, content and

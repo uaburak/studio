@@ -18,6 +18,7 @@ import {
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -26,6 +27,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { DesktopSettings, HostSnapshot, SettingsPatch } from "../../shared/ipc.ts";
+import { mentionKeys } from "../features/mentions/mentions-data.ts";
+import { invalidatePosts } from "../features/posts/data.ts";
 import { ApiContext, createStudioClient, useApi } from "../lib/api.ts";
 import { bridge, fallbackSettings } from "../lib/bridge.ts";
 import { type AgentChoice, choiceFor, saveChoicePatch } from "../lib/models.ts";
@@ -238,17 +241,21 @@ export function useConversationUpdater(): (conversation: Conversation) => void {
 function useBridgeState() {
   const [host, setHost] = useState<HostSnapshot | null>(null);
   const [settings, setSettings] = useState<DesktopSettings | null>(null);
+  const settingsRev = useRef(0);
   useEffect(() => {
     const b = bridge();
     let alive = true;
     void b.host.get().then((h) => alive && setHost(h));
     void b.settings.get().then((s) => {
-      if (!alive) return;
+      if (!alive || settingsRev.current > 0) return;
       setSettings(s);
       useAppStore.getState().restore(s.session);
     });
     const offHost = b.host.onChange(setHost);
-    const offSettings = b.settings.onChange(setSettings);
+    const offSettings = b.settings.onChange((next) => {
+      settingsRev.current += 1;
+      setSettings(next);
+    });
     const offWindow = b.onWindowState((state) => useAppStore.getState().setWindowState(state));
     return () => {
       alive = false;
@@ -257,7 +264,15 @@ function useBridgeState() {
       offWindow();
     };
   }, []);
-  return { host, settings, setSettings };
+  const updateSettings = useCallback((patch: SettingsPatch) => {
+    const rev = ++settingsRev.current;
+    void bridge()
+      .settings.update(patch)
+      .then((next) => {
+        if (settingsRev.current === rev) setSettings(next);
+      });
+  }, []);
+  return { host, settings, updateSettings };
 }
 
 /** Saves the window session (sidebar, panel, route, brand) shortly after it changes. */
@@ -284,7 +299,7 @@ function useSessionPersistence(ready: boolean) {
 }
 
 export function StudioProvider({ children }: { children: ReactNode }) {
-  const { host, settings, setSettings } = useBridgeState();
+  const { host, settings, updateSettings } = useBridgeState();
   const portRef = useRef<number | null>(null);
   portRef.current = host?.apiPort ?? null;
   const client = useMemo<ApiClient>(() => createStudioClient(() => portRef.current), []);
@@ -308,6 +323,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             queryClient.setQueryData<Conversation[]>(queryKeys.conversations, (list) =>
               list?.map((c) => (c.id === conversation.id ? conversation : c)),
             );
+          },
+          onPlansChange: (_plans, brandId) => {
+            void invalidatePosts(queryClient);
+            if (brandId) {
+              void queryClient.invalidateQueries({ queryKey: mentionKeys.candidates(brandId) });
+            } else {
+              void queryClient.invalidateQueries({ queryKey: ["mention-candidates"] });
+            }
           },
         }),
     );
@@ -341,14 +364,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       settings
         ? {
             settings,
-            update: (patch) => {
-              void bridge()
-                .settings.update(patch)
-                .then((next) => setSettings(next));
-            },
+            update: updateSettings,
           }
         : null,
-    [settings, setSettings],
+    [settings, updateSettings],
   );
 
   if (!settingsValue) return null;

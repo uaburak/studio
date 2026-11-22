@@ -12,9 +12,15 @@ import { detailsBlocker, detailsState, latestDetailsJob } from "../details.ts";
 export function DetailsGenerator({
   content,
   captionDirty,
+  onBeforeGenerate,
+  getVersion,
 }: {
   content: Content;
   captionDirty: boolean;
+  /** Flushes unsaved canvas edits before starting `content.details`; `false` aborts. */
+  onBeforeGenerate?: () => Promise<boolean>;
+  /** Reads the latest (flushed) version number after `onBeforeGenerate` completes. */
+  getVersion?: () => number | null;
 }) {
   const api = useApi();
   const { jobs } = useJobsSnapshot();
@@ -22,9 +28,10 @@ export function DetailsGenerator({
   const [starting, setStarting] = useState(false);
   const job = useMemo(() => latestDetailsJob(jobs, content.id), [jobs, content.id]);
   const state = detailsState(job);
+  const hasVersion = content.currentVersion !== null || (getVersion?.() ?? null) !== null;
   const blocker = detailsBlocker({
     status: content.status,
-    hasVersion: content.currentVersion !== null,
+    hasVersion,
     running: starting || state.kind === "running",
     captionDirty,
   });
@@ -33,11 +40,16 @@ export function DetailsGenerator({
     setError(null);
     setStarting(true);
     try {
+      if (onBeforeGenerate) {
+        const ok = await onBeforeGenerate();
+        if (!ok) return;
+      }
+      const versionNumber = getVersion ? getVersion() : (content.currentVersion?.version ?? null);
       await api.jobs.create({
         type: "content.details",
         brandId: content.brandId,
         contentId: content.id,
-        payload: content.currentVersion ? { version: content.currentVersion.version } : {},
+        payload: versionNumber !== null ? { version: versionNumber } : {},
       });
     } catch (e) {
       setError(describeError(e));

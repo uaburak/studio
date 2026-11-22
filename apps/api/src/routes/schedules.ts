@@ -62,6 +62,7 @@ export async function runPreflight(
   loaded: LoadedContent,
   accountIds?: string[],
   scheduledAt?: Date,
+  excludeScheduleId?: string,
 ): Promise<{
   mode: "cloud" | "local";
   targets: SchedulePreflightTarget[];
@@ -122,6 +123,7 @@ export async function runPreflight(
     mode,
     allowPrivateMedia: env.STUDIO_ALLOW_PRIVATE_MEDIA_URLS === "1",
     ...(scheduledAt ? { scheduledAt: scheduledAt.getTime() } : {}),
+    ...(excludeScheduleId ? { excludeScheduleId } : {}),
   });
   return { mode, targets, contentErrors };
 }
@@ -474,18 +476,40 @@ export const scheduleRoutes = createRouter()
           { path: "scheduledAt", message: "in the past" },
         ]);
       }
+      const loaded = await loadContent(db, schedule.contentId);
+      assertNotTrashed(loaded.row);
+      const preflight = await runPreflight(
+        db,
+        c.env,
+        loaded,
+        [schedule.socialAccountId],
+        scheduledAt,
+        schedule.id,
+      );
+      const target = preflight.targets[0];
+      if (target && !target.ok) {
+        throw badRequest(
+          `${target.handle}: ${target.errors.map((e) => e.message).join(" ")}`,
+          target.errors.map((e) => ({ path: e.path || "scheduledAt", message: e.message })),
+        );
+      }
       const now = new Date();
-      const [row] = await db
-        .update(schedules)
-        .set({
-          scheduledAt,
-          // The cloud copy has the old time until the worker pushes it again.
-          cloudSyncedAt: null,
-          updatedAt: now,
-        })
-        .where(and(eq(schedules.id, id), eq(schedules.status, "pending")))
-        .returning();
-      if (!row) throw invalidTransition("schedule is no longer pending");
+      await db.batch([
+        db
+          .update(schedules)
+          .set({
+            scheduledAt,
+            // The cloud copy has the old time until the worker pushes it again.
+            cloudSyncedAt: null,
+            updatedAt: now,
+          })
+          .where(and(eq(schedules.id, id), eq(schedules.status, "pending"))),
+        requestSyncStatement(db, now),
+      ]);
+      const row = await requireSchedule(db, id);
+      if (row.status !== "pending" || row.scheduledAt.getTime() !== scheduledAt.getTime()) {
+        throw invalidTransition("schedule is no longer pending");
+      }
       return c.json(toSchedule(row), 200);
     },
   )

@@ -1809,6 +1809,10 @@
             "items": {
               "$ref": "#/components/schemas/Asset"
             }
+          },
+          "nextCursor": {
+            "type": ["string", "null"],
+            "default": null
           }
         },
         "required": ["items"]
@@ -6807,8 +6811,6 @@
           "GEMINI_API_KEY",
           "ELEVENLABS_API_KEY",
           "STUDIO_ELEVENLABS_VOICE_ID",
-          "STUDIO_CLOUD_PUBLISHER_URL",
-          "STUDIO_CLOUD_PUBLISHER_TOKEN",
           "META_APP_SECRET",
           "LINKEDIN_CLIENT_SECRET"
         ]
@@ -14336,6 +14338,16 @@
             "required": false,
             "name": "includePartial",
             "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "name": "cursor",
+            "in": "query"
           }
         ],
         "responses": {
@@ -15779,6 +15791,16 @@
           },
           "404": {
             "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -19821,7 +19843,7 @@
     "/api/tools/{id}/uninstall": {
       "post": {
         "tags": ["Tools"],
-        "summary": "Remove Studio's own copy of a tool",
+        "summary": "Remove Studio's own copy of a tool (owner)",
         "description": "Queues a `tool.uninstall` job. A copy the Mac already had (Homebrew, PATH) is never touched: 409 when Studio has no copy of its own.",
         "parameters": [
           {
@@ -19840,6 +19862,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not called by the owner (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
                 }
               }
             }
@@ -22441,7 +22473,7 @@
           }
         ],
         "summary": "Cancelled schedules whose order is still at the cloud publisher",
-        "description": "`delivery = cloud` and `cloudSyncedAt` set: the worker cancels the order there and reports `cloudSyncedAt: null`.",
+        "description": "`delivery = cloud`: the worker cancels the order there and confirms cancellation so `delivery` transitions back to `local` and `cloudSyncedAt: null`.",
         "parameters": [
           {
             "schema": {

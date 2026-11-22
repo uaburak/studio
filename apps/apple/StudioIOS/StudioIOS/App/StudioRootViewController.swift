@@ -458,6 +458,7 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
         case .post(let id):
             showPost(id)
         case .posts:
+            app.posts.filter = .all
             show(.posts)
         case .postsFiltered(let filter):
             app.posts.focus(filter)
@@ -560,6 +561,11 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
     private func refreshRootChat(_ id: EntityID) {
         guard let chat, chat.model.id == id, app.conversationModels[id] !== chat.model,
               app.conversations.contains(where: { $0.id == id }) else { return }
+        if let presented = mainNav.presentedViewController,
+           presented is ModelPickerViewController
+           || (presented as? UINavigationController)?.viewControllers.first is ModelPickerViewController {
+            presented.dismiss(animated: false)
+        }
         var stack = mainNav.viewControllers
         stack[0] = makeChat(app.conversationModel(id))
         mainNav.setViewControllers(stack, animated: false)

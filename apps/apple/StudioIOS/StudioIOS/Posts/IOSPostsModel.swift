@@ -133,21 +133,24 @@ final class IOSPostsModel {
     // MARK: Derived
 
     var monthCards: [PostCard] { board.cards(in: month) }
-    var visibleCards: [PostCard] { monthCards.filter { filter.matches($0.state) } }
-    var counts: [PostListFilter: Int] { PostBoard.listCounts(monthCards) }
-    var approvable: [PostCard] { PostBoard.approvable(monthCards) }
+    var visibleCards: [PostCard] { board.cards.filter { filter.matches($0.state) } }
+    var counts: [PostListFilter: Int] { PostBoard.listCounts(board.cards) }
+    var approvable: [PostCard] { PostBoard.approvable(board.cards) }
     var months: [MonthKey] { board.months() }
 
-    /// Posts of this month that wait on the user (approve or add an image): the tab badge.
+    /// Posts of the brand that wait on the user (approve or add an image): the tab badge.
     var attentionCount: Int {
-        monthCards.filter { $0.state == .ready || $0.state == .imageNeeded }.count
+        board.cards.filter { $0.state == .ready || $0.state == .imageNeeded }.count
     }
 
     func card(_ id: EntityID) -> PostCard? { board.cards.first { $0.id == id } }
 
-    /// The running render / generation of a post (the card's badge).
+    /// The running render / generation / canvas edit of a post (the card's badge).
     func activeJob(for contentId: EntityID) -> Job? {
-        jobs.filter { $0.contentId == contentId && $0.status.isActive && ($0.type == .contentRender || $0.type == .contentGenerate) }
+        jobs.filter {
+            $0.contentId == contentId && $0.status.isActive
+                && ($0.type == .contentRender || $0.type == .contentGenerate || $0.type == .canvasCreate || $0.type == .canvasApply)
+        }
             .max { $0.createdAt < $1.createdAt }
     }
 
@@ -375,9 +378,8 @@ final class IOSPostsModel {
                     Task { @MainActor in if self.slotUploads[id] != nil { self.slotUploads[id] = progress } }
                 }
                 app.images.seed(imported.thumbnail, for: asset.id)
-                let src = DesignPatch.mediaSource(assetId: asset.id, mimeType: asset.mimeType)
                 let job = try await app.dataService.render(contentId: id, ContentRenderRequest(
-                    version: ref.version, patches: [DesignPatch(slide: slot.slideIndex, .fillSlot(layer: layerId, src: src))]))
+                    version: ref.version, format: .jpeg, slotAssignments: [layerId: asset.id]))
                 slotUploads[id] = 1
                 _ = try await app.dataService.waitForJob(job.id, timeout: .seconds(180))
                 slotUploads[id] = nil

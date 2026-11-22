@@ -263,4 +263,44 @@ describe("schema", () => {
     });
     expect(r.errors.map((e) => e.path)).toContain("video.bytes");
   });
+
+  it("checks Instagram Reel cover mime/size and LinkedIn little-text expansion length", () => {
+    expect(
+      codes({
+        kind: "instagram.reel",
+        igUserId: IG,
+        video: {
+          kind: "video",
+          source: { type: "url", url: "https://m.example.com/v.mp4" },
+          mimeType: "video/mp4",
+          width: 1080,
+          height: 1920,
+          bytes: 1000,
+          durationMs: 30_000,
+          frameRate: 30,
+        },
+        coverUrl: "https://m.example.com/media/order-1/cover-id",
+        coverMimeType: "image/png",
+        coverBytes: 9 * 1024 * 1024,
+      }),
+    ).toEqual(["COVER_FORMAT_UNSUPPORTED", "IMAGE_TOO_LARGE"]);
+
+    const commentary = `${"a".repeat(2850)} ${Array.from({ length: 15 }, (_, i) => `#etiket${i}`).join(" ")}`;
+    expect(commentary.length).toBeLessThanOrEqual(3000);
+    expect(
+      codes({
+        kind: "linkedin.image",
+        authorUrn: "urn:li:person:abc",
+        image: {
+          kind: "image",
+          url: "https://m.example.com/a.jpg",
+          mimeType: "image/jpeg",
+          bytes: 1000,
+          width: 1080,
+          height: 1080,
+        },
+        commentary,
+      }),
+    ).toContain("CAPTION_TOO_LONG");
+  });
 });

@@ -8,6 +8,7 @@ import {
   type CommentThread,
 } from "@studio/contract";
 import { ago } from "../performance/performance-model.ts";
+import { failureText } from "../posts/failure.ts";
 
 /** Characters a reply may have on the comment's platform. */
 export function replyLimit(platform: string): number {
@@ -39,7 +40,7 @@ const KIND_FAILED: Record<CommentAction["kind"], string> = {
 export function actionText(action: CommentAction): { text: string; failed: boolean } {
   if (action.status === "failed")
     return {
-      text: `${KIND_FAILED[action.kind]}${action.error ? `: ${action.error}` : "."}`,
+      text: `${KIND_FAILED[action.kind]}${action.error ? `: ${failureText(action.error).text}` : "."}`,
       failed: true,
     };
   return {
@@ -55,19 +56,51 @@ export function threadUnreadIds(thread: CommentThread): string[] {
     .map((c) => c.id);
 }
 
-/** Posts to filter by: the ones in the loaded threads (title, newest first, unique). */
+/**
+ * Posts to filter by: built from `summary.contents` first (so active filters never drop posts from
+ * the `<select>`), supplemented with loaded `threads` and an optional fallback for `selectedContentId`.
+ */
 export function postOptions(
   threads: readonly CommentThread[],
   summary?: CommentSummary | null,
+  selectedContentId?: string | null,
+  knownTitles?: ReadonlyMap<string, string>,
 ): { contentId: string; title: string; unread: number }[] {
-  const out = new Map<string, { contentId: string; title: string; unread: number }>();
+  const titles = new Map<string, string>(knownTitles);
   for (const t of threads) {
-    if (!t.contentId || out.has(t.contentId)) continue;
-    out.set(t.contentId, { contentId: t.contentId, title: t.contentTitle ?? "Post", unread: 0 });
+    if (t.contentId && t.contentTitle && !titles.has(t.contentId)) {
+      titles.set(t.contentId, t.contentTitle);
+    }
   }
+  const out = new Map<string, { contentId: string; title: string; unread: number }>();
   for (const c of summary?.contents ?? []) {
-    const known = out.get(c.contentId);
-    if (known) known.unread = c.unread;
+    if (!c.contentId || out.has(c.contentId)) continue;
+    const summaryTitle = (c as { title?: string | null }).title;
+    out.set(c.contentId, {
+      contentId: c.contentId,
+      title: summaryTitle || titles.get(c.contentId) || "Post",
+      unread: c.unread,
+    });
+  }
+  for (const t of threads) {
+    if (!t.contentId) continue;
+    const existing = out.get(t.contentId);
+    if (existing) {
+      if (existing.title === "Post" && t.contentTitle) existing.title = t.contentTitle;
+      continue;
+    }
+    out.set(t.contentId, {
+      contentId: t.contentId,
+      title: t.contentTitle ?? titles.get(t.contentId) ?? "Post",
+      unread: 0,
+    });
+  }
+  if (selectedContentId && !out.has(selectedContentId)) {
+    out.set(selectedContentId, {
+      contentId: selectedContentId,
+      title: titles.get(selectedContentId) ?? "Seçili post",
+      unread: 0,
+    });
   }
   return [...out.values()];
 }

@@ -6,16 +6,18 @@ import Foundation
 // `data-reel-spec-b64` (base64 UTF-8 JSON of the spec). Editing sends a `content.render`
 // job with `format: "mp4"` and a `reel` patch; the worker re-renders without AI.
 
-public enum ReelRecipe: String, Codable, Sendable, Hashable, CaseIterable {
+public enum ReelRecipe: String, OpenEnum {
     case motionGraphics = "motion_graphics"
     case footageEdit = "footage_edit"
     case narration
+    case unknown
 
     public var label: String {
         switch self {
         case .motionGraphics: "Hareketli grafik"
         case .footageEdit: "Çekim kurgusu"
         case .narration: "Seslendirmeli"
+        case .unknown: "Reels"
         }
     }
 }
@@ -128,7 +130,7 @@ public struct ReelVersionInfo: Sendable, Hashable {
             Data(base64Encoded: b64).flatMap { try? JSONDecoder().decode(ReelSpec.self, from: $0) }
         }
         durationMs = attr("data-duration-ms").flatMap(Int.init) ?? spec?.durationMs
-        recipe = attr("data-reel-recipe").flatMap(ReelRecipe.init(rawValue:)) ?? spec?.recipe
+        recipe = attr("data-reel-recipe").map { ReelRecipe(rawValue: $0) ?? .unknown } ?? spec?.recipe
     }
 
     public init(version: ContentVersion) {
@@ -234,7 +236,7 @@ public struct ReelDraft: Sendable, Hashable {
             let sum = scenes.reduce(0) { $0 + $1.durationMs } + (cta.trimmingCharacters(in: .whitespaces).isEmpty ? 0 : Self.ctaMs)
             return max(ReelLimits.minMs, sum)
         case .footageEdit: return durationMs
-        case .narration: return base.durationMs
+        case .narration, .unknown: return base.durationMs
         }
     }
 

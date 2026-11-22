@@ -35,7 +35,13 @@
 //
 // Read only (E3): the workspace locks the canvas (approved, scheduled, published, an older
 // version, an AI run); Wecra's own viewer mode refuses edits then (`Engine.setViewerMode`).
-import type { ApiClient, ContentType, ContentVersion } from "@studio/contract";
+import {
+  type ApiClient,
+  type ContentType,
+  type ContentVersion,
+  chatOnlyEngineOf,
+  isSvgSlideHtml,
+} from "@studio/contract";
 import type { EditorController } from "@/editor/controller";
 import { type MemoryDocumentSource, memoryDocumentSource } from "@/editor/documentSource";
 import { EMPTY_DOCUMENT } from "@/editor/fixtures";
@@ -111,6 +117,35 @@ export interface WecraSessionState {
   fallback: { message: string; images: { src: string; width: number; height: number }[] } | null;
 }
 
+/**
+ * Slides prepared for Wecra import. Read-only SVG engine slides (`<svg>` without `<head><style data-svg-style>`)
+ * that already have `renderedAssetId` are shown via their PNG render `<img>` (like Code engine slides),
+ * and fidelity `importReport` warnings are suppressed for read-only `svg`/`code` posts.
+ */
+export function slideSourcesForImport(slides: ContentVersion["slides"]): {
+  sources: SlideSource[];
+  suppressReport: boolean;
+} {
+  const firstHtml = slides[0]?.html;
+  const svgSlides = isSvgSlideHtml(firstHtml) || /^\s*<svg[\s>]/i.test(firstHtml ?? "");
+  const chatOnly = chatOnlyEngineOf(slides);
+  const useRenderedImg = svgSlides && slides.some((s) => Boolean(s.renderedAssetId));
+  const sources: SlideSource[] = slides.map((s) => {
+    if (useRenderedImg && s.renderedAssetId) {
+      return {
+        html: `<!doctype html><html><head><style>html,body{margin:0;width:${s.width}px;height:${s.height}px;overflow:hidden}</style></head><body><img src="/media/${s.renderedAssetId}.png" width="${s.width}" height="${s.height}" style="display:block;width:100%;height:100%;object-fit:contain"></body></html>`,
+        width: s.width,
+        height: s.height,
+      };
+    }
+    return { html: s.html, width: s.width, height: s.height };
+  });
+  return {
+    sources,
+    suppressReport: svgSlides || chatOnly !== null,
+  };
+}
+
 export interface WecraSessionDeps {
   api: Pick<ApiClient, "assets" | "jobs"> & {
     contents: { versions: Pick<ApiClient["contents"]["versions"], "create" | "get"> };
@@ -180,6 +215,7 @@ export class WecraPostSession {
   private loadedVersionId: string | null = null;
   private opened: ContentVersion | null = null;
   private pendingImport: SlideSource[] | null = null;
+  private suppressImportReport = false;
   private restoring: Restoring | null = null;
   /** A draft offered and not answered yet (never overwritten meanwhile). */
   private offered: Draft | null = null;
@@ -319,6 +355,7 @@ export class WecraPostSession {
     this.opened = version;
     this.source = null;
     this.pendingImport = null;
+    this.suppressImportReport = false;
     this.restoring = null;
     this.offered = null;
     this.pendingIncoming = null;
@@ -409,7 +446,9 @@ export class WecraPostSession {
   private importHtml(slides: ContentVersion["slides"], sourceVersion: number, warnings?: string[]) {
     this.images = new BundleImages();
     this.sourceVersion = sourceVersion;
-    this.pendingImport = slides.map((s) => ({ html: s.html, width: s.width, height: s.height }));
+    const { sources, suppressReport } = slideSourcesForImport(slides);
+    this.pendingImport = sources;
+    this.suppressImportReport = suppressReport;
     this.source = this.newSource(structuredClone(EMPTY_DOCUMENT));
     this.set({ phase: "importing", origin: "import", ...(warnings ? { warnings } : {}) });
   }
@@ -482,6 +521,7 @@ export class WecraPostSession {
     if (ed.source !== this.source) return;
     const ticket = this.opening;
     const slides = this.pendingImport;
+    const suppressReport = this.suppressImportReport;
     // An opened document is readied before the editor counts its changes (no edit).
     if (!slides) {
       await this.prepare(ed);
@@ -490,6 +530,7 @@ export class WecraPostSession {
     this.set({ editor: ed });
     if (slides) {
       this.pendingImport = null;
+      this.suppressImportReport = false;
       try {
         const remembered: Promise<void>[] = [];
         const captured: CapturedSlide[] = await captureSlides(slides, this.deps.kit(), {
@@ -508,7 +549,7 @@ export class WecraPostSession {
         const missing = captured.flatMap((c) => c.missing);
         this.set({
           phase: "ready",
-          importReport: captured.flatMap((c) => c.report ?? []),
+          importReport: suppressReport ? [] : captured.flatMap((c) => c.report ?? []),
           warnings: [
             ...this.state.warnings,
             ...(missing.length

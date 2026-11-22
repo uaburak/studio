@@ -127,9 +127,23 @@ function OnboardingPanel() {
   const [rechecking, setRechecking] = useState(false);
   const claude = useClaude(signingIn);
   const [override, setOverride] = useState<ClaudeControl | null>(null);
-  const account = presence?.claude ?? claude.data?.account ?? override?.account ?? null;
+  const lastPresenceClaude = useRef(presence?.claude);
+  useEffect(() => {
+    if (lastPresenceClaude.current !== presence?.claude) {
+      lastPresenceClaude.current = presence?.claude;
+      setOverride(null);
+    }
+  }, [presence?.claude]);
+  const lastFetchedUpdatedAt = useRef(claude.dataUpdatedAt);
+  useEffect(() => {
+    if (lastFetchedUpdatedAt.current !== claude.dataUpdatedAt) {
+      lastFetchedUpdatedAt.current = claude.dataUpdatedAt;
+      if (claude.data?.account) setOverride(null);
+    }
+  }, [claude.dataUpdatedAt, claude.data?.account]);
+  const account = override?.account ?? presence?.claude ?? claude.data?.account ?? null;
   const online =
-    presence?.online === true || claude.data?.online === true || override?.online === true;
+    override !== null ? override.online : presence?.online === true || claude.data?.online === true;
   const claudeReady = account?.status === "signed_in";
   const login = useRef<{ saw: boolean; deadline: number }>({ saw: false, deadline: 0 });
 
@@ -156,6 +170,7 @@ function OnboardingPanel() {
     try {
       const control = await api.workers.claudeLogin();
       setOverride(control);
+      if (control.account?.loginUrl) void bridge().openExternal(control.account.loginUrl);
       login.current = { saw: false, deadline: Date.now() + LOGIN_TIMEOUT_MS };
       setSigningIn(true);
     } catch (error) {

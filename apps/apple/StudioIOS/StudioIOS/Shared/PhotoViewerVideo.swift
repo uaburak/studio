@@ -118,13 +118,13 @@ final class VideoPlayback {
     /// Played to the end: it stops there, and play starts it again from the beginning.
     private(set) var atEnd = false
 
-    private var stream: VideoStream?
+    nonisolated(unsafe) private var stream: VideoStream?
     /// Frames for the closing flight (the picture that flies home is the frame on screen).
     private let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
     private var orientation: UIImage.Orientation = .up
-    private var timeObserver: Any?
-    private var endObserver: (any NSObjectProtocol)?
-    private var statusObservation: NSKeyValueObservation?
+    nonisolated(unsafe) private var timeObserver: Any?
+    nonisolated(unsafe) private var endObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var statusObservation: NSKeyValueObservation?
     private var seekTarget: CMTime?
     private var seeking = false
     private static let frames = CIContext()
@@ -133,6 +133,15 @@ final class VideoPlayback {
         self.assetId = assetId
         // Paused at the end, not looping (Photos stops and shows play again).
         player.actionAtItemEnd = .pause
+    }
+
+    deinit {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        statusObservation?.invalidate()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        stream = nil
     }
 
     var isPlaying: Bool { player.timeControlStatus != .paused }

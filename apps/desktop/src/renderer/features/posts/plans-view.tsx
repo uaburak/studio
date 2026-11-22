@@ -13,7 +13,7 @@ import {
   type Platform,
 } from "@studio/contract";
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Button,
   Checkbox,
@@ -183,6 +183,7 @@ function PlanDetail({
   const [regenerate, setRegenerate] = useState<{ item: PlanItem; overwrite: string | null } | null>(
     null,
   );
+  const inFlight = useRef(false);
   const items = plan.items.filter((i) => i.status !== "skipped");
   const counts = planCounts(plan, contentOf);
   const failed = failedItemIds(plan, contentOf);
@@ -206,6 +207,8 @@ function PlanDetail({
   };
 
   const generate = async (input: PlanGenerate): Promise<void> => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     try {
       const result = await api.plans.generate(plan.id, input);
@@ -214,6 +217,7 @@ function PlanDetail({
     } catch (e) {
       toast({ message: describeError(e), tone: "danger" });
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
@@ -229,6 +233,8 @@ function PlanDetail({
   const generatesByDefault = acceptGeneratesByDefault(items);
 
   const accept = async (andGenerate: boolean) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     try {
       const accepted =
@@ -246,6 +252,7 @@ function PlanDetail({
     } catch (e) {
       toast({ message: describeError(e), tone: "danger" });
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
@@ -272,6 +279,8 @@ function PlanDetail({
   };
 
   const forceRegenerate = async (item: PlanItem, overwrite: boolean) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     try {
       const result = await api.plans.generate(plan.id, {
@@ -298,6 +307,7 @@ function PlanDetail({
         setRegenerate(null);
       }
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
@@ -337,6 +347,8 @@ function PlanDetail({
                 variant="ghost"
                 disabled={busy}
                 onClick={async () => {
+                  if (inFlight.current) return;
+                  inFlight.current = true;
                   setBusy(true);
                   try {
                     await api.plans.reject(plan.id, {});
@@ -344,6 +356,7 @@ function PlanDetail({
                   } catch (e) {
                     toast({ message: describeError(e), tone: "danger" });
                   } finally {
+                    inFlight.current = false;
                     setBusy(false);
                   }
                 }}
@@ -548,7 +561,8 @@ function PlanDetail({
         busy={busy}
         onClose={() => setRemoving(null)}
         onConfirm={async () => {
-          if (!removing) return;
+          if (!removing || inFlight.current) return;
+          inFlight.current = true;
           setBusy(true);
           try {
             const result = await api.plans.removeItem(plan.id, removing.id);
@@ -561,6 +575,7 @@ function PlanDetail({
           } catch (e) {
             toast({ message: describeError(e), tone: "danger" });
           } finally {
+            inFlight.current = false;
             setBusy(false);
             setRemoving(null);
           }

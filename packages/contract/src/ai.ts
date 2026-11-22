@@ -319,7 +319,7 @@ export const AiPreferences = z
   .meta({ id: "AiPreferences" });
 export type AiPreferences = z.infer<typeof AiPreferences>;
 
-/** `PUT /api/ai/preferences` (Mac only): only the fields sent change. */
+/** `PUT /api/ai/preferences` (owner): only the fields sent change. */
 export const AiPreferencesPut = z
   .object({
     claudeLimit: ClaudeLimitMode.optional(),
@@ -330,7 +330,7 @@ export const AiPreferencesPut = z
   .meta({ id: "AiPreferencesPut" });
 export type AiPreferencesPut = z.input<typeof AiPreferencesPut>;
 
-/** `POST /api/ai/claude-limit/decision` (Mac only): answers presence `claude.limit`. */
+/** `POST /api/ai/claude-limit/decision` (owner): answers presence `claude.limit`. */
 export const ClaudeLimitDecisionCreate = z
   .object({
     choice: ClaudeLimitChoice,

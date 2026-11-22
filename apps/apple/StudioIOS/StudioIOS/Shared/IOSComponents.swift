@@ -291,6 +291,7 @@ final class ImagePicking: NSObject, PHPickerViewControllerDelegate, UIImagePicke
     private weak var presenter: UIViewController?
 
     static func photos(from presenter: UIViewController, limit: Int = 1, onPick: @escaping ([UIImage]) -> Void) {
+        guard presenter.presentedViewController == nil else { return }
         var config = PHPickerConfiguration(photoLibrary: .shared())
         config.filter = .images
         config.selectionLimit = limit
@@ -311,6 +312,7 @@ final class ImagePicking: NSObject, PHPickerViewControllerDelegate, UIImagePicke
             presenter.presentError("Bu cihazda kamera yok.")
             return
         }
+        guard presenter.presentedViewController == nil else { return }
         let picker = UIImagePickerController()
         picker.sourceType = .camera
         let handler = ImagePicking()
@@ -323,6 +325,7 @@ final class ImagePicking: NSObject, PHPickerViewControllerDelegate, UIImagePicke
 
     /// Image files from the Files app (iCloud Drive, On My iPhone, connected drives).
     static func files(from presenter: UIViewController, limit: Int = 10, onPick: @escaping ([UIImage]) -> Void) {
+        guard presenter.presentedViewController == nil else { return }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image], asCopy: true)
         picker.allowsMultipleSelection = limit > 1
         let handler = ImagePicking()

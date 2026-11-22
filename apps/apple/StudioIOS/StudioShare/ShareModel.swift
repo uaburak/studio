@@ -192,23 +192,34 @@ final class ShareModel {
             conversations = Array(loaded.prefix(30))
         case .slot:
             let contents = ((try? await client.contents(brandId: brandId)) ?? [])
-                .filter { $0.currentVersion != nil && $0.type != .reel && !$0.status.isLocked && $0.deletedAt == nil }
-                .sorted { $0.updatedAt > $1.updatedAt }
+                .filter {
+                    $0.currentVersion != nil && $0.type != .reel && !$0.status.isLocked
+                        && $0.status != .scheduled && $0.deletedAt == nil
+                }
+                .sorted { lhs, rhs in
+                    let lp = lhs.status.isApprovable ? 0 : 1
+                    let rp = rhs.status.isApprovable ? 0 : 1
+                    return lp != rp ? lp < rp : lhs.updatedAt > rhs.updatedAt
+                }
                 .prefix(15)
-            var found: [SlotTarget] = []
-            await withTaskGroup(of: [SlotTarget].self) { group in
+            var loadedVersions: [EntityID: ContentVersion] = [:]
+            await withTaskGroup(of: (EntityID, ContentVersion?).self) { group in
                 for content in contents {
                     group.addTask {
-                        guard let ref = content.currentVersion,
-                              let version = try? await client.contentVersion(contentId: content.id, version: ref.version) else { return [] }
-                        return SlotTarget.targets(content: content, version: version)
+                        guard let ref = content.currentVersion else { return (content.id, nil) }
+                        return (content.id, try? await client.contentVersion(contentId: content.id, version: ref.version))
                     }
                 }
-                for await targets in group { found += targets }
+                for await (id, version) in group {
+                    if let version { loadedVersions[id] = version }
+                }
             }
             guard brandId == self.brandId else { return }
-            let order = Dictionary(uniqueKeysWithValues: contents.enumerated().map { ($1.id, $0) })
-            slotTargets = found.sorted { (order[$0.contentId] ?? 0, $0.slot.slideIndex) < (order[$1.contentId] ?? 0, $1.slot.slideIndex) }
+            let pairs = contents.compactMap { content -> (content: Content, version: ContentVersion)? in
+                guard let version = loadedVersions[content.id] else { return nil }
+                return (content, version)
+            }
+            slotTargets = SlotTarget.targets(in: pairs)
             if let current = slotTarget, !slotTargets.contains(current) { slotTarget = nil }
         }
     }

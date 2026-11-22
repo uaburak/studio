@@ -14,7 +14,9 @@
  *   (`resolvePublishDetails`). A Reels cover picture needs a public URL: it rides with the cloud
  *   order; a local publish uses the video's frame instead and says so in a warning.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
 import {
   ApiError,
   CloudOrder,
@@ -191,11 +193,53 @@ interface PreparedMediaAsset {
   durationMs?: number;
 }
 
+const localIgMediaCache = new WeakMap<object, Map<string, string>>();
+
+async function readLocalIgCache(deps: SchedulePublishDeps): Promise<Map<string, string>> {
+  let mem = localIgMediaCache.get(deps);
+  if (mem) return mem;
+  mem = new Map<string, string>();
+  if (deps.stateDir) {
+    try {
+      const parsed = JSON.parse(
+        await readFile(path.join(deps.stateDir, "ig-media-cache.json"), "utf8"),
+      ) as Record<string, unknown>;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === "string" && v.length > 0) mem.set(k, v);
+      }
+    } catch {
+      // no persisted cache yet
+    }
+  }
+  localIgMediaCache.set(deps, mem);
+  return mem;
+}
+
+async function writeLocalIgCache(
+  deps: SchedulePublishDeps,
+  sourceAssetId: string,
+  convertedAssetId: string,
+): Promise<void> {
+  const mem = await readLocalIgCache(deps);
+  mem.set(sourceAssetId, convertedAssetId);
+  if (!deps.stateDir) return;
+  try {
+    await mkdir(deps.stateDir, { recursive: true });
+    const file = path.join(deps.stateDir, "ig-media-cache.json");
+    const tmp = `${file}.${randomUUID()}.tmp`;
+    await writeFile(tmp, JSON.stringify(Object.fromEntries(mem)), "utf8");
+    await rename(tmp, file);
+  } catch {
+    // best-effort persistence
+  }
+}
+
 async function ensurePreparedMediaForSchedule(
   creds: WorkerScheduleCredentials,
   kind: CloudPublishKind,
   deps: SchedulePublishDeps,
   signal: AbortSignal,
+  mode: "cloud" | "local" = "local",
 ): Promise<{ items: PreparedMediaAsset[]; coverAssetId?: string }> {
   const { content, version } = creds;
 
@@ -305,65 +349,71 @@ async function ensurePreparedMediaForSchedule(
       .metadata()
       .catch(() => null);
 
-    // Instagram Graph API rejects images wider than 1440px (PLAN.md §3.5)
-    if (kind.startsWith("instagram.") && (meta?.width ?? 0) > 1440) {
-      const resized = await sharp(dl.bytes, { animated: false })
-        .resize({ width: 1440, withoutEnlargement: true })
-        .toColorspace("srgb")
-        .jpeg({ quality: 92, chromaSubsampling: "4:4:4", mozjpeg: true })
-        .withIccProfile("srgb")
-        .toBuffer({ resolveWithObject: true });
-      const resizedBytes = new Uint8Array(
-        resized.data.buffer,
-        resized.data.byteOffset,
-        resized.data.byteLength,
-      );
-      const uploaded = await deps.api.client.assets.upload(
-        {
-          brandId: content.brandId,
-          kind: "image",
-          source: "generated",
-          width: resized.info.width,
-          height: resized.info.height,
-          file: new Blob([resizedBytes.slice()], { type: "image/jpeg" }),
-          filename: `ig-1440-slide-${idx + 1}.jpg`,
-        },
-        { signal },
-      );
-      assetId = uploaded.id;
-      dl = { bytes: resizedBytes, contentType: "image/jpeg" };
-      meta = { width: resized.info.width, height: resized.info.height, format: "jpeg" };
-    }
-
-    // Instagram accepts JPEG only: convert anything else (a PNG export, a WebP upload) here,
-    // so the bytes match the declared type the cloud publisher and Meta check.
+    // Instagram Graph API rejects images wider than 1440px (PLAN.md §3.5) and accepts JPEG only.
+    const needsResize = kind.startsWith("instagram.") && (meta?.width ?? 0) > 1440;
     const isJpeg = meta?.format === "jpeg" || (!meta?.format && dl.contentType.includes("jpeg"));
-    if (kind.startsWith("instagram.") && !isJpeg) {
-      const converted = await sharp(dl.bytes, { animated: false })
-        .flatten({ background: "#ffffff" })
-        .toColorspace("srgb")
-        .jpeg({ quality: 92, chromaSubsampling: "4:4:4", mozjpeg: true })
-        .toBuffer({ resolveWithObject: true });
-      const jpegBytes = new Uint8Array(
-        converted.data.buffer,
-        converted.data.byteOffset,
-        converted.data.byteLength,
-      );
-      const uploaded = await deps.api.client.assets.upload(
-        {
-          brandId: content.brandId,
-          kind: "image",
-          source: "generated",
-          width: converted.info.width,
-          height: converted.info.height,
-          file: new Blob([jpegBytes.slice()], { type: "image/jpeg" }),
-          filename: `ig-jpeg-slide-${idx + 1}.jpg`,
-        },
-        { signal },
-      );
-      assetId = uploaded.id;
-      dl = { bytes: jpegBytes, contentType: "image/jpeg" };
-      meta = { width: converted.info.width, height: converted.info.height, format: "jpeg" };
+    const needsJpeg = kind.startsWith("instagram.") && !isJpeg;
+
+    if (needsResize || needsJpeg) {
+      let reused = false;
+      if (mode === "local") {
+        const cache = await readLocalIgCache(deps);
+        const cachedAssetId = cache.get(rawId);
+        if (cachedAssetId) {
+          const cachedDl = await deps.api
+            .downloadAsset(cachedAssetId, { maxBytes: 25 * 1024 * 1024, signal })
+            .catch(() => null);
+          if (cachedDl) {
+            const cachedMeta = await sharp(cachedDl.bytes, { animated: false })
+              .metadata()
+              .catch(() => null);
+            assetId = cachedAssetId;
+            dl = { bytes: cachedDl.bytes, contentType: "image/jpeg" };
+            meta = {
+              ...(cachedMeta?.width ? { width: cachedMeta.width } : {}),
+              ...(cachedMeta?.height ? { height: cachedMeta.height } : {}),
+              format: "jpeg",
+            };
+            reused = true;
+          }
+        }
+      }
+
+      if (!reused) {
+        let pipeline = sharp(dl.bytes, { animated: false });
+        if (needsJpeg) pipeline = pipeline.flatten({ background: "#ffffff" });
+        if (needsResize) pipeline = pipeline.resize({ width: 1440, withoutEnlargement: true });
+        pipeline = pipeline
+          .toColorspace("srgb")
+          .jpeg({ quality: 92, chromaSubsampling: "4:4:4", mozjpeg: true });
+        if (needsResize) pipeline = pipeline.withIccProfile("srgb");
+        const converted = await pipeline.toBuffer({ resolveWithObject: true });
+        const jpegBytes = new Uint8Array(
+          converted.data.buffer,
+          converted.data.byteOffset,
+          converted.data.byteLength,
+        );
+        if (mode === "local") {
+          const uploaded = await deps.api.client.assets.upload(
+            {
+              brandId: content.brandId,
+              kind: "image",
+              source: "generated",
+              width: converted.info.width,
+              height: converted.info.height,
+              file: new Blob([jpegBytes.slice()], { type: "image/jpeg" }),
+              filename: needsResize
+                ? `ig-1440-slide-${idx + 1}.jpg`
+                : `ig-jpeg-slide-${idx + 1}.jpg`,
+            },
+            { signal },
+          );
+          assetId = uploaded.id;
+          await writeLocalIgCache(deps, rawId, uploaded.id);
+        }
+        dl = { bytes: jpegBytes, contentType: "image/jpeg" };
+        meta = { width: converted.info.width, height: converted.info.height, format: "jpeg" };
+      }
     }
 
     const isPng = dl.contentType.includes("png") || meta?.format === "png";
@@ -533,7 +583,7 @@ async function pushOrder(input: {
     creds.content.type,
     creds.version.slides.length,
   );
-  const prepared = await ensurePreparedMediaForSchedule(creds, kind, deps, signal);
+  const prepared = await ensurePreparedMediaForSchedule(creds, kind, deps, signal, "cloud");
   // Preparing media may render (a Reel without its video makes a new version, which revokes
   // the approval and cancels the schedule): make sure it is still the approved, pending one.
   await deps.api.client.workerSchedules.credentials(scheduleId, init);

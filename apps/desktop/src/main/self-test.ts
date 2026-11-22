@@ -324,7 +324,10 @@ export async function runSelfTest(ctx: SelfTestContext): Promise<number> {
     if (layout) {
       const path = await loginShellPath();
       report.chromium = findChromium(layout, ctx.stateDir);
-      report.tools = detectTools(path, which).map((t) => ({ id: t.id, state: t.state }));
+      report.tools = detectTools(path, which, undefined, ctx.stateDir).map((t) => ({
+        id: t.id,
+        state: t.state,
+      }));
     }
   } finally {
     canvas.executor?.stop();

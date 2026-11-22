@@ -432,11 +432,15 @@ describe("AccountsService", () => {
     expect(service.state().phase.kind).toBe("picking");
   });
 
-  it("saves app ids (Meta: digits only) and secrets without returning them", async () => {
+  it("saves app ids (Meta: digits only) and secrets without returning them, bumping revision on every change", async () => {
     const secrets = new MemorySecretStore();
-    const { service } = makeService({ secrets, ids: { metaAppId: "", linkedInClientId: "" } });
+    const { service, states } = makeService({
+      secrets,
+      ids: { metaAppId: "", linkedInClientId: "" },
+    });
     const bad = await service.saveMetaApp({ appId: "abc" });
     expect(bad).toEqual({ ok: false, message: "Uygulama Kimliği yalnızca rakamlardan oluşur." });
+    expect(service.state().revision).toBe(0);
     const ok = await service.saveMetaApp({ appId: " 555 ", secret: " S3CRET " });
     expect(ok).toEqual({
       ok: true,
@@ -445,9 +449,21 @@ describe("AccountsService", () => {
         linkedIn: { clientId: "", hasSecret: false },
       },
     });
+    expect(service.state().revision).toBe(1);
     expect(secrets.values.get("meta-app-secret")).toBe("S3CRET");
     const forgotten = await service.forgetMetaSecret();
     expect(forgotten.meta.hasSecret).toBe(false);
+    expect(service.state().revision).toBe(2);
+
+    const liOk = await service.saveLinkedInApp({ clientId: "li-1", secret: "LI-SEC" });
+    expect(liOk).toMatchObject({ ok: true });
+    expect(service.state().revision).toBe(3);
+    const liForgotten = await service.forgetLinkedInSecret();
+    expect(liForgotten.linkedIn.hasSecret).toBe(false);
+    expect(service.state().revision).toBe(4);
+    service.reload();
+    expect(service.state().revision).toBe(5);
+    expect(states.at(-1)?.revision).toBe(5);
   });
 });
 

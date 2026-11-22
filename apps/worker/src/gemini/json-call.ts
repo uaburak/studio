@@ -4,7 +4,7 @@
  * `brand.analyze`, and the Reels video engine.
  */
 import type { AgentSettings } from "../agent.ts";
-import { assertSinkBudget } from "../ai/usage-recorder.ts";
+import { reserveSinkBudget } from "../ai/usage-recorder.ts";
 import { ClaudeError, ClaudeUsageLimitError } from "../claude/errors.ts";
 import {
   abortableSleep,
@@ -151,111 +151,118 @@ export async function callGeminiJson(options: CallGeminiJsonOptions): Promise<St
 
   for (let attempt = 0; ; attempt++) {
     options.signal?.throwIfAborted();
-    // "Bütçe dolunca dur": no paid request once the month's budget is used up (S7).
-    assertSinkBudget(options.onUsage);
+    // "Bütçe dolunca dur": ensure policy loaded & reserve before a paid request (S7).
+    const releaseBudget = await reserveSinkBudget(options.onUsage, 0.005);
     let res: Response;
     try {
-      res = await doFetch(url, {
-        method: "POST",
-        headers: {
-          "x-goog-api-key": apiKey,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(buildBody(useJsonSchema)),
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-    } catch (error) {
-      if (options.signal?.aborted) throw options.signal.reason ?? error;
-      const msg = sanitizeSecret((error as Error).message ?? "network error", apiKey);
-      if (attempt < 2) {
-        await sleep(500 * 2 ** attempt, options.signal);
-        continue;
-      }
-      throw new GeminiError("transient", msg);
-    }
-
-    const rawText = await res.text().catch(() => "");
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
       try {
-        const parsedErr = JSON.parse(rawText) as { error?: { message?: string } };
-        if (parsedErr.error?.message) msg = parsedErr.error.message;
-      } catch {
-        if (rawText.trim()) msg = rawText.trim().slice(0, 300);
-      }
-      msg = sanitizeSecret(msg, apiKey);
-
-      if (res.status === 400 && useJsonSchema && /responseJsonSchema|schema/i.test(msg)) {
-        useJsonSchema = false;
-        continue;
-      }
-
-      if (res.status === 401 || res.status === 403) {
-        throw new GeminiError("auth", msg, res.status);
-      }
-      if (res.status === 429) {
-        // Usually a per-minute quota: wait as long as Google says and repeat (U4).
-        const delay = rateLimitDelayMs(res.headers, rawText, rateLimited);
-        rateLimited++;
-        if (delay !== null && rateLimited < (options.rateLimitTries ?? GEMINI_RATE_LIMIT_TRIES)) {
-          await sleep(delay, options.signal);
+        res = await doFetch(url, {
+          method: "POST",
+          headers: {
+            "x-goog-api-key": apiKey,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(buildBody(useJsonSchema)),
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+      } catch (error) {
+        releaseBudget();
+        if (options.signal?.aborted) throw options.signal.reason ?? error;
+        const msg = sanitizeSecret((error as Error).message ?? "network error", apiKey);
+        if (attempt < 2) {
+          await sleep(500 * 2 ** attempt, options.signal);
           continue;
         }
-        throw new GeminiError("rate_limit", msg, res.status);
+        throw new GeminiError("transient", msg);
       }
-      if ((res.status >= 500 || res.status === 408) && attempt < 2) {
-        await sleep(500 * 2 ** attempt, options.signal);
-        continue;
+
+      const rawText = await res.text().catch(() => "");
+      if (!res.ok) {
+        releaseBudget();
+        let msg = `HTTP ${res.status}`;
+        try {
+          const parsedErr = JSON.parse(rawText) as { error?: { message?: string } };
+          if (parsedErr.error?.message) msg = parsedErr.error.message;
+        } catch {
+          if (rawText.trim()) msg = rawText.trim().slice(0, 300);
+        }
+        msg = sanitizeSecret(msg, apiKey);
+
+        if (res.status === 400 && useJsonSchema && /responseJsonSchema|schema/i.test(msg)) {
+          useJsonSchema = false;
+          continue;
+        }
+
+        if (res.status === 401 || res.status === 403) {
+          throw new GeminiError("auth", msg, res.status);
+        }
+        if (res.status === 429) {
+          // Usually a per-minute quota: wait as long as Google says and repeat (U4).
+          const delay = rateLimitDelayMs(res.headers, rawText, rateLimited);
+          rateLimited++;
+          if (delay !== null && rateLimited < (options.rateLimitTries ?? GEMINI_RATE_LIMIT_TRIES)) {
+            await sleep(delay, options.signal);
+            continue;
+          }
+          throw new GeminiError("rate_limit", msg, res.status);
+        }
+        if ((res.status >= 500 || res.status === 408) && attempt < 2) {
+          await sleep(500 * 2 ** attempt, options.signal);
+          continue;
+        }
+        throw new GeminiError(res.status >= 500 ? "transient" : "api", msg, res.status);
       }
-      throw new GeminiError(res.status >= 500 ? "transient" : "api", msg, res.status);
-    }
 
-    let body: GeminiGenerateResponse;
-    try {
-      body = JSON.parse(rawText) as GeminiGenerateResponse;
-    } catch {
-      throw new GeminiError("api", "Gemini yanıtı geçerli JSON değil.");
-    }
-
-    const textParts = (body.candidates?.[0]?.content?.parts ?? [])
-      .filter((p) => !p.thought && typeof p.text === "string")
-      .map((p) => p.text ?? "");
-    const text = textParts.join("").trim();
-    if (!text) {
-      const reason = body.candidates?.[0]?.finishReason ?? "unknown";
-      throw new GeminiError(
-        "output",
-        `Gemini yapılandırılmış çıktı üretmedi (finishReason=${reason}).`,
-      );
-    }
-
-    const wallMs = Math.max(1, Date.now() - startedAt);
-    const u = body.usageMetadata;
-    if (u) {
+      let body: GeminiGenerateResponse;
       try {
-        options.onUsage?.(sampleFromMetadata(body.modelVersion ?? options.modelId, u));
+        body = JSON.parse(rawText) as GeminiGenerateResponse;
       } catch {
-        // spend tracking never breaks a call
+        throw new GeminiError("api", "Gemini yanıtı geçerli JSON değil.");
       }
-    }
-    const output = extractJsonObject(text);
 
-    return {
-      output,
-      text,
-      model: body.modelVersion ?? options.modelId,
-      provider: "gemini",
-      usage: {
-        inputTokens: u?.promptTokenCount ?? 0,
-        outputTokens: u?.candidatesTokenCount ?? 0,
-        cacheReadTokens: u?.cachedContentTokenCount ?? 0,
-        cacheWriteTokens: 0,
-        costUsd: 0,
-        durationMs: wallMs,
-        durationApiMs: wallMs,
-        wallMs,
-      },
-    };
+      const textParts = (body.candidates?.[0]?.content?.parts ?? [])
+        .filter((p) => !p.thought && typeof p.text === "string")
+        .map((p) => p.text ?? "");
+      const text = textParts.join("").trim();
+      if (!text) {
+        const reason = body.candidates?.[0]?.finishReason ?? "unknown";
+        throw new GeminiError(
+          "output",
+          `Gemini yapılandırılmış çıktı üretmedi (finishReason=${reason}).`,
+        );
+      }
+
+      const wallMs = Math.max(1, Date.now() - startedAt);
+      const u = body.usageMetadata;
+      releaseBudget();
+      if (u) {
+        try {
+          options.onUsage?.(sampleFromMetadata(body.modelVersion ?? options.modelId, u));
+        } catch {
+          // spend tracking never breaks a call
+        }
+      }
+      const output = extractJsonObject(text);
+
+      return {
+        output,
+        text,
+        model: body.modelVersion ?? options.modelId,
+        provider: "gemini",
+        usage: {
+          inputTokens: u?.promptTokenCount ?? 0,
+          outputTokens: u?.candidatesTokenCount ?? 0,
+          cacheReadTokens: u?.cachedContentTokenCount ?? 0,
+          cacheWriteTokens: 0,
+          costUsd: 0,
+          durationMs: wallMs,
+          durationApiMs: wallMs,
+          wallMs,
+        },
+      };
+    } finally {
+      releaseBudget();
+    }
   }
 }
 

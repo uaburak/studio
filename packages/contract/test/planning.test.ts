@@ -249,6 +249,12 @@ describe("near-duplicates", () => {
     expect(marks[2]?.[0]).toMatchObject({ kind: "same_plan", planItemId: "a", field: "title" });
     expect(marks[2]?.[0]?.score).toBeGreaterThanOrEqual(0.6);
     expect(marks[1]?.[0]).toMatchObject({ kind: "post", contentId: "c-9" });
+    // Identical two-segment titles with a short second segment must not strip the first as a series.
+    const dup = textSimilarity(
+      { title: "Toprak Analizi · Neden?" },
+      { title: "Toprak Analizi · Neden?" },
+    );
+    expect(dup?.score).toBe(1);
   });
 
   it("skips the plan's own items in the history", () => {

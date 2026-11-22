@@ -17,10 +17,12 @@ import sharp from "sharp";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadAgentSettings } from "../src/agent.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
+import { prepareSvgSlide } from "../src/generate/svg/document.ts";
 import { silentLogger } from "../src/log.ts";
 import type { JobContext } from "../src/registry.ts";
 import {
   applySlotAssignmentToSlide,
+  buildCombinedMultiSlidePdfHtml,
   type ContentRenderDeps,
   createContentRenderHandler,
   normalizePatchOp,
@@ -546,6 +548,73 @@ describe("content.render handler", () => {
     expect(res.html).not.toContain("data-slot-empty");
     expect(res.html).toContain('data-slot-state="filled"');
     expect(res.html).toContain('src="/media/asset_99.jpg"');
+  });
+
+  it("rejects layer patches on SVG slides with a clear Turkish error", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const svgSlide = prepareSvgSlide(
+      '<svg width="1080" height="1350"><text id="headline" x="100" y="200">Hasat</text></svg>',
+      { width: 1080, height: 1350, lang: "tr" },
+    ).html;
+    seedContentWithSlides(state, [{ html: svgSlide, width: 1080, height: 1350 }]);
+    const handler = createContentRenderHandler(makeDeps(api, fakeRenderer()));
+    const payload = {
+      format: "jpeg" as const,
+      patches: [{ op: "setText", layer: "headline", text: "Yeni" }],
+    };
+    await expect(handler.run(payload as never, renderJobCtx("cnt_1", payload))).rejects.toThrow(
+      "Bu sürüm SVG motoruyla üretildi; katman yaması uygulanamaz.",
+    );
+  });
+
+  it("serializes concurrent slot approvals on the same contentId so neither overwrites the other", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const twoSlotHtml = `<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="studio:contract" content="v1"><meta name="studio:format" content="1080x1350"></head><body><main data-artboard style="width:1080px;height:1350px"><div data-layer="slot-a" data-type="slot" data-slot="slot-a"></div><div data-layer="slot-b" data-type="slot" data-slot="slot-b"></div></main></body></html>`;
+    seedContentWithSlides(state, [{ html: twoSlotHtml, width: 1080, height: 1350 }]);
+    const pic = await samplePng(400, 400, "#2255AA");
+    state.assets.set("asset_a", { bytes: pic, contentType: "image/png" });
+    state.assets.set("asset_b", { bytes: pic, contentType: "image/png" });
+    state.assetRecords.push(
+      assetRecord("asset_a", "image/png"),
+      assetRecord("asset_b", "image/png"),
+    );
+
+    const handler = createContentRenderHandler(
+      makeDeps(
+        api,
+        fakeRenderer(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        }),
+      ),
+    );
+    const pA = { format: "jpeg" as const, slotAssignments: { "slot-a": "asset_a" } };
+    const pB = { format: "jpeg" as const, slotAssignments: { "slot-b": "asset_b" } };
+    const [outA, outB] = await Promise.all([
+      handler.run(pA, renderJobCtx("cnt_1", pA)),
+      handler.run(pB, renderJobCtx("cnt_1", pB)),
+    ]);
+    expect([outA.version, outB.version]).toEqual([2, 3]);
+    const v3 = state.versions.find((v) => v.version === 3);
+    expect(v3?.slides[0]?.html).toContain('src="/media/asset_a.png"');
+    expect(v3?.slides[0]?.html).toContain('src="/media/asset_b.png"');
+  });
+
+  it("buildCombinedMultiSlidePdfHtml sanitizes slides, hoists @font-face outside @scope, rewrites :root/html/body to :scope, and preserves body class/style", () => {
+    const slide1 = `<!doctype html><html><head><style>@font-face { font-family: "Custom"; src: url("/brand/fonts/c.woff2") format("woff2"); } :root { --bg: #112233; } html, body { background: var(--bg); } body.poster > .card-body { padding: 12px; }</style></head><body class="poster dark" style="color:#fff;display:flex"><script>alert(1)</script><main class="card-body">Kare 1</main></body></html>`;
+    const combined = buildCombinedMultiSlidePdfHtml([{ html: slide1, width: 1080, height: 1350 }]);
+    expect(combined.html).not.toContain("<script");
+    // @font-face hoisted outside @scope
+    const scopeIdx = combined.html.indexOf("@scope (#__studio_pdf_page_0)");
+    const fontIdx = combined.html.indexOf("@font-face");
+    expect(fontIdx).toBeGreaterThan(-1);
+    expect(fontIdx).toBeLessThan(scopeIdx);
+    // :root, html, body rewritten to :scope, while .card-body stays intact
+    expect(combined.html).toContain(":scope { --bg: #112233; }");
+    expect(combined.html).toContain(":scope, :scope { background: var(--bg); }");
+    expect(combined.html).toContain(":scope.poster > .card-body { padding: 12px; }");
+    // body class and style preserved on section wrapper
+    expect(combined.html).toContain('class="__studio_pdf_page poster dark"');
+    expect(combined.html).toContain("color:#fff;display:flex;width:1080px;height:1350px;");
   });
 });
 

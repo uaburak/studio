@@ -27,21 +27,40 @@ export type EditLock =
   | { kind: "svg"; message: string }
   | { kind: "code"; message: string };
 
+const isVersionJob = (j: Job): boolean =>
+  j.type === "content.generate" ||
+  j.type === "canvas.apply" ||
+  j.type === "canvas.create" ||
+  (j.type === "content.render" &&
+    Array.isArray((j.payload as { patches?: unknown } | null)?.patches));
+
+/** The active job of this post that may create a new version, or null. */
+export function activeVersionJob(jobs: readonly Job[], contentId: string): Job | null {
+  return (
+    jobs.find(
+      (j) => j.contentId === contentId && !isTerminalJobStatus(j.status) && isVersionJob(j),
+    ) ?? null
+  );
+}
+
+/** Latest failed or cancelled initial/version job of this post, if any. */
+export function latestFailedVersionJob(jobs: readonly Job[], contentId: string): Job | null {
+  const failed = jobs.filter(
+    (j) =>
+      j.contentId === contentId &&
+      (j.status === "failed" || j.status === "cancelled") &&
+      (j.type === "canvas.create" || j.type === "content.generate" || j.type === "canvas.apply"),
+  );
+  if (failed.length === 0) return null;
+  return failed.reduce((a, b) => (a.createdAt >= b.createdAt ? a : b));
+}
+
 /**
  * A job of this post that may make a new version (a revision, a render with edits, the agent's
  * canvas edit — from any conversation or the iPhone).
  */
 export function versionJobRunning(jobs: readonly Job[], contentId: string): boolean {
-  return jobs.some(
-    (j) =>
-      j.contentId === contentId &&
-      !isTerminalJobStatus(j.status) &&
-      (j.type === "content.generate" ||
-        j.type === "canvas.apply" ||
-        j.type === "canvas.create" ||
-        (j.type === "content.render" &&
-          Array.isArray((j.payload as { patches?: unknown } | null)?.patches))),
-  );
+  return activeVersionJob(jobs, contentId) !== null;
 }
 
 /** Why the canvas is read only now (null: it can be edited). */
@@ -52,6 +71,8 @@ export function editLock(
     chatWorking?: boolean;
     /** A job of the post may make a version. */
     jobRunning?: boolean;
+    /** Active version-producing job, if known (`canvas.create` on a blank post). */
+    activeJob?: Job | null;
     /** "Düzenle" was confirmed for this approval. */
     unlocked?: boolean;
   } = {},
@@ -64,13 +85,16 @@ export function editLock(
     };
   if (status === "publishing")
     return { kind: "publishing", message: "Şu an yayınlanıyor; bu sırada düzenlenemez." };
-  if (changesVersion(s.activity) || o.chatWorking || o.jobRunning) {
+  const running = Boolean(o.jobRunning || o.activeJob);
+  if (changesVersion(s.activity) || o.chatWorking || running) {
     const message =
-      s.activity.kind === "restoring"
-        ? "Sürüm geri yükleniyor…"
-        : s.activity.kind === "revising" || o.chatWorking || o.jobRunning
-          ? "AI düzenliyor; bitince tuval yeni sürümle açılır."
-          : "Değişiklik işleniyor…";
+      s.content.currentVersion === null && o.activeJob?.type === "canvas.create"
+        ? "Boş tuval hazırlanıyor…"
+        : s.activity.kind === "restoring"
+          ? "Sürüm geri yükleniyor…"
+          : s.activity.kind === "revising" || o.chatWorking || running
+            ? "AI düzenliyor; bitince tuval yeni sürümle açılır."
+            : "Değişiklik işleniyor…";
     return { kind: "busy", message };
   }
   const shown = activeVersion(s)?.version;

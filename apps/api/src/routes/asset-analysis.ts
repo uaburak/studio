@@ -104,14 +104,15 @@ export const assetAnalysisRoutes = router
       responses: { 200: json(AssetAnalysisPendingList, "Waiting pictures."), 400: errors[400] },
     }),
     async (c) => {
-      const { brandId, limit, includePartial } = c.req.valid("query");
+      const { brandId, limit, includePartial, cursor } = c.req.valid("query");
       const db = createDb(c.env.DB);
-      const rows = await pendingAssets(db, {
+      const { rows, nextCursor } = await pendingAssets(db, {
         brandId,
         includePartial: includePartial === "true",
         limit,
+        cursor,
       });
-      return c.json({ items: await withAnalyses(db, rows) }, 200);
+      return c.json({ items: await withAnalyses(db, rows), nextCursor }, 200);
     },
   )
   .openapi(

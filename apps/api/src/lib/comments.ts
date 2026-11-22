@@ -57,6 +57,14 @@ import type { VaultEnv } from "./token-vault.ts";
 const DAY = 86_400_000;
 /** A `sending` action older than this was interrupted (the worker stopped): offer it again. */
 const SENDING_STALE_MS = 2 * 60_000;
+/** D1 binds at most 100 parameters per statement. */
+const CHUNK = 80;
+
+function chunks<T>(list: readonly T[], size = CHUNK): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
 
 type CommentRow = typeof postComments.$inferSelect;
 type ActionRow = typeof commentActions.$inferSelect;
@@ -114,22 +122,36 @@ async function threadsOf(
 ): Promise<CommentThread[]> {
   if (tops.length === 0) return [];
   const ids = tops.map((t) => t.id);
-  const replyRows = await db
-    .select()
-    .from(postComments)
-    .where(
-      and(
-        inArray(postComments.parentId, ids),
-        includeDeleted ? undefined : isNull(postComments.deletedAt),
-      ),
-    )
-    .orderBy(asc(postComments.createdAt), asc(postComments.id));
+  const replyRows: CommentRow[] = [];
+  for (const part of chunks(ids)) {
+    replyRows.push(
+      ...(await db
+        .select()
+        .from(postComments)
+        .where(
+          and(
+            inArray(postComments.parentId, part),
+            includeDeleted ? undefined : isNull(postComments.deletedAt),
+          ),
+        )
+        .orderBy(asc(postComments.createdAt), asc(postComments.id))),
+    );
+  }
+  replyRows.sort(
+    (a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id),
+  );
   const allIds = [...ids, ...replyRows.map((r) => r.id)];
-  const actionRows = await db
-    .select()
-    .from(commentActions)
-    .where(inArray(commentActions.commentId, allIds))
-    .orderBy(desc(commentActions.createdAt));
+  const actionRows: ActionRow[] = [];
+  for (const part of chunks(allIds)) {
+    actionRows.push(
+      ...(await db
+        .select()
+        .from(commentActions)
+        .where(inArray(commentActions.commentId, part))
+        .orderBy(desc(commentActions.createdAt))),
+    );
+  }
+  actionRows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   const openAction = new Map<string, ActionRow>();
   const replying = new Set<string>();
   for (const a of actionRows) {
@@ -138,27 +160,25 @@ async function threadsOf(
     if (!openAction.has(a.commentId)) openAction.set(a.commentId, a);
   }
   const contentIds = [...new Set(tops.map((t) => t.contentId).filter((x): x is string => !!x))];
-  const titles = new Map(
-    contentIds.length
-      ? (
-          await db
-            .select({ id: contents.id, title: contents.title })
-            .from(contents)
-            .where(inArray(contents.id, contentIds))
-        ).map((r) => [r.id, r.title])
-      : [],
-  );
+  const titles = new Map<string, string>();
+  for (const part of chunks(contentIds)) {
+    for (const r of await db
+      .select({ id: contents.id, title: contents.title })
+      .from(contents)
+      .where(inArray(contents.id, part))) {
+      titles.set(r.id, r.title);
+    }
+  }
   const scheduleIds = [...new Set(tops.map((t) => t.scheduleId).filter((x): x is string => !!x))];
-  const links = new Map(
-    scheduleIds.length
-      ? (
-          await db
-            .select({ id: schedules.id, permalink: schedules.permalink })
-            .from(schedules)
-            .where(inArray(schedules.id, scheduleIds))
-        ).map((r) => [r.id, r.permalink])
-      : [],
-  );
+  const links = new Map<string, string | null>();
+  for (const part of chunks(scheduleIds)) {
+    for (const r of await db
+      .select({ id: schedules.id, permalink: schedules.permalink })
+      .from(schedules)
+      .where(inArray(schedules.id, part))) {
+      links.set(r.id, r.permalink);
+    }
+  }
   return tops.map((top) => {
     const replies = replyRows.filter((r) => r.parentId === top.id);
     const answered = top.own || replying.has(top.id) || replies.some((r) => r.own && !r.deletedAt);
@@ -367,15 +387,21 @@ export async function commentsTargets(
       gte(schedules.publishedAt, new Date(now.getTime() - COMMENTS_MAX_AGE_DAYS * DAY)),
     ];
     if (q.brandId) filters.push(eq(postInsights.brandId, q.brandId));
-    if (paused.size) filters.push(notInArray(postInsights.socialAccountId, [...paused]));
-    const rows = await db
-      .select({ pi: postInsights, s: schedules, type: contents.type })
-      .from(postInsights)
-      .innerJoin(schedules, eq(schedules.id, postInsights.scheduleId))
-      .innerJoin(contents, eq(contents.id, postInsights.contentId))
-      .where(and(...filters))
-      .orderBy(desc(schedules.publishedAt))
-      .limit(q.limit);
+    if (paused.size > 0 && paused.size <= CHUNK) {
+      filters.push(notInArray(postInsights.socialAccountId, [...paused]));
+    }
+    const rows = (
+      await db
+        .select({ pi: postInsights, s: schedules, type: contents.type })
+        .from(postInsights)
+        .innerJoin(schedules, eq(schedules.id, postInsights.scheduleId))
+        .innerJoin(contents, eq(contents.id, postInsights.contentId))
+        .where(and(...filters))
+        .orderBy(desc(schedules.publishedAt))
+        .limit(paused.size > CHUNK ? q.limit + paused.size : q.limit)
+    )
+      .filter(({ pi }) => !paused.has(pi.socialAccountId))
+      .slice(0, q.limit);
     posts = rows.map(({ pi, s, type }) => ({
       scheduleId: pi.scheduleId,
       contentId: pi.contentId,
@@ -390,9 +416,10 @@ export async function commentsTargets(
     }));
   }
   const ids = [...new Set([...posts, ...actions].map((x) => x.socialAccountId))];
-  const accounts = ids.length
-    ? await engagementAccounts(db, env, inArray(socialAccounts.id, ids), null)
-    : [];
+  const accounts: WorkerEngagementAccount[] = [];
+  for (const part of chunks(ids)) {
+    accounts.push(...(await engagementAccounts(db, env, inArray(socialAccounts.id, part), null)));
+  }
   return { accounts, posts, actions };
 }
 
@@ -416,14 +443,18 @@ export async function applyCommentsReport(
   let newUnread = 0;
   let sample: { author: string | null; text: string } | null = null;
   const stmts: BatchItem<"sqlite">[] = [];
-  const scheduleIds = report.posts.map((p) => p.scheduleId);
-  const targets = scheduleIds.length
-    ? await db
+  const scheduleIds = [...new Set(report.posts.map((p) => p.scheduleId))];
+  const targets: { pi: typeof postInsights.$inferSelect; a: typeof socialAccounts.$inferSelect }[] =
+    [];
+  for (const part of chunks(scheduleIds)) {
+    targets.push(
+      ...(await db
         .select({ pi: postInsights, a: socialAccounts })
         .from(postInsights)
         .innerJoin(socialAccounts, eq(socialAccounts.id, postInsights.socialAccountId))
-        .where(inArray(postInsights.scheduleId, scheduleIds))
-    : [];
+        .where(inArray(postInsights.scheduleId, part))),
+    );
+  }
   const byId = new Map(targets.map((t) => [t.pi.scheduleId, t]));
 
   for (const post of report.posts) {
@@ -546,20 +577,15 @@ export async function applyCommentsReport(
     }
     if (post.complete) {
       const gone = existing.filter((c) => !seen.has(c.externalId) && c.deletedAt === null);
-      if (gone.length) {
+      for (const part of chunks(gone.map((g) => g.id))) {
         stmts.push(
           db
             .update(postComments)
             .set({ deletedAt: now, updatedAt: now })
-            .where(
-              inArray(
-                postComments.id,
-                gone.map((g) => g.id),
-              ),
-            ),
+            .where(inArray(postComments.id, part)),
         );
-        updated += gone.length;
       }
+      updated += gone.length;
     }
     stmts.push(
       db
@@ -577,16 +603,16 @@ export async function applyCommentsReport(
 
   const accounts = report.accounts ?? [];
   if (accounts.length) {
-    const rows = await db
-      .select({ id: socialAccounts.id, brandId: socialAccounts.brandId })
-      .from(socialAccounts)
-      .where(
-        inArray(
-          socialAccounts.id,
-          accounts.map((x) => x.socialAccountId),
-        ),
-      );
-    const brandOf = new Map(rows.map((r) => [r.id, r.brandId]));
+    const accountIds = [...new Set(accounts.map((x) => x.socialAccountId))];
+    const brandOf = new Map<string, string>();
+    for (const part of chunks(accountIds)) {
+      for (const r of await db
+        .select({ id: socialAccounts.id, brandId: socialAccounts.brandId })
+        .from(socialAccounts)
+        .where(inArray(socialAccounts.id, part))) {
+        brandOf.set(r.id, r.brandId);
+      }
+    }
     for (const acc of accounts) {
       if (!brandOf.has(acc.socialAccountId)) continue;
       stmts.push(...accountReportStatements(db, acc, "comments", now, brandOf));

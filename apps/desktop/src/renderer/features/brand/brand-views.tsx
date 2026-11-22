@@ -1,7 +1,7 @@
 // Brand building blocks: the logo tile (logo file, else initials on the brand colour), colour
 // swatches, platform icons with their state, and the new-brand sheet.
 import { type GenerationEngine, slugify } from "@studio/contract";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, cn, TextField } from "../../components/ui/controls.tsx";
 import { PlatformIcon } from "../../components/ui/icons.tsx";
 import { Sheet } from "../../components/ui/sheet.tsx";
@@ -30,6 +30,9 @@ export function BrandMark({
   size?: number;
 }) {
   const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    setBroken(false);
+  }, [logoAssetId]);
   const radius = size * 0.27;
   if (logoAssetId && !broken) {
     return (

@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// What the Studio widget shows (N22): posts waiting for approval, the next scheduled publishes
 /// and posts whose publishing failed, across every brand. Built from the API by the widget's
@@ -214,8 +215,11 @@ public enum WidgetSnapshotFetcher {
             for id in soonest { group.addTask { try? await client.content(id) } }
             for await content in group { if let content { contents[content.id] = content } }
         }
+        let loadedBrands = try await brands
+        let candidateApprovals = try await drafts + reviews
+        let readyApprovals = await filterEmptySlotApprovals(candidateApprovals, client: client)
         var snapshot = WidgetSnapshot.build(
-            brands: try await brands, approvable: try await drafts + reviews, failed: (try? await failed) ?? [],
+            brands: loadedBrands, approvable: readyApprovals, failed: (try? await failed) ?? [],
             pendingSchedules: loadedPending, failedSchedules: (try? await failedSchedules) ?? [],
             contents: contents, macName: macName, now: now)
 
@@ -230,6 +234,31 @@ public enum WidgetSnapshotFetcher {
             if let data = try? await client.assetThumbnailData(assetId, width: thumbnailWidth) { thumbnails[assetId] = data }
         }
         return (snapshot, thumbnails)
+    }
+
+    /// Excludes draft / in-review posts whose loaded current version still has an empty image slot
+    /// (they are `.imageNeeded`, not ready for approval). If a version cannot be fetched, keeps the
+    /// post so partial responses still degrade gracefully.
+    private static func filterEmptySlotApprovals(_ contents: [Content], client: APIClient) async -> [Content] {
+        let checkable = contents.filter { $0.status.isApprovable && $0.currentVersion != nil && $0.deletedAt == nil }
+        guard !checkable.isEmpty else { return contents }
+        var hasEmptySlot = Set<EntityID>()
+        await withTaskGroup(of: (EntityID, Bool).self) { group in
+            for item in checkable {
+                guard let ver = item.currentVersion?.version else { continue }
+                let id = item.id
+                group.addTask {
+                    guard let loaded = try? await client.contentVersion(contentId: id, version: ver) else {
+                        return (id, false)
+                    }
+                    return (id, SlotScanner.slots(in: loaded.slides).contains(where: \.isEmpty))
+                }
+            }
+            for await (id, empty) in group where empty {
+                hasEmptySlot.insert(id)
+            }
+        }
+        return contents.filter { !hasEmptySlot.contains($0.id) }
     }
 }
 
@@ -288,11 +317,14 @@ public enum PairedMac {
         case notPaired
         /// No address answered.
         case notFound
+        /// Keychain or device state temporarily unavailable (e.g. Before First Unlock).
+        case unreachable(String)
 
         public var message: String {
             switch self {
             case .notPaired: "Studio'yu aç ve iPhone'u Mac'e bağla."
             case .notFound: "Mac'e ulaşılamıyor. Mac uykuda ya da başka bir ağda olabilir."
+            case .unreachable(let reason): reason
             }
         }
     }
@@ -302,7 +334,20 @@ public enum PairedMac {
         connector: MacConnector = MacConnector(localTimeout: .seconds(2), remoteTimeout: .seconds(6), remoteHeadStart: .milliseconds(800)),
         session: URLSession = .shared
     ) async throws(Failure) -> (client: APIClient, credential: DeviceCredential) {
-        guard let credential = try? store.load() else { throw .notPaired }
+        let credential: DeviceCredential
+        do {
+            guard let loaded = try store.load() else { throw Failure.notPaired }
+            credential = loaded
+        } catch let failure as Failure {
+            throw failure
+        } catch let keychain as KeychainError where keychain.status == errSecInteractionNotAllowed {
+            throw .unreachable("iPhone kilidi açılınca güncellenir.")
+        } catch {
+            if (error as NSError).code == Int(errSecInteractionNotAllowed) {
+                throw .unreachable("iPhone kilidi açılınca güncellenir.")
+            }
+            throw .notPaired
+        }
         let candidates = MacRoutePlanner.candidates(lastKnown: credential.serverURL, routes: credential.routes, manual: manual)
         guard let found = await connector.firstReachable(candidates, macId: credential.macId) else { throw .notFound }
         if found.url != credential.serverURL { try? PairingClient(store: store).updateServerURL(found.url) }

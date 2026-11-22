@@ -115,6 +115,17 @@ export async function runWecraGenerate(
   }
 }
 
+async function existingVersionForJob(
+  deps: ContentGenerateDeps,
+  contentId: string,
+  jobId: string,
+  init: { signal: AbortSignal },
+) {
+  const items = (await deps.api.client.contents.versions.list(contentId, { limit: 20 }, init))
+    .items;
+  return items.filter((v) => v.jobId === jobId).sort((a, b) => b.version - a.version)[0];
+}
+
 async function designOnCanvas(
   ctx: JobContext,
   deps: ContentGenerateDeps,
@@ -134,6 +145,33 @@ async function designOnCanvas(
     throw new Error("Wecra motoru Reels üretmez; Reels için HTML motorunu seçin. Post üretilmedi.");
   if (content.status === "published" || content.status === "publishing")
     throw new Error(`“${content.title}” yayında ya da yayınlanıyor; yeniden tasarlanamaz.`);
+
+  // Idempotency: if an earlier attempt of this job already stored a canvas version, reuse it.
+  const existing = await existingVersionForJob(deps, contentId, ctx.jobId, init);
+  if (existing) {
+    logger.info(
+      `[job ${ctx.jobId}] wecra version ${existing.version} already stored by an earlier attempt`,
+    );
+    const read = await readVersion(deps, contentId, existing.version, signal, false);
+    const slotImages = await queueSlotImageJobs(deps, {
+      jobId: ctx.jobId,
+      payload,
+      slides: [],
+      slots: aiPictureSlots(read.outline),
+      imageSlot: payload.imageSlot ?? "none",
+      signal,
+    });
+    return {
+      contentId,
+      engine: "wecra",
+      version: existing.version,
+      versionId: read.versionId,
+      contentHash: read.contentHash,
+      renderedAssetIds: read.renderedAssetIds,
+      reused: true,
+      ...(slotImages ? { slotImages } : {}),
+    };
+  }
 
   const health = deps.health();
   if (

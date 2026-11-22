@@ -124,6 +124,11 @@ describe("dangerous operation classification", () => {
     expect(dangerFor("PUT", "/api/ai/keys/{provider}")).not.toBeNull();
     expect(dangerFor("PUT", "/api/ai/budget")).not.toBeNull();
     expect(dangerFor("POST", "/api/plans/{id}/generate")).not.toBeNull();
+    expect(dangerFor("POST", "/api/contents/revise")).not.toBeNull();
+    expect(dangerFor("POST", "/api/contents/repurpose")).not.toBeNull();
+    expect(dangerFor("POST", "/api/contents/{id}/repurpose")).not.toBeNull();
+    expect(dangerFor("POST", "/api/templates/{id}/use")).not.toBeNull();
+    expect(dangerFor("POST", "/api/jobs/{id}/retry")).not.toBeNull();
     expect(dangerFor("GET", "/api/assets/{id}")).toBeNull();
     expect(dangerFor("POST", "/api/conversations/{id}/messages")).toBeNull();
   });

@@ -4,13 +4,14 @@
 // copy and refreshes what a decision changed (the post's "Onay bekliyor", its picture).
 import type { ApprovalActionResult, ApprovalRegenerate, ApprovalRequest } from "@studio/contract";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { describeError, useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { focusMessage } from "../../state/focus-requests.ts";
 import { isHostUp, useHost, useJobs } from "../../state/studio.tsx";
 import { productKeys } from "../brand/products-data.ts";
 import { mentionKeys } from "../mentions/mentions-data.ts";
+import { flushWorkspace } from "../post-editor/slots.tsx";
 import { invalidatePosts, storeContent } from "../posts/data.ts";
 import { openPostDetail } from "../posts/store.ts";
 import { reducePending, upsertApproval } from "./approvals-model.ts";
@@ -49,6 +50,9 @@ export function storeApproval(queryClient: QueryClient, approval: ApprovalReques
     previous.updatedAt !== approval.updatedAt
   ) {
     if (approval.contentId) void invalidatePosts(queryClient, approval.contentId);
+    if (approval.productId) {
+      void queryClient.invalidateQueries({ queryKey: productKeys.list(approval.brandId) });
+    }
     void queryClient.invalidateQueries({ queryKey: mentionKeys.candidates(approval.brandId) });
   }
 }
@@ -57,10 +61,16 @@ export function storeApproval(queryClient: QueryClient, approval: ApprovalReques
 export function useApprovalStream(): void {
   const { controller } = useJobs();
   const queryClient = useQueryClient();
-  useEffect(
-    () => controller.onApproval((approval) => storeApproval(queryClient, approval)),
-    [controller, queryClient],
-  );
+  useEffect(() => {
+    const offApproval = controller.onApproval((approval) => storeApproval(queryClient, approval));
+    const offSnapshot = controller.onSnapshot?.(() => {
+      void queryClient.invalidateQueries({ queryKey: approvalKeys.all });
+    });
+    return () => {
+      offApproval();
+      offSnapshot?.();
+    };
+  }, [controller, queryClient]);
 }
 
 function storeResult(queryClient: QueryClient, result: ApprovalActionResult): void {
@@ -124,12 +134,13 @@ export function useConversationApprovals(conversationId: string | null, enabled 
 /** A post's pending requests (the post detail's "Onaya git"). */
 export function useContentApprovals(contentId: string | null, enabled = true) {
   const api = useApi();
+  const hasList = Boolean((api as { approvals?: { list?: unknown } } | null)?.approvals?.list);
   return useQuery({
     queryKey: approvalKeys.content(contentId ?? ""),
     queryFn: async () =>
       (await api.approvals.list({ contentId: contentId ?? "", status: "pending", limit: 20 }))
         .items,
-    enabled: useUp() && enabled && contentId !== null,
+    enabled: useUp() && enabled && contentId !== null && hasList,
     staleTime: 30_000,
   });
 }
@@ -142,14 +153,23 @@ export function useApprovalActions(approval: ApprovalRequest | undefined) {
   const queryClient = useQueryClient();
   const showToast = useAppStore((s) => s.showToast);
   const [busy, setBusy] = useState<ApprovalAction | null>(null);
+  const inFlight = useRef(false);
   const run = async (
     action: ApprovalAction,
     call: (id: string) => Promise<ApprovalActionResult>,
     done: string,
   ): Promise<boolean> => {
-    if (!approval || busy) return false;
+    if (!approval || busy || inFlight.current) return false;
+    inFlight.current = true;
     setBusy(action);
     try {
+      if (
+        action === "approve" &&
+        approval.contentId &&
+        !(await flushWorkspace(approval.contentId))
+      ) {
+        return false;
+      }
       storeResult(queryClient, await call(approval.id));
       showToast({ message: done });
       return true;
@@ -159,6 +179,7 @@ export function useApprovalActions(approval: ApprovalRequest | undefined) {
       void queryClient.invalidateQueries({ queryKey: approvalKeys.one(approval.id) });
       return false;
     } finally {
+      inFlight.current = false;
       setBusy(null);
     }
   };

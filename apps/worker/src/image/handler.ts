@@ -18,6 +18,7 @@
  * With `approval`, the picture becomes an approval request (with its card in the chat it came
  * from) instead of filling the slot; nothing is ever generated again without the owner.
  */
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -25,13 +26,14 @@ import {
   type ApprovalCheckReport,
   type BrandProduct,
   ImageGeneratePayload,
+  productPhotoAngle,
 } from "@studio/contract";
 import sharp from "sharp";
 import { isBudgetExceeded } from "../ai/policy.ts";
-import { geminiUsageSink } from "../ai/usage-recorder.ts";
+import { geminiUsageSink, reserveSinkBudget } from "../ai/usage-recorder.ts";
 import { abortableSleep } from "../claude/gate.ts";
 import { GEMINI_KEY_MISSING, getGeminiApiKey } from "../gemini/json-call.ts";
-import { type GeminiUsageMetadata, sampleFromMetadata } from "../gemini/pricing.ts";
+import { type GeminiUsageMetadata, geminiCostUsd, sampleFromMetadata } from "../gemini/pricing.ts";
 import { GEMINI_RATE_LIMIT_TRIES, rateLimitDelayMs } from "../gemini/retry.ts";
 import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
 import { type ContentRenderDeps, executeContentRender } from "../render/handler.ts";
@@ -58,6 +60,7 @@ import {
   type ReferenceDescription,
 } from "./product-description.ts";
 import { buildProductImagePrompt, resolveStyle, withStyle } from "./product-prompt.ts";
+import { type ProductPhotoRef, selectProductReferences } from "./references.ts";
 import { verifyProductImage } from "./verify.ts";
 import { productVisionCaller, type VisionModelCaller } from "./vision-model.ts";
 
@@ -118,8 +121,38 @@ interface StoredImage {
   approvalId?: string;
 }
 
+interface RawStoredImage {
+  mimeType: string;
+  model: string;
+  file: string;
+}
+
 function resultDir(stateDir: string, jobId: string): string {
   return path.join(stateDir, "image-results", jobId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128));
+}
+
+async function loadRawStoredImage(
+  dir: string,
+): Promise<{ meta: RawStoredImage; bytes: Uint8Array } | null> {
+  try {
+    const meta = JSON.parse(await readFile(path.join(dir, "raw.json"), "utf8")) as RawStoredImage;
+    const bytes = new Uint8Array(await readFile(path.join(dir, meta.file)));
+    return bytes.byteLength > 0 ? { meta, bytes } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveRawStoredImage(
+  dir: string,
+  meta: RawStoredImage,
+  bytes: Uint8Array,
+): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, meta.file), bytes);
+  const tmp = path.join(dir, `raw.json.${randomUUID()}.tmp`);
+  await writeFile(tmp, JSON.stringify(meta), "utf8");
+  await rename(tmp, path.join(dir, "raw.json"));
 }
 
 async function loadStoredImage(
@@ -137,7 +170,7 @@ async function loadStoredImage(
 async function saveStoredImage(dir: string, meta: StoredImage, bytes?: Uint8Array): Promise<void> {
   await mkdir(dir, { recursive: true });
   if (bytes) await writeFile(path.join(dir, meta.file), bytes);
-  const tmp = path.join(dir, "result.json.tmp");
+  const tmp = path.join(dir, `result.json.${randomUUID()}.tmp`);
   await writeFile(tmp, JSON.stringify(meta), "utf8");
   await rename(tmp, path.join(dir, "result.json"));
 }
@@ -228,16 +261,56 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
       const style = resolveStyle(payload.style, brandStyle);
 
       /** One paid Gemini call (plus the label compositing); returns the final picture. */
-      const generatePicture = async () => {
+      const generatePicture = async (dir: string) => {
         ctx.progress(0.08, "Referans görseller hazırlanıyor");
+        const effectiveRefIds = [...payload.referenceAssetIds];
+        let autoSelectedRefs = false;
+        if (productMode && effectiveRefIds.length === 0) {
+          autoSelectedRefs = true;
+          for (const p of products) {
+            const found: ProductPhotoRef[] = [];
+            const fallbackRefs: ProductPhotoRef[] = [];
+            for (const [position, assetId] of p.imageAssetIds.entries()) {
+              fallbackRefs.push({ assetId, position, angleHint: null });
+              try {
+                const asset = await deps.api.client.assets.get(assetId, { signal });
+                if (!asset.deletedAt) {
+                  found.push({
+                    assetId,
+                    position,
+                    angleHint: productPhotoAngle(asset.originalFilename ?? null),
+                  });
+                }
+              } catch (error) {
+                signal.throwIfAborted();
+                if (!(error instanceof ApiError && error.status === 404)) throw error;
+              }
+            }
+            const candidates = found.length > 0 ? found : fallbackRefs;
+            const choice = selectProductReferences(candidates, { prompt: payload.prompt });
+            for (const id of choice.assetIds) {
+              if (effectiveRefIds.length < 10 && !effectiveRefIds.includes(id)) {
+                effectiveRefIds.push(id);
+              }
+            }
+          }
+        }
+
         const references: Reference[] = [];
         const refDownloads: { bytes: Uint8Array; mimeType: string }[] = [];
-        for (const assetId of payload.referenceAssetIds) {
+        for (const assetId of effectiveRefIds) {
           signal.throwIfAborted();
-          const dl = await deps.api.downloadAsset(assetId, {
-            maxBytes: deps.settings.imageMaxBytes,
-            signal,
-          });
+          let dl: { bytes: Uint8Array; contentType: string };
+          try {
+            dl = await deps.api.downloadAsset(assetId, {
+              maxBytes: deps.settings.imageMaxBytes,
+              signal,
+            });
+          } catch (error) {
+            signal.throwIfAborted();
+            if (autoSelectedRefs && error instanceof ApiError && error.status === 404) continue;
+            throw error;
+          }
           const normalized = await normalizeReferenceForGemini(dl.bytes, dl.contentType);
           refDownloads.push(normalized);
           references.push({ assetId, ...normalized });
@@ -365,108 +438,158 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             });
           }
 
-          ctx.progress(0.25, `Gemini ile görsel üretiliyor (${model})`);
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-          const usageSink = geminiUsageSink(deps.aiUsage, { kind: "image", jobId: ctx.jobId });
-          let res: Response;
-          let rawBody: unknown;
-          for (let tries = 0; ; tries++) {
-            // "Bütçe dolunca dur": no paid call once the month's budget is used up (S7).
-            usageSink?.assertBudget?.();
-            res = await doFetch(url, {
-              method: "POST",
-              headers: {
-                "x-goog-api-key": apiKey,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify({
-                contents: [{ role: "user", parts }],
-                generationConfig: {
-                  responseModalities: ["IMAGE"],
-                  imageConfig: {
-                    aspectRatio: payload.aspectRatio,
-                    imageSize: payload.imageSize,
-                  },
+          let generated: Uint8Array;
+          let rawMimeType: string;
+          let usedModelVersion = model;
+          let reusedRaw = false;
+
+          const cachedRaw = await loadRawStoredImage(dir);
+          if (cachedRaw) {
+            deps.logger.info(
+              `[job ${ctx.jobId}] reusing raw generated picture from earlier attempt (no second charge)`,
+            );
+            ctx.progress(0.55, "Daha önce üretilen ham görsel kullanılıyor (yeniden ücret yok)");
+            generated = cachedRaw.bytes;
+            rawMimeType = cachedRaw.meta.mimeType;
+            usedModelVersion = cachedRaw.meta.model;
+            reusedRaw = true;
+          } else {
+            ctx.progress(0.25, `Gemini ile görsel üretiliyor (${model})`);
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+            const usageSink = geminiUsageSink(deps.aiUsage, { kind: "image", jobId: ctx.jobId });
+            const estimatedUsd =
+              geminiCostUsd(
+                {
+                  model,
+                  promptTokens: 500,
+                  cachedTokens: 0,
+                  candidatesTokens: 0,
+                  thoughtsTokens: 0,
+                  imageOutputTokens: 1290,
                 },
-              }),
-              signal,
-            });
-            const rawText = await res.text().catch(() => "");
-            try {
-              rawBody = JSON.parse(rawText);
-            } catch {
-              rawBody = {};
+                new Date(),
+              ) ?? 0.04;
+            let res: Response;
+            let rawBody: unknown;
+            for (let tries = 0; ; tries++) {
+              // "Bütçe dolunca dur": reserve estimated cost before the paid call (S7).
+              const releaseBudget = await reserveSinkBudget(usageSink, estimatedUsd);
+              try {
+                res = await doFetch(url, {
+                  method: "POST",
+                  headers: {
+                    "x-goog-api-key": apiKey,
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({
+                    contents: [{ role: "user", parts }],
+                    generationConfig: {
+                      responseModalities: ["IMAGE"],
+                      imageConfig: {
+                        aspectRatio: payload.aspectRatio,
+                        imageSize: payload.imageSize,
+                      },
+                    },
+                  }),
+                  signal,
+                });
+                const rawText = await res.text().catch(() => "");
+                try {
+                  rawBody = JSON.parse(rawText);
+                } catch {
+                  rawBody = {};
+                }
+                if (res.ok) {
+                  const usage = (
+                    rawBody as { usageMetadata?: GeminiUsageMetadata; modelVersion?: string }
+                  ).usageMetadata;
+                  const version = (rawBody as { modelVersion?: string }).modelVersion;
+                  if (version) usedModelVersion = version;
+                  releaseBudget();
+                  if (usage) {
+                    usageSink?.(sampleFromMetadata(version ?? model, usage));
+                  }
+                  break;
+                }
+                releaseBudget();
+                if (res.status !== 429) break;
+                // A per-minute quota: wait as long as Google says and ask again (U4).
+                const delay = rateLimitDelayMs(res.headers, rawText, tries);
+                if (delay === null || tries + 1 >= GEMINI_RATE_LIMIT_TRIES) break;
+                await (deps.imageSleep ?? abortableSleep)(delay, signal);
+              } finally {
+                releaseBudget();
+              }
             }
-            if (res.status !== 429) break;
-            // A per-minute quota: wait as long as Google says and ask again (U4).
-            const delay = rateLimitDelayMs(res.headers, rawText, tries);
-            if (delay === null || tries + 1 >= GEMINI_RATE_LIMIT_TRIES) break;
-            await (deps.imageSleep ?? abortableSleep)(delay, signal);
-          }
-          if (!res.ok) {
-            const errObj =
-              (rawBody as { error?: { message?: string; status?: string } }).error ?? {};
-            const msg = sanitizeSecret(
-              String(errObj.message ?? `HTTP ${res.status}`),
-              apiKey,
-            ).slice(0, 500);
-            deps.logger.warn(`[job ${ctx.jobId}] gemini image error ${res.status}: ${msg}`);
-            if (res.status >= 500 || res.status === 429) {
-              throw new RetryableError(
-                res.status === 429
-                  ? "Gemini görsel kotası doldu (çok istek); biraz sonra yeniden denenecek."
-                  : "Gemini görsel servisi şu an yanıt vermiyor; yeniden denenecek.",
-              );
-            }
-            if (res.status === 401 || res.status === 403) {
+            if (!res.ok) {
+              const errObj =
+                (rawBody as { error?: { message?: string; status?: string } }).error ?? {};
+              const msg = sanitizeSecret(
+                String(errObj.message ?? `HTTP ${res.status}`),
+                apiKey,
+              ).slice(0, 500);
+              deps.logger.warn(`[job ${ctx.jobId}] gemini image error ${res.status}: ${msg}`);
+              if (res.status >= 500 || res.status === 429) {
+                throw new RetryableError(
+                  res.status === 429
+                    ? "Gemini görsel kotası doldu (çok istek); biraz sonra yeniden denenecek."
+                    : "Gemini görsel servisi şu an yanıt vermiyor; yeniden denenecek.",
+                );
+              }
+              if (res.status === 401 || res.status === 403) {
+                throw new Error(
+                  "Gemini anahtarı kabul edilmedi. Ayarlar → Yapay zekâ'dan anahtarı yeniden girin.",
+                );
+              }
               throw new Error(
-                "Gemini anahtarı kabul edilmedi. Ayarlar → Yapay zekâ'dan anahtarı yeniden girin.",
+                `Gemini görsel üretimi başarısız oldu (HTTP ${res.status}). Tarifi değiştirip yeniden deneyin.`,
               );
             }
-            throw new Error(
-              `Gemini görsel üretimi başarısız oldu (HTTP ${res.status}). Tarifi değiştirip yeniden deneyin.`,
-            );
-          }
 
-          const usage = (rawBody as { usageMetadata?: GeminiUsageMetadata; modelVersion?: string })
-            .usageMetadata;
-          if (usage) {
-            const version = (rawBody as { modelVersion?: string }).modelVersion;
-            usageSink?.(sampleFromMetadata(version ?? model, usage));
-          }
-
-          const candidate = (
-            rawBody as {
-              candidates?: {
-                finishReason?: string;
-                content?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] };
-              }[];
-              promptFeedback?: { blockReason?: string };
+            const candidate = (
+              rawBody as {
+                candidates?: {
+                  finishReason?: string;
+                  content?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] };
+                }[];
+                promptFeedback?: { blockReason?: string };
+              }
+            ).candidates?.[0];
+            const imagePart = (candidate?.content?.parts ?? []).find((p) => p.inlineData?.data);
+            if (!imagePart?.inlineData?.data) {
+              const reason =
+                candidate?.finishReason ??
+                (rawBody as { promptFeedback?: { blockReason?: string } }).promptFeedback
+                  ?.blockReason ??
+                "yok";
+              deps.logger.warn(
+                `[job ${ctx.jobId}] gemini returned no picture (finishReason=${reason})`,
+              );
+              throw new Error(
+                reason === "SAFETY" || reason === "PROHIBITED_CONTENT" || reason === "IMAGE_SAFETY"
+                  ? "Gemini bu tarifle görsel üretmedi (içerik kuralları). Tarifi değiştirip yeniden deneyin."
+                  : "Gemini görsel döndürmedi. Tarifi değiştirip yeniden deneyin.",
+              );
             }
-          ).candidates?.[0];
-          const imagePart = (candidate?.content?.parts ?? []).find((p) => p.inlineData?.data);
-          if (!imagePart?.inlineData?.data) {
-            const reason =
-              candidate?.finishReason ??
-              (rawBody as { promptFeedback?: { blockReason?: string } }).promptFeedback
-                ?.blockReason ??
-              "yok";
-            deps.logger.warn(
-              `[job ${ctx.jobId}] gemini returned no picture (finishReason=${reason})`,
+
+            const rawGeneratedBuf = Buffer.from(imagePart.inlineData.data, "base64");
+            generated = new Uint8Array(
+              rawGeneratedBuf.buffer,
+              rawGeneratedBuf.byteOffset,
+              rawGeneratedBuf.byteLength,
             );
-            throw new Error(
-              reason === "SAFETY" || reason === "PROHIBITED_CONTENT" || reason === "IMAGE_SAFETY"
-                ? "Gemini bu tarifle görsel üretmedi (içerik kuralları). Tarifi değiştirip yeniden deneyin."
-                : "Gemini görsel döndürmedi. Tarifi değiştirip yeniden deneyin.",
+            rawMimeType = imagePart.inlineData.mimeType ?? "image/png";
+
+            // Persist raw bytes immediately after the paid model call so retries during OCR /
+            // compositing / verification reuse the paid image instead of double-billing.
+            await saveRawStoredImage(
+              dir,
+              { mimeType: rawMimeType, model: usedModelVersion, file: "raw.bin" },
+              generated,
+            ).catch((error: unknown) =>
+              deps.logger.warn(`could not keep raw generated picture: ${(error as Error).message}`),
             );
           }
-
-          const rawGeneratedBuf = Buffer.from(imagePart.inlineData.data, "base64");
-          const generated = new Uint8Array(
-            rawGeneratedBuf.buffer,
-            rawGeneratedBuf.byteOffset,
-            rawGeneratedBuf.byteLength,
-          );
 
           if (preserveLabel && product) {
             // U9 steps 4–6: place the real product, composite, read the label back.
@@ -501,13 +624,15 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               mimeType: placed.mimeType as string,
               width: placed.width,
               height: placed.height,
+              model: usedModelVersion,
+              reusedRaw,
               preserveLabel,
               label,
               checkReport: await check(placed.bytes),
             };
           }
           const meta = await sharp(generated, { animated: false }).metadata();
-          let mimeType = imagePart.inlineData.mimeType ?? "image/png";
+          let mimeType = rawMimeType;
           if (!SUPPORTED_INLINE_MIMES.has(mimeType)) {
             mimeType = meta.format === "jpeg" ? "image/jpeg" : "image/png";
           }
@@ -516,6 +641,8 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             mimeType,
             width: meta.width ?? 1080,
             height: meta.height ?? 1350,
+            model: usedModelVersion,
+            reusedRaw,
             preserveLabel,
             label: undefined,
             checkReport: await check(generated),
@@ -539,6 +666,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
         let usedModel = model;
         let assetId: string | undefined;
         let approvalId: string | undefined;
+        let reusedGeneration = Boolean(stored);
         if (stored) {
           deps.logger.info(
             `[job ${ctx.jobId}] reusing the picture an earlier attempt generated (no second charge)`,
@@ -555,11 +683,13 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           assetId = stored.meta.assetId;
           approvalId = stored.meta.approvalId;
         } else {
-          const generated = await generatePicture();
+          const generated = await generatePicture(dir);
           finalBytes = generated.bytes;
           finalMimeType = generated.mimeType;
           finalWidth = generated.width;
           finalHeight = generated.height;
+          usedModel = generated.model;
+          reusedGeneration = generated.reusedRaw;
           preserveLabel = generated.preserveLabel;
           label = generated.label;
           checkReport = generated.checkReport;
@@ -570,7 +700,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               mimeType: finalMimeType,
               width: finalWidth,
               height: finalHeight,
-              model,
+              model: usedModel,
               preserveProductLabel: preserveLabel,
               file: "image.bin",
               ...(label ? { label } : {}),
@@ -704,7 +834,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           width: finalWidth,
           height: finalHeight,
           model: usedModel,
-          ...(stored ? { reusedGeneration: true } : {}),
+          ...(reusedGeneration ? { reusedGeneration: true } : {}),
           preserveProductLabel: preserveLabel,
           ...(label
             ? {
@@ -722,10 +852,12 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
         };
       } catch (error) {
         if (signal.aborted) throw signal.reason ?? error;
-        if (error instanceof RetryableError || isBudgetExceeded(error)) throw error;
+        if (error instanceof RetryableError) throw error;
         if (error instanceof ApiError && (error.status === undefined || error.status >= 500)) {
           throw new RetryableError(error.message);
         }
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        if (isBudgetExceeded(error)) throw error;
         throw error;
       }
     },

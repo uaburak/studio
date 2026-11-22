@@ -9,6 +9,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,7 +34,7 @@ import type { JobContext } from "../src/registry.ts";
 import { downloadVerified, parseInstallProgress, ToolVerifyError } from "../src/tools/download.ts";
 import { ToolManager } from "../src/tools/manager.ts";
 import { findSystemExecutable } from "../src/tools/paths.ts";
-import { ToolService } from "../src/tools/service.ts";
+import { ownNodeRuntime, ToolService } from "../src/tools/service.ts";
 import { findExecutable } from "../src/video/ffmpeg.ts";
 import { startWorker } from "../src/worker.ts";
 import { fakeSocketFactory } from "./fake-socket.ts";
@@ -330,6 +332,219 @@ describe("install / uninstall jobs (fake downloads)", () => {
     release();
     await running;
     expect((await manager.status("cloudflared")).state).toBe("installed");
+  });
+
+  it("reserves active synchronously to prevent TOCTOU double-install races", async () => {
+    const home = tmp("studio-home-");
+    const toolsDir = path.join(home, "tools");
+    const archive = demoArchive("1.0.0");
+    const manager = new ToolManager({
+      toolsDir,
+      arch: "arm64",
+      env: { PATH: "/usr/bin:/bin", HOME: home },
+      fetch: serving({ "https://example.com/demo.tgz": archive }),
+      manifest: [demoEntry({ sha: sha256(archive), size: archive.length })],
+    });
+    // Call twice synchronously without awaiting in between:
+    const p1 = manager.install("cloudflared", ctx("job-a").c);
+    const p2 = manager.install("cloudflared", ctx("job-b").c);
+    await expect(p2).rejects.toThrow(/zaten kuruluyor/);
+    await expect(p1).resolves.toMatchObject({ tool: { state: "installed" } });
+  });
+
+  it("verifies codesign with Apple anchor + leaf OU requirement, handles npm bin map/relocatable node/symlinks, and preserves active runs on python uninstall", async () => {
+    // 1. ownNodeRuntime handles both --require=path and 2-arg --require path
+    expect(
+      ownNodeRuntime({
+        execPath: "/Applications/Studio.app/Contents/MacOS/Studio",
+        execArgv: ["--require", "/Applications/Studio.app/Contents/Resources/node-shim.cjs"],
+        env: { ELECTRON_RUN_AS_NODE: "1" },
+      }),
+    ).toEqual({
+      executable: "/Applications/Studio.app/Contents/MacOS/Studio",
+      shim: "/Applications/Studio.app/Contents/Resources/node-shim.cjs",
+      args: ["--require", "/Applications/Studio.app/Contents/Resources/node-shim.cjs"],
+      env: {
+        STUDIO_NODE_EXECUTABLE: "/Applications/Studio.app/Contents/MacOS/Studio",
+        STUDIO_NODE_SHIM: "/Applications/Studio.app/Contents/Resources/node-shim.cjs",
+        ELECTRON_RUN_AS_NODE: "1",
+      },
+    });
+    expect(
+      ownNodeRuntime({
+        execPath: "/Old/Studio",
+        execArgv: ["--require=/Old/node-shim.cjs"],
+        env: { STUDIO_NODE_EXECUTABLE: "/New/Studio", STUDIO_NODE_SHIM: "/New/node-shim.cjs" },
+      }),
+    ).toMatchObject({
+      executable: "/New/Studio",
+      shim: "/New/node-shim.cjs",
+      args: ["--require", "/New/node-shim.cjs"],
+    });
+
+    // 2. codesign -R anchor apple generic and leaf OU check
+    const home = tmp("studio-home-");
+    const toolsDir = path.join(home, "tools");
+    const archive = demoArchive("1.0.0");
+    const execCalls: [string, readonly string[]][] = [];
+    const signedMgr = new ToolManager({
+      toolsDir,
+      arch: "arm64",
+      env: { PATH: "/usr/bin:/bin", HOME: home },
+      fetch: serving({ "https://example.com/demo.tgz": archive }),
+      exec: async (file, args, opts) => {
+        execCalls.push([file, args]);
+        if (file === "/usr/bin/codesign") {
+          return { code: 1, stdout: "", stderr: "test requirement failed" };
+        }
+        return {
+          code: 0,
+          stdout: execFileSync(file, [...args], { cwd: opts.cwd, encoding: "utf8" }),
+          stderr: "",
+        };
+      },
+      manifest: [
+        demoEntry({
+          sha: sha256(archive),
+          size: archive.length,
+          teamId: { arm64: "TEAM123456" },
+        }),
+      ],
+    });
+    await expect(signedMgr.install("cloudflared", ctx("job-sig").c)).rejects.toBeInstanceOf(
+      ToolVerifyError,
+    );
+    const csCall = execCalls.find(([f]) => f === "/usr/bin/codesign");
+    expect(csCall?.[1]).toEqual(
+      expect.arrayContaining([
+        "--verify",
+        "--deep",
+        "--strict",
+        '-R=anchor apple generic and certificate leaf[subject.OU] = "TEAM123456"',
+      ]),
+    );
+
+    // 3. npm package: selects meta.bin[command], rejects escaping symlink, survives Studio.app move via STUDIO_NODE_EXECUTABLE, reports broken node
+    const npmSrc = tmp("studio-npm-src-");
+    mkdirSync(path.join(npmSrc, "package", "bin"), { recursive: true });
+    writeFileSync(path.join(npmSrc, "package", "bin", "other.js"), "process.exit(1);\n");
+    writeFileSync(path.join(npmSrc, "package", "bin", "gemini.js"), "console.log('2.5.0');\n");
+    const npmTgzPath = path.join(tmp("studio-npm-tgz-"), "gemini.tgz");
+    execFileSync("/usr/bin/tar", ["-czf", npmTgzPath, "-C", npmSrc, "package"]);
+    const npmTgz = readFileSync(npmTgzPath);
+    const npmIntegrity = `sha512-${createHash("sha512").update(npmTgz).digest("base64")}`;
+
+    const downloadsNodeDir = path.join(home, "DownloadsApp");
+    const appsNodeDir = path.join(home, "ApplicationsApp");
+    mkdirSync(downloadsNodeDir, { recursive: true });
+    mkdirSync(appsNodeDir, { recursive: true });
+    const oldNode = path.join(downloadsNodeDir, "node");
+    const newNode = path.join(appsNodeDir, "node");
+    for (const target of [oldNode, newNode]) {
+      writeFileSync(target, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+    }
+    const shimFile = path.join(appsNodeDir, "node-shim.cjs");
+    writeFileSync(shimFile, "globalThis.__SHIM_LOADED = true;\n");
+
+    const npmMeta = Buffer.from(
+      JSON.stringify({
+        version: "2.5.0",
+        bin: { helper: "bin/other.js", gemini: "bin/gemini.js" },
+        dist: {
+          tarball: "https://registry.npmjs.org/@google/gemini-cli/-/gemini-cli-2.5.0.tgz",
+          integrity: npmIntegrity,
+        },
+      }),
+    );
+    const npmEnv: NodeJS.ProcessEnv = { PATH: "/nonexistent", HOME: home };
+    const npmMgr = new ToolManager({
+      toolsDir,
+      arch: "arm64",
+      env: npmEnv,
+      node: { executable: oldNode, args: [], env: {} },
+      fetch: serving({
+        "https://registry.npmjs.org/@google%2fgemini-cli/latest": npmMeta,
+        "https://registry.npmjs.org/@google/gemini-cli/-/gemini-cli-2.5.0.tgz": npmTgz,
+      }),
+    });
+    await npmMgr.install("gemini", ctx("job-npm").c);
+    const geminiLink = path.join(toolsDir, "bin", "gemini");
+    expect(execFileSync(geminiLink, ["--version"], { encoding: "utf8" }).trim()).toBe("2.5.0");
+
+    // Simulate moving Studio.app: oldNode disappears!
+    rmSync(oldNode);
+    expect(npmMgr.record("gemini")).toBeNull();
+    expect((await npmMgr.status("gemini")).state).toBe("failed");
+
+    // With STUDIO_NODE_EXECUTABLE pointing to moved location, both status() and wrapper work again!
+    npmEnv.STUDIO_NODE_EXECUTABLE = newNode;
+    npmEnv.STUDIO_NODE_SHIM = shimFile;
+    expect(npmMgr.record("gemini")).not.toBeNull();
+    expect((await npmMgr.status("gemini")).state).toBe("installed");
+    expect(
+      execFileSync(geminiLink, ["--version"], {
+        encoding: "utf8",
+        env: { PATH: "/usr/bin:/bin", STUDIO_NODE_EXECUTABLE: newNode, STUDIO_NODE_SHIM: shimFile },
+      }).trim(),
+    ).toBe("2.5.0");
+
+    // Rejects npm tarball whose bin entry resolves outside package/ via symlink
+    const badSrc = tmp("studio-npm-bad-");
+    mkdirSync(path.join(badSrc, "package", "bin"), { recursive: true });
+    symlinkSync("/bin/echo", path.join(badSrc, "package", "bin", "gemini.js"));
+    const badTgzPath = path.join(tmp("studio-npm-bad-tgz-"), "bad.tgz");
+    execFileSync("/usr/bin/tar", ["-czf", badTgzPath, "-C", badSrc, "package"]);
+    const badTgz = readFileSync(badTgzPath);
+    const badIntegrity = `sha512-${createHash("sha512").update(badTgz).digest("base64")}`;
+    const badMeta = Buffer.from(
+      JSON.stringify({
+        version: "2.6.0",
+        bin: { gemini: "bin/gemini.js" },
+        dist: {
+          tarball: "https://registry.npmjs.org/@google/gemini-cli/-/gemini-cli-2.6.0.tgz",
+          integrity: badIntegrity,
+        },
+      }),
+    );
+    const badMgr = new ToolManager({
+      toolsDir: path.join(tmp("studio-tools-bad-"), "tools"),
+      arch: "arm64",
+      env: { PATH: "/nonexistent", HOME: home },
+      node: { executable: newNode, args: [], env: {} },
+      fetch: serving({
+        "https://registry.npmjs.org/@google%2fgemini-cli/latest": badMeta,
+        "https://registry.npmjs.org/@google/gemini-cli/-/gemini-cli-2.6.0.tgz": badTgz,
+      }),
+    });
+    await expect(badMgr.install("gemini", ctx("job-bad-npm").c)).rejects.toBeInstanceOf(
+      ToolVerifyError,
+    );
+
+    // 4. Python uninstall keeps active runs/ intact
+    const stateDir = path.join(home, "worker-state");
+    const activeRunFile = path.join(
+      stateDir,
+      "code-engine",
+      "runs",
+      "job_active",
+      "out",
+      "slide-1.png",
+    );
+    mkdirSync(path.dirname(activeRunFile), { recursive: true });
+    writeFileSync(activeRunFile, "PNG");
+    mkdirSync(path.join(stateDir, "code-engine", "venv"), { recursive: true });
+    writeFileSync(path.join(stateDir, "code-engine", "runtime.json"), "{}");
+    const pyToolsDir = path.join(home, "py-tools");
+    mkdirSync(path.join(pyToolsDir, "python"), { recursive: true });
+    const pySvc = new ToolService({
+      stateDir,
+      env: { PATH: "/usr/bin:/bin", HOME: home, STUDIO_TOOLS_DIR: pyToolsDir },
+      overrides: { toolsDir: pyToolsDir },
+    });
+    await pySvc.manager.uninstall("python", ctx("job-py-rm").c);
+    expect(existsSync(activeRunFile)).toBe(true);
+    expect(existsSync(path.join(stateDir, "code-engine", "venv"))).toBe(false);
+    expect(existsSync(path.join(stateDir, "code-engine", "runtime.json"))).toBe(false);
   });
 });
 

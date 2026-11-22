@@ -205,9 +205,10 @@ public enum ShareDelivery {
             let message = OutgoingMessage(text: text, attachments: assetIds.map { OutgoingAttachment(assetId: $0, alias: nil) }, clientMessageId: clientMessageId)
             _ = try await client.sendMessage(conversationId: id, MessageWire.body(for: message))
             return .conversation(id)
-        case .fillSlot(let contentId, let version, let slide, let layerId, let assetId, let mimeType):
-            let patch = DesignPatch(slide: slide, .fillSlot(layer: layerId, src: DesignPatch.mediaSource(assetId: assetId, mimeType: mimeType)))
-            let job = try await client.renderContent(contentId: contentId, ContentRenderRequest(version: version, patches: [patch], note: "Paylaşımdan görsel"))
+        case .fillSlot(let contentId, let version, _, let layerId, let assetId, _):
+            let job = try await client.renderContent(
+                contentId: contentId,
+                ContentRenderRequest(version: version, format: .jpeg, slotAssignments: [layerId: assetId], note: "Paylaşımdan görsel"))
             return .post(contentId, jobId: job.id)
         }
     }
@@ -221,40 +222,79 @@ public enum ShareDelivery {
     }
 }
 
-/// Posts of a brand whose current version has an empty image slot the phone may fill (an HTML
-/// design, not a canvas render or a Reels, not being published).
+/// Posts of a brand whose current version has an empty image slot the phone may fill
+/// (HTML, SVG, or Code designs — not a canvas render or a Reels, not being published).
 public struct SlotTarget: Sendable, Equatable, Identifiable {
     public var contentId: EntityID
     public var title: String
     public var version: Int
     public var slot: ImageSlot
     public var thumbnailAssetId: EntityID?
+    public var status: ContentStatus
 
     public var id: String { "\(contentId)|\(slot.slideIndex)|\(slot.layerId ?? "")" }
 
-    public init(contentId: EntityID, title: String, version: Int, slot: ImageSlot, thumbnailAssetId: EntityID?) {
+    public init(contentId: EntityID, title: String, version: Int, slot: ImageSlot, thumbnailAssetId: EntityID?, status: ContentStatus = .draft) {
         self.contentId = contentId
         self.title = title
         self.version = version
         self.slot = slot
         self.thumbnailAssetId = thumbnailAssetId
+        self.status = status
     }
 
     /// The fillable empty slots of `content` at `version` (pure; tested).
-    public static func targets(content: Content, version: ContentVersion) -> [SlotTarget] {
+    /// Excludes `.scheduled` posts unless `includeScheduled` is explicitly requested, since
+    /// filling a slot creates a new version and drops active schedules.
+    public static func targets(content: Content, version: ContentVersion, includeScheduled: Bool = false) -> [SlotTarget] {
         guard content.deletedAt == nil, content.type != .reel, !content.status.isLocked,
+              content.status != .scheduled || includeScheduled,
               content.currentVersion?.version == version.version, !version.isCanvasVersion else { return [] }
         let thumbnail = version.slides.lazy.compactMap(\.renderedAssetId).first
         return SlotScanner.slots(in: version.slides)
             .filter { $0.isEmpty && $0.layerId != nil }
-            .map { SlotTarget(contentId: content.id, title: WidgetSnapshot.displayTitle(content.title), version: version.version, slot: $0, thumbnailAssetId: thumbnail) }
+            .map {
+                SlotTarget(
+                    contentId: content.id,
+                    title: WidgetSnapshot.displayTitle(content.title),
+                    version: version.version,
+                    slot: $0,
+                    thumbnailAssetId: thumbnail,
+                    status: content.status)
+            }
     }
 
-    /// "2. kare · Ürün görseli (4:5)".
+    /// Collects targets across multiple posts, preferring `draft` / `in_review` posts ahead of
+    /// `.approved` (or `.scheduled` when `includeScheduled == true`).
+    public static func targets(in items: [(content: Content, version: ContentVersion)], includeScheduled: Bool = false) -> [SlotTarget] {
+        func priority(_ status: ContentStatus) -> Int {
+            switch status {
+            case .draft, .inReview: 0
+            case .approved: 1
+            case .scheduled: 2
+            default: 3
+            }
+        }
+        return items
+            .enumerated()
+            .sorted { a, b in
+                let pa = priority(a.element.content.status)
+                let pb = priority(b.element.content.status)
+                return pa != pb ? pa < pb : a.offset < b.offset
+            }
+            .flatMap { targets(content: $0.element.content, version: $0.element.version, includeScheduled: includeScheduled) }
+    }
+
+    /// "2. kare · Ürün görseli (4:5)". Marks approved / scheduled posts clearly.
     public var slotLabel: String {
         var text = "\(slot.slideIndex + 1). kare"
         if let label = slot.label?.trimmingCharacters(in: .whitespaces), !label.isEmpty { text += " · \(label)" }
         if let ratio = slot.ratio { text += " (\(ratio))" }
+        switch status {
+        case .approved: text += " · Onaylı"
+        case .scheduled: text += " · Zamanlı"
+        default: break
+        }
         return text
     }
 }

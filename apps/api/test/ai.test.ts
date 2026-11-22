@@ -344,10 +344,39 @@ describe("AI preferences (S7)", () => {
     expect(viaGateway.status).toBe(403);
   });
 
-  it("takes the Claude-limit answer from a paired phone too", async () => {
-    const decision = await localFetch(`${BASE}/api/ai/claude-limit/decision`, {
+  it("takes the Claude-limit answer from the owner (Mac or paired phone), never the worker (F1.9)", async () => {
+    const asWorker = await localFetch(`${BASE}/api/ai/claude-limit/decision`, {
       method: "POST",
       headers: { "X-Studio-Gateway": "1", ...AUTH(), "content-type": "application/json" },
+      body: JSON.stringify({ choice: "wait" }),
+    });
+    expect(asWorker.status).toBe(403);
+
+    const offer = await api<{ code: string }>("POST", "/api/pairing/codes");
+    const claim = await localFetch(`${BASE}/api/pairing/claim`, {
+      method: "POST",
+      headers: {
+        "CF-Connecting-IP": "192.168.88.10",
+        "X-Studio-Gateway": "1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        code: offer.body.code,
+        deviceName: "Test iPhone",
+        platform: "ios",
+      }),
+    });
+    expect(claim.status).toBe(201);
+    const { token } = (await claim.json()) as { token: string };
+
+    const decision = await localFetch(`${BASE}/api/ai/claude-limit/decision`, {
+      method: "POST",
+      headers: {
+        "CF-Connecting-IP": "192.168.88.10",
+        "X-Studio-Gateway": "1",
+        Authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
       body: JSON.stringify({ choice: "wait" }),
     });
     expect(decision.status).not.toBe(403);

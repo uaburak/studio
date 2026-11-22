@@ -44,6 +44,7 @@ import { usePostOpener } from "../../state/post-opener.ts";
 import { useJobsSnapshot } from "../../state/studio.tsx";
 import { PostApprovalTag } from "../approvals/approvals-section.tsx";
 import { ChecksPanel, useApproveGuard } from "../checks/checks-panel.tsx";
+import { flushWorkspace } from "../post-editor/slots.tsx";
 import { WECRA_MISSING, wecraVendored } from "../post-editor/wecra/vendored.ts";
 import { usePostActions } from "../posts/actions.ts";
 import { revokeState } from "../posts/board.ts";
@@ -57,7 +58,12 @@ import {
   useVersion,
 } from "../posts/data.ts";
 import { localDate } from "../posts/dates.ts";
-import { downloadMenuEntry, exportMenuEntries, usePostExport } from "../posts/export.ts";
+import {
+  downloadMenuEntry,
+  exportMenuEntries,
+  type PostExport,
+  usePostExport,
+} from "../posts/export.ts";
 import { PostLinks, usePostConversions } from "../posts/post-links.tsx";
 import { type DetailTab, usePostsStore } from "../posts/store.ts";
 import { ApprovalHeart, type RevokeControl } from "./approval-heart.tsx";
@@ -279,6 +285,25 @@ function Editor({ content, version }: { content: Content; version: ContentVersio
     void editor.load();
     return () => editor.dispose();
   }, [editor]);
+  // Sync external React Query cache updates (e.g. synchronous approvals.approve or external status change).
+  const versionId = content.currentVersion?.id ?? null;
+  useEffect(() => {
+    const cur = editor.getSnapshot().content;
+    const curVersionId = cur.currentVersion?.id ?? null;
+    if (
+      content.updatedAt === cur.updatedAt &&
+      versionId === curVersionId &&
+      content.status === cur.status &&
+      content.pendingApprovals === cur.pendingApprovals
+    ) {
+      return;
+    }
+    if (versionId !== curVersionId) {
+      void editor.refresh(content);
+    } else {
+      editor.replaceContent(content);
+    }
+  }, [editor, content, versionId]);
   // A job for this post finished elsewhere (chat, AI image, the Mac): follow it.
   useFinishedContentJobs((id) => {
     if (id === content.id) void editor.refresh();
@@ -293,7 +318,7 @@ function Editor({ content, version }: { content: Content; version: ContentVersio
 /** A post with slides: the canvas workspace with the post's approve guard and schedule sheet. */
 function PostCanvas({ editor, snapshot }: { editor: PostEditor; snapshot: EditorSnapshot }) {
   const actions = usePostActions();
-  const exporter = usePostExport();
+  const rawExporter = usePostExport();
   const facts = usePostFacts(snapshot);
   const approveGuard = useApproveGuard(snapshot);
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -301,6 +326,41 @@ function PostCanvas({ editor, snapshot }: { editor: PostEditor; snapshot: Editor
   const [scheduleAck, setScheduleAck] = useState(false);
   const { content } = snapshot;
   const version = activeVersion(snapshot);
+  const exporter: PostExport = useMemo(
+    () => ({
+      ...rawExporter,
+      exportSlides: async (_c, _v, choice) => {
+        if (!(await flushWorkspace(content.id))) return null;
+        const fresh = editor.getSnapshot();
+        const freshVersion = activeVersion(fresh);
+        if (!freshVersion) return null;
+        const nextChoice =
+          choice.slides && choice.slides.length === 1
+            ? { ...choice, slides: [fresh.slideIndex] }
+            : choice;
+        return rawExporter.exportSlides(fresh.content, freshVersion, nextChoice);
+      },
+      download: async () => {
+        if (!(await flushWorkspace(content.id))) return null;
+        const fresh = editor.getSnapshot();
+        const freshVersion = activeVersion(fresh);
+        return freshVersion ? rawExporter.download(fresh.content, freshVersion) : null;
+      },
+      exportReel: async (_c, _v, cover) => {
+        if (!(await flushWorkspace(content.id))) return null;
+        const fresh = editor.getSnapshot();
+        const freshVersion = activeVersion(fresh);
+        return freshVersion ? rawExporter.exportReel(fresh.content, freshVersion, cover) : null;
+      },
+      share: async () => {
+        if (!(await flushWorkspace(content.id))) return null;
+        const fresh = editor.getSnapshot();
+        const freshVersion = activeVersion(fresh);
+        return freshVersion ? rawExporter.share(fresh.content, freshVersion) : null;
+      },
+    }),
+    [rawExporter, content.id, editor],
+  );
   const close = useCallback(() => usePostsStore.getState().close(), []);
   const openSchedule = (acknowledgeChecks: boolean) => {
     setScheduleAck(acknowledgeChecks);
@@ -322,8 +382,16 @@ function PostCanvas({ editor, snapshot }: { editor: PostEditor; snapshot: Editor
     // Recomputed when the sheet opens.
     [scheduleOpen],
   );
-  const quickLook = () =>
-    actions.quickLook(content, version, { source: null, slideIndex: snapshot.slideIndex });
+  const quickLook = () => {
+    void (async () => {
+      if (!(await flushWorkspace(content.id))) return;
+      const fresh = editor.getSnapshot();
+      actions.quickLook(fresh.content, activeVersion(fresh), {
+        source: null,
+        slideIndex: fresh.slideIndex,
+      });
+    })();
+  };
   const openInChat = () => {
     close();
     startChat(

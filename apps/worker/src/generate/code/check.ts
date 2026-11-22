@@ -14,7 +14,6 @@ export const ALLOWED_MODULES = [
   "math",
   "random",
   "json",
-  "pathlib",
   "studio_brand",
   "colorsys",
   "typing",
@@ -43,7 +42,7 @@ const FORBIDDEN_SUBMODULES = [
   "PIL.ImageQt",
 ];
 
-/** Calls that are never needed to draw (built-ins, not methods: `Image.open` is fine). */
+/** Calls that are never needed to draw (pictures and files come from `studio_brand`). */
 const FORBIDDEN_CALLS = [
   "eval",
   "exec",
@@ -59,6 +58,86 @@ const FORBIDDEN_CALLS = [
   "breakpoint",
   "input",
 ];
+
+/** Attributes a post program may never access (kept aligned with run.py). */
+export const FORBIDDEN_ATTRIBUTES = [
+  "__class__",
+  "__bases__",
+  "__base__",
+  "__mro__",
+  "__subclasses__",
+  "__globals__",
+  "__builtins__",
+  "__code__",
+  "__closure__",
+  "__dict__",
+  "__getattribute__",
+  "__import__",
+  "__loader__",
+  "__spec__",
+  "__reduce__",
+  "__reduce_ex__",
+  "__self__",
+  "__func__",
+  "__wrapped__",
+  "f_globals",
+  "f_locals",
+  "f_back",
+  "f_builtins",
+  "gi_frame",
+  "cr_frame",
+  "tb_frame",
+  "os",
+  "sys",
+  "modules",
+  "builtins",
+  "open",
+  "read_bytes",
+  "read_text",
+  "write_bytes",
+  "write_text",
+  "symlink",
+  "symlink_to",
+  "hardlink_to",
+  "system",
+  "popen",
+  "fork",
+  "forkpty",
+  "kill",
+  "killpg",
+  "execv",
+  "execve",
+  "execl",
+  "execle",
+  "execlp",
+  "execlpe",
+  "execvp",
+  "execvpe",
+  "spawnl",
+  "spawnle",
+  "spawnlp",
+  "spawnlpe",
+  "spawnv",
+  "spawnve",
+  "spawnvp",
+  "spawnvpe",
+  "posix_spawn",
+  "posix_spawnp",
+  "ctypeslib",
+  "load_library",
+  "VideoCapture",
+  "VideoWriter",
+  "imshow",
+  "namedWindow",
+  "waitKey",
+  "show",
+  "listen",
+  "bind",
+  "accept",
+  "serve_forever",
+] as const;
+
+const FORBIDDEN_ATTR_REGEX = new RegExp(`\\.\\s*(${FORBIDDEN_ATTRIBUTES.join("|")})\\b`);
 
 const FORBIDDEN_TOKENS: [RegExp, string][] = [
   [
@@ -128,6 +207,10 @@ export function precheckProgram(source: string): string[] {
     }
     for (const [re, what] of FORBIDDEN_TOKENS) {
       if (re.test(line)) problems.push(`line ${n}: ${what} are not allowed`);
+    }
+    const badAttr = FORBIDDEN_ATTR_REGEX.exec(line);
+    if (badAttr?.[1]) {
+      problems.push(`line ${n}: .${badAttr[1]} is not allowed`);
     }
   }
   return [...new Set(problems)].slice(0, 40);

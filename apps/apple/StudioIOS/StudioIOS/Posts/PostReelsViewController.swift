@@ -452,15 +452,24 @@ final class GradientView: UIView {
 /// deleted when it stops.
 @MainActor
 final class ReelInlinePlayer {
-    private(set) var player: AVQueuePlayer?
+    nonisolated(unsafe) private(set) var player: AVQueuePlayer?
     var onReady: (() -> Void)?
     var onProgress: ((Double) -> Void)?
-    private var looper: AVPlayerLooper?
+    nonisolated(unsafe) private var looper: AVPlayerLooper?
     private var loader: AuthenticatedMediaLoader?
-    private var temporaryFile: URL?
-    private var timeObserver: Any?
-    private var task: Task<Void, Never>?
+    nonisolated(unsafe) private var temporaryFile: URL?
+    nonisolated(unsafe) private var timeObserver: Any?
+    nonisolated(unsafe) private var task: Task<Void, Never>?
     private var wantsPlay = false
+
+    deinit {
+        task?.cancel()
+        if let timeObserver { player?.removeTimeObserver(timeObserver) }
+        player?.pause()
+        looper?.disableLooping()
+        player?.removeAllItems()
+        if let temporaryFile { try? FileManager.default.removeItem(at: temporaryFile) }
+    }
 
     init(assetId: EntityID, app: IOSAppModel) {
         task = Task { [weak self] in

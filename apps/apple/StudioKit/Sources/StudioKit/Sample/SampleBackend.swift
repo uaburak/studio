@@ -1442,7 +1442,7 @@ public actor SampleBackend: ConversationService, StudioDataService {
             for (slotId, assetId) in request.slotAssignments {
                 let src = DesignPatch.mediaSource(assetId: assetId, mimeType: data.assets[assetId]?.mimeType)
                 for i in slides.indices {
-                    slides[i].html = SlideLayerScanner.apply(designPatch: DesignPatch(slide: i, .fillSlot(layer: slotId, src: src)), toHTML: slides[i].html)
+                    slides[i].html = SlotScanner.applySlotAssignment(slotId: slotId, src: src, toHTML: slides[i].html)
                 }
             }
             let changed = slides.indices.filter { slides[$0].html != base.slides[$0].html }

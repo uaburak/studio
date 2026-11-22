@@ -388,7 +388,13 @@ function summarise(message: Message) {
     .filter((p) => p.type !== "text")
     .map((p) => {
       if (p.type === "tool_step") {
-        return { type: p.type, tool: p.tool, title: p.title, state: p.state };
+        return {
+          type: p.type,
+          name: p.name,
+          label: p.label,
+          state: p.state,
+          summary: p.summary,
+        };
       }
       return p;
     });
@@ -421,7 +427,9 @@ async function waitForRun(
     const step = latest?.parts
       .filter((p) => p.type === "progress" || p.type === "tool_step")
       .at(-1);
-    const label = step ? String(step.label ?? step.title ?? step.tool ?? "") : run.status;
+    const label = step
+      ? String(step.label ?? step.name ?? step.title ?? step.tool ?? "")
+      : run.status;
     if (label !== lastProgress) {
       lastProgress = label;
       polls++;

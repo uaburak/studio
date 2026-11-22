@@ -11,11 +11,14 @@ export type SlotName = "title" | "panel-header" | "panel" | "sidebar";
 
 interface SlotsState {
   els: Partial<Record<SlotName, HTMLElement>>;
+  flushes: Record<string, () => Promise<boolean>>;
   set(name: SlotName, el: HTMLElement | null): void;
+  setFlush(contentId: string, flush: (() => Promise<boolean>) | null): void;
 }
 
 export const useSlots = create<SlotsState>((set, get) => ({
   els: {},
+  flushes: {},
   set(name, el) {
     if ((get().els[name] ?? null) === el) return;
     const els = { ...get().els };
@@ -23,7 +26,32 @@ export const useSlots = create<SlotsState>((set, get) => ({
     else delete els[name];
     set({ els });
   },
+  setFlush(contentId, flush) {
+    const flushes = { ...get().flushes };
+    if (flush) flushes[contentId] = flush;
+    else delete flushes[contentId];
+    set({ flushes });
+  },
 }));
+
+/** Registers the open post workspace's canvas flush so approval / export actions flush first. */
+export function registerWorkspaceFlush(
+  contentId: string,
+  flush: () => Promise<boolean>,
+): () => void {
+  useSlots.getState().setFlush(contentId, flush);
+  return () => {
+    if (useSlots.getState().flushes[contentId] === flush) {
+      useSlots.getState().setFlush(contentId, null);
+    }
+  };
+}
+
+/** Flushes unsaved canvas edits of `contentId` if its workspace is mounted; `true` when clean. */
+export async function flushWorkspace(contentId: string): Promise<boolean> {
+  const flush = useSlots.getState().flushes[contentId];
+  return flush ? flush() : true;
+}
 
 /** A place in the shell the open post renders into. */
 export function WorkspaceSlot({ name, className }: { name: SlotName; className?: string }) {

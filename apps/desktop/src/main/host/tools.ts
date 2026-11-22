@@ -96,8 +96,12 @@ export function chromiumEnv(layout: ChildLayout, stateDir: string): Record<strin
 // --- command-line tools -------------------------------------------------------------------------
 
 /** Studio's own tools, then PATH, Homebrew and the user's folders (Finder-launched apps get a short PATH). */
-export function toolDirs(path: string, home = homedir()): string[] {
-  const own = toolsBinDir(studioToolsDir(studioStateDir(home)));
+export function toolDirs(
+  path: string,
+  home = homedir(),
+  stateDir = studioStateDir(home),
+): string[] {
+  const own = toolsBinDir(studioToolsDir(stateDir));
   const dirs = [own, ...path.split(":").filter((d) => d && d !== own)];
   for (const extra of [
     "/opt/homebrew/bin",
@@ -111,9 +115,11 @@ export function toolDirs(path: string, home = homedir()): string[] {
 }
 
 /** A whisper.cpp ggml model in the folders the worker searches (transcribe.ts). */
-export function findWhisperModel(home = homedir()): string | null {
+export function findWhisperModel(home = homedir(), stateDir = studioStateDir(home)): string | null {
   const dirs = [
+    join(stateDir, "tools", "whisper", "models-v1", "models"),
     join(home, ".studio", "models"),
+    join(home, ".cache", "whisper"),
     "/opt/homebrew/share/whisper-cpp",
     "/opt/homebrew/share/whisper-cpp/models",
     "/usr/local/share/whisper-cpp",
@@ -138,8 +144,9 @@ export function detectTools(
   path: string,
   which: (tool: string, path: string) => string | null,
   home = homedir(),
+  stateDir = studioStateDir(home),
 ): ToolInfo[] {
-  const search = toolDirs(path, home).join(":");
+  const search = toolDirs(path, home, stateDir).join(":");
   const find = (...names: string[]) => {
     for (const name of names) {
       const hit = which(name, search);
@@ -163,7 +170,7 @@ export function detectTools(
     install: found ? null : install,
   });
   const whisper = find("whisper-cli", "whisper-cpp");
-  const model = whisper ? findWhisperModel(home) : null;
+  const model = whisper ? findWhisperModel(home, stateDir) : null;
   return [
     tool(
       "ffmpeg",

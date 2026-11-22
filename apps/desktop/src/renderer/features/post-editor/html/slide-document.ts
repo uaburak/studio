@@ -11,6 +11,36 @@ export const SLIDE_CSP =
 /** Marks the editor's own additions in a slide document. */
 export const EDITOR_ATTR = "data-studio-editor";
 
+const CSS_URL_RE =
+  /url\(\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|([^)"'\s]+))\s*\)/gi;
+
+/** Rewrites virtual `/media/…` and `/brand/…` tokens inside CSS `url(...)` values. */
+export function rewriteCssUrls(css: string, files: Record<string, string>): string {
+  return css.replace(CSS_URL_RE, (full, dq?: string, sq?: string, bare?: string) => {
+    const raw = dq ?? sq ?? bare ?? "";
+    const mapped = resolveVirtualUrl(raw, files);
+    if (!mapped) return full;
+    const quote = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+    return `url(${quote}${mapped}${quote})`;
+  });
+}
+
+function rewriteSrcset(srcset: string, files: Record<string, string>): string | null {
+  let changed = false;
+  const parts = srcset.split(",").map((entry) => {
+    const trimmed = entry.trim();
+    if (!trimmed) return entry;
+    const space = trimmed.search(/\s/);
+    const url = space === -1 ? trimmed : trimmed.slice(0, space);
+    const rest = space === -1 ? "" : trimmed.slice(space);
+    const mapped = resolveVirtualUrl(url, files);
+    if (!mapped) return entry;
+    changed = true;
+    return `${mapped}${rest}`;
+  });
+  return changed ? parts.join(", ") : null;
+}
+
 function mapUrls(doc: Document, kit: Pick<RenderKit, "files">): void {
   for (const img of Array.from(doc.querySelectorAll("img[src]"))) {
     const src = img.getAttribute("src") ?? "";
@@ -18,8 +48,29 @@ function mapUrls(doc: Document, kit: Pick<RenderKit, "files">): void {
     if (mapped) img.setAttribute("src", mapped);
   }
   for (const source of Array.from(doc.querySelectorAll("source[srcset]"))) {
-    const mapped = resolveVirtualUrl(source.getAttribute("srcset") ?? "", kit.files);
+    const mapped = rewriteSrcset(source.getAttribute("srcset") ?? "", kit.files);
     if (mapped) source.setAttribute("srcset", mapped);
+  }
+  for (const image of Array.from(doc.querySelectorAll("image"))) {
+    for (const attr of ["href", "xlink:href"] as const) {
+      const val = image.getAttribute(attr);
+      if (!val) continue;
+      const mapped = resolveVirtualUrl(val, kit.files);
+      if (mapped) image.setAttribute(attr, mapped);
+    }
+  }
+  for (const style of Array.from(doc.querySelectorAll("style"))) {
+    if (style.getAttribute(EDITOR_ATTR) === "chrome") continue;
+    const css = style.textContent ?? "";
+    if (!css.includes("url(") && !css.includes("URL(")) continue;
+    const next = rewriteCssUrls(css, kit.files);
+    if (next !== css) style.textContent = next;
+  }
+  for (const el of Array.from(doc.querySelectorAll("[style]"))) {
+    const inline = el.getAttribute("style") ?? "";
+    if (!inline.includes("url(") && !inline.includes("URL(")) continue;
+    const next = rewriteCssUrls(inline, kit.files);
+    if (next !== inline) el.setAttribute("style", next);
   }
 }
 

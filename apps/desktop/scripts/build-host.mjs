@@ -11,6 +11,8 @@
 //     api/migrations/      D1 migrations (*.sql)
 //     gateway/lan-gateway.mjs
 //     worker/main.js       the worker, bundled with esbuild (plain JS, no tsx)
+//     mcp/main.js          the Studio MCP server, bundled standalone (ESM, node24)
+//     mcp/openapi.json     the OpenAPI spec served alongside mcp/main.js
 //     agent/skills/        the chat agent's skills
 //     node_modules/        wrangler (+ miniflare, workerd), sharp, playwright-core — copied
 //                          from the workspace's pnpm store into an npm-style tree (no symlinks)
@@ -41,6 +43,7 @@ const desktop = resolve(here, "..");
 const repo = resolve(desktop, "../..");
 const apiDir = join(repo, "apps", "api");
 const workerDir = join(repo, "apps", "worker");
+const mcpDir = join(repo, "apps", "mcp");
 
 function argValue(name, fallback) {
   const i = process.argv.indexOf(name);
@@ -158,6 +161,29 @@ async function buildWorker() {
     },
     absWorkingDir: workerDir,
   });
+}
+
+// --- MCP server (F5.12: standalone bundle for packaged ELECTRON_RUN_AS_NODE) -----------------
+
+async function buildMcp() {
+  const dest = join(out, "mcp");
+  mkdirSync(dest, { recursive: true });
+  await build({
+    entryPoints: [join(mcpDir, "src", "main.ts")],
+    outfile: join(dest, "main.js"),
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node24",
+    sourcemap: "linked",
+    legalComments: "none",
+    logLevel: "warning",
+    banner: {
+      js: 'import { createRequire as __studioCreateRequire } from "node:module"; const require = __studioCreateRequire(import.meta.url);',
+    },
+    absWorkingDir: mcpDir,
+  });
+  cpSync(join(mcpDir, "openapi.json"), join(dest, "openapi.json"));
 }
 
 // --- studio-vision (Apple Vision helper, N12 / U9) ------------------------------------------
@@ -320,6 +346,8 @@ async function main() {
   const api = buildApi();
   log("worker bundle");
   await buildWorker();
+  log("MCP bundle");
+  await buildMcp();
 
   mkdirSync(join(out, "gateway"), { recursive: true });
   cpSync(join(apiDir, "scripts", "lan-gateway.mjs"), join(out, "gateway", "lan-gateway.mjs"));

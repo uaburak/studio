@@ -6,7 +6,7 @@
  * executes tool calls sequentially through `StudioToolExecutor` for up to 12 rounds.
  */
 import type { Brand, RunUsage, TurnContext } from "@studio/contract";
-import { assertSinkBudget } from "../ai/usage-recorder.ts";
+import { reserveSinkBudget } from "../ai/usage-recorder.ts";
 import type { ChatImageNote } from "../chat/prompt.ts";
 import { buildConversationMetadataBlock, messageText } from "../chat/prompt.ts";
 import type { StudioToolExecutor, ToolJsonSchema } from "../chat/tools.ts";
@@ -299,8 +299,8 @@ async function runGeminiApiRounds(options: GeminiApiTurnOptions): Promise<Gemini
 
   for (let round = 0; round < maxRounds; round++) {
     options.signal?.throwIfAborted();
-    // "Bütçe dolunca dur": no paid request once the month's budget is used up (S7).
-    assertSinkBudget(options.onUsage);
+    // "Bütçe dolunca dur": ensure policy loaded & reserve before a paid request (S7).
+    const releaseBudget = await reserveSinkBudget(options.onUsage, 0.005);
     rounds++;
 
     const requestBody: Record<string, unknown> = {
@@ -310,18 +310,6 @@ async function runGeminiApiRounds(options: GeminiApiTurnOptions): Promise<Gemini
       ...(thinkingConfig ? { generationConfig: { thinkingConfig } } : {}),
     };
 
-    const res = await fetchWithRetry(
-      doFetch,
-      url,
-      options.apiKey,
-      requestBody,
-      options.signal,
-      sleep,
-    );
-    if (!res.body) {
-      throw new GeminiError("api", "Gemini boş yanıt gövdesi döndürdü.", res.status);
-    }
-
     const roundParts: GeminiPart[] = [];
     let roundPrompt = 0;
     let roundCandidates = 0;
@@ -329,43 +317,60 @@ async function runGeminiApiRounds(options: GeminiApiTurnOptions): Promise<Gemini
     let roundThoughts = 0;
     let roundMeta: GeminiUsageMetadata | undefined;
 
-    for await (const chunk of parseSseJsonStream<GeminiStreamChunk>(res.body, options.signal)) {
-      if (chunk.error) {
-        const msg = sanitizeSecret(chunk.error.message ?? "stream error", options.apiKey);
-        throw classifyHttpError(chunk.error.code ?? 500, msg);
+    try {
+      const res = await fetchWithRetry(
+        doFetch,
+        url,
+        options.apiKey,
+        requestBody,
+        options.signal,
+        sleep,
+      );
+      if (!res.body) {
+        throw new GeminiError("api", "Gemini boş yanıt gövdesi döndürdü.", res.status);
       }
-      if (chunk.modelVersion) modelVersion = chunk.modelVersion;
-      if (chunk.usageMetadata) {
-        roundMeta = chunk.usageMetadata;
-        if (typeof chunk.usageMetadata.promptTokenCount === "number") {
-          roundPrompt = chunk.usageMetadata.promptTokenCount;
+
+      for await (const chunk of parseSseJsonStream<GeminiStreamChunk>(res.body, options.signal)) {
+        if (chunk.error) {
+          const msg = sanitizeSecret(chunk.error.message ?? "stream error", options.apiKey);
+          throw classifyHttpError(chunk.error.code ?? 500, msg);
         }
-        if (typeof chunk.usageMetadata.candidatesTokenCount === "number") {
-          roundCandidates = chunk.usageMetadata.candidatesTokenCount;
+        if (chunk.modelVersion) modelVersion = chunk.modelVersion;
+        if (chunk.usageMetadata) {
+          roundMeta = chunk.usageMetadata;
+          if (typeof chunk.usageMetadata.promptTokenCount === "number") {
+            roundPrompt = chunk.usageMetadata.promptTokenCount;
+          }
+          if (typeof chunk.usageMetadata.candidatesTokenCount === "number") {
+            roundCandidates = chunk.usageMetadata.candidatesTokenCount;
+          }
+          if (typeof chunk.usageMetadata.cachedContentTokenCount === "number") {
+            roundCached = chunk.usageMetadata.cachedContentTokenCount;
+          }
+          if (typeof chunk.usageMetadata.thoughtsTokenCount === "number") {
+            roundThoughts = chunk.usageMetadata.thoughtsTokenCount;
+          }
         }
-        if (typeof chunk.usageMetadata.cachedContentTokenCount === "number") {
-          roundCached = chunk.usageMetadata.cachedContentTokenCount;
-        }
-        if (typeof chunk.usageMetadata.thoughtsTokenCount === "number") {
-          roundThoughts = chunk.usageMetadata.thoughtsTokenCount;
+
+        const parts = chunk.candidates?.[0]?.content?.parts ?? [];
+        for (const part of parts) {
+          if (!part.thought && typeof part.text === "string" && part.text.length > 0) {
+            options.onTextDelta?.(part.text);
+          }
+          appendModelPart(roundParts, part);
         }
       }
 
-      const parts = chunk.candidates?.[0]?.content?.parts ?? [];
-      for (const part of parts) {
-        if (!part.thought && typeof part.text === "string" && part.text.length > 0) {
-          options.onTextDelta?.(part.text);
+      releaseBudget();
+      if (roundMeta) {
+        try {
+          options.onUsage?.(sampleFromMetadata(modelVersion ?? options.modelId, roundMeta));
+        } catch {
+          // spend tracking never breaks a turn
         }
-        appendModelPart(roundParts, part);
       }
-    }
-
-    if (roundMeta) {
-      try {
-        options.onUsage?.(sampleFromMetadata(modelVersion ?? options.modelId, roundMeta));
-      } catch {
-        // spend tracking never breaks a turn
-      }
+    } finally {
+      releaseBudget();
     }
     inputTokens += roundPrompt;
     outputTokens += roundCandidates;

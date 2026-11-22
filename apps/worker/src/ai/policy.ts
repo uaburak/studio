@@ -57,6 +57,8 @@ export class AiPolicy {
   private monthStart = 0;
   /** Recorded on this worker since the last read. */
   private localSpentUsd = 0;
+  /** Estimated spend reserved by in-flight paid calls so parallel jobs cannot overshoot budget. */
+  private reservedUsd = 0;
   private readonly listeners = new Set<() => void>();
   private readonly logger: Logger;
   private readonly now: () => Date;
@@ -67,6 +69,11 @@ export class AiPolicy {
     this.logger = options.logger ?? silentLogger;
     this.now = options.now ?? (() => new Date());
     this.monthStart = localMonthStart(this.now());
+  }
+
+  /** Whether `apply()` has loaded settings from the API at least once. */
+  isLoaded(): boolean {
+    return this.loaded;
   }
 
   /**
@@ -145,8 +152,29 @@ export class AiPolicy {
   /** Throws `BudgetExceededError` before a paid call when the budget stops it. */
   assertBudget(): void {
     if (!this.stopAtBudget || this.monthlyUsd === null) return;
-    const spent = this.spentUsd();
+    const spent = this.spentUsd() + this.reservedUsd;
     if (spent >= this.monthlyUsd) throw new BudgetExceededError(spent, this.monthlyUsd);
+  }
+
+  /**
+   * Reserve `estimatedUsd` for an in-flight paid call so parallel variants cannot overshoot
+   * remaining budget. Returns an idempotent `release()` function to call in `finally`.
+   */
+  reserveBudget(estimatedUsd = 0): () => void {
+    const amount = Number.isFinite(estimatedUsd) && estimatedUsd > 0 ? estimatedUsd : 0;
+    if (this.stopAtBudget && this.monthlyUsd !== null) {
+      const spent = this.spentUsd() + this.reservedUsd;
+      if (spent >= this.monthlyUsd || (amount > 0 && spent + amount > this.monthlyUsd)) {
+        throw new BudgetExceededError(spent + amount, this.monthlyUsd);
+      }
+    }
+    this.reservedUsd += amount;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.reservedUsd = Math.max(0, this.reservedUsd - amount);
+    };
   }
 
   private snapshot() {

@@ -7,7 +7,17 @@ import { execFile } from "node:child_process";
 import type { GeminiAccount, GeminiMode } from "@studio/contract";
 import { DEFAULT_GEMINI_MODELS } from "./models.ts";
 
-const ENV_ALLOW = ["HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG"] as const;
+const ENV_ALLOW = [
+  "HOME",
+  "PATH",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "LANG",
+  "STUDIO_NODE_EXECUTABLE",
+  "STUDIO_NODE_SHIM",
+  "ELECTRON_RUN_AS_NODE",
+] as const;
 
 export function buildGeminiEnv(
   parent: NodeJS.ProcessEnv,

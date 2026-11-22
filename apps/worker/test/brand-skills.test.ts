@@ -162,6 +162,75 @@ describe("brand skills in prompts", () => {
     noBrand.brandSkills = [skill()];
     expect(brandSkillsOutput(noBrand)).toEqual({});
   });
+
+  it("escapes regex metacharacters in skillScore and sends newly relevant skills + updated brand/profile in buildIncrementalChatPrompt", () => {
+    const special = skill({
+      name: "c++[pro]*(v1)?",
+      description: "Özel karakterli skill",
+    });
+    expect(() => skillScore(special, "Lütfen /c++[pro]*(v1)? formatında hazırla")).not.toThrow();
+    expect(skillScore(special, "Lütfen /c++[pro]*(v1)? formatında hazırla")).toBeGreaterThanOrEqual(
+      100,
+    );
+
+    const context = fakeTurnContext({ text: "Kasım planı yap" });
+    context.messages.push({
+      id: "msg_2",
+      conversationId: "conv_1",
+      role: "user",
+      status: "complete",
+      runId: null,
+      parts: [{ type: "text", text: "Şimdi 5 slaytlık bir carousel hazırla" }],
+      mentions: [],
+      createdAt: "2026-11-16T12:00:00.000Z",
+      updatedAt: "2026-11-16T12:00:00.000Z",
+    });
+    context.run.triggerMessageId = "msg_2";
+    context.conversation.agentSession = {
+      id: "session-2",
+      messageCount: 2,
+      runId: "run_old",
+      updatedAt: "2026-11-16T11:00:00.000Z",
+    };
+    // Total body > CHAT_SKILLS_BUDGET (14_000): turn 1 ("Kasım planı yap") sent a, b in full,
+    // clipped c, and only listed `carousel`. Turn 2 asks for `carousel`, so it must now be sent!
+    context.brandSkills = [
+      skill({ name: "a-genel", body: "a".repeat(5_000) }),
+      skill({ name: "b-genel", body: "b".repeat(5_000) }),
+      skill({ name: "c-genel", body: "c".repeat(5_000) }),
+      skill({
+        name: "carousel",
+        description: "Kaydırmalı carousel formatı",
+        body: "CAROUSEL_BODY_RULES",
+      }),
+    ];
+    context.brand = fakeBrand({
+      defaultEngine: "svg",
+      updatedAt: "2026-11-16T11:30:00.000Z",
+    });
+    context.brandProfile = {
+      id: "prof_1",
+      brandId: "brand_1",
+      version: 2,
+      status: "approved",
+      isCurrent: true,
+      tokens: { facts: { allowedNumbers: ["25 kg"] } },
+      designRules: "Yeni tasarım kuralları",
+      voice: "Yeni ses tonu",
+      createdAt: "2026-11-16T11:45:00.000Z",
+      updatedAt: "2026-11-16T11:45:00.000Z",
+      approvedAt: "2026-11-16T11:45:00.000Z",
+    };
+
+    const resumed = buildIncrementalChatPrompt({ context, now: new Date(NOW), images: [] });
+    expect(resumed).toContain('<skill ad="carousel"');
+    expect(resumed).toContain("CAROUSEL_BODY_RULES");
+    expect(resumed).not.toContain('<skill ad="a-genel"');
+    expect(resumed).toContain("<marka>");
+    expect(resumed).toContain("varsayılan motor: SVG (svg)");
+    expect(resumed).toContain('<marka_profili surum="2"');
+    expect(resumed).toContain("Yeni ses tonu");
+  });
 });
 
 describe("system fonts in brand tokens", () => {

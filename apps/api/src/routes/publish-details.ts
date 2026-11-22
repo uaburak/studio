@@ -9,12 +9,21 @@ import {
   KnownLocationCreate,
   KnownLocationList,
   PublishDetailsPut,
+  publishDetailIssues,
+  selectPublishKind,
 } from "@studio/contract";
-import { and, eq } from "drizzle-orm";
+import { INSTAGRAM_LIMITS } from "@studio/publishers";
+import { and, asc, eq } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { createDb } from "../db/client.ts";
 import { toContent } from "../db/mappers.ts";
-import { assets, contents, publishLocations } from "../db/schema.ts";
+import {
+  assets,
+  contents,
+  contentVersionSlides,
+  publishLocations,
+  schedules,
+} from "../db/schema.ts";
 import { badRequest, conflict } from "../lib/errors.ts";
 import {
   bumpDetailsRevision,
@@ -22,6 +31,7 @@ import {
   knownLocations,
   rememberLocation,
 } from "../lib/publish-details.ts";
+import { requestSyncStatement } from "../lib/publishing.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { requireBrand } from "./brands.ts";
 import { assertNotTrashed, loadContent } from "./contents.ts";
@@ -72,6 +82,16 @@ export const publishDetailRoutes = createRouter()
             { path: "reelCover.assetId", message: "görsel olmalı" },
           ]);
         }
+        if (!(INSTAGRAM_LIMITS.cover.mimeTypes as readonly string[]).includes(asset.mimeType)) {
+          throw badRequest("Reels kapak görseli JPEG olmalı.", [
+            { path: "reelCover.assetId", message: "Reels kapak görseli JPEG olmalı." },
+          ]);
+        }
+        if (asset.bytes > INSTAGRAM_LIMITS.cover.maxBytes) {
+          throw badRequest("Reels kapak görseli en fazla 8 MB olabilir.", [
+            { path: "reelCover.assetId", message: "Reels kapak görseli en fazla 8 MB olabilir." },
+          ]);
+        }
       }
       if (input.reelCover && loaded.row.type !== "reel") {
         throw badRequest("only Reels have a cover", [
@@ -79,6 +99,43 @@ export const publishDetailRoutes = createRouter()
         ]);
       }
       const details = compactDetails(input);
+      const pendingSchedules = await db
+        .select({ id: schedules.id, platform: schedules.platform })
+        .from(schedules)
+        .where(and(eq(schedules.contentId, id), eq(schedules.status, "pending")));
+      if (pendingSchedules.length > 0 && details) {
+        const slides = loaded.current
+          ? await db
+              .select({ html: contentVersionSlides.html })
+              .from(contentVersionSlides)
+              .where(eq(contentVersionSlides.versionId, loaded.current.id))
+              .orderBy(asc(contentVersionSlides.position))
+          : [];
+        let videoDurationMs: number | null = null;
+        if (loaded.row.type === "reel") {
+          const html = slides[0]?.html ?? "";
+          const videoId = /data-video-asset-id="([^"]+)"/i.exec(html)?.[1] ?? null;
+          if (videoId) {
+            const videoAsset = await db.query.assets.findFirst({ where: eq(assets.id, videoId) });
+            videoDurationMs = videoAsset?.durationMs ?? null;
+          }
+          if (videoDurationMs === null) {
+            const raw = /data-duration-ms="(\d+)"/i.exec(html)?.[1];
+            if (raw) videoDurationMs = Number(raw);
+          }
+        }
+        const detailErrors: { path: string; message: string }[] = [];
+        for (const platform of new Set(pendingSchedules.map((s) => s.platform))) {
+          const kind = selectPublishKind(platform, loaded.row.type, slides.length);
+          const issues = publishDetailIssues(details, kind, slides.length, { videoDurationMs });
+          for (const err of issues.errors) {
+            detailErrors.push({ path: err.path || "publishDetails", message: err.message });
+          }
+        }
+        if (detailErrors.length > 0) {
+          throw badRequest(detailErrors.map((e) => e.message).join(" "), detailErrors);
+        }
+      }
       const now = new Date();
       const stmts: BatchItem<"sqlite">[] = [
         db
@@ -87,6 +144,9 @@ export const publishDetailRoutes = createRouter()
           .where(eq(contents.id, id)),
         bumpDetailsRevision(db, id, now),
       ];
+      if (pendingSchedules.length > 0) {
+        stmts.push(requestSyncStatement(db, now));
+      }
       if (details?.location) {
         stmts.push(rememberLocation(db, loaded.row.brandId, details.location, "used", now));
       }

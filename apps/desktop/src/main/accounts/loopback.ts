@@ -64,6 +64,7 @@ export function waitForCallback(path: string, options: LoopbackOptions = {}): Pr
       const close = () => {
         for (const server of servers) {
           server.close();
+          server.closeIdleConnections?.();
           server.closeAllConnections?.();
         }
       };
@@ -89,10 +90,11 @@ export function waitForCallback(path: string, options: LoopbackOptions = {}): Pr
 
     const handle = (req: IncomingMessage, res: ServerResponse) => {
       const send = (status: number, body: string) => {
+        res.shouldKeepAlive = false;
         res.writeHead(status, {
           "content-type": "text/html; charset=utf-8",
           "cache-control": "no-store",
-          connection: "close",
+          Connection: "close",
         });
         res.end(body);
       };

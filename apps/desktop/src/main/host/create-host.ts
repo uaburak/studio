@@ -104,7 +104,7 @@ export function createHost(input: CreateHostInput): CreatedHost {
           }
         }
         return {
-          ...(useStore ? workerEnv.env() : {}),
+          ...(useStore ? (l.mode === "dev" ? workerEnv.toEnv() : workerEnv.env()) : {}),
           ...chromiumEnv(l, input.stateDir),
           ...(input.workerEnvOverrides ?? {}),
         };

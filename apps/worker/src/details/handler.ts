@@ -20,6 +20,7 @@ import {
   type PublishDetails,
 } from "@studio/contract";
 import { readCanvas } from "@studio/design-kit/canvas";
+import { z } from "zod";
 import type { AgentDeps } from "../agent.ts";
 import { isBudgetExceeded } from "../ai/policy.ts";
 import { geminiUsageSink } from "../ai/usage-recorder.ts";
@@ -40,6 +41,7 @@ import { captionWithHashtags, normalizeHashtags } from "../generate/wecra/plan.t
 import { prepareModelImage } from "../media.ts";
 import { asData } from "../prompt-data.ts";
 import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
+import { extractReelVersionAssets } from "../video/recipes.ts";
 
 const SCHEMA = {
   type: "object",
@@ -71,16 +73,35 @@ Kurallar: yalnızca tasarımda, brief'te ve marka bilgilerinde (FACTS) olanı s�
 const LOCKED = new Set(["published", "publishing"]);
 const CAPTION_LOCKED = new Set(["approved", "scheduled", "failed"]);
 
+/** Split an existing stored caption into its prose body and any trailing `#hashtag` block. */
+export function splitCaptionBodyAndHashtags(raw: string): { body: string; hashtags: string[] } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { body: "", hashtags: [] };
+  const trailingRe = /(?:^|\s+)((?:#[\p{L}\p{N}_]+(?:\s+|$))+)$/u;
+  const match = trailingRe.exec(trimmed);
+  if (!match?.[1]) return { body: trimmed, hashtags: [] };
+  const body = trimmed.slice(0, match.index).trim();
+  const hashtags = normalizeHashtags(match[1].trim().split(/\s+/));
+  return { body, hashtags };
+}
+
+type RequestedDetailField = ContentDetailField | "hashtags";
+
+const WorkerContentDetailsPayload = ContentDetailsPayload.extend({
+  fields: z.array(z.enum(["title", "caption", "hashtags", "altText", "firstComment"])).optional(),
+});
+type WorkerContentDetailsInput = z.infer<typeof WorkerContentDetailsPayload>;
+
 export function createContentDetailsHandler(deps: AgentDeps) {
   return defineHandler({
-    payload: ContentDetailsPayload,
+    payload: WorkerContentDetailsPayload,
     run: (payload, ctx) => runContentDetails(deps, payload, ctx),
   });
 }
 
 export async function runContentDetails(
   deps: AgentDeps,
-  payload: ContentDetailsPayload,
+  payload: WorkerContentDetailsInput,
   ctx: JobContext,
 ): Promise<ContentDetailsOutput> {
   const { api, settings } = deps;
@@ -102,19 +123,50 @@ export async function runContentDetails(
     const number = payload.version ?? content.currentVersion?.version;
     if (!number) throw new Error(`“${content.title}” postunun henüz tasarımı yok.`);
     const version = await api.client.contents.versions.get(contentId, number, init);
-    const fields = new Set<ContentDetailField>(payload.fields ?? CONTENT_DETAIL_FIELDS);
+    const fields = new Set<RequestedDetailField>(
+      payload.fields ?? [...CONTENT_DETAIL_FIELDS, "hashtags"],
+    );
     const notes: string[] = [];
-    if (fields.has("caption") && CAPTION_LOCKED.has(content.status)) {
+    if ((fields.has("caption") || fields.has("hashtags")) && CAPTION_LOCKED.has(content.status)) {
       fields.delete("caption");
+      fields.delete("hashtags");
       notes.push(
         "Post onaylı ya da zamanlanmış: açıklama değişmedi (yeni açıklama onayı kaldırırdı).",
       );
     }
 
-    // The design as it is: its renders and its texts (the canvas's text layers).
+    // The design as it is: its renders and its texts (the canvas's text layers, or reel spec).
     ctx.progress(0.15, "Tasarım okunuyor");
     const blocks: ClaudeContentBlock[] = [];
     const texts: string[] = [];
+    const reelAssets = content.type === "reel" ? extractReelVersionAssets(version) : null;
+    if (reelAssets?.spec) {
+      const spec = reelAssets.spec;
+      const reelLines: string[] = [];
+      if (spec.hook?.trim()) reelLines.push(`- hook: ${spec.hook.trim().slice(0, 600)}`);
+      for (const [si, scene] of (spec.scenes ?? []).entries()) {
+        const parts = [scene.eyebrow, scene.headline, scene.subhead]
+          .map((p) => p?.trim())
+          .filter(Boolean);
+        if (parts.length) reelLines.push(`- sahne ${si + 1}: ${parts.join(" — ").slice(0, 600)}`);
+      }
+      for (const ov of spec.overlays ?? []) {
+        if (ov.text?.trim()) reelLines.push(`- altyazı: ${ov.text.trim().slice(0, 600)}`);
+      }
+      if (spec.narrationScript?.trim()) {
+        reelLines.push(`- seslendirme: ${spec.narrationScript.trim().slice(0, 1200)}`);
+      } else if (spec.words?.length) {
+        const spoken = spec.words
+          .map((w) => w.word.trim())
+          .filter(Boolean)
+          .join(" ");
+        if (spoken) reelLines.push(`- konuşma: ${spoken.slice(0, 1200)}`);
+      }
+      if (spec.cta?.trim()) reelLines.push(`- kapanış (CTA): ${spec.cta.trim().slice(0, 400)}`);
+      if (reelLines.length) {
+        texts.push(`Reels içeriği (${spec.recipe}):\n${reelLines.join("\n")}`);
+      }
+    }
     for (const [i, s] of version.slides.entries()) {
       const canvas = readCanvas(s.html);
       const layerTexts =
@@ -123,10 +175,13 @@ export async function runContentDetails(
               .filter((n) => n.text && n.visible && n.text.characters.trim())
               .map((n) => `${n.name}: ${n.text?.characters ?? ""}`)
           : slideTexts(s.html).map((t) => `${t.role ?? t.layer}: ${t.text}`);
-      texts.push(`Kare ${i + 1}:\n${layerTexts.map((t) => `- ${t.slice(0, 600)}`).join("\n")}`);
-      if (!s.renderedAssetId || i >= 10) continue;
+      if (layerTexts.length > 0 || !reelAssets?.spec) {
+        texts.push(`Kare ${i + 1}:\n${layerTexts.map((t) => `- ${t.slice(0, 600)}`).join("\n")}`);
+      }
+      const renderAssetId = s.renderedAssetId ?? (i === 0 ? reelAssets?.coverAssetId : null);
+      if (!renderAssetId || i >= 10) continue;
       try {
-        const { bytes } = await api.downloadAsset(s.renderedAssetId, {
+        const { bytes } = await api.downloadAsset(renderAssetId, {
           maxBytes: settings.imageMaxBytes,
           signal,
         });
@@ -196,7 +251,19 @@ export async function runContentDetails(
     const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
     const title = str(out.title).slice(0, 200);
     const hashtags = normalizeHashtags(out.hashtags);
-    const caption = captionWithHashtags(str(out.caption), hashtags);
+    const rawCaptionOut = str(out.caption);
+    const generatedBody = splitCaptionBodyAndHashtags(rawCaptionOut).body || rawCaptionOut;
+    const existingCaptionParts = splitCaptionBodyAndHashtags(content.caption ?? "");
+    const wantsCaption = fields.has("caption");
+    const wantsHashtags = fields.has("hashtags");
+    const caption =
+      wantsCaption && wantsHashtags
+        ? captionWithHashtags(generatedBody, hashtags)
+        : wantsCaption
+          ? captionWithHashtags(generatedBody, existingCaptionParts.hashtags)
+          : wantsHashtags
+            ? captionWithHashtags(existingCaptionParts.body, hashtags)
+            : captionWithHashtags(generatedBody, hashtags);
     const altTexts = version.slides.map((_, i) => {
       const t = Array.isArray(out.altTexts) ? str(out.altTexts[i]) : "";
       return t ? t.slice(0, PUBLISH_DETAIL_LIMITS.altText) : null;
@@ -211,11 +278,15 @@ export async function runContentDetails(
     const written: ContentDetailField[] = [];
     const update: { title?: string; caption?: string } = {};
     if (fields.has("title") && title && title !== content.title) update.title = title;
-    if (fields.has("caption") && caption && caption !== content.caption) update.caption = caption;
+    if ((wantsCaption || wantsHashtags) && caption && caption !== content.caption) {
+      update.caption = caption;
+    }
     if (Object.keys(update).length) {
       await api.client.contents.update(contentId, update, init);
       if (update.title) written.push("title");
-      if (update.caption) written.push("caption");
+      if (update.caption !== undefined) {
+        written.push("caption");
+      }
     }
     const details = writeDetails(content.publishDetails ?? null, {
       altTexts: fields.has("altText") ? altTexts : null,

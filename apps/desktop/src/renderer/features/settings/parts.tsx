@@ -82,7 +82,9 @@ export function Pane({
 
 // --- confirmation context ------------------------------------------------------------------------
 
-export const ConfirmContext = createContext<(request: ConfirmRequest) => void>(() => undefined);
+export const NO_CONFIRM = (_request: ConfirmRequest): void => undefined;
+
+export const ConfirmContext = createContext<(request: ConfirmRequest) => void>(NO_CONFIRM);
 
 export function useConfirm(): (request: ConfirmRequest) => void {
   return useContext(ConfirmContext);

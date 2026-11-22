@@ -19,15 +19,28 @@ public final class SharedDeviceTokenStore: DeviceTokenStore {
         case none
     }
 
-    private let shared: (any DeviceTokenStore)?
+    private let shared: Mutex<(any DeviceTokenStore)?>
+    private let resolveShared: (@Sendable () -> (any DeviceTokenStore)?)?
     private let legacy: any DeviceTokenStore
     /// false once the shared group refused with a missing entitlement (not asked again).
     private let sharedUsable: Mutex<Bool>
 
     public init(shared: (any DeviceTokenStore)?, legacy: any DeviceTokenStore) {
-        self.shared = shared
+        self.shared = Mutex(shared)
+        self.resolveShared = nil
         self.legacy = legacy
         sharedUsable = Mutex(shared != nil)
+    }
+
+    private init(
+        initialShared: (any DeviceTokenStore)?,
+        resolveShared: @escaping @Sendable () -> (any DeviceTokenStore)?,
+        legacy: any DeviceTokenStore
+    ) {
+        self.shared = Mutex(initialShared)
+        self.resolveShared = resolveShared
+        self.legacy = legacy
+        sharedUsable = Mutex(true)
     }
 
     /// The token item names: the old one (`paired-device-token`, the app's own group) and the
@@ -37,15 +50,27 @@ public final class SharedDeviceTokenStore: DeviceTokenStore {
 
     /// The store every target of the app uses (service = the app's bundle id).
     public static func standard(container: StudioSharedContainer = .current) -> SharedDeviceTokenStore {
-        let legacy = KeychainDeviceTokenStore(service: container.baseBundleId, account: legacyAccount)
-        let shared = container.keychainGroup.map {
-            KeychainDeviceTokenStore(service: container.baseBundleId, account: sharedAccount, accessGroup: $0)
+        let baseBundleId = container.baseBundleId
+        let legacy = KeychainDeviceTokenStore(service: baseBundleId, account: legacyAccount)
+        let makeShared: @Sendable (String) -> any DeviceTokenStore = { group in
+            KeychainDeviceTokenStore(service: baseBundleId, account: sharedAccount, accessGroup: group)
         }
-        return SharedDeviceTokenStore(shared: shared, legacy: legacy)
+        let initial = container.keychainGroup.map(makeShared)
+        return SharedDeviceTokenStore(
+            initialShared: initial,
+            resolveShared: { StudioSharedContainer.current.keychainGroup.map(makeShared) },
+            legacy: legacy)
     }
 
     private var usableShared: (any DeviceTokenStore)? {
-        sharedUsable.withLock { $0 } ? shared : nil
+        guard sharedUsable.withLock({ $0 }) else { return nil }
+        if let existing = shared.withLock({ $0 }) { return existing }
+        guard let resolved = resolveShared?() else { return nil }
+        return shared.withLock { slot in
+            if let existing = slot { return existing }
+            slot = resolved
+            return resolved
+        }
     }
 
     /// The shared group refused for good (no entitlement): stop asking it.

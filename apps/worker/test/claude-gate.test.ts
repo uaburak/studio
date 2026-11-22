@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ClaudeError, ClaudeUsageLimitError } from "../src/claude/errors.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import type { ClaudeCallOptions, ClaudeCallResult } from "../src/claude/runner.ts";
+import { TurnWaits } from "../src/claude/turn-waits.ts";
 
 const ok = (label: string): ClaudeCallResult => ({
   output: { label },
@@ -176,5 +177,69 @@ describe("ClaudeGate", () => {
     await expect(gate.call(call("good"))).resolves.toMatchObject({ output: { label: "good" } });
     expect(calls).toBe(2);
     expect(gate.status().running).toBe(0);
+  });
+
+  it("does not deadlock when claude exits while TurnWaits end is awaiting slot reacquisition", async () => {
+    const waits = new TurnWaits();
+    let releaseWaitFn!: () => void;
+    let finishChatRunner!: (err: Error) => void;
+    let finishOtherCall!: () => void;
+    let otherStarted!: () => void;
+    const otherStartedPromise = new Promise<void>((r) => {
+      otherStarted = r;
+    });
+
+    const gate = new ClaudeGate({
+      concurrency: 1,
+      runner: async (o) => {
+        if (o.label === "chat") {
+          // Start a tool wait that frees the gate slot, then ends while "other" holds the slot:
+          const waitPromise = waits.around(
+            () =>
+              new Promise<void>((r) => {
+                releaseWaitFn = r;
+              }),
+          );
+          void waitPromise.catch(() => {});
+          return await new Promise<ClaudeCallResult>((_res, rej) => {
+            finishChatRunner = rej;
+          });
+        }
+        if (o.label === "other") {
+          otherStarted();
+          await new Promise<void>((r) => {
+            finishOtherCall = r;
+          });
+          return ok("other");
+        }
+        return ok(o.label);
+      },
+    });
+
+    const chatPromise = gate.call({ ...call("chat"), waits });
+    // Let chat start and enter waits.around (freeing the slot)
+    await new Promise((r) => setTimeout(r, 10));
+
+    // "other" acquires the freed slot
+    const otherPromise = gate.call(call("other"));
+    await otherStartedPromise;
+
+    // Now the tool wait finishes: TurnWaits emits `end`, which queues `this.acquire(..., true)` behind "other"
+    releaseWaitFn();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(gate.status()).toMatchObject({ running: 1, queued: 1 });
+
+    // While `end` is still waiting on `acquire`, the claude CLI process for "chat" exits early!
+    finishChatRunner(new ClaudeError("output", "claude process exited early"));
+    await expect(chatPromise).rejects.toThrow("claude process exited early");
+
+    // Its queued reacquisition must have been aborted and removed immediately:
+    expect(gate.status()).toMatchObject({ running: 1, queued: 0 });
+
+    // When "other" finishes, subsequent calls acquire the gate without hanging forever!
+    finishOtherCall();
+    await expect(otherPromise).resolves.toMatchObject({ output: { label: "other" } });
+    await expect(gate.call(call("after"))).resolves.toMatchObject({ output: { label: "after" } });
+    expect(gate.status()).toMatchObject({ running: 0, queued: 0 });
   });
 });

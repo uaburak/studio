@@ -107,6 +107,15 @@ async function tunnelHostnames(db: Db, stored: StoredState | null): Promise<stri
   return out;
 }
 
+/** D1 binds at most 100 parameters per statement. */
+const CHUNK = 80;
+
+function chunks<T>(list: readonly T[], size = CHUNK): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
 /**
  * The lockout guard: a change must not cut the route the request came through. Returns the
  * Turkish refusal, or null.
@@ -121,7 +130,7 @@ export function lockoutProblem(
     if (values.remoteControlEnabled === false) return HOST_LOCKOUT_MESSAGES.tunnel;
     if (
       values.remoteHostname !== undefined &&
-      values.remoteHostname !== (current?.remoteHostname ?? values.remoteHostname)
+      (current === null || values.remoteHostname !== current.remoteHostname)
     ) {
       return HOST_LOCKOUT_MESSAGES.tunnel;
     }
@@ -250,9 +259,33 @@ async function finish(
       .from(hostSettingsChanges)
       .where(ne(hostSettingsChanges.status, "pending"));
     const drop = old.map((o) => o.id).filter((id) => !ids.includes(id));
-    if (drop.length > 0)
-      await db.delete(hostSettingsChanges).where(inArray(hostSettingsChanges.id, drop));
+    for (const part of chunks(drop)) {
+      await db.delete(hostSettingsChanges).where(inArray(hostSettingsChanges.id, part));
+    }
   }
+}
+
+export async function applySyncResults(
+  db: Db,
+  results: HostSettingsSync["results"],
+): Promise<void> {
+  if (!results || results.length === 0) return;
+  const byId = new Map(results.map((r) => [r.id, r]));
+  const rows: ChangeRow[] = [];
+  for (const part of chunks([...byId.keys()])) {
+    rows.push(
+      ...(await db
+        .select()
+        .from(hostSettingsChanges)
+        .where(
+          and(eq(hostSettingsChanges.status, "pending"), inArray(hostSettingsChanges.id, part)),
+        )),
+    );
+  }
+  await finish(db, rows, (row) => {
+    const r = byId.get(row.id);
+    return { ok: r?.ok === true, message: r?.message ?? null };
+  });
 }
 
 const router = createRouter();
@@ -343,22 +376,7 @@ export const hostSettingsRoutes = router
       const input = c.req.valid("json");
       const db = createDb(c.env.DB);
       // Results first: a finished change is never handed out again.
-      if (input.results.length > 0) {
-        const byId = new Map(input.results.map((r) => [r.id, r]));
-        const rows = await db
-          .select()
-          .from(hostSettingsChanges)
-          .where(
-            and(
-              eq(hostSettingsChanges.status, "pending"),
-              inArray(hostSettingsChanges.id, [...byId.keys()]),
-            ),
-          );
-        await finish(db, rows, (row) => {
-          const r = byId.get(row.id);
-          return { ok: r?.ok === true, message: r?.message ?? null };
-        });
-      }
+      await applySyncResults(db, input.results);
       const stored = await readState(db);
       const now = new Date();
       const same = stored && JSON.stringify(stored.state) === JSON.stringify(input.state);

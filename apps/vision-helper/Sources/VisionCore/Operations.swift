@@ -53,17 +53,34 @@ public func recognizeText(
                 text: text, confidence: Double(candidate.confidence),
                 box: topLeftBox(observation.boundingBox)))
     }
-    // Reading order: rows (centres closer than half a line apart share a row), then left to right.
-    lines.sort { a, b in
+    // Reading order: sort by vertical centre first, bucket into rows, then sort each row by x.
+    let byY = lines.sorted { a, b in
         let ay = a.box.y + a.box.height / 2
         let by = b.box.y + b.box.height / 2
-        let tolerance = min(a.box.height, b.box.height) / 2
-        if abs(ay - by) > tolerance { return ay < by }
+        if ay != by { return ay < by }
         return a.box.x < b.box.x
     }
+    var rows: [(anchorY: Double, anchorHeight: Double, items: [OcrLine])] = []
+    for line in byY {
+        let lineY = line.box.y + line.box.height / 2
+        if let lastIndex = rows.indices.last {
+            let tolerance = min(rows[lastIndex].anchorHeight, line.box.height) / 2
+            if abs(lineY - rows[lastIndex].anchorY) <= tolerance {
+                rows[lastIndex].items.append(line)
+                continue
+            }
+        }
+        rows.append((anchorY: lineY, anchorHeight: line.box.height, items: [line]))
+    }
+    let orderedLines = rows.flatMap { row in
+        row.items.sorted { a, b in
+            if a.box.x != b.box.x { return a.box.x < b.box.x }
+            return a.box.y < b.box.y
+        }
+    }
     return OcrResult(
-        languages: used, unsupportedLanguages: unsupported, lines: lines,
-        text: lines.map(\.text).joined(separator: "\n"))
+        languages: used, unsupportedLanguages: unsupported, lines: orderedLines,
+        text: orderedLines.map(\.text).joined(separator: "\n"))
 }
 
 // MARK: - Classification (VNClassifyImageRequest)
@@ -168,11 +185,24 @@ public var foregroundMaskAvailable: Bool {
     return false
 }
 
-private func withLockedBuffer<T>(_ buffer: CVPixelBuffer, _ body: (UnsafeRawPointer, Int, Int, Int) -> T) -> T {
-    CVPixelBufferLockBaseAddress(buffer, .readOnly)
+private func withLockedBuffer<T>(
+    _ buffer: CVPixelBuffer,
+    expectedFormat: OSType = kCVPixelFormatType_OneComponent32Float,
+    _ body: (UnsafeRawPointer, Int, Int, Int) throws -> T
+) throws -> T {
+    let format = CVPixelBufferGetPixelFormatType(buffer)
+    guard format == expectedFormat else {
+        throw HelperError("vision_failed", "Beklenmeyen piksel tamponu biçimi: \(format)")
+    }
+    let lockStatus = CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    guard lockStatus == kCVReturnSuccess else {
+        throw HelperError("vision_failed", "Piksel tamponu kilitlenemedi.")
+    }
     defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-    let base = CVPixelBufferGetBaseAddress(buffer)!
-    return body(
+    guard let base = CVPixelBufferGetBaseAddress(buffer) else {
+        throw HelperError("vision_failed", "Piksel tamponu okunamadı.")
+    }
+    return try body(
         UnsafeRawPointer(base), CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer),
         CVPixelBufferGetBytesPerRow(buffer))
 }
@@ -200,7 +230,8 @@ public func foregroundMask(
     // Instance areas from the low-resolution label map (each pixel holds its instance number).
     let labelMap = observation.instanceMask
     var counts: [Int: Int] = [:]
-    let total = withLockedBuffer(labelMap) { base, width, height, rowBytes -> Int in
+    let total = try withLockedBuffer(labelMap, expectedFormat: kCVPixelFormatType_OneComponent8) {
+        base, width, height, rowBytes -> Int in
         for y in 0..<height {
             let row = base.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt8.self)
             for x in 0..<width {
@@ -225,7 +256,7 @@ public func foregroundMask(
     } catch {
         throw HelperError.vision(error)
     }
-    let extent = withLockedBuffer(scaled) {
+    let extent = try withLockedBuffer(scaled, expectedFormat: kCVPixelFormatType_OneComponent32Float) {
         base, width, height, rowBytes -> (minX: Int, minY: Int, maxX: Int, maxY: Int, covered: Double, width: Int, height: Int) in
         var minX = width
         var minY = height
@@ -306,7 +337,9 @@ public func saliency(_ image: CGImage, columns: Int = 12, rows: Int = 12) throws
     let rowsCount = min(64, max(1, rows))
     var sums = [Double](repeating: 0, count: cols * rowsCount)
     var counts = [Int](repeating: 0, count: cols * rowsCount)
-    withLockedBuffer(observation.pixelBuffer) { base, width, height, rowBytes in
+    try withLockedBuffer(
+        observation.pixelBuffer, expectedFormat: kCVPixelFormatType_OneComponent32Float
+    ) { base, width, height, rowBytes in
         // The heat map's first row is the top of the picture.
         for y in 0..<height {
             let row = base.advanced(by: y * rowBytes).assumingMemoryBound(to: Float.self)

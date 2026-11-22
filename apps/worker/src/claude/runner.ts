@@ -310,6 +310,10 @@ function execute(input: ExecuteInput): Promise<ClaudeCallResult> {
       finish(() => reject(options.signal?.reason ?? new Error("aborted")));
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
 
     const emitField = (text: string) => {
       if (!text) return;

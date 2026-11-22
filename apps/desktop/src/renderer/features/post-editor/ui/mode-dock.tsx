@@ -18,7 +18,13 @@ import { MentionOptionBody } from "../../../components/chat/composer.tsx";
 import { cn, IconButton } from "../../../components/ui/controls.tsx";
 import { IconChat, IconClose, IconPencil } from "../../../components/ui/icons.tsx";
 import { Popover } from "../../../components/ui/popover.tsx";
-import { insertMention, type MentionCandidate, mentionSuggestions } from "../../../lib/composer.ts";
+import {
+  activeMention,
+  insertMention,
+  type MentionCandidate,
+  mentionSuggestions,
+  trailingNameLength,
+} from "../../../lib/composer.ts";
 import type { ChatLayers } from "../wecra/scope.ts";
 import type { WorkspaceMode } from "../workspace-store.ts";
 import { IconArrowUp, IconAt } from "./glyphs.tsx";
@@ -86,8 +92,8 @@ export function ModeSwitch({
   mode: WorkspaceMode;
   onMode(mode: WorkspaceMode): void;
 }) {
-  const options: { value: WorkspaceMode; icon: ReactNode; keys: string }[] = [
-    { value: "chat", icon: <IconChat size={14} strokeWidth={1.6} />, keys: "⌘K" },
+  const options: { value: WorkspaceMode; icon: ReactNode; keys?: string }[] = [
+    { value: "chat", icon: <IconChat size={14} strokeWidth={1.6} /> },
     { value: "edit", icon: <IconPencil size={14} strokeWidth={1.6} />, keys: "V" },
   ];
   return (
@@ -105,7 +111,7 @@ export function ModeSwitch({
             type="button"
             role="radio"
             aria-checked={selected}
-            title={`${MODE_LABEL[o.value]} (${o.keys})`}
+            title={o.keys ? `${MODE_LABEL[o.value]} (${o.keys})` : MODE_LABEL[o.value]}
             aria-label={MODE_LABEL[o.value]}
             onClick={() => onMode(o.value)}
             onKeyDown={(e) => {
@@ -188,22 +194,69 @@ export const ChatInput = forwardRef<
   ref,
 ) {
   const input = useRef<HTMLTextAreaElement | null>(null);
+  const caretRaf = useRef<number | null>(null);
   const [text, setText] = useState("");
+  const [caret, setCaret] = useState(0);
   const [picked, setPicked] = useState<string[] | null>(null);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [active, setActive] = useState(0);
   const [sending, setSending] = useState(false);
   const scope = picked ?? layers.selection;
 
+  const cancelCaretRaf = () => {
+    if (caretRaf.current !== null) {
+      cancelAnimationFrame(caretRaf.current);
+      caretRaf.current = null;
+    }
+  };
+
+  const scheduleCaret = (pos: number) => {
+    cancelCaretRaf();
+    caretRaf.current = requestAnimationFrame(() => {
+      caretRaf.current = null;
+      const el = input.current;
+      if (!el) return;
+      el.focus();
+      const clamped = Math.max(0, Math.min(pos, el.value.length));
+      el.setSelectionRange(clamped, clamped);
+    });
+  };
+
+  useEffect(
+    () => () => {
+      if (caretRaf.current !== null) {
+        cancelAnimationFrame(caretRaf.current);
+        caretRaf.current = null;
+      }
+    },
+    [],
+  );
+
+  const syncSelection = (el: HTMLTextAreaElement) => {
+    if (caretRaf.current !== null) return;
+    const nextCaret = el.selectionStart ?? el.value.length;
+    if (nextCaret === caret) return;
+    setCaret(nextCaret);
+    setMention(activeMention(el.value, nextCaret));
+    setActive(0);
+  };
+
   useImperativeHandle(ref, () => ({
     focus(prefill, scopeKeys) {
-      if (prefill !== undefined) setText(prefill);
+      setMention(null);
+      if (prefill !== undefined) {
+        setText(prefill);
+        setCaret(prefill.length);
+      }
       if (scopeKeys) setPicked(scopeKeys.length ? [...scopeKeys] : null);
-      requestAnimationFrame(() => {
+      cancelCaretRaf();
+      caretRaf.current = requestAnimationFrame(() => {
+        caretRaf.current = null;
         const el = input.current;
         if (!el) return;
         el.focus();
         el.setSelectionRange(el.value.length, el.value.length);
+        setCaret(el.value.length);
       });
     },
   }));
@@ -233,24 +286,23 @@ export const ChatInput = forwardRef<
 
   const pick = (option: DockMentionOption) => {
     if (!mention) return;
-    const end = mention.start + 1 + mention.query.length;
+    const pos = Math.max(mention.start, Math.min(caret, text.length));
     if (option.type === "layer") {
+      const end = pos + trailingNameLength(text, pos);
+      const nextText = text.slice(0, mention.start) + text.slice(end);
       setPicked([...new Set([...(picked ?? []), option.key])]);
-      setText(text.slice(0, mention.start) + text.slice(end));
+      setText(nextText);
+      setCaret(mention.start);
       setMention(null);
-      input.current?.focus();
+      scheduleCaret(mention.start);
       return;
     }
     // A file, product or post: written into the text (`@name `), the server resolves it.
-    const next = insertMention(text, mention.start, end, option.candidate.alias);
+    const next = insertMention(text, mention.start, pos, option.candidate.alias);
     setText(next.text);
+    setCaret(next.caret);
     setMention(null);
-    requestAnimationFrame(() => {
-      const el = input.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(next.caret, next.caret);
-    });
+    scheduleCaret(next.caret);
   };
 
   const send = async () => {
@@ -260,6 +312,8 @@ export const ChatInput = forwardRef<
     const ok = await onSend(t, scope).finally(() => setSending(false));
     if (ok) {
       setText("");
+      setCaret(0);
+      setMention(null);
       setPicked(null);
     }
   };
@@ -299,10 +353,21 @@ export const ChatInput = forwardRef<
           icon={<IconAt size={15} strokeWidth={1.6} />}
           label={mentions.length > 0 ? "Katman, ürün ya da post seç (@)" : "Katman seç (@)"}
           onClick={() => {
-            const at = text.length;
-            setText(`${text}@`);
-            setMention({ query: "", start: at });
-            input.current?.focus();
+            const el = input.current;
+            const rawPos = caretRaf.current !== null ? caret : (el?.selectionStart ?? caret);
+            const pos = Math.max(0, Math.min(rawPos, text.length));
+            const before = text.slice(0, pos);
+            const after = text.slice(pos);
+            const needsSpace = before.length > 0 && !/\s$/u.test(before);
+            const insert = needsSpace ? " @" : "@";
+            const nextText = before + insert + after;
+            const atStart = pos + (needsSpace ? 1 : 0);
+            const nextCaret = pos + insert.length;
+            setText(nextText);
+            setCaret(nextCaret);
+            setMention({ query: "", start: atStart });
+            setActive(0);
+            scheduleCaret(nextCaret);
           }}
         />
         <textarea
@@ -321,13 +386,17 @@ export const ChatInput = forwardRef<
           disabled={!!disabled}
           value={text}
           onChange={(e) => {
+            cancelCaretRaf();
             const v = e.target.value;
             setText(v);
-            const caret = e.target.selectionStart ?? v.length;
-            const m = /@([^\s@]*)$/.exec(v.slice(0, caret));
-            setMention(m ? { query: m[1] ?? "", start: caret - (m[0]?.length ?? 1) } : null);
+            const nextCaret = e.target.selectionStart ?? v.length;
+            setCaret(nextCaret);
+            setMention(activeMention(v, nextCaret));
             setActive(0);
           }}
+          onSelect={(e) => syncSelection(e.currentTarget)}
+          onClick={(e) => syncSelection(e.currentTarget)}
+          onKeyUp={(e) => syncSelection(e.currentTarget)}
           onKeyDown={(e) => {
             if (mention && options.length) {
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {

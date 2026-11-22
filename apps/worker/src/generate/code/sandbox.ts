@@ -18,13 +18,13 @@
 import { spawn } from "node:child_process";
 import {
   copyFile,
+  lstat,
   mkdir,
   readdir,
   readFile,
   readlink,
   realpath,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
@@ -69,18 +69,17 @@ function ancestors(p: string): string[] {
 /** The sandbox profile for one run (all paths absolute and resolved). */
 export function sandboxProfile(p: SandboxPaths): string {
   const readTrees = [p.venv, p.basePrefix, p.inputDir, p.outDir, p.tmpDir];
+  const frameworkApp = p.basePrefix.includes(".framework")
+    ? [path.join(p.basePrefix, "Resources", "Python.app", "Contents", "MacOS", "Python")]
+    : [];
+  const chain = [...new Set([p.python, ...p.pythonChain, p.executable, ...frameworkApp])];
   const metaLiterals = [
-    ...new Set(
-      [...readTrees, p.executable, p.python, ...p.pythonChain]
-        .flatMap((x) => ancestors(x))
-        .concat(["/"]),
-    ),
+    ...new Set([...readTrees, ...chain].flatMap((x) => ancestors(x)).concat(["/"])),
   ];
-  const chain = [...new Set([p.python, ...p.pythonChain, p.executable])];
   return `(version 1)
 (deny default)
-; Only the Python interpreter runs (a framework build re-executes its own app); no fork.
-(allow process-exec ${chain.map((c) => `(literal ${lit(c)})`).join(" ")} (subpath ${lit(p.basePrefix)}))
+; Only the Python interpreter runs (exact chain literals only); no fork.
+(allow process-exec ${chain.map((c) => `(literal ${lit(c)})`).join(" ")})
 (allow signal (target self))
 (allow sysctl-read)
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
@@ -100,14 +99,16 @@ export function sandboxProfile(p: SandboxPaths): string {
   (subpath ${lit(p.inputDir)})
   (subpath ${lit(p.outDir)})
   (subpath ${lit(p.tmpDir)}))
-; Writing: only the job's output and temp folders.
+; Writing: only the job's output and temp folders, and never symlinks.
 (allow file-write*
   (subpath ${lit(p.outDir)})
   (subpath ${lit(p.tmpDir)})
   (literal "/dev/null"))
-; Network: outbound only (no listening, no inbound), DNS through mDNSResponder.
-(allow network-outbound (remote ip))
-(allow network-outbound (literal "/private/var/run/mDNSResponder"))
+(deny file-write-create (require-all (subpath ${lit(p.outDir)}) (vnode-type SYMLINK)))
+(deny file-write-create (require-all (subpath ${lit(p.tmpDir)}) (vnode-type SYMLINK)))
+(deny file-write-create (vnode-type SYMLINK))
+; Network: completely denied.
+(deny network*)
 `;
 }
 
@@ -258,8 +259,10 @@ export async function runInSandbox(req: SandboxRunRequest): Promise<SandboxResul
   child.stderr?.on("data", (d: Buffer) => {
     stderr = (stderr + d.toString("utf8")).slice(-MAX_STREAM);
   });
+  let settled = false;
   let killedFor: "timeout" | "memory" | "abort" | null = null;
   const killTree = (why: "timeout" | "memory" | "abort") => {
+    if (settled || child.exitCode !== null || child.killed) return;
     killedFor ??= why;
     try {
       if (child.pid) process.kill(-child.pid, "SIGKILL");
@@ -270,9 +273,12 @@ export async function runInSandbox(req: SandboxRunRequest): Promise<SandboxResul
   const timer = setTimeout(() => killTree("timeout"), timeoutMs);
   const onAbort = () => killTree("abort");
   req.signal?.addEventListener("abort", onAbort, { once: true });
+  if (req.signal?.aborted) onAbort();
   const poll = setInterval(() => {
-    if (!child.pid) return;
-    void rssMb(child.pid).then((mb) => {
+    if (settled || !child.pid || child.exitCode !== null || child.killed) return;
+    const pid = child.pid;
+    void rssMb(pid).then((mb) => {
+      if (settled || child.exitCode !== null || child.killed) return;
       if (mb !== null && mb > maxMemoryMb) killTree("memory");
     });
   }, 250);
@@ -283,6 +289,7 @@ export async function runInSandbox(req: SandboxRunRequest): Promise<SandboxResul
       resolve(code);
     });
   });
+  settled = true;
   clearTimeout(timer);
   clearInterval(poll);
   req.signal?.removeEventListener("abort", onAbort);
@@ -294,25 +301,7 @@ export async function runInSandbox(req: SandboxRunRequest): Promise<SandboxResul
   }
   req.signal?.throwIfAborted();
 
-  const slides = new Map<number, string>();
-  const extraFiles: string[] = [];
-  let record: unknown | null = null;
-  let total = 0;
-  for (const name of await readdir(outDir).catch(() => [] as string[])) {
-    const file = path.join(outDir, name);
-    const info = await stat(file).catch(() => null);
-    if (!info?.isFile()) continue;
-    total += info.size;
-    const m = /^slide-(\d{1,2})\.png$/.exec(name);
-    if (m) slides.set(Number(m[1]), file);
-    else if (name === "record.json") {
-      try {
-        record = JSON.parse(await readFile(file, "utf8"));
-      } catch {
-        record = null;
-      }
-    } else if (!name.startsWith(".")) extraFiles.push(name);
-  }
+  const { slides, record, extraFiles, totalBytes: total } = await readSandboxOutputDir(outDir);
   const check = /@@STUDIO_CHECK@@ (\{.*\})/.exec(stderr);
   let problems: string[] = [];
   if (check?.[1]) {
@@ -348,4 +337,37 @@ export async function runInSandbox(req: SandboxRunRequest): Promise<SandboxResul
     extraFiles,
     durationMs: Date.now() - started,
   };
+}
+
+/** Collect regular files inside `outDir`, skipping any symlink or path escaping `outDir`. */
+export async function readSandboxOutputDir(outDir: string): Promise<{
+  slides: Map<number, string>;
+  record: unknown | null;
+  extraFiles: string[];
+  totalBytes: number;
+}> {
+  const slides = new Map<number, string>();
+  const extraFiles: string[] = [];
+  let record: unknown | null = null;
+  let totalBytes = 0;
+  const realOut = await realpath(outDir).catch(() => null);
+  if (!realOut) return { slides, record, extraFiles, totalBytes };
+  for (const name of await readdir(realOut).catch(() => [] as string[])) {
+    const file = path.join(realOut, name);
+    const info = await lstat(file).catch(() => null);
+    if (!info || info.isSymbolicLink() || !info.isFile()) continue;
+    const realFile = await realpath(file).catch(() => null);
+    if (!realFile?.startsWith(realOut + path.sep)) continue;
+    totalBytes += info.size;
+    const m = /^slide-(\d{1,2})\.png$/.exec(name);
+    if (m) slides.set(Number(m[1]), realFile);
+    else if (name === "record.json") {
+      try {
+        record = JSON.parse(await readFile(realFile, "utf8"));
+      } catch {
+        record = null;
+      }
+    } else if (!name.startsWith(".")) extraFiles.push(name);
+  }
+  return { slides, record, extraFiles, totalBytes };
 }

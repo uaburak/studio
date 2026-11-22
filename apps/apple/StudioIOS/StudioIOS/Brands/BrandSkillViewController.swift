@@ -30,6 +30,7 @@ final class BrandSkillViewController: UIViewController, UIAdaptivePresentationCo
     private var lastVersion: Int?
     private var isSaving = false
     private var observation: IOSObservationToken?
+    nonisolated(unsafe) private var bodyObserver: (any NSObjectProtocol)?
 
     init(model: BrandPageModel, skillId: EntityID?) {
         self.model = model
@@ -38,6 +39,10 @@ final class BrandSkillViewController: UIViewController, UIAdaptivePresentationCo
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    deinit {
+        if let bodyObserver { NotificationCenter.default.removeObserver(bodyObserver) }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -79,7 +84,7 @@ final class BrandSkillViewController: UIViewController, UIAdaptivePresentationCo
         for field in [nameField, descriptionField, noteField] {
             field.addAction(UIAction { [weak self] _ in self?.changed() }, for: .editingChanged)
         }
-        NotificationCenter.default.addObserver(forName: UITextView.textDidChangeNotification, object: bodyView, queue: .main) { [weak self] _ in
+        bodyObserver = NotificationCenter.default.addObserver(forName: UITextView.textDidChangeNotification, object: bodyView, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.changed() }
         }
         let edit = UIStackView.v([

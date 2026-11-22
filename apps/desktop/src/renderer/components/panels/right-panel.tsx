@@ -17,6 +17,7 @@ import { usePanelBrandId } from "../../features/panel-brand.ts";
 import { WorkspaceSlot } from "../../features/post-editor/slots.tsx";
 import { openSettings } from "../../features/settings/store.ts";
 import { useApi } from "../../lib/api.ts";
+import { bridge } from "../../lib/bridge.ts";
 import { compactNumber, formatDuration, percentText } from "../../lib/format.ts";
 import { effortLabel, modelLabel } from "../../lib/models.ts";
 import {
@@ -242,7 +243,7 @@ function EnvironmentSection() {
           <button
             type="button"
             className="mt-1 text-footnote text-accent-text hover:underline"
-            onClick={() => void window.studio?.host.restart()}
+            onClick={() => void bridge().host.restart()}
           >
             Yeniden başlat
           </button>
@@ -262,7 +263,22 @@ function EnvironmentSection() {
             checked={settings.remoteControlEnabled}
             onChange={(on) => {
               update({ remoteControlEnabled: on });
-              showToast({ message: "Mac sunucusu yeniden başlayınca geçerli olur." });
+              if (bridge().platform === "browser") {
+                showToast({ message: "Uzaktan erişim yalnızca Studio uygulamasında etkinleşir." });
+              } else if (!on) {
+                showToast({ message: "Uzaktan erişim kapatıldı." });
+              } else if (!settings.lanEnabled) {
+                showToast({
+                  message:
+                    "Uzaktan erişim için Ayarlar → Gelişmiş'te Yerel ağdan erişim de açık olmalı.",
+                });
+              } else if (!settings.remoteHostname.trim()) {
+                showToast({
+                  message: "Uzaktan erişim açıldı; tünel adresini Ayarlar → Gelişmiş'te kaydet.",
+                });
+              } else {
+                showToast({ message: "Uzaktan erişim yeniden başlatılıyor…" });
+              }
             }}
           />
         }

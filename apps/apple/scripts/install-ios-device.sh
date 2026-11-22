@@ -25,6 +25,7 @@ for f in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"*; do
 done
 [ -n "$PROFILE" ] || { echo "Bu iPhone'u kapsayan joker geliştirme profili yok. Xcode'da bir kez hesabınla Run et." >&2; exit 1; }
 TEAM=$(security cms -D -i "$PROFILE" | plutil -extract TeamIdentifier.0 raw -)
+TEAM_ID="$TEAM"
 IDENTITY=$(security find-identity -v -p codesigning | grep "Apple Development" | head -1 | awk '{print $2}' || true)
 [ -n "$IDENTITY" ] || { echo "Bu Mac'te geçerli bir \"Apple Development\" sertifikası yok. Xcode → Ayarlar → Hesaplar → Sertifikaları yönet → + Apple Development ile oluştur." >&2; exit 1; }
 
@@ -54,6 +55,11 @@ entitlements() { # file, bundle id, keychain groups...
 </dict></plist>
 EOF
 }
+stamp_team_prefix() { # Info.plist path
+  /usr/libexec/PlistBuddy -c "Set :StudioAppIdentifierPrefix ${TEAM_ID}." "$1" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :StudioAppIdentifierPrefix string ${TEAM_ID}." "$1"
+}
+
 ENT=$(mktemp -t studio-ent).plist
 # Every nested binary must be signed too (frameworks, and any *.dylib next to the
 # executable, e.g. Xcode's debug dylib), or dyld refuses to load it at launch.
@@ -66,12 +72,14 @@ if [ -d "$APP/PlugIns" ]; then
   for appex in "$APP"/PlugIns/*.appex; do
     [ -e "$appex" ] || continue
     cp "$PROFILE" "$appex/embedded.mobileprovision"
+    stamp_team_prefix "$appex/Info.plist"
     for lib in "$appex"/*.dylib; do [ -e "$lib" ] && codesign -f -s "$IDENTITY" "$lib"; done
     APPEX_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$appex/Info.plist")
     entitlements "$ENT" "$APPEX_ID" "$TEAM.$BUNDLE_ID.shared"
     codesign -f -s "$IDENTITY" --entitlements "$ENT" "$appex"
   done
 fi
+stamp_team_prefix "$APP/Info.plist"
 entitlements "$ENT" "$BUNDLE_ID" "$TEAM.$BUNDLE_ID" "$TEAM.$BUNDLE_ID.shared"
 codesign -f -s "$IDENTITY" --entitlements "$ENT" "$APP"
 rm -f "$ENT"

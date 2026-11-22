@@ -9,7 +9,7 @@ import { env } from "cloudflare:workers";
 import type { CloudOrder } from "@studio/contract";
 import { describe, expect, it } from "vitest";
 import { app, deploymentProblem } from "../src/app.ts";
-import { MEDIA_GRACE_MS, type Scheduler } from "../src/scheduler.ts";
+import { MEDIA_GRACE_MS, mediaKey, type Scheduler } from "../src/scheduler.ts";
 import {
   AUTH,
   api,
@@ -22,6 +22,7 @@ import {
   runUntilIdle,
   scheduler,
   setup,
+  sha256Hex,
   T0,
   target,
   upload,
@@ -95,6 +96,80 @@ describe("maximum lateness (Y12)", () => {
     h.clock.t = T0 + HOUR + 30 * 60_000;
     await runUntilIdle(h);
     expect((await api<CloudOrder>("GET", "/v1/orders/in-time")).body.status).toBe("published");
+  });
+
+  it("fails a publishing target with MISSED when notAfter passes before intentAt is recorded", async () => {
+    const h = await setup({ imageProcessingMs: 5 * HOUR });
+    const body = await orderBody([img(1)], [target("instagram.image")], T0 + HOUR, {
+      notAfter: new Date(T0 + 2 * HOUR).toISOString(),
+    });
+    expect((await api("PUT", "/v1/orders/missed-publishing", body)).status).toBe(201);
+    expect((await upload("missed-publishing", img(1))).status).toBe(200);
+
+    // Start container creation at T0 + HOUR (status becomes 'publishing', intentAt is still null).
+    h.clock.t = T0 + HOUR;
+    await tick();
+    await tick();
+    const mid = (await api<CloudOrder>("GET", "/v1/orders/missed-publishing")).body;
+    expect(mid.status).toBe("publishing");
+
+    // Jump past notAfter while still polling container (intentAt === null).
+    h.clock.t = T0 + 3 * HOUR;
+    await tick();
+    const after = (await api<CloudOrder>("GET", "/v1/orders/missed-publishing")).body;
+    expect(after.status).toBe("failed");
+    expect(after.targets[0]?.error).toMatchObject({ code: "MISSED", action: "manual_check" });
+    expect(h.fake.igPublishedMedia(IG)).toHaveLength(0);
+  });
+});
+
+describe("orphaned media cleanup on mid-upload race (F3.4)", () => {
+  it("deletes R2 object if order is cancelled while R2 put is in flight, but keeps active media", async () => {
+    await setup();
+    const file = img(7);
+    const sha = await sha256Hex(file.bytes);
+    const key = mediaKey("race-cancel", sha);
+    await api(
+      "PUT",
+      "/v1/orders/race-cancel",
+      await orderBody([file], [target("instagram.image")]),
+    );
+
+    // Intercept MEDIA.put to cancel the order right after R2 writes the object (before confirmUpload).
+    const origPut = env.MEDIA.put.bind(env.MEDIA);
+    let intercepted = false;
+    const customEnv: Env = {
+      ...env,
+      MEDIA: new Proxy(env.MEDIA, {
+        get(targetObj, prop, receiver) {
+          if (prop === "put" && !intercepted) {
+            return async (...args: Parameters<R2Bucket["put"]>) => {
+              intercepted = true;
+              const out = await origPut(...args);
+              await api("POST", "/v1/orders/race-cancel/cancel");
+              return out;
+            };
+          }
+          const value = Reflect.get(targetObj, prop, receiver);
+          return typeof value === "function" ? value.bind(targetObj) : value;
+        },
+      }),
+    };
+
+    const res = await app.fetch(
+      new Request("https://publisher.test/v1/orders/race-cancel/media/slide-7.jpg", {
+        method: "PUT",
+        headers: {
+          ...AUTH,
+          "content-type": "image/jpeg",
+          "content-length": String(file.bytes.byteLength),
+        },
+        body: file.bytes,
+      }),
+      customEnv,
+    );
+    expect(res.status).toBe(409);
+    expect(await env.MEDIA.head(key)).toBeNull();
   });
 });
 

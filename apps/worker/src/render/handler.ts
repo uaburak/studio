@@ -38,6 +38,11 @@ import {
   type RenderResult,
 } from "@studio/design-kit/render";
 import { STRICT_CSP, sanitizeSlideHtml } from "@studio/design-kit/sanitize";
+import {
+  type DefaultTreeAdapterTypes,
+  parse as parseHtml5,
+  serialize as serializeInnerHtml,
+} from "parse5";
 import sharp from "sharp";
 import type { AgentDeps } from "../agent.ts";
 import {
@@ -277,6 +282,169 @@ function applyPayloadPatchesToSlides(
   return out;
 }
 
+function rewritePdfSelectorPrelude(prelude: string): string {
+  let out = "";
+  let i = 0;
+  let bracketDepth = 0;
+  while (i < prelude.length) {
+    const ch = prelude[i] as string;
+    if (ch === "/" && prelude[i + 1] === "*") {
+      const end = prelude.indexOf("*/", i + 2);
+      if (end === -1) {
+        out += prelude.slice(i);
+        break;
+      }
+      out += prelude.slice(i, end + 2);
+      i = end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < prelude.length) {
+        if (prelude[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (prelude[j] === ch) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += prelude.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === "[") {
+      bracketDepth++;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === "]" && bracketDepth > 0) {
+      bracketDepth--;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (bracketDepth === 0) {
+      const prev = i > 0 ? (prelude[i - 1] as string) : "";
+      if (
+        ch === ":" &&
+        prelude.slice(i, i + 5).toLowerCase() === ":root" &&
+        !/[A-Za-z0-9_-]/.test(prev) &&
+        !/[A-Za-z0-9_-]/.test(prelude[i + 5] ?? "")
+      ) {
+        out += ":scope";
+        i += 5;
+        continue;
+      }
+      if (!/[.#:\\A-Za-z0-9_-]/.test(prev)) {
+        const word4 = prelude.slice(i, i + 4).toLowerCase();
+        if ((word4 === "html" || word4 === "body") && !/[A-Za-z0-9_-]/.test(prelude[i + 4] ?? "")) {
+          out += ":scope";
+          i += 4;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function splitAndScopeSlideCss(css: string): { fontFaces: string[]; scopedCss: string } {
+  const fontFaces: string[] = [];
+  let scoped = "";
+  let i = 0;
+  const n = css.length;
+
+  const skipStringOrComment = (pos: number): number => {
+    const ch = css[pos];
+    if (ch === "/" && css[pos + 1] === "*") {
+      const end = css.indexOf("*/", pos + 2);
+      return end === -1 ? n : end + 2;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = pos + 1;
+      while (j < n) {
+        if (css[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (css[j] === ch) return j + 1;
+        j++;
+      }
+      return n;
+    }
+    return pos + 1;
+  };
+
+  while (i < n) {
+    // Read until `{` or `;` at top level
+    const start = i;
+    let paren = 0;
+    let bracket = 0;
+    while (i < n) {
+      const ch = css[i];
+      if ((ch === "/" && css[i + 1] === "*") || ch === '"' || ch === "'") {
+        i = skipStringOrComment(i);
+        continue;
+      }
+      if (ch === "(") paren++;
+      else if (ch === ")" && paren > 0) paren--;
+      else if (ch === "[") bracket++;
+      else if (ch === "]" && bracket > 0) bracket--;
+      else if (paren === 0 && bracket === 0 && (ch === "{" || ch === ";")) break;
+      i++;
+    }
+    if (i >= n) {
+      scoped += css.slice(start);
+      break;
+    }
+    if (css[i] === ";") {
+      scoped += css.slice(start, i + 1);
+      i++;
+      continue;
+    }
+    // css[i] === "{"
+    const prelude = css.slice(start, i);
+    const bodyStart = i + 1;
+    i++;
+    let depth = 1;
+    while (i < n && depth > 0) {
+      const ch = css[i];
+      if ((ch === "/" && css[i + 1] === "*") || ch === '"' || ch === "'") {
+        i = skipStringOrComment(i);
+        continue;
+      }
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+      i++;
+    }
+    const bodyEnd = depth === 0 ? i - 1 : n;
+    const inner = css.slice(bodyStart, bodyEnd);
+    const trimmedPrelude = prelude.replace(/\/\*[\s\S]*?\*\//g, "").trim();
+
+    if (/^@font-face\b/i.test(trimmedPrelude)) {
+      fontFaces.push(`${prelude.trim()} {${inner}}`);
+    } else if (/^@(?:media|supports|layer|container)\b/i.test(trimmedPrelude)) {
+      const nested = splitAndScopeSlideCss(inner);
+      fontFaces.push(...nested.fontFaces);
+      if (nested.scopedCss.trim()) {
+        scoped += `${prelude}{${nested.scopedCss}}`;
+      }
+    } else if (/^@/i.test(trimmedPrelude)) {
+      scoped += `${prelude}{${inner}}`;
+    } else {
+      scoped += `${rewritePdfSelectorPrelude(prelude)}{${inner}}`;
+    }
+  }
+
+  return { fontFaces, scopedCss: scoped.replace(/<\//g, "<\\/").trim() };
+}
+
 /**
  * Combine multiple slides into one HTML document for single-pass Chromium `page.pdf(...)`
  * export at exact artboard dimensions (`@page { size: Wpx Hpx; margin: 0; }`, `@scope` per slide).
@@ -289,29 +457,87 @@ export function buildCombinedMultiSlidePdfHtml(
   const width = first.width;
   const height = first.height;
 
+  const hoistedFontFaces: string[] = [];
+  const seenFontFaces = new Set<string>();
+
   const sections = slides.map((s, i) => {
+    const sanitized = sanitizeSlideHtml(s.html, { assetPrefixes: RENDER_ASSET_PREFIXES }).html;
+    const doc = parseHtml5(sanitized);
     const styles: string[] = [];
-    const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
-    for (let m = styleRe.exec(s.html); m !== null; m = styleRe.exec(s.html)) {
-      if (m[1]) styles.push(m[1]);
+    let bodyEl: DefaultTreeAdapterTypes.Element | null = null;
+
+    const visit = (node: DefaultTreeAdapterTypes.ParentNode) => {
+      for (const child of [...node.childNodes]) {
+        if (!("tagName" in child)) continue;
+        const tag = child.tagName.toLowerCase();
+        if (tag === "style") {
+          let cssText = "";
+          for (const t of child.childNodes) {
+            if ("value" in t && t.nodeName === "#text") cssText += t.value;
+          }
+          if (cssText.trim()) styles.push(cssText);
+          if (child.parentNode) {
+            child.parentNode.childNodes = child.parentNode.childNodes.filter((c) => c !== child);
+          }
+          continue;
+        }
+        if (tag === "body" && !bodyEl) bodyEl = child;
+        visit(child);
+      }
+    };
+    visit(doc);
+
+    let bodyClass = "";
+    let bodyStyle = "";
+    const dataAttrs: string[] = [];
+    if (bodyEl) {
+      for (const a of (bodyEl as DefaultTreeAdapterTypes.Element).attrs) {
+        const lower = a.name.toLowerCase();
+        if (lower === "class") bodyClass = a.value.trim();
+        else if (lower === "style") bodyStyle = a.value.trim();
+        else if (lower.startsWith("data-") && lower !== "data-studio-pdf") {
+          dataAttrs.push(`${a.name}="${escapeAttr(a.value)}"`);
+        }
+      }
     }
-    const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(s.html);
-    const bodyInner = bodyMatch?.[1] ?? s.html;
+    const bodyInner = bodyEl ? serializeInnerHtml(bodyEl) : serializeInnerHtml(doc);
+
+    const { fontFaces, scopedCss: rewrittenCss } = splitAndScopeSlideCss(styles.join("\n"));
+    for (const ff of fontFaces) {
+      const safeFf = ff.replace(/<\//g, "<\\/");
+      if (!seenFontFaces.has(safeFf)) {
+        seenFontFaces.add(safeFf);
+        hoistedFontFaces.push(safeFf);
+      }
+    }
+
     const isLast = i === slides.length - 1;
-    const scopedCss = styles.length
-      ? `<style>@scope (#__studio_pdf_page_${i}) {\n${styles.join("\n")}\n}</style>`
+    const scopedCss = rewrittenCss
+      ? `<style>@scope (#__studio_pdf_page_${i}) {\n${rewrittenCss}\n}</style>`
       : "";
-    return `<section id="__studio_pdf_page_${i}" class="__studio_pdf_page" style="width:${s.width}px;height:${s.height}px;position:relative;overflow:hidden;page-break-after:${isLast ? "auto" : "always"};break-after:${isLast ? "auto" : "page"};">
+    const mergedClass = ["__studio_pdf_page", bodyClass].filter(Boolean).join(" ");
+    const normalizedBodyStyle = bodyStyle
+      ? bodyStyle.endsWith(";")
+        ? bodyStyle
+        : `${bodyStyle};`
+      : "";
+    const mergedStyle = `${normalizedBodyStyle}width:${s.width}px;height:${s.height}px;position:relative;overflow:hidden;page-break-after:${isLast ? "auto" : "always"};break-after:${isLast ? "auto" : "page"};`;
+    const extraAttrs = dataAttrs.length ? ` ${dataAttrs.join(" ")}` : "";
+    return `<section id="__studio_pdf_page_${i}" class="${escapeAttr(mergedClass)}"${extraAttrs} style="${escapeAttr(mergedStyle)}">
 ${scopedCss}
 ${bodyInner}
 </section>`;
   });
 
+  const hoistedBlock = hoistedFontFaces.length
+    ? `\n  <style>\n${hoistedFontFaces.join("\n")}\n  </style>`
+    : "";
+
   const html = `<!doctype html>
 <html lang="tr">
 <head>
   <meta charset="utf-8">
-  <link rel="stylesheet" href="/brand/brand.css">
+  <link rel="stylesheet" href="/brand/brand.css">${hoistedBlock}
   <style>
     @page { size: ${width}px ${height}px; margin: 0; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -655,7 +881,68 @@ async function slotSources(
   return out;
 }
 
+const contentEditLocks = new Map<string, Promise<void>>();
+
+async function withContentEditLock<T>(
+  contentId: string,
+  signal: AbortSignal,
+  fn: () => Promise<T>,
+): Promise<T> {
+  signal.throwIfAborted();
+  const prev = contentEditLocks.get(contentId) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate);
+  contentEditLocks.set(contentId, tail);
+
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      prev,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } catch (error) {
+    release();
+    if (contentEditLocks.get(contentId) === tail) contentEditLocks.delete(contentId);
+    throw error;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (contentEditLocks.get(contentId) === tail) contentEditLocks.delete(contentId);
+  }
+}
+
 export async function executeContentRender(
+  options: ExecuteContentRenderOptions,
+): Promise<ContentRenderOutput> {
+  const { payload } = options;
+  const mutatesVersion =
+    (payload.slotAssignments !== undefined && Object.keys(payload.slotAssignments).length > 0) ||
+    (payload.patches !== undefined && payload.patches.length > 0) ||
+    payload.reel !== undefined;
+  if (mutatesVersion) {
+    return withContentEditLock(options.contentId, options.signal, () =>
+      executeContentRenderUnlocked(options),
+    );
+  }
+  return executeContentRenderUnlocked(options);
+}
+
+async function executeContentRenderUnlocked(
   options: ExecuteContentRenderOptions,
 ): Promise<ContentRenderOutput> {
   const { deps, payload, signal } = options;
@@ -755,6 +1042,14 @@ export async function executeContentRender(
           .catch(() => undefined);
       return out;
     }
+  }
+
+  if (
+    payload.patches?.length &&
+    (chatOnlyEngineOf(targetVersion.slides) === "svg" ||
+      targetVersion.slides.some((s) => isSvgSlideHtml(s.html)))
+  ) {
+    throw new Error("Bu sürüm SVG motoruyla üretildi; katman yaması uygulanamaz.");
   }
 
   progress(0.12, "Marka varlıkları hazırlanıyor");

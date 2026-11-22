@@ -1229,18 +1229,34 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
       },
     },
     workerAssets: {
-      /** Pictures without an analysis (or `partial` ones when asked), newest last. */
-      pending: async (query?: { brandId?: string; limit?: number; includePartial?: string }) => ({
-        items: state.assetRecords
+      /** Pictures without an analysis (or `partial` ones when asked), with keyset cursor pagination. */
+      pending: async (query?: {
+        brandId?: string;
+        limit?: number;
+        includePartial?: string;
+        cursor?: string;
+      }) => {
+        const candidates = state.assetRecords
           .filter((a) => a.kind === "image" || a.kind === "logo")
-          .filter((a) => !query?.brandId || a.brandId === query.brandId)
-          .filter((a) => {
-            const stored = state.analyses.get(a.id);
-            return !stored || (query?.includePartial === "true" && stored.status === "partial");
-          })
-          .slice(0, query?.limit ?? 20)
-          .map(withAnalysis),
-      }),
+          .filter((a) => !query?.brandId || a.brandId === query.brandId);
+        const afterCursor = query?.cursor
+          ? (() => {
+              const idx = candidates.findIndex((a) => a.id === query.cursor);
+              return idx >= 0 ? candidates.slice(idx + 1) : [];
+            })()
+          : candidates;
+        const matching = afterCursor.filter((a) => {
+          const stored = state.analyses.get(a.id);
+          return !stored || (query?.includePartial === "true" && stored.status === "partial");
+        });
+        const limit = query?.limit ?? 20;
+        const slice = matching.slice(0, limit);
+        const nextCursor = matching.length > limit ? (slice.at(-1)?.id ?? null) : null;
+        return {
+          items: slice.map(withAnalysis),
+          nextCursor,
+        };
+      },
       putAnalysis: async (id: string, input: AssetAnalysisPut) => {
         const a = state.assetRecords.find((x) => x.id === id);
         if (!a) throw new ApiError("asset not found", 404, "not_found");

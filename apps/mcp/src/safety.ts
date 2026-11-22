@@ -129,8 +129,18 @@ export const DANGER_RULES: readonly DangerRule[] = [
   },
   {
     method: "POST",
-    path: /^\/api\/contents\/(revise|repurpose)$/,
-    reason: "birçok postu birden değiştirir / üretir (bulk generation)",
+    path: /^\/api\/contents\/(\{id\}\/)?(revise|repurpose)$/,
+    reason: "birçok postu birden değiştirir / üretir (bulk or AI generation)",
+  },
+  {
+    method: "POST",
+    path: /^\/api\/templates\/\{id\}\/use$/,
+    reason: "şablondan post üretir (ücretli / kota harcayabilir; AI generation from template)",
+  },
+  {
+    method: "POST",
+    path: /^\/api\/jobs\/\{id\}\/retry$/,
+    reason: "başarısız işi yeniden çalıştırır (ücretli üretim ya da yayın; retries a job)",
   },
   {
     method: "POST",

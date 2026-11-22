@@ -9,7 +9,7 @@ import {
   WorkerPublishingConfig,
   WorkerPublishingSyncReport,
 } from "@studio/contract";
-import { and, asc, count, desc, eq, gt, inArray, isNotNull, or, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { createDb, type Db } from "../db/client.ts";
 import { toPublishLog, toSchedule } from "../db/mappers.ts";
@@ -68,10 +68,7 @@ async function cloudHeldSchedules(db: Db): Promise<number> {
     .where(
       and(
         eq(schedules.delivery, "cloud"),
-        or(
-          inArray(schedules.status, ["pending", "publishing"]),
-          and(eq(schedules.status, "cancelled"), isNotNull(schedules.cloudSyncedAt)),
-        ),
+        inArray(schedules.status, ["pending", "publishing", "cancelled"]),
       ),
     );
   return row?.n ?? 0;

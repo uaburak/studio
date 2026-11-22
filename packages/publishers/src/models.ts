@@ -142,6 +142,8 @@ export const InstagramReelRequest = z.object({
   caption: z.string().optional(),
   /** Public JPEG cover; overrides `thumbOffsetMs` when both are set. */
   coverUrl: PublicUrl.optional(),
+  coverMimeType: z.string().min(1).optional(),
+  coverBytes: z.number().int().nonnegative().optional(),
   thumbOffsetMs: z.number().int().nonnegative().optional(),
   /** Also show the Reel in the Feed tab. */
   shareToFeed: z.boolean().optional(),

@@ -14,6 +14,7 @@ import {
   stamp,
   writeBackup,
 } from "./host/backup.ts";
+import type { Cipher } from "./host/secrets.ts";
 
 export interface BackupServiceDeps {
   stateDir: string;
@@ -24,6 +25,10 @@ export interface BackupServiceDeps {
   readSecrets(): BackupSecrets;
   /** Makes restored secrets current (sealed vault key / worker token, owner secret, host id). */
   applySecrets(secrets: BackupSecrets): void;
+  /** Reloads in-memory stores and notifies the UI once the backup's files are in place. */
+  onAfterRestore?(): void | Promise<void>;
+  /** safeStorage cipher used to unseal/reseal `worker-env.json` and `desktop-secrets.json`. */
+  cipher?: Cipher | null;
   /** Save dialog; null when cancelled. */
   chooseDestination(defaultName: string): Promise<string | null>;
   /** Open dialog; null when cancelled. */
@@ -74,6 +79,7 @@ export class BackupService {
             version: this.deps.version,
             archiver: this.deps.archiver ?? dittoArchiver,
             now: this.now(),
+            cipher: this.deps.cipher ?? null,
           }),
         );
         return {
@@ -126,6 +132,7 @@ export class BackupService {
                 version: this.deps.version,
                 archiver,
                 now,
+                cipher: this.deps.cipher ?? null,
               });
             } catch (error) {
               // A Mac without data yet has nothing to keep; anything else stops the restore.
@@ -139,7 +146,7 @@ export class BackupService {
           // Keys first: if they cannot be written, nothing has changed yet.
           this.deps.applySecrets(opened.secrets);
           try {
-            installBackupData(this.deps.stateDir, opened, now, keepIn);
+            installBackupData(this.deps.stateDir, opened, now, keepIn, this.deps.cipher ?? null);
           } catch (error) {
             // The data was moved back; put the keys that belong to it back too.
             if (current) {
@@ -151,6 +158,7 @@ export class BackupService {
             }
             throw error;
           }
+          await this.deps.onAfterRestore?.();
           return kept;
         });
         const when = new Date(opened.manifest.createdAt);

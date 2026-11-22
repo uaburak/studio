@@ -99,10 +99,17 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 ) {
   const api = useApi();
   const [text, setText] = useState(initialText);
+  const textRef = useRef(text);
+  textRef.current = text;
   const [caret, setCaret] = useState(0);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const draftsRef = useRef<Draft[]>([]);
   draftsRef.current = drafts;
+  const uploadAttempt = useRef(0);
+  const entitiesByBrand = useRef(new Map<string, readonly EntityCandidate[]>());
+  if (brandId && entities.length > 0) {
+    entitiesByBrand.current.set(brandId, entities);
+  }
   const [error, setError] = useState<string | null>(null);
   /** A neutral line above the composer (brand change). */
   const [notice, setNotice] = useState<string | null>(null);
@@ -146,11 +153,26 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const canAttach = brandId !== null && !attachDisabledReason;
 
-  /** Uploads `file` for draft `id` to `target`; a result for a brand left meanwhile is ignored. */
+  /** Uploads `file` for draft `id` to `target`; stale attempts (e.g. A→B→A switch) are ignored. */
   const startUpload = useCallback(
     (id: string, file: Blob, target: string) => {
+      const attemptId = ++uploadAttempt.current;
+      draftsRef.current = draftsRef.current.map((d) =>
+        d.id === id ? { ...d, brandId: target, attemptId, state: { kind: "uploading" } } : d,
+      );
+      setDrafts((list) =>
+        list.map((d) =>
+          d.id === id ? { ...d, brandId: target, attemptId, state: { kind: "uploading" } } : d,
+        ),
+      );
       const current = (list: Draft[]) =>
-        list.find((d) => d.id === id && d.brandId === target && d.state.kind === "uploading");
+        list.find(
+          (d) =>
+            d.id === id &&
+            d.brandId === target &&
+            d.attemptId === attemptId &&
+            d.state.kind === "uploading",
+        );
       void api.assets
         .upload({ file, brandId: target, kind: "image", source: "upload" })
         .then((asset) => {
@@ -211,31 +233,71 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   );
 
   // A new chat's brand changed: its images go to the new brand (the API refuses another brand's
-  // images); with no brand they are taken off. The send waits until they are uploaded again.
+  // images); with no brand they are taken off. Also warn if the message text still names `@slug`
+  // entities from the previous brand.
   const uploadedFor = useRef(brandId);
   useEffect(() => {
     if (uploadedFor.current === brandId) return;
+    const prevBrandId = uploadedFor.current;
     uploadedFor.current = brandId;
+    const prevEntities = prevBrandId ? (entitiesByBrand.current.get(prevBrandId) ?? []) : [];
+    const prevSlugs = new Set(prevEntities.map((e) => e.slug));
+    const currentSlugs = new Set(
+      (brandId ? (entitiesByBrand.current.get(brandId) ?? []) : []).map((e) => e.slug),
+    );
+    const staleMentions: string[] = [];
+    if (prevSlugs.size > 0 && textRef.current.includes("@")) {
+      for (const m of textRef.current.matchAll(/@([\p{L}\p{N}-]+)/gu)) {
+        const slug = m[1];
+        if (slug && prevSlugs.has(slug) && !currentSlugs.has(slug)) {
+          const token = `@${slug}`;
+          if (!staleMentions.includes(token)) staleMentions.push(token);
+        }
+      }
+    }
+    const staleWarning =
+      staleMentions.length > 0
+        ? `Marka değişti; önceki markaya ait ${staleMentions.join(", ")} mesajda kaldı — göndermeden önce kontrol et.`
+        : null;
     const moved = draftsRef.current.filter((d) => (d.brandId ?? null) !== brandId);
-    if (moved.length === 0) return;
+    if (moved.length === 0) {
+      if (staleWarning) setNotice(staleWarning);
+      return;
+    }
     if (!brandId || attachDisabledReason) {
       const ids = new Set(moved.map((d) => d.id));
       release(moved);
       for (const id of ids) sources.current.delete(id);
       draftsRef.current = draftsRef.current.filter((d) => !ids.has(d.id));
       setDrafts((list) => list.filter((d) => !ids.has(d.id)));
-      setNotice("Marka değişti; eklenen görseller çıkarıldı.");
+      setNotice(
+        staleWarning
+          ? `${staleWarning} Eklenen görseller çıkarıldı.`
+          : "Marka değişti; eklenen görseller çıkarıldı.",
+      );
       return;
     }
     const ids = new Set(moved.map((d) => d.id));
     const next = draftsRef.current.map((d) =>
-      ids.has(d.id) ? { ...d, brandId, state: { kind: "uploading" } as const } : d,
+      ids.has(d.id)
+        ? {
+            ...d,
+            brandId,
+            attemptId: ++uploadAttempt.current,
+            state: { kind: "uploading" } as const,
+          }
+        : d,
     );
     draftsRef.current = next;
     setDrafts(next);
     setError(null);
-    setNotice("Marka değişti; görseller yeni markaya yükleniyor.");
-    for (const draft of moved) {
+    setNotice(
+      staleWarning
+        ? `${staleWarning} Görseller yeni markaya yükleniyor.`
+        : "Marka değişti; görseller yeni markaya yükleniyor.",
+    );
+    for (const draft of next.filter((d) => ids.has(d.id))) {
+      const fetchAttemptId = draft.attemptId;
       const local = sources.current.get(draft.id);
       const bytes = local
         ? Promise.resolve(local)
@@ -245,6 +307,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           });
       void bytes
         .then((blob) => {
+          const stillActive = draftsRef.current.some(
+            (d) => d.id === draft.id && d.attemptId === fetchAttemptId,
+          );
+          if (!stillActive) return;
           sources.current.set(draft.id, blob);
           const named =
             blob instanceof File ? blob : new File([blob], draft.filename, { type: blob.type });
@@ -253,7 +319,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         .catch((e) =>
           setDrafts((list) =>
             list.map((d) =>
-              d.id === draft.id && d.brandId === brandId
+              d.id === draft.id && d.brandId === brandId && d.attemptId === fetchAttemptId
                 ? { ...d, state: { kind: "failed", error: describeError(e) } }
                 : d,
             ),

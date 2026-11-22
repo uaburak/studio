@@ -155,7 +155,7 @@ export function buildRequest(
           : {}),
         // A cover picture wins over a frame (Meta ignores the frame then).
         ...(cover
-          ? { coverUrl: urlOf(cover.id) }
+          ? { coverUrl: urlOf(cover.id), coverMimeType: cover.mimeType, coverBytes: cover.bytes }
           : d.thumbOffsetMs !== undefined
             ? { thumbOffsetMs: d.thumbOffsetMs }
             : {}),

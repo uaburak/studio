@@ -88,6 +88,7 @@ const bridge: StudioBridge = {
   packaging: {
     health: () => ipcRenderer.invoke(S.health),
     tools: (refresh) => ipcRenderer.invoke(S.tools, refresh === true),
+    onChange: (listener) => subscribe<void>(S.changed, () => listener()),
     workerEnv: {
       get: () => ipcRenderer.invoke(S.workerEnv),
       set: (name, value) => ipcRenderer.invoke(S.workerEnvSet, name, value),

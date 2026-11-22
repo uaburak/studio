@@ -6,7 +6,11 @@
  * Keyed by the deps object, so each worker runtime (and each test) has its own.
  */
 
-import { ApiError, DEFAULT_MAX_LATENESS_MINUTES } from "@studio/contract";
+import {
+  ApiError,
+  DEFAULT_MAX_LATENESS_MINUTES,
+  isAllowedCloudPublisherUrl,
+} from "@studio/contract";
 import type { AgentSettings } from "../agent.ts";
 import type { StudioApi } from "../api.ts";
 
@@ -70,7 +74,7 @@ export function envCloudPublisherConfig(deps: ConfigDeps): CloudPublisherConfig 
   const token = (
     deps.settings.parentEnv.STUDIO_CLOUD_PUBLISHER_TOKEN ?? deps.settings.cloudPublisherToken
   )?.trim();
-  if (!url || !token) return null;
+  if (!url || !token || !isAllowedCloudPublisherUrl(url)) return null;
   return { url: url.replace(/\/+$/, ""), token };
 }
 
@@ -87,8 +91,8 @@ export interface ResolvedPublishingConfig {
 }
 
 /**
- * The effective cloud publisher: the environment wins (development, tests), otherwise
- * what the Mac saved through the API. Cached for `maxAgeMs`; `cloud: null` = publish locally.
+ * The effective cloud publisher: what the Mac saved through the API vault wins, falling back to
+ * the environment when the vault has none. Cached for `maxAgeMs`; `cloud: null` = publish locally.
  */
 export async function resolveCloudPublisherConfig(
   deps: ConfigDeps,
@@ -100,7 +104,7 @@ export async function resolveCloudPublisherConfig(
   const maxAge = opts.maxAgeMs ?? 5_000;
   if (state.config && now - state.config.at < maxAge) {
     return {
-      cloud: fromEnv ?? state.config.value,
+      cloud: state.config.value ?? fromEnv,
       syncRequestedAt: state.config.syncRequestedAt,
       maxLatenessMs: state.config.maxLatenessMs,
       unavailable: null,
@@ -116,21 +120,13 @@ export async function resolveCloudPublisherConfig(
     const maxLatenessMs = remote.maxLatenessMs ?? DEFAULT_MAX_LATENESS_MS;
     state.config = { value, syncRequestedAt: remote.syncRequestedAt, maxLatenessMs, at: now };
     return {
-      cloud: fromEnv ?? value,
+      cloud: value ?? fromEnv,
       syncRequestedAt: remote.syncRequestedAt,
       maxLatenessMs,
       unavailable: null,
     };
   } catch (error) {
-    if (fromEnv) {
-      return {
-        cloud: fromEnv,
-        syncRequestedAt: state.config?.syncRequestedAt ?? null,
-        maxLatenessMs: state.config?.maxLatenessMs ?? DEFAULT_MAX_LATENESS_MS,
-        unavailable: null,
-      };
-    }
-    // The cloud publisher is set but its token cannot be read: never publish locally then.
+    // The cloud publisher is set in the vault but its token cannot be read: never override or publish locally.
     if (error instanceof ApiError && error.status === 409) {
       state.config = null;
       return {
@@ -140,12 +136,20 @@ export async function resolveCloudPublisherConfig(
         unavailable: error.message.replace(/^\/api\/[^:]*:\s*/, ""),
       };
     }
-    // Not reachable right now: keep the last known value; without one, wait.
+    // Not reachable right now: keep the last known vault value (or env fallback); without either, wait.
     if (state.config) {
       return {
-        cloud: state.config.value,
+        cloud: state.config.value ?? fromEnv,
         syncRequestedAt: state.config.syncRequestedAt,
         maxLatenessMs: state.config.maxLatenessMs,
+        unavailable: null,
+      };
+    }
+    if (fromEnv) {
+      return {
+        cloud: fromEnv,
+        syncRequestedAt: null,
+        maxLatenessMs: DEFAULT_MAX_LATENESS_MS,
         unavailable: null,
       };
     }

@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { STUDIO_DOWN_MESSAGE } from "../src/client.ts";
 import { timing } from "../src/curated.ts";
 import { MAX_RESULT_CHARS } from "../src/output.ts";
+import { INSTRUCTIONS } from "../src/server.ts";
 import { call, type Harness, parse, startHarness } from "./helpers.ts";
 
 let h: Harness;
@@ -37,6 +38,8 @@ describe("tool listing", () => {
   });
 
   it("can offer only the curated tools", async () => {
+    expect(INSTRUCTIONS).toContain("Studio (sosyal medya içerik stüdyosu)");
+    expect(INSTRUCTIONS).not.toContain("Burak");
     h = await startHarness({ toolset: "curated" });
     const { tools } = await h.client.listTools();
     expect(tools.every((t) => t.name.startsWith("studio_"))).toBe(true);
@@ -310,7 +313,14 @@ describe("studio_chat and studio_answer", () => {
       if (state.polls >= 4) {
         state.runStatus = "completed";
         state.parts = [
-          { type: "tool_step", tool: "list_posts", title: "Postlar", state: "done", input: "…" },
+          {
+            type: "tool_step",
+            id: "ts1",
+            name: "list_posts",
+            label: "Postlar",
+            state: "done",
+            summary: "3 post",
+          },
           { type: "text", text: "Merhaba, üç post hazır." },
           { type: "content_ref", contentId: "c1", version: 1, note: null },
         ];
@@ -332,9 +342,10 @@ describe("studio_chat and studio_answer", () => {
     expect(result.reply[0]?.text).toBe("Merhaba, üç post hazır.");
     expect(result.reply[0]?.parts).toContainEqual({
       type: "tool_step",
-      tool: "list_posts",
-      title: "Postlar",
+      name: "list_posts",
+      label: "Postlar",
       state: "done",
+      summary: "3 post",
     });
     expect(progress).toContain("Marka okunuyor");
     const sent = h.api.requests.find(

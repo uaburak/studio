@@ -10,15 +10,23 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { AppIdsStore } from "../../src/main/accounts/apps-store.ts";
+import { FileSecretStore } from "../../src/main/accounts/secrets.ts";
 import { BackupService, type BackupServiceDeps } from "../../src/main/backup-service.ts";
+import { DraftStore } from "../../src/main/drafts.ts";
 import {
   type Archiver,
+  BACKUP_FORMAT_VERSION,
   type BackupSecrets,
+  installBackupData,
   openBackup,
   persistedState,
   snapshotDatabase,
   writeBackup,
 } from "../../src/main/host/backup.ts";
+import type { Cipher } from "../../src/main/host/secrets.ts";
+import { WorkerEnvStore } from "../../src/main/host/worker-env.ts";
+import { defaultSettings, SettingsStore } from "../../src/main/settings.ts";
 
 /** "Zips" a folder into one JSON file (the app uses macOS ditto). */
 const asFolderZip: Archiver = {
@@ -106,7 +114,12 @@ describe("backup files (G6)", () => {
     });
     const opened = await openBackup(zip, asFolderZip);
     expect(opened.secrets).toEqual(SECRETS);
-    expect(opened.manifest).toMatchObject({ app: "Studio", format: 1, version: "0.1.0" });
+    expect(opened.manifest).toMatchObject({
+      app: "Studio",
+      format: BACKUP_FORMAT_VERSION,
+      version: "0.1.0",
+    });
+    expect(BACKUP_FORMAT_VERSION).toBe(2);
     expect(readFileSync(join(opened.state, "r2", "studio-media", "blobs", "blob-1"), "utf8")).toBe(
       "blob-a",
     );
@@ -115,6 +128,174 @@ describe("backup files (G6)", () => {
     const notBackup = join(out, "other.zip");
     writeFileSync(notBackup, "hello");
     await expect(openBackup(notBackup, asFolderZip)).rejects.toThrow("Studio yedeği değil");
+  });
+
+  it("backs up and restores v2 desktop settings, accounts, worker-env, desktop-secrets (across Keychains) and drafts", async () => {
+    const cipherA: Cipher = {
+      available: () => true,
+      encrypt: (t) => Buffer.from(`macA:${t}`, "utf8"),
+      decrypt: (b) => {
+        const s = b.toString("utf8");
+        if (!s.startsWith("macA:")) throw new Error("wrong keychain A");
+        return s.slice(5);
+      },
+    };
+    const cipherB: Cipher = {
+      available: () => true,
+      encrypt: (t) => Buffer.from(`macB:${t}`, "utf8"),
+      decrypt: (b) => {
+        const s = b.toString("utf8");
+        if (!s.startsWith("macB:")) throw new Error("wrong keychain B");
+        return s.slice(5);
+      },
+    };
+
+    const source = stateWithData("mac-a");
+    // 1. Settings
+    const sourceSettings = new SettingsStore(
+      join(source, "desktop-settings.json"),
+      defaultSettings("/repo"),
+    );
+    sourceSettings.update({
+      ownerName: "Burak",
+      remoteHostname: "studio.burak.dev",
+      appearance: "dark",
+    });
+    // 2. App IDs
+    await new AppIdsStore(join(source, "desktop-accounts.json")).set({
+      metaAppId: "123456",
+      linkedInClientId: "li-client",
+    });
+    // 3. Desktop secrets (sealed with Keychain A)
+    const sourceSecrets = new FileSecretStore(join(source, "desktop-secrets.json"), cipherA);
+    await sourceSecrets.save("meta-app-secret", "META-S3CRET");
+    await sourceSecrets.save("linkedin-client-secret", "LI-S3CRET");
+    await sourceSecrets.save("cloudflare-tunnel-token", "t".repeat(48));
+    // 4. Worker env (sealed with Keychain A, plus a removed key)
+    const sourceWorkerEnv = new WorkerEnvStore(source, cipherA);
+    sourceWorkerEnv.set("ELEVENLABS_API_KEY", "el-secret-key");
+    sourceWorkerEnv.remove("GEMINI_API_KEY");
+    // 5. Drafts
+    const sourceDrafts = new DraftStore(join(source, "drafts"));
+    sourceDrafts.save({
+      contentId: "post-42",
+      baseVersion: 2,
+      baseVersionId: "v2",
+      savedAt: 1_700_000_000_000,
+      baseHash: "a".repeat(64),
+      docHash: "b".repeat(64),
+      bundle: new Uint8Array([9, 8, 7, 6]),
+    });
+
+    const zip = join(mkdtempSync(join(tmpdir(), "studio-out-")), "v2.zip");
+    await writeBackup({
+      stateDir: source,
+      secrets: SECRETS,
+      destination: zip,
+      version: "0.2.0",
+      archiver: asFolderZip,
+      cipher: cipherA,
+    });
+
+    // Restore onto Mac B (different Keychain B, with stale draft & settings that must be replaced).
+    const target = stateWithData("mac-b");
+    const targetSettings = new SettingsStore(
+      join(target, "desktop-settings.json"),
+      defaultSettings("/repo"),
+    );
+    targetSettings.update({ ownerName: "Eski" });
+    const targetDrafts = new DraftStore(join(target, "drafts"));
+    targetDrafts.save({
+      contentId: "stale-post",
+      baseVersion: 1,
+      baseVersionId: "v1",
+      savedAt: 1_700_000_000_000,
+      baseHash: null,
+      docHash: null,
+      bundle: new Uint8Array([1, 2]),
+    });
+
+    let reloaded = false;
+    const { svc } = service(target, {
+      chooseBackup: async () => zip,
+      cipher: cipherB,
+      onAfterRestore: () => {
+        targetSettings.reload();
+        reloaded = true;
+      },
+    });
+    const res = await svc.restore();
+    expect(res.status, res.message).toBe("done");
+    expect(reloaded).toBe(true);
+
+    // Settings reloaded in memory
+    expect(targetSettings.get()).toMatchObject({
+      ownerName: "Burak",
+      remoteHostname: "studio.burak.dev",
+      appearance: "dark",
+    });
+    // Accounts restored
+    expect(await new AppIdsStore(join(target, "desktop-accounts.json")).get()).toEqual({
+      metaAppId: "123456",
+      linkedInClientId: "li-client",
+    });
+    // Desktop secrets re-sealed with Keychain B
+    const restoredSecrets = new FileSecretStore(join(target, "desktop-secrets.json"), cipherB);
+    expect(await restoredSecrets.load("meta-app-secret")).toBe("META-S3CRET");
+    expect(await restoredSecrets.load("linkedin-client-secret")).toBe("LI-S3CRET");
+    expect(await restoredSecrets.load("cloudflare-tunnel-token")).toBe("t".repeat(48));
+    // Worker env re-sealed with Keychain B, keeping `removed`
+    const restoredWorkerEnv = new WorkerEnvStore(target, cipherB);
+    expect(restoredWorkerEnv.env()).toEqual({ ELEVENLABS_API_KEY: "el-secret-key" });
+    expect(restoredWorkerEnv.toEnv()).toEqual({
+      ELEVENLABS_API_KEY: "el-secret-key",
+      GEMINI_API_KEY: "",
+    });
+    // Drafts atomically replaced: `stale-post` gone, `post-42` present
+    expect(targetDrafts.load("stale-post")).toBeNull();
+    expect(targetDrafts.load("post-42")).toMatchObject({
+      contentId: "post-42",
+      baseVersion: 2,
+      bundle: new Uint8Array([9, 8, 7, 6]),
+    });
+  });
+
+  it("accepts format v1 backups on restore and clears stale drafts", async () => {
+    const out = mkdtempSync(join(tmpdir(), "studio-v1-"));
+    const v1Root = join(out, "Studio-yedek");
+    mkdirSync(join(v1Root, "state", "d1"), { recursive: true });
+    writeFileSync(join(v1Root, "state", "d1", "db.sqlite"), "v1-db");
+    writeFileSync(join(v1Root, "secrets.json"), JSON.stringify(SECRETS));
+    writeFileSync(
+      join(v1Root, "manifest.json"),
+      JSON.stringify({
+        format: 1,
+        app: "Studio",
+        createdAt: "2026-11-10T00:00:00.000Z",
+        version: "0.1.0",
+      }),
+    );
+    const v1Zip = join(out, "legacy-v1.zip");
+    await asFolderZip.pack(v1Root, v1Zip);
+
+    const target = stateWithData("current");
+    const drafts = new DraftStore(join(target, "drafts"));
+    drafts.save({
+      contentId: "stale-from-v2",
+      baseVersion: 1,
+      baseVersionId: null,
+      savedAt: 1_700_000_000_000,
+      baseHash: null,
+      docHash: null,
+      bundle: new Uint8Array([5, 5]),
+    });
+    const opened = await openBackup(v1Zip, asFolderZip);
+    expect(opened.manifest.format).toBe(1);
+    installBackupData(target, opened);
+    opened.close();
+    expect(readFileSync(join(persistedState(target), "d1", "db.sqlite"), "utf8")).toBe("v1-db");
+    expect(drafts.load("stale-from-v2")).toBeNull();
+    expect(existsSync(join(target, "drafts"))).toBe(false);
   });
 
   it("refuses to write a backup of a Mac without data", async () => {

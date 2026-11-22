@@ -5,6 +5,7 @@
  * (e.g. metadata missing, Meta will rescale, aspect not the recommended one).
  */
 
+import { toLittleText } from "../linkedin/publisher.ts";
 import {
   type AnyMedia,
   type DocumentMedia,
@@ -502,9 +503,17 @@ function validateInstagram(c: Collector, r: InstagramRequest) {
           "Kapak görseli verildiği için kapak karesi (thumb offset) yok sayılacak.",
         );
       if (r.coverUrl) {
+        const L = INSTAGRAM_LIMITS.cover;
         const ext = new URL(r.coverUrl).pathname.split(".").pop()?.toLowerCase();
-        if (ext && EXT_MIME[ext] && EXT_MIME[ext] !== "image/jpeg")
+        const mime = r.coverMimeType?.toLowerCase() ?? (ext ? EXT_MIME[ext] : undefined);
+        if (mime !== undefined && !(L.mimeTypes as readonly string[]).includes(mime))
           c.error("COVER_FORMAT_UNSUPPORTED", "coverUrl", "Reels kapak görseli JPEG olmalı.");
+        if (r.coverBytes !== undefined && r.coverBytes > L.maxBytes)
+          c.error(
+            "IMAGE_TOO_LARGE",
+            "coverBytes",
+            `Reels kapak görseli en fazla ${mb(L.maxBytes)} olabilir (şu an ${mb(r.coverBytes)}).`,
+          );
       }
       if (
         r.thumbOffsetMs !== undefined &&
@@ -614,12 +623,12 @@ function validateFacebook(c: Collector, r: FacebookRequest) {
 
 function checkLiCommentary(c: Collector, path: string, commentary: string | undefined) {
   if (!commentary) return;
-  const chars = charCount(commentary);
+  const chars = Math.max(charCount(commentary), charCount(toLittleText(commentary)));
   if (chars > LINKEDIN_LIMITS.commentary.maxChars) {
     c.error(
       "CAPTION_TOO_LONG",
       path,
-      `Açıklama en fazla ${n(LINKEDIN_LIMITS.commentary.maxChars)} karakter olabilir (şu an ${n(chars)}).`,
+      `Açıklama en fazla ${n(LINKEDIN_LIMITS.commentary.maxChars)} karakter olabilir (LinkedIn formatında ${n(chars)}).`,
     );
   }
 }

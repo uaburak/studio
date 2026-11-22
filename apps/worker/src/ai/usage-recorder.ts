@@ -37,14 +37,19 @@ export interface AiUsageRecorderOptions {
   now?: () => Date;
   /** Budget and limit preferences (S7); without it no budget is enforced. */
   policy?: AiPolicy;
+  /** Lazy loader called once before a paid call if `!policy.isLoaded()`. */
+  loadSettings?: () => Promise<void>;
 }
 
 const BATCH = 100;
 
 export class AiUsageRecorder {
   private queue: AiUsageRecordInput[] = [];
+  private inFlight: AiUsageRecordInput[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private flushing: Promise<void> | undefined;
+  private syncChain: Promise<void> = Promise.resolve();
+  private loadOncePromise: Promise<void> | undefined;
   private failures = 0;
 
   constructor(private readonly options: AiUsageRecorderOptions) {}
@@ -110,17 +115,61 @@ export class AiUsageRecorder {
     this.options.policy?.assertBudget();
   }
 
-  /** Cost of the records not sent yet (counted when the budget is read again). */
+  /** Ensure AI settings/budget have been loaded at least once before a paid call. */
+  async ensurePolicyLoaded(): Promise<void> {
+    const { policy, loadSettings } = this.options;
+    if (!policy || policy.isLoaded() || !loadSettings) return;
+    this.loadOncePromise ??= (async () => {
+      try {
+        await loadSettings();
+      } finally {
+        this.loadOncePromise = undefined;
+      }
+    })();
+    await this.loadOncePromise;
+  }
+
+  /** Ensure policy is loaded, check + reserve `estimatedUsd`, and return an idempotent `release()`. */
+  async reserveBudget(estimatedUsd = 0): Promise<() => void> {
+    await this.ensurePolicyLoaded();
+    return this.options.policy ? this.options.policy.reserveBudget(estimatedUsd) : () => {};
+  }
+
+  /** Serialize settings reads with `flush()` so `spentUsd + pendingCostUsd()` never double-counts. */
+  syncSettings<T>(fn: () => Promise<T>): Promise<T> {
+    return this.withSyncLock(fn);
+  }
+
+  private withSyncLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.syncChain;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.syncChain = prev.then(() => gate);
+    return prev.then(async () => {
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    });
+  }
+
+  /** Cost of the records not confirmed by the API yet (counted when the budget is read again). */
   pendingCostUsd(): number {
-    return this.queue.reduce((sum, r) => sum + (r.costUsd ?? 0), 0);
+    let sum = 0;
+    for (const r of this.inFlight) sum += r.costUsd ?? 0;
+    for (const r of this.queue) sum += r.costUsd ?? 0;
+    return sum;
   }
 
   record(entry: AiUsageRecordInput): void {
     this.options.policy?.addSpend(entry.costUsd);
     this.queue.push(entry);
     const max = this.options.maxQueue ?? 1_000;
-    if (this.queue.length > max) {
-      const dropped = this.queue.length - max;
+    if (this.inFlight.length + this.queue.length > max && this.queue.length > 0) {
+      const dropped = Math.min(this.queue.length, this.inFlight.length + this.queue.length - max);
       this.queue.splice(0, dropped);
       this.options.logger.warn(`ai usage: API unreachable, dropped ${dropped} old record(s)`);
     }
@@ -128,20 +177,28 @@ export class AiUsageRecorder {
   }
 
   pending(): number {
-    return this.queue.length;
+    return this.inFlight.length + this.queue.length;
   }
 
-  /** Send everything queued now (one request per 100 records). */
+  /** Send everything queued now (one request per 100 records), serialized with `syncSettings`. */
   flush(): Promise<void> {
-    this.flushing ??= (async () => {
+    this.flushing ??= this.withSyncLock(async () => {
       try {
         while (this.queue.length > 0) {
-          const batch = this.queue.slice(0, BATCH);
-          await this.options.api.client.workerAi.reportUsage({ records: batch });
-          this.queue.splice(0, batch.length);
+          this.inFlight = this.queue.splice(0, BATCH);
+          await this.options.api.client.workerAi.reportUsage({ records: this.inFlight });
+          this.inFlight = [];
           this.failures = 0;
         }
       } catch (error) {
+        if (this.inFlight.length > 0) {
+          this.queue.unshift(...this.inFlight);
+          this.inFlight = [];
+          const max = this.options.maxQueue ?? 1_000;
+          if (this.queue.length > max) {
+            this.queue.splice(0, this.queue.length - max);
+          }
+        }
         this.failures++;
         if (this.failures === 1 || this.failures % 10 === 0) {
           this.options.logger.warn(
@@ -150,17 +207,17 @@ export class AiUsageRecorder {
         }
         // Retry later, backing off up to a minute.
         this.schedule(Math.min(60_000, 2_000 * 2 ** Math.min(this.failures, 5)));
-      } finally {
-        this.flushing = undefined;
       }
-    })();
+    }).finally(() => {
+      this.flushing = undefined;
+    });
     return this.flushing;
   }
 
   async stop(): Promise<void> {
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.queue.length > 0) await this.flush().catch(() => undefined);
+    if (this.pending() > 0) await this.flush().catch(() => undefined);
   }
 
   private at(): Date {
@@ -183,6 +240,7 @@ export class AiUsageRecorder {
  */
 export type GeminiUsageSink = ((sample: GeminiUsageSample) => void) & {
   assertBudget?: () => void;
+  reserveBudget?: (estimatedUsd?: number) => Promise<() => void>;
 };
 
 export function geminiUsageSink(
@@ -192,6 +250,7 @@ export function geminiUsageSink(
   if (!recorder) return undefined;
   const sink: GeminiUsageSink = (sample) => recorder.gemini(sample, context);
   sink.assertBudget = () => recorder.assertBudget();
+  sink.reserveBudget = (estimatedUsd) => recorder.reserveBudget(estimatedUsd);
   return sink;
 }
 
@@ -199,4 +258,12 @@ export function geminiUsageSink(
 export function assertSinkBudget(sink: unknown): void {
   const check = (sink as GeminiUsageSink | undefined)?.assertBudget;
   if (typeof check === "function") check();
+}
+
+/** Ensure policy is loaded and reserve budget on a sink (falls back to sync `assertSinkBudget`). */
+export async function reserveSinkBudget(sink: unknown, estimatedUsd = 0): Promise<() => void> {
+  const reserve = (sink as GeminiUsageSink | undefined)?.reserveBudget;
+  if (typeof reserve === "function") return reserve(estimatedUsd);
+  assertSinkBudget(sink);
+  return () => {};
 }

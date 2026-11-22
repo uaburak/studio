@@ -165,15 +165,16 @@ export class Hub extends DurableObject<Env> {
         // snapshot query and the socket joining the broadcast set.
         this.ctx.acceptWebSocket(server, ["client", tag, ...device]);
         server.serializeAttachment({ role: "client", connectedAt: now } satisfies ClientAttachment);
-        const rows = await this.store.recent(
-          { ...(jobId ? { jobId } : {}), ...(brandId ? { brandId } : {}) },
-          SNAPSHOT_LIMIT,
-        );
-        this.sendClient(server, {
-          type: "jobs.snapshot",
-          jobs: rows.map(toJob),
-          presence: await this.computePresence(),
-        });
+        try {
+          await this.openClient(server, jobId, brandId);
+        } catch (error) {
+          console.error("hub: client init failed", error);
+          try {
+            server.close(1011, "init failed");
+          } catch {
+            // already closing
+          }
+        }
       });
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -195,7 +196,18 @@ export class Hub extends DurableObject<Env> {
         conversationId,
         lastSentSeq: -1,
       } satisfies ConversationAttachment);
-      await this.serial(() => this.openConversation(server, conversationId, after));
+      await this.serial(async () => {
+        try {
+          await this.openConversation(server, conversationId, after);
+        } catch (error) {
+          console.error("hub: conversation init failed", error);
+          try {
+            server.close(1011, "init failed");
+          } catch {
+            // already closing
+          }
+        }
+      });
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -786,7 +798,7 @@ export class Hub extends DurableObject<Env> {
    * at every 5 minutes at most; never two of a type.
    */
   private async queueEngagementIfDue(now: number): Promise<void> {
-    if (this.workerSockets().length === 0) return;
+    if (this.macWorkers().length === 0) return;
     const last = (await this.ctx.storage.get<number>(ENGAGEMENT_CHECK_KEY)) ?? 0;
     if (now - last < ENGAGEMENT_CHECK_MS) return;
     await this.ctx.storage.put(ENGAGEMENT_CHECK_KEY, now);
@@ -966,6 +978,23 @@ export class Hub extends DurableObject<Env> {
     for (const id of effects.conversations) await this.pushConversation(id);
     for (const id of effects.jobsCreated) await this.onJobCreated(id);
     for (const id of effects.jobsToCancel) await this.cancelJobNow(id);
+  }
+
+  /** First frame of a job-stream client socket: a snapshot of recent jobs + presence. */
+  private async openClient(
+    ws: WebSocket,
+    jobId: string | undefined,
+    brandId: string | undefined,
+  ): Promise<void> {
+    const rows = await this.store.recent(
+      { ...(jobId ? { jobId } : {}), ...(brandId ? { brandId } : {}) },
+      SNAPSHOT_LIMIT,
+    );
+    this.sendClient(ws, {
+      type: "jobs.snapshot",
+      jobs: rows.map(toJob),
+      presence: await this.computePresence(),
+    });
   }
 
   /** First frames of a conversation socket: replay since `after`, or a snapshot. */

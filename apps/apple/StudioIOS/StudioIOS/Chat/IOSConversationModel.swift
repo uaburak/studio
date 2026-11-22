@@ -626,9 +626,12 @@ final class IOSConversationModel {
         let active = generations.filter { $0.status.isActive }.count
         let done = generations.filter { $0.status == .succeeded }.count
         let failed = generations.filter { $0.status == .failed }.count
+        let cancelled = generations.filter { $0.status == .cancelled }.count
         if active > 0 { return app.isOnline ? "\(active) post üretiliyor" : "\(active) post Mac'i bekliyor" }
-        if failed > 0 { return "\(done) post üretildi · \(failed) hata" }
-        return "\(done) post üretildi"
+        var parts = ["\(done) post üretildi"]
+        if failed > 0 { parts.append("\(failed) hata") }
+        if cancelled > 0 { parts.append("\(cancelled) durduruldu") }
+        return parts.joined(separator: " · ")
     }
 
     /// Accepted, but nothing generating and something left to generate (hand-made posts never are).
@@ -636,6 +639,8 @@ final class IOSConversationModel {
         guard plan.status == .accepted else { return false }
         let accepted = plan.items.filter { $0.status == .accepted && !$0.isHandMade }
         guard !accepted.isEmpty, !accepted.contains(where: { $0.generation?.status.isActive == true }) else { return false }
-        return accepted.contains { $0.generation == nil || $0.generation?.status == .failed }
+        return accepted.contains {
+            $0.generation == nil || $0.generation?.status == .failed || $0.generation?.status == .cancelled
+        }
     }
 }

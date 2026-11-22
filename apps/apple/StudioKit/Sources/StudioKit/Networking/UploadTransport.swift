@@ -106,7 +106,14 @@ public struct UploadRetryPolicy: Sendable, Equatable {
 /// caller is gone (a new launch does not resume it).
 public final class BackgroundUploadTransport: NSObject, UploadTransport, URLSessionDataDelegate, @unchecked Sendable {
     private struct Entry {
-        var continuation: CheckedContinuation<(Data, URLResponse), any Error>
+        enum Phase {
+            case starting
+            case waiting(CheckedContinuation<(Data, URLResponse), any Error>)
+            case cancelled
+            case finished(Result<(Data, URLResponse), any Error>)
+        }
+
+        var phase: Phase
         var progress: (@Sendable (Double) -> Void)?
         var data = Data()
         /// A temporary body file this transport wrote (deleted when the task ends).
@@ -170,19 +177,77 @@ public final class BackgroundUploadTransport: NSObject, UploadTransport, URLSess
     }
 
     private func send(_ request: URLRequest, file: URL, ownsFile: Bool, tag: String?, progress: (@Sendable (Double) -> Void)?) async throws -> (Data, URLResponse) {
+        if Task.isCancelled {
+            if ownsFile { try? FileManager.default.removeItem(at: file) }
+            throw CancellationError()
+        }
         var request = request
         request.httpBody = nil
         let task = activeSession.uploadTask(with: request, fromFile: file)
         // Survives this process: the app reads it when it finishes the upload instead.
         task.taskDescription = tag
         let id = task.taskIdentifier
+        state.withLock {
+            $0[id] = Entry(phase: .starting, progress: progress, file: ownsFile ? file : nil)
+        }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                state.withLock { $0[id] = Entry(continuation: continuation, progress: progress, file: ownsFile ? file : nil) }
-                task.resume()
+                enum StartAction {
+                    case start
+                    case resumeCancelled(URL?)
+                    case resumeFinished(Result<(Data, URLResponse), any Error>, URL?)
+                }
+                let action: StartAction = state.withLock { entries in
+                    guard var entry = entries[id] else {
+                        return .resumeCancelled(ownsFile ? file : nil)
+                    }
+                    switch entry.phase {
+                    case .starting:
+                        entry.phase = .waiting(continuation)
+                        entries[id] = entry
+                        return .start
+                    case .cancelled:
+                        let owned = entry.file
+                        entry.file = nil
+                        entries[id] = entry
+                        return .resumeCancelled(owned)
+                    case .finished(let result):
+                        let owned = entry.file
+                        entries.removeValue(forKey: id)
+                        return .resumeFinished(result, owned)
+                    case .waiting:
+                        return .start
+                    }
+                }
+                switch action {
+                case .start:
+                    task.resume()
+                case .resumeCancelled(let owned):
+                    if let owned { try? FileManager.default.removeItem(at: owned) }
+                    continuation.resume(throwing: CancellationError())
+                case .resumeFinished(let result, let owned):
+                    if let owned { try? FileManager.default.removeItem(at: owned) }
+                    continuation.resume(with: result)
+                }
             }
         } onCancel: {
+            let toResume: CheckedContinuation<(Data, URLResponse), any Error>? = state.withLock { entries in
+                guard var entry = entries[id] else { return nil }
+                switch entry.phase {
+                case .starting:
+                    entry.phase = .cancelled
+                    entries[id] = entry
+                    return nil
+                case .waiting(let continuation):
+                    entry.phase = .cancelled
+                    entries[id] = entry
+                    return continuation
+                case .cancelled, .finished:
+                    return nil
+                }
+            }
             task.cancel()
+            toResume?.resume(throwing: CancellationError())
         }
     }
 
@@ -201,7 +266,33 @@ public final class BackgroundUploadTransport: NSObject, UploadTransport, URLSess
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        guard let entry = state.withLock({ $0.removeValue(forKey: task.taskIdentifier) }) else {
+        let outcome: (CheckedContinuation<(Data, URLResponse), any Error>?, Result<(Data, URLResponse), any Error>, URL?)? = state.withLock { entries in
+            guard var entry = entries[task.taskIdentifier] else { return nil }
+            let result: Result<(Data, URLResponse), any Error>
+            if let error {
+                result = .failure(error)
+            } else if let response = task.response {
+                result = .success((entry.data, response))
+            } else {
+                result = .failure(URLError(.badServerResponse))
+            }
+            switch entry.phase {
+            case .waiting(let continuation):
+                entries.removeValue(forKey: task.taskIdentifier)
+                return (continuation, result, entry.file)
+            case .cancelled:
+                entries.removeValue(forKey: task.taskIdentifier)
+                return (nil, result, entry.file)
+            case .starting:
+                entry.phase = .finished(result)
+                entries[task.taskIdentifier] = entry
+                return (nil, result, nil)
+            case .finished:
+                entries.removeValue(forKey: task.taskIdentifier)
+                return (nil, result, entry.file)
+            }
+        }
+        guard let (continuation, result, file) = outcome else {
             // Started by a process that is gone (the share extension): report it by its tag.
             let body = orphans.withLock { $0.removeValue(forKey: task.taskIdentifier) } ?? Data()
             guard let tag = task.taskDescription, !tag.isEmpty, let handler = orphanHandler.withLock({ $0 }) else { return }
@@ -210,14 +301,8 @@ public final class BackgroundUploadTransport: NSObject, UploadTransport, URLSess
                 error: error.map { StudioAPIError.from($0).localizedDescription }))
             return
         }
-        if let file = entry.file { try? FileManager.default.removeItem(at: file) }
-        if let error {
-            entry.continuation.resume(throwing: error)
-        } else if let response = task.response {
-            entry.continuation.resume(returning: (entry.data, response))
-        } else {
-            entry.continuation.resume(throwing: URLError(.badServerResponse))
-        }
+        if let file { try? FileManager.default.removeItem(at: file) }
+        continuation?.resume(with: result)
     }
 
     public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

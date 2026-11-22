@@ -263,7 +263,7 @@ describe("cloud publisher configured in the app (API), not in the worker env", (
     expect(state.schedules[0]?.cloudSyncedAt).toBeNull();
   });
 
-  it("converts a PNG slide to JPEG for Instagram (declared type matches the bytes)", async () => {
+  it("converts a PNG slide to JPEG for Instagram without polluting the Media Library", async () => {
     const cloud = fakeCloud();
     const { api, state } = fakeApiWithPublishing({
       url: "https://pub.test",
@@ -280,7 +280,48 @@ describe("cloud publisher configured in the app (API), not in the worker env", (
     const upload = cloud.calls[1];
     expect(upload?.contentType).toBe("image/jpeg");
     expect([...(upload?.bytes ?? new Uint8Array()).slice(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
-    expect(state.uploads.some((u) => u.kind === "image")).toBe(true);
+    expect(state.uploads.some((u) => u.kind === "image")).toBe(false);
+  });
+
+  it("rejects non-HTTPS STUDIO_CLOUD_PUBLISHER_URL (except localhost) and prioritizes vault config over env", async () => {
+    expect(() =>
+      loadAgentSettings({
+        STUDIO_WORKER_TOKEN: "t",
+        STUDIO_CLOUD_PUBLISHER_URL: "http://evil.example.com",
+      }),
+    ).toThrow(/https/i);
+    expect(
+      loadAgentSettings({
+        STUDIO_WORKER_TOKEN: "t",
+        STUDIO_CLOUD_PUBLISHER_URL: "http://127.0.0.1:8788",
+      }).cloudPublisherUrl,
+    ).toBe("http://127.0.0.1:8788");
+
+    const cloud = fakeCloud();
+    const { api, state } = fakeApiWithPublishing({
+      url: "https://vault.pub.test",
+      token: "cloud-token-xyz",
+    });
+    seed(state, {
+      bytes: await image("jpeg"),
+      mime: "image/jpeg",
+      scheduledAt: "2026-11-20T12:00:00.000Z",
+    });
+    const seenHosts: string[] = [];
+    const trackingFetch: typeof fetch = async (input, init) => {
+      seenHosts.push(new URL(String(input)).origin);
+      return cloud.fetchImpl(input, init);
+    };
+    const d = deps(
+      api,
+      {
+        STUDIO_CLOUD_PUBLISHER_URL: "https://env-override.pub.test",
+        STUDIO_CLOUD_PUBLISHER_TOKEN: "env-token-ignored",
+      },
+      trackingFetch,
+    );
+    await new SchedulePoller(d).tick();
+    expect(seenHosts[0]).toBe("https://vault.pub.test");
   });
 
   it("reports a refused order as the schedule's error and the round as failed", async () => {
@@ -524,6 +565,52 @@ describe("local mode", () => {
       status: "failed",
       accountNeedsReauth: true,
     });
+  });
+
+  it("caches converted Instagram JPEGs per sourceAssetId in local mode across retries", async () => {
+    const { api, state } = fakeApiWithPublishing(null);
+    const s = seed(state, {
+      bytes: await image("png"),
+      mime: "image/png",
+      scheduledAt: "2026-11-16T09:59:00.000Z",
+    });
+    const d = deps(
+      api,
+      {},
+      async () =>
+        new Response(JSON.stringify({ error: { message: "bad parameter", code: 100 } }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    const handler = createSchedulePublishHandler(d);
+    const ctx: JobContext = {
+      jobId: "job_local_1",
+      job: {
+        id: "job_local_1",
+        type: "schedule.publish",
+        status: "running",
+        payload: { scheduleId: s.id },
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      attempt: 1,
+      workerId: "mac",
+      signal: new AbortController().signal,
+      progress: () => {},
+      log: () => {},
+    };
+    await expect(handler.run({ scheduleId: s.id }, ctx)).rejects.toThrow();
+    expect(state.uploads.filter((u) => u.kind === "image")).toHaveLength(1);
+
+    // Retry the failed schedule locally: reuses the cached converted asset instead of uploading again.
+    state.schedules[0] = {
+      ...(state.schedules[0] as Schedule),
+      status: "pending",
+      lastError: null,
+    };
+    await expect(handler.run({ scheduleId: s.id }, { ...ctx, attempt: 2 })).rejects.toThrow();
+    expect(state.uploads.filter((u) => u.kind === "image")).toHaveLength(1);
   });
 });
 

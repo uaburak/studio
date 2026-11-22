@@ -396,6 +396,14 @@ export class PostEditor {
     this.ensureLayouts();
   }
 
+  /** Syncs the active slide index from the Wecra canvas selection without triggering layout jobs. */
+  setSlideIndex(index: number): void {
+    const count = slidesOf(this.s).length;
+    const clamped = Math.max(0, Math.min(index, Math.max(0, count - 1)));
+    if (clamped === this.s.slideIndex) return;
+    this.set({ slideIndex: clamped });
+  }
+
   selectLayer(layerId: string | null): void {
     if (layerId !== this.s.selectedLayerId) this.flushNudge();
     this.set({ selectedLayerId: layerId });
@@ -1089,6 +1097,19 @@ export class PostEditor {
     } finally {
       this.set({ approving: false });
     }
+  }
+
+  /**
+   * Runs an approval decision (either the post's own `approve` or an `ApprovalRequest` API call);
+   * wrapped by `PostWorkspace` so unsaved canvas edits flush into a version before the API request.
+   */
+  decideApproval(options?: { acknowledgeChecks?: boolean }): Promise<boolean>;
+  decideApproval<T>(call: () => Promise<T>): Promise<T | null>;
+  async decideApproval<T>(
+    arg?: { acknowledgeChecks?: boolean } | (() => Promise<T>),
+  ): Promise<boolean | T | null> {
+    if (typeof arg === "function") return arg();
+    return this.approve(arg);
   }
 
   /** Take a content returned by another call (schedule, transition). */

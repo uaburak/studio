@@ -40,9 +40,29 @@ slide_html() { # ASSET EXT WIDTH HEIGHT
   printf '<!doctype html><html><body style="margin:0"><img data-layer="photo" src="/media/%s%s" style="display:block;width:%spx;height:%spx;object-fit:cover"></body></html>' "$1" "$2" "$3" "$4"
 }
 
+# Clamp slide dimensions proportionally so max(width, height) <= 4096 (API slide contract).
+clamp_dims() { # WIDTH HEIGHT -> "W H"
+  awk -v w="$1" -v h="$2" 'BEGIN {
+    m = (w > h) ? w : h
+    if (m > 4096) {
+      s = 4096.0 / m
+      w = int(w * s + 0.5)
+      h = int(h * s + 0.5)
+      if (w < 1) w = 1
+      if (h < 1) h = 1
+      if (w > 4096) w = 4096
+      if (h > 4096) h = 4096
+    }
+    printf "%d %d\n", w, h
+  }'
+}
+
 add_version() { # CONTENT ASSET EXT WIDTH HEIGHT NOTE
-  html=$(slide_html "$2" "$3" "$4" "$5")
-  req POST "/api/contents/$1/versions" "$(jq -nc --arg html "$html" --argjson w "$4" --argjson h "$5" --arg a "$2" --arg note "$6" \
+  dims=$(clamp_dims "$4" "$5")
+  cw=${dims% *}
+  ch=${dims#* }
+  html=$(slide_html "$2" "$3" "$cw" "$ch")
+  req POST "/api/contents/$1/versions" "$(jq -nc --arg html "$html" --argjson w "$cw" --argjson h "$ch" --arg a "$2" --arg note "$6" \
     '{origin: "manual_edit", slides: [{html: $html, width: $w, height: $h}], renderedAssetIds: [$a], note: $note}')" >/dev/null
 }
 
