@@ -397,8 +397,10 @@ describe("sessions", () => {
       .run();
     const used = await call("GET", "/portal/api/me", { token });
     expect(used.status).toBe(200);
+    // Max-Age is derived from expiresAt - Date.now(): 2592000 in the same millisecond,
+    // 2591999 a millisecond later. Any 30-day value is right.
     expect(used.headers.get("set-cookie")).toMatch(
-      /^__Host-portal_session=[\w-]{43};.*Max-Age=25919\d\d$/,
+      /^__Host-portal_session=[\w-]{43};.*Max-Age=259\d{4}$/,
     );
     const row = await db()
       .prepare("SELECT expires_at FROM portal_sessions")

@@ -37,13 +37,13 @@
   // Rendered media for orders. Instagram pulls them through /media/* signed URLs.
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "studio-publisher-media" }],
 
-  // Customer portal data. database_id is a placeholder: the owner creates the database
-  // (`wrangler d1 create studio-portal`) and puts the real id here.
+  // Customer portal data (created by the owner, 2026-11-22; migrations in portal-migrations/
+  // are applied to the remote database by the owner, never from an agent session).
   "d1_databases": [
     {
       "binding": "PORTAL_DB",
       "database_name": "studio-portal",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "6780dd5a-dfd1-4112-aa92-36fc3d5369e6",
       "migrations_dir": "portal-migrations"
     }
   ],
