@@ -15,7 +15,8 @@ export async function verifyTurnstile(
   token: string | undefined,
   ip: string,
 ): Promise<TurnstileResult> {
-  const secret = env.TURNSTILE_SECRET_KEY;  if (!secret) return isLoopbackHost(requestUrl) ? "ok" : "misconfigured";
+  const secret = env.TURNSTILE_SECRET_KEY;
+  if (!secret) return isLoopbackHost(requestUrl) ? "ok" : "misconfigured";
   if (!token || token.length > 2048) return "failed";
   const form = new FormData();
   form.set("secret", secret);
