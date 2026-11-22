@@ -10,6 +10,23 @@
         "dev"
       ],
       "port": 8787
+    },
+    {
+      "name": "cloud-publisher",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "apps/cloud-publisher/node_modules/wrangler/bin/wrangler.js",
+        "dev",
+        "--config",
+        "apps/cloud-publisher/wrangler.jsonc",
+        "--port",
+        "8788",
+        "--ip",
+        "127.0.0.1",
+        "--local-upstream",
+        "127.0.0.1:8788"
+      ],
+      "port": 8788
     }
   ]
 }

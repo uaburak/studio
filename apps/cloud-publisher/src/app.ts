@@ -9,6 +9,8 @@
  * - `/media/*`: public on purpose (Meta downloads from here), guarded only by
  *   an HMAC signature with an expiry. Access must BYPASS this path.
  * - `/health`: unauthenticated liveness, no data.
+ * - `/portal/api/*`: customer portal (session cookie), see src/portal/api.ts. The portal web
+ *   app itself (`/`, `/app/*`) is served from `public/` by Workers Static Assets.
  */
 
 import {
@@ -23,6 +25,7 @@ import {
 import { Hono } from "hono";
 import type { z } from "zod";
 import { isAuthorized, verifyMediaSignature } from "./crypto.ts";
+import { portalApi } from "./portal/api.ts";
 import type { RpcResult } from "./scheduler.ts";
 
 type AppEnv = { Bindings: Env };
@@ -230,6 +233,10 @@ app.get("/v1/orders/:orderId", async (c) =>
 app.get("/v1/orders/:orderId/log", async (c) =>
   reply(await scheduler(c.env).getLog(c.req.param("orderId"))),
 );
+
+// --- customer portal (src/portal/, own D1; never touches the Scheduler) ---------------------
+
+app.route("/portal/api", portalApi);
 
 app.notFound(() => errorResponse("not_found", "route not found"));
 

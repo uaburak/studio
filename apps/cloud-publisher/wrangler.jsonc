@@ -16,8 +16,15 @@
   "vars": {
     // Origin Meta downloads media from (signed URLs). Set to the deployed
     // hostname, e.g. https://publisher.ornek.com or the workers.dev URL.
-    "PUBLIC_BASE_URL": "https://social.burakkoc.net"
+    "PUBLIC_BASE_URL": "https://social.burakkoc.net",
+    // Customer portal: Cloudflare Turnstile site key (public). Empty = no widget; the server
+    // then refuses logins except on a loopback host (wrangler dev). Owner sets the real key.
+    "TURNSTILE_SITE_KEY": ""
   },
+
+  // Customer portal (src/portal/, docs/MUSTERI-PANELI-PLANI.md). Optional secrets, deliberately
+  // not in "secrets.required" so the publisher deploys without them:
+  // PORTAL_BOOTSTRAP_TOKEN (one-time first admin), TURNSTILE_SECRET_KEY (login bot check).
 
   // PUBLISHER_TOKEN: bearer secret shared with the Mac.
   // TOKEN_ENCRYPTION_KEY: base64 of 32 random bytes (AES-256-GCM, access tokens at rest).
@@ -29,6 +36,26 @@
 
   // Rendered media for orders. Instagram pulls them through /media/* signed URLs.
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "studio-publisher-media" }],
+
+  // Customer portal data. database_id is a placeholder: the owner creates the database
+  // (`wrangler d1 create studio-portal`) and puts the real id here.
+  "d1_databases": [
+    {
+      "binding": "PORTAL_DB",
+      "database_name": "studio-portal",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "portal-migrations"
+    }
+  ],
+
+  // Customer portal web app (static files). Publisher and portal API paths always reach the
+  // Worker first, so /v1/*, /media/* and /health behave exactly as before.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/v1/*", "/media/*", "/health", "/portal/*"]
+  },
 
   // One Scheduler instance holds every order (SQLite storage) and wakes
   // itself with an alarm at the next due time.
