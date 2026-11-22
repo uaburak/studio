@@ -13,8 +13,10 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { isAuthorized } from "../crypto.ts";
+import { portalAdminBrands } from "./admin-brands.ts";
+import { portalContent } from "./content.ts";
 import { dummyPasswordHash, hashPassword, TOKEN_RE, verifyPassword } from "./crypto.ts";
-import { csrf, requireBrandAccess, requireRole, requireUser } from "./guard.ts";
+import { csrf, requireRole, requireUser } from "./guard.ts";
 import {
   clientIp,
   json,
@@ -23,6 +25,7 @@ import {
   portalError,
   readBody,
 } from "./http.ts";
+import { collectPortalMedia } from "./mirror.ts";
 import { hit, RULES, reset } from "./rate-limit.ts";
 import {
   clearSessionCookie,
@@ -246,13 +249,8 @@ portalApi.get("/brands", async (c) => {
   return json({ brands: rows.results });
 });
 
-portalApi.get("/brands/:brandId", requireBrandAccess("brandId"), async (c) => {
-  const brand = await c.env.PORTAL_DB.prepare("SELECT id, name FROM portal_brands WHERE id = ?")
-    .bind(c.req.param("brandId"))
-    .first<{ id: string; name: string }>();
-  if (!brand) return portalError("not_found", "Bulunamadı.");
-  return json({ brand });
-});
+// Brand profile, plans and posts (mirrored from the Mac): src/portal/content.ts.
+portalApi.route("/", portalContent);
 
 // --- admin -----------------------------------------------------------------------------
 
@@ -320,6 +318,9 @@ portalApi.post("/admin/users/:userId/enable", async (c) => {
   return json({ user: updated ? publicUser(updated) : null });
 });
 
+// Customer ↔ brand links: src/portal/admin-brands.ts.
+portalApi.route("/admin", portalAdminBrands);
+
 portalApi.notFound(() => portalError("not_found", "Bulunamadı."));
 
 portalApi.onError((err) => {
@@ -331,12 +332,16 @@ portalApi.onError((err) => {
   );
 });
 
-/** Cron housekeeping: expired sessions, stale invites and rate-limit windows. */
-export async function portalCleanup(env: Pick<Env, "PORTAL_DB">, now = Date.now()) {
+/**
+ * Cron housekeeping: expired sessions, stale invites, rate-limit windows and mirrored images
+ * nothing references any more.
+ */
+export async function portalCleanup(env: Pick<Env, "PORTAL_DB" | "MEDIA">, now = Date.now()) {
   const db = env.PORTAL_DB;
   await db.batch([
     db.prepare("DELETE FROM portal_sessions WHERE expires_at <= ?").bind(now),
     db.prepare("DELETE FROM portal_invites WHERE expires_at <= ?").bind(now - 30 * 86_400_000),
     db.prepare("DELETE FROM portal_rate_limits WHERE window_start <= ?").bind(now - 86_400_000),
   ]);
+  await collectPortalMedia(env, now);
 }

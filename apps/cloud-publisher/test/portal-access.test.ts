@@ -86,7 +86,7 @@ describe("brand isolation (IDOR)", () => {
     const list = await call("GET", "/portal/api/brands", { token: a.session });
     expect(list.body.brands).toEqual([{ id: "brand-a", name: "A Markası" }]);
     const own = await call("GET", "/portal/api/brands/brand-a", { token: a.session });
-    expect(own.body.brand).toEqual({ id: "brand-a", name: "A Markası" });
+    expect(own.body.brand).toEqual({ id: "brand-a", name: "A Markası", logoUrl: null });
   });
 
   it("someone else's brand is 404, exactly like a brand that does not exist", async () => {

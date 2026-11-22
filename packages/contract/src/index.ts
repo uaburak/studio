@@ -30,6 +30,7 @@ export * from "./job.ts";
 export * from "./mention.ts";
 export * from "./plan.ts";
 export * from "./planning.ts";
+export * from "./portal.ts";
 export * from "./protocol.ts";
 export * from "./publish-details.ts";
 export * from "./publishing.ts";
