@@ -1,14 +1,16 @@
-# A3 — Wecra motoru gerçek araçlarla (ARA KAYIT, yarım)
+# A3 — Wecra motoru gerçek araçlarla
 
-Durum (2026-11-24): kullanım sınırı yüzünden durduruldu. Dal `main` (f23b11e) üstünde başladı; `gemini`'ye rebase edilmeli.
+Durum (2026-11-24): bitti; dal `gemini` üstüne rebase edildi. Ayrıntı: `docs/URETIM-RESIM.md`
+"Wecra motoru gerçek araçlarla".
 
 Yapılanlar:
-- `canvas.session`: Wecra'nın kendi araçları tek tek, geri okumalı çağrılıyor.
+- `canvas.session`: Wecra'nın kendi araçları tek tek, geri okumalı.
 - Tuval oturumu çağrıları Mac uygulamasına doğrudan (127.0.0.1, oturum jetonu).
 - Gerçek araç döngüsü: Claude Code + Studio MCP, Wecra araçları tuvale vekil.
-- Test: sahte modelle Wecra tasarım döngüsü (doğrudan ve hub yolu, bütçe, hakem).
-- Bu ara kayıtta: API sohbet servisi — varsayılan motor Wecra (`resolveGenerationEngine`; Reels HTML'de kalır).
+- Döngü testi (sahte model): doğrudan ve hub yolu, bütçe, hakem, boş tasarımda hata (kayıt yok).
+- Varsayılan motor Wecra (`resolveGenerationEngine`; Reels HTML): API plan üretimi, sohbet
+  `generate_post`, Mac marka ayarı, iOS menüsü, sohbet istemi.
+- Eleştiri girdisi: efektler, blend modu, harf aralığı, çözülen fontlar (`CanvasFacts` + `canvasOutline`).
+- Craft/hakem bağlantı noktası: `craft-seam.ts` (`setWecraCraft`); A2'nin modülü buraya kaydolur.
 
-Kaldığı yer: worker döngü testi.
-
-Kalanlar: varsayılan motorun Mac ayarları / iOS metinleri; eleştiri çıktısında efekt, blend, harf aralığı, çözülen fontlar; craft/hakem bağlantı noktası; belge; typecheck/test/lint.
+Açık: toplu üretim (`apps/api/src/routes/bulk.ts`) motoru yalnızca verilirse yazar (yoksa HTML).
