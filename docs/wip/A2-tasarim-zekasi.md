@@ -3,6 +3,7 @@
 Durum (2026-11-24): `gemini` (A3 + A1) üstüne rebase edildi ve kalan tüm parçalar tamamlandı.
 
 Tamamlananlar:
+
 - `apps/worker/src/generate/craft/` modülü (tasarım rehberi, 18 yerleşim arketipi, yasaklı görünümler, yön planlama, bağımsız görsel hakem, döngü).
 - HTML, SVG ve Kod motorları tasarım zekâsına bağlı; varyantlar farklı yön alıyor; foto-önce ve tasarım eforu bağlı.
 - Tasarım kiti: `url()` marka/medya dosyaları ve zararsız `data:` dokuları, boş yuva üstü yazı kuralı, işaretli bindirme (`data-allow-overlap`).
