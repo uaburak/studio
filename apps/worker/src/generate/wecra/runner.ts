@@ -37,13 +37,20 @@ export interface CanvasRunnerOptions {
   timeoutMs?: number;
 }
 
+/** What the connected canvas runner can do. */
+export interface CanvasRunnerAbilities {
+  /** It keeps a design session (`canvas.session`): the Wecra engine's tool-calling loop. */
+  sessions: boolean;
+}
+
 /** The Mac app's canvas runner is connected and takes `canvas.create` (else the jobs would wait). */
-export async function requireCanvasRunner(o: CanvasRunnerOptions): Promise<void> {
+export async function requireCanvasRunner(o: CanvasRunnerOptions): Promise<CanvasRunnerAbilities> {
   let presence: Awaited<ReturnType<StudioApi["client"]["workers"]["presence"]>>;
   try {
     presence = await o.api.client.workers.presence({ signal: o.signal });
   } catch {
-    return; // Unknown: the job is queued and waited for.
+    // Unknown: the job is queued and waited for (the one-shot jobs every runner takes).
+    return { sessions: false };
   }
   const runners = presence.workers.filter(
     (w) => !w.draining && w.capabilities.includes("canvas.apply"),
@@ -53,9 +60,10 @@ export async function requireCanvasRunner(o: CanvasRunnerOptions): Promise<void>
     throw new Error(
       "Mac'teki Studio uygulaması Wecra motorunu henüz bilmiyor (eski sürüm); uygulamayı güncelleyip yeniden deneyin.",
     );
+  return { sessions: runners.some((w) => w.capabilities.includes("canvas.session")) };
 }
 
-async function waitFor(o: CanvasRunnerOptions, id: string): Promise<Job | null> {
+async function waitFor(o: CanvasRunnerOptions, id: string, pollMs?: number): Promise<Job | null> {
   const deadline = Date.now() + (o.timeoutMs ?? 10 * 60_000);
   for (;;) {
     o.signal.throwIfAborted();
@@ -63,21 +71,23 @@ async function waitFor(o: CanvasRunnerOptions, id: string): Promise<Job | null> 
     if (isTerminalJobStatus(job.status)) return job;
     const left = deadline - Date.now();
     if (left <= 0) return null;
-    await abortableSleep(Math.min(o.pollMs ?? 1_500, left), o.signal);
+    await abortableSleep(Math.min(pollMs ?? o.pollMs ?? 1_500, left), o.signal);
   }
 }
 
-async function runJob(
+/** A canvas job queued for the Mac app's runner, waited for (`pollMs`: this job's poll). */
+export async function runJob(
   o: CanvasRunnerOptions,
-  type: "canvas.create" | "canvas.apply",
+  type: "canvas.create" | "canvas.apply" | "canvas.session",
   content: { id: string; brandId: string },
   payload: Record<string, unknown>,
+  pollMs?: number,
 ): Promise<Job> {
   const job = await o.api.client.jobs.create(
     { type, brandId: content.brandId, contentId: content.id, payload },
     { signal: o.signal },
   );
-  const done = await waitFor(o, job.id);
+  const done = await waitFor(o, job.id, pollMs);
   if (!done)
     throw new CanvasRunnerJobError(
       `Tuval işi (${job.id}) zamanında bitmedi; Mac'te sürüyor olabilir.`,
