@@ -264,6 +264,12 @@ export function defaultFontFileDeps(): FontFileDeps {
   };
 }
 
+/** A PostScript name the main process looks up: 1–256 characters, no control characters. */
+export function isPostScriptNameArg(name: string): boolean {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+  return name.length > 0 && name.length <= 256 && !/[\u0000-\u001f\u007f]/.test(name);
+}
+
 /** A face's bytes by PostScript name (cached paths; files are read each time, faces sliced). */
 export class FontFiles {
   private paths = new Map<string, string | null>();
@@ -271,7 +277,9 @@ export class FontFiles {
   constructor(private readonly deps: FontFileDeps = defaultFontFileDeps()) {}
 
   async read(postscriptName: string): Promise<Uint8Array | null> {
-    if (!/^[\w .-]{1,128}$/.test(postscriptName)) return null;
+    // Any name a font has (PostScript names outside [A-Za-z0-9 ._-] exist): it only reaches
+    // osascript as an argument (no shell), so only control characters and length are refused.
+    if (!isPostScriptNameArg(postscriptName)) return null;
     if (!this.paths.has(postscriptName)) {
       const found = await this.deps.locate([postscriptName]).catch(() => ({}));
       this.paths.set(

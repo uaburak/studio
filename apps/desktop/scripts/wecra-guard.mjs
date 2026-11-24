@@ -7,8 +7,8 @@
 //
 //   node scripts/wecra-guard.mjs [--without "<command>"] -- <command> [args…]
 //
-//   - vendored: `vendor-wecra.mjs --check` first (the copy matches its VERSION.json), then the
-//     command — its exit code is the guard's;
+//   - vendored: `vendor-wecra.mjs --check` first (the copy matches its VERSION.json and has every
+//     root this script vendors), then the command — its exit code is the guard's;
 //   - not vendored: says how to vendor it (Turkish and English) and stops with 1 — unless
 //     `STUDIO_WECRA_OPTIONAL=1` (the root's `pnpm typecheck` / `test` / `build` set it, so the
 //     rest of the monorepo keeps going): then the desktop's part is reported as skipped (0), and
@@ -80,9 +80,11 @@ function main() {
   if (check.status !== 0) {
     process.stderr.write(check.stderr ?? "");
     console.error(
-      "\nWecra kopyası VERSION.json ile eşleşmiyor; elle değiştirilmiş olabilir. Yeniden kopyalayın:\n" +
+      "\nWecra kopyası VERSION.json ile eşleşmiyor (elle değiştirilmiş olabilir) ya da betiğin eski bir\n" +
+        "sürümüyle alınmış (ör. ana sürecin font servisi yok). Yeniden kopyalayın:\n" +
         "    node apps/desktop/scripts/vendor-wecra.mjs\n" +
-        "The vendored Wecra differs from its VERSION.json (edited by hand?). Vendor it again (above).\n",
+        "The vendored Wecra differs from its VERSION.json (edited by hand?) or predates this script\n" +
+        "(e.g. no main-process font service). Vendor it again (above).\n",
     );
     return 1;
   }
