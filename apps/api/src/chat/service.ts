@@ -52,6 +52,7 @@ import {
   type RunUsage,
   resolveAliasMentions,
   resolveEntityMentions,
+  resolveGenerationEngine,
   type TurnContext,
   type TurnOps,
   type TurnWriteResult,
@@ -2127,9 +2128,11 @@ async function generatePlan(
   const profile = await db.query.brandProfiles.findFirst({
     where: and(eq(brandProfiles.brandId, plan.brandId), eq(brandProfiles.isCurrent, true)),
   });
-  // The design engine: asked for, else the brand's default, else HTML. Never a silent fallback.
+  // The design engine: asked for, else the brand's default, else Wecra (a Reel: HTML, the only
+  // engine that makes Reels — `resolveGenerationEngine`). Never a silent fallback.
   const brandRow = await db.query.brands.findFirst({ where: eq(brands.id, plan.brandId) });
-  const engine = input.engine ?? brandRow?.defaultEngine ?? DEFAULT_GENERATION_ENGINE;
+  const chosen = input.engine ?? brandRow?.defaultEngine ?? null;
+  const engine = chosen ?? DEFAULT_GENERATION_ENGINE;
   const notReady = engineNotReadyError(engine);
   if (notReady) {
     throw badRequest(notReady, [
@@ -2181,7 +2184,7 @@ async function generatePlan(
       ...(input.instructions ? { instructions: input.instructions } : {}),
       ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
-      engine,
+      engine: resolveGenerationEngine({ requested: chosen, type: content.type }),
       // The item's products: their facts go to the designer, their photos to the AI picture.
       ...(itemProducts.length ? { productIds: itemProducts } : {}),
       // The owner's consented AI picture goes only to the posts that have an AI image slot; it
