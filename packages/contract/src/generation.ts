@@ -16,8 +16,29 @@ export const GenerationEngine = z
   .meta({ id: "GenerationEngine" });
 export type GenerationEngine = z.infer<typeof GenerationEngine>;
 
-/** Used when neither the request nor the brand names an engine. */
-export const DEFAULT_GENERATION_ENGINE: GenerationEngine = "html";
+/**
+ * Used when neither the request nor the brand names an engine: Wecra — the design is made on
+ * Wecra's canvas with Wecra's own tools (effects, blend modes, styles, auto layout …) and opens
+ * there, editable. Reels are the HTML pipeline's (`defaultGenerationEngine`).
+ */
+export const DEFAULT_GENERATION_ENGINE: GenerationEngine = "wecra";
+
+/**
+ * The engine of a new design nobody named an engine for (no request, no brand default): Wecra,
+ * except for a Reel — only the HTML pipeline makes Reels.
+ */
+export function defaultGenerationEngine(type?: ContentType | null): GenerationEngine {
+  return type === "reel" ? "html" : DEFAULT_GENERATION_ENGINE;
+}
+
+/** The engine of a new design: the request's, else the brand's default, else the default. */
+export function resolveGenerationEngine(input: {
+  requested?: GenerationEngine | null | undefined;
+  brandDefault?: GenerationEngine | null | undefined;
+  type?: ContentType | null | undefined;
+}): GenerationEngine {
+  return input.requested ?? input.brandDefault ?? defaultGenerationEngine(input.type);
+}
 
 /** Engines that run today. */
 export const READY_GENERATION_ENGINES: readonly GenerationEngine[] = [
