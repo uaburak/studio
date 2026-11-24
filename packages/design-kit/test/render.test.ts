@@ -47,7 +47,7 @@ import {
   type Renderer,
   VIRTUAL_ORIGIN,
 } from "../src/render/index.ts";
-import { buildPreviewDocument } from "../src/sanitize/index.ts";
+import { buildPreviewDocument, sanitizeSlideHtml } from "../src/sanitize/index.ts";
 import {
   doc,
   FINAL_SLIDES,
@@ -254,7 +254,7 @@ describe.skipIf(!enabled)("renderer (Chromium)", () => {
         "forbidden-link",
         "event-handler",
         "css-font-face",
-        "css-url",
+        // css-url: a brand asset as a CSS background is allowed since contract v1 change 11.
         "layer-id-format",
         "layer-type",
         "layer-id-duplicate",
@@ -542,6 +542,11 @@ describe.skipIf(!enabled)("renderer (Chromium)", () => {
           `${FILL}<img data-layer="i" data-type="image" src="/media/missing.png" alt="" style="position:absolute; left:300px; top:300px; width:300px; height:300px">`,
         ),
       },
+      "text-over-empty-slot": {
+        html: doc(
+          `<figure data-layer="photo" data-type="slot" data-slot-ratio="4:5" data-slot-state="empty" data-slot-label="Foto" style="position:absolute; left:0; top:0; width:1080px; height:1350px"></figure>${P("t", "left:72px; top:1000px; width:936px")}`,
+        ),
+      },
     };
 
     const covered = RULE_IDS.filter(
@@ -572,6 +577,23 @@ describe.skipIf(!enabled)("renderer (Chromium)", () => {
         ),
       ).toBeDefined();
       expect(hit?.severity).toBe(LINT_RULES[rule].severity);
+    });
+
+    it("premium techniques pass: text on a scrim over an empty slot, a data: grain above the text", async () => {
+      const grain = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")`;
+      const html = doc(
+        `<figure data-layer="photo" data-type="slot" data-slot-ratio="4:5" data-slot-state="empty" data-slot-label="Foto" style="position:absolute; left:0; top:0; width:1080px; height:1350px"></figure><div data-layer="scrim" data-type="shape" data-role="decoration" style="position:absolute; left:0; top:700px; width:1080px; height:650px; background: linear-gradient(to top, rgba(0,0,0,.85), rgba(0,0,0,.55))"></div>${P("t", "left:72px; top:1000px; width:936px; color:#fff")}<div data-layer="grain" data-type="shape" data-role="decoration" class="grain" style="position:absolute; left:0; top:0; width:1080px; height:1350px; opacity:.06; mix-blend-mode:screen"></div>`,
+        `.grain { background-image: ${grain}; }`,
+      );
+      const clean = sanitizeSlideHtml(html);
+      expect(clean.findings).toEqual([]);
+      const { report, network } = await run(clean.html, undefined, {
+        rules: { "large-void": "off" },
+      });
+      const rules = report.issues.map((i) => i.rule);
+      for (const r of ["text-over-empty-slot", "text-occluded", "css-url", "network-request"])
+        expect(rules, r).not.toContain(r);
+      expect(network.blocked).toEqual([]);
     });
 
     it("font-load fires when a brand font file is missing", async () => {

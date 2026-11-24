@@ -55,7 +55,9 @@ Attributes:
 - `data-type`: one of `text`, `image`, `shape`, `logo`, `slot`, `group` **[lint: layer-type]**.
 - `data-role` (optional): `eyebrow`, `headline`, `subhead`, `body`, `cta`, `caption`, `legal`, `badge`, `decoration`,
   `counter`, `background`, `sign-off` **[lint: layer-role]**. Prompts like "make the headline shorter" resolve through it.
-- `data-allow-overlap` (optional): on a text layer whose overlap with another text layer is intentional.
+- `data-allow-overlap` (optional): on a text layer whose overlap with another text layer, a picture or a shape is
+  intentional (type crossing a photo edge, a word behind a cut-out); it may also sit on that picture or shape.
+  Contrast is still measured.
 - `data-hidden`: set by the editor. The layer is not painted (brand.css: `visibility: hidden`) but keeps its box, so
   siblings do not reflow. Hidden layers are not checked and not published.
 
@@ -67,14 +69,16 @@ Types:
   **[lint: svg-content]**, no text baked into images.
 - **image** — the `<img>` element itself is the layer **[lint: image-not-img, img-not-layer]**. `src` starts with
   `/brand/` or `/media/` **[lint: image-src]**. Crop with `object-fit` and `object-position`; shape with `border-radius`,
-  `clip-path` or a parent group. Never a CSS `background-image: url()` **[lint: css-url — any `url()` in design CSS fails]**.
-  Never stretched **[lint: image-distorted]**. Avoid upscaling above 105% of the pixel size **[lint: image-upscaled]**.
+  `clip-path`, `mask-image` or a parent group. A picture the user may replace is an `<img>` layer; design CSS may also use
+  `url()` of the listed `/brand/…` and `/media/…` files (textures, masks, image fills, duotone grounds) and inert `data:`
+  textures (grain, halftone, patterns) — nothing else **[lint: css-url]**. Never stretched **[lint: image-distorted]**. Avoid upscaling above 105% of the pixel size **[lint: image-upscaled]**.
 - **logo** — an `<img>` pointing at a file in `/brand/logos/` **[lint: logo-src]**. Height-driven size, never stretched,
   never re-typeset as text, never recoloured with filters. Clear space on every side ≥ half the logo's rendered height
   (brand profiles may set another ratio per logo) **[lint: logo-clear-space]**. Inside the safe area **[lint: safe-area]**.
   Text never overlaps a logo **[lint: text-logo-overlap]**.
-- **shape** — a `div` (or an inline `svg` containing only geometry) for colour fields, bands, rules, badges, dividers.
-  No text inside **[lint: shape-has-text]**. Inline SVG only in shape layers **[lint: svg-outside-shape]**. Give
+- **shape** — a `div` (or an inline `svg` containing only geometry) for colour fields, bands, rules, badges, dividers,
+  scrims, textures, and the icons, illustrations, patterns and charts the designer draws (never a logo or an invented
+  brand mark). No text inside **[lint: shape-has-text]**. Inline SVG only in shape layers **[lint: svg-outside-shape]**. Give
   full-bleed colour fields `data-role="background"`.
 - **slot** — a placeholder for an image the user adds later (see §5).
 - **group** — a container that lays out child layers with flex/grid (e.g. eyebrow + headline + body stack). Groups are
@@ -121,12 +125,18 @@ editor **[lint: undeclared-visual]**. Keep a design under ~45 layers **[lint: la
 - Filled state: `data-slot-state="filled"` and exactly one `<img data-slot-image src="/media/…" alt="…">` inside
   **[lint: slot-filled-img]**; brand.css makes it cover the slot. The editor may add `object-fit`/`object-position`
   inline on that image to crop it.
-- The design must also work when the slot holds a busy photo: no small text over a slot.
+- Text over pictures: over a filled slot or an image layer, contrast is measured on the real pixels
+  **[lint: contrast, contrast-busy-background]** — use the photo's calm area or a scrim shape between photo and text.
+  Over an EMPTY slot the photo is not known yet: text there needs a scrim (a shape ≥ 45% opaque, solid or gradient,
+  between the slot and the text) **[lint: text-over-empty-slot]**, otherwise keep it beside the slot. The design must
+  work with a busy photo in the slot.
 - An empty slot is reported as `info` **[lint: slot-empty]**: fine for a draft, blocks publishing.
 
 ## 6. Brand components
 
-brand.css ships tested components. Use them instead of rebuilding the same element; keep their markup structure.
+brand.css ships tested components. When a post needs one of these elements, use the component instead of rebuilding
+it and keep its markup structure. They are optional tools, not a template: a post needs no badge, band or sign-off
+just because they exist.
 
 - `brand-rule` — short accent rule (shape layer).
 - `brand-badge` — group with a shape (`brand-badge__shape`) and a label (`brand-badge__label`); the component stacks
@@ -141,9 +151,11 @@ The generation prompt lists the exact classes and an example of each component f
 ## 7. Forbidden in statics
 
 `<script>`, event handler attributes, `javascript:` URLs, `iframe/object/embed/video/audio/canvas/form/input/textarea/select/button/base/template/math`,
-`<meta http-equiv>`, `<link>` other than brand.css, `@import`, `@font-face`, any `url()` in design CSS, network URLs,
-`data:` images, CSS animations/transitions **[lint: forbidden-element, event-handler, javascript-url, forbidden-link,
-css-url, css-animation, unsafe-markup]**. The renderer runs with JavaScript disabled under a strict Content Security
+`<meta http-equiv>`, `<link>` other than brand.css, `@import`, `@font-face`, `url()` other than served `/brand/` and
+`/media/` files, `#ids` and inert `data:` textures, network URLs, `data:` images as `<img>` sources, CSS
+animations/transitions **[lint: forbidden-element, event-handler, javascript-url, forbidden-link, css-url, css-animation,
+unsafe-markup]**. Allowed and welcome where they serve the idea: gradients, `filter`, `mix-blend-mode`,
+`backdrop-filter`, `clip-path`, `mask-image`, inline SVG geometry in shape layers. The renderer runs with JavaScript disabled under a strict Content Security
 Policy and blocks every request that is not a served `/brand/…` or `/media/…` file **[lint: network-request]**.
 The sanitiser removes all of the above from untrusted HTML before it is previewed or stored.
 
@@ -160,12 +172,13 @@ Machine-checked:
   normal text, 3:1 for ≥ 48px (or ≥ 36px bold) **[lint: contrast, contrast-busy-background]**.
 - **No overflow or clipping**: text fits its own box and is not cut by an ancestor or the artboard; no ellipsis or
   line-clamp **[lint: text-overflow-box, text-clipped, text-outside-artboard, text-truncated, text-line-clamp]**.
-- **Visible**: text is not painted underneath another element **[lint: text-occluded]**.
+- **Visible**: text is not painted underneath another element (a texture or light overlay at ≤ 50% opacity does not
+  count; a marked overlap may be partly covered) **[lint: text-occluded]**.
 - **No overlapping text** between layers unless marked `data-allow-overlap` **[lint: text-overlap]**.
-- **Nothing cuts into text**: no shape, badge, picture or slot may touch a text layer's letters, above or below
-  them (e.g. a badge whose edge sits under the first letter of an eyebrow). Place them side by side with a gap. A
-  panel or photo that holds the whole text behind it is fine; mark a deliberate overlap with `data-allow-overlap`
-  **[lint: text-element-overlap]**.
+- **Nothing cuts into text by accident**: no shape, badge, picture or slot may touch a text layer's letters, above or
+  below them (e.g. a badge whose edge sits under the first letter of an eyebrow). Place them side by side with a gap.
+  A panel or photo that holds the whole text behind it is fine; a deliberate overlap is marked with
+  `data-allow-overlap` **[lint: text-element-overlap]**.
 - **Diacritics**: Turkish marks (İ Ö Ü Ğ above, Ç Ş below) must not touch the neighbouring line. In uppercase display
   type keep line-height ≥ 0.96 **[lint: diacritic-collision]**.
 - **Widows**: large text (≥ 44px) must not end on a lone short word **[lint: widow]**. Use `text-wrap: balance` for
@@ -219,3 +232,7 @@ pixel-measured contrast. v1 adds:
    every text element count, also ones with a broken id.
 9. **Contrast per text run**: an accent-coloured word inside a headline is measured with its own colour.
 10. **Inline markup list** in text layers adds `u`, `s`, `small`, `mark`, `wbr`.
+11. **Premium techniques** (design intelligence, 2026-11): `url()` of served brand/media files and inert `data:`
+    textures in design CSS; text over photos when its measured contrast holds (`text-over-empty-slot` for slots whose
+    photo comes later); marked overlaps with pictures and shapes; texture overlays do not count as occluding; drawn
+    icons and illustrations in shape layers; brand components optional.
