@@ -220,9 +220,76 @@ export interface DefaultTranscriberOptions {
   env?: NodeJS.ProcessEnv;
 }
 
+/**
+ * The language passed to whisper with `-l`: always explicit (never `auto`, which can pick the
+ * wrong language on short or noisy clips, and never an English-only `.en` model, which
+ * translates). Studio's default is Turkish.
+ */
+export function whisperLanguage(language: string | undefined): string {
+  const code = (language ?? "").trim().toLowerCase().split(/[-_]/)[0] ?? "";
+  return /^[a-z]{2,3}$/.test(code) && code !== "auto" ? code : "tr";
+}
+
+/** A transcript that is mostly music notes or replacement characters failed. */
+export function looksFailed(words: readonly TranscriptWord[]): boolean {
+  if (words.length === 0) return false;
+  const junk = words.filter((w) => /[♪♫�]|^\W+$/u.test(w.word)).length;
+  return junk / words.length > 0.2;
+}
+
+/** Silent stretches (`silencedetect=noise=-35dB:d=0.6`), in ms; an open end runs to the file's end. */
+export function parseSilences(stderr: string): { startMs: number; endMs: number }[] {
+  const out: { startMs: number; endMs: number }[] = [];
+  let open: number | null = null;
+  for (const line of stderr.split("\n")) {
+    const s = /silence_start:\s*(-?[\d.]+)/.exec(line);
+    if (s) open = Math.max(0, Math.round(Number(s[1]) * 1000));
+    const e = /silence_end:\s*([\d.]+)/.exec(line);
+    if (e && open !== null) {
+      out.push({ startMs: open, endMs: Math.round(Number(e[1]) * 1000) });
+      open = null;
+    }
+  }
+  if (open !== null) out.push({ startMs: open, endMs: Number.POSITIVE_INFINITY });
+  return out;
+}
+
+async function detectSilences(
+  ffmpeg: FfmpegRunner,
+  wav: string,
+  signal?: AbortSignal,
+): Promise<{ startMs: number; endMs: number }[]> {
+  const res = await ffmpeg(
+    [
+      "-hide_banner",
+      "-nostats",
+      "-i",
+      wav,
+      "-af",
+      "silencedetect=noise=-35dB:d=0.6",
+      "-f",
+      "null",
+      "-",
+    ],
+    signal ? { signal } : {},
+  );
+  return parseSilences(res.stderr);
+}
+
+/** Words that start inside a silence (whisper's inventions; real speech sits at −16 to −26 dB). */
+export function dropWordsInSilence(
+  words: readonly TranscriptWord[],
+  silences: readonly { startMs: number; endMs: number }[],
+): TranscriptWord[] {
+  if (silences.length === 0) return [...words];
+  return words.filter(
+    (w) => !silences.some((s) => w.startMs >= s.startMs + 60 && w.startMs < s.endMs - 60),
+  );
+}
+
 export function createDefaultClipTranscriber(options: DefaultTranscriberOptions): ClipTranscriber {
   return async (input) => {
-    const lang = input.language?.split("-")[0] ?? "tr";
+    const lang = whisperLanguage(input.language);
     const env = options.env ?? process.env;
     const whisperBin = options.whisperBin ?? resolveWhisperBin(env);
     const whisperModel = options.whisperModel ?? resolveWhisperModel(env);
@@ -271,7 +338,13 @@ export function createDefaultClipTranscriber(options: DefaultTranscriberOptions)
           input.signal ? { signal: input.signal } : undefined,
         );
         const raw = JSON.parse(await readFile(`${outPrefix}.json`, "utf8")) as WhisperJson;
-        const { words, segments } = parseWhisperJson(raw);
+        const parsed = parseWhisperJson(raw);
+        if (looksFailed(parsed.words))
+          throw new Error("transcript is mostly ♪ / unreadable tokens");
+        // Whisper invents words over silence ("Altyazı M.K.", "Thank you."): drop them.
+        const silences = await detectSilences(options.ffmpeg, wav, input.signal).catch(() => []);
+        const words = dropWordsInSilence(parsed.words, silences);
+        const segments = wordsToSegments(words);
         return {
           language: lang,
           text: words.map((w) => w.word).join(" "),

@@ -42,6 +42,25 @@ import {
   resolveStructuredRoute,
 } from "../gemini/json-call.ts";
 import { type BrandContext, loadBrandContext } from "../generate/brand.ts";
+import { loudnessIssues, loudnessLabel, measureLoudness, mixReelAudio } from "./audio-mix.ts";
+import { reelEffort } from "./compose/ai.ts";
+import {
+  type ComposeContext,
+  composeEngineEnabled,
+  composeNewReel,
+  composeSupports,
+  compositionFits,
+  type PreparedMusic,
+  type PreparedVoice,
+  renderComposition,
+  resolveStoredMusic,
+  StoryboardError,
+} from "./compose/engine.ts";
+import {
+  type CompositionSessionFactory,
+  createChromiumCompositionSession,
+} from "./compose/session.ts";
+import { anchorScenesToVoice } from "./compose/timing.ts";
 import {
   buildToolEnv,
   createNodeFfmpegRunner,
@@ -59,6 +78,7 @@ import {
   buildMotionGraphicsHtml,
   buildNarrationHtml,
   buildReelVersionSlideHtml,
+  CTA_MS,
   extractReelVersionAssets,
   inferReelRecipe,
   normalizeSpec,
@@ -73,6 +93,7 @@ import {
   type TranscriptionResult,
 } from "./transcribe.ts";
 import { type SayCommandRunner, selectTtsProvider, type TtsProvider } from "./tts.ts";
+import { hasEstimatedTimings, refineVoiceWords } from "./voice-align.ts";
 
 // --- frame capture ----------------------------------------------------------------------
 
@@ -211,6 +232,10 @@ export interface ReelEngineTestSeams {
   ttsProvider?: TtsProvider;
   transcriber?: ClipTranscriber;
   sayExec?: SayCommandRunner;
+  /** Locked pages of AI compositions (A5); default: a dedicated headless Chromium each. */
+  compositionSessions?: CompositionSessionFactory;
+  /** Whisper for voice-over alignment (macOS `say` voices). */
+  voiceTranscriber?: ClipTranscriber;
 }
 
 type Progress = (value: number, message: string) => void;
@@ -394,13 +419,31 @@ async function ensureVoice(
     ctx.deps.aiUsage?.elevenLabs(res.billing, { kind: "tts" });
   }
   if (res.note) ctx.warnings.push(res.note);
-  const words = res.words
+  let words = res.words
     .filter((w) => w.word.trim())
     .map((w) => ({
       word: w.word.slice(0, 60),
       startMs: Math.max(0, w.startMs),
       endMs: Math.max(w.startMs + 40, w.endMs),
     }));
+  // macOS `say` timings are estimates: whisper (local, `-l tr`) hears the real ones (A5).
+  if (hasEstimatedTimings(res.provider)) {
+    ctx.progress(0.36, "Altyazılar sese hizalanıyor");
+    const refined = await refineVoiceWords({
+      ffmpeg: ctx.ffmpeg,
+      audioPath: res.audioPath,
+      script,
+      words,
+      provider: res.provider,
+      language: ctx.brand.brand.defaultLanguage,
+      whisperBin: ctx.deps.settings.whisperBin,
+      env: ctx.deps.settings.parentEnv,
+      ...(ctx.seams?.voiceTranscriber ? { transcriber: ctx.seams.voiceTranscriber } : {}),
+      signal: ctx.signal,
+    });
+    words = refined.words;
+    if (refined.note) ctx.deps.logger.warn(refined.note);
+  }
   return {
     path: res.audioPath,
     spec: { ...spec, words, durationMs: res.durationMs + 700, voiceAssetId: null },
@@ -461,10 +504,28 @@ async function renderSpec(
     platforms: readonly Platform[];
     clip?: ClipInfo | null;
     transcript?: TranscriptionResult | null;
+    /** Voice-over already synthesised for this spec (the composition engine). */
+    preparedVoice?: PreparedVoice | null;
+    /** Music already chosen and measured (undefined: the stored one, if any). */
+    preparedMusic?: PreparedMusic | null;
   },
 ): Promise<RenderedReel> {
   const maxMs = maxReelDurationMs(input.platforms);
   let spec = normalizeSpec(input.spec, maxMs);
+  if (spec.composition && !compositionFits(spec)) {
+    ctx.warnings.push(
+      'Sahne sayısı değiştiği için AI kompozisyonu yerine Reels şablonu kullanıldı. Yeni bir AI kompozisyonu için "Neyi değiştireyim?" ya da yeniden üret.',
+    );
+    spec = { ...spec, composition: null };
+  }
+  let preparedVoice = input.preparedVoice ?? null;
+  if (spec.composition) {
+    const composed = await renderComposedSpec(ctx, spec, maxMs, input);
+    if (composed.rendered) return composed.rendered;
+    // The template draws the same reel data (and reuses the voice just made).
+    spec = { ...composed.spec, composition: null };
+    preparedVoice = composed.voice;
+  }
   let clip = input.clip ?? null;
   let transcriptProvider: string | null = input.transcript?.provider ?? null;
 
@@ -497,18 +558,11 @@ async function renderSpec(
   let voice: Uint8Array | null = null;
   let voiceProvider: string | null = null;
   if (spec.recipe === "narration") {
-    const v = await ensureVoice(ctx, spec);
-    if (v.spec.durationMs > maxMs) {
-      ctx.warnings.push(
-        `Seslendirme ${(v.spec.durationMs / 1000).toFixed(1)} sn sürdü; video ${(maxMs / 1000).toFixed(0)} sn'de kesildi. Metni kısaltın.`,
-      );
-    }
-    spec = normalizeSpec(v.spec, maxMs);
+    const v = await narrationVoice(ctx, spec, maxMs, preparedVoice);
+    spec = v.spec;
     audio = { path: v.path };
-    if (v.newVoice) {
-      voice = new Uint8Array(await readFile(v.path));
-      voiceProvider = v.provider;
-    }
+    voice = v.bytes;
+    voiceProvider = v.provider;
     if (spec.audioAssetId) {
       ctx.progress(0.36, "Müzik indiriliyor");
       music = {
@@ -524,10 +578,7 @@ async function renderSpec(
   }
 
   const built = compositionFor(ctx, spec, Boolean(clip));
-  const resolver = combineResolvers(
-    ctx.brand.resolver,
-    createApiAssetPathResolver(ctx.deps.api, ctx.signal),
-  );
+  const resolver = reelResolver(ctx);
   const rendererInst = ctx.renderer instanceof Renderer ? ctx.renderer : undefined;
   const capturer =
     ctx.seams?.frameCapturer ??
@@ -560,7 +611,194 @@ async function renderSpec(
     ffmpeg: ctx.ffmpeg,
     signal: ctx.signal,
   });
+  const files = await finishRender(ctx, spec, outPath);
+  return { spec, ...files, voice, voiceProvider, transcriptProvider, frameCount };
+}
 
+function reelResolver(ctx: EngineContext) {
+  return combineResolvers(ctx.brand.resolver, createApiAssetPathResolver(ctx.deps.api, ctx.signal));
+}
+
+/** The voice-over of a narration spec: the prepared one, or synthesised / reused now. */
+async function narrationVoice(
+  ctx: EngineContext,
+  spec: ReelSpec,
+  maxMs: number,
+  prepared: PreparedVoice | null,
+): Promise<{
+  spec: ReelSpec;
+  path: string;
+  bytes: Uint8Array | null;
+  provider: string | null;
+  newVoice: boolean;
+}> {
+  if (prepared) {
+    return {
+      spec,
+      path: prepared.path,
+      bytes: prepared.newVoice ? new Uint8Array(await readFile(prepared.path)) : null,
+      provider: prepared.newVoice ? prepared.provider : null,
+      newVoice: prepared.newVoice,
+    };
+  }
+  const v = await ensureVoice(ctx, spec);
+  if (v.spec.durationMs > maxMs) {
+    ctx.warnings.push(
+      `Seslendirme ${(v.spec.durationMs / 1000).toFixed(1)} sn sürdü; video ${(maxMs / 1000).toFixed(0)} sn'de kesildi. Metni kısaltın.`,
+    );
+  }
+  return {
+    spec: normalizeSpec(v.spec, maxMs),
+    path: v.path,
+    bytes: v.newVoice ? new Uint8Array(await readFile(v.path)) : null,
+    provider: v.newVoice ? v.provider : null,
+    newVoice: v.newVoice,
+  };
+}
+
+/** The composition engine's view of the job (A5). */
+function composeContext(ctx: EngineContext): ComposeContext {
+  return {
+    deps: ctx.deps,
+    brand: ctx.brand,
+    ffmpeg: ctx.ffmpeg,
+    workDir: ctx.workDir,
+    signal: ctx.signal,
+    progress: ctx.progress,
+    warnings: ctx.warnings,
+    sessions: ctx.seams?.compositionSessions ?? createChromiumCompositionSession(),
+    resolver: reelResolver(ctx),
+  };
+}
+
+/**
+ * Render a spec that carries an AI composition: voice (+ scenes re-anchored to a new voice),
+ * music from the library, ducked mix normalised to −14 LUFS, frames from the locked page.
+ * `rendered` is null when the composition does not build any more: the caller renders the
+ * template from the returned spec and voice.
+ */
+async function renderComposedSpec(
+  ctx: EngineContext,
+  start: ReelSpec,
+  maxMs: number,
+  input: { preparedVoice?: PreparedVoice | null; preparedMusic?: PreparedMusic | null },
+): Promise<{ rendered: RenderedReel | null; spec: ReelSpec; voice: PreparedVoice | null }> {
+  let spec = start;
+  const comp = spec.composition;
+  if (!comp) return { rendered: null, spec, voice: input.preparedVoice ?? null };
+  let prepared: PreparedVoice | null = input.preparedVoice ?? null;
+  const cctx = composeContext(ctx);
+  let voicePath: string | null = null;
+  let voice: Uint8Array | null = null;
+  let voiceProvider: string | null = null;
+  if (spec.recipe === "narration") {
+    const v = await narrationVoice(ctx, spec, maxMs, input.preparedVoice ?? null);
+    spec = v.spec;
+    voicePath = v.path;
+    voice = v.bytes;
+    voiceProvider = v.provider;
+    prepared = { path: v.path, provider: v.provider, newVoice: v.newVoice };
+    if (v.newVoice && !input.preparedVoice) {
+      // A new voice (edited script): the scenes follow its words again.
+      const contentEndMs = spec.durationMs - (spec.cta.trim() ? CTA_MS : 0);
+      const anchored = anchorScenesToVoice({
+        voiceLines: comp.voiceLines,
+        words: spec.words,
+        contentEndMs,
+      });
+      if (anchored && anchored.length === spec.scenes.length) {
+        spec = {
+          ...spec,
+          scenes: spec.scenes.map((s, i) => ({
+            ...s,
+            durationMs: Math.min(20_000, Math.max(800, anchored[i] ?? s.durationMs)),
+          })),
+        };
+      }
+    }
+  }
+  const music =
+    input.preparedMusic !== undefined
+      ? input.preparedMusic
+      : comp.music
+        ? await resolveStoredMusic(cctx, comp.music, spec.durationMs / 1000)
+        : null;
+  if (!music && comp.music) spec = { ...spec, composition: { ...comp, music: null } };
+
+  ctx.progress(0.48, "Ses karıştırılıyor");
+  const mix = await mixReelAudio({
+    ffmpeg: ctx.ffmpeg,
+    workDir: ctx.workDir,
+    durationSec: spec.durationMs / 1000,
+    voice: voicePath ? { path: voicePath } : null,
+    music: music ? { path: music.path, startSec: music.startSec } : null,
+    signal: ctx.signal,
+  }).catch((error: unknown) => {
+    ctx.signal.throwIfAborted();
+    ctx.warnings.push(`Ses karıştırılamadı (${(error as Error).message.slice(0, 120)}).`);
+    return null;
+  });
+  if (mix?.before) {
+    ctx.deps.logger.info(
+      `reel audio: mix ${loudnessLabel(mix.before)}${mix.after ? ` → ${loudnessLabel(mix.after)}` : ""}${mix.ducked ? " (music ducked under the voice)" : ""}`,
+    );
+  }
+  if (!voicePath && !music && spec.durationMs > 15_000) {
+    ctx.warnings.push("15 sn'den uzun ve sessiz: müzik kütüphanesine parça ekleyin.");
+  }
+  let frameCount = 0;
+  let frames: Awaited<ReturnType<typeof renderComposition>>;
+  try {
+    frames = await renderComposition(cctx, spec, music, (done, total) => {
+      frameCount = done;
+      ctx.progress(0.5 + (done / total) * 0.36, `Kareler render ediliyor (${done}/${total})`);
+    });
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    ctx.deps.logger.warn(`composition render failed: ${(error as Error).message}`);
+    ctx.warnings.push(
+      `AI kompozisyonu render edilemedi (${(error as Error).message.slice(0, 140)}); Reels şablonu kullanıldı.`,
+    );
+    return { rendered: null, spec, voice: prepared };
+  }
+
+  const outPath = path.join(ctx.workDir, "reel.mp4");
+  await encodeReel({
+    frames: frames.frames,
+    frameFormat: "jpeg",
+    durationMs: spec.durationMs,
+    outPath,
+    clip: null,
+    audio: mix ? { path: mix.path } : null,
+    music: null,
+    ffmpeg: ctx.ffmpeg,
+    signal: ctx.signal,
+  });
+  if (mix) {
+    // Measured, not heard: the loudness of the delivered file.
+    const final = await measureLoudness(ctx.ffmpeg, outPath, ctx.signal).catch(() => null);
+    if (final && Number.isFinite(final.i)) {
+      ctx.deps.logger.info(`reel audio delivered: ${loudnessLabel(final)}`);
+      ctx.warnings.push(
+        `Ses: ${loudnessLabel(final)}${music ? `, müzik “${music.meta.name}”` : ""}.`,
+      );
+      for (const issue of loudnessIssues(final)) ctx.warnings.push(`Ses ölçümü: ${issue}.`);
+    }
+  }
+  const files = await finishRender(ctx, spec, outPath);
+  return {
+    rendered: { spec, ...files, voice, voiceProvider, transcriptProvider: null, frameCount },
+    spec,
+    voice: prepared,
+  };
+}
+
+/** Cover JPEG from the encoded video, and the MP4 bytes. */
+async function finishRender(
+  ctx: EngineContext,
+  spec: ReelSpec,
+  outPath: string,
+): Promise<{ mp4: Uint8Array; cover: Uint8Array }> {
   ctx.progress(0.86, "Kapak karesi alınıyor");
   const coverRaw = path.join(ctx.workDir, "cover-raw.jpg");
   await extractFrameJpeg({
@@ -570,26 +808,25 @@ async function renderSpec(
     outPath: coverRaw,
     signal: ctx.signal,
   });
-  let cover: Uint8Array;
-  let mp4: Uint8Array;
   try {
-    mp4 = new Uint8Array(await readFile(outPath));
-    cover = new Uint8Array(
+    const mp4 = new Uint8Array(await readFile(outPath));
+    const cover = new Uint8Array(
       await sharp(await readFile(coverRaw))
         .toColorspace("srgb")
         .jpeg({ quality: 90, mozjpeg: true })
         .toBuffer(),
     );
+    return { mp4, cover };
   } catch (error) {
     if (ctx.seams?.ffmpeg) {
       // Fake ffmpeg in unit tests writes nothing.
-      mp4 = new TextEncoder().encode("FAKE_MP4");
-      cover = new TextEncoder().encode("FAKE_JPEG");
-    } else {
-      throw error;
+      return {
+        mp4: new TextEncoder().encode("FAKE_MP4"),
+        cover: new TextEncoder().encode("FAKE_JPEG"),
+      };
     }
+    throw error;
   }
-  return { spec, mp4, cover, voice, voiceProvider, transcriptProvider, frameCount };
 }
 
 async function withEngine<T>(
@@ -774,7 +1011,8 @@ async function callPlanner(
   const route = resolveStructuredRoute({
     requestedModel: input.requestedModel,
     requestedEffort: input.requestedEffort,
-    defaultEffort: deps.settings.effortDesign ?? "low",
+    // Planning is the film's foundation: high effort (A5; was `low`).
+    defaultEffort: reelEffort(deps, "storyboard"),
     defaultGeminiAlias: "gemini-flash",
     settings: deps.settings,
     claudeHealth: deps.health(),
@@ -905,8 +1143,17 @@ export async function generateAndRenderReel(input: GenerateReelInput): Promise<G
           coverAtMs: baseSpec.coverAtMs,
         });
         const sameScript = revised.narrationScript.trim() === baseSpec.narrationScript.trim();
+        // The AI composition stays when the scenes it was written for stay (texts re-bind).
+        const keepsComposition =
+          Boolean(baseSpec.composition) && revised.scenes.length === baseSpec.scenes.length;
+        if (baseSpec.composition && !keepsComposition) {
+          ctx.warnings.push(
+            "Sahne sayısı değişti: AI kompozisyonu yerine Reels şablonu kullanıldı. Yeni bir kompozisyon için Reels'i yeniden üretin.",
+          );
+        }
         const next: ReelSpec = {
           ...revised,
+          composition: keepsComposition ? (baseSpec.composition ?? null) : null,
           // Footage keeps its transcript; narration keeps its voice when the script is unchanged.
           words: baseSpec.recipe === "footage_edit" || sameScript ? baseSpec.words : [],
           voiceAssetId: sameScript ? baseSpec.voiceAssetId : null,
@@ -993,6 +1240,70 @@ export async function generateAndRenderReel(input: GenerateReelInput): Promise<G
           clip.durationMs,
         );
         transcript = await transcribeClip(ctx, clip, 0, targetMs);
+      }
+
+      // A5: the model plans a storyboard and writes the composition itself.
+      if (composeEngineEnabled(deps) && composeSupports(recipe) && aiAvailable(deps)) {
+        try {
+          const composed = await composeNewReel(composeContext(ctx), {
+            recipe: recipe as "motion_graphics" | "narration",
+            title: input.title,
+            brief: input.brief,
+            ...(instruction ? { instruction } : {}),
+            contentId: input.content.id,
+            targetMs:
+              opts.durationSec !== undefined
+                ? targetMs
+                : clampReelDurationMs((recipe === "narration" ? 15 : 12) * 1000, platforms),
+            maxMs: maxReelDurationMs(platforms),
+            base: {
+              audioAssetId: opts.audioAssetId ?? null,
+              heroAssetId: opts.heroAssetId ?? input.heroAssetId ?? null,
+              voice: opts.voice ?? null,
+            },
+            musicAllowed: opts.music !== false,
+            requestedModel: input.requestedModel,
+            requestedEffort: input.requestedEffort,
+            ensureVoice: (spec) => ensureVoice(ctx, spec),
+          });
+          const rendered = await renderSpec(ctx, {
+            spec: composed.spec,
+            platforms,
+            preparedVoice: composed.voice,
+            preparedMusic: composed.music,
+          });
+          const stored = await storeReel(ctx, {
+            content: input.content,
+            jobId: input.jobId,
+            rendered,
+            origin: "generated",
+            note: reelNote("Reels üretildi", ctx, rendered.spec, platforms, [
+              `Hikâye ve kompozisyon: ${composed.provider === "gemini" ? "Gemini" : "Claude"}.`,
+              ...composed.summary,
+            ]),
+          });
+          if (composed.caption && !input.content.caption) {
+            await deps.api.client.contents
+              .update(input.content.id, { caption: composed.caption.slice(0, 10_000) }, { signal })
+              .catch(() => undefined);
+          }
+          input.progress(1, "Tamamlandı");
+          return output(
+            input.content.id,
+            stored,
+            rendered,
+            composed.provider,
+            composed.model,
+            ctx.warnings,
+          );
+        } catch (error) {
+          signal.throwIfAborted();
+          if (!(error instanceof StoryboardError)) throw error;
+          deps.logger.warn(`reel storyboard failed, using the simple plan: ${error.message}`);
+          ctx.warnings.push(
+            `Hikâye taslağı alınamadı (${error.message.slice(0, 160)}); basit plan ve şablon kullanıldı.`,
+          );
+        }
       }
 
       input.progress(0.2, "Reels senaryosu yazılıyor");
