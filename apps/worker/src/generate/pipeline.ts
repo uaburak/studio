@@ -19,6 +19,7 @@ import type {
   RenderAndLintRequest,
   RenderAndLintResult,
 } from "@studio/design-kit/render";
+import { applyPatch } from "@studio/design-kit/patch";
 import { combineResolvers, createMemoryResolver } from "@studio/design-kit/render";
 import { SanitizeError, sanitizeSlideHtml } from "@studio/design-kit/sanitize";
 import { ClaudeError } from "../claude/errors.ts";
@@ -30,6 +31,9 @@ import type { Logger } from "../log.ts";
 import { prepareModelImage } from "../media.ts";
 import { asData } from "../prompt-data.ts";
 import type { BrandContext } from "./brand.ts";
+import type { Judgement } from "./craft/judge.ts";
+import { runCraftLoop } from "./craft/loop.ts";
+import type { CraftSession } from "./craft/session.ts";
 import {
   buildDesignSystemPrompt,
   buildEditPrompt,
@@ -123,6 +127,19 @@ export interface PipelineInput {
   assetPrefixes?: readonly string[];
   /** Claude may search the web and fetch pages (design trends, references; read-only). */
   webAccess?: boolean;
+  /**
+   * The design intelligence of this job (generate/craft): the chosen direction is in
+   * `brief.direction`; its references are attached to the generate call and its judge drives
+   * the fix passes and the choice of the version kept. Absent: the lint-only loop of before.
+   */
+  craft?: CraftSession | null;
+  /**
+   * Photo-first: slot id → picture path. The checks (lint, judge) render these empty slots
+   * filled with the picture; the stored version keeps them empty (the approval fills them).
+   */
+  previewFills?: Record<string, string>;
+  /** Photo-first: the picture shown to the generate call (with its label). */
+  previewImages?: ClaudeContentBlock[];
 }
 
 export interface DesignRevision {
@@ -147,6 +164,10 @@ export interface PipelineResult {
   fallback?: StructuredFallback;
   /** Malformed answers asked again (U5). */
   reasked?: number;
+  /** The judge's view of each version (same order as `versions`; null: not judged). */
+  judgements?: (Judgement | null)[];
+  /** The judge's view of the kept version. */
+  finalJudgement?: Judgement | null;
 }
 
 /** A design answer that is missing or does not match the schema (worth asking again once). */
@@ -341,7 +362,26 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
     ]),
   ];
 
-  const check = async (label: string, output: DesignOutput): Promise<CheckedVersion> => {
+  const fills = Object.entries(input.previewFills ?? {});
+  /** The HTML the checks render: photo-first slots filled with their picture. */
+  const previewHtml = (html: string, preview: boolean): string => {
+    if (!preview || fills.length === 0) return html;
+    let out = html;
+    for (const [slot, src] of fills) {
+      try {
+        out = applyPatch(out, { op: "fillSlot", layer: slot, src }).html;
+      } catch {
+        // the slot is not on this slide (or not a slot): render as it is
+      }
+    }
+    return out;
+  };
+
+  const check = async (
+    label: string,
+    output: DesignOutput,
+    preview = true,
+  ): Promise<CheckedVersion> => {
     const allowed = allowedNumbers(output.slides.length);
     const slides: CheckedSlide[] = [];
     for (const s of output.slides) {
@@ -374,7 +414,7 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
       const started = Date.now();
       try {
         const res = await input.renderer.renderAndLint({
-          html: slide.html,
+          html: previewHtml(slide.html, preview),
           width: brief.preset.width,
           height: brief.preset.height,
           formats: ["jpeg"],
@@ -542,7 +582,8 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
     };
   }
 
-  // 1. First pass, with the user's images attached so the model sees what they show.
+  // 1. First pass, with the user's images (and the references, the photo-first picture)
+  // attached so the model sees what they show.
   input.progress(0.2, "Tasarım yazılıyor (1/2)");
   const mediaBlocks: ClaudeContentBlock[] = [];
   for (const m of input.media.filter((x) => x.attached)) {
@@ -556,56 +597,97 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
     });
     mediaBlocks.push({ type: "image", mediaType: img.mediaType, data: img.data });
   }
+  const craft = input.craft ?? null;
   const v1 = await check(
     "v1",
-    await call("generate", buildGeneratePrompt(brief, ids), mediaBlocks),
+    await call("generate", buildGeneratePrompt(brief, ids), [
+      ...mediaBlocks,
+      ...(input.previewImages ?? []),
+      ...(craft?.referenceBlocks ?? []),
+    ]),
   );
-  const versions = [v1];
 
-  // 2. Critique and revise (one pass) with the renders and the lint report.
-  input.progress(0.5, "Eleştiri ve düzeltme (2/2)");
-  const r1 = await renders(v1);
-  const v2 = await check(
-    "v2",
-    await call(
-      "revise",
-      buildRevisePrompt({
-        brief,
-        imageNames: r1.names,
-        lint: lintPayload(v1),
-        extraIssues: extraIssues(v1),
-        html: htmlOf(v1),
-      }),
-      r1.blocks,
-    ),
-  );
-  versions.push(v2);
-  let final = v2.errors <= v1.errors ? v2 : v1;
-
-  // 3. Targeted fix passes while errors remain.
-  for (let pass = 1; pass <= input.fixPasses && final.errors > 0; pass++) {
-    input.progress(0.75, `Denetim hataları düzeltiliyor (${final.errors})`);
-    const r = await renders(final);
-    const fixed = await check(
-      `fix${pass}`,
-      await call(
-        `fix${pass}`,
-        buildFixPrompt({
-          brief,
-          lint: lintPayload(final),
-          extraIssues: extraIssues(final),
-          html: htmlOf(final),
-        }),
-        r.blocks,
-      ),
-    );
-    versions.push(fixed);
-    if (fixed.errors <= final.errors) final = fixed;
+  // 2. The independent judge looks at each version; one critique pass with its notes, then
+  // fix passes while lint errors or P0 notes remain (at most `fixPasses`); the best is kept.
+  const laterPhoto =
+    brief.imageSlot === "ai_generate" ||
+    (brief.imageSlot === "user_upload" && !brief.media.some((m) => !m.product));
+  const judgeNotes =
+    fills.length > 0
+      ? [
+          "The AI photo is shown in its slot here; in the stored post the slot fills once the owner approves the picture.",
+        ]
+      : laterPhoto
+        ? [
+            "The quiet placeholder is a photo slot filled later: judge the layout as if a busy photo were there, not the placeholder's look.",
+          ]
+        : [];
+  const loop = await runCraftLoop<CheckedVersion>({
+    first: v1,
+    stats: (v) => ({ hardFailures: v.slides.filter((s) => s.failure).length, errors: v.errors }),
+    judge: async (v) => {
+      if (!craft?.judgeEnabled) return null;
+      input.progress(0.45, "Tasarım bağımsız gözle değerlendiriliyor");
+      return craft.judge(
+        v.label,
+        v.slides.flatMap((s) => (s.jpeg ? [{ id: s.id, image: s.jpeg }] : [])),
+        judgeNotes,
+      );
+    },
+    revise: async (base, judgement, pass, kind) => {
+      const r = await renders(base);
+      if (kind === "revise") {
+        input.progress(0.5, "Eleştiri ve düzeltme (2/2)");
+        return check(
+          "v2",
+          await call(
+            "revise",
+            buildRevisePrompt({
+              brief,
+              imageNames: r.names,
+              lint: lintPayload(base),
+              extraIssues: extraIssues(base),
+              html: htmlOf(base),
+              judge: judgement,
+            }),
+            r.blocks,
+          ),
+        );
+      }
+      const n = pass - 1;
+      input.progress(
+        0.75,
+        base.errors > 0
+          ? `Denetim hataları düzeltiliyor (${base.errors})`
+          : "Değerlendirme notları düzeltiliyor",
+      );
+      return check(
+        `fix${n}`,
+        await call(
+          `fix${n}`,
+          buildFixPrompt({
+            brief,
+            lint: lintPayload(base),
+            extraIssues: extraIssues(base),
+            html: htmlOf(base),
+            judge: judgement,
+          }),
+          r.blocks,
+        ),
+      );
+    },
+    passes: 1 + input.fixPasses,
+  });
+  let final = loop.final;
+  // Photo-first: the stored version keeps its slot empty, so its render and report are of that.
+  if (fills.length > 0) {
+    const stored = await check(final.label, final.output, false);
+    final = stored;
   }
 
   return {
     final,
-    versions,
+    versions: loop.versions,
     calls,
     usage,
     timings: { claudeMs, renderMs, totalMs: Date.now() - t0 },
@@ -613,6 +695,8 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
     ...(provider ? { provider } : {}),
     ...(fallback ? { fallback } : {}),
     ...(reasked ? { reasked } : {}),
+    judgements: loop.judgements,
+    finalJudgement: loop.finalJudgement,
   };
 }
 
