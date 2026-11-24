@@ -1022,7 +1022,10 @@ describe("repurposing: story", () => {
         };
       },
     };
-    const handler = createContentGenerateHandler(makeDeps(api, runner, renderer));
+    const handler = createContentGenerateHandler({
+      ...makeDeps(api, runner, renderer),
+      designCraft: { directions: false, judge: false, references: false },
+    });
     const job = jobFor({
       title: "Hasat · Story",
       brief: "Hasat duyurusu",

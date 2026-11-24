@@ -154,10 +154,7 @@ export async function loadBrandReferences(input: {
     let items: Awaited<ReturnType<StudioApi["client"]["contents"]["list"]>>["items"];
     try {
       items = (
-        await api.client.contents.list(
-          { brandId: input.brandId, status, limit: 20 },
-          { signal },
-        )
+        await api.client.contents.list({ brandId: input.brandId, status, limit: 20 }, { signal })
       ).items;
     } catch (error) {
       signal.throwIfAborted();

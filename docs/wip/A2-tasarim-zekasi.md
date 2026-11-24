@@ -1,14 +1,14 @@
-# A2 — Ortak tasarım zekâsı (ARA KAYIT, yarım)
+# A2 — Ortak tasarım zekâsı (TAMAMLANDI)
 
-Durum (2026-11-24): kullanım sınırı yüzünden durduruldu. Dal `main` (f23b11e) üstünde başladı; `gemini`'ye rebase edilmeli.
+Durum (2026-11-24): `gemini` (A3 + A1) üstüne rebase edildi ve kalan tüm parçalar tamamlandı.
 
-Yapılanlar:
-- `apps/worker/src/generate/craft/` modülü (tasarım rehberi, yerleşim tipleri, yasaklı görünümler).
-- HTML hattı: tasarım yönü çağrısı + bağımsız görsel hakem döngüsü + foto-önce + tasarım eforu.
-- SVG ve Kod motorları tasarım zekâsına bağlandı; varyantlar farklı yön alıyor.
-- Tasarım kiti: `url()` ile marka/medya dosyaları ve zararsız data: dokuları, boş yuva üstü yazı kuralı, işaretli bindirme.
-- Bu ara kayıtta: `brand/handler.ts` — marka sisteminin 7 renk rolü / tek vurgu zorlamasını gevşetme (yarım).
-
-Kaldığı yer: marka işleyicisi düzenlemeleri.
-
-Kalanlar: marka sistemi (koyu/renkli zemin, ikinci vurgu, rozet/bant/imza isteğe bağlı); referans postlar (onaylı postlar + `agent/references/`); Gemini yedeğinin Pro olması; skill metinleri (ikon çizilemez cümlesi); belge; typecheck/test/lint.
+Tamamlananlar:
+- `apps/worker/src/generate/craft/` modülü (tasarım rehberi, 18 yerleşim arketipi, yasaklı görünümler, yön planlama, bağımsız görsel hakem, döngü).
+- HTML, SVG ve Kod motorları tasarım zekâsına bağlı; varyantlar farklı yön alıyor; foto-önce ve tasarım eforu bağlı.
+- Tasarım kiti: `url()` marka/medya dosyaları ve zararsız `data:` dokuları, boş yuva üstü yazı kuralı, işaretli bindirme (`data-allow-overlap`).
+- Gevşetilmiş marka sistemi (`brand/handler.ts`, `@studio/design-kit/brand`): koyu/renkli zemin (`ground-dark`, `ground-color`), ikincil vurgu (`accent-2` / `usage.accentSecondary`), rozet/bant/imza isteğe bağlı, 7 renk rolü zorlaması yok.
+- Referans postlar (`craft/references.ts` + `agent/references/README.md`): marka kiti örnekleri + onaylı/zamanlanmış/yayınlanmış Studio postları + arketip klasörleri.
+- Gemini yedeği Pro (`DESIGN_GEMINI_ALIAS = "gemini-pro"`): HTML, SVG, Kod, Wecra, şablon üretimi ve marka analizinde etkin.
+- Wecra craft bağlantısı (`craft/wecra.ts`): `AgentRuntime` açılışında `registerWecraCraft` ile `setWecraCraft` bir kez çağrılır.
+- Skill ve sohbet metinleri (`agent/skills/carousel/SKILL.md`, `apps/worker/src/chat/prompt.ts`): eski "ikon çizilemez" kısıtı kaldırıldı.
+- Belge (`docs/URETIM-RESIM.md`).

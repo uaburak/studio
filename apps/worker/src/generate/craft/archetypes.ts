@@ -95,8 +95,7 @@ export const ARCHETYPES = [
     when: "Playful or youthful brands, events, behind the scenes, several products or moments.",
     structure:
       "Layered cut-outs, photos, paper textures and type overlapping on purpose (marked with data-allow-overlap), slight rotations, one clear reading order.",
-    pitfalls:
-      "No hierarchy; overlap that hides words; everything rotated; clip-art and emoji.",
+    pitfalls: "No hierarchy; overlap that hides words; everything rotated; clip-art and emoji.",
   },
   {
     id: "list-steps",
@@ -122,8 +121,7 @@ export const ARCHETYPES = [
     when: "Announcements, events, heritage or premium brands, a photo that deserves a mount.",
     structure:
       "A thick brand-coloured frame around a photo or message; type set on the frame itself (top or bottom band), like a print or a stamp.",
-    pitfalls:
-      "A thin hairline border as decoration; a frame in a colour that is not the brand's.",
+    pitfalls: "A thin hairline border as decoration; a frame in a colour that is not the brand's.",
   },
   {
     id: "diagonal-dynamic",
@@ -158,8 +156,7 @@ export const ARCHETYPES = [
     when: "Real transformations, comparisons of two states that the brand can show truthfully.",
     structure:
       "Two states side by side or stacked, one clear divider, matching framing on both sides, two short labels; the after side gets the accent.",
-    pitfalls:
-      "Fake results; mismatched crops; labels that need explaining.",
+    pitfalls: "Fake results; mismatched crops; labels that need explaining.",
   },
   {
     id: "question-hook",

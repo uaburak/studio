@@ -141,6 +141,7 @@ export const BrandUsageSchema = z
     background: TokenName,
     text: TokenName,
     accent: TokenName,
+    accentSecondary: TokenName,
     muted: TokenName,
     slotFill: TokenName,
     slotInk: TokenName,
@@ -214,6 +215,7 @@ export interface ResolvedUsage {
   background: string;
   text: string;
   accent: string;
+  accentSecondary?: string;
   muted: string;
   slotFill: string;
   slotInk: string;
@@ -228,6 +230,11 @@ export function resolveUsage(t: BrandTokens): ResolvedUsage {
     for (const c of candidates) if (c && colors.includes(c)) return c;
     return colors[0] as string;
   };
+  const pickOptional = (explicit: string | undefined, ...candidates: (string | undefined)[]) => {
+    if (explicit && colors.includes(explicit)) return explicit;
+    for (const c of candidates) if (c && colors.includes(c)) return c;
+    return undefined;
+  };
   const fonts = Object.keys(t.font);
   const pickFont = (explicit: string | undefined, ...candidates: string[]) => {
     if (explicit && fonts.includes(explicit)) return explicit;
@@ -235,13 +242,29 @@ export function resolveUsage(t: BrandTokens): ResolvedUsage {
     return fonts[0] as string;
   };
   const u = t.usage ?? {};
-  const background = pick(u.background, "paper", "white", "background", "bg");
+  const background = pick(
+    u.background,
+    "paper",
+    "ground",
+    "ground-dark",
+    "ground-color",
+    "white",
+    "background",
+    "bg",
+  );
   const text = pick(u.text, "graphite", "ink", "text", "black");
   const accent = pick(u.accent, t.rule?.color, "accent", "primary", "green", "brand");
+  const accentSecondary = pickOptional(
+    u.accentSecondary,
+    "accent-2",
+    "accent-secondary",
+    "secondary",
+  );
   return {
     background,
     text,
     accent,
+    ...(accentSecondary && accentSecondary !== accent ? { accentSecondary } : {}),
     muted: pick(u.muted, "stone", "muted", "grey", "gray", text),
     slotFill: pick(u.slotFill, "mist", "surface", "light", background),
     slotInk: pick(u.slotInk, "green-deep", "accent-deep", accent),

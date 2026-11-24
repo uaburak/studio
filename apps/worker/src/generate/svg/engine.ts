@@ -742,8 +742,11 @@ async function designSvg(
         return craft.judge(
           v.label,
           v.slides.flatMap((s) => (s.jpeg ? [{ id: s.id, image: s.jpeg }] : [])),
-          brief.imageSlot === "ai_generate" || (brief.imageSlot === "user_upload" && !media.files.length)
-            ? ["A quiet slot rectangle is a photo filled later: judge the layout as if a busy photo were there."]
+          brief.imageSlot === "ai_generate" ||
+            (brief.imageSlot === "user_upload" && !media.files.length)
+            ? [
+                "A quiet slot rectangle is a photo filled later: judge the layout as if a busy photo were there.",
+              ]
             : [],
         );
       },
@@ -922,9 +925,7 @@ async function designSvg(
       ...(brand.fallbackReason ? { note: brand.fallbackReason } : {}),
     },
     calls,
-    ...(craft
-      ? { design: craft.trace({ judgement: finalJudgement, judged: judgements }) }
-      : {}),
+    ...(craft ? { design: craft.trace({ judgement: finalJudgement, judged: judgements }) } : {}),
     ...(reasked ? { reasked } : {}),
     provider,
     model,

@@ -28,8 +28,8 @@ import {
   type SlotImageRequest,
 } from "@studio/contract";
 import { parseSlide } from "@studio/design-kit/document";
-import { abortableSleep } from "../claude/gate.ts";
 import type { StudioApi } from "../api.ts";
+import { abortableSleep } from "../claude/gate.ts";
 import { type ProductPhotoRef, selectProductReferences } from "../image/references.ts";
 import type { Logger } from "../log.ts";
 import { extensionForMime, imageInfo } from "../media.ts";

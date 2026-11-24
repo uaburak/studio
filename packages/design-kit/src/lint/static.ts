@@ -129,7 +129,8 @@ function checkDeclaration(
   // payload (the sanitiser removes it before a design is stored or rendered).
   const refs = urlReferences(decl.tokens);
   const foreign = refs.urls.filter(
-    (u) => !isFragmentUrl(u.trim()) && !isVirtualAssetUrl(u.trim()) && !isSafeDataImageUrl(u.trim()),
+    (u) =>
+      !isFragmentUrl(u.trim()) && !isVirtualAssetUrl(u.trim()) && !isSafeDataImageUrl(u.trim()),
   );
   if (foreign.length || refs.bad || refs.dynamic)
     state.issues.push(

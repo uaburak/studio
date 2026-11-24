@@ -109,9 +109,9 @@ describe("generate_post: engine, variants and products", () => {
         variants: 2,
         variantIndex: 1,
         productIds: ["prod_boro", "prod_venta"],
-        title: "Bor eksikliği · Varyant 1/2",
+        title: "Bor eksikliği",
       },
-      { engine: "html", variants: 2, variantIndex: 2, title: "Bor eksikliği · Varyant 2/2" },
+      { engine: "html", variants: 2, variantIndex: 2, title: "Bor eksikliği" },
     ]);
     expect([...state.contents.values()].map((c) => c.title)).toEqual([
       "Bor eksikliği · Varyant 1/2",

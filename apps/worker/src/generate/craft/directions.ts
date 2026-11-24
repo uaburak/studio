@@ -100,7 +100,8 @@ export function directionsSchema(count: number): object {
             imageRole: { type: "string" },
             wireframe: {
               type: "string",
-              description: "ASCII wireframe of the cover / single slide, about 12 lines × 24 columns.",
+              description:
+                "ASCII wireframe of the cover / single slide, about 12 lines × 24 columns.",
             },
             avoids: { type: "array", items: { type: "string", enum: BANNED_IDS } },
             fit: { type: "string" },
@@ -110,7 +111,8 @@ export function directionsSchema(count: number): object {
       review: {
         type: "array",
         items: { type: "string" },
-        description: "What you changed after reviewing the directions against the brief and BANNED.",
+        description:
+          "What you changed after reviewing the directions against the brief and BANNED.",
       },
     },
   };

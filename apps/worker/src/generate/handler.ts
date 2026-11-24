@@ -35,6 +35,7 @@ import { failedBrief, runContentChecks, type SlideReport } from "../checks/pipel
 import { describeClaudeError, isClaudeError } from "../claude/errors.ts";
 import { limitParkMessage } from "../claude/limit-text.ts";
 import { designEffort } from "../claude/models.ts";
+import type { ClaudeContentBlock } from "../claude/runner.ts";
 import { addUsage } from "../claude/runner.ts";
 import { describeGeminiError, isGeminiError } from "../gemini/errors.ts";
 import {
@@ -46,7 +47,6 @@ import {
   hasGeminiApiKey,
   resolveStructuredRoute,
 } from "../gemini/json-call.ts";
-import type { ClaudeContentBlock } from "../claude/runner.ts";
 import { extensionForMime, imageInfo, prepareModelImage } from "../media.ts";
 import { asData } from "../prompt-data.ts";
 import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
@@ -523,7 +523,9 @@ async function runContentGenerate(
         instructions: brief.instructions,
         pictures: [
           ...brief.media.map((m) =>
-            m.product ? `Ürün fotoğrafı: ${m.product.label}` : `@${m.alias} (kullanıcının fotoğrafı)`,
+            m.product
+              ? `Ürün fotoğrafı: ${m.product.label}`
+              : `@${m.alias} (kullanıcının fotoğrafı)`,
           ),
           ...(photo ? ["AI görsel (hazır, onay bekliyor; yuvayı dolduracak)"] : []),
         ],
@@ -719,7 +721,9 @@ async function runContentGenerate(
         : `Denetimde ${final.errors} hata kaldı; düzenleyicide düzeltilmeli.`,
       emptySlots ? `${emptySlots} boş görsel yuvası.` : "",
       craft ? craftNote(craft.direction, result.finalJudgement ?? null) : "",
-      photo ? "AI görsel tasarımdan önce üretildi; yerleşim ona göre yapıldı (yuva onayla dolar)." : "",
+      photo
+        ? "AI görsel tasarımdan önce üretildi; yerleşim ona göre yapıldı (yuva onayla dolar)."
+        : "",
       skillsUsed.length > 0 ? `Skill'ler: ${skillsUsed.join(", ")}.` : "",
       missingFonts.length > 0
         ? `Bu Mac'te yüklü olmayan font: ${missingFonts.join(", ")} (yedek kullanıldı).`
@@ -1178,7 +1182,7 @@ async function runTemplateJob(
           requestedModel: choice.requestedModel,
           requestedEffort: choice.requestedEffort,
           defaultEffort: settings.effortDesign,
-          defaultGeminiAlias: "gemini-flash",
+          defaultGeminiAlias: DESIGN_GEMINI_ALIAS,
           settings,
           claudeHealth: health,
           limitChoice: deps.aiPolicy?.limitChoice(),

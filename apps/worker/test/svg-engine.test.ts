@@ -555,7 +555,13 @@ describe("the SVG engine (content.generate, engine: svg)", () => {
       return result(answers[calls.length - 1]);
     };
     const seen: RenderAndInspectRequest[] = [];
-    const handler = createContentGenerateHandler(deps(api, runner, fakeSvgRenderer(seen)));
+    const handler = createContentGenerateHandler(
+      deps(api, runner, fakeSvgRenderer(seen), {
+        STUDIO_DESIGN_DIRECTIONS: "0",
+        STUDIO_DESIGN_JUDGE: "0",
+        STUDIO_DESIGN_REFERENCES: "0",
+      }),
+    );
     const { job: j, ctx } = job({ engine: "svg" });
     const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
 
@@ -609,7 +615,12 @@ describe("the SVG engine (content.generate, engine: svg)", () => {
       return result(design(svgOf(HEADLINE(`TAŞAN ${calls.length}`))));
     };
     const handler = createContentGenerateHandler(
-      deps(api, runner, fakeSvgRenderer(), { STUDIO_DESIGN_FIX_PASSES: "2" }),
+      deps(api, runner, fakeSvgRenderer(), {
+        STUDIO_DESIGN_FIX_PASSES: "2",
+        STUDIO_DESIGN_DIRECTIONS: "0",
+        STUDIO_DESIGN_JUDGE: "0",
+        STUDIO_DESIGN_REFERENCES: "0",
+      }),
     );
     const { job: j, ctx } = job({ engine: "svg" });
     const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;

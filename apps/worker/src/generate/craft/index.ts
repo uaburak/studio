@@ -55,3 +55,4 @@ export {
   prepareCraft,
 } from "./session.ts";
 export type { BrandCard, CraftBrief, CraftCaller, CraftCallRequest } from "./types.ts";
+export { createWecraCraftSeam, registerWecraCraft, type WecraCraftDeps } from "./wecra.ts";

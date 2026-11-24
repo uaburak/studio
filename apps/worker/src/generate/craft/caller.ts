@@ -25,7 +25,9 @@ export function structuredCraftCaller(input: {
   onFallback?: (fallback: StructuredFallback) => void | Promise<void>;
 }): CraftCaller {
   return async (req) => {
-    const route: StructuredRoute = req.effort ? { ...input.route, effort: req.effort } : input.route;
+    const route: StructuredRoute = req.effort
+      ? { ...input.route, effort: req.effort }
+      : input.route;
     const res = await callStructuredAi({
       label: req.label,
       system: req.system,

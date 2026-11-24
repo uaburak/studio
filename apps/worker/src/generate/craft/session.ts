@@ -111,7 +111,10 @@ export interface CraftSession {
   calls(): number;
   usage(): ClaudeUsage | undefined;
   /** The trace for the job result. */
-  trace(final: { judgement: Judgement | null; judged: (Judgement | null)[] }): Record<string, unknown>;
+  trace(final: {
+    judgement: Judgement | null;
+    judged: (Judgement | null)[];
+  }): Record<string, unknown>;
 }
 
 export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSession> {
@@ -215,13 +218,18 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
           ? {
               directions: {
                 subject: directions.subject,
-                options: directions.directions.map((d) => ({ ...directionSummary(d), idea: d.idea })),
+                options: directions.directions.map((d) => ({
+                  ...directionSummary(d),
+                  idea: d.idea,
+                })),
                 review: directions.review,
                 shared: reusedDirections,
               },
             }
           : {}),
-        ...(direction ? { direction: { ...directionSummary(direction), wireframe: direction.wireframe } } : {}),
+        ...(direction
+          ? { direction: { ...directionSummary(direction), wireframe: direction.wireframe } }
+          : {}),
         references: references.map((r) => ({ kind: r.kind, source: r.source })),
         judge: judgementSummary(final.judgement),
         judged: final.judged.map((j) => judgementSummary(j)),
@@ -232,10 +240,7 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
 }
 
 /** A short Turkish line for the version note ("Yön: … · Yargıç: 0 P0, 2 P1"). */
-export function craftNote(
-  direction: DesignDirection | null,
-  judgement: Judgement | null,
-): string {
+export function craftNote(direction: DesignDirection | null, judgement: Judgement | null): string {
   const parts: string[] = [];
   if (direction) parts.push(`Tasarım yönü: ${direction.name} (${direction.archetype}).`);
   if (judgement) {

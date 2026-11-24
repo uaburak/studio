@@ -177,6 +177,8 @@ function makeDeps(
     renderer: () => renderer,
     // The checks' model pass has its own tests (checks.test.ts).
     checkModelCaller: null,
+    // The craft directions/judge/references have their own tests.
+    designCraft: { directions: false, judge: false, references: false },
   };
 }
 
@@ -991,8 +993,8 @@ describe("Faz 4: malformed answers, Turkish errors, Claude's limit (U5, U12, S7)
     expect(claudeCalls).toBe(1);
     expect(out).toMatchObject({ provider: "gemini", fallback: { reason: "claude_limit" } });
     expect(state.versionCreates[0]?.note).toContain(
-      "Claude sınırı doldu, Gemini Flash ile üretildi.",
+      "Claude sınırı doldu, Gemini Pro ile üretildi.",
     );
-    expect(progress.some((m) => m.includes("Gemini Flash ile sürüyor"))).toBe(true);
+    expect(progress.some((m) => m.includes("Gemini Pro ile sürüyor"))).toBe(true);
   });
 });

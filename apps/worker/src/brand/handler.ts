@@ -29,7 +29,11 @@ import { describeClaudeError, isClaudeError } from "../claude/errors.ts";
 import { limitParkMessage } from "../claude/limit-text.ts";
 import type { ClaudeContentBlock } from "../claude/runner.ts";
 import { describeGeminiError, isGeminiError } from "../gemini/errors.ts";
-import { callStructuredAi, resolveStructuredRoute } from "../gemini/json-call.ts";
+import {
+  callStructuredAi,
+  DESIGN_GEMINI_ALIAS,
+  resolveStructuredRoute,
+} from "../gemini/json-call.ts";
 import { fileAssetMap, NEUTRAL_TOKENS } from "../generate/brand.ts";
 import { extensionForMime, imageBlock, prepareModelImage } from "../media.ts";
 import { asData } from "../prompt-data.ts";
@@ -325,11 +329,29 @@ export function buildValidatedBrandTokens(input: {
     if (!key || !hex) continue;
     colorMap[key] = color.use ? { value: hex, use: color.use } : { value: hex };
   }
-  for (const core of ["paper", "ink", "accent"] as const) {
-    if (colorMap[core]) continue;
-    const v = NEUTRAL_TOKENS.color[core];
-    colorMap[core] = { value: v.value, use: v.use };
+  const groundKey = (
+    ["paper", "ground", "ground-dark", "ground-color", "background"] as const
+  ).find((k) => Boolean(colorMap[k]));
+  if (!groundKey) {
+    const v = NEUTRAL_TOKENS.color.paper;
+    colorMap.paper = { value: v.value, use: v.use };
   }
+  const textKey = (["ink", "graphite", "text"] as const).find((k) => Boolean(colorMap[k]));
+  if (!textKey) {
+    const v = NEUTRAL_TOKENS.color.ink;
+    colorMap.ink = { value: v.value, use: v.use };
+  }
+  const accentKey = (["accent", "primary"] as const).find((k) => Boolean(colorMap[k]));
+  if (!accentKey) {
+    const v = NEUTRAL_TOKENS.color.accent;
+    colorMap.accent = { value: v.value, use: v.use };
+  }
+  const resolvedGround = groundKey ?? "paper";
+  const resolvedText = textKey ?? "ink";
+  const resolvedAccent = accentKey ?? "accent";
+  const accentSecondary = (["accent-2", "accent-secondary", "secondary"] as const).find((k) =>
+    Boolean(colorMap[k]),
+  );
 
   const displayFamily = displayFamilyFromKit
     ? sanitizeFontFamily(displayFamilyFromKit, "Brand Display")
@@ -409,16 +431,17 @@ export function buildValidatedBrandTokens(input: {
         : {}),
     },
     radius,
-    rule: { width: 56, thickness: 6, color: "accent" },
+    rule: { width: 56, thickness: 6, color: resolvedAccent },
     logos,
     assets: brandImageAssets,
     usage: {
-      background: "paper",
-      text: colorMap.graphite && !colorMap.ink ? "graphite" : "ink",
-      accent: "accent",
-      muted: colorMap.stone ? "stone" : colorMap.graphite ? "graphite" : "ink",
-      slotFill: colorMap.mist ? "mist" : "paper",
-      slotInk: colorMap["accent-deep"] ? "accent-deep" : "accent",
+      background: resolvedGround,
+      text: resolvedText,
+      accent: resolvedAccent,
+      ...(accentSecondary ? { accentSecondary } : {}),
+      muted: colorMap.stone ? "stone" : colorMap.graphite ? "graphite" : resolvedText,
+      slotFill: colorMap.mist ? "mist" : resolvedGround,
+      slotInk: colorMap["accent-deep"] ? "accent-deep" : resolvedAccent,
       textFont: "text",
       displayFont: "display",
     },
@@ -757,7 +780,7 @@ export function createBrandAnalyzeHandler(deps: AgentDeps) {
           requestedModel: payload.model,
           requestedEffort: payload.effort,
           defaultEffort: deps.settings.effortDesign,
-          defaultGeminiAlias: "gemini-flash",
+          defaultGeminiAlias: DESIGN_GEMINI_ALIAS,
           settings: deps.settings,
           claudeHealth: deps.health(),
           limitChoice: deps.aiPolicy?.limitChoice(),

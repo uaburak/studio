@@ -419,7 +419,10 @@ describe("inert data: textures in design CSS (design intelligence)", () => {
 
   it.each([
     [noise, true],
-    [`data:image/svg+xml;base64,${btoa("<svg xmlns='http://www.w3.org/2000/svg'><circle r='4'/></svg>")}`, true],
+    [
+      `data:image/svg+xml;base64,${btoa("<svg xmlns='http://www.w3.org/2000/svg'><circle r='4'/></svg>")}`,
+      true,
+    ],
     ["data:image/png;base64,iVBORw0KGgo=", true],
     ["data:image/png,not-base64", false],
     [svg("<script>alert(1)</script>"), false],
@@ -445,9 +448,9 @@ describe("inert data: textures in design CSS (design intelligence)", () => {
     expect(bad.findings.map((f) => f.kind)).toEqual(["css-url"]);
     expect(bad.css).not.toContain("evil");
     // An <img> source stays on the asset origins: data: there is removed as before.
-    expect(sanitizeSlideHtml(wrap(`<img data-layer="i" data-type="image" src="${noise}" alt="">`)).html).not.toContain(
-      "data:",
-    );
+    expect(
+      sanitizeSlideHtml(wrap(`<img data-layer="i" data-type="image" src="${noise}" alt="">`)).html,
+    ).not.toContain("data:");
   });
 
   it("the policy allows data: images (textures) but no other new source", () => {
@@ -456,4 +459,3 @@ describe("inert data: textures in design CSS (design intelligence)", () => {
     expect(STRICT_CSP).not.toMatch(/(script|connect|font)-src[^;]*data:/);
   });
 });
-

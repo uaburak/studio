@@ -29,9 +29,7 @@ export function brandCardText(card: BrandCard): string {
   return [
     `Brand: ${asData(card.name)} (profile: ${card.mode})`,
     "Colour tokens (only these exist; tints of them are fine):",
-    ...card.colors.map(
-      (c) => `- ${asData(c.token)} ${c.hex}${c.use ? ` — ${asData(c.use)}` : ""}`,
-    ),
+    ...card.colors.map((c) => `- ${asData(c.token)} ${c.hex}${c.use ? ` — ${asData(c.use)}` : ""}`),
     `Fonts: ${card.fonts.map((f) => `${asData(f.role)} = ${asData(f.family)}`).join("; ") || "(none)"}`,
     `Logos: ${card.logos.length ? card.logos.map(asData).join(", ") : "none (no logo may appear)"}`,
     `DESIGN.md (start):\n${asData(card.designRules || "(none)")}`,

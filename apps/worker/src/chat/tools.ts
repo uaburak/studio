@@ -2655,7 +2655,9 @@ export class StudioToolExecutor {
         ...(input.instructions ? { instructions: input.instructions } : {}),
         ...this.generationPayloadExtras(),
         ...(engine ? { engine } : {}),
-        ...(input.variants > 1 ? { variants: input.variants, variantIndex: index, variantGroup } : {}),
+        ...(input.variants > 1
+          ? { variants: input.variants, variantIndex: index, variantGroup }
+          : {}),
         ...(productIds.length ? { productIds } : {}),
         ...(slot?.request ? { slotImage: slot.request } : {}),
       };

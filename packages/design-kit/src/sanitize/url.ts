@@ -33,7 +33,8 @@ export function isVirtualAssetUrl(
 /** Most bytes of one `data:` image in design CSS (a texture, not a photo). */
 export const MAX_DATA_IMAGE_URL_LENGTH = 64 * 1024;
 
-const DATA_IMAGE = /^data:image\/(png|jpeg|webp|gif|avif|svg\+xml)((?:;[a-z0-9-]+=[a-z0-9.-]+)*)(;base64)?,([\s\S]*)$/i;
+const DATA_IMAGE =
+  /^data:image\/(png|jpeg|webp|gif|avif|svg\+xml)((?:;[a-z0-9-]+=[a-z0-9.-]+)*)(;base64)?,([\s\S]*)$/i;
 /** Namespace names an SVG declares; they are identifiers, never fetched. */
 const SVG_NAMESPACES = /https?:\/\/www\.w3\.org\/(?:2000\/svg|1999\/xlink|XML\/1998\/namespace)/gi;
 

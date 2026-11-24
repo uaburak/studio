@@ -306,3 +306,28 @@ Reels ve hikâye sonra ayrı ele alınacak.
   sürümde/üründe/şablonda/marka kitinde kullanılan, başka bekleyen istekte aday olan, onaylanmış bir
   istekte seçilen, ya da bekleyen/reddedilmiş bir isteğin (kendisininki dahil) saklı `request`
   yükünde geçen görseller — "Yeniden üret" referanslarla çalışmaya devam eder.
+
+## Ortak tasarım zekâsı (A2)
+
+- **Craft modülü (`apps/worker/src/generate/craft/`)**: HTML, SVG, Kod ve Wecra motorlarının ortak
+  tasarım rehberi (`guide.ts`), 18 adlandırılmış yerleşim arketipi (`archetypes.ts`), yasaklı varsayılan
+  görünümler (`banned.ts`), piksel öncesi tasarım yönü planlayıcısı (`directions.ts`; varyantlar ortak
+  çağrıyla farklı yönler alır), bağımsız görsel hakem (`judge.ts`; tam boy + 360 px akış genişliği,
+  P0/P1/P2 notları) ve render → hakem → düzeltme döngüsü (`loop.ts`).
+- **Wecra bağlantısı (`craft/wecra.ts`)**: `AgentRuntime` açılışında `registerWecraCraft` bir kez
+  `setWecraCraft` (`generate/wecra/craft-seam.ts`) çağırır; Wecra tasarım ajanına `craftGuidance("canvas")`
+  rehberini ve `finish_design` kapısında bağımsız görsel hakemi bağlar.
+- **Referans postlar (`craft/references.ts`)**: Marka kitindeki örnek postlar + Studio'da
+  yayınlanmış/zamanlanmış/onaylanmış postlar otomatik yüklenir; arketipe göre küratörlü referanslar
+  `<stateDir>/references/<arketip>/`, `STUDIO_REFERENCES_DIR` ve `agent/references/<arketip>/`
+  klasörlerinden okunur (internetten indirme yapılmaz; bkz. `agent/references/README.md`).
+- **Gevşetilmiş marka sistemi**: `brand/handler.ts` ve `@studio/design-kit/brand` artık markayı açık
+  zeminli 7 sabit renk rolüne ve tek vurguya zorlamaz; koyu/renkli zemin (`ground-dark`, `ground-color`),
+  ikincil vurgu (`accent-2` / `usage.accentSecondary`) desteklenir; rozet/bant/imza satırı isteğe bağlı
+  araçlardır.
+- **Gemini yedeği Pro**: Tasarım ve marka analizi çağrıları (`generate/handler.ts`, `svg/engine.ts`,
+  `code/engine.ts`, `wecra/engine.ts`, `brand/handler.ts`) Claude sınırı/yokluğunda `DESIGN_GEMINI_ALIAS`
+  (`gemini-pro`) kullanır.
+- **Skill ve sohbet metinleri**: `agent/skills/carousel/SKILL.md` ve `apps/worker/src/chat/prompt.ts`
+  tasarım motorlarının tipografik/grafik postlarda basit geometrik ikon, diyagram ve desen çizebildiğini
+  yansıtacak biçimde güncellendi.

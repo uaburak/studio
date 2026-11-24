@@ -16,13 +16,13 @@ import {
   lintCarousel,
   lintForPrompt,
 } from "@studio/design-kit/lint";
+import { applyPatch } from "@studio/design-kit/patch";
 import { getPreset, type PlatformPreset, validateExport } from "@studio/design-kit/presets";
 import type {
   AssetResolver,
   RenderAndLintRequest,
   RenderAndLintResult,
 } from "@studio/design-kit/render";
-import { applyPatch } from "@studio/design-kit/patch";
 import { combineResolvers, createMemoryResolver } from "@studio/design-kit/render";
 import { SanitizeError, sanitizeSlideHtml } from "@studio/design-kit/sanitize";
 import { ClaudeError } from "../claude/errors.ts";

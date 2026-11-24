@@ -815,9 +815,7 @@ async function designCode(
       ...(brand.fallbackReason ? { note: brand.fallbackReason } : {}),
     },
     calls,
-    ...(craft
-      ? { design: craft.trace({ judgement: finalJudgement, judged: judgements }) }
-      : {}),
+    ...(craft ? { design: craft.trace({ judgement: finalJudgement, judged: judgements }) } : {}),
     ...(reasked ? { reasked } : {}),
     provider,
     model,
