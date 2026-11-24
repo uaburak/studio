@@ -26,4 +26,4 @@ export {
   sanitizeFindings,
   sanitizeSlideHtml,
 } from "./sanitize.ts";
-export { isFragmentUrl, isVirtualAssetUrl } from "./url.ts";
+export { isFragmentUrl, isSafeDataImageUrl, isVirtualAssetUrl } from "./url.ts";

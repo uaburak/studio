@@ -292,7 +292,7 @@ export function describeBrandCss(manifest: BrandCssManifest): string {
     `brand.css defines these CSS variables: ${manifest.variables.join(" ")}`,
     `Type-style classes: ${manifest.typeClasses.join(" ")}`,
     "Base: box-sizing border-box, zero margins, img { display:block }, [data-artboard] overflow:hidden, [data-hidden] is not painted, empty slots get the shared placeholder look.",
-    "Brand components (use them instead of rebuilding the same element):",
+    "Brand components (optional tools: when the post needs one of these elements, use the component instead of rebuilding it; never add one just because it exists):",
     ...manifest.components.map(
       (c) => `- ${c.name}: ${c.description}\n  Example:\n${c.example.replace(/^/gm, "    ")}`,
     ),

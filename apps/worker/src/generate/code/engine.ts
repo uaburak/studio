@@ -6,7 +6,9 @@
  *     → design model: ONE Python program for every slide + caption + hashtags
  *     → static pre-check → sandbox run (sandbox.ts: Pillow/skia/numpy/OpenCV, studio_brand.py)
  *     → output checks + lint from what studio_brand recorded (lint.ts)
- *     → critique → rewrite with the renders, the report and any traceback (1 + designFixPasses)
+ *     (design direction + references first, generate/craft) → independent judge
+ *     → critique → rewrite with the renders, the report, the judge's notes and any traceback
+ *     → fix while errors or P0 notes remain (1 + designFixPasses passes, at most 3)
  *     → upload JPEGs → `generated` version whose slides show the renders and carry the program
  *     → caption, generation checks, the consented "AI görsel" slot's picture job.
  *
@@ -36,10 +38,13 @@ import {
 } from "../../brand/skills.ts";
 import { ClaudeError, describeClaudeError, isClaudeError } from "../../claude/errors.ts";
 import { limitParkMessage } from "../../claude/limit-text.ts";
+import { designEffort } from "../../claude/models.ts";
 import type { ClaudeContentBlock } from "../../claude/runner.ts";
 import { describeGeminiError, isGeminiError } from "../../gemini/errors.ts";
 import {
   callStructuredAi,
+  DESIGN_GEMINI_ALIAS,
+  designRouteLine,
   fallbackNote,
   geminiAliasLabel,
   hasGeminiApiKey,
@@ -49,6 +54,16 @@ import {
 import { prepareModelImage } from "../../media.ts";
 import { type JobContext, RetryableError } from "../../registry.ts";
 import { loadBrandContext } from "../brand.ts";
+import { structuredCraftCaller } from "../craft/caller.ts";
+import type { Judgement } from "../craft/judge.ts";
+import { runCraftLoop } from "../craft/loop.ts";
+import {
+  type CraftSession,
+  cleanVariantTitle,
+  craftNote,
+  craftSwitches,
+  prepareCraft,
+} from "../craft/session.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { isMalformedDesignOutput, presetFor, reaskNote, slideBounds } from "../pipeline.ts";
 import { queueSlotImageJobs } from "../slot-images.ts";
@@ -277,7 +292,7 @@ async function designCode(
     ? revisionBounds(contentType, revision.slides.length)
     : slideBounds(contentType, textForSize);
   const brief: CodeBrief = {
-    title,
+    title: cleanVariantTitle(title),
     brief: briefText,
     contentType: contentType as CodeBrief["contentType"],
     platforms,
@@ -308,18 +323,96 @@ async function designCode(
   const route = resolveStructuredRoute({
     requestedModel: helpers.requestedModel,
     requestedEffort: helpers.requestedEffort,
-    defaultEffort: settings.effortDesign,
-    defaultGeminiAlias: "gemini-flash",
+    defaultEffort: designEffort(settings.effortDesign),
+    defaultGeminiAlias: DESIGN_GEMINI_ALIAS,
     settings,
     claudeHealth: health,
     limitChoice: deps.aiPolicy?.limitChoice(),
   });
+  ctx.log(designRouteLine(route));
+  logger.info(`[job ${ctx.jobId}] code ${designRouteLine(route)}`);
   const fallbackAlias = route.provider === "claude" ? route.fallbackAlias : route.alias;
   const hooks = {
     onPark: (info: Parameters<typeof limitParkMessage>[0]) =>
       ctx.progress(0.2, limitParkMessage(info)),
     onResume: () => ctx.progress(0.2, "Claude'a yeniden bağlanılıyor"),
   };
+  const onFallback = (f: StructuredFallback) => {
+    logger.warn(
+      `[job ${ctx.jobId}] Claude ${f.reason === "claude_limit" ? "limit" : "unavailable"}: code design continues on ${geminiAliasLabel(fallbackAlias)}`,
+    );
+    ctx.log(`design falls back to ${geminiAliasLabel(fallbackAlias)} (${f.reason})`);
+    ctx.progress(
+      0.22,
+      f.reason === "claude_limit"
+        ? `Claude sınırı doldu; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`
+        : `Claude kullanılamıyor; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`,
+    );
+  };
+
+  // The design intelligence (generate/craft): references, directions, the judge. Not for a
+  // revision (it keeps its program's design).
+  let craft: CraftSession | null = null;
+  if (!revision) {
+    ctx.progress(0.12, "Tasarım yönleri belirleniyor");
+    craft = await prepareCraft({
+      switches: craftSwitches(deps.designCraft, settings.parentEnv),
+      caller: structuredCraftCaller({
+        route,
+        gate: deps.gate,
+        settings,
+        timeoutMs: settings.claudeTimeoutMs,
+        signal,
+        hooks,
+        ...(deps.geminiFetch ? { geminiFetch: deps.geminiFetch } : {}),
+        onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "generate", jobId: ctx.jobId }),
+        onFallback,
+      }),
+      designEffort: route.effort,
+      api,
+      stateDir: deps.stateDir,
+      env: settings.parentEnv,
+      imageMaxEdge: settings.imageMaxEdge,
+      imageMaxBytes: settings.imageMaxBytes,
+      jobId: ctx.jobId,
+      brandId,
+      contentId,
+      label: `code-${contentId.slice(-8)}`,
+      brief: {
+        title: brief.title,
+        brief: brief.brief,
+        contentType: brief.contentType,
+        slides: brief.slides,
+        platforms,
+        size,
+        imageSlot: brief.imageSlot,
+        imageBrief: brief.imageBrief,
+        instructions: brief.instructions,
+        pictures: brief.pictures
+          .filter((p) => p.kind !== "logo")
+          .map((p) => `${p.kind}: ${p.label}`),
+        language,
+        pillar: brief.pillar,
+        date: brief.date,
+      },
+      brand,
+      revision: false,
+      variants: payload.variants,
+      variantIndex: payload.variantIndex,
+      variantGroup: ctx.job.payload.variantGroup,
+      groupParts: [
+        payload.conversationId,
+        brief.title,
+        brief.brief,
+        payload.instructions,
+        contentType,
+        "code",
+      ],
+      signal,
+      log: (line) => logger.info(`[job ${ctx.jobId}] ${line}`),
+    });
+    brief.direction = craft.direction;
+  }
   let calls = 0;
   let reasked = 0;
   let fallback: StructuredFallback | undefined;
@@ -342,13 +435,7 @@ async function designCode(
       webAccess: true,
       ...(deps.geminiFetch ? { geminiFetch: deps.geminiFetch } : {}),
       onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "generate", jobId: ctx.jobId }),
-      onFallback: (f) =>
-        ctx.progress(
-          0.22,
-          f.reason === "claude_limit"
-            ? `Claude sınırı doldu; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`
-            : `Claude kullanılamıyor; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`,
-        ),
+      onFallback,
     });
     fallback ??= res.fallback;
     provider = res.provider;
@@ -398,6 +485,7 @@ async function designCode(
     lang: language,
   };
   const jobDir = await createJobDir(runsRoot, ctx.jobId);
+  let rewrites = 0;
   let waited = false;
   const rc: RunContext = {
     deps,
@@ -463,8 +551,10 @@ async function designCode(
     return { blocks, names };
   };
   const passes = Math.min(MAX_PASSES, 1 + settings.designFixPasses);
-  const versions: CheckedCodeVersion[] = [];
+  let versions: CheckedCodeVersion[] = [];
   let final: CheckedCodeVersion;
+  let finalJudgement: Judgement | null = null;
+  let judgements: (Judgement | null)[] = [];
 
   try {
     if (revision && baseSource) {
@@ -513,7 +603,9 @@ async function designCode(
       versions.push(final);
       for (let pass = 1; pass < passes && hardFailures(final) > 0; pass++) {
         ctx.progress(0.7, "Program hataları düzeltiliyor");
-        final = await revisePass(final, pass, passes - 1);
+        const revised = await rewrite(final, pass, passes - 1, null);
+        versions.push(revised);
+        if (better(revised, final)) final = revised;
       }
     } else {
       ctx.progress(0.15, "Tasarım programı yazılıyor");
@@ -527,30 +619,62 @@ async function designCode(
         pictureBlocks.push({ type: "text", text: `${p.label}:` });
         pictureBlocks.push({ type: "image", mediaType: img.mediaType, data: img.data });
       }
-      final = await runAndCheck(
+      const first = await runAndCheck(
         rc,
         "v1",
-        await ask("generate", codeGeneratePrompt(brief), pictureBlocks),
+        await ask("generate", codeGeneratePrompt(brief), [
+          ...pictureBlocks,
+          ...(craft?.referenceBlocks ?? []),
+        ]),
       );
-      versions.push(final);
-      // Critique → rewrite: once always, then while errors remain (1 + designFixPasses). A
-      // traceback goes back to the model too (it counts as a pass).
-      for (let pass = 1; pass <= passes; pass++) {
-        if (pass > 1 && final.errors === 0) break;
-        ctx.progress(0.3 + (pass / passes) * 0.5, `Eleştiri ve düzeltme (${pass}/${passes})`);
-        final = await revisePass(final, pass, passes);
-      }
+      // The independent judge, then critique → rewrite with its notes, then fix passes while
+      // errors or P0 notes remain (1 + designFixPasses). A traceback goes back to the model too
+      // (it counts as a pass).
+      const loop = await runCraftLoop<CheckedCodeVersion>({
+        first,
+        stats: (v) => ({ hardFailures: hardFailures(v), errors: v.errors }),
+        judge: async (v) => {
+          if (!craft?.judgeEnabled || !usable(v)) return null;
+          ctx.progress(0.3, "Tasarım bağımsız gözle değerlendiriliyor");
+          return craft.judge(
+            v.label,
+            v.slides.flatMap((s) => (s.jpeg ? [{ id: s.id, image: s.jpeg }] : [])),
+            brief.imageSlot === "ai_generate" ||
+              (brief.imageSlot === "user_upload" && !media.files.length)
+              ? [
+                  "A quiet slot placeholder is a photo filled later: judge the layout as if a busy photo were there.",
+                ]
+              : [],
+          );
+        },
+        revise: async (base, judgement, pass) => {
+          ctx.progress(0.3 + (pass / passes) * 0.5, `Eleştiri ve düzeltme (${pass}/${passes})`);
+          return rewrite(base, pass, passes, judgement);
+        },
+        passes,
+      });
+      versions = loop.versions;
+      judgements = loop.judgements;
+      final = loop.final;
+      finalJudgement = loop.finalJudgement;
     }
   } finally {
     // The run folder goes; the stored version keeps the program.
     await rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
-  async function revisePass(current: CheckedCodeVersion, pass: number, of: number) {
+  /** One rewrite of the program from `current` (renders, report, traceback, judge's notes). */
+  async function rewrite(
+    current: CheckedCodeVersion,
+    pass: number,
+    of: number,
+    judgement: Judgement | null,
+  ): Promise<CheckedCodeVersion> {
     const r = await renders(current);
-    const revised = await runAndCheck(
+    rewrites += 1;
+    return runAndCheck(
       rc,
-      `v${versions.length + 1}`,
+      `v${rewrites + 1}`,
       await ask(
         `revise${pass}`,
         codeRevisePrompt({
@@ -562,12 +686,11 @@ async function designCode(
           runError: current.runError,
           extraIssues: extraIssues(current),
           program: current.output.program,
+          judge: judgement,
         }),
         r.blocks,
       ),
     );
-    versions.push(revised);
-    return better(revised, current) ? revised : current;
   }
 
   if (!usable(final)) {
@@ -602,8 +725,9 @@ async function designCode(
       final.errors === 0
         ? `Denetim temiz (${final.warningCount} uyarı).`
         : `Denetimde ${final.errors} hata kaldı; sohbetten düzeltilebilir.`,
+      craft ? craftNote(craft.direction, finalJudgement) : "",
       skillsUsed.length > 0 ? `Skill'ler: ${skillsUsed.join(", ")}.` : "",
-      `${calls} model çağrısı.`,
+      `${calls + (craft?.calls() ?? 0)} model çağrısı.`,
     ]
       .filter(Boolean)
       .join(" "),
@@ -691,6 +815,7 @@ async function designCode(
       ...(brand.fallbackReason ? { note: brand.fallbackReason } : {}),
     },
     calls,
+    ...(craft ? { design: craft.trace({ judgement: finalJudgement, judged: judgements }) } : {}),
     ...(reasked ? { reasked } : {}),
     provider,
     model,

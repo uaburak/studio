@@ -43,6 +43,7 @@ import type { ClaudeContentBlock } from "../../claude/runner.ts";
 import { describeGeminiError, isGeminiError } from "../../gemini/errors.ts";
 import {
   callStructuredAi,
+  DESIGN_GEMINI_ALIAS,
   fallbackNote,
   geminiAliasLabel,
   hasGeminiApiKey,
@@ -263,7 +264,7 @@ async function designOnCanvas(
     requestedModel: helpers.requestedModel,
     requestedEffort: helpers.requestedEffort,
     defaultEffort: settings.effortDesign,
-    defaultGeminiAlias: "gemini-flash",
+    defaultGeminiAlias: DESIGN_GEMINI_ALIAS,
     settings,
     claudeHealth: health,
     limitChoice: deps.aiPolicy?.limitChoice(),

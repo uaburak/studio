@@ -78,7 +78,7 @@ export const LINT_RULES = {
   "css-url": r(
     "error",
     "static",
-    "No url() in design CSS: images are <img> layers, fonts come from brand.css.",
+    "url() in design CSS only for /brand/ or /media/ files, #ids or inert data: textures.",
   ),
   "css-import": r("error", "static", "No @import."),
   "css-font-face": r("error", "static", "No @font-face outside brand.css."),
@@ -153,7 +153,13 @@ export const LINT_RULES = {
   "text-element-overlap": r(
     "error",
     "layout",
-    "No shape, picture or slot cuts into text (a backdrop holding the whole text is fine).",
+    "No shape, picture or slot cuts into text by accident (a backdrop holding the whole text, or an overlap marked data-allow-overlap, is fine).",
+    "0.1",
+  ),
+  "text-over-empty-slot": r(
+    "warning",
+    "layout",
+    "Text over an empty photo slot sits on a scrim (its contrast on the coming photo is unknown).",
     "0.1",
   ),
   "diacritic-collision": r(

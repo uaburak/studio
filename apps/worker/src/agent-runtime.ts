@@ -46,6 +46,7 @@ import { createCommentsSuggestHandler } from "./engagement/suggest.ts";
 import { createCommentsSyncHandler, createInsightsSyncHandler } from "./engagement/sync.ts";
 import { checkGeminiHealth } from "./gemini/health.ts";
 import { geminiKeySource, getGeminiApiKey } from "./gemini/json-call.ts";
+import { registerWecraCraft } from "./generate/craft/wecra.ts";
 import { type ContentGenerateDeps, createContentGenerateHandler } from "./generate/handler.ts";
 import { createImageGenerateHandler } from "./image/handler.ts";
 import type { Logger } from "./log.ts";
@@ -385,6 +386,7 @@ export class AgentRuntime {
       },
     };
 
+    registerWecraCraft(this.deps);
     this.schedulePoller = new SchedulePoller(this.deps);
   }
 

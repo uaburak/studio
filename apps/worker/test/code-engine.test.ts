@@ -896,7 +896,10 @@ describe("the code engine (content.generate, engine: code)", () => {
       return result(answers[calls.length - 1]);
     };
     const seen: Seen[] = [];
-    const handler = createContentGenerateHandler(deps(api, runner, fakeRunner(seen)));
+    const handler = createContentGenerateHandler({
+      ...deps(api, runner, fakeRunner(seen)),
+      designCraft: { directions: false, judge: false, references: false },
+    });
     const { job: j, ctx } = job({ engine: "code" });
     const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
 
@@ -974,7 +977,10 @@ describe("the code engine (content.generate, engine: code)", () => {
     const runner: ClaudeRunner = async () =>
       result(design("import subprocess\nsubprocess.run(['ls'])\n"));
     const seen: Seen[] = [];
-    const handler = createContentGenerateHandler(deps(api, runner, fakeRunner(seen)));
+    const handler = createContentGenerateHandler({
+      ...deps(api, runner, fakeRunner(seen)),
+      designCraft: { directions: false, judge: false, references: false },
+    });
     const { job: j, ctx } = job({ engine: "code" });
     await expect(handler.run(j.payload as never, ctx)).rejects.toThrow(/güvenlik denetiminden/);
     expect(seen).toHaveLength(0);
@@ -1138,7 +1144,10 @@ describe("the code engine (content.generate, engine: code)", () => {
       );
     };
     const seen: Seen[] = [];
-    const handler = createContentGenerateHandler(deps(api, runner, fakeRunner(seen)));
+    const handler = createContentGenerateHandler({
+      ...deps(api, runner, fakeRunner(seen)),
+      designCraft: { directions: false, judge: false, references: false },
+    });
     const { job: j, ctx } = job(
       { baseVersion: 1, instructions: "Başlığı “Kış geldi” yap" },
       "job_revise",

@@ -391,11 +391,13 @@ export function studioInPageLint(input: InPageInput, docArg?: Document): InPageR
       let pts = 0;
       let hidden = 0;
       const by = new Set<string>();
+      // A texture or light overlay (grain at 6% opacity, a soft glow) does not hide the text.
       const paints = (e: Element) => {
         const tag = e.tagName.toLowerCase();
-        if (tag === "img" || tag === "svg" || tag === "video") return true;
         const s = cssOf(e);
-        if (s.backgroundImage !== "none") return true;
+        const op = Number.parseFloat(s.opacity);
+        if (tag === "img" || tag === "svg" || tag === "video") return !(op <= 0.5);
+        if (s.backgroundImage !== "none") return !(op <= 0.5);
         const m = s.backgroundColor.match(/rgba?\(([^)]+)\)/);
         if (!m) return false;
         const p = (m[1] ?? "")
@@ -421,7 +423,9 @@ export function studioInPageLint(input: InPageInput, docArg?: Document): InPageR
             }
           }
         }
-      if (pts && hidden / pts > 0.34)
+      // A marked overlap (a word behind a cut-out) may be partly covered, never mostly.
+      const limit = el.hasAttribute("data-allow-overlap") ? 0.75 : 0.34;
+      if (pts && hidden / pts > limit)
         add(
           "text-occluded",
           id,
@@ -923,6 +927,68 @@ export function studioInPageLint(input: InPageInput, docArg?: Document): InPageR
                   ? `"${v.id}" is painted over part of the text of "${idOf(tkey)}" (${round(area)}px²). Move it clear of the text or make it a backdrop that holds the whole text.`
                   : `The text of "${idOf(tkey)}" runs onto the edge of "${v.id}" (${round(area)}px² of its letters sit on it). Move the text or the element so they do not touch, or make it a backdrop that holds the whole text.`,
                 { element: v.id, area: round(area), above: above === true },
+              );
+          }
+        }
+      } finally {
+        force.remove();
+      }
+    }
+  }
+
+  // ---------- text over an empty photo slot ----------
+  // The slot shows a quiet placeholder now and a photo later: contrast measured on the
+  // placeholder says nothing about the photo. Text over it needs a scrim (a painted element
+  // between the slot and the text) at most of its sample points.
+  {
+    const empty = Array.from(
+      doc.querySelectorAll('[data-type="slot"][data-slot-state="empty"]'),
+    ).filter((e) => isVisible(e));
+    if (empty.length > 0 && ids.length > 0) {
+      const force = doc.createElement("style");
+      force.textContent = "*, *::before, *::after { pointer-events: auto !important; }";
+      (doc.head ?? doc.documentElement).appendChild(force);
+      const scrim = (e: Element): boolean => {
+        const s = cssOf(e);
+        const op = Number.parseFloat(s.opacity);
+        if (s.backgroundImage !== "none") return !(op < 0.4);
+        const m = s.backgroundColor.match(/rgba?\(([^)]+)\)/);
+        if (!m) return false;
+        const p = (m[1] ?? "")
+          .split(/[\s,/]+/)
+          .filter(Boolean)
+          .map(Number);
+        return (p.length > 3 ? (p[3] as number) : 1) * (Number.isNaN(op) ? 1 : op) >= 0.45;
+      };
+      try {
+        for (const tkey of ids) {
+          const te = textEls[tkey];
+          const L = textLines[tkey] ?? [];
+          if (!te || !L.length) continue;
+          for (const slotEl of empty) {
+            const r = slotEl.getBoundingClientRect();
+            let pts = 0;
+            let bare = 0;
+            for (const l of L)
+              for (const fx of [0.15, 0.5, 0.85]) {
+                const x = l.x + l.w * fx;
+                const y = l.y + l.h * 0.5;
+                if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) continue;
+                if (x < 0 || y < 0 || x >= width || y >= height) continue;
+                const stack = doc.elementsFromPoint(x, y);
+                const ti = stack.findIndex((e) => e === te || te.contains(e));
+                const si = stack.findIndex((e) => e === slotEl || slotEl.contains(e));
+                if (si < 0 || (ti >= 0 && si < ti)) continue;
+                pts++;
+                const between = stack.slice(ti < 0 ? 0 : ti + 1, si);
+                if (!between.some((e) => !te.contains(e) && scrim(e))) bare++;
+              }
+            if (pts > 0 && bare / pts > 0.5)
+              add(
+                "text-over-empty-slot",
+                idOf(tkey),
+                `Text of "${idOf(tkey)}" sits on the empty slot "${slotEl.getAttribute("data-layer") ?? ""}" without a scrim: its contrast on the photo that fills the slot is unknown. Put a scrim shape (solid or gradient, ≥ 45% opaque) between the slot and the text, or move the text off the slot.`,
+                { slot: slotEl.getAttribute("data-layer") ?? "" },
               );
           }
         }

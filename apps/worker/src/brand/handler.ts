@@ -29,7 +29,11 @@ import { describeClaudeError, isClaudeError } from "../claude/errors.ts";
 import { limitParkMessage } from "../claude/limit-text.ts";
 import type { ClaudeContentBlock } from "../claude/runner.ts";
 import { describeGeminiError, isGeminiError } from "../gemini/errors.ts";
-import { callStructuredAi, resolveStructuredRoute } from "../gemini/json-call.ts";
+import {
+  callStructuredAi,
+  DESIGN_GEMINI_ALIAS,
+  resolveStructuredRoute,
+} from "../gemini/json-call.ts";
 import { fileAssetMap, NEUTRAL_TOKENS } from "../generate/brand.ts";
 import { extensionForMime, imageBlock, prepareModelImage } from "../media.ts";
 import { asData } from "../prompt-data.ts";
@@ -93,7 +97,7 @@ const BRAND_ANALYSIS_JSON_SCHEMA = {
     colors: {
       type: "object",
       description:
-        "Marka renk belirteçleri (kebab-case anahtarlar: paper, mist, ink, graphite, stone, accent, accent-deep vb. -> { value: '#RRGGBB', use: '...' }).",
+        "Markanın gerçekten kullandığı renk belirteçleri (kebab-case anahtarlar -> { value: '#RRGGBB', use: '...' }). Çekirdek roller: paper (ana zemin; marka koyu ya da renkli zemin kullanıyorsa o), ink (zemindeki metin), accent (ana vurgu). Marka kullanıyorsa ek roller: mist, graphite, stone, accent-deep, ikincil vurgular (accent-2, accent-3), alternatif zeminler (ground-dark, ground-color) vb. Markada olmayan rolü uydurma.",
       additionalProperties: {
         type: "object",
         required: ["value"],
@@ -306,11 +310,10 @@ export function buildValidatedBrandTokens(input: {
     textFiles = fontFiles;
   }
 
-  // Merge AI colors over neutral baseline so required usage roles (`paper`, `ink`, `accent`, etc.) always exist
+  // The brand's own colours. Only the core roles the base CSS needs (`paper` ground, `ink` text,
+  // `accent`) fall back to the neutral default when the brand has none: a brand is not forced
+  // into seven roles on a light paper ground (its usage roles below fall back to what exists).
   const colorMap: Record<string, { value: string; use?: string }> = {};
-  for (const [k, v] of Object.entries(NEUTRAL_TOKENS.color)) {
-    colorMap[k] = { value: v.value, use: v.use };
-  }
   for (const [rawKey, rawVal] of Object.entries(input.analyzed.colors)) {
     const key = sanitizeTokenKey(rawKey);
     if (!key) continue;
@@ -326,6 +329,29 @@ export function buildValidatedBrandTokens(input: {
     if (!key || !hex) continue;
     colorMap[key] = color.use ? { value: hex, use: color.use } : { value: hex };
   }
+  const groundKey = (
+    ["paper", "ground", "ground-dark", "ground-color", "background"] as const
+  ).find((k) => Boolean(colorMap[k]));
+  if (!groundKey) {
+    const v = NEUTRAL_TOKENS.color.paper;
+    colorMap.paper = { value: v.value, use: v.use };
+  }
+  const textKey = (["ink", "graphite", "text"] as const).find((k) => Boolean(colorMap[k]));
+  if (!textKey) {
+    const v = NEUTRAL_TOKENS.color.ink;
+    colorMap.ink = { value: v.value, use: v.use };
+  }
+  const accentKey = (["accent", "primary"] as const).find((k) => Boolean(colorMap[k]));
+  if (!accentKey) {
+    const v = NEUTRAL_TOKENS.color.accent;
+    colorMap.accent = { value: v.value, use: v.use };
+  }
+  const resolvedGround = groundKey ?? "paper";
+  const resolvedText = textKey ?? "ink";
+  const resolvedAccent = accentKey ?? "accent";
+  const accentSecondary = (["accent-2", "accent-secondary", "secondary"] as const).find((k) =>
+    Boolean(colorMap[k]),
+  );
 
   const displayFamily = displayFamilyFromKit
     ? sanitizeFontFamily(displayFamilyFromKit, "Brand Display")
@@ -405,16 +431,17 @@ export function buildValidatedBrandTokens(input: {
         : {}),
     },
     radius,
-    rule: { width: 56, thickness: 6, color: "accent" },
+    rule: { width: 56, thickness: 6, color: resolvedAccent },
     logos,
     assets: brandImageAssets,
     usage: {
-      background: colorMap.paper ? "paper" : Object.keys(colorMap)[0],
-      text: colorMap.ink ? "ink" : Object.keys(colorMap)[0],
-      accent: colorMap.accent ? "accent" : colorMap.primary ? "primary" : Object.keys(colorMap)[0],
-      muted: colorMap.stone ? "stone" : "ink",
-      slotFill: colorMap.mist ? "mist" : "paper",
-      slotInk: colorMap["accent-deep"] ? "accent-deep" : "accent",
+      background: resolvedGround,
+      text: resolvedText,
+      accent: resolvedAccent,
+      ...(accentSecondary ? { accentSecondary } : {}),
+      muted: colorMap.stone ? "stone" : colorMap.graphite ? "graphite" : resolvedText,
+      slotFill: colorMap.mist ? "mist" : resolvedGround,
+      slotInk: colorMap["accent-deep"] ? "accent-deep" : resolvedAccent,
       textFont: "text",
       displayFont: "display",
     },
@@ -753,7 +780,7 @@ export function createBrandAnalyzeHandler(deps: AgentDeps) {
           requestedModel: payload.model,
           requestedEffort: payload.effort,
           defaultEffort: deps.settings.effortDesign,
-          defaultGeminiAlias: "gemini-flash",
+          defaultGeminiAlias: DESIGN_GEMINI_ALIAS,
           settings: deps.settings,
           claudeHealth: deps.health(),
           limitChoice: deps.aiPolicy?.limitChoice(),
@@ -761,8 +788,8 @@ export function createBrandAnalyzeHandler(deps: AgentDeps) {
 
         const system = `Sen Studio'nun kıdemli marka stratejisti, sanat yönetmeni ve Türkçe metin yazarısın.
 Görevin markanın görsel referanslarını, örnek postlarını, onaylanmış içeriklerini ve kullanıcı düzenleme geçmişini analiz ederek kapsamlı bir marka profili üretmektir:
-1. \`colors\`: Markanın gerçek renk sistemi (#RRGGBB hex kodları; kontrast kurallarına uygun açık zemin \`paper\`, ikincil yüzey \`mist\`, koyu metin \`ink\`, gövde \`graphite\`, ikincil metin \`stone\`, ana vurgu \`accent\` ve koyu vurgu \`accent-deep\` dahil).
-2. \`designRules\` (DESIGN.md): Türkçe; tipografik hiyerarşi, ızgara ve boşluk disiplini, renk oranları, görsel/logo kullanımı, yapılacaklar ve yapılmayacaklar. Kullanıcının geçmişte yaptığı tekrar eden elle düzeltmeler varsa bunları net tasarım kuralına dönüştür.
+1. \`colors\`: Markanın gerçek renk sistemi (#RRGGBB hex kodları). Çekirdek: \`paper\` (postlardaki ana zemin — açık olmak zorunda değil; marka koyu ya da kendi renginde zemin kullanıyorsa o), \`ink\` (o zemindeki metin, kontrastlı), \`accent\` (ana vurgu). Markanın gerçekten kullandığı diğer renkler kendi rolleriyle: ikincil yüzey \`mist\`, gövde \`graphite\`, ikincil metin \`stone\`, koyu vurgu \`accent-deep\`, ikincil vurgular \`accent-2\`/\`accent-3\`, alternatif zeminler \`ground-dark\`/\`ground-color\` gibi; her birine \`use\` yaz (ne için, ne oranda). Markada olmayan rolü doldurmak için ton uydurma.
+2. \`designRules\` (DESIGN.md): Türkçe; tipografik hiyerarşi, ızgara ve boşluk disiplini, renk oranları (hangi zeminler, vurgular nerede ve ne oranda), görsel/fotoğraf ve logo kullanımı, doku/ışık/derinlik dili, markanın tekrar eden imza hareketleri, yapılacaklar ve yapılmayacaklar. Rozet, şerit, imza satırı gibi tekrarlayan öğeleri yalnızca örnek postlarda gerçekten varsa ve "gerektiğinde" kullanılacak araçlar olarak yaz; her postta zorunlu kılma. Kullanıcının geçmişte yaptığı tekrar eden elle düzeltmeler varsa bunları net tasarım kuralına dönüştür.
 3. \`voice\` (VOICE.md): Türkçe; ses tonu, cümle uzunluğu, hitap biçimi, yüksek etkileşim alan açıklama kalıpları, hashtag ve CTA kuralları.
 4. \`allowedNumbers\`, \`statements\`, \`forbiddenClaims\`: Yalnızca kaynaklarda gerçekten geçen doğrulanmış sayıları ve gerçekleri yaz; asla ürün özelliği ya da rakam uydurma.
 5. \`marginPx\`, \`gutterPx\`, \`cornerRadiusPx\`: Örnek postlarda gözlenen kenar boşluğu, öğe aralığı ve köşe yarıçapı (1080 px genişliğe göre).
@@ -772,7 +799,7 @@ Kullanıcı paleti ve font aileleri verildiyse onlar kesindir; görsellerden far
           `Marka: ${brand.name} (slug: ${brand.slug}, dil: ${brand.defaultLanguage})`,
           notes ? `<kullanici_notlari>\n${notes}\n</kullanici_notlari>` : "",
           kitPalette
-            ? `<kullanici_paleti>\nKullanıcının onayladığı marka renkleri; bunları aynen kullan ve rollere (paper, mist, ink, graphite, stone, accent, accent-deep) eşle, yeni ton uydurma:\n${kitPalette}\n</kullanici_paleti>`
+            ? `<kullanici_paleti>\nKullanıcının onayladığı marka renkleri; bunları aynen kullan. Çekirdek rollere (paper = ana zemin, ink = metin, accent = ana vurgu) eşle; diğerlerini kendi adlarıyla ya da uygun rolle (mist, stone, accent-deep, accent-2, ground-dark…) koru, yeni ton uydurma:\n${kitPalette}\n</kullanici_paleti>`
             : "",
           kitFonts
             ? `<marka_fontlari>\nMarka fontları (aile adları kesin; displayFontFamily ve textFontFamily bunlardan seçilmeli):\n${kitFonts}\n</marka_fontlari>`

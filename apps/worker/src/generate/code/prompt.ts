@@ -6,6 +6,9 @@
 import { z } from "zod";
 import { asData } from "../../prompt-data.ts";
 import type { BrandContext } from "../brand.ts";
+import { type DesignDirection, directionBlock } from "../craft/directions.ts";
+import { craftGuidance } from "../craft/guide.ts";
+import { type Judgement, judgeNotesBlock } from "../craft/judge.ts";
 import { AI_SLOT_LABEL } from "../svg/document.ts";
 import { ALLOWED_MODULES } from "./check.ts";
 import type { CodePicture } from "./document.ts";
@@ -27,6 +30,8 @@ export interface CodeBrief {
   pictures: CodePicture[];
   /** Seconds a run may take. */
   timeoutS: number;
+  /** The design direction this job builds (generate/craft); null: none was planned. */
+  direction?: DesignDirection | null;
 }
 
 function json(value: unknown): string {
@@ -86,8 +91,8 @@ Pillow, skia-python, numpy and OpenCV, through Studio's helper module studio_bra
 closed sandbox; a machine checks every text box it records, and an experienced art director judges the
 renders: it must look like a post a good agency would publish for this specific brand, not a generic AI
 template. Code lets you do what vector markup cannot: gradients and lighting, textures and grain, masks,
-soft shadows, blending, image treatments, generative patterns, precise typographic layout. Use them when they
-serve the idea, with restraint.
+soft shadows, blending, image treatments, generative patterns, drawn icons and illustrations, precise typographic
+layout. Use them where the design direction calls for them; the craft guide says how.
 
 Program rules (a program that breaks them is refused or fails):
 1. Python 3.9: no match statements, no "X | Y" type unions. Imports only: ${ALLOWED_MODULES.filter((m) => m !== "__future__").join(", ")}, os.path.
@@ -101,7 +106,9 @@ Program rules (a program that breaks them is refused or fails):
 ${fontLines(brand).join("\n")}
 4. Colours: the brand's tokens (sb.color("ink"), sb.COLORS). Tints, gradients, transparency and blends of them are fine.
 5. Pictures: only the listed ones by name (sb.place / sb.picture). Never stretch. Never draw or typeset a logo
-   yourself; place a listed logo file or none. Image slot to be filled later: sb.slot(...) (never text over it).
+   yourself; place a listed logo file or none. Image slot to be filled later: sb.slot(...); text over it only on a
+   scrim that guarantees contrast on any photo. Text over a photo you place is fine when its contrast holds (the
+   checks measure the recorded background).
 6. Copy is in the brand language, follows VOICE and states only facts from FACTS. Every number in the design and
    the caption must be in FACTS.allowedNumbers (a machine checks this); carousel counters are fine.
 7. Return only the JSON object the output schema asks for; the program goes in "program" as plain Python source
@@ -115,9 +122,11 @@ ${fontLines(brand).join("\n")}
 
 ${HELPER}
 
-How to work: decide the single idea and the focal point, then the grid (margins, columns), then type and the
-image treatment. Few elements, large type, generous space, exact alignment, one loud thing. Measure before you
-place (sb.measure / sb.fit_size) so nothing overflows.
+How to work: build the design direction you are given (<design_direction> in the brief); without one, choose an
+archetype from the craft guide for this content and name it in the rationale. Grid first, then type, colour, image
+treatment and texture. Measure before you place (sb.measure / sb.fit_size) so nothing overflows.
+
+${craftGuidance("code")}
 
 ${status}
 
@@ -189,6 +198,7 @@ export function codeBriefBlock(brief: CodeBrief): string {
     brief.instructions ? `- Extra instructions from the user: ${field(brief.instructions)}` : "",
     "- Requirements:",
     ...requirements.map((r) => `  - ${r}`),
+    brief.direction ? `\n${directionBlock(brief.direction)}` : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -222,6 +232,8 @@ export function codeRevisePrompt(input: {
   runError: string | null;
   extraIssues: string[];
   program: string;
+  /** The independent judge's view of this version (generate/craft). */
+  judge?: Judgement | null;
 }): string {
   const failed = input.runError !== null;
   return `${failed ? "Fix the program" : "Critique and revise"} (pass ${input.pass} of ${input.passes})
@@ -230,8 +242,8 @@ Below is your current program for this brief${failed ? ", the error it ended wit
 and the automatic report (every text box the program recorded, measured). Review it as the brand's senior art director:
 
 ${codeBriefBlock(input.brief)}
-
-1. ${failed ? "The run failed: read <run_error> (a Python traceback, a refused import or a limit) and fix its cause first." : "Look at the renders first: hierarchy and focal point, spacing and alignment to a grid, typographic quality (line breaks, rag, Turkish diacritics), brand fidelity, anything that looks like generic AI output."}
+${input.judge && !failed ? `\n${judgeNotesBlock(input.judge)}\n\n0. Start from the independent review: fix every P0, then the P1 notes worth it; keep what it says works.` : ""}
+1. ${failed ? "The run failed: read <run_error> (a Python traceback, a refused import or a limit) and fix its cause first." : "Look at the renders first: hierarchy and focal point, spacing and alignment to a grid, typographic quality (line breaks, rag, Turkish diacritics), brand fidelity, whether the direction is built, any BANNED default."}
 2. Fix every report \`error\`; fix \`warning\`s unless you have a design reason (say it in \`changes\`).
    \`slot-empty\` is expected for an image slot.
 3. Improve the design based on your critique; keep ids, slots and picture names that still serve.

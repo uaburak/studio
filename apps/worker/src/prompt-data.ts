@@ -47,6 +47,12 @@ export const PROMPT_BLOCK_TAGS = [
   "current_html",
   "brief",
   "data",
+  // design intelligence (generate/craft)
+  "craft_guide",
+  "design_direction",
+  "design_brief",
+  "brand_card",
+  "judge_notes",
   // generic role markers
   "system",
   "user",

@@ -107,7 +107,7 @@ export const ruleComponent = defineComponent({
 export const badgeComponent = defineComponent({
   name: "badge",
   description:
-    "Element/feature badge: a group (`brand-badge`, tone modifier `brand-badge--<colour>`) holding a shape layer (`brand-badge__shape`) and a text layer (`brand-badge__label`). The label is stacked above the shape by the component; do not restyle the stacking.",
+    "Optional element/feature badge: a group (`brand-badge`, tone modifier `brand-badge--<colour>`) holding a shape layer (`brand-badge__shape`) and a text layer (`brand-badge__label`). The label is stacked above the shape by the component; do not restyle the stacking.",
   css: (ctx) => {
     const b = ctx.tokens.components?.badge ?? {};
     const shape = b.shape ?? "hexagon";
@@ -143,7 +143,7 @@ ${tones}`;
 export const signOffComponent = defineComponent({
   name: "sign-off",
   description:
-    "Logo + web address row at the same place on every post: a group (`brand-sign-off`, role `sign-off`) with a logo layer (`brand-sign-off__logo`) and a text layer (`brand-sign-off__text`). Give the group left/top/width.",
+    "Optional logo + web address row (only when the post needs a sign-off; in carousels keep it at the same place across slides): a group (`brand-sign-off`, role `sign-off`) with a logo layer (`brand-sign-off__logo`) and a text layer (`brand-sign-off__text`). Give the group left/top/width.",
   css: (ctx) => {
     const s = ctx.tokens.components?.signOff ?? {};
     return `.brand-sign-off { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
@@ -163,7 +163,7 @@ export const signOffComponent = defineComponent({
 export const bandComponent = defineComponent({
   name: "band",
   description:
-    "Full-width accent band (`brand-band`, a shape layer); `brand-band--tab` adds the raised centre tab. Give it left/top/width/height; it may bleed to the edges.",
+    "Optional full-width accent band (`brand-band`, a shape layer); `brand-band--tab` adds the raised centre tab. Give it left/top/width/height; it may bleed to the edges.",
   css: (ctx) => {
     const b = ctx.tokens.components?.band ?? {};
     return `.brand-band { display: block; background: var(--band-fill, var(--color-${ctx.usage.accent})); }

@@ -34,15 +34,20 @@ import type { ModelCaller } from "../checks/model.ts";
 import { failedBrief, runContentChecks, type SlideReport } from "../checks/pipeline.ts";
 import { describeClaudeError, isClaudeError } from "../claude/errors.ts";
 import { limitParkMessage } from "../claude/limit-text.ts";
+import { designEffort } from "../claude/models.ts";
+import type { ClaudeContentBlock } from "../claude/runner.ts";
+import { addUsage } from "../claude/runner.ts";
 import { describeGeminiError, isGeminiError } from "../gemini/errors.ts";
 import {
   callStructuredAi,
+  DESIGN_GEMINI_ALIAS,
+  designRouteLine,
   fallbackNote,
   geminiAliasLabel,
   hasGeminiApiKey,
   resolveStructuredRoute,
 } from "../gemini/json-call.ts";
-import { extensionForMime, imageInfo } from "../media.ts";
+import { extensionForMime, imageInfo, prepareModelImage } from "../media.ts";
 import { asData } from "../prompt-data.ts";
 import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
 import { RENDER_ASSET_PREFIXES } from "../render/handler.ts";
@@ -54,6 +59,16 @@ import {
 } from "../video/render-reel.ts";
 import { type BrandContext, loadBrandContext } from "./brand.ts";
 import { type CodeProgramRunner, isCodeRevision, runCodeGenerate } from "./code/engine.ts";
+import { structuredCraftCaller } from "./craft/caller.ts";
+import {
+  type CraftSession,
+  type CraftSwitches,
+  cleanVariantTitle,
+  craftNote,
+  craftSwitches,
+  prepareCraft,
+} from "./craft/session.ts";
+import type { CraftBrief } from "./craft/types.ts";
 import {
   type DesignRevision,
   exportIssues,
@@ -66,7 +81,12 @@ import {
 } from "./pipeline.ts";
 import type { DesignBrief } from "./prompt.ts";
 import { loadRepurpose, reelSpecFromPost, repurposeMedia, storyBrief } from "./repurpose.ts";
-import { queueSlotImageJobs } from "./slot-images.ts";
+import {
+  type PhotoFirstPicture,
+  photoFirstRequested,
+  preparePhotoFirst,
+  queueSlotImageJobs,
+} from "./slot-images.ts";
 import { isSvgRevision, runSvgGenerate } from "./svg/engine.ts";
 import { runTemplateGenerate, type TemplateAiCaller } from "./template.ts";
 import { productPictures, runWecraGenerate } from "./wecra/engine.ts";
@@ -82,6 +102,14 @@ export interface ContentGenerateDeps extends AgentDeps {
   canvasTimeoutMs?: number;
   /** Test seam: the code engine's program runner (default: the Python sandbox). */
   codeRunner?: CodeProgramRunner;
+  /**
+   * Test seam: the design intelligence's parts (directions, judge, references; generate/craft).
+   * Unset parts follow the worker env (`STUDIO_DESIGN_DIRECTIONS=0` …), else on.
+   */
+  designCraft?: Partial<CraftSwitches>;
+  /** Test seam: photo-first's wait for the picture (default 4 min) and poll interval (3 s). */
+  photoFirstWaitMs?: number;
+  photoFirstPollMs?: number;
 }
 
 /** Most user images a single design takes. */
@@ -325,12 +353,14 @@ async function runContentGenerate(
     const route = resolveStructuredRoute({
       requestedModel,
       requestedEffort,
-      defaultEffort: settings.effortDesign,
-      defaultGeminiAlias: "gemini-flash",
+      defaultEffort: designEffort(settings.effortDesign),
+      defaultGeminiAlias: DESIGN_GEMINI_ALIAS,
       settings,
       claudeHealth: health,
       limitChoice: deps.aiPolicy?.limitChoice(),
     });
+    ctx.log(designRouteLine(route));
+    logger.info(`[job ${ctx.jobId}] ${designRouteLine(route)}`);
 
     ctx.progress(0.05, "Marka profili okunuyor");
     const brand = await loadBrandContext({
@@ -418,7 +448,8 @@ async function runContentGenerate(
     const skillsUsed = brandSkillsUsed(skills);
 
     const brief: DesignBrief = {
-      title: payload.title ?? content.title,
+      // A variant's design title is the post's own (older chat tools appended "· Varyant i/N").
+      title: cleanVariantTitle(payload.title ?? content.title),
       brief: payload.brief || content.brief,
       contentType: contentType as DesignBrief["contentType"],
       platforms,
@@ -447,11 +478,135 @@ async function runContentGenerate(
     }
     const requestedLabelModel = route.provider === "gemini" ? route.alias : route.model;
     const useCustomCaller = route.provider === "gemini" || route.canFallbackToGemini;
+    const onFallback = (f: { reason: string }) => {
+      logger.warn(
+        `[job ${ctx.jobId}] Claude ${f.reason === "claude_limit" ? "limit" : "unavailable"}: design continues on ${geminiAliasLabel(fallbackAlias)}`,
+      );
+      ctx.log(`design falls back to ${geminiAliasLabel(fallbackAlias)} (${f.reason})`);
+      ctx.progress(
+        0.22,
+        f.reason === "claude_limit"
+          ? `Claude sınırı doldu; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`
+          : `Claude kullanılamıyor; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`,
+      );
+    };
+
+    // Photo-first (an option): the consented AI picture is made before the layout.
+    let photo: PhotoFirstPicture | null = null;
+    if (!revision && photoFirstRequested(ctx.job.payload, settings.parentEnv)) {
+      photo = await preparePhotoFirst(deps, {
+        jobId: ctx.jobId,
+        payload,
+        contentType,
+        signal,
+        ...(deps.photoFirstWaitMs !== undefined ? { waitMs: deps.photoFirstWaitMs } : {}),
+        ...(deps.photoFirstPollMs !== undefined ? { pollMs: deps.photoFirstPollMs } : {}),
+        progress: (m) => ctx.progress(0.12, m),
+      });
+      if (photo) brief.photoFirst = photo;
+    }
+
+    // The design intelligence (generate/craft): references, the shared directions and the one
+    // this job builds, the independent judge. Not for a revision (it keeps its design).
+    let craft: CraftSession | null = null;
+    if (!revision) {
+      ctx.progress(0.14, "Tasarım yönleri belirleniyor");
+      const craftBrief: CraftBrief = {
+        title: brief.title,
+        brief: brief.brief,
+        contentType: brief.contentType,
+        slides: brief.slides,
+        platforms,
+        size: { width: preset.width, height: preset.height },
+        imageSlot: brief.imageSlot,
+        imageBrief: brief.imageBrief,
+        instructions: brief.instructions,
+        pictures: [
+          ...brief.media.map((m) =>
+            m.product
+              ? `Ürün fotoğrafı: ${m.product.label}`
+              : `@${m.alias} (kullanıcının fotoğrafı)`,
+          ),
+          ...(photo ? ["AI görsel (hazır, onay bekliyor; yuvayı dolduracak)"] : []),
+        ],
+        language: brief.language,
+        pillar: brief.pillar,
+        date: brief.date,
+      };
+      craft = await prepareCraft({
+        switches: craftSwitches(deps.designCraft, settings.parentEnv),
+        caller: structuredCraftCaller({
+          route,
+          gate: deps.gate,
+          settings,
+          timeoutMs: settings.claudeTimeoutMs,
+          signal,
+          hooks,
+          ...(deps.geminiFetch ? { geminiFetch: deps.geminiFetch } : {}),
+          onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "generate", jobId: ctx.jobId }),
+          onFallback,
+        }),
+        designEffort: route.effort,
+        api,
+        stateDir: deps.stateDir,
+        env: settings.parentEnv,
+        imageMaxEdge: settings.imageMaxEdge,
+        imageMaxBytes: settings.imageMaxBytes,
+        jobId: ctx.jobId,
+        brandId,
+        contentId,
+        label: `content-${contentId.slice(-8)}`,
+        brief: craftBrief,
+        brand,
+        revision: false,
+        variants: payload.variants,
+        variantIndex: payload.variantIndex,
+        variantGroup: ctx.job.payload.variantGroup,
+        groupParts: [
+          payload.conversationId,
+          brief.title,
+          brief.brief,
+          payload.instructions,
+          contentType,
+          payload.engine ?? "html",
+        ],
+        signal,
+        log: (line) => logger.info(`[job ${ctx.jobId}] ${line}`),
+      });
+      brief.direction = craft.direction;
+    }
+    const photoBlocks: ClaudeContentBlock[] = [];
+    if (photo) {
+      const img = await prepareModelImage(photo.bytes, { maxEdge: settings.imageMaxEdge });
+      if (img) {
+        photoBlocks.push({
+          type: "text",
+          text: `AI picture = ${photo.path} (${photo.width}x${photo.height}; fills slot "${photo.slotId}" once approved):`,
+        });
+        photoBlocks.push({ type: "image", mediaType: img.mediaType, data: img.data });
+      }
+    }
 
     const result = await runDesignPipeline({
       brand,
       brief,
-      media: [...media.files, ...productPhotos],
+      media: [
+        ...media.files,
+        ...productPhotos,
+        ...(photo
+          ? [
+              {
+                alias: "ai-gorsel",
+                path: photo.path,
+                width: photo.width,
+                height: photo.height,
+                mimeType: photo.mimeType,
+                attached: false,
+                bytes: photo.bytes,
+              },
+            ]
+          : []),
+      ],
       gate: deps.gate,
       ...(useCustomCaller
         ? {
@@ -474,13 +629,7 @@ async function runContentGenerate(
                   kind: "generate",
                   jobId: ctx.jobId,
                 }),
-                onFallback: (f) =>
-                  ctx.progress(
-                    0.22,
-                    f.reason === "claude_limit"
-                      ? `Claude sınırı doldu; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`
-                      : `Claude kullanılamıyor; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`,
-                  ),
+                onFallback,
               }),
           }
         : {}),
@@ -496,6 +645,14 @@ async function runContentGenerate(
       hooks,
       webAccess: true,
       label: `content-${contentId.slice(-8)}`,
+      craft,
+      ...(photo
+        ? {
+            previewFills: { [photo.slotId]: photo.path },
+            previewImages: photoBlocks,
+            aiSlotId: photo.slotId,
+          }
+        : {}),
       ...(revision
         ? {
             revision: revision.input,
@@ -550,6 +707,7 @@ async function runContentGenerate(
       0,
     );
     const providerLabel = result.provider === "gemini" ? "Gemini" : "Claude";
+    const craftCalls = craft?.calls() ?? 0;
     const missingFonts = missingSystemFonts(final.slides.map((s) => s.report));
     const note = [
       // Gemini instead of Claude is said on the version (S7).
@@ -562,11 +720,15 @@ async function runContentGenerate(
         ? `Denetim temiz (${final.warnings} uyarı).`
         : `Denetimde ${final.errors} hata kaldı; düzenleyicide düzeltilmeli.`,
       emptySlots ? `${emptySlots} boş görsel yuvası.` : "",
+      craft ? craftNote(craft.direction, result.finalJudgement ?? null) : "",
+      photo
+        ? "AI görsel tasarımdan önce üretildi; yerleşim ona göre yapıldı (yuva onayla dolar)."
+        : "",
       skillsUsed.length > 0 ? `Skill'ler: ${skillsUsed.join(", ")}.` : "",
       missingFonts.length > 0
         ? `Bu Mac'te yüklü olmayan font: ${missingFonts.join(", ")} (yedek kullanıldı).`
         : "",
-      `${result.calls} ${providerLabel} çağrısı.`,
+      `${result.calls + craftCalls} ${providerLabel} çağrısı.`,
     ]
       .filter(Boolean)
       .join(" ");
@@ -623,7 +785,8 @@ async function runContentGenerate(
     });
 
     ctx.progress(1, "Tamamlandı");
-    const u = result.usage;
+    const craftUsage = craft?.usage();
+    const u = craftUsage ? addUsage(result.usage, craftUsage) : result.usage;
     return {
       contentId,
       ...(revision ? { baseVersion: revision.input.baseVersion, revised: true } : {}),
@@ -688,6 +851,16 @@ async function runContentGenerate(
           }
         : null,
       timings: result.timings,
+      // Traceability: the directions, the one built, the references and the judge (generate/craft).
+      ...(craft
+        ? {
+            design: craft.trace({
+              judgement: result.finalJudgement ?? null,
+              judged: result.judgements ?? [],
+            }),
+          }
+        : {}),
+      ...(photo ? { photoFirst: { jobId: photo.jobId, assetId: photo.assetId } } : {}),
       rationale: final.output.rationale.slice(0, 2000),
       critique: result.versions
         .flatMap((v) => v.output.critique)
@@ -1009,7 +1182,7 @@ async function runTemplateJob(
           requestedModel: choice.requestedModel,
           requestedEffort: choice.requestedEffort,
           defaultEffort: settings.effortDesign,
-          defaultGeminiAlias: "gemini-flash",
+          defaultGeminiAlias: DESIGN_GEMINI_ALIAS,
           settings,
           claudeHealth: health,
           limitChoice: deps.aiPolicy?.limitChoice(),

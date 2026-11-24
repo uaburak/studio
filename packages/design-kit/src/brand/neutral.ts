@@ -16,7 +16,7 @@ export const NEUTRAL_BRAND_TOKENS = {
     graphite: { value: "#2E2E2E", use: "body text" },
     stone: { value: "#666666", use: "secondary text (>= 28px)" },
     line: { value: "#D9D9D6", use: "hairlines" },
-    accent: { value: "#2F5D50", use: "the single accent: rules, bands, large type" },
+    accent: { value: "#2F5D50", use: "primary accent: rules, bands, large type" },
     "accent-deep": { value: "#22453B", use: "accent text on light, background for white text" },
   },
   font: {
