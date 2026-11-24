@@ -70,6 +70,50 @@ export const ReelWord = z
   .meta({ id: "ReelWord" });
 export type ReelWord = z.infer<typeof ReelWord>;
 
+/** A music bed (A5): a track of the Mac's music library or a brand audio upload. */
+export const ReelMusic = z
+  .object({
+    source: z.enum(["library", "asset"]),
+    /** File name in the library (`<state>/music/`) or the asset's file name (shown in notes). */
+    name: z.string().min(1).max(200),
+    assetId: EntityId.nullable().default(null),
+    /** Hex SHA-256 of the track (finds a renamed library file again). */
+    sha256: z.string().max(64).nullable().default(null),
+    /** Where in the track the reel starts (its strongest bar). */
+    startMs: Ms.default(0),
+    bpm: z.number().min(30).max(300).nullable().default(null),
+  })
+  .meta({ id: "ReelMusic" });
+export type ReelMusic = z.infer<typeof ReelMusic>;
+
+/**
+ * The AI-written HTML + GSAP composition of a reel (A5). The texts stay in the spec (hook,
+ * scenes, cta): the composition binds them with `data-bind`, and its timeline reads every
+ * scene's start and length from the spec, so editor changes re-render it without AI. Edits
+ * that change the number of scenes render with the recipe template instead.
+ */
+export const ReelComposition = z
+  .object({
+    v: z.literal(1).default(1),
+    engine: z.literal("gsap"),
+    css: z.string().max(60_000),
+    markup: z.string().max(120_000),
+    /** Body of `function (tl, gsap, R) { … }` building the paused timeline. */
+    timeline: z.string().max(60_000),
+    /** Scenes the timeline was written for. */
+    sceneCount: z.number().int().min(0).max(8),
+    /** Storyboard archetype per scene (`hook`, `problem`, …). */
+    archetypes: z.array(z.string().max(32)).max(8).default([]),
+    /** Transition out of each scene. */
+    transitions: z.array(z.string().max(40)).max(8).default([]),
+    /** Narration spoken during each scene (re-anchors scenes after a new voice). */
+    voiceLines: z.array(z.string().max(600)).max(8).default([]),
+    captionStyle: z.enum(["bold", "clean", "box"]).default("bold"),
+    music: ReelMusic.nullable().default(null),
+  })
+  .meta({ id: "ReelComposition" });
+export type ReelComposition = z.infer<typeof ReelComposition>;
+
 export const ReelSpec = z
   .object({
     v: z.literal(1).default(1),
@@ -100,6 +144,11 @@ export const ReelSpec = z
     voiceAssetId: EntityId.nullable().default(null),
     /** Frame used as the cover image; null = the worker's choice. */
     coverAtMs: Ms.nullable().default(null),
+    /**
+     * The AI composition that draws this reel (A5); null / absent = the recipe template
+     * (`motion_graphics`, `narration`, `footage_edit`). Older clients ignore it.
+     */
+    composition: ReelComposition.nullable().optional(),
   })
   .meta({ id: "ReelSpec" });
 export type ReelSpec = z.infer<typeof ReelSpec>;
@@ -138,6 +187,8 @@ export const ReelGenerateOptions = z
     /** Target length in seconds. */
     durationSec: z.number().min(3).max(90).optional(),
     voice: z.string().max(64).optional(),
+    /** `false`: no music bed from the library (A5). Default: one when a track suits the film. */
+    music: z.boolean().optional(),
     /** A complete spec: render it as is (no AI planning). */
     spec: ReelSpec.optional(),
   })
