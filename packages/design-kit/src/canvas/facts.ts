@@ -41,6 +41,22 @@ export const CanvasPaint = z.discriminatedUnion("type", [
 ]);
 export type CanvasPaint = z.infer<typeof CanvasPaint>;
 
+/**
+ * A layer effect as Wecra draws it (visible ones only): shadows with their colour, offset and
+ * spread, blurs with their radius, and Wecra's own GLASS / NOISE / GRAIN / CUSTOM effects.
+ */
+export const CanvasEffect = z.object({
+  /** DROP_SHADOW, INNER_SHADOW, FOREGROUND_BLUR, BACKGROUND_BLUR, GLASS, NOISE, GRAIN, CUSTOM … */
+  type: z.string().max(40),
+  radius: Num.optional(),
+  color: Hex.optional(),
+  opacity: Num.optional(),
+  x: Num.optional(),
+  y: Num.optional(),
+  spread: Num.optional(),
+});
+export type CanvasEffect = z.infer<typeof CanvasEffect>;
+
 /** A run of a text with its own style (only for texts that mix styles). `start`/`end`: UTF-16. */
 export const CanvasTextRun = z.object({
   start: z.number().int().min(0),
@@ -149,6 +165,10 @@ export const CanvasNode = z.object({
   fills: z.array(CanvasPaint).max(16),
   strokes: z.array(CanvasPaint).max(16),
   strokeWeight: Num,
+  /** Blend mode when not the default (PASS_THROUGH / NORMAL are left out). Older facts: absent. */
+  blendMode: z.string().max(40).optional(),
+  /** Visible effects (older facts: absent). */
+  effects: z.array(CanvasEffect).max(16).optional(),
   text: CanvasText.optional(),
   /** The contract meaning from the import (`null`: a layer made on the canvas). */
   mark: CanvasMark.nullable(),

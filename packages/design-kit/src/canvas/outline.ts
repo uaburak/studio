@@ -10,7 +10,7 @@
  * (rounded), defaults left out, texts and names clipped. Names and texts are the user's content:
  * whoever puts an outline into a prompt frames it as data.
  */
-import type { CanvasFacts, CanvasNode, CanvasPaint } from "./facts.ts";
+import type { CanvasEffect, CanvasFacts, CanvasNode, CanvasPaint } from "./facts.ts";
 
 export interface CanvasOutlineText {
   characters: string;
@@ -21,6 +21,8 @@ export interface CanvasOutlineText {
   color: string | null;
   align: string;
   lineHeight?: number;
+  /** px, when not 0 (tracking). */
+  letterSpacing?: number;
   /** The text does not fit its box (Wecra's own layout). */
   overflow?: true;
   truncated?: true;
@@ -46,6 +48,13 @@ export interface CanvasOutlineLayer {
   /** Fills, top last: "#RRGGBB" (with "@0.5" below full opacity), "gradient", "image". */
   fills?: string[];
   strokes?: string[];
+  /** Blend mode when not the default (MULTIPLY, SCREEN, OVERLAY …). */
+  blend?: string;
+  /**
+   * Visible effects, compact: "DROP_SHADOW #000000@0.25 0,8 r24", "LAYER_BLUR r12",
+   * "BACKGROUND_BLUR r40", "GLASS", "NOISE" …
+   */
+  effects?: string[];
   text?: CanvasOutlineText;
   /** The design-contract meaning the import kept (an image slot, the logo, a headline …). */
   contract?: { layer: string; type: string; role?: string; slot?: string };
@@ -64,6 +73,11 @@ export interface CanvasOutlineSlide {
   /** Layers left out (a very busy slide). */
   more?: number;
   fonts: string[];
+  /**
+   * The fonts as Wecra resolved them: a font with `resolved: false` was not available and Wecra
+   * drew its texts in the fallback (Inter). Absent when the slide has no text.
+   */
+  resolvedFonts?: { font: string; uses: number; resolved: boolean }[];
 }
 
 const MAX_TEXT = 400;
@@ -80,6 +94,21 @@ function paintText(p: CanvasPaint): string {
   return p.kind;
 }
 
+function effectText(e: CanvasEffect): string {
+  const type = e.type === "FOREGROUND_BLUR" ? "LAYER_BLUR" : e.type;
+  const parts = [type];
+  if (e.color)
+    parts.push(
+      e.opacity !== undefined && e.opacity < 0.995
+        ? `${e.color}@${round(e.opacity * 100) / 100}`
+        : e.color,
+    );
+  if (e.x !== undefined || e.y !== undefined) parts.push(`${round(e.x ?? 0)},${round(e.y ?? 0)}`);
+  if (e.radius !== undefined && e.radius !== 0) parts.push(`r${round(e.radius * 10) / 10}`);
+  if (e.spread) parts.push(`s${round(e.spread * 10) / 10}`);
+  return parts.join(" ");
+}
+
 function layerOf(n: CanvasNode): CanvasOutlineLayer {
   const out: CanvasOutlineLayer = {
     id: n.id,
@@ -94,6 +123,8 @@ function layerOf(n: CanvasNode): CanvasOutlineLayer {
   if (n.opacity < 0.995) out.opacity = round(n.opacity * 100) / 100;
   if (n.fills.length) out.fills = n.fills.map(paintText);
   if (n.strokes.length && n.strokeWeight > 0) out.strokes = n.strokes.map(paintText);
+  if (n.blendMode) out.blend = n.blendMode;
+  if (n.effects?.length) out.effects = n.effects.map(effectText);
   const t = n.text;
   if (t) {
     out.text = {
@@ -104,6 +135,9 @@ function layerOf(n: CanvasNode): CanvasOutlineLayer {
       color: t.color,
       align: t.align,
       ...(t.lineHeight !== null ? { lineHeight: round(t.lineHeight * 10) / 10 } : {}),
+      ...(Math.abs(t.letterSpacing) >= 0.05
+        ? { letterSpacing: round(t.letterSpacing * 100) / 100 }
+        : {}),
       ...(t.overflow ? { overflow: true as const } : {}),
       ...(t.truncated ? { truncated: true as const } : {}),
       ...(t.missingFont ? { missingFont: true as const } : {}),
@@ -139,5 +173,14 @@ export function canvasOutline(
     layers,
     ...(facts.nodes.length > maxLayers ? { more: facts.nodes.length - maxLayers } : {}),
     fonts,
+    ...(facts.fonts.length
+      ? {
+          resolvedFonts: facts.fonts.map((f) => ({
+            font: `${f.family} ${f.style}`.trim(),
+            uses: f.uses,
+            resolved: !f.missing,
+          })),
+        }
+      : {}),
   };
 }
