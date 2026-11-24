@@ -331,3 +331,25 @@ Reels ve hikâye sonra ayrı ele alınacak.
 - **Skill ve sohbet metinleri**: `agent/skills/carousel/SKILL.md` ve `apps/worker/src/chat/prompt.ts`
   tasarım motorlarının tipografik/grafik postlarda basit geometrik ikon, diyagram ve desen çizebildiğini
   yansıtacak biçimde güncellendi.
+
+## Reels kompozisyon motoru (A5)
+
+- **Hareket rehberi ve storyboard (`apps/worker/src/video/craft/`, `compose/storyboard.ts`)**:
+  Reels üretimi önce sahne planı (arketip, geçiş, metin, ses satırları, müzik ruh hâli) çıkarır,
+  planı izinli sayılar ve süre sınırlarına göre denetleyip gerekirse bir kez düzeltir.
+- **GSAP kompozisyon sayfası ve kilitli Chromium (`compose/page.ts`, `sanitize.ts`, `session.ts`)**:
+  Model HTML/CSS + GSAP zaman çizelgesi üretir; `sanitizeComposition` harici URL, `<script>` ve
+  tehlikeli çağrıları reddeder; ağsız/CSP'li Chromium oturumu zaman çizelgesini kare kare (`seek`)
+  ölçer ve render eder. Başarısız olursa eski şablon yoluna düşülür.
+- **Otomatik kontroller + kare kare görsel inceleme döngüsü (`compose/checks.ts`, `compose/review.ts`, `compose/engine.ts`)**:
+  `runAutomatedChecks` boş 0. kare, güvenli alan dışı taşma, okuma süresi, metin boyutu ve eksik
+  medya sorunlarını `P0/P1/P2` notlarına döker. `reviewSheetPlans` + `renderSheet` sahne başlangıç/orta
+  kareleri (`beats`), kesme şeritleri (`cuts`, −0.2/0/+0.2 sn) ve 360 px telefon genişliği (`phone`)
+  kontakt sayfaları üretip bağımsız görsel hakeme gönderir. `P0` kaldıkça en çok `MAX_FIX_PASSES`
+  düzeltme turu yapılır ve en iyi aday (`pickBest`) seçilir.
+- **Ses karışımı, loudnorm ve altyazı hizalama (`video/audio-mix.ts`, `video/beats.ts`, `video/voice-align.ts`, `video/tts.ts`)**:
+  Anlatımlı Reels'lerde macOS `say` tahminleri yerel `whisper` ile hizalanır; Türkçe metinde
+  Türkçe ses yüklü değilse (`MAC_TURKISH_VOICE_MISSING`) ya da yabancı ses seçildiyse açık Türkçe
+  hata/uyarı verilir. Seslendirme ve müzik sidechain ducking ile karıştırılır ve iki geçişli ffmpeg
+  `loudnorm` ile −14 LUFS / TP ≤ −1 dBTP hedefine çekilir; öncesi/sonrası ölçümler günlüğe yazılır.
+  Hareketli grafik Reels'lerinde sahne kesmeleri müzik vuruşlarına (`snapDurationsToBeats`) hizalanır.

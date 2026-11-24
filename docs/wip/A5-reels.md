@@ -1,11 +1,12 @@
-# A5 — Reels kompozisyon motoru (ARA KAYIT, yarım)
+# A5 — Reels kompozisyon motoru (TAMAMLANDI)
 
-Durum (2026-11-24): kullanım sınırı yüzünden durduruldu. Dal `main` (f23b11e) üstünde başladı; `gemini`'ye rebase edilmeli. `gsap` eklendi (pnpm-lock değişti).
+Durum (2026-11-24): `gemini` (A3 + A1 + A2) üstüne rebase edildi (`render-reel.ts` çakışması iki taraf korunarak çözüldü) ve tüm parçalar doğrulandı.
 
-Yapılanlar:
-- Temel: hareket rehberi (`video/craft`), storyboard, GSAP sayfası, kilitli Chromium.
-- İşe bağlandı: müzik, ses karışımı, altyazı hizalama (`voice-align.ts`), reel sözleşmesi (`contract/src/reel.ts`).
+Tamamlananlar:
 
-Kaldığı yer: eski video testlerinin (legacy yol) hâlâ geçtiğini doğrulamak.
-
-Kalanlar: otomatik kontroller + kare kare görsel inceleme döngüsü; loudnorm ölçümü; Türkçe ses yoksa uyarı; belge; typecheck/test/lint.
+- Eski video testleri (`test/video.test.ts`, `test/reel-tool.test.ts`) geçti.
+- Hareket rehberi (`video/craft/`), storyboard, GSAP sayfası, sanitizasyon ve kilitli Chromium oturumu.
+- Otomatik kontroller (`video/compose/checks.ts`) + kontakt sayfalı kare kare görsel inceleme döngüsü (`video/compose/review.ts`, `video/compose/engine.ts`).
+- Müzik, vuruş hizalama (`beats.ts`), sidechain ducking ve iki geçişli `loudnorm` ölçümü (`audio-mix.ts`).
+- Altyazı hizalama (`voice-align.ts`) ve Türkçe ses yoksa / yabancı ses seçildiyse açık Türkçe hata/uyarı (`tts.ts`).
+- Birim testleri (`apps/worker/test/reel-compose.test.ts`) ve belge (`docs/URETIM-RESIM.md`).
