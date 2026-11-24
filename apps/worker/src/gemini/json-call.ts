@@ -417,6 +417,25 @@ export function resolveStructuredRoute(input: StructuredRouteOptions): Structure
   throw new Error(claudeHealth.message);
 }
 
+/**
+ * The Gemini tier a design job falls back to when Claude is limited or signed out (and the one
+ * a design runs on when routed to Gemini without a named model): Pro, not Flash — a design is a
+ * long, visual, rule-heavy task. The engines pass it as `defaultGeminiAlias` and say so in the
+ * job log (`designRouteLine`).
+ */
+export const DESIGN_GEMINI_ALIAS: GeminiModelAlias = "gemini-pro";
+
+/** One line for the job log: which model designs and what it falls back to. */
+export function designRouteLine(route: StructuredRoute): string {
+  if (route.provider === "gemini")
+    return `design model: ${geminiAliasLabel(route.alias)} (${route.modelId}), effort ${route.effort}${route.fallback ? `, instead of Claude (${route.fallback.reason})` : ""}`;
+  return `design model: Claude ${route.model}, effort ${route.effort}${
+    route.canFallbackToGemini && route.fallbackModelId
+      ? `; at Claude's limit or sign-out it falls back to ${geminiAliasLabel(route.fallbackAlias)} (${route.fallbackModelId})`
+      : "; no Gemini fallback"
+  }`;
+}
+
 /** Gemini model name for notes ("Gemini Flash"). */
 export function geminiAliasLabel(alias: GeminiModelAlias | undefined): string {
   if (alias === "gemini-flash-lite") return "Gemini Flash-Lite";

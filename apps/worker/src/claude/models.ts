@@ -2,7 +2,8 @@
  * Model and effort per run: the user picks a model family and an effort for a chat
  * turn or a generation (`run.model` / `run.effort`, `content.generate` payload
  * `model` / `effort`). They map 1:1 to the CLI's `--model <alias>` and `--effort <level>`.
- * Precedence: the run / job > worker env (STUDIO_CLAUDE_MODEL, STUDIO_CLAUDE_EFFORT_*) > opus / medium.
+ * Precedence: the run / job > worker env (STUDIO_CLAUDE_MODEL, STUDIO_CLAUDE_EFFORT_*) > opus / medium
+ * (chat) or opus / high (design jobs, `designEffort`).
  */
 import { z } from "zod";
 
@@ -14,6 +15,12 @@ export type Effort = (typeof EFFORTS)[number] | "max";
 
 export const DEFAULT_MODEL: ModelAlias = "opus";
 export const DEFAULT_EFFORT: Effort = "medium";
+/**
+ * Default effort of design jobs (`content.generate` on the HTML, SVG and code engines): high. The
+ * quality bar the project measured (the design spike) was set at xhigh; `STUDIO_CLAUDE_EFFORT_DESIGN`
+ * (or the job's own `effort`) may raise it to xhigh / max or lower it. Chat keeps `DEFAULT_EFFORT`.
+ */
+export const DEFAULT_DESIGN_EFFORT: Effort = "high";
 
 const Alias = z.enum(MODEL_ALIASES);
 const EffortSchema = z.enum([...EFFORTS, "max"]);
@@ -55,4 +62,10 @@ export function chooseModel(
 export function aliasOf(model: string | undefined): ModelAlias | undefined {
   if (!model) return undefined;
   return MODEL_ALIASES.find((a) => model === a || model.includes(`-${a}-`) || model.includes(a));
+}
+
+/** The design jobs' default effort: the configured one (`STUDIO_CLAUDE_EFFORT_DESIGN`), else high. */
+export function designEffort(configured: string | undefined): Effort {
+  const parsed = EffortSchema.safeParse(configured);
+  return parsed.success ? parsed.data : DEFAULT_DESIGN_EFFORT;
 }

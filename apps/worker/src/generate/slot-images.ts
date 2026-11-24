@@ -9,6 +9,13 @@
  * description → generation → AI check → approval card in the chat, and fills the slot only when
  * the owner approves (`POST /api/approvals/{id}/approve` renders the slot). Never without
  * `slotImage.consented`; a retried generation job never queues (pays) a slot twice.
+ *
+ * Photo-first (an option: the job payload's `photoFirst: true`, or `STUDIO_DESIGN_PHOTO_FIRST=1` on
+ * the worker): the same consented job is queued BEFORE the layout, for the slot id `ai-image`, and
+ * the design waits (bounded) for the picture, sees it and is checked with it in the slot; the
+ * stored version still keeps the slot empty, so the approval card and its fill work exactly as
+ * before (the ledger makes the after-design queueing reuse that job). When the picture does not
+ * arrive in time (no free worker slot, a failure) the design goes on without it.
  */
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -21,9 +28,11 @@ import {
   type SlotImageRequest,
 } from "@studio/contract";
 import { parseSlide } from "@studio/design-kit/document";
+import { abortableSleep } from "../claude/gate.ts";
 import type { StudioApi } from "../api.ts";
 import { type ProductPhotoRef, selectProductReferences } from "../image/references.ts";
 import type { Logger } from "../log.ts";
+import { extensionForMime, imageInfo } from "../media.ts";
 
 /** Most slots of one post filled this way (the design asks for exactly one AI slot). */
 export const MAX_SLOT_IMAGES = 3;
@@ -324,4 +333,141 @@ async function writeLedger(
   const tmp = `${file}.${process.pid}.tmp`;
   await writeFile(tmp, JSON.stringify(ledger), "utf8");
   await rename(tmp, file);
+}
+
+// --- photo-first --------------------------------------------------------------------------------
+
+/** The slot id a photo-first picture is queued for (the design must use it for its AI slot). */
+export const PHOTO_FIRST_SLOT_ID = "ai-image";
+/** How long a design waits for its photo-first picture (generation + AI check). */
+export const PHOTO_FIRST_WAIT_MS = 4 * 60_000;
+
+/** Whether the job asks for photo-first: its payload's `photoFirst`, else the worker's env. */
+export function photoFirstRequested(
+  rawPayload: Record<string, unknown>,
+  env?: NodeJS.ProcessEnv,
+): boolean {
+  if (typeof rawPayload.photoFirst === "boolean") return rawPayload.photoFirst;
+  return env?.STUDIO_DESIGN_PHOTO_FIRST?.trim() === "1";
+}
+
+export interface PhotoFirstPicture {
+  slotId: string;
+  jobId: string;
+  assetId: string;
+  bytes: Uint8Array;
+  width: number;
+  height: number;
+  mimeType: string;
+  /** `/media/<assetId>.<ext>` (served to the design from memory). */
+  path: string;
+  /** The slot ratio the picture was made for ("4:5"). */
+  ratio: string;
+}
+
+/**
+ * Photo-first: queue the consented slot picture before the layout and wait for it. Null (with
+ * the reason logged) when the post has no consented AI slot, or the picture did not come in time.
+ */
+export async function preparePhotoFirst(
+  deps: SlotImageDeps,
+  input: {
+    jobId: string;
+    payload: ContentGenerateJobInput;
+    contentType: string;
+    signal: AbortSignal;
+    waitMs?: number;
+    pollMs?: number;
+    progress?: (message: string) => void;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  },
+): Promise<PhotoFirstPicture | null> {
+  const { payload, signal } = input;
+  if (payload.slotImage?.consented !== true || payload.imageSlot !== "ai_generate") return null;
+  const ratio = input.contentType === "story" ? { w: 9, h: 16 } : { w: 4, h: 5 };
+  const queued = await queueSlotImageJobs(deps, {
+    jobId: input.jobId,
+    payload,
+    slides: [],
+    slots: [{ slide: 0, slotId: PHOTO_FIRST_SLOT_ID, ratio, label: "AI görsel" }],
+    imageSlot: "ai_generate",
+    signal,
+  });
+  const job = queued?.jobs[0];
+  if (!job) {
+    deps.logger.info(`[job ${input.jobId}] photo-first: no picture job (${queued?.note ?? "?"})`);
+    return null;
+  }
+  input.progress?.("AI görsel önce üretiliyor; tasarım ona göre yapılacak");
+  const sleep = input.sleep ?? abortableSleep;
+  const deadline = Date.now() + (input.waitMs ?? PHOTO_FIRST_WAIT_MS);
+  for (;;) {
+    signal.throwIfAborted();
+    let status: string;
+    let output: Record<string, unknown> | undefined;
+    try {
+      const j = await deps.api.client.jobs.get(job.jobId, { signal });
+      status = j.status;
+      output = j.output;
+    } catch (error) {
+      signal.throwIfAborted();
+      deps.logger.warn(`[job ${input.jobId}] photo-first: ${(error as Error).message}`);
+      return null;
+    }
+    if (status === "succeeded") {
+      const assetId = typeof output?.assetId === "string" ? output.assetId : null;
+      if (!assetId) return null;
+      try {
+        const { bytes } = await deps.api.downloadAsset(assetId, { signal });
+        const info = await imageInfo(bytes);
+        const mimeType = `image/${info.format}`;
+        const ext = extensionForMime(mimeType) || ".jpg";
+        return {
+          slotId: PHOTO_FIRST_SLOT_ID,
+          jobId: job.jobId,
+          assetId,
+          bytes,
+          width: info.width,
+          height: info.height,
+          mimeType,
+          path: `/media/${encodeURIComponent(assetId)}${ext}`,
+          ratio: `${ratio.w}:${ratio.h}`,
+        };
+      } catch (error) {
+        signal.throwIfAborted();
+        deps.logger.warn(
+          `[job ${input.jobId}] photo-first picture unreadable: ${(error as Error).message}`,
+        );
+        return null;
+      }
+    }
+    if (status === "failed" || status === "cancelled") {
+      deps.logger.info(`[job ${input.jobId}] photo-first: the picture job ${status}`);
+      return null;
+    }
+    if (Date.now() >= deadline) {
+      deps.logger.info(
+        `[job ${input.jobId}] photo-first: the picture did not arrive in time; designing without it`,
+      );
+      return null;
+    }
+    await sleep(input.pollMs ?? 3_000, signal);
+  }
+}
+
+/**
+ * The design's AI slot under the id its picture job was queued for: when no slide has an empty
+ * slot `slotId` but exactly one empty slot exists in the whole design, that slot is renamed (so
+ * the approval fills it and the after-design queueing finds the job in its ledger).
+ */
+export function renameAiSlot(htmls: readonly string[], slotId: string): string[] {
+  const slots = emptyImageSlots(htmls.map((html) => ({ html })));
+  if (slots.some((s) => s.slotId === slotId) || slots.length !== 1) return [...htmls];
+  const only = slots[0] as EmptyImageSlot;
+  const escaped = only.slotId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return htmls.map((html, i) =>
+    i === only.slide && !html.includes(`data-layer="${slotId}"`)
+      ? html.replace(new RegExp(`data-layer="${escaped}"`), `data-layer="${slotId}"`)
+      : html,
+  );
 }
