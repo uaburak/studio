@@ -59,13 +59,12 @@ function troubled(): CanvasFacts {
   );
 }
 
-async function pngOf(facts: CanvasFacts): Promise<Uint8Array> {
+async function pngOf(facts: CanvasFacts, scale = 1): Promise<Uint8Array> {
   const r = renderFacts(facts);
-  return new Uint8Array(
-    await sharp(r.data, { raw: { width: r.width, height: r.height, channels: 3 } })
-      .png()
-      .toBuffer(),
-  );
+  const image = sharp(r.data, { raw: { width: r.width, height: r.height, channels: 3 } });
+  // The post editor saves its renders at 2x (desktop wecra/save.ts).
+  if (scale !== 1) image.resize(r.width * scale, r.height * scale, { kernel: "nearest" });
+  return new Uint8Array(await image.png().toBuffer());
 }
 
 const LEGACY = `<!doctype html>
@@ -226,6 +225,24 @@ describe("checks on a canvas version (facts + render)", () => {
     for (const id of ["layout.overflow", "layout.safe-area", "layout.contrast", "brand.fonts"])
       expect(byCheck(rows, id)).toEqual([expect.objectContaining({ status: "pass" })]);
     expect(rows.filter((r) => r.status === "fail")).toEqual([]);
+  });
+
+  it("reads a 2x render (the post editor's) at the slide's size", async () => {
+    const clean = canvasFacts((nodes) => nodes.filter((n) => n.mark?.type !== "slot"));
+    const html = canvasSlideHtml({ facts: clean, src: "/media/asset_c1.png", sha256: "c".repeat(64) });
+    const { state, run } = await setup(html, await pngOf(clean, 2));
+    await run();
+    const rows = state.checkRuns[0]?.results ?? [];
+    // No "not rendered at the target size": the facts' boxes are read on the scaled-down pixels.
+    expect(rows.filter((r) => r.evidence?.rule === "artboard-size")).toEqual([]);
+    expect(byCheck(rows, "layout.contrast")).toEqual([expect.objectContaining({ status: "pass" })]);
+    // And the pale headline is still found on a 2x render.
+    const facts = troubled();
+    const troubledHtml = canvasSlideHtml({ facts, src: "/media/asset_c1.png", sha256: "c".repeat(64) });
+    const again = await setup(troubledHtml, await pngOf(facts, 2));
+    await again.run();
+    const contrast = byCheck(again.state.checkRuns[0]?.results ?? [], "layout.contrast")[0];
+    expect(contrast).toMatchObject({ status: "fail", refs: [{ slide: 0, layer: "headline" }] });
   });
 
   it("without the render: contrast is skipped with the reason and the picture is reported; the rest still checks", async () => {

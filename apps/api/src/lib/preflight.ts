@@ -100,13 +100,24 @@ function buildRequest(
     const m = slide.renderedAssetId ? meta.get(slide.renderedAssetId) : undefined;
     // The worker sends Instagram slides as JPEG (converting PNG), other platforms as rendered.
     const mimeType = isInstagram ? "image/jpeg" : (m?.mimeType ?? "image/jpeg");
+    // A render larger than its slide (the post editor's 2x canvas renders) is published at the
+    // slide's size (worker publish/handler.ts): its bytes are about the area's share of them.
+    const larger =
+      !!m?.width &&
+      !!m.height &&
+      m.width > slide.width &&
+      Math.abs(m.width * slide.height - m.height * slide.width) <= Math.max(m.width, m.height);
+    const share =
+      larger && m?.width && m.height ? (slide.width * slide.height) / (m.width * m.height) : 1;
     return {
       kind: "image" as const,
       url: `${FAKE_ORIGIN}/slide-${i + 1}.${mimeType === "image/png" ? "png" : "jpg"}`,
       mimeType,
-      width: m?.width ?? slide.width,
-      height: m?.height ?? slide.height,
-      ...(m && !(isInstagram && m.mimeType !== "image/jpeg") ? { bytes: m.bytes } : {}),
+      width: larger ? slide.width : (m?.width ?? slide.width),
+      height: larger ? slide.height : (m?.height ?? slide.height),
+      ...(m && !(isInstagram && m.mimeType !== "image/jpeg")
+        ? { bytes: Math.max(1, Math.round(m.bytes * share)) }
+        : {}),
     };
   };
   const video = () => {

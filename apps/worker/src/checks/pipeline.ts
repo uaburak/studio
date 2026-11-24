@@ -150,12 +150,14 @@ interface SlideState extends CheckedSlide {
 
 /**
  * A canvas slide's render (the version's rendered PNG, else the canvas layer's file) as RGB
- * pixels, transparent parts on white; `null` when it cannot be read.
+ * pixels, transparent parts on white, at the slide's size (the facts' units: the post editor
+ * saves its renders at 2x, desktop wecra/save.ts); `null` when it cannot be read.
  */
 async function canvasRaster(
   resolver: AssetResolver,
   html: string,
   renderedAssetId: string | null,
+  size: { width: number; height: number },
 ): Promise<Raster | null> {
   const path = renderedAssetId
     ? `/media/${encodeURIComponent(renderedAssetId)}.png`
@@ -164,7 +166,14 @@ async function canvasRaster(
   try {
     const file = await resolver.resolve(path);
     if (!file) return null;
-    const { data, info } = await sharp(file.body)
+    const meta = await sharp(file.body).metadata();
+    const larger =
+      (meta.width ?? 0) > size.width &&
+      Math.abs((meta.width ?? 0) * size.height - (meta.height ?? 0) * size.width) <=
+        Math.max(meta.width ?? 0, meta.height ?? 0);
+    const image = sharp(file.body);
+    if (larger) image.resize(size.width, size.height, { fit: "fill", kernel: "lanczos3" });
+    const { data, info } = await image
       .flatten({ background: "#ffffff" })
       .toColourspace("srgb")
       .raw()
@@ -447,7 +456,7 @@ export async function runContentChecks(o: RunChecksOptions): Promise<RunChecksRe
     } else if (!isReel && canvas.kind === "facts") {
       // Saved from the canvas: the facts and the render's pixels (no Chromium layout to measure).
       signal.throwIfAborted();
-      const raster = await canvasRaster(resolver, s.html, s.renderedAssetId);
+      const raster = await canvasRaster(resolver, s.html, s.renderedAssetId, s);
       const report = lintCanvasSlide(
         { html: s.html, facts: canvas.facts, raster },
         {

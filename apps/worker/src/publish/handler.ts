@@ -349,16 +349,33 @@ async function ensurePreparedMediaForSchedule(
       .metadata()
       .catch(() => null);
 
+    // The post editor keeps canvas renders at 2x (desktop wecra/save.ts, for crisp previews): the
+    // platforms get the slide at its own size (1080 × 1350 …), downscaled once, in sRGB.
+    const slide = version.slides[idx];
+    const downscale = Boolean(
+      slide &&
+        meta?.width &&
+        meta.height &&
+        meta.width > slide.width &&
+        Math.abs(meta.width * slide.height - meta.height * slide.width) <=
+          Math.max(meta.width, meta.height),
+    );
     // Instagram Graph API rejects images wider than 1440px (PLAN.md §3.5) and accepts JPEG only.
-    const needsResize = kind.startsWith("instagram.") && (meta?.width ?? 0) > 1440;
+    const needsResize = !downscale && kind.startsWith("instagram.") && (meta?.width ?? 0) > 1440;
     const isJpeg = meta?.format === "jpeg" || (!meta?.format && dl.contentType.includes("jpeg"));
     const needsJpeg = kind.startsWith("instagram.") && !isJpeg;
+    // A 2x PNG stays PNG for the platforms that take it; Instagram (and a JPEG source) get JPEG.
+    const outJpeg = isJpeg || kind.startsWith("instagram.");
+    const outType = outJpeg ? "image/jpeg" : "image/png";
+    // The local cache maps a source asset to its converted one; a PNG output gets its own key so
+    // an Instagram JPEG and a LinkedIn PNG of the same render never stand in for each other.
+    const cacheKey = outJpeg ? rawId : `${rawId}:png`;
 
-    if (needsResize || needsJpeg) {
+    if (downscale || needsResize || needsJpeg) {
       let reused = false;
       if (mode === "local") {
         const cache = await readLocalIgCache(deps);
-        const cachedAssetId = cache.get(rawId);
+        const cachedAssetId = cache.get(cacheKey);
         if (cachedAssetId) {
           const cachedDl = await deps.api
             .downloadAsset(cachedAssetId, { maxBytes: 25 * 1024 * 1024, signal })
@@ -368,11 +385,11 @@ async function ensurePreparedMediaForSchedule(
               .metadata()
               .catch(() => null);
             assetId = cachedAssetId;
-            dl = { bytes: cachedDl.bytes, contentType: "image/jpeg" };
+            dl = { bytes: cachedDl.bytes, contentType: outType };
             meta = {
               ...(cachedMeta?.width ? { width: cachedMeta.width } : {}),
               ...(cachedMeta?.height ? { height: cachedMeta.height } : {}),
-              format: "jpeg",
+              format: outJpeg ? "jpeg" : "png",
             };
             reused = true;
           }
@@ -382,18 +399,29 @@ async function ensurePreparedMediaForSchedule(
       if (!reused) {
         let pipeline = sharp(dl.bytes, { animated: false });
         if (needsJpeg) pipeline = pipeline.flatten({ background: "#ffffff" });
-        if (needsResize) pipeline = pipeline.resize({ width: 1440, withoutEnlargement: true });
-        pipeline = pipeline
-          .toColorspace("srgb")
-          .jpeg({ quality: 92, chromaSubsampling: "4:4:4", mozjpeg: true });
-        if (needsResize) pipeline = pipeline.withIccProfile("srgb");
+        if (downscale && slide) {
+          pipeline = pipeline.resize({
+            width: slide.width,
+            height: slide.height,
+            fit: "fill",
+            kernel: "lanczos3",
+          });
+        } else if (needsResize) {
+          pipeline = pipeline.resize({ width: 1440, withoutEnlargement: true });
+        }
+        pipeline = pipeline.toColorspace("srgb");
+        pipeline = outJpeg
+          ? pipeline.jpeg({ quality: 92, chromaSubsampling: "4:4:4", mozjpeg: true })
+          : pipeline.png({ compressionLevel: 9 });
+        if (downscale || needsResize) pipeline = pipeline.withIccProfile("srgb");
         const converted = await pipeline.toBuffer({ resolveWithObject: true });
-        const jpegBytes = new Uint8Array(
+        const outBytes = new Uint8Array(
           converted.data.buffer,
           converted.data.byteOffset,
           converted.data.byteLength,
         );
         if (mode === "local") {
+          const ext = outJpeg ? "jpg" : "png";
           const uploaded = await deps.api.client.assets.upload(
             {
               brandId: content.brandId,
@@ -401,18 +429,24 @@ async function ensurePreparedMediaForSchedule(
               source: "generated",
               width: converted.info.width,
               height: converted.info.height,
-              file: new Blob([jpegBytes.slice()], { type: "image/jpeg" }),
-              filename: needsResize
-                ? `ig-1440-slide-${idx + 1}.jpg`
-                : `ig-jpeg-slide-${idx + 1}.jpg`,
+              file: new Blob([outBytes.slice()], { type: outType }),
+              filename: downscale
+                ? `slide-${idx + 1}-${converted.info.width}.${ext}`
+                : needsResize
+                  ? `ig-1440-slide-${idx + 1}.jpg`
+                  : `ig-jpeg-slide-${idx + 1}.jpg`,
             },
             { signal },
           );
           assetId = uploaded.id;
-          await writeLocalIgCache(deps, rawId, uploaded.id);
+          await writeLocalIgCache(deps, cacheKey, uploaded.id);
         }
-        dl = { bytes: jpegBytes, contentType: "image/jpeg" };
-        meta = { width: converted.info.width, height: converted.info.height, format: "jpeg" };
+        dl = { bytes: outBytes, contentType: outType };
+        meta = {
+          width: converted.info.width,
+          height: converted.info.height,
+          format: outJpeg ? "jpeg" : "png",
+        };
       }
     }
 
