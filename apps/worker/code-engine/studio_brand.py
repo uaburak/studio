@@ -44,6 +44,8 @@ __all__ = [
     "ALLOWED_NUMBERS",
     "SLIDES",
     "OUTPUT_DIR",
+    "PARAMS",
+    "param",
     "color",
     "font",
     "font_path",
@@ -117,6 +119,37 @@ OUTPUT_DIR = _IN["outputDir"]
 _PICTURES = {p["name"]: p for p in (_IN.get("pictures") or [])}
 _SLOT_PICTURES = dict(_IN.get("slots") or {})
 _SYSTEM_FONT_DIRS = ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts"]
+
+
+def _load_params():
+    pf = _IN.get("paramsFile")
+    if not pf:
+        return {}
+    try:
+        with open(pf, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+    except OSError:
+        return {}
+
+
+PARAMS = _load_params()
+
+
+def param(key, default=None):
+    """Read an editor override from params.json (key -> dict or value)."""
+    return PARAMS.get(key, default)
+
+
+def _layer_override(layer_id):
+    if not layer_id:
+        return None
+    slide_key = "%d:%s" % (_current[0] - 1, layer_id)
+    ov = PARAMS.get(slide_key)
+    if isinstance(ov, dict):
+        return ov
+    ov = PARAMS.get(str(layer_id))
+    return ov if isinstance(ov, dict) else None
 
 # --- the record the worker lints -----------------------------------------------------------
 
@@ -606,6 +639,23 @@ def text(
     Returns {x, y, w, h, lines, next_y}: the ink box of the drawn text and `next_y`, the bottom of
     its last line box (y + every line's advance), where the next text block may start."""
     r = _role(role)
+    eff_id = str(id or ("text-%d" % (len(_slide_record()["texts"]) + 1)))[:64]
+    ov = _layer_override(eff_id)
+    if ov:
+        if ov.get("hidden") is True:
+            return {"x": int(x), "y": int(y), "w": 0, "h": 0, "lines": 0, "next_y": int(y)}
+        if isinstance(ov.get("text"), str):
+            text = ov["text"]
+        if isinstance(ov.get("dx"), (int, float)):
+            x = x + float(ov["dx"])
+        if isinstance(ov.get("dy"), (int, float)):
+            y = y + float(ov["dy"])
+        if isinstance(ov.get("color"), str) and ov["color"]:
+            color = ov["color"]
+        if isinstance(ov.get("fontSize"), (int, float)) and ov["fontSize"] > 0:
+            size = float(ov["fontSize"])
+        if isinstance(ov.get("opacity"), (int, float)):
+            opacity = float(ov["opacity"])
     weight = int(weight or _default_weight(r))
     f = _Face(r, size, weight, italic)
     s = tr_upper(text) if uppercase else str(text)
@@ -749,6 +799,18 @@ def place(img, name, x, y, w, h, fit="cover", radius=0, opacity=1.0, focus=(0.5,
     """Draw a listed picture into the box (cover: fills and crops; contain: fits whole, for
     logos). Never stretched. Returns the box."""
     p = _PICTURES.get(name)
+    kind = (p or {}).get("kind") or "image"
+    eff_id = str(id or "%s-%d" % ("logo" if kind == "logo" else "image", len(_slide_record()["images"]) + 1))[:64]
+    ov = _layer_override(eff_id)
+    if ov:
+        if ov.get("hidden") is True:
+            return {"x": int(x), "y": int(y), "w": 0, "h": 0}
+        if isinstance(ov.get("dx"), (int, float)):
+            x = x + float(ov["dx"])
+        if isinstance(ov.get("dy"), (int, float)):
+            y = y + float(ov["dy"])
+        if isinstance(ov.get("opacity"), (int, float)):
+            opacity = float(ov["opacity"])
     pic = picture(name)
     tile = _fit_picture(pic, w, h, fit, focus)
     if radius:
@@ -784,6 +846,14 @@ def slot(img, x, y, w, h, ratio="4:5", label="AI görsel", id="ai-image", radius
     re-runs the program with the approved picture, it is drawn here (cover-cropped). Its width:height
     must equal `ratio`. Never put text over it."""
     sid = str(id)[:64]
+    ov = _layer_override(sid)
+    if ov:
+        if ov.get("hidden") is True:
+            return {"x": int(x), "y": int(y), "w": 0, "h": 0}
+        if isinstance(ov.get("dx"), (int, float)):
+            x = x + float(ov["dx"])
+        if isinstance(ov.get("dy"), (int, float)):
+            y = y + float(ov["dy"])
     assigned = _SLOT_PICTURES.get(sid)
     if assigned:
         pic = Image.open(assigned).convert("RGBA")

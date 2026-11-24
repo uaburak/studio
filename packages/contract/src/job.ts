@@ -240,11 +240,26 @@ export type ChatTurnPayload = z.infer<typeof ChatTurnPayload>;
  *   in `slides`); the version is not changed;
  * - `pdf` / `both`: one multi-page PDF (`pdfAssetId`).
  */
+export const CodeParamOverride = z
+  .object({
+    text: z.string().max(4_000).optional(),
+    dx: z.number().min(-4_000).max(4_000).optional(),
+    dy: z.number().min(-4_000).max(4_000).optional(),
+    color: z.string().max(120).optional(),
+    fontSize: z.number().min(6).max(600).optional(),
+    opacity: z.number().min(0).max(1).optional(),
+    hidden: z.boolean().optional(),
+  })
+  .meta({ id: "CodeParamOverride" });
+export type CodeParamOverride = z.infer<typeof CodeParamOverride>;
+
 export const ContentRenderPayload = z
   .object({
     version: z.number().int().min(1).optional(),
     format: z.enum(["jpeg", "png", "pdf", "both", "mp4"]).default("jpeg"),
     slotAssignments: z.record(z.string(), EntityId).optional(),
+    /** Code engine: parameter overrides written to params.json before re-running the program. */
+    codeParams: z.record(z.string(), CodeParamOverride).optional(),
     patches: z.array(z.record(z.string(), z.unknown())).optional(),
     /** Slide indexes (0-based) to export as PNG; default all. */
     slides: z.array(z.number().int().min(0).max(19)).max(20).optional(),

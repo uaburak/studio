@@ -19,7 +19,12 @@
  * `readCodeSource` gives the program and its inputs back for a chat revision or a re-run (an
  * approved picture placed into a slot re-runs the program with that picture assigned).
  */
-import { CODE_RECORD_META, isCodeSlideHtml, slideMetaContent } from "@studio/contract";
+import {
+  CODE_RECORD_META,
+  type CodeParamOverride,
+  isCodeSlideHtml,
+  slideMetaContent,
+} from "@studio/contract";
 
 export const CODE_SLIDE_META = "studio:code-slide";
 export const CODE_PROGRAM_META = "studio:code-program";
@@ -108,6 +113,8 @@ export interface CodeInputs {
   pictures: CodePicture[];
   /** Filled image slots: slot id → the approved picture's asset id. */
   slots: Record<string, string>;
+  /** Parametric edits from the desktop Code editor (layer id → overrides written to params.json). */
+  params?: Record<string, CodeParamOverride>;
 }
 
 const num = (v: unknown, d = 0): number => (typeof v === "number" && Number.isFinite(v) ? v : d);

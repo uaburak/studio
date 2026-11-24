@@ -52,6 +52,7 @@ import type {
   EngineSessionState,
 } from "./adapter/types.ts";
 import { usePostChat } from "./chat.ts";
+import { useCodeAdapter } from "./code/adapter.tsx";
 import { type RenderKitState, useRenderKitState } from "./data.ts";
 import {
   activeVersionJob,
@@ -62,6 +63,7 @@ import {
 } from "./edit-lock.ts";
 import { useHtmlAdapter } from "./html/adapter.tsx";
 import { InSlot, registerWorkspaceFlush } from "./slots.tsx";
+import { useSvgAdapter } from "./svg/adapter.tsx";
 import { CaptionPanel } from "./ui/caption-panel.tsx";
 import { ChatHeader, ChatPanel } from "./ui/chat-panel.tsx";
 import { CanvasChecks, useCheckFailures } from "./ui/checks-tab.tsx";
@@ -170,6 +172,12 @@ export function PostWorkspace(props: WorkspaceProps) {
       />
     );
   }
+  if (adapterKind === "svg") {
+    return <SvgWorkspaceHost key={`${content.id}:svg`} props={props} kitState={kitState} />;
+  }
+  if (adapterKind === "code") {
+    return <CodeWorkspaceHost key={`${content.id}:code`} props={props} kitState={kitState} />;
+  }
   return (
     <WecraWorkspaceHost
       key={`${content.id}:wecra`}
@@ -178,6 +186,58 @@ export function PostWorkspace(props: WorkspaceProps) {
       kitState={kitState}
     />
   );
+}
+
+function SvgWorkspaceHost({
+  props,
+  kitState,
+}: {
+  props: WorkspaceProps;
+  kitState: RenderKitState;
+}) {
+  const content = props.snapshot.content;
+  const version = activeVersion(props.snapshot);
+  const onEditIntent = useCallback(() => {
+    const s = useWorkspaceStore.getState();
+    if (modeOf(s, content.id) !== "edit") {
+      s.setMode(content.id, "edit");
+      useAppStore.getState().showPostPanel();
+    }
+  }, [content.id]);
+  const adapter = useSvgAdapter({
+    content,
+    version,
+    editor: props.editor,
+    kit: kitState.kit,
+    onEditIntent,
+  });
+  return <PostWorkspaceShell props={props} kitState={kitState} adapter={adapter} />;
+}
+
+function CodeWorkspaceHost({
+  props,
+  kitState,
+}: {
+  props: WorkspaceProps;
+  kitState: RenderKitState;
+}) {
+  const content = props.snapshot.content;
+  const version = activeVersion(props.snapshot);
+  const onEditIntent = useCallback(() => {
+    const s = useWorkspaceStore.getState();
+    if (modeOf(s, content.id) !== "edit") {
+      s.setMode(content.id, "edit");
+      useAppStore.getState().showPostPanel();
+    }
+  }, [content.id]);
+  const adapter = useCodeAdapter({
+    content,
+    version,
+    editor: props.editor,
+    kit: kitState.kit,
+    onEditIntent,
+  });
+  return <PostWorkspaceShell props={props} kitState={kitState} adapter={adapter} />;
 }
 
 function HtmlWorkspaceHost({

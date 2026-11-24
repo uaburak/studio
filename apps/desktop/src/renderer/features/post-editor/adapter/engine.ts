@@ -19,7 +19,7 @@ export function editorEngineOf(
   return options.converted ? "wecra" : "html";
 }
 
-/** The adapter an engine's versions open with today (SVG / code: Wecra's read only view). */
-export function adapterFor(engine: EditorEngine): "wecra" | "html" {
-  return engine === "html" ? "html" : "wecra";
+/** The adapter an engine's versions open with: every engine opens in its own adapter. */
+export function adapterFor(engine: EditorEngine): EditorEngine {
+  return engine;
 }

@@ -5,12 +5,7 @@
 // version is looked at, not edited ("Bu sürüme dön" makes it current, explicitly: E19); while an
 // AI run or a job may make a new version the canvas waits. A version the SVG or the code engine
 // made is edited only from the chat (docs/URETIM-RESIM.md, decision 3): the canvas only shows it.
-import {
-  type ContentStatus,
-  chatOnlyEngineOf,
-  isTerminalJobStatus,
-  type Job,
-} from "@studio/contract";
+import { type ContentStatus, isTerminalJobStatus, type Job } from "@studio/contract";
 import {
   activeVersion,
   changesVersion,
@@ -107,19 +102,6 @@ export function editLock(
       message: `Eski bir sürüme (v${shown}) bakıyorsun; düzenlenmez.`,
     };
   }
-  // Made by the SVG engine (Faz 3) or the code engine (Faz 4): its SVG / its Python program is
-  // the design, edited only from the chat.
-  const chatOnly = chatOnlyEngineOf(activeVersion(s)?.slides);
-  if (chatOnly === "svg")
-    return {
-      kind: "svg",
-      message: "SVG motoruyla üretildi; tuvalde düzenlenmez. Değişikliği sohbetten iste.",
-    };
-  if (chatOnly === "code")
-    return {
-      kind: "code",
-      message: "Kod motoruyla üretildi; tuvalde düzenlenmez. Değişikliği sohbetten iste.",
-    };
   if ((status === "approved" || status === "scheduled") && !o.unlocked)
     return {
       kind: "approval",

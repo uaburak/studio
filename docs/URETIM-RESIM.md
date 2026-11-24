@@ -370,3 +370,18 @@ Reels ve hikâye sonra ayrı ele alınacak.
   gider ve worker'da `editedFrom` ile yalnızca değişen slaytlar yeniden render edilip kontrol edilir.
   Yayınlı / zamanlanmış / onaylı / eski sürüm / SVG / Kod düzenleme kilitleri (`edit-lock.ts`)
   kabukta tüm motorlar için ortaktır.
+
+## Dalga B — SVG ve Kod adaptörleri
+
+- **SVG adaptörü (`apps/desktop/src/renderer/features/post-editor/svg/`)**:
+  A4'ün `EngineAdapter` ve `EditableDocument` arayüzü üstüne kurulu; `SvgDocument` slayt içindeki
+  `<svg>` öğelerini ortak Katmanlar, Tasarım paneli, araç çubuğu ve klavye kısayollarıyla düzenler,
+  değişen slaytları `contents.versions.editHtml` ile kaydeder.
+- **Kod adaptörü (`apps/desktop/src/renderer/features/post-editor/code/` + `studio_brand.py`)**:
+  `CodeDocument`, `studio:code-record` katmanlarını okur ve düzenlemeleri `CodeParamOverride`
+  haritasında tutar. Kaydetme `content.render` işine `codeParams` gönderir; worker bunu
+  `input/params.json` dosyasına yazıp Python programını yeniden çalıştırır (`studio_brand.py`
+  `PARAMS` / `param()` ve `sb.text` / `sb.place` / `sb.slot` otomatik parametre uygulamasıyla).
+- **Motora göre yönlendirme**: `adapter/engine.ts` (`adapterFor`) artık 4 motoru da (`wecra`,
+  `html`, `svg`, `code`) kendi adaptöründe açar; SVG ve Kod sürümleri `edit-lock.ts`'te artık
+  salt okunur kilitli değildir.

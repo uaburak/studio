@@ -1010,7 +1010,11 @@ async function executeContentRenderUnlocked(
       throw new Error(
         "Kod motoruyla üretilmiş bir sürüm katman yamasıyla düzenlenmez; değişikliği sohbetten iste (revise_post).",
       );
-    if (payload.slotAssignments && Object.keys(payload.slotAssignments).length > 0) {
+    const hasSlots = Boolean(
+      payload.slotAssignments && Object.keys(payload.slotAssignments).length > 0,
+    );
+    const hasParams = Boolean(payload.codeParams && Object.keys(payload.codeParams).length > 0);
+    if (hasSlots || hasParams) {
       const out = await executeCodeSlotFill({
         deps: {
           ...deps,
@@ -1031,7 +1035,8 @@ async function executeContentRenderUnlocked(
         },
         content,
         version: targetVersion,
-        slotAssignments: payload.slotAssignments,
+        slotAssignments: payload.slotAssignments ?? {},
+        ...(payload.codeParams ? { codeParams: payload.codeParams } : {}),
         jobId: options.jobId,
         note: payload.note,
         signal,

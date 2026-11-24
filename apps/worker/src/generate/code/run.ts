@@ -6,7 +6,12 @@
  */
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { type Content, type ContentVersion, codeSlideSlots } from "@studio/contract";
+import {
+  type CodeParamOverride,
+  type Content,
+  type ContentVersion,
+  codeSlideSlots,
+} from "@studio/contract";
 import { colorValue } from "@studio/design-kit/brand";
 import {
   type CarouselLintReport,
@@ -237,6 +242,8 @@ async function prepareRunInput(
   }
   const colors: Record<string, string> = {};
   for (const [name, token] of Object.entries(brand.tokens.color)) colors[name] = colorValue(token);
+  const paramsFile = path.join(jobDir, "input", "params.json");
+  await writeFile(paramsFile, JSON.stringify(inputs.params ?? {}, null, 2), "utf8");
   return {
     version: 1,
     artboard: inputs.size,
@@ -249,6 +256,7 @@ async function prepareRunInput(
     fonts,
     pictures,
     slots,
+    paramsFile,
     allowedNumbers: brand.allowedNumbers,
     seed: 7,
   };
@@ -535,6 +543,8 @@ export async function executeCodeSlotFill(o: {
   content: Content;
   version: ContentVersion;
   slotAssignments: Record<string, string>;
+  /** Parametric edits from the Code editor (written to params.json before re-running). */
+  codeParams?: Record<string, CodeParamOverride>;
   jobId?: string | undefined;
   note?: string | undefined;
   signal: AbortSignal;
@@ -550,13 +560,17 @@ export async function executeCodeSlotFill(o: {
   const progress = o.progress ?? (() => {});
   const source = readCodeSource(o.version.slides);
   if (!source?.inputs)
-    throw new Error("Bu sürümün kod motoru programı okunamadı; görsel yerleştirilemedi.");
+    throw new Error("Bu sürümün kod motoru programı okunamadı; yeniden çalıştırılamadı.");
   const known = new Set(o.version.slides.flatMap((s) => codeSlideSlots(s.html).map((x) => x.id)));
   for (const slotId of Object.keys(o.slotAssignments))
     if (!known.has(slotId)) throw new Error(`Görsel yuvası hiçbir slaytta bulunamadı: "${slotId}"`);
+  const mergedParams = o.codeParams
+    ? { ...(source.inputs.params ?? {}), ...o.codeParams }
+    : source.inputs.params;
   const inputs: CodeInputs = {
     ...source.inputs,
     slots: { ...source.inputs.slots, ...o.slotAssignments },
+    ...(mergedParams && Object.keys(mergedParams).length > 0 ? { params: mergedParams } : {}),
   };
   progress(0.15, "Marka varlıkları hazırlanıyor");
   const brand = await loadBrandContext({
