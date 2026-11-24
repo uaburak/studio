@@ -14,6 +14,7 @@
  * `view_alias`, `list_aliases` (thumbnails) and `view_post` return pictures
  * (`images`), which the MCP server sends as image content blocks (A5).
  */
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   type AgentEffort,
@@ -2508,9 +2509,13 @@ export class StudioToolExecutor {
             style: input.imageStyle,
           })
         : null;
-    // Each variant is its own post and job; they arrive in the chat one by one.
+    // Each variant is its own post and job; they arrive in the chat one by one. The variants of
+    // one request share a group: the worker plans one set of design directions for the group and
+    // gives each variant a different one (generate/craft/directions.ts). The design title stays
+    // the post's own; only the post's name carries "Varyant i/N".
     const contentIds: string[] = [];
     const jobIds: string[] = [];
+    const variantGroup = input.variants > 1 ? randomUUID() : undefined;
     for (let index = 1; index <= input.variants; index++) {
       const variantTitle =
         input.variants > 1 ? `${title} · Varyant ${index}/${input.variants}`.slice(0, 200) : title;
@@ -2524,10 +2529,10 @@ export class StudioToolExecutor {
         },
         { signal: this.options.signal },
       );
-      const payload: ContentGeneratePayload = {
+      const payload: ContentGeneratePayload & { variantGroup?: string } = {
         brandId,
         contentId: content.id,
-        title: variantTitle,
+        title,
         brief: input.brief ?? "",
         type: input.type,
         targetPlatforms: platforms,
@@ -2537,7 +2542,7 @@ export class StudioToolExecutor {
         ...(input.instructions ? { instructions: input.instructions } : {}),
         ...this.generationPayloadExtras(),
         ...(engine ? { engine } : {}),
-        ...(input.variants > 1 ? { variants: input.variants, variantIndex: index } : {}),
+        ...(input.variants > 1 ? { variants: input.variants, variantIndex: index, variantGroup } : {}),
         ...(productIds.length ? { productIds } : {}),
         ...(slot?.request ? { slotImage: slot.request } : {}),
       };
