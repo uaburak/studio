@@ -222,7 +222,10 @@ export class DesignerFonts {
           merged = (error as Error).message;
         }
         if (merged && typeof merged === "object") {
-          const sha = sha1(new TextEncoder().encode(ordered.map((s) => s.sha).join("+"))).slice(0, 16);
+          const sha = sha1(new TextEncoder().encode(ordered.map((s) => s.sha).join("+"))).slice(
+            0,
+            16,
+          );
           const path = join(this.deps.brandDir, `merged-${sha}.ttf`);
           await writeOnce(path, merged.bytes);
           final = [{ path, bytes: merged.bytes, files: group }];

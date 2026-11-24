@@ -1,10 +1,13 @@
 // Brand fonts for Wecra's text engine (E9), with Wecra's real engine (headless) and its Inter:
-// WOFF (zlib per table) and WOFF2 (Google's decoder) files become the sfnt the engine reads, so a
-// brand whose fonts are web fonts draws in them, not in the fallback; an installed family wins over
-// the brand's file only when the brand says so (`system`); a text whose font is missing keeps the
-// canvas as a draft but makes no version ("Eksik font: …").
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+// WOFF (zlib per table) and WOFF2 (Google's decoder) files become the sfnt the engine reads; the
+// main process (designer-fonts.ts, here with its own sfnt reader) reads each file's faces from the
+// file itself — every named instance of a variable font — and joins latin + latin-ext subset files,
+// so a brand whose fonts are web-font subsets draws Turkish letters in its own font; an installed
+// family wins over the brand's file only when the brand says so (`system`); a text whose font is
+// missing keeps the canvas as a draft but makes no version ("Eksik font: …").
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import type { WNode } from "@shared/agents/web/convert";
 import type { ContentVersion } from "@studio/contract";
@@ -17,7 +20,9 @@ import { pageFrames } from "@/editor/exporting";
 import { EMPTY_DOCUMENT } from "@/editor/fixtures";
 import { Engine } from "@/engine/Engine";
 import { EngineStore } from "@/engine/EngineStore";
-import { BUNDLED_FACES, fonts } from "@/engine/fonts";
+import { BUNDLED_FACES, type FontFaceInfo, fonts } from "@/engine/fonts";
+import { DesignerFonts } from "../../src/main/designer-fonts.ts";
+import { buildCmap, cmapMap, readTables, writeSfnt } from "../../src/main/sfnt.ts";
 import {
   BundleImages,
   encodeBundle,
@@ -30,8 +35,9 @@ import {
   woffToSfnt,
 } from "../../src/renderer/features/post-editor/wecra/font-files.ts";
 import {
-  brandFileFaces,
+  brandRoles,
   precedence,
+  roleFaces,
   studioFontSource,
 } from "../../src/renderer/features/post-editor/wecra/fonts.ts";
 import {
@@ -118,30 +124,88 @@ function toWoff(sfnt: Uint8Array): Uint8Array {
   return out;
 }
 
-const KIT_FILES = {
-  "fonts/Brand-Regular.woff2": "w2",
-  "fonts/Brand-Bold.woff": "w1",
-  "fonts/Brand-Italic.otf": "o1",
-};
+const INTER_ITALIC = new Uint8Array(
+  readFileSync(
+    resolve(
+      import.meta.dirname,
+      "../../src/renderer/vendor/wecra-editor/src/renderer/src/engine/fonts/InterVariable-Italic.ttf",
+    ),
+  ),
+);
 
-function kit(system = false) {
+/** A brand kit: one role `family` whose files are `files` (path → asset id). */
+function kit(
+  files: Record<string, string>,
+  o: { system?: boolean; family?: string; extra?: Record<string, unknown> } = {},
+) {
   return {
-    files: KIT_FILES,
+    files,
     tokens: {
       font: {
         display: {
-          family: "Brand Sans",
-          ...(system ? { system: true } : {}),
-          files: [
-            "fonts/Brand-Regular.woff2",
-            { path: "fonts/Brand-Bold.woff", weight: 700 },
-            { path: "fonts/Brand-Italic.otf", style: "italic" },
-          ],
+          family: o.family ?? "Brand Sans",
+          ...(o.system ? { system: true } : {}),
+          files: Object.keys(files),
         },
+        ...(o.extra ?? {}),
       },
     },
   } as never;
 }
+
+/**
+ * The main process's side (`studio.fonts.brand`, `window.designer.fonts`): Studio's font service
+ * with its own sfnt reader (Wecra's main isn't loaded in the engine tests), no installed fonts.
+ */
+function useMain(installed: string[] = []) {
+  const main = new DesignerFonts({
+    wecra: Promise.resolve(null),
+    brandDir: mkdtempSync(join(tmpdir(), "wecra-brand-fonts-")),
+    appkit: {
+      list: async () => ({
+        families: installed.map((family) => ({
+          family,
+          styles: [
+            { name: "Regular", postscriptName: `${family}-Regular`, weight: 400, italic: false },
+          ],
+        })),
+        scannedAt: "2026-11-24T00:00:00.000Z",
+        source: "appkit" as const,
+      }),
+      read: async () => INTER,
+    },
+  });
+  vi.stubGlobal("studio", { fonts: { brand: (files: never) => main.brand(files) } });
+  vi.stubGlobal("designer", {
+    fonts: {
+      list: () => main.list(),
+      read: (id: string) => main.read(id),
+      preview: async () => new Uint8Array(),
+      onChanged: () => () => {},
+    },
+  });
+  return main;
+}
+
+/** Asset id → bytes, as the API's `/api/assets/{id}/content`. */
+function serve(assets: Record<string, Uint8Array>) {
+  vi.stubGlobal("fetch", async (url: string) => {
+    const id = /^\/api\/assets\/([^/]+)\/content$/.exec(url)?.[1];
+    const bytes = id ? assets[decodeURIComponent(id)] : undefined;
+    return bytes ? new Response(bytes as BodyInit) : new Response(null, { status: 404 });
+  });
+}
+
+/** Inter with only the characters `keep` takes in its cmap (all its glyphs stay): a "subset". */
+function subset(font: Uint8Array, keep: (cp: number) => boolean): Uint8Array {
+  const tables = new Map<string, Uint8Array>();
+  for (const [tag, r] of readTables(font))
+    tables.set(tag, font.slice(r.offset, r.offset + r.length));
+  tables.set("cmap", buildCmap(new Map([...cmapMap(font)].filter(([cp]) => keep(cp))), null));
+  return writeSfnt(new DataView(font.buffer, font.byteOffset).getUint32(0), tables);
+}
+const LATIN = (cp: number) => cp <= 0xff || cp === 0x131;
+const LATIN_EXT = (cp: number) => cp >= 0x100 && cp <= 0x24f && cp !== 0x131;
 
 let woff2Inter: Uint8Array;
 // WOFF2 compression is CPU-bound: under the whole repo's parallel test run it can take > 10 s.
@@ -187,57 +251,77 @@ describe("WOFF / WOFF2 brand files as sfnt (E9)", () => {
     expect(await toSfnt(INTER)).toBe(INTER);
   });
 
-  it("offers the brand's TTF / OTF / WOFF / WOFF2 files and reads them as sfnt", async () => {
-    const faces = brandFileFaces(kit());
-    expect(faces.map((f) => [f.id, f.family, f.style, f.weight])).toEqual([
-      ["studio-file:w2", "Brand Sans", "Regular", 400],
-      ["studio-file:w1", "Brand Sans", "Bold", 700],
-      ["studio-file:o1", "Brand Sans", "Italic", 400],
+  it("loads the brand's files as uploaded fonts: faces from the files, under the kit's family too", async () => {
+    useMain();
+    serve({ "w2-a": woff2Inter, "w1-a": toWoff(INTER_ITALIC) });
+    // The kit says nothing of weights: the files do (a variable font: each named instance).
+    const k = kit({ "fonts/Brand-Regular.woff2": "w2-a", "fonts/Brand-Italic.woff": "w1-a" });
+    expect(brandRoles(k)).toEqual([
+      { family: "Brand Sans", system: false, assets: ["w2-a", "w1-a"] },
     ]);
-    const served: Record<string, Uint8Array> = {
-      "/api/assets/w2/content": woff2Inter,
-      "/api/assets/w1/content": toWoff(INTER),
-    };
-    vi.stubGlobal("fetch", async (url: string) =>
-      served[url] ? new Response(served[url] as BodyInit) : new Response(null, { status: 404 }),
-    );
-    const source = studioFontSource(kit());
+    const source = studioFontSource(k);
     const list = await source.list();
-    expect(list.some((f) => f.family === "Inter")).toBe(true);
-    const regular = list.find((f) => f.id === "studio-file:w2");
-    const bold = list.find((f) => f.id === "studio-file:w1");
-    expect(fontFileFormat(await source.read(regular as never))).toBe("sfnt");
-    expect(fontFileFormat(await source.read(bold as never))).toBe("sfnt");
+    const brand = (family: string) =>
+      list.filter((f) => f.family === family).map((f) => [f.style, f.weight, f.italic]);
+    // The files' own family, and the kit's (what documents name).
+    expect(brand("Inter Variable")).toContainEqual(["Bold", 700, false]);
+    expect(brand("Brand Sans")).toEqual(brand("Inter Variable"));
+    expect(brand("Brand Sans")).toEqual(
+      expect.arrayContaining([
+        ["Thin", 100, false],
+        ["Regular", 400, false],
+        ["Bold", 700, false],
+        ["Black", 900, false],
+        ["Bold Italic", 700, true],
+      ]),
+    );
+    expect(list.filter((f) => f.family === "Brand Sans").every((f) => f.source === "user")).toBe(
+      true,
+    );
+    // Wecra's Inter stays (the brand has no family of that name).
+    expect(list.some((f) => f.family === "Inter" && f.source === "bundled")).toBe(true);
+    const bold = list.find((f) => f.family === "Brand Sans" && f.style === "Bold") as FontFaceInfo;
+    expect(fontFileFormat(await source.read(bold))).toBe("sfnt");
   });
 
   it("lets an installed family win only for a `system` role (as brand.css)", () => {
-    const installed = [
-      { id: "studio-system:BrandSans-Regular", family: "Brand Sans", style: "Regular" },
-      { id: "studio-system:Other", family: "Other", style: "Regular" },
-    ].map((f) => ({
-      ...f,
+    const f = (id: string, family: string, style = "Regular"): FontFaceInfo => ({
+      id,
+      family,
+      style,
       weight: 400,
       italic: false,
-      source: "system" as const,
+      source: "system",
       collectionIndex: 0,
-    }));
+    });
+    const installed = [f("i1", "Brand Sans"), f("i2", "Other")];
+    const brand = {
+      faces: { a: [{ ...f("b1", "Brand Sans Pro"), source: "user" as const }] },
+      merged: [],
+      notes: [],
+    };
+    const roles = (system: boolean) =>
+      roleFaces([{ family: "Brand Sans", system, assets: ["a"] }], brand);
+    // The file's own family is "Brand Sans Pro": its face is listed under both names.
+    expect(roles(false)[0]?.alias.map((x) => [x.id, x.family, x.style])).toEqual([
+      ["b1", "Brand Sans", "Pro"],
+    ]);
     // Not system: the brand's files are the family; the installed faces of it are left out.
-    expect(precedence(installed, kit()).map((f) => f.id)).toEqual([
-      "studio-system:Other",
-      "studio-file:w2",
-      "studio-file:w1",
-      "studio-file:o1",
+    expect(precedence(installed, roles(false)).map((x) => `${x.id} ${x.family}`)).toEqual([
+      "i2 Other",
+      "b1 Brand Sans Pro",
+      "b1 Brand Sans",
     ]);
-    // System: the installed family; the files only stand in on a Mac without it.
-    expect(precedence(installed, kit(true)).map((f) => f.id)).toEqual([
-      "studio-system:BrandSans-Regular",
-      "studio-system:Other",
+    // System: the installed family; the files only stand in where the Mac lacks the name.
+    expect(precedence(installed, roles(true)).map((x) => `${x.id} ${x.family}`)).toEqual([
+      "i1 Brand Sans",
+      "i2 Other",
+      "b1 Brand Sans Pro",
     ]);
-    expect(precedence(installed.slice(1), kit(true)).map((f) => f.id)).toEqual([
-      "studio-system:Other",
-      "studio-file:w2",
-      "studio-file:w1",
-      "studio-file:o1",
+    expect(precedence(installed.slice(1), roles(true)).map((x) => `${x.id} ${x.family}`)).toEqual([
+      "i2 Other",
+      "b1 Brand Sans Pro",
+      "b1 Brand Sans",
     ]);
   });
 });
@@ -246,7 +330,7 @@ describe("WOFF / WOFF2 brand files as sfnt (E9)", () => {
 
 const SIZE = { width: 1080, height: 1350 };
 
-const slideTree = (family: string): WNode => ({
+const slideTree = (family: string, chars = "Hasat bitti", weight = 400): WNode => ({
   kind: "box",
   i: 0,
   tag: "main",
@@ -266,7 +350,7 @@ const slideTree = (family: string): WNode => ({
   children: [
     {
       kind: "text",
-      chars: "Hasat bitti",
+      chars,
       x: 80,
       y: 200,
       w: 700,
@@ -274,7 +358,7 @@ const slideTree = (family: string): WNode => ({
       lines: 1,
       ci: 1,
       c: { fg: "#1d2a1b" },
-      ts: { font: `${family}, sans-serif`, size: 48, weight: 400, lh: 60, ls: 0, align: "left" },
+      ts: { font: `${family}, sans-serif`, size: 48, weight, lh: 60, ls: 0, align: "left" },
       children: [],
     },
   ],
@@ -304,30 +388,89 @@ async function textBundle(family: string): Promise<Uint8Array> {
 const facts = (ed: EditorController) =>
   slideFacts(ed, pageFrames(ed)[0]?.ref as string) as CanvasFacts;
 
-describe("the engine with the brand's web fonts (E9)", () => {
-  it("draws a text in the brand's WOFF2 family (not the fallback)", async () => {
-    vi.stubGlobal("fetch", async (url: string) =>
-      url === "/api/assets/w2/content"
-        ? new Response(woff2Inter as BodyInit)
-        : new Response(null, { status: 404 }),
-    );
-    fonts.setSource(studioFontSource(kit()));
-    const source = memoryDocumentSource(structuredClone(EMPTY_DOCUMENT), {
-      sessionID: 42,
-      images: new BundleImages(),
-    });
-    const { ed, engine } = await editorOn(source, 42);
-    const { spec, fonts: families } = slideSpec(slideTree("Brand Sans"), () => null, 0);
-    await importSlides(ed, [
-      { index: 0, ...SIZE, spec: finishSlide(spec, 0, SIZE), fonts: families, missing: [] },
-    ]);
+/** An editor on a slide of `tree`, its fonts in; the text's id. */
+async function textEditor(sessionID: number, tree: WNode) {
+  const source = memoryDocumentSource(structuredClone(EMPTY_DOCUMENT), {
+    sessionID,
+    images: new BundleImages(),
+  });
+  const { ed, engine } = await editorOn(source, sessionID);
+  const { spec, fonts: families } = slideSpec(tree, () => null, 0);
+  await importSlides(ed, [
+    { index: 0, ...SIZE, spec: finishSlide(spec, 0, SIZE), fonts: families, missing: [] },
+  ]);
+  for (let i = 0; i < 4; i++) {
     await fonts.settled();
     engine.pump();
+  }
+  const text = facts(ed).nodes.find((n) => n.type === "text")?.id as string;
+  return { ed, engine, text };
+}
+
+describe("the engine with the brand's web fonts (E9)", () => {
+  it("draws a text in the brand's WOFF2 family (not the fallback)", async () => {
+    useMain();
+    serve({ "w2-b": woff2Inter });
+    fonts.setSource(studioFontSource(kit({ "fonts/Brand-Regular.woff2": "w2-b" })));
+    const { ed, engine, text } = await textEditor(42, slideTree("Brand Sans", "Hasat bitti", 700));
     const f = facts(ed);
     expect(f.nodes.find((n) => n.type === "text")?.text?.family).toBe("Brand Sans");
     expect(f.fonts.find((x) => x.family === "Brand Sans")?.missing).toBe(false);
     expect(missingFamilies([f])).toEqual([]);
     expect(canvasMissingFonts(ed)).toEqual([]);
+    expect(engine.textLayout(text)?.missingFont).toBe(false);
+  });
+
+  it("draws Turkish letters of latin + latin-ext subset files in the brand's font", async () => {
+    // Letters of the latin-ext file before spaces: the appended glyphs have no kerning pairs of
+    // their own (the base's GPOS covers its glyphs), so a pair with one isn't kerned.
+    const TEXT = "Ağ ır işçi Ş Ç ğ İ ölçü ş";
+    const layout = async (
+      assets: Record<string, Uint8Array>,
+      files: Record<string, string>,
+      session: number,
+    ) => {
+      useMain();
+      serve(assets);
+      fonts.setSource(studioFontSource(kit(files)));
+      const { engine, text } = await textEditor(session, slideTree("Brand Sans", TEXT, 700));
+      const l = engine.textLayout(text);
+      if (!l) throw new Error("no layout");
+      return l;
+    };
+    const lat = subset(INTER, LATIN);
+    const latExt = subset(INTER, LATIN_EXT);
+    expect(cmapMap(lat).has(0x11f)).toBe(false);
+    // The whole font: what the merged subsets must draw like (Bold: the variable font's instance).
+    const whole = await layout({ whole: INTER }, { "fonts/Inter.ttf": "whole" }, 44);
+    const merged = await layout(
+      { "lat-c": lat, "ext-c": latExt },
+      { "fonts/Inter-latin-700.ttf": "lat-c", "fonts/Inter-latin-ext-700.ttf": "ext-c" },
+      45,
+    );
+    expect(merged.missingFont).toBe(false);
+    expect(merged.glyphs).toHaveLength(whole.glyphs.length);
+    const numGlyphs = new DataView(INTER.buffer, INTER.byteOffset).getUint16(
+      (readTables(INTER).get("maxp")?.offset ?? 0) + 4,
+    );
+    const ext = (c: string | undefined) => !!c?.trim() && !LATIN(c.codePointAt(0) ?? 0);
+    merged.glyphs.forEach((g, i) => {
+      const w = whole.glyphs[i] as (typeof whole.glyphs)[number];
+      const ch = TEXT[g.firstCharacter] ?? "";
+      const next = TEXT[g.firstCharacter + 1];
+      // Every letter has a glyph of the brand's font (none from a fallback, none missing) …
+      expect(g.glyphID, ch).toBeGreaterThan(0);
+      if (ch.trim() && !LATIN(ch.codePointAt(0) ?? 0))
+        expect(g.glyphID, ch).toBeGreaterThanOrEqual(numGlyphs);
+      // … advancing as in the whole font (its Bold instance: the variations came along), but
+      // for a kerned pair with an appended glyph.
+      if (ext(next) || (ext(ch) && next !== " " && next !== undefined)) return;
+      expect(Math.abs(g.advance - w.advance), ch).toBeLessThan(0.001);
+    });
+    // Only the latin file: the latin-ext letters aren't in the brand's font.
+    const latinOnly = await layout({ "lat-d": lat }, { "fonts/Inter-latin-700.ttf": "lat-d" }, 46);
+    const gi = latinOnly.glyphs.find((g) => TEXT[g.firstCharacter] === "ğ");
+    expect(gi?.glyphID ?? 0).toBe(0);
   });
 
   it("keeps a canvas whose font is missing as a draft and makes no version", async () => {

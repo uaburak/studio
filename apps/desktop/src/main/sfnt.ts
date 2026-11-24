@@ -335,7 +335,7 @@ export function writeSfnt(flavor: number, tables: Map<string, Uint8Array>): Uint
 }
 
 /** cmap with a format 4 (BMP, Windows Unicode) and a format 12 (all, Windows full) subtable. */
-function buildCmap(map: Map<number, number>, variations: Uint8Array | null): Uint8Array {
+export function buildCmap(map: Map<number, number>, variations: Uint8Array | null): Uint8Array {
   const cps = [...map.keys()].sort((a, b) => a - b);
   // format 12: runs of consecutive code points and glyph ids
   const groups: [number, number, number][] = [];
@@ -456,7 +456,8 @@ function openGlyf(bytes: Uint8Array): GlyfFont | string {
   const axes: string[] = [];
   if (fvar && fvar.length >= 16) {
     const f = dv(fvar);
-    for (let a = 0; a < f.getUint16(8); a++) axes.push(tagAt(fvar, f.getUint16(4) + a * f.getUint16(10)));
+    for (let a = 0; a < f.getUint16(8); a++)
+      axes.push(tagAt(fvar, f.getUint16(4) + a * f.getUint16(10)));
   }
   let gvar: GlyfFont["gvar"] = null;
   const g = tableBytes(bytes, tables.get("gvar"));
@@ -484,7 +485,8 @@ function openGlyf(bytes: Uint8Array): GlyfFont | string {
     tables,
     numGlyphs,
     unitsPerEm: dv(head).getUint16(18),
-    glyph: (gid) => (gid < numGlyphs ? glyf.subarray(offset(gid), offset(gid + 1)) : new Uint8Array()),
+    glyph: (gid) =>
+      gid < numGlyphs ? glyf.subarray(offset(gid), offset(gid + 1)) : new Uint8Array(),
     metric: (gid) => {
       const m = Math.min(gid, hMetrics - 1);
       const advance = dv(hmtx).getUint16(m * 4);
@@ -522,7 +524,11 @@ function components(glyph: Uint8Array, remap?: (gid: number) => number): number[
 }
 
 /** A glyph's variation data with every shared peak tuple written into its header (embedded). */
-function embedPeaks(data: Uint8Array, shared: readonly Uint8Array[], axisCount: number): Uint8Array {
+function embedPeaks(
+  data: Uint8Array,
+  shared: readonly Uint8Array[],
+  axisCount: number,
+): Uint8Array {
   if (data.length < 4) return data;
   const v = dv(data);
   const countWord = v.getUint16(0);
@@ -616,7 +622,8 @@ export function mergeSubsets(files: readonly Uint8Array[]): MergedFont | string 
       const glyph = new Uint8Array(d.glyph(gid));
       glyphs.push(glyph);
       metrics.push(d.metric(gid));
-      if (d.gvar && base.gvar) variations.push(embedPeaks(d.gvar.data(gid), d.gvar.shared, d.gvar.axisCount));
+      if (d.gvar && base.gvar)
+        variations.push(embedPeaks(d.gvar.data(gid), d.gvar.shared, d.gvar.axisCount));
       // Its components first, then their ids written in (the glyph's own bytes are a copy).
       const parts = components(glyph);
       const ids = new Map(parts.map((c) => [c, copy(c, depth + 1)]));
@@ -683,7 +690,8 @@ export function mergeSubsets(files: readonly Uint8Array[]): MergedFont | string 
     for (const d of donors) {
       const m = tableBytes(d.bytes, d.tables.get("maxp"));
       if (!m || m.length < 32) continue;
-      for (let o = 6; o < 32; o += 2) dv(maxp).setUint16(o, Math.max(dv(maxp).getUint16(o), dv(m).getUint16(o)));
+      for (let o = 6; o < 32; o += 2)
+        dv(maxp).setUint16(o, Math.max(dv(maxp).getUint16(o), dv(m).getUint16(o)));
     }
   // post: no glyph names (format 3)
   const post = t("post");
@@ -710,7 +718,10 @@ export function mergeSubsets(files: readonly Uint8Array[]): MergedFont | string 
     v.setUint16(12, glyphs.length);
     v.setUint16(14, (dv(g).getUint16(14) & ~1) | 1);
     v.setUint32(16, dataAt);
-    base.gvar.shared.forEach((s, i) => gv.set(s, sharedAt + i * base.gvar!.axisCount * 2));
+    const axisCount = base.gvar.axisCount;
+    base.gvar.shared.forEach((s, i) => {
+      gv.set(s, sharedAt + i * axisCount * 2);
+    });
     let o = 0;
     padded.forEach((x, i) => {
       v.setUint32(offsetsAt + i * 4, o);

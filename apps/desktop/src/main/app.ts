@@ -452,7 +452,9 @@ export function startApp(): void {
     ipcMain.handle(DESIGNER_FONTS_IPC.brand, (_event, files: unknown) =>
       designerFonts.brand(brandFilesArg(files)),
     );
-    void designerFonts.service().then((service) => mainLog.write("info", `fonts: ${service} font service`));
+    void designerFonts
+      .service()
+      .then((service) => mainLog.write("info", `fonts: ${service} font service`));
     void designerFonts.warm();
     void designerFonts.watch(() => {
       for (const window of BrowserWindow.getAllWindows())

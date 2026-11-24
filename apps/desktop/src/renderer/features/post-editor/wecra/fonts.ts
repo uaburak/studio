@@ -132,7 +132,10 @@ export interface RoleFaces {
 }
 
 /** What main read from the brand's files, by role. */
-export function roleFaces(roles: readonly BrandRole[], brand: BrandFontsResult | null): RoleFaces[] {
+export function roleFaces(
+  roles: readonly BrandRole[],
+  brand: BrandFontsResult | null,
+): RoleFaces[] {
   return roles.map((role) => {
     const seen = new Set<string>();
     const own: FontFaceInfo[] = [];

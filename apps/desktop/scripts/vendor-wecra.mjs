@@ -99,12 +99,12 @@ const OUTSIDE = (event) => `${EMBED}?.ownsEvent?.(${event}) === false`;
 const REWRITES = [
   // The main-process font service without Wecra's account: no organization or team fonts (a
   // Wecra account feature) and no Wecra views (Studio sends `designer-fonts:changed` itself).
+  ["src/main/fonts.ts", 'from "./sharedFonts";', 'from "../../studio/main/sharedFonts";'],
   [
     "src/main/fonts.ts",
-    'from "./sharedFonts";',
-    'from "../../studio/main/sharedFonts";',
+    'import { viewOf } from "./views";',
+    'import { viewOf } from "../../studio/main/views";',
   ],
-  ["src/main/fonts.ts", 'import { viewOf } from "./views";', 'import { viewOf } from "../../studio/main/views";'],
   [
     "src/main/fonts.ts",
     'await Promise.all([import("./account"), import("./storeHost")]);',
