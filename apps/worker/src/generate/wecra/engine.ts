@@ -1,18 +1,19 @@
 /**
- * The Wecra engine (docs/URETIM-RESIM.md §14, Faz 2): `content.generate` with `engine: "wecra"`.
+ * The Wecra engine (docs/URETIM-RESIM.md §14, Faz 2; "Wecra tasarım döngüsü"): `content.generate`
+ * with `engine: "wecra"` — the default engine for a post nobody named an engine for.
  *
  * Who does what:
  * - the worker (here) reads the brand (profile, rules, voice, facts, skills), the pictures it may
- *   place (logos and brand images by asset id, the chat's `@görsel`s, the named products' photos)
- *   and asks the design model for the slides as Wecra's own write operations on blank frames
- *   (`"frame:N"`) plus the caption and hashtags;
- * - the Mac app's canvas runner (Wecra's engine in a hidden page) runs them: `canvas.create` opens
- *   a blank Wecra document (one frame per slide: 1080×1350, a story 1080×1920, 1080×1080 when a
- *   square post is asked for), applies the operations, exports the slides and stores the version
- *   with its `editorDocument` — the post opens on the canvas, editable there;
- * - critique → fix, bounded (1 + `designFixPasses`, at most 3): the worker shows the model the
- *   rendered slides and their outline (Wecra layer ids, boxes, texts, overflow); its fixes are a
- *   `canvas.apply` (a new `ai_edit` version) — a fix pass that fails leaves the design as it was;
+ *   place (logos and brand images by asset id, the chat's `@görsel`s, the named products' photos);
+ * - the design loop (agent.ts) — when Claude designs and the Mac app's canvas runner keeps design
+ *   sessions: the runner opens a blank Wecra document (one frame per slide: 1080×1350, a story
+ *   1080×1920, 1080×1080 when a square post is asked for) and Claude designs on it with Wecra's own
+ *   tools, one call at a time, reading back what it made (outline, design context, screenshots,
+ *   Studio's review) until the concrete checks pass; the document is then stored as the post's
+ *   `generated` version with its `editorDocument` — the post opens on the canvas, editable there;
+ * - the one-shot plan (Gemini, or an older Mac app without sessions): the model returns the
+ *   slides as Wecra's write operations on blank frames (`"frame:N"`), `canvas.create` runs them,
+ *   then critique → fix passes (1 + `designFixPasses`, at most 3) as `canvas.apply` versions;
  * - the caption + hashtags go on the post; the generation checks run on the final version (as
  *   for HTML, no automatic HTML fix on a canvas version); a consented "AI görsel" area is filled
  *   through the product-image line (`queueSlotImageJobs`; approving places it on the canvas).
@@ -24,6 +25,7 @@ import {
   type ContentCheckBrief,
   type ContentGenerateJobInput,
   canvasFormatFor,
+  type Platform,
 } from "@studio/contract";
 import { type CanvasOutlineSlide, canvasOutline, readCanvas } from "@studio/design-kit/canvas";
 import { isBudgetExceeded } from "../../ai/policy.ts";
@@ -35,7 +37,7 @@ import {
   loadEnabledBrandSkills,
   selectBrandSkills,
 } from "../../brand/skills.ts";
-import { describeClaudeError, isClaudeError } from "../../claude/errors.ts";
+import { ClaudeUsageLimitError, describeClaudeError, isClaudeError } from "../../claude/errors.ts";
 import { limitParkMessage } from "../../claude/limit-text.ts";
 import type { ClaudeContentBlock } from "../../claude/runner.ts";
 import { describeGeminiError, isGeminiError } from "../../gemini/errors.ts";
@@ -53,6 +55,7 @@ import { type BrandContext, fileAssetMap, loadBrandContext } from "../brand.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { slideBounds } from "../pipeline.ts";
 import { type EmptyImageSlot, queueSlotImageJobs } from "../slot-images.ts";
+import { runWecraLoop, type WecraLoopOutcome, wecraLoopLimits } from "./agent.ts";
 import {
   captionWithHashtags,
   critiqueSchema,
@@ -76,6 +79,7 @@ import {
   canvasCreate,
   requireCanvasRunner,
 } from "./runner.ts";
+import { CanvasSession } from "./session.ts";
 
 /** What the generation handler lends the engine (kept there: media aliases, the checks). */
 export interface WecraHelpers {
@@ -186,7 +190,7 @@ async function designOnCanvas(
     timeoutMs: deps.canvasTimeoutMs ?? 10 * 60_000,
   };
   ctx.progress(0.02, "Tuval çalıştırıcısı aranıyor");
-  await requireCanvasRunner(runner);
+  const abilities = await requireCanvasRunner(runner);
 
   ctx.progress(0.05, "Marka profili okunuyor");
   const brand = await loadBrandContext({
@@ -305,12 +309,257 @@ async function designOnCanvas(
     return res.output;
   };
 
-  // 1. The design on blank frames.
-  ctx.progress(0.15, "Wecra'da tasarlanıyor");
   const pictureBlocks = await imageBlocks(
     shown.slice(0, MAX_PICTURES_SHOWN),
     settings.imageMaxEdge,
   );
+  const ctxDesign: DesignContext = {
+    ctx,
+    deps,
+    payload,
+    content,
+    brand,
+    brief,
+    size,
+    runner,
+    pictureBlocks,
+    ask,
+  };
+  let design: CanvasDesign | null = null;
+  if (abilities.sessions && route.provider === "claude") {
+    try {
+      design = await designWithLoop(ctxDesign, {
+        model: route.model,
+        effort: route.effort,
+        hooks: {
+          ...hooks,
+          fallback: route.canFallbackToGemini && hasGeminiApiKey(settings),
+        },
+      });
+      provider = "claude";
+      model = design.model ?? route.model;
+      calls += 1;
+    } catch (error) {
+      // At Claude's limit with nothing designed yet and the owner's choice "Gemini": the
+      // one-shot plan goes on with Gemini (callStructuredAi takes the same choice).
+      if (!(error instanceof ClaudeUsageLimitError) || error.details?.partial) throw error;
+      logger.warn(`[job ${ctx.jobId}] wecra loop at Claude's limit; one-shot plan instead`);
+    }
+  }
+  design ??= await designOneShot(ctxDesign);
+  const plan = design;
+  const version = design.version;
+  const problems = design.problems;
+  const critiques = design.critique;
+  const canvasJobIds = design.canvasJobIds;
+
+  // 3. The caption, the checks, the consented AI picture.
+  ctx.progress(0.9, "Açıklama yazılıyor");
+  const caption = captionWithHashtags(plan.caption, plan.hashtags);
+  if (caption && caption !== content.caption) {
+    await api.client.contents
+      .update(contentId, { caption }, init)
+      .catch((error: unknown) =>
+        logger.warn(`could not store the caption: ${(error as Error).message}`),
+      );
+  }
+  const final = await readVersion(deps, contentId, version, signal, false);
+  const checks = await helpers.check({
+    contentId,
+    version,
+    fix: false,
+    brand,
+    unresolvedAliases: media.unresolved,
+  });
+  const slots = aiPictureSlots(final.outline);
+  const slotImages = await queueSlotImageJobs(deps, {
+    jobId: ctx.jobId,
+    payload,
+    slides: [],
+    slots,
+    imageSlot: brief.imageSlot,
+    signal,
+  });
+
+  ctx.progress(1, "Tamamlandı");
+  return {
+    contentId,
+    engine: "wecra",
+    version,
+    generatedVersion: design.generatedVersion,
+    versionId: final.versionId,
+    contentHash: final.contentHash,
+    renderedAssetIds: final.renderedAssetIds,
+    checks: checks?.brief ?? null,
+    slides: plan.slides,
+    size,
+    canvasJobIds,
+    passes: design.passes,
+    operations: design.operations,
+    loop: design.loop,
+    notApplied: problems.slice(0, 12),
+    critique: critiques.slice(0, 12),
+    rationale: plan.rationale,
+    caption: caption || null,
+    media: media.files.map((m) => `@${m.alias}`),
+    unresolvedAliases: media.unresolved,
+    brandSkills: skillsUsed,
+    brandProfile: {
+      mode: brand.mode,
+      version: brand.profile?.version ?? null,
+      ...(brand.fallbackReason ? { note: brand.fallbackReason } : {}),
+    },
+    ...(slotImages ? { slotImages } : {}),
+    calls,
+    provider,
+    model,
+    ...(fallback
+      ? { fallback: { reason: fallback.reason, note: fallbackNote(fallback, fallbackAlias) } }
+      : {}),
+  };
+}
+
+/** What either way of designing hands back (the version on the canvas, the caption …). */
+interface CanvasDesign {
+  slides: number;
+  version: number;
+  generatedVersion: number;
+  canvasJobIds: string[];
+  rationale: string;
+  caption: string;
+  hashtags: string[];
+  /** What the canvas refused or did not apply (said to the owner in the output). */
+  problems: string[];
+  critique: string[];
+  passes: number;
+  operations: number;
+  model?: string | undefined;
+  loop: Record<string, unknown> | null;
+}
+
+interface DesignContext {
+  ctx: JobContext;
+  deps: ContentGenerateDeps;
+  payload: ContentGenerateJobInput;
+  content: Awaited<ReturnType<ContentGenerateDeps["api"]["client"]["contents"]["get"]>>;
+  brand: BrandContext;
+  brief: WecraBrief;
+  size: { width: number; height: number };
+  runner: CanvasRunnerOptions;
+  pictureBlocks: ClaudeContentBlock[];
+  ask: (label: string, blocks: ClaudeContentBlock[], schema: object) => Promise<unknown>;
+}
+
+/**
+ * The design loop (agent.ts): a canvas session, Claude on Wecra's tools, the document stored as
+ * the post's `generated` version when the agent is done — or, should the run end early, when
+ * every slide has something on it (a design that is there is still a design; the checks say the
+ * rest). A session that makes no version is closed.
+ */
+async function designWithLoop(
+  d: DesignContext,
+  route: { model: string; effort: string; hooks: Parameters<typeof runWecraLoop>[0]["hooks"] },
+): Promise<CanvasDesign> {
+  const { ctx, deps, payload, content, brand, brief, size, runner } = d;
+  ctx.progress(0.15, "Wecra tuvali açılıyor");
+  const session = await CanvasSession.open(runner, content, {
+    baseVersion: content.currentVersion?.version ?? null,
+    slides: brief.slides.min,
+    minSlides: brief.slides.min,
+    maxSlides: brief.slides.max,
+    width: size.width,
+    height: size.height,
+    platforms: brief.platforms as Platform[],
+    generateJobId: ctx.jobId,
+  });
+  try {
+    const surface = await session.tools();
+    const limits = wecraLoopLimits(deps.settings.parentEnv);
+    ctx.progress(0.2, "Wecra'da tasarlanıyor");
+    const outcome = await runWecraLoop({
+      ctx,
+      deps,
+      session,
+      surface,
+      brand,
+      brief,
+      pictureBlocks: d.pictureBlocks,
+      model: route.model,
+      effort: route.effort,
+      limits,
+      hooks: route.hooks,
+    });
+    if (!outcome.finished) {
+      const review = await session.check();
+      const empty = review.problems.some((p) => p.kind === "empty_slide");
+      if (empty || outcome.toolCalls === 0) {
+        if (outcome.error) throw outcome.error;
+        throw new Error(
+          "Tasarım modeli Wecra tuvalinde tasarımı bitirmedi (boş kare kaldı); post üretilmedi. Yeniden deneyin.",
+        );
+      }
+      deps.logger.warn(
+        `[job ${ctx.jobId}] wecra loop ended without finish_design (${outcome.stopped ? "budget" : ((outcome.error as Error | null)?.message ?? "no finish")}); saving the canvas as it is`,
+      );
+    }
+    ctx.progress(0.88, "Tasarım kaydediliyor");
+    const note = `Wecra ile üretildi (${brand.label}).`;
+    const committed = await session.commit({
+      note,
+      ...(payload.conversationId ? { conversationId: payload.conversationId } : {}),
+    });
+    return {
+      slides: committed.slides,
+      version: committed.version,
+      generatedVersion: committed.version,
+      canvasJobIds: [session.openJobId],
+      rationale: outcome.finished?.rationale ?? "",
+      caption: outcome.finished?.caption ?? "",
+      hashtags: outcome.finished?.hashtags ?? [],
+      problems: [
+        ...outcome.refused,
+        ...(outcome.finished
+          ? []
+          : ["Tasarım ajanı finish_design demeden durdu; tuval olduğu gibi kaydedildi."]),
+      ],
+      critique: outcome.critique,
+      passes: outcome.finishRefusals + (outcome.finished ? 1 : 0),
+      operations: outcome.toolCalls,
+      model: outcome.result?.model,
+      loop: loopSummary(outcome, limits, session.direct),
+    };
+  } finally {
+    await session.close();
+  }
+}
+
+function loopSummary(
+  o: WecraLoopOutcome,
+  limits: ReturnType<typeof wecraLoopLimits>,
+  direct: boolean,
+): Record<string, unknown> {
+  return {
+    mode: "agent",
+    finished: Boolean(o.finished),
+    toolCalls: o.toolCalls,
+    screenshots: o.screenshots,
+    finishRefusals: o.finishRefusals,
+    stopped: o.stopped,
+    tools: o.tools.slice(0, 80),
+    ...(o.judge ? { judge: o.judge } : {}),
+    limits,
+    transport: direct ? "direct" : "hub",
+  };
+}
+
+/** The one-shot plan (see the top): Wecra's operations at once, then critique → fix passes. */
+async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
+  const { ctx, deps, payload, content, brand, brief, size, runner, pictureBlocks, ask } = d;
+  const { settings, logger } = deps;
+  const contentId = content.id;
+  const signal = ctx.signal;
+  // 1. The design on blank frames.
+  ctx.progress(0.15, "Wecra'da tasarlanıyor");
   let plan: DesignPlan = readDesign(
     await ask(
       "design",
@@ -408,68 +657,19 @@ async function designOnCanvas(
     }
   }
 
-  // 3. The caption, the checks, the consented AI picture.
-  ctx.progress(0.9, "Açıklama yazılıyor");
-  const caption = captionWithHashtags(plan.caption, plan.hashtags);
-  if (caption && caption !== content.caption) {
-    await api.client.contents
-      .update(contentId, { caption }, init)
-      .catch((error: unknown) =>
-        logger.warn(`could not store the caption: ${(error as Error).message}`),
-      );
-  }
-  const final = await readVersion(deps, contentId, version, signal, false);
-  const checks = await helpers.check({
-    contentId,
-    version,
-    fix: false,
-    brand,
-    unresolvedAliases: media.unresolved,
-  });
-  const slots = aiPictureSlots(final.outline);
-  const slotImages = await queueSlotImageJobs(deps, {
-    jobId: ctx.jobId,
-    payload,
-    slides: [],
-    slots,
-    imageSlot: brief.imageSlot,
-    signal,
-  });
-
-  ctx.progress(1, "Tamamlandı");
   return {
-    contentId,
-    engine: "wecra",
+    slides: plan.slides,
     version,
     generatedVersion: created.output.version,
-    versionId: final.versionId,
-    contentHash: final.contentHash,
-    renderedAssetIds: final.renderedAssetIds,
-    checks: checks?.brief ?? null,
-    slides: plan.slides,
-    size,
     canvasJobIds,
+    rationale: plan.rationale,
+    caption: plan.caption,
+    hashtags: plan.hashtags,
+    problems,
+    critique: critiques,
     passes: passesRun,
     operations: plan.operations.length,
-    notApplied: problems.slice(0, 12),
-    critique: critiques.slice(0, 12),
-    rationale: plan.rationale,
-    caption: caption || null,
-    media: media.files.map((m) => `@${m.alias}`),
-    unresolvedAliases: media.unresolved,
-    brandSkills: skillsUsed,
-    brandProfile: {
-      mode: brand.mode,
-      version: brand.profile?.version ?? null,
-      ...(brand.fallbackReason ? { note: brand.fallbackReason } : {}),
-    },
-    ...(slotImages ? { slotImages } : {}),
-    calls,
-    provider,
-    model,
-    ...(fallback
-      ? { fallback: { reason: fallback.reason, note: fallbackNote(fallback, fallbackAlias) } }
-      : {}),
+    loop: { mode: "one-shot", passes: passesRun },
   };
 }
 

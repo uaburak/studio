@@ -145,11 +145,16 @@ describe("generate_post: engine, variants and products", () => {
     expect(wecra.state.jobs.map((j) => j.payload.engine)).toEqual(["wecra", "wecra"]);
     expect(new Set(wecra.state.jobs.map((j) => j.contentId)).size).toBe(2);
 
-    // A single HTML post without an engine keeps the old payload (absent = html).
+    // No engine asked, no brand default: Wecra, named in the payload; a Reel stays HTML.
     const plain = executor();
     expect((await plain.ex.execute("generate_post", { brief: "Hasat" })).isError).toBe(false);
-    expect(plain.state.jobs[0]?.payload).not.toHaveProperty("engine");
+    expect(plain.state.jobs[0]?.payload.engine).toBe("wecra");
     expect(plain.state.jobs[0]?.payload).not.toHaveProperty("variants");
+    const reel = executor();
+    expect((await reel.ex.execute("generate_post", { brief: "Hasat", type: "reel" })).isError).toBe(
+      false,
+    );
+    expect(reel.state.jobs[0]?.payload.engine).toBe("html");
   });
 
   it("refuses unknown products and more than four variants", async () => {

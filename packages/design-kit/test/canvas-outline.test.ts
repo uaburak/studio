@@ -67,4 +67,36 @@ describe("canvas outline", () => {
     expect(outline.layers).toHaveLength(2);
     expect(outline.more).toBe(facts.nodes.length - 2);
   });
+
+  it("names effects, blend modes, tracking and the fonts Wecra resolved (for the critique)", () => {
+    const facts = canvasFacts((nodes) =>
+      nodes.map((n, i) =>
+        i === 0 && n.text
+          ? {
+              ...n,
+              blendMode: "MULTIPLY",
+              effects: [
+                { type: "DROP_SHADOW", color: "#000000", opacity: 0.25, x: 0, y: 8, radius: 24 },
+                { type: "FOREGROUND_BLUR", radius: 12 },
+                { type: "GLASS" },
+              ],
+              text: { ...n.text, letterSpacing: -1.6 },
+            }
+          : n,
+      ),
+    );
+    facts.fonts = facts.fonts.map((f, i) => (i === 1 ? { ...f, missing: true } : f));
+    const outline = canvasOutline(facts, 1);
+    expect(outline.layers[0]).toMatchObject({
+      blend: "MULTIPLY",
+      effects: ["DROP_SHADOW #000000@0.25 0,8 r24", "LAYER_BLUR r12", "GLASS"],
+      text: { letterSpacing: -1.6 },
+    });
+    expect(outline.layers[1]).not.toHaveProperty("effects");
+    expect(outline.layers[1]?.text).not.toHaveProperty("letterSpacing");
+    expect(outline.resolvedFonts).toEqual([
+      { font: "Archivo Extra Bold", uses: 1, resolved: true },
+      { font: "Montserrat Medium", uses: 1, resolved: false },
+    ]);
+  });
 });

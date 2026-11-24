@@ -308,7 +308,7 @@ describe("@product / @post mentions", () => {
 describe("brand production engine", () => {
   it("lists every engine, only the ready ones selectable", () => {
     const options = engineOptions();
-    expect(options.map((o) => o.label)).toEqual(["Wecra", "HTML", "SVG", "Kod"]);
+    expect(options.map((o) => o.label)).toEqual(["Wecra (varsayılan)", "HTML", "SVG", "Kod"]);
     expect(options.filter((o) => o.ready).map((o) => o.value)).toEqual([
       "wecra",
       "html",

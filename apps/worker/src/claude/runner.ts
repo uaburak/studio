@@ -89,6 +89,8 @@ export interface ClaudeAgentCall {
   resumeSessionId?: string;
   /** Extra environment for the child (e.g. MCP_TOOL_TIMEOUT). */
   extraEnv?: Record<string, string>;
+  /** A one-off run (a design loop): no session kept on disk. */
+  ephemeral?: boolean;
   /** Parsed stream events (session, tool steps, limits, result); text goes to `onTextDelta`. */
   onEvent?: (event: AgentStreamEvent) => void;
 }
@@ -204,6 +206,7 @@ async function runAgent(
     resumeSessionId: agent.resumeSessionId,
     sessionId: agent.sessionId,
     ...(options.webAccess ? { webAccess: true } : {}),
+    ...(agent.ephemeral ? { ephemeral: true } : {}),
   });
   const env = buildClaudeEnv(runnerOptions.parentEnv ?? process.env, {
     ...runnerOptions.env,

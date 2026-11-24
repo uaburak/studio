@@ -3,6 +3,7 @@
 export {
   CANVAS_FACTS_VERSION,
   CANVAS_NODE_TYPES,
+  CanvasEffect,
   CanvasFacts,
   CanvasLine,
   CanvasMark,

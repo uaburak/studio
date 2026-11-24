@@ -345,8 +345,9 @@ export const PlanGenerate = z
     /** With `force`: the user confirmed replacing edited or approved posts. */
     overwriteEdits: z.boolean().optional(),
     /**
-     * Design engine for these posts (default: the brand's `defaultEngine`, else `html`). `html`
-     * and `wecra` run today; others are refused with "Bu motor henüz hazır değil".
+     * Design engine for these posts (default: the brand's `defaultEngine`, else `wecra` — a
+     * Reel item `html`: `resolveGenerationEngine`). All four engines run; one that is not ready
+     * is refused with "Bu motor henüz hazır değil".
      */
     engine: GenerationEngine.optional(),
     /**

@@ -282,7 +282,7 @@ function GeneralTab({ brand }: { brand: Brand }) {
       </Row>
       <Row
         label="Varsayılan üretim motoru"
-        detail="Post üretirken ajan bu motoru sormadan kullanır. “Sor” seçiliyse her seferinde sorar."
+        detail="Post üretirken ajan bu motoru sormadan kullanır. “Sor” seçiliyse her seferinde sorar ve Wecra'yı önerir; motor seçilmezse Wecra kullanılır (Reels: HTML)."
       >
         <EngineSelect className="w-[240px]" value={engine} onChange={setEngine} />
       </Row>

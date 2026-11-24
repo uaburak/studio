@@ -9,6 +9,7 @@ import {
   EntityId,
   jsonWithin,
   PageQuery,
+  Platform,
   pageOf,
   Timestamp,
 } from "./common.ts";
@@ -42,6 +43,10 @@ export type JobId = z.infer<typeof JobId>;
  *   engine, in an Electron page), not in the worker: `CANVAS_JOB_TYPES`. `canvas.create` makes a
  *   post's version from a blank Wecra document (one frame per slide), optionally designed at once
  *   with the same operations (the Wecra engine's first pass, "Boş tuvalden yeni post").
+ * - `canvas.session` is the Wecra engine's design loop (`CanvasSessionPayload`): the runner keeps
+ *   a blank Wecra document open while the design agent works on it with Wecra's own tools (one
+ *   call at a time, read back as it goes), then stores it as the post's version. Created by the
+ *   worker only; its calls usually go straight to the Mac app (`endpoint`), not through the hub.
  * - `content.details` ("Bilgileri üret") writes a post's caption, hashtags, title and publish
  *   details from its rendered design, never touching the design (no version).
  * - `media.analyze` tags uploaded pictures on the Mac with Apple's Vision (N12,
@@ -66,6 +71,7 @@ export const JobType = z
     "canvas.read",
     "canvas.apply",
     "canvas.create",
+    "canvas.session",
     "media.analyze",
     "insights.sync",
     "comments.sync",
@@ -96,6 +102,7 @@ export const JOB_TYPE_REQUIREMENTS = {
   "canvas.read": { brand: true, content: true },
   "canvas.apply": { brand: true, content: true },
   "canvas.create": { brand: true, content: true },
+  "canvas.session": { brand: true, content: true },
   "media.analyze": { brand: false, content: false },
   "insights.sync": { brand: false, content: false },
   "comments.sync": { brand: false, content: false },
@@ -358,6 +365,7 @@ export const CANVAS_JOB_TYPES = [
   "canvas.read",
   "canvas.apply",
   "canvas.create",
+  "canvas.session",
 ] as const satisfies readonly JobType[];
 
 /**
@@ -537,6 +545,210 @@ export const CanvasCreateOutput = z
   .meta({ id: "CanvasCreateOutput" });
 export type CanvasCreateOutput = z.infer<typeof CanvasCreateOutput>;
 
+// --- canvas.session (the Wecra engine's design loop) ------------------------------------------
+//
+// The design agent designs on Wecra's canvas the way Wecra's own agent does: it creates frames'
+// layers with Wecra's tools, reads them back (outline, design context, a screenshot), refines, and
+// says when it is done. The Mac app's canvas runner holds the document between calls:
+//
+// - `open`: a blank Wecra document for the post (one white frame per slide, as `canvas.create`
+//   makes it), kept in the runner's page as a session. The output names the frames and — added
+//   by the Mac app's main process — `endpoint`, a loopback URL the worker sends the session's
+//   other actions to directly (bearer token: the one whose SHA-256 the open carried), so tool
+//   calls and screenshots never go through the hub (nor its job list and live stream);
+// - `tools`: Wecra's tool definitions (their JSON Schemas), Wecra's agent instructions and the
+//   skills, as the vendored Wecra code has them — the worker (public code) never carries them;
+// - `call`: one of Wecra's tools on the session's document (Wecra's own `runTool`), with Studio's
+//   additions (pictures by `assetId`, `"frame:N"`, the slide count, Studio's review);
+// - `check`: the slides' review (layers with their effects, blend, type, the fonts as resolved;
+//   text outside the safe area, overlaps, missing fonts, pictures not loaded …) and, on request,
+//   each slide's render;
+// - `commit`: the document becomes the post's version exactly as `canvas.create` stores one;
+// - `close`: the session ends without a version (an idle one ends by itself).
+
+export const CANVAS_SESSION_ACTIONS = [
+  "open",
+  "tools",
+  "call",
+  "check",
+  "commit",
+  "close",
+] as const;
+export type CanvasSessionAction = (typeof CANVAS_SESSION_ACTIONS)[number];
+
+export const CanvasSessionId = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
+
+/** Arguments of one call: room for a whole slide's layers, not for pictures (by asset id). */
+export const MAX_CANVAS_SESSION_ARGS_BYTES = 90_000;
+
+const SessionArgs = z
+  .record(z.string(), z.unknown())
+  .default({})
+  .refine(jsonWithin(MAX_CANVAS_SESSION_ARGS_BYTES), {
+    message: `arguments over ${MAX_CANVAS_SESSION_ARGS_BYTES} bytes`,
+  });
+
+export const CanvasSessionOpen = z.object({
+  action: z.literal("open"),
+  sessionId: CanvasSessionId,
+  /** SHA-256 (hex) of the bearer token of the session's direct calls (never the token). */
+  tokenHash: z.string().regex(/^[0-9a-f]{64}$/),
+  /** As `canvas.create`: the post's current version the new one replaces (null: none yet). */
+  baseVersion: z.number().int().min(1).nullable().optional(),
+  slides: z.number().int().min(1).max(SLIDE_LIMITS.carousel.max),
+  /** What the slide count may become (`set_slide_count`); default: `slides`. */
+  minSlides: z.number().int().min(1).max(SLIDE_LIMITS.carousel.max).optional(),
+  maxSlides: z.number().int().min(1).max(SLIDE_LIMITS.carousel.max).optional(),
+  width: CanvasPx,
+  height: CanvasPx,
+  /** The platforms (the safe areas of the review). */
+  platforms: z.array(Platform).max(3).optional(),
+  /** The `content.generate` job the session is part of (the version's job, logs). */
+  generateJobId: JobId.optional(),
+});
+
+export const CanvasSessionTools = z.object({
+  action: z.literal("tools"),
+  sessionId: CanvasSessionId,
+});
+
+export const CanvasSessionCall = z.object({
+  action: z.literal("call"),
+  sessionId: CanvasSessionId,
+  tool: z.string().min(1).max(64),
+  args: SessionArgs,
+});
+
+export const CanvasSessionCheck = z.object({
+  action: z.literal("check"),
+  sessionId: CanvasSessionId,
+  /** Each slide's render too (JPEG, at most `renderMaxEdge` px on its long side). */
+  renders: z.boolean().optional(),
+  renderMaxEdge: z.number().int().min(128).max(2048).optional(),
+});
+
+export const CanvasSessionCommit = z.object({
+  action: z.literal("commit"),
+  sessionId: CanvasSessionId,
+  origin: ContentVersionOrigin.exclude(["ai_edit"]).default("generated"),
+  note: z.string().trim().max(500).optional(),
+  conversationId: EntityId.optional(),
+  /** Keep the session open after the version (default: it ends). */
+  keepOpen: z.boolean().optional(),
+});
+
+export const CanvasSessionClose = z.object({
+  action: z.literal("close"),
+  sessionId: CanvasSessionId,
+});
+
+export const CanvasSessionPayload = z
+  .discriminatedUnion("action", [
+    CanvasSessionOpen,
+    CanvasSessionTools,
+    CanvasSessionCall,
+    CanvasSessionCheck,
+    CanvasSessionCommit,
+    CanvasSessionClose,
+  ])
+  .meta({ id: "CanvasSessionPayload" });
+export type CanvasSessionPayload = z.infer<typeof CanvasSessionPayload>;
+export type CanvasSessionPayloadInput = z.input<typeof CanvasSessionPayload>;
+
+export const CanvasSessionOpenOutput = z.object({
+  sessionId: CanvasSessionId,
+  contentId: EntityId,
+  /** The slide frames' ids, in reading order. */
+  frameIds: z.array(z.string()).max(SLIDE_LIMITS.carousel.max),
+  /** The Mac app's loopback URL for the session's other actions (absent: through the hub). */
+  endpoint: z.string().url().optional(),
+  /** The vendored Wecra version the tools come from. */
+  wecraVersion: z.string().max(64).optional(),
+});
+export type CanvasSessionOpenOutput = z.infer<typeof CanvasSessionOpenOutput>;
+
+/** One tool as an MCP server lists it (Wecra's ToolDef without `write`). */
+export const CanvasSessionTool = z.object({
+  name: z.string().min(1).max(64),
+  title: z.string().max(200).optional(),
+  description: z.string().max(20_000),
+  inputSchema: z.record(z.string(), z.unknown()),
+});
+export type CanvasSessionTool = z.infer<typeof CanvasSessionTool>;
+
+export const CanvasSessionToolsOutput = z.object({
+  tools: z.array(CanvasSessionTool).max(200),
+  /** Wecra's own design-agent instructions (its MCP server's `instructions`). */
+  instructions: z.string().max(100_000),
+  /** The skills `get_skill` answers (name and description). */
+  skills: z
+    .array(z.object({ name: z.string().max(80), description: z.string().max(2_000) }))
+    .max(50),
+  wecraVersion: z.string().max(64).optional(),
+});
+export type CanvasSessionToolsOutput = z.infer<typeof CanvasSessionToolsOutput>;
+
+export const CanvasSessionContent = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("text"), text: z.string() }),
+  z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string().max(64) }),
+]);
+export type CanvasSessionContent = z.infer<typeof CanvasSessionContent>;
+
+export const CanvasSessionCallOutput = z.object({
+  ok: z.boolean(),
+  content: z.array(CanvasSessionContent).max(20),
+  /** Layers it made or changed. */
+  touched: z.array(z.string()).max(500).default([]),
+  /** The slide frames now (after `set_slide_count`). */
+  frameIds: z.array(z.string()).max(SLIDE_LIMITS.carousel.max).optional(),
+});
+export type CanvasSessionCallOutput = z.infer<typeof CanvasSessionCallOutput>;
+
+/** A concrete problem of a slide the review found. */
+export const CanvasReviewProblem = z.object({
+  slide: z.number().int().min(1),
+  /** The layer (Wecra id), when it is one layer's. */
+  nodeId: z.string().max(64).optional(),
+  name: z.string().max(200).optional(),
+  kind: z.enum([
+    "empty_slide",
+    "text_overflow",
+    "outside_safe_area",
+    "outside_frame",
+    "text_overlap",
+    "text_on_picture_area",
+    "missing_font",
+    "image_not_loaded",
+    "text_too_small",
+    "picture_area",
+    "slide_frame",
+  ]),
+  /** Must be fixed before the design is done (the others are worth a look). */
+  blocking: z.boolean(),
+  detail: z.string().max(600),
+});
+export type CanvasReviewProblem = z.infer<typeof CanvasReviewProblem>;
+
+export const CanvasSessionCheckOutput = z.object({
+  /** Each slide's layers as the review reads them (JSON, for the model). */
+  slides: z.array(z.record(z.string(), z.unknown())).max(SLIDE_LIMITS.carousel.max),
+  problems: z.array(CanvasReviewProblem).max(200),
+  renders: z
+    .array(z.object({ slide: z.number().int().min(1), data: z.string(), mimeType: z.string() }))
+    .max(SLIDE_LIMITS.carousel.max)
+    .optional(),
+});
+export type CanvasSessionCheckOutput = z.infer<typeof CanvasSessionCheckOutput>;
+
+export const CanvasSessionCommitOutput = z.object({
+  contentId: EntityId,
+  version: z.number().int().min(1),
+  frameIds: z.array(z.string()).max(SLIDE_LIMITS.carousel.max),
+  slides: z.number().int().min(1),
+  checkJobId: JobId.nullable(),
+});
+export type CanvasSessionCommitOutput = z.infer<typeof CanvasSessionCommitOutput>;
+
 // --- content.details ("Bilgileri üret", Faz 2) ------------------------------------------------
 
 /** What "Bilgileri üret" may write. */
@@ -627,6 +839,7 @@ export const JOB_PAYLOAD_SCHEMAS: Partial<Record<JobType, z.ZodType>> = {
   "comments.sync": CommentsSyncPayload,
   "comments.suggest": CommentsSuggestPayload,
   "canvas.create": CanvasCreatePayload,
+  "canvas.session": CanvasSessionPayload,
   "content.details": ContentDetailsPayload,
   "tool.install": ToolInstallPayload,
   "tool.uninstall": ToolUninstallPayload,

@@ -34,6 +34,7 @@ import { ActivityNotices, getOwnerJson, nodeActivitySocket } from "./activity-no
 import { BackupService } from "./backup-service.ts";
 import { CanvasExecutor, nodeHubSocket } from "./canvas/executor.ts";
 import { CanvasRunnerWindow } from "./canvas/runner-window.ts";
+import { CanvasSessionServer, withCanvasSessions } from "./canvas/session-server.ts";
 import { DraftStore } from "./drafts.ts";
 import { RendererFlush } from "./flush.ts";
 import { FontFiles, FontLister } from "./fonts.ts";
@@ -328,6 +329,8 @@ export function startApp(): void {
   let accountsRef: AccountsService | null = null;
   let canvasRunner: CanvasRunnerWindow | null = null;
   let canvasExecutor: CanvasExecutor | null = null;
+  // The Wecra engine's design sessions: their calls come straight here (canvas/session-server.ts).
+  let canvasSessions: CanvasSessionServer | null = null;
   let quitting = false;
   let suppressSettingsHostRestart = false;
 
@@ -594,6 +597,7 @@ export function startApp(): void {
       preload: join(import.meta.dirname, "../preload/index.cjs"),
       log,
     });
+    canvasSessions = new CanvasSessionServer({ runner: canvasRunner, log });
     canvasExecutor = new CanvasExecutor({
       workerId: "studio-canvas",
       version: app.getVersion(),
@@ -607,7 +611,7 @@ export function startApp(): void {
         };
       },
       socket: nodeHubSocket,
-      runner: canvasRunner,
+      runner: withCanvasSessions(canvasRunner, canvasSessions, log),
       log,
     });
     canvasExecutor.start();
@@ -616,8 +620,10 @@ export function startApp(): void {
 
   function stopCanvasRunner(): void {
     canvasExecutor?.stop();
+    void canvasSessions?.stop();
     canvasRunner?.close();
     canvasExecutor = null;
+    canvasSessions = null;
     canvasRunner = null;
   }
 

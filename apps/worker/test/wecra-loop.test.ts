@@ -1,0 +1,616 @@
+/**
+ * The Wecra engine's design loop in the worker (no paid call: the "model" here is a script that
+ * speaks MCP to the run's server the way Claude Code would). The canvas runner is faked: a
+ * `canvas.session` job opens the session and names a loopback endpoint (a little HTTP server
+ * here that checks the session token), or none — then every action goes through the hub.
+ *
+ * What is checked: Wecra's tool definitions and instructions reach the model only from the
+ * runner at run time; each tool call goes to the session as it is, a screenshot comes back as a
+ * picture; `finish_design` is not taken on the model's word — the review's blocking problems
+ * (and the craft seam's judge) send it back to fix, then it is accepted; the budget refuses calls
+ * past it; the canvas is stored once (the session's commit) as the generated version, with the
+ * caption and hashtags on the post and the "AI görsel" area queued by its Wecra layer id.
+ */
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { Content, Job, JobCreate } from "@studio/contract";
+import { type CanvasFacts, type CanvasNode, canvasSlideHtml } from "@studio/design-kit/canvas";
+import sharp from "sharp";
+import { afterEach, describe, expect, it } from "vitest";
+import { canvasFacts, textOf } from "../../../packages/design-kit/test/canvas-fixture.ts";
+import { loadAgentSettings } from "../src/agent.ts";
+import { ClaudeGate } from "../src/claude/gate.ts";
+import type { ClaudeCallOptions, ClaudeCallResult, ClaudeRunner } from "../src/claude/runner.ts";
+import { type ContentGenerateDeps, createContentGenerateHandler } from "../src/generate/handler.ts";
+import type { SlideRenderer } from "../src/generate/pipeline.ts";
+import { pictureAreaProblems, wecraLoopLimits } from "../src/generate/wecra/agent.ts";
+import { setWecraCraft } from "../src/generate/wecra/craft-seam.ts";
+import { silentLogger } from "../src/log.ts";
+import type { JobContext } from "../src/registry.ts";
+import { createFakeApi, fakeBrand, NOW } from "./fake-api.ts";
+
+const usage = {
+  inputTokens: 5,
+  outputTokens: 50,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  costUsd: 0,
+  durationMs: 1,
+  durationApiMs: 1,
+  wallMs: 1,
+};
+
+const RUNNER_INSTRUCTIONS = "RUNNER-PROVIDED WECRA INSTRUCTIONS (test stand-in)";
+
+const TOOLS = [
+  {
+    name: "create_nodes",
+    title: "Create layers",
+    description: "stand-in",
+    inputSchema: {
+      type: "object",
+      properties: { parentId: { type: "string" }, nodes: { type: "array" } },
+    },
+  },
+  { name: "get_screenshot", description: "stand-in", inputSchema: { type: "object" } },
+  { name: "get_metadata", description: "stand-in", inputSchema: { type: "object" } },
+  { name: "check_design", description: "stand-in", inputSchema: { type: "object" } },
+];
+
+function draft(overrides: Partial<Content> = {}): Content {
+  return {
+    id: "content_1",
+    brandId: "brand_1",
+    type: "post",
+    title: "Kış bakımı",
+    brief: "Kış öncesi toprak bakımı",
+    status: "draft",
+    targetPlatforms: ["instagram"],
+    caption: "",
+    currentVersion: null,
+    approval: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...overrides,
+  };
+}
+
+/** The committed slide: a headline and an empty "AI görsel" area. */
+function committedFacts(): CanvasFacts {
+  return canvasFacts((nodes) => [
+    ...nodes.filter((x) => x.id !== "7:4"),
+    {
+      ...(nodes.find((x) => x.id === "7:4") as CanvasNode),
+      id: "9:1",
+      name: "AI görsel",
+      mark: null,
+      fills: [{ type: "solid", color: "#E0D9C8", opacity: 1 }],
+      bounds: { x: 80, y: 420, w: 920, h: 690 },
+    },
+    {
+      ...(nodes.find((x) => x.id === "7:2") as CanvasNode),
+      id: "9:2",
+      name: "Başlık",
+      mark: null,
+      text: textOf({ characters: "Hasat zamanı" }),
+    },
+  ]);
+}
+
+async function png(): Promise<Uint8Array> {
+  return new Uint8Array(
+    await sharp({ create: { width: 108, height: 135, channels: 3, background: "#ffffff" } })
+      .png()
+      .toBuffer(),
+  );
+}
+
+const servers: Server[] = [];
+afterEach(async () => {
+  setWecraCraft(null);
+  for (const s of servers.splice(0)) await new Promise((r) => s.close(() => r(null)));
+});
+
+async function setup(options: { direct?: boolean; content?: Content } = {}) {
+  const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+  const content = options.content ?? draft();
+  state.contents.set(content.id, content);
+  state.assets.set("asset_render", { bytes: await png(), contentType: "image/png" });
+  const shot = Buffer.from(await png()).toString("base64");
+  const client = api.client as unknown as Record<string, unknown>;
+  client.workers = {
+    presence: async () => ({
+      online: true,
+      lastSeenAt: NOW,
+      workers: [
+        {
+          workerId: "canvas",
+          capabilities: ["canvas.read", "canvas.apply", "canvas.create", "canvas.session"],
+          concurrency: 1,
+          connectedAt: NOW,
+          lastSeenAt: NOW,
+          draining: false,
+        },
+      ],
+      currentJobs: [],
+      queueLength: 0,
+    }),
+  };
+  const hubActions: string[] = [];
+  const directActions: string[] = [];
+  const toolCalls: { tool: string; args: Record<string, unknown> }[] = [];
+  let checks = 0;
+  let tokenHash = "";
+  let opened: Record<string, unknown> | null = null;
+
+  // The runner's session (what the Mac app's page would answer).
+  const session = async (p: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    switch (p.action) {
+      case "tools":
+        return {
+          tools: TOOLS,
+          instructions: RUNNER_INSTRUCTIONS,
+          skills: [{ name: "canvas-design", description: "posters" }],
+        };
+      case "call": {
+        toolCalls.push({ tool: p.tool as string, args: p.args as Record<string, unknown> });
+        if (p.tool === "get_screenshot")
+          return {
+            ok: true,
+            content: [
+              { type: "image", data: shot, mimeType: "image/png" },
+              { type: "text", text: "108 × 135 px of 7:1" },
+            ],
+            touched: [],
+          };
+        if (p.tool === "create_nodes" && !(p.args as { parentId?: unknown }).parentId)
+          return {
+            ok: false,
+            content: [{ type: "text", text: "create_nodes: give parentId" }],
+            touched: [],
+          };
+        return {
+          ok: true,
+          content: [{ type: "text", text: `${p.tool}: everything applied.` }],
+          touched: ["9:2"],
+        };
+      }
+      case "check": {
+        checks++;
+        return {
+          slides: [
+            {
+              slide: 1,
+              frameId: "7:1",
+              layers: [
+                { id: "9:1", name: "AI görsel", box: [80, 420, 920, 690] },
+                {
+                  id: "9:2",
+                  name: "Başlık",
+                  box: [80, 160, 920, 120],
+                  effects: [{ type: "DROP_SHADOW" }],
+                },
+              ],
+            },
+          ],
+          problems:
+            checks === 1
+              ? [
+                  {
+                    slide: 1,
+                    nodeId: "9:2",
+                    name: "Başlık",
+                    kind: "text_overflow",
+                    blocking: true,
+                    detail: "The text does not fit its box.",
+                  },
+                ]
+              : [],
+          ...(p.renders ? { renders: [{ slide: 1, data: shot, mimeType: "image/png" }] } : {}),
+        };
+      }
+      case "commit": {
+        const made = await api.client.contents.versions.create(content.id, {
+          origin: "generated",
+          note: p.note as string,
+          slides: [
+            {
+              html: canvasSlideHtml({
+                facts: committedFacts(),
+                src: "/media/asset_render.png",
+                sha256: "c".repeat(64),
+              }),
+              width: 1080,
+              height: 1350,
+            },
+          ],
+          renderedAssetIds: ["asset_render"],
+          editorDocument: { kind: "wecra", assetId: "asset_doc", format: 2 },
+          jobId: (opened?.generateJobId as string) ?? undefined,
+        });
+        return {
+          contentId: content.id,
+          version: made.version,
+          frameIds: ["7:1"],
+          slides: 1,
+          checkJobId: null,
+        };
+      }
+      case "close":
+        return { closed: true };
+      default:
+        throw new Error(`unexpected ${String(p.action)}`);
+    }
+  };
+
+  let endpoint: string | undefined;
+  if (options.direct !== false) {
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", async () => {
+        const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "";
+        if (createHash("sha256").update(bearer).digest("hex") !== tokenHash) {
+          res.writeHead(401).end();
+          return;
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        directActions.push(body.action as string);
+        try {
+          const output = await session(body);
+          res
+            .writeHead(200, { "Content-Type": "application/json" })
+            .end(JSON.stringify({ ok: true, output }));
+        } catch (e) {
+          res
+            .writeHead(200, { "Content-Type": "application/json" })
+            .end(JSON.stringify({ ok: false, error: (e as Error).message }));
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    servers.push(server);
+    endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/canvas-session`;
+  }
+
+  const jobs = client.jobs as { create(input: JobCreate): Promise<Job> };
+  const create = jobs.create.bind(jobs);
+  jobs.create = async (input: JobCreate) => {
+    const job = await create(input);
+    if (input.type !== "canvas.session") return job;
+    const p = input.payload as Record<string, unknown>;
+    hubActions.push(p.action as string);
+    let output: Record<string, unknown>;
+    if (p.action === "open") {
+      opened = p;
+      tokenHash = p.tokenHash as string;
+      output = {
+        sessionId: p.sessionId,
+        contentId: content.id,
+        frameIds: ["7:1"],
+        ...(endpoint ? { endpoint } : {}),
+      };
+    } else output = await session(p);
+    const finished = { ...job, status: "succeeded" as const, output };
+    state.jobs[state.jobs.indexOf(job)] = finished;
+    return finished;
+  };
+  return { api, state, hubActions, directActions, toolCalls, opened: () => opened };
+}
+
+function deps(
+  api: ContentGenerateDeps["api"],
+  runner: ClaudeRunner,
+  env: Record<string, string> = {},
+): ContentGenerateDeps {
+  return {
+    api,
+    gate: new ClaudeGate({ runner }),
+    settings: loadAgentSettings(env),
+    logger: silentLogger,
+    health: () => ({ state: "ok", message: "ok", checkedAt: NOW }),
+    stateDir: mkdtempSync(path.join(tmpdir(), "worker-wecra-loop-")),
+    renderer: () => {
+      throw new Error("the Wecra engine renders nothing in Chromium");
+    },
+    checkModelCaller: null,
+    canvasPollMs: 1,
+    canvasTimeoutMs: 2_000,
+  } as ContentGenerateDeps & { renderer: () => SlideRenderer };
+}
+
+function job(payload: Record<string, unknown>): { job: Job; ctx: JobContext; progress: string[] } {
+  const j: Job = {
+    id: "job_wecra",
+    type: "content.generate",
+    status: "running",
+    payload: { brief: "Kış öncesi toprak bakımı", ...payload },
+    brandId: "brand_1",
+    contentId: "content_1",
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+  const progress: string[] = [];
+  return {
+    job: j,
+    progress,
+    ctx: {
+      jobId: j.id,
+      job: j,
+      attempt: 1,
+      workerId: "mac",
+      signal: new AbortController().signal,
+      progress: (_v, m) => progress.push(m ?? ""),
+      log: () => {},
+    },
+  };
+}
+
+/** An MCP client on the run's server, as Claude Code connects (its mcp.json). */
+function mcpClient(configFile: string) {
+  const config = JSON.parse(readFileSync(configFile, "utf8")) as {
+    mcpServers: Record<string, { url: string; headers: Record<string, string> }>;
+  };
+  const server = Object.values(config.mcpServers)[0] as {
+    url: string;
+    headers: Record<string, string>;
+  };
+  let session: string | null = null;
+  let id = 0;
+  const rpc = async (method: string, params: Record<string, unknown> = {}) => {
+    const res = await fetch(server.url, {
+      method: "POST",
+      headers: {
+        ...server.headers,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        ...(session ? { "Mcp-Session-Id": session } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }),
+    });
+    session ??= res.headers.get("mcp-session-id");
+    const raw = await res.text();
+    const json = raw.startsWith("{") ? raw : (/^data: (.*)$/m.exec(raw)?.[1] ?? "{}");
+    return (JSON.parse(json) as { result: Record<string, unknown> }).result;
+  };
+  return {
+    init: () => rpc("initialize", { protocolVersion: "2025-06-18" }),
+    list: async () => (await rpc("tools/list")).tools as { name: string }[],
+    call: async (name: string, args: Record<string, unknown>) =>
+      (await rpc("tools/call", { name, arguments: args })) as {
+        content: { type: string; text?: string; mimeType?: string }[];
+        isError?: boolean;
+      },
+  };
+}
+
+const done = (text: string): ClaudeCallResult => ({
+  output: null,
+  text,
+  model: "claude-opus-5-5",
+  cliVersion: "2.1.292",
+  usage,
+  rateLimit: undefined,
+});
+
+const DESIGN = {
+  parentId: "frame:1",
+  nodes: [
+    { type: "TEXT", name: "Başlık", characters: "Hasat zamanı", fontSize: 96 },
+    { type: "RECTANGLE", name: "AI görsel", x: 80, y: 420, width: 920, height: 690 },
+  ],
+};
+
+describe("the Wecra engine's design loop", () => {
+  it("designs with the runner's Wecra tools, reads back, is sent back by the checks, then stored", async () => {
+    const { api, state, hubActions, directActions, toolCalls } = await setup();
+    const seen: Record<string, unknown> = {};
+    const calls: ClaudeCallOptions[] = [];
+    const runner: ClaudeRunner = async (o) => {
+      calls.push(o);
+      expect(o.agent?.ephemeral).toBe(true);
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      seen.tools = (await mcp.list()).map((t) => t.name);
+      seen.made = await mcp.call("create_nodes", DESIGN);
+      seen.shot = await mcp.call("get_screenshot", { nodeId: "frame:1" });
+      seen.check = await mcp.call("check_design", {});
+      seen.first = await mcp.call("finish_design", {
+        caption: "Toprağınız kışa hazır mı?",
+        hashtags: ["hasat", "#Toprak", "hasat"],
+        rationale: "Tek büyük başlık.",
+      });
+      await mcp.call("create_nodes", {
+        parentId: "frame:1",
+        nodes: [{ type: "TEXT", name: "Alt", characters: "x" }],
+      });
+      seen.second = await mcp.call("finish_design", {
+        caption: "Toprağınız kışa hazır mı?",
+        hashtags: ["hasat", "#Toprak", "hasat"],
+        rationale: "Tek büyük başlık.",
+      });
+      return done("Tasarım hazır.");
+    };
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx } = job({ engine: "wecra", imageSlot: "ai_generate" });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+
+    // One model run (the loop), Wecra's instructions from the runner, Studio's rules after them.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.system).toContain(RUNNER_INSTRUCTIONS);
+    expect(calls[0]?.system).toContain("finish_design");
+    expect(calls[0]?.system).toContain("canvas-design");
+    const opening = calls[0]?.content.find((b) => b.type === "text");
+    expect(opening && "text" in opening ? opening.text : "").toContain('frame 7:1 ("frame:1")');
+    expect(seen.tools).toEqual([...TOOLS.map((t) => t.name), "finish_design"]);
+
+    // Each call went to the session as it was; the screenshot came back as a picture.
+    expect(toolCalls.map((c) => c.tool)).toEqual([
+      "create_nodes",
+      "get_screenshot",
+      "check_design",
+      "create_nodes",
+    ]);
+    expect(toolCalls[0]?.args).toEqual(DESIGN);
+    const shot = seen.shot as { content: { type: string; mimeType?: string }[] };
+    expect(shot.content[0]).toMatchObject({ type: "image", mimeType: "image/jpeg" });
+    // Not done on the model's word: the overflow sent it back; then accepted.
+    const first = seen.first as { isError?: boolean; content: { text?: string }[] };
+    expect(first.isError).toBe(true);
+    expect(first.content[0]?.text).toContain("text_overflow");
+    expect((seen.second as { isError?: boolean }).isError).toBeUndefined();
+
+    // Opened through the hub, everything else straight to the Mac app; stored once.
+    expect(hubActions).toEqual(["open"]);
+    expect(directActions).toEqual([
+      "tools",
+      "call",
+      "call",
+      "call",
+      "check",
+      "call",
+      "check",
+      "commit",
+    ]);
+    expect(out).toMatchObject({
+      engine: "wecra",
+      version: 1,
+      generatedVersion: 1,
+      caption: "Toprağınız kışa hazır mı?\n\n#hasat #Toprak",
+      critique: [expect.stringContaining("text_overflow")],
+      loop: {
+        mode: "agent",
+        finished: true,
+        toolCalls: 4,
+        screenshots: 1,
+        finishRefusals: 1,
+        transport: "direct",
+      },
+    });
+    expect(state.contents.get("content_1")?.caption).toBe(
+      "Toprağınız kışa hazır mı?\n\n#hasat #Toprak",
+    );
+    const versions = state.versions.filter((v) => v.contentId === "content_1");
+    expect(versions.map((v) => v.origin)).toEqual(["generated"]);
+    expect(versions[0]?.jobId).toBe("job_wecra");
+  });
+
+  it("goes through the hub when the Mac app names no endpoint", async () => {
+    const { api, hubActions, directActions } = await setup({ direct: false });
+    const runner: ClaudeRunner = async (o) => {
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" });
+      await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" });
+      return done("ok");
+    };
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx } = job({ engine: "wecra" });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+    expect(directActions).toEqual([]);
+    expect(hubActions).toEqual(["open", "tools", "call", "check", "check", "commit"]);
+    expect(out.loop).toMatchObject({ transport: "hub", finished: true });
+  });
+
+  it("refuses calls past the budget and stores the canvas the agent left", async () => {
+    const { api, toolCalls } = await setup();
+    const answers: { isError?: boolean; content: { text?: string }[] }[] = [];
+    const runner: ClaudeRunner = async (o) => {
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      for (let i = 0; i < 7; i++)
+        answers.push(
+          await mcp.call("create_nodes", { ...DESIGN, nodes: [{ type: "TEXT", name: `T${i}` }] }),
+        );
+      return done("bitti");
+    };
+    const handler = createContentGenerateHandler(
+      deps(api, runner, { STUDIO_WECRA_MAX_TOOL_CALLS: "5", STUDIO_WECRA_MAX_SCREENSHOTS: "0" }),
+    );
+    const { job: j, ctx } = job({ engine: "wecra" });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+    expect(toolCalls).toHaveLength(5);
+    expect(answers[5]?.isError).toBe(true);
+    expect(answers[5]?.content[0]?.text).toContain("finish_design");
+    expect(out).toMatchObject({
+      version: 1,
+      loop: { mode: "agent", finished: false, toolCalls: 5 },
+      notApplied: [expect.stringContaining("finish_design")],
+    });
+  });
+
+  it("fails without storing anything when the agent draws nothing, and closes the session", async () => {
+    const { api, hubActions, directActions } = await setup();
+    const runner: ClaudeRunner = async () => done("yapamadım");
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx } = job({ engine: "wecra" });
+    await expect(handler.run(j.payload as never, ctx)).rejects.toThrow(
+      /Wecra tuvalinde tasarımı bitirmedi/,
+    );
+    const actions = [...hubActions, ...directActions];
+    expect(actions).toContain("open");
+    expect(actions).toContain("close");
+    expect(actions).not.toContain("commit");
+  });
+
+  it("hands the craft guide to the agent and the judge's issues back to it", async () => {
+    setWecraCraft({
+      guidance: async () => "CRAFT-GUIDE: one loud thing",
+      judge: async (input) => {
+        expect(input.renders[0]?.bytes.length).toBeGreaterThan(10);
+        return { verdict: "fix", issues: ["Başlık daha büyük olmalı"], score: 5 };
+      },
+    });
+    const { api } = await setup();
+    const answers: { isError?: boolean; content: { text?: string }[] }[] = [];
+    let system = "";
+    const runner: ClaudeRunner = async (o) => {
+      system = o.system;
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      for (let i = 0; i < 3; i++)
+        answers.push(
+          await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" }),
+        );
+      return done("ok");
+    };
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx } = job({ engine: "wecra" });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+    expect(system).toContain("CRAFT-GUIDE: one loud thing");
+    expect(answers[0]?.content[0]?.text).toContain("reviewer: Başlık daha büyük olmalı");
+    // Sent back twice at most (the limit), then taken as it is.
+    expect(answers.map((a) => Boolean(a.isError))).toEqual([true, true, false]);
+    expect(out.loop).toMatchObject({ finishRefusals: 2, judge: { verdict: "fix", score: 5 } });
+  });
+
+  it("reads the loop's limits from the environment, with sane defaults", () => {
+    expect(wecraLoopLimits({})).toEqual({
+      maxToolCalls: 40,
+      maxScreenshots: 6,
+      maxMinutes: 20,
+      finishRefusals: 2,
+    });
+    expect(
+      wecraLoopLimits({ STUDIO_WECRA_MAX_TOOL_CALLS: "12", STUDIO_WECRA_MAX_MINUTES: "x" }),
+    ).toMatchObject({
+      maxToolCalls: 12,
+      maxMinutes: 20,
+    });
+  });
+
+  it("asks for the picture area the brief needs", () => {
+    const brief = { imageSlot: "ai_generate", pictures: [] } as never;
+    const review = (names: string[]) =>
+      ({ slides: [{ slide: 1, layers: names.map((name) => ({ name })) }], problems: [] }) as never;
+    expect(pictureAreaProblems(brief, review(["Başlık"]))[0]?.kind).toBe("picture_area");
+    expect(pictureAreaProblems(brief, review(["AI görsel"]))).toEqual([]);
+    expect(pictureAreaProblems(brief, review(["AI görsel", "AI görsel"]))).toHaveLength(1);
+  });
+});

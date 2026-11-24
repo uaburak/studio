@@ -3,6 +3,10 @@
 // renders, the same exporter as the post editor), answers with the job's output or its error.
 // API calls go through the app's own origin like every page of the app (the main process adds the
 // owner secret); fonts come from this Mac and the brand (wecra/fonts.ts).
+//
+// Jobs run one after another — the hub's (one at a time) and a design session's calls the main
+// process hands over directly (`canvas.session`, session.ts) — so a job never switches the fonts
+// under another one's feet.
 import type { BrandProfile } from "@studio/contract";
 import type { CanvasRunnerBridge } from "../../../shared/canvas-runner.ts";
 import { createStudioClient } from "../../lib/api.ts";
@@ -23,24 +27,38 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
     return new Uint8Array(await res.arrayBuffer());
   };
 
+  // The brand whose fonts are installed now, and when (a session's calls don't refetch them).
+  let fonts: { brandId: string; at: number } | null = null;
+  let queue: Promise<unknown> = Promise.resolve();
+
   bridge.onCancel((id) => controllers.get(id)?.abort());
   bridge.onJob(({ id, job }) => {
     const controller = new AbortController();
     controllers.set(id, controller);
-    void (async () => {
+    const work = async () => {
       try {
         if (!wecraVendored) throw new Error(WECRA_MISSING);
+        controller.signal.throwIfAborted();
         // Wecra's editor stack only when a job comes (the page itself stays light); what its
         // embedding patches read is set before any of Wecra's modules runs.
         await import("../post-editor/wecra/embed.ts");
-        const [{ runCanvasJob }, engine] = await Promise.all([
+        const [{ runCanvasJob }, { runSessionJob }, engine] = await Promise.all([
           import("./run.ts"),
+          import("./session.ts"),
           import("./engine.ts"),
         ]);
-        const output = await runCanvasJob(job, {
+        const run = job.type === "canvas.session" ? runSessionJob : runCanvasJob;
+        const output = await run(job, {
           api,
           fetchAsset,
           prepareFonts: async (brandId) => {
+            // A session's next call within a minute: the brand's fonts are still the ones in.
+            if (
+              job.type === "canvas.session" &&
+              fonts?.brandId === brandId &&
+              Date.now() - fonts.at < 60_000
+            )
+              return;
             let profile: BrandProfile | null = null;
             try {
               profile = await api.brandProfiles.current(brandId);
@@ -48,6 +66,7 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
               if ((error as { status?: number }).status !== 404) throw error;
             }
             engine.useBrandFonts(buildRenderKit(profile));
+            fonts = { brandId, at: Date.now() };
           },
           openEditor: engine.openEditor,
           settle: engine.settle,
@@ -60,7 +79,8 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
       } finally {
         controllers.delete(id);
       }
-    })();
+    };
+    queue = queue.then(work, work);
   });
   bridge.ready();
 }

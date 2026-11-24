@@ -9,6 +9,7 @@
 // editor goes. The slide HTML of a canvas save carries it (`canvasSlideHtml`).
 import {
   CANVAS_FACTS_VERSION,
+  type CanvasEffect,
   CanvasFacts,
   CanvasMark,
   type CanvasNode,
@@ -37,6 +38,14 @@ type RawPaint = {
   originalImageWidth?: number;
   originalImageHeight?: number;
 };
+type RawEffect = {
+  type?: string;
+  visible?: boolean;
+  color?: Color;
+  offset?: { x?: number; y?: number };
+  radius?: number;
+  spread?: number;
+};
 type RawStyle = {
   styleID?: number;
   fontName?: { family?: string; style?: string };
@@ -60,6 +69,8 @@ type RawNode = RawStyle & {
   textAlignVertical?: string;
   textAutoResize?: string;
   frameMaskDisabled?: boolean;
+  blendMode?: string;
+  effects?: RawEffect[];
   pluginData?: { pluginID?: string; key?: string; value?: string }[];
   childIds?: string[];
 };
@@ -83,6 +94,8 @@ const FIELDS = [
   "textAlignVertical",
   "textAutoResize",
   "frameMaskDisabled",
+  "blendMode",
+  "effects",
   "pluginData",
 ];
 
@@ -180,6 +193,25 @@ function paint(p: RawPaint): CanvasPaint | null {
   }
   return { type: "other", kind: type.toLowerCase().slice(0, 32) || "unknown", opacity };
 }
+
+/** A visible effect in the facts' shape (shadows: colour, offset, spread; blurs: radius). */
+function effect(e: RawEffect): CanvasEffect | null {
+  if (e.visible === false || !e.type) return null;
+  const out: CanvasEffect = { type: e.type.slice(0, 40) };
+  if (typeof e.radius === "number" && Number.isFinite(e.radius)) out.radius = r2(e.radius);
+  if (e.type.endsWith("_SHADOW")) {
+    if (e.color) {
+      out.color = hex(e.color);
+      out.opacity = r2(fin(e.color.a, 1));
+    }
+    out.x = r2(fin(e.offset?.x));
+    out.y = r2(fin(e.offset?.y));
+    if (fin(e.spread) !== 0) out.spread = r2(fin(e.spread));
+  }
+  return out;
+}
+
+const NORMAL_BLEND = new Set(["", "PASS_THROUGH", "NORMAL"]);
 
 const paints = (list: RawPaint[] | undefined): CanvasPaint[] =>
   (list ?? [])
@@ -401,6 +433,12 @@ export function canvasFacts(ed: EditorController, frameId: string): CanvasFacts 
       strokeWeight: r2(fin(n.strokeWeight)),
       mark: markOf(n),
     };
+    if (!NORMAL_BLEND.has(n.blendMode ?? "")) node.blendMode = String(n.blendMode).slice(0, 40);
+    const effects = (n.effects ?? [])
+      .map(effect)
+      .filter((e): e is CanvasEffect => e !== null)
+      .slice(0, 16);
+    if (effects.length) node.effects = effects;
     if (type === "text") {
       node.text = textOf(ed, n, m);
       if (node.text.missingFont) missing.add(n.guid);

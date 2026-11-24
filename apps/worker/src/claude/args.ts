@@ -148,6 +148,8 @@ export interface AgentArgsOptions {
   sessionId?: string | undefined;
   /** Allow `WEB_TOOLS` (search and fetch, read-only) besides the MCP server. */
   webAccess?: boolean;
+  /** Keep nothing on disk (`--no-session-persistence`): a one-off run, never resumed. */
+  ephemeral?: boolean;
 }
 
 /**
@@ -184,7 +186,8 @@ export function buildAgentArgs(options: AgentArgsOptions): string[] {
   ];
   if (options.model) args.push("--model", options.model);
   if (options.effort) args.push("--effort", options.effort);
-  if (options.resumeSessionId) args.push("--resume", options.resumeSessionId);
+  if (options.ephemeral) args.push("--no-session-persistence");
+  else if (options.resumeSessionId) args.push("--resume", options.resumeSessionId);
   else if (options.sessionId) args.push("--session-id", options.sessionId);
   return args;
 }

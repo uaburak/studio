@@ -131,6 +131,29 @@ Reels ve hikâye sonra ayrı ele alınacak.
 - Sohbet: `@post` satırı tuval postunu "tuvalde" diye işaretler (`TurnContent.canvas`); "devamını getir"
   kuralı canvas araçlarıyla, elle yapılan katmanları koruyarak tamamlatır; `canvas_outline` `brandAssets` verir.
 
+## Wecra motoru gerçek araçlarla (2026-11-24)
+
+- **Varsayılan motor Wecra.** `DEFAULT_GENERATION_ENGINE = wecra`; yeni tasarımın motoru
+  `resolveGenerationEngine({ requested, brandDefault, type })`: istenen, yoksa markanın varsayılanı, yoksa
+  Wecra — Reels HTML'de kalır (yalnızca HTML Reels yapar). Sohbet aracı (`generate_post`) ve plan üretimi
+  motoru işe her zaman yazar; motoru olmayan eski işler ve sohbet düzeltmeleri worker'da HTML sayılır.
+  Mac marka ayarında "Wecra (varsayılan)", iOS menüsünde aynı; "Sor" seçiliyse ajan sorar ve Wecra önerir.
+- **Tasarım döngüsü.** Worker bir `canvas.session` açar; Claude Code, Studio MCP üzerinden Wecra'nın kendi
+  araçlarını (create_nodes, update_nodes, set_auto_layout, apply_style, place_image, get_screenshot …) tek
+  tek çağırır, her çağrının sonucunu geri okur. Oturumun çağrıları Mac uygulamasına doğrudan gider
+  (127.0.0.1, oturum başına jeton; `apps/desktop/src/main/canvas/session-server.ts`), uç nokta yoksa hub
+  üzerinden. Sınırlar: `STUDIO_WECRA_MAX_TOOL_CALLS`, `STUDIO_WECRA_MAX_SCREENSHOTS`, süre; `finish_design`
+  somut kontrollerden (taşma, güvenli alan, küçük yazı, eksik font, yüklenmeyen görsel, boş kare, görsel
+  alanı üstünde yazı) geçmeden kabul edilmez. Ajan hiçbir şey çizmezse iş hata verir, sürüm kaydedilmez.
+- **Eleştiri girdisi.** Tuval gerçekleri (`CanvasFacts`) katman efektlerini (gölge, bulanıklık, GLASS,
+  NOISE …) ve blend modunu da taşır (eski gerçeklerde yok, isteğe bağlı alanlar); özet (`canvasOutline`)
+  bunları `effects` / `blend`, harf aralığını `text.letterSpacing`, Wecra'nın çözdüğü fontları
+  `resolvedFonts` (`resolved: false` = yedek fontla çizildi) olarak verir.
+- **Craft / hakem bağlantısı.** `apps/worker/src/generate/wecra/craft-seam.ts`: `setWecraCraft({ guidance,
+  judge })` worker açılışında bir kez çağrılır. `guidance` tasarım ajanının sistem istemine eklenir;
+  `judge` `finish_design` anında renderlara bakar, `fix` derse sorunlar ajana geri verilir (döngünün
+  sınırları içinde). Kayıt yoksa yalnızca somut kontroller çalışır. Craft modülünün kendisi ayrı işte.
+
 ## Faz 3 — SVG motoru (yapıldı)
 
 - `READY_GENERATION_ENGINES = [wecra, html, svg]` (Mac ayarları ve iOS `GenerationEngine.ready` aynı).

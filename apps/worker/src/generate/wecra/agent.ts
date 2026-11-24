@@ -1,0 +1,438 @@
+/**
+ * The Wecra engine's design loop: Claude designs the post on Wecra's canvas the way Wecra's own
+ * design agent works — a real tool-calling loop, not a one-shot plan.
+ *
+ * Why this shape (docs/URETIM-RESIM.md, "Wecra tasarım döngüsü"): Claude Code on the owner's
+ * subscription is the transport every Studio agent already uses (the chat agent runs the same
+ * way): `claude -p` with no built-in tools but the web, and Studio's own MCP server (mcp/server.ts)
+ * with a grant for this one run. The grant lists Wecra's tools exactly as the Mac app's vendored
+ * Wecra defines them (fetched from the canvas session at run time: the schemas never live in this
+ * repository) plus `finish_design`, and proxies each call to the canvas session (session.ts), where
+ * Wecra's own `runTool` runs it on the live document. Claude Code drives the turns, parallel calls,
+ * images in tool results and the usage limits as it does for the chat; the worker only counts,
+ * bounds and checks.
+ *
+ * The loop's bounds: tool calls, screenshots and minutes (`wecraLoopLimits`; env
+ * STUDIO_WECRA_MAX_TOOL_CALLS / _MAX_SCREENSHOTS / _MAX_MINUTES). Past one, a call is answered
+ * "budget spent: finish now" and the run is stopped shortly after if it goes on.
+ *
+ * Done is not the model's "ok": `finish_design` runs the concrete checks of the live document
+ * (check_design's blocking problems, the picture area the brief needs) and the craft module's
+ * independent judge when there is one (craft-seam.ts); problems go back to the model to fix, at
+ * most `finishRefusals` times.
+ */
+import { mkdir, rm } from "node:fs/promises";
+import path from "node:path";
+import type {
+  CanvasReviewProblem,
+  CanvasSessionCheckOutput,
+  CanvasSessionToolsOutput,
+} from "@studio/contract";
+import { z } from "zod";
+import type { AgentStreamEvent } from "../../claude/events.ts";
+import type { GateHooks } from "../../claude/gate.ts";
+import type { ClaudeCallResult, ClaudeContentBlock } from "../../claude/runner.ts";
+import {
+  type McpContent,
+  type McpGrant,
+  type McpToolDescriptor,
+  type McpToolResult,
+  StudioMcpServer,
+  writeMcpConfig,
+} from "../../mcp/server.ts";
+import { prepareModelImage } from "../../media.ts";
+import type { JobContext } from "../../registry.ts";
+import type { BrandContext } from "../brand.ts";
+import type { ContentGenerateDeps } from "../handler.ts";
+import { wecraCraft } from "./craft-seam.ts";
+import { normalizeHashtags } from "./plan.ts";
+import {
+  AI_PICTURE_LAYER,
+  USER_PICTURE_LAYER,
+  type WecraBrief,
+  wecraAgentBriefPrompt,
+  wecraAgentSystemPrompt,
+} from "./prompt.ts";
+import type { CanvasSession } from "./session.ts";
+
+export interface WecraLoopLimits {
+  maxToolCalls: number;
+  maxScreenshots: number;
+  maxMinutes: number;
+  /** How often finish_design may send the agent back to fix (then the design is taken as is). */
+  finishRefusals: number;
+}
+
+const Limit = (min: number, max: number, fallback: number) =>
+  z.coerce.number().int().min(min).max(max).catch(fallback).default(fallback);
+
+const LimitsEnv = z.object({
+  STUDIO_WECRA_MAX_TOOL_CALLS: Limit(5, 200, 40),
+  STUDIO_WECRA_MAX_SCREENSHOTS: Limit(0, 30, 6),
+  STUDIO_WECRA_MAX_MINUTES: Limit(2, 60, 20),
+  STUDIO_WECRA_FINISH_REFUSALS: Limit(0, 5, 2),
+});
+
+/** The loop's bounds (defaults: 40 tool calls, 6 screenshots, 20 minutes, 2 send-backs). */
+export function wecraLoopLimits(env: NodeJS.ProcessEnv = process.env): WecraLoopLimits {
+  const e = LimitsEnv.parse(env);
+  return {
+    maxToolCalls: e.STUDIO_WECRA_MAX_TOOL_CALLS,
+    maxScreenshots: e.STUDIO_WECRA_MAX_SCREENSHOTS,
+    maxMinutes: e.STUDIO_WECRA_MAX_MINUTES,
+    finishRefusals: e.STUDIO_WECRA_FINISH_REFUSALS,
+  };
+}
+
+/** Calls past the budget the model may still make before the run is stopped. */
+const OVERRUN = 6;
+/** Text of one tool result handed to the model. */
+const MAX_TEXT = 60_000;
+/** Wecra's MCP tool timeout for the CLI (a screenshot waits for pictures; a big create). */
+const MCP_TOOL_TIMEOUT_MS = 180_000;
+
+const FINISH_TOOL: McpToolDescriptor = {
+  name: "finish_design",
+  title: "Finish design",
+  description:
+    "Studio: says the design is done and gives the post's caption. Studio first checks the slides (check_design's blocking problems, the picture area the brief asks for) and may have an independent reviewer look at them: if anything must be fixed, this answers with the problems (fix them, then call it again). When it accepts, end your turn with one short sentence; the canvas is saved as the post's version.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      caption: {
+        type: "string",
+        description: "The post's caption in the brand voice, without hashtags.",
+      },
+      hashtags: { type: "array", items: { type: "string" } },
+      rationale: {
+        type: "string",
+        description: "The idea, the grid, the type scale, the effects used (short).",
+      },
+    },
+    required: ["caption", "hashtags", "rationale"],
+  },
+};
+
+export interface WecraFinish {
+  caption: string;
+  hashtags: string[];
+  rationale: string;
+}
+
+export interface WecraLoopOutcome {
+  finished: WecraFinish | null;
+  toolCalls: number;
+  screenshots: number;
+  /** finish_design calls sent back to fix. */
+  finishRefusals: number;
+  /** The problems a finish was sent back for, and the judge's issues (short). */
+  critique: string[];
+  /** Calls the canvas refused (said back to the model as they happened). */
+  refused: string[];
+  /** Tool names in call order (logs, tests). */
+  tools: string[];
+  judge: { verdict: "ok" | "fix"; score?: number } | null;
+  /** The run stopped on the budget. */
+  stopped: boolean;
+  result: ClaudeCallResult | null;
+  /** Why the run ended without its own answer (an error after the design had begun). */
+  error: unknown;
+}
+
+export interface WecraLoopInput {
+  ctx: JobContext;
+  deps: ContentGenerateDeps;
+  session: CanvasSession;
+  surface: CanvasSessionToolsOutput;
+  brand: BrandContext;
+  brief: WecraBrief;
+  pictureBlocks: ClaudeContentBlock[];
+  model: string;
+  effort: string;
+  limits: WecraLoopLimits;
+  hooks: Pick<GateHooks, "onPark" | "onResume" | "fallback">;
+}
+
+const text = (t: string): McpContent => ({ type: "text", text: t.slice(0, MAX_TEXT) });
+const fail = (t: string): McpToolResult => ({ content: [text(t)], isError: true });
+
+/** The problems the brief adds to the review: the picture area it asks for. */
+export function pictureAreaProblems(
+  brief: WecraBrief,
+  review: CanvasSessionCheckOutput,
+): CanvasReviewProblem[] {
+  const own = brief.pictures.some((p) => p.kind.startsWith("@") || p.kind.startsWith("ürün"));
+  const wanted =
+    brief.imageSlot === "ai_generate"
+      ? AI_PICTURE_LAYER
+      : brief.imageSlot === "user_upload" && !own
+        ? USER_PICTURE_LAYER
+        : null;
+  if (!wanted) return [];
+  const lower = wanted.toLocaleLowerCase("tr");
+  let count = 0;
+  for (const s of review.slides) {
+    for (const l of (s.layers as { name?: unknown; hidden?: unknown }[] | undefined) ?? []) {
+      if (l.hidden) continue;
+      if (typeof l.name === "string" && l.name.trim().toLocaleLowerCase("tr") === lower) count++;
+    }
+  }
+  if (brief.imageSlot === "ai_generate" ? count === 1 : count >= 1) return [];
+  return [
+    {
+      slide: 1,
+      kind: "picture_area",
+      blocking: true,
+      detail:
+        count === 0
+          ? `The brief needs a picture area: a RECTANGLE named exactly "${wanted}" (a quiet brand tint, the size and ratio the layout needs), with no text over it.`
+          : `Exactly one layer named "${wanted}" (found ${count}): the picture fills one area.`,
+    },
+  ];
+}
+
+const summary = (p: CanvasReviewProblem) =>
+  `slide ${p.slide}${p.nodeId ? `, ${p.nodeId}` : ""}${p.name ? ` (${p.name})` : ""}: ${p.kind} — ${p.detail}`;
+
+/** A tool result for the model: texts clipped, pictures as JPEG at the model's size. */
+async function forModel(
+  content: readonly { type: string; text?: string; data?: string; mimeType?: string }[],
+  maxEdge: number,
+): Promise<McpContent[]> {
+  const out: McpContent[] = [];
+  for (const c of content) {
+    if (c.type === "text" && typeof c.text === "string") out.push(text(c.text));
+    else if (c.type === "image" && typeof c.data === "string") {
+      const img = await prepareModelImage(Buffer.from(c.data, "base64"), {
+        maxEdge,
+        quality: 85,
+      }).catch(() => null);
+      if (img)
+        out.push({
+          type: "image",
+          data: Buffer.from(img.data).toString("base64"),
+          mimeType: img.mediaType,
+        });
+    }
+  }
+  return out.length ? out : [text("(no output)")];
+}
+
+/** Runs the loop (see the top) until the agent finishes, the budget ends or the run fails. */
+export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutcome> {
+  const { ctx, deps, session, surface, brand, brief, limits } = input;
+  const { settings, logger } = deps;
+  const signal = ctx.signal;
+  const started = Date.now();
+  const deadline = started + limits.maxMinutes * 60_000;
+  const outcome: WecraLoopOutcome = {
+    finished: null,
+    toolCalls: 0,
+    screenshots: 0,
+    finishRefusals: 0,
+    critique: [],
+    refused: [],
+    tools: [],
+    judge: null,
+    stopped: false,
+    result: null,
+    error: null,
+  };
+  const stop = new AbortController();
+  const runSignal = AbortSignal.any([signal, stop.signal]);
+  let overrun = 0;
+  const overBudget = (): string | null => {
+    if (outcome.toolCalls >= limits.maxToolCalls)
+      return `The budget of ${limits.maxToolCalls} tool calls is spent.`;
+    if (Date.now() > deadline) return `The time budget (${limits.maxMinutes} min) is spent.`;
+    return null;
+  };
+  const spent = (why: string): McpToolResult => {
+    overrun++;
+    if (overrun > OVERRUN) {
+      outcome.stopped = true;
+      stop.abort(new Error("budget"));
+    }
+    return fail(
+      `${why} Don't call more design tools: call finish_design now with the caption, the hashtags and your rationale.`,
+    );
+  };
+
+  const finish = async (args: Record<string, unknown>): Promise<McpToolResult> => {
+    const caption = typeof args.caption === "string" ? args.caption.trim() : "";
+    if (!caption) return fail("finish_design: give the caption (without hashtags).");
+    const candidate: WecraFinish = {
+      caption,
+      hashtags: normalizeHashtags(args.hashtags),
+      rationale: typeof args.rationale === "string" ? args.rationale.slice(0, 2_000) : "",
+    };
+    const craft = wecraCraft();
+    const review = await session.check({ renders: Boolean(craft.judge), renderMaxEdge: 1024 });
+    const problems = [...review.problems, ...pictureAreaProblems(brief, review)].filter(
+      (p) => p.blocking,
+    );
+    const issues = problems.map(summary);
+    if (craft.judge && review.renders?.length) {
+      try {
+        const verdict = await craft.judge(
+          {
+            brief,
+            brand,
+            review,
+            renders: review.renders.map((r) => ({
+              slide: r.slide,
+              bytes: new Uint8Array(Buffer.from(r.data, "base64")),
+              mimeType: r.mimeType,
+            })),
+          },
+          signal,
+        );
+        if (verdict) {
+          outcome.judge = {
+            verdict: verdict.verdict,
+            ...(verdict.score !== undefined ? { score: verdict.score } : {}),
+          };
+          if (verdict.verdict === "fix")
+            issues.push(...verdict.issues.slice(0, 8).map((i) => `reviewer: ${i}`));
+        }
+      } catch (error) {
+        signal.throwIfAborted();
+        logger.warn(`[job ${ctx.jobId}] wecra judge failed: ${(error as Error).message}`);
+      }
+    }
+    const budgetLeft = outcome.toolCalls < limits.maxToolCalls && Date.now() < deadline - 60_000;
+    if (issues.length && outcome.finishRefusals < limits.finishRefusals && budgetLeft) {
+      outcome.finishRefusals++;
+      outcome.critique.push(...issues.slice(0, 12));
+      return fail(
+        [
+          `Not done yet (${outcome.finishRefusals}/${limits.finishRefusals}): fix these on the canvas, check again, then call finish_design again.`,
+          ...issues.slice(0, 20).map((i) => `- ${i}`),
+        ].join("\n"),
+      );
+    }
+    if (issues.length) outcome.critique.push(...issues.slice(0, 12));
+    outcome.finished = candidate;
+    return {
+      content: [
+        text(
+          issues.length
+            ? "Accepted as it is (the remaining problems are noted for the owner). End your turn with one short sentence."
+            : "Accepted: the design is saved as the post's version. End your turn with one short sentence.",
+        ),
+      ],
+    };
+  };
+
+  const descriptors: McpToolDescriptor[] = [
+    ...surface.tools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: t.inputSchema,
+      ...(t.title ? { title: t.title } : {}),
+    })),
+    FINISH_TOOL,
+  ];
+  const grant: McpGrant = {
+    label: `wecra-${ctx.jobId}`,
+    tools: () => descriptors,
+    call: async (name, args, { signal: callSignal }) => {
+      callSignal.throwIfAborted();
+      if (name === "finish_design") return finish(args);
+      if (outcome.finished) return fail("The design is already finished and saved: end your turn.");
+      const over = overBudget();
+      if (over) return spent(over);
+      if (name === "get_screenshot" && outcome.screenshots >= limits.maxScreenshots)
+        return fail(
+          `The budget of ${limits.maxScreenshots} screenshots is spent: use check_design and get_metadata to read the slides, or finish.`,
+        );
+      outcome.toolCalls++;
+      outcome.tools.push(name);
+      if (name === "get_screenshot") outcome.screenshots++;
+      ctx.progress(
+        Math.min(0.85, 0.25 + (outcome.toolCalls / limits.maxToolCalls) * 0.6),
+        `Wecra'da tasarlanıyor: ${name} (${outcome.toolCalls}/${limits.maxToolCalls})`,
+      );
+      const out = await session.call(name, args);
+      if (!out.ok) {
+        const first = out.content.find((c) => c.type === "text");
+        outcome.refused.push(
+          `${name}: ${first && "text" in first ? first.text.slice(0, 300) : "refused"}`,
+        );
+      }
+      const content = await forModel(out.content, settings.imageMaxEdge);
+      return { content, ...(out.ok ? {} : { isError: true }) };
+    },
+  };
+
+  const guidance = await wecraCraft()
+    .guidance?.({ brief, brand })
+    .catch((error: unknown) => {
+      logger.warn(`[job ${ctx.jobId}] wecra craft guidance failed: ${(error as Error).message}`);
+      return null;
+    });
+  const system = wecraAgentSystemPrompt({
+    brand,
+    brief,
+    wecraInstructions: surface.instructions,
+    skills: surface.skills,
+    limits,
+    guidance: guidance ?? null,
+  });
+  const content: ClaudeContentBlock[] = [
+    { type: "text", text: wecraAgentBriefPrompt(brief, session.frameIds) },
+    ...input.pictureBlocks,
+  ];
+
+  const ownServer = deps.mcpServer ? undefined : new StudioMcpServer({ logger });
+  const mcp = deps.mcpServer ?? (ownServer as StudioMcpServer);
+  const url = await mcp.start();
+  const token = mcp.grant(grant);
+  const cwd = path.join(deps.stateDir, "wecra-runs", ctx.jobId.replace(/[^A-Za-z0-9_-]/g, "_"));
+  const mcpConfigFile = path.join(cwd, "mcp.json");
+  const onAbort = () => mcp.revoke(token);
+  runSignal.addEventListener("abort", onAbort, { once: true });
+  try {
+    await mkdir(cwd, { recursive: true });
+    await writeMcpConfig(mcpConfigFile, url, token);
+    const onEvent = (event: AgentStreamEvent) => {
+      if (event.type === "session" && event.mcpProblem)
+        logger.warn(`[job ${ctx.jobId}] wecra MCP server not connected: ${event.mcpProblem}`);
+    };
+    try {
+      outcome.result = await deps.gate.call(
+        {
+          label: `wecra-loop-${ctx.jobId.slice(-8)}`,
+          system,
+          content,
+          model: input.model,
+          effort: input.effort,
+          // The loop's own minutes, and a little for the last answer.
+          timeoutMs: Math.max(settings.claudeTimeoutMs, limits.maxMinutes * 60_000 + 180_000),
+          signal: runSignal,
+          webAccess: true,
+          agent: {
+            cwd,
+            mcpConfigFile,
+            ephemeral: true,
+            extraEnv: { MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS) },
+            onEvent,
+          },
+        },
+        input.hooks,
+      );
+    } catch (error) {
+      if (signal.aborted) throw signal.reason ?? error;
+      // Stopped on the budget, or failed after the design had begun: what is on the canvas is
+      // judged by the caller (a design that is there is still a design).
+      if (outcome.stopped || outcome.toolCalls > 0) outcome.error = error;
+      else throw error;
+    }
+    return outcome;
+  } finally {
+    runSignal.removeEventListener("abort", onAbort);
+    mcp.revoke(token);
+    await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
+    await ownServer?.stop();
+  }
+}

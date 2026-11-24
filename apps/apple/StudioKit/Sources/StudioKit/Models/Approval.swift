@@ -13,6 +13,8 @@ public enum GenerationEngine: String, OpenEnum {
 
     /// `READY_GENERATION_ENGINES`.
     public static let ready: [GenerationEngine] = [.wecra, .html, .svg, .code]
+    /// `DEFAULT_GENERATION_ENGINE`: used when neither the request nor the brand names one (a Reel: HTML).
+    public static let `default`: GenerationEngine = .wecra
     /// The order the brand page lists them in.
     public static let listed: [GenerationEngine] = [.wecra, .html, .svg, .code]
 

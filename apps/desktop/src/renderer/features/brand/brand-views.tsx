@@ -211,7 +211,8 @@ export function LanguageSelect({
 }
 
 /**
- * "Varsayılan üretim motoru": Sor (null: the agent asks each time) or an engine. Engines that do
+ * "Varsayılan üretim motoru": Sor (null: the agent asks each time, suggesting Wecra; with no engine
+ * named at all Wecra is used, a Reel HTML — `resolveGenerationEngine`) or an engine. Engines that do
  * not run yet are listed as "yakında" and cannot be picked (one saved elsewhere stays shown).
  */
 export function EngineSelect({

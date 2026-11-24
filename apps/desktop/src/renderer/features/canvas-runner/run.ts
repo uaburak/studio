@@ -79,10 +79,10 @@ export class CanvasJobError extends Error {
   override name = "CanvasJobError";
 }
 
-const LOCKED = new Set(["publishing", "published"]);
+export const LOCKED = new Set(["publishing", "published"]);
 const MAX_DESIGN_CHARS = 60_000;
 
-function check(signal: AbortSignal | undefined): void {
+export function check(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new CanvasJobError("İptal edildi.");
 }
 
@@ -300,10 +300,10 @@ export async function readCanvasJob(
 }
 
 /** Space between slides on the canvas (as an imported post has them). */
-const FRAME_GAP = 120;
+export const FRAME_GAP = 120;
 
 /** The blank slide frames on the editor's page (outside the undo history: where it starts). */
-async function blankFrames(
+export async function blankFrames(
   ed: EditorController,
   count: number,
   size: { width: number; height: number },
