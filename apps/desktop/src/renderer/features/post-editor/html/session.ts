@@ -160,7 +160,10 @@ export class HtmlPostSession implements EngineSession {
     });
   }
 
-  private async load(version: ContentVersion, options: { skipDraft?: boolean } = {}): Promise<void> {
+  private async load(
+    version: ContentVersion,
+    options: { skipDraft?: boolean } = {},
+  ): Promise<void> {
     const ticket = ++this.opening;
     clearTimeout(this.timer);
     this.loadedVersionId = version.id;
@@ -350,7 +353,11 @@ export class HtmlPostSession implements EngineSession {
     if (!draft || !doc || this.locked || !isHtmlDraft(draft.bundle)) return;
     const slides = decodeHtmlDraft(draft.bundle);
     this.offered = null;
-    if (slides) doc.applySlides(slides.map((s) => s.html), "Taslağı aç");
+    if (slides)
+      doc.applySlides(
+        slides.map((s) => s.html),
+        "Taslağı aç",
+      );
     this.set({ draft: null, dirty: doc.isDirty() });
     this.applyReadOnly();
     // Made on an older version: from here on it is this version's draft.
@@ -437,7 +444,9 @@ export class HtmlPostSession implements EngineSession {
             this.loadedVersionId = version.id;
             this.opened = version;
           }
-          const stored = sent.map((html, i) => (html === null ? null : (version.slides[i]?.html ?? null)));
+          const stored = sent.map((html, i) =>
+            html === null ? null : (version.slides[i]?.html ?? null),
+          );
           doc.rebase(stored, sent);
           const dirty = doc.isDirty();
           this.set({
@@ -510,7 +519,9 @@ export class HtmlPostSession implements EngineSession {
     this.doc?.commitPending();
     if (!this.state.dirty || !this.doc) return;
     const keep = (why: string) =>
-      this.deps.report?.(`${why} Değişikliklerin bu Mac'te taslak olarak duruyor; postu açınca geri gelir.`);
+      this.deps.report?.(
+        `${why} Değişikliklerin bu Mac'te taslak olarak duruyor; postu açınca geri gelir.`,
+      );
     const blocked = this.versionBlocker();
     if (blocked) {
       await this.writeDraft(true);

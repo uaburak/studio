@@ -31,7 +31,12 @@ export function DocumentToolbar({
   const snap = useSyncExternalStore(doc.subscribe, doc.getSnapshot);
   const sel = snap.selection;
   return (
-    <div role="toolbar" aria-label="Düzenleme araçları" data-editor-region="toolbar" className="flex h-8 items-center gap-0.5 px-1">
+    <div
+      role="toolbar"
+      aria-label="Düzenleme araçları"
+      data-editor-region="toolbar"
+      className="flex h-8 items-center gap-0.5 px-1"
+    >
       <IconButton
         size={32}
         icon={<IconUndo size={16} strokeWidth={1.5} />}
@@ -105,8 +110,18 @@ export function ZoomMenu({
   return (
     <MenuButton
       entries={() => [
-        { id: "in", label: "Yakınlaştır", shortcut: "⌘+", onSelect: () => onZoom(Math.min(4, zoom * 1.25)) },
-        { id: "out", label: "Uzaklaştır", shortcut: "⌘-", onSelect: () => onZoom(Math.max(0.05, zoom / 1.25)) },
+        {
+          id: "in",
+          label: "Yakınlaştır",
+          shortcut: "⌘+",
+          onSelect: () => onZoom(Math.min(4, zoom * 1.25)),
+        },
+        {
+          id: "out",
+          label: "Uzaklaştır",
+          shortcut: "⌘-",
+          onSelect: () => onZoom(Math.max(0.05, zoom / 1.25)),
+        },
         { id: "fit", label: "Sığdır", shortcut: "⇧1", onSelect: () => onZoom("fit") },
         { id: "100", label: "%100", shortcut: "⌘0", onSelect: () => onZoom(1) },
         { type: "separator" },

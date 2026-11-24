@@ -1,13 +1,13 @@
-# A4 — Ortak düzenleyici kabuğu + HTML adaptörü (ARA KAYIT, yarım)
+# A4 — Ortak düzenleyici kabuğu + HTML adaptörü (TAMAMLANDI)
 
-Durum (2026-11-24): kullanım sınırı yüzünden durduruldu. Dal `gemini` (f21bece) üstünde.
+Durum (2026-11-24): `gemini` (A3 + A1 + A2 + A5) üstüne rebase edildi ve kalan tüm parçalar tamamlandı.
 
-Yapılanlar:
+Tamamlananlar:
+
 - Sürüm kaydetme yolu: `html-edit` API'si, worker'da `editedFrom` render (testleriyle).
-- Motor adaptörü arayüzü (`post-editor/adapter/types.ts`, `keys.ts`) ve HTML belge modeli (`html/model.ts`, `style.ts`) + testleri.
+- Motor adaptörü arayüzü (`adapter/types.ts`, `engine.ts`, `keys.ts`) ve HTML belge modeli (`html/model.ts`, `style.ts`) + testleri.
 - HTML oturumu, canlı tuval (iframe), ayna, taslak (`html/session.ts`, `canvas.tsx`, `mirror.ts`, `draft.ts`).
-- Bu ara kayıtta: ortak kabuk parçaları — `adapter/engine.ts`, `design-panel.tsx`, `layers-panel.tsx`, `toolbar.tsx`; `workspace-store.ts`, `glyphs.tsx`.
-
-Kaldığı yer: ortak klavye yardımcısı ve tuval görünümü.
-
-Kalanlar: `workspace.tsx`'te motora göre adaptör seçimi; HTML sürümünü açarken Wecra'ya çevirmeyi kaldırma + "Wecra'da düzenle (dönüştür)"; düzenleme kilitleri; belge; typecheck/test/lint.
+- Ortak kabuk parçaları (`adapter/design-panel.tsx`, `layers-panel.tsx`, `toolbar.tsx`, `ui/sidebar-layers.tsx`, `ui/checks-tab.tsx`).
+- `html/adapter.tsx` ve `wecra/adapter.tsx` adaptörleri; `workspace.tsx`'te motora göre adaptör seçimi (`PostWorkspaceShell`).
+- HTML sürümleri Wecra'ya çevrilmeden doğrudan HTML adaptöründe açılır; Tasarım panelinde "Wecra'da düzenle (dönüştür)" eklendi (`workspace-store.ts` `markConverted`).
+- Düzenleme kilitleri (`edit-lock.ts`), ortak klavye yardımcısı (`keys.ts`, `inCanvas`), birim testleri (`editor-adapter.test.ts`, `html-editor-model.test.ts`) ve belge (`docs/URETIM-RESIM.md`).

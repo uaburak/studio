@@ -222,7 +222,8 @@ const KIND_NAME: Record<LayerKind, string> = {
 };
 
 function nameOf(f: Found): string {
-  if (f.kind === "text") return textOf(f.el).slice(0, 48) || f.el.getAttribute("data-layer") || "Metin";
+  if (f.kind === "text")
+    return textOf(f.el).slice(0, 48) || f.el.getAttribute("data-layer") || "Metin";
   return f.el.getAttribute("data-layer") ?? KIND_NAME[f.kind];
 }
 
@@ -244,7 +245,8 @@ export function cleanInlineHtml(html: string, doc: Document): string {
         continue;
       }
       for (const a of Array.from(el.attributes))
-        if (!["style", "class"].includes(a.name) && !a.name.startsWith("data-")) el.removeAttribute(a.name);
+        if (!["style", "class"].includes(a.name) && !a.name.startsWith("data-"))
+          el.removeAttribute(a.name);
       clean(el);
       if (INLINE.has(tag)) continue;
       // A block (Enter in some editors) is a line of its own.
@@ -467,7 +469,9 @@ export class HtmlDocument implements EditableDocument {
           layerId: f.el.getAttribute("data-layer"),
           role: f.el.getAttribute("data-role"),
           hidden: f.el.hasAttribute("data-hidden"),
-          ...(f.kind === "slot" ? { filled: f.el.getAttribute("data-slot-state") === "filled" } : {}),
+          ...(f.kind === "slot"
+            ? { filled: f.el.getAttribute("data-slot-state") === "filled" }
+            : {}),
           children: f.children.map(node),
         };
       };
@@ -760,12 +764,18 @@ export class HtmlDocument implements EditableDocument {
 
     const text = node.kind === "text";
     const fillName = text ? "color" : "background-color";
-    const fillInline = getDeclaration(inline, text ? "color" : "background-color") ??
+    const fillInline =
+      getDeclaration(inline, text ? "color" : "background-color") ??
       (text ? null : getDeclaration(inline, "background"));
     const fillTok = colorToken(fillInline);
     if (fillTok) tokens.fill = fillTok;
     const fillColor = parseColor(get(fillName) ?? (text ? null : get("background")));
-    values.fill = fillColor && fillColor.a > 0 ? (fillColor.a < 1 ? formatColor(fillColor) : toHex(fillColor)) : null;
+    values.fill =
+      fillColor && fillColor.a > 0
+        ? fillColor.a < 1
+          ? formatColor(fillColor)
+          : toHex(fillColor)
+        : null;
     if (!text) {
       const image = get("background-image");
       values.fillCss =
@@ -796,9 +806,12 @@ export class HtmlDocument implements EditableDocument {
       const familyInline = getDeclaration(inline, "font-family");
       const famTok = fontToken(familyInline);
       if (famTok) tokens.fontFamily = famTok;
-      values.fontFamily = famTok ? `var(--font-${famTok})` : (firstFamily(get("font-family")) ?? "");
+      values.fontFamily = famTok
+        ? `var(--font-${famTok})`
+        : (firstFamily(get("font-family")) ?? "");
       const weight = get("font-weight");
-      values.fontWeight = weight === "bold" ? 700 : weight === "normal" || !weight ? 400 : Number(weight);
+      values.fontWeight =
+        weight === "bold" ? 700 : weight === "normal" || !weight ? 400 : Number(weight);
       const size = px(get("font-size")) ?? 16;
       values.fontSize = round(size);
       const lh = get("line-height");
@@ -857,7 +870,12 @@ export class HtmlDocument implements EditableDocument {
     });
   }
 
-  moveBy(keys: readonly string[], dx: number, dy: number, options: { coalesce?: boolean } = {}): void {
+  moveBy(
+    keys: readonly string[],
+    dx: number,
+    dy: number,
+    options: { coalesce?: boolean } = {},
+  ): void {
     if (!dx && !dy) return;
     const top = topmost(keys, this);
     this.mutate(
@@ -916,12 +934,9 @@ export class HtmlDocument implements EditableDocument {
 
   remove(keys: readonly string[]): void {
     const top = topmost(keys, this);
-    this.mutate(
-      "Sil",
-      this.slidesOf(top),
-      () => this.eachElement(top, (el) => el.remove()),
-      { select: [] },
-    );
+    this.mutate("Sil", this.slidesOf(top), () => this.eachElement(top, (el) => el.remove()), {
+      select: [],
+    });
   }
 
   duplicate(keys: readonly string[]): string[] {
@@ -959,7 +974,12 @@ export class HtmlDocument implements EditableDocument {
 
   arrange(keys: readonly string[], to: Arrange): void {
     const top = topmost(keys, this);
-    const label = { forward: "Öne getir", backward: "Geri gönder", front: "En öne getir", back: "En arkaya gönder" }[to];
+    const label = {
+      forward: "Öne getir",
+      backward: "Geri gönder",
+      front: "En öne getir",
+      back: "En arkaya gönder",
+    }[to];
     this.mutate(label, this.slidesOf(top), () =>
       this.eachElement(top, (el) => {
         const parent = el.parentElement;
@@ -1005,14 +1025,19 @@ export class HtmlDocument implements EditableDocument {
     );
   }
 
-  addLayer(slide: number, kind: NewLayerKind, options: { src?: string; alt?: string } = {}): string {
+  addLayer(
+    slide: number,
+    kind: NewLayerKind,
+    options: { src?: string; alt?: string } = {},
+  ): string {
     const s = this.slides[slide];
     if (!s) return "";
     const doc = s.doc;
     const root = artboardOf(doc);
     const contract = !!root.querySelector("[data-layer]");
     const key = this.newId();
-    const w = kind === "text" ? Math.round(s.width * 0.6) : Math.round(Math.min(s.width, s.height) * 0.3);
+    const w =
+      kind === "text" ? Math.round(s.width * 0.6) : Math.round(Math.min(s.width, s.height) * 0.3);
     const h = kind === "text" ? null : w;
     const left = Math.round((s.width - w) / 2);
     const top = Math.round((s.height - (h ?? 80)) / 2);
@@ -1084,7 +1109,13 @@ function uniqueLayerId(base: string, taken: Set<string | null>): string {
 /** The selected layers without the ones inside another selected layer. */
 function topmost(keys: readonly string[], doc: HtmlDocument): string[] {
   const set = new Set(keys);
-  return keys.filter((k) => !doc.pathTo(k).slice(0, -1).some((p) => set.has(p)));
+  return keys.filter(
+    (k) =>
+      !doc
+        .pathTo(k)
+        .slice(0, -1)
+        .some((p) => set.has(p)),
+  );
 }
 
 function translateBy(el: Element, dx: number, dy: number): void {
@@ -1160,7 +1191,8 @@ function applyProperty(
       else set("background", "none");
       break;
     case "fillCss":
-      if (!text) set("background", typeof value === "string" && value.trim() ? value.trim() : "none");
+      if (!text)
+        set("background", typeof value === "string" && value.trim() ? value.trim() : "none");
       break;
     case "strokeColor":
       if (typeof value === "string") {
@@ -1174,7 +1206,8 @@ function applyProperty(
     case "strokeWidth":
       if (num !== null) {
         set("border-width", `${round(Math.max(0, num))}px`);
-        if (num > 0 && (before.values.strokeStyle ?? "none") === "none") set("border-style", "solid");
+        if (num > 0 && (before.values.strokeStyle ?? "none") === "none")
+          set("border-style", "solid");
         if (num <= 0) set("border-style", "none");
       }
       break;
@@ -1205,7 +1238,11 @@ function applyProperty(
       const neutral = prop === "blur" || prop === "grayscale" ? 0 : 100;
       const base = get("filter");
       const arg =
-        Math.abs(num - neutral) < 0.01 ? null : prop === "blur" ? `${round(Math.max(0, num))}px` : `${round(Math.max(0, num))}%`;
+        Math.abs(num - neutral) < 0.01
+          ? null
+          : prop === "blur"
+            ? `${round(Math.max(0, num))}px`
+            : `${round(Math.max(0, num))}%`;
       const fn = prop === "saturate" ? "saturate" : prop;
       const next = setFunction(base && base !== "none" ? base : null, fn, arg);
       set("filter", next ?? (base && base !== "none" ? "none" : null));
@@ -1214,7 +1251,11 @@ function applyProperty(
     case "backdropBlur": {
       if (num === null) break;
       const base = get("backdrop-filter");
-      const next = setFunction(base && base !== "none" ? base : null, "blur", num > 0 ? `${round(num)}px` : null);
+      const next = setFunction(
+        base && base !== "none" ? base : null,
+        "blur",
+        num > 0 ? `${round(num)}px` : null,
+      );
       set("backdrop-filter", next ?? (base && base !== "none" ? "none" : null));
       break;
     }
@@ -1231,11 +1272,13 @@ function applyProperty(
       set("line-height", num === null ? "normal" : String(round(num / 100, 3)));
       break;
     case "letterSpacing":
-      if (num !== null) set("letter-spacing", Math.abs(num) < 0.01 ? "0" : `${round(num / 100, 4)}em`);
+      if (num !== null)
+        set("letter-spacing", Math.abs(num) < 0.01 ? "0" : `${round(num / 100, 4)}em`);
       break;
     case "textAlign":
     case "textTransform":
-      if (typeof value === "string") set(prop === "textAlign" ? "text-align" : "text-transform", value);
+      if (typeof value === "string")
+        set(prop === "textAlign" ? "text-align" : "text-transform", value);
       break;
     case "italic":
       set("font-style", value ? "italic" : "normal");

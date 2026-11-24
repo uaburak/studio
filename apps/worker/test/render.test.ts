@@ -482,7 +482,17 @@ describe("content.render handler", () => {
   it("renders and checks an HTML editor save (editedFrom): only its changed slides, no new version", async () => {
     const { api, state } = createFakeApi({ brands: [fakeBrand()] });
     const measured: SlideLayout = [
-      { id: "eyebrow", type: "text", role: null, parent: null, x: 1, y: 2, w: 3, h: 4, visible: true },
+      {
+        id: "eyebrow",
+        type: "text",
+        role: null,
+        parent: null,
+        x: 1,
+        y: 2,
+        w: 3,
+        h: 4,
+        visible: true,
+      },
     ];
     seedVersion(state, [
       { html: typographicHtml, renderedAssetId: "asset_old_1", layers: measured },
@@ -506,7 +516,10 @@ describe("content.render handler", () => {
       ],
     });
     // What the API stored for the editor (html-edit): slide 1 edited, slide 0 kept with its render.
-    const edited = slotSlideHtml.replace("</main>", '<p data-layer="extra" data-type="text">Yeni</p></main>');
+    const edited = slotSlideHtml.replace(
+      "</main>",
+      '<p data-layer="extra" data-type="text">Yeni</p></main>',
+    );
     const v2 = await api.client.contents.versions.create(content.id, {
       origin: "manual_edit",
       slides: [

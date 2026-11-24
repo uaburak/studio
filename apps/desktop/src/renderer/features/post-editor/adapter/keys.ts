@@ -15,7 +15,10 @@ export interface KeyOptions {
 /** Handles `e` when it is one of the canvas's keys (true: handled, default prevented). */
 export function handleDocumentKey(
   doc: EditableDocument,
-  e: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "preventDefault">,
+  e: Pick<
+    KeyboardEvent,
+    "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "preventDefault"
+  >,
   options: KeyOptions,
 ): boolean {
   const snap = doc.getSnapshot();
@@ -45,7 +48,10 @@ export function handleDocumentKey(
     return done();
   }
   if (!sel.length) return false;
-  if (mod && (e.code === "BracketRight" || e.code === "BracketLeft" || e.key === "]" || e.key === "[")) {
+  if (
+    mod &&
+    (e.code === "BracketRight" || e.code === "BracketLeft" || e.key === "]" || e.key === "[")
+  ) {
     if (options.readOnly) return done();
     const forward = e.code === "BracketRight" || e.key === "]";
     doc.arrange(sel, e.altKey ? (forward ? "front" : "back") : forward ? "forward" : "backward");

@@ -3,7 +3,11 @@
 // styles the sanitiser keeps, undo / redo, and what a save sends.
 import { sanitizeSlideHtml } from "@studio/design-kit/sanitize";
 import { describe, expect, it } from "vitest";
-import { cleanInlineHtml, HtmlDocument, parseHtml } from "../../src/renderer/features/post-editor/html/model.ts";
+import {
+  cleanInlineHtml,
+  HtmlDocument,
+  parseHtml,
+} from "../../src/renderer/features/post-editor/html/model.ts";
 import {
   getDeclaration,
   parseShadows,
@@ -83,7 +87,9 @@ describe("the HTML document", () => {
       ["headline", "text", "Hasat bitti,toprak hazır mı?"],
     ]);
     // Unique across the slides, the only change to the HTML, and the open document is unchanged.
-    const keys = [first, second].flatMap((s) => s?.layers.flatMap((l) => [l.key, ...l.children.map((c) => c.key)]) ?? []);
+    const keys = [first, second].flatMap(
+      (s) => s?.layers.flatMap((l) => [l.key, ...l.children.map((c) => c.key)]) ?? [],
+    );
     expect(new Set(keys).size).toBe(keys.length);
     expect(doc.isDirty()).toBe(false);
     expect(doc.changedSlides()).toEqual([]);
@@ -96,10 +102,10 @@ describe("the HTML document", () => {
   });
 
   it("keeps ids a saved version already has and renumbers copies", () => {
-    const withIds = SLIDE.replace('data-layer="headline"', 'data-layer="headline" data-studio-id="h7"').replace(
-      'data-layer="eyebrow"',
-      'data-layer="eyebrow" data-studio-id="h7"',
-    );
+    const withIds = SLIDE.replace(
+      'data-layer="headline"',
+      'data-layer="headline" data-studio-id="h7"',
+    ).replace('data-layer="eyebrow"', 'data-layer="eyebrow" data-studio-id="h7"');
     const doc = open([withIds]);
     expect(doc.keyOfLayerId(0, "eyebrow")).toBe("h7");
     const headline = doc.keyOfLayerId(0, "headline");
@@ -163,7 +169,15 @@ describe("the HTML document", () => {
 
     // Read back as the Design panel shows them (no live frame: from the inline styles).
     const read = doc.read(headline);
-    expect(read.values).toMatchObject({ fontSize: 80, fontWeight: 700, lineHeight: 110, letterSpacing: -2, blur: 2, opacity: 80, rotation: 3 });
+    expect(read.values).toMatchObject({
+      fontSize: 80,
+      fontWeight: 700,
+      lineHeight: 110,
+      letterSpacing: -2,
+      blur: 2,
+      opacity: 80,
+      rotation: 3,
+    });
     expect(read.tokens.fill).toBe("accent");
 
     // Clean for the sanitiser: what a save sends is stored as it is.
@@ -181,7 +195,9 @@ describe("the HTML document", () => {
     doc.moveBy([headline], 1, 0, { coalesce: true });
     doc.moveBy([headline], 1, 0, { coalesce: true });
     doc.moveBy([headline], 0, 10, { coalesce: true });
-    expect(getDeclaration(doc.element(headline)?.getAttribute("style"), "translate")).toBe("2px 10px");
+    expect(getDeclaration(doc.element(headline)?.getAttribute("style"), "translate")).toBe(
+      "2px 10px",
+    );
     expect(doc.getSnapshot().undoLabel).toBe("Taşı");
     doc.undo();
     expect(getDeclaration(doc.element(headline)?.getAttribute("style"), "translate")).toBeNull();
@@ -228,7 +244,9 @@ describe("the HTML document", () => {
     expect(copy).toBeTruthy();
     expect(doc.getSnapshot().selection).toEqual([copy]);
     expect(doc.layer(copy as string)?.layerId).toBe("logo-2");
-    expect(getDeclaration(doc.element(copy as string)?.getAttribute("style"), "translate")).toBe("24px 24px");
+    expect(getDeclaration(doc.element(copy as string)?.getAttribute("style"), "translate")).toBe(
+      "24px 24px",
+    );
     doc.arrange([bg], "front");
     expect(doc.getSnapshot().slides[0]?.layers.at(-1)?.key).toBe(bg);
     doc.arrange([bg], "backward");
@@ -263,7 +281,10 @@ describe("the HTML document", () => {
     const sent2 = doc.html(0);
     const stored = parseHtml(sent2);
     stored.querySelector('[data-layer="eyebrow"]')?.remove();
-    const reloaded = doc.rebase([`<!doctype html>\n${stored.documentElement.outerHTML}`, null], [sent2, null]);
+    const reloaded = doc.rebase(
+      [`<!doctype html>\n${stored.documentElement.outerHTML}`, null],
+      [sent2, null],
+    );
     expect(reloaded).toEqual([0]);
     expect(doc.keyOfLayerId(0, "eyebrow")).toBeNull();
     expect(doc.isDirty()).toBe(false);

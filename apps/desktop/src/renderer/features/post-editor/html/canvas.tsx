@@ -34,7 +34,10 @@ export type ZoomValue = number | "fit";
 /** What the workspace needs from the canvas (drops, Kontroller's "Göster"). */
 export interface CanvasHandle {
   /** The slide and layer under a window point (null: not over a slide). */
-  hitAt(clientX: number, clientY: number): { slide: number; key: string | null; x: number; y: number } | null;
+  hitAt(
+    clientX: number,
+    clientY: number,
+  ): { slide: number; key: string | null; x: number; y: number } | null;
   /** Scrolls the layer (or the slide) into view. */
   reveal(target: { key?: string | null; slide?: number }): void;
   /** ↩ / double-click on a text: typing into it. */
@@ -117,7 +120,10 @@ class CanvasController {
   }
 
   frameEl(slide: number, key: string): HTMLElement | null {
-    return (this.frameDoc(slide)?.querySelector(`[${STUDIO_ID}="${esc(key)}"]`) as HTMLElement | null) ?? null;
+    return (
+      (this.frameDoc(slide)?.querySelector(`[${STUDIO_ID}="${esc(key)}"]`) as HTMLElement | null) ??
+      null
+    );
   }
 
   box(slide: number, key: string): Box | null {
@@ -152,7 +158,12 @@ class CanvasController {
   }
 
   /** The layer under slide point `p` (see the top). */
-  pick(slide: number, p: { x: number; y: number }, deep: boolean, scope: readonly string[]): string | null {
+  pick(
+    slide: number,
+    p: { x: number; y: number },
+    deep: boolean,
+    scope: readonly string[],
+  ): string | null {
     const fdoc = this.frameDoc(slide);
     if (!fdoc) return null;
     for (const hit of fdoc.elementsFromPoint(p.x, p.y)) {
@@ -170,7 +181,11 @@ class CanvasController {
       const first = scope[0];
       if (first) {
         const parents = this.doc.pathTo(first).slice(0, -1);
-        if (parents.length && parents.every((k, i) => path[i] === k) && path.length > parents.length)
+        if (
+          parents.length &&
+          parents.every((k, i) => path[i] === k) &&
+          path.length > parents.length
+        )
           return path[parents.length] as string;
       }
       return path[0] ?? key;
@@ -380,7 +395,8 @@ export function HtmlCanvas({
       hitAt(clientX, clientY) {
         for (const [slide, frame] of ctl.frames) {
           const r = frame.getBoundingClientRect();
-          if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) continue;
+          if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom)
+            continue;
           const p = { x: (clientX - r.left) / ctl.zoom, y: (clientY - r.top) / ctl.zoom };
           return { slide, key: ctl.pick(slide, p, true, []), ...p };
         }
@@ -395,9 +411,21 @@ export function HtmlCanvas({
         if (!frame || !host) return;
         const fr = frame.getBoundingClientRect();
         const hr = host.getBoundingClientRect();
-        const cx = fr.left - hr.left + host.scrollLeft + (box ? (box.x + box.width / 2) * ctl.zoom : fr.width / 2);
-        const cy = fr.top - hr.top + host.scrollTop + (box ? (box.y + box.height / 2) * ctl.zoom : fr.height / 2);
-        host.scrollTo({ left: cx - host.clientWidth / 2, top: cy - host.clientHeight / 2, behavior: "smooth" });
+        const cx =
+          fr.left -
+          hr.left +
+          host.scrollLeft +
+          (box ? (box.x + box.width / 2) * ctl.zoom : fr.width / 2);
+        const cy =
+          fr.top -
+          hr.top +
+          host.scrollTop +
+          (box ? (box.y + box.height / 2) * ctl.zoom : fr.height / 2);
+        host.scrollTo({
+          left: cx - host.clientWidth / 2,
+          top: cy - host.clientHeight / 2,
+          behavior: "smooth",
+        });
       },
       startEdit: ctl.startEdit,
     };
@@ -457,7 +485,10 @@ export function HtmlCanvas({
       data-html-canvas=""
       onKeyDown={onKeyDown}
       onPointerDown={(e) => {
-        if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.canvasBackdrop !== undefined) {
+        if (
+          e.target === e.currentTarget ||
+          (e.target as HTMLElement).dataset.canvasBackdrop !== undefined
+        ) {
           ctl.commitEdit();
           doc.select([]);
           scroller.current?.focus({ preventScroll: true });
@@ -543,7 +574,13 @@ function SlideView({
 
   const startMove = (e: ReactPointerEvent, keys: string[]) => {
     const own = keys.filter((k) => doc.slideOf(k) === index);
-    const top = own.filter((k) => !doc.pathTo(k).slice(0, -1).some((p) => own.includes(p)));
+    const top = own.filter(
+      (k) =>
+        !doc
+          .pathTo(k)
+          .slice(0, -1)
+          .some((p) => own.includes(p)),
+    );
     const boxes = top.map((k) => ctl.box(index, k)).filter((b): b is Box => !!b);
     if (!boxes.length) return;
     const x0 = Math.min(...boxes.map((b) => b.x));
@@ -656,8 +693,14 @@ function SlideView({
     if (handle.includes("e")) x1 += ddx;
     if (handle.includes("n")) y0 += ddy;
     if (handle.includes("s")) y1 += ddy;
-    if (x1 - x0 < 4) handle.includes("w") ? (x0 = x1 - 4) : (x1 = x0 + 4);
-    if (y1 - y0 < 4) handle.includes("n") ? (y0 = y1 - 4) : (y1 = y0 + 4);
+    if (x1 - x0 < 4) {
+      if (handle.includes("w")) x0 = x1 - 4;
+      else x1 = x0 + 4;
+    }
+    if (y1 - y0 < 4) {
+      if (handle.includes("n")) y0 = y1 - 4;
+      else y1 = y0 + 4;
+    }
     if (e.shiftKey && box.width > 0 && box.height > 0) {
       const ratio = box.width / box.height;
       const w = x1 - x0;
@@ -683,9 +726,13 @@ function SlideView({
     d.next = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
     const el = ctl.frameEl(index, d.key);
     if (el) {
-      el.style.setProperty("translate", `${d.origin.x + (x0 - box.x)}px ${d.origin.y + (y0 - box.y)}px`);
+      el.style.setProperty(
+        "translate",
+        `${d.origin.x + (x0 - box.x)}px ${d.origin.y + (y0 - box.y)}px`,
+      );
       el.style.setProperty("width", `${d.css.width + (d.next.width - box.width)}px`);
-      if (!d.text) el.style.setProperty("height", `${d.css.height + (d.next.height - box.height)}px`);
+      if (!d.text)
+        el.style.setProperty("height", `${d.css.height + (d.next.height - box.height)}px`);
     }
     ctl.bump();
   };
@@ -784,7 +831,10 @@ function SlideView({
       >
         {name}
       </div>
-      <div className="relative shrink-0 bg-white shadow-sm" style={{ width: width * zoom, height: height * zoom }}>
+      <div
+        className="relative shrink-0 bg-white shadow-sm"
+        style={{ width: width * zoom, height: height * zoom }}
+      >
         <iframe
           ref={frameRef}
           title={name}
@@ -813,6 +863,8 @@ function SlideView({
         />
         <div
           ref={overlay}
+          role="application"
+          aria-label={`Kare ${index + 1}`}
           data-canvas-overlay={index}
           className={cn("absolute inset-0", editingHere && "pointer-events-none")}
           onPointerDown={onPointerDown}
@@ -862,7 +914,11 @@ function SlideView({
             HANDLES.map((h) => {
               const b = single.box as Box;
               const x = h.includes("w") ? b.x : h.includes("e") ? b.x + b.width : b.x + b.width / 2;
-              const y = h.includes("n") ? b.y : h.includes("s") ? b.y + b.height : b.y + b.height / 2;
+              const y = h.includes("n")
+                ? b.y
+                : h.includes("s")
+                  ? b.y + b.height
+                  : b.y + b.height / 2;
               return (
                 <div
                   key={h}

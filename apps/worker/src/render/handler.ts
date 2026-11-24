@@ -1069,9 +1069,7 @@ async function executeContentRenderUnlocked(
   // An edit the post editor's HTML engine stored already (`editedFrom`, the API's html-edit): its
   // changed slides are rendered and the version is checked like an edit made here.
   const editedFrom =
-    !hasEdits &&
-    payload.editedFrom !== undefined &&
-    payload.editedFrom !== targetVersion.version
+    !hasEdits && payload.editedFrom !== undefined && payload.editedFrom !== targetVersion.version
       ? payload.editedFrom
       : null;
   const edited = hasEdits || editedFrom !== null;

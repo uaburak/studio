@@ -12,15 +12,29 @@ const CANVAS_ATTRS = new Set(["contenteditable", "spellcheck"]);
 
 export type UrlMap = (url: string) => string | null;
 
-function mappedAttr(el: Element, name: string, value: string, map: UrlMap, files: Record<string, string>): string {
+function mappedAttr(
+  el: Element,
+  name: string,
+  value: string,
+  map: UrlMap,
+  files: Record<string, string>,
+): string {
   const tag = el.tagName.toLowerCase();
-  if ((name === "src" && tag === "img") || ((name === "href" || name === "xlink:href") && tag === "image"))
+  if (
+    (name === "src" && tag === "img") ||
+    ((name === "href" || name === "xlink:href") && tag === "image")
+  )
     return map(value) ?? value;
   if (name === "style" && /url\(/i.test(value)) return rewriteCssUrls(value, files);
   return value;
 }
 
-function syncAttributes(target: Element, source: Element, map: UrlMap, files: Record<string, string>): void {
+function syncAttributes(
+  target: Element,
+  source: Element,
+  map: UrlMap,
+  files: Record<string, string>,
+): void {
   for (const a of Array.from(target.attributes)) {
     if (CANVAS_ATTRS.has(a.name)) continue;
     if (!source.hasAttribute(a.name)) target.removeAttribute(a.name);
@@ -43,7 +57,12 @@ function same(a: Node, b: Node): boolean {
   );
 }
 
-function importMapped(doc: Document, source: Node, map: UrlMap, files: Record<string, string>): Node {
+function importMapped(
+  doc: Document,
+  source: Node,
+  map: UrlMap,
+  files: Record<string, string>,
+): Node {
   const copy = doc.importNode(source, true);
   if (copy.nodeType === 1) {
     const root = copy as Element;
@@ -57,7 +76,12 @@ function importMapped(doc: Document, source: Node, map: UrlMap, files: Record<st
   return copy;
 }
 
-function syncChildren(target: Element, source: Element, map: UrlMap, files: Record<string, string>): void {
+function syncChildren(
+  target: Element,
+  source: Element,
+  map: UrlMap,
+  files: Record<string, string>,
+): void {
   const doc = target.ownerDocument;
   const wanted = Array.from(source.childNodes);
   for (let i = 0; i < wanted.length; i++) {

@@ -108,7 +108,10 @@ function Swatches({
 }) {
   if (!colors.length) return null;
   return (
-    <div className="flex flex-wrap gap-1.5 pt-1.5 pr-2 pl-4" role="group" aria-label="Marka renkleri">
+    <fieldset
+      className="m-0 flex flex-wrap gap-1.5 border-0 p-0 pt-1.5 pr-2 pl-4"
+      aria-label="Marka renkleri"
+    >
       {colors.map((c) => (
         <button
           key={c.token}
@@ -119,12 +122,13 @@ function Swatches({
           onClick={() => onPick(`var(--color-${c.token})`)}
           className={cn(
             "size-5 rounded-full shadow-[inset_0_0_0_1px_rgba(0,0,0,.18)]",
-            active === c.token && "ring-2 ring-accent ring-offset-1 ring-offset-[var(--bg-panel,transparent)]",
+            active === c.token &&
+              "ring-2 ring-accent ring-offset-1 ring-offset-[var(--bg-panel,transparent)]",
           )}
           style={{ background: c.value }}
         />
       ))}
-    </div>
+    </fieldset>
   );
 }
 
@@ -189,7 +193,6 @@ function LayerPanel({
   brand: BrandPicks;
   onPickImage?: (key: string) => void;
 }) {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-read on every change of the document
   const { values: v, tokens } = useMemo(() => doc.read(layer.key), [doc, layer.key, revision]);
   const sel = doc.getSnapshot().selection;
   const has = (p: PropertyKey) => doc.supports(p, layer);
@@ -215,7 +218,11 @@ function LayerPanel({
 
   const textLayer = layer.kind === "text";
   return (
-    <fieldset disabled={readOnly} className="m-0 min-w-0 border-0 p-0" aria-label="Katmanın özellikleri">
+    <fieldset
+      disabled={readOnly}
+      className="m-0 min-w-0 border-0 p-0"
+      aria-label="Katmanın özellikleri"
+    >
       <Section
         title={count > 1 ? `${count} katman` : layer.name}
         action={
@@ -246,8 +253,18 @@ function LayerPanel({
 
       <Section title="Konum ve boyut">
         <Row>
-          <NumberField label="X" prefix="X" value={v.x ?? null} onCommit={(x) => set({ x }, "Taşı")} />
-          <NumberField label="Y" prefix="Y" value={v.y ?? null} onCommit={(y) => set({ y }, "Taşı")} />
+          <NumberField
+            label="X"
+            prefix="X"
+            value={v.x ?? null}
+            onCommit={(x) => set({ x }, "Taşı")}
+          />
+          <NumberField
+            label="Y"
+            prefix="Y"
+            value={v.y ?? null}
+            onCommit={(y) => set({ y }, "Taşı")}
+          />
         </Row>
         <Row>
           <NumberField
@@ -306,10 +323,30 @@ function LayerPanel({
         </Row>
         <Row span={2}>
           <ButtonGroup label="Sıra">
-            <IconButton size={24} icon={<IconSendBack size={14} />} label="En arkaya gönder (⌥⌘[)" onClick={() => doc.arrange(sel, "back")} />
-            <IconButton size={24} icon={<IconSendBack size={12} />} label="Geri gönder (⌘[)" onClick={() => doc.arrange(sel, "backward")} />
-            <IconButton size={24} icon={<IconBringFront size={12} />} label="Öne getir (⌘])" onClick={() => doc.arrange(sel, "forward")} />
-            <IconButton size={24} icon={<IconBringFront size={14} />} label="En öne getir (⌥⌘])" onClick={() => doc.arrange(sel, "front")} />
+            <IconButton
+              size={24}
+              icon={<IconSendBack size={14} />}
+              label="En arkaya gönder (⌥⌘[)"
+              onClick={() => doc.arrange(sel, "back")}
+            />
+            <IconButton
+              size={24}
+              icon={<IconSendBack size={12} />}
+              label="Geri gönder (⌘[)"
+              onClick={() => doc.arrange(sel, "backward")}
+            />
+            <IconButton
+              size={24}
+              icon={<IconBringFront size={12} />}
+              label="Öne getir (⌘])"
+              onClick={() => doc.arrange(sel, "forward")}
+            />
+            <IconButton
+              size={24}
+              icon={<IconBringFront size={14} />}
+              label="En öne getir (⌥⌘])"
+              onClick={() => doc.arrange(sel, "front")}
+            />
           </ButtonGroup>
         </Row>
       </Section>
@@ -321,7 +358,9 @@ function LayerPanel({
               label="Yazı tipi"
               value={v.fontFamily ?? ""}
               options={fontOptions}
-              onChange={(f) => set({ fontFamily: f.startsWith("var(") ? f : familyValue(f) }, "Yazı tipi")}
+              onChange={(f) =>
+                set({ fontFamily: f.startsWith("var(") ? f : familyValue(f) }, "Yazı tipi")
+              }
             />
           </Row>
           <Row>
@@ -402,7 +441,12 @@ function LayerPanel({
             span={2}
             action={
               !textLayer && (v.fill || v.fillCss) ? (
-                <IconButton size={24} icon={<IconMinus size={14} />} label="Dolguyu kaldır" onClick={() => set({ fill: null }, "Dolgu")} />
+                <IconButton
+                  size={24}
+                  icon={<IconMinus size={14} />}
+                  label="Dolguyu kaldır"
+                  onClick={() => set({ fill: null }, "Dolgu")}
+                />
               ) : undefined
             }
           >
@@ -412,7 +456,11 @@ function LayerPanel({
               onCommit={(fill) => set({ fill }, textLayer ? "Metin rengi" : "Dolgu")}
             />
           </Row>
-          <Swatches colors={brand.colors} active={tokens.fill} onPick={(fill) => set({ fill }, "Marka rengi")} />
+          <Swatches
+            colors={brand.colors}
+            active={tokens.fill}
+            onPick={(fill) => set({ fill }, "Marka rengi")}
+          />
           {has("fillCss") && (
             <>
               {(cssOpen || v.fillCss) && (
@@ -459,7 +507,11 @@ function LayerPanel({
             />
             <span />
           </Row>
-          <Swatches colors={brand.colors} active={tokens.strokeColor} onPick={(strokeColor) => set({ strokeColor }, "Kenarlık")} />
+          <Swatches
+            colors={brand.colors}
+            active={tokens.strokeColor}
+            onPick={(strokeColor) => set({ strokeColor }, "Kenarlık")}
+          />
         </Section>
       )}
 
@@ -467,22 +519,57 @@ function LayerPanel({
         title="Efektler"
         action={
           !v.shadow ? (
-            <IconButton size={24} icon={<IconPlus size={14} />} label="Gölge ekle" onClick={() => set({ shadow: NO_SHADOW }, "Gölge")} />
+            <IconButton
+              size={24}
+              icon={<IconPlus size={14} />}
+              label="Gölge ekle"
+              onClick={() => set({ shadow: NO_SHADOW }, "Gölge")}
+            />
           ) : (
-            <IconButton size={24} icon={<IconMinus size={14} />} label="Gölgeyi kaldır" onClick={() => set({ shadow: null }, "Gölge")} />
+            <IconButton
+              size={24}
+              icon={<IconMinus size={14} />}
+              label="Gölgeyi kaldır"
+              onClick={() => set({ shadow: null }, "Gölge")}
+            />
           )
         }
       >
         {v.shadow && (
           <>
             <Row label={textLayer ? "Metin gölgesi" : "Gölge"}>
-              <NumberField label="Gölge X" prefix="X" value={v.shadow.x} onCommit={(x) => set({ shadow: { ...(v.shadow as ShadowValue), x } }, "Gölge")} />
-              <NumberField label="Gölge Y" prefix="Y" value={v.shadow.y} onCommit={(y) => set({ shadow: { ...(v.shadow as ShadowValue), y } }, "Gölge")} />
+              <NumberField
+                label="Gölge X"
+                prefix="X"
+                value={v.shadow.x}
+                onCommit={(x) => set({ shadow: { ...(v.shadow as ShadowValue), x } }, "Gölge")}
+              />
+              <NumberField
+                label="Gölge Y"
+                prefix="Y"
+                value={v.shadow.y}
+                onCommit={(y) => set({ shadow: { ...(v.shadow as ShadowValue), y } }, "Gölge")}
+              />
             </Row>
             <Row>
-              <NumberField label="Gölge bulanıklığı" prefix="◌" min={0} value={v.shadow.blur} onCommit={(blur) => set({ shadow: { ...(v.shadow as ShadowValue), blur } }, "Gölge")} />
+              <NumberField
+                label="Gölge bulanıklığı"
+                prefix="◌"
+                min={0}
+                value={v.shadow.blur}
+                onCommit={(blur) =>
+                  set({ shadow: { ...(v.shadow as ShadowValue), blur } }, "Gölge")
+                }
+              />
               {!textLayer ? (
-                <NumberField label="Gölge yayılımı" prefix="⊕" value={v.shadow.spread} onCommit={(spread) => set({ shadow: { ...(v.shadow as ShadowValue), spread } }, "Gölge")} />
+                <NumberField
+                  label="Gölge yayılımı"
+                  prefix="⊕"
+                  value={v.shadow.spread}
+                  onCommit={(spread) =>
+                    set({ shadow: { ...(v.shadow as ShadowValue), spread } }, "Gölge")
+                  }
+                />
               ) : (
                 <span />
               )}
@@ -491,15 +578,31 @@ function LayerPanel({
               <ColorField
                 label="Gölge rengi"
                 value={v.shadow.color.startsWith("#") ? v.shadow.color : null}
-                onCommit={(color) => set({ shadow: { ...(v.shadow as ShadowValue), color } }, "Gölge")}
+                onCommit={(color) =>
+                  set({ shadow: { ...(v.shadow as ShadowValue), color } }, "Gölge")
+                }
               />
             </Row>
           </>
         )}
         <Row label="Bulanıklık">
-          <NumberField label="Katman bulanıklığı" prefix="◌" suffix="px" min={0} value={v.blur ?? 0} onCommit={(blur) => set({ blur }, "Bulanıklık")} />
+          <NumberField
+            label="Katman bulanıklığı"
+            prefix="◌"
+            suffix="px"
+            min={0}
+            value={v.blur ?? 0}
+            onCommit={(blur) => set({ blur }, "Bulanıklık")}
+          />
           {has("backdropBlur") ? (
-            <NumberField label="Arka plan bulanıklığı" prefix="▦" suffix="px" min={0} value={v.backdropBlur ?? 0} onCommit={(backdropBlur) => set({ backdropBlur }, "Arka plan bulanıklığı")} />
+            <NumberField
+              label="Arka plan bulanıklığı"
+              prefix="▦"
+              suffix="px"
+              min={0}
+              value={v.backdropBlur ?? 0}
+              onCommit={(backdropBlur) => set({ backdropBlur }, "Arka plan bulanıklığı")}
+            />
           ) : (
             <span />
           )}
@@ -533,22 +636,39 @@ function LayerPanel({
         <Section title={layer.kind === "slot" ? "Görsel yuvası" : "Görsel"}>
           <Body className="flex flex-wrap items-center gap-2">
             {layer.kind !== "logo" && onPickImage && (
-              <Button size="sm" variant="secondary" disabled={readOnly} onClick={() => onPickImage(layer.key)}>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={readOnly}
+                onClick={() => onPickImage(layer.key)}
+              >
                 {layer.kind === "slot" ? "Görsel seç" : "Görseli değiştir"}
               </Button>
             )}
             {layer.kind === "slot" && layer.filled && (
-              <Button size="sm" variant="ghost" disabled={readOnly} onClick={() => doc.clearSlot(layer.key)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={readOnly}
+                onClick={() => doc.clearSlot(layer.key)}
+              >
                 Kaldır
               </Button>
             )}
             {layer.kind === "slot" && !layer.filled && (
-              <span className="text-footnote text-fg-3">Boş · Medya'dan sürükleyip bırakabilirsin.</span>
+              <span className="text-footnote text-fg-3">
+                Boş · Medya'dan sürükleyip bırakabilirsin.
+              </span>
             )}
           </Body>
           {has("objectFit") && (
             <Row label="Yerleşim">
-              <SelectField label="Görsel yerleşimi" value={v.objectFit ?? "fill"} options={FITS} onChange={(objectFit) => set({ objectFit }, "Yerleşim")} />
+              <SelectField
+                label="Görsel yerleşimi"
+                value={v.objectFit ?? "fill"}
+                options={FITS}
+                onChange={(objectFit) => set({ objectFit }, "Yerleşim")}
+              />
               <span />
             </Row>
           )}
@@ -559,7 +679,15 @@ function LayerPanel({
 }
 
 /** A CSS value field (a gradient): commits on ↩ / blur. */
-function CssField({ label, value, onCommit }: { label: string; value: string; onCommit(v: string): void }) {
+function CssField({
+  label,
+  value,
+  onCommit,
+}: {
+  label: string;
+  value: string;
+  onCommit(v: string): void;
+}) {
   const [text, setText] = useState(value);
   return (
     <input

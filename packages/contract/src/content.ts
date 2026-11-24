@@ -317,7 +317,11 @@ export const ContentHtmlEdit = z
         z
           .object({
             /** 0-based slide index in the edited version. */
-            index: z.number().int().min(0).max(SLIDE_LIMITS.carousel.max - 1),
+            index: z
+              .number()
+              .int()
+              .min(0)
+              .max(SLIDE_LIMITS.carousel.max - 1),
             html: SlideInput.shape.html,
           })
           .strict(),

@@ -88,6 +88,8 @@ interface WorkspaceState {
   setLayersOpen(open: boolean): void;
   setEditTab(tab: EditTab): void;
   setActive(postId: string | null): void;
+  /** Opens an HTML version on Wecra ("Wecra'da düzenle (dönüştür)"). */
+  markConverted(versionId: string): void;
   /** Re-reads what this Mac remembers (tests, another window). */
   reload(): void;
 }
@@ -98,6 +100,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   layersOpen: readLayersOpen(),
   editTab: "design",
   active: null,
+  converted: {},
 
   setMode(postId, mode) {
     if (get().modes[postId] === mode) return;
@@ -128,6 +131,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
   setActive(active) {
     if (get().active !== active) set({ active });
+  },
+  markConverted(versionId) {
+    if (get().converted[versionId]) return;
+    set({ converted: { ...get().converted, [versionId]: true } });
   },
   reload() {
     set({

@@ -69,7 +69,8 @@ export function serializeStyle(decls: readonly Declaration[]): string {
 /** The last value of `name` in `text` (null: not declared). */
 export function getDeclaration(text: string | null | undefined, name: string): string | null {
   const list = parseStyle(text);
-  for (let i = list.length - 1; i >= 0; i--) if (list[i]?.name === name) return list[i]?.value ?? null;
+  for (let i = list.length - 1; i >= 0; i--)
+    if (list[i]?.name === name) return list[i]?.value ?? null;
   return null;
 }
 
@@ -226,8 +227,17 @@ export function parseColor(value: string | null | undefined): Rgba | null {
     const ch = (s: string) => (s.endsWith("%") ? (Number(s.slice(0, -1)) / 100) * 255 : Number(s));
     const alpha = parts[3];
     const a =
-      alpha === undefined ? 1 : alpha.endsWith("%") ? Number(alpha.slice(0, -1)) / 100 : Number(alpha);
-    const out = { r: ch(parts[0] as string), g: ch(parts[1] as string), b: ch(parts[2] as string), a };
+      alpha === undefined
+        ? 1
+        : alpha.endsWith("%")
+          ? Number(alpha.slice(0, -1)) / 100
+          : Number(alpha);
+    const out = {
+      r: ch(parts[0] as string),
+      g: ch(parts[1] as string),
+      b: ch(parts[2] as string),
+      a,
+    };
     return [out.r, out.g, out.b, out.a].every(Number.isFinite) ? out : null;
   }
   return null;
@@ -297,7 +307,8 @@ export function parseShadows(value: string | null | undefined): (Shadow | { raw:
     let inset = false;
     for (const t of tokens) {
       if (t.toLowerCase() === "inset") inset = true;
-      else if (px(t) !== null && color === null && lengths.length < 4) lengths.push(px(t) as number);
+      else if (px(t) !== null && color === null && lengths.length < 4)
+        lengths.push(px(t) as number);
       else if (px(t) !== null && lengths.length < 4) lengths.push(px(t) as number);
       else color = t;
     }
@@ -320,7 +331,10 @@ export function formatShadow(s: Shadow, text = false): string {
   return `${s.inset && !text ? "inset " : ""}${parts.join(" ")} ${s.color}`;
 }
 
-export function formatShadows(list: readonly (Shadow | { raw: string })[], text = false): string | null {
+export function formatShadows(
+  list: readonly (Shadow | { raw: string })[],
+  text = false,
+): string | null {
   if (!list.length) return null;
   return list.map((s) => ("raw" in s ? s.raw : formatShadow(s, text))).join(", ");
 }

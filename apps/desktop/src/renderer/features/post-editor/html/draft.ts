@@ -25,7 +25,9 @@ export function isHtmlDraft(bytes: Uint8Array | null | undefined): boolean {
 export function decodeHtmlDraft(bytes: Uint8Array): HtmlDraftBody["slides"] | null {
   if (!isHtmlDraft(bytes)) return null;
   try {
-    const body = JSON.parse(new TextDecoder().decode(bytes.subarray(MAGIC.length))) as Partial<HtmlDraftBody>;
+    const body = JSON.parse(
+      new TextDecoder().decode(bytes.subarray(MAGIC.length)),
+    ) as Partial<HtmlDraftBody>;
     if (body.engine !== "html" || !Array.isArray(body.slides)) return null;
     const slides = body.slides.filter(
       (s): s is HtmlDraftBody["slides"][number] =>

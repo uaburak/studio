@@ -1,33 +1,19 @@
-// The open post, inside the app's layout (Wecra's "Post Editor" as an app mode, not a screen):
-// the centre column becomes Wecra's own editor — its engine draws the slides as frames and does
-// everything Wecra does there (selection, handles, guides, auto layout, constraints, text, images,
-// effects, its keys, clipboard and context menu) — with one floating dock at its bottom (Wecra's
-// tools, or the post's message box, with the Sohbet / Düzenle switch). The sidebar keeps its
-// navigation and shows Wecra's Layers under it, where the conversations are otherwise. The right
-// panel becomes the post's panel (Düzenle: Wecra's Design panel, and the caption; Sohbet: the
-// post's conversation) and the top bar's title area shows the post (title, state, versions, save
-// state, Onayla, Zamanla). The top bar stays the app's, and so does back (‹ › at the sidebar's
-// top-bar edge, ⌘[): the post has no back button of its own.
+// The open post, inside the app's layout (as an app mode, not a screen):
+// the centre column hosts the active engine's canvas (Wecra for Wecra documents and converted
+// versions, the live HTML iframe canvas for HTML versions, read-only Wecra for SVG/code until
+// Wave B), with one floating dock at its bottom (engine tools or the post's message box, with the
+// Sohbet / Düzenle switch). The sidebar keeps its navigation and shows the engine's Katmanlar
+// under it. The right panel becomes the post's panel (Düzenle: Tasarım · Açıklama · Kontroller;
+// Sohbet: the post's conversation) and the top bar shows the post (title, state, versions, save
+// state, Onayla, Zamanla).
 //
-// The document is Wecra's (wecra/session.ts): a version saved from the canvas opens its saved
-// document; any other version (the AI's) is imported from its HTML once. An edit is kept as the
-// post's draft on this Mac (no version, approval untouched); ⌘S, Onayla, Zamanla, a chat message
-// and leaving the post with changes create a version (the slides exported by Wecra's engine).
-// The canvas opens read only when editing would cost something or can't be done (edit-lock.ts):
-// approved / scheduled (Düzenle warns first), publishing, published, an older version, an AI run.
-// A new version arriving while the canvas has unsaved edits asks first (E4).
+// Each engine plugs into this shell through `EngineAdapter` (adapter/types.ts): Wecra
+// (wecra/adapter.tsx) and HTML (html/adapter.tsx). HTML versions open directly in the HTML
+// adapter without converting to Wecra; "Wecra'da düzenle (dönüştür)" switches to Wecra on demand.
+// Edit locks (edit-lock.ts), drafts, incoming version notices (E4) and approvals work identically
+// across every engine.
 import type { Content } from "@studio/contract";
-import {
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import type { EditorController } from "@/editor/controller";
-import { useSelection, useTool } from "@/engine/hooks";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   cn,
@@ -41,7 +27,6 @@ import { IconClose, IconWarning } from "../../components/ui/icons.tsx";
 import type { MenuEntry } from "../../components/ui/menu.tsx";
 import { describeError, useApi } from "../../lib/api.ts";
 import { registerAppFlush } from "../../lib/app-flush.ts";
-import { bridge } from "../../lib/bridge.ts";
 import { chatMentionCandidates } from "../../lib/composer.ts";
 import { noteCanvasNavKey } from "../../lib/nav-gestures.ts";
 import { useAppStore } from "../../state/app-store.ts";
@@ -59,6 +44,13 @@ import {
 } from "../post-detail/editor.ts";
 import { blankCanvasJob } from "../posts/blank-canvas.ts";
 import { failureText } from "../posts/failure.ts";
+import { adapterFor, editorEngineOf } from "./adapter/engine.ts";
+import type {
+  DraftNotice,
+  EditorEngine,
+  EngineAdapter,
+  EngineSessionState,
+} from "./adapter/types.ts";
 import { usePostChat } from "./chat.ts";
 import { type RenderKitState, useRenderKitState } from "./data.ts";
 import {
@@ -68,38 +60,17 @@ import {
   latestFailedVersionJob,
   unlockWarning,
 } from "./edit-lock.ts";
+import { useHtmlAdapter } from "./html/adapter.tsx";
 import { InSlot, registerWorkspaceFlush } from "./slots.tsx";
-import { AssetsPanel, type CanvasAssetsContext, useCanvasDrop } from "./ui/canvas-assets.tsx";
 import { CaptionPanel } from "./ui/caption-panel.tsx";
 import { ChatHeader, ChatPanel } from "./ui/chat-panel.tsx";
 import { CanvasChecks, useCheckFailures } from "./ui/checks-tab.tsx";
-import { ImportReport } from "./ui/import-report.tsx";
 import { ChatInput, type ChatInputHandle, ModeDock } from "./ui/mode-dock.tsx";
 import { SidebarLayers } from "./ui/sidebar-layers.tsx";
 import { type SaveControl, TitleBar } from "./ui/title-bar.tsx";
-import { rememberAsset } from "./wecra/assets.ts";
-import { prepareBrandStyles } from "./wecra/brand-styles.ts";
-import { installStudioFonts } from "./wecra/fonts.ts";
-import {
-  WecraDesignPanel,
-  WecraEditor,
-  WecraScope,
-  WecraToolbar,
-  WecraZoomMenu,
-} from "./wecra/host.tsx";
-import {
-  missingFontMessage,
-  useCanvasMissingFonts,
-  versionMissingFonts,
-} from "./wecra/missing-fonts.ts";
-import {
-  attachSafeAreas,
-  initSafeAreas,
-  postPreset,
-  safeAreasByDefault,
-} from "./wecra/safe-areas.ts";
-import { type ChatLayers, describeNode, NO_LAYERS, useChatLayers } from "./wecra/scope.ts";
-import { type DraftNotice, WecraPostSession, type WecraSessionState } from "./wecra/session.ts";
+import { useWecraAdapter } from "./wecra/adapter.tsx";
+import { missingFontMessage, versionMissingFonts } from "./wecra/missing-fonts.ts";
+import type { ChatLayers } from "./wecra/scope.ts";
 import { type EditTab, modeOf, useWorkspaceStore, type WorkspaceMode } from "./workspace-store.ts";
 
 export interface WorkspaceProps {
@@ -153,12 +124,16 @@ const inWorkspace = (target: EventTarget | null) =>
   target === null ||
   target === document.body ||
   (target instanceof Element &&
-    !!target.closest("[data-post-workspace],[data-workspace-slot],[data-wecra-region]"));
+    !!target.closest(
+      "[data-post-workspace],[data-workspace-slot],[data-wecra-region],[data-editor-region]",
+    ));
 
-/** The canvas or Wecra's layers: where ⌘[ / ⌘] are Wecra's (send backward / bring forward). */
+/** The canvas or layers: where ⌘[ / ⌘] are the editor's (send backward / bring forward). */
 export const inCanvas = (target: EventTarget | null) =>
   target instanceof Element &&
-  !!target.closest('[data-wecra-region="canvas"],[data-wecra-region="layers"]');
+  !!target.closest(
+    '[data-wecra-region="canvas"],[data-wecra-region="layers"],[data-editor-region="canvas"],[data-editor-region="layers"]',
+  );
 
 const isNavKey = (e: KeyboardEvent) =>
   e.metaKey &&
@@ -173,19 +148,131 @@ const isNavKey = (e: KeyboardEvent) =>
 const isWecraGoKey = (e: KeyboardEvent) =>
   e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && (e.code === "KeyK" || e.code === "KeyP");
 
-/** The dock's height and margin: zoom to fit keeps the slides above it. */
-const DOCK_INSET = 68;
-/** What zoom to fit keeps clear of: a margin on the left, the dock at the bottom. */
-const CANVAS_INSETS = { left: 24, bottom: DOCK_INSET };
-
 export function PostWorkspace(props: WorkspaceProps) {
+  const content: Content = props.snapshot.content;
+  const kitState = useRenderKitState(content.brandId);
+  const version = activeVersion(props.snapshot);
+  const converted = useWorkspaceStore((s) => s.converted);
+  const engine: EditorEngine = version
+    ? editorEngineOf(version, { converted: Boolean(converted[version.id]) })
+    : "wecra";
+  const adapterKind = adapterFor(engine);
+
+  if (adapterKind === "html") {
+    return (
+      <HtmlWorkspaceHost
+        key={`${content.id}:html`}
+        props={props}
+        kitState={kitState}
+        onConvertToWecra={() => {
+          if (version) useWorkspaceStore.getState().markConverted(version.id);
+        }}
+      />
+    );
+  }
+  return (
+    <WecraWorkspaceHost
+      key={`${content.id}:wecra`}
+      props={props}
+      engine={engine}
+      kitState={kitState}
+    />
+  );
+}
+
+function HtmlWorkspaceHost({
+  props,
+  kitState,
+  onConvertToWecra,
+}: {
+  props: WorkspaceProps;
+  kitState: RenderKitState;
+  onConvertToWecra(): void;
+}) {
+  const content = props.snapshot.content;
+  const version = activeVersion(props.snapshot);
+  const onEditIntent = useCallback(() => {
+    const s = useWorkspaceStore.getState();
+    if (modeOf(s, content.id) !== "edit") {
+      s.setMode(content.id, "edit");
+      useAppStore.getState().showPostPanel();
+    }
+  }, [content.id]);
+  const adapter = useHtmlAdapter({
+    content,
+    version,
+    editor: props.editor,
+    kit: kitState.kit,
+    ...(props.draftMs !== undefined ? { draftMs: props.draftMs } : {}),
+    onEditIntent,
+    onConvertToWecra,
+  });
+  return <PostWorkspaceShell props={props} kitState={kitState} adapter={adapter} />;
+}
+
+function WecraWorkspaceHost({
+  props,
+  engine,
+  kitState,
+}: {
+  props: WorkspaceProps;
+  engine: EditorEngine;
+  kitState: RenderKitState;
+}) {
+  const content = props.snapshot.content;
+  const version = activeVersion(props.snapshot);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const notify = useCallback((message: string, tone: Toast["tone"] = "notice") => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t.slice(-3), { id, message, tone }]);
+    if (tone === "notice") setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3500);
+  }, []);
+  const onEditIntent = useCallback(() => {
+    const s = useWorkspaceStore.getState();
+    if (modeOf(s, content.id) !== "edit") {
+      s.setMode(content.id, "edit");
+      useAppStore.getState().showPostPanel();
+    }
+  }, [content.id]);
+  const adapter = useWecraAdapter({
+    engine,
+    content,
+    version,
+    snapshot: props.snapshot,
+    editor: props.editor,
+    kit: kitState.kit,
+    kitReady: kitState.status === "ready",
+    ...(props.draftMs !== undefined ? { draftMs: props.draftMs } : {}),
+    notify,
+    onEditIntent,
+  });
+  return (
+    <PostWorkspaceShell
+      props={props}
+      kitState={kitState}
+      adapter={adapter}
+      extraToasts={toasts}
+      onDismissExtraToast={(id) => setToasts((t) => t.filter((x) => x.id !== id))}
+    />
+  );
+}
+
+function PostWorkspaceShell({
+  props,
+  kitState,
+  adapter,
+  extraToasts = [],
+  onDismissExtraToast,
+}: {
+  props: WorkspaceProps;
+  kitState: RenderKitState;
+  adapter: EngineAdapter;
+  extraToasts?: Toast[];
+  onDismissExtraToast?: (id: number) => void;
+}) {
   const { editor, snapshot } = props;
   const content: Content = snapshot.content;
   const api = useApi();
-  // The brand's kit (fonts, colours, logos) before anything is imported: never the neutral
-  // stand-in while the profile loads (E10).
-  const kitState = useRenderKitState(content.brandId);
-  const kit = kitState.kit;
   const kitReady = kitState.status === "ready";
   const version = activeVersion(snapshot);
   const mode = useWorkspaceStore((s) => modeOf(s, content.id));
@@ -202,71 +289,18 @@ export function PostWorkspace(props: WorkspaceProps) {
     if (tone === "notice") setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3500);
   }, []);
 
-  // The post's Wecra document (one session per opened post).
-  const latest = useRef({ content, kit, editor });
-  latest.current = { content, kit, editor };
-  const [session] = useState(
-    () =>
-      new WecraPostSession({
-        api,
-        content: () => latest.current.content,
-        kit: () => latest.current.kit,
-        refresh: () => latest.current.editor.refresh(),
-        drafts: bridge().drafts ?? null,
-        report: (message) => useAppStore.getState().showToast({ message, tone: "danger" }),
-        // The brand's colours and type as the document's styles, its layers linked to them.
-        prepare: (ed) => prepareBrandStyles(ed, latest.current.kit),
-        ...(props.draftMs !== undefined ? { draftMs: props.draftMs } : {}),
-      }),
-  );
-  const ws = useSyncExternalStore(session.subscribe, session.getState);
-  const ed = ws.editor;
-  // Safe areas over the slides (the checks' insets): on by default for stories and Reels.
-  const firstSlide = version?.slides[0];
-  const safeArea = postPreset(
-    content.type,
-    content.targetPlatforms,
-    firstSlide ? { width: firstSlide.width, height: firstSlide.height } : null,
-  ).safeArea;
-  const safeKey = JSON.stringify(safeArea);
-  useEffect(() => {
-    if (!ed) return;
-    initSafeAreas(ed, safeAreasByDefault(content.type));
-    return attachSafeAreas(ed, JSON.parse(safeKey));
-  }, [ed, content.type, safeKey]);
-  // Image slots, Medya drops and the brand's logo (ui/canvas-assets.tsx).
-  const assets: CanvasAssetsContext | null = useMemo(
-    () =>
-      ed
-        ? {
-            ed,
-            brandId: content.brandId,
-            kit,
-            readOnly: ws.readOnly,
-            notify,
-            rememberAsset: (assetId, bytes) =>
-              void rememberAsset(session.images, assetId, bytes).catch(() => {}),
-          }
-        : null,
-    [ed, content.brandId, kit, ws.readOnly, notify, session],
-  );
-  const drop = useCanvasDrop(assets);
-  // The import report belongs to the version imported (not to the versions saved from it).
-  const [reportOf, setReportOf] = useState<number | null>(null);
-  useEffect(() => {
-    if (ws.importReport.length) setReportOf(ws.version);
-    // Only when a new report arrives (an import), not when the version moves on.
-  }, [ws.importReport]);
+  const { session, state: ws } = adapter;
+  const latest = useRef({ editor });
+  latest.current = { editor };
+
   useEffect(() => {
     session.activate();
     return () => {
-      // Leaving the post (the app's back, the sidebar): the draft is written and unsaved edits
-      // become a version — read from the editor now, before it goes (E14).
       void session.close();
       session.dispose();
     };
   }, [session]);
-  // The window closing, ⌘Q (asked by the main process) and a reload write the draft first.
+
   useEffect(
     () =>
       registerAppFlush({
@@ -275,7 +309,7 @@ export function PostWorkspace(props: WorkspaceProps) {
       }),
     [session],
   );
-  // Approval decisions and export actions flush dirty canvas edits before calling the API.
+
   useEffect(() => {
     const unregister = registerWorkspaceFlush(content.id, () => session.flush());
     const original = editor.decideApproval.bind(editor);
@@ -298,12 +332,6 @@ export function PostWorkspace(props: WorkspaceProps) {
       }
     };
   }, [content.id, editor, session]);
-  // The brand's fonts for Wecra's text engine, before a document opens.
-  const fontsFor = useRef<object | null>(null);
-  if (kitReady && fontsFor.current !== kit) {
-    fontsFor.current = kit;
-    installStudioFonts(kit);
-  }
 
   useEffect(() => {
     if (ws.saveError) notify(ws.saveError, "error");
@@ -326,7 +354,6 @@ export function PostWorkspace(props: WorkspaceProps) {
   const setMode = useCallback(
     (next: WorkspaceMode, focus?: { prefill?: string }) => {
       useWorkspaceStore.getState().setMode(content.id, next);
-      // A mode switch brings the post's panel back (if another pane was picked meanwhile).
       useAppStore.getState().showPostPanel();
       if (next === "chat") {
         pendingFocus.current = focus ?? {};
@@ -338,7 +365,7 @@ export function PostWorkspace(props: WorkspaceProps) {
     },
     [content.id],
   );
-  // The message box mounts with the switch: focus it then.
+
   useEffect(() => {
     if (mode !== "chat" || !pendingFocus.current) return;
     const f = pendingFocus.current;
@@ -346,20 +373,14 @@ export function PostWorkspace(props: WorkspaceProps) {
     chatInput.current?.focus(f.prefill);
   }, [mode]);
 
-  const describe = useCallback(
-    (key: string) => (ws.editor ? describeNode(ws.editor, key) : null),
-    [ws.editor],
-  );
-
   const chat = usePostChat({
     content,
     version,
     flush: () => session.flush(),
-    describe,
+    describe: adapter.describe,
     notify,
     onReplyEnd: () => void editor.refresh(),
   });
-  // `@` in the dock: the chat's files, the brand's products and posts (as in the main composer).
   const mentionEntities = useMentionCandidates(content.brandId);
   const chatAliases = chat.snapshot?.state?.aliases;
   const mentions = useMemo(
@@ -383,15 +404,15 @@ export function PostWorkspace(props: WorkspaceProps) {
     unlocked: unlockedFor === approvalKey,
   });
   const readOnly = lock !== null;
-  // Before the version opens (the session decides about the post's draft with it).
+
   useEffect(() => {
     session.setReadOnly(readOnly);
   }, [session, readOnly]);
-  // The version shown is the document on the canvas (an older one read only: E19) — once the
-  // brand's kit is here (an import with the neutral kit would bake its fonts and colours in: E10).
+
   useEffect(() => {
     if (version && kitReady) void session.open(version);
   }, [session, version, kitReady]);
+
   const unlock = useCallback(
     (openDraft: boolean) => {
       setUnlockedFor(approvalKey);
@@ -402,11 +423,7 @@ export function PostWorkspace(props: WorkspaceProps) {
     [approvalKey, session],
   );
 
-  // A used font Wecra doesn't have (E9): unsaved edits can't become a version, a version drawn
-  // without it isn't approved.
-  const canvasMissing = useCanvasMissingFonts(ed);
-  const versionMissing = useMemo(() => versionMissingFonts(snapshot.current), [snapshot.current]);
-  const fontBlocker = missingFontMessage(ws.dirty ? canvasMissing : versionMissing);
+  const fontBlocker = ws.dirty ? adapter.blockers.dirty : adapter.blockers.version;
 
   const save: SaveControl = {
     dirty: ws.dirty,
@@ -414,15 +431,13 @@ export function PostWorkspace(props: WorkspaceProps) {
     error: ws.saveError,
     lastSavedAt: ws.lastSavedAt,
     draftSavedAt: ws.draftSavedAt,
-    ready: ws.phase === "ready" && !!ws.editor && !ws.readOnly,
-    blocker: ws.blocker ?? (ws.dirty ? fontBlocker : null),
+    ready: adapter.ready && !ws.readOnly,
+    blocker: ws.blocker ?? (ws.dirty ? adapter.blockers.dirty : null),
     save: (note) => session.save(note),
     flush: () => session.flush(),
     notify,
   };
 
-  // Onayla / ⌘↩: unsaved edits become a version first, then the approval goes through that exact
-  // version's checks (E7). One at a time: ⌘↩ again while it saves or waits does nothing.
   const approving = useRef(false);
   const approve = useCallback(async () => {
     if (approving.current) return;
@@ -433,28 +448,28 @@ export function PostWorkspace(props: WorkspaceProps) {
       await editor.verify();
       const s = editor.getSnapshot();
       if (!canApprove(s)) return;
-      // Its renders were drawn without a font it uses (E9).
-      const fonts = missingFontMessage(versionMissingFonts(s.current));
-      if (fonts) return notify(fonts, "error");
+      if (adapter.engine === "wecra") {
+        const fonts = missingFontMessage(versionMissingFonts(s.current));
+        if (fonts) return notify(fonts, "error");
+      }
       const run = (acknowledgeChecks: boolean) => void editor.approve({ acknowledgeChecks });
       if (props.guardApproval) await props.guardApproval(run, s.current);
       else run(false);
     } finally {
       approving.current = false;
     }
-  }, [session, editor, props.guardApproval, notify]);
+  }, [session, editor, adapter.engine, props.guardApproval, notify]);
 
   const openSchedule = useCallback(async () => {
     if (!(await session.flush())) return;
-    // Zamanla approves first: not a version drawn without a font it uses (E9).
-    const fonts = props.approvalFirst
-      ? missingFontMessage(versionMissingFonts(editor.getSnapshot().current))
-      : null;
-    if (fonts) return notify(fonts, "error");
+    if (props.approvalFirst && adapter.engine === "wecra") {
+      const fonts = missingFontMessage(versionMissingFonts(editor.getSnapshot().current));
+      if (fonts) return notify(fonts, "error");
+    }
     props.schedule.open();
-  }, [session, editor, props.schedule, props.approvalFirst, notify]);
+  }, [session, editor, adapter.engine, props.schedule, props.approvalFirst, notify]);
 
-  // The workspace's own keys (the canvas's are Wecra's): save, approve, schedule.
+  // The workspace's own keys: save, approve, schedule.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || useAppStore.getState().lightbox) return;
@@ -485,10 +500,8 @@ export function PostWorkspace(props: WorkspaceProps) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [session, approve, openSchedule, notify]);
 
-  // ⌘[ / ⌘] on the canvas (or Wecra's layers) are Wecra's — send backward / bring forward —
-  // never the app's back / forward, even when Wecra had nothing to move (E8). So are ⇧⌘K / ⇧⌘P in
-  // the workspace (place image, pixel preview), never the menu's Git → Takvim / Postlar. After Wecra's own
-  // handler (the window's, bubbling) the key is marked used, so the menu's Geri / İleri skip it.
+  // ⌘[ / ⌘] on the canvas (or layers) are the editor's — send backward / bring forward — never
+  // the app's back / forward. So are ⇧⌘K / ⇧⌘P in the workspace.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const navKey = isNavKey(e) && inCanvas(e.target);
@@ -506,7 +519,6 @@ export function PostWorkspace(props: WorkspaceProps) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
-  // Unsaved edits are saved first: approving waits for that save, then checks the hash.
   const approveDisabled = props.checksWaiting
     ? "Kontroller çalışıyor…"
     : ws.incoming
@@ -524,10 +536,12 @@ export function PostWorkspace(props: WorkspaceProps) {
         mode={mode}
         onMode={(m) => setMode(m)}
         edit={
-          ed && !ws.readOnly ? (
-            <WecraToolbar />
+          adapter.ready && !ws.readOnly ? (
+            adapter.renderTools()
           ) : (
-            <span className="flex h-8 items-center px-3 text-fg-3">{ed ? "Salt okunur" : "…"}</span>
+            <span className="flex h-8 items-center px-3 text-fg-3">
+              {adapter.ready ? "Salt okunur" : "…"}
+            </span>
           )
         }
         chat={
@@ -551,20 +565,18 @@ export function PostWorkspace(props: WorkspaceProps) {
       tabIndex={-1}
       aria-label={`Post: ${content.title}`}
       data-post-workspace=""
+      data-engine={adapter.engine}
       data-mode={mode}
       className="absolute inset-0 z-30 flex bg-page outline-none animate-fade-in"
     >
       <div
         className="@container relative min-w-0 flex-1 overflow-hidden"
         data-canvas-column=""
-        // A two-finger sideways pan here moves the canvas, never the app's history (E8).
         data-no-swipe=""
         data-read-only={ws.readOnly ? "" : undefined}
-        {...drop}
+        {...adapter.columnProps}
       >
-        {session.source && (
-          <WecraEditor source={session.source} onReady={session.attach} insets={CANVAS_INSETS} />
-        )}
+        {adapter.renderCanvas()}
         {ws.fallback && <FallbackView fallback={ws.fallback} />}
         <CanvasNotices
           lock={lock}
@@ -584,17 +596,11 @@ export function PostWorkspace(props: WorkspaceProps) {
           onDeleteDraft={() => void session.deleteDraft()}
           onIncoming={(choice) => void session.resolveIncoming(choice)}
         />
-        {ed ? (
-          <WecraScope ed={ed}>
-            <ToolFollower ed={ed} onEdit={() => mode !== "edit" && setMode("edit")} />
-            <SlideFollower ed={ed} onSlide={(index) => editor.setSlideIndex(index)} />
-            <WithChatLayers ed={ed}>{dock}</WithChatLayers>
-          </WecraScope>
-        ) : (
-          dock(NO_LAYERS)
-        )}
+        {adapter.renderScoped(dock)}
         <Status
           state={ws}
+          ready={adapter.ready}
+          openingText={adapter.openingText}
           kit={kitState}
           noVersion={snapshot.content.currentVersion === null && version === null}
           busyMessage={
@@ -656,9 +662,7 @@ export function PostWorkspace(props: WorkspaceProps) {
             })();
           }}
         />
-        {ws.phase === "ready" && reportOf !== null && ws.version === reportOf && version && (
-          <ImportReport report={ws.importReport} versionKey={version.id} />
-        )}
+        {adapter.renderOverlay?.()}
         <ConfirmDialog
           open={unlockAsk !== null && lock?.kind === "approval"}
           title="Düzenlemeye açılsın mı?"
@@ -672,15 +676,18 @@ export function PostWorkspace(props: WorkspaceProps) {
           onConfirm={() => unlock(unlockAsk?.openDraft === true)}
         />
         <Toasts
-          toasts={toasts}
+          toasts={[...extraToasts, ...toasts]}
           snapshot={snapshot}
           editor={editor}
-          onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))}
+          onDismiss={(id) => {
+            setToasts((t) => t.filter((x) => x.id !== id));
+            onDismissExtraToast?.(id);
+          }}
         />
       </div>
 
       <InSlot name="sidebar">
-        <SidebarLayers ed={ed} />
+        <SidebarLayers>{adapter.renderLayers()}</SidebarLayers>
       </InSlot>
       <InSlot name="title">
         <TitleBar
@@ -712,11 +719,7 @@ export function PostWorkspace(props: WorkspaceProps) {
               onTab={(t) => useWorkspaceStore.getState().setEditTab(t)}
             />
             <span className="flex-1" />
-            {ed && editTab === "design" && (
-              <WecraScope ed={ed}>
-                <WecraZoomMenu />
-              </WecraScope>
-            )}
+            {adapter.ready && editTab === "design" && adapter.renderPanelHeader?.()}
           </>
         ) : (
           <ChatHeader chat={chat} title={content.title} />
@@ -750,16 +753,13 @@ export function PostWorkspace(props: WorkspaceProps) {
                 content={content}
                 version={version}
                 isCurrent={isViewingCurrent(snapshot)}
-                ed={ed}
+                onShowCheck={adapter.showCheck}
                 waiting={!!props.checksWaiting}
                 onTab={(t) => useWorkspaceStore.getState().setEditTab(t)}
               />
             </div>
-          ) : editTab === "caption" ? null : ed ? (
-            <WecraScope ed={ed}>
-              {assets && <AssetsPanel {...assets} />}
-              <WecraDesignPanel className="min-h-0 flex-1" />
-            </WecraScope>
+          ) : editTab === "caption" ? null : adapter.ready ? (
+            adapter.renderDesign()
           ) : (
             <div className="flex flex-1 items-center justify-center gap-2 text-body text-fg-3">
               <Spinner size={12} /> Tasarım paneli hazırlanıyor…
@@ -801,61 +801,27 @@ export function EditTabs({
   );
 }
 
-/** Picking a tool on the canvas (V, T, R … or the toolbar) is editing: the dock shows the tools. */
-function ToolFollower({ ed, onEdit }: { ed: EditorController; onEdit(): void }) {
-  const tool = useTool(ed.store);
-  const last = useRef(tool);
-  useEffect(() => {
-    if (last.current !== tool) onEdit();
-    last.current = tool;
-  }, [tool, onEdit]);
-  return null;
-}
-
-/** Syncs the active Wecra frame/layer selection's slide index into `PostEditor.setSlideIndex`. */
-function SlideFollower({ ed, onSlide }: { ed: EditorController; onSlide(index: number): void }) {
-  const selection = useSelection(ed.store).refs;
-  useEffect(() => {
-    const first = selection[0];
-    if (!first || ed.engine.destroyed) return;
-    const node = describeNode(ed, first);
-    if (node) onSlide(node.slide);
-  }, [ed, selection, onSlide]);
-  return null;
-}
-
-function WithChatLayers({
-  ed,
-  children,
-}: {
-  ed: EditorController;
-  children: (layers: ChatLayers) => ReactNode;
-}) {
-  return <>{children(useChatLayers(ed))}</>;
-}
-
 /** The brand's kit loading, opening, importing, or why the document could not be opened. */
 function Status({
   state,
+  ready,
+  openingText,
   kit,
   noVersion = false,
   busyMessage = null,
   missingError = null,
   onRetry,
 }: {
-  state: WecraSessionState;
+  state: EngineSessionState;
+  ready: boolean;
+  openingText: string;
   kit: Pick<RenderKitState, "status" | "error" | "retry">;
   noVersion?: boolean;
   busyMessage?: string | null;
   missingError?: string | null;
   onRetry(): void;
 }) {
-  if (
-    kit.status === "ready" &&
-    !noVersion &&
-    ((state.phase === "ready" && state.editor) || state.phase === "fallback")
-  )
-    return null;
+  if (kit.status === "ready" && !noVersion && (ready || state.phase === "fallback")) return null;
   const error =
     kit.status === "error" ||
     (kit.status === "ready" && (state.phase === "error" || Boolean(missingError)));
@@ -870,9 +836,7 @@ function Status({
             ? busyMessage
             : state.phase === "error"
               ? state.error
-              : state.phase === "importing"
-                ? "Kareler Wecra katmanlarına aktarılıyor…"
-                : "Tasarım açılıyor…";
+              : openingText;
   return (
     <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
       <div
@@ -950,7 +914,7 @@ function CanvasNotices({
 }: {
   lock: EditLock | null;
   draft: DraftNotice | null;
-  incoming: WecraSessionState["incoming"];
+  incoming: EngineSessionState["incoming"];
   saving: boolean;
   canDuplicate: boolean;
   onUnlock(): void;
@@ -963,7 +927,6 @@ function CanvasNotices({
   onDeleteDraft(): void;
   onIncoming(choice: "mine" | "theirs"): void;
 }) {
-  // The restored note fades on its own (Vazgeç stays a while).
   const dismiss = useRef(onDismissDraft);
   dismiss.current = onDismissDraft;
   useEffect(() => {
@@ -992,7 +955,6 @@ function CanvasNotices({
         Kopyasını oluştur
       </Button>
     ) : null;
-  // A draft can be opened once nothing but the approval locks the canvas.
   const draftOpenable = !lock || lock.kind === "approval";
   if (!lock && !draft && !incoming) return null;
   return (
@@ -1046,7 +1008,7 @@ function CanvasNotices({
           tone="warning"
           actions={
             <>
-              {lock?.kind !== "published" && (
+              {lock?.kind !== "published" && draft.reason !== "engine" && (
                 <span title={draftOpenable ? undefined : (lock?.message ?? undefined)}>
                   <Button
                     size="sm"
@@ -1066,15 +1028,17 @@ function CanvasNotices({
         >
           {draft.reason === "older"
             ? `v${draft.baseVersion} üzerinde kaydedilmemiş değişikliklerin var (${formatTime(draft.savedAt)}).`
-            : `Bu postta kaydedilmemiş değişikliklerin var (${formatTime(draft.savedAt)}).`}
+            : draft.reason === "engine"
+              ? `Başka bir motorda kaydedilmemiş değişikliklerin var (${formatTime(draft.savedAt)}).`
+              : `Bu postta kaydedilmemiş değişikliklerin var (${formatTime(draft.savedAt)}).`}
         </Notice>
       )}
     </div>
   );
 }
 
-/** The version's renders, read only, when its Wecra document can't be opened (E19). */
-function FallbackView({ fallback }: { fallback: NonNullable<WecraSessionState["fallback"]> }) {
+/** The version's renders, read only, when its document can't be opened (E19). */
+function FallbackView({ fallback }: { fallback: NonNullable<EngineSessionState["fallback"]> }) {
   return (
     <div className="absolute inset-0 flex flex-col items-center gap-4 overflow-auto px-6 pt-16 pb-24">
       <p role="alert" className="max-w-[560px] text-center text-body text-fg-2">

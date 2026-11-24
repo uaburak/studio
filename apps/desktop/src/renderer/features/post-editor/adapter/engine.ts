@@ -9,7 +9,8 @@ import { isCanvasVersion } from "../chat.ts";
 import type { EditorEngine } from "./types.ts";
 
 export function editorEngineOf(
-  version: Pick<ContentVersion, "version" | "slides"> & Partial<Pick<ContentVersion, "editorDocument">>,
+  version: Pick<ContentVersion, "version" | "slides"> &
+    Partial<Pick<ContentVersion, "editorDocument">>,
   options: { converted?: boolean } = {},
 ): EditorEngine {
   if (isCanvasVersion(version)) return "wecra";

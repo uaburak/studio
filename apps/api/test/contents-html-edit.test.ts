@@ -50,10 +50,14 @@ describe("HTML editor saves (html-edit)", () => {
     const edited = doc(
       '<h1 data-layer="headline" data-type="text" data-studio-id="h1" style="translate: 12px 4px" onclick="x()">Bir, yeni</h1><script>alert(1)</script>',
     );
-    const res = await api("POST", `/api/contents/${content.id}/versions/${base.version}/html-edit`, {
-      slides: [{ index: 0, html: edited }],
-      note: "Başlık değişti",
-    });
+    const res = await api(
+      "POST",
+      `/api/contents/${content.id}/versions/${base.version}/html-edit`,
+      {
+        slides: [{ index: 0, html: edited }],
+        note: "Başlık değişti",
+      },
+    );
     expect(res.status, JSON.stringify(res.body)).toBe(201);
     const out = ContentHtmlEditResult.parse(res.body);
     expect(out.unchanged).toBe(false);
@@ -91,9 +95,13 @@ describe("HTML editor saves (html-edit)", () => {
     const content = await createContent(brand.id);
     const html = doc('<p data-layer="body" data-type="text">Aynı</p>');
     const base = await addVersion(content.id, { slides: [slide(html)] });
-    const res = await api("POST", `/api/contents/${content.id}/versions/${base.version}/html-edit`, {
-      slides: [{ index: 0, html }],
-    });
+    const res = await api(
+      "POST",
+      `/api/contents/${content.id}/versions/${base.version}/html-edit`,
+      {
+        slides: [{ index: 0, html }],
+      },
+    );
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const out = ContentHtmlEditResult.parse(res.body);
     expect(out).toMatchObject({ unchanged: true, jobId: null });
@@ -104,9 +112,13 @@ describe("HTML editor saves (html-edit)", () => {
     const brand = await createBrand();
     const { content, version } = await approvedContent(brand.id);
     expect(content.status).toBe("approved");
-    const res = await api("POST", `/api/contents/${content.id}/versions/${version.version}/html-edit`, {
-      slides: [{ index: 0, html: doc('<p data-layer="body" data-type="text">Yeni</p>') }],
-    });
+    const res = await api(
+      "POST",
+      `/api/contents/${content.id}/versions/${version.version}/html-edit`,
+      {
+        slides: [{ index: 0, html: doc('<p data-layer="body" data-type="text">Yeni</p>') }],
+      },
+    );
     expect(res.status, JSON.stringify(res.body)).toBe(201);
     const after = await getContent(content.id);
     expect(after.status).toBe("draft");

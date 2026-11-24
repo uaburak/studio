@@ -37,7 +37,8 @@ export function CanvasChecks({
   content,
   version,
   isCurrent,
-  ed,
+  ed = null,
+  onShowCheck,
   waiting = false,
   onTab,
 }: {
@@ -45,8 +46,10 @@ export function CanvasChecks({
   /** The version on the canvas (its run is listed; its slide HTML names the layers). */
   version: ContentVersion | null;
   isCurrent: boolean;
-  /** Wecra's editor, once it is up. */
-  ed: EditorController | null;
+  /** Wecra's editor, once it is up (legacy callers; prefer `onShowCheck`). */
+  ed?: EditorController | null;
+  /** Engine-agnostic "Göster" handler (from the active EngineAdapter). */
+  onShowCheck?: (ref: CheckRef, slideHtml: string | null) => boolean;
   /** Approving waits for this version's checks. */
   waiting?: boolean;
   onTab(tab: EditTab): void;
@@ -70,10 +73,12 @@ export function CanvasChecks({
     setActionError(null);
     p.catch((e: unknown) => setActionError(e));
   };
-  const show = (ref: CheckRef): boolean =>
-    ed !== null &&
-    ref.slide !== null &&
-    showCheck(ed, ref, version?.slides[ref.slide]?.html ?? null);
+  const show = (ref: CheckRef): boolean => {
+    if (ref.slide === null) return false;
+    const html = version?.slides[ref.slide]?.html ?? null;
+    if (onShowCheck) return onShowCheck(ref, html);
+    return ed !== null && showCheck(ed, ref, html);
+  };
   const manualFix = (r: ContentCheckResult) => {
     if (r.status !== "fail" && r.status !== "warn") return null;
     const ref = r.refs.find((x) => x.slide !== null);

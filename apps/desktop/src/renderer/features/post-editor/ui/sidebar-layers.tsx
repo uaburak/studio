@@ -7,12 +7,19 @@
 // panel switches between Düzenle (Wecra's Design panel) and Sohbet while the layers are needed in
 // both (picking what to talk about is picking layers): Wecra's / Figma's arrangement, layers left
 // of the canvas, properties right.
+import type { ReactNode } from "react";
 import type { EditorController } from "@/editor/controller";
 import { GroupHeader } from "../../../components/shell/sidebar.tsx";
 import { WecraLayers, WecraScope } from "../wecra/host.tsx";
 import { useWorkspaceStore } from "../workspace-store.ts";
 
-export function SidebarLayers({ ed }: { ed: EditorController | null }) {
+export function SidebarLayers({
+  ed,
+  children,
+}: {
+  ed?: EditorController | null;
+  children?: ReactNode;
+}) {
   const open = useWorkspaceStore((s) => s.layersOpen);
   return (
     <section
@@ -26,7 +33,9 @@ export function SidebarLayers({ ed }: { ed: EditorController | null }) {
         onToggle={() => useWorkspaceStore.getState().setLayersOpen(!open)}
       />
       {open &&
-        (ed ? (
+        (children !== undefined ? (
+          children
+        ) : ed ? (
           <WecraScope ed={ed}>
             <WecraLayers sidebar className="min-h-0 flex-1" />
           </WecraScope>
