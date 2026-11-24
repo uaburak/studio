@@ -264,6 +264,30 @@ const REWRITES = [
     "      <ButtonSection nodes={nodes} />\n",
     `      {!${EMBED}?.studio && <ButtonSection nodes={nodes} />}\n`,
   ],
+  // WebGPU's fallback count per window kind (`gfxScope`: the post editor's "editor", the hidden
+  // canvas runner's "canvas-runner"; embed.ts). Both windows share Studio's localStorage: without
+  // this, two fallbacks in the hidden runner (an off-screen canvas, a lost device while hidden)
+  // would turn WebGPU off for the editor the person draws in too, and the other way round.
+  [
+    "src/renderer/src/engine/gfx.ts",
+    'const FALLBACKS_KEY = "designer.gfx.webgpuFallbacks";\n',
+    `const FALLBACKS_KEY_BASE = "designer.gfx.webgpuFallbacks";\n/** Studio: one count per window kind (scripts/vendor-wecra.mjs). */\nconst fallbacksKey = (): string => {\n  const scope = ${EMBED}?.gfxScope;\n  return typeof scope === "string" && scope ? \`\${FALLBACKS_KEY_BASE}.\${scope}\` : FALLBACKS_KEY_BASE;\n};\n`,
+  ],
+  [
+    "src/renderer/src/engine/gfx.ts",
+    "localStorage?.getItem(FALLBACKS_KEY)",
+    "localStorage?.getItem(fallbacksKey())",
+  ],
+  [
+    "src/renderer/src/engine/gfx.ts",
+    "localStorage?.setItem(FALLBACKS_KEY,",
+    "localStorage?.setItem(fallbacksKey(),",
+  ],
+  [
+    "src/renderer/src/engine/gfx.ts",
+    "localStorage?.removeItem(FALLBACKS_KEY)",
+    "localStorage?.removeItem(fallbacksKey())",
+  ],
 ];
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");

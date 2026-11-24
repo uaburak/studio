@@ -7,7 +7,10 @@
 //   localStorage): the post's document comes from Studio;
 // - `ownsEvent`: Wecra's keys and clipboard only for what happens in the editor's places, so
 //   Studio's fields, buttons, chat and menus keep theirs (⌘[ / ⌘] only on the canvas and its
-//   layers: elsewhere they are the app's back / forward).
+//   layers: elsewhere they are the app's back / forward);
+// - `gfxScope`: whose WebGPU fallback count this window keeps ("editor"; the hidden canvas runner
+//   sets "canvas-runner": `setGfxScope`) — the windows share Studio's localStorage, and Wecra
+//   turns WebGPU off after two fallbacks, so one window's trouble stays its own.
 import { memoryStorage } from "@/store/memory/kv";
 
 /** Marks an element (and what is inside) as one of the editor's places. */
@@ -53,6 +56,9 @@ export function ownsEvent(event: Event): boolean {
   return inRegion(target);
 }
 
+/** Whose WebGPU fallbacks a window counts (Wecra's engine/gfx.ts, patched by vendor-wecra.mjs). */
+export type GfxScope = "editor" | "canvas-runner";
+
 let installed = false;
 
 /** Before Wecra's modules run anything (idempotent). */
@@ -63,7 +69,15 @@ export function installWecraEmbed(): void {
     studio: true,
     devStore: { seed: false, openStorage: async () => memoryStorage() },
     ownsEvent,
+    gfxScope: "editor" satisfies GfxScope,
   };
+}
+
+/** This window's WebGPU fallback count (read when the engine starts and when it falls back). */
+export function setGfxScope(scope: GfxScope): void {
+  installWecraEmbed();
+  const embed = (globalThis as { __wecraEmbed?: Record<string, unknown> }).__wecraEmbed;
+  if (embed) embed.gfxScope = scope;
 }
 
 installWecraEmbed();
