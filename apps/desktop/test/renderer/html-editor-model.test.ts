@@ -257,14 +257,23 @@ describe("the HTML document", () => {
     doc.rebase([sent?.html ?? null, null]);
     expect(doc.isDirty()).toBe(false);
     expect(doc.savedSlides()[0]?.html).toBe(sent?.html);
+    expect(doc.savedSlides()[1]?.html).toBe(SECOND);
     // Stored differently (the sanitiser removed something): the canvas shows what was stored.
     doc.set([headline], { fontSize: 60 });
-    const stored = parseHtml(doc.html(0));
+    const sent2 = doc.html(0);
+    const stored = parseHtml(sent2);
     stored.querySelector('[data-layer="eyebrow"]')?.remove();
-    const reloaded = doc.rebase([`<!doctype html>\n${stored.documentElement.outerHTML}`, null]);
+    const reloaded = doc.rebase([`<!doctype html>\n${stored.documentElement.outerHTML}`, null], [sent2, null]);
     expect(reloaded).toEqual([0]);
     expect(doc.keyOfLayerId(0, "eyebrow")).toBeNull();
     expect(doc.isDirty()).toBe(false);
+    // An edit made while the save ran stays unsaved on top of the stored version.
+    doc.set([headline], { fontSize: 50 });
+    const sent3 = doc.html(0);
+    doc.set([headline], { fontSize: 40 });
+    doc.rebase([sent3, null], [sent3, null]);
+    expect(doc.isDirty()).toBe(true);
+    expect(getDeclaration(doc.element(headline)?.getAttribute("style"), "font-size")).toBe("40px");
   });
 
   it("cleans what the canvas typed: blocks become line breaks, attributes go", () => {

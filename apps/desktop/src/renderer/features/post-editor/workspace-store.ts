@@ -76,6 +76,11 @@ interface WorkspaceState {
   editTab: EditTab;
   /** The post the workspace shows (set while it is mounted). */
   active: string | null;
+  /**
+   * HTML versions the user converted to Wecra layers for this app session ("Wecra'da düzenle
+   * (dönüştür)"; version id → true). Once saved, the converted version is a Wecra document anyway.
+   */
+  converted: Record<string, true>;
 
   setMode(postId: string, mode: WorkspaceMode): void;
   setChat(postId: string, conversationId: string): void;
