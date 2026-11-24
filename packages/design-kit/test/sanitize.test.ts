@@ -4,6 +4,7 @@ import { parseDocument, walkElements } from "../src/html/dom.ts";
 import {
   buildContentSecurityPolicy,
   buildPreviewDocument,
+  isSafeDataImageUrl,
   isSanitized,
   isVirtualAssetUrl,
   PREVIEW_SANDBOX,
@@ -408,3 +409,51 @@ describe("preview document", () => {
     ).toThrow();
   });
 });
+
+describe("inert data: textures in design CSS (design intelligence)", () => {
+  const svg = (inner: string) =>
+    `data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'>${inner}</svg>`)}`;
+  const noise = svg(
+    "<filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9'/></filter><rect width='100%' height='100%' filter='url(#n)'/>",
+  );
+
+  it.each([
+    [noise, true],
+    [`data:image/svg+xml;base64,${btoa("<svg xmlns='http://www.w3.org/2000/svg'><circle r='4'/></svg>")}`, true],
+    ["data:image/png;base64,iVBORw0KGgo=", true],
+    ["data:image/png,not-base64", false],
+    [svg("<script>alert(1)</script>"), false],
+    [svg("<rect onload='alert(1)'/>"), false],
+    [svg("<image href='https://evil.example/x.png'/>"), false],
+    [svg("<use href='#a'/>"), false],
+    [svg("<rect fill='url(https://evil.example/p)'/>"), false],
+    [svg("<foreignObject><div>x</div></foreignObject>"), false],
+    [svg("<a xlink:href='javascript:alert(1)'><rect/></a>"), false],
+    ["data:text/html,<script>alert(1)</script>", false],
+    [`data:image/png;base64,${"A".repeat(70_000)}`, false],
+  ] as const)("%s -> %s", (url, ok) => {
+    expect(isSafeDataImageUrl(url)).toBe(ok);
+  });
+
+  it("keeps a grain texture, removes a scripted or fetching one", () => {
+    const ok = sanitizeStylesheet(`.g { background-image: url("${noise}"); }`);
+    expect(ok.findings).toEqual([]);
+    expect(ok.css).toContain("feTurbulence");
+    const bad = sanitizeStylesheet(
+      `.g { background-image: url("${svg("<image href='https://evil.example/x.png'/>")}"); }`,
+    );
+    expect(bad.findings.map((f) => f.kind)).toEqual(["css-url"]);
+    expect(bad.css).not.toContain("evil");
+    // An <img> source stays on the asset origins: data: there is removed as before.
+    expect(sanitizeSlideHtml(wrap(`<img data-layer="i" data-type="image" src="${noise}" alt="">`)).html).not.toContain(
+      "data:",
+    );
+  });
+
+  it("the policy allows data: images (textures) but no other new source", () => {
+    expect(STRICT_CSP).toContain("img-src 'self' data:");
+    expect(STRICT_CSP).toContain("font-src 'self';");
+    expect(STRICT_CSP).not.toMatch(/(script|connect|font)-src[^;]*data:/);
+  });
+});
+

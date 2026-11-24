@@ -52,7 +52,7 @@ const FAILING: Partial<Record<RuleId, string>> = {
     `${T("t", "x")}<div data-layer="s" data-type="shape" data-href="java\tscript:alert(1)"></div>`,
   ),
   "unsafe-markup": doc(`<a href="/x">${T("t", "x")}</a>`),
-  "css-url": doc(T("t", "x"), ".x { background-image: url(/brand/assets/x.png) }"),
+  "css-url": doc(T("t", "x"), ".x { background-image: url(https://evil.example/x.png) }"),
   "css-import": doc(T("t", "x"), "@import url(/brand/other.css);"),
   "css-font-face": doc(T("t", "x"), "@font-face { font-family: X; src: local(Arial) }"),
   "css-position": doc(T("t", "x", ' style="position: fixed"')),
@@ -161,15 +161,17 @@ describe("static rules", () => {
     expect(r.issues).toEqual([]);
   });
 
+  // The spike's `css-url` verdict (a brand asset as a CSS background) is allowed since the
+  // design intelligence (contract v1 change 11): url() of served /brand/ and /media/ files.
   it("reproduces the spike's verdict on its broken fixture (static part)", () => {
     const rules = new Set(lintSlideStatic(slide("spike-bad"), config).issues.map((i) => i.rule));
+    expect(rules).not.toContain("css-url");
     for (const r of [
       "lang",
       "forbidden-element",
       "forbidden-link",
       "event-handler",
       "css-font-face",
-      "css-url",
       "layer-id-format",
       "layer-type",
       "layer-id-duplicate",

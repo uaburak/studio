@@ -29,7 +29,7 @@ import {
   walkElements,
 } from "../html/dom.ts";
 import { sanitizeFindings } from "../sanitize/sanitize.ts";
-import { isVirtualAssetUrl } from "../sanitize/url.ts";
+import { isFragmentUrl, isSafeDataImageUrl, isVirtualAssetUrl } from "../sanitize/url.ts";
 import { SUPPORTED_CONTRACT_VERSIONS } from "../version.ts";
 import { extractNumbers, hasPercent, isAllowedNumber } from "./numbers.ts";
 import { issue, type LayerMetrics, type LintConfig, type LintIssue } from "./report.ts";
@@ -124,13 +124,19 @@ function checkDeclaration(
 ) {
   const v = decl.value;
   const at = `${where}: "${decl.name}: ${v.slice(0, 80)}"`;
+  // url() may point at the served brand / media files, the document's own #ids or an inert
+  // data: texture (grain, patterns); anything else would be a network request or a smuggled
+  // payload (the sanitiser removes it before a design is stored or rendered).
   const refs = urlReferences(decl.tokens);
-  if (refs.urls.length || refs.bad || refs.dynamic)
+  const foreign = refs.urls.filter(
+    (u) => !isFragmentUrl(u.trim()) && !isVirtualAssetUrl(u.trim()) && !isSafeDataImageUrl(u.trim()),
+  );
+  if (foreign.length || refs.bad || refs.dynamic)
     state.issues.push(
       issue(
         "css-url",
         layer,
-        `${at} uses url(); images must be <img> layers and fonts come from brand.css.`,
+        `${at} uses url() that is not a listed /brand/ or /media/ file, a #id or an inert data: texture${foreign[0] ? ` ("${foreign[0].slice(0, 60)}")` : ""}; images that should stay editable are <img> layers, fonts come from brand.css.`,
       ),
     );
   if (

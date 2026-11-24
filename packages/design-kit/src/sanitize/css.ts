@@ -8,7 +8,7 @@ import {
 } from "../html/css.ts";
 import type { Splice } from "../html/dom.ts";
 import { applySplices } from "../html/dom.ts";
-import { isFragmentUrl, isVirtualAssetUrl } from "./url.ts";
+import { isFragmentUrl, isSafeDataImageUrl, isVirtualAssetUrl } from "./url.ts";
 
 export interface CssFinding {
   kind: "css-at-rule" | "css-url" | "css-property" | "css-expression";
@@ -41,6 +41,8 @@ export interface CssUrlPolicy {
   prefixes?: readonly string[];
   /** Allow `@font-face` rules (default `true`; SVG engine sets `false`). */
   allowFontFace?: boolean;
+  /** Inert `data:` images (textures; `isSafeDataImageUrl`) are kept (default true). */
+  dataImages?: boolean;
 }
 
 /** Why a declaration must go, or `null` when it is safe. */
@@ -88,7 +90,11 @@ export function unsafeDeclarationReason(
     };
   for (const url of refs.urls) {
     const u = url.trim();
-    if (!isFragmentUrl(u) && !isVirtualAssetUrl(u, policy.prefixes))
+    if (
+      !isFragmentUrl(u) &&
+      !isVirtualAssetUrl(u, policy.prefixes) &&
+      !(policy.dataImages !== false && isSafeDataImageUrl(u))
+    )
       return {
         kind: "css-url",
         detail: `url "${u.slice(0, 120)}" in "${decl.name}" is not an allowed asset URL`,

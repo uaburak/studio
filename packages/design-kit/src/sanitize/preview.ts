@@ -2,7 +2,7 @@
  * One security policy for every place a design is shown: the renderer sends it as a
  * response header, the editor preview embeds it as `<meta http-equiv>` in a sandboxed
  * `srcdoc` iframe. Scripts, frames, forms, connections and media are off; images, fonts
- * and stylesheets may only come from the asset origins.
+ * and stylesheets may only come from the asset origins (images also from inert `data:` textures).
  */
 import { tokenizeCss } from "../html/css.ts";
 import {
@@ -47,7 +47,9 @@ export function buildContentSecurityPolicy(options: CspOptions = {}): string {
     "connect-src 'none'",
     "media-src 'none'",
     "manifest-src 'none'",
-    `img-src ${src}`,
+    // data: images are inert textures in design CSS (`isSafeDataImageUrl`); <img> sources stay
+    // on the asset origins (the sanitiser removes any other).
+    `img-src ${src} data:`,
     `font-src ${src}`,
     `style-src ${src} 'unsafe-inline'`,
   ].join("; ");
