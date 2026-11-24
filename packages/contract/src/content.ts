@@ -303,6 +303,50 @@ export const ContentVersionUpdate = z
   .meta({ id: "ContentVersionUpdate" });
 export type ContentVersionUpdate = z.input<typeof ContentVersionUpdate>;
 
+/**
+ * The post editor's HTML engine saves an edit of a version (`POST /contents/{id}/versions/{v}/html-edit`):
+ * the slides it changed, each as its whole HTML document. The API sanitises them with the same
+ * rules as the worker's edit path, keeps every other slide (and its render) as it is, stores a
+ * `manual_edit` version and queues the `content.render` job that renders the changed slides and
+ * checks the version.
+ */
+export const ContentHtmlEdit = z
+  .object({
+    slides: z
+      .array(
+        z
+          .object({
+            /** 0-based slide index in the edited version. */
+            index: z.number().int().min(0).max(SLIDE_LIMITS.carousel.max - 1),
+            html: SlideInput.shape.html,
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(SLIDE_LIMITS.carousel.max)
+      .refine(
+        (list) => new Set(list.map((s) => s.index)).size === list.length,
+        "slide indexes must be unique",
+      ),
+    note: VersionNote.optional(),
+  })
+  .meta({ id: "ContentHtmlEdit" });
+export type ContentHtmlEdit = z.input<typeof ContentHtmlEdit>;
+
+export const ContentHtmlEditResult = z
+  .object({
+    /** The new version (or the edited one, when nothing changed). */
+    version: ContentVersion,
+    /** The edit changed nothing once sanitised: no version was stored. */
+    unchanged: z.boolean(),
+    /** The render job of the new version (`null` when nothing changed). */
+    jobId: EntityId.nullable(),
+    /** What the sanitiser removed, per slide changed (`[]`: nothing). */
+    sanitized: z.array(z.object({ index: z.number().int(), findings: z.number().int() })),
+  })
+  .meta({ id: "ContentHtmlEditResult" });
+export type ContentHtmlEditResult = z.infer<typeof ContentHtmlEditResult>;
+
 export const ContentVersionListQuery = PageQuery;
 export type ContentVersionListQuery = z.input<typeof ContentVersionListQuery>;
 

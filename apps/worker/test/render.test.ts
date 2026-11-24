@@ -479,6 +479,64 @@ describe("content.render handler", () => {
     expect(run?.results.find((r) => r.checkId === "text.language")?.status).toBe("skipped");
   });
 
+  it("renders and checks an HTML editor save (editedFrom): only its changed slides, no new version", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const measured: SlideLayout = [
+      { id: "eyebrow", type: "text", role: null, parent: null, x: 1, y: 2, w: 3, h: 4, visible: true },
+    ];
+    seedVersion(state, [
+      { html: typographicHtml, renderedAssetId: "asset_old_1", layers: measured },
+      { html: slotSlideHtml, renderedAssetId: "asset_old_2", layers: measured },
+    ]);
+    const content = state.contents.get("cnt_1") as Content;
+    await api.client.contents.checks.create(content.id, {
+      version: 1,
+      trigger: "generate",
+      results: [
+        {
+          checkId: "layout.overflow",
+          category: "layout",
+          status: "fail",
+          message: "eyebrow taşıyor",
+          refs: [{ slide: 0, layer: "eyebrow" }],
+          evidence: null,
+          source: "deterministic",
+          fixable: false,
+        },
+      ],
+    });
+    // What the API stored for the editor (html-edit): slide 1 edited, slide 0 kept with its render.
+    const edited = slotSlideHtml.replace("</main>", '<p data-layer="extra" data-type="text">Yeni</p></main>');
+    const v2 = await api.client.contents.versions.create(content.id, {
+      origin: "manual_edit",
+      slides: [
+        { html: typographicHtml, width: 1080, height: 1350 },
+        { html: edited, width: 1080, height: 1350 },
+      ],
+      renderedAssetIds: ["asset_old_1", null],
+      layouts: [measured, null],
+    });
+    const creates = state.versionCreates.length;
+    const rendered: string[] = [];
+    const handler = createContentRenderHandler(makeDeps(api, measuringRenderer(rendered)));
+    const payload = { format: "jpeg" as const, version: v2.version, editedFrom: 1 };
+    const out = await handler.run(payload, renderJobCtx("cnt_1", payload));
+    expect(out).toMatchObject({ version: v2.version, renderedSlides: [1], checks: { version: 2 } });
+    expect(rendered).toHaveLength(1);
+    expect(rendered[0]).toContain("Yeni");
+    // No version of its own: the API made it.
+    expect(state.versionCreates).toHaveLength(creates);
+    const stored = state.versions.find((v) => v.version === 2) as ContentVersion;
+    expect(stored.slides[0]?.renderedAssetId).toBe("asset_old_1");
+    expect(stored.slides[1]?.renderedAssetId).toBeTruthy();
+    // Checked like an edit: the unchanged slide's results carry over.
+    const run = state.checkRuns.at(-1);
+    expect(run).toMatchObject({ version: 2, trigger: "render" });
+    expect(
+      run?.results.filter((r) => r.checkId === "layout.overflow").map((r) => r.refs[0]),
+    ).toEqual([{ slide: 0, layer: "eyebrow" }]);
+  });
+
   it("returns the base version unchanged when the edits change nothing", async () => {
     const { api, state } = createFakeApi({ brands: [fakeBrand()] });
     seedVersion(

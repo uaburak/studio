@@ -6,6 +6,8 @@
  * - Creates a new `manual_edit` version from `version` (default: current) and moves
  *   `draft` -> `in_review` when edits are applied; slides whose HTML did not change keep
  *   their render and layer layout,
+ * - Renders and checks an edit stored already (`editedFrom`: the post editor's HTML engine
+ *   saved `version` through the API's html-edit) like an edit made here, without a new version,
  * - Renders slides to sRGB JPEG (respecting Instagram 1440px max width) and stores
  *   `renderedAssetIds` plus the measured layer boxes (`layouts`) on the version,
  * - Lossless PNG exports (`format: "png"`, `pngAssetIds`) without touching the version,
@@ -1064,12 +1066,30 @@ async function executeContentRenderUnlocked(
     payload.slotAssignments !== undefined && Object.keys(payload.slotAssignments).length > 0;
   const hasPatches = payload.patches !== undefined && payload.patches.length > 0;
   const hasEdits = hasSlotAssignments || hasPatches;
+  // An edit the post editor's HTML engine stored already (`editedFrom`, the API's html-edit): its
+  // changed slides are rendered and the version is checked like an edit made here.
+  const editedFrom =
+    !hasEdits &&
+    payload.editedFrom !== undefined &&
+    payload.editedFrom !== targetVersion.version
+      ? payload.editedFrom
+      : null;
+  const edited = hasEdits || editedFrom !== null;
 
-  const baseVersionNumber = targetVersion.version;
+  const baseVersionNumber = editedFrom ?? targetVersion.version;
   // Renders and layouts carried over to the version that gets rendered.
   let renderedAssetIds: (string | null)[] = targetVersion.slides.map((s) => s.renderedAssetId);
   let layouts: (SlideLayout | null)[] = targetVersion.slides.map((s) => s.layers ?? null);
   let changed: boolean[] = targetVersion.slides.map(() => false);
+  if (editedFrom !== null) {
+    const base = await deps.api.client.contents.versions.get(content.id, editedFrom, init);
+    changed = targetVersion.slides.map((s, i) => {
+      const before = base.slides[i];
+      return (
+        !before || before.html !== s.html || before.width !== s.width || before.height !== s.height
+      );
+    });
+  }
 
   if (hasEdits) {
     progress(0.22, "Görsel yuvaları ve katman yamaları uygulanıyor");
@@ -1182,7 +1202,7 @@ async function executeContentRenderUnlocked(
   const missingFonts = new Set<string>();
   // Edits are checked afterwards (roadmap 13): their renders lint with the checks' config.
   const checkReports = new Map<number, SlideReport>();
-  const lint = hasEdits
+  const lint = edited
     ? checkLintConfig(
         brand,
         presetForVersion(content, targetVersion.slides[0]),
@@ -1332,7 +1352,7 @@ async function executeContentRenderUnlocked(
     pdfAssetId = pdfAsset.id;
   }
 
-  if (hasEdits) {
+  if (edited) {
     const refreshed = await deps.api.client.contents.get(content.id, init);
     if (refreshed.status === "draft") {
       await deps.api.client.contents
@@ -1345,7 +1365,7 @@ async function executeContentRenderUnlocked(
   // slides and the language results carry over from the base version's run. Without such a
   // run only a version whose slides were all rendered now is checked (no extra renders).
   let checks: Record<string, unknown> | undefined;
-  if (hasEdits && targetVersion.version !== baseVersionNumber) {
+  if (edited && targetVersion.version !== baseVersionNumber) {
     try {
       const previous = (
         await deps.api.client.contents.checks.list(
