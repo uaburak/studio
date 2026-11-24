@@ -457,7 +457,18 @@ export class MacSayTtsProvider implements TtsProvider {
     const asked = wanted ?? (turkish ? "Yelda" : undefined);
     if (!voices) return { voice: asked, verified: false };
     const installed = asked ? findSystemVoice(voices, asked) : undefined;
-    if (installed) return { voice: installed.name, verified: true };
+    if (installed) {
+      // An asked voice of another language reads Turkish text with a foreign accent: say so.
+      if (turkish && !installed.locale.toLowerCase().startsWith("tr")) {
+        this.logger.warn(`say: voice "${installed.name}" (${installed.locale}) reads Turkish text`);
+        return {
+          voice: installed.name,
+          verified: true,
+          note: `“${installed.name}” Türkçe bir ses değil (${installed.locale}); Türkçe metin bu sesle okundu. Türkçe ses için ses seçimini boş bırakın ya da Yelda'yı seçin.`,
+        };
+      }
+      return { voice: installed.name, verified: true };
+    }
     if (turkish) {
       const tr = voices.filter((v) => v.locale.toLowerCase().startsWith("tr"));
       const pick = findSystemVoice(tr, "Yelda") ?? tr[0];
