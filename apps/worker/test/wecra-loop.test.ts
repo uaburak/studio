@@ -544,6 +544,20 @@ describe("the Wecra engine's design loop", () => {
     });
   });
 
+  it("fails without storing anything when the agent draws nothing, and closes the session", async () => {
+    const { api, hubActions, directActions } = await setup();
+    const runner: ClaudeRunner = async () => done("yapamadım");
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx } = job({ engine: "wecra" });
+    await expect(handler.run(j.payload as never, ctx)).rejects.toThrow(
+      /Wecra tuvalinde tasarımı bitirmedi/,
+    );
+    const actions = [...hubActions, ...directActions];
+    expect(actions).toContain("open");
+    expect(actions).toContain("close");
+    expect(actions).not.toContain("commit");
+  });
+
   it("hands the craft guide to the agent and the judge's issues back to it", async () => {
     setWecraCraft({
       guidance: async () => "CRAFT-GUIDE: one loud thing",

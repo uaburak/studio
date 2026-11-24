@@ -14,7 +14,6 @@ import {
   type ContentGenerateJobInput,
   ContentGeneratePayload,
   type ConversationAlias,
-  DEFAULT_GENERATION_ENGINE,
   engineNotReadyError,
   parseContentGenerateJob,
   resolveAliasMentions,
@@ -143,8 +142,9 @@ async function runContentGenerate(
   const { brandId, contentId } = payload;
 
   // The design engine the owner picked (all four run); one that is not ready fails clearly and
-  // never falls back to HTML (docs/URETIM-RESIM.md).
-  const engineError = engineNotReadyError(payload.engine ?? DEFAULT_GENERATION_ENGINE);
+  // never falls back to HTML (docs/URETIM-RESIM.md). A payload with no engine is HTML here (older
+  // jobs, chat revisions); new designs name theirs (`resolveGenerationEngine`, Wecra by default).
+  const engineError = engineNotReadyError(payload.engine ?? "html");
   if (engineError) throw new Error(`${engineError}; post üretilmedi.`);
 
   // `@ürün` mentions: the products' own facts go to the designer with the instructions.

@@ -48,6 +48,7 @@ import {
   planItemSimilarities,
   productPhotoAngle,
   type QuestionPart,
+  resolveGenerationEngine,
   type SlotImageRequest,
   slugify,
 } from "@studio/contract";
@@ -2571,7 +2572,7 @@ export class StudioToolExecutor {
     }
     const brandId = this.brandId;
     if (!brandId) throw new Error("Konuşmanın markası yok; önce set_conversation_brand kullan.");
-    const engine = await this.engineFor(brandId, input.engine);
+    const engine = await this.engineFor(brandId, input.engine, input.type);
     const productIds: string[] = [];
     for (const ref of input.products) {
       const product = await this.productRef(ref, brandId);
@@ -2773,30 +2774,32 @@ export class StudioToolExecutor {
   }
 
   /**
-   * The engine of a generation: the owner's choice, else the brand's default; undefined = HTML
-   * (left out of the payload). A not-ready engine fails here, never falls back to HTML.
+   * The engine of a new design: the owner's choice, else the brand's default, else the default
+   * engine (Wecra; a Reel: HTML — `resolveGenerationEngine`). Always named in the payload, so the
+   * worker never guesses. A not-ready engine fails here, never falls back to another engine.
    */
   private async engineFor(
     brandId: string,
     requested: GenerationEngine | undefined,
-  ): Promise<GenerationEngine | undefined> {
-    let engine = requested;
-    if (!engine) {
+    type?: ContentType,
+  ): Promise<GenerationEngine> {
+    let brandDefault: GenerationEngine | null = null;
+    if (!requested) {
       try {
         const brand = await this.options.api.client.brands.get(brandId, {
           signal: this.options.signal,
         });
-        engine = brand.defaultEngine ?? undefined;
+        brandDefault = brand.defaultEngine ?? null;
       } catch (error) {
         this.options.signal.throwIfAborted();
         this.logger.warn(`brand ${brandId}: default engine unknown (${(error as Error).message})`);
       }
     }
-    if (!engine) return undefined;
+    const engine = resolveGenerationEngine({ requested, brandDefault, type });
     const notReady = engineNotReadyError(engine);
     if (notReady) {
       throw new Error(
-        `${notReady}. Kullanıcıya söyle ve şimdilik HTML motoruyla üretmeyi öner (engine: "html").`,
+        `${notReady}. Kullanıcıya söyle ve başka bir motor öner; kendiliğinden motor değiştirme.`,
       );
     }
     return engine;
