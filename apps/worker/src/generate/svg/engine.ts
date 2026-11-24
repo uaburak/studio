@@ -4,7 +4,9 @@
  *   brand (profile, rules, voice, facts, skills) + pictures (logos, @images, product photos)
  *     → design model: each slide one SVG + caption + hashtags
  *     → sanitise (document.ts) → Chromium render + SVG lint (render.ts)
- *     → critique → revise with the renders and the report (1 + designFixPasses, at most 4 calls)
+ *     (design direction + references first, generate/craft)
+ *     → independent judge → revise with the renders, the report and the judge's notes
+ *     → fix while lint errors or P0 notes remain (1 + designFixPasses passes, at most 3)
  *     → upload JPEGs → `generated` version whose slides are the SVG documents (the source)
  *     → caption, generation checks, the consented "AI görsel" slot's picture job.
  *
@@ -40,10 +42,13 @@ import {
 import type { SlideReport } from "../../checks/pipeline.ts";
 import { ClaudeError, describeClaudeError, isClaudeError } from "../../claude/errors.ts";
 import { limitParkMessage } from "../../claude/limit-text.ts";
+import { designEffort } from "../../claude/models.ts";
 import type { ClaudeContentBlock } from "../../claude/runner.ts";
 import { describeGeminiError, isGeminiError } from "../../gemini/errors.ts";
 import {
   callStructuredAi,
+  DESIGN_GEMINI_ALIAS,
+  designRouteLine,
   fallbackNote,
   geminiAliasLabel,
   hasGeminiApiKey,
@@ -55,6 +60,16 @@ import { type JobContext, RetryableError } from "../../registry.ts";
 import { layoutFromReport } from "../../render/layout.ts";
 import { createApiAssetPathResolver } from "../../video/render-reel.ts";
 import { type BrandContext, loadBrandContext } from "../brand.ts";
+import { structuredCraftCaller } from "../craft/caller.ts";
+import type { Judgement } from "../craft/judge.ts";
+import { runCraftLoop } from "../craft/loop.ts";
+import {
+  type CraftSession,
+  cleanVariantTitle,
+  craftNote,
+  craftSwitches,
+  prepareCraft,
+} from "../craft/session.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { isMalformedDesignOutput, presetFor, reaskNote, slideBounds } from "../pipeline.ts";
 import { type EmptyImageSlot, queueSlotImageJobs } from "../slot-images.ts";
@@ -240,6 +255,7 @@ async function designSvg(
       ? content.targetPlatforms
       : ["instagram" as const];
   const title = payload.title ?? content.title;
+  const designTitle = cleanVariantTitle(title);
   const briefText = payload.brief || content.brief;
   const skills = selectBrandSkills(await loadEnabledBrandSkills(api, brandId, signal), {
     budget: DESIGN_SKILLS_BUDGET,
@@ -313,7 +329,7 @@ async function designSvg(
     : canvasFormatFor(contentType, textForSize);
   const preset = presetFor(contentType, platforms);
   const brief: SvgBrief = {
-    title,
+    title: designTitle,
     brief: briefText,
     contentType: contentType as SvgBrief["contentType"],
     platforms,
@@ -335,18 +351,96 @@ async function designSvg(
   const route = resolveStructuredRoute({
     requestedModel: helpers.requestedModel,
     requestedEffort: helpers.requestedEffort,
-    defaultEffort: settings.effortDesign,
-    defaultGeminiAlias: "gemini-flash",
+    defaultEffort: designEffort(settings.effortDesign),
+    defaultGeminiAlias: DESIGN_GEMINI_ALIAS,
     settings,
     claudeHealth: health,
     limitChoice: deps.aiPolicy?.limitChoice(),
   });
+  ctx.log(designRouteLine(route));
+  logger.info(`[job ${ctx.jobId}] svg ${designRouteLine(route)}`);
   const fallbackAlias = route.provider === "claude" ? route.fallbackAlias : route.alias;
   const hooks = {
     onPark: (info: Parameters<typeof limitParkMessage>[0]) =>
       ctx.progress(0.2, limitParkMessage(info)),
     onResume: () => ctx.progress(0.2, "Claude'a yeniden bağlanılıyor"),
   };
+  const onFallback = (f: StructuredFallback) => {
+    logger.warn(
+      `[job ${ctx.jobId}] Claude ${f.reason === "claude_limit" ? "limit" : "unavailable"}: svg design continues on ${geminiAliasLabel(fallbackAlias)}`,
+    );
+    ctx.log(`design falls back to ${geminiAliasLabel(fallbackAlias)} (${f.reason})`);
+    ctx.progress(
+      0.22,
+      f.reason === "claude_limit"
+        ? `Claude sınırı doldu; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`
+        : `Claude kullanılamıyor; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`,
+    );
+  };
+
+  // The design intelligence (generate/craft): references, directions, the judge. Not for a
+  // revision (it keeps its design).
+  let craft: CraftSession | null = null;
+  if (!revision) {
+    ctx.progress(0.12, "Tasarım yönleri belirleniyor");
+    craft = await prepareCraft({
+      switches: craftSwitches(deps.designCraft, settings.parentEnv),
+      caller: structuredCraftCaller({
+        route,
+        gate: deps.gate,
+        settings,
+        timeoutMs: settings.claudeTimeoutMs,
+        signal,
+        hooks,
+        ...(deps.geminiFetch ? { geminiFetch: deps.geminiFetch } : {}),
+        onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "generate", jobId: ctx.jobId }),
+        onFallback,
+      }),
+      designEffort: route.effort,
+      api,
+      stateDir: deps.stateDir,
+      env: settings.parentEnv,
+      imageMaxEdge: settings.imageMaxEdge,
+      imageMaxBytes: settings.imageMaxBytes,
+      jobId: ctx.jobId,
+      brandId,
+      contentId,
+      label: `svg-${contentId.slice(-8)}`,
+      brief: {
+        title: brief.title,
+        brief: brief.brief,
+        contentType: brief.contentType,
+        slides: brief.slides,
+        platforms,
+        size,
+        imageSlot: brief.imageSlot,
+        imageBrief: brief.imageBrief,
+        instructions: brief.instructions,
+        pictures: brief.pictures
+          .filter((p) => p.kind !== "logo")
+          .map((p) => `${p.kind}: ${p.label}`),
+        language: brief.language,
+        pillar: brief.pillar,
+        date: brief.date,
+      },
+      brand,
+      revision: false,
+      variants: payload.variants,
+      variantIndex: payload.variantIndex,
+      variantGroup: ctx.job.payload.variantGroup,
+      groupParts: [
+        payload.conversationId,
+        brief.title,
+        brief.brief,
+        payload.instructions,
+        contentType,
+        "svg",
+      ],
+      signal,
+      log: (line) => logger.info(`[job ${ctx.jobId}] ${line}`),
+    });
+    brief.direction = craft.direction;
+  }
   let calls = 0;
   let reasked = 0;
   let fallback: StructuredFallback | undefined;
@@ -370,13 +464,7 @@ async function designSvg(
       webAccess: true,
       ...(deps.geminiFetch ? { geminiFetch: deps.geminiFetch } : {}),
       onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "generate", jobId: ctx.jobId }),
-      onFallback: (f) =>
-        ctx.progress(
-          0.22,
-          f.reason === "claude_limit"
-            ? `Claude sınırı doldu; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`
-            : `Claude kullanılamıyor; ${geminiAliasLabel(fallbackAlias)} ile sürüyor`,
-        ),
+      onFallback,
     });
     fallback ??= res.fallback;
     provider = res.provider;
@@ -556,8 +644,10 @@ async function designSvg(
     hardFailures(next) < hardFailures(prev) ||
     (hardFailures(next) === hardFailures(prev) && next.errors <= prev.errors);
   const passes = Math.min(MAX_PASSES, 1 + settings.designFixPasses);
-  const versions: CheckedSvgVersion[] = [];
+  let versions: CheckedSvgVersion[] = [];
   let final: CheckedSvgVersion;
+  let finalJudgement: Judgement | null = null;
+  let judgements: (Judgement | null)[] = [];
 
   if (revision) {
     // A chat revision: one edit from the stored SVG, fix passes only for slides not made.
@@ -625,7 +715,7 @@ async function designSvg(
       if (better(fixed, final)) final = fixed;
     }
   } else {
-    // 1. The design, with the pictures shown so the model sees what they are.
+    // 1. The design, with the pictures (and the references) shown so the model sees them.
     ctx.progress(0.15, "SVG tasarım yazılıyor");
     const pictureBlocks: ClaudeContentBlock[] = [];
     for (const p of shown.slice(0, MAX_PICTURES_SHOWN)) {
@@ -634,32 +724,56 @@ async function designSvg(
       pictureBlocks.push({ type: "text", text: `${p.label}:` });
       pictureBlocks.push({ type: "image", mediaType: img.mediaType, data: img.data });
     }
-    final = await check("v1", await ask("generate", svgGeneratePrompt(brief), pictureBlocks));
-    versions.push(final);
-    // 2. Critique → revise: once always, then while errors remain (1 + designFixPasses).
-    for (let pass = 1; pass <= passes; pass++) {
-      if (pass > 1 && final.errors === 0) break;
-      ctx.progress(0.3 + (pass / passes) * 0.5, `Eleştiri ve düzeltme (${pass}/${passes})`);
-      const r = await renders(final);
-      const revised = await check(
-        `v${pass + 1}`,
-        await ask(
-          `revise${pass}`,
-          svgRevisePrompt({
-            brief,
-            pass,
-            passes,
-            imageNames: r.names,
-            lint: lintPayload(final),
-            extraIssues: extraIssues(final),
-            svg: svgOf(final),
-          }),
-          r.blocks,
-        ),
-      );
-      versions.push(revised);
-      if (better(revised, final)) final = revised;
-    }
+    const first = await check(
+      "v1",
+      await ask("generate", svgGeneratePrompt(brief), [
+        ...pictureBlocks,
+        ...(craft?.referenceBlocks ?? []),
+      ]),
+    );
+    // 2. The independent judge, then critique → revise with its notes, then fix passes while
+    // lint errors or P0 notes remain (1 + designFixPasses passes); the best version is kept.
+    const loop = await runCraftLoop<CheckedSvgVersion>({
+      first,
+      stats: (v) => ({ hardFailures: hardFailures(v), errors: v.errors }),
+      judge: async (v) => {
+        if (!craft?.judgeEnabled) return null;
+        ctx.progress(0.3, "Tasarım bağımsız gözle değerlendiriliyor");
+        return craft.judge(
+          v.label,
+          v.slides.flatMap((s) => (s.jpeg ? [{ id: s.id, image: s.jpeg }] : [])),
+          brief.imageSlot === "ai_generate" || (brief.imageSlot === "user_upload" && !media.files.length)
+            ? ["A quiet slot rectangle is a photo filled later: judge the layout as if a busy photo were there."]
+            : [],
+        );
+      },
+      revise: async (base, judgement, pass) => {
+        ctx.progress(0.3 + (pass / passes) * 0.5, `Eleştiri ve düzeltme (${pass}/${passes})`);
+        const r = await renders(base);
+        return check(
+          `v${pass + 1}`,
+          await ask(
+            `revise${pass}`,
+            svgRevisePrompt({
+              brief,
+              pass,
+              passes,
+              imageNames: r.names,
+              lint: lintPayload(base),
+              extraIssues: extraIssues(base),
+              svg: svgOf(base),
+              judge: judgement,
+            }),
+            r.blocks,
+          ),
+        );
+      },
+      passes,
+    });
+    versions = loop.versions;
+    judgements = loop.judgements;
+    final = loop.final;
+    finalJudgement = loop.finalJudgement;
   }
 
   const missing = final.slides.filter((s) => !s.jpeg || !s.html);
@@ -704,8 +818,9 @@ async function designSvg(
     final.errors === 0
       ? `Denetim temiz (${final.warnings} uyarı).`
       : `Denetimde ${final.errors} hata kaldı; sohbetten düzeltilebilir.`,
+    craft ? craftNote(craft.direction, finalJudgement) : "",
     skillsUsed.length > 0 ? `Skill'ler: ${skillsUsed.join(", ")}.` : "",
-    `${calls} model çağrısı.`,
+    `${calls + (craft?.calls() ?? 0)} model çağrısı.`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -807,6 +922,9 @@ async function designSvg(
       ...(brand.fallbackReason ? { note: brand.fallbackReason } : {}),
     },
     calls,
+    ...(craft
+      ? { design: craft.trace({ judgement: finalJudgement, judged: judgements }) }
+      : {}),
     ...(reasked ? { reasked } : {}),
     provider,
     model,
