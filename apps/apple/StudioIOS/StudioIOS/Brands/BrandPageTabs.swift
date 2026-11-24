@@ -49,7 +49,7 @@ extension BrandProfileViewController {
             BrandRowView(title: "Kısa ad", detail: "Küçük harf, rakam ve tire (mtm-agro).", value: brand.slug) { [weak self] in self?.editBrand() },
             BrandRowView(title: "İçerik dili", detail: "Postlar bu dilde yazılır.", value: BrandLanguages.label(brand.defaultLanguage), menu: languageMenu),
             BrandRowView(
-                title: "Varsayılan üretim motoru", detail: "Sohbette post üretilirken kullanılır. “Sor” seçiliyse ajan her seferinde sorar.",
+                title: "Varsayılan üretim motoru", detail: "Sohbette post üretilirken kullanılır. “Sor” seçiliyse ajan her seferinde sorar ve Wecra'yı önerir; motor seçilmezse Wecra kullanılır (Reels: HTML).",
                 value: brand.defaultEngine?.label ?? "Sor", menu: engineMenu(brand)),
             BrandRowView(
                 title: "Görsel stili", detail: "İsteğe bağlı. Üretilen görsellere eklenir (ör. vintage, retro, sıcak film tonu); ürünün kendisi değişmez.",
@@ -95,10 +95,11 @@ extension BrandProfileViewController {
             guard let self, engine != brand.defaultEngine else { return }
             Task { self.report(await self.model.updateBrand(.engine(engine)), success: "Üretim motoru: \(engine?.label ?? "Sor")") }
         }
-        let ask = UIAction(title: "Sor", subtitle: "Ajan her üretimde sorar", state: current == nil ? .on : .off) { _ in choose(nil) }
+        let ask = UIAction(title: "Sor", subtitle: "Ajan her üretimde sorar; Wecra önerilir", state: current == nil ? .on : .off) { _ in choose(nil) }
         let engines = GenerationEngine.listed.map { engine in
             UIAction(
-                title: engine.label, subtitle: engine.isReady ? engine.detail : "yakında",
+                title: engine == .default ? "\(engine.label) (varsayılan)" : engine.label,
+                subtitle: engine.isReady ? engine.detail : "yakında",
                 attributes: engine.isReady ? [] : .disabled, state: current == engine ? .on : .off) { _ in choose(engine) }
         }
         return UIMenu(title: "Varsayılan üretim motoru", children: [UIMenu(options: .displayInline, children: [ask]), UIMenu(options: .displayInline, children: engines)])

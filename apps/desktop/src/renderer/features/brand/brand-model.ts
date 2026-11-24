@@ -8,6 +8,7 @@ import {
   type BrandKitFontRole,
   type BrandProfile,
   brandKitAnalysisBlocker,
+  DEFAULT_GENERATION_ENGINE,
   GENERATION_ENGINE_LABELS,
   GenerationEngine,
   isEngineReady,
@@ -83,7 +84,13 @@ export function engineOptions(): EngineOption[] {
   return GenerationEngine.options.map((value) => {
     const ready = isEngineReady(value);
     const name = GENERATION_ENGINE_LABELS[value];
-    return { value, ready, label: ready ? name : `${name} (yakında)` };
+    // The default engine (Wecra) says so: plan items and posts with no engine named use it.
+    const label = !ready
+      ? `${name} (yakında)`
+      : value === DEFAULT_GENERATION_ENGINE
+        ? `${name} (varsayılan)`
+        : name;
+    return { value, ready, label };
   });
 }
 
