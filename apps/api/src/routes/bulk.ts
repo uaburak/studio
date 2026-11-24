@@ -434,7 +434,9 @@ export const bulkRoutes = createRouter()
               ...(payload.data.instructions ? { instructions: payload.data.instructions } : {}),
               ...(payload.data.model ? { model: payload.data.model } : {}),
               ...(payload.data.effort ? { effort: payload.data.effort } : {}),
-              ...(payload.data.engine ? { engine: payload.data.engine } : {}),
+              // The retry keeps the job's engine: a job without one was HTML (before Wecra was
+              // the default), so it is not redesigned with another engine.
+              engine: payload.data.engine ?? "html",
               ...(payload.data.slotImage ? { slotImage: payload.data.slotImage } : {}),
             }),
           });

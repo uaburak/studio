@@ -4,6 +4,7 @@ Durum (2026-11-24): bitti; dal `gemini` üstüne rebase edildi. Ayrıntı: `docs
 "Wecra motoru gerçek araçlarla".
 
 Yapılanlar:
+
 - `canvas.session`: Wecra'nın kendi araçları tek tek, geri okumalı.
 - Tuval oturumu çağrıları Mac uygulamasına doğrudan (127.0.0.1, oturum jetonu).
 - Gerçek araç döngüsü: Claude Code + Studio MCP, Wecra araçları tuvale vekil.
