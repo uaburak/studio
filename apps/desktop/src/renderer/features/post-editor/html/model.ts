@@ -683,8 +683,9 @@ export class HtmlDocument implements EditableDocument {
       case "blendMode":
       case "blur":
         return true;
-      case "radius":
       case "shadow":
+        return true;
+      case "radius":
         return k !== "text";
       case "fill":
         return k !== "image" && k !== "logo";
@@ -820,7 +821,10 @@ export class HtmlDocument implements EditableDocument {
   }
 
   set(keys: readonly string[], values: PropertyValues, label = "Özellik"): void {
-    const entries = Object.entries(values) as [PropertyKey, unknown][];
+    // A width set with a colour wins over the colour's default width.
+    const entries = (Object.entries(values) as [PropertyKey, unknown][]).sort(
+      (a, b) => Number(a[0] === "strokeWidth") - Number(b[0] === "strokeWidth"),
+    );
     if (!entries.length || !keys.length) return;
     // x / y are moves (the live box says from where).
     const moves = keys.map((k) => {
@@ -875,7 +879,7 @@ export class HtmlDocument implements EditableDocument {
         style = setDeclaration(style, "width", `${round(Math.max(1, change.width))}px`);
       if (change.height !== undefined)
         style = setDeclaration(style, "height", `${round(Math.max(1, change.height))}px`);
-      el.setAttribute("style", style);
+      if (style) el.setAttribute("style", style);
     });
   }
 
