@@ -192,4 +192,23 @@ describe("one face's file (the post editor's text engine)", () => {
     expect(await files.read("Missing-Font")).toBeNull();
     expect(await files.read("../../etc/passwd")).toBeNull();
   });
+
+  it("reads faces whose PostScript names go beyond [A-Za-z0-9 ._-]", async () => {
+    // Real installed fonts have such names (a "+", an accented letter, brackets): no name limit
+    // beyond length and control characters (the name reaches osascript as an argument only).
+    const odd = "Brand-Ärger+Bold(2)";
+    const ttc = collection(["Brand-Regular", odd]);
+    const asked: string[] = [];
+    const files = new FontFiles({
+      locate: async (names) => {
+        asked.push(...names);
+        return Object.fromEntries(names.map((n) => [n, "/Library/Fonts/Brand.ttc"]));
+      },
+      read: async () => ttc,
+    });
+    expect(postscriptNameAt((await files.read(odd)) as Uint8Array, 0)).toBe(odd);
+    expect(await files.read("Brand\u0007Bell")).toBeNull();
+    expect(await files.read("x".repeat(257))).toBeNull();
+    expect(asked).toEqual([odd]);
+  });
 });

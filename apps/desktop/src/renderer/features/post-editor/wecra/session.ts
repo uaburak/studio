@@ -17,7 +17,7 @@
 // "Unsaved" is the document's hash against the version's (hash.ts), so undoing back to the saved
 // state is clean again (E19). A version is created only on ⌘S, "Sürüm kaydet", Onayla, Zamanla, a
 // Sohbet message and closing the post with changes:
-//   each slide frame is exported to PNG by Wecra's engine (its exporter, 1x, sRGB); the
+//   each slide frame is exported to PNG by Wecra's engine (its exporter, 2x, the document's colour profile); the
 //   document's pictures become the brand's assets (each one once: assets.ts) and the document is
 //   bundled with references to them; the renders and the bundle are uploaded and a new
 //   `manual_edit` version is created whose slides are those renders (`canvasSlideHtml`: the
@@ -840,7 +840,7 @@ export class WecraPostSession {
   }
 
   /**
-   * Every slide frame as Wecra's engine exports it (PNG, 1x, sRGB). The engine draws them at
+   * Every slide frame as Wecra's engine exports it (PNG, 2x, the document's profile: save.ts). The engine draws them at
    * once (synchronously: a save started as the post closes gets the pixels before the editor
    * goes); a frame still waiting for a font or an image is exported through Wecra's own export,
    * which waits for them — unless the editor is closing, then it is drawn as it is.

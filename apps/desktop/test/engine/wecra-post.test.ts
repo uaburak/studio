@@ -415,7 +415,9 @@ describe("a post in Wecra's editor (real engine, headless)", () => {
 
 describe("fonts for Wecra's text engine", () => {
   it("offers the brand's font files under their role's family (WOFF2 too: E9), with Wecra's Inter", async () => {
-    const { brandFileFaces, studioFontSource } = await import(
+    // The files' faces are read by the main process from their own tables (wecra-fonts.test.ts);
+    // here: which files a role has, and Wecra's own source under it.
+    const { brandRoles, studioFontSource } = await import(
       "../../src/renderer/features/post-editor/wecra/fonts.ts"
     );
     const kit = {
@@ -437,14 +439,10 @@ describe("fonts for Wecra's text engine", () => {
         },
       },
     } as never;
-    const faces = brandFileFaces(kit);
-    expect(faces.map((f) => [f.id, f.family, f.style, f.weight])).toEqual([
-      ["studio-file:a1", "Brand Sans", "Bold", 700],
-      ["studio-file:a2", "Brand Sans", "Regular", 400],
-      ["studio-file:a3", "Brand Sans", "Italic", 400],
+    expect(brandRoles(kit)).toEqual([
+      { family: "Brand Sans", system: false, assets: ["a1", "a2", "a3"] },
     ]);
     const all = await studioFontSource(kit).list();
     expect(all.some((f) => f.family === "Inter")).toBe(true);
-    expect(all.filter((f) => f.family === "Brand Sans")).toHaveLength(3);
   });
 });

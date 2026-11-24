@@ -154,6 +154,32 @@ Reels ve hikâye sonra ayrı ele alınacak.
   `judge` `finish_design` anında renderlara bakar, `fix` derse sorunlar ajana geri verilir (döngünün
   sınırları içinde). Kayıt yoksa yalnızca somut kontroller çalışır. Craft modülünün kendisi ayrı işte.
 
+## Wecra font uyumu, 2x önizleme ve çıktı (2026-11-24)
+
+- **Fontlar Wecra'daki gibi.** Wecra'nın ana süreç font servisi (`src/main/fonts.ts`, `googleFonts.ts`,
+  `net.ts`) düzenleyiciyle birlikte kopyalanır (`apps/desktop/scripts/vendor-wecra.mjs`); Studio'nun ana
+  süreci onu `window.designer.fonts` olarak post düzenleyicisine ve gizli tuval çalıştırıcısına verir
+  (`apps/desktop/src/main/designer-fonts.ts`): Mac'te kurulu fontlar, Google Fonts kataloğu ve indirmeleri,
+  Noto yedekleri. Marka font dosyaları kendi tablolarından okunur (`sfnt.ts`); latin + latin-ext alt
+  kümeleri tek fonta birleşir (Türkçe harfler aynı fontla çizilir). Kurulu bir fontun PostScript adı
+  her ad olabilir: yalnızca uzunluk (≤ 256) ve denetim karakterleri reddedilir (`isPostScriptNameArg`).
+- **2x render, belgenin renk profili.** Post düzenleyicisi kareleri 2x dışa aktarır (`SLIDE_SCALE`, 1080 ×
+  1350 → 2160 × 2700 PNG; `wecra/save.ts`), belgenin profilinde ve onunla etiketli (Display P3 belge P3
+  kalır, 144 DPI). Varlık PNG'nin kendi boyutuyla, kare çerçevenin boyutuyla kaydedilir.
+- **Yayın.** Worker (`publish/handler.ts`) kareden büyük ve aynı oranlı bir renderı bir kez karenin
+  boyutuna küçültür (lanczos3), sRGB'ye çevirir ve etiketler; Instagram JPEG alır, diğerleri PNG kalır.
+  Instagram'ın 1440 sınırı ve JPEG dönüşümü aynı adımdadır; yerel kipte dönüştürülen varlık
+  `ig-media-cache.json`'da kaynak renderın id'siyle tutulur (PNG çıktısı ayrı anahtarla: `<id>:png`).
+  Yayın ön kontrolü (`apps/api/src/lib/preflight.ts`) böyle bir renderı karenin boyutunda ve bayt payıyla
+  hesaplar.
+- **Kontroller.** Kontrol hattı (`checks/pipeline.ts` `canvasRaster`) 2x renderı karenin boyutunda okur
+  (olguların birimleri); renk profilini yok sayar: P3 belgenin piksel sayıları olgulardaki metin
+  renkleriyle aynı sayılardır, yalnızca pikselleri sRGB'ye çevirmek mürekkebi metnin renginden ayırırdı.
+- **WebGPU yedek sayacı pencere başına.** Wecra iki WebGPU → WebGL2 düşüşünden sonra WebGPU'yu kapatır;
+  sayaç localStorage'da `designer.gfx.webgpuFallbacks.<editor|canvas-runner>` (gfx.ts yaması,
+  `__wecraEmbed.gfxScope`; gizli çalıştırıcı `setGfxScope("canvas-runner")`). Biri diğerini kapatmaz.
+  Yama kopyada: birleştirmeden sonra `node apps/desktop/scripts/vendor-wecra.mjs` yeniden çalışmalı.
+
 ## Faz 3 — SVG motoru (yapıldı)
 
 - `READY_GENERATION_ENGINES = [wecra, html, svg]` (Mac ayarları ve iOS `GenerationEngine.ready` aynı).

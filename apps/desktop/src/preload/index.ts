@@ -8,7 +8,7 @@ import {
   type CanvasRunnerBridge,
 } from "../shared/canvas-runner.ts";
 import { DRAFTS_IPC } from "../shared/drafts.ts";
-import { FONTS_IPC } from "../shared/fonts.ts";
+import { DESIGNER_FONTS_IPC, type DesignerFontsBridge, FONTS_IPC } from "../shared/fonts.ts";
 import { IPC, type StudioBridge } from "../shared/ipc.ts";
 import { POST_FILES_IPC } from "../shared/post-files.ts";
 import { SYSTEM_IPC as S } from "../shared/system-ipc.ts";
@@ -56,6 +56,7 @@ const bridge: StudioBridge = {
   fonts: {
     list: (options) => ipcRenderer.invoke(FONTS_IPC.list, options),
     read: (postscriptName) => ipcRenderer.invoke(FONTS_IPC.read, postscriptName),
+    brand: (files) => ipcRenderer.invoke(DESIGNER_FONTS_IPC.brand, files),
   },
   drafts: {
     save: (draft) => ipcRenderer.invoke(DRAFTS_IPC.save, draft),
@@ -114,3 +115,15 @@ const canvasRunner: CanvasRunnerBridge | undefined = process.argv.includes(CANVA
   : undefined;
 
 contextBridge.exposeInMainWorld("studio", canvasRunner ? { ...bridge, canvasRunner } : bridge);
+
+// Wecra's renderer (the post editor, the canvas runner) reads its desktop app's font service as
+// `window.designer.fonts` (its engine/fonts.ts): Studio's main process runs it (designer-fonts.ts).
+// Fonts only — Wecra's other desktop services (tabs, roles, theme …) are not Studio's.
+const designerFonts: DesignerFontsBridge = {
+  list: () => ipcRenderer.invoke(DESIGNER_FONTS_IPC.list),
+  read: (id) => ipcRenderer.invoke(DESIGNER_FONTS_IPC.read, String(id)),
+  preview: (family, text) =>
+    ipcRenderer.invoke(DESIGNER_FONTS_IPC.preview, String(family), String(text)),
+  onChanged: (listener) => subscribe(DESIGNER_FONTS_IPC.changed, () => listener()),
+};
+contextBridge.exposeInMainWorld("designer", { fonts: designerFonts });

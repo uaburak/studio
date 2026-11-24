@@ -39,9 +39,95 @@ export interface FontsBridge {
    * own), for the post editor's text engine; null when it is not installed or not readable.
    */
   read?(postscriptName: string): Promise<Uint8Array | null>;
+  /**
+   * The brand's font files (sfnt bytes; WOFF / WOFF2 decoded first) for Wecra's text engine:
+   * each file's faces as its own tables say, subset files of one face (latin + latin-ext) joined
+   * into one font. Readable through `window.designer.fonts.read(face.id)`.
+   */
+  brand?(files: BrandFontFileInput[]): Promise<BrandFontsResult>;
 }
 
 export const FONTS_IPC = { list: "fonts:list", read: "fonts:read" } as const;
+
+// --- Wecra's font service (the post editor's and the canvas runner's text engine) ---------------
+//
+// Studio's main process runs Wecra's own main-process font service (vendored with the editor:
+// src/main/designer-fonts.ts) and the preload hands it to the page as `window.designer.fonts`,
+// the shape Wecra's renderer reads (its engine/fonts.ts `desktopFonts()`): the installed fonts
+// listed from their files, the Google Fonts catalog (a family's file downloaded on first use, the
+// Noto fallbacks too) and, from Studio, the brand's font files.
+
+export const DESIGNER_FONTS_IPC = {
+  list: "designer-fonts:list",
+  read: "designer-fonts:read",
+  preview: "designer-fonts:preview",
+  changed: "designer-fonts:changed",
+  brand: "designer-fonts:brand",
+} as const;
+
+/** One face of a font file, as Wecra's font index lists it (its shared/ipc.ts FontFaceInfo). */
+export interface DesignerFontFace {
+  /** Wecra: the first 16 hex of sha1(path + "#" + collectionIndex); Studio's fallback: `ps:…` / `b:…`. */
+  id: string;
+  /** Typographic family (`name` 16, else 1). */
+  family: string;
+  /** Typographic subfamily (`name` 17, else 2): "Semi Bold Italic". */
+  style: string;
+  postscriptName?: string;
+  /** 100–900 (`OS/2`, a variable font's instance coordinate). */
+  weight: number;
+  italic: boolean;
+  stretch?: number;
+  source: "system" | "user";
+  collectionIndex: number;
+  /** A variable font (`fvar`): its styles are named instances. */
+  variable?: boolean;
+}
+
+/** A Google Fonts family in the index (Wecra's GoogleFontFamily). */
+export interface DesignerGoogleFamily {
+  family: string;
+  category: string;
+  popularity: number;
+  axes: unknown[];
+  styles: { style: string; weight: number; italic: boolean; id: string }[];
+}
+
+/** `designer-fonts:list` (Wecra's FontIndex). */
+export interface DesignerFontIndex {
+  version: number;
+  faces: DesignerFontFace[];
+  google: DesignerGoogleFamily[];
+  shared?: unknown[];
+  /** Studio: the index comes from Wecra's service (`wecra`) or the AppKit stand-in (`appkit`). */
+  service?: "wecra" | "appkit";
+}
+
+/** `window.designer.fonts`: what Wecra's renderer expects of its desktop app. */
+export interface DesignerFontsBridge {
+  list(): Promise<DesignerFontIndex>;
+  /** A face's font file (a collection's face sliced, a Google face downloaded first). */
+  read(id: string): Promise<Uint8Array>;
+  /** A tiny font drawing `text` in the family (the font picker's rows). */
+  preview(family: string, text: string): Promise<Uint8Array>;
+  /** Fonts installed or removed, or the Google catalog refreshed. */
+  onChanged(listener: () => void): () => void;
+}
+
+export interface BrandFontFileInput {
+  /** The caller's key for the file (the asset id). */
+  key: string;
+  bytes: Uint8Array;
+}
+
+export interface BrandFontsResult {
+  /** Each key's faces (a merged subset file: the merged font's, for every key of the group). */
+  faces: Record<string, DesignerFontFace[]>;
+  /** Subset files joined into one font: the keys, and how many characters the others added. */
+  merged: { keys: string[]; family: string; added: number }[];
+  /** What could not be used or joined (Turkish). */
+  notes: string[];
+}
 
 const STYLE_WEIGHTS: [RegExp, number][] = [
   [/\b(hairline|thin)\b/i, 100],

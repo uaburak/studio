@@ -18,7 +18,7 @@ import {
 import { ACCOUNTS_IPC } from "../shared/accounts-ipc.ts";
 import { CANVAS_RUNNER_PAGE } from "../shared/canvas-runner.ts";
 import { DRAFTS_IPC } from "../shared/drafts.ts";
-import { FONTS_IPC } from "../shared/fonts.ts";
+import { DESIGNER_FONTS_IPC, FONTS_IPC } from "../shared/fonts.ts";
 import {
   type DesktopSettings,
   IPC,
@@ -35,6 +35,7 @@ import { BackupService } from "./backup-service.ts";
 import { CanvasExecutor, nodeHubSocket } from "./canvas/executor.ts";
 import { CanvasRunnerWindow } from "./canvas/runner-window.ts";
 import { CanvasSessionServer, withCanvasSessions } from "./canvas/session-server.ts";
+import { brandFilesArg, DesignerFonts, loadWecraFonts, textArg } from "./designer-fonts.ts";
 import { DraftStore } from "./drafts.ts";
 import { RendererFlush } from "./flush.ts";
 import { FontFiles, FontLister } from "./fonts.ts";
@@ -424,6 +425,41 @@ export function startApp(): void {
     ipcMain.handle(FONTS_IPC.read, (_event, postscriptName: unknown) =>
       typeof postscriptName === "string" ? fontFiles.read(postscriptName) : null,
     );
+    // Wecra's font service for the post editor's and the canvas runner's text engine
+    // (`window.designer.fonts`; designer-fonts.ts): installed fonts by file, Google Fonts, the
+    // brand's files.
+    const designerFonts = new DesignerFonts({
+      wecra: loadWecraFonts().catch((error: unknown) => {
+        mainLog.write("warn", `fonts: Wecra's font service did not load: ${String(error)}`);
+        return null;
+      }),
+      brandDir: join(app.getPath("userData"), "fonts", "brand"),
+      appkit: { list: () => fonts.list(), read: (ps) => fontFiles.read(ps) },
+      log: (message) => mainLog.write("warn", message),
+    });
+    ipcMain.handle(DESIGNER_FONTS_IPC.list, () => designerFonts.list());
+    ipcMain.handle(DESIGNER_FONTS_IPC.read, (_event, id: unknown) => {
+      const face = textArg(id, 300);
+      if (!face) throw new Error("fonts: no face id");
+      return designerFonts.read(face);
+    });
+    ipcMain.handle(DESIGNER_FONTS_IPC.preview, (_event, family: unknown, text: unknown) => {
+      const f = textArg(family, 200);
+      const t = textArg(text, 200);
+      if (!f || !t) throw new Error("fonts: a family and a text");
+      return designerFonts.preview(f, t);
+    });
+    ipcMain.handle(DESIGNER_FONTS_IPC.brand, (_event, files: unknown) =>
+      designerFonts.brand(brandFilesArg(files)),
+    );
+    void designerFonts
+      .service()
+      .then((service) => mainLog.write("info", `fonts: ${service} font service`));
+    void designerFonts.warm();
+    void designerFonts.watch(() => {
+      for (const window of BrowserWindow.getAllWindows())
+        if (!window.isDestroyed()) window.webContents.send(DESIGNER_FONTS_IPC.changed);
+    });
     // The post editor's working drafts (S5): local, one per post, never the API's.
     const drafts = new DraftStore(join(stateDir, "drafts"));
     ipcMain.handle(DRAFTS_IPC.save, (_event, draft: unknown) => {

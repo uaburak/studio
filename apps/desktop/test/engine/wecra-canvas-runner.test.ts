@@ -757,7 +757,8 @@ describe("the canvas runner's canvas.create (a blank Wecra document, Faz 2)", ()
       expect(slideExports.map((r) => (r.value as { status: string }).status)).not.toContain("busy");
       expect(exports.mock.calls.some((c) => c[2]?.allowPending)).toBe(false);
       expect(exported.waited).toBe(0);
-      expect(exported.pixels.map((p) => [p.width, p.height])).toContainEqual([1080, 1350]);
+      // At 2x (save.ts SLIDE_SCALE): the 1080 × 1350 frame as a 2160 × 2700 render.
+      expect(exported.pixels.map((p) => [p.width, p.height])).toContainEqual([2160, 2700]);
       expect(calls.find((c) => c.type === "version")).toBeTruthy();
     } finally {
       decode.mockRestore();

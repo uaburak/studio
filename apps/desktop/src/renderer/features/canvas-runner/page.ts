@@ -40,8 +40,10 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
         if (!wecraVendored) throw new Error(WECRA_MISSING);
         controller.signal.throwIfAborted();
         // Wecra's editor stack only when a job comes (the page itself stays light); what its
-        // embedding patches read is set before any of Wecra's modules runs.
-        await import("../post-editor/wecra/embed.ts");
+        // embedding patches read is set before any of Wecra's modules runs — with this window's
+        // own WebGPU fallback count (the post editor's stays the editor's).
+        const { setGfxScope } = await import("../post-editor/wecra/embed.ts");
+        setGfxScope("canvas-runner");
         const [{ runCanvasJob }, { runSessionJob }, engine] = await Promise.all([
           import("./run.ts"),
           import("./session.ts"),

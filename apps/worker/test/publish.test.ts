@@ -146,6 +146,54 @@ function seedApprovedSchedule(input: {
   return { schedule, account, content, version };
 }
 
+/** Meta Graph for one Instagram image post (creation_123 → ig_post_777). */
+function instagramGraph(): typeof fetch {
+  return async (input, init) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? "GET";
+
+    if (url.pathname.endsWith("/content_publishing_limit")) {
+      return new Response(
+        JSON.stringify({
+          data: [{ quota_usage: 2, config: { quota_total: 50, quota_duration: 86400 } }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (method === "POST" && url.pathname.endsWith("/17841400001/media")) {
+      return new Response(JSON.stringify({ id: "creation_123" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (method === "GET" && url.pathname.endsWith("/creation_123")) {
+      return new Response(JSON.stringify({ id: "creation_123", status_code: "FINISHED" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (method === "GET" && url.pathname.endsWith("/17841400001/media")) {
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (method === "POST" && url.pathname.endsWith("/17841400001/media_publish")) {
+      return new Response(JSON.stringify({ id: "ig_post_777" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (method === "GET" && url.pathname.endsWith("/ig_post_777")) {
+      return new Response(
+        JSON.stringify({ id: "ig_post_777", permalink: "https://www.instagram.com/p/IG777/" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    throw new Error(`Unhandled Graph request: ${method} ${url.toString()}`);
+  };
+}
+
 function makeDeps(
   api: SchedulePublishDeps["api"],
   env: Record<string, string>,
@@ -336,50 +384,7 @@ describe("Mode B — Local Direct Publisher (@studio/publishers)", () => {
       slideBytes: [jpeg],
     });
 
-    const graphFetch: typeof fetch = async (input, init) => {
-      const url = new URL(String(input));
-      const method = init?.method ?? "GET";
-
-      if (url.pathname.endsWith("/content_publishing_limit")) {
-        return new Response(
-          JSON.stringify({
-            data: [{ quota_usage: 2, config: { quota_total: 50, quota_duration: 86400 } }],
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      }
-      if (method === "POST" && url.pathname.endsWith("/17841400001/media")) {
-        return new Response(JSON.stringify({ id: "creation_123" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      if (method === "GET" && url.pathname.endsWith("/creation_123")) {
-        return new Response(JSON.stringify({ id: "creation_123", status_code: "FINISHED" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      if (method === "GET" && url.pathname.endsWith("/17841400001/media")) {
-        return new Response(JSON.stringify({ data: [] }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      if (method === "POST" && url.pathname.endsWith("/17841400001/media_publish")) {
-        return new Response(JSON.stringify({ id: "ig_post_777" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      if (method === "GET" && url.pathname.endsWith("/ig_post_777")) {
-        return new Response(
-          JSON.stringify({ id: "ig_post_777", permalink: "https://www.instagram.com/p/IG777/" }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      }
-      throw new Error(`Unhandled Graph request: ${method} ${url.toString()}`);
-    };
+    const graphFetch = instagramGraph();
 
     const deps = makeDeps(api, {}, graphFetch);
     const handler = createSchedulePublishHandler(deps);
@@ -400,6 +405,51 @@ describe("Mode B — Local Direct Publisher (@studio/publishers)", () => {
     expect(state.scheduleOutcomes.map((o) => o.outcome.status)).toEqual(["published"]);
     expect(state.publishing?.saves.map((s) => s.phase).at(0)).toBe("check_quota");
     expect(state.publishing?.saves.at(-1)?.phase).toBe("done");
+  });
+
+  it("publishes a 2x Display P3 canvas render (the post editor's) at the slide's size, as sRGB JPEG", async () => {
+    // The post editor saves slides at 2x in the document's profile (desktop wecra/save.ts):
+    // 2160 × 2700 for a 1080 × 1350 post, here a P3 document (sharp writes #204060 as P3 numbers).
+    const png2x = new Uint8Array(
+      await sharp({ create: { width: 2160, height: 2700, channels: 3, background: "#204060" } })
+        .withIccProfile("p3")
+        .png()
+        .toBuffer(),
+    );
+    const raw = await sharp(png2x, { ignoreIcc: true }).raw().toBuffer();
+    expect([...raw.subarray(0, 3)]).not.toEqual([0x20, 0x40, 0x60]);
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const { schedule } = seedApprovedSchedule({
+      state,
+      platform: "instagram",
+      externalId: "17841400001",
+      slideBytes: [png2x],
+    });
+    const deps = makeDeps(api, {}, instagramGraph());
+    const out = await createSchedulePublishHandler(deps).run(
+      { scheduleId: schedule.id },
+      publishJobCtx(schedule.id),
+    );
+    expect(out).toMatchObject({ mode: "local", status: "published", kind: "instagram.image" });
+    // One conversion: downscaled to the slide (not to Instagram's 1440 limit) and made JPEG.
+    expect(state.uploads).toEqual([
+      expect.objectContaining({ width: 1080, height: 1350, source: "generated" }),
+    ]);
+    const published = state.assets.get("asset_gen_1");
+    expect(published?.contentType).toBe("image/jpeg");
+    const meta = await sharp(published?.bytes ?? new Uint8Array()).metadata();
+    expect(meta).toMatchObject({ format: "jpeg", width: 1080, height: 1350, space: "srgb" });
+    // Converted from P3 to sRGB: the colour the designer saw.
+    const px = await sharp(published?.bytes ?? new Uint8Array(), { ignoreIcc: true })
+      .raw()
+      .toBuffer();
+    for (const [i, want] of [0x20, 0x40, 0x60].entries())
+      expect(Math.abs((px[i] ?? 0) - want)).toBeLessThanOrEqual(3);
+    // The local cache remembers it under the source render (a later retry reuses it).
+    const cache = JSON.parse(
+      readFileSync(path.join(deps.stateDir ?? "", "ig-media-cache.json"), "utf8"),
+    ) as Record<string, string>;
+    expect(cache).toEqual({ asset_slide_1: "asset_gen_1" });
   });
 
   it("automatically generates multi-page PDF and publishes LinkedIn carousel as linkedin.document", async () => {

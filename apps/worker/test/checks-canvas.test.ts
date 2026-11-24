@@ -59,13 +59,47 @@ function troubled(): CanvasFacts {
   );
 }
 
-async function pngOf(facts: CanvasFacts): Promise<Uint8Array> {
+async function pngOf(facts: CanvasFacts, scale = 1): Promise<Uint8Array> {
   const r = renderFacts(facts);
-  return new Uint8Array(
-    await sharp(r.data, { raw: { width: r.width, height: r.height, channels: 3 } })
+  const image = sharp(r.data, { raw: { width: r.width, height: r.height, channels: 3 } });
+  // The post editor saves its renders at 2x (desktop wecra/save.ts).
+  if (scale !== 1) image.resize(r.width * scale, r.height * scale, { kernel: "nearest" });
+  return new Uint8Array(await image.png().toBuffer());
+}
+
+/** The PNG chunks after the signature: [type, start, end] (end past the CRC). */
+function pngChunks(png: Uint8Array): [string, number, number][] {
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  const out: [string, number, number][] = [];
+  for (let at = 8; at < png.length; ) {
+    const len = view.getUint32(at);
+    out.push([String.fromCharCode(...png.subarray(at + 4, at + 8)), at, at + 12 + len]);
+    at += 12 + len;
+  }
+  return out;
+}
+
+/**
+ * The PNG tagged Display P3 with its numbers unchanged — what the post editor writes for a P3
+ * document (save.ts: the document's numbers, tagged with its profile). sharp would convert the
+ * numbers when tagging, so the iCCP chunk of a P3 PNG it wrote is spliced in after the IHDR.
+ */
+async function taggedP3(png: Uint8Array): Promise<Uint8Array> {
+  const p3 = new Uint8Array(
+    await sharp({ create: { width: 1, height: 1, channels: 3, background: "#808080" } })
+      .withIccProfile("p3")
       .png()
       .toBuffer(),
   );
+  const iccp = pngChunks(p3).find(([t]) => t === "iCCP");
+  const ihdr = pngChunks(png).find(([t]) => t === "IHDR");
+  if (!iccp || !ihdr) throw new Error("no iCCP / IHDR");
+  const chunk = p3.subarray(iccp[1], iccp[2]);
+  const out = new Uint8Array(png.length + chunk.length);
+  out.set(png.subarray(0, ihdr[2]));
+  out.set(chunk, ihdr[2]);
+  out.set(png.subarray(ihdr[2]), ihdr[2] + chunk.length);
+  return out;
 }
 
 const LEGACY = `<!doctype html>
@@ -226,6 +260,51 @@ describe("checks on a canvas version (facts + render)", () => {
     for (const id of ["layout.overflow", "layout.safe-area", "layout.contrast", "brand.fonts"])
       expect(byCheck(rows, id)).toEqual([expect.objectContaining({ status: "pass" })]);
     expect(rows.filter((r) => r.status === "fail")).toEqual([]);
+  });
+
+  it("reads a 2x render (the post editor's) at the slide's size", async () => {
+    const clean = canvasFacts((nodes) => nodes.filter((n) => n.mark?.type !== "slot"));
+    const html = canvasSlideHtml({
+      facts: clean,
+      src: "/media/asset_c1.png",
+      sha256: "c".repeat(64),
+    });
+    const { state, run } = await setup(html, await pngOf(clean, 2));
+    await run();
+    const rows = state.checkRuns[0]?.results ?? [];
+    // No "not rendered at the target size": the facts' boxes are read on the scaled-down pixels.
+    expect(rows.filter((r) => r.evidence?.rule === "artboard-size")).toEqual([]);
+    expect(byCheck(rows, "layout.contrast")).toEqual([expect.objectContaining({ status: "pass" })]);
+    // And the pale headline is still found on a 2x render.
+    const facts = troubled();
+    const troubledHtml = canvasSlideHtml({
+      facts,
+      src: "/media/asset_c1.png",
+      sha256: "c".repeat(64),
+    });
+    const again = await setup(troubledHtml, await pngOf(facts, 2));
+    await again.run();
+    const contrast = byCheck(again.state.checkRuns[0]?.results ?? [], "layout.contrast")[0];
+    expect(contrast).toMatchObject({ status: "fail", refs: [{ slide: 0, layer: "headline" }] });
+  });
+
+  it("reads a Display P3 render's numbers as written (the facts' colours are the document's)", async () => {
+    const facts = troubled();
+    const html = canvasSlideHtml({ facts, src: "/media/asset_c1.png", sha256: "c".repeat(64) });
+    const plain = await setup(html, await pngOf(facts, 2));
+    await plain.run();
+    const p3png = await taggedP3(await pngOf(facts, 2));
+    expect((await sharp(p3png).metadata()).icc?.length).toBeGreaterThan(0);
+    const p3 = await setup(html, p3png);
+    await p3.run();
+    const contrastOf = (s: typeof plain.state) =>
+      byCheck(s.checkRuns[0]?.results ?? [], "layout.contrast")[0];
+    // The same measurement as the untagged render: the P3 tag does not shift the pixels.
+    expect(contrastOf(p3.state)).toMatchObject({
+      status: "fail",
+      refs: [{ slide: 0, layer: "headline" }],
+    });
+    expect(contrastOf(p3.state)?.evidence).toEqual(contrastOf(plain.state)?.evidence);
   });
 
   it("without the render: contrast is skipped with the reason and the picture is reported; the rest still checks", async () => {

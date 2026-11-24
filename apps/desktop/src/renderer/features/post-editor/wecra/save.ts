@@ -3,7 +3,9 @@
 // Wecra's design operations while no window has the post open, canvas-runner/run.ts):
 //
 //   the slides are the page's top-level frames in reading order (Wecra's `pageFrames`); each is
-//   exported by Wecra's engine (PNG, 1x, sRGB) and read as canvas facts (facts.ts) at once; the
+//   exported by Wecra's engine (PNG at 2x — what a retina Mac or an iPhone shows of the canvas —
+//   in the document's colour profile, tagged with it: a Display P3 document stays P3) and read as
+//   canvas facts (facts.ts) at once; the
 //   document's pictures become the brand's assets (each once: assets.ts) and the document is
 //   bundled with references to them (bundle.ts); the renders and the bundle are uploaded and a
 //   version is created whose slides are those renders (`canvasSlideHtml`) with the bundle as its
@@ -12,9 +14,11 @@ import type { ApiClient, ContentVersion, ContentVersionOrigin, Job } from "@stud
 import { WECRA_DOCUMENT_MIME } from "@studio/contract";
 import type { CanvasFacts } from "@studio/design-kit/canvas";
 import type { EditorController } from "@/editor/controller";
-import { convertPixels } from "@/editor/exportCore";
+import { convertPixels, exportProfile } from "@/editor/exportCore";
 import { encodePixels, pageFrames, renderExport } from "@/editor/exporting";
+import { pngWithDpi } from "@/editor/model/exports";
 import type { ExportOutput } from "@/engine/codec";
+import type { ColorProfile } from "@/engine/Engine";
 import { shareImages } from "./assets.ts";
 import {
   BUNDLE_FORMAT,
@@ -26,22 +30,38 @@ import {
 import { slideFacts } from "./facts.ts";
 import { canvasSlideHtml, canvasSlideLayout, sha256Hex } from "./slide-html.ts";
 
-/** A slide's render: the frame at 1x, in sRGB. */
+/**
+ * How many pixels a slide's render has per point of its frame: 2 (a 1080 × 1350 post is a
+ * 2160 × 2700 PNG), what the canvas shows on a retina screen. The worker publishes it at the
+ * slide's own size (publish/handler.ts) and checks it there (checks/pipeline.ts `canvasRaster`).
+ */
+export const SLIDE_SCALE = 2;
+
+/** A slide's render: the frame at SLIDE_SCALE, in the document's profile ("Same as file"). */
 export const SLIDE_EXPORT = {
   imageType: "PNG",
-  constraint: { type: "CONTENT_SCALE", value: 1 },
+  constraint: { type: "CONTENT_SCALE", value: SLIDE_SCALE },
   useAbsoluteBounds: true,
-  colorProfile: "SRGB",
+  colorProfile: "DOCUMENT",
 } as const;
 
 export interface SavedSlide extends BundleSlide {
   png: Uint8Array;
+  /** The PNG's own size (the frame's × SLIDE_SCALE). */
+  pixelWidth: number;
+  pixelHeight: number;
 }
 
 export interface CapturedFrame {
   slide: BundleSlide;
   out: ExportOutput;
+  /** The profile the engine drew the pixels in (the document's), read with them. */
+  profile: ColorProfile;
 }
+
+/** The profile a slide's PNG is written and tagged in (SLIDE_EXPORT's: the document's own). */
+export const slideProfile = (document: ColorProfile): ColorProfile =>
+  exportProfile(SLIDE_EXPORT as never, document);
 
 /** Everything a version is made of, read from the editor at once. */
 export interface CanvasCapture {
@@ -81,6 +101,7 @@ export function exportFrames(
   closing = false,
 ): CapturedFrame[] {
   if (ed.engine.destroyed) throw new Error("Tuval hazır değil.");
+  const profile = ed.engine.colorProfile;
   return slides.map((slide) => ({
     slide,
     out: ed.engine.exportNodes(
@@ -88,6 +109,7 @@ export function exportFrames(
       SLIDE_EXPORT,
       closing ? { allowPending: true } : undefined,
     ),
+    profile,
   }));
 }
 
@@ -100,16 +122,25 @@ export async function encodeFrames(
   captured: readonly CapturedFrame[],
 ): Promise<SavedSlide[]> {
   const out: SavedSlide[] = [];
-  for (const { slide, out: o } of captured) {
+  for (const { slide, out: o, profile: from } of captured) {
     let png: Uint8Array;
+    let pixelWidth = Math.round(slide.width * SLIDE_SCALE);
+    let pixelHeight = Math.round(slide.height * SLIDE_SCALE);
     if (o.status === "ok" && "pixels" in o) {
-      const from = ed?.engine.destroyed === false ? ed.engine.colorProfile : "SRGB";
-      png = await encodePixels(
-        { ...o.pixels, pixels: convertPixels(o.pixels.pixels, from, "SRGB") },
-        "image/png",
-        undefined,
-        "SRGB",
+      // As Wecra's own PNG export (exportCore renderEngineExport): the pixels in the profile they
+      // are written in (the document's: no conversion), tagged with it, at 72 × scale DPI.
+      const profile = slideProfile(from);
+      png = pngWithDpi(
+        await encodePixels(
+          { ...o.pixels, pixels: convertPixels(o.pixels.pixels, from, profile) },
+          "image/png",
+          undefined,
+          profile,
+        ),
+        72 * SLIDE_SCALE,
       );
+      pixelWidth = o.pixels.width;
+      pixelHeight = o.pixels.height;
     } else if (ed && !ed.engine.destroyed) {
       const r = await renderExport(ed, [slide.guid], SLIDE_EXPORT);
       if ("error" in r) throw new Error(`${slide.name} dışa aktarılamadı: ${r.error}`);
@@ -117,7 +148,7 @@ export async function encodeFrames(
     } else {
       throw new Error(`${slide.name} dışa aktarılamadı.`);
     }
-    out.push({ ...slide, png });
+    out.push({ ...slide, png, pixelWidth, pixelHeight });
   }
   return out;
 }
@@ -177,8 +208,9 @@ export async function createCanvasVersion(o: {
         brandId: content.brandId,
         kind: "image",
         source: "generated",
-        width: s.width,
-        height: s.height,
+        // The PNG's own pixels (2x); the slide keeps the frame's size.
+        width: s.pixelWidth,
+        height: s.pixelHeight,
         file: new Blob([s.png as BlobPart], { type: "image/png" }),
         filename: `kare-${i + 1}.png`,
       });
