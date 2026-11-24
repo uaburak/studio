@@ -1,0 +1,251 @@
+/**
+ * One design job's use of the design intelligence, the same for every engine: the reference
+ * images, the shared design directions and the chosen one, and the independent judge — plus the
+ * trace that goes into the job result. The engines build a `CraftCaller` on their own model
+ * route and call `prepareCraft` before their first design call.
+ *
+ * Switches (all on by default): the test seam `ContentGenerateDeps.designCraft`, and the worker
+ * environment `STUDIO_DESIGN_DIRECTIONS=0`, `STUDIO_DESIGN_JUDGE=0`, `STUDIO_DESIGN_REFERENCES=0`.
+ */
+import type { StudioApi } from "../../api.ts";
+import type { ClaudeContentBlock, ClaudeUsage } from "../../claude/runner.ts";
+import { addUsage } from "../../claude/runner.ts";
+import type { BrandContext } from "../brand.ts";
+import { brandCard } from "./brand-card.ts";
+import {
+  type DesignDirection,
+  type DirectionSet,
+  directionCount,
+  directionSummary,
+  directionsKey,
+  pickDirection,
+  planDirections,
+  sharedDirections,
+} from "./directions.ts";
+import { type Judgement, judgeDesign, judgementSummary } from "./judge.ts";
+import {
+  curatedReferenceDirs,
+  loadBrandReferences,
+  loadCuratedReferences,
+  type ReferenceImage,
+  referenceBlocks,
+} from "./references.ts";
+import { type BrandCard, type CraftBrief, type CraftCaller, lowerEffort } from "./types.ts";
+
+export interface CraftSwitches {
+  directions: boolean;
+  judge: boolean;
+  references: boolean;
+}
+
+/** The switches: the test seam first, else the worker environment, else on. */
+export function craftSwitches(
+  seam: Partial<CraftSwitches> | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+): CraftSwitches {
+  const on = (name: string) => env?.[name]?.trim() !== "0";
+  return {
+    directions: seam?.directions ?? on("STUDIO_DESIGN_DIRECTIONS"),
+    judge: seam?.judge ?? on("STUDIO_DESIGN_JUDGE"),
+    references: seam?.references ?? on("STUDIO_DESIGN_REFERENCES"),
+  };
+}
+
+/** " · Varyant 2/3" that older chat tools appended to a variant's design title. */
+export function cleanVariantTitle(title: string): string {
+  return title.replace(/\s*·\s*Varyant\s+\d+\s*\/\s*\d+\s*$/u, "").trim() || title;
+}
+
+/** Max edge of reference images (compositions, not detail shots). */
+const REFERENCE_MAX_EDGE = 1024;
+/** Max edge of the brand posts shown to the cheap directions call. */
+const DIRECTIONS_REFERENCE_MAX_EDGE = 640;
+
+export interface PrepareCraftInput {
+  switches: CraftSwitches;
+  caller: CraftCaller;
+  /** The design calls' effort; the directions and the judge run at most at `medium`. */
+  designEffort: string | undefined;
+  api: StudioApi;
+  stateDir: string;
+  env?: NodeJS.ProcessEnv | undefined;
+  imageMaxEdge: number;
+  imageMaxBytes: number;
+  jobId: string;
+  brandId: string;
+  contentId: string;
+  /** Label prefix of the model calls (`content-1234abcd`). */
+  label: string;
+  brief: CraftBrief;
+  brand: BrandContext;
+  /** No directions for a revision (it keeps its design). */
+  revision: boolean;
+  variants?: number | undefined;
+  variantIndex?: number | undefined;
+  /** `variantGroup` of the job's raw payload (the chat tool sets it). */
+  variantGroup?: unknown;
+  /** Extra parts of the variant group key when there is no `variantGroup`. */
+  groupParts: readonly (string | null | undefined)[];
+  signal: AbortSignal;
+  log: (line: string) => void;
+}
+
+export interface CraftSession {
+  card: BrandCard;
+  brief: CraftBrief;
+  directions: DirectionSet | null;
+  direction: DesignDirection | null;
+  reusedDirections: boolean;
+  references: ReferenceImage[];
+  /** Label + image blocks for the generate call. */
+  referenceBlocks: ClaudeContentBlock[];
+  referenceNames: string[];
+  /** Whether the judge runs (the loop passes a no-op otherwise). */
+  judgeEnabled: boolean;
+  judge(
+    step: string,
+    slides: { id: string; image: Uint8Array }[],
+    notes?: string[],
+  ): Promise<Judgement | null>;
+  /** Model calls made here (directions + judge). */
+  calls(): number;
+  usage(): ClaudeUsage | undefined;
+  /** The trace for the job result. */
+  trace(final: { judgement: Judgement | null; judged: (Judgement | null)[] }): Record<string, unknown>;
+}
+
+export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSession> {
+  const card = brandCard(input.brand);
+  let calls = 0;
+  let usage: ClaudeUsage | undefined;
+  const caller: CraftCaller = async (req) => {
+    calls++;
+    const res = await input.caller(req);
+    if (res.usage) usage = addUsage(usage, res.usage);
+    return res;
+  };
+  const cheapEffort = lowerEffort(input.designEffort, "medium");
+
+  // The brand's own posts: shown to the directions call (small) and to the design call.
+  const brandRefs = input.switches.references
+    ? await loadBrandReferences({
+        api: input.api,
+        brandId: input.brandId,
+        exclude: [input.contentId],
+        maxBytes: input.imageMaxBytes,
+        signal: input.signal,
+        log: input.log,
+      })
+    : [];
+
+  let directions: DirectionSet | null = null;
+  let reusedDirections = false;
+  if (input.switches.directions && !input.revision) {
+    const key = directionsKey({
+      jobId: input.jobId,
+      variants: input.variants,
+      variantGroup: input.variantGroup,
+      parts: [input.brandId, ...input.groupParts],
+    });
+    const shared = await sharedDirections(input.stateDir, key, async () => {
+      const small = await referenceBlocks(brandRefs, DIRECTIONS_REFERENCE_MAX_EDGE);
+      return planDirections({
+        caller,
+        label: `${input.label}-directions`,
+        brief: input.brief,
+        brand: card,
+        count: directionCount(input.variants),
+        references: small.blocks,
+        referenceNames: small.names,
+        effort: cheapEffort,
+        signal: input.signal,
+        log: input.log,
+      });
+    });
+    directions = shared.set;
+    reusedDirections = shared.reused;
+  }
+  const direction = pickDirection(directions, input.variantIndex);
+  if (direction)
+    input.log(
+      `design direction ${direction.id} "${direction.name}" (${direction.archetype})${reusedDirections ? ", shared set" : ""}`,
+    );
+
+  const curated =
+    input.switches.references && direction
+      ? await loadCuratedReferences(
+          curatedReferenceDirs({ stateDir: input.stateDir, env: input.env }),
+          direction.archetype,
+        )
+      : [];
+  const references = [...brandRefs, ...curated];
+  const refBlocks = await referenceBlocks(references, REFERENCE_MAX_EDGE);
+
+  return {
+    card,
+    brief: input.brief,
+    directions,
+    direction,
+    reusedDirections,
+    references,
+    referenceBlocks: refBlocks.blocks,
+    referenceNames: refBlocks.names,
+    judgeEnabled: input.switches.judge,
+    async judge(step, slides, notes) {
+      if (!input.switches.judge) return null;
+      return judgeDesign({
+        caller,
+        label: `${input.label}-judge-${step}`,
+        brief: input.brief,
+        brand: card,
+        direction,
+        slides,
+        maxEdge: input.imageMaxEdge,
+        ...(notes?.length ? { notes } : {}),
+        effort: cheapEffort,
+        signal: input.signal,
+        log: input.log,
+      });
+    },
+    calls: () => calls,
+    usage: () => usage,
+    trace(final) {
+      return {
+        ...(directions
+          ? {
+              directions: {
+                subject: directions.subject,
+                options: directions.directions.map((d) => ({ ...directionSummary(d), idea: d.idea })),
+                review: directions.review,
+                shared: reusedDirections,
+              },
+            }
+          : {}),
+        ...(direction ? { direction: { ...directionSummary(direction), wireframe: direction.wireframe } } : {}),
+        references: references.map((r) => ({ kind: r.kind, source: r.source })),
+        judge: judgementSummary(final.judgement),
+        judged: final.judged.map((j) => judgementSummary(j)),
+        craftCalls: calls,
+      };
+    },
+  };
+}
+
+/** A short Turkish line for the version note ("Yön: … · Yargıç: 0 P0, 2 P1"). */
+export function craftNote(
+  direction: DesignDirection | null,
+  judgement: Judgement | null,
+): string {
+  const parts: string[] = [];
+  if (direction) parts.push(`Tasarım yönü: ${direction.name} (${direction.archetype}).`);
+  if (judgement) {
+    const p0 = judgement.notes.filter((n) => n.priority === "P0").length;
+    const p1 = judgement.notes.filter((n) => n.priority === "P1").length;
+    parts.push(
+      p0 === 0 && p1 === 0
+        ? "Bağımsız değerlendirme temiz."
+        : `Bağımsız değerlendirme: ${p0} kritik, ${p1} önemli not.`,
+    );
+  }
+  return parts.join(" ");
+}
