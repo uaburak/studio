@@ -101,7 +101,7 @@ export function slideDocument(html: string, kit: Pick<RenderKit, "css" | "files"
   const editor = doc.createElement("style");
   editor.setAttribute(EDITOR_ATTR, "chrome");
   editor.textContent =
-    "html,body{cursor:default}*{-webkit-user-select:none;user-select:none}[contenteditable]{-webkit-user-select:text;user-select:text;cursor:text;outline:none;caret-color:currentColor}";
+    "html{overflow:hidden}html,body{cursor:default}*{-webkit-user-select:none;user-select:none}[contenteditable],[contenteditable] *{-webkit-user-select:text;user-select:text;cursor:text}[contenteditable]{outline:none;caret-color:currentColor}";
   doc.head.append(editor);
   mapUrls(doc, kit);
   return `<!doctype html>\n${doc.documentElement.outerHTML}`;

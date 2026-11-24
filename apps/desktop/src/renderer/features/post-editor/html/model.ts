@@ -626,31 +626,36 @@ export class HtmlDocument implements EditableDocument {
   }
 
   /**
-   * The version was saved (or replaced from the server): `slides[i]` is the stored HTML of slide
-   * i (null: what is on the canvas was stored as it is). The baseline moves there; a slide the
-   * server stored differently (the sanitiser) is reloaded.
+   * The version was saved: `stored[i]` is what the server stored for slide i (null: the slide
+   * wasn't sent), `sent[i]` what was sent. A sent slide's baseline moves to what was stored; when
+   * the canvas still shows what was sent and the server stored it differently (the sanitiser), the
+   * slide is reloaded from what was stored. Edits made while the save ran stay unsaved on top.
    */
-  rebase(stored?: readonly (string | null)[]): number[] {
+  rebase(stored: readonly (string | null)[], sent: readonly (string | null)[] = stored): number[] {
     const reloaded: number[] = [];
     this.slides.forEach((s, i) => {
-      const html = stored?.[i] ?? null;
-      if (html !== null && html !== s.current) {
-        s.doc = parseHtml(html);
-        s.original = html;
-        s.current = serializeHtml(s.doc);
+      const html = stored[i] ?? null;
+      if (html === null) return;
+      s.original = html;
+      const storedDoc = parseHtml(html);
+      const storedHtml = serializeHtml(storedDoc);
+      if (s.current === (sent[i] ?? null) && storedHtml !== s.current) {
+        s.doc = storedDoc;
+        s.current = storedHtml;
         reloaded.push(i);
-      } else if (html !== null) {
-        s.original = html;
-      } else if (s.current !== s.baseline) {
-        s.original = s.current;
       }
-      s.baseline = s.current;
+      s.baseline = storedHtml;
     });
     if (reloaded.length) {
       this.rebuild(reloaded);
       this.notifyChanged(reloaded);
-    }
+    } else this.emit();
     return reloaded;
+  }
+
+  /** Whatever the canvas holds that isn't in the document yet (the text being typed) goes in. */
+  commitPending(): void {
+    this.beforeEdit?.();
   }
 
   /** A draft's slides put on the canvas (one undo step back to the version). */
