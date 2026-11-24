@@ -1,9 +1,12 @@
 /**
  * Design pipeline of one content item (the F0-2 spike's loop on design-kit v1):
  *
- *   brief -> Claude (slides HTML, caption) -> sanitize -> render + lint (+ carousel, caption numbers)
- *         -> Claude critique-and-revise with the renders and the lint report -> render + lint
- *         -> [fix pass while errors remain] -> upload JPEGs -> content version (origin "generated").
+ *   brief (+ design direction, references) -> Claude (slides HTML, caption) -> sanitize
+ *         -> render + lint (+ carousel, caption numbers) -> independent judge (generate/craft)
+ *         -> Claude critique-and-revise with the renders, the lint report and the judge's notes
+ *         -> render + lint + judge -> [fix passes while lint errors or P0 notes remain]
+ *         -> the best version (lint gate first, then the judge) -> upload JPEGs
+ *         -> content version (origin "generated").
  */
 import type { Content, ContentVersion } from "@studio/contract";
 import {
@@ -44,6 +47,7 @@ import {
   type MediaImage,
 } from "./prompt.ts";
 import { DesignOutput, designJsonSchema } from "./schema.ts";
+import { renameAiSlot } from "./slot-images.ts";
 
 /** What the pipeline needs from the renderer (the design-kit Renderer satisfies it). */
 export interface SlideRenderer {
@@ -140,6 +144,8 @@ export interface PipelineInput {
   previewFills?: Record<string, string>;
   /** Photo-first: the picture shown to the generate call (with its label). */
   previewImages?: ClaudeContentBlock[];
+  /** Photo-first: the id the design's one empty AI slot must have (renamed when it differs). */
+  aiSlotId?: string;
 }
 
 export interface DesignRevision {
@@ -384,7 +390,14 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
   ): Promise<CheckedVersion> => {
     const allowed = allowedNumbers(output.slides.length);
     const slides: CheckedSlide[] = [];
-    for (const s of output.slides) {
+    const renamed = input.aiSlotId
+      ? renameAiSlot(
+          output.slides.map((x) => x.html),
+          input.aiSlotId,
+        )
+      : null;
+    for (const [index, raw] of output.slides.entries()) {
+      const s = renamed ? { ...raw, html: renamed[index] ?? raw.html } : raw;
       signal.throwIfAborted();
       const slide: CheckedSlide = {
         id: s.id,
