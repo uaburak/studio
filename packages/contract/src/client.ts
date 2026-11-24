@@ -140,6 +140,8 @@ import {
   type ContentCreate,
   type ContentDeleteQuery,
   type ContentDuplicate,
+  type ContentHtmlEdit,
+  ContentHtmlEditResult,
   ContentList,
   type ContentListQuery,
   type ContentTransition,
@@ -974,6 +976,21 @@ export function createApiClient(options: ApiClientOptions = {}) {
             json: input,
             init,
           }),
+        /**
+         * The HTML editor's save: the changed slides' HTML on top of `version`, sanitised, as a new
+         * `manual_edit` version whose changed slides the worker renders and checks.
+         */
+        editHtml: (
+          contentId: string,
+          version: number,
+          input: ContentHtmlEdit,
+          init?: RequestInit,
+        ) =>
+          call(
+            ContentHtmlEditResult,
+            `/api/contents/${enc(contentId)}/versions/${version}/html-edit`,
+            { method: "POST", json: input, init },
+          ),
       },
       checks: {
         /** Check runs of the content (newest first); `version` narrows to one version. */

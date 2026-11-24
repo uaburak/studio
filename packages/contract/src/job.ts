@@ -253,6 +253,13 @@ export const ContentRenderPayload = z
     /** Note stored on the new version (edits only). */
     note: z.string().max(2_000).optional(),
     /**
+     * `version` is an edit of this version, already stored (the post editor's HTML engine:
+     * `POST /contents/{id}/versions/{v}/html-edit`). The slides it changed are rendered and the
+     * version is checked like an edit made here; unchanged slides keep their renders and carry
+     * their check results over.
+     */
+    editedFrom: z.number().int().min(1).optional(),
+    /**
      * Reels: edits to the version's `ReelSpec` (texts, timings, duration). The video is
      * re-rendered without AI and stored as a new `manual_edit` version.
      */
