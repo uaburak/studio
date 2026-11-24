@@ -76,6 +76,11 @@ interface WorkspaceState {
   editTab: EditTab;
   /** The post the workspace shows (set while it is mounted). */
   active: string | null;
+  /**
+   * HTML versions the user converted to Wecra layers for this app session ("Wecra'da düzenle
+   * (dönüştür)"; version id → true). Once saved, the converted version is a Wecra document anyway.
+   */
+  converted: Record<string, true>;
 
   setMode(postId: string, mode: WorkspaceMode): void;
   setChat(postId: string, conversationId: string): void;
@@ -83,6 +88,8 @@ interface WorkspaceState {
   setLayersOpen(open: boolean): void;
   setEditTab(tab: EditTab): void;
   setActive(postId: string | null): void;
+  /** Opens an HTML version on Wecra ("Wecra'da düzenle (dönüştür)"). */
+  markConverted(versionId: string): void;
   /** Re-reads what this Mac remembers (tests, another window). */
   reload(): void;
 }
@@ -93,6 +100,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   layersOpen: readLayersOpen(),
   editTab: "design",
   active: null,
+  converted: {},
 
   setMode(postId, mode) {
     if (get().modes[postId] === mode) return;
@@ -123,6 +131,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
   setActive(active) {
     if (get().active !== active) set({ active });
+  },
+  markConverted(versionId) {
+    if (get().converted[versionId]) return;
+    set({ converted: { ...get().converted, [versionId]: true } });
   },
   reload() {
     set({

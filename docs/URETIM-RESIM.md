@@ -353,3 +353,20 @@ Reels ve hikâye sonra ayrı ele alınacak.
   hata/uyarı verilir. Seslendirme ve müzik sidechain ducking ile karıştırılır ve iki geçişli ffmpeg
   `loudnorm` ile −14 LUFS / TP ≤ −1 dBTP hedefine çekilir; öncesi/sonrası ölçümler günlüğe yazılır.
   Hareketli grafik Reels'lerinde sahne kesmeleri müzik vuruşlarına (`snapDurationsToBeats`) hizalanır.
+
+## Ortak düzenleyici kabuğu ve HTML adaptörü (A4)
+
+- **Motor adaptörü arayüzü (`apps/desktop/src/renderer/features/post-editor/adapter/`)**:
+  `EngineSession`, `EngineAdapter` ve `EditableDocument` arayüzleri; ortak katman paneli
+  (`layers-panel.tsx`), ortak Tasarım paneli (`design-panel.tsx`), araç çubuğu ve yakınlaştırma
+  menüsü (`toolbar.tsx`), ortak klavye yardımcısı (`keys.ts`).
+- **Motora göre adaptör seçimi (`adapter/engine.ts`, `workspace.tsx`)**:
+  `editorEngineOf` ve `adapterFor` sürümü üreten motora göre açar. HTML sürümleri artık Wecra'ya
+  çevrilmeden doğrudan canlı HTML tuvalinde (`html/canvas.tsx`, `html/session.ts`, `html/adapter.tsx`)
+  düzenlenir; Tasarım paneli başlığındaki "Wecra'da düzenle (dönüştür)" düğmesi isteğe bağlı olarak
+  sürümü Wecra adaptörüne (`wecra/adapter.tsx`) geçirir.
+- **Kaydetme ve kilitler**:
+  HTML düzenlemeleri Mac'te taslak olarak tutulur; kaydetme `contents.versions.editHtml` uç noktasına
+  gider ve worker'da `editedFrom` ile yalnızca değişen slaytlar yeniden render edilip kontrol edilir.
+  Yayınlı / zamanlanmış / onaylı / eski sürüm / SVG / Kod düzenleme kilitleri (`edit-lock.ts`)
+  kabukta tüm motorlar için ortaktır.

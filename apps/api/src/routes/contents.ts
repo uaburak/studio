@@ -6,6 +6,8 @@ import {
   ContentCreate,
   ContentDeleteQuery,
   ContentDuplicate,
+  ContentHtmlEdit,
+  ContentHtmlEditResult,
   ContentList,
   ContentListQuery,
   type ContentStatus,
@@ -20,9 +22,11 @@ import {
   ContentVersionRestore,
   ContentVersionUpdate,
   canTransitionContent,
+  chatOnlyEngineOf,
   computeContentHash,
   type EditorDocument,
   EntityId,
+  isCodeSlideHtml,
   isManualContentTransition,
   SLIDE_LIMITS,
   type SlideLayout,
@@ -31,6 +35,7 @@ import {
   VERSIONABLE_STATUSES,
   WECRA_DOCUMENT_MIME,
 } from "@studio/contract";
+import { sanitizeSlideHtml } from "@studio/design-kit/sanitize";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, max, or, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { createDb, type Db } from "../db/client.ts";
@@ -59,8 +64,12 @@ import { requestSyncStatement } from "../lib/publishing.ts";
 import { purgeContent } from "../lib/purge.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { requireBrand } from "./brands.ts";
+import { createJob } from "./jobs.ts";
 
 const tags = ["Contents"];
+
+/** Where an HTML edit's pictures and stylesheet may come from (the worker's edit path's rule). */
+const HTML_EDIT_ASSET_PREFIXES = ["/brand/", "/media/", "/api/assets/"] as const;
 
 const VersionParams = z.object({ id: EntityId, version: ContentVersionNumber });
 
@@ -946,6 +955,121 @@ export const contentRoutes = createRouter()
       });
       if (!created) throw new Error("version vanished after insert");
       return c.json(await versionWithSlides(db, created), 201);
+    },
+  )
+  .openapi(
+    createRoute({
+      method: "post",
+      path: "/api/contents/{id}/versions/{version}/html-edit",
+      tags,
+      summary: "Save the HTML editor's edit of a version as a new version",
+      description:
+        "The post editor's HTML engine sends the slides it changed (each slide's whole HTML). " +
+        "They are sanitised with the worker's edit rules (assets only from /brand/, /media/, " +
+        "/api/assets/; nothing that runs); every other slide keeps its HTML, render and layer layout. " +
+        "A `manual_edit` version is added (it clears the approval and cancels pending schedules, " +
+        "like any new version) and a `content.render` job (`editedFrom`) renders the changed " +
+        "slides and checks the version. Nothing changed once sanitised: no version (`unchanged`). " +
+        "Refused (409) while publishing or published, and for versions another engine owns " +
+        "(a Wecra canvas document, the code engine's program).",
+      request: { params: VersionParams, body: jsonBody(ContentHtmlEdit) },
+      responses: {
+        200: json(ContentHtmlEditResult, "Nothing changed."),
+        201: json(ContentHtmlEditResult, "Created."),
+        400: errors[400],
+        404: errors[404],
+        409: errors[409],
+      },
+    }),
+    async (c) => {
+      const { id, version } = c.req.valid("param");
+      const input = c.req.valid("json");
+      const db = createDb(c.env.DB);
+      const { row } = await loadContent(db, id);
+      assertNotTrashed(row);
+      if (!statusIn(row.status, VERSIONABLE_STATUSES)) {
+        throw invalidTransition(`content is ${row.status}; no new versions can be added`);
+      }
+      const base = await versionWithSlides(db, await requireVersion(db, id, version));
+      if (base.editorDocument) {
+        throw conflict(
+          `v${base.version} is a ${base.editorDocument.kind} canvas document; edit it on its canvas`,
+        );
+      }
+      if (chatOnlyEngineOf(base.slides) === "code") {
+        throw conflict(`v${base.version} is the code engine's program; revise it from the chat`);
+      }
+      const slides = base.slides.map((s) => ({ html: s.html, width: s.width, height: s.height }));
+      const sanitized: { index: number; findings: number }[] = [];
+      for (const [i, edit] of input.slides.entries()) {
+        const target = slides[edit.index];
+        if (!target) {
+          throw badRequest(`v${base.version} has no slide ${edit.index}`, [
+            { path: `slides.${i}.index`, message: `expected 0-${slides.length - 1}` },
+          ]);
+        }
+        if (isCodeSlideHtml(edit.html)) {
+          throw badRequest("an edited slide cannot carry the code engine's mark", [
+            { path: `slides.${i}.html`, message: "data-studio-engine=code is not allowed here" },
+          ]);
+        }
+        let clean: ReturnType<typeof sanitizeSlideHtml>;
+        try {
+          clean = sanitizeSlideHtml(edit.html, { assetPrefixes: HTML_EDIT_ASSET_PREFIXES });
+        } catch (error) {
+          throw badRequest(`slide ${edit.index} could not be sanitised`, [
+            { path: `slides.${i}.html`, message: (error as Error).message.slice(0, 300) },
+          ]);
+        }
+        target.html = clean.html;
+        if (clean.findings.length) {
+          sanitized.push({ index: edit.index, findings: clean.findings.length });
+        }
+      }
+      const changed = slides.map((s, i) => s.html !== base.slides[i]?.html);
+      if (!changed.some(Boolean)) {
+        return c.json({ version: base, unchanged: true, jobId: null, sanitized }, 200);
+      }
+      assertTransition(row.status, "draft", "edited version");
+
+      const now = new Date();
+      const { versionId, stmts } = await insertVersionStatements(db, {
+        contentId: id,
+        origin: "manual_edit",
+        slides,
+        note: input.note ?? "HTML düzenleyicide düzenlendi.",
+        jobId: null,
+        // Unchanged slides keep their render and layout; the job renders the others.
+        renders: base.slides.map((s, i) => (changed[i] ? null : s.renderedAssetId)),
+        layouts: base.slides.map((s, i) => (changed[i] ? null : (s.layers ?? null))),
+        now,
+      });
+      if (row.status === "scheduled") stmts.push(...cancelPendingSchedules(db, id, now));
+      stmts.push(
+        db
+          .update(contents)
+          .set({ currentVersionId: versionId, status: "draft", ...clearedApproval, updatedAt: now })
+          .where(eq(contents.id, id)),
+      );
+      await db.batch(stmts as Batch);
+      const created = await db.query.contentVersions.findFirst({
+        where: eq(contentVersions.id, versionId),
+      });
+      if (!created) throw new Error("version vanished after insert");
+      const job = await createJob(c.env, {
+        type: "content.render",
+        contentId: id,
+        payload: { format: "jpeg", version: created.version, editedFrom: base.version },
+      });
+      return c.json(
+        {
+          version: await versionWithSlides(db, created),
+          unchanged: false,
+          jobId: job.id,
+          sanitized,
+        },
+        201,
+      );
     },
   )
   .openapi(
