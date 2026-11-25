@@ -58,6 +58,7 @@ async function connectWorker(
     workerId?: string;
     capabilities?: string[];
     concurrency?: number;
+    lightConcurrency?: number;
     activeJobIds?: string[];
   } = {},
 ) {
@@ -88,6 +89,7 @@ async function connectWorker(
     workerId: opts.workerId ?? "mac-test",
     capabilities: opts.capabilities ?? ["demo.echo"],
     ...(opts.concurrency ? { concurrency: opts.concurrency } : {}),
+    ...(opts.lightConcurrency !== undefined ? { lightConcurrency: opts.lightConcurrency } : {}),
     ...(opts.activeJobIds ? { activeJobIds: opts.activeJobIds } : {}),
   });
   const initial = await sync();
@@ -291,6 +293,151 @@ describe("dispatch", () => {
     expect((await runner.sync()).filter((m) => m.type === "worker.command")).toEqual([]);
     runner.ws.close(1000);
     worker.ws.close(1000);
+  });
+});
+
+describe("fast lane (heavy and light slots)", () => {
+  // brand.analyze is heavy, demo.echo light (contract JOB_TYPE_LANES).
+  const capabilities = ["demo.echo", "brand.analyze"];
+  let brandId = "";
+  beforeEach(async () => {
+    brandId = (await createBrand()).id;
+  });
+  const heavy = (body: Record<string, unknown> = {}) =>
+    createJob({ type: "brand.analyze", brandId, payload: {}, ...body });
+  const light = (body: Record<string, unknown> = {}) => createJob(body);
+  const ids = (messages: ProtocolMessage[]) =>
+    dispatches(messages)
+      .map((d) => d.job.id)
+      .sort();
+  const finish = (worker: Awaited<ReturnType<typeof connectWorker>>, job: Job) =>
+    worker.send({ type: "job.result", jobId: job.id, status: "succeeded", output: {} });
+
+  it("dispatches light jobs while every heavy slot is taken", async () => {
+    const h1 = await heavy();
+    const h2 = await heavy();
+    const h3 = await heavy();
+    const h4 = await heavy();
+    const l1 = await light();
+    const l2 = await light();
+    const worker = await connectWorker({ capabilities, concurrency: 3, lightConcurrency: 2 });
+    expect(ids(worker.initial)).toEqual([h1, h2, h3, l1, l2].map((j) => j.id).sort());
+    expect((await getJob(h4.id)).status).toBe("queued");
+
+    // All five slots busy: a new light job waits, then takes the light slot that frees up —
+    // never the queued heavy job.
+    const late = await light();
+    expect(ids(await worker.sync())).toEqual([]);
+    finish(worker, l1);
+    expect(ids(await worker.sync())).toEqual([late.id]);
+    // A heavy slot frees up: the queued heavy job gets it.
+    finish(worker, h1);
+    expect(ids(await worker.sync())).toEqual([h4.id]);
+    worker.ws.close(1000);
+  });
+
+  it("never gives a reserved light slot to a heavy job", async () => {
+    for (let i = 0; i < 5; i++) await heavy();
+    const worker = await connectWorker({ capabilities, concurrency: 3, lightConcurrency: 2 });
+    expect(dispatches(worker.initial)).toHaveLength(3);
+    expect((await presence()).queueLength).toBe(2);
+    // A light job still finds a free slot at once.
+    const quick = await light();
+    expect(ids(await worker.sync())).toEqual([quick.id]);
+    worker.ws.close(1000);
+  });
+
+  it("lets light jobs use idle heavy slots, priority then FIFO", async () => {
+    const first = [await light(), await light(), await light(), await light()];
+    const last = await light();
+    const urgent = await light({ priority: 5 });
+    const worker = await connectWorker({ capabilities, concurrency: 3, lightConcurrency: 2 });
+    expect(dispatches(worker.initial).map((d) => d.job.id)).toEqual([
+      urgent.id,
+      ...first.map((j) => j.id),
+    ]);
+    expect((await getJob(last.id)).status).toBe("queued");
+    worker.ws.close(1000);
+  });
+
+  it("keeps priority and FIFO within each lane", async () => {
+    const h1 = await heavy();
+    const h2 = await heavy();
+    const hUrgent = await heavy({ priority: 5 });
+    const l1 = await light();
+    const l2 = await light();
+    const lUrgent = await light({ priority: 5 });
+    const worker = await connectWorker({ capabilities, concurrency: 1, lightConcurrency: 1 });
+    expect(dispatches(worker.initial).map((d) => d.job.id)).toEqual([hUrgent.id, lUrgent.id]);
+
+    finish(worker, lUrgent);
+    expect(ids(await worker.sync())).toEqual([l1.id]); // the heavy slot is still busy
+    finish(worker, hUrgent);
+    expect(ids(await worker.sync())).toEqual([h1.id]); // older than l2
+    finish(worker, l1);
+    expect(ids(await worker.sync())).toEqual([l2.id]);
+    finish(worker, h1);
+    expect(ids(await worker.sync())).toEqual([h2.id]);
+    worker.ws.close(1000);
+  });
+
+  it("keeps one shared pool for a worker that announces no light slots", async () => {
+    const h1 = await heavy();
+    const h2 = await heavy();
+    const quick = await light();
+    const worker = await connectWorker({ capabilities, concurrency: 2 });
+    expect(ids(worker.initial)).toEqual([h1.id, h2.id].sort());
+    expect((await getJob(quick.id)).status).toBe("queued");
+    finish(worker, h1);
+    expect(ids(await worker.sync())).toEqual([quick.id]);
+    worker.ws.close(1000);
+
+    // lightConcurrency 0 means the same.
+    const h3 = await heavy();
+    const quick2 = await light();
+    const zero = await connectWorker({
+      workerId: "mac-zero",
+      capabilities,
+      concurrency: 1,
+      lightConcurrency: 0,
+    });
+    expect(ids(zero.initial)).toEqual([h3.id]);
+    expect((await getJob(quick2.id)).status).toBe("queued");
+    zero.ws.close(1000);
+  });
+
+  it("hands released jobs back to their lane and reconnects keep the lanes", async () => {
+    const h1 = await heavy();
+    await heavy();
+    const l = await light();
+    const worker = await connectWorker({ capabilities, concurrency: 1, lightConcurrency: 1 });
+    expect(ids(worker.initial)).toEqual([h1.id, l.id].sort());
+    for (const id of [h1.id, l.id]) worker.send({ type: "job.ack", jobId: id });
+    await worker.sync();
+
+    // A reconnect that still holds both: the lanes stay full, nothing more is sent.
+    worker.ws.close(1000);
+    const again = await connectWorker({
+      capabilities,
+      concurrency: 1,
+      lightConcurrency: 1,
+      activeJobIds: [h1.id, l.id],
+    });
+    expect(dispatches(again.initial)).toEqual([]);
+
+    // Shutdown hand-back: the heavy job returns to the queue without using up an attempt.
+    again.send({ type: "worker.drain" });
+    again.send({ type: "job.release", jobId: h1.id, reason: "shutdown" });
+    expect(dispatches(await again.sync())).toEqual([]);
+    const back = await getJob(h1.id);
+    expect(back.status).toBe("queued");
+    expect(back.attempts).toBe(0);
+    again.ws.close(1000);
+
+    // The next start gets it first (FIFO in the heavy lane), the light slot is still held.
+    const fresh = await connectWorker({ capabilities, concurrency: 1, lightConcurrency: 1 });
+    expect(ids(fresh.initial)).toEqual([h1.id]);
+    fresh.ws.close(1000);
   });
 });
 

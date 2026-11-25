@@ -21,8 +21,11 @@ import {
   isCanvasRunner,
   isTerminalJobStatus,
   type Job,
+  type JobLane,
   type JobResultMessage,
   type JobStreamMessage,
+  jobLane,
+  laneHasRoom,
   PROTOCOL_VERSION,
   type ToolStatus,
   type ToolsControl,
@@ -57,6 +60,8 @@ type WorkerAttachment = {
   workerVersion?: string;
   capabilities?: string[];
   concurrency?: number;
+  /** Reserved light slots (`hello.lightConcurrency`); unset: one shared pool (lanes off). */
+  lightConcurrency?: number;
   draining?: boolean;
   persistedAt?: number;
 };
@@ -640,6 +645,7 @@ export class Hub extends DurableObject<Env> {
       workerId: hello.workerId,
       capabilities: hello.capabilities,
       concurrency: hello.concurrency ?? 1,
+      lightConcurrency: hello.lightConcurrency || undefined,
       draining: false,
       persistedAt: Date.now(),
       ...(hello.workerVersion ? { workerVersion: hello.workerVersion } : {}),
@@ -739,14 +745,42 @@ export class Hub extends DurableObject<Env> {
 
   // --- queue mechanics --------------------------------------------------------------
 
-  /** Fill every connected worker up to its concurrency, highest priority first, then FIFO. */
+  /**
+   * Fill every connected worker up to its slots, highest priority first, then FIFO. A worker
+   * that announced `lightConcurrency` gets lanes (contract job.ts `JOB_TYPE_LANES`): heavy jobs
+   * fill at most `concurrency` slots, light jobs any free slot of `concurrency + lightConcurrency`,
+   * so a generation batch can never starve checks, syncs, publishing or chat turns. Without it,
+   * one shared pool of `concurrency` slots, as before.
+   */
   private async dispatchQueued(): Promise<void> {
     for (const { ws, att } of this.workerSockets()) {
       if (att.draining) continue;
-      const running = (await this.store.runningFor(att.workerId)).length;
-      const free = (att.concurrency ?? 1) - running;
-      if (free <= 0) continue;
-      for (const row of await this.store.nextQueued(att.capabilities ?? [], free)) {
+      const capabilities = att.capabilities ?? [];
+      const slots = { concurrency: att.concurrency ?? 1, light: att.lightConcurrency };
+      const runningRows = await this.store.runningFor(att.workerId);
+      const running = {
+        heavy: runningRows.filter((r) => jobLane(r.type) === "heavy").length,
+        total: runningRows.length,
+      };
+      let candidates: JobRow[];
+      if (!slots.light) {
+        candidates = await this.store.nextQueued(capabilities, slots.concurrency - running.total);
+      } else {
+        const free = slots.concurrency + slots.light - running.total;
+        const heavyFree = Math.min(free, slots.concurrency - running.heavy);
+        const [light, heavy] = await Promise.all([
+          this.store.nextQueued(laneTypes(capabilities, "light"), free),
+          this.store.nextQueued(laneTypes(capabilities, "heavy"), heavyFree),
+        ]);
+        // One queue again, ordered as nextQueued orders it: priority desc, then FIFO (ids are
+        // time-ordered). Each lane's list is already its own prefix of that order.
+        candidates = [...light, ...heavy].sort(
+          (a, b) => b.priority - a.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+        );
+      }
+      for (const row of candidates) {
+        const lane = jobLane(row.type);
+        if (!laneHasRoom(slots, running, lane)) continue;
         const now = Date.now();
         const deadline = now + HUB_TIMING.ackTimeoutMs;
         const claimed = await this.store.claim(row.id, att.workerId, now, deadline);
@@ -759,6 +793,8 @@ export class Hub extends DurableObject<Env> {
           if (back) await this.publish(back);
           return;
         }
+        running.total++;
+        if (lane === "heavy") running.heavy++;
         await this.ensureAlarmBy(deadline);
         await this.publish(claimed);
       }
@@ -1110,6 +1146,11 @@ export class Hub extends DurableObject<Env> {
 function deviceTags(url: URL): string[] {
   const device = url.searchParams.get("device");
   return device ? [`device:${device}`] : [];
+}
+
+/** The worker's capabilities in one lane (unknown types are heavy, as `jobLane` says). */
+function laneTypes(capabilities: readonly string[], lane: JobLane): string[] {
+  return capabilities.filter((type) => jobLane(type) === lane);
 }
 
 function attachmentOf(ws: WebSocket): Attachment {

@@ -42,6 +42,13 @@ export const HelloMessage = z.object({
   /** Jobs the worker runs at the same time (default 1). */
   concurrency: z.number().int().min(1).max(16).optional(),
   /**
+   * Slots reserved for light jobs (job.ts `JOB_TYPE_LANES`) on top of `concurrency`, which then
+   * counts heavy slots only. Omitted or 0 (older workers, the canvas runner): one shared pool of
+   * `concurrency` slots for every type, as before. An older hub ignores the field and keeps
+   * sending at most `concurrency` jobs, which such a worker still accepts.
+   */
+  lightConcurrency: z.number().int().min(0).max(16).optional(),
+  /**
    * Jobs this worker still holds: running, or finished with a result not yet
    * acknowledged. The hub keeps these assigned (or reclaims them) and
    * requeues any other job it thought this worker had. Omit (old workers)

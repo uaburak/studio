@@ -12,6 +12,7 @@ const config: WorkerConfig = {
   token: "secret-token",
   workerId: "mac-test",
   concurrency: 1,
+  lightConcurrency: 0,
   heartbeatIntervalMs: 15_000,
   shutdownTimeoutMs: 1000,
   stateDir: "/nonexistent",

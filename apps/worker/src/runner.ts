@@ -5,7 +5,7 @@ import type {
   ProtocolMessage,
   WorkerToHubMessage,
 } from "@studio/contract";
-import { MAX_ACTIVE_JOBS_IN_FRAME } from "@studio/contract";
+import { jobLane, laneHasRoom, MAX_ACTIVE_JOBS_IN_FRAME } from "@studio/contract";
 import { type Logger, silentLogger } from "./log.ts";
 import type { Outbox } from "./outbox.ts";
 import { type JobContext, type JobRegistry, RetryableError } from "./registry.ts";
@@ -31,8 +31,17 @@ export interface JobRunnerOptions {
   outbox: Outbox;
   /** Send to the hub; returns false when not connected (the frame is dropped). */
   send: (message: WorkerToHubMessage) => boolean;
-  /** Jobs run at the same time (announced to the hub in `hello`). */
+  /**
+   * Jobs run at the same time (announced to the hub in `hello`): heavy jobs only when
+   * `lightConcurrency` > 0, every job otherwise.
+   */
   concurrency: number;
+  /**
+   * Slots reserved for light jobs (contract job.ts `JOB_TYPE_LANES`) on top of `concurrency`,
+   * announced in `hello` so the hub dispatches light jobs while the heavy slots are full.
+   * 0 / unset: one shared pool of `concurrency` slots.
+   */
+  lightConcurrency?: number;
   /** Lease heartbeat for running jobs; also resends unacknowledged results. 0 disables the timer. */
   heartbeatIntervalMs: number;
   /** Resend a result the hub has not acknowledged after this long (default 30 s). */
@@ -61,10 +70,12 @@ export class JobRunner {
   }
 
   /** Extra `hello` fields: what this worker still holds and how much it can run. */
-  helloFields(): Pick<HelloMessage, "concurrency" | "activeJobIds"> {
+  helloFields(): Pick<HelloMessage, "concurrency" | "lightConcurrency" | "activeJobIds"> {
     const ids = new Set([...this.active.keys(), ...this.options.outbox.list().map((r) => r.jobId)]);
+    const light = this.options.lightConcurrency ?? 0;
     return {
       concurrency: this.options.concurrency,
+      ...(light > 0 ? { lightConcurrency: light } : {}),
       activeJobIds: [...ids].slice(0, MAX_ACTIVE_JOBS_IN_FRAME),
     };
   }
@@ -158,7 +169,7 @@ export class JobRunner {
       this.sendResult(finished); // done already, the hub just has not heard yet
       return;
     }
-    if (this.draining || this.active.size >= this.options.concurrency) {
+    if (this.draining || !this.hasRoomFor(job)) {
       this.options.send({
         type: "job.release",
         jobId: job.id,
@@ -169,6 +180,17 @@ export class JobRunner {
     }
     ack();
     this.run(job, attempt);
+  }
+
+  /** A free slot for this job's lane, counted as the hub counts (contract `laneHasRoom`). */
+  private hasRoomFor(job: Job): boolean {
+    let heavy = 0;
+    for (const entry of this.active.values()) if (jobLane(entry.job.type) === "heavy") heavy++;
+    return laneHasRoom(
+      { concurrency: this.options.concurrency, light: this.options.lightConcurrency },
+      { heavy, total: this.active.size },
+      jobLane(job.type),
+    );
   }
 
   private onCancel(jobId: string, reason: string | undefined): void {
