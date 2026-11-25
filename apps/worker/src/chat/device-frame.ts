@@ -224,7 +224,11 @@ export async function resolveDeviceFrameRequest(
     for (const a of screens.slice(0, MAX_DEVICE_SCREENSHOTS))
       if (!screenshotAssetIds.includes(a.assetId)) screenshotAssetIds.push(a.assetId);
   }
-  const frame = findDeviceFrame({ model, colour, orientation }, DEVICE_FRAMES);
+  const found = findDeviceFrame({ model, colour, orientation }, DEVICE_FRAMES);
+  // A colour the model is not made in is refused, never swapped for a near one ("uzay siyahı"
+  // iPhone is not a Black one); "siyah" iPad is its Space Black.
+  const wanted = colour ? deviceColourWord(colour) : null;
+  const frame = found && wanted && !found.colour.toLowerCase().includes(wanted) ? null : found;
   if (!frame)
     throw new Error(
       `Böyle bir cihaz çerçevesi yok (${[model, colour && deviceColourWord(colour)].filter(Boolean).join(", ")}). Var olanlar: ${deviceFrameCatalogue(DEVICE_FRAMES).join("; ")}. Kullanıcıya söyle ve var olanlardan birini öner.`,
