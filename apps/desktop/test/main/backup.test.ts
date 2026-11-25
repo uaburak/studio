@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,6 +17,7 @@ import {
   type BackupSecrets,
   openBackup,
   persistedState,
+  removeObservabilityTraces,
   snapshotDatabase,
   writeBackup,
 } from "../../src/main/host/backup.ts";
@@ -89,6 +91,45 @@ describe("automatic database copy before migrations (G5)", () => {
     const second = snapshotDatabase(stateDir, at);
     expect(second).not.toBe(first);
     expect(readdirSync(join(stateDir, "backups", "auto"))).toHaveLength(2);
+  });
+});
+
+describe("old request traces (C-01)", () => {
+  it("deletes the observability folder and keeps the data next to it", () => {
+    const stateDir = stateWithData("t");
+    const traces = join(persistedState(stateDir), "observability");
+    mkdirSync(join(traces, "2026-11-20"), { recursive: true });
+    writeFileSync(join(traces, "2026-11-20", "batch.jsonl"), "{}\n");
+    const log = vi.fn();
+    expect(removeObservabilityTraces(stateDir, log)).toBe(true);
+    expect(existsSync(traces)).toBe(false);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("silindi"));
+    const d1 = join(persistedState(stateDir), "d1", "miniflare-D1DatabaseObject", "db.sqlite");
+    expect(readFileSync(d1, "utf8")).toBe("db-t");
+    expect(existsSync(join(persistedState(stateDir), "r2", "studio-media", "blobs"))).toBe(true);
+  });
+
+  it("is quiet when there is nothing to delete", () => {
+    const log = vi.fn();
+    expect(removeObservabilityTraces(mkdtempSync(join(tmpdir(), "studio-state-")), log)).toBe(
+      false,
+    );
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("logs and goes on when the folder cannot be deleted", () => {
+    const stateDir = stateWithData("u");
+    const traces = join(persistedState(stateDir), "observability");
+    mkdirSync(join(traces, "day"), { recursive: true });
+    writeFileSync(join(traces, "day", "batch.jsonl"), "{}\n");
+    chmodSync(join(traces, "day"), 0o500);
+    const log = vi.fn();
+    try {
+      expect(() => removeObservabilityTraces(stateDir, log)).not.toThrow();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("silinemedi"));
+    } finally {
+      chmodSync(join(traces, "day"), 0o700);
+    }
   });
 });
 

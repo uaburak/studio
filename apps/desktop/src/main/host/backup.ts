@@ -74,6 +74,28 @@ export function persistedState(stateDir: string): string {
   return join(stateDir, "api", "state", "v3");
 }
 
+/**
+ * C-01: deletes the request traces wrangler dev's local tracing wrote under the persist folder in
+ * older builds (1.2 GB in a week, never pruned). The host turns it off now
+ * (`X_LOCAL_OBSERVABILITY=false`), so the folder only holds old traces. Runs before the children start; never throws (a
+ * missing folder is fine, a failure is logged and the start goes on). True when it was removed.
+ */
+export function removeObservabilityTraces(
+  stateDir: string,
+  log: (message: string) => void = (message) => console.warn(message),
+): boolean {
+  const folder = join(persistedState(stateDir), "observability");
+  try {
+    if (!existsSync(folder)) return false;
+    rmSync(folder, { recursive: true, force: true });
+    log(`host: eski istek izleri silindi (${folder})`);
+    return true;
+  } catch (error) {
+    log(`host: eski istek izleri silinemedi (${folder}): ${(error as Error).message}`);
+    return false;
+  }
+}
+
 export function backupsFolder(stateDir: string): string {
   return join(stateDir, "backups");
 }

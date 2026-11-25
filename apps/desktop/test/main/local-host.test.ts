@@ -627,6 +627,44 @@ describe("LocalHost start and quit (A11)", () => {
     expect(specs.migrate.env.WRANGLER_HIDE_BANNER).toBe("true");
   });
 
+  it("turns off wrangler's local request traces, dev and packaged (C-01)", () => {
+    const input = {
+      node: "/n",
+      repo: "/r",
+      stateDir: "/s",
+      base: { PATH: "/p", X_LOCAL_OBSERVABILITY: "true" },
+      token: "t",
+      vaultKey: "v",
+      ownerSecret: OWNER,
+      instance: "i",
+      apiPort: 8790,
+      claude: null,
+      gemini: null,
+    };
+    expect(buildSpecs(input).api.env.X_LOCAL_OBSERVABILITY).toBe("false");
+    const packaged = buildSpecs({ ...input, layout: packagedLayout("/h", "/s") });
+    expect(packaged.api.env.X_LOCAL_OBSERVABILITY).toBe("false");
+  });
+
+  it("deletes old request traces before the migrations; a failure does not stop the start (C-01)", async () => {
+    let tracesAtMigrate: boolean | null = null;
+    const ctx = setup();
+    hosts.push(ctx.host);
+    const traces = join(ctx.stateDir, "api", "state", "v3", "observability");
+    mkdirSync(join(traces, "2026-11-20"), { recursive: true });
+    writeFileSync(join(traces, "2026-11-20", "batch.jsonl"), "{}\n");
+    const launch = ctx.launcher.launch.bind(ctx.launcher);
+    ctx.launcher.launch = (spec) => {
+      if (spec.name === "migrate") tracesAtMigrate = existsSync(traces);
+      return launch(spec);
+    };
+    await ctx.host.start();
+    expect(ctx.host.status).toEqual({ kind: "running" });
+    expect(tracesAtMigrate).toBe(false);
+    // The D1 data next to it stays.
+    expect(existsSync(join(ctx.stateDir, "api", "state"))).toBe(true);
+  });
+
   it("stops every service at once with one grace period, saying “Kapatılıyor…”", async () => {
     const ctx = setup();
     hosts.push(ctx.host);
