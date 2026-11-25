@@ -70,7 +70,8 @@ export function productVisionCaller(
         timeoutMs: Math.min(settings.claudeTimeoutMs, 300_000),
         signal: req.signal,
       },
-      {},
+      // One structured answer (no tools, no loop): ahead of design calls at the gate (C-07).
+      { priority: "light" },
     );
     return { output: res.output, model: res.model ?? "sonnet" };
   };

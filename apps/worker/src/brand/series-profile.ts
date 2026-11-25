@@ -194,7 +194,8 @@ export function seriesVisionReader(
         timeoutMs: Math.min(deps.settings.claudeTimeoutMs, 120_000),
         signal,
       },
-      {},
+      // One short look at one picture: ahead of design calls at the gate (C-07).
+      { priority: "light" },
     );
     return parseVisionRead(res.output);
   };

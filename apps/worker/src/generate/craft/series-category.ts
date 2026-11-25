@@ -348,7 +348,8 @@ export function seriesCategoryModel(
           timeoutMs: Math.min(deps.settings.claudeTimeoutMs, 90_000),
           signal: req.signal,
         },
-        {},
+        // One short Haiku answer: ahead of design calls at the gate (C-07).
+        { priority: "light" },
       )
     ).output;
 }
