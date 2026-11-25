@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { type CaptionVoiceTarget, captionVoiceStats } from "@studio/contract";
 import sharp from "sharp";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadAgentSettings } from "../src/agent.ts";
 import { seriesVisionReader } from "../src/brand/series-profile.ts";
 import { type DirectionSet, sharedDirections } from "../src/generate/craft/directions.ts";
@@ -88,8 +88,9 @@ describe("U-01 paylaşılan tasarım yönleri", () => {
         }),
       first.signal,
     );
-    // Let the first call start and register itself.
-    await new Promise((r) => setTimeout(r, 5));
+    // Let the first call start and register itself (it reads the stored set first, which can
+    // take longer than a fixed sleep when the whole suite runs in parallel).
+    await vi.waitFor(() => expect(calls).toBe(1));
     const b = sharedDirections(
       dir,
       "group-x",
