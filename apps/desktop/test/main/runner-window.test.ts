@@ -220,6 +220,41 @@ describe("CanvasRunnerWindow (F2.10)", () => {
     runner.close();
   });
 
+  it("a long job that keeps reporting progress runs on; the limit is on silence", async () => {
+    vi.useFakeTimers();
+    readyOnLoad();
+    const runner = new CanvasRunnerWindow({
+      url: () => "app://studio/canvas-runner.html",
+      preload: "/preload.cjs",
+      jobTimeoutMs: 2_000,
+    });
+    const seen: (string | undefined)[] = [];
+    const long = runner.run(sampleJob("import"), {
+      signal: new AbortController().signal,
+      progress: (_v, message) => seen.push(message),
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    const win = state.windows[0];
+    const id = jobIds(win)[0] as number;
+    // Six progress reports 1.5 s apart: 9 s in all, well past the 2 s limit, never 2 s silent.
+    for (let i = 1; i <= 6; i++) {
+      await vi.advanceTimersByTimeAsync(1_500);
+      state.ipc.emit(
+        CANVAS_RUNNER_IPC.progress,
+        { sender: win?.webContents },
+        { id, value: i / 7, message: `post ${i}` },
+      );
+    }
+    done(win, id, { imported: 6 });
+    await expect(long).resolves.toEqual({ imported: 6 });
+    expect(seen).toEqual(["post 1", "post 2", "post 3", "post 4", "post 5", "post 6"]);
+    // A job that then goes quiet is still stopped.
+    const quiet = runner.run(sampleJob("quiet"), ctx()).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(((await quiet) as Error).message).toBe("Tuval işi zamanında bitmedi.");
+    runner.close();
+  });
+
   it("recreates a page that no longer answers after a timeout and fails the calls waiting on it", async () => {
     vi.useFakeTimers();
     readyOnLoad();

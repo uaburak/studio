@@ -262,17 +262,25 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
   ): Promise<Record<string, unknown>> {
     const id = ++this.seq;
     return new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(
-        () => {
-          if (!this.pending.has(id)) return;
-          this.pending.delete(id);
-          // This call alone stops: the page and the other designs in it stay.
-          if (!window.isDestroyed()) window.webContents.send(CANVAS_RUNNER_IPC.cancel, id);
-          reject(new Error("Tuval işi zamanında bitmedi."));
-          this.checkHealth(window);
-        },
-        this.o.jobTimeoutMs ?? 5 * 60_000,
-      );
+      // The limit is on silence, not on the whole job: a long job that keeps reporting progress
+      // (a brand's Wecra file imported post by post, `canvas.import`) runs on; one that goes quiet
+      // for this long is stopped.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const arm = () => {
+        clearTimeout(timer);
+        timer = setTimeout(
+          () => {
+            if (!this.pending.has(id)) return;
+            this.pending.delete(id);
+            // This call alone stops: the page and the other designs in it stay.
+            if (!window.isDestroyed()) window.webContents.send(CANVAS_RUNNER_IPC.cancel, id);
+            reject(new Error("Tuval işi zamanında bitmedi."));
+            this.checkHealth(window);
+          },
+          this.o.jobTimeoutMs ?? 5 * 60_000,
+        );
+      };
+      arm();
       const settle = () => clearTimeout(timer);
       this.pending.set(id, {
         resolve: (output) => {
@@ -283,7 +291,10 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
           settle();
           reject(error);
         },
-        progress: ctx.progress,
+        progress: (value, message) => {
+          arm();
+          ctx.progress(value, message);
+        },
       });
       ctx.signal.addEventListener(
         "abort",
