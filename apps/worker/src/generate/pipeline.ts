@@ -616,7 +616,7 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
     await call("generate", buildGeneratePrompt(brief, ids), [
       ...mediaBlocks,
       ...(input.previewImages ?? []),
-      ...(craft?.referenceBlocks ?? []),
+      ...(craft?.referenceImageBlocks ?? []),
     ]),
   );
 

@@ -13,8 +13,8 @@
  *    the repo's `agent/references/<archetype>/` (development). Empty or missing folders are fine.
  *
  * Besides the images, the series gives the design calls the last posts' design directions
- * (archetypes, so the next one rotates within the series) and the canvas facts of the posts made
- * on Wecra's canvas (series.ts turns them into measured series rules).
+ * (archetypes, so the next one rotates within the series) and the posts' slides — canvas facts,
+ * HTML, SVG and code slides — that series-measure.ts / series.ts turn into measured series rules.
  */
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
@@ -138,6 +138,8 @@ export interface SeriesPost {
   renders: (string | null)[];
   /** Each slide's canvas facts (posts made or saved on Wecra's canvas; null otherwise). */
   facts: (CanvasFacts | null)[];
+  /** The slides (HTML, size), measured for the series rules (series-measure.ts). */
+  slides?: { html: string; width: number; height: number }[];
 }
 
 /** A recent post's design, newest first (what the next direction rotates away from). */
@@ -233,6 +235,7 @@ async function readCandidates(input: {
           const canvas = readCanvas(s.html);
           return canvas.kind === "facts" ? canvas.facts : null;
         }),
+        slides: v.slides.map((s) => ({ html: s.html, width: s.width, height: s.height })),
       });
     } catch (error) {
       signal.throwIfAborted();
