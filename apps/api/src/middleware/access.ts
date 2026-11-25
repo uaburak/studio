@@ -1,8 +1,10 @@
+import { SESSION_TOKEN_PREFIX, type UserRole } from "@studio/contract";
 import { eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import { createDb } from "../db/client.ts";
 import { devices } from "../db/schema.ts";
 import { authenticateWorker, bearerToken, tokensMatch } from "../hub/auth.ts";
+import { resolveSession } from "../lib/accounts.ts";
 import { sha256Hex } from "../lib/crypto.ts";
 import { errorBody } from "../lib/errors.ts";
 import type { AppEnv } from "../lib/router.ts";
@@ -35,18 +37,38 @@ import type { AppEnv } from "../lib/router.ts";
  * - `device`: `Authorization: Bearer <device token>` of a paired, not revoked
  *   device (routes/devices.ts). Only the token's SHA-256 is stored.
  *
- * Public: `GET /api/health` and `POST /api/pairing/claim` (rate-limited).
- * Everything else answers `401 unauthorized` with `WWW-Authenticate: Bearer`.
+ * - `user` (paket 1.1): `Authorization: Bearer sus_…`, a live session of an enabled account
+ *   (routes/auth.ts). ONLY a `sus_` token reads the account tables (`users`, `user_sessions`,
+ *   `user_brands`); `local`, `worker` and `device` requests never touch them, so this code also
+ *   runs against a database the account migration has not reached yet.
+ *
+ * Public: `GET /api/health`, `POST /api/pairing/claim` and the sign-in / invite routes
+ * (`PUBLIC_PATHS`, all rate-limited). Everything else answers `401 unauthorized` with
+ * `WWW-Authenticate: Bearer`.
  * Pairing codes, sign-ins, OAuth flows, account tokens and setting the cloud publisher
  * additionally require `local` (`requireLocal`, 403 otherwise). The owner's settings (paired
- * devices, AI keys and budget, the Mac host settings bridge) take
+ * devices, AI keys and budget, the Mac host settings bridge, accounts) take
  * `local` or `device` but never the worker token (`requireOwner`).
+ *
+ * DEFAULT DENY FOR ACCOUNTS: a `user` principal, whatever its role (`owner` included), reaches
+ * only /api/auth/* and /api/health (`USER_ALLOWED`). Every other route answers 403 for it, here,
+ * in one place: no route checks brand scope yet (paket 1.2), so letting a session through would
+ * let a `client` read every brand. Routes are opened to accounts only together with that scoping.
  */
 
 export type Principal =
   | { kind: "local" }
   | { kind: "worker" }
-  | { kind: "device"; deviceId: string };
+  | { kind: "device"; deviceId: string }
+  | {
+      kind: "user";
+      userId: string;
+      tenantId: string;
+      role: UserRole;
+      /** "all" for `owner`; otherwise the brands in `user_brands`. Not enforced yet (1.2). */
+      brandIds: "all" | string[];
+      sessionId: string;
+    };
 
 /** Set by the LAN gateway on every request it forwards. */
 export const GATEWAY_HEADER = "X-Studio-Gateway";
@@ -57,7 +79,18 @@ export const OWNER_HEADER = "X-Studio-Owner";
 /** The packaged renderer's origin (apps/desktop/src/main/protocol.ts). */
 export const APP_ORIGIN = "studio://app";
 
-const PUBLIC_PATHS = new Set(["/api/health", "/api/pairing/claim"]);
+const PUBLIC_PATHS = new Set([
+  "/api/health",
+  "/api/pairing/claim",
+  "/api/auth/login",
+  "/api/auth/invites/inspect",
+  "/api/auth/invites/accept",
+]);
+
+/** The only paths an account session may reach until brand scoping (paket 1.2), see above. */
+export function userMayReach(path: string): boolean {
+  return path === "/api/health" || path.startsWith("/api/auth/");
+}
 
 /** Hostnames (as `URL.hostname` spells them) that can only mean this Mac. */
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -121,6 +154,12 @@ export async function authenticate(c: Context<AppEnv>): Promise<Principal | null
   const authorization = c.req.header("Authorization");
   const token = bearerToken(authorization);
   if (token === null) return null;
+  // Account sessions: the only path that reads the account tables (see `user` above). A `sus_`
+  // token is never a device or worker token, so it does not fall through to them.
+  if (token.startsWith(SESSION_TOKEN_PREFIX)) {
+    const session = await resolveSession(createDb(c.env.DB), token);
+    return session ? { kind: "user", ...session } : null;
+  }
   if ((await authenticateWorker(c.env.WORKER_TOKEN, authorization)) === "ok") {
     return { kind: "worker" };
   }
@@ -152,7 +191,24 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
       { "WWW-Authenticate": "Bearer" },
     );
   }
+  if (principal.kind === "user" && !userMayReach(c.req.path)) {
+    return c.json(
+      errorBody(
+        "forbidden",
+        "Bu hesap henüz bu bölüme erişemez. (account sessions: /api/auth only)",
+      ),
+      403,
+    );
+  }
   c.set("principal", principal);
+  await next();
+};
+
+/** An account session (the /api/auth/* routes after sign-in). */
+export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (c.get("principal")?.kind !== "user") {
+    return c.json(errorBody("forbidden", "Bu işlem için hesapla oturum açmak gerekir."), 403);
+  }
   await next();
 };
 

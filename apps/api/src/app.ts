@@ -12,6 +12,7 @@ import { aiRoutes } from "./routes/ai.ts";
 import { approvalRoutes } from "./routes/approvals.ts";
 import { assetAnalysisRoutes } from "./routes/asset-analysis.ts";
 import { assetRoutes } from "./routes/assets.ts";
+import { authRoutes } from "./routes/auth.ts";
 import { brandKitRoutes } from "./routes/brand-kits.ts";
 import { brandProductRoutes } from "./routes/brand-products.ts";
 import { brandProfileRoutes } from "./routes/brand-profiles.ts";
@@ -37,6 +38,7 @@ import { seriesProfileRoutes } from "./routes/series-profile.ts";
 import { socialAccountRoutes } from "./routes/social-accounts.ts";
 import { templateRoutes } from "./routes/templates.ts";
 import { toolRoutes } from "./routes/tools.ts";
+import { userRoutes } from "./routes/users.ts";
 import { workerEngagementRoutes } from "./routes/worker-engagement.ts";
 import { workerRunRoutes } from "./routes/worker-runs.ts";
 import { workerScheduleRoutes } from "./routes/worker-schedules.ts";
@@ -78,15 +80,17 @@ app.openapi(healthRoute, async (c) => {
   // P9: every part of the host, only for the Mac itself, its worker and paired devices (the
   // route is public: an anonymous caller on the LAN gets the summary only).
   const principal = await authenticate(c).catch(() => null);
-  const detail = principal
-    ? await hostComponents({
-        db: database,
-        dbOk: db === "ok",
-        env: c.env,
-        presence: () => hubStub(c.env).presence(),
-        routes: () => readRoutes(database),
-      })
-    : null;
+  // Account sessions (paket 1.1) get the summary only: the host's parts are the owner's business.
+  const detail =
+    principal && principal.kind !== "user"
+      ? await hostComponents({
+          db: database,
+          dbOk: db === "ok",
+          env: c.env,
+          presence: () => hubStub(c.env).presence(),
+          routes: () => readRoutes(database),
+        })
+      : null;
   // `status` stays the API's own (reachable, database answers): phones decide on it. The
   // components say how the rest of the host is doing.
   const body = HealthResponse.parse({
@@ -142,6 +146,11 @@ app.route("/", workerEngagementRoutes); // /api/worker/engagement/*, /api/worker
 // --- Devices (L1): pairing and paired-device management --------------------------
 
 app.route("/", deviceRoutes);
+
+// --- Accounts (paket 1.1): sign-in, invites, sessions, account management -------------------
+
+app.route("/", authRoutes); // /api/auth/* (public sign-in and invites; account sessions)
+app.route("/", userRoutes); // /api/users/* (owner)
 
 // --- GET /api/openapi.json --------------------------------------------------
 

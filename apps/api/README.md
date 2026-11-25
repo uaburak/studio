@@ -14,7 +14,7 @@ JSON alanları metin sütunudur. Durum sütunlarında CHECK kısıtı vardır; d
 
 | Tablo                       | İçerik                                                                                                                                                                                              | Önemli kurallar                                                                                                                      |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `brands`                    | ad, `slug` (benzersiz), varsayılan dil, durum `active` / `archived`                                                                                                                                 | Silinmez, arşivlenir. `slug` verilmezse addan türetilir (Türkçe harfler ASCII'ye çevrilir).                                          |
+| `brands`                    | ad, `slug` (benzersiz), varsayılan dil, durum `active` / `archived`, kiracı (`tenant_id`, göç `0031`)                                                                                               | Silinmez, arşivlenir. `slug` verilmezse addan türetilir (Türkçe harfler ASCII'ye çevrilir). Kiracı yoksa varsayılan kiracı.          |
 | `social_accounts`           | marka, platform `instagram` / `facebook` / `linkedin`, görünen ad, dış kimlik, durum                                                                                                                | Token ya da gizli bilgi **yok**. Token kasası (Faz 3) ayrı tabloda, hesap kimliğine bağlı olacak.                                    |
 | `brand_profiles`            | marka, sürüm no, durum `draft` / `approved`, `tokens` (JSON), tasarım kuralları, ses tonu, onay zamanı, `is_current`                                                                                | Taslak düzenlenir, onaylı sürüm değişmez. Marka başına tek "current" (kısmi benzersiz indeks).                                       |
 | `assets`                    | marka, tür, kaynak (`upload` / `generated` / `ingested`), R2 anahtarı, mime, boyut, SHA-256, en/boy/süre, özgün dosya adı                                                                           | R2 anahtarı: `brands/{brandId}/assets/{assetId}.{uzantı}`.                                                                           |
@@ -36,6 +36,12 @@ JSON alanları metin sütunudur. Durum sütunlarında CHECK kısıtı vardır; d
 | `brand_check_settings`      | marka, kapalı kontroller, yasak kelimeler, sıkılık `relaxed` / `standard` / `strict`, otomatik düzeltme                                                                                             | Satır yoksa varsayılanlar (`updatedAt: null`).                                                                                       |
 | `content_version_documents` | sürüm, tür `wecra`, belge varlığı (Wecra paketi, `application/vnd.wecra.document+zip`), biçim, zaman                                                                                                | Post düzenleyicinin tuval belgesi (göç `0016`). Sürüm başına en fazla bir; hash'e girmez; geri yükleme ve çoğaltma kopyalar.         |
 | `instagram_imports`         | Instagram hesabı + medya kimliği, marka, post, zamanlama, medya türü, kalıcı bağlantı, Instagram'daki tarih, çekilen dosyalar, iş                                                                   | Instagram geçmişini çekme defteri (göç `0029`). Anahtar hesap + medya: ikinci çekim yalnızca yeniyi ekler; silinen post geri gelmez. |
+| `tenants`                   | ad, zamanlar                                                                                                                                                                                        | Göç `0031` tek varsayılan kiracıyı ekler (`00000000-0000-7000-8000-000000000001`, `DEFAULT_TENANT_ID`).                              |
+| `users`                     | kiracı, e-posta (küçük harf, benzersiz), ad, rol `owner` / `member` / `client`, parola hash'i (PBKDF2-SHA256), devre dışı zamanı                                                                    | Parola davet kabul edilene kadar boş. Hesap tabloları yalnızca `sus_` token'lı isteklerde okunur (paket 1.1).                        |
+| `user_brands`               | hesap, marka (birincil anahtar ikisi; ikisi silinince gider)                                                                                                                                        | `member` / `client` marka kapsamı; `owner` her markayı görür, satırı yok. Uçlara uygulanması paket 1.2.                              |
+| `user_sessions`             | hesap, token hash'i (benzersiz), cihaz adı, platform, oluşturma / son görülme / bitiş / iptal zamanı                                                                                                | `sus_` + 256 bit; 30 gün, kayan (en çok saatte bir yazılır). Çıkış, parola değişimi, devre dışı bırakma iptal eder.                  |
+| `user_invites`              | hesap, kod hash'i (benzersiz), oluşturan hesap (sahip için boş), oluşturma / bitiş (72 sa) / kullanım zamanı                                                                                        | Tek kullanımlık (koşullu UPDATE); yenisi eskileri geçersiz kılar; parola sıfırlama da budur.                                         |
+| `rate_limits`               | anahtar (`<kural>:<sha256(özne)>`), pencere başı, sayaç                                                                                                                                             | Giriş ve davet hatası sayaçları (sabit pencere, 15 dk). Yalnızca başarısız denemeler sayılır.                                        |
 
 ### İçerik durumları (PLAN.md §8)
 
@@ -143,6 +149,8 @@ kendi doğrudan çağrıları). Anahtar yapılandırılmamışsa hiçbir istek y
 | Masaüstü uygulamasının kendisi (yukarıdaki beş koşul)                | `local`: her şey                                           |
 | `Authorization: Bearer <WORKER_TOKEN>`                               | `worker` (`/api/hub` ve `/api/worker/*` ayrıca bunu ister) |
 | `Authorization: Bearer <cihaz anahtarı>` (eşleşmiş, iptal edilmemiş) | `device`; `last_seen_at` en fazla dakikada bir yazılır     |
+| `Authorization: Bearer sus_…` (hesap oturumu, paket 1.1)             | `user`: YALNIZCA `/api/auth/*` ve `/api/health`; diğer 403 |
+| `POST /api/auth/login`, `/api/auth/invites/inspect\|accept`          | herkese açık (hata sayaçlı hız sınırı)                     |
 | diğer her şey (adres bilinmiyorsa da)                                | `401 unauthorized`, `WWW-Authenticate: Bearer`             |
 
 Cihaz yönetimi (`POST /api/pairing/codes`, `GET /api/devices`, `POST /api/devices/{id}/revoke`) yalnızca `local`;
@@ -511,6 +519,13 @@ bekleyen göçleri uygular. Yeni bir göç eklenince `src/lib/health.ts` → `LA
 `contents.template_id / source_content_id / source_version / source_kind`, `plan_items.template_id` sütunlarını ekler;
 yabancı anahtarlar `ON DELETE SET NULL` (drizzle-kit `ALTER TABLE … ADD` için bunu yazmadığından SQL'e elle eklendi;
 anlık görüntü şemayla aynı, `db:generate` değişiklik bulmaz).
+`0031_auth_foundation` hesap tablolarını (`tenants`, `users`, `user_brands`, `user_sessions`, `user_invites`,
+`rate_limits`) ve `brands.tenant_id`'yi ekler; varsayılan kiracı satırı SQL'e elle eklendi (drizzle-kit tohum yazmaz),
+mevcut markalar sütun varsayılanıyla ona bağlanır. `brands.tenant_id` yabancı anahtarsızdır (SQLite, varsayılanı boş
+olmayan bir sütunu `REFERENCES` ile ekleyemez; `brands`'i yeniden kurmak gereksiz risk). Not: `brands` okuyan her kod
+artık bu sütunu seçer, yani API bu göçten önceki bir veritabanında marka okuyamaz; Mac uygulaması göçleri API'yi
+başlatmadan önce uyguladığı için sorun değil. Hesap tablolarının kendisi ise yalnızca `sus_` isteklerinde okunur
+(`test/auth-isolation.test.ts` tabloları gizleyip `local` / `device` / `worker` isteklerini dener).
 
 ```sh
 pnpm --filter @studio/api db:generate --name <kisa_ad>      # şema değişince yeni migration üretir (çevrimdışı)
