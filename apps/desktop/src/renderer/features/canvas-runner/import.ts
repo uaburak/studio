@@ -184,6 +184,13 @@ export async function importCanvasJob(job: Job, deps: ImportDeps): Promise<Canva
       await deps.prepareFonts(brandId);
       for (const [i, entry] of todo.entries()) {
         check(deps.signal);
+        // Between posts the page goes to the jobs waiting behind this one (a design session's
+        // calls would otherwise wait for the whole file), then this brand's fonts are put back.
+        if (i > 0 && deps.yieldTurn) {
+          await deps.yieldTurn();
+          check(deps.signal);
+          await deps.prepareFonts(brandId);
+        }
         deps.progress?.(0.08 + (0.9 * i) / todo.length, `${entry.number} · ${entry.title}`);
         const match = plan.matches.find((m) => m.post.id === entry.contentId) as ImportMatch;
         try {

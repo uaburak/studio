@@ -13,6 +13,7 @@ import { createStudioClient } from "../../lib/api.ts";
 import { buildRenderKit } from "../post-editor/model/brand-kit.ts";
 import { WECRA_MISSING, wecraVendored } from "../post-editor/wecra/vendored.ts";
 import { browserDecodeImage } from "../wecra-import/pixel-diff.ts";
+import { TurnQueue } from "./turns.ts";
 
 function describe(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -30,7 +31,8 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
 
   // The brand whose fonts are installed now, and when (a session's calls don't refetch them).
   let fonts: { brandId: string; at: number } | null = null;
-  let queue: Promise<unknown> = Promise.resolve();
+  // One job at a time, in arrival order; a long job can hand its turn on (`yieldTurn`).
+  const turns = new TurnQueue();
 
   // The design sessions the page holds (session.ts, loaded with the first job).
   let openSessions: () => number = () => 0;
@@ -43,6 +45,7 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
     const controller = new AbortController();
     controllers.set(id, controller);
     const work = async () => {
+      let release = await turns.acquire();
       try {
         if (!wecraVendored) throw new Error(WECRA_MISSING);
         controller.signal.throwIfAborted();
@@ -84,6 +87,11 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
           // `canvas.import`: the Wecra files (main process) and the pixel difference's decoder.
           ...(window.studio?.wecraFiles ? { wecraFiles: window.studio.wecraFiles } : {}),
           decodeImage: browserDecodeImage,
+          yieldTurn: async () => {
+            release();
+            release = await turns.acquire();
+            fonts = null;
+          },
           signal: controller.signal,
           progress: (value, message) => bridge.progress({ id, value, message }),
         });
@@ -91,10 +99,11 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
       } catch (e) {
         bridge.done({ id, ok: false, error: describe(e).slice(0, 4_000) });
       } finally {
+        release();
         controllers.delete(id);
       }
     };
-    queue = queue.then(work, work);
+    void work();
   });
   bridge.ready();
 }

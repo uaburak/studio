@@ -79,6 +79,12 @@ export interface CanvasRunnerDeps {
   wecraFiles?: WecraFilesBridge;
   /** `canvas.import`: a picture decoded at a size (the pixel difference; import.ts). */
   decodeImage?: DecodeImage;
+  /**
+   * A long job (`canvas.import`, post by post) lets the jobs waiting behind it run — a design
+   * session's calls above all — then gets the page back. Fonts may have changed meanwhile: the
+   * job prepares its brand's again after. Absent (tests, older page): nothing to wait for.
+   */
+  yieldTurn?(): Promise<void>;
 }
 
 /** A job that cannot be done as asked (said to the agent as it is). */
