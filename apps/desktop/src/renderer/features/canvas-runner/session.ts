@@ -225,6 +225,32 @@ function frameNotes(s: Session): string[] {
   return out;
 }
 
+/**
+ * Designs nobody will finish give their place back before a new one opens:
+ * - an earlier attempt of the same generation job (the job was retried; its old design is over);
+ * - when the canvas is full, a design whose generation job no longer runs (it failed, was handed
+ *   back or cancelled while its session waited for calls — its idle time would hold the place for
+ *   up to an hour, and every other design would wait behind it).
+ */
+export async function reclaimSessions(
+  generateJobId: string | undefined,
+  deps: Pick<CanvasRunnerDeps, "api">,
+): Promise<void> {
+  if (generateJobId)
+    for (const s of [...sessions.values()]) if (s.generateJobId === generateJobId) endSession(s);
+  const jobs = deps.api.jobs;
+  if (sessions.size < MAX_SESSIONS || !jobs) return;
+  for (const s of [...sessions.values()]) {
+    if (!s.generateJobId) continue;
+    try {
+      const job = await jobs.get(s.generateJobId);
+      if (job.status !== "running" && sessions.get(s.id) === s) endSession(s);
+    } catch (error) {
+      if ((error as { status?: number }).status === 404 && sessions.get(s.id) === s) endSession(s);
+    }
+  }
+}
+
 async function openSession(
   payload: Extract<CanvasSessionPayload, { action: "open" }>,
   job: Job,
@@ -233,6 +259,7 @@ async function openSession(
   const contentId = job.contentId;
   if (!contentId) throw new CanvasJobError("canvas.session işi için contentId gerekli.");
   if (sessions.has(payload.sessionId)) throw new CanvasJobError("Bu tuval oturumu zaten açık.");
+  await reclaimSessions(payload.generateJobId, deps);
   if (sessions.size >= MAX_SESSIONS)
     throw new CanvasJobError(
       `Mac'teki tuvalde şu an ${sessions.size} tasarım sürüyor; biri bitince yeniden denenecek.`,

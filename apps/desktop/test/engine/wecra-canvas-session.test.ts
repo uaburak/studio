@@ -496,6 +496,38 @@ describe("canvas.session (the Wecra engine's design loop)", () => {
     }
   });
 
+  it("gives back the places of designs nobody will finish before a new one opens", async () => {
+    const { deps } = fakeRunner();
+    const running = new Set(["gen-b", "gen-c"]);
+    (deps.api as { jobs: Record<string, unknown> }).jobs.get = async (id: string) => {
+      if (id === "gen-gone") throw Object.assign(new Error("not found"), { status: 404 });
+      return { id, status: running.has(id) ? "running" : "failed" } as never;
+    };
+    // A retried generation: its earlier attempt's design ends, the new one takes its place.
+    await open(deps, { sessionId: "session-a1", generateJobId: "gen-a" });
+    await open(deps, { sessionId: "session-a2", generateJobId: "gen-a" });
+    expect(openSessions()).toBe(1);
+    // A full canvas: the design whose job failed gives its place back; running ones stay.
+    await open(deps, { sessionId: "session-b", generateJobId: "gen-b" });
+    await open(deps, { sessionId: "session-c", generateJobId: "gen-c" });
+    expect(openSessions()).toBe(3);
+    await open(deps, { sessionId: "session-d", generateJobId: "gen-d" });
+    expect(openSessions()).toBe(3);
+    // Every job running: the canvas is full and says so.
+    running.add("gen-d");
+    await expect(open(deps, { sessionId: "session-e", generateJobId: "gen-e" })).rejects.toThrow(
+      /3 tasarım sürüyor/,
+    );
+    // A job the API no longer knows gives its place back too.
+    running.delete("gen-d");
+    closeAllSessions();
+    await open(deps, { sessionId: "session-x", generateJobId: "gen-gone" });
+    await open(deps, { sessionId: "session-b2", generateJobId: "gen-b" });
+    await open(deps, { sessionId: "session-c2", generateJobId: "gen-c" });
+    await open(deps, { sessionId: "session-f", generateJobId: "gen-f" });
+    expect(openSessions()).toBe(3);
+  });
+
   it("stores nothing when the post moved on meanwhile", async () => {
     const { deps, state } = fakeRunner();
     await open(deps);

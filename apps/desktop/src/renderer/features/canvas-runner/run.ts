@@ -56,6 +56,8 @@ export type RunnerApi = VersionApi & {
   contents: Pick<ApiClient["contents"], "get"> & {
     versions: Pick<ApiClient["contents"]["versions"], "get" | "create">;
   };
+  /** A design session's generation job (is it still running?); absent in older tests. */
+  jobs?: Pick<ApiClient["jobs"], "get">;
 };
 
 export interface OpenedEditor {
