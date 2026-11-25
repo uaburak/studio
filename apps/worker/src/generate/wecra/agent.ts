@@ -49,7 +49,7 @@ import { prepareModelImage } from "../../media.ts";
 import type { JobContext } from "../../registry.ts";
 import type { BrandContext } from "../brand.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
-import { wecraCraft } from "./craft-seam.ts";
+import { type WecraCraftPlan, wecraCraft } from "./craft-seam.ts";
 import { normalizeHashtags } from "./plan.ts";
 import {
   AI_PICTURE_LAYER,
@@ -162,10 +162,25 @@ export interface WecraLoopInput {
   effort: string;
   limits: WecraLoopLimits;
   hooks: Pick<GateHooks, "onPark" | "onResume" | "fallback">;
+  /**
+   * The craft module's plan for this design (craft-seam.ts `prepare`): its guidance, direction,
+   * series rules, references and judge. Without one, the seam's generic guidance and judge run.
+   */
+  craft?: WecraCraftPlan | null;
 }
 
 const text = (t: string): McpContent => ({ type: "text", text: t.slice(0, MAX_TEXT) });
 const fail = (t: string): McpToolResult => ({ content: [text(t)], isError: true });
+
+/** What the judge must know about the brief: a quiet picture area is a photo filled later. */
+export function pictureAreaNotes(brief: WecraBrief): string[] {
+  const own = brief.pictures.some((p) => p.kind.startsWith("@") || p.kind.startsWith("ürün"));
+  return brief.imageSlot === "ai_generate" || (brief.imageSlot === "user_upload" && !own)
+    ? [
+        `The quiet picture-area rectangle ("${brief.imageSlot === "ai_generate" ? AI_PICTURE_LAYER : USER_PICTURE_LAYER}") is a photo filled later: judge the layout as if a busy photo were there, never as an empty block.`,
+      ]
+    : [];
+}
 
 /** The problems the brief adds to the review: the picture area it asks for. */
 export function pictureAreaProblems(
@@ -326,10 +341,12 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
       hashtags: normalizeHashtags(args.hashtags),
       rationale: typeof args.rationale === "string" ? args.rationale.slice(0, 2_000) : "",
     };
-    const craft = wecraCraft();
+    // The plan's judge (this job's route, references and switches), else the seam's generic one;
+    // no judge, no renders.
+    const judge = input.craft ? input.craft.judge : wecraCraft().judge;
     let review: CanvasSessionCheckOutput;
     try {
-      review = await session.check({ renders: Boolean(craft.judge), renderMaxEdge: 1024 });
+      review = await session.check({ renders: Boolean(judge), renderMaxEdge: 1024 });
     } catch (error) {
       return lostSession(error);
     }
@@ -338,13 +355,15 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
       (p) => p.blocking,
     );
     const issues = problems.map(summary);
-    if (craft.judge && review.renders?.length) {
+    if (judge && review.renders?.length) {
       try {
-        const verdict = await craft.judge(
+        const notes = pictureAreaNotes(brief);
+        const verdict = await judge(
           {
             brief,
             brand,
             review,
+            ...(notes.length ? { notes } : {}),
             renders: review.renders.map((r) => ({
               slide: r.slide,
               bytes: new Uint8Array(Buffer.from(r.data, "base64")),
@@ -445,12 +464,16 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
     },
   };
 
-  const guidance = await wecraCraft()
-    .guidance?.({ brief, brand })
-    .catch((error: unknown) => {
-      logger.warn(`[job ${ctx.jobId}] wecra craft guidance failed: ${(error as Error).message}`);
-      return null;
-    });
+  const guidance = input.craft
+    ? input.craft.guidance
+    : await wecraCraft()
+        .guidance?.({ brief, brand })
+        .catch((error: unknown) => {
+          logger.warn(
+            `[job ${ctx.jobId}] wecra craft guidance failed: ${(error as Error).message}`,
+          );
+          return null;
+        });
   const system = wecraAgentSystemPrompt({
     brand,
     brief,
@@ -460,8 +483,15 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
     guidance: guidance ?? null,
   });
   const content: ClaudeContentBlock[] = [
-    { type: "text", text: wecraAgentBriefPrompt(brief, session.frameIds) },
+    {
+      type: "text",
+      text: wecraAgentBriefPrompt(brief, session.frameIds, {
+        craft: input.craft?.briefBlock ?? "",
+        references: Boolean(input.craft?.references.length),
+      }),
+    },
     ...input.pictureBlocks,
+    ...(input.craft?.references ?? []),
   ];
 
   const ownServer = deps.mcpServer ? undefined : new StudioMcpServer({ logger });

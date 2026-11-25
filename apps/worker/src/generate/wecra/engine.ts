@@ -59,6 +59,7 @@ import type { ContentGenerateDeps } from "../handler.ts";
 import { slideBounds } from "../pipeline.ts";
 import { type EmptyImageSlot, queueSlotImageJobs } from "../slot-images.ts";
 import { runWecraLoop, type WecraLoopOutcome, wecraLoopLimits } from "./agent.ts";
+import { type WecraCraftPlan, wecraCraft } from "./craft-seam.ts";
 import {
   captionWithHashtags,
   critiqueSchema,
@@ -316,6 +317,16 @@ async function designOnCanvas(
     shown.slice(0, MAX_PICTURES_SHOWN),
     settings.imageMaxEdge,
   );
+
+  // The design intelligence (generate/craft, through the seam): the brand's series as
+  // references, a direction within it, the measured series rules, the judge (D2).
+  ctx.progress(0.12, "Markanın serisi ve tasarım yönü hazırlanıyor");
+  const craft = await prepareWecraCraft(ctx, deps, payload, {
+    brief,
+    brand,
+    requestedModel: helpers.requestedModel,
+    requestedEffort: helpers.requestedEffort,
+  });
   const ctxDesign: DesignContext = {
     ctx,
     deps,
@@ -327,6 +338,7 @@ async function designOnCanvas(
     runner,
     pictureBlocks,
     ask,
+    craft,
   };
   let design: CanvasDesign | null = null;
   if (abilities.sessions && route.provider === "claude") {
@@ -413,7 +425,8 @@ async function designOnCanvas(
       ...(brand.fallbackReason ? { note: brand.fallbackReason } : {}),
     },
     ...(slotImages ? { slotImages } : {}),
-    calls,
+    calls: calls + (craft?.calls() ?? 0),
+    ...(craft ? { design: craft.trace() } : {}),
     provider,
     model,
     ...(fallback
@@ -451,6 +464,53 @@ interface DesignContext {
   runner: CanvasRunnerOptions;
   pictureBlocks: ClaudeContentBlock[];
   ask: (label: string, blocks: ClaudeContentBlock[], schema: object) => Promise<unknown>;
+  /** The craft module's plan (null: none). */
+  craft: WecraCraftPlan | null;
+}
+
+/**
+ * The craft plan of this design (craft-seam.ts `prepare`), or null: no craft module, or it
+ * failed (the design goes on without it; the budget and an abort still stop the job).
+ */
+async function prepareWecraCraft(
+  ctx: JobContext,
+  deps: ContentGenerateDeps,
+  payload: ContentGenerateJobInput,
+  input: {
+    brief: WecraBrief;
+    brand: BrandContext;
+    requestedModel: string | undefined;
+    requestedEffort: string | undefined;
+  },
+): Promise<WecraCraftPlan | null> {
+  const prepare = wecraCraft().prepare;
+  if (!prepare) return null;
+  try {
+    return await prepare({
+      api: deps.api,
+      stateDir: deps.stateDir,
+      brief: input.brief,
+      brand: input.brand,
+      jobId: ctx.jobId,
+      brandId: payload.brandId,
+      contentId: payload.contentId,
+      requestedModel: input.requestedModel,
+      requestedEffort: input.requestedEffort,
+      switches: deps.designCraft,
+      variants: payload.variants,
+      variantIndex: payload.variantIndex,
+      variantGroup: ctx.job.payload.variantGroup,
+      onFallback: (note) => ctx.progress(0.12, note),
+      signal: ctx.signal,
+    });
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    if (isBudgetExceeded(error)) throw error;
+    deps.logger.warn(
+      `[job ${ctx.jobId}] wecra craft plan failed (${(error as Error).message}); designing without it`,
+    );
+    return null;
+  }
 }
 
 /**
@@ -490,6 +550,7 @@ async function designWithLoop(
       brand,
       brief,
       pictureBlocks: d.pictureBlocks,
+      craft: d.craft,
       model: route.model,
       effort: route.effort,
       limits,
@@ -539,6 +600,20 @@ async function designWithLoop(
   } finally {
     await session.close();
   }
+}
+
+/** The one-shot design prompt with the craft plan's direction and series rules. */
+function withCraft(prompt: string, craft: WecraCraftPlan | null): string {
+  if (!craft) return prompt;
+  return [
+    prompt,
+    craft.briefBlock.trim(),
+    craft.references.length
+      ? "After the pictures come the brand's earlier posts (its series, newest first, labelled reference-N): this post continues that series; never repeat their copy."
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** How long a design waits for a place on the Mac app's canvas (it holds a few at once). */
@@ -602,7 +677,11 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
   let plan: DesignPlan = readDesign(
     await ask(
       "design",
-      [{ type: "text", text: wecraDesignPrompt(brief) }, ...pictureBlocks],
+      [
+        { type: "text", text: withCraft(wecraDesignPrompt(brief), d.craft) },
+        ...pictureBlocks,
+        ...(d.craft?.references ?? []),
+      ],
       designSchema,
     ),
     brief.slides,
@@ -615,7 +694,7 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
         [
           {
             type: "text",
-            text: `${wecraDesignPrompt(brief)}\n\nYour previous answer had no usable operation (${plan.problems.slice(0, 5).join(" ") || "empty"}). Return the design again with valid operations.`,
+            text: `${withCraft(wecraDesignPrompt(brief), d.craft)}\n\nYour previous answer had no usable operation (${plan.problems.slice(0, 5).join(" ") || "empty"}). Return the design again with valid operations.`,
           },
           ...pictureBlocks,
         ],

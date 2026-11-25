@@ -331,8 +331,16 @@ ${skills}${input.guidance?.trim() ? `\n\n<craft_guidance>\n${input.guidance.trim
 ${brandBlocks(brand)}`;
 }
 
-/** The design loop's opening message: the brief, the pictures, the slide frames. */
-export function wecraAgentBriefPrompt(brief: WecraBrief, frameIds: readonly string[]): string {
+/**
+ * The design loop's opening message: the brief, the pictures, the slide frames — and, from the
+ * craft module (craft-seam.ts), the direction to build and the brand's series rules (`craft`),
+ * with a note that the brand's earlier posts follow as references (`references`).
+ */
+export function wecraAgentBriefPrompt(
+  brief: WecraBrief,
+  frameIds: readonly string[],
+  extra: { craft?: string; references?: boolean } = {},
+): string {
   const field = (text: string) => asData(text).replace(/\s*\n\s*/g, " ");
   const slides =
     brief.slides.min === brief.slides.max
@@ -360,6 +368,13 @@ export function wecraAgentBriefPrompt(brief: WecraBrief, frameIds: readonly stri
     ...(brief.contentType === "carousel"
       ? [
           "Carousel: a cover that stops the scroll, content slides that each make one point, a closing slide; the same margins, type styles and logo position on every slide (text styles help).",
+        ]
+      : []),
+    ...(extra.craft?.trim() ? ["", extra.craft.trim()] : []),
+    ...(extra.references
+      ? [
+          "",
+          "After the pictures come the brand's earlier posts (its series, newest first, labelled reference-N): this post continues that series. Never place them on the canvas and never repeat their copy.",
         ]
       : []),
     "",
