@@ -205,6 +205,21 @@ describe("the committed openapi.json", () => {
     expect(dangerous.has("post_conversations_messages")).toBe(false);
   });
 
+  it("guards account management and leaves account sign-in out (paket 1.1)", () => {
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    for (const name of [
+      "post_users",
+      "patch_users_by_id",
+      "post_users_invite",
+      "delete_users_by_id",
+    ]) {
+      expect(byName.get(name)?.dangerous, name).toBe(true);
+    }
+    expect(byName.get("get_users")?.dangerous).toBe(false);
+    // The MCP server works as the owner; an account's sign-in and sessions are not its tools.
+    expect(tools.filter((t) => /^[a-z]+_auth_/.test(t.name)).map((t) => t.name)).toEqual([]);
+  });
+
   it("is current with the API's job types (studio_wecra_import posts canvas.import)", () => {
     const postJobs = tools.find((t) => t.name === "post_jobs");
     const schema = JSON.stringify(postJobs?.inputSchema);

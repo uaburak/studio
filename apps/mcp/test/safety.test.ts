@@ -112,6 +112,22 @@ describe("redaction", () => {
     expect(redactText("Authorization: Bearer abcdefghijklmnop")).not.toContain("abcdefghijklmnop");
     expect(redactText(`key sk-${"a".repeat(30)} end`)).toBe(`key ${REDACTED} end`);
     expect(redactText(`AIza${"b".repeat(35)}`)).toBe(REDACTED);
+    const invite = `sui_${"c".repeat(43)}`;
+    expect(redactText(`davet: ${invite}`)).toBe(`davet: ${REDACTED}`);
+    expect(redactText(`sus_${"d".repeat(43)}`)).toBe(REDACTED);
+  });
+
+  it("masks the invite token of a new account (shown once by the API)", () => {
+    const token = `sui_${"e".repeat(43)}`;
+    const out = redact({
+      user: { id: "u1", email: "deniz@example.com", role: "client", status: "invited" },
+      invite: { token, expiresAt: "2026-11-29T10:00:00.000Z" },
+    });
+    expect(JSON.stringify(out)).not.toContain(token);
+    expect(out).toEqual({
+      user: { id: "u1", email: "deniz@example.com", role: "client", status: "invited" },
+      invite: { token: REDACTED, expiresAt: "2026-11-29T10:00:00.000Z" },
+    });
   });
 });
 
@@ -149,6 +165,15 @@ describe("dangerous operation classification", () => {
     // Reading them stays free.
     expect(dangerFor("GET", "/api/social-accounts/{id}")).toBeNull();
     expect(dangerFor("GET", "/api/publishing/status")).toBeNull();
+  });
+
+  it("covers account management (paket 1.1) and leaves reading accounts free", () => {
+    expect(dangerFor("POST", "/api/users", { body: { role: "client" } })).not.toBeNull();
+    expect(dangerFor("POST", "/api/users/{id}/invite", { id: "u1" })).not.toBeNull();
+    expect(dangerFor("PATCH", "/api/users/{id}", { id: "u1", body: { name: "x" } })).not.toBeNull();
+    expect(dangerFor("PATCH", "/api/users/{id}", { body: { brandIds: [] } })).not.toBeNull();
+    expect(dangerFor("DELETE", "/api/users/{id}", { id: "u1" })).not.toBeNull();
+    expect(dangerFor("GET", "/api/users")).toBeNull();
   });
 
   it("depends on the arguments where it should", () => {
