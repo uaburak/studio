@@ -49,6 +49,28 @@ describe("slide documents (what the import renders)", () => {
     expect(resolveVirtualUrl("/media/x%20y.png", {})).toBe("/api/assets/x%20y/content");
     expect(resolveVirtualUrl("/brand/fonts/missing.woff2", {})).toBeNull();
   });
+
+  it("shows Apple's bezels: /brand/device-frames/ maps to the app's own copy", () => {
+    expect(resolveVirtualUrl("/brand/device-frames/iphone-18-pro-silver-portrait.png", {})).toBe(
+      "/device-frames/iphone-18-pro-silver-portrait.png",
+    );
+    // Never a brand file of that name, never a path out of the folder.
+    expect(
+      resolveVirtualUrl("/brand/device-frames/x.png", { "device-frames/x.png": "asset-1" }),
+    ).toBe("/device-frames/x.png");
+    expect(resolveVirtualUrl("/brand/device-frames/../logos/a.png", {})).toBeNull();
+    // In a slide document, the bezel's <img> and the screen's both resolve.
+    const kit = { css: "", files: {} };
+    const doc = slideDocument(
+      HTML.replace(
+        "</main>",
+        '<div data-layer="device" data-type="group" data-device="iphone-18-pro-black-portrait"><img data-layer="device-screen" data-type="image" src="/media/shot.png" alt=""><img data-layer="device-bezel" data-type="image" src="/brand/device-frames/iphone-18-pro-black-portrait.png" alt=""></div></main>',
+      ),
+      kit,
+    );
+    expect(doc).toContain('src="/device-frames/iphone-18-pro-black-portrait.png"');
+    expect(doc).toContain('src="/api/assets/shot/content"');
+  });
 });
 
 /** A slide's canvas facts as the extractor writes them: a headline and an empty image slot. */

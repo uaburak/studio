@@ -15,6 +15,7 @@ import {
   detectDeviceFramesInFacts,
   detectDeviceFramesInMarkup,
   detectDeviceFramesInSlide,
+  deviceColourWord,
   deviceFrameHtml,
   deviceFrameLayerName,
   deviceFramePromptNote,
@@ -134,6 +135,13 @@ describe("the committed manifest", () => {
       "ipad-pro-m5-13in-space-black-portrait",
     );
     expect(findDeviceFrame({ model: "iPhone", colour: "pembe" })).toBeNull();
+    // The owner's Turkish colour names (the chat's "buz mavisi", "uzay siyahı").
+    expect(findDeviceFrame({ colour: "buz mavisi" })?.id).toBe("iphone-18-pro-glacier-portrait");
+    expect(findDeviceFrame({ model: "iPad 11", colour: "uzay siyahı" })?.id).toBe(
+      "ipad-pro-m5-11in-space-black-portrait",
+    );
+    expect(deviceColourWord("Buz Mavisi")).toBe("glacier");
+    expect(deviceColourWord("gümüş")).toBe("silver");
   });
 
   it("names the device's layer so it can be read back", () => {

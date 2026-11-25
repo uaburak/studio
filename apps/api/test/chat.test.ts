@@ -604,6 +604,8 @@ describe("happy path", () => {
       effort: "high",
       // The owner consented to the paid "AI görsel": only the ai_generate item carries it.
       slotImage: { consented: true, style: "retro" },
+      // The owner's "telefon içinde göster": every item's design must use the frame.
+      deviceFrame: { required: true, colour: "Silver", source: "owner" },
     });
     expect(gen.status, JSON.stringify(gen.body)).toBe(200);
     const generated = PlanGenerateResult.parse(gen.body);
@@ -623,6 +625,7 @@ describe("happy path", () => {
         instructions: "sade",
         model: "sonnet",
         effort: "high",
+        deviceFrame: { required: true, colour: "Silver", source: "owner" },
       });
       expect(payload.slotImage).toEqual(
         item?.imageSlot === "ai_generate"

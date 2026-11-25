@@ -12,13 +12,15 @@
  * caption and hashtags on the post and the "AI görsel" area queued by its Wecra layer id.
  */
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Content, Job, JobCreate } from "@studio/contract";
 import { type CanvasFacts, type CanvasNode, canvasSlideHtml } from "@studio/design-kit/canvas";
+import { DEVICE_FRAMES } from "@studio/design-kit/device-frames";
+import { deviceFrameLibrary } from "@studio/design-kit/render";
 import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
 import { canvasFacts, textOf } from "../../../packages/design-kit/test/canvas-fixture.ts";
@@ -62,6 +64,13 @@ const TOOLS = [
   { name: "get_metadata", description: "stand-in", inputSchema: { type: "object" } },
   { name: "check_design", description: "stand-in", inputSchema: { type: "object" } },
 ];
+
+/** Studio's device frame tool as the runner lists it (the canvas half is in the desktop app). */
+const DEVICE_TOOL = {
+  name: "place_device_frame",
+  description: "stand-in",
+  inputSchema: { type: "object" },
+};
 
 function draft(overrides: Partial<Content> = {}): Content {
   return {
@@ -129,6 +138,8 @@ async function setup(
     loseAlways?: boolean;
     /** The first opens find the canvas full. */
     busyOpens?: number;
+    /** The runner offers Studio's place_device_frame (device frames, plan Faz C). */
+    devices?: boolean;
   } = {},
 ) {
   const { api, state } = createFakeApi({ brands: [fakeBrand()] });
@@ -181,7 +192,7 @@ async function setup(
     switch (p.action) {
       case "tools":
         return {
-          tools: TOOLS,
+          tools: options.devices ? [...TOOLS, DEVICE_TOOL] : TOOLS,
           instructions: RUNNER_INSTRUCTIONS,
           skills: [{ name: "canvas-design", description: "posters" }],
         };
@@ -211,12 +222,18 @@ async function setup(
       case "check": {
         checks++;
         checkRenders.push(Boolean(p.renders));
+        // The device the last place_device_frame built, as the review lists its frame layer.
+        const placed = toolCalls.filter((c) => c.tool === "place_device_frame").at(-1);
+        const device = DEVICE_FRAMES.find((f) => f.id === placed?.args.frameId);
         return {
           slides: [
             {
               slide: 1,
               frameId: "7:1",
               layers: [
+                ...(device
+                  ? [{ id: "9:7", name: `Cihaz · ${device.model} · ${device.colour}` }]
+                  : []),
                 { id: "9:1", name: "AI görsel", box: [80, 420, 920, 690] },
                 {
                   id: "9:2",
@@ -937,5 +954,134 @@ describe("the Wecra engine's design loop", () => {
     expect(pictureAreaProblems(brief, review(["Başlık"]))[0]?.kind).toBe("picture_area");
     expect(pictureAreaProblems(brief, review(["AI görsel"]))).toEqual([]);
     expect(pictureAreaProblems(brief, review(["AI görsel", "AI görsel"]))).toHaveLength(1);
+  });
+});
+
+describe("the Wecra loop honours a device frame (deviceFrame)", () => {
+  /** A bezel folder with synthetic files for every manifest frame. */
+  function bezels() {
+    const dir = mkdtempSync(path.join(tmpdir(), "wecra-bezels-"));
+    const bytes = new Uint8Array(64).fill(7);
+    for (const f of DEVICE_FRAMES) writeFileSync(path.join(dir, f.file), bytes);
+    return deviceFrameLibrary(
+      dir,
+      DEVICE_FRAMES.map((f) => ({ ...f, bytes: bytes.byteLength })),
+    );
+  }
+
+  const finish = {
+    caption: "Akorlar cebinde.",
+    hashtags: ["gituar"],
+    rationale: "Telefon odakta.",
+  };
+
+  it("finish_design is refused (P0) until place_device_frame frames the owner's screen in the named bezel", async () => {
+    const { api, state, toolCalls } = await setup({ devices: true });
+    state.assets.set("asset_shot", { bytes: await png(), contentType: "image/png" });
+    const seen: Record<string, unknown> = {};
+    const calls: ClaudeCallOptions[] = [];
+    const runner: ClaudeRunner = async (o) => {
+      calls.push(o);
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      seen.first = await mcp.call("finish_design", finish);
+      // The agent names another colour and picture: the owner's win.
+      seen.placed = await mcp.call("place_device_frame", {
+        parentId: "frame:1",
+        x: 300,
+        y: 420,
+        width: 480,
+        colour: "Black",
+        screenshotAssetId: "asset_other",
+      });
+      seen.second = await mcp.call("finish_design", finish);
+      return done("Tasarım hazır.");
+    };
+    const handler = createContentGenerateHandler({
+      ...deps(api, runner),
+      deviceFrameLibrary: bezels(),
+    });
+    const { job: j, ctx } = job({
+      engine: "wecra",
+      deviceFrame: { required: true, colour: "Silver", screenshotAssetIds: ["asset_shot"] },
+    });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+
+    const opening = calls[0]?.content.find((b) => b.type === "text");
+    const brief = opening && "text" in opening ? opening.text : "";
+    expect(brief).toContain("<device_frame>");
+    expect(brief).toContain('screenshotAssetId: "asset_shot"');
+    expect(brief).toContain("app screenshot 1 (place_device_frame only)");
+    const first = seen.first as { isError?: boolean; content: { text?: string }[] };
+    expect(first.isError).toBe(true);
+    expect(first.content[0]?.text).toContain("P0 device frame missing");
+    expect((seen.placed as { isError?: boolean }).isError).toBeUndefined();
+    const placed = toolCalls.find((c) => c.tool === "place_device_frame");
+    expect(placed?.args).toMatchObject({
+      colour: "Silver",
+      frameId: "iphone-18-pro-silver-portrait",
+      screenshotAssetId: "asset_shot",
+      bezelAssetId: expect.any(String),
+    });
+    expect((seen.second as { isError?: boolean }).isError).toBeUndefined();
+    expect(out).toMatchObject({
+      engine: "wecra",
+      version: 1,
+      deviceFrame: { mode: "required", frameId: "iphone-18-pro-silver-portrait" },
+    });
+  });
+
+  it("refuses place_device_frame when the owner asked for no frame", async () => {
+    const { api, toolCalls } = await setup({ devices: true });
+    let placed: { isError?: boolean; content: { text?: string }[] } | null = null;
+    const runner: ClaudeRunner = async (o) => {
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      placed = await mcp.call("place_device_frame", { parentId: "frame:1", x: 0, y: 0 });
+      await mcp.call("finish_design", finish);
+      await mcp.call("finish_design", finish);
+      return done("ok");
+    };
+    const handler = createContentGenerateHandler({
+      ...deps(api, runner),
+      deviceFrameLibrary: bezels(),
+    });
+    const { job: j, ctx } = job({ engine: "wecra", deviceFrame: { required: false } });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+    const refused = placed as unknown as { isError?: boolean; content: { text?: string }[] };
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]?.text).toContain("NO device frame");
+    expect(toolCalls.some((c) => c.tool === "place_device_frame")).toBe(false);
+    expect(out).toMatchObject({ version: 1, deviceFrame: { mode: "forbidden" } });
+  });
+
+  it("never stores a canvas without the required frame", async () => {
+    const { api, state } = await setup({ devices: true });
+    state.assets.set("asset_shot", { bytes: await png(), contentType: "image/png" });
+    const answers: { isError?: boolean }[] = [];
+    const runner: ClaudeRunner = async (o) => {
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      for (let i = 0; i < 6; i++) answers.push(await mcp.call("finish_design", finish));
+      return done("ok");
+    };
+    const handler = createContentGenerateHandler({
+      ...deps(api, runner),
+      deviceFrameLibrary: bezels(),
+    });
+    const { job: j, ctx } = job({
+      engine: "wecra",
+      deviceFrame: { required: true, screenshotAssetIds: ["asset_shot"] },
+    });
+    await expect(handler.run(j.payload as never, ctx)).rejects.toThrow(
+      /İstenen cihaz çerçevesi \(iPhone 18 Pro, Black\) tasarıma konamadı/,
+    );
+    // Sent back more often than other problems (2 + 2), then taken; the commit never happens.
+    expect(answers.slice(0, 4).every((a) => a.isError)).toBe(true);
+    expect(answers[4]?.isError).toBeUndefined();
+    expect(state.versions.filter((v) => v.contentId === "content_1")).toEqual([]);
   });
 });

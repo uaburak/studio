@@ -22,6 +22,8 @@ import {
   type Job,
 } from "@studio/contract";
 import { colorValue } from "@studio/design-kit/brand";
+import { DEVICE_FRAMES } from "@studio/design-kit/device-frames";
+import { deviceFrameLibrary } from "@studio/design-kit/render";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { loadAgentSettings } from "../src/agent.ts";
@@ -748,6 +750,15 @@ function fakeRunner(seen: Seen[] = []): CodeProgramRunner {
         legal: false,
         background: { median: [244, 239, 228], dark: [244, 239, 228], light: [244, 239, 228] },
       }));
+      // `sb.device(...)` as the helper records it (kind "device": the bezel's id, the screen).
+      const devices = [...req.program.matchAll(/# DEVICE: ([^|]+)\|(\S+)/g)].map((m) => ({
+        id: "device",
+        name: m[1],
+        kind: "device",
+        screenshot: m[2],
+        rect: { x: 300, y: 420, w: 480, h: 980 },
+        fit: "contain",
+      }));
       const slotRecords = [...req.program.matchAll(/# SLOT: (\S+)/g)].map((m) => ({
         id: m[1],
         state: slots[m[1] as string] ? "filled" : "empty",
@@ -782,7 +793,7 @@ function fakeRunner(seen: Seen[] = []): CodeProgramRunner {
         slides: new Map([[1, file]]),
         record: {
           version: 1,
-          slides: { "1": { texts, images: [], slots: slotRecords, saved: true } },
+          slides: { "1": { texts, images: devices, slots: slotRecords, saved: true } },
           fonts: { [display]: { family: display, status: "loaded" } },
           warnings: [],
         },
@@ -1268,5 +1279,114 @@ describe("the code engine (content.generate, engine: code)", () => {
     const handler = createContentGenerateHandler(deps(api, runner, fakeRunner()));
     const reel = job({ engine: "code", type: "reel" });
     await expect(handler.run(reel.job.payload as never, reel.ctx)).rejects.toThrow(/Reels/);
+  });
+});
+
+describe("the code engine honours a device frame (deviceFrame)", () => {
+  /** A bezel folder with synthetic files for every manifest frame. */
+  function bezels() {
+    const dir = mkdtempSync(path.join(tmpdir(), "code-bezels-"));
+    const bytes = new Uint8Array(64).fill(7);
+    for (const f of DEVICE_FRAMES) writeFileSync(path.join(dir, f.file), bytes);
+    return deviceFrameLibrary(
+      dir,
+      DEVICE_FRAMES.map((f) => ({ ...f, bytes: bytes.byteLength })),
+    );
+  }
+
+  it("gives the owner's screenshot to the program and requires sb.device with the named bezel", async () => {
+    const { api, state } = setup();
+    state.assets.set("asset_shot", {
+      bytes: new Uint8Array(
+        await sharp({ create: { width: 120, height: 260, channels: 3, background: "#3366cc" } })
+          .png()
+          .toBuffer(),
+      ),
+      contentType: "image/png",
+    });
+    const calls: ClaudeCallOptions[] = [];
+    const answers = [
+      design(program(["# TEXT: headline|Akorlar|96"])),
+      // The wrong colour first, then the one the owner named.
+      design(
+        program([
+          "# TEXT: headline|Akorlar|96",
+          "# DEVICE: iphone-18-pro-black-portrait|@ekran-1",
+          'sb.device(img, "@ekran-1", 300, 420, width=480)',
+        ]),
+      ),
+      design(
+        program([
+          "# TEXT: headline|Akorlar|96",
+          "# DEVICE: iphone-18-pro-glacier-portrait|@ekran-1",
+          'sb.device(img, "@ekran-1", 300, 420, width=480, colour="Glacier")',
+        ]),
+      ),
+    ];
+    const runner: ClaudeRunner = async (o) => {
+      calls.push(o);
+      return result(answers[calls.length - 1]);
+    };
+    const seen: Seen[] = [];
+    const handler = createContentGenerateHandler({
+      ...deps(api, runner, fakeRunner(seen), { STUDIO_DESIGN_FIX_PASSES: "2" }),
+      designCraft: { directions: false, judge: false, references: false },
+      deviceFrameLibrary: bezels(),
+    });
+    const { job: j, ctx } = job({
+      engine: "code",
+      deviceFrame: { required: true, colour: "Glacier", screenshotAssetIds: ["asset_shot"] },
+    });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+
+    // The brief says how; the screen is one of the program's pictures (shown to the model too).
+    const brief = textOfCall(calls[0]);
+    expect(brief).toContain("<device_frame>");
+    expect(brief).toContain('sb.device(img, "@ekran-1"');
+    expect(brief).toContain('colour="Glacier"');
+    expect(calls[0]?.content.some((b) => b.type === "image")).toBe(true);
+    const pictures = (seen[0]?.input.pictures ?? []) as { name: string; path: string }[];
+    expect(pictures.find((p) => p.name === "@ekran-1")?.path).toMatch(/ekran-1\.png$/);
+    // Missing, then the wrong colour: both go back as blocking problems.
+    expect(textOfCall(calls[1])).toContain("P0 device frame missing");
+    expect(textOfCall(calls[2])).toContain(
+      "asked for Glacier, but the design uses iPhone 18 Pro Black",
+    );
+    expect(calls).toHaveLength(3);
+    const source = readCodeSource(state.versionCreates[0]?.slides ?? []);
+    expect(source?.program).toContain("iphone-18-pro-glacier-portrait");
+    expect(out).toMatchObject({
+      errors: 0,
+      deviceFrame: { mode: "required", frameId: "iphone-18-pro-glacier-portrait" },
+    });
+  });
+
+  it("never stores a program that leaves the required frame out", async () => {
+    const { api, state } = setup();
+    state.assets.set("asset_shot", {
+      bytes: new Uint8Array(
+        await sharp({ create: { width: 120, height: 260, channels: 3, background: "#3366cc" } })
+          .png()
+          .toBuffer(),
+      ),
+      contentType: "image/png",
+    });
+    const handler = createContentGenerateHandler({
+      ...deps(
+        api,
+        async () => result(design(program(["# TEXT: headline|Akorlar|96"]))),
+        fakeRunner(),
+      ),
+      designCraft: { directions: false, judge: false, references: false },
+      deviceFrameLibrary: bezels(),
+    });
+    const { job: j, ctx } = job({
+      engine: "code",
+      deviceFrame: { required: true, screenshotAssetIds: ["asset_shot"] },
+    });
+    await expect(handler.run(j.payload as never, ctx)).rejects.toThrow(
+      /İstenen cihaz çerçevesi \(iPhone 18 Pro, Black\) tasarıma konamadı/,
+    );
+    expect(state.versionCreates).toEqual([]);
   });
 });
