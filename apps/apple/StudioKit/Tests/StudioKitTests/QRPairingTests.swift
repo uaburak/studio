@@ -112,7 +112,10 @@ struct QRPairingClientTests {
         let session = Self.macSession(host: host) {
             .init(status: 201, body: Data(#"{"device":\#(device),"token":"\#(token)","routes":\#(routesJSON)}"#.utf8))
         }
-        let store = InMemoryDeviceTokenStore(DeviceCredential(token: "old-token", deviceId: "d1", serverURL: URL(string: "http://10.0.0.9:8791")!, serverName: "Mac"))
+        // Paired with the same Mac before (same id, the tunnel among its saved routes).
+        let store = InMemoryDeviceTokenStore(DeviceCredential(
+            token: "old-token", deviceId: "d1", serverURL: URL(string: "http://10.0.0.9:8791")!, serverName: "Mac", macId: "mac-1",
+            routes: MacRoutes(macName: "Mac", macId: "mac-1", tunnelUrl: URL(string: "https://\(host)"))))
         let pairing = PairingClient(store: store, session: session)
         // The LAN address (TEST-NET, no stub) does not answer; the tunnel does.
         let invite = PairingInvite(
@@ -136,6 +139,27 @@ struct QRPairingClientTests {
         let body = try #require(try JSONSerialization.jsonObject(with: claim.1) as? [String: String])
         #expect(body == ["secret": secret, "deviceName": "Test iPhone", "platform": "ios", "replacesToken": "old-token"])
         #expect(claim.0.value(forHTTPHeaderField: "Authorization") == nil)
+    }
+
+    @Test func neverSendsTheSavedTokenToAnotherMacsAddress() async throws {
+        // A link naming the saved Mac's id but pointing at a stranger's tunnel: that server
+        // answers health with the id, yet the phone's live key must not reach it.
+        let host = uniqueHost()
+        let token = "sdt_" + String(repeating: "c", count: 43)
+        let session = Self.macSession(host: host) {
+            .init(status: 201, body: Data(#"{"device":\#(device),"token":"\#(token)"}"#.utf8))
+        }
+        let store = InMemoryDeviceTokenStore(DeviceCredential(
+            token: "old-token", deviceId: "d1", serverURL: URL(string: "http://10.0.0.9:8791")!, serverName: "Mac", macId: "mac-1",
+            routes: MacRoutes(macName: "Mac", macId: "mac-1", lanAddresses: ["10.0.0.9"], lanPort: 8791)))
+        let pairing = PairingClient(store: store, session: session)
+        let invite = PairingInvite(macName: "Mac", secret: secret, expiresAt: .now.addingTimeInterval(600), macId: "mac-1", tunnelURL: URL(string: "https://\(host)"))
+        let connector = MacConnector(probe: MacConnector.healthProbe(session: session), remoteHeadStart: .zero)
+        try await pairing.pair(invite: invite, deviceName: "Test iPhone", platform: .ios, connector: connector)
+
+        let claim = try #require(StubURLProtocol.recorded(host: host).first { $0.0.url?.path == "/api/pairing/claim" })
+        let body = try #require(try JSONSerialization.jsonObject(with: claim.1) as? [String: String])
+        #expect(body == ["secret": secret, "deviceName": "Test iPhone", "platform": "ios"])
     }
 
     @Test func aUsedCodeSaysSoInPlainWords() async throws {

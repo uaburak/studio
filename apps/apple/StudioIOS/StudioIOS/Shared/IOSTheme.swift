@@ -315,10 +315,10 @@ extension UIViewController {
     }
 
     /// Confirmation with a destructive button.
-    func confirm(_ title: String, message: String? = nil, action: String, destructive: Bool = true, source: UIView? = nil, onConfirm: @escaping () -> Void) {
+    func confirm(_ title: String, message: String? = nil, action: String, destructive: Bool = true, source: UIView? = nil, onCancel: (() -> Void)? = nil, onConfirm: @escaping () -> Void) {
         let sheet = UIAlertController(title: title, message: message, preferredStyle: source == nil ? .alert : .actionSheet)
         sheet.addAction(UIAlertAction(title: action, style: destructive ? .destructive : .default) { _ in onConfirm() })
-        sheet.addAction(UIAlertAction(title: "Vazgeç", style: .cancel))
+        sheet.addAction(UIAlertAction(title: "Vazgeç", style: .cancel) { _ in onCancel?() })
         if let source, let popover = sheet.popoverPresentationController {
             popover.sourceView = source
             popover.sourceRect = source.bounds

@@ -4,11 +4,16 @@ import UIKit
 import VisionKit
 
 /// "iPhone'u bağla": read the QR code the Mac shows (Settings → Cihazlar, or its start
-/// screen) and pair at once. Also opened with a `studio://pair` link (system Camera app),
-/// then it pairs without the camera. "Kodu elle gir" is the fallback.
+/// screen) and pair at once. Also opened with a `studio://pair` link (system Camera app,
+/// Messages, a web page): anyone can send one, so it asks first (Mac name, addresses, what
+/// it replaces) and nothing is sent before "Bağlan". A scanned code that would switch to
+/// another Mac asks too (`PairingTrust.needsConfirmation`). "Kodu elle gir" is the fallback.
 final class PairingScannerViewController: UIViewController {
     private unowned let app: IOSAppModel
+    /// The invite of an opened `studio://pair` link (always confirmed first).
     private var invite: PairingInvite?
+    /// A code the user declined: not asked about again until "Tekrar okut".
+    private var declined: String?
 
     private let cameraArea = UIView()
     private let frameGuide = UIView()
@@ -101,7 +106,7 @@ final class PairingScannerViewController: UIViewController {
         super.viewDidAppear(animated)
         if let invite {
             self.invite = nil
-            Task { await pair(invite) }
+            offer(invite, source: .link, text: nil)
         } else if scanner == nil, capture == nil, !isBusy, !AppDelegate.isUnderTest {
             startCamera()
         }
@@ -190,16 +195,70 @@ final class PairingScannerViewController: UIViewController {
 
     /// A scanned text (DataScanner or AVFoundation).
     func read(_ text: String) {
-        guard !isBusy else { return }
+        guard !isBusy, text != declined else { return }
         do {
             let invite = try PairingInvite.parse(text)
-            Task { await pair(invite) }
+            offer(invite, source: .scanned, text: text)
         } catch {
             // Another QR code: say it once, keep scanning.
             guard lastRejected != text else { return }
             lastRejected = text
             show(error.errorDescription ?? "Bu kod okunamadı.")
         }
+    }
+
+    /// Pair with `invite`, asking first when it came from a link or switches Macs. Nothing
+    /// is sent (not even a health probe) until the user taps "Bağlan".
+    private func offer(_ invite: PairingInvite, source: PairingInviteSource, text: String?) {
+        guard !isBusy else { return }
+        let credential = app.settings.pairingClient.credential()
+        guard PairingTrust.needsConfirmation(invite: invite, credential: credential, source: source) else {
+            Task { await pair(invite) }
+            return
+        }
+        isBusy = true
+        stopCamera()
+        show(nil)
+        confirm(
+            "Bu Mac'e bağlanılsın mı?",
+            message: Self.confirmationMessage(invite: invite, credential: credential),
+            action: "Bağlan", destructive: false,
+            onCancel: { [weak self] in self?.declinedPairing(source: source, text: text) }
+        ) { [weak self] in
+            guard let self else { return }
+            self.isBusy = false
+            Task { await self.pair(invite) }
+        }
+    }
+
+    private func declinedPairing(source: PairingInviteSource, text: String?) {
+        isBusy = false
+        switch source {
+        case .link:
+            // The user did not open the scanner themselves: leave as they came.
+            close()
+        case .scanned:
+            declined = text
+            show("Bağlanılmadı.")
+            retryButton.isHidden = false
+        }
+    }
+
+    /// What the confirmation says: the Mac, every address the code points at (the tunnel
+    /// too), and that it replaces the current pairing when there is one.
+    static func confirmationMessage(invite: PairingInvite, credential: DeviceCredential?) -> String {
+        let addresses = PairingTrust.displayAddresses(of: invite)
+        var lines = [
+            "Mac: \(invite.macName)",
+            addresses.isEmpty ? "Adres yok" : "Adres: \(addresses.joined(separator: ", "))",
+        ]
+        if let credential {
+            lines.append("")
+            lines.append("Şu anki bağlantının (\(credential.serverName)) yerini alır.")
+        }
+        lines.append("")
+        lines.append("Bu kodu sen açmadıysan Vazgeç'e dokun.")
+        return lines.joined(separator: "\n")
     }
 
     private func pair(_ invite: PairingInvite) async {
@@ -227,6 +286,7 @@ final class PairingScannerViewController: UIViewController {
     private func restart() {
         retryButton.isHidden = true
         lastRejected = nil
+        declined = nil
         show(nil)
         startCamera()
     }

@@ -305,7 +305,7 @@ final class IOSAppModel {
     private(set) var client: APIClient
     /// What the connection manager is doing; `connection` turns it into the four plain states.
     private(set) var linkPhase: MacLinkPhase = .idle
-    /// A `studio://pair` link waiting for the scanner sheet to pair with it.
+    /// A `studio://pair` link waiting for the scanner sheet to confirm and pair with it.
     var pendingInvite: PairingInvite?
     /// Tries addresses (tests inject a fake probe).
     @ObservationIgnored var connector = MacConnector()
@@ -667,7 +667,8 @@ final class IOSAppModel {
         reconnect()
     }
 
-    /// A `studio://pair` link: keep it for the scanner sheet, which pairs with it. A
+    /// A `studio://pair` link: keep it for the scanner sheet, which asks before pairing with
+    /// it (anyone can send such a link; nothing is sent to its addresses until "Bağlan"). A
     /// `studio://open/...` link (the widget, a finished share): go there.
     @discardableResult
     func openLink(_ url: URL) -> Bool {

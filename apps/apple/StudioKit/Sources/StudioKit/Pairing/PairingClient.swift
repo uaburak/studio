@@ -28,8 +28,10 @@ public struct PairingClient: Sendable {
 
     /// Pair with the Mac whose QR code (or `studio://pair` link) was read: find an address
     /// in it that answers (LAN first, then the tunnel), claim with the one-time secret and
-    /// save the token with the Mac's routes. An earlier pairing of this phone is replaced
-    /// (the Mac retires the old device).
+    /// save the token with the Mac's routes. An earlier pairing of this phone is replaced; the
+    /// Mac retires the old device only when the invite is from the same Mac and the address
+    /// is one of its saved ones (`PairingTrust.replacesToken`). Callers ask the user first
+    /// when `PairingTrust.needsConfirmation` says so: this sends requests right away.
     @discardableResult
     public func pair(
         invite: PairingInvite, deviceName: String, platform: DevicePlatform = .current,
@@ -44,7 +46,10 @@ public struct PairingClient: Sendable {
         guard let route = await connector.firstReachable(candidates, macId: invite.macId) else {
             throw .invalidConfiguration(Self.notFoundMessage(hasTunnel: invite.tunnelURL != nil))
         }
-        let claim = PairingClaim(secret: invite.secret, deviceName: name, platform: platform, replacesToken: credential()?.token)
+        // `firstReachable` checked that the route answers with `invite.macId`.
+        let replaces = PairingTrust.replacesToken(
+            credential: credential(), targetURL: route.url, targetMacId: invite.macId, requiresMacId: true)
+        let claim = PairingClaim(secret: invite.secret, deviceName: name, platform: platform, replacesToken: replaces)
         let result = try await claimed(claim, at: route.url)
         let routes = result.routes ?? invite.routes
         try save(DeviceCredential(
@@ -54,13 +59,16 @@ public struct PairingClient: Sendable {
     }
 
     /// Claim `code` (typed by hand) on the Mac at `baseURL`; saves the token on success.
+    /// `macId`: the Mac id the caller verified at `baseURL`, when it did.
     @discardableResult
     public func pair(baseURL: URL, serverName: String, code: String, deviceName: String,
-                     platform: DevicePlatform = .current) async throws(StudioAPIError) -> PairedDevice {
+                     platform: DevicePlatform = .current, macId: String? = nil) async throws(StudioAPIError) -> PairedDevice {
         let digits = code.filter(\.isNumber)
         guard digits.count == 6 else { throw .invalidConfiguration("Kod 6 haneli olmalı.") }
         let name = try Self.cleanDeviceName(deviceName)
-        let claim = PairingClaim(code: digits, deviceName: name, platform: platform, replacesToken: credential()?.token)
+        let replaces = PairingTrust.replacesToken(
+            credential: credential(), targetURL: baseURL, targetMacId: macId, requiresMacId: false)
+        let claim = PairingClaim(code: digits, deviceName: name, platform: platform, replacesToken: replaces)
         let result = try await claimed(claim, at: baseURL)
         try save(DeviceCredential(
             token: result.token, deviceId: result.device.id, serverURL: baseURL,

@@ -110,6 +110,18 @@ struct IOSConnectionTests {
         #expect(!app.openLink(URL(string: "https://example.com")!))
     }
 
+    @Test func aPairingLinkSaysWhereItConnectsBeforeConnecting() {
+        let invite = PairingInvite(
+            macName: "Başka Mac", secret: String(repeating: "x", count: 43), expiresAt: .now.addingTimeInterval(600),
+            macId: "mac-2", lanAddresses: ["10.0.0.7"], lanPort: 8791, tunnelURL: URL(string: "https://evil.example.com"))
+        let message = PairingScannerViewController.confirmationMessage(invite: invite, credential: paired)
+        #expect(message.contains("Mac: Başka Mac"))
+        #expect(message.contains("10.0.0.7:8791, evil.example.com"))
+        #expect(message.contains("Şu anki bağlantının (Deniz's MacBook Pro) yerini alır."))
+        let fresh = PairingScannerViewController.confirmationMessage(invite: invite, credential: nil)
+        #expect(!fresh.contains("yerini alır"))
+    }
+
     @Test func greetsWithTheClaudeAccountName() async {
         let (app, _) = makeRemoteApp(answering: ["192.168.1.20": "mac-1"])
         await app.load()
