@@ -368,6 +368,48 @@ describe("cloud publisher configured in the app (API), not in the worker env", (
     expect(extras.reports.at(-1)?.ok).toBe(false);
   });
 
+  it("a move refused because publishing started there leaves a visible warning (Y-13)", async () => {
+    const cloud = fakeCloud();
+    const { api, state, extras } = fakeApiWithPublishing({
+      url: "https://pub.test",
+      token: "cloud-token-xyz",
+    });
+    const s = seed(state, {
+      bytes: await image("jpeg"),
+      mime: "image/jpeg",
+      scheduledAt: "2026-11-20T12:00:00.000Z",
+    });
+    let started = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (started && method === "PUT" && url.pathname === `/v1/orders/${s.id}`) {
+        return Response.json(
+          { error: { code: "conflict", message: "order already started publishing" } },
+          { status: 409 },
+        );
+      }
+      if (started && method === "GET" && url.pathname === `/v1/orders/${s.id}`) {
+        return Response.json({ id: s.id, targets: [{ id: s.id, status: "publishing" }] });
+      }
+      return cloud.fetchImpl(input, init);
+    };
+    const poller = new SchedulePoller(deps(api, {}, fetchImpl));
+    await poller.tick();
+    expect(state.schedules[0]?.lastError ?? null).toBeNull();
+
+    // Moved on the Mac just as the cloud started publishing it.
+    started = true;
+    state.schedules[0] = {
+      ...(state.schedules[0] as Schedule),
+      scheduledAt: "2026-11-21T08:30:00.000Z",
+      cloudSyncedAt: null,
+    };
+    await poller.tick();
+    expect(state.schedules[0]?.lastError).toContain("uygulanamadı");
+    expect(extras.deliveries.at(-1)?.input).toMatchObject({ delivery: "cloud" });
+  });
+
   it("a schedule.publish job goes to the cloud even when it is due now", async () => {
     const cloud = fakeCloud();
     const { api, state } = fakeApiWithPublishing({

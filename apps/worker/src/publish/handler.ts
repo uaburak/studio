@@ -523,6 +523,8 @@ function nowMs(deps: SchedulePublishDeps): number {
 }
 
 const APPROVAL_CHANGED = "İçerik onayı değiştiği için zamanlanmış yayın iptal edildi.";
+const CHANGE_NOT_APPLIED =
+  "Bulut yayıncı bu postu yayınlamaya başlamıştı (ya da sipariş orada iptal edilmişti); son değişiklik (zaman, içerik ya da yayın ayrıntıları) ona uygulanamadı.";
 const TOKEN_UNREADABLE =
   "Sosyal hesabın erişim anahtarı okunamadı (token kasası çözemedi); hesabı yeniden bağlayın.";
 
@@ -766,13 +768,14 @@ async function pushOrder(input: {
         "Bulut yayıncı başarısız olan siparişi yeniden denemeye izin vermedi; bulut yayıncının güncellenmesi gerekiyor.",
       );
     }
-    // Publishing already started (or the order was cancelled there): nothing to replace.
+    // Publishing already started (or the order was cancelled there): nothing to replace. The
+    // change that made the Mac push (time, content, details, token) did not reach it: say so.
     return {
       orderId: scheduleId,
       mediaUploaded: 0,
       status: "started",
       key: pushKey(creds.schedule),
-      error: null,
+      error: CHANGE_NOT_APPLIED,
     };
   }
   if (!putOrderRes.ok) {
