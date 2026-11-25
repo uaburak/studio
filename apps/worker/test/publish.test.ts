@@ -280,6 +280,10 @@ describe("Mode A — Cloud Publisher sync & outcome reporting", () => {
 
       if (method === "GET" && url.includes("/v1/orders")) {
         cloudCalls.push({ method, url, auth });
+        // Nothing there until the order is pushed (the round pulls before it pushes).
+        if (!cloudCalls.some((c) => c.method === "PUT")) {
+          return Response.json({ items: [], nextCursor: null });
+        }
         return new Response(
           JSON.stringify({
             items: [
@@ -346,14 +350,17 @@ describe("Mode A — Cloud Publisher sync & outcome reporting", () => {
 
     const poller = new SchedulePoller(deps);
     await poller.tick();
+    await poller.tick();
 
+    // Each round pulls first, then pushes; the second round reads the published order back.
     expect(cloudCalls.map((c) => [c.method, c.url])).toEqual([
+      ["GET", "https://cloud-pub.studio.example/v1/orders?limit=50"],
       ["PUT", `https://cloud-pub.studio.example/v1/orders/${schedule.id}`],
       ["PUT", `https://cloud-pub.studio.example/v1/orders/${schedule.id}/media/slide-1.jpg`],
       ["GET", "https://cloud-pub.studio.example/v1/orders?limit=50"],
     ]);
-    expect(cloudCalls[0]?.auth).toBe("Bearer cloud-secret-token");
-    const putBody = cloudCalls[0]?.body as { media: { sha256: string }[] };
+    expect(cloudCalls[1]?.auth).toBe("Bearer cloud-secret-token");
+    const putBody = cloudCalls[1]?.body as { media: { sha256: string }[] };
     expect(putBody.media[0]?.sha256).toBe(expectedSha);
 
     expect(state.scheduleOutcomes).toEqual([

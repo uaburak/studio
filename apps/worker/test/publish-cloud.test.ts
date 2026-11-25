@@ -19,7 +19,11 @@ import { describe, expect, it } from "vitest";
 import { loadAgentSettings } from "../src/agent.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import { silentLogger } from "../src/log.ts";
-import { createSchedulePublishHandler, type SchedulePublishDeps } from "../src/publish/handler.ts";
+import {
+  createSchedulePublishHandler,
+  pushScheduleToCloudPublisher,
+  type SchedulePublishDeps,
+} from "../src/publish/handler.ts";
 import { SchedulePoller } from "../src/publish/poller.ts";
 import type { JobContext } from "../src/registry.ts";
 import { createFakeApi, fakeBrand, NOW } from "./fake-api.ts";
@@ -225,10 +229,11 @@ describe("cloud publisher configured in the app (API), not in the worker env", (
     const poller = new SchedulePoller(d);
 
     await poller.tick();
+    // Status is pulled first, then the order is pushed.
     expect(cloud.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "GET /v1/orders",
       `PUT /v1/orders/${s.id}`,
       `PUT /v1/orders/${s.id}/media/slide-1.jpg`,
-      "GET /v1/orders",
     ]);
     expect(extras.deliveries.find((x) => x.input.cloudSyncedAt)?.input).toMatchObject({
       delivery: "cloud",
@@ -250,7 +255,10 @@ describe("cloud publisher configured in the app (API), not in the worker env", (
     };
     cloud.calls.length = 0;
     await poller.tick();
-    expect(cloud.calls[0]).toMatchObject({ method: "PUT", path: `/v1/orders/${s.id}` });
+    expect(cloud.calls.find((c) => c.method === "PUT")).toMatchObject({
+      method: "PUT",
+      path: `/v1/orders/${s.id}`,
+    });
     expect(cloud.orders.get(s.id)?.scheduledAt).toBe("2026-11-21T08:30:00.000Z");
 
     // Cancelled on the Mac: cancelled at the cloud, then no longer listed.
@@ -276,9 +284,10 @@ describe("cloud publisher configured in the app (API), not in the worker env", (
       scheduledAt: "2026-11-20T12:00:00.000Z",
     });
     await new SchedulePoller(deps(api, {}, cloud.fetchImpl)).tick();
-    const order = cloud.calls[0]?.body as { media: { mimeType: string; id: string }[] };
+    const puts = cloud.calls.filter((c) => c.method === "PUT");
+    const order = puts[0]?.body as { media: { mimeType: string; id: string }[] };
     expect(order.media[0]).toMatchObject({ mimeType: "image/jpeg", id: "slide-1.jpg" });
-    const upload = cloud.calls[1];
+    const upload = puts[1];
     expect(upload?.contentType).toBe("image/jpeg");
     expect([...(upload?.bytes ?? new Uint8Array()).slice(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
     expect(state.uploads.some((u) => u.kind === "image")).toBe(false);
@@ -395,7 +404,8 @@ describe("retrying a failed schedule (same id, same cloud order)", () => {
   /** A cloud publisher with one order whose target state the test sets. */
   function statefulCloud(opts: { replacesFailed: boolean }) {
     const calls: string[] = [];
-    let target: { status: string; attempts: number } | null = null;
+    const bodies: { retry?: boolean; scheduledAt: string }[] = [];
+    let target: { status: string; attempts: number; uncertain?: boolean } | null = null;
     let updatedAt = "2026-11-20T10:00:00.000Z";
     const bump = () => {
       updatedAt = new Date(Date.parse(updatedAt) + 60_000).toISOString();
@@ -426,9 +436,15 @@ describe("retrying a failed schedule (same id, same cloud order)", () => {
               permalink: null,
               publishedAt: null,
               error:
-                target.status === "failed"
-                  ? { code: "MEDIA_MISSING", message: "Medya eksikti.", action: "fix_content" }
-                  : null,
+                target.status !== "failed"
+                  ? null
+                  : target.uncertain
+                    ? {
+                        code: "PUBLISH_UNCERTAIN",
+                        message: "Paylaşılıp paylaşılmadığı belli değil; platformda kontrol edin.",
+                        action: "manual_check",
+                      }
+                    : { code: "MEDIA_MISSING", message: "Medya eksikti.", action: "fix_content" },
             },
           ]
         : [],
@@ -444,6 +460,20 @@ describe("retrying a failed schedule (same id, same cloud order)", () => {
       const order = /^\/v1\/orders\/([^/]+)$/.exec(url.pathname);
       if (method === "PUT" && order) {
         orderId = order[1] as string;
+        const body = JSON.parse(String(init?.body)) as { retry?: boolean; scheduledAt: string };
+        bodies.push(body);
+        // Like the current cloud publisher: a "check manually" failure only with retry: true.
+        if (target?.status === "failed" && target.uncertain && body.retry !== true) {
+          return Response.json(
+            {
+              error: {
+                code: "conflict",
+                message: "order failed with an error that needs a manual check",
+              },
+            },
+            { status: 409 },
+          );
+        }
         if (target?.status === "failed" && !opts.replacesFailed) {
           return Response.json(
             { error: { code: "conflict", message: "order already started publishing" } },
@@ -463,9 +493,10 @@ describe("retrying a failed schedule (same id, same cloud order)", () => {
     };
     return {
       calls,
+      bodies,
       fetchImpl,
-      fail(attempts: number) {
-        target = { status: "failed", attempts };
+      fail(attempts: number, uncertain = false) {
+        target = { status: "failed", attempts, uncertain };
         bump();
       },
       publish() {
@@ -474,6 +505,85 @@ describe("retrying a failed schedule (same id, same cloud order)", () => {
       },
     };
   }
+
+  it("pulls before it pushes: a moved schedule whose order failed uncertainly is not re-pushed (Y-03)", async () => {
+    const cloud = statefulCloud({ replacesFailed: true });
+    const { api, state } = fakeApiWithPublishing({
+      url: "https://pub.test",
+      token: "cloud-token-xyz",
+    });
+    const s = seed(state, {
+      bytes: await image("jpeg"),
+      mime: "image/jpeg",
+      scheduledAt: "2026-11-21T12:00:00.000Z",
+    });
+    const poller = new SchedulePoller(deps(api, {}, cloud.fetchImpl));
+    await poller.tick();
+    expect(cloud.bodies).toHaveLength(1);
+    // First hand-over of a schedule with no delivery yet: marked as an explicit (re)try.
+    expect(cloud.bodies[0]?.retry).toBe(true);
+
+    // It failed there ("check manually") while the owner moved it on the Mac.
+    cloud.fail(1, true);
+    state.schedules[0] = {
+      ...(state.schedules[0] as Schedule),
+      scheduledAt: "2026-11-22T09:00:00.000Z",
+      cloudSyncedAt: null,
+    };
+    cloud.calls.length = 0;
+    await poller.tick();
+    expect(state.schedules[0]?.status).toBe("failed");
+    expect(state.schedules[0]?.lastError).toContain("kontrol edin");
+    expect(cloud.calls.filter((c) => c.startsWith("PUT"))).toEqual([]);
+    expect(
+      state.scheduleOutcomes.filter((o) => o.id === s.id).map((o) => o.outcome.status),
+    ).toEqual(["failed"]);
+  });
+
+  it("a re-push refused for a manual check records the real state; an owner retry sends retry: true (Y-03)", async () => {
+    const cloud = statefulCloud({ replacesFailed: true });
+    const { api, state, extras } = fakeApiWithPublishing({
+      url: "https://pub.test",
+      token: "cloud-token-xyz",
+    });
+    const s = seed(state, {
+      bytes: await image("jpeg"),
+      mime: "image/jpeg",
+      scheduledAt: "2026-11-21T12:00:00.000Z",
+    });
+    const d = deps(api, {}, cloud.fetchImpl);
+    await new SchedulePoller(d).tick();
+    expect(state.schedules[0]?.delivery).toBe("cloud");
+
+    // The Mac does not know yet and pushes again (e.g. a `schedule.publish` job): 409.
+    cloud.fail(1, true);
+    const out = await pushScheduleToCloudPublisher({
+      scheduleId: s.id,
+      cloud: { url: "https://pub.test", token: "cloud-token-xyz" },
+      deps: d,
+      signal: new AbortController().signal,
+    });
+    expect(out.status).toBe("started");
+    expect(cloud.bodies.at(-1)?.retry).toBeUndefined();
+    expect(state.schedules[0]?.status).toBe("failed");
+    // The real failure stays the schedule's error (not cleared by the delivery report).
+    expect(state.schedules[0]?.lastError).toContain("kontrol edin");
+    expect(extras.deliveries.at(-1)?.input).not.toHaveProperty("error");
+
+    // The owner reschedules it: the API reuses the schedule (pending, delivery cleared).
+    state.schedules[0] = {
+      ...(state.schedules[0] as Schedule),
+      status: "pending",
+      delivery: null,
+      cloudSyncedAt: null,
+      lastError: null,
+      scheduledAt: "2026-11-23T09:00:00.000Z",
+    };
+    await new SchedulePoller(d).tick();
+    expect(cloud.bodies.at(-1)?.retry).toBe(true);
+    expect(state.schedules[0]?.status).toBe("pending");
+    expect(state.schedules[0]?.delivery).toBe("cloud");
+  });
 
   it("writes a published outcome the API missed once on the next round (Y-01)", async () => {
     const cloud = statefulCloud({ replacesFailed: true });
@@ -510,9 +620,9 @@ describe("retrying a failed schedule (same id, same cloud order)", () => {
     // Next round: read again and written.
     await poller.tick();
     expect(state.schedules[0]?.status).toBe("published");
-    expect(state.scheduleOutcomes.filter((o) => o.id === s.id).map((o) => o.outcome.status)).toEqual(
-      ["published"],
-    );
+    expect(
+      state.scheduleOutcomes.filter((o) => o.id === s.id).map((o) => o.outcome.status),
+    ).toEqual(["published"]);
     expect(extras.reports.at(-1)).toEqual({ ok: true, error: null });
 
     // A settled write (409 invalid_transition) is not retried forever.
@@ -721,6 +831,9 @@ describe("publish details in cloud orders (N13)", () => {
     state.schedules[0] = { ...(state.schedules[0] as Schedule), detailsRevision: 1 };
     cloud.calls.length = 0;
     await poller.tick();
-    expect(cloud.calls[0]).toMatchObject({ method: "PUT", path: `/v1/orders/${s.id}` });
+    expect(cloud.calls.find((c) => c.method === "PUT")).toMatchObject({
+      method: "PUT",
+      path: `/v1/orders/${s.id}`,
+    });
   });
 });

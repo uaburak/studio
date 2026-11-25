@@ -489,7 +489,12 @@ export async function pushScheduleToCloudPublisher(input: {
     await reportDelivery(
       deps,
       scheduleId,
-      { delivery: "cloud", cloudSyncedAt: new Date(nowMs(deps)).toISOString(), error: null },
+      {
+        delivery: "cloud",
+        cloudSyncedAt: new Date(nowMs(deps)).toISOString(),
+        // `undefined`: keep the error the real outcome wrote (a failure that needs a check).
+        ...(pushed.error !== undefined ? { error: pushed.error } : {}),
+      },
       signal,
     );
     return { orderId: pushed.orderId, mediaUploaded: pushed.mediaUploaded, status: pushed.status };
@@ -562,7 +567,14 @@ async function pushOrder(input: {
   cloud: CloudPublisherConfig;
   deps: SchedulePublishDeps;
   signal: AbortSignal;
-}): Promise<{ orderId: string; mediaUploaded: number; status: string; key: string }> {
+}): Promise<{
+  orderId: string;
+  mediaUploaded: number;
+  status: string;
+  key: string;
+  /** The schedule's error to record with the delivery; `undefined` leaves it as it is. */
+  error: string | null | undefined;
+}> {
   const { scheduleId, cloud, deps, signal } = input;
   const doFetch = deps.publisherFetch ?? globalThis.fetch.bind(globalThis);
   const init = { signal };
@@ -671,6 +683,12 @@ async function pushOrder(input: {
     ...(details.shareToFeed === false ? { shareToFeed: false } : {}),
   };
 
+  // A pending schedule with no delivery yet was never handed over, or is a failed one the owner
+  // rescheduled (the API reuses it with the same id and clears `delivery`): an explicit retry.
+  // Once handed over, `delivery` stays `cloud`, so a plain re-push (moved, details changed,
+  // reconnected account) never restarts an order that failed with "check manually".
+  const retry = creds.schedule.status === "pending" && !creds.schedule.delivery;
+
   const orderBody: CloudOrderCreate = {
     contentId: creds.content.id,
     versionId: creds.version.id,
@@ -691,6 +709,7 @@ async function pushOrder(input: {
       },
     ],
     ...(Object.keys(orderDetails).length ? { details: orderDetails } : {}),
+    ...(retry ? { retry: true } : {}),
   };
 
   const orderUrl = `${cloud.url}/v1/orders/${encodeURIComponent(scheduleId)}`;
@@ -706,9 +725,25 @@ async function pushOrder(input: {
   });
 
   if (putOrderRes.status === 409) {
+    const failed = await failedOrderTargets(doFetch, orderUrl, cloud.token, signal);
+    if (failed && !retry && failed.some((t) => t.error?.action === "manual_check")) {
+      // It failed there with an error that needs a manual check (the post may be live) and the
+      // owner did not ask to publish it again: the cloud refuses to restart it. Write the real
+      // state back instead of trying again.
+      if (!(await recordCloudTruth(deps, cloud, orderUrl, scheduleId, signal))) {
+        throw new Error("Bulut yayıncıdaki siparişin durumu okunamadı; sonraki turda denenecek.");
+      }
+      return {
+        orderId: scheduleId,
+        mediaUploaded: 0,
+        status: "started",
+        key: pushKey(creds.schedule),
+        error: undefined,
+      };
+    }
     // A retried schedule whose earlier order failed there: a cloud publisher that cannot
     // replace failed orders yet refuses it. Say so instead of treating it as started.
-    if (await everyTargetFailed(doFetch, orderUrl, cloud.token, signal)) {
+    if (failed) {
       throw new Error(
         "Bulut yayıncı başarısız olan siparişi yeniden denemeye izin vermedi; bulut yayıncının güncellenmesi gerekiyor.",
       );
@@ -719,6 +754,7 @@ async function pushOrder(input: {
       mediaUploaded: 0,
       status: "started",
       key: pushKey(creds.schedule),
+      error: null,
     };
   }
   if (!putOrderRes.ok) {
@@ -758,27 +794,33 @@ async function pushOrder(input: {
     mediaUploaded: uploadedCount,
     status: "scheduled",
     key: pushKey(creds.schedule),
+    error: null,
   };
 }
 
-/** True when the cloud order exists and every target of it failed (nothing published). */
-async function everyTargetFailed(
+/**
+ * The targets of the cloud order when it exists and every one of them failed (nothing was
+ * published); null otherwise (or when it cannot be read).
+ */
+async function failedOrderTargets(
   doFetch: typeof fetch,
   orderUrl: string,
   token: string,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<{ status?: string; error?: { action?: string } | null }[] | null> {
   try {
     const res = await doFetch(orderUrl, {
       headers: { authorization: `Bearer ${token}`, accept: "application/json" },
       signal: within(signal, CLOUD_TIMEOUT_MS),
     });
-    if (!res.ok) return false;
-    const order = (await res.json()) as { targets?: { status?: string }[] };
+    if (!res.ok) return null;
+    const order = (await res.json()) as {
+      targets?: { status?: string; error?: { action?: string } | null }[];
+    };
     const targets = order.targets ?? [];
-    return targets.length > 0 && targets.every((t) => t.status === "failed");
+    return targets.length > 0 && targets.every((t) => t.status === "failed") ? targets : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -879,8 +921,17 @@ async function recordCloudTruth(
         { signal },
       );
     }
-    // Its later outcomes come with the regular sync.
-    cloudState(deps).reported.delete(scheduleId);
+    // Its later outcomes come with the regular sync; what was just written is not written again
+    // (it could land on top of an owner's retry of the schedule).
+    if (
+      target.status === "published" ||
+      target.status === "publishing" ||
+      target.status === "failed"
+    ) {
+      cloudState(deps).reported.set(scheduleId, reportedKey(target));
+    } else {
+      cloudState(deps).reported.delete(scheduleId);
+    }
     return true;
   } catch (error) {
     if (signal.aborted) throw error;
@@ -930,7 +981,7 @@ export async function syncCloudPublisherOutcomes(input: {
         latestUpdatedAt = order.updatedAt;
       }
       for (const target of order.targets) {
-        const stateKey = `${target.status}:${target.attempts}:${target.permalink ?? ""}`;
+        const stateKey = reportedKey(target);
         if (input.reportedStates?.get(target.id) === stateKey) continue;
 
         const attempt = Math.max(1, target.attempts);
@@ -976,6 +1027,11 @@ export async function syncCloudPublisherOutcomes(input: {
 
   // `updatedSince` is inclusive: the earliest order not written back is listed again next time.
   return { synced, latestUpdatedAt: holdAt ?? latestUpdatedAt, failedWrites };
+}
+
+/** What `reported` remembers of a target written back from the cloud. */
+function reportedKey(t: { status: string; attempts: number; permalink: string | null }): string {
+  return `${t.status}:${t.attempts}:${t.permalink ?? ""}`;
 }
 
 /**

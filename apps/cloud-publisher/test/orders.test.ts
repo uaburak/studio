@@ -299,6 +299,46 @@ describe("replace and cancel", () => {
     );
   });
 
+  it("restarts a failed order that needs a manual check only with retry: true (Y-03)", async () => {
+    const h = await setup();
+    await createReadyOrder("o-m", [img(1)], [target("facebook.photo")]);
+    h.fake.failNext("fb.photos.create", { status: 400, code: 987654, message: "Odd failure" });
+    h.clock.t = T0 + HOUR;
+    await runUntilIdle(h);
+    const failed = (await api<CloudOrder>("GET", "/v1/orders/o-m")).body;
+    expect(failed.status).toBe("failed");
+    expect(failed.targets[0]?.error?.action).toBe("manual_check");
+
+    // A plain re-push (moved on the Mac, a newer token …) does not publish it again.
+    const again = await orderBody([img(1)], [target("facebook.photo")], h.clock.t + HOUR);
+    const refused = await api<{ error: { message: string } }>("PUT", "/v1/orders/o-m", again);
+    expectError(refused, 409, "conflict");
+    expect(refused.body.error.message).toContain("manual check");
+    expect((await api<CloudOrder>("GET", "/v1/orders/o-m")).body.status).toBe("failed");
+
+    // The owner asked for it: replaced in place, attempts continue.
+    const retried = await api<CloudOrder>("PUT", "/v1/orders/o-m", { ...again, retry: true });
+    expect(retried.status, retried.text).toBe(200);
+    expect(retried.body.targets[0]).toMatchObject({ status: "pending", attempts: 1 });
+  });
+
+  it("still replaces a failed order without a manual check on any PUT (older Macs)", async () => {
+    const h = await setup();
+    await createReadyOrder("o-n", [img(1)], [target("instagram.image")]);
+    h.fake.expireToken(USER_TOKEN);
+    h.clock.t = T0 + HOUR;
+    await runUntilIdle(h);
+    expect((await api<CloudOrder>("GET", "/v1/orders/o-n")).body.targets[0]?.error?.action).toBe(
+      "reauth",
+    );
+    const res = await api<CloudOrder>(
+      "PUT",
+      "/v1/orders/o-n",
+      await orderBody([img(1)], [target("instagram.image")], h.clock.t + HOUR),
+    );
+    expect(res.status, res.text).toBe(200);
+  });
+
   it("cancels before start: nothing is published, media is deleted", async () => {
     const h = await setup();
     await createReadyOrder("o-c", [img(1)], [target("facebook.photo")]);

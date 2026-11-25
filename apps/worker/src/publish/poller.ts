@@ -182,7 +182,28 @@ export class SchedulePoller {
       const before = JSON.stringify([...this.pushedVersions, ...this.reportedStates]);
       const errors: string[] = [];
 
-      // 1. Push new and moved pending schedules.
+      // 1. Pull order status back first: an order that failed or started there while the Mac
+      //    did not know is written to the schedule before anything is pushed over it.
+      let syncError: string | null = null;
+      try {
+        const synced = await syncCloudPublisherOutcomes({
+          cloud,
+          deps: this.deps,
+          updatedSince: this.updatedSince,
+          reportedStates: this.reportedStates,
+          signal,
+        });
+        if (synced.synced > 0 || synced.latestUpdatedAt !== this.updatedSince) {
+          this.updatedSince = synced.latestUpdatedAt;
+        }
+        if (synced.failedWrites > 0) {
+          syncError = `${synced.failedWrites} bulut yayın sonucu Studio'ya yazılamadı; bir sonraki turda yeniden denenecek.`;
+        }
+      } catch (err) {
+        syncError = (err as Error).message;
+      }
+
+      // 2. Push new and moved pending schedules.
       const pending = await this.deps.api.client.workerSchedules.due({ limit: 100 }, { signal });
       for (const sched of pending.items) {
         if (signal.aborted) return;
@@ -226,32 +247,13 @@ export class SchedulePoller {
         }
       }
 
-      // 2. Cancel orders whose schedules were cancelled here.
+      // 3. Cancel orders whose schedules were cancelled here.
       try {
         await cancelCloudOrders({ cloud, deps: this.deps, signal });
       } catch (err) {
         errors.push((err as Error).message);
       }
 
-      // 3. Pull order status back.
-      let syncError: string | null = null;
-      try {
-        const synced = await syncCloudPublisherOutcomes({
-          cloud,
-          deps: this.deps,
-          updatedSince: this.updatedSince,
-          reportedStates: this.reportedStates,
-          signal,
-        });
-        if (synced.synced > 0 || synced.latestUpdatedAt !== this.updatedSince) {
-          this.updatedSince = synced.latestUpdatedAt;
-        }
-        if (synced.failedWrites > 0) {
-          syncError = `${synced.failedWrites} bulut yayın sonucu Studio'ya yazılamadı; bir sonraki turda yeniden denenecek.`;
-        }
-      } catch (err) {
-        syncError = (err as Error).message;
-      }
       if (syncError) errors.unshift(syncError);
       await this.report(errors.length === 0, errors[0] ?? null, signal);
       if (

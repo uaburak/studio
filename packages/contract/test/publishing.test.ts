@@ -60,6 +60,30 @@ describe("maximum lateness (S6)", () => {
     });
     expect(order.notAfter).toBe("2026-11-18T12:00:00.000Z");
   });
+
+  it("takes an optional retry flag; unknown keys are stripped, not refused (older publishers)", () => {
+    const base = {
+      contentId: "c",
+      versionId: "v",
+      contentHash: "a".repeat(64),
+      scheduledAt: "2026-11-18T10:00:00.000Z",
+      media: [],
+      targets: [
+        {
+          id: "t",
+          kind: "linkedin.text",
+          accountExternalId: "urn:li:person:1",
+          accessToken: "x".repeat(20),
+        },
+      ],
+    };
+    expect(CloudOrderCreate.parse({ ...base, retry: true }).retry).toBe(true);
+    expect(CloudOrderCreate.parse(base).retry).toBeUndefined();
+    // A publisher built before a field existed must accept (and drop) it.
+    const parsed = CloudOrderCreate.safeParse({ ...base, someFutureField: 1 });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data).not.toHaveProperty("someFutureField");
+  });
 });
 
 describe("worker schedule shapes (Y4, Y5)", () => {

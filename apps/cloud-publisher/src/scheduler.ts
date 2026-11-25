@@ -218,6 +218,16 @@ function errorOf(e: PublishErrorData | CloudPublishError): CloudPublishError {
   return { code: e.code, message: e.message, action: e.action };
 }
 
+/** True for a failed target whose error asks the owner to check the platform first. */
+function needsManualCheck(t: { error: string | null }): boolean {
+  if (!t.error) return false;
+  try {
+    return (JSON.parse(t.error) as Partial<CloudPublishError>).action === "manual_check";
+  } catch {
+    return false;
+  }
+}
+
 /** Logs carry ids and codes only; never tokens, captions or URLs. */
 function log(event: string, data: Record<string, unknown>) {
   console.log(JSON.stringify({ event, ...data }));
@@ -330,6 +340,15 @@ export class Scheduler extends DurableObject<Env> {
       if (existing.cancelled_at !== null) return fail("conflict", "order was cancelled");
       if (!retry && oldTargets.some((t) => t.status !== "pending")) {
         return fail("conflict", "order already started publishing");
+      }
+      // A failure that needs a manual check (PUBLISH_UNCERTAIN: the post may be live) is
+      // published again only when the Mac says the owner asked for it (`retry: true`); a
+      // plain re-push of the same schedule must not post it twice.
+      if (retry && input.retry !== true && oldTargets.some(needsManualCheck)) {
+        return fail(
+          "conflict",
+          "order failed with an error that needs a manual check; send retry: true to publish it again",
+        );
       }
     }
     const old: StoredMedia[] = existing ? JSON.parse(existing.media) : [];

@@ -148,6 +148,14 @@ export const CloudOrderCreate = z
     targets: z.array(CloudOrderTargetInput).min(1).max(4),
     /** First comment, location, collaborators … (N13). */
     details: CloudOrderDetails.optional(),
+    /**
+     * The owner asked to publish this schedule again (Studio reused the failed schedule).
+     * An order whose every target failed is replaced in place on any PUT, except when a target
+     * failed with an error that needs a manual check (`action: "manual_check"`, e.g.
+     * `PUBLISH_UNCERTAIN`: the post may be live): then only with `retry: true` (409 otherwise).
+     * Optional; older publishers ignore it (unknown keys are stripped).
+     */
+    retry: z.boolean().optional(),
   })
   .refine(
     (o) =>
