@@ -4,7 +4,9 @@
 //
 // - `open`: a blank Wecra document (one white frame per slide, "Kare 1" … as `canvas.create` makes
 //   it) with the brand's fonts, kept here as a session (its pictures, Wecra's tool environment).
-//   At most `MAX_SESSIONS` at once; one idle for its `idleMs` (the worker loop's budget; default
+//   At most `MAX_SESSIONS` at once — a full canvas is a wait, not a failure: the open job waits
+//   for a place (`OPEN_WAIT_MS` at most, progress all along, its cancel ends the wait) without
+//   holding the page's turn; one idle for its `idleMs` (the worker loop's budget; default
 //   `SESSION_IDLE_MS`) ends by itself;
 // - `tools`: Wecra's tools, instructions and skills (tool-surface.ts);
 // - `call`: one tool on the session's document — Wecra's own `runTool` (the code Wecra's agents
@@ -74,6 +76,14 @@ import {
 export const SESSION_IDLE_MS = 30 * 60_000;
 /** Sessions open at once (each holds a Wecra document and its pictures). */
 export const MAX_SESSIONS = 3;
+/**
+ * How long an `open` waits for a place while the canvas is full (the worker's own budget for it,
+ * apps/worker wecra/session.ts `CANVAS_OPEN_WAIT_MS`); then it fails as before ("şu an N tasarım
+ * sürüyor", the worker's `isCanvasBusy`) and the generation is retried later.
+ */
+export const OPEN_WAIT_MS = 15 * 60_000;
+/** While it waits: the abandoned designs are looked for again and progress is said this often. */
+export const OPEN_WAIT_POLL_MS = 15_000;
 /** A screenshot or a render waits this long for the full pictures. */
 const PICTURES_WAIT_MS = 15_000;
 
@@ -108,6 +118,8 @@ interface Session {
 }
 
 const sessions = new Map<string, Session>();
+/** Opens waiting for a place: woken when a session ends. */
+const placeWaiters = new Set<() => void>();
 
 /** Sessions open now (tests, the page's own bookkeeping). */
 export function openSessions(): number {
@@ -121,6 +133,7 @@ function endSession(s: Session): void {
     s.env.dispose();
   } finally {
     s.editor.close();
+    for (const wake of [...placeWaiters]) wake();
   }
 }
 
@@ -252,6 +265,51 @@ export async function reclaimSessions(
   }
 }
 
+/** Resolves when a session ends, after `ms`, or when `signal` aborts (whichever comes first). */
+function placeFreed(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      placeWaiters.delete(done);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    placeWaiters.add(done);
+    signal?.addEventListener("abort", done, { once: true });
+    if (signal?.aborted) done();
+  });
+}
+
+/**
+ * Waits until the canvas has a place for one more design. A full canvas is not an error: the open
+ * job stays running (progress keeps it alive on the hub and in the main process) and hands the
+ * page's turn on while it waits, so the open designs' calls go on and end them. The job's cancel
+ * (the worker gave up) ends the wait. Only after `OPEN_WAIT_MS` — or on a page that cannot hand its
+ * turn on — does it fail as before.
+ */
+async function waitForPlace(
+  payload: Extract<CanvasSessionPayload, { action: "open" }>,
+  deps: CanvasRunnerDeps,
+): Promise<void> {
+  const until = Date.now() + OPEN_WAIT_MS;
+  for (;;) {
+    await reclaimSessions(payload.generateJobId, deps);
+    if (sessions.size < MAX_SESSIONS) return;
+    check(deps.signal);
+    const left = until - Date.now();
+    if (left <= 0 || !deps.yieldTurn)
+      throw new CanvasJobError(
+        `Mac'teki tuvalde şu an ${sessions.size} tasarım sürüyor; biri bitince yeniden denenecek.`,
+      );
+    deps.progress?.(
+      0.1,
+      `Mac'teki tuvalde ${sessions.size} tasarım sürüyor; yer açılması bekleniyor`,
+    );
+    await deps.yieldTurn(placeFreed(Math.min(OPEN_WAIT_POLL_MS, left), deps.signal));
+  }
+}
+
 async function openSession(
   payload: Extract<CanvasSessionPayload, { action: "open" }>,
   job: Job,
@@ -260,11 +318,9 @@ async function openSession(
   const contentId = job.contentId;
   if (!contentId) throw new CanvasJobError("canvas.session işi için contentId gerekli.");
   if (sessions.has(payload.sessionId)) throw new CanvasJobError("Bu tuval oturumu zaten açık.");
-  await reclaimSessions(payload.generateJobId, deps);
-  if (sessions.size >= MAX_SESSIONS)
-    throw new CanvasJobError(
-      `Mac'teki tuvalde şu an ${sessions.size} tasarım sürüyor; biri bitince yeniden denenecek.`,
-    );
+  await waitForPlace(payload, deps);
+  check(deps.signal);
+  if (sessions.has(payload.sessionId)) throw new CanvasJobError("Bu tuval oturumu zaten açık.");
   const content = await deps.api.contents.get(contentId);
   if (LOCKED.has(content.status))
     throw new CanvasJobError(`“${content.title}” yayında ya da yayınlanıyor; değiştirilemez.`);

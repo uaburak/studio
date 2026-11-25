@@ -12,6 +12,7 @@ import {
   pollDelays,
   runJob,
 } from "../src/generate/wecra/runner.ts";
+import { CANVAS_OPEN_WAIT_MS, CanvasSession } from "../src/generate/wecra/session.ts";
 
 const NOW = "2026-11-26T10:00:00.000Z";
 const CONTENT = { id: "content_1", brandId: "brand_1" };
@@ -56,6 +57,17 @@ function fakeJobs(answer: (job: Job) => Partial<Job> | null = () => null) {
   } as unknown as StudioApi;
   return { api, jobs, gets, cancels, state };
 }
+
+const OPEN_INPUT = {
+  baseVersion: null,
+  slides: 1,
+  minSlides: 1,
+  maxSlides: 1,
+  width: 1080,
+  height: 1350,
+  platforms: ["instagram" as const],
+  generateJobId: "job_gen",
+};
 
 describe("waiting for a canvas job", () => {
   it("looks often at first, then every few seconds; a test's short poll stays short", () => {
@@ -142,5 +154,39 @@ describe("a canvas job nobody waits for any more", () => {
       runJob({ api, signal: new AbortController().signal, pollMs: 1 }, "canvas.apply", CONTENT, {}),
     ).rejects.toThrow("Kare 2 bulunamadı.");
     expect(cancels).toEqual([]);
+  });
+});
+
+describe("a session's open on a full canvas", () => {
+  it("is one job that says why it waits, and may wait the canvas's own budget longer", async () => {
+    let looks = 0;
+    const fake = fakeJobs();
+    const get = fake.api.client.jobs.get;
+    (fake.api.client.jobs as { get: unknown }).get = async (id: string) => {
+      looks++;
+      const job = await get(id);
+      const p = job.payload as Record<string, unknown>;
+      if (looks < 3)
+        return {
+          ...job,
+          status: "running",
+          progressMessage: "Mac'teki tuvalde 3 tasarım sürüyor; yer açılması bekleniyor",
+        };
+      return {
+        ...job,
+        status: "succeeded",
+        output: { sessionId: p.sessionId, contentId: CONTENT.id, frameIds: ["7:1"] },
+      };
+    };
+    const said: string[] = [];
+    await CanvasSession.open(
+      // A wait of 1 ms for every other canvas job: the open's is that plus the canvas's budget.
+      { api: fake.api, signal: new AbortController().signal, pollMs: 1, timeoutMs: 1 },
+      CONTENT,
+      { ...OPEN_INPUT, onProgress: (m) => said.push(m) },
+    );
+    expect(said).toEqual(["Mac'teki tuvalde 3 tasarım sürüyor; yer açılması bekleniyor"]);
+    expect([...fake.jobs.values()].filter((j) => j.type === "canvas.session")).toHaveLength(1);
+    expect(CANVAS_OPEN_WAIT_MS).toBe(15 * 60_000);
   });
 });

@@ -32,6 +32,12 @@ import { CanvasRunnerJobError, type CanvasRunnerOptions, runJob } from "./runner
 const HUB_CALL_POLL_MS = 150;
 /** One direct call (a commit exports and uploads every slide). */
 const DIRECT_TIMEOUT_MS = 5 * 60_000;
+/**
+ * How long the Mac app's canvas keeps an `open` waiting for a place when it holds as many designs
+ * as it may (desktop canvas-runner session.ts `OPEN_WAIT_MS`): the open job's wait is this much
+ * longer than any other canvas job's.
+ */
+export const CANVAS_OPEN_WAIT_MS = 15 * 60_000;
 
 export interface OpenSessionInput {
   baseVersion: number | null;
@@ -44,6 +50,8 @@ export interface OpenSessionInput {
   generateJobId: string;
   /** How long the runner keeps it between two calls (the loop's own budget). */
   idleMs?: number;
+  /** The open job's progress (the Mac app's canvas is full: it waits for a place). */
+  onProgress?: (message: string) => void;
 }
 
 type Action = Exclude<CanvasSessionPayloadInput, { action: "open" }>;
@@ -239,7 +247,12 @@ async function openOne(
     generateJobId: input.generateJobId,
     ...(input.idleMs ? { idleMs: input.idleMs } : {}),
   };
-  const job = await runJob(o, "canvas.session", content, payload as Record<string, unknown>);
+  // A full canvas keeps this one job waiting on the Mac (no failed attempts piling up): its wait
+  // is the canvas's own budget longer; its progress says why it waits.
+  const job = await runJob(o, "canvas.session", content, payload as Record<string, unknown>, {
+    timeoutMs: (o.timeoutMs ?? 10 * 60_000) + CANVAS_OPEN_WAIT_MS,
+    onProgress: input.onProgress,
+  });
   const out = CanvasSessionOpenOutput.parse(job.output ?? {});
   const endpoint = out.endpoint && isLoopbackUrl(out.endpoint) ? out.endpoint : undefined;
   return { id, token, frameIds: out.frameIds, endpoint, jobId: job.id };
@@ -254,7 +267,11 @@ export function isCanvasSessionLost(error: unknown): boolean {
   return /Tuval oturumu bulunamadı|Tuval çalıştırıcısı kapandı/.test(message);
 }
 
-/** The Mac app's canvas holds as many designs as it may: a later attempt gets a place. */
+/**
+ * The Mac app's canvas holds as many designs as it may: a later attempt gets a place. The Mac app
+ * waits for a place itself (up to `CANVAS_OPEN_WAIT_MS`); this is what an open says when that
+ * wait ran out, or an older app that did not wait.
+ */
 export function isCanvasBusy(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? "");
   return /Mac'teki tuvalde şu an \d+ tasarım sürüyor/.test(message);

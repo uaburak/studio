@@ -528,6 +528,47 @@ describe("canvas.session (the Wecra engine's design loop)", () => {
     expect(openSessions()).toBe(3);
   });
 
+  it("waits for a place on a full canvas (turn handed on, progress said) instead of failing", async () => {
+    const { deps: base } = fakeRunner();
+    (base.api as { jobs: Record<string, unknown> }).jobs.get = async (id: string) =>
+      ({ id, status: "running" }) as never;
+    const progress: string[] = [];
+    let yields = 0;
+    const controller = new AbortController();
+    const deps: CanvasRunnerDeps = {
+      ...base,
+      signal: controller.signal,
+      progress: (_v, message) => progress.push(message),
+      yieldTurn: async (pause) => {
+        yields++;
+        await pause;
+      },
+    };
+    for (const s of ["b", "c", "d"])
+      await open(deps, { sessionId: `session-${s}`, generateJobId: `gen-${s}` });
+    expect(openSessions()).toBe(3);
+    let settled = false;
+    const waiting = open(deps, { sessionId: "session-e", generateJobId: "gen-e" }).finally(() => {
+      settled = true;
+    });
+    await vi.waitFor(() => expect(yields).toBe(1));
+    expect(settled).toBe(false);
+    expect(progress).toContain("Mac'teki tuvalde 3 tasarım sürüyor; yer açılması bekleniyor");
+    // Never the failure the worker reads as "full" (isCanvasBusy) while it waits.
+    expect(progress.some((m) => /şu an \d+ tasarım sürüyor/.test(m))).toBe(false);
+    // A design ends (through its own call, while the open had handed its turn on): the open goes on.
+    await runSessionJob(job({ action: "close", sessionId: "session-b" }), deps);
+    await expect(waiting).resolves.toMatchObject({ sessionId: "session-e" });
+    expect(openSessions()).toBe(3);
+
+    // The worker gave up (the job's cancel): the wait ends at once, nothing opened.
+    const cancelled = open(deps, { sessionId: "session-f", generateJobId: "gen-f" });
+    await vi.waitFor(() => expect(yields).toBe(2));
+    controller.abort();
+    await expect(cancelled).rejects.toThrow("İptal edildi.");
+    expect(openSessions()).toBe(3);
+  });
+
   it("stores nothing when the post moved on meanwhile", async () => {
     const { deps, state } = fakeRunner();
     await open(deps);

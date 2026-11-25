@@ -113,6 +113,7 @@ describe("canvas runner on the hub", () => {
       ],
       workerVersion: "0.1.0",
       concurrency: 1,
+      lightConcurrency: 1,
       activeJobIds: [],
     });
     socket.push({ type: "job.dispatch", job: job("j1"), attempt: 1 });
@@ -127,9 +128,12 @@ describe("canvas runner on the hub", () => {
       message: "Wecra işlemleri uygulanıyor",
       attempt: 1,
     });
-    // A second dispatch while one runs goes back to the hub.
+    // A second light job runs next to it (the light slot); a third goes back to the hub.
+    socket.push({ type: "job.dispatch", job: job("j1b"), attempt: 1 });
+    expect(socket.sent.at(-1)).toEqual({ type: "job.ack", jobId: "j1b", attempt: 1 });
+    expect(executor.runningJobs).toEqual(["j1", "j1b"]);
     socket.push({ type: "job.dispatch", job: job("j2"), attempt: 1 });
-    expect(socket.sent[3]).toEqual({
+    expect(socket.sent.at(-1)).toEqual({
       type: "job.release",
       jobId: "j2",
       attempt: 1,
@@ -139,6 +143,9 @@ describe("canvas runner on the hub", () => {
     socket.push({ type: "worker.command", command: "claude.login" });
     socket.push({ type: "ping", ts: 5 });
     expect(socket.sent.at(-1)).toEqual({ type: "pong", ts: 5 });
+    runs[1]?.resolve({ version: 4 });
+    await flush();
+    socket.push({ type: "job.result.ack", jobId: "j1b" });
     runs[0]?.resolve({ version: 3 });
     await flush();
     const result = {
@@ -162,7 +169,7 @@ describe("canvas runner on the hub", () => {
     again.push({ type: "job.result.ack", jobId: "j1" });
     again.push({ type: "job.dispatch", job: job("j1"), attempt: 1 });
     // Acknowledged: forgotten (a stray dispatch of it runs again).
-    expect(runs).toHaveLength(2);
+    expect(runs).toHaveLength(3);
     executor.stop();
   });
 
@@ -218,6 +225,40 @@ describe("canvas runner on the hub", () => {
     await vi.runAllTimersAsync();
     // Handed back: no result of its own.
     expect(socket.sent.filter((m) => m.type === "job.result")).toEqual([]);
+  });
+
+  it("keeps one heavy slot: a second heavy job goes back, a light one still runs", async () => {
+    const { executor, sockets, runs } = harness();
+    executor.start();
+    const socket = sockets[0] as FakeSocket;
+    socket.events.onOpen();
+    // A design session's open waiting for a place on a full canvas holds the heavy slot.
+    socket.push({ type: "job.dispatch", job: job("open", "canvas.session"), attempt: 1 });
+    socket.push({ type: "job.dispatch", job: job("import", "canvas.import"), attempt: 1 });
+    expect(socket.sent.at(-1)).toEqual({
+      type: "job.release",
+      jobId: "import",
+      attempt: 1,
+      reason: "busy",
+    });
+    // The owner's quick edit is not queued behind it.
+    socket.push({ type: "job.dispatch", job: job("edit", "canvas.apply"), attempt: 1 });
+    expect(socket.sent.at(-1)).toEqual({ type: "job.ack", jobId: "edit", attempt: 1 });
+    expect(runs.map((r) => r.job.id)).toEqual(["open", "edit"]);
+    // A cancel reaches only its own job.
+    socket.push({ type: "job.cancel", jobId: "open" });
+    expect(runs[0]?.ctx.signal.aborted).toBe(true);
+    expect(runs[1]?.ctx.signal.aborted).toBe(false);
+    runs[0]?.reject(new Error("İptal edildi."));
+    await flush();
+    expect(socket.sent.at(-1)).toEqual({
+      type: "job.result",
+      jobId: "open",
+      status: "cancelled",
+      attempt: 1,
+    });
+    expect(executor.runningJobs).toEqual(["edit"]);
+    executor.stop();
   });
 
   it("follows the host: waits while it is down, connects when it is up, moves with its port", () => {
