@@ -45,6 +45,9 @@ export const CANVAS_OPEN_WAIT_MS = 15 * 60_000;
  */
 export const CLOSE_TIMEOUT_MS = 10_000;
 
+/** Actions that change the document or the post: never sent twice (see `send`). */
+const CHANGING: ReadonlySet<Action["action"]> = new Set(["call", "commit"]);
+
 export interface OpenSessionInput {
   baseVersion: number | null;
   slides: number;
@@ -184,6 +187,14 @@ export class CanvasSession {
     }
   }
 
+  /**
+   * One action: straight to the Mac app while its endpoint answers, else through the hub. The
+   * hub carries an action again only when the direct one cannot have run there: the connection
+   * was never made, or the Mac app refused it before running it (401 / 404: the session is not
+   * its). A call or a commit that went out and then timed out, or came back 5xx or unreadable, may
+   * have been applied on the Mac (the page has no way to tell a repeat): it is never sent again
+   * (layers twice, a second commit) — the error goes up.
+   */
   private async send(payload: Action, quick = false): Promise<Record<string, unknown>> {
     const o = quick ? { ...this.o, signal: AbortSignal.timeout(this.closeMs) } : this.o;
     if (!this.viaHub && this.endpoint) {
@@ -191,6 +202,11 @@ export class CanvasSession {
         return await this.sendDirect(o.signal, payload, quick);
       } catch (error) {
         if (!(error instanceof UnreachableError)) throw error;
+        if (error.mayHaveRun && CHANGING.has(payload.action))
+          throw new CanvasRunnerJobError(
+            `Mac'teki tuval bu ${payload.action === "call" ? `çağrıyı (${payload.tool})` : "kaydı"} yanıtsız bıraktı (${error.message}); uygulanmış olabileceği için yeniden gönderilmedi.`,
+            this.opened.jobId,
+          );
         this.viaHub = true;
       }
     }
@@ -230,12 +246,17 @@ export class CanvasSession {
       });
     } catch (error) {
       if (!quick) this.o.signal.throwIfAborted();
-      throw new UnreachableError((error as Error).message);
+      throw new UnreachableError(
+        signal.aborted ? "zaman aşımı" : (error as Error).message,
+        !isNotConnected(error) || signal.aborted,
+      );
     }
     type Reply = { ok?: unknown; output?: unknown; error?: unknown };
     const body = (await res.json().catch(() => null)) as Reply | null;
-    if (res.status === 401 || res.status === 404 || res.status >= 500 || !body)
-      throw new UnreachableError(`HTTP ${res.status}`);
+    // Refused before it ran (not this session's token, not the session path).
+    if (res.status === 401 || res.status === 404)
+      throw new UnreachableError(`HTTP ${res.status}`, false);
+    if (res.status >= 500 || !body) throw new UnreachableError(`HTTP ${res.status}`, true);
     if (body.ok !== true)
       throw new CanvasRunnerJobError(
         typeof body.error === "string" && body.error ? body.error : `HTTP ${res.status}`,
@@ -307,6 +328,34 @@ export function isCanvasBusy(error: unknown): boolean {
 /** The Mac app's endpoint did not answer (the session's actions go through the hub then). */
 class UnreachableError extends Error {
   override name = "UnreachableError";
+  constructor(
+    message: string,
+    /** The request went out (it may have run on the Mac): a change is not sent again. */
+    readonly mayHaveRun: boolean,
+  ) {
+    super(message);
+  }
+}
+
+/** Errors of a connection that was never made: nothing reached the Mac app. */
+const NOT_CONNECTED = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EADDRNOTAVAIL",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/** Whether a failed fetch never connected (its cause, or every attempt of an AggregateError). */
+export function isNotConnected(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== "object" || depth > 4) return false;
+  const e = error as { code?: unknown; cause?: unknown; errors?: unknown };
+  if (typeof e.code === "string" && NOT_CONNECTED.has(e.code)) return true;
+  if (Array.isArray(e.errors) && e.errors.length > 0)
+    return e.errors.every((x) => isNotConnected(x, depth + 1));
+  return isNotConnected(e.cause, depth + 1);
 }
 
 /** Only the Mac app's own loopback endpoint is ever called. */

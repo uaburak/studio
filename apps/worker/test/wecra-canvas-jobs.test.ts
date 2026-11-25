@@ -14,7 +14,11 @@ import {
   pollDelays,
   runJob,
 } from "../src/generate/wecra/runner.ts";
-import { CANVAS_OPEN_WAIT_MS, CanvasSession } from "../src/generate/wecra/session.ts";
+import {
+  CANVAS_OPEN_WAIT_MS,
+  CanvasSession,
+  isNotConnected,
+} from "../src/generate/wecra/session.ts";
 
 const NOW = "2026-11-26T10:00:00.000Z";
 const CONTENT = { id: "content_1", brandId: "brand_1" };
@@ -309,5 +313,72 @@ describe("closing a session", () => {
     controller.abort();
     await s.close();
     expect(mac.actions).toEqual(["close"]);
+  });
+});
+
+describe("a change that went out to the Mac app", () => {
+  it("is not sent again through the hub after a 5xx (it may have been applied)", async () => {
+    const mac = await endpoint(() => ({ status: 502 }));
+    const { s, hubActions } = await session(mac.url);
+    await expect(s.call("create_nodes", { parentId: "frame:1", nodes: [] })).rejects.toThrow(
+      /uygulanmış olabileceği için yeniden gönderilmedi/,
+    );
+    await expect(s.commit({ note: "x" })).rejects.toThrow(/kaydı yanıtsız/);
+    expect(mac.actions).toEqual(["call", "commit"]);
+    expect(hubActions()).toEqual([]);
+  });
+
+  it("is not sent again after an unreadable answer", async () => {
+    const mac = await endpoint(() => ({ status: 200 }));
+    const { s, hubActions } = await session(mac.url);
+    await expect(s.call("update_nodes", {})).rejects.toBeInstanceOf(CanvasRunnerJobError);
+    expect(hubActions()).toEqual([]);
+  });
+
+  it("goes through the hub when the connection was never made", async () => {
+    const { s, hubActions } = await session(await closedPort());
+    await expect(s.call("create_nodes", { parentId: "frame:1", nodes: [] })).resolves.toMatchObject(
+      {
+        ok: true,
+      },
+    );
+    expect(hubActions()).toEqual(["call"]);
+    expect(s.direct).toBe(false);
+  });
+
+  it("goes through the hub when the Mac app refused it before running it (401)", async () => {
+    const mac = await endpoint(() => ({ status: 401, body: { ok: false, error: "unauthorized" } }));
+    const { s, hubActions } = await session(mac.url);
+    await s.call("create_nodes", { parentId: "frame:1", nodes: [] });
+    expect(hubActions()).toEqual(["call"]);
+  });
+
+  it("reads (tools, check) may still go through the hub after a 5xx", async () => {
+    const mac = await endpoint(() => ({ status: 500 }));
+    const { s, hubActions } = await session(mac.url, () => ({
+      status: "succeeded",
+      output: { slides: [], problems: [] },
+    }));
+    await expect(s.check()).resolves.toMatchObject({ problems: [] });
+    expect(hubActions()).toEqual(["check"]);
+  });
+
+  it("tells a connection never made from one that broke", () => {
+    const refused = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("x"), { code: "ECONNREFUSED" }),
+    });
+    expect(isNotConnected(refused)).toBe(true);
+    const both = new TypeError("fetch failed", {
+      cause: new AggregateError([
+        Object.assign(new Error("a"), { code: "ECONNREFUSED" }),
+        Object.assign(new Error("b"), { code: "EADDRNOTAVAIL" }),
+      ]),
+    });
+    expect(isNotConnected(both)).toBe(true);
+    const reset = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }),
+    });
+    expect(isNotConnected(reset)).toBe(false);
+    expect(isNotConnected(new DOMException("aborted", "AbortError"))).toBe(false);
   });
 });
