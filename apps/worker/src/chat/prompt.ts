@@ -187,6 +187,11 @@ export function messageText(message: Message, aliases: readonly TurnAlias[]): st
   return out.join("\n");
 }
 
+/** Transcript clip for the message that triggered the turn. */
+export const TRIGGER_MESSAGE_MAX_CHARS = 40_000;
+/** Transcript clip for every other message. */
+export const OLDER_MESSAGE_MAX_CHARS = 3_000;
+
 function transcript(
   context: TurnContext,
   aliases: readonly TurnAlias[],
@@ -201,7 +206,11 @@ function transcript(
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i] as Message;
     const who = m.role === "user" ? "Kullanıcı" : m.role === "assistant" ? "Asistan" : "Sistem";
-    const text = asData(clip(messageText(m, aliases), 3_000));
+    // The message that started the turn (a pasted long brief, say) goes in whole up to a
+    // high limit; older messages are clipped short as before.
+    const limit =
+      m.id === context.run.triggerMessageId ? TRIGGER_MESSAGE_MAX_CHARS : OLDER_MESSAGE_MAX_CHARS;
+    const text = asData(clip(messageText(m, aliases), limit));
     const line = `### ${who} (${m.createdAt.slice(0, 16).replace("T", " ")})\n${text}`;
     if (total + line.length > maxChars && picked.length > 0) {
       cut = true;
