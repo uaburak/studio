@@ -12,9 +12,9 @@ import {
   type SlideLayout,
 } from "@studio/contract";
 import type { LintReport } from "@studio/design-kit/lint";
-import { createRenderer, isChromiumAvailable } from "@studio/design-kit/render";
+import { createRenderer } from "@studio/design-kit/render";
 import sharp from "sharp";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, inject, it } from "vitest";
 import { loadAgentSettings } from "../src/agent.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import { prepareSvgSlide } from "../src/generate/svg/document.ts";
@@ -689,10 +689,13 @@ describe("content.render handler", () => {
   });
 });
 
-const chromiumAvailable = await isChromiumAvailable();
+// Checked once for the whole run (chromium-setup.ts).
+const chromiumAvailable = inject("chromiumAvailable");
 
 describe.skipIf(!chromiumAvailable || process.env.STUDIO_SKIP_RENDER === "1")(
   "content.render LinkedIn multi-page Chromium PDF",
+  // A real browser (launched on the first render) on a busy Mac: seconds, not 5.
+  { timeout: 60_000 },
   () => {
     const renderer = createRenderer({ timeoutMs: 30_000 });
     afterAll(() => renderer.close());

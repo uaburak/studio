@@ -69,7 +69,8 @@ describe("A1: an open conversation after a host restart", () => {
       first.open();
       first.push(snapshotFrame(3, "Kasım"));
     });
-    expect(screen.getByTestId("title")).toHaveTextContent("Kasım");
+    // The snapshot may land a tick later (busy machine): wait for it, the same text.
+    await waitFor(() => expect(screen.getByTestId("title")).toHaveTextContent("Kasım"));
 
     act(() => live.setHost("down"));
     expect(first.readyState).toBe(3);
@@ -89,7 +90,7 @@ describe("A1: an open conversation after a host restart", () => {
       });
     });
     // The same view (no navigation) shows the new event.
-    expect(screen.getByTestId("title")).toHaveTextContent("Aralık");
+    await waitFor(() => expect(screen.getByTestId("title")).toHaveTextContent("Aralık"));
   });
 
   it("the cache pauses and resumes its controllers instead of dropping them", () => {

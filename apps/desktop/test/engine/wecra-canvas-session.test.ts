@@ -29,6 +29,7 @@ import {
   closeAllSessions,
   openSessions,
   runSessionJob,
+  SESSION_IDLE_MS,
   sessionGuard,
 } from "../../src/renderer/features/canvas-runner/session.ts";
 import { withAssetIds } from "../../src/renderer/features/canvas-runner/tool-surface.ts";
@@ -474,6 +475,25 @@ describe("canvas.session (the Wecra engine's design loop)", () => {
     await expect(
       runSessionJob(job({ action: "call", sessionId: SID, tool: "get_metadata", args: {} }), deps),
     ).rejects.toThrow("oturumu bulunamadı");
+  });
+
+  it("waits for the next call as long as the worker's loop may think (capped), then ends", async () => {
+    const { deps } = fakeRunner();
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await open(deps, { idleMs: 25 * 60_000 });
+      expect(timers.mock.calls.some(([, ms]) => ms === 25 * 60_000)).toBe(true);
+      closeAllSessions();
+      timers.mockClear();
+      await open(deps);
+      expect(timers.mock.calls.some(([, ms]) => ms === SESSION_IDLE_MS)).toBe(true);
+      expect(SESSION_IDLE_MS).toBeGreaterThanOrEqual(30 * 60_000);
+      closeAllSessions();
+      await expect(open(deps, { idleMs: 24 * 60 * 60_000 })).rejects.toThrow();
+      expect(openSessions()).toBe(0);
+    } finally {
+      timers.mockRestore();
+    }
   });
 
   it("stores nothing when the post moved on meanwhile", async () => {

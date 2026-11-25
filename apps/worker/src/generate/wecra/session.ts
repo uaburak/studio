@@ -7,6 +7,10 @@
  * the review, the commit — go straight to the Mac app (`endpoint`, 127.0.0.1) with the session's
  * own token: the worker made it and only its SHA-256 went through the hub. Should the endpoint be
  * missing or unreachable, every action goes through the hub as a job instead (slower, the same).
+ *
+ * The session lives in the Mac app's page memory: should the page restart (the app restarted, the
+ * page was recreated), it is gone ("lost", `isCanvasSessionLost`). `reopen()` opens a fresh blank
+ * one for the same post (the design loop has its model build the design again from its calls).
  */
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -38,6 +42,8 @@ export interface OpenSessionInput {
   height: number;
   platforms: readonly Platform[];
   generateJobId: string;
+  /** How long the runner keeps it between two calls (the loop's own budget). */
+  idleMs?: number;
 }
 
 type Action = Exclude<CanvasSessionPayloadInput, { action: "open" }>;
@@ -47,18 +53,34 @@ export class CanvasSession {
   /** Every action through the hub from now on (the endpoint failed once). */
   private viaHub: boolean;
   private closed = false;
+  /** Times the session was opened again after it was lost. */
+  reopened = 0;
 
   private constructor(
     private readonly o: CanvasRunnerOptions & { fetch?: Fetch },
     private readonly content: { id: string; brandId: string },
-    readonly id: string,
-    private readonly token: string,
-    public frameIds: string[],
-    readonly endpoint: string | undefined,
-    /** The job that opened it. */
-    readonly openJobId: string,
+    private readonly input: OpenSessionInput,
+    private opened: Opened,
   ) {
-    this.viaHub = !endpoint;
+    this.viaHub = !opened.endpoint;
+  }
+
+  get id(): string {
+    return this.opened.id;
+  }
+  get frameIds(): string[] {
+    return this.opened.frameIds;
+  }
+  set frameIds(ids: string[]) {
+    this.opened.frameIds = ids;
+  }
+  get endpoint(): string | undefined {
+    return this.opened.endpoint;
+  }
+  /** The job that opened it (the first time). */
+  readonly openJobIds: string[] = [];
+  get openJobId(): string {
+    return this.openJobIds[0] ?? this.opened.jobId;
   }
 
   /** A blank document for the post, held by the Mac app's canvas runner. */
@@ -67,25 +89,21 @@ export class CanvasSession {
     content: { id: string; brandId: string },
     input: OpenSessionInput,
   ): Promise<CanvasSession> {
-    const id = `wecra-${randomBytes(12).toString("base64url")}`;
-    const token = randomBytes(24).toString("base64url");
-    const payload: CanvasSessionPayloadInput = {
-      action: "open",
-      sessionId: id,
-      tokenHash: createHash("sha256").update(token).digest("hex"),
-      baseVersion: input.baseVersion,
-      slides: input.slides,
-      minSlides: input.minSlides,
-      maxSlides: input.maxSlides,
-      width: input.width,
-      height: input.height,
-      platforms: [...input.platforms],
-      generateJobId: input.generateJobId,
-    };
-    const job = await runJob(o, "canvas.session", content, payload as Record<string, unknown>);
-    const out = CanvasSessionOpenOutput.parse(job.output ?? {});
-    const endpoint = out.endpoint && isLoopbackUrl(out.endpoint) ? out.endpoint : undefined;
-    return new CanvasSession(o, content, id, token, out.frameIds, endpoint, job.id);
+    const session = new CanvasSession(o, content, input, await openOne(o, content, input));
+    session.openJobIds.push(session.opened.jobId);
+    return session;
+  }
+
+  /**
+   * The session was lost (`isCanvasSessionLost`): a fresh blank one for the same post, with new
+   * frame ids. What was on the lost one is gone.
+   */
+  async reopen(): Promise<void> {
+    this.opened = await openOne(this.o, this.content, this.input);
+    this.openJobIds.push(this.opened.jobId);
+    this.viaHub = !this.opened.endpoint;
+    this.closed = false;
+    this.reopened++;
   }
 
   /** Whether the calls go straight to the Mac app (tests, logs). */
@@ -168,7 +186,10 @@ export class CanvasSession {
     try {
       res = await fetchImpl(this.endpoint as string, {
         method: "POST",
-        headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json" },
+        headers: {
+          Authorization: `Bearer ${this.opened.token}`,
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify(payload),
         signal,
       });
@@ -183,10 +204,60 @@ export class CanvasSession {
     if (body.ok !== true)
       throw new CanvasRunnerJobError(
         typeof body.error === "string" && body.error ? body.error : `HTTP ${res.status}`,
-        this.openJobId,
+        this.opened.jobId,
       );
     return (body.output ?? {}) as Record<string, unknown>;
   }
+}
+
+interface Opened {
+  id: string;
+  token: string;
+  frameIds: string[];
+  endpoint: string | undefined;
+  jobId: string;
+}
+
+async function openOne(
+  o: CanvasRunnerOptions,
+  content: { id: string; brandId: string },
+  input: OpenSessionInput,
+): Promise<Opened> {
+  const id = `wecra-${randomBytes(12).toString("base64url")}`;
+  const token = randomBytes(24).toString("base64url");
+  const payload: CanvasSessionPayloadInput = {
+    action: "open",
+    sessionId: id,
+    tokenHash: createHash("sha256").update(token).digest("hex"),
+    baseVersion: input.baseVersion,
+    slides: input.slides,
+    minSlides: input.minSlides,
+    maxSlides: input.maxSlides,
+    width: input.width,
+    height: input.height,
+    platforms: [...input.platforms],
+    generateJobId: input.generateJobId,
+    ...(input.idleMs ? { idleMs: input.idleMs } : {}),
+  };
+  const job = await runJob(o, "canvas.session", content, payload as Record<string, unknown>);
+  const out = CanvasSessionOpenOutput.parse(job.output ?? {});
+  const endpoint = out.endpoint && isLoopbackUrl(out.endpoint) ? out.endpoint : undefined;
+  return { id, token, frameIds: out.frameIds, endpoint, jobId: job.id };
+}
+
+/**
+ * The session is gone from the Mac app's page (the page restarted, or ended it): it must be opened
+ * again. The runner's own Turkish reasons (desktop canvas-runner session.ts, runner-window.ts).
+ */
+export function isCanvasSessionLost(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /Tuval oturumu bulunamadı|Tuval çalıştırıcısı kapandı/.test(message);
+}
+
+/** The Mac app's canvas holds as many designs as it may: a later attempt gets a place. */
+export function isCanvasBusy(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /Mac'teki tuvalde şu an \d+ tasarım sürüyor/.test(message);
 }
 
 /** The Mac app's endpoint did not answer (the session's actions go through the hub then). */

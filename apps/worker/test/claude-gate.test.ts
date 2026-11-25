@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ClaudeError, ClaudeUsageLimitError } from "../src/claude/errors.ts";
-import { ClaudeGate } from "../src/claude/gate.ts";
+import { ClaudeGate, GateSlot } from "../src/claude/gate.ts";
 import type { ClaudeCallOptions, ClaudeCallResult } from "../src/claude/runner.ts";
 import { TurnWaits } from "../src/claude/turn-waits.ts";
 
@@ -240,6 +240,45 @@ describe("ClaudeGate", () => {
     finishOtherCall();
     await expect(otherPromise).resolves.toMatchObject({ output: { label: "other" } });
     await expect(gate.call(call("after"))).resolves.toMatchObject({ output: { label: "after" } });
+    expect(gate.status()).toMatchObject({ running: 0, queued: 0 });
+  });
+  it("runs a tool's call on its agent's slot while the agent waits (no second slot, no deadlock)", async () => {
+    const slot = new GateSlot();
+    const order: string[] = [];
+    const inner: Promise<unknown>[] = [];
+    const gate: ClaudeGate = new ClaudeGate({
+      concurrency: 1,
+      runner: async (o) => {
+        order.push(`start ${o.label}`);
+        if (o.label === "agent") {
+          // The agent's tool (finish_design) calls the judge and waits for it; another job waits
+          // in the queue meanwhile.
+          inner.push(gate.call(call("queued")).then(() => order.push("queued done")));
+          await Promise.resolve();
+          await gate.call(call("judge"), { within: slot });
+          // The slot is lent to one call at a time; once it is back, a later call may use it.
+          expect(slot.lent).toBe(false);
+        }
+        order.push(`end ${o.label}`);
+        return ok(o.label);
+      },
+    });
+    const agent = gate.call(call("agent"), { slot });
+    await expect(
+      Promise.race([
+        agent,
+        new Promise((_r, reject) => setTimeout(() => reject(new Error("deadlock")), 1_000)),
+      ]),
+    ).resolves.toMatchObject({ output: { label: "agent" } });
+    await Promise.all(inner);
+    expect(order.slice(0, 4)).toEqual(["start agent", "start judge", "end judge", "end agent"]);
+    expect(order).toContain("queued done");
+    expect(slot.held).toBe(false);
+    expect(gate.status()).toMatchObject({ running: 0, queued: 0 });
+    // Without a held slot (the agent is done) the call takes a slot as usual.
+    await expect(gate.call(call("later"), { within: slot })).resolves.toMatchObject({
+      output: { label: "later" },
+    });
     expect(gate.status()).toMatchObject({ running: 0, queued: 0 });
   });
 });

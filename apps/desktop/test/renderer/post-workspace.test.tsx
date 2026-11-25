@@ -91,6 +91,7 @@ import { runMenuCommand } from "../../src/renderer/components/shell/app-shell.ts
 import { checkKeys } from "../../src/renderer/features/checks/checks-data.ts";
 import { PostEditor } from "../../src/renderer/features/post-detail/editor.ts";
 import { PostDetailLayer } from "../../src/renderer/features/post-detail/post-detail.tsx";
+import { editorEngineOf } from "../../src/renderer/features/post-editor/adapter/engine.ts";
 import { postChatText, scopedInstruction } from "../../src/renderer/features/post-editor/chat.ts";
 import { DemoChat } from "../../src/renderer/features/post-editor/demo/chat-fixtures.ts";
 import { editLock, unlockWarning } from "../../src/renderer/features/post-editor/edit-lock.ts";
@@ -127,6 +128,7 @@ function resetStores() {
     layersOpen: true,
     editTab: "design",
     active: null,
+    converted: {},
   });
   useAppStore.setState({
     route: { kind: "posts" },
@@ -306,6 +308,10 @@ async function setup(
       : {}),
   });
   fake.add(c, [v1]);
+  // These are the Wecra workspace's tests: an HTML version opens in the HTML adapter unless the
+  // owner converts it to Wecra ("Wecra'da düzenle (dönüştür)", A4) — so it is converted here;
+  // canvas versions open on Wecra by themselves.
+  useWorkspaceStore.getState().markConverted(v1.id);
   const chat = new DemoChat();
   chat.replyMs = 30;
   chat.reply = () => "Başlığı kısalttım.";
@@ -839,22 +845,18 @@ describe("the canvas read only (E3)", () => {
     // An AI run that may make a version: the canvas waits.
     expect(editLock(base, { chatWorking: true })).toMatchObject({ kind: "busy" });
     expect(editLock(base, { jobRunning: true })).toMatchObject({ kind: "busy" });
-    // A version the SVG engine made is edited only from the chat (Faz 3).
+    // A version the SVG or the code engine made opens in its own editor (Dalga B; decision K3 of
+    // docs/DENETIM-2026-11-25.md: not locked), so no lock of its own here.
     const svgHtml =
       '<!doctype html>\n<html lang="tr" data-studio-engine="svg"><head></head><body><svg width="1080" height="1350"></svg></body></html>';
     const svgVersion = { ...v2, slides: v2.slides.map((s) => ({ ...s, html: svgHtml })) };
-    expect(editLock({ ...base, current: svgVersion, displayed: svgVersion })).toMatchObject({
-      kind: "svg",
-      message: expect.stringContaining("sohbetten"),
-    });
-    // So is a version the code engine made (Faz 4).
+    expect(editorEngineOf(svgVersion)).toBe("svg");
+    expect(editLock({ ...base, current: svgVersion, displayed: svgVersion })).toBeNull();
     const codeHtml =
       '<!doctype html>\n<html lang="tr" data-studio-engine="code"><head></head><body><img src="/media/a.jpg"></body></html>';
     const codeVersion = { ...v2, slides: v2.slides.map((s) => ({ ...s, html: codeHtml })) };
-    expect(editLock({ ...base, current: codeVersion, displayed: codeVersion })).toMatchObject({
-      kind: "code",
-      message: "Kod motoruyla üretildi; tuvalde düzenlenmez. Değişikliği sohbetten iste.",
-    });
+    expect(editorEngineOf(codeVersion)).toBe("code");
+    expect(editLock({ ...base, current: codeVersion, displayed: codeVersion })).toBeNull();
     expect(editLock({ ...base, activity: { kind: "revising", message: "" } })).toMatchObject({
       kind: "busy",
     });

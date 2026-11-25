@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 import type { Content, ContentCheckResult, ContentVersion, Job } from "@studio/contract";
 import type { LayerMetrics, LintIssue, LintReport } from "@studio/design-kit/lint";
 import { getPreset, type PlatformPreset } from "@studio/design-kit/presets";
-import { createRenderer, isChromiumAvailable } from "@studio/design-kit/render";
+import { createRenderer } from "@studio/design-kit/render";
 import sharp from "sharp";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, inject, it } from "vitest";
 import { loadAgentSettings } from "../src/agent.ts";
 import { deterministicFindings, withPasses } from "../src/checks/deterministic.ts";
 import { slideFixFor } from "../src/checks/fixes.ts";
@@ -698,10 +698,13 @@ describe("check pipeline", () => {
   });
 });
 
-const chromiumAvailable = await isChromiumAvailable();
+// Checked once for the whole run (chromium-setup.ts).
+const chromiumAvailable = inject("chromiumAvailable");
 
 describe.skipIf(!chromiumAvailable || process.env.STUDIO_SKIP_RENDER === "1")(
   "check pipeline with Chromium",
+  // A real browser (launched on the first render) on a busy Mac: seconds, not 5.
+  { timeout: 60_000 },
   () => {
     const renderer = createRenderer({ timeoutMs: 30_000 });
     afterAll(() => renderer.close());

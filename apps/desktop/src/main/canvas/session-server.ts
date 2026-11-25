@@ -15,7 +15,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
-import { CanvasSessionPayload, type Job } from "@studio/contract";
+import { CANVAS_SESSION_MAX_IDLE_MS, CanvasSessionPayload, type Job } from "@studio/contract";
 import type { CanvasJobContext, CanvasJobRunner } from "./executor.ts";
 
 export const CANVAS_SESSION_PATH = "/canvas-session";
@@ -32,7 +32,10 @@ export interface CanvasSessionServerOptions {
   /** Where a call runs (the runner window; a fake in tests). */
   runner: CanvasJobRunner;
   maxBodyBytes?: number;
-  /** A session not heard from in this long is forgotten (the page ends it after 10 minutes). */
+  /**
+   * A session not heard from in this long is forgotten (the page ends it sooner: after the loop's
+   * own budget, `CANVAS_SESSION_MAX_IDLE_MS` at most).
+   */
   idleMs?: number;
   log?: (message: string) => void;
   now?: () => number;
@@ -133,7 +136,7 @@ export class CanvasSessionServer {
   }
 
   private sweep(): void {
-    const idle = this.o.idleMs ?? 30 * 60_000;
+    const idle = this.o.idleMs ?? CANVAS_SESSION_MAX_IDLE_MS + 5 * 60_000;
     const now = this.now();
     for (const [id, s] of this.sessions) if (now - s.lastSeen > idle) this.sessions.delete(id);
   }

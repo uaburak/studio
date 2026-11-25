@@ -123,7 +123,9 @@ const USER = (kind: string) =>
   ].includes(kind);
 
 describe("/demo in a new chat", () => {
-  it("opens the demo instead of sending: no conversation is created", async () => {
+  it("opens the demo instead of sending: no conversation is created", {
+    timeout: 30_000,
+  }, async () => {
     const live = renderLive(<NewChatView />);
     await flush(10);
     const box = screen.getByLabelText("Mesaj");
@@ -142,7 +144,11 @@ describe("/demo in a new chat", () => {
     expect(screen.queryByText("Test senaryosu · gerçek veri yok")).not.toBeInTheDocument();
   });
 
-  it("plays every step through the real chat view and answers the cards on screen", async () => {
+  // The whole script (every card answered on screen) renders the real chat view hundreds of
+  // times in jsdom: several seconds alone, longer while the other packages' tests run.
+  it("plays every step through the real chat view and answers the cards on screen", {
+    timeout: 90_000,
+  }, async () => {
     const player = new DemoPlayer({
       root: () => document.querySelector<HTMLElement>("[data-chat-demo]"),
     });

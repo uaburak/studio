@@ -9,7 +9,11 @@
  *   `gemini` answer wakes it (`wake()`);
  * - transient errors (overloaded, 5xx, network) are retried a few times with backoff;
  * - a chat turn waiting for the owner or for other jobs (`options.waits`) gives its slot back
- *   meanwhile and takes it again before the model goes on (U6).
+ *   meanwhile and takes it again before the model goes on (U6);
+ * - a call made by a tool of a running agent call while that agent waits for the tool's answer
+ *   (the Wecra loop's `finish_design` judge) runs on the agent's own slot (`hooks.slot` /
+ *   `hooks.within`, a `GateSlot`): it never waits for a second slot the agent itself is
+ *   keeping busy (with one slot, or two agents finishing at once, that wait never ends).
  */
 import type { Logger } from "../log.ts";
 import { silentLogger } from "../log.ts";
@@ -29,6 +33,17 @@ export interface ParkInfo {
   canFallback: boolean;
 }
 
+/**
+ * An agent call's slot that a call made by one of its tools may run on (see the top). The agent
+ * call holds it (`hooks.slot`); the tool's call names it (`hooks.within`).
+ */
+export class GateSlot {
+  /** The agent call holds its slot now. */
+  held = false;
+  /** A call runs on it now (one at a time; another one takes a slot of its own). */
+  lent = false;
+}
+
 export interface GateHooks {
   /** The call waits for a usage-limit reset (called once per park, again when the choice changes). */
   onPark?: (info: ParkInfo) => void | Promise<void>;
@@ -43,6 +58,10 @@ export interface GateHooks {
   fallback?: boolean;
   /** This call's own answer (a chat's consent card), before the worker-wide one. */
   choice?: () => "gemini" | "wait" | null;
+  /** This (agent) call's slot, lent to the calls its tools make (`within`). */
+  slot?: GateSlot;
+  /** Run on this agent call's slot while it holds it (the call is made by one of its tools). */
+  within?: GateSlot;
 }
 
 export interface ClaudeGateOptions {
@@ -148,40 +167,54 @@ export class ClaudeGate {
     let transientFailures = 0;
     for (;;) {
       await this.waitWhileParked(signal, hooks);
-      await this.acquire(signal, hooks);
-      const slot = { held: true };
+      const host = hooks.within;
+      // A tool's call while its agent waits for the answer: on the agent's slot.
+      const borrowed = !!host && host.held && !host.lent;
+      if (borrowed) host.lent = true;
+      else await this.acquire(signal, hooks);
+      const slot = { held: false };
+      // This call's slot, seen by its tools' calls too (`hooks.slot`).
+      const hold = (held: boolean) => {
+        slot.held = held;
+        if (hooks.slot && !borrowed) hooks.slot.held = held;
+      };
+      hold(!borrowed);
       const callDone = new AbortController();
       let reacquiring: Promise<void> | undefined;
       // A chat turn waiting on the owner / other jobs frees its slot meanwhile (U6).
-      const unsubscribe = options.waits?.on({
-        start: () => {
-          if (!slot.held) return;
-          slot.held = false;
-          this.release();
-        },
-        end: () => {
-          if (slot.held || signal?.aborted || callDone.signal.aborted) return;
-          reacquiring ??= (async () => {
-            const endSignal = signal ? AbortSignal.any([signal, callDone.signal]) : callDone.signal;
-            try {
-              // It had the slot before: it goes first, so the model is not kept waiting behind a
-              // queue of generation calls (only behind the ones running now).
-              await this.acquire(endSignal, {}, true);
-              if (callDone.signal.aborted || signal?.aborted) {
-                this.release();
-                return;
-              }
-              slot.held = true;
-            } catch (err) {
-              if (callDone.signal.aborted && !signal?.aborted) return;
-              throw err;
-            } finally {
-              reacquiring = undefined;
-            }
-          })();
-          return reacquiring;
-        },
-      });
+      const unsubscribe = borrowed
+        ? undefined
+        : options.waits?.on({
+            start: () => {
+              if (!slot.held) return;
+              hold(false);
+              this.release();
+            },
+            end: () => {
+              if (slot.held || signal?.aborted || callDone.signal.aborted) return;
+              reacquiring ??= (async () => {
+                const endSignal = signal
+                  ? AbortSignal.any([signal, callDone.signal])
+                  : callDone.signal;
+                try {
+                  // It had the slot before: it goes first, so the model is not kept waiting behind a
+                  // queue of generation calls (only behind the ones running now).
+                  await this.acquire(endSignal, {}, true);
+                  if (callDone.signal.aborted || signal?.aborted) {
+                    this.release();
+                    return;
+                  }
+                  hold(true);
+                } catch (err) {
+                  if (callDone.signal.aborted && !signal?.aborted) return;
+                  throw err;
+                } finally {
+                  reacquiring = undefined;
+                }
+              })();
+              return reacquiring;
+            },
+          });
       let result: ClaudeCallResult;
       try {
         // The park may have started while this call waited for its slot.
@@ -208,8 +241,9 @@ export class ClaudeGate {
       } finally {
         callDone.abort();
         unsubscribe?.();
-        if (slot.held) {
-          slot.held = false;
+        if (borrowed && host) host.lent = false;
+        else if (slot.held) {
+          hold(false);
           this.release();
         }
       }

@@ -4,7 +4,8 @@
 //
 // - `open`: a blank Wecra document (one white frame per slide, "Kare 1" … as `canvas.create` makes
 //   it) with the brand's fonts, kept here as a session (its pictures, Wecra's tool environment).
-//   At most `MAX_SESSIONS` at once; one idle for `SESSION_IDLE_MS` ends by itself;
+//   At most `MAX_SESSIONS` at once; one idle for its `idleMs` (the worker loop's budget; default
+//   `SESSION_IDLE_MS`) ends by itself;
 // - `tools`: Wecra's tools, instructions and skills (tool-surface.ts);
 // - `call`: one tool on the session's document — Wecra's own `runTool` (the code Wecra's agents
 //   run), with Studio's rules: pictures by `assetId` (operations.ts), `"frame:N"` for the N-th
@@ -23,6 +24,7 @@
 import type { ToolResult } from "@shared/agents/tools";
 import {
   CANVAS_EDIT_TOOLS,
+  CANVAS_SESSION_MAX_IDLE_MS,
   type CanvasEditTool,
   type CanvasReviewProblem,
   type CanvasSessionCallOutput,
@@ -63,8 +65,12 @@ import {
   wecraAppVersion,
 } from "./tool-surface.ts";
 
-/** A session nobody called for this long ends (the worker's loop is long over). */
-export const SESSION_IDLE_MS = 10 * 60_000;
+/**
+ * A session nobody called for this long ends (the worker's loop is long over). The worker names
+ * its loop's own budget when it opens one (`idleMs`: the model may think for minutes between two
+ * calls); this is the default, `CANVAS_SESSION_MAX_IDLE_MS` the cap.
+ */
+export const SESSION_IDLE_MS = 30 * 60_000;
 /** Sessions open at once (each holds a Wecra document and its pictures). */
 export const MAX_SESSIONS = 3;
 /** A screenshot or a render waits this long for the full pictures. */
@@ -90,6 +96,8 @@ interface Session {
   max: number;
   platforms: Platform[];
   generateJobId: string | undefined;
+  /** How long it waits for its next call (see SESSION_IDLE_MS). */
+  idleMs: number;
   editor: OpenedEditor;
   images: BundleImages;
   env: ToolEnv & { dispose(): void };
@@ -124,7 +132,7 @@ function touch(s: Session): void {
   clearTimeout(s.timer);
   s.timer = setTimeout(() => {
     if (sessions.get(s.id) === s) endSession(s);
-  }, SESSION_IDLE_MS);
+  }, s.idleMs);
 }
 
 function sessionOf(id: string): Session {
@@ -282,6 +290,7 @@ async function openSession(
       max,
       platforms: payload.platforms?.length ? payload.platforms : content.targetPlatforms,
       generateJobId: payload.generateJobId,
+      idleMs: Math.min(payload.idleMs ?? SESSION_IDLE_MS, CANVAS_SESSION_MAX_IDLE_MS),
       editor,
       images,
       env,

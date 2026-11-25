@@ -355,6 +355,42 @@ describe("leases", () => {
     worker.ws.close(1000);
   });
 
+  it("puts a job left running by a worker that stopped back in the queue when its lease runs out", async () => {
+    const job = await createJob();
+    const worker = await connectWorker({ workerId: "mac-stopped" });
+    worker.send({ type: "job.ack", jobId: job.id, attempt: 1 });
+    await worker.sync();
+    expect(await getJob(job.id)).toMatchObject({ status: "running", attempts: 1 });
+    // The app (and its worker) stops: nobody is connected, the job still says "running".
+    worker.ws.close(1000);
+    await new Promise((r) => setTimeout(r, 100));
+    await expireLease(job.id);
+    expect(await runDurableObjectAlarm(hub())).toBe(true);
+    expect(await getJob(job.id)).toMatchObject({ status: "queued", attempts: 1 });
+
+    // The next worker runs it as the second attempt.
+    const next = await connectWorker({ workerId: "mac-started" });
+    const [again] = dispatches(next.initial);
+    expect(again).toMatchObject({ attempt: 2, job: { id: job.id } });
+    next.ws.close(1000);
+  });
+
+  it("requeues at once the jobs a restarted worker no longer holds, also after a hub restart", async () => {
+    const job = await createJob();
+    const worker = await connectWorker({ workerId: "mac-restart" });
+    worker.send({ type: "job.ack", jobId: job.id, attempt: 1 });
+    await worker.sync();
+    worker.ws.close(1000);
+    await new Promise((r) => setTimeout(r, 100));
+    // The whole app restarts: the hub instance too (its state is in D1 and storage).
+    await abortAllDurableObjects();
+    const back = await connectWorker({ workerId: "mac-restart", activeJobIds: [] });
+    const [again] = dispatches(back.initial);
+    expect(again).toMatchObject({ attempt: 2, job: { id: job.id } });
+    expect(await getJob(job.id)).toMatchObject({ status: "running", attempts: 2 });
+    back.ws.close(1000);
+  });
+
   it("requeues retryable failures while attempts remain", async () => {
     const job = await createJob();
     const worker = await connectWorker();

@@ -54,7 +54,7 @@ function briefFromWecra(input: WecraJudgeInput["brief"]): CraftBrief {
 export function createWecraCraftSeam(deps: WecraCraftDeps): WecraCraftSeam {
   return {
     guidance: async () => craftGuidance("canvas"),
-    judge: async (input, signal) => {
+    judge: async (input, signal, options) => {
       if (!craftSwitches(undefined, deps.settings.parentEnv).judge) return null;
       if (input.renders.length === 0) return null;
       let route: ReturnType<typeof resolveStructuredRoute>;
@@ -75,6 +75,8 @@ export function createWecraCraftSeam(deps: WecraCraftDeps): WecraCraftSeam {
         settings: deps.settings,
         timeoutMs: deps.settings.claudeTimeoutMs,
         signal,
+        // On the loop's slot (it waits for this answer): never a second slot.
+        ...(options?.slot ? { hooks: { within: options.slot } } : {}),
         ...(deps.geminiFetch ? { geminiFetch: deps.geminiFetch } : {}),
         onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "generate" }),
       });

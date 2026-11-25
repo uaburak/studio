@@ -20,6 +20,11 @@
  * (check_design's blocking problems, the picture area the brief needs) and the craft module's
  * independent judge when there is one (craft-seam.ts); problems go back to the model to fix, at
  * most `finishRefusals` times.
+ *
+ * A lost canvas session (the Mac app's canvas page restarted mid-design) does not waste the run:
+ * a fresh blank session is opened and the model, which still has every call it made in its
+ * context, builds the design again (at most `MAX_REOPENS` times; then the run stops and the job
+ * is retried).
  */
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
@@ -30,7 +35,7 @@ import type {
 } from "@studio/contract";
 import { z } from "zod";
 import type { AgentStreamEvent } from "../../claude/events.ts";
-import type { GateHooks } from "../../claude/gate.ts";
+import { type GateHooks, GateSlot } from "../../claude/gate.ts";
 import type { ClaudeCallResult, ClaudeContentBlock } from "../../claude/runner.ts";
 import {
   type McpContent,
@@ -53,7 +58,7 @@ import {
   wecraAgentBriefPrompt,
   wecraAgentSystemPrompt,
 } from "./prompt.ts";
-import type { CanvasSession } from "./session.ts";
+import { type CanvasSession, isCanvasSessionLost } from "./session.ts";
 
 export interface WecraLoopLimits {
   maxToolCalls: number;
@@ -84,6 +89,8 @@ export function wecraLoopLimits(env: NodeJS.ProcessEnv = process.env): WecraLoop
   };
 }
 
+/** Times a lost canvas session is opened again in one run. */
+const MAX_REOPENS = 2;
 /** Calls past the budget the model may still make before the run is stopped. */
 const OVERRUN = 6;
 /** Text of one tool result handed to the model. */
@@ -134,6 +141,10 @@ export interface WecraLoopOutcome {
   judge: { verdict: "ok" | "fix"; score?: number } | null;
   /** The run stopped on the budget. */
   stopped: boolean;
+  /** Times the canvas session was lost and opened again. */
+  reopened: number;
+  /** The canvas session was lost and could not be opened again (the job is retried). */
+  lost: boolean;
   result: ClaudeCallResult | null;
   /** Why the run ended without its own answer (an error after the design had begun). */
   error: unknown;
@@ -235,15 +246,23 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
     tools: [],
     judge: null,
     stopped: false,
+    reopened: 0,
+    lost: false,
     result: null,
     error: null,
   };
   const stop = new AbortController();
   const runSignal = AbortSignal.any([signal, stop.signal]);
+  // The loop's Claude slot: the judge in finish_design runs on it while the loop waits for the
+  // answer (a second slot would never come with one slot, or with two loops finishing at once).
+  const slot = new GateSlot();
+  let finishes = 0;
   let overrun = 0;
+  // A rebuild after a lost session gets back the calls the lost design took.
+  let extraCalls = 0;
+  const maxCalls = () => limits.maxToolCalls + extraCalls;
   const overBudget = (): string | null => {
-    if (outcome.toolCalls >= limits.maxToolCalls)
-      return `The budget of ${limits.maxToolCalls} tool calls is spent.`;
+    if (outcome.toolCalls >= maxCalls()) return `The budget of ${maxCalls()} tool calls is spent.`;
     if (Date.now() > deadline) return `The time budget (${limits.maxMinutes} min) is spent.`;
     return null;
   };
@@ -258,7 +277,48 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
     );
   };
 
-  const finish = async (args: Record<string, unknown>): Promise<McpToolResult> => {
+  /**
+   * A canvas call failed. A lost session (see the top) is opened again and the model told to
+   * build the design again; any other failure goes back as it was (the MCP server answers it).
+   */
+  const lostSession = async (error: unknown): Promise<McpToolResult> => {
+    if (!isCanvasSessionLost(error) || signal.aborted) throw error;
+    logger.warn(
+      `[job ${ctx.jobId}] wecra canvas session lost (${(error as Error).message}); ${outcome.reopened < MAX_REOPENS ? "opening a new one" : "giving up"}`,
+    );
+    if (outcome.reopened < MAX_REOPENS && !outcome.finished) {
+      try {
+        await session.reopen();
+        outcome.reopened++;
+        extraCalls += Math.min(outcome.toolCalls, limits.maxToolCalls);
+        return fail(
+          [
+            "The canvas was lost (the Mac app's canvas page restarted): everything on it is gone and the slides are blank again.",
+            `The new slide frames: ${session.frameIds.map((id, i) => `${id} ("frame:${i + 1}")`).join(", ")}.`,
+            "Build the design again from your earlier calls (the same layers and values; use the new frame ids or frame:N), check it, then call finish_design.",
+          ].join("\n"),
+        );
+      } catch (again) {
+        signal.throwIfAborted();
+        outcome.error = again;
+      }
+    } else outcome.error = error;
+    // Nothing to design on: the run stops; the job is retried.
+    outcome.lost = true;
+    stop.abort(new Error("canvas session lost"));
+    return fail("The canvas is lost and could not be opened again: stop now.");
+  };
+
+  const finish = async (
+    args: Record<string, unknown>,
+    callSignal: AbortSignal,
+  ): Promise<McpToolResult> => {
+    const turn = ++finishes;
+    const startedAt = Date.now();
+    // An answer nobody waits for any more (the CLI's tool timeout, a newer finish_design) changes
+    // nothing: the model has moved on.
+    const stale = () => callSignal.aborted || turn !== finishes;
+    const late = () => fail("finish_design: this call was cancelled or superseded; call it again.");
     const caption = typeof args.caption === "string" ? args.caption.trim() : "";
     if (!caption) return fail("finish_design: give the caption (without hashtags).");
     const candidate: WecraFinish = {
@@ -267,7 +327,13 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
       rationale: typeof args.rationale === "string" ? args.rationale.slice(0, 2_000) : "",
     };
     const craft = wecraCraft();
-    const review = await session.check({ renders: Boolean(craft.judge), renderMaxEdge: 1024 });
+    let review: CanvasSessionCheckOutput;
+    try {
+      review = await session.check({ renders: Boolean(craft.judge), renderMaxEdge: 1024 });
+    } catch (error) {
+      return lostSession(error);
+    }
+    if (stale()) return late();
     const problems = [...review.problems, ...pictureAreaProblems(brief, review)].filter(
       (p) => p.blocking,
     );
@@ -285,8 +351,16 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
               mimeType: r.mimeType,
             })),
           },
-          signal,
+          // The call's own signal, ended before the CLI gives up on the tool.
+          AbortSignal.any([
+            callSignal,
+            AbortSignal.timeout(
+              Math.max(1_000, MCP_TOOL_TIMEOUT_MS - 15_000 - (Date.now() - startedAt)),
+            ),
+          ]),
+          { slot },
         );
+        if (stale()) return late();
         if (verdict) {
           outcome.judge = {
             verdict: verdict.verdict,
@@ -297,10 +371,11 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
         }
       } catch (error) {
         signal.throwIfAborted();
+        if (stale()) return late();
         logger.warn(`[job ${ctx.jobId}] wecra judge failed: ${(error as Error).message}`);
       }
     }
-    const budgetLeft = outcome.toolCalls < limits.maxToolCalls && Date.now() < deadline - 60_000;
+    const budgetLeft = outcome.toolCalls < maxCalls() && Date.now() < deadline - 60_000;
     if (issues.length && outcome.finishRefusals < limits.finishRefusals && budgetLeft) {
       outcome.finishRefusals++;
       outcome.critique.push(...issues.slice(0, 12));
@@ -338,7 +413,7 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
     tools: () => descriptors,
     call: async (name, args, { signal: callSignal }) => {
       callSignal.throwIfAborted();
-      if (name === "finish_design") return finish(args);
+      if (name === "finish_design") return finish(args, callSignal);
       if (outcome.finished) return fail("The design is already finished and saved: end your turn.");
       const over = overBudget();
       if (over) return spent(over);
@@ -350,10 +425,15 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
       outcome.tools.push(name);
       if (name === "get_screenshot") outcome.screenshots++;
       ctx.progress(
-        Math.min(0.85, 0.25 + (outcome.toolCalls / limits.maxToolCalls) * 0.6),
-        `Wecra'da tasarlanıyor: ${name} (${outcome.toolCalls}/${limits.maxToolCalls})`,
+        Math.min(0.85, 0.25 + (outcome.toolCalls / maxCalls()) * 0.6),
+        `Wecra'da tasarlanıyor: ${name} (${outcome.toolCalls}/${maxCalls()})`,
       );
-      const out = await session.call(name, args);
+      let out: Awaited<ReturnType<CanvasSession["call"]>>;
+      try {
+        out = await session.call(name, args);
+      } catch (error) {
+        return lostSession(error);
+      }
       if (!out.ok) {
         const first = out.content.find((c) => c.type === "text");
         outcome.refused.push(
@@ -419,12 +499,14 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
             onEvent,
           },
         },
-        input.hooks,
+        { ...input.hooks, slot },
       );
     } catch (error) {
       if (signal.aborted) throw signal.reason ?? error;
-      // Stopped on the budget, or failed after the design had begun: what is on the canvas is
-      // judged by the caller (a design that is there is still a design).
+      // Stopped on a lost canvas (`outcome.error` says why), on the budget, or failed after the
+      // design had begun: what is on the canvas is judged by the caller (a design that is there
+      // is still a design).
+      if (outcome.lost) return outcome;
       if (outcome.stopped || outcome.toolCalls > 0) outcome.error = error;
       else throw error;
     }

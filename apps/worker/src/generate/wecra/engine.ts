@@ -21,6 +21,7 @@
 import path from "node:path";
 import {
   ApiError,
+  CANVAS_SESSION_MAX_IDLE_MS,
   type CanvasOperation,
   type ContentCheckBrief,
   type ContentGenerateJobInput,
@@ -38,6 +39,7 @@ import {
   selectBrandSkills,
 } from "../../brand/skills.ts";
 import { ClaudeUsageLimitError, describeClaudeError, isClaudeError } from "../../claude/errors.ts";
+import { abortableSleep } from "../../claude/gate.ts";
 import { limitParkMessage } from "../../claude/limit-text.ts";
 import type { ClaudeContentBlock } from "../../claude/runner.ts";
 import { describeGeminiError, isGeminiError } from "../../gemini/errors.ts";
@@ -80,7 +82,7 @@ import {
   canvasCreate,
   requireCanvasRunner,
 } from "./runner.ts";
-import { CanvasSession } from "./session.ts";
+import { CanvasSession, isCanvasBusy, isCanvasSessionLost } from "./session.ts";
 
 /** What the generation handler lends the engine (kept there: media aliases, the checks). */
 export interface WecraHelpers {
@@ -463,7 +465,8 @@ async function designWithLoop(
 ): Promise<CanvasDesign> {
   const { ctx, deps, payload, content, brand, brief, size, runner } = d;
   ctx.progress(0.15, "Wecra tuvali açılıyor");
-  const session = await CanvasSession.open(runner, content, {
+  const limits = wecraLoopLimits(deps.settings.parentEnv);
+  const session = await openWhenFree(ctx, runner, content, {
     baseVersion: content.currentVersion?.version ?? null,
     slides: brief.slides.min,
     minSlides: brief.slides.min,
@@ -472,10 +475,12 @@ async function designWithLoop(
     height: size.height,
     platforms: brief.platforms as Platform[],
     generateJobId: ctx.jobId,
+    // The model may think for minutes between two calls: the session waits as long as the loop
+    // may run (and its last answer), never less.
+    idleMs: Math.min((limits.maxMinutes + 5) * 60_000, CANVAS_SESSION_MAX_IDLE_MS),
   });
   try {
     const surface = await session.tools();
-    const limits = wecraLoopLimits(deps.settings.parentEnv);
     ctx.progress(0.2, "Wecra'da tasarlanıyor");
     const outcome = await runWecraLoop({
       ctx,
@@ -490,6 +495,8 @@ async function designWithLoop(
       limits,
       hooks: route.hooks,
     });
+    // The canvas was lost and could not be opened again: nothing to store (the job is retried).
+    if (outcome.lost) throw outcome.error;
     if (!outcome.finished) {
       const review = await session.check();
       const empty = review.problems.some((p) => p.kind === "empty_slide");
@@ -534,6 +541,36 @@ async function designWithLoop(
   }
 }
 
+/** How long a design waits for a place on the Mac app's canvas (it holds a few at once). */
+const CANVAS_BUSY_WAIT_MS = 15 * 60_000;
+const CANVAS_BUSY_POLL_MS = 20_000;
+
+/**
+ * Opens the session; while the Mac app's canvas holds as many designs as it may, waits for one to
+ * end (no attempt spent, no Claude call made yet).
+ */
+async function openWhenFree(
+  ctx: JobContext,
+  runner: Parameters<typeof CanvasSession.open>[0],
+  content: Parameters<typeof CanvasSession.open>[1],
+  input: Parameters<typeof CanvasSession.open>[2],
+): Promise<CanvasSession> {
+  const until = Date.now() + CANVAS_BUSY_WAIT_MS;
+  for (;;) {
+    try {
+      return await CanvasSession.open(runner, content, input);
+    } catch (error) {
+      if (!isCanvasBusy(error) || Date.now() + CANVAS_BUSY_POLL_MS > until) throw error;
+      ctx.progress(0.15, "Mac'teki tuvalde başka tasarımlar sürüyor; sıra bekleniyor");
+      // A poll well apart (tests shorten the runner's poll, and with it this one).
+      await abortableSleep(
+        Math.min(CANVAS_BUSY_POLL_MS, (runner.pollMs ?? 1_500) * 10),
+        ctx.signal,
+      );
+    }
+  }
+}
+
 function loopSummary(
   o: WecraLoopOutcome,
   limits: ReturnType<typeof wecraLoopLimits>,
@@ -546,6 +583,7 @@ function loopSummary(
     screenshots: o.screenshots,
     finishRefusals: o.finishRefusals,
     stopped: o.stopped,
+    ...(o.reopened ? { reopened: o.reopened } : {}),
     tools: o.tools.slice(0, 80),
     ...(o.judge ? { judge: o.judge } : {}),
     limits,
@@ -859,6 +897,19 @@ function describeWecraError(error: unknown, ctx: JobContext, deps: ContentGenera
       "Studio sunucusu üretim sonucunu kabul etmedi. Postu yeniden üretmeyi deneyin.",
     );
   }
+  // The Mac app's canvas lost the design (its page restarted) or holds as many designs as it may:
+  // a later attempt starts over (the attempt counts).
+  if (isCanvasSessionLost(error))
+    return new RetryableError(
+      `Mac'teki tuval oturumu kayboldu (${(error as Error).message}); üretim yeniden denenecek.`.slice(
+        0,
+        1_000,
+      ),
+    );
+  if (isCanvasBusy(error))
+    return new RetryableError(
+      `${(error as Error).message.slice(0, 600)} Üretim yeniden denenecek.`,
+    );
   if (error instanceof CanvasRunnerJobError)
     return new Error(`Wecra tuvali kurulamadı: ${error.message}`.slice(0, 1_000));
   const message = error instanceof Error ? error.message : String(error);
