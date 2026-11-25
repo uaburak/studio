@@ -523,6 +523,18 @@ function nowMs(deps: SchedulePublishDeps): number {
 }
 
 const APPROVAL_CHANGED = "İçerik onayı değiştiği için zamanlanmış yayın iptal edildi.";
+const TOKEN_UNREADABLE =
+  "Sosyal hesabın erişim anahtarı okunamadı (token kasası çözemedi); hesabı yeniden bağlayın.";
+
+/**
+ * Why the API refused a schedule's credentials with 409: `hash_mismatch` (and anything else
+ * but `conflict`) is the approval no longer matching; `conflict` is the token vault failing to
+ * open the account's token (the vault key changed or is missing): the account needs reconnecting.
+ */
+function credentialsRefusal(err: ApiError): { message: string; reauth: boolean } {
+  if (err.code === "conflict") return { message: TOKEN_UNREADABLE, reauth: true };
+  return { message: APPROVAL_CHANGED, reauth: false };
+}
 
 /**
  * Calls to the cloud publisher give up after this long (media uploads after the longer one):
@@ -1316,14 +1328,20 @@ export async function publishScheduleLocally(input: {
       return skipped(scheduleId, new ScheduleNotPublished("not_publishable", err.message));
     }
     if (err instanceof ApiError && err.status === 409) {
+      const refusal = credentialsRefusal(err);
       await deps.api.client.workerSchedules
         .outcome(
           scheduleId,
-          { status: "failed", attempt: input.attempt ?? 1, error: APPROVAL_CHANGED },
+          {
+            status: "failed",
+            attempt: input.attempt ?? 1,
+            error: refusal.message,
+            accountNeedsReauth: refusal.reauth,
+          },
           init,
         )
         .catch(() => undefined);
-      throw new Error(APPROVAL_CHANGED);
+      throw new Error(refusal.message);
     }
     throw err;
   }
@@ -1414,7 +1432,8 @@ export async function publishScheduleLocally(input: {
       await deps.api.client.workerSchedules.credentials(scheduleId, init);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        return fail(APPROVAL_CHANGED, false, attempt);
+        const refusal = credentialsRefusal(err);
+        return fail(refusal.message, refusal.reauth, attempt);
       }
       throw err;
     }

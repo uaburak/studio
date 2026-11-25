@@ -806,6 +806,42 @@ describe("local mode", () => {
     });
   });
 
+  it("tells an unreadable token (vault 409 conflict) apart from a changed approval (Y-07)", async () => {
+    const { api, state } = fakeApiWithPublishing(null);
+    const vault = seed(state, {
+      id: "sched_vault",
+      bytes: await image("jpeg"),
+      mime: "image/jpeg",
+      scheduledAt: "2026-11-16T09:59:00.000Z",
+    });
+    const approval = seed(state, {
+      id: "sched_approval",
+      bytes: await image("jpeg"),
+      mime: "image/jpeg",
+      scheduledAt: "2026-11-16T09:59:00.000Z",
+    });
+    const ws = (api.client as unknown as Record<string, Record<string, unknown>>)
+      .workerSchedules as Record<string, unknown>;
+    ws.credentials = async (id: string) => {
+      if (id === vault.id) {
+        throw new ApiError("Kayıtlı erişim anahtarı çözülemedi.", 409, "conflict");
+      }
+      throw new ApiError("approval mismatch", 409, "hash_mismatch");
+    };
+    await new SchedulePoller(
+      deps(api, {}, async () => new Response("unused", { status: 500 })),
+    ).tick();
+    const out = (id: string) => state.scheduleOutcomes.find((o) => o.id === id)?.outcome;
+    expect(out(vault.id)).toMatchObject({ status: "failed", accountNeedsReauth: true });
+    expect(out(vault.id)?.status === "failed" && out(vault.id)?.error).toContain(
+      "yeniden bağlayın",
+    );
+    expect(out(approval.id)).toMatchObject({ status: "failed", accountNeedsReauth: false });
+    expect(out(approval.id)?.status === "failed" && out(approval.id)?.error).toContain(
+      "onayı değiştiği",
+    );
+  });
+
   it("caches converted Instagram JPEGs per sourceAssetId in local mode across retries", async () => {
     const { api, state } = fakeApiWithPublishing(null);
     const s = seed(state, {
