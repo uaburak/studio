@@ -46,6 +46,21 @@ import {
   type AssetAnalysisPut,
 } from "./asset-analysis.ts";
 import {
+  AuthMe,
+  AuthSessionList,
+  type InviteAcceptRequest,
+  InviteInspection,
+  type InviteInspectRequest,
+  type LoginRequest,
+  type PasswordChange,
+  SessionIssued,
+  User,
+  type UserCreate,
+  UserList,
+  type UserUpdate,
+  UserWithInvite,
+} from "./auth.ts";
+import {
   Brand,
   type BrandCreate,
   BrandList,
@@ -1293,6 +1308,50 @@ export function createApiClient(options: ApiClientOptions = {}) {
       /** Revoke a device: its token stops working immediately (a phone cannot revoke itself). */
       revoke: (id: string, init?: RequestInit) =>
         call(Device, `/api/devices/${enc(id)}/revoke`, { method: "POST", init }),
+    },
+
+    /**
+     * Accounts (paket 1.1). `login` and the invite calls are public; the rest need the session
+     * token: pass `init.headers: { authorization: "Bearer sus_…" }`.
+     */
+    auth: {
+      login: (input: LoginRequest, init?: RequestInit) =>
+        call(SessionIssued, "/api/auth/login", { method: "POST", json: input, init }),
+      inspectInvite: (input: InviteInspectRequest, init?: RequestInit) =>
+        call(InviteInspection, "/api/auth/invites/inspect", { method: "POST", json: input, init }),
+      acceptInvite: (input: InviteAcceptRequest, init?: RequestInit) =>
+        call(SessionIssued, "/api/auth/invites/accept", { method: "POST", json: input, init }),
+      me: (init?: RequestInit) => call(AuthMe, "/api/auth/me", { init }),
+      /** Ends the calling session. */
+      logout: async (init?: RequestInit): Promise<void> => {
+        await send("/api/auth/logout", { method: "POST", init });
+      },
+      sessions: (init?: RequestInit) => call(AuthSessionList, "/api/auth/sessions", { init }),
+      /** Ends one of the caller's own sessions. */
+      revokeSession: async (id: string, init?: RequestInit): Promise<void> => {
+        await send(`/api/auth/sessions/${enc(id)}`, { method: "DELETE", init });
+      },
+      /** Changes the password; every other session of the account ends. */
+      changePassword: async (input: PasswordChange, init?: RequestInit): Promise<void> => {
+        await send("/api/auth/password", { method: "POST", json: input, init });
+      },
+    },
+
+    /** Account management (the owner: the Mac or a paired phone; `owner` accounts: the Mac only). */
+    users: {
+      list: (init?: RequestInit) => call(UserList, "/api/users", { init }),
+      /** The invite token is returned only here, once. */
+      create: (input: UserCreate, init?: RequestInit) =>
+        call(UserWithInvite, "/api/users", { method: "POST", json: input, init }),
+      update: (id: string, input: UserUpdate, init?: RequestInit) =>
+        call(User, `/api/users/${enc(id)}`, { method: "PATCH", json: input, init }),
+      /** A new invite (also a password reset); earlier unused invites stop working. */
+      invite: (id: string, init?: RequestInit) =>
+        call(UserWithInvite, `/api/users/${enc(id)}/invite`, { method: "POST", init }),
+      /** Deletes the account and all its sessions for good. */
+      delete: async (id: string, init?: RequestInit): Promise<void> => {
+        await send(`/api/users/${enc(id)}`, { method: "DELETE", init });
+      },
     },
 
     schedules: {

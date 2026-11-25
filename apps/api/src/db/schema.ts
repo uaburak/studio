@@ -79,7 +79,17 @@ export const ENUMS = {
   hostSettingsChangeStatus: ["pending", "applied", "failed"],
   // --- design continuity (docs/DENETIM-2026-11-25.md Faz 3; 0028) ---
   seriesConsistency: ["strict", "loose"],
+  // --- accounts (paket 1.1; 0031) ---
+  userRole: ["owner", "member", "client"],
+  sessionPlatform: ["ios", "ipados", "macos", "web", "android", "other"],
 } as const;
+
+/**
+ * The tenant every brand and account belongs to until there is more than one (migration 0031
+ * inserts it). Equal to `DEFAULT_TENANT_ID` in @studio/contract (a test asserts it); written out
+ * here because drizzle-kit loads this file on its own.
+ */
+export const DEFAULT_TENANT_ID = "00000000-0000-7000-8000-000000000001";
 
 /** `col in ('a', 'b')` for CHECK constraints (values are constants above, never input). */
 function oneOf(column: AnySQLiteColumn, values: readonly string[]): SQL {
@@ -122,10 +132,17 @@ export const brands = sqliteTable(
     seriesConsistency: text("series_consistency", { enum: ENUMS.seriesConsistency })
       .notNull()
       .default("strict"),
+    /**
+     * Owning tenant (0031; existing brands get the default one). No foreign key: SQLite cannot
+     * add a column with REFERENCES and a non-null default, and rebuilding `brands` (which many
+     * tables reference) is not worth it; the API only ever writes known tenant ids.
+     */
+    tenantId: text("tenant_id").notNull().default(DEFAULT_TENANT_ID),
   },
   (t) => [
     uniqueIndex("brands_slug_unique").on(t.slug),
     index("brands_status_idx").on(t.status, t.id),
+    index("brands_tenant_idx").on(t.tenantId, t.id),
     check("brands_status_check", oneOf(t.status, ENUMS.brandStatus)),
   ],
 );
@@ -1616,3 +1633,120 @@ export const instagramImports = sqliteTable(
     index("instagram_imports_content_idx").on(t.contentId),
   ],
 );
+
+// --- accounts (paket 1.1: kimlik temeli; 0031) --------------------------------------------------
+// People with accounts, next to the owner's `local` / `device` access (middleware/access.ts).
+// `local`, `device` and `worker` requests never read these tables: only a `sus_` bearer token does.
+
+export const tenants = sqliteTable("tenants", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+/**
+ * Accounts. `email` is stored lower-cased; `password_hash` is null until the invite is accepted
+ * (`pbkdf2_sha256$<iterations>$<salt>$<hash>`, src/lib/passwords.ts).
+ */
+export const users = sqliteTable(
+  "users",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    email: text("email").notNull(),
+    name: text("name").notNull(),
+    role: text("role", { enum: ENUMS.userRole }).notNull(),
+    passwordHash: text("password_hash"),
+    disabledAt: integer("disabled_at", { mode: "timestamp_ms" }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("users_email_unique").on(t.email),
+    index("users_tenant_idx").on(t.tenantId, t.id),
+    check("users_role_check", oneOf(t.role, ENUMS.userRole)),
+  ],
+);
+
+/** Brands a `member` or `client` may see. `owner` sees every brand and needs no rows. */
+export const userBrands = sqliteTable(
+  "user_brands",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brands.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.brandId] }),
+    index("user_brands_brand_idx").on(t.brandId),
+  ],
+);
+
+/**
+ * Sign-in sessions: `Authorization: Bearer sus_…`; only the token's SHA-256 is stored. 30 days,
+ * sliding (`expires_at` and `last_seen_at` are written at most once an hour).
+ */
+export const userSessions = sqliteTable(
+  "user_sessions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull(),
+    deviceName: text("device_name").notNull(),
+    platform: text("platform", { enum: ENUMS.sessionPlatform }).notNull().default("other"),
+    createdAt: createdAt(),
+    lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }).notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    uniqueIndex("user_sessions_token_hash_unique").on(t.tokenHash),
+    index("user_sessions_user_idx").on(t.userId, t.expiresAt),
+    check("user_sessions_platform_check", oneOf(t.platform, ENUMS.sessionPlatform)),
+  ],
+);
+
+/**
+ * Single-use invites (`sui_…`, 72 hours); also how a password is reset. Only the SHA-256 is
+ * stored. A new invite marks the user's earlier unused ones used. `created_by` is the account
+ * that made it; null when the owner did (the Mac or a paired phone).
+ */
+export const userInvites = sqliteTable(
+  "user_invites",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull(),
+    createdBy: text("created_by").references((): AnySQLiteColumn => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    usedAt: integer("used_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    uniqueIndex("user_invites_code_hash_unique").on(t.codeHash),
+    index("user_invites_user_idx").on(t.userId),
+  ],
+);
+
+/**
+ * Fixed-window failure counters (sign-in, invites). `key` is `<rule>:<sha256(subject)>`, so no
+ * raw e-mail or address is stored. One atomic upsert per attempt (src/lib/rate-limit.ts).
+ */
+export const rateLimits = sqliteTable("rate_limits", {
+  key: text("key").primaryKey(),
+  windowStart: integer("window_start").notNull(),
+  count: integer("count").notNull(),
+});
