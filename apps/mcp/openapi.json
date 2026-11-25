@@ -18475,8 +18475,8 @@
     "/api/publishing/cloud": {
       "put": {
         "tags": ["Publishing"],
-        "summary": "Set the cloud publisher URL and bearer token (owner)",
-        "description": "Probes `{url}/health` and `{url}/v1/orders` with the token first; the token is sealed with the token vault and only handed to the worker.",
+        "summary": "Set the cloud publisher URL and bearer token (Mac only)",
+        "description": "Probes `{url}/health` and `{url}/v1/orders` with the token first; the token is sealed with the token vault and only handed to the worker. Only the Mac itself (paired devices get 403): the worker sends every social account token to this URL.",
         "requestBody": {
           "required": true,
           "content": {
@@ -18532,8 +18532,8 @@
       },
       "delete": {
         "tags": ["Publishing"],
-        "summary": "Forget the cloud publisher; this Mac publishes again (owner)",
-        "description": "Refused (409) while schedules handed to the cloud publisher are pending or publishing there, or cancelled here but not yet cancelled there: without the cloud publisher the Mac could neither cancel nor follow them. With `force=true` it is cleared anyway; those orders stay at the cloud publisher and still publish (the Mac never publishes them).",
+        "summary": "Forget the cloud publisher; this Mac publishes again (Mac only)",
+        "description": "Refused (409) while schedules handed to the cloud publisher are pending or publishing there, or cancelled here but not yet cancelled there: without the cloud publisher the Mac could neither cancel nor follow them. With `force=true` it is cleared anyway; those orders stay at the cloud publisher and still publish (the Mac never publishes them). Only the Mac itself (paired devices get 403).",
         "parameters": [
           {
             "schema": {
