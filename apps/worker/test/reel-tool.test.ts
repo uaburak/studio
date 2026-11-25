@@ -1,6 +1,6 @@
 import type { ConversationAlias } from "@studio/contract";
-import { describe, expect, it } from "vitest";
-import { STUDIO_TOOLS, StudioToolExecutor } from "../src/chat/tools.ts";
+import { afterEach, describe, expect, it } from "vitest";
+import { narrationConsentDetail, STUDIO_TOOLS, StudioToolExecutor } from "../src/chat/tools.ts";
 import { TurnWriter } from "../src/chat/writer.ts";
 import { createFakeApi, NOW } from "./fake-api.ts";
 
@@ -23,8 +23,22 @@ function alias(name: string, assetId: string, mimeType: string): ConversationAli
   };
 }
 
-function executor() {
+const timers: ReturnType<typeof setInterval>[] = [];
+afterEach(() => {
+  for (const t of timers.splice(0)) clearInterval(t);
+});
+
+function executor(extra: { paidNarration?: boolean; answer?: boolean } = {}) {
   const { api, state } = createFakeApi();
+  if (extra.answer !== undefined) {
+    const answer = extra.answer;
+    const timer = setInterval(() => {
+      for (const p of state.parts) {
+        if (p.type === "consent" && p.state === "pending") state.decideConsent(p.consentId, answer);
+      }
+    }, 5);
+    timers.push(timer);
+  }
   state.aliases.set("conv_1", [
     alias("tarla", "asset_clip", "video/mp4"),
     alias("urun", "asset_photo", "image/png"),
@@ -42,6 +56,9 @@ function executor() {
     signal,
     jobPollIntervalMs: 10,
     generationChoice: { model: "sonnet", effort: "low" },
+    consentPollIntervalMs: 5,
+    consentTimeoutMs: 10_000,
+    ...(extra.paidNarration !== undefined ? { paidNarration: extra.paidNarration } : {}),
   });
   return { state, ex, writer };
 }
@@ -98,5 +115,41 @@ describe("generate_reel chat tool", () => {
     expect(bad.isError).toBe(true);
     const empty = await ex.execute("generate_reel", {});
     expect(empty.isError).toBe(true);
+  });
+
+  it("asks with the estimated cost before a paid (ElevenLabs) narration Reels (U-13)", async () => {
+    const denied = executor({ paidNarration: true, answer: false });
+    const no = await denied.ex.execute("generate_reel", {
+      brief: "Bor eksikliği",
+      title: "Bor",
+      recipe: "narration",
+      durationSec: 20,
+    });
+    expect(no.isError).toBe(false);
+    expect(no.data).toMatchObject({ allowed: false, ok: false, reason: "denied_by_owner" });
+    expect(denied.state.jobs).toEqual([]);
+    expect(denied.state.contents.size).toBe(0);
+    const card = denied.state.parts.find((p) => p.type === "consent");
+    expect(card).toMatchObject({ tool: "generate_reel", state: "denied" });
+    expect(card?.type === "consent" ? card.detail : "").toMatch(/ElevenLabs.*tahmini ≈ 0,090 \$/);
+
+    const allowed = executor({ paidNarration: true, answer: true });
+    const yes = await allowed.ex.execute("generate_reel", { brief: "Bor", recipe: "narration" });
+    expect(yes.data).toMatchObject({ allowed: true, ok: true });
+    expect(allowed.state.jobs).toHaveLength(1);
+  });
+
+  it("starts free paths without a card: macOS voice, or a recipe without narration (U-13)", async () => {
+    const free = executor({ paidNarration: false });
+    await free.ex.execute("generate_reel", { brief: "Bor", recipe: "narration" });
+    const motion = executor({ paidNarration: true });
+    await motion.ex.execute("generate_reel", { brief: "Bor", recipe: "motion_graphics" });
+    await free.writer.flush();
+    await motion.writer.flush();
+    expect(free.state.jobs).toHaveLength(1);
+    expect(motion.state.jobs).toHaveLength(1);
+    expect(free.state.parts.some((p) => p.type === "consent")).toBe(false);
+    expect(motion.state.parts.some((p) => p.type === "consent")).toBe(false);
+    expect(narrationConsentDetail({ title: null })).toContain("~15 sn, ~225 karakter");
   });
 });

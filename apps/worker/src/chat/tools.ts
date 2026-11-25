@@ -33,6 +33,7 @@ import {
   checkPlanPeriod,
   computeContentHash,
   ESTIMATE_CONFIRM_THRESHOLD,
+  elevenLabsCostUsd,
   engineNotReadyError,
   GenerationEngine,
   isHandMadeItem,
@@ -65,6 +66,7 @@ import { type ProductPhotoRef, selectProductReferences } from "../image/referenc
 import type { Logger } from "../log.ts";
 import { silentLogger } from "../log.ts";
 import { prepareModelImage } from "../media.ts";
+import { ELEVENLABS_DEFAULT_MODEL } from "../video/tts.ts";
 import {
   CANVAS_TOOLS,
   type CanvasToolEnv,
@@ -1316,6 +1318,11 @@ export interface StudioToolExecutorOptions {
   waits?: TurnWaits;
   /** Where the conversation's tool ledger lives (idempotent generate tools, U7); none = memory. */
   stateDir?: string;
+  /**
+   * An ElevenLabs key is set: a narration Reels pays for its voice-over, so `generate_reel` with
+   * that recipe asks on a consent card first (U-13). False / absent: the free macOS voice.
+   */
+  paidNarration?: boolean;
   /** Gemini image model `image.generate` will use (shown with its estimated cost). */
   imageModel?: string;
   /**
@@ -1490,13 +1497,7 @@ export class StudioToolExecutor {
           this.getProduct(args),
         );
       case "generate_reel":
-        return this.runSafe(
-          stepId,
-          name,
-          "Reels üretimi başlatılıyor…",
-          "Reels üretimi kuyruğa alındı",
-          () => this.generateReel(args, rawCallId),
-        );
+        return this.generateReelStep(stepId, args, rawCallId);
       case "wait_jobs":
         return this.runSafe(stepId, name, "Üretim bekleniyor…", "Üretim bitti", () =>
           this.waitJobs(args),
@@ -3258,6 +3259,79 @@ export class StudioToolExecutor {
     }
   }
 
+  /**
+   * `generate_reel` as a step (U-13): a narration Reels with an ElevenLabs key set pays for the
+   * voice-over, so a consent card with the estimated cost comes first (like `generate_ai_image`);
+   * every other recipe, and narration with the free macOS voice, starts without a card.
+   */
+  private async generateReelStep(
+    stepId: string,
+    args: Record<string, unknown>,
+    callId?: string,
+  ): Promise<StudioToolExecutionResult> {
+    const tool = "generate_reel";
+    const doneLabel = "Reels üretimi kuyruğa alındı";
+    const parsed = GenerateReelInput.safeParse(args);
+    const paid =
+      parsed.success && parsed.data.recipe === "narration" && this.options.paidNarration === true;
+    if (!paid) {
+      return this.runSafe(stepId, tool, "Reels üretimi başlatılıyor…", doneLabel, () =>
+        this.generateReel(args, callId),
+      );
+    }
+    const runningLabel = "Seslendirme için izin bekleniyor…";
+    this.options.signal.throwIfAborted();
+    const stepIndex = await this.options.writer.setPart({
+      type: "tool_step",
+      id: stepId,
+      name: tool,
+      label: runningLabel,
+      state: "running",
+      summary: "Kullanıcı izni bekleniyor…",
+    });
+    try {
+      const decision = await this.awaitConsent({
+        tool,
+        title: "Ücretli seslendirmeli Reels üretilsin mi?",
+        detail: narrationConsentDetail({
+          title: parsed.data.title || parsed.data.brief?.split("\n")[0]?.slice(0, 80) || null,
+          durationSec: parsed.data.durationSec,
+        }),
+        stepId,
+        stepIndex,
+        doneLabel: "Reels üretimi",
+      });
+      if (!decision.allowed) {
+        return {
+          data: {
+            ...decision,
+            ok: false,
+            note:
+              decision.reason === "denied_by_owner"
+                ? "Kullanıcı ücretli seslendirmeye izin vermedi; Reels başlatılmadı. İsterse seslendirmesiz bir tarif (motion_graphics) öner."
+                : "Kullanıcı izin kartını yanıtlamadı; Reels başlatılmadı.",
+          },
+          isError: false,
+        };
+      }
+      const out = await this.generateReel(args, callId);
+      await this.options.writer.setPart(
+        {
+          type: "tool_step",
+          id: stepId,
+          name: tool,
+          label: doneLabel,
+          state: "done",
+          summary: out.summary ? out.summary.slice(0, 300) : null,
+        },
+        stepIndex,
+      );
+      return { data: { allowed: true, ...out.data }, isError: false };
+    } catch (error) {
+      return this.failStep(stepId, tool, runningLabel, stepIndex, error);
+    }
+  }
+
   private async generateReel(args: Record<string, unknown>, callId?: string) {
     const parsed = GenerateReelInput.safeParse(args);
     if (!parsed.success) {
@@ -4651,6 +4725,34 @@ export function slotImageConsentDetail(input: {
 const IMAGE_OUTPUT_TOKENS = 1_290;
 /** Typical input tokens of one reference picture. */
 const REFERENCE_IMAGE_TOKENS = 560;
+
+/** Spoken Turkish characters per second of voice-over (for the narration estimate). */
+const NARRATION_CHARS_PER_SEC = 15;
+/** Narration Reels length when none is asked (`render-reel.ts`). */
+const NARRATION_DEFAULT_SEC = 15;
+/** The narration script's limit (`ReelSpec.narrationScript`). */
+const NARRATION_MAX_CHARS = 2_000;
+
+/** The consent card's detail for a paid (ElevenLabs) narration Reels: the estimated cost (U-13). */
+export function narrationConsentDetail(input: {
+  title: string | null;
+  durationSec?: number | undefined;
+}): string {
+  const seconds = input.durationSec ?? NARRATION_DEFAULT_SEC;
+  const chars = Math.min(NARRATION_MAX_CHARS, Math.ceil(seconds * NARRATION_CHARS_PER_SEC));
+  const usd = elevenLabsCostUsd(ELEVENLABS_DEFAULT_MODEL, chars);
+  const max = elevenLabsCostUsd(ELEVENLABS_DEFAULT_MODEL, NARRATION_MAX_CHARS);
+  const money = (v: number) => `${Math.max(v, 0.001).toFixed(3).replace(".", ",")} $`;
+  const cost =
+    usd === null
+      ? "tahmini tutar bilinmiyor (model fiyat tablosunda yok)"
+      : `tahmini ≈ ${money(usd)} (~${seconds} sn, ~${chars} karakter${max !== null ? `; en çok ${money(max)}` : ""})`;
+  return [
+    input.title ? `"${input.title}" Reels'i` : "Reels",
+    `Seslendirme: ElevenLabs (${ELEVENLABS_DEFAULT_MODEL}), ücretli · ${cost}`,
+    "İzin vermezsen Reels başlatılmaz.",
+  ].join("\n");
+}
 
 /** The consent card's detail for a paid AI image: model, size and the estimated cost (U7). */
 export function aiImageConsentDetail(input: {

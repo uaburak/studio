@@ -692,6 +692,10 @@ async function runChatTurn(
       stateDir: deps.stateDir,
       imageModel: settings.parentEnv.STUDIO_GEMINI_IMAGE_MODEL?.trim() || settings.geminiImageModel,
       ownerMessage: ownerMessageOf(trigger),
+      // The same key the Reels render reads (`video/render-reel.ts`): narration then pays (U-13).
+      paidNarration: Boolean(
+        settings.parentEnv.ELEVENLABS_API_KEY?.trim() || settings.elevenLabsApiKey?.trim(),
+      ),
       generationChoice: {
         ...(claudeGenModel ? { model: claudeGenModel } : {}),
         ...(genEffort ? { effort: genEffort } : {}),
