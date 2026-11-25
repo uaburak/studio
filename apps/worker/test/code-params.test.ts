@@ -281,48 +281,52 @@ async function runHelper(params: Record<string, unknown>) {
   return { stdout: res.stdout, slide: record.slides.get(1), warnings: raw.warnings };
 }
 
-describe.skipIf(!python)("studio_brand with the editor's params.json (real Python)", () => {
-  it("records a hidden layer and keeps the ids after it (E1)", async () => {
-    const plain = await runHelper({});
-    expect(plain.slide?.texts.map((t) => t.id)).toEqual(["text-1", "text-2", "text-3"]);
+describe.skipIf(!python)(
+  "studio_brand with the editor's params.json (real Python)",
+  { timeout: 60_000 },
+  () => {
+    it("records a hidden layer and keeps the ids after it (E1)", async () => {
+      const plain = await runHelper({});
+      expect(plain.slide?.texts.map((t) => t.id)).toEqual(["text-1", "text-2", "text-3"]);
 
-    const hidden = await runHelper({ "0:text-2": { hidden: true } });
-    // The layer after the hidden one keeps its id (and is drawn); the hidden one is recorded.
-    expect(hidden.slide?.texts.map((t) => t.id)).toEqual(["text-1", "text-3"]);
-    expect(hidden.slide?.hidden).toEqual([
-      expect.objectContaining({ kind: "text", id: "text-2", source: "İkinci\nsatır" }),
-    ]);
-    // The layout around it stays: the hidden block still reports its size to the program.
-    expect(Number(hidden.stdout.trim())).toBeGreaterThan(0);
-  });
-
-  it("records where the program put a moved layer (baseRect) and where it is drawn (E2)", async () => {
-    const plain = await runHelper({});
-    const moved = await runHelper({ "0:text-1": { dx: 20, dy: -10 }, "0:ai-image": { dy: -50 } });
-    const before = plain.slide?.texts[0];
-    const after = moved.slide?.texts[0];
-    expect(after?.rect.x).toBeCloseTo((before?.rect.x ?? 0) + 20, 0);
-    expect(after?.baseRect?.x).toBeCloseTo(before?.rect.x ?? 0, 0);
-    expect(after?.baseRect?.y).toBeCloseTo(before?.rect.y ?? 0, 0);
-    expect(moved.slide?.slots[0]).toMatchObject({
-      rect: { y: 750 },
-      baseRect: { y: 800 },
+      const hidden = await runHelper({ "0:text-2": { hidden: true } });
+      // The layer after the hidden one keeps its id (and is drawn); the hidden one is recorded.
+      expect(hidden.slide?.texts.map((t) => t.id)).toEqual(["text-1", "text-3"]);
+      expect(hidden.slide?.hidden).toEqual([
+        expect.objectContaining({ kind: "text", id: "text-2", source: "İkinci\nsatır" }),
+      ]);
+      // The layout around it stays: the hidden block still reports its size to the program.
+      expect(Number(hidden.stdout.trim())).toBeGreaterThan(0);
     });
-  });
 
-  it("draws an rgb() colour, ignores one it can't draw, keeps the text's line breaks (E5)", async () => {
-    const res = await runHelper({
-      "0:text-1": { color: "rgb(10, 20, 30)" },
-      "0:text-3": { color: "nonsense", text: "Üç\nsatır\nmetin" },
+    it("records where the program put a moved layer (baseRect) and where it is drawn (E2)", async () => {
+      const plain = await runHelper({});
+      const moved = await runHelper({ "0:text-1": { dx: 20, dy: -10 }, "0:ai-image": { dy: -50 } });
+      const before = plain.slide?.texts[0];
+      const after = moved.slide?.texts[0];
+      expect(after?.rect.x).toBeCloseTo((before?.rect.x ?? 0) + 20, 0);
+      expect(after?.baseRect?.x).toBeCloseTo(before?.rect.x ?? 0, 0);
+      expect(after?.baseRect?.y).toBeCloseTo(before?.rect.y ?? 0, 0);
+      expect(moved.slide?.slots[0]).toMatchObject({
+        rect: { y: 750 },
+        baseRect: { y: 800 },
+      });
     });
-    expect(res.slide?.texts[0]?.color).toBe("rgb(10, 20, 30)");
-    // The bad colour is reported, the program's colour stays, the run doesn't fail.
-    expect(res.slide?.texts[2]?.color).toBe("rgb(30, 58, 43)");
-    expect(res.warnings.join(" ")).toMatch(/nonsense.*ignored/);
-    expect(res.slide?.texts[2]?.source).toBe("Üç\nsatır\nmetin");
-    expect(res.slide?.texts[2]?.lines).toBe(3);
-    // The second text was drawn upper-case; its source keeps the case it was given.
-    expect(res.slide?.texts[1]?.text).toBe("İKİNCİ SATIR");
-    expect(res.slide?.texts[1]?.source).toBe("İkinci\nsatır");
-  });
-});
+
+    it("draws an rgb() colour, ignores one it can't draw, keeps the text's line breaks (E5)", async () => {
+      const res = await runHelper({
+        "0:text-1": { color: "rgb(10, 20, 30)" },
+        "0:text-3": { color: "nonsense", text: "Üç\nsatır\nmetin" },
+      });
+      expect(res.slide?.texts[0]?.color).toBe("rgb(10, 20, 30)");
+      // The bad colour is reported, the program's colour stays, the run doesn't fail.
+      expect(res.slide?.texts[2]?.color).toBe("rgb(30, 58, 43)");
+      expect(res.warnings.join(" ")).toMatch(/nonsense.*ignored/);
+      expect(res.slide?.texts[2]?.source).toBe("Üç\nsatır\nmetin");
+      expect(res.slide?.texts[2]?.lines).toBe(3);
+      // The second text was drawn upper-case; its source keeps the case it was given.
+      expect(res.slide?.texts[1]?.text).toBe("İKİNCİ SATIR");
+      expect(res.slide?.texts[1]?.source).toBe("İkinci\nsatır");
+    });
+  },
+);

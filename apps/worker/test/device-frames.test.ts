@@ -417,61 +417,65 @@ function pixel(file: string, x: number, y: number): number[] {
   return [...img.data.subarray(i, i + 3)];
 }
 
-describe.skipIf(!hasPython)("studio_brand.device (real Python + Pillow)", () => {
-  const program = [
-    "import studio_brand as sb",
-    "img = sb.canvas(1, background='paper')",
-    "box = sb.device(img, 'shot', 100, 100, width=200, model='Test Phone', colour='Red', shadow=True)",
-    "assert box == {'x': 100, 'y': 100, 'w': 200, 'h': 400}, box",
-    "sb.save(img)",
-  ].join("\n");
-  const base = (dir: string, devices: unknown[]) => ({
-    artboard: { width: 400, height: 600 },
-    colors: { paper: "#FFFFFF" },
-    usage: { background: "paper" },
-    fonts: {},
-    pictures: [{ name: "shot", kind: "image", label: "shot", path: screenshotPng(dir) }],
-    slots: {},
-    slides: { min: 1, max: 1 },
-    outputDir: dir,
-    devices,
-  });
-
-  it("draws the screenshot in the opening and the bezel on top, and records the device", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "sb-device-"));
-    const device = tinyBezel(dir);
-    const r = runHelper(dir, program, base(dir, [device]));
-    expect(r.status, r.stderr).toBe(0);
-    const slide = path.join(dir, "slide-1.png");
-    // Scale 2: the opening (10,10)-(90,190) → (120,120)-(280,480); the bezel's border around it.
-    expect(pixel(slide, 200, 300)).toEqual([20, 120, 220]);
-    expect(pixel(slide, 110, 300)).toEqual([200, 30, 40]);
-    // Outside the device: the background (a soft shadow may darken it a little).
-    expect(pixel(slide, 20, 20)).toEqual([255, 255, 255]);
-    const record = JSON.parse(readFileSync(path.join(dir, "record.json"), "utf8"));
-    expect(record.slides["1"].images[0]).toMatchObject({
-      id: "device",
-      name: "test-phone-red-portrait",
-      kind: "device",
-      screenshot: "shot",
-      rect: { x: 100, y: 100, w: 200, h: 400 },
-    });
-  });
-
-  it("without the bezels: the screenshot alone, rounded, and a warning", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "sb-device-"));
-    const fallback = program.replace(
+describe.skipIf(!hasPython)(
+  "studio_brand.device (real Python + Pillow)",
+  { timeout: 60_000 },
+  () => {
+    const program = [
+      "import studio_brand as sb",
+      "img = sb.canvas(1, background='paper')",
+      "box = sb.device(img, 'shot', 100, 100, width=200, model='Test Phone', colour='Red', shadow=True)",
       "assert box == {'x': 100, 'y': 100, 'w': 200, 'h': 400}, box",
-      "assert box['w'] == 200, box",
-    );
-    const r = runHelper(dir, fallback, base(dir, []));
-    expect(r.status, r.stderr).toBe(0);
-    const record = JSON.parse(readFileSync(path.join(dir, "record.json"), "utf8"));
-    expect(record.warnings.join(" ")).toContain("Cihaz çerçeveleri yüklü değil");
-    expect(record.slides["1"].images[0]).toMatchObject({ kind: "image", name: "shot" });
-    expect(pixel(path.join(dir, "slide-1.png"), 200, 300)).toEqual([20, 120, 220]);
-  });
-});
+      "sb.save(img)",
+    ].join("\n");
+    const base = (dir: string, devices: unknown[]) => ({
+      artboard: { width: 400, height: 600 },
+      colors: { paper: "#FFFFFF" },
+      usage: { background: "paper" },
+      fonts: {},
+      pictures: [{ name: "shot", kind: "image", label: "shot", path: screenshotPng(dir) }],
+      slots: {},
+      slides: { min: 1, max: 1 },
+      outputDir: dir,
+      devices,
+    });
+
+    it("draws the screenshot in the opening and the bezel on top, and records the device", () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "sb-device-"));
+      const device = tinyBezel(dir);
+      const r = runHelper(dir, program, base(dir, [device]));
+      expect(r.status, r.stderr).toBe(0);
+      const slide = path.join(dir, "slide-1.png");
+      // Scale 2: the opening (10,10)-(90,190) → (120,120)-(280,480); the bezel's border around it.
+      expect(pixel(slide, 200, 300)).toEqual([20, 120, 220]);
+      expect(pixel(slide, 110, 300)).toEqual([200, 30, 40]);
+      // Outside the device: the background (a soft shadow may darken it a little).
+      expect(pixel(slide, 20, 20)).toEqual([255, 255, 255]);
+      const record = JSON.parse(readFileSync(path.join(dir, "record.json"), "utf8"));
+      expect(record.slides["1"].images[0]).toMatchObject({
+        id: "device",
+        name: "test-phone-red-portrait",
+        kind: "device",
+        screenshot: "shot",
+        rect: { x: 100, y: 100, w: 200, h: 400 },
+      });
+    });
+
+    it("without the bezels: the screenshot alone, rounded, and a warning", () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "sb-device-"));
+      const fallback = program.replace(
+        "assert box == {'x': 100, 'y': 100, 'w': 200, 'h': 400}, box",
+        "assert box['w'] == 200, box",
+      );
+      const r = runHelper(dir, fallback, base(dir, []));
+      expect(r.status, r.stderr).toBe(0);
+      const record = JSON.parse(readFileSync(path.join(dir, "record.json"), "utf8"));
+      expect(record.warnings.join(" ")).toContain("Cihaz çerçeveleri yüklü değil");
+      expect(record.slides["1"].images[0]).toMatchObject({ kind: "image", name: "shot" });
+      expect(pixel(path.join(dir, "slide-1.png"), 200, 300)).toEqual([20, 120, 220]);
+    });
+  },
+);
 
 describe("the code engine's input", () => {
   it("links the bezels into a run's input folder with their geometry", async () => {

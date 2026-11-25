@@ -907,7 +907,7 @@ describe("Direct Gemini SSE API runner & Studio tools", () => {
   });
 });
 
-describe("Gemini CLI runner fallback", () => {
+describe("Gemini CLI runner fallback", { timeout: 30_000 }, () => {
   it("runs headless gemini CLI wired to .gemini/settings.json + studio-mcp.mjs when STUDIO_GEMINI_MODE=cli", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "fake-gemini-cli-"));
     const scriptMjs = path.join(dir, "fake-gemini-impl.mjs");

@@ -268,7 +268,7 @@ describe("Gemini key from the vault", () => {
 
 // --- Codex CLI ------------------------------------------------------------------------------------
 
-describe("Codex CLI", () => {
+describe("Codex CLI", { timeout: 30_000 }, () => {
   it("reads install and sign-in state without passing the raw status on", async () => {
     const runner = (status: Partial<CmdResult>): CmdRunner =>
       (async (_bin: string, args: string[]) =>
@@ -578,7 +578,7 @@ describe("OpenAI API (Responses)", () => {
 
 // --- Antigravity CLI ------------------------------------------------------------------------------
 
-describe("Antigravity CLI", () => {
+describe("Antigravity CLI", { timeout: 30_000 }, () => {
   it("is signed in when `agy models` lists models", async () => {
     const runner = (models: Partial<CmdResult>): CmdRunner =>
       (async (_bin: string, args: string[]) =>

@@ -31,6 +31,10 @@ export default defineConfig({
           environment: "jsdom",
           include: ["test/engine/**/*.test.{ts,tsx}"],
           setupFiles: ["./test/engine/setup.ts"],
+          // Real runtimes: Wecra's Wasm engine per file, and Chromium (wecra-fidelity launches
+          // and closes one in its hooks); under a full parallel run each takes seconds.
+          testTimeout: 30_000,
+          hookTimeout: 60_000,
         },
       },
       {

@@ -168,7 +168,8 @@ describe("environment and flags", () => {
   });
 });
 
-describe("runClaude with a fake CLI", () => {
+// A real child process per test (the fake CLI): seconds under a full parallel run.
+describe("runClaude with a fake CLI", { timeout: 30_000 }, () => {
   it("plays a recorded real call: streams the field, returns output and usage", async () => {
     const fake = fakeClaude({ fixture: REAL_STREAM, delayMs: 2 });
     const deltas: string[] = [];

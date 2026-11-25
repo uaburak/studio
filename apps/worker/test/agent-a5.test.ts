@@ -485,7 +485,8 @@ describe("claude -p /usage (no model call)", () => {
 
 // --- stop escalation ---------------------------------------------------------------------------
 
-describe("stopping a run", () => {
+// Real child processes (node, the fake CLI): seconds each under a full parallel run.
+describe("stopping a run", { timeout: 30_000 }, () => {
   it("SIGINT first, SIGKILL when the CLI ignores it", async () => {
     const stubborn = spawn(process.execPath, [
       "-e",

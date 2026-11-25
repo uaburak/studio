@@ -144,6 +144,10 @@ function resetStores() {
   usePostsStore.setState({ opened: null, selectedId: null, deleting: null });
 }
 
+// The whole workspace mounts per test (jsdom, many stores and lazy chunks): under a full parallel
+// run a test or a hook takes several seconds.
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 30_000 });
+
 beforeEach(resetStores);
 beforeAll(async () => {
   await import("../../src/renderer/features/post-editor/workspace.tsx");

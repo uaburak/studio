@@ -179,7 +179,8 @@ describe("the code engine's static pre-check (TypeScript)", () => {
 
 const system = process.platform === "darwin" ? await findSystemPython() : null;
 
-describe.skipIf(!system)("run.py's syntax-tree check (real Python)", () => {
+// Real Python (and, first, its venv): give each test the room the runs inside it may take.
+describe.skipIf(!system)("run.py's syntax-tree check (real Python)", { timeout: 60_000 }, () => {
   const check = async (program: string) => {
     const dir = mkdtempSync(path.join(tmpdir(), "code-check-"));
     writeFileSync(path.join(dir, "p.py"), program);
@@ -207,7 +208,7 @@ describe.skipIf(!system)("run.py's syntax-tree check (real Python)", () => {
     expect(lateImportOs.problems.join("\n")).toMatch(/os\.unlink/);
     const viaFormat = await check('x = "{0.__class__.__subclasses__}".format(())\n');
     expect(viaFormat.ok).toBe(false);
-  }, 30_000);
+  }, 60_000);
 });
 
 /** A bare virtualenv (no packages): enough for run.py and the sandbox. */
@@ -232,7 +233,7 @@ async function bareRuntime(): Promise<Pick<
 
 const bare = await bareRuntime();
 
-describe.skipIf(!bare)("the sandbox (sandbox-exec, real Python)", () => {
+describe.skipIf(!bare)("the sandbox (sandbox-exec, real Python)", { timeout: 60_000 }, () => {
   const run = async (program: string, timeoutMs = 20_000) => {
     const root = mkdtempSync(path.join(tmpdir(), "code-runs-"));
     const jobDir = await createJobDir(root, "job");
@@ -362,7 +363,7 @@ const realRuntime =
     ? await readyRuntime(process.env.STUDIO_CODE_ENGINE_TEST_STATE_DIR ?? APP_STATE)
     : null;
 
-describe.skipIf(!realRuntime)("studio_brand in the real runtime", () => {
+describe.skipIf(!realRuntime)("studio_brand in the real runtime", { timeout: 120_000 }, () => {
   it("draws with the brand's WOFF2 subsets, records text, slots and fonts; a filled slot gets the picture", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "code-real-"));
     const jobDir = await createJobDir(root, "job");
