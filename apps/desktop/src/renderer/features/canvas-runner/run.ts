@@ -85,8 +85,10 @@ export interface CanvasRunnerDeps {
    * A long job (`canvas.import`, post by post) lets the jobs waiting behind it run — a design
    * session's calls above all — then gets the page back. Fonts may have changed meanwhile: the
    * job prepares its brand's again after. Absent (tests, older page): nothing to wait for.
+   * `pause`: the job waits for it with the turn handed on (a `canvas.session` open waiting for a
+   * place on a full canvas), then queues for the turn again.
    */
-  yieldTurn?(): Promise<void>;
+  yieldTurn?(pause?: Promise<unknown>): Promise<void>;
 }
 
 /** A job that cannot be done as asked (said to the agent as it is). */

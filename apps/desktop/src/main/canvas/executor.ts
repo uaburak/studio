@@ -4,17 +4,28 @@
 // The main process holds the connection and the worker token; each job runs in the hidden runner
 // page (runner-window.ts) and its result goes back as the worker protocol says: ack, progress and
 // heartbeats while it runs, the result kept until the hub acknowledges it (resent after a
-// reconnect), a cancel aborts it. One job at a time.
+// reconnect), a cancel aborts it.
+//
+// Slots (the hub's lanes, contract job.ts `JOB_TYPE_LANES`): one heavy job (`canvas.session`,
+// `canvas.import`) and one light one (`canvas.read` / `canvas.apply` / `canvas.create`) at a time.
+// A `canvas.session` open may wait minutes for a place on a full canvas (session.ts) and a Wecra
+// import runs long: the owner's quick edits do not queue behind them. The page still runs one job
+// at a time (its turns), the waiting open and the import hand their turn on.
 import {
   CANVAS_JOB_TYPES,
   decodeMessage,
   encodeMessage,
   type Job,
   type JobResultMessage,
+  jobLane,
+  laneHasRoom,
   PROTOCOL_VERSION,
   type ProtocolMessage,
   type WorkerToHubMessage,
 } from "@studio/contract";
+
+/** The runner's slots on the hub: one heavy job plus one light one. */
+export const CANVAS_RUNNER_SLOTS = { concurrency: 1, light: 1 } as const;
 
 export interface HubSocket {
   send(data: string): void;
@@ -95,7 +106,7 @@ export class CanvasExecutor {
   private generation = 0;
   private failures = 0;
   private stopped = true;
-  private active: Active | null = null;
+  private readonly active = new Map<string, Active>();
   /** Results the hub has not acknowledged yet (resent after a reconnect). */
   private readonly results = new Map<string, JobResultMessage>();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -108,8 +119,14 @@ export class CanvasExecutor {
     return this.open;
   }
 
+  /** The first running job (tests). */
   get running(): string | null {
-    return this.active?.job.id ?? null;
+    return this.active.keys().next().value ?? null;
+  }
+
+  /** Every running job. */
+  get runningJobs(): string[] {
+    return [...this.active.keys()];
   }
 
   start(): void {
@@ -143,8 +160,7 @@ export class CanvasExecutor {
     clearTimeout(this.retryTimer);
     clearInterval(this.beatTimer);
     clearInterval(this.pingTimer);
-    const active = this.active;
-    if (active) {
+    for (const active of this.active.values()) {
       active.reason = "stop";
       active.controller.abort();
       this.send({
@@ -232,21 +248,22 @@ export class CanvasExecutor {
   }
 
   private hello(): void {
-    const held = [...(this.active ? [this.active.job.id] : []), ...this.results.keys()];
+    const held = [...this.active.keys(), ...this.results.keys()];
     this.send({
       type: "hello",
       protocolVersion: PROTOCOL_VERSION,
       workerId: this.o.workerId,
       capabilities: [...CANVAS_JOB_TYPES],
       workerVersion: this.o.version,
-      concurrency: 1,
+      concurrency: CANVAS_RUNNER_SLOTS.concurrency,
+      lightConcurrency: CANVAS_RUNNER_SLOTS.light,
       activeJobIds: [...new Set(held)].slice(0, 100),
     });
     for (const result of this.results.values()) this.send(result);
   }
 
   private beat(): void {
-    if (this.active) this.send({ type: "job.heartbeat", jobIds: [this.active.job.id] });
+    if (this.active.size) this.send({ type: "job.heartbeat", jobIds: [...this.active.keys()] });
     for (const result of this.results.values()) this.send(result);
   }
 
@@ -264,12 +281,14 @@ export class CanvasExecutor {
       case "job.dispatch":
         this.dispatch(message.job, message.attempt);
         return;
-      case "job.cancel":
-        if (this.active?.job.id === message.jobId) {
-          this.active.reason = "cancel";
-          this.active.controller.abort();
+      case "job.cancel": {
+        const active = this.active.get(message.jobId);
+        if (active) {
+          active.reason = "cancel";
+          active.controller.abort();
         }
         return;
+      }
       case "job.result.ack":
         this.results.delete(message.jobId);
         return;
@@ -280,20 +299,27 @@ export class CanvasExecutor {
   }
 
   private dispatch(job: Job, attempt: number | undefined): void {
-    if (this.active?.job.id === job.id) return;
+    if (this.active.has(job.id)) return;
     if (this.results.has(job.id)) {
       // Finished already (the ack got lost): the result again.
       const result = this.results.get(job.id);
       if (result) this.send(result);
       return;
     }
-    if (this.active || !(CANVAS_JOB_TYPES as readonly string[]).includes(job.type)) {
+    const running = {
+      heavy: [...this.active.values()].filter((a) => jobLane(a.job.type) === "heavy").length,
+      total: this.active.size,
+    };
+    if (
+      !laneHasRoom(CANVAS_RUNNER_SLOTS, running, jobLane(job.type)) ||
+      !(CANVAS_JOB_TYPES as readonly string[]).includes(job.type)
+    ) {
       this.send({ type: "job.release", jobId: job.id, attempt, reason: "busy" });
       return;
     }
     this.send({ type: "job.ack", jobId: job.id, attempt });
     const active: Active = { job, attempt, controller: new AbortController(), reason: null };
-    this.active = active;
+    this.active.set(job.id, active);
     void this.o.runner
       .run(job, {
         signal: active.controller.signal,
@@ -322,7 +348,7 @@ export class CanvasExecutor {
       | { status: "succeeded"; output: Record<string, unknown> }
       | { status: "failed"; error: string },
   ): void {
-    if (this.active === active) this.active = null;
+    if (this.active.get(active.job.id) === active) this.active.delete(active.job.id);
     // Handed back on quit: the hub runs it again later.
     if (active.reason === "stop") return;
     const result: JobResultMessage =

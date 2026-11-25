@@ -87,8 +87,13 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
           // `canvas.import`: the Wecra files (main process) and the pixel difference's decoder.
           ...(window.studio?.wecraFiles ? { wecraFiles: window.studio.wecraFiles } : {}),
           decodeImage: browserDecodeImage,
-          yieldTurn: async () => {
+          yieldTurn: async (pause) => {
             release();
+            try {
+              await pause;
+            } catch {
+              // the job sees its own cancel when it goes on
+            }
             release = await turns.acquire();
             fonts = null;
           },

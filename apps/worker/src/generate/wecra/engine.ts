@@ -695,7 +695,9 @@ const CANVAS_BUSY_POLL_MS = 20_000;
 
 /**
  * Opens the session; while the Mac app's canvas holds as many designs as it may, waits for one to
- * end (no attempt spent, no Claude call made yet).
+ * end (no attempt spent, no Claude call made yet). The Mac app keeps the one open job waiting for
+ * a place itself (its progress is said here), so the wait makes no failed jobs; the retry below
+ * is the fallback for an app that refuses at once (older), and ends when the budget is spent.
  */
 async function openWhenFree(
   ctx: JobContext,
@@ -704,9 +706,10 @@ async function openWhenFree(
   input: Parameters<typeof CanvasSession.open>[2],
 ): Promise<CanvasSession> {
   const until = Date.now() + CANVAS_BUSY_WAIT_MS;
+  const waiting = { ...input, onProgress: (message: string) => ctx.progress(0.15, message) };
   for (;;) {
     try {
-      return await CanvasSession.open(runner, content, input);
+      return await CanvasSession.open(runner, content, waiting);
     } catch (error) {
       if (!isCanvasBusy(error) || Date.now() + CANVAS_BUSY_POLL_MS > until) throw error;
       ctx.progress(0.15, "Mac'teki tuvalde başka tasarımlar sürüyor; sıra bekleniyor");
