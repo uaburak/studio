@@ -17,7 +17,17 @@ Canlıda Gituar'ın seri profili hesaplandı:
   kullanılır, Apple çerçevesi yedekte kalır.
 - 17 yeni taslaktan 11'i seriyi bozuyor; yeniden üretim sahibinin onayını bekliyor.
 
-Kalan iş: Faz I3–I6 (Instagram analizi ve aynı tonda açıklama).
+Güncelleme (2026-11-25 gece): Faz I3–I6 da bitti ve birleşti (`aca4958`). Studio yeni kodla açık.
+Canlıda Gituar'ın seri profili açıklama tonuyla birlikte yeniden hesaplandı: 28 açıklama, 4 aile, 5 kategori ve
+model özeti var.
+
+Seri kuralları için ek düzeltmeler (`ccf35a8`):
+
+- Postun kategorisi üretimden önce bulunuyor.
+- Aile ölçülerek denetleniyor.
+- Denetim betiği canlı sıra hesabını kullanıyor.
+
+Seriyi bozan 20 taslak yeniden üretildi; 16 taslağın hepsi artık seriye uyuyor.
 
 ## Burak'ın istediği
 
