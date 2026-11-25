@@ -118,9 +118,13 @@ export function pruneSnapshots(root: string, keep: number): void {
   }
 }
 
-function backupWorkerEnv(sourceFile: string, destFile: string, cipher: Cipher | null): void {
+async function backupWorkerEnv(
+  sourceFile: string,
+  destFile: string,
+  cipher: Cipher | null,
+): Promise<void> {
   const rawText = readFileSync(sourceFile, "utf8");
-  if (!cipher?.available()) {
+  if (!cipher || !(await cipher.available())) {
     writeFileSync(destFile, rawText, { mode: 0o600 });
     return;
   }
@@ -133,7 +137,9 @@ function backupWorkerEnv(sourceFile: string, destFile: string, cipher: Cipher | 
   const values: Record<string, { value: string; sealed: boolean; source: string }> = {};
   for (const [name, entry] of Object.entries(parsed.values ?? {})) {
     if (!entry || typeof entry.value !== "string" || typeof entry.sealed !== "boolean") continue;
-    const plain = entry.sealed ? cipher.decrypt(Buffer.from(entry.value, "base64")) : entry.value;
+    const plain = entry.sealed
+      ? await cipher.decrypt(Buffer.from(entry.value, "base64"))
+      : entry.value;
     values[name] = {
       value: plain,
       sealed: false,
@@ -149,9 +155,13 @@ function backupWorkerEnv(sourceFile: string, destFile: string, cipher: Cipher | 
   writeFileSync(destFile, `${JSON.stringify(unsealed, null, 2)}\n`, { mode: 0o600 });
 }
 
-function restoreWorkerEnv(sourceFile: string, destFile: string, cipher: Cipher | null): void {
+async function restoreWorkerEnv(
+  sourceFile: string,
+  destFile: string,
+  cipher: Cipher | null,
+): Promise<void> {
   const rawText = readFileSync(sourceFile, "utf8");
-  if (!cipher?.available()) {
+  if (!cipher || !(await cipher.available())) {
     writeSecretFile(destFile, rawText);
     return;
   }
@@ -164,7 +174,9 @@ function restoreWorkerEnv(sourceFile: string, destFile: string, cipher: Cipher |
   const values: Record<string, { value: string; sealed: boolean; source: string }> = {};
   for (const [name, entry] of Object.entries(parsed.values ?? {})) {
     if (!entry || typeof entry.value !== "string" || typeof entry.sealed !== "boolean") continue;
-    const sealedValue = entry.sealed ? entry.value : cipher.encrypt(entry.value).toString("base64");
+    const sealedValue = entry.sealed
+      ? entry.value
+      : (await cipher.encrypt(entry.value)).toString("base64");
     values[name] = {
       value: sealedValue,
       sealed: true,
@@ -180,9 +192,13 @@ function restoreWorkerEnv(sourceFile: string, destFile: string, cipher: Cipher |
   writeSecretFile(destFile, `${JSON.stringify(resealed, null, 2)}\n`);
 }
 
-function backupDesktopSecrets(sourceFile: string, destFile: string, cipher: Cipher | null): void {
+async function backupDesktopSecrets(
+  sourceFile: string,
+  destFile: string,
+  cipher: Cipher | null,
+): Promise<void> {
   const rawText = readFileSync(sourceFile, "utf8");
-  if (!cipher?.available()) {
+  if (!cipher || !(await cipher.available())) {
     writeFileSync(destFile, rawText, { mode: 0o600 });
     return;
   }
@@ -192,7 +208,7 @@ function backupDesktopSecrets(sourceFile: string, destFile: string, cipher: Ciph
     if (stored === null) {
       values[name] = null;
     } else if (typeof stored === "string") {
-      values[name] = cipher.decrypt(Buffer.from(stored, "base64"));
+      values[name] = await cipher.decrypt(Buffer.from(stored, "base64"));
     }
   }
   writeFileSync(destFile, `${JSON.stringify({ __unsealed: 1, values }, null, 2)}\n`, {
@@ -200,17 +216,22 @@ function backupDesktopSecrets(sourceFile: string, destFile: string, cipher: Ciph
   });
 }
 
-function restoreDesktopSecrets(sourceFile: string, destFile: string, cipher: Cipher | null): void {
+async function restoreDesktopSecrets(
+  sourceFile: string,
+  destFile: string,
+  cipher: Cipher | null,
+): Promise<void> {
   const rawText = readFileSync(sourceFile, "utf8");
   const parsed = JSON.parse(rawText) as Record<string, unknown>;
   if (parsed?.__unsealed === 1 && parsed.values && typeof parsed.values === "object") {
+    const sealing = cipher ? await cipher.available() : false;
     const values = parsed.values as Record<string, unknown>;
     const out: Record<string, string | null> = {};
     for (const [name, plain] of Object.entries(values)) {
       if (plain === null) {
         out[name] = null;
       } else if (typeof plain === "string") {
-        out[name] = cipher?.available() ? cipher.encrypt(plain).toString("base64") : plain;
+        out[name] = sealing && cipher ? (await cipher.encrypt(plain)).toString("base64") : plain;
       }
     }
     writeSecretFile(destFile, `${JSON.stringify(out, null, 2)}\n`);
@@ -268,12 +289,16 @@ export async function writeBackup(input: {
     const workerEnvFile = join(input.stateDir, WORKER_ENV_FILE);
     if (existsSync(workerEnvFile)) {
       mkdirSync(desktopRoot, { recursive: true, mode: 0o700 });
-      backupWorkerEnv(workerEnvFile, join(desktopRoot, WORKER_ENV_FILE), input.cipher ?? null);
+      await backupWorkerEnv(
+        workerEnvFile,
+        join(desktopRoot, WORKER_ENV_FILE),
+        input.cipher ?? null,
+      );
     }
     const desktopSecretsFile = join(input.stateDir, DESKTOP_SECRETS_FILE);
     if (existsSync(desktopSecretsFile)) {
       mkdirSync(desktopRoot, { recursive: true, mode: 0o700 });
-      backupDesktopSecrets(
+      await backupDesktopSecrets(
         desktopSecretsFile,
         join(desktopRoot, DESKTOP_SECRETS_FILE),
         input.cipher ?? null,
@@ -382,13 +407,13 @@ function writePlainFileAtomic(file: string, content: Buffer): void {
  * moved back if copying fails; with `keepIn` they stay there afterwards (when they could not be
  * saved as a backup zip).
  */
-export function installBackupData(
+export async function installBackupData(
   stateDir: string,
   backup: OpenedBackup,
   now: Date = new Date(),
   keepIn?: string,
   cipher: Cipher | null = null,
-): void {
+): Promise<void> {
   const state = persistedState(stateDir);
   mkdirSync(state, { recursive: true });
   const aside = keepIn ?? join(state, `.before-restore-${stamp(now)}`);
@@ -445,11 +470,11 @@ export function installBackupData(
       }
       const fromWorkerEnv = join(backup.desktop, WORKER_ENV_FILE);
       if (existsSync(fromWorkerEnv)) {
-        restoreWorkerEnv(fromWorkerEnv, join(stateDir, WORKER_ENV_FILE), cipher);
+        await restoreWorkerEnv(fromWorkerEnv, join(stateDir, WORKER_ENV_FILE), cipher);
       }
       const fromSecrets = join(backup.desktop, DESKTOP_SECRETS_FILE);
       if (existsSync(fromSecrets)) {
-        restoreDesktopSecrets(fromSecrets, join(stateDir, DESKTOP_SECRETS_FILE), cipher);
+        await restoreDesktopSecrets(fromSecrets, join(stateDir, DESKTOP_SECRETS_FILE), cipher);
       }
     }
   } catch (error) {

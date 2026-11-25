@@ -132,18 +132,18 @@ describe("backup files (G6)", () => {
 
   it("backs up and restores v2 desktop settings, accounts, worker-env, desktop-secrets (across Keychains) and drafts", async () => {
     const cipherA: Cipher = {
-      available: () => true,
-      encrypt: (t) => Buffer.from(`macA:${t}`, "utf8"),
-      decrypt: (b) => {
+      available: async () => true,
+      encrypt: async (t) => Buffer.from(`macA:${t}`, "utf8"),
+      decrypt: async (b) => {
         const s = b.toString("utf8");
         if (!s.startsWith("macA:")) throw new Error("wrong keychain A");
         return s.slice(5);
       },
     };
     const cipherB: Cipher = {
-      available: () => true,
-      encrypt: (t) => Buffer.from(`macB:${t}`, "utf8"),
-      decrypt: (b) => {
+      available: async () => true,
+      encrypt: async (t) => Buffer.from(`macB:${t}`, "utf8"),
+      decrypt: async (b) => {
         const s = b.toString("utf8");
         if (!s.startsWith("macB:")) throw new Error("wrong keychain B");
         return s.slice(5);
@@ -173,7 +173,7 @@ describe("backup files (G6)", () => {
     await sourceSecrets.save("cloudflare-tunnel-token", "t".repeat(48));
     // 4. Worker env (sealed with Keychain A, plus a removed key)
     const sourceWorkerEnv = new WorkerEnvStore(source, cipherA);
-    sourceWorkerEnv.set("ELEVENLABS_API_KEY", "el-secret-key");
+    await sourceWorkerEnv.set("ELEVENLABS_API_KEY", "el-secret-key");
     sourceWorkerEnv.remove("GEMINI_API_KEY");
     // 5. Drafts
     const sourceDrafts = new DraftStore(join(source, "drafts"));
@@ -246,8 +246,8 @@ describe("backup files (G6)", () => {
     expect(await restoredSecrets.load("cloudflare-tunnel-token")).toBe("t".repeat(48));
     // Worker env re-sealed with Keychain B, keeping `removed`
     const restoredWorkerEnv = new WorkerEnvStore(target, cipherB);
-    expect(restoredWorkerEnv.env()).toEqual({ ELEVENLABS_API_KEY: "el-secret-key" });
-    expect(restoredWorkerEnv.toEnv()).toEqual({
+    expect(await restoredWorkerEnv.env()).toEqual({ ELEVENLABS_API_KEY: "el-secret-key" });
+    expect(await restoredWorkerEnv.toEnv()).toEqual({
       ELEVENLABS_API_KEY: "el-secret-key",
       GEMINI_API_KEY: "",
     });
@@ -291,7 +291,7 @@ describe("backup files (G6)", () => {
     });
     const opened = await openBackup(v1Zip, asFolderZip);
     expect(opened.manifest.format).toBe(1);
-    installBackupData(target, opened);
+    await installBackupData(target, opened);
     opened.close();
     expect(readFileSync(join(persistedState(target), "d1", "db.sqlite"), "utf8")).toBe("v1-db");
     expect(drafts.load("stale-from-v2")).toBeNull();
@@ -322,8 +322,10 @@ function service(stateDir: string, overrides: Partial<BackupServiceDeps> = {}) {
       stops.push(message);
       return task();
     },
-    readSecrets: () => SECRETS,
-    applySecrets: (s) => applied.push(s),
+    readSecrets: async () => SECRETS,
+    applySecrets: async (s) => {
+      applied.push(s);
+    },
     chooseDestination: vi.fn(async () => null),
     chooseBackup: vi.fn(async () => null),
     archiver: asFolderZip,

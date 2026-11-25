@@ -14,9 +14,9 @@ import { permissionAllowed } from "../../src/main/permissions.ts";
 import { needsOwnerHeader, originOf } from "../../src/main/protocol-paths.ts";
 
 const cipher: Cipher = {
-  available: () => true,
-  encrypt: (text) => Buffer.from(`sealed:${text}`, "utf8"),
-  decrypt: (data) => {
+  available: async () => true,
+  encrypt: async (text) => Buffer.from(`sealed:${text}`, "utf8"),
+  decrypt: async (data) => {
     const text = data.toString("utf8");
     if (!text.startsWith("sealed:")) throw new Error("not sealed");
     return text.slice("sealed:".length);
@@ -97,10 +97,10 @@ describe("spawn failures (A9)", () => {
 });
 
 describe("sealed host secrets (G10)", () => {
-  it("seals new secrets; nothing secret is left in plain files", () => {
+  it("seals new secrets; nothing secret is left in plain files", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sealed-"));
-    const first = loadOrCreateHostSecrets(dir, cipher);
-    expect(loadOrCreateHostSecrets(dir, cipher)).toEqual(first);
+    const first = await loadOrCreateHostSecrets(dir, cipher);
+    expect(await loadOrCreateHostSecrets(dir, cipher)).toEqual(first);
     expect(readdirSync(dir)).toEqual(["host-secrets.json"]);
     expect(statSync(join(dir, "host-secrets.json")).mode & 0o777).toBe(0o600);
     const raw = readFileSync(join(dir, "host-secrets.json"), "utf8");
@@ -108,44 +108,53 @@ describe("sealed host secrets (G10)", () => {
     expect(raw).not.toContain(first.vaultKey);
   });
 
-  it("migrates the old plain files once and deletes them", () => {
+  it("migrates the old plain files once and deletes them", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sealed-"));
     writeFileSync(join(dir, "worker-token"), `${"a".repeat(64)}\n`);
     writeFileSync(join(dir, "vault-key"), "b".repeat(44));
-    expect(loadOrCreateHostSecrets(dir, cipher)).toEqual({
+    expect(await loadOrCreateHostSecrets(dir, cipher)).toEqual({
       workerToken: "a".repeat(64),
       vaultKey: "b".repeat(44),
     });
     expect(readdirSync(dir)).toEqual(["host-secrets.json"]);
-    expect(loadOrCreateHostSecrets(dir, cipher).vaultKey).toBe("b".repeat(44));
+    expect((await loadOrCreateHostSecrets(dir, cipher)).vaultKey).toBe("b".repeat(44));
   });
 
-  it("keeps the sealed key and drops a stray plain copy", () => {
+  it("keeps the sealed key and drops a stray plain copy", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sealed-"));
-    const original = loadOrCreateHostSecrets(dir, cipher);
+    const original = await loadOrCreateHostSecrets(dir, cipher);
     writeFileSync(join(dir, "vault-key"), "c".repeat(44));
-    expect(loadOrCreateHostSecrets(dir, cipher).vaultKey).toBe(original.vaultKey);
+    expect((await loadOrCreateHostSecrets(dir, cipher)).vaultKey).toBe(original.vaultKey);
     expect(readdirSync(dir)).toEqual(["host-secrets.json"]);
   });
 
-  it("never replaces a sealed key it cannot open", () => {
+  it("never replaces a sealed key it cannot open", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sealed-"));
-    loadOrCreateHostSecrets(dir, cipher);
-    const broken: Cipher = { ...cipher, decrypt: () => "" };
-    expect(() => loadOrCreateHostSecrets(dir, broken)).toThrow(HostSecretsError);
-    const unavailable: Cipher = { ...cipher, available: () => false };
-    expect(() => loadOrCreateHostSecrets(dir, unavailable)).toThrow(HostSecretsError);
+    await loadOrCreateHostSecrets(dir, cipher);
+    const before = readFileSync(join(dir, "host-secrets.json"), "utf8");
+    const broken: Cipher = { ...cipher, decrypt: async () => "" };
+    await expect(loadOrCreateHostSecrets(dir, broken)).rejects.toThrow(HostSecretsError);
+    const rejecting: Cipher = {
+      ...cipher,
+      decrypt: async () => {
+        throw new Error("keychain denied");
+      },
+    };
+    await expect(loadOrCreateHostSecrets(dir, rejecting)).rejects.toThrow(HostSecretsError);
+    const unavailable: Cipher = { ...cipher, available: async () => false };
+    await expect(loadOrCreateHostSecrets(dir, unavailable)).rejects.toThrow(HostSecretsError);
+    expect(readFileSync(join(dir, "host-secrets.json"), "utf8")).toBe(before);
   });
 
-  it("restores secrets from a backup into the sealed file", () => {
+  it("restores secrets from a backup into the sealed file", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sealed-"));
-    loadOrCreateHostSecrets(dir, cipher);
+    await loadOrCreateHostSecrets(dir, cipher);
     const restored = { workerToken: "d".repeat(64), vaultKey: "e".repeat(44) };
-    writeHostSecrets(dir, restored, cipher);
-    expect(loadOrCreateHostSecrets(dir, cipher)).toEqual(restored);
-    expect(() => writeHostSecrets(dir, { workerToken: "x", vaultKey: "y" }, cipher)).toThrow(
-      HostSecretsError,
-    );
+    await writeHostSecrets(dir, restored, cipher);
+    expect(await loadOrCreateHostSecrets(dir, cipher)).toEqual(restored);
+    await expect(
+      writeHostSecrets(dir, { workerToken: "x", vaultKey: "y" }, cipher),
+    ).rejects.toThrow(HostSecretsError);
   });
 });
 

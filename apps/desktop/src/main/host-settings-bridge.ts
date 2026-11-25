@@ -31,11 +31,11 @@ export const WORKER_KEY_NAMES = [
 const FALLBACK_CHOICE = { model: "gemini-flash-lite", effort: "medium" };
 
 export interface WorkerEnvPort {
-  summary(): {
+  summary(): Promise<{
     entries: { name: string; source: "env-file" | "settings" }[];
     sealed: boolean;
-  };
-  set(name: string, value: string): void;
+  }>;
+  set(name: string, value: string): Promise<void>;
   remove(name: string): void;
   editable: readonly { name: string; label: string; secret: boolean }[];
 }
@@ -142,7 +142,7 @@ export async function buildHostState(ports: HostSettingsPorts): Promise<HostSett
   const snapshot = ports.host.snapshot();
   const login = ports.loginItem.get();
   const awake = ports.keepAwake();
-  const env = ports.workerEnv.summary();
+  const env = await ports.workerEnv.summary();
   const [apps, tunnelSaved] = await Promise.all([ports.accounts.apps(), ports.tunnelToken.has()]);
   const status = hostStatusLine(snapshot);
   const keys: HostKeyState[] = [
@@ -298,7 +298,7 @@ export async function applyHostChange(
     if (!(WORKER_KEY_NAMES as readonly string[]).includes(k.name)) continue;
     try {
       if (k.value === null) ports.workerEnv.remove(k.name);
-      else ports.workerEnv.set(k.name, k.value);
+      else await ports.workerEnv.set(k.name, k.value);
       workerKeysChanged = true;
     } catch (error) {
       failures.push(`${k.name}: ${errorText(error)}`);

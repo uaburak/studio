@@ -585,7 +585,7 @@ export class LocalHost {
     // 3. Secrets (sealed with safeStorage, G10).
     let hostSecrets: secrets.HostSecrets;
     try {
-      hostSecrets = secrets.loadOrCreateHostSecrets(stateDir, deps.cipher);
+      hostSecrets = await secrets.loadOrCreateHostSecrets(stateDir, deps.cipher);
     } catch (error) {
       return this.fail(
         error instanceof secrets.HostSecretsError

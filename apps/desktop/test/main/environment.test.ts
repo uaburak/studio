@@ -127,12 +127,12 @@ describe("environment", () => {
 });
 
 describe("secrets and host.json", () => {
-  it("without safeStorage creates 0600 plain secrets once and reuses them", () => {
+  it("without safeStorage creates 0600 plain secrets once and reuses them", async () => {
     const dir = mkdtempSync(join(tmpdir(), "state-"));
-    const first = loadOrCreateHostSecrets(dir, null);
+    const first = await loadOrCreateHostSecrets(dir, null);
     expect(first.workerToken).toMatch(/^[0-9a-f]{64}$/);
     expect(Buffer.from(first.vaultKey, "base64")).toHaveLength(32);
-    expect(loadOrCreateHostSecrets(dir, null)).toEqual(first);
+    expect(await loadOrCreateHostSecrets(dir, null)).toEqual(first);
     expect(statSync(join(dir, "worker-token")).mode & 0o777).toBe(0o600);
     expect(statSync(join(dir, "vault-key")).mode & 0o777).toBe(0o600);
     const id = loadOrCreateInstanceId(dir);

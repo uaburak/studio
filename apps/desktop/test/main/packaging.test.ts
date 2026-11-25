@@ -251,9 +251,9 @@ describe("host.lock", () => {
 
 /** A reversible stand-in for safeStorage. */
 const cipher: Cipher = {
-  available: () => true,
-  encrypt: (text) => Buffer.from(`sealed:${text}`, "utf8"),
-  decrypt: (data) => {
+  available: async () => true,
+  encrypt: async (text) => Buffer.from(`sealed:${text}`, "utf8"),
+  decrypt: async (data) => {
     const text = data.toString("utf8");
     if (!text.startsWith("sealed:")) throw new Error("not sealed");
     return text.slice("sealed:".length);
@@ -277,25 +277,25 @@ describe("worker keys from the app's secure settings", () => {
     }
   });
 
-  it("keeps values sealed, shows names only", () => {
+  it("keeps values sealed, shows names only", async () => {
     const dir = tmp("studio-wenv-");
     const store = new WorkerEnvStore(dir, cipher);
-    store.set("ELEVENLABS_API_KEY", "  eleven-secret-value  ");
+    await store.set("ELEVENLABS_API_KEY", "  eleven-secret-value  ");
     const raw = readFileSync(join(dir, "worker-env.json"), "utf8");
     expect(raw).not.toContain("eleven-secret-value");
     expect(statSync(join(dir, "worker-env.json")).mode & 0o777).toBe(0o600);
-    expect(store.env()).toEqual({ ELEVENLABS_API_KEY: "eleven-secret-value" });
-    expect(store.summary()).toEqual({
+    expect(await store.env()).toEqual({ ELEVENLABS_API_KEY: "eleven-secret-value" });
+    expect(await store.summary()).toEqual({
       entries: [{ name: "ELEVENLABS_API_KEY", source: "settings" }],
       imported: null,
       sealed: true,
     });
-    expect(() => store.set("STUDIO_WORKER_TOKEN", "x")).toThrow();
+    await expect(store.set("STUDIO_WORKER_TOKEN", "x")).rejects.toThrow();
     store.remove("ELEVENLABS_API_KEY");
-    expect(store.env()).toEqual({});
+    expect(await store.env()).toEqual({});
   });
 
-  it("imports a dev .env once, again only after it changed", () => {
+  it("imports a dev .env once, again only after it changed", async () => {
     const dir = tmp("studio-wenv-");
     const env = join(tmp("studio-repo-"), ".env");
     writeFileSync(
@@ -303,47 +303,50 @@ describe("worker keys from the app's secure settings", () => {
       "GEMINI_API_KEY=gemini-1\nSTUDIO_HUB_URL=ws://elsewhere\nOTHER=1\nSTUDIO_LOG_LEVEL=debug\n",
     );
     const store = new WorkerEnvStore(dir, cipher);
-    expect(store.syncFromDotEnv(env)?.sort()).toEqual(["GEMINI_API_KEY", "STUDIO_LOG_LEVEL"]);
-    expect(store.syncFromDotEnv(env)).toBeNull();
-    expect(store.env()).toEqual({ GEMINI_API_KEY: "gemini-1", STUDIO_LOG_LEVEL: "debug" });
-    store.set("ELEVENLABS_API_KEY", "set-in-settings");
+    expect((await store.syncFromDotEnv(env))?.sort()).toEqual([
+      "GEMINI_API_KEY",
+      "STUDIO_LOG_LEVEL",
+    ]);
+    expect(await store.syncFromDotEnv(env)).toBeNull();
+    expect(await store.env()).toEqual({ GEMINI_API_KEY: "gemini-1", STUDIO_LOG_LEVEL: "debug" });
+    await store.set("ELEVENLABS_API_KEY", "set-in-settings");
     // Changed .env: new values come in, names it dropped go, Settings' own values stay.
     writeFileSync(env, "GEMINI_API_KEY=gemini-2\n");
     utimesSync(env, new Date(), new Date(Date.now() + 5_000));
-    expect(store.syncFromDotEnv(env)).toEqual(["GEMINI_API_KEY"]);
-    expect(store.env()).toEqual({
+    expect(await store.syncFromDotEnv(env)).toEqual(["GEMINI_API_KEY"]);
+    expect(await store.env()).toEqual({
       GEMINI_API_KEY: "gemini-2",
       ELEVENLABS_API_KEY: "set-in-settings",
     });
-    expect(store.summary().imported).toMatchObject({ from: env, count: 1 });
-    expect(store.syncFromDotEnv(join(dir, "missing.env"))).toBeNull();
+    expect((await store.summary()).imported).toMatchObject({ from: env, count: 1 });
+    expect(await store.syncFromDotEnv(join(dir, "missing.env"))).toBeNull();
   });
 
-  it("without the Keychain: plain 0600 values, said so", () => {
+  it("without the Keychain: plain 0600 values, said so", async () => {
     const dir = tmp("studio-wenv-");
     const store = new WorkerEnvStore(dir, null);
-    store.set("GEMINI_API_KEY", "plain-key");
-    expect(store.env()).toEqual({ GEMINI_API_KEY: "plain-key" });
-    expect(store.summary().sealed).toBe(false);
+    await store.set("GEMINI_API_KEY", "plain-key");
+    expect(await store.env()).toEqual({ GEMINI_API_KEY: "plain-key" });
+    expect((await store.summary()).sealed).toBe(false);
   });
 
-  it("tracks explicitly removed keys and emits empty overrides in toEnv() so dev .env cannot resurrect them (F5.11)", () => {
+  it("tracks explicitly removed keys and emits empty overrides in toEnv() so dev .env cannot resurrect them (F5.11)", async () => {
     const dir = tmp("studio-wenv-");
     const envFile = join(tmp("studio-repo-"), ".env");
     writeFileSync(envFile, "GEMINI_API_KEY=from-dotenv\nELEVENLABS_API_KEY=el-1\n");
     const store = new WorkerEnvStore(dir, cipher);
-    store.syncFromDotEnv(envFile);
-    expect(store.toEnv()).toEqual({
+    await store.syncFromDotEnv(envFile);
+    expect(await store.toEnv()).toEqual({
       GEMINI_API_KEY: "from-dotenv",
       ELEVENLABS_API_KEY: "el-1",
     });
 
     // Deleting in Settings records `removed` and overrides Node's `--env-file-if-exists` with "".
     store.remove("GEMINI_API_KEY");
-    store.set("ELEVENLABS_API_KEY", "   ");
-    expect(store.summary().entries).toEqual([]);
-    expect(store.env()).toEqual({});
-    expect(store.toEnv()).toEqual({
+    await store.set("ELEVENLABS_API_KEY", "   ");
+    expect((await store.summary()).entries).toEqual([]);
+    expect(await store.env()).toEqual({});
+    expect(await store.toEnv()).toEqual({
       GEMINI_API_KEY: "",
       ELEVENLABS_API_KEY: "",
     });
@@ -354,16 +357,16 @@ describe("worker keys from the app's secure settings", () => {
       "GEMINI_API_KEY=from-dotenv-2\nELEVENLABS_API_KEY=el-2\nSTUDIO_LOG_LEVEL=info\n",
     );
     utimesSync(envFile, new Date(), new Date(Date.now() + 5_000));
-    expect(store.syncFromDotEnv(envFile)).toEqual(["STUDIO_LOG_LEVEL"]);
-    expect(store.toEnv()).toEqual({
+    expect(await store.syncFromDotEnv(envFile)).toEqual(["STUDIO_LOG_LEVEL"]);
+    expect(await store.toEnv()).toEqual({
       GEMINI_API_KEY: "",
       ELEVENLABS_API_KEY: "",
       STUDIO_LOG_LEVEL: "info",
     });
 
     // Re-setting in Settings clears the tombstone.
-    store.set("GEMINI_API_KEY", "user-new-key");
-    expect(store.toEnv()).toEqual({
+    await store.set("GEMINI_API_KEY", "user-new-key");
+    expect(await store.toEnv()).toEqual({
       GEMINI_API_KEY: "user-new-key",
       ELEVENLABS_API_KEY: "",
       STUDIO_LOG_LEVEL: "info",

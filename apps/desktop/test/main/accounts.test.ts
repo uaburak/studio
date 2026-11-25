@@ -477,9 +477,9 @@ describe("secret and id storage", () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   const cipher: Cipher = {
-    available: () => true,
-    encrypt: (text) => Buffer.from([...Buffer.from(text)].reverse()),
-    decrypt: (data) => Buffer.from([...data].reverse()).toString(),
+    available: async () => true,
+    encrypt: async (text) => Buffer.from([...Buffer.from(text)].reverse()),
+    decrypt: async (data) => Buffer.from([...data].reverse()).toString(),
   };
 
   it("keeps secrets encrypted in a 0600 file", async () => {
@@ -498,7 +498,10 @@ describe("secret and id storage", () => {
   });
 
   it("refuses to save when encryption is unavailable", async () => {
-    const store = new FileSecretStore(join(dir, "s.json"), { ...cipher, available: () => false });
+    const store = new FileSecretStore(join(dir, "s.json"), {
+      ...cipher,
+      available: async () => false,
+    });
     await expect(store.save("cloudflare-tunnel-token", "x".repeat(40))).rejects.toThrow(
       "şifreli saklama",
     );

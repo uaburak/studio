@@ -56,11 +56,13 @@ function fakes() {
     },
     keepAwake: () => ({ active: false, reason: null }),
     workerEnv: {
-      summary: () => ({
+      summary: async () => ({
         entries: [...env.keys()].map((name) => ({ name, source: "settings" as const })),
         sealed: true,
       }),
-      set: (name, value) => env.set(name, value),
+      set: async (name, value) => {
+        env.set(name, value);
+      },
       remove: (name) => env.delete(name),
       editable: [
         { name: "GEMINI_API_KEY", label: "Gemini", secret: true },

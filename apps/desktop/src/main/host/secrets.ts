@@ -23,11 +23,11 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 
-/** safeStorage in the app; a reversible stand-in in tests. */
+/** safeStorage (its async API) in the app; a reversible stand-in in tests. */
 export interface Cipher {
-  available(): boolean;
-  encrypt(text: string): Buffer;
-  decrypt(data: Buffer): string;
+  available(): Promise<boolean>;
+  encrypt(text: string): Promise<Buffer>;
+  decrypt(data: Buffer): Promise<string>;
 }
 
 export class HostSecretsError extends Error {}
@@ -85,18 +85,18 @@ function writeSealed(dir: string, data: Record<string, string>): void {
   writeSecretFile(join(dir, SEALED_FILE), `${JSON.stringify(data, null, 2)}\n`);
 }
 
-function loadOrCreateSealed(
+async function loadOrCreateSealed(
   dir: string,
   name: SealedName,
   generate: () => string,
   cipher: Cipher | null,
-): string {
+): Promise<string> {
   const plainFile = join(dir, name);
   const plain = valid(readTrimmed(plainFile));
   const store = readSealed(dir);
   const sealed = store[name];
 
-  if (!cipher?.available()) {
+  if (!cipher || !(await cipher.available())) {
     if (sealed) {
       throw new HostSecretsError(
         "Şifreli anahtarlar açılamadı: bu Mac'te Anahtar Zinciri erişimi yok. Mac'i yeniden başlatıp tekrar dene.",
@@ -111,7 +111,7 @@ function loadOrCreateSealed(
   if (sealed) {
     let value: string | null;
     try {
-      value = valid(cipher.decrypt(Buffer.from(sealed, "base64")));
+      value = valid(await cipher.decrypt(Buffer.from(sealed, "base64")));
     } catch {
       value = null;
     }
@@ -127,11 +127,11 @@ function loadOrCreateSealed(
   }
 
   const value = plain ?? generate();
-  store[name] = cipher.encrypt(value).toString("base64");
+  store[name] = (await cipher.encrypt(value)).toString("base64");
   writeSealed(dir, store);
   // Only delete the plain copy once the sealed one reads back.
   const check = readSealed(dir)[name];
-  if (!check || cipher.decrypt(Buffer.from(check, "base64")) !== value) {
+  if (!check || (await cipher.decrypt(Buffer.from(check, "base64"))) !== value) {
     throw new HostSecretsError(`Anahtar (${name}) şifreli olarak kaydedilemedi.`);
   }
   if (plain !== null) rmSync(plainFile, { force: true });
@@ -139,15 +139,18 @@ function loadOrCreateSealed(
 }
 
 /** The worker token and vault key (sealed with `cipher`; see the header). */
-export function loadOrCreateHostSecrets(dir: string, cipher: Cipher | null): HostSecrets {
+export async function loadOrCreateHostSecrets(
+  dir: string,
+  cipher: Cipher | null,
+): Promise<HostSecrets> {
   return {
-    workerToken: loadOrCreateSealed(
+    workerToken: await loadOrCreateSealed(
       dir,
       "worker-token",
       () => randomBytes(32).toString("hex"),
       cipher,
     ),
-    vaultKey: loadOrCreateSealed(
+    vaultKey: await loadOrCreateSealed(
       dir,
       "vault-key",
       () => randomBytes(32).toString("base64"),
@@ -157,20 +160,22 @@ export function loadOrCreateHostSecrets(dir: string, cipher: Cipher | null): Hos
 }
 
 /** Replaces both (restore from a backup). */
-export function writeHostSecrets(dir: string, secrets: HostSecrets, cipher: Cipher | null): void {
+export async function writeHostSecrets(
+  dir: string,
+  secrets: HostSecrets,
+  cipher: Cipher | null,
+): Promise<void> {
   if (!valid(secrets.workerToken) || !valid(secrets.vaultKey)) {
     throw new HostSecretsError("Yedekteki anahtarlar eksik ya da bozuk.");
   }
-  if (!cipher?.available()) {
+  if (!cipher || !(await cipher.available())) {
     writeSecretFile(join(dir, "worker-token"), secrets.workerToken);
     writeSecretFile(join(dir, "vault-key"), secrets.vaultKey);
     return;
   }
-  writeSealed(dir, {
-    ...readSealed(dir),
-    "worker-token": cipher.encrypt(secrets.workerToken).toString("base64"),
-    "vault-key": cipher.encrypt(secrets.vaultKey).toString("base64"),
-  });
+  const workerToken = (await cipher.encrypt(secrets.workerToken)).toString("base64");
+  const vaultKey = (await cipher.encrypt(secrets.vaultKey)).toString("base64");
+  writeSealed(dir, { ...readSealed(dir), "worker-token": workerToken, "vault-key": vaultKey });
   for (const name of ["worker-token", "vault-key"]) rmSync(join(dir, name), { force: true });
 }
 
