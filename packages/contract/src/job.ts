@@ -19,6 +19,7 @@ import { CommentsSuggestPayload, CommentsSyncPayload, InsightsSyncPayload } from
 import { ApprovalTarget, MAX_GENERATION_VARIANTS } from "./generation.ts";
 import { ReelSpecPatch } from "./reel.ts";
 import { ToolInstallPayload, ToolStatus, ToolUninstallPayload } from "./tools.ts";
+import { CanvasImportPayload } from "./wecra-import.ts";
 
 export const JobId = z.string().min(1).max(128);
 export type JobId = z.infer<typeof JobId>;
@@ -47,6 +48,9 @@ export type JobId = z.infer<typeof JobId>;
  *   a blank Wecra document open while the design agent works on it with Wecra's own tools (one
  *   call at a time, read back as it goes), then stores it as the post's version. Created by the
  *   worker only; its calls usually go straight to the Mac app (`endpoint`), not through the hub.
+ * - `canvas.import` ("Wecra dosyasından aktar", wecra-import.ts) brings the designs of a Wecra
+ *   file on this Mac into the brand's posts as their Wecra versions (one job for the brand: it
+ *   names no post). It runs in the canvas runner too.
  * - `content.details` ("Bilgileri üret") writes a post's caption, hashtags, title and publish
  *   details from its rendered design, never touching the design (no version).
  * - `media.analyze` tags uploaded pictures on the Mac with Apple's Vision (N12,
@@ -72,6 +76,7 @@ export const JobType = z
     "canvas.apply",
     "canvas.create",
     "canvas.session",
+    "canvas.import",
     "media.analyze",
     "insights.sync",
     "comments.sync",
@@ -103,6 +108,7 @@ export const JOB_TYPE_REQUIREMENTS = {
   "canvas.apply": { brand: true, content: true },
   "canvas.create": { brand: true, content: true },
   "canvas.session": { brand: true, content: true },
+  "canvas.import": { brand: true, content: false },
   "media.analyze": { brand: false, content: false },
   "insights.sync": { brand: false, content: false },
   "comments.sync": { brand: false, content: false },
@@ -388,6 +394,7 @@ export const CANVAS_JOB_TYPES = [
   "canvas.apply",
   "canvas.create",
   "canvas.session",
+  "canvas.import",
 ] as const satisfies readonly JobType[];
 
 /**
@@ -870,6 +877,7 @@ export const JOB_PAYLOAD_SCHEMAS: Partial<Record<JobType, z.ZodType>> = {
   "comments.suggest": CommentsSuggestPayload,
   "canvas.create": CanvasCreatePayload,
   "canvas.session": CanvasSessionPayload,
+  "canvas.import": CanvasImportPayload,
   "content.details": ContentDetailsPayload,
   "tool.install": ToolInstallPayload,
   "tool.uninstall": ToolUninstallPayload,

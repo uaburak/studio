@@ -138,6 +138,12 @@ describe("dangerous operation classification", () => {
     expect(dangerFor("POST", jobs, { body: { type: "image.generate" } })).not.toBeNull();
     expect(dangerFor("POST", jobs, { body: { type: "content.generate" } })).not.toBeNull();
     expect(dangerFor("POST", jobs, { body: { type: "demo.echo" } })).toBeNull();
+    // A Wecra import's dry run only reports; the real one approves and reschedules.
+    const wecra = (payload: Record<string, unknown>) =>
+      dangerFor("POST", jobs, { body: { type: "canvas.import", payload } });
+    expect(wecra({ fileKey: "k" })).toBeNull();
+    expect(wecra({ fileKey: "k", dryRun: true })).toBeNull();
+    expect(wecra({ fileKey: "k", dryRun: false })).not.toBeNull();
     const consent = "/api/conversations/{id}/messages/{messageId}/consent";
     expect(dangerFor("POST", consent, { body: { consentId: "c", allow: true } })).not.toBeNull();
     expect(dangerFor("POST", consent, { body: { consentId: "c", allow: false } })).toBeNull();

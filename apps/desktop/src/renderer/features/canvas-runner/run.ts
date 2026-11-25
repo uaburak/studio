@@ -36,6 +36,7 @@ import type { EditorController } from "@/editor/controller";
 import { pageFrames } from "@/editor/exporting";
 import { EMPTY_DOCUMENT } from "@/editor/fixtures";
 import type { Message } from "@/engine/codec";
+import type { WecraFilesBridge } from "../../../shared/wecra-files.ts";
 import { BundleImages, loadBundle } from "../post-editor/wecra/bundle.ts";
 import { slideFacts } from "../post-editor/wecra/facts.ts";
 import { canvasFrames, frameBlocker, postFormat } from "../post-editor/wecra/frames.ts";
@@ -47,6 +48,8 @@ import {
   slideFrames,
   type VersionApi,
 } from "../post-editor/wecra/save.ts";
+import type { DecodeImage } from "../wecra-import/pixel-diff.ts";
+import type { ImportDeps } from "./import.ts";
 import { applyOperations, headlessToolEnv } from "./operations.ts";
 
 export type RunnerApi = VersionApi & {
@@ -72,6 +75,10 @@ export interface CanvasRunnerDeps {
   settle(ed: EditorController): Promise<void>;
   progress?(value: number, message: string): void;
   signal?: AbortSignal;
+  /** `canvas.import`: the Wecra files on this Mac (the main process's; import.ts). */
+  wecraFiles?: WecraFilesBridge;
+  /** `canvas.import`: a picture decoded at a size (the pixel difference; import.ts). */
+  decodeImage?: DecodeImage;
 }
 
 /** A job that cannot be done as asked (said to the agent as it is). */
@@ -438,6 +445,11 @@ export async function runCanvasJob(
       return { ...(await applyCanvasJob(job, deps)) };
     case "canvas.read":
       return readCanvasJob(job, deps);
+    case "canvas.import": {
+      // "Wecra dosyasından aktar" (import.ts): the page's API client has every call it makes.
+      const { importCanvasJob } = await import("./import.ts");
+      return { ...(await importCanvasJob(job, deps as unknown as ImportDeps)) };
+    }
     default:
       throw new CanvasJobError(`Tuval çalıştırıcısı ${job.type} işini yapmaz.`);
   }

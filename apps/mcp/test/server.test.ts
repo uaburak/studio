@@ -237,6 +237,42 @@ describe("studio_wait_job", () => {
   });
 });
 
+describe("studio_wecra_import", () => {
+  it("queues a dry run and returns its report; a real import needs confirm", async () => {
+    h = await startHarness();
+    h.api.routes.set("POST /api/jobs", (req) => ({
+      status: 201,
+      json: { id: "w1", status: "queued", type: "canvas.import", payload: req.json },
+    }));
+    h.api.routes.set("GET /api/jobs/w1", () => ({
+      json: { id: "w1", status: "succeeded", output: { summary: { matched: 28 } } },
+    }));
+    const out = await call(h, "studio_wecra_import", {
+      brandId: "b1",
+      fileKey: "k1",
+      only: ["06"],
+    });
+    expect(parse(out.text)).toMatchObject({
+      done: true,
+      job: { output: { summary: { matched: 28 } } },
+    });
+    expect(h.api.requests.find((r) => r.method === "POST")?.json).toEqual({
+      type: "canvas.import",
+      brandId: "b1",
+      payload: { fileKey: "k1", dryRun: true, only: ["06"] },
+      maxAttempts: 1,
+    });
+
+    const refused = await call(h, "studio_wecra_import", {
+      brandId: "b1",
+      fileKey: "k1",
+      dryRun: false,
+    });
+    expect(refused.isError).toBe(true);
+    expect(h.api.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+  });
+});
+
 describe("studio_chat and studio_answer", () => {
   function chatApi(harness: Harness) {
     const state = {
