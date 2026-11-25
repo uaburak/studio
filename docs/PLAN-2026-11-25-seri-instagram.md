@@ -2,6 +2,23 @@
 
 Durum: **onaylandı (2026-11-25).** Sıra önerildiği gibi; çerçeve dosyasını Claude indirecek (önce dosya adı ve boyutu sorulur); Instagram geçmişinin tamamı çekilecek.
 
+İlerleme (2026-11-25 akşam): Faz I1–I2, S1–S7 ve C1–C5 bitti, sohbetten çerçeve isteği eklendi ve hepsi
+`gemini`'ye birleşti (`b444dbc`, push yok). Tam test turu art arda iki kez temiz geçti (3.072 test).
+Studio yeni kodla açıldı: göç 0029 (seri profili) ve 0030 (Instagram aktarımı) uygulandı.
+
+Canlıda Gituar'ın seri profili hesaplandı:
+
+- Aileler: Grafik · çok satırlı başlık (12 post), Telefon çerçeveli · Özellik (8), Bu haftanın şarkısı (5),
+  İlham (3).
+- Ritim: zemin sırayla değişiyor, güven 1,0.
+- Konu kuralları: Özellik → telefonlu aile, Bu haftanın şarkısı → şarkı kartı, Topluluk → çok satırlı
+  grafik.
+- Markanın kendi telefon görselleri: 10 tane tanındı. Seri telefon gerektirdiğinde önce bunlar
+  kullanılır, Apple çerçevesi yedekte kalır.
+- 17 yeni taslaktan 11'i seriyi bozuyor; yeniden üretim sahibinin onayını bekliyor.
+
+Kalan iş: Faz I3–I6 (Instagram analizi ve aynı tonda açıklama).
+
 ## Burak'ın istediği
 
 1. **Seri ritmi.** Gituar'da postlar bir siyah zeminli, bir beyaz zeminli sırayla gidiyor; yeni üretimler
