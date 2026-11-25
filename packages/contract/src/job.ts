@@ -434,10 +434,28 @@ export const ProductPosition = z
   .meta({ id: "ProductPosition" });
 export type ProductPosition = z.infer<typeof ProductPosition>;
 
+/** The aspect ratios the image model makes (Gemini image `imageConfig.aspectRatio`). */
+export const IMAGE_ASPECT_RATIOS = [
+  "4:5",
+  "9:16",
+  "1:1",
+  "16:9",
+  "3:2",
+  "4:3",
+  "5:4",
+  "3:4",
+  "2:3",
+  "21:9",
+] as const;
+
 export const ImageGeneratePayload = z
   .object({
     prompt: z.string().trim().min(1).max(4000),
-    aspectRatio: z.enum(["4:5", "9:16", "1:1"]).default("4:5"),
+    /**
+     * The picture's shape: every ratio the image model (Gemini image) makes. The first three are
+     * the original values; the wide and tall ones serve slots of other shapes (a 1080×480 band).
+     */
+    aspectRatio: z.enum(IMAGE_ASPECT_RATIOS).default("4:5"),
     imageSize: z.enum(["1K", "2K"]).default("2K"),
     referenceAssetIds: z.array(EntityId).max(10).default([]),
     preserveProductLabel: z.boolean().default(false),

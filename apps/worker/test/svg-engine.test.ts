@@ -662,7 +662,7 @@ describe("the SVG engine (content.generate, engine: svg)", () => {
     const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
     const image = state.jobs.find((x) => x.type === "image.generate");
     expect(image?.payload).toMatchObject({
-      aspectRatio: "1:1",
+      aspectRatio: "4:3", // the 4:3 slot (U-03)
       approval: {
         kind: "product_image",
         contentId: "content_1",

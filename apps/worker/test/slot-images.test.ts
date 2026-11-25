@@ -225,7 +225,13 @@ describe("slot helpers", () => {
     expect(emptyImageSlots([{ html: filledHtml }, { html: typographic }])).toEqual([]);
     expect(aspectRatioForSlot({ w: 4, h: 5 })).toBe("4:5");
     expect(aspectRatioForSlot({ w: 9, h: 16 })).toBe("9:16");
-    expect(aspectRatioForSlot({ w: 4, h: 3 })).toBe("1:1");
+    expect(aspectRatioForSlot({ w: 4, h: 3 })).toBe("4:3");
+    expect(aspectRatioForSlot({ w: 1080, h: 480 })).toBe("21:9");
+    expect(aspectRatioForSlot({ w: 1080, h: 600 })).toBe("16:9");
+    expect(aspectRatioForSlot({ w: 1080, h: 720 })).toBe("3:2");
+    expect(aspectRatioForSlot({ w: 600, h: 900 })).toBe("2:3");
+    expect(aspectRatioForSlot({ w: 750, h: 1000 })).toBe("3:4");
+    expect(aspectRatioForSlot({ w: 1, h: 1 })).toBe("1:1");
     expect(aspectRatioForSlot(null)).toBe("4:5");
   });
 
@@ -264,7 +270,8 @@ describe("content.generate → slot picture", () => {
     expect(jobs).toHaveLength(1);
     const payload = ImageGeneratePayload.parse(jobs[0]?.payload);
     expect(payload).toMatchObject({
-      aspectRatio: "1:1",
+      // The 4:3 slot gets a 4:3 picture (U-03; it was a square before).
+      aspectRatio: "4:3",
       imageSize: "2K",
       referenceAssetIds: ["asset_left"],
       preserveProductLabel: false,

@@ -23,6 +23,7 @@ import {
   ApiError,
   type ApprovalTarget,
   type ContentGenerateJobInput,
+  IMAGE_ASPECT_RATIOS,
   type ImageGeneratePayloadInput,
   productPhotoAngle,
   type SlotImageRequest,
@@ -78,11 +79,12 @@ export function aspectRatioForSlot(
 ): ImageGeneratePayloadInput["aspectRatio"] {
   if (!ratio || ratio.w <= 0 || ratio.h <= 0) return "4:5";
   const r = ratio.w / ratio.h;
-  const options: Array<[NonNullable<ImageGeneratePayloadInput["aspectRatio"]>, number]> = [
-    ["4:5", 4 / 5],
-    ["9:16", 9 / 16],
-    ["1:1", 1],
-  ];
+  // Every ratio the image model makes, so a wide band (1080×480) gets a wide picture instead of a
+  // square one cropped by half. The first ones win a tie (the usual post shapes).
+  const options = IMAGE_ASPECT_RATIOS.map((name): [typeof name, number] => {
+    const [w, h] = name.split(":").map(Number) as [number, number];
+    return [name, w / h];
+  });
   let best = options[0] as (typeof options)[number];
   for (const o of options) {
     if (Math.abs(Math.log(r / o[1])) < Math.abs(Math.log(r / best[1]))) best = o;

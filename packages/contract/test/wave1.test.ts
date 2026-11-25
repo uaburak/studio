@@ -74,6 +74,12 @@ describe("jobs: Wave 1 types and payload schemas", () => {
       preserveProductLabel: false,
     });
     expect(ImageGeneratePayload.safeParse({ prompt: "   " }).success).toBe(false);
+    // U-03: the wide and tall ratios of the image model; the old values stay valid.
+    for (const ratio of ["4:5", "9:16", "1:1", "16:9", "3:2", "4:3", "3:4", "2:3", "21:9"])
+      expect(ImageGeneratePayload.parse({ prompt: "x", aspectRatio: ratio }).aspectRatio).toBe(
+        ratio,
+      );
+    expect(ImageGeneratePayload.safeParse({ prompt: "x", aspectRatio: "7:3" }).success).toBe(false);
 
     expect(BrandAnalyzePayload.parse({})).toEqual({
       samplePosts: [],
