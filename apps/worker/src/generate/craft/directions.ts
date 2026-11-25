@@ -411,7 +411,11 @@ export function directionSummary(direction: DesignDirection): Record<string, unk
 
 // --- sharing one set between the variants of a request ------------------------------------------
 
-const inflight = new Map<string, Promise<DirectionSet | null>>();
+/** The running computation of a key and the signal of the job that runs it. */
+const inflight = new Map<
+  string,
+  { promise: Promise<DirectionSet | null>; signal: AbortSignal | undefined }
+>();
 
 /**
  * The directions key of a job: the request's variant group (variants share one set), else the
@@ -450,17 +454,32 @@ async function readSet(file: string): Promise<DirectionSet | null> {
 /**
  * The direction set of `key`: stored by an earlier job of the same request (or an earlier
  * attempt), else computed once — concurrent jobs of one group wait for the same call.
+ *
+ * The call runs with the signal of the job that started it (`signal`). When that job is cancelled
+ * or times out, a waiting job whose own signal is not aborted does not fail with it: it computes
+ * the set itself (or joins the next job's computation).
  */
 export async function sharedDirections(
   stateDir: string,
   key: string,
   compute: () => Promise<DirectionSet | null>,
+  signal?: AbortSignal,
 ): Promise<{ set: DirectionSet | null; reused: boolean }> {
   const file = setPath(stateDir, key);
   const stored = await readSet(file);
   if (stored) return { set: stored, reused: true };
   const running = inflight.get(key);
-  if (running) return { set: await running, reused: true };
+  if (running) {
+    try {
+      return { set: await running.promise, reused: true };
+    } catch (error) {
+      // Only the starter's cancellation is not ours to share; any other failure (a spent
+      // budget) is the same for every variant.
+      if (signal?.aborted || !running.signal?.aborted) throw error;
+      if (inflight.get(key) === running) inflight.delete(key);
+      return sharedDirections(stateDir, key, compute, signal);
+    }
+  }
   const p = (async () => {
     const set = await compute();
     if (set) {
@@ -471,10 +490,11 @@ export async function sharedDirections(
     }
     return set;
   })();
-  inflight.set(key, p);
+  const entry = { promise: p, signal };
+  inflight.set(key, entry);
   try {
     return { set: await p, reused: false };
   } finally {
-    inflight.delete(key);
+    if (inflight.get(key) === entry) inflight.delete(key);
   }
 }

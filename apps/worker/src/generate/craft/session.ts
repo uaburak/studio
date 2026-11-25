@@ -294,25 +294,30 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
       variantGroup: input.variantGroup,
       parts: [input.brandId, ...input.groupParts],
     });
-    const shared = await sharedDirections(input.stateDir, key, async () => {
-      const small = await referenceBlocks(brandRefs, DIRECTIONS_REFERENCE_MAX_EDGE, {
-        series: card.series,
-      });
-      return planDirections({
-        caller,
-        label: `${input.label}-directions`,
-        brief: input.brief,
-        brand: card,
-        count: directionCount(input.variants),
-        references: small.blocks,
-        referenceNames: small.names,
-        recent: series.recent,
-        seriesRules: rules,
-        effort: cheapEffort,
-        signal: input.signal,
-        log: input.log,
-      });
-    });
+    const shared = await sharedDirections(
+      input.stateDir,
+      key,
+      async () => {
+        const small = await referenceBlocks(brandRefs, DIRECTIONS_REFERENCE_MAX_EDGE, {
+          series: card.series,
+        });
+        return planDirections({
+          caller,
+          label: `${input.label}-directions`,
+          brief: input.brief,
+          brand: card,
+          count: directionCount(input.variants),
+          references: small.blocks,
+          referenceNames: small.names,
+          recent: series.recent,
+          seriesRules: rules,
+          effort: cheapEffort,
+          signal: input.signal,
+          log: input.log,
+        });
+      },
+      input.signal,
+    );
     directions = shared.set;
     reusedDirections = shared.reused;
   }
