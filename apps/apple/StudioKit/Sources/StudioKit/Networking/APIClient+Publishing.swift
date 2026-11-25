@@ -41,13 +41,8 @@ extension APIClient {
         try await get(PublishingStatus.self, "/api/publishing/status")
     }
 
-    public func setCloudPublisher(_ input: PublishingCloudPut) async throws(StudioAPIError) -> PublishingStatus {
-        try await send(PublishingStatus.self, .put, "/api/publishing/cloud", body: input)
-    }
-
-    public func clearCloudPublisher() async throws(StudioAPIError) -> PublishingStatus {
-        try await send(PublishingStatus.self, .delete, "/api/publishing/cloud")
-    }
+    // `PUT` / `DELETE /api/publishing/cloud` are Mac-only (a paired device gets 403): the
+    // cloud publisher is set up in Studio on the Mac, the phone only shows it.
 
     public func requestPublishingSync() async throws(StudioAPIError) -> PublishingStatus {
         try await send(PublishingStatus.self, .post, "/api/publishing/sync")

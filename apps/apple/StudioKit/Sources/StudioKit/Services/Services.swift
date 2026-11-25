@@ -160,9 +160,8 @@ public protocol StudioDataService: Sendable {
     func decideClaudeLimit(_ choice: ClaudeLimitChoice) async throws -> AIPreferences
 
     // Publishing, accounts and calendar (P3). Defaults below keep other conformers compiling.
+    /// The cloud publisher is shown, not set up, on the phone (the Mac only accepts that from itself).
     func publishingStatus() async throws -> PublishingStatus
-    func setCloudPublisher(url: String, token: String) async throws -> PublishingStatus
-    func clearCloudPublisher() async throws -> PublishingStatus
     /// Ask the worker to push and pull cloud orders now (app focus).
     func requestPublishingSync() async throws -> PublishingStatus
     /// Platform rules for `contentId` on the accounts (nil = all usable accounts of its brand),
@@ -324,10 +323,6 @@ extension StudioDataService {
 /// P3 defaults: the sample and test backends publish nothing.
 extension StudioDataService {
     public func publishingStatus() async throws -> PublishingStatus { .unknownLocal }
-    public func setCloudPublisher(url: String, token: String) async throws -> PublishingStatus {
-        throw StudioAPIError.invalidConfiguration("Bulut yayıncı bu bağlantıda ayarlanamıyor.")
-    }
-    public func clearCloudPublisher() async throws -> PublishingStatus { .unknownLocal }
     public func requestPublishingSync() async throws -> PublishingStatus { .unknownLocal }
     public func preflight(contentId: EntityID, accountIds: [EntityID]?, scheduledAt: Date?) async throws -> SchedulePreflight {
         SchedulePreflight(mode: .local, ok: true, targets: [])
@@ -760,10 +755,6 @@ public struct RemoteStudioDataService: StudioDataService {
 
     // P3
     public func publishingStatus() async throws -> PublishingStatus { try await client.publishingStatus() }
-    public func setCloudPublisher(url: String, token: String) async throws -> PublishingStatus {
-        try await client.setCloudPublisher(PublishingCloudPut(url: url, token: token))
-    }
-    public func clearCloudPublisher() async throws -> PublishingStatus { try await client.clearCloudPublisher() }
     public func requestPublishingSync() async throws -> PublishingStatus { try await client.requestPublishingSync() }
     public func preflight(contentId: EntityID, accountIds: [EntityID]?, scheduledAt: Date?) async throws -> SchedulePreflight {
         try await client.preflight(SchedulePreflightInput(contentId: contentId, socialAccountIds: accountIds, scheduledAt: scheduledAt))

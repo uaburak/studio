@@ -157,7 +157,8 @@ final class SettingsAccountViewController: SettingsTableViewController {
 }
 
 /// Ayarlar → Yayın: who publishes (this Mac or the cloud publisher), the last sync, the cloud
-/// publisher's address and token, and how late a schedule may still go out.
+/// publisher's address (shown only; it is set up on the Mac), and how late a schedule may
+/// still go out.
 final class SettingsPublishingViewController: SettingsTableViewController {
     init(app: IOSAppModel) {
         super.init(app: app, title: "Yayın")
@@ -192,20 +193,11 @@ final class SettingsPublishingViewController: SettingsTableViewController {
         }
         var sections = [SettingsSection(footer: status.vaultReady ? nil : "Mac'in kasa anahtarı yok; hesap anahtarları saklanamıyor.", rows: state)]
 
-        var cloudRows: [SettingsRow] = [
-            .navigate(cloud.configured ? "Bulut yayıncıyı değiştir" : "Bulut yayıncı kur", detail: cloud.url, icon: "cloud", enabled: store.canChange) { [weak self] in
-                self?.setCloud(current: cloud.url)
-            },
-        ]
-        if cloud.configured {
-            cloudRows.append(.action("Bulut yayıncıyı kaldır", icon: "trash", destructive: true, enabled: store.canChange) { [weak self] in
-                guard let self else { return }
-                self.confirm("Bulut yayıncı kaldırılsın mı?", message: "Bundan sonra yayını bu Mac yapar; Mac kapalıyken zamanlanmış postlar gitmez.", action: "Kaldır") {
-                    self.run("Kaldırıldı") { try await self.store.clearCloudPublisher() }
-                }
-            })
-        }
-        sections.append(SettingsSection("Bulut yayıncı", footer: "Mac kapalıyken de zamanında paylaşır. Instagram ve Facebook görselleri için gerekir.", rows: cloudRows))
+        // Read-only here: the Mac accepts the cloud publisher's address and token only from itself.
+        let cloudRow: SettingsRow = cloud.configured
+            ? .info("Adres", value: cloud.url ?? "Kurulu", icon: "cloud")
+            : .info("Kurulu değil", icon: "cloud")
+        sections.append(SettingsSection("Bulut yayıncı", footer: "Bulut yayıncı Mac'teki Studio'dan ayarlanır. Mac kapalıyken de zamanında paylaşır; Instagram ve Facebook görselleri için gerekir.", rows: [cloudRow]))
 
         let lateness = status.maxLatenessMinutes ?? 120
         let options = [15, 30, 60, 120, 240, 720, 1440, 2880, 10080]
@@ -216,35 +208,6 @@ final class SettingsPublishingViewController: SettingsTableViewController {
             }),
         ]))
         return sections
-    }
-
-    private func setCloud(current: String?) {
-        let alert = UIAlertController(title: "Bulut yayıncı", message: "Cloudflare Worker'ın adresi ve anahtarı (PUBLISHER_TOKEN). Anahtar Mac'te şifreli saklanır; telefona geri gönderilmez.", preferredStyle: .alert)
-        alert.addTextField { field in
-            field.placeholder = "https://social.ornek.com"
-            field.text = current
-            field.keyboardType = .URL
-            field.autocapitalizationType = .none
-            field.autocorrectionType = .no
-        }
-        alert.addTextField { field in
-            field.placeholder = "PUBLISHER_TOKEN"
-            field.isSecureTextEntry = true
-            field.autocapitalizationType = .none
-            field.autocorrectionType = .no
-        }
-        alert.addAction(UIAlertAction(title: "Vazgeç", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Kaydet", style: .default) { [weak self, weak alert] _ in
-            guard let self else { return }
-            let url = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let token = (alert?.textFields?.last?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard url.lowercased().hasPrefix("https://"), !token.isEmpty else {
-                self.presentError("Adres https:// ile başlamalı ve anahtar boş olmamalı.")
-                return
-            }
-            self.run("Bulut yayıncı kaydedildi") { try await self.store.setCloudPublisher(url: url, token: token) }
-        })
-        present(alert, animated: true)
     }
 }
 
