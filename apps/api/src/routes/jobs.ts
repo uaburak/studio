@@ -46,7 +46,9 @@ export async function createJob(
         message:
           input.type === "chat.turn"
             ? "send a message with POST /api/conversations/{id}/messages instead"
-            : "use POST /api/tools/{id}/install or /uninstall instead",
+            : input.type === "instagram.import_history"
+              ? "use POST /api/social-accounts/{id}/instagram-import instead"
+              : "use POST /api/tools/{id}/install or /uninstall instead",
       },
     ]);
   }

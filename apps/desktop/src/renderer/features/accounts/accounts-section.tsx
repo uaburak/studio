@@ -23,6 +23,7 @@ import {
 } from "../../components/ui/controls.tsx";
 import { IconCheck, IconEllipsis, IconPlus, PlatformIcon } from "../../components/ui/icons.tsx";
 import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
+import { useApi } from "../../lib/api.ts";
 import { useAccounts, useBrands } from "../../state/studio.tsx";
 import { ITEMS } from "../settings/catalog.ts";
 import {
@@ -36,6 +37,7 @@ import {
   useConfirm,
   useSettingsFilter,
 } from "../settings/parts.tsx";
+import { InstagramImportLine, startInstagramImport } from "./instagram-import.tsx";
 import {
   type AccountsTableRow,
   accountRows,
@@ -210,6 +212,7 @@ function tableRow(row: AccountsTableRow, flowRunning: boolean): TableRow {
             {row.engagementHint}
           </span>
         )}
+        {row.platform === "instagram" && <InstagramImportLine accountId={row.account.id} />}
       </span>,
       <AccountActions key="a" row={row} flowRunning={flowRunning} />,
     ],
@@ -224,10 +227,23 @@ function AccountActions({
   flowRunning: boolean;
 }) {
   const confirm = useConfirm();
+  const api = useApi();
+  const queryClient = useQueryClient();
   const account = row.account;
   const disabled = account.status === "disabled";
   const canConnect = row.configured && !flowRunning;
+  const importable = account.platform === "instagram" && !disabled && !!account.externalId;
   const entries: MenuEntry[] = [
+    ...(importable
+      ? [
+          {
+            id: "instagram-import",
+            label: "Geçmiş paylaşımları çek",
+            disabled: row.busy,
+            onSelect: () => void startInstagramImport(api, queryClient, account.id),
+          },
+        ]
+      : []),
     ...(!disabled
       ? [
           {

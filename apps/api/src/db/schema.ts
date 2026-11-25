@@ -1575,3 +1575,42 @@ export const hostSettingsChanges = sqliteTable(
     check("host_settings_changes_status_check", oneOf(t.status, ENUMS.hostSettingsChangeStatus)),
   ],
 );
+
+// --- Instagram history import (Faz I1; 0029) ---------------------------------------------------
+// The ledger of an Instagram account's past posts brought into Studio: one row per Instagram
+// media, written in the same batch as the post it became (content, version, published schedule,
+// statistics row). The primary key is what makes a second import add only what is new; the row
+// stays when the post is deleted, so a deleted post is not imported again. `asset_ids` are the
+// files brought over (assets `ingested`, named `instagram-<media id>-<n>…`), `posted_at` the
+// original Instagram time.
+
+export const instagramImports = sqliteTable(
+  "instagram_imports",
+  {
+    socialAccountId: text("social_account_id")
+      .notNull()
+      .references(() => socialAccounts.id, { onDelete: "cascade" }),
+    mediaId: text("media_id").notNull(),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brands.id),
+    contentId: text("content_id").references((): AnySQLiteColumn => contents.id, {
+      onDelete: "set null",
+    }),
+    scheduleId: text("schedule_id").references((): AnySQLiteColumn => schedules.id, {
+      onDelete: "set null",
+    }),
+    mediaType: text("media_type").notNull(),
+    productType: text("product_type"),
+    permalink: text("permalink"),
+    postedAt: integer("posted_at", { mode: "timestamp_ms" }).notNull(),
+    assetIds: text("asset_ids", { mode: "json" }).$type<string[]>().notNull(),
+    jobId: text("job_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.socialAccountId, t.mediaId] }),
+    index("instagram_imports_brand_idx").on(t.brandId, t.postedAt),
+    index("instagram_imports_content_idx").on(t.contentId),
+  ],
+);

@@ -23,6 +23,7 @@ import { toSocialAccount } from "../db/mappers.ts";
 import { schedules, socialAccounts, socialAccountTokens } from "../db/schema.ts";
 import { conflict, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
+import { queueImportAfterConnect } from "../lib/instagram-import.ts";
 import {
   discoverMetaPages,
   exchangeLinkedInCode,
@@ -443,7 +444,11 @@ export const socialAccountRoutes = router
               scopes: [...META_INSTAGRAM_SCOPES, ...META_INSTAGRAM_ENGAGEMENT_SCOPES],
               skipForeignBrand: true,
             });
-            if (igAccount) connectedAccounts.push(igAccount);
+            if (igAccount) {
+              connectedAccounts.push(igAccount);
+              // Faz I1: bring the account's past posts in right away (never fails the connect).
+              await queueImportAfterConnect(c.env, igAccount);
+            }
           }
         }
       }
@@ -579,6 +584,8 @@ export const socialAccountRoutes = router
         .where(eq(socialAccounts.id, id));
 
       const { account, token } = await loadSocialAccountWithToken(db, id);
+      // Faz I1: an Instagram account with a fresh token brings its past posts in.
+      if (account.externalId) await queueImportAfterConnect(c.env, account);
       return c.json(toSocialAccount(account, token), 200);
     },
   )

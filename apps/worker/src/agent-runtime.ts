@@ -50,6 +50,7 @@ import { geminiKeySource, getGeminiApiKey } from "./gemini/json-call.ts";
 import { registerWecraCraft } from "./generate/craft/wecra.ts";
 import { type ContentGenerateDeps, createContentGenerateHandler } from "./generate/handler.ts";
 import { createImageGenerateHandler } from "./image/handler.ts";
+import { createInstagramImportHandler } from "./instagram/import.ts";
 import type { Logger } from "./log.ts";
 import { StudioMcpServer } from "./mcp/server.ts";
 import type { AntigravityProbe } from "./providers/antigravity.ts";
@@ -72,6 +73,7 @@ import {
  * `media.analyze` runs without AI: Vision on the Mac (colours and shape even without it).
  * `insights.sync` / `comments.sync` only read Meta (N15, N16); `comments.suggest` needs AI.
  * `brand.series_profile` measures stored posts (vision only when a model is there, else pixels).
+ * `instagram.import_history` reads Meta and downloads (Faz I1): no AI either.
  */
 export const ALWAYS_JOB_TYPES = [
   "content.render",
@@ -81,6 +83,7 @@ export const ALWAYS_JOB_TYPES = [
   "insights.sync",
   "comments.sync",
   "brand.series_profile",
+  "instagram.import_history",
 ] as const;
 export const AI_JOB_TYPES = [
   "chat.turn",
@@ -499,7 +502,8 @@ export class AgentRuntime {
       .register("comments.sync", createCommentsSyncHandler(this.deps))
       .register("comments.suggest", createCommentsSuggestHandler(this.deps))
       .register("content.details", createContentDetailsHandler(this.deps))
-      .register("brand.series_profile", createSeriesProfileHandler(this.deps));
+      .register("brand.series_profile", createSeriesProfileHandler(this.deps))
+      .register("instagram.import_history", createInstagramImportHandler(this.deps));
   }
 
   /**

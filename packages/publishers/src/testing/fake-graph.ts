@@ -98,7 +98,37 @@ interface IgMedia {
   mediaType: string;
   permalink: string;
   containerId: string;
+  /** Seeded history (`addIgHistoryMedia`): the files Meta's CDN serves for it. */
+  mediaUrl?: string | null;
+  thumbnailUrl?: string | null;
+  children?: FakeIgChild[];
 }
+
+/** A carousel item of a seeded history media. */
+export interface FakeIgChild {
+  id: string;
+  mediaType: "IMAGE" | "VIDEO";
+  mediaUrl: string | null;
+  thumbnailUrl?: string | null;
+}
+
+/** What `addIgHistoryMedia` takes: a past post as Meta lists it. */
+export interface FakeIgHistoryInput {
+  id?: string;
+  caption?: string;
+  /** Epoch ms (default: the fake clock). */
+  at?: number;
+  mediaType: "IMAGE" | "VIDEO" | "CAROUSEL_ALBUM";
+  productType?: "FEED" | "REELS" | "STORY";
+  /** Null: Meta withholds the file (copyrighted music …). */
+  mediaUrl?: string | null;
+  thumbnailUrl?: string | null;
+  children?: FakeIgChild[];
+  permalink?: string;
+}
+
+/** Meta's CDN host in the fake (`fake.cdn` serves its files without a token). */
+export const FAKE_IG_CDN = "https://scontent.cdninstagram.test";
 
 interface FbPhoto {
   id: string;
@@ -233,6 +263,10 @@ export class FakeGraph {
   readonly deleted = new Set<string>();
   /** Metric names Meta refuses (v22+ retired `impressions` and `plays` for IG media). */
   readonly refusedMetrics = new Set(["impressions", "plays", "clips_replays_count"]);
+  /** Files Meta's CDN serves (`media_url` / `thumbnail_url` of seeded history), by URL. */
+  readonly cdn = new Map<string, { bytes: Uint8Array; contentType: string }>();
+  /** CDN downloads served (URL per request). */
+  readonly cdnRequests: string[] = [];
 
   /** Next created IG container ends in ERROR with this status text. */
   nextContainerError: string | null = null;
@@ -302,6 +336,31 @@ export class FakeGraph {
     this.addUserToken(pageToken, { kind: "page", profileId: pageId, expiresAt: 0 });
     if (opts.igUserId)
       this.igUsers.set(opts.igUserId, { publishTimes: [], quotaTotal: this.opts.quotaTotal });
+  }
+
+  /**
+   * A past post of an IG account (history import, Faz I1): listed by `/{ig-user-id}/media` with
+   * its files' URLs and carousel children. Put the files themselves in `cdn`.
+   */
+  addIgHistoryMedia(igUserId: string, input: FakeIgHistoryInput): IgMedia {
+    if (!this.igUsers.has(igUserId))
+      this.igUsers.set(igUserId, { publishTimes: [], quotaTotal: this.opts.quotaTotal });
+    const id = input.id ?? this.id();
+    const media: IgMedia = {
+      id,
+      igUserId,
+      caption: input.caption,
+      timestamp: input.at ?? this.clock.now(),
+      productType: input.productType ?? (input.mediaType === "VIDEO" ? "REELS" : "FEED"),
+      mediaType: input.mediaType,
+      permalink: input.permalink ?? `https://www.instagram.com/p/HIST${id}/`,
+      containerId: "",
+      mediaUrl: input.mediaUrl === undefined ? `${FAKE_IG_CDN}/${id}.jpg` : input.mediaUrl,
+      thumbnailUrl: input.thumbnailUrl ?? null,
+      children: input.children ?? [],
+    };
+    this.igMedia.set(id, media);
+    return media;
   }
 
   /** Take a permission away from a token (the owner did not grant it). */
@@ -393,6 +452,19 @@ export class FakeGraph {
   readonly fetch: FetchLike = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
+    if (url.origin === FAKE_IG_CDN) {
+      // Meta's CDN: signed URLs, no token.
+      this.cdnRequests.push(url.href);
+      const file = this.cdn.get(url.href);
+      if (!file) return new Response("Not Found", { status: 404 });
+      return new Response(file.bytes.slice(), {
+        status: 200,
+        headers: {
+          "content-type": file.contentType,
+          "content-length": String(file.bytes.byteLength),
+        },
+      });
+    }
     const headers: Record<string, string> = {};
     request.headers.forEach((v, k) => {
       headers[k] = v;
@@ -768,24 +840,55 @@ export class FakeGraph {
       method: "GET",
       re: /^\/(\d+)\/(media|stories)$/,
       when: (call) => this.igUsers.has(call.path.split("/")[1] as string),
-      handle: ({ ids }) => {
+      handle: ({ ids, params }) => {
         const [igUserId, edge] = ids as [string, string];
-        const data = this.igPublishedMedia(igUserId)
+        const all = this.igPublishedMedia(igUserId)
           .filter((m) =>
             edge === "stories" ? m.productType === "STORY" : m.productType !== "STORY",
           )
-          .sort((a, b) => b.timestamp - a.timestamp)
-          .filter((m) => !this.deleted.has(m.id))
-          .map((m) => ({
-            id: m.id,
-            caption: m.caption,
-            timestamp: igTime(m.timestamp),
-            media_product_type: m.productType,
-            permalink: m.permalink,
-            comments_count: this.commentsOf(m.id).length,
-            like_count: this.likes.get(m.id) ?? 0,
-          }));
-        return json({ data });
+          .sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? 1 : -1))
+          .filter((m) => !this.deleted.has(m.id));
+        // Cursor paging like Meta's: `limit` (default 25, at most 100) and `after`.
+        const limit = Math.min(100, Math.max(1, Number(params.limit ?? 25) || 25));
+        const start = params.after ? Number(params.after.replace(/^c/, "")) || 0 : 0;
+        const page = all.slice(start, start + limit);
+        const more = start + limit < all.length;
+        const data = page.map((m) => ({
+          id: m.id,
+          caption: m.caption,
+          timestamp: igTime(m.timestamp),
+          media_type: m.mediaType,
+          media_product_type: m.productType,
+          permalink: m.permalink,
+          comments_count: this.commentsOf(m.id).length,
+          like_count: this.likes.get(m.id) ?? 0,
+          ...(m.mediaUrl ? { media_url: m.mediaUrl } : {}),
+          ...(m.thumbnailUrl ? { thumbnail_url: m.thumbnailUrl } : {}),
+          ...(m.children?.length
+            ? {
+                children: {
+                  data: m.children.map((c) => ({
+                    id: c.id,
+                    media_type: c.mediaType,
+                    ...(c.mediaUrl ? { media_url: c.mediaUrl } : {}),
+                    ...(c.thumbnailUrl ? { thumbnail_url: c.thumbnailUrl } : {}),
+                  })),
+                },
+              }
+            : {}),
+        }));
+        const cursors = { before: `c${start}`, after: `c${start + page.length}` };
+        return json({
+          data,
+          paging: {
+            cursors,
+            ...(more
+              ? {
+                  next: `https://graph.facebook.com/${this.version}/${igUserId}/${edge}?after=${cursors.after}`,
+                }
+              : {}),
+          },
+        });
       },
     },
 
@@ -1497,6 +1600,21 @@ export class FakeGraph {
         timestamp: igTime(m.timestamp),
         like_count: this.likes.get(m.id) ?? 0,
         comments_count: this.commentsOf(m.id).length,
+        ...(m.caption !== undefined ? { caption: m.caption } : {}),
+        ...(m.mediaUrl ? { media_url: m.mediaUrl } : {}),
+        ...(m.thumbnailUrl ? { thumbnail_url: m.thumbnailUrl } : {}),
+        ...(m.children?.length
+          ? {
+              children: {
+                data: m.children.map((c) => ({
+                  id: c.id,
+                  media_type: c.mediaType,
+                  ...(c.mediaUrl ? { media_url: c.mediaUrl } : {}),
+                  ...(c.thumbnailUrl ? { thumbnail_url: c.thumbnailUrl } : {}),
+                })),
+              },
+            }
+          : {}),
       });
     const igUser = this.igUsers.get(id);
     if (igUser)

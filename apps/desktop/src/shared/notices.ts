@@ -23,6 +23,7 @@ export const JOB_LABELS: Record<string, string> = {
   "insights.sync": "İstatistik eşitleme",
   "comments.sync": "Yorum eşitleme",
   "comments.suggest": "Yanıt önerisi",
+  "instagram.import_history": "Instagram geçmişini çekme",
 };
 
 export interface JobLike {
@@ -61,6 +62,7 @@ const NOTICE_TYPES = new Set([
   "brand.skill_draft",
   "image.generate",
   "schedule.publish",
+  "instagram.import_history",
 ]);
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
@@ -82,6 +84,7 @@ export function noticeRoute(job: JobLike): string | undefined {
     case "content.generate":
     case "content.render":
     case "content.details":
+    case "instagram.import_history":
       return "posts";
     case "image.generate":
       return "media";
@@ -152,6 +155,19 @@ export function finishedNotice(job: JobLike, title: string): NoticeInput | null 
       id: `job-${job.id}-${job.status}`,
       title: ok ? "Post yayınlandı" : "Yayın başarısız",
       body: ok ? title : `${title}: ${job.error ?? "Ayrıntılar Takvim'de."}`,
+      ...(route ? { route } : {}),
+    };
+  }
+  if (job.type === "instagram.import_history") {
+    const summary = (job.output as { summary?: unknown } | null | undefined)?.summary;
+    return {
+      id: `job-${job.id}-${job.status}`,
+      title: ok ? "Instagram geçmişi çekildi" : "Instagram geçmişi çekilemedi",
+      body: ok
+        ? typeof summary === "string" && summary
+          ? summary
+          : "Geçmiş paylaşımlar Studio'da."
+        : (job.error ?? "Ayrıntılar Ayarlar → Hesaplar'da."),
       ...(route ? { route } : {}),
     };
   }

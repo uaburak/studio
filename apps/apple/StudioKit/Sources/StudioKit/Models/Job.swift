@@ -42,6 +42,8 @@ public struct JobType: RawRepresentable, Codable, Hashable, Sendable, Expressibl
     public static let toolUninstall: JobType = "tool.uninstall"
     /// Faz S: the brand's series profile is recomputed after approvals, schedules and imports.
     public static let brandSeriesProfile: JobType = "brand.series_profile"
+    /// Ayarlar → Hesaplar: an Instagram account's past posts brought into Studio (Faz I1).
+    public static let instagramImportHistory: JobType = "instagram.import_history"
 
     /// Short Turkish label for job lists.
     public var label: String {
@@ -65,6 +67,7 @@ public struct JobType: RawRepresentable, Codable, Hashable, Sendable, Expressibl
         case .toolInstall: "Araç kurulumu"
         case .toolUninstall: "Araç kaldırma"
         case .brandSeriesProfile: "Seri profili"
+        case .instagramImportHistory: "Instagram geçmişini çekme"
         case .demoEcho: "Deneme işi"
         default: rawValue
         }

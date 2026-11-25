@@ -17,6 +17,7 @@ import { ContentVersionOrigin, MAX_ARTBOARD_PX, SLIDE_LIMITS } from "./content.t
 import { ContentCheckPayload } from "./content-check.ts";
 import { CommentsSuggestPayload, CommentsSyncPayload, InsightsSyncPayload } from "./engagement.ts";
 import { ApprovalTarget, MAX_GENERATION_VARIANTS } from "./generation.ts";
+import { InstagramImportPayload } from "./instagram-import.ts";
 import { ReelSpecPatch } from "./reel.ts";
 import { ToolInstallPayload, ToolStatus, ToolUninstallPayload } from "./tools.ts";
 import { CanvasImportPayload } from "./wecra-import.ts";
@@ -63,6 +64,9 @@ export type JobId = z.infer<typeof JobId>;
  * - `brand.series_profile` recomputes the brand's series profile (series-profile.ts: features,
  *   families, rhythm) from its approved / scheduled / published posts. The API queues it (one
  *   waiting job per brand) after approvals, schedules and imports; "Yeniden hesapla" too.
+ * - `instagram.import_history` brings a connected Instagram account's past posts into Studio as
+ *   published posts (instagram-import.ts, `InstagramImportPayload`). Only the API queues it
+ *   (right after the account is connected, or `POST /api/social-accounts/{id}/instagram-import`).
  */
 export const JobType = z
   .enum([
@@ -88,6 +92,7 @@ export const JobType = z
     "tool.install",
     "tool.uninstall",
     "brand.series_profile",
+    "instagram.import_history",
   ])
   .meta({ id: "JobType" });
 export type JobType = z.infer<typeof JobType>;
@@ -121,6 +126,7 @@ export const JOB_TYPE_REQUIREMENTS = {
   "tool.install": { brand: false, content: false },
   "tool.uninstall": { brand: false, content: false },
   "brand.series_profile": { brand: true, content: false },
+  "instagram.import_history": { brand: true, content: false },
 } as const satisfies Record<JobType, { brand: boolean; content: boolean }>;
 
 /**
@@ -150,6 +156,12 @@ export const JOB_TYPE_REQUIREMENTS = {
  *   `canvas.create`; `brand.series_profile` (no design loop: it measures stored posts, with a
  *   vision call only for image-only posts not read before; one waiting job per brand, and the
  *   next generation reads its result, so it must not wait behind a generation batch).
+ * - `instagram.import_history` is heavy (2026-11-25): no model, but it is long — it pages through
+ *   an account's whole history and downloads every picture and video (hundreds of files, minutes
+ *   to an hour) — and nobody waits on it item by item. In a light slot it would hold one of the
+ *   two reserved slots for the whole import, so chat turns, due publishes and checks would queue
+ *   behind it. Behind a generation batch it waits, which is fine: it is resumable and nothing is
+ *   due on it.
  * Unknown types count as heavy, so they can never take a reserved light slot.
  */
 export const JOB_LANES = ["heavy", "light"] as const;
@@ -178,6 +190,7 @@ export const JOB_TYPE_LANES = {
   "tool.install": "light",
   "tool.uninstall": "light",
   "brand.series_profile": "light",
+  "instagram.import_history": "heavy",
 } as const satisfies Record<JobType, JobLane>;
 
 /** The lane of a job type; unknown types are heavy. */
@@ -928,6 +941,7 @@ export const INTERNAL_JOB_TYPES = [
   "chat.turn",
   "tool.install",
   "tool.uninstall",
+  "instagram.import_history",
 ] as const satisfies readonly JobType[];
 
 /**
@@ -980,6 +994,7 @@ export const JOB_PAYLOAD_SCHEMAS: Partial<Record<JobType, z.ZodType>> = {
   "content.details": ContentDetailsPayload,
   "tool.install": ToolInstallPayload,
   "tool.uninstall": ToolUninstallPayload,
+  "instagram.import_history": InstagramImportPayload,
 };
 
 // --- Live updates and worker presence (F1-6) --------------------------------

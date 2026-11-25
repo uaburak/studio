@@ -172,6 +172,7 @@ describe("AgentRuntime announcements", () => {
       "insights.sync",
       "comments.sync",
       "brand.series_profile",
+      "instagram.import_history",
     ]);
     expect(r.versionSuffix()).toBe("+claude.unauthenticated");
 
@@ -186,6 +187,7 @@ describe("AgentRuntime announcements", () => {
       "insights.sync",
       "comments.sync",
       "brand.series_profile",
+      "instagram.import_history",
       "chat.turn",
       "content.generate",
       "brand.analyze",
@@ -209,6 +211,7 @@ describe("AgentRuntime announcements", () => {
       "insights.sync",
       "comments.sync",
       "brand.series_profile",
+      "instagram.import_history",
       "chat.turn",
       "content.generate",
       "brand.analyze",
@@ -229,6 +232,7 @@ describe("AgentRuntime announcements", () => {
       "insights.sync",
       "comments.sync",
       "brand.series_profile",
+      "instagram.import_history",
     ]);
     await r.stop();
   });
@@ -278,6 +282,7 @@ describe("worker with an agent runtime", () => {
         "insights.sync",
         "comments.sync",
         "brand.series_profile",
+        "instagram.import_history",
         "chat.turn",
         "content.generate",
         "brand.analyze",
@@ -317,6 +322,7 @@ describe("worker with an agent runtime", () => {
         "insights.sync",
         "comments.sync",
         "brand.series_profile",
+        "instagram.import_history",
       ],
       workerVersion: "0.1.0+claude.unauthenticated",
     });

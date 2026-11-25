@@ -18,8 +18,11 @@ import { newId } from "./ids.ts";
  * falls and what it expects) is computed on every read so it always follows the settings.
  */
 
-/** Job types whose success changes a brand's series (imports bring posts). */
-export const SERIES_TRIGGER_JOB_TYPES: readonly string[] = ["canvas.import"];
+/** Job types whose success changes a brand's series (imports bring posts: canvas, Instagram history). */
+export const SERIES_TRIGGER_JOB_TYPES: readonly string[] = [
+  "canvas.import",
+  "instagram.import_history",
+];
 
 function parseProfile(value: unknown): SeriesProfileData | null {
   const r = SeriesProfileData.safeParse(value);
