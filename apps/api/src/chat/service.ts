@@ -668,6 +668,8 @@ type RunOutcome =
       usage?: RunUsage | undefined;
       /** Claude Code session of the run (stored on the conversation with the message count). */
       session?: { id: string } | undefined;
+      /** A closing note appended to the assistant message (e.g. a turn cut short). */
+      note?: MessagePart | undefined;
     }
   | { status: "failed"; error: string; model?: string | undefined; usage?: RunUsage | undefined }
   | { status: "cancelled" };
@@ -725,6 +727,10 @@ async function finishRun(change: Change, run: AgentRunRow, outcome: RunOutcome):
     const last = parts.at(-1);
     if (errorPart && !(last?.type === "error" && last.message === errorText)) {
       parts.push(errorPart);
+      deltaSeqs.push(0);
+    }
+    if (outcome.status === "completed" && outcome.note) {
+      parts.push(outcome.note);
       deltaSeqs.push(0);
     }
     const updated: MessageRow = {
@@ -1387,6 +1393,17 @@ async function cancelRun(change: Change, runId: string): Promise<AgentRun> {
   return toAgentRun(await requireRun(change.db, runId));
 }
 
+const TURN_LOST_NOTE =
+  'Tur yarıda kaldı: yapay zekâyı çalıştıran süreç tur sürerken kapandı. Şimdiye kadar yazılanlar ve yapılan işler duruyor; aynı işler yeniden başlatılmadı. Kaldığı yerden sürdürmek için "devam et" yazın.';
+
+/** Something the owner can see came out of the turn (text, a tool step, a plan, a card…). */
+export function hasTurnOutput(parts: readonly MessagePart[]): boolean {
+  return parts.some((p) => {
+    if (p.type === "text") return p.text.trim().length > 0;
+    return p.type !== "progress" && p.type !== "error";
+  });
+}
+
 async function startRun(change: Change, runId: string, attempt: number): Promise<TurnContext> {
   const { db, now } = change;
   const run = await requireRun(db, runId);
@@ -1410,9 +1427,28 @@ async function startRun(change: Change, runId: string, attempt: number): Promise
         .set({ status: "running", attempt, startedAt: next.startedAt, updatedAt: now })
         .where(eq(agentRuns.id, runId)),
     );
-    // A new attempt starts the assistant message over.
+    // A new attempt starts the assistant message over…
     if (run.attempt > 0 && attempt > run.attempt) {
       const msg = await assistantMessageOf(db, runId);
+      if (msg && hasTurnOutput(msg.parts as MessagePart[])) {
+        // …unless the lost attempt (its worker died mid-turn) already said or did something:
+        // running it again would repeat the text, the plan, the consent cards and the side
+        // effects. Like an interrupted turn in the worker (U1), it ends here with a note and
+        // keeps what was written; "devam et" continues. The 409 tells the worker not to run it.
+        await finishRun(change, run, {
+          status: "completed",
+          note: {
+            type: "error",
+            message: TURN_LOST_NOTE,
+            code: "turn_interrupted",
+            retryable: false,
+          },
+        });
+        await change.commit();
+        throw invalidTransition(
+          `run ${runId}: attempt ${run.attempt} was lost after writing output; the turn was ended instead of run again`,
+        );
+      }
       if (msg) {
         const reset: MessageRow = {
           ...msg,

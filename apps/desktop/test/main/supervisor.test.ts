@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ProcessLauncher, ProcessSpec, RunningProcess } from "../../src/main/host/process.ts";
 import { waitOneShot } from "../../src/main/host/process.ts";
-import { backoffDelay, DEFAULT_POLICY, ServiceSupervisor } from "../../src/main/host/supervisor.ts";
+import {
+  backoffDelay,
+  DEFAULT_POLICY,
+  failedRetryDelay,
+  ServiceSupervisor,
+} from "../../src/main/host/supervisor.ts";
 import type { ServicePhase } from "../../src/shared/ipc.ts";
 
 const spec: ProcessSpec = {
@@ -67,11 +72,112 @@ describe("ServiceSupervisor", () => {
       sleep: async (ms) => {
         sleeps.push(ms);
       },
-      policy: { maxQuickFailures: 3 },
+      // The retries out of "failed" have their own tests below.
+      policy: { maxQuickFailures: 3, failedRetryBaseMs: 0 },
     });
     supervisor.onChange = (p) => phases.push(p);
     return { launcher, phases, supervisor };
   }
+
+  /** Pauses of a minute or more wait for `wake()`; shorter ones (backoff) pass at once. */
+  function makeRetrying(now: { t: number }) {
+    const launcher = new FakeLauncher();
+    const phases: ServicePhase[] = [];
+    const pauses: number[] = [];
+    let wakeUp: (() => void) | undefined;
+    const supervisor = new ServiceSupervisor("API", () => spec, launcher, {
+      now: () => now.t,
+      sleep: (ms, signal) => {
+        pauses.push(ms);
+        if (ms < 60_000) return Promise.resolve();
+        return new Promise((resolve) => {
+          wakeUp = resolve;
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+      },
+      policy: { maxQuickFailures: 1 },
+    });
+    supervisor.onChange = (p) => phases.push(p);
+    const crashAll = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        await tick();
+        launcher.launched.at(-1)?.end(1);
+        await tick();
+      }
+    };
+    return { launcher, phases, pauses, supervisor, crashAll, wake: () => wakeUp?.() };
+  }
+
+  it("tries again out of failed after growing pauses (2, 4, 8 … at most 30 min)", async () => {
+    expect([1, 2, 3, 4, 5, 6, 9].map((n) => failedRetryDelay(DEFAULT_POLICY, n))).toEqual([
+      120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000, 1_800_000,
+    ]);
+    expect(failedRetryDelay({ ...DEFAULT_POLICY, failedRetryBaseMs: 0 }, 1)).toBeNull();
+
+    const now = { t: 0 };
+    const s = makeRetrying(now);
+    s.supervisor.start();
+    await s.crashAll(2); // backoff once, then failed
+    expect(s.supervisor.phase.kind).toBe("failed");
+    expect(s.pauses).toEqual([1_000, 120_000]);
+    expect(s.launcher.launched).toHaveLength(2);
+    expect(s.supervisor.isActive).toBe(true);
+
+    s.wake();
+    await tick();
+    expect(s.launcher.launched).toHaveLength(3);
+    expect(s.supervisor.phase).toEqual({ kind: "running", pid: 102 });
+    await s.crashAll(2); // fails again: the next pause is longer
+    expect(s.pauses.slice(2)).toEqual([1_000, 240_000]);
+
+    // A stable run afterwards starts the pauses over.
+    s.wake();
+    await tick();
+    now.t = 10 * 60_000;
+    await s.crashAll(1);
+    await s.crashAll(1);
+    expect(s.pauses.slice(4)).toEqual([1_000, 120_000]);
+
+    // stop() ends the pause at once and nothing more is launched.
+    const launched = s.launcher.launched.length;
+    await s.supervisor.stop();
+    expect(s.supervisor.phase).toEqual({ kind: "stopped" });
+    expect(s.supervisor.isActive).toBe(false);
+    expect(s.launcher.launched).toHaveLength(launched);
+  });
+
+  it("a launch error is retried after the pause too", async () => {
+    const s = makeRetrying({ t: 0 });
+    s.launcher.fail = true;
+    s.supervisor.start();
+    await tick();
+    expect(s.supervisor.phase).toEqual({ kind: "failed", message: "kaboom" });
+    s.launcher.fail = false;
+    s.wake();
+    await tick();
+    expect(s.supervisor.phase).toEqual({ kind: "running", pid: 100 });
+    await s.supervisor.stop();
+  });
+
+  it("restart ends the child and launches a new one without counting a crash", async () => {
+    const now = { t: 0 };
+    const sleeps: number[] = [];
+    const { launcher, supervisor } = make(now, sleeps);
+    supervisor.start();
+    await tick();
+    for (let i = 0; i < 5; i++) {
+      await supervisor.restart();
+      await tick();
+    }
+    // Five restarts with maxQuickFailures 3: never "failed", always the base delay.
+    expect(launcher.launched).toHaveLength(6);
+    expect(launcher.launched.slice(0, 5).every((p) => p.terminated)).toBe(true);
+    expect(sleeps).toEqual([1_000, 1_000, 1_000, 1_000, 1_000]);
+    expect(supervisor.phase).toEqual({ kind: "running", pid: 105 });
+    await supervisor.stop();
+    await supervisor.restart(); // no child: nothing happens
+    expect(launcher.launched).toHaveLength(6);
+  });
 
   it("relaunches a crashed child with growing delays and gives up after too many quick crashes", async () => {
     const now = { t: 0 };

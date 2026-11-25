@@ -1,6 +1,9 @@
-import { mkdtempSync } from "node:fs";
+import type { spawn as nodeSpawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { buildClaudeArgs, buildClaudeEnv } from "../src/claude/args.ts";
 import { ClaudeError, ClaudeUsageLimitError } from "../src/claude/errors.ts";
@@ -380,6 +383,71 @@ describe("runClaude with a fake CLI", { timeout: 30_000 }, () => {
     await expect(pending).rejects.toThrow("job cancelled");
     expect(deltas.length).toBeGreaterThan(0);
   });
+});
+
+describe("stream log after a stopped call", () => {
+  /** A child that ignores signals and keeps printing until told to close. */
+  function stubbornChild() {
+    const child = new EventEmitter() as EventEmitter & {
+      stdout: PassThrough;
+      stderr: PassThrough;
+      stdin: PassThrough;
+      exitCode: number | null;
+      signalCode: NodeJS.Signals | null;
+      pid: number;
+      signals: string[];
+      kill(signal: string): boolean;
+    };
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.exitCode = null;
+    child.signalCode = null;
+    child.pid = 999_999;
+    child.signals = [];
+    child.kill = (signal: string) => {
+      child.signals.push(signal);
+      return true;
+    };
+    return child;
+  }
+
+  it.each([
+    ["aborted", false],
+    ["timed out", true],
+  ])(
+    "never writes to the closed log when the child keeps printing (%s)",
+    async (_name, timeout) => {
+      const logDir = mkdtempSync(path.join(tmpdir(), "claude-log-"));
+      const child = stubbornChild();
+      const controller = new AbortController();
+      const pending = runClaude(
+        {
+          label: "late-lines",
+          system: "s",
+          content: [],
+          signal: controller.signal,
+          ...(timeout ? { timeoutMs: 80 } : {}),
+          agent: { cwd: path.join(logDir, "cwd"), mcpConfigFile: path.join(logDir, "mcp.json") },
+        },
+        { logDir, spawn: (() => child) as unknown as typeof nodeSpawn },
+      );
+      await new Promise((r) => setTimeout(r, 30));
+      child.stdout.write(`${JSON.stringify({ type: "system", subtype: "init" })}\n`);
+      await new Promise((r) => setTimeout(r, 10));
+      if (!timeout) controller.abort(new Error("job cancelled"));
+      await expect(pending).rejects.toBeDefined();
+      // The log is being closed now; the child (still alive) prints more right away.
+      child.stdout.write(`${JSON.stringify({ type: "assistant", message: { content: [] } })}\n`);
+      child.stdout.write('{"type":"result"');
+      await new Promise((r) => setTimeout(r, 10));
+      child.emit("close", null, "SIGKILL");
+      await new Promise((r) => setTimeout(r, 50));
+      expect(child.signals[0]).toBe("SIGINT");
+      const [file] = readdirSync(logDir).filter((f) => f.endsWith(".stream.jsonl"));
+      expect(readFileSync(path.join(logDir, file ?? ""), "utf8")).toContain('"init"');
+    },
+  );
 });
 
 describe("failure classification", () => {
