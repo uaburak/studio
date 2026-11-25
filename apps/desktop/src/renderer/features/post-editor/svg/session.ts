@@ -1,212 +1,131 @@
-// The SVG engine's EngineSession (Dalga B): opens an SVG version in SvgDocument, saves changed
-// slides through `api.contents.versions.editHtml`, and follows the worker's `content.render` job.
-import type { ApiClient, ContentType, ContentVersion } from "@studio/contract";
+// The SVG engine's EngineSession: an SVG version opens as SvgDocument; drafts, incoming versions
+// and read only work as for every engine (adapter/document-session.ts). A save sends the changed
+// slides to the API's html-edit (sanitised there again, a `manual_edit` version, its render and
+// checks queued as a `content.render` job that this session follows).
+import type { ApiClient, ContentVersion, Job } from "@studio/contract";
 import { isTerminalJobStatus } from "@studio/contract";
-import type { EngineSession, EngineSessionState } from "../adapter/types.ts";
-import { SvgDocument } from "./model.ts";
+import {
+  DocumentSession,
+  type DocumentSessionDeps,
+  type DocumentSessionState,
+  describeError,
+} from "../adapter/document-session.ts";
+import { decodeSvgDraft, encodeSvgDraft } from "../adapter/drafts.ts";
+import { SvgDocument, type SvgDocumentOptions } from "./model.ts";
 
-export interface SvgSessionState extends EngineSessionState {
-  document: SvgDocument | null;
-  rendering: boolean;
-}
+export type SvgSessionState = DocumentSessionState<SvgDocument>;
 
-export interface SvgSessionDeps {
+export interface SvgSessionDeps extends DocumentSessionDeps {
   api: {
     contents: { versions: Pick<ApiClient["contents"]["versions"], "editHtml"> };
     jobs: Pick<ApiClient["jobs"], "get">;
   };
-  content: () => { id: string; brandId: string; type: ContentType; title: string };
-  refresh: () => Promise<void>;
-  report?: (message: string) => void;
+  documentOptions?: () => SvgDocumentOptions;
+  /** How often / how long a save's render job is followed (ms). */
+  pollMs?: number;
+  renderWaitMs?: number;
 }
 
-const describe = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export class SvgPostSession implements EngineSession {
-  private state: SvgSessionState = {
-    phase: "loading",
-    error: null,
-    version: null,
-    dirty: false,
-    saving: false,
-    saveError: null,
-    lastSavedAt: null,
-    draftSavedAt: null,
-    warnings: [],
-    readOnly: false,
-    blocker: null,
-    draft: null,
-    incoming: null,
-    fallback: null,
-    document: null,
-    rendering: false,
-  };
-  private listeners = new Set<() => void>();
-  private loadedVersionId: string | null = null;
-  private opened: ContentVersion | null = null;
-  private pendingIncoming: ContentVersion | null = null;
-  private offDoc: (() => void) | null = null;
-  private inflight: Promise<boolean> | null = null;
-  private disposed = false;
+export class SvgPostSession extends DocumentSession<SvgDocument> {
+  protected readonly engine = "svg" as const;
 
-  constructor(private readonly deps: SvgSessionDeps) {}
-
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  };
-
-  getState = (): SvgSessionState => this.state;
-
-  private set(patch: Partial<SvgSessionState>): void {
-    this.state = { ...this.state, ...patch };
-    for (const l of this.listeners) l();
+  constructor(private readonly svgDeps: SvgSessionDeps) {
+    super(svgDeps);
   }
 
-  activate(): void {
-    this.disposed = false;
+  protected createDocument(version: ContentVersion): SvgDocument {
+    return new SvgDocument(
+      version.slides.map((s) => ({ width: s.width, height: s.height, html: s.html })),
+      this.svgDeps.documentOptions?.() ?? {},
+    );
   }
 
-  dispose(): void {
-    this.disposed = true;
-    this.offDoc?.();
-    this.offDoc = null;
+  protected encodeDraft(doc: SvgDocument): Uint8Array {
+    return encodeSvgDraft(doc.currentSlides());
   }
 
-  setReadOnly(locked: boolean): void {
-    if (this.state.readOnly !== locked) this.set({ readOnly: locked });
+  protected applyDraft(doc: SvgDocument, bytes: Uint8Array): boolean {
+    const slides = decodeSvgDraft(bytes);
+    if (!slides || slides.length !== doc.slideCount) return false;
+    doc.applySlides(slides);
+    return true;
   }
 
-  async open(version: ContentVersion): Promise<void> {
-    if (this.loadedVersionId === version.id) return;
-    if (this.state.dirty && this.opened && version.version > this.opened.version) {
-      this.pendingIncoming = version;
-      this.set({ incoming: { version: version.version } });
-      return;
-    }
-    this.mountVersion(version);
-  }
-
-  async reopen(version: ContentVersion): Promise<void> {
-    this.loadedVersionId = null;
-    this.mountVersion(version);
-  }
-
-  private mountVersion(version: ContentVersion): void {
-    this.offDoc?.();
-    try {
-      const doc = new SvgDocument(
-        version.slides.map((s) => ({ width: s.width, height: s.height, html: s.html })),
-      );
-      this.loadedVersionId = version.id;
-      this.opened = version;
-      this.pendingIncoming = null;
-      this.offDoc = doc.subscribe(() => {
-        const dirty = doc.dirty();
-        if (dirty !== this.state.dirty) this.set({ dirty, saveError: null });
-      });
-      this.set({
-        phase: "ready",
-        error: null,
-        version: version.version,
-        dirty: false,
-        incoming: null,
-        document: doc,
-      });
-    } catch (e) {
-      this.set({ phase: "error", error: describe(e), document: null });
-    }
-  }
-
-  async save(note?: string): Promise<boolean> {
-    if (this.inflight) return this.inflight;
-    const p = this.doSave(note).finally(() => {
-      this.inflight = null;
-    });
-    this.inflight = p;
-    return p;
-  }
-
-  private async doSave(note?: string): Promise<boolean> {
-    const doc = this.state.document;
-    const base = this.opened;
-    if (!doc || !base || this.state.readOnly) return false;
-    const slides = doc.changedSlides();
-    if (!slides.length) {
-      this.set({ dirty: false });
-      return true;
-    }
+  protected async persist(doc: SvgDocument, note: string | undefined): Promise<boolean> {
+    const base = this.state.version as number;
+    const changed = doc.changedSlides();
+    const sent: (string | null)[] = Array.from({ length: doc.slideCount }, () => null);
+    for (const c of changed) sent[c.index] = c.html;
+    const ticket = this.opening;
     this.set({ saving: true, saveError: null });
     try {
-      const res = await this.deps.api.contents.versions.editHtml(
+      const result = await this.svgDeps.api.contents.versions.editHtml(
         this.deps.content().id,
-        base.version,
-        { slides, ...(note ? { note } : {}) },
+        base,
+        { slides: changed, ...(note ? { note } : {}) },
       );
-      doc.setBaseline();
-      this.loadedVersionId = res.version.id;
-      this.opened = res.version;
-      this.set({
-        saving: false,
-        dirty: false,
-        version: res.version.version,
-        lastSavedAt: Date.now(),
-        rendering: Boolean(res.jobId),
-      });
-      if (res.jobId) void this.followRender(res.jobId);
-      else await this.deps.refresh();
+      const version = result.version;
+      if (ticket === this.opening) {
+        if (!result.unchanged) {
+          this.created.add(version.id);
+          this.loadedVersionId = version.id;
+          this.opened = version;
+        }
+        doc.rebase(
+          sent.map((html, i) => (html === null ? null : (version.slides[i]?.html ?? null))),
+          sent,
+        );
+        const dirty = doc.dirty();
+        this.acceptedCurrent = null;
+        this.set({
+          saving: false,
+          dirty,
+          version: version.version,
+          lastSavedAt: result.unchanged ? this.state.lastSavedAt : Date.now(),
+          ...(result.sanitized.length
+            ? {
+                warnings: [
+                  "Kaydedilirken güvenlik kuralları gereği bazı öğeler kaldırıldı; tuval kaydedilen hâli gösteriyor.",
+                ],
+              }
+            : {}),
+        });
+        if (dirty) await this.writeDraft(true);
+        else await this.drafting.then(() => this.removeDraft());
+      } else {
+        this.set({ saving: false });
+      }
+      if (result.jobId) void this.followRender(result.jobId);
+      await this.deps.refresh();
       return true;
     } catch (e) {
-      this.set({ saving: false, saveError: describe(e) });
+      this.set({ saving: false, saveError: `Kaydedilemedi: ${describeError(e)}` });
       return false;
     }
   }
 
+  /** The save's render job: the post re-reads its version when the renders are in. */
   private async followRender(jobId: string): Promise<void> {
-    const deadline = Date.now() + 90_000;
-    while (!this.disposed && Date.now() < deadline) {
-      try {
-        const job = await this.deps.api.jobs.get(jobId);
-        if (isTerminalJobStatus(job.status)) {
-          this.set({ rendering: false });
-          await this.deps.refresh();
-          return;
-        }
-      } catch {
-        break;
+    const deadline = Date.now() + (this.svgDeps.renderWaitMs ?? 300_000);
+    const poll = this.svgDeps.pollMs ?? 1000;
+    this.set({ rendering: true });
+    let job: Job | null = null;
+    try {
+      while (Date.now() < deadline) {
+        job = await this.svgDeps.api.jobs.get(jobId);
+        if (isTerminalJobStatus(job.status)) break;
+        await sleep(poll);
       }
-      await sleep(1_200);
+    } catch {
+      job = null;
     }
-    if (!this.disposed) this.set({ rendering: false });
-  }
-
-  async flush(): Promise<boolean> {
-    if (!this.state.dirty) return true;
-    return this.save();
-  }
-
-  async close(): Promise<void> {
-    if (this.state.dirty && !this.state.readOnly) {
-      const ok = await this.save();
-      if (!ok) this.deps.report?.("SVG değişiklikleri kaydedilemedi.");
-    }
-  }
-
-  async writeDraft(): Promise<void> {}
-  saveDraftSync(): void {}
-  async discardDraft(): Promise<void> {}
-  async openDraft(): Promise<void> {}
-  async deleteDraft(): Promise<void> {}
-  dismissDraftNotice(): void {}
-
-  async resolveIncoming(choice: "mine" | "theirs"): Promise<boolean> {
-    const next = this.pendingIncoming;
-    if (!next) return true;
-    if (choice === "theirs") {
-      this.mountVersion(next);
-      return true;
-    }
-    return this.save();
+    this.set({ rendering: false });
+    if (job?.status === "succeeded") await this.deps.refresh().catch(() => {});
+    else if (job && (job.status === "failed" || job.status === "cancelled"))
+      this.deps.report?.(
+        `Kareler render edilemedi: ${job.error ?? "iş durdu"}. Sürüm kaydedildi; Kontroller'den yeniden dene.`,
+      );
   }
 }

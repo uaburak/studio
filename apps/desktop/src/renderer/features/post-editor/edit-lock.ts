@@ -3,8 +3,8 @@
 // canvas opens locked and "Düzenle" says so first (listing the accounts) — then it unlocks.
 // Publishing and published posts never unlock (a published one can be duplicated); an older
 // version is looked at, not edited ("Bu sürüme dön" makes it current, explicitly: E19); while an
-// AI run or a job may make a new version the canvas waits. A version the SVG or the code engine
-// made is edited only from the chat (docs/URETIM-RESIM.md, decision 3): the canvas only shows it.
+// AI run or a job may make a new version the canvas waits (a code post's save runs its program
+// again in such a job).
 import { type ContentStatus, isTerminalJobStatus, type Job } from "@studio/contract";
 import {
   activeVersion,
@@ -18,16 +18,15 @@ export type EditLock =
   | { kind: "publishing"; message: string }
   | { kind: "published"; message: string }
   | { kind: "old-version"; shown: number; current: number | null; message: string }
-  | { kind: "busy"; message: string }
-  | { kind: "svg"; message: string }
-  | { kind: "code"; message: string };
+  | { kind: "busy"; message: string };
 
 const isVersionJob = (j: Job): boolean =>
   j.type === "content.generate" ||
   j.type === "canvas.apply" ||
   j.type === "canvas.create" ||
   (j.type === "content.render" &&
-    Array.isArray((j.payload as { patches?: unknown } | null)?.patches));
+    (Array.isArray((j.payload as { patches?: unknown } | null)?.patches) ||
+      (j.payload as { codeParams?: unknown } | null)?.codeParams !== undefined));
 
 /** The active job of this post that may create a new version, or null. */
 export function activeVersionJob(jobs: readonly Job[], contentId: string): Job | null {

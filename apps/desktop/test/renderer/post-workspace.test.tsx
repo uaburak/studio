@@ -279,11 +279,26 @@ describe("mode dock", () => {
 
 // --- the open post ---------------------------------------------------------------------------
 
+/** A slide the Wecra canvas rendered (a canvas version's). */
+function wecraSlide(): Slide {
+  const facts = {
+    v: CANVAS_FACTS_VERSION,
+    editor: "wecra",
+    frame: { id: "1:2", name: "Kare 1", width: 1080, height: 1350, background: null, fills: [] },
+    nodes: [],
+    fonts: [],
+  } as unknown as CanvasFacts;
+  const html = canvasSlideHtml({ facts, src: "/media/r1.png", sha256: "b".repeat(64) });
+  return { html, width: 1080, height: 1350, renderedAssetId: "r1", layers: null } as Slide;
+}
+
 async function setup(
   options: {
     type?: Content["type"];
     status?: Content["status"];
     slides?: Slide[];
+    /** The fixture's HTML version, converted to Wecra ("Wecra'da düzenle", remembered: E12). */
+    converted?: boolean;
     /** The brand's current profile (default: none, 404). */
     profile?: () => Promise<unknown>;
     /** The checks the API answers for the post (runs of v1, check jobs, the brand's settings). */
@@ -294,7 +309,14 @@ async function setup(
   } = {},
 ) {
   const fake = new FakeContentApi();
-  const v1 = await hashedVersion("p1", 1, options.slides);
+  // A version made on the Wecra canvas (its slides are canvas renders): it opens on Wecra. (An
+  // HTML engine version opens in the HTML editor since A4.)
+  const v1 = await hashedVersion(
+    "p1",
+    1,
+    options.slides ?? (options.converted ? undefined : [wecraSlide()]),
+  );
+  if (options.converted) useWorkspaceStore.getState().markConverted(v1.id);
   const c = contentFor(v1, {
     targetPlatforms: ["instagram"],
     type: options.type ?? "post",
@@ -508,7 +530,7 @@ describe("the post's panel", () => {
 describe("the post's Sohbet", () => {
   it("creates the post's conversation, sends with the post's reference, follows the reply", async () => {
     const refresh = vi.spyOn(PostEditor.prototype, "refresh");
-    const { chat, fake } = await setup();
+    const { chat, fake } = await setup({ converted: true });
     await openPost();
     await screen.findByTestId("wecra-canvas");
     await userEvent.click(screen.getByRole("radio", { name: /Sohbet/ }));
@@ -607,7 +629,7 @@ describe("Kontroller on the canvas (E6)", () => {
   });
 
   it("sits next to Tasarım and Açıklama with the failures, finds the layer, sends to the fix", async () => {
-    await setup({ checks: { runs: () => [failing()] } });
+    await setup({ checks: { runs: () => [failing()] }, converted: true });
     await openPost();
     await screen.findByTestId("wecra-canvas");
     const header = slot("panel-header");
@@ -839,22 +861,15 @@ describe("the canvas read only (E3)", () => {
     // An AI run that may make a version: the canvas waits.
     expect(editLock(base, { chatWorking: true })).toMatchObject({ kind: "busy" });
     expect(editLock(base, { jobRunning: true })).toMatchObject({ kind: "busy" });
-    // A version the SVG engine made is edited only from the chat (Faz 3).
+    // Versions the SVG and the code engine made are edited in their own editors (Faz 4, K3).
     const svgHtml =
       '<!doctype html>\n<html lang="tr" data-studio-engine="svg"><head></head><body><svg width="1080" height="1350"></svg></body></html>';
     const svgVersion = { ...v2, slides: v2.slides.map((s) => ({ ...s, html: svgHtml })) };
-    expect(editLock({ ...base, current: svgVersion, displayed: svgVersion })).toMatchObject({
-      kind: "svg",
-      message: expect.stringContaining("sohbetten"),
-    });
-    // So is a version the code engine made (Faz 4).
+    expect(editLock({ ...base, current: svgVersion, displayed: svgVersion })).toBeNull();
     const codeHtml =
       '<!doctype html>\n<html lang="tr" data-studio-engine="code"><head></head><body><img src="/media/a.jpg"></body></html>';
     const codeVersion = { ...v2, slides: v2.slides.map((s) => ({ ...s, html: codeHtml })) };
-    expect(editLock({ ...base, current: codeVersion, displayed: codeVersion })).toMatchObject({
-      kind: "code",
-      message: "Kod motoruyla üretildi; tuvalde düzenlenmez. Değişikliği sohbetten iste.",
-    });
+    expect(editLock({ ...base, current: codeVersion, displayed: codeVersion })).toBeNull();
     expect(editLock({ ...base, activity: { kind: "revising", message: "" } })).toMatchObject({
       kind: "busy",
     });

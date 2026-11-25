@@ -8,12 +8,22 @@
 // state, Onayla, Zamanla).
 //
 // Each engine plugs into this shell through `EngineAdapter` (adapter/types.ts): Wecra
-// (wecra/adapter.tsx) and HTML (html/adapter.tsx). HTML versions open directly in the HTML
-// adapter without converting to Wecra; "Wecra'da düzenle (dönüştür)" switches to Wecra on demand.
+// (wecra/adapter.tsx), HTML (html/adapter.tsx), SVG (svg/adapter.tsx) and code (code/adapter.tsx).
+// Every version opens in its own engine; "Wecra'da düzenle (dönüştür)" moves an HTML version to
+// Wecra on demand (remembered on this Mac). The shell stays mounted across engines (its chat, the
+// version list): only the adapter changes, and the edits of the engine left stay as the draft.
 // Edit locks (edit-lock.ts), drafts, incoming version notices (E4) and approvals work identically
 // across every engine.
 import type { Content } from "@studio/contract";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Button,
   cn,
@@ -150,137 +160,45 @@ const isNavKey = (e: KeyboardEvent) =>
 const isWecraGoKey = (e: KeyboardEvent) =>
   e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && (e.code === "KeyK" || e.code === "KeyP");
 
+/**
+ * The engine the workspace shows (E13): the shown version's — unless the canvas has unsaved edits
+ * in another engine and the version is a newer one (a chat revision made in another engine): then
+ * the edits' engine stays and asks first (Benimkini kaydet / Yeni sürümü aç), as within one engine.
+ * `released`: the version the user chose to open over the edits.
+ */
+export function chooseEngine(o: {
+  last: EditorEngine;
+  target: EditorEngine;
+  dirty: boolean;
+  sessionVersion: number | null;
+  version: { id: string; version: number } | null;
+  released: string | null;
+}): EditorEngine {
+  if (o.last === o.target || !o.dirty || !o.version) return o.target;
+  if (o.released === o.version.id) return o.target;
+  const newer = o.sessionVersion !== null && o.version.version > o.sessionVersion;
+  return newer ? o.last : o.target;
+}
+
 export function PostWorkspace(props: WorkspaceProps) {
+  // A post of its own: its engines' sessions are made fresh for it.
+  return <PostWorkspaceBody key={props.snapshot.content.id} {...props} />;
+}
+
+/**
+ * One post: every engine's adapter is up (its session only opens a version when it is the one
+ * shown), so moving between versions of different engines keeps the shell — its chat, the
+ * version list, the unlock — and only swaps what the engine puts in its places (E13).
+ */
+function PostWorkspaceBody(props: WorkspaceProps) {
   const content: Content = props.snapshot.content;
   const kitState = useRenderKitState(content.brandId);
   const version = activeVersion(props.snapshot);
   const converted = useWorkspaceStore((s) => s.converted);
-  const engine: EditorEngine = version
+  const target: EditorEngine = version
     ? editorEngineOf(version, { converted: Boolean(converted[version.id]) })
     : "wecra";
-  const adapterKind = adapterFor(engine);
 
-  if (adapterKind === "html") {
-    return (
-      <HtmlWorkspaceHost
-        key={`${content.id}:html`}
-        props={props}
-        kitState={kitState}
-        onConvertToWecra={() => {
-          if (version) useWorkspaceStore.getState().markConverted(version.id);
-        }}
-      />
-    );
-  }
-  if (adapterKind === "svg") {
-    return <SvgWorkspaceHost key={`${content.id}:svg`} props={props} kitState={kitState} />;
-  }
-  if (adapterKind === "code") {
-    return <CodeWorkspaceHost key={`${content.id}:code`} props={props} kitState={kitState} />;
-  }
-  return (
-    <WecraWorkspaceHost
-      key={`${content.id}:wecra`}
-      props={props}
-      engine={engine}
-      kitState={kitState}
-    />
-  );
-}
-
-function SvgWorkspaceHost({
-  props,
-  kitState,
-}: {
-  props: WorkspaceProps;
-  kitState: RenderKitState;
-}) {
-  const content = props.snapshot.content;
-  const version = activeVersion(props.snapshot);
-  const onEditIntent = useCallback(() => {
-    const s = useWorkspaceStore.getState();
-    if (modeOf(s, content.id) !== "edit") {
-      s.setMode(content.id, "edit");
-      useAppStore.getState().showPostPanel();
-    }
-  }, [content.id]);
-  const adapter = useSvgAdapter({
-    content,
-    version,
-    editor: props.editor,
-    kit: kitState.kit,
-    onEditIntent,
-  });
-  return <PostWorkspaceShell props={props} kitState={kitState} adapter={adapter} />;
-}
-
-function CodeWorkspaceHost({
-  props,
-  kitState,
-}: {
-  props: WorkspaceProps;
-  kitState: RenderKitState;
-}) {
-  const content = props.snapshot.content;
-  const version = activeVersion(props.snapshot);
-  const onEditIntent = useCallback(() => {
-    const s = useWorkspaceStore.getState();
-    if (modeOf(s, content.id) !== "edit") {
-      s.setMode(content.id, "edit");
-      useAppStore.getState().showPostPanel();
-    }
-  }, [content.id]);
-  const adapter = useCodeAdapter({
-    content,
-    version,
-    editor: props.editor,
-    kit: kitState.kit,
-    onEditIntent,
-  });
-  return <PostWorkspaceShell props={props} kitState={kitState} adapter={adapter} />;
-}
-
-function HtmlWorkspaceHost({
-  props,
-  kitState,
-  onConvertToWecra,
-}: {
-  props: WorkspaceProps;
-  kitState: RenderKitState;
-  onConvertToWecra(): void;
-}) {
-  const content = props.snapshot.content;
-  const version = activeVersion(props.snapshot);
-  const onEditIntent = useCallback(() => {
-    const s = useWorkspaceStore.getState();
-    if (modeOf(s, content.id) !== "edit") {
-      s.setMode(content.id, "edit");
-      useAppStore.getState().showPostPanel();
-    }
-  }, [content.id]);
-  const adapter = useHtmlAdapter({
-    content,
-    version,
-    editor: props.editor,
-    kit: kitState.kit,
-    ...(props.draftMs !== undefined ? { draftMs: props.draftMs } : {}),
-    onEditIntent,
-    onConvertToWecra,
-  });
-  return <PostWorkspaceShell props={props} kitState={kitState} adapter={adapter} />;
-}
-
-function WecraWorkspaceHost({
-  props,
-  engine,
-  kitState,
-}: {
-  props: WorkspaceProps;
-  engine: EditorEngine;
-  kitState: RenderKitState;
-}) {
-  const content = props.snapshot.content;
-  const version = activeVersion(props.snapshot);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const notify = useCallback((message: string, tone: Toast["tone"] = "notice") => {
     const id = Date.now() + Math.random();
@@ -294,25 +212,64 @@ function WecraWorkspaceHost({
       useAppStore.getState().showPostPanel();
     }
   }, [content.id]);
-  const adapter = useWecraAdapter({
-    engine,
+
+  const common = {
     content,
     version,
-    snapshot: props.snapshot,
     editor: props.editor,
     kit: kitState.kit,
-    kitReady: kitState.status === "ready",
-    ...(props.draftMs !== undefined ? { draftMs: props.draftMs } : {}),
-    notify,
     onEditIntent,
+    ...(props.draftMs !== undefined ? { draftMs: props.draftMs } : {}),
+  };
+  const adapters: Record<EditorEngine, EngineAdapter> = {
+    wecra: useWecraAdapter({
+      ...common,
+      engine: "wecra",
+      snapshot: props.snapshot,
+      kitReady: kitState.status === "ready",
+      notify,
+    }),
+    html: useHtmlAdapter({
+      ...common,
+      onConvertToWecra: (versionId) => useWorkspaceStore.getState().markConverted(versionId),
+    }),
+    svg: useSvgAdapter(common),
+    code: useCodeAdapter(common),
+  };
+
+  const last = useRef<EditorEngine>(target);
+  const [released, setReleased] = useState<string | null>(null);
+  const held = adapters[last.current];
+  const engine = chooseEngine({
+    last: last.current,
+    target,
+    dirty: held.state.dirty,
+    sessionVersion: held.state.version,
+    version: version ? { id: version.id, version: version.version } : null,
+    released,
   });
+  last.current = engine;
+  const adapter = adapters[adapterFor(engine)];
+
   return (
     <PostWorkspaceShell
       props={props}
       kitState={kitState}
       adapter={adapter}
-      extraToasts={toasts}
-      onDismissExtraToast={(id) => setToasts((t) => t.filter((x) => x.id !== id))}
+      toasts={toasts}
+      notify={notify}
+      onDismissToast={(id) => setToasts((t) => t.filter((x) => x.id !== id))}
+      onIncoming={
+        engine !== target && version
+          ? async (choice) => {
+              if (choice === "mine") return void (await adapter.session.resolveIncoming("mine"));
+              // The newer version is another engine's: the edits go to the draft, it opens there.
+              await (adapter.session.park?.() ?? adapter.session.writeDraft());
+              adapter.session.dropIncoming?.();
+              setReleased(version.id);
+            }
+          : null
+      }
     />
   );
 }
@@ -321,14 +278,19 @@ function PostWorkspaceShell({
   props,
   kitState,
   adapter,
-  extraToasts = [],
-  onDismissExtraToast,
+  toasts,
+  notify,
+  onDismissToast,
+  onIncoming,
 }: {
   props: WorkspaceProps;
   kitState: RenderKitState;
   adapter: EngineAdapter;
-  extraToasts?: Toast[];
-  onDismissExtraToast?: (id: number) => void;
+  toasts: Toast[];
+  notify(message: string, tone?: Toast["tone"]): void;
+  onDismissToast(id: number): void;
+  /** The incoming notice's answer when the newer version is another engine's (null: the session's). */
+  onIncoming: ((choice: "mine" | "theirs") => Promise<void>) | null;
 }) {
   const { editor, snapshot } = props;
   const content: Content = snapshot.content;
@@ -338,25 +300,28 @@ function PostWorkspaceShell({
   const mode = useWorkspaceStore((s) => modeOf(s, content.id));
   const editTab = useWorkspaceStore((s) => s.editTab);
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const [toasts, setToasts] = useState<Toast[]>([]);
   const root = useRef<HTMLElement | null>(null);
   const chatInput = useRef<ChatInputHandle | null>(null);
   const pendingFocus = useRef<{ prefill?: string } | null>(null);
 
-  const notify = useCallback((message: string, tone: Toast["tone"] = "notice") => {
-    const id = Date.now() + Math.random();
-    setToasts((t) => [...t.slice(-3), { id, message, tone }]);
-    if (tone === "notice") setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3500);
-  }, []);
-
   const { session, state: ws } = adapter;
-  const latest = useRef({ editor });
-  latest.current = { editor };
+  const latest = useRef({ editor, adapter });
+  latest.current = { editor, adapter };
 
+  // Leaving the post makes a version of unsaved edits (`close`); moving to another engine's
+  // version keeps them as the draft (`park`, E13): the shell stays, its session changes.
+  const leaving = useRef(false);
+  useLayoutEffect(() => {
+    leaving.current = false;
+    return () => {
+      leaving.current = true;
+    };
+  }, []);
   useEffect(() => {
     session.activate();
     return () => {
-      void session.close();
+      if (leaving.current || !session.park) void session.close();
+      else void session.park();
       session.dispose();
     };
   }, [session]);
@@ -436,8 +401,8 @@ function PostWorkspaceShell({
   const chat = usePostChat({
     content,
     version,
-    flush: () => session.flush(),
-    describe: adapter.describe,
+    flush: () => latest.current.adapter.session.flush(),
+    describe: (key) => latest.current.adapter.describe(key),
     notify,
     onReplyEnd: () => void editor.refresh(),
   });
@@ -654,7 +619,9 @@ function PostWorkspaceShell({
             lock?.kind === "approval" ? setUnlockAsk({ openDraft: true }) : void session.openDraft()
           }
           onDeleteDraft={() => void session.deleteDraft()}
-          onIncoming={(choice) => void session.resolveIncoming(choice)}
+          onIncoming={(choice) =>
+            void (onIncoming ? onIncoming(choice) : session.resolveIncoming(choice))
+          }
         />
         {adapter.renderScoped(dock)}
         <Status
@@ -735,15 +702,7 @@ function PostWorkspaceShell({
           onClose={() => setUnlockAsk(null)}
           onConfirm={() => unlock(unlockAsk?.openDraft === true)}
         />
-        <Toasts
-          toasts={[...extraToasts, ...toasts]}
-          snapshot={snapshot}
-          editor={editor}
-          onDismiss={(id) => {
-            setToasts((t) => t.filter((x) => x.id !== id));
-            onDismissExtraToast?.(id);
-          }}
-        />
+        <Toasts toasts={toasts} snapshot={snapshot} editor={editor} onDismiss={onDismissToast} />
       </div>
 
       <InSlot name="sidebar">

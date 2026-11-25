@@ -227,20 +227,24 @@ function LayerPanel({
         title={count > 1 ? `${count} katman` : layer.name}
         action={
           <>
-            <IconButton
-              size={24}
-              icon={<IconPlus size={14} />}
-              label="Çoğalt (⌘D)"
-              disabled={readOnly}
-              onClick={() => doc.duplicate(sel)}
-            />
-            <IconButton
-              size={24}
-              icon={<IconMinus size={14} />}
-              label="Sil (⌫)"
-              disabled={readOnly}
-              onClick={() => doc.remove(sel)}
-            />
+            {doc.can?.duplicate !== false && (
+              <IconButton
+                size={24}
+                icon={<IconPlus size={14} />}
+                label="Çoğalt (⌘D)"
+                disabled={readOnly}
+                onClick={() => doc.duplicate(sel)}
+              />
+            )}
+            {doc.can?.remove !== false && (
+              <IconButton
+                size={24}
+                icon={<IconMinus size={14} />}
+                label="Sil (⌫)"
+                disabled={readOnly}
+                onClick={() => doc.remove(sel)}
+              />
+            )}
           </>
         }
       >
@@ -271,6 +275,7 @@ function LayerPanel({
             label="Genişlik"
             prefix="G"
             min={1}
+            disabled={!has("width")}
             value={v.width ?? null}
             onCommit={(width) => set({ width }, "Boyutlandır")}
           />
@@ -278,18 +283,22 @@ function LayerPanel({
             label="Yükseklik"
             prefix="Y"
             min={1}
-            disabled={textLayer}
+            disabled={textLayer || !has("height")}
             value={v.height ?? null}
             onCommit={(height) => set({ height }, "Boyutlandır")}
           />
         </Row>
         <Row>
-          <NumberField
-            label="Döndür"
-            prefix="°"
-            value={v.rotation ?? 0}
-            onCommit={(rotation) => set({ rotation }, "Döndür")}
-          />
+          {has("rotation") ? (
+            <NumberField
+              label="Döndür"
+              prefix="°"
+              value={v.rotation ?? 0}
+              onCommit={(rotation) => set({ rotation }, "Döndür")}
+            />
+          ) : (
+            <span />
+          )}
           {has("radius") ? (
             <NumberField
               label="Köşe yarıçapı"
@@ -314,41 +323,47 @@ function LayerPanel({
             value={v.opacity ?? 100}
             onCommit={(opacity) => set({ opacity }, "Opaklık")}
           />
-          <SelectField
-            label="Karışım modu"
-            value={v.blendMode ?? "normal"}
-            options={BLEND}
-            onChange={(blendMode) => set({ blendMode }, "Karışım modu")}
-          />
+          {has("blendMode") ? (
+            <SelectField
+              label="Karışım modu"
+              value={v.blendMode ?? "normal"}
+              options={BLEND}
+              onChange={(blendMode) => set({ blendMode }, "Karışım modu")}
+            />
+          ) : (
+            <span />
+          )}
         </Row>
-        <Row span={2}>
-          <ButtonGroup label="Sıra">
-            <IconButton
-              size={24}
-              icon={<IconSendBack size={14} />}
-              label="En arkaya gönder (⌥⌘[)"
-              onClick={() => doc.arrange(sel, "back")}
-            />
-            <IconButton
-              size={24}
-              icon={<IconSendBack size={12} />}
-              label="Geri gönder (⌘[)"
-              onClick={() => doc.arrange(sel, "backward")}
-            />
-            <IconButton
-              size={24}
-              icon={<IconBringFront size={12} />}
-              label="Öne getir (⌘])"
-              onClick={() => doc.arrange(sel, "forward")}
-            />
-            <IconButton
-              size={24}
-              icon={<IconBringFront size={14} />}
-              label="En öne getir (⌥⌘])"
-              onClick={() => doc.arrange(sel, "front")}
-            />
-          </ButtonGroup>
-        </Row>
+        {doc.can?.arrange !== false && (
+          <Row span={2}>
+            <ButtonGroup label="Sıra">
+              <IconButton
+                size={24}
+                icon={<IconSendBack size={14} />}
+                label="En arkaya gönder (⌥⌘[)"
+                onClick={() => doc.arrange(sel, "back")}
+              />
+              <IconButton
+                size={24}
+                icon={<IconSendBack size={12} />}
+                label="Geri gönder (⌘[)"
+                onClick={() => doc.arrange(sel, "backward")}
+              />
+              <IconButton
+                size={24}
+                icon={<IconBringFront size={12} />}
+                label="Öne getir (⌘])"
+                onClick={() => doc.arrange(sel, "forward")}
+              />
+              <IconButton
+                size={24}
+                icon={<IconBringFront size={14} />}
+                label="En öne getir (⌥⌘])"
+                onClick={() => doc.arrange(sel, "front")}
+              />
+            </ButtonGroup>
+          </Row>
+        )}
       </Section>
 
       {textLayer && (

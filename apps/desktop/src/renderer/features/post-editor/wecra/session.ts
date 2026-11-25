@@ -47,6 +47,7 @@ import { type MemoryDocumentSource, memoryDocumentSource } from "@/editor/docume
 import { EMPTY_DOCUMENT } from "@/editor/fixtures";
 import type { Message } from "@/engine/codec";
 import type { Draft, DraftsBridge } from "../../../../shared/drafts.ts";
+import { draftEngineOf } from "../adapter/drafts.ts";
 import type { RenderKit } from "../model/brand-kit.ts";
 import { assetIdOfUrl, linkKnownImages, rememberAsset } from "./assets.ts";
 import { BundleImages, type BundleSlide, encodeBundle, loadBundle } from "./bundle.ts";
@@ -81,8 +82,17 @@ export type WecraPhase = "loading" | "importing" | "ready" | "error" | "fallback
 export type DraftNotice =
   /** Put back on the canvas when the post opened ("Vazgeç" drops it). */
   | { kind: "restored"; savedAt: number; baseVersion: number }
-  /** Kept but not applied: made on an older version, or the post is locked (Taslağı aç / Sil). */
-  | { kind: "offer"; savedAt: number; baseVersion: number; reason: "older" | "locked" };
+  /**
+   * Kept but not applied: made on an older version, or the post is locked (Taslağı aç / Sil), or
+   * another editor's (`engine`: opened there; Sil).
+   */
+  | {
+      kind: "offer";
+      savedAt: number;
+      baseVersion: number;
+      reason: "older" | "locked" | "engine";
+      engine?: "html" | "svg" | "code" | "wecra";
+    };
 
 export interface WecraSessionState {
   phase: WecraPhase;
@@ -385,6 +395,23 @@ export class WecraPostSession {
     });
     const draft = options.skipDraft ? null : await this.readDraft();
     if (ticket !== this.opening) return;
+    const foreign = draft ? draftEngineOf(draft.bundle) : "wecra";
+    if (draft && foreign !== "wecra") {
+      // Another editor's (HTML, SVG, code): offered, opened there, never read or overwritten here.
+      this.offered = draft;
+      this.set({
+        draft: {
+          kind: "offer",
+          savedAt: draft.savedAt,
+          baseVersion: draft.baseVersion,
+          reason: "engine",
+          engine: foreign,
+        },
+      });
+      await this.loadVersionDocument(version, ticket);
+      this.applyReadOnly();
+      return;
+    }
     const sameBase =
       !!draft &&
       draft.baseVersion === version.version &&
@@ -773,7 +800,7 @@ export class WecraPostSession {
   /** "Taslağı aç" on an offered draft: its document on the canvas, unsaved, on this version. */
   async openDraft(): Promise<void> {
     const draft = this.offered;
-    if (!draft || this.locked) return;
+    if (!draft || this.locked || draftEngineOf(draft.bundle) !== "wecra") return;
     const ticket = ++this.opening;
     this.offered = null;
     const baseHash = this.baseHash;
@@ -983,6 +1010,20 @@ export class WecraPostSession {
    * written first, then a version is created. When that can't be done the draft stays and the
    * user is told (`report`).
    */
+  dropIncoming(): void {
+    this.pendingIncoming = null;
+    if (this.state.incoming) this.set({ incoming: null });
+  }
+
+  /** The shell moves to another engine's version: unsaved edits go to the draft (no version). */
+  async park(): Promise<void> {
+    clearTimeout(this.timer);
+    clearTimeout(this.rebaseTimer);
+    if (!this.state.dirty || !this.live()) return;
+    await this.writeDraft(true);
+    await this.drafting;
+  }
+
   async close(): Promise<void> {
     clearTimeout(this.timer);
     clearTimeout(this.rebaseTimer);

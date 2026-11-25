@@ -89,6 +89,13 @@ export interface EngineSession {
   dispose(): void;
   /** The post is being left: unsaved edits become a version (else they stay the draft). */
   close(): Promise<void>;
+  /**
+   * The shell moves to another engine's version (E13): unsaved edits go to the draft, no version
+   * is made (absent: `close`).
+   */
+  park?(): Promise<void>;
+  /** Forgets the newer version waiting for the user (it opens in another engine instead). */
+  dropIncoming?(): unknown;
   /** Shows `version` (a newer one waits while the canvas has unsaved edits: E4). */
   open(version: ContentVersion): Promise<void>;
   /** Opens `version` again (after an error). */
@@ -259,8 +266,22 @@ export interface DocumentSnapshot {
 export type Arrange = "forward" | "backward" | "front" | "back";
 export type NewLayerKind = "text" | "shape" | "image";
 
+/** What an engine's document can do besides editing its layers (absent: everything). */
+export interface DocumentAbilities {
+  /** New text / shape / picture layers. */
+  add?: boolean;
+  duplicate?: boolean;
+  /** Bring forward / send backward. */
+  arrange?: boolean;
+  remove?: boolean;
+  /** Pictures into slots and picture layers. */
+  images?: boolean;
+}
+
 /** An engine's document as the shared panels edit it. */
 export interface EditableDocument {
+  /** The toolbar and the keys leave out what the document can't do. */
+  readonly can?: DocumentAbilities;
   subscribe(listener: () => void): () => void;
   getSnapshot(): DocumentSnapshot;
   layer(key: string): LayerNode | null;

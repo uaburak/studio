@@ -112,7 +112,8 @@ export function DocumentLayers({
           )}
         </div>
         {layer.children.length > 0 && open && (
-          <ul>{[...layer.children].reverse().map((c) => row(c, depth + 1))}</ul>
+          // biome-ignore lint/a11y/useSemanticElements: the tree pattern: a row's children are its group
+          <ul role="group">{[...layer.children].reverse().map((c) => row(c, depth + 1))}</ul>
         )}
       </li>
     );
@@ -152,7 +153,10 @@ export function DocumentLayers({
                 {slide.width}×{slide.height}
               </span>
             </button>
-            {open && <ul>{[...slide.layers].reverse().map((l) => row(l, 1))}</ul>}
+            {open && (
+              // biome-ignore lint/a11y/useSemanticElements: the tree pattern: a slide's layers are its group
+              <ul role="group">{[...slide.layers].reverse().map((l) => row(l, 1))}</ul>
+            )}
           </section>
         );
       })}

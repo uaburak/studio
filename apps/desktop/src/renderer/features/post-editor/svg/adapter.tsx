@@ -1,11 +1,20 @@
-// The SVG engine's adapter for PostWorkspaceShell (Dalga B): plugs SvgPostSession, SvgCanvas,
-// DocumentLayers, DocumentDesignPanel, DocumentToolbar and ZoomMenu into the shared shell.
+// The SVG engine's adapter for PostWorkspaceShell: SvgPostSession and SvgCanvas with the shared
+// layers, Design panel, toolbar and zoom menu, and the post's pictures (slots, Medya drops, the
+// brand's logo: adapter/document-assets.tsx).
 import type { CheckRef, Content, ContentVersion } from "@studio/contract";
+import { resolveUsage } from "@studio/design-kit/brand";
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useApi } from "../../../lib/api.ts";
+import { bridge } from "../../../lib/bridge.ts";
 import { useAppStore } from "../../../state/app-store.ts";
 import type { PostEditor } from "../../post-detail/editor.ts";
 import { type BrandPicks, DocumentDesignPanel } from "../adapter/design-panel.tsx";
+import {
+  type DocumentAssetsContext,
+  DocumentAssetsPanel,
+  useDocumentDrop,
+  useImagePicker,
+} from "../adapter/document-assets.tsx";
 import { DocumentLayers } from "../adapter/layers-panel.tsx";
 import { DocumentToolbar, ZoomMenu } from "../adapter/toolbar.tsx";
 import {
@@ -30,7 +39,7 @@ function flattenLayers(nodes: readonly LayerNode[], out: LayerNode[] = []): Laye
   return out;
 }
 
-function ScopedSvgDock({
+export function ScopedDocumentDock({
   doc,
   dock,
 }: {
@@ -44,11 +53,9 @@ function ScopedSvgDock({
   const layers = useMemo<ChatLayers>(() => {
     if (!doc || !snap) return NO_LAYERS;
     const all: ChatLayer[] = [];
-    for (const s of snap.slides) {
-      for (const l of flattenLayers(s.layers)) {
+    for (const s of snap.slides)
+      for (const l of flattenLayers(s.layers))
         all.push({ key: l.key, label: l.name, detail: s.name });
-      }
-    }
     return {
       selection: snap.selection,
       label: (key) => doc.layer(key)?.name ?? key,
@@ -70,19 +77,34 @@ function ScopedSvgDock({
   return <>{dock(layers)}</>;
 }
 
+/** The brand's slot colour (an emptied slot's fill). */
+function slotColor(kit: Pick<RenderKit, "tokens">): string | undefined {
+  try {
+    const token = kit.tokens.color[resolveUsage(kit.tokens).slotFill];
+    const value = typeof token === "string" ? token : token?.value;
+    return value ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface UseSvgAdapterOptions {
   content: Content;
   version: ContentVersion | null;
   editor: PostEditor;
   kit: RenderKit;
+  draftMs?: number;
   onEditIntent(): void;
 }
 
+const toast = (message: string, tone?: "error" | "notice") =>
+  useAppStore.getState().showToast({ message, tone: tone === "error" ? "danger" : "default" });
+
 export function useSvgAdapter(options: UseSvgAdapterOptions): EngineAdapter {
-  const { content, version, editor, kit, onEditIntent } = options;
+  const { content, version, editor, kit, draftMs, onEditIntent } = options;
   const api = useApi();
-  const latest = useRef({ content, editor });
-  latest.current = { content, editor };
+  const latest = useRef({ content, editor, kit });
+  latest.current = { content, editor, kit };
 
   const [session] = useState(
     () =>
@@ -90,7 +112,13 @@ export function useSvgAdapter(options: UseSvgAdapterOptions): EngineAdapter {
         api,
         content: () => latest.current.content,
         refresh: () => latest.current.editor.refresh(),
-        report: (message) => useAppStore.getState().showToast({ message, tone: "danger" }),
+        drafts: bridge().drafts ?? null,
+        report: (message) => toast(message, "error"),
+        documentOptions: () => {
+          const slotFill = slotColor(latest.current.kit);
+          return slotFill ? { slotFill } : {};
+        },
+        ...(draftMs !== undefined ? { draftMs } : {}),
       }),
   );
   const state = useSyncExternalStore(session.subscribe, session.getState);
@@ -116,6 +144,14 @@ export function useSvgAdapter(options: UseSvgAdapterOptions): EngineAdapter {
     }),
     [kit.swatches, kit.fonts],
   );
+
+  const assets = useMemo<DocumentAssetsContext | null>(
+    () =>
+      doc ? { doc, brandId: content.brandId, kit, readOnly: state.readOnly, notify: toast } : null,
+    [doc, content.brandId, kit, state.readOnly],
+  );
+  const drop = useDocumentDrop(assets, (x, y) => canvasHandle.current?.hitAt(x, y) ?? null);
+  const picker = useImagePicker(assets, currentSlide);
 
   const onZoomChange = useCallback((value: ZoomValue, effective: number) => {
     setZoom(value);
@@ -164,6 +200,7 @@ export function useSvgAdapter(options: UseSvgAdapterOptions): EngineAdapter {
     session,
     state,
     ready: state.phase === "ready" && doc !== null,
+    columnProps: drop,
     renderCanvas: () =>
       doc ? (
         <SvgCanvas
@@ -178,7 +215,8 @@ export function useSvgAdapter(options: UseSvgAdapterOptions): EngineAdapter {
           handle={canvasHandle}
         />
       ) : null,
-    renderScoped: (dock) => <ScopedSvgDock doc={doc} dock={dock} />,
+    renderOverlay: () => picker.dialog,
+    renderScoped: (dock) => <ScopedDocumentDock doc={doc} dock={dock} />,
     renderLayers: () =>
       doc ? (
         <DocumentLayers
@@ -190,19 +228,23 @@ export function useSvgAdapter(options: UseSvgAdapterOptions): EngineAdapter {
         <p className="px-5 pt-1 text-footnote text-fg-3">Katmanlar hazırlanıyor…</p>
       ),
     renderDesign: () =>
-      doc ? (
-        <DocumentDesignPanel
-          doc={doc}
-          readOnly={state.readOnly}
-          brand={brandPicks}
-          header={
-            <div className="border-b border-hairline px-3.5 py-2 text-footnote text-fg-3">
-              SVG motoru
-            </div>
-          }
-        />
+      doc && assets ? (
+        <>
+          <DocumentAssetsPanel {...assets} slide={currentSlide} />
+          <DocumentDesignPanel
+            doc={doc}
+            readOnly={state.readOnly}
+            brand={brandPicks}
+            header={
+              <div className="border-b border-hairline px-3.5 py-2 text-footnote text-fg-3">
+                SVG motoru
+              </div>
+            }
+          />
+        </>
       ) : null,
-    renderTools: () => (doc ? <DocumentToolbar doc={doc} slide={currentSlide} /> : null),
+    renderTools: () =>
+      doc ? <DocumentToolbar doc={doc} slide={currentSlide} onAddImage={picker.open} /> : null,
     renderPanelHeader: () =>
       doc ? (
         <ZoomMenu

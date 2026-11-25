@@ -385,3 +385,31 @@ Reels ve hikâye sonra ayrı ele alınacak.
 - **Motora göre yönlendirme**: `adapter/engine.ts` (`adapterFor`) artık 4 motoru da (`wecra`,
   `html`, `svg`, `code`) kendi adaptöründe açar; SVG ve Kod sürümleri `edit-lock.ts`'te artık
   salt okunur kilitli değildir.
+
+## Faz 4 düzeltmeleri (DENETIM-2026-11-25, E1–E15)
+
+- **Kabuk motor değişiminde kalır** (`workspace.tsx`): dört adaptör de hazır durur, yalnızca
+  gösterilen sürümün oturumu açılır. Başka motordaki bir sürüme geçmek kabuğu, sohbeti ve sürüm
+  listesini yeniden kurmaz; ayrılan motorun kaydedilmemiş düzenlemeleri taslağa yazılır (`park`),
+  sürüm oluşturulmaz. Düzenleme varken başka motordan daha yeni bir sürüm gelirse önce sorulur
+  (`chooseEngine`). Eski sürümler salt okunur açılır.
+- **Taslaklar** (`adapter/drafts.ts`, `adapter/document-session.ts`): SVG ve Kod da HTML ve Wecra
+  gibi taslak yazar (⌘Q, pencere kapanması dahil). Her motor taslağını kendi işaretiyle yazar;
+  başka motorun taslağı okunmaz, üzerine yazılmaz, yalnızca önerilir.
+- **Seçim katmanı** (`adapter/selection-overlay.tsx`): SVG ve Kod tuvalinde tıkla-seç (⇧ ekler,
+  ⌘ en içteki), sürükle-taşı (canlı önizleme, bırakınca tek geri alma adımı), çift tıkla metin.
+  Ok tuşları tek adımda birleşir. Motorun yapamadığı düğmeler gösterilmez (`EditableDocument.can`).
+- **SVG** (`svg/model.ts`): metin satır satır (tspan) ve tam hâliyle düzenlenir; boya ve yazı
+  özellikleri `style` içine yazılır; taşıma dönüşüm sırasını korur ve `matrix()` okunur; yuvaya
+  görsel `<image>` olarak yerleşir (yuvarlak köşe kırpma yoluyla), "Kaldır" yuvayı boşaltır.
+- **Kod** (`studio_brand.py`, `code/`): gizlenen katman da kayda girer (`hidden`; otomatik
+  kimlikler kaymaz, geri açılabilir); her katman `rect` ile birlikte programın koyduğu yeri
+  (`baseRect`) ve metnin verilen hâlini (`source`) yazar. Editör değerleri sözleşme sınırlarında
+  tutar, renkleri marka anahtarı ya da `#RRGGBB` yapar; Python `rgb()`/`rgba()` okur, çizemediği
+  rengi uyarıyla atlar. Kaydetme işin bitmesini bekler (ilk çalıştırmada Python ortamı kurulabilir);
+  başarısızlıkta düzenleme kirli kalır ve sebep görünür. İş, düzenlemenin yapıldığı güncel sürümü
+  (`expectedCurrentVersion`) taşır; araya giren sohbet düzeltmesi sessizce ezilmez. Sohbet
+  düzeltmesi elle yapılan düzenlemeleri (`params`) korur ve modele söyler.
+- **HTML**: "Wecra'da düzenle (dönüştür)" kaydın döndürdüğü sürümü işaretler ve bu bilgi Mac'te
+  kalıcıdır; yuva doldurma, Medya sürükle-bırak, "Görsel ekle" ve "Logo ekle" geri geldi
+  (`adapter/document-assets.tsx`, SVG de kullanır).
