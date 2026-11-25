@@ -307,6 +307,31 @@ describe("JobRunner", () => {
     await runner.shutdown(100);
   });
 
+  it("keeps the last free slot from a chat turn, as the hub counts (C-08)", async () => {
+    const registry = laneRegistry();
+    registry.register(
+      "chat.turn",
+      defineHandler({
+        payload: z.object({}).loose(),
+        run: (_payload, ctx) =>
+          new Promise<Record<string, unknown>>((_resolve, reject) => {
+            ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason));
+          }),
+      }),
+    );
+    const { sent, runner } = setup({ registry, concurrency: 3, lightConcurrency: 2 });
+    const dispatch = (id: string, type: Job["type"]) =>
+      runner.handle({ type: "job.dispatch", job: job({}, id, type), attempt: 1 });
+    for (const id of ["h1", "h2", "h3"]) dispatch(id, "brand.analyze");
+    dispatch("c1", "chat.turn");
+    dispatch("c2", "chat.turn");
+    expect(runner.activeJobIds).toEqual(["h1", "h2", "h3", "c1"]);
+    expect(sent.at(-1)).toEqual({ type: "job.release", jobId: "c2", attempt: 1, reason: "busy" });
+    dispatch("publish", "demo.echo");
+    expect(runner.activeJobIds).toContain("publish");
+    await runner.shutdown(100);
+  });
+
   it("lets light jobs use an idle heavy slot", async () => {
     const { sent, runner } = setup({
       registry: laneRegistry(),

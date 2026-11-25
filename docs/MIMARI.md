@@ -115,6 +115,12 @@ yeniden deneme, iptal). Türler (`packages/contract/src/job.ts`):
 
 Mac kapalıyken iPhone'dan gelen istekler kuyrukta bekler; Mac açılınca işlenir.
 
+Şeritler (`JOB_TYPE_LANES`, `laneHasRoom`): worker 3 ağır + 2 hafif yuva duyurur; ağır iş hafif
+yuvaya giremez. Soru / izin kartı ya da `wait_jobs` beklerken yuvasını tutan `chat.turn` hiçbir zaman
+son boş yuvayı almaz (`SLOT_HOLDING_JOB_TYPES`); böylece üretim ve bekleyen sohbetler varken de
+zamanı gelen `schedule.publish`, `content.check`, `comments.sync`, `content.render` için bir yuva
+hep boştur. Hub ve worker aynı fonksiyonla sayar; `hello`'da yeni alan yok.
+
 `insights.sync` ve `comments.sync`'i Hub kendisi kuyruğa alır (alarmı worker bağlıyken dakikada bir
 çalışır; en çok 5 dakikada bir bakar, aynı türden ikinci bir iş açmaz). Neyin zamanı geldiğine API
 karar verir (`/api/worker/engagement/*`); worker yalnızca okur ve bildirir. Webhook yok (açık adres

@@ -24,6 +24,7 @@ import {
   type JobLane,
   type JobResultMessage,
   type JobStreamMessage,
+  jobHoldsSlotWhileWaiting,
   jobLane,
   laneHasRoom,
   PROTOCOL_VERSION,
@@ -751,7 +752,9 @@ export class Hub extends DurableObject<Env> {
    * Fill every connected worker up to its slots, highest priority first, then FIFO. A worker
    * that announced `lightConcurrency` gets lanes (contract job.ts `JOB_TYPE_LANES`): heavy jobs
    * fill at most `concurrency` slots, light jobs any free slot of `concurrency + lightConcurrency`,
-   * so a generation batch can never starve checks, syncs, publishing or chat turns. Without it,
+   * so a generation batch can never starve checks, syncs, publishing or chat turns; and a chat
+   * turn (which holds its slot while it waits on cards) never takes the last free slot, so chat
+   * turns can never starve a due publish either (C-08, contract `laneHasRoom`). Without it,
    * one shared pool of `concurrency` slots, as before.
    */
   private async dispatchQueued(): Promise<void> {
@@ -770,19 +773,26 @@ export class Hub extends DurableObject<Env> {
       } else {
         const free = slots.concurrency + slots.light - running.total;
         const heavyFree = Math.min(free, slots.concurrency - running.heavy);
-        const [light, heavy] = await Promise.all([
-          this.store.nextQueued(laneTypes(capabilities, "light"), free),
+        const lightTypes = laneTypes(capabilities, "light");
+        // Chat turns are read apart from the other light jobs: a row of queued chat turns that
+        // may not take the last slot (C-08) must not hide a due publish behind them.
+        const [holding, light, heavy] = await Promise.all([
+          this.store.nextQueued(lightTypes.filter(jobHoldsSlotWhileWaiting), free),
+          this.store.nextQueued(
+            lightTypes.filter((t) => !jobHoldsSlotWhileWaiting(t)),
+            free,
+          ),
           this.store.nextQueued(laneTypes(capabilities, "heavy"), heavyFree),
         ]);
         // One queue again, ordered as nextQueued orders it: priority desc, then FIFO (ids are
-        // time-ordered). Each lane's list is already its own prefix of that order.
-        candidates = [...light, ...heavy].sort(
+        // time-ordered). Each list is already its own prefix of that order.
+        candidates = [...holding, ...light, ...heavy].sort(
           (a, b) => b.priority - a.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
         );
       }
       for (const row of candidates) {
         const lane = jobLane(row.type);
-        if (!laneHasRoom(slots, running, lane)) continue;
+        if (!laneHasRoom(slots, running, lane, jobHoldsSlotWhileWaiting(row.type))) continue;
         const now = Date.now();
         const deadline = now + HUB_TIMING.ackTimeoutMs;
         const claimed = await this.store.claim(row.id, att.workerId, now, deadline);

@@ -202,19 +202,42 @@ export function jobLane(type: string): JobLane {
 export const DEFAULT_LIGHT_CONCURRENCY = 2;
 
 /**
+ * Light job types that keep their worker slot while they wait for the owner or for other jobs
+ * (C-08): a chat turn stays "running" through a question card, a consent card or `wait_jobs`
+ * (it gives back only its Claude slot), for minutes or longer.
+ */
+export const SLOT_HOLDING_JOB_TYPES = ["chat.turn"] as const satisfies readonly JobType[];
+
+/** Whether a job of this type may hold its slot while it waits (see `SLOT_HOLDING_JOB_TYPES`). */
+export function jobHoldsSlotWhileWaiting(type: string): boolean {
+  return (SLOT_HOLDING_JOB_TYPES as readonly string[]).includes(type);
+}
+
+/**
  * Whether a worker with these slots may start one more job of `lane`, given the heavy and total
  * jobs it already runs. `light === undefined` (or 0): one shared pool of `concurrency` slots.
  * Shared by the hub (dispatch) and the worker (accepting a dispatch) so both count the same way.
+ *
+ * `holdsSlot` (a `chat.turn`, `jobHoldsSlotWhileWaiting`): with two or more light slots, such a
+ * job never takes the worker's last free slot (C-08). Heavy jobs never take a light slot, so
+ * that last slot is always there for the other light jobs — a due `schedule.publish`,
+ * `content.check`, `comments.sync`, `content.render` — even while generation fills the heavy
+ * slots and chat turns sit waiting on cards. No new `hello` field: a worker without light slots
+ * (older workers, the canvas runner) keeps one shared pool, as before; with one light slot the
+ * rule is off (chat turns would otherwise only run in idle heavy slots).
  */
 export function laneHasRoom(
   slots: { concurrency: number; light?: number | undefined },
   running: { heavy: number; total: number },
   lane: JobLane,
+  holdsSlot = false,
 ): boolean {
   const light = slots.light ?? 0;
   if (light <= 0) return running.total < slots.concurrency;
-  if (running.total >= slots.concurrency + light) return false;
-  return lane === "light" || running.heavy < slots.concurrency;
+  const total = slots.concurrency + light;
+  if (running.total >= total) return false;
+  if (lane === "heavy") return running.heavy < slots.concurrency;
+  return !(holdsSlot && light >= 2 && running.total + 1 >= total);
 }
 
 export const MAX_JOB_PAYLOAD_BYTES = 100_000;

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { decodeMessage, JOB_TYPE_LANES, JobType, jobLane, laneHasRoom } from "../src/index.ts";
+import {
+  decodeMessage,
+  JOB_TYPE_LANES,
+  JobType,
+  jobHoldsSlotWhileWaiting,
+  jobLane,
+  laneHasRoom,
+} from "../src/index.ts";
 
 describe("job lanes (fast lane)", () => {
   it("classifies every job type; long / paid work is heavy, what the owner waits for is light", () => {
@@ -35,6 +42,25 @@ describe("job lanes (fast lane)", () => {
       expect(laneHasRoom({ concurrency: 3, light }, { heavy: 0, total: 2 }, "heavy")).toBe(true);
       expect(laneHasRoom({ concurrency: 3, light }, { heavy: 0, total: 3 }, "light")).toBe(false);
     }
+  });
+
+  it("never gives the last free slot to a job that holds its slot while waiting (C-08)", () => {
+    expect(jobHoldsSlotWhileWaiting("chat.turn")).toBe(true);
+    for (const type of ["schedule.publish", "content.check", "comments.sync", "content.render"])
+      expect(jobHoldsSlotWhileWaiting(type)).toBe(false);
+    const lanes = { concurrency: 3, light: 2 };
+    // Heavy slots full, one chat running: a second chat would take the last slot.
+    expect(laneHasRoom(lanes, { heavy: 3, total: 4 }, "light", true)).toBe(false);
+    expect(laneHasRoom(lanes, { heavy: 3, total: 4 }, "light")).toBe(true);
+    expect(laneHasRoom(lanes, { heavy: 3, total: 3 }, "light", true)).toBe(true);
+    // Idle heavy slots: chats may fill all but one slot.
+    expect(laneHasRoom(lanes, { heavy: 0, total: 3 }, "light", true)).toBe(true);
+    expect(laneHasRoom(lanes, { heavy: 0, total: 4 }, "light", true)).toBe(false);
+    // One light slot, or no lanes: the rule is off (as before).
+    expect(laneHasRoom({ concurrency: 3, light: 1 }, { heavy: 3, total: 3 }, "light", true)).toBe(
+      true,
+    );
+    expect(laneHasRoom({ concurrency: 3 }, { heavy: 0, total: 2 }, "light", true)).toBe(true);
   });
 
   it("accepts hello with and without lightConcurrency", () => {

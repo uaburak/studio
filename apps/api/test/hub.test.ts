@@ -17,6 +17,7 @@ import {
   type WorkerToHubMessage,
 } from "@studio/contract";
 import { beforeEach, describe, expect, it } from "vitest";
+import { newId } from "../src/lib/ids.ts";
 import { api, BASE, createBrand, createContent, expectError, localFetch } from "./helpers.ts";
 
 const hub = () => env.HUB.getByName("main");
@@ -378,6 +379,38 @@ describe("fast lane (heavy and light slots)", () => {
     expect(ids(await worker.sync())).toEqual([l2.id]);
     finish(worker, h1);
     expect(ids(await worker.sync())).toEqual([h2.id]);
+    worker.ws.close(1000);
+  });
+
+  it("never gives the last free slot to a chat turn, so waiting chats cannot starve publishing (C-08)", async () => {
+    // chat.turn jobs are created by the conversation API; here they are written straight to D1.
+    const chatTurn = async () => {
+      const id = newId();
+      const now = Date.now();
+      await env.DB.prepare(
+        "insert into jobs (id, type, status, payload, priority, attempts, max_attempts, created_at, updated_at) values (?, 'chat.turn', 'queued', '{}', 0, 0, 1, ?, ?)",
+      )
+        .bind(id, now, now)
+        .run();
+      return id;
+    };
+    const caps = [...capabilities, "chat.turn"];
+    const h = [await heavy(), await heavy(), await heavy()];
+    const chats = [await chatTurn(), await chatTurn(), await chatTurn()];
+    const worker = await connectWorker({ capabilities: caps, concurrency: 3, lightConcurrency: 2 });
+    // Three heavy jobs, one chat turn; the fifth slot stays free although two chats wait.
+    expect(ids(worker.initial)).toEqual([...h.map((j) => j.id), chats[0]].sort());
+    expect((await getJob(chats[1] as string)).status).toBe("queued");
+
+    // A due light job (here demo.echo, as schedule.publish / content.check would) gets it at once.
+    const due = await light();
+    expect(ids(await worker.sync())).toEqual([due.id]);
+
+    // With the heavy slots idle, chat turns may fill all but one slot.
+    for (const job of h) finish(worker, job);
+    expect(ids(await worker.sync())).toEqual([chats[1], chats[2]].sort());
+    const due2 = await light();
+    expect(ids(await worker.sync())).toEqual([due2.id]);
     worker.ws.close(1000);
   });
 

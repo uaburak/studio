@@ -5,7 +5,12 @@ import type {
   ProtocolMessage,
   WorkerToHubMessage,
 } from "@studio/contract";
-import { jobLane, laneHasRoom, MAX_ACTIVE_JOBS_IN_FRAME } from "@studio/contract";
+import {
+  jobHoldsSlotWhileWaiting,
+  jobLane,
+  laneHasRoom,
+  MAX_ACTIVE_JOBS_IN_FRAME,
+} from "@studio/contract";
 import { type Logger, silentLogger } from "./log.ts";
 import type { Outbox } from "./outbox.ts";
 import { type JobContext, type JobRegistry, RetryableError } from "./registry.ts";
@@ -190,6 +195,7 @@ export class JobRunner {
       { concurrency: this.options.concurrency, light: this.options.lightConcurrency },
       { heavy, total: this.active.size },
       jobLane(job.type),
+      jobHoldsSlotWhileWaiting(job.type),
     );
   }
 
