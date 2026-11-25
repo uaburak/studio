@@ -524,18 +524,19 @@ describe("stopping a run", () => {
       { bin: fake.bin, parentEnv: { HOME: dir, PATH: "/usr/bin:/bin" } },
     );
     // Wait until the fake runs (it records argv after reading stdin).
-    for (let i = 0; i < 100 && !existsSync(path.join(fake.dir, "record.json")); i++) {
+    // Generous windows: under a full parallel test run spawning the fake takes seconds.
+    for (let i = 0; i < 500 && !existsSync(path.join(fake.dir, "record.json")); i++) {
       await new Promise((r) => setTimeout(r, 20));
     }
     controller.abort(new Error("run cancelled"));
     await expect(call).rejects.toThrow("run cancelled");
-    for (let i = 0; i < 50 && !existsSync(sigintFile); i++)
+    for (let i = 0; i < 500 && !existsSync(sigintFile); i++)
       await new Promise((r) => setTimeout(r, 20));
     expect(readFileSync(sigintFile, "utf8")).toBe("SIGINT");
     // Agent calls run in the conversation's folder with MCP_TOOL_TIMEOUT-capable env.
     expect(realpathSync(fake.recorded().cwd)).toBe(realpathSync(path.join(dir, "cwd")));
     expect(fake.recorded().args).toContain("--append-system-prompt");
-  });
+  }, 30_000);
 });
 
 // --- skills --------------------------------------------------------------------------------------
