@@ -1291,16 +1291,9 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100
-          },
-          "externalId": {
-            "type": ["string", "null"],
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "status": {
-            "$ref": "#/components/schemas/SocialAccountStatus"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "SocialAccountTokenPut": {
         "type": "object",
@@ -14988,8 +14981,8 @@
       },
       "patch": {
         "tags": ["Social accounts"],
-        "summary": "Update a social account",
-        "description": "Accounts are not deleted (schedules reference them); set `status: disabled`.",
+        "summary": "Rename a social account (display handle only)",
+        "description": "Only `handle` changes here. The status moves through connect, `POST /api/social-accounts/{id}/disconnect` (accounts are not deleted: schedules reference them) and `/check`; the platform id only through connecting.",
         "parameters": [
           {
             "schema": {
@@ -18744,7 +18737,7 @@
       "post": {
         "tags": ["Schedules"],
         "summary": "Schedule approved content on one social account",
-        "description": "The content must be approved (or already scheduled / failed) and its approval must still match the current version; the schedule freezes that version and hash. The account must belong to the content's brand, not be disabled, and its platform must be one of the content's target platforms. Moves the content to `scheduled`. A `failed` schedule of the same content and account is reused (retry): it goes back to `pending` with the new time and keeps its id, so its cloud order is replaced instead of duplicated.",
+        "description": "The content must be approved (or already scheduled / failed) and its approval must still match the current version; the schedule freezes that version and hash. The account must belong to the content's brand, not be disabled, and its platform must be one of the content's target platforms. Moves the content to `scheduled`. A `failed` schedule of the same content and account is reused (retry): it goes back to `pending` with the new time and keeps its id, so its cloud order is replaced instead of duplicated. An active (`pending` / `publishing`) schedule of the same content and account refuses the request (409): move or cancel that one instead.",
         "requestBody": {
           "required": true,
           "content": {
@@ -18852,7 +18845,7 @@
       "post": {
         "tags": ["Schedules"],
         "summary": "Publish approved content now on accounts (schedule + schedule.publish job)",
-        "description": "Creates a schedule a few seconds from now per account and queues a `schedule.publish` job for each. With a cloud publisher the worker hands it to the cloud at once. Every account is checked (platform rules included) before any schedule is created.",
+        "description": "Creates a schedule a few seconds from now per account and queues a `schedule.publish` job for each. With a cloud publisher the worker hands it to the cloud at once. Every account is checked (platform rules included) before any schedule is created. An account that already has a `pending` schedule of the content has that schedule moved to now instead of a new one; one that is `publishing` refuses the whole request (409).",
         "requestBody": {
           "required": true,
           "content": {
@@ -24654,7 +24647,7 @@
           }
         ],
         "summary": "Load schedule, content, version slides and decrypted token for publishing",
-        "description": "Only for a `pending` or `publishing` schedule (409 `invalid_transition` otherwise: a cancelled, published or failed schedule is never published) whose content approval still matches its frozen version (409 `hash_mismatch`).",
+        "description": "Only for a `pending` or `publishing` schedule (409 `invalid_transition` otherwise: a cancelled, published or failed schedule is never published) whose content approval still matches its frozen version (409 `hash_mismatch`), on an account that is not `disabled` (409 `conflict`: no token for a disconnected account).",
         "parameters": [
           {
             "schema": {

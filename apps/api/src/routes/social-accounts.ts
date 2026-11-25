@@ -516,8 +516,11 @@ export const socialAccountRoutes = router
       method: "patch",
       path: "/api/social-accounts/{id}",
       tags,
-      summary: "Update a social account",
-      description: "Accounts are not deleted (schedules reference them); set `status: disabled`.",
+      summary: "Rename a social account (display handle only)",
+      description:
+        "Only `handle` changes here. The status moves through connect, " +
+        "`POST /api/social-accounts/{id}/disconnect` (accounts are not deleted: schedules " +
+        "reference them) and `/check`; the platform id only through connecting.",
       request: { params: IdParams, body: jsonBody(SocialAccountUpdate) },
       responses: {
         200: json(SocialAccount, "Updated."),

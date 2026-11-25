@@ -95,12 +95,34 @@ describe("social accounts", () => {
     expect(Object.keys(account).some((k) => /token|secret/i.test(k))).toBe(false);
 
     const patched = await api("PATCH", `/api/social-accounts/${account.id}`, {
-      status: "connected",
       handle: "@mtmagro",
     });
     expect(SocialAccount.parse(patched.body)).toMatchObject({
-      status: "connected",
+      status: "pending",
       handle: "@mtmagro",
+      externalId: account.externalId,
+    });
+
+    // Status and the platform id are not editable here (G-09): connect / disconnect / check
+    // own them, with their guards.
+    for (const body of [
+      { status: "connected" },
+      { status: "disabled", handle: "@x" },
+      { externalId: uniq("other") },
+    ]) {
+      expectError(
+        await api("PATCH", `/api/social-accounts/${account.id}`, body),
+        400,
+        "validation_error",
+      );
+    }
+    const after = SocialAccount.parse(
+      (await api("GET", `/api/social-accounts/${account.id}`)).body,
+    );
+    expect(after).toMatchObject({
+      status: "pending",
+      handle: "@mtmagro",
+      externalId: account.externalId,
     });
 
     const list = SocialAccountList.parse(

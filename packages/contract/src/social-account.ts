@@ -56,12 +56,17 @@ export const SocialAccountCreate = z
   .meta({ id: "SocialAccountCreate" });
 export type SocialAccountCreate = z.input<typeof SocialAccountCreate>;
 
+/**
+ * Only the display handle changes here. `status` moves through connect / disconnect / check
+ * (which keep their guards: pending schedules, token removal) and `externalId` only through
+ * connecting, since it is where posts are published. Strict, so sending either is a 400
+ * instead of being silently dropped.
+ */
 export const SocialAccountUpdate = z
   .object({
     handle: Handle.optional(),
-    externalId: ExternalId.nullable().optional(),
-    status: SocialAccountStatus.optional(),
   })
+  .strict()
   .refine(nonEmptyUpdate, "at least one field is required")
   .meta({ id: "SocialAccountUpdate" });
 export type SocialAccountUpdate = z.input<typeof SocialAccountUpdate>;

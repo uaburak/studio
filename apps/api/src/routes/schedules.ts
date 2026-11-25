@@ -177,8 +177,38 @@ async function checkSchedulable(
     throw new ApiProblem("hash_mismatch", "the approval does not match the current version");
   }
 
+  // One active schedule per post and account (`schedules_active_unique`): say so in plain
+  // words instead of letting the insert hit the index. Publish-now moves a pending one up.
+  const active = await db.query.schedules.findFirst({
+    where: and(
+      eq(schedules.contentId, content.id),
+      eq(schedules.socialAccountId, account.id),
+      inArray(schedules.status, [...ACTIVE_SCHEDULE_STATUSES]),
+    ),
+  });
+  if (active?.status === "publishing") {
+    throw conflict(`${account.handle}: bu hesapta bu postun yayını zaten sürüyor.`);
+  }
+  if (active && !opts.immediate) {
+    throw conflict(
+      `${account.handle}: bu hesapta bu post için zaten bekleyen bir zamanlama var; ` +
+        "saatini değiştirin ya da iptal edin.",
+    );
+  }
+  if (active && active.contentHash !== current.contentHash) {
+    // Approval loss cancels pending schedules, so this only guards against a race.
+    throw conflict(`${account.handle}: bekleyen zamanlama postun onaylı sürümüyle eşleşmiyor.`);
+  }
+
   // Platform rules (Turkish messages) before anything is written.
-  const preflight = await runPreflight(db, env, loaded, [account.id], input.scheduledAt);
+  const preflight = await runPreflight(
+    db,
+    env,
+    loaded,
+    [account.id],
+    input.scheduledAt,
+    active?.id,
+  );
   const target = preflight.targets[0];
   if (target && !target.ok) {
     throw badRequest(
@@ -186,7 +216,27 @@ async function checkSchedulable(
       target.errors.map((e) => ({ path: e.path || "content", message: e.message })),
     );
   }
-  return { content, current, account };
+  return { content, current, account, pending: active ?? null };
+}
+
+/**
+ * Publish-now on an account that already has a pending schedule of the post: move that
+ * schedule to `scheduledAt` the way PATCH does (the cloud copy is pushed again).
+ */
+async function advanceSchedule(db: Db, pending: typeof schedules.$inferSelect, scheduledAt: Date) {
+  const now = new Date();
+  await db.batch([
+    db
+      .update(schedules)
+      .set({ scheduledAt, cloudSyncedAt: null, updatedAt: now })
+      .where(and(eq(schedules.id, pending.id), eq(schedules.status, "pending"))),
+    requestSyncStatement(db, now),
+  ]);
+  const row = await requireSchedule(db, pending.id);
+  if (row.status !== "pending" || row.scheduledAt.getTime() !== scheduledAt.getTime()) {
+    throw invalidTransition("bekleyen zamanlama bu arada değişti; yeniden deneyin.");
+  }
+  return row;
 }
 
 /** Insert one schedule (shared by create and publish-now) after `checkSchedulable`. */
@@ -325,7 +375,8 @@ export const scheduleRoutes = createRouter()
         "be one of the content's target platforms. Moves the content to `scheduled`. A " +
         "`failed` schedule of the same content and account is reused (retry): it goes back " +
         "to `pending` with the new time and keeps its id, so its cloud order is replaced " +
-        "instead of duplicated.",
+        "instead of duplicated. An active (`pending` / `publishing`) schedule of the same " +
+        "content and account refuses the request (409): move or cancel that one instead.",
       request: { body: jsonBody(ScheduleCreate) },
       responses: {
         201: json(Schedule, "Created."),
@@ -398,7 +449,9 @@ export const scheduleRoutes = createRouter()
       description:
         "Creates a schedule a few seconds from now per account and queues a `schedule.publish` " +
         "job for each. With a cloud publisher the worker hands it to the cloud at once. Every " +
-        "account is checked (platform rules included) before any schedule is created.",
+        "account is checked (platform rules included) before any schedule is created. An " +
+        "account that already has a `pending` schedule of the content has that schedule moved " +
+        "to now instead of a new one; one that is `publishing` refuses the whole request (409).",
       request: { body: jsonBody(PublishNowInput) },
       responses: {
         201: json(PublishNowResult, "Created."),
@@ -428,7 +481,9 @@ export const scheduleRoutes = createRouter()
       const created = [];
       const jobs = [];
       for (const ok of checked) {
-        const row = await writeSchedule(db, ok, scheduledAt);
+        const row = ok.pending
+          ? await advanceSchedule(db, ok.pending, scheduledAt)
+          : await writeSchedule(db, ok, scheduledAt);
         created.push(toSchedule(row));
         jobs.push(
           await createJob(

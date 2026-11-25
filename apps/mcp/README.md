@@ -88,6 +88,7 @@ Ortam değişkenleri:
 | `studio_wait_job`       | Bir işi bitene kadar izler (ilerleme bildirimiyle)                                                           |
 | `studio_brand_overview` | Marka + kit + onaylı profil + ürünler + skill'ler + sosyal hesaplar tek çağrıda                              |
 | `studio_upload_file`    | Bu Mac'teki bir dosyayı markanın varlıklarına yükler                                                         |
+| `studio_wecra_import`   | Wecra dosyasındaki kareleri postlara sürüm olarak aktarır (önce dryRun raporu; aktarım `confirm` ister)      |
 
 `studio_chat` ajan izin ya da cevap isterse `state: "waiting_for_owner"` ve `waitingFor` kartlarıyla
 döner (`consent` / `question` / `approval_request`). Süre dolarsa `still_running` döner.
@@ -126,8 +127,11 @@ pnpm -C apps/mcp openapi:update --live   # çalışan uygulamadan
 2. **Tehlikeli işlemler `confirm: true` ister** (yoksa API'ye hiç gidilmez, ajan neden reddedildiğini
    görür). Ajan bunu yalnızca sahip açıkça istediyse vermelidir. Kapsam (`src/safety.ts`):
    - her `DELETE`, çöpü kalıcı boşaltma (`maintenance/purge`);
-   - hesap bağlantısını kesme, token değiştirme, hesap bağlama (Meta / LinkedIn);
+   - hesap bağlantısını kesme, token değiştirme, hesap bağlama (Meta / LinkedIn), hesabı düzenleme
+     (`PATCH /api/social-accounts/{id}`);
    - hemen yayınlama, zamanlama ve zamanlanmışı taşıma, yorumlara yanıt / gizleme / silme;
+   - yayın ayrıntıları (ilk yorum, etiketler, konum: `PUT /api/contents/{id}/publish-details`) ve
+     yayın ayarları (gecikme sınırı: `PATCH /api/publishing/settings`);
    - cihaz eşleştirme kodu, cihaz iptali, eşleştirme adresleri;
    - yapay zekâ anahtarları, bulut yayıncı anahtarı, Claude / Codex / Antigravity oturum açma;
    - bütçe ve harcama tercihleri, Claude sınırında Gemini'ye geçme kararı;

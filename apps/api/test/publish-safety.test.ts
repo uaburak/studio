@@ -24,7 +24,7 @@ import { FakeGraph } from "@studio/publishers/testing";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDb } from "../src/db/client.ts";
-import { publishingSettings, schedules } from "../src/db/schema.ts";
+import { publishingSettings, schedules, socialAccounts } from "../src/db/schema.ts";
 import {
   addVersion,
   api,
@@ -173,6 +173,22 @@ describe("claims and outcomes (Y4)", () => {
     );
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe("invalid_transition");
+  });
+
+  it("hands out no token for a disabled account (G-09)", async () => {
+    const { s, account } = await scheduled();
+    // Only a race can leave a pending schedule on a disabled account (disconnect refuses).
+    await createDb(env.DB)
+      .update(socialAccounts)
+      .set({ status: "disabled" })
+      .where(eq(socialAccounts.id, account.id));
+    const res = await worker<{ error: { code: string; message: string }; accessToken?: unknown }>(
+      "GET",
+      `/api/worker/schedules/${s.id}/credentials`,
+    );
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("conflict");
+    expect(res.body.accessToken).toBeUndefined();
   });
 
   it("claims once, saves the publisher state and lets a stale claim resume it", async () => {
@@ -457,6 +473,96 @@ describe("publish now checks every account first (Y10)", () => {
       socialAccountIds: [ig.id],
     });
     expect(PublishNowResult.parse(ok.body).jobs).toHaveLength(1);
+  });
+});
+
+describe("publish now on an already scheduled account (Y-04)", () => {
+  async function schedulesOf(contentId: string) {
+    return (await api<{ items: Schedule[] }>("GET", `/api/schedules?contentId=${contentId}`)).body
+      .items;
+  }
+
+  it("moves the pending schedule to now instead of inserting a second one", async () => {
+    const { content, s } = await scheduled();
+    await createDb(env.DB)
+      .update(schedules)
+      .set({ cloudSyncedAt: new Date() })
+      .where(eq(schedules.id, s.id));
+    const before = Date.now();
+    const res = await api("POST", "/api/schedules/publish-now", {
+      contentId: content.id,
+      socialAccountIds: [s.socialAccountId],
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    const out = PublishNowResult.parse(res.body);
+    expect(out.schedules.map((x) => x.id)).toEqual([s.id]);
+    expect(out.jobs).toHaveLength(1);
+    expect(Date.parse(out.schedules[0]?.scheduledAt ?? "")).toBeLessThan(Date.parse(s.scheduledAt));
+    const list = await schedulesOf(content.id);
+    expect(list).toHaveLength(1);
+    const row = await createDb(env.DB).query.schedules.findFirst({ where: eq(schedules.id, s.id) });
+    expect(row?.cloudSyncedAt).toBeNull();
+    expect(row?.status).toBe("pending");
+    expect(Date.parse((await syncRequestedAt()) ?? "")).toBeGreaterThanOrEqual(before);
+  });
+
+  it("moves one account's schedule and creates the other's", async () => {
+    const brand = await createBrand();
+    const ig = await createAccount(brand.id);
+    const fb = await createAccount(brand.id, { platform: "facebook", handle: "MTM" });
+    const { content } = await approvedContent(brand.id, {
+      targetPlatforms: ["instagram", "facebook"],
+    });
+    const s = await schedule(content.id, ig.id);
+    const res = await api("POST", "/api/schedules/publish-now", {
+      contentId: content.id,
+      socialAccountIds: [ig.id, fb.id],
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    const out = PublishNowResult.parse(res.body);
+    expect(out.jobs).toHaveLength(2);
+    expect(out.schedules.find((x) => x.socialAccountId === ig.id)?.id).toBe(s.id);
+    const list = await schedulesOf(content.id);
+    expect(list).toHaveLength(2);
+    expect(list.every((x) => x.status === "pending")).toBe(true);
+  });
+
+  it("writes nothing when one account is already publishing", async () => {
+    const brand = await createBrand();
+    const ig = await createAccount(brand.id);
+    const fb = await createAccount(brand.id, { platform: "facebook", handle: "MTM" });
+    const { content } = await approvedContent(brand.id, {
+      targetPlatforms: ["instagram", "facebook"],
+    });
+    const igAt = inOneHour();
+    const sIg = await schedule(content.id, ig.id, igAt);
+    const sFb = await schedule(content.id, fb.id);
+    await createDb(env.DB)
+      .update(schedules)
+      .set({ status: "publishing" })
+      .where(eq(schedules.id, sFb.id));
+    const res = await api("POST", "/api/schedules/publish-now", {
+      contentId: content.id,
+      socialAccountIds: [ig.id, fb.id],
+    });
+    expectError(res, 409, "conflict");
+    expect(JSON.stringify(res.body)).toContain("yayını zaten sürüyor");
+    const list = await schedulesOf(content.id);
+    expect(list).toHaveLength(2);
+    expect(list.find((x) => x.id === sIg.id)?.scheduledAt).toBe(sIg.scheduledAt);
+    const jobs = (await api<{ items: unknown[] }>("GET", `/api/jobs?contentId=${content.id}`)).body;
+    expect(JSON.stringify(jobs)).not.toContain("schedule.publish");
+  });
+
+  it("a second plain schedule on the same account gets a clear Turkish 409", async () => {
+    const { content, s } = await scheduled();
+    const res = await api("POST", "/api/schedules", {
+      contentId: content.id,
+      socialAccountId: s.socialAccountId,
+      scheduledAt: inOneHour(),
+    });
+    expectError(res, 409, "conflict");
+    expect(JSON.stringify(res.body)).toContain("zaten bekleyen bir zamanlama var");
   });
 });
 
