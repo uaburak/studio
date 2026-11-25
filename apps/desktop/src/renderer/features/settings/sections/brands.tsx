@@ -14,6 +14,7 @@ import { queryKeys, useAccounts, useBrands } from "../../../state/studio.tsx";
 import { PLATFORMS } from "../../accounts/model.ts";
 import { BrandForm, createBrandFromDraft, useBrandDraft } from "../../onboarding/brand-form.tsx";
 import { languageLabel } from "../../onboarding/model.ts";
+import { WecraImportCard } from "../../wecra-import/import-card.tsx";
 import { ITEMS } from "../catalog.ts";
 import { Pane, Table, type TableRow, TitleCell, Toolbar, useSettingsFilter } from "../parts.tsx";
 import { closeSettings } from "../store.ts";
@@ -54,6 +55,7 @@ export function BrandsSection() {
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
+  const [importing, setImporting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const all = [...(brands.data ?? [])].sort((a, b) => a.name.localeCompare(b.name, "tr"));
@@ -79,8 +81,10 @@ export function BrandsSection() {
       accounts: accounts.data ?? [],
       restoring: restoring === brand.id,
       onRestore: () => void restore(brand),
+      onWecraImport: () => setImporting(brand.id),
     }),
   );
+  const importBrand = all.find((b) => b.id === importing) ?? null;
   const toolbarHit = !filter.searching || filter.visible(ITEMS.newBrand.id);
 
   return (
@@ -117,6 +121,13 @@ export function BrandsSection() {
         </div>
       )}
       {creating && <NewBrandCard onDone={() => setCreating(false)} />}
+      {importBrand && (
+        <WecraImportCard
+          key={importBrand.id}
+          brand={importBrand}
+          onDone={() => setImporting(null)}
+        />
+      )}
       {error && <p className="pb-2 text-body text-danger">{error}</p>}
       <Table
         label="Markalar"
@@ -147,6 +158,7 @@ function brandRow(
     accounts: SocialAccount[];
     restoring: boolean;
     onRestore(): void;
+    onWecraImport(): void;
   },
 ): TableRow {
   const archived = brand.status === "archived";
@@ -165,6 +177,7 @@ function brandRow(
           onSelect: () => useAppStore.getState().setCurrentBrand(brand.id),
         },
         { id: "settings", label: "Marka ayarları…", onSelect: () => openBrand(brand.id) },
+        { id: "wecra", label: "Wecra dosyasından aktar…", onSelect: ctx.onWecraImport },
       ];
   return {
     id: `brand:${brand.id}`,
