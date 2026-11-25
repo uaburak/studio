@@ -185,6 +185,9 @@ export function generateBrandCss(
   vars.push(
     ["--brand-background", `var(--color-${u.background})`],
     ["--brand-text", `var(--color-${u.text})`],
+    ["--brand-accent", `var(--color-${u.accent})`],
+    // The second accent when the brand has one, else the accent (always defined).
+    ["--brand-accent-2", `var(--color-${u.accentSecondary ?? u.accent})`],
   );
   vars.push(
     ["--slot-fill", `var(--color-${u.slotFill})`],

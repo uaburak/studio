@@ -112,7 +112,8 @@ const APPENDIX: Record<CraftEngine, string> = {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.55'/%3E%3C/svg%3E");
   opacity: .05–.09; mix-blend-mode: multiply (light grounds) or screen (dark grounds).
 - Type over a photo: a scrim is a shape layer between the photo and the text, e.g.
-  background: linear-gradient(to top, color-mix(in srgb, var(--color-ink) 72%, transparent), transparent 60%).
+  background: linear-gradient(to top, color-mix(in srgb, var(--brand-text) 72%, transparent), transparent 60%);
+  the type on it then takes the ground colour (var(--brand-background)), so it reads on light and dark brands.
 - Intentional overlap (type crossing a photo edge, a word behind a cut-out): put data-allow-overlap on the text
   layer AND on the element it overlaps; contrast is still measured.
 - Rich type: spans inside one text layer for weight / size / colour changes (sparingly); text-wrap: balance for
