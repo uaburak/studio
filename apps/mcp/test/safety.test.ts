@@ -133,6 +133,24 @@ describe("dangerous operation classification", () => {
     expect(dangerFor("POST", "/api/conversations/{id}/messages")).toBeNull();
   });
 
+  it("covers publish details, account edits and publishing settings (G-05)", () => {
+    expect(
+      dangerFor("PUT", "/api/contents/{id}/publish-details", {
+        id: "c1",
+        body: { firstComment: "#etiket" },
+      }),
+    ).not.toBeNull();
+    expect(
+      dangerFor("PATCH", "/api/social-accounts/{id}", { id: "a1", body: { handle: "@x" } }),
+    ).not.toBeNull();
+    expect(
+      dangerFor("PATCH", "/api/publishing/settings", { body: { maxLatenessMinutes: 600 } }),
+    ).not.toBeNull();
+    // Reading them stays free.
+    expect(dangerFor("GET", "/api/social-accounts/{id}")).toBeNull();
+    expect(dangerFor("GET", "/api/publishing/status")).toBeNull();
+  });
+
   it("depends on the arguments where it should", () => {
     const jobs = "/api/jobs";
     expect(dangerFor("POST", jobs, { body: { type: "image.generate" } })).not.toBeNull();

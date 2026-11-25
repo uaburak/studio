@@ -2,7 +2,8 @@
 //
 // 1. Reads (GET) are free; ordinary writes are allowed.
 // 2. Dangerous operations need an explicit `confirm: true` argument: anything that deletes,
-//    disconnects accounts, publishes (now or on a schedule) or replies publicly, changes the
+//    disconnects or edits accounts, publishes (now or on a schedule) or replies publicly, changes
+//    what a post publishes with (publish details) or the publishing settings, changes the
 //    owner's devices / pairing / keys / secrets / sign-ins, spends money above the everyday level
 //    (image generation, bulk generation, "go on with Gemini"), changes the AI budget, or installs /
 //    removes software on the Mac (the tool manager).
@@ -64,6 +65,25 @@ export const DANGER_RULES: readonly DangerRule[] = [
     method: "PATCH",
     path: /^\/api\/schedules\/\{id\}$/,
     reason: "zamanlanmış yayının saatini değiştirir (moves a scheduled publish)",
+  },
+  {
+    // The rules only see the call's arguments, not the post's state, so this is always
+    // dangerous (it matters once the post is approved or scheduled).
+    method: "PUT",
+    path: /^\/api\/contents\/\{id\}\/publish-details$/,
+    reason:
+      "onaylı / zamanlanmış postun herkese açık ilk yorumunu, etiketlerini ve konumunu değiştirir (changes what is published)",
+  },
+  {
+    method: "PATCH",
+    path: /^\/api\/social-accounts\/\{id\}$/,
+    reason: "yayın yapılan sosyal hesabı değiştirir (changes a publishing account)",
+  },
+  {
+    method: "PATCH",
+    path: /^\/api\/publishing\/settings$/,
+    reason:
+      "yayın ayarlarını (gecikme sınırı) değiştirir; geç kalan yayınların atılıp atılmayacağını belirler (changes publishing settings)",
   },
   {
     method: "POST",
