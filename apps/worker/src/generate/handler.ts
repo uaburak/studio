@@ -71,7 +71,12 @@ import {
   prepareCraft,
 } from "./craft/session.ts";
 import type { CraftBrief } from "./craft/types.ts";
-import { deviceFrameFailure, deviceFrameOutput, resolveDeviceFrameRule } from "./device-request.ts";
+import {
+  type DeviceFrameRule,
+  deviceFrameFailure,
+  deviceFrameOutput,
+  resolveDeviceFrameRule,
+} from "./device-request.ts";
 import {
   type DesignRevision,
   exportIssues,
@@ -84,6 +89,7 @@ import {
 } from "./pipeline.ts";
 import type { DesignBrief } from "./prompt.ts";
 import { loadRepurpose, reelSpecFromPost, repurposeMedia, storyBrief } from "./repurpose.ts";
+import { seriesDeviceFrameRule } from "./series-device.ts";
 import {
   type PhotoFirstPicture,
   photoFirstRequested,
@@ -206,6 +212,33 @@ export async function productFacts(
   return `Postun konusu olan ürünler (marka verisi; yalnızca burada yazanı söyle, uydurma):\n${asData(lines.join("\n"))}`;
 }
 
+/** The series-driven device frame of a new post (series-device.ts); null when none / unknown. */
+async function seriesFrameOf(
+  deps: ContentGenerateDeps,
+  payload: ContentGenerateJobInput,
+  signal: AbortSignal,
+): Promise<DeviceFrameRule | null> {
+  try {
+    const content = await deps.api.client.contents.get(payload.contentId, { signal });
+    return await seriesDeviceFrameRule(deps, {
+      brandId: payload.brandId,
+      contentId: payload.contentId,
+      contentType: payload.type ?? content.type,
+      title: cleanVariantTitle(payload.title ?? content.title),
+      brief: payload.brief || content.brief,
+      date: payload.planItem?.date ?? null,
+      pillar: payload.planItem?.pillar ?? null,
+      planId: payload.planItem?.planId ?? null,
+      signal,
+      library: deps.deviceFrameLibrary,
+    });
+  } catch (error) {
+    signal.throwIfAborted();
+    deps.logger.warn(`series device frame skipped: ${(error as Error).message}`);
+    return null;
+  }
+}
+
 async function runContentGenerate(
   ctx: JobContext,
   deps: ContentGenerateDeps,
@@ -240,17 +273,24 @@ async function runContentGenerate(
   }
 
   // A device frame the owner (or the brand's series) asked for, or asked to remove: one rule
-  // every engine honours (device-request.ts). Not possible → the job fails here, with why.
+  // every engine honours (device-request.ts). Not possible → the job fails here, with why. The
+  // owner's word always wins; without one a new post whose series slot falls in a phone family
+  // gets the series' frame (series-device.ts; never a failure).
+  const revisionJob = payload.baseVersion !== undefined;
   const deviceFrame =
     payload.template || payload.type === "reel"
       ? null
-      : await resolveDeviceFrameRule(deps, {
-          brandId,
-          request: payload.deviceFrame,
-          revision: payload.baseVersion !== undefined,
-          signal,
-          ...(deps.deviceFrameLibrary ? { library: deps.deviceFrameLibrary } : {}),
-        });
+      : payload.deviceFrame || revisionJob
+        ? await resolveDeviceFrameRule(deps, {
+            brandId,
+            request: payload.deviceFrame,
+            revision: revisionJob,
+            signal,
+            ...(deps.deviceFrameLibrary ? { library: deps.deviceFrameLibrary } : {}),
+          })
+        : craftSwitches(deps.designCraft, settings.parentEnv).references
+          ? await seriesFrameOf(deps, payload, signal)
+          : null;
 
   const requestedModel =
     typeof ctx.job.payload.model === "string" ? ctx.job.payload.model : payload.model;
@@ -532,9 +572,13 @@ async function runContentGenerate(
       slides: revision
         ? revisionBounds(contentType, revision.slides.length)
         : slideBounds(contentType, `${payload.brief}\n${payload.instructions ?? ""}`),
-      media: [...media.files, ...productPhotos, ...(deviceFrame?.screens ?? [])].map(
-        ({ bytes: _bytes, ...m }) => m,
-      ),
+      media: [
+        ...media.files,
+        ...productPhotos,
+        ...(deviceFrame?.screens ?? []),
+        // The brand's own phone mockups of a series-driven frame (series-device.ts).
+        ...(deviceFrame?.mockups ?? []),
+      ].map(({ bytes: _bytes, ...m }) => m),
       language: brand.brand.defaultLanguage.split("-")[0] ?? "tr",
       deviceFrame,
     };
@@ -671,6 +715,8 @@ async function runContentGenerate(
         ...productPhotos,
         // The app screenshots of a required device frame (device-request.ts).
         ...(deviceFrame?.screens ?? []),
+        // The brand's own phone mockups of a series-driven frame (series-device.ts).
+        ...(deviceFrame?.mockups ?? []),
         ...(photo
           ? [
               {

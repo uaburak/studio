@@ -122,6 +122,23 @@ async function batchOf(input: {
   return batchBefore(input.profile, batch, mine);
 }
 
+/**
+ * Slots already found for a job (by its signal, then the post): the generate handler finds the
+ * slot before the engine (a series-driven device frame, series-device.ts) and the engine's craft
+ * session reuses it instead of reading the series again.
+ */
+const remembered = new WeakMap<AbortSignal, Map<string, SeriesSlotContext>>();
+
+export function rememberSeriesSlot(
+  signal: AbortSignal,
+  contentId: string,
+  ctx: SeriesSlotContext,
+): void {
+  const byPost = remembered.get(signal) ?? new Map<string, SeriesSlotContext>();
+  byPost.set(contentId, ctx);
+  remembered.set(signal, byPost);
+}
+
 /** The design's own posts as raw series posts (the fallback profile). */
 function rawFromSeries(posts: readonly SeriesPost[]): RawSeriesPost[] {
   return posts.map((p) => ({
@@ -158,9 +175,13 @@ export async function loadSeriesSlot(input: {
   imageMaxBytes: number;
   signal: AbortSignal;
   log?: ((line: string) => void) | undefined;
+  /** Only the stored profile (no fallback, no recompute asked for): null without one. */
+  storedOnly?: boolean | undefined;
 }): Promise<SeriesSlotContext | null> {
   if (!isFeedType(input.contentType)) return null;
   const { api, signal } = input;
+  const known = remembered.get(signal)?.get(input.contentId);
+  if (known) return known;
   try {
     let stored: BrandSeriesProfile | null = null;
     try {
@@ -171,6 +192,7 @@ export async function loadSeriesSlot(input: {
     }
     let profile = stored?.profile ?? null;
     let source: SeriesSlotContext["source"] = "stored";
+    if (!profile && input.storedOnly) return null;
     if (!profile) {
       source = "built";
       try {

@@ -35,6 +35,11 @@ export interface MediaImage {
    * the `<device_frame>` block says where it goes (device-request.ts).
    */
   screen?: number | undefined;
+  /**
+   * The brand's own phone mockup picture (1-based) for a series-driven device frame: a cut-out
+   * phone with the app's screen already in it, placed whole (device-request.ts).
+   */
+  mockup?: number | undefined;
 }
 
 export interface DesignBrief {
@@ -169,7 +174,7 @@ ${brand.facts ? asData(json(brand.facts)) : '{ "allowedNumbers": [], "note": "No
 
 /** The product photos of the brief, as a requirement (none: no line). */
 function productPhotoRequirement(brief: DesignBrief): string[] {
-  const photos = brief.media.filter((m) => m.product && !m.screen);
+  const photos = brief.media.filter((m) => m.product && !m.screen && !m.mockup);
   if (photos.length === 0) return [];
   const list = photos.map(
     (m) => `${m.path} (${asData(m.product?.label ?? m.alias)}, ${m.width}x${m.height})`,
@@ -186,7 +191,7 @@ function productPhotoRequirement(brief: DesignBrief): string[] {
 }
 
 function slotRequirement(brief: DesignBrief): string[] {
-  const pictures = brief.media.filter((m) => !m.screen);
+  const pictures = brief.media.filter((m) => !m.screen && !m.mockup);
   const userMedia = pictures.filter((m) => !m.product);
   const hasProductPhotos = userMedia.length < pictures.length;
   const used = userMedia.map((m) => `${m.path} (@${m.alias}, ${m.width}x${m.height})`);

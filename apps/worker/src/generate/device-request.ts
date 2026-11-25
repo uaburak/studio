@@ -14,6 +14,11 @@
  * Not possible (the bezels are not on this Mac, no screenshot to frame, a model / colour that does
  * not exist): the job fails with the reason in Turkish before any model call; a frame the owner
  * asked for is never silently left out.
+ *
+ * A series-driven frame (`source: "series"`, series-device.ts) may take the brand's own form
+ * instead (`form: "mockup"`): the owner's cut-out phone mockups (a transparent PNG of a phone with
+ * the app's screen already in it, like Gituar's "iPhone" layers), placed whole like the family's
+ * reference posts. Its check accepts either form: Apple's bezel or one of those mockups.
  */
 import type { DeviceFrameRequest } from "@studio/contract";
 import {
@@ -43,6 +48,24 @@ export interface DeviceScreen extends MediaFile {
   orientation: DeviceOrientation;
 }
 
+/**
+ * One of the brand's own phone mockups (series-driven frames): a cut-out picture of a phone with
+ * the app's screen already in it, placed whole (never framed again).
+ */
+export interface DeviceMockup extends MediaFile {
+  assetId: string;
+  /** 1-based: the first fits the post's topic best. */
+  mockup: number;
+}
+
+/** Where the family's reference posts put their phone mockup (fractions of the slide). */
+export interface MockupPlacement {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface DeviceFrameRule {
   /** `required`: the design must use the frame; `forbidden`: it must show none. */
   mode: "required" | "forbidden";
@@ -59,6 +82,15 @@ export interface DeviceFrameRule {
   exactScreens: boolean;
   /** The bezels on this Mac. */
   available: readonly DeviceFrame[];
+  /**
+   * `bezel` (default): Apple's bezel around the screens. `mockup` (series only): the brand's own
+   * phone mockups (`mockups`); the check accepts a bezel too.
+   */
+  form?: "bezel" | "mockup";
+  /** The brand's own phone mockups, best first (`form: "mockup"`). */
+  mockups?: DeviceMockup[];
+  /** Where the family's references put the mockup (null: not measured). */
+  mockupPlacement?: MockupPlacement | null;
 }
 
 export interface DeviceRuleDeps {
@@ -258,6 +290,7 @@ export function deviceFramePromptBlock(
 NO DEVICE FRAME (the owner asked for none): ${how}. An app screenshot may stay as a plain picture (e.g. rounded corners) where the layout needs it.
 </device_frame>`;
   }
+  if (rule.form === "mockup" && rule.mockups?.length) return mockupPromptBlock(rule, engine, size);
   const frame = rule.frame as DeviceFrame;
   const who =
     rule.source === "series" ? "the brand's series requires it" : "the owner asked for it";
@@ -323,6 +356,69 @@ NO DEVICE FRAME (the owner asked for none): ${how}. An app screenshot may stay a
   return `<device_frame>\n${lines.join("\n")}\n</device_frame>`;
 }
 
+const mockupName = (m: DeviceMockup, engine: DeviceEngine) =>
+  engine === "code" ? `"@${m.alias}"` : engine === "wecra" ? `assetId "${m.assetId}"` : m.path;
+
+/** Where a mockup goes: the family's measured place, else Gituar-like (large, off the bottom). */
+export function mockupPlacement(
+  rule: Pick<DeviceFrameRule, "mockupPlacement">,
+  mockup: Pick<DeviceMockup, "width" | "height">,
+  size: { width: number; height: number },
+): { x: number; y: number; width: number; height: number } {
+  const p = rule.mockupPlacement ?? null;
+  const aspect = mockup.height / Math.max(1, mockup.width);
+  const width = Math.round(size.width * (p?.w ?? 1.07));
+  const height = Math.round(width * aspect);
+  const x = p ? Math.round(size.width * p.x) : Math.round((size.width - width) / 2);
+  const y = Math.round(size.height * (p?.y ?? 0.33));
+  return { x, y, width, height };
+}
+
+/** The `<device_frame>` block of the brand's own phone mockup (series-driven, see the top). */
+function mockupPromptBlock(
+  rule: DeviceFrameRule,
+  engine: DeviceEngine,
+  size: { width: number; height: number },
+): string {
+  const mockups = rule.mockups ?? [];
+  const first = mockups[0] as DeviceMockup;
+  const place = mockupPlacement(rule, first, size);
+  const lines = [
+    "DEVICE FRAME: REQUIRED (the brand's series requires it; a design without it is rejected). This family shows the app in the brand's OWN phone mockup, not Apple's bezel: a transparent cut-out picture of a phone with the app's screen already inside it.",
+    `Use one of these (mockup 1 fits this post's topic best${mockups.length > 1 ? "; the others are alternatives" : ""}; look at the attached pictures):`,
+    ...mockups.map(
+      (m) => `- mockup ${m.mockup}: ${mockupName(m, engine)} (${m.width}x${m.height})`,
+    ),
+    `Place it whole, the way the family's reference posts do${rule.mockupPlacement ? " (measured from them)" : ""}: x ${place.x}, y ${place.y}, width ${place.width}, height ${place.height} on this ${size.width}x${size.height} slide${place.y + place.height > size.height ? " (it runs off the bottom edge like the references)" : ""}. Keep its aspect ratio; adjust the place only slightly for the text.`,
+  ];
+  switch (engine) {
+    case "html":
+      lines.push(
+        `Markup (a top-level layer): <img data-layer="iphone" data-type="image" src="${first.path}" alt="" style="position:absolute;left:${place.x}px;top:${place.y}px;width:${place.width}px;height:${place.height}px;object-fit:contain">`,
+      );
+      break;
+    case "svg":
+      lines.push(
+        `Markup (inside the slide's root <svg>): <image data-layer="iphone" href="${first.path}" x="${place.x}" y="${place.y}" width="${place.width}" height="${place.height}" preserveAspectRatio="xMidYMid meet"/>`,
+      );
+      break;
+    case "code":
+      lines.push(
+        `Draw it with sb.place(img, "@${first.alias}", ${place.x}, ${place.y}, ${place.width}, ${place.height}, fit="contain", id="iphone").`,
+      );
+      break;
+    case "wecra":
+      lines.push(
+        `Make it with create_nodes {type: "RECTANGLE", name: "iPhone", parentId: <the slide frame>, x: ${place.x}, y: ${place.y}, width: ${place.width}, height: ${place.height}, image: {assetId: "${first.assetId}", scaleMode: "FIT"}} (one picture layer named "iPhone", like the family's posts). Do not call place_device_frame for it.`,
+      );
+      break;
+  }
+  lines.push(
+    "The phone is the focal point: text sits above or beside it, never over its screen. Never crop, stretch, recolour or redraw the mockup, never put a bezel, another phone or another screenshot over it.",
+  );
+  return `<device_frame>\n${lines.join("\n")}\n</device_frame>`;
+}
+
 // --- the check ------------------------------------------------------------------------------
 
 /** A device frame found in one slide (from the markup, the code run's record or the canvas). */
@@ -338,6 +434,13 @@ export interface SlideDevices {
   devices: FoundDevice[];
   /** Where the screens show up (the slide's markup, the record's screenshot names). */
   text?: string;
+  /**
+   * Where the slide's pictures show up (the markup, the code record's picture names): a series
+   * rule's own phone mockups are looked for here.
+   */
+  pictures?: string;
+  /** Phone mockup pictures found on the slide (a Wecra layer named like a device, e.g. "iPhone"). */
+  mockups?: number;
 }
 
 const same = (a: string | null | undefined, b: string | null | undefined) =>
@@ -375,6 +478,25 @@ export function deviceFrameIssues(
       : engine === "code"
         ? "sb.device"
         : "the device markup in <device_frame>";
+  // A series-driven frame: the brand's own phone mockup counts as well as Apple's bezel.
+  if (rule.source === "series" && all.length === 0) {
+    const mockups = rule.mockups ?? [];
+    const shown = slides.some(
+      (s) =>
+        (s.mockups ?? 0) > 0 ||
+        mockups.some((m) => {
+          const where = `${s.pictures ?? ""}\n${s.text ?? ""}`;
+          return engine === "code"
+            ? where.includes(`@${m.alias}`)
+            : where.includes(m.assetId) || where.includes(encodeURIComponent(m.assetId));
+        }),
+    );
+    if (shown) return [];
+    if (rule.form === "mockup" && mockups.length)
+      return [
+        `P0 device frame missing: the brand's series requires the app in a phone (its own phone mockup ${mockupName(mockups[0] as DeviceMockup, engine)}${rule.available.length ? `, or Apple's bezel with ${tool}` : ""}); no slide has it. Add it as <device_frame> says.`,
+      ];
+  }
   if (all.length === 0)
     return [
       `P0 device frame missing: the ${rule.source === "series" ? "brand's series requires" : "owner asked for"} the app screenshot inside Apple's ${frame.model} bezel (${rule.colour ?? frame.colour}); no slide has it. Add it with ${tool}.`,
@@ -409,6 +531,8 @@ export function wecraReviewDevices(slides: readonly Record<string, unknown>[]): 
   const out: SlideDevices[] = [];
   for (const [i, s] of slides.entries()) {
     const devices: FoundDevice[] = [];
+    let mockups = 0;
+    const slideHeight = typeof s.height === "number" ? s.height : 0;
     const walk = (v: unknown, depth: number) => {
       if (depth > 12 || !v || typeof v !== "object") return;
       if (Array.isArray(v)) {
@@ -421,14 +545,37 @@ export function wecraReviewDevices(slides: readonly Record<string, unknown>[]): 
         if (named) {
           const f = DEVICE_FRAMES.find((x) => x.model === named.model && x.colour === named.colour);
           devices.push({ frameId: f?.id ?? null, model: named.model, colour: named.colour });
-        }
+        } else if (isMockupLayer(o, slideHeight)) mockups++;
       }
       for (const key of ["layers", "children", "nodes"]) if (key in o) walk(o[key], depth + 1);
     };
     walk(s.layers ?? s.children ?? [], 0);
-    out.push({ slide: `slide ${typeof s.slide === "number" ? s.slide : i + 1}`, devices });
+    out.push({
+      slide: `slide ${typeof s.slide === "number" ? s.slide : i + 1}`,
+      devices,
+      ...(mockups ? { mockups } : {}),
+    });
   }
   return out;
+}
+
+const MOCKUP_NAME = /\b(i ?phone|telefon|phone|mock-?up|cihaz|device)\b/i;
+
+/**
+ * A hand-made phone mockup in a Wecra review's layer: a picture layer named like a device
+ * ("iPhone"), phone-shaped and large (as Gituar's posts carry theirs; detect.ts rule 3).
+ */
+function isMockupLayer(o: Record<string, unknown>, slideHeight: number): boolean {
+  if (typeof o.name !== "string" || !MOCKUP_NAME.test(o.name)) return false;
+  const fills = Array.isArray(o.fills) ? o.fills : [];
+  if (!fills.some((f) => typeof f === "string" && f.startsWith("image"))) return false;
+  const box = Array.isArray(o.box) ? o.box : null;
+  if (!box || box.length < 4) return true;
+  const w = Number(box[2]);
+  const h = Number(box[3]);
+  if (!(w > 0 && h > 0)) return false;
+  const r = Math.min(w, h) / Math.max(w, h);
+  return r >= 0.4 && r <= 0.78 && (slideHeight <= 0 || h >= slideHeight * 0.3);
 }
 
 /** The owner-facing (Turkish) reason a design that still breaks the rule is not stored. */
@@ -450,5 +597,8 @@ export function deviceFrameOutput(
       ? { frameId: rule.frame.id, model: rule.frame.model, colour: rule.frame.colour }
       : {}),
     screens: rule.screens.map((s) => s.assetId),
+    ...(rule.form === "mockup"
+      ? { form: "mockup", mockups: (rule.mockups ?? []).map((m) => m.assetId) }
+      : {}),
   };
 }

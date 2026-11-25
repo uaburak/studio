@@ -635,9 +635,11 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
       type: "text",
       text: m.screen
         ? `App screenshot ${m.screen} for the device frame = ${m.path} (${m.width}x${m.height}):`
-        : m.product
-          ? `Product photo "${asData(m.product.label)}" = ${m.path} (${m.width}x${m.height}):`
-          : `User image @${m.alias} = ${m.path} (${m.width}x${m.height}):`,
+        : m.mockup
+          ? `The brand's own phone mockup ${m.mockup} (the device frame of its series) = ${m.path} (${m.width}x${m.height}):`
+          : m.product
+            ? `Product photo "${asData(m.product.label)}" = ${m.path} (${m.width}x${m.height}):`
+            : `User image @${m.alias} = ${m.path} (${m.width}x${m.height}):`,
     });
     mediaBlocks.push({ type: "image", mediaType: img.mediaType, data: img.data });
   }
@@ -655,7 +657,7 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
   // fix passes while lint errors or P0 notes remain (at most `fixPasses`); the best is kept.
   const laterPhoto =
     brief.imageSlot === "ai_generate" ||
-    (brief.imageSlot === "user_upload" && !brief.media.some((m) => !m.product));
+    (brief.imageSlot === "user_upload" && !brief.media.some((m) => !m.product && !m.mockup));
   const judgeNotes =
     fills.length > 0
       ? [

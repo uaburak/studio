@@ -269,6 +269,20 @@ async function designOnCanvas(
       bytes: screen.bytes,
     });
   }
+  // The brand's own phone mockups of a series-driven frame (series-device.ts): one picture layer.
+  for (const m of deviceFrame?.mockups ?? []) {
+    pictures.push({
+      assetId: m.assetId,
+      kind: `the brand's phone mockup ${m.mockup} (the series' device frame; placed whole, scaleMode FIT)`,
+      label: m.alias,
+      width: m.width,
+      height: m.height,
+    });
+    shown.push({
+      label: `the brand's phone mockup ${m.mockup} (assetId ${m.assetId})`,
+      bytes: m.bytes,
+    });
+  }
 
   const size = canvasFormatFor(contentType, `${briefText}\n${payload.instructions ?? ""}`);
   const brief: WecraBrief = {
@@ -387,9 +401,9 @@ async function designOnCanvas(
       logger.warn(`[job ${ctx.jobId}] wecra loop at Claude's limit; one-shot plan instead`);
     }
   }
-  if (!design && deviceFrame?.mode === "required")
-    // Only the design loop's canvas session has place_device_frame: a required frame is never
-    // skipped for the one-shot plan.
+  if (!design && deviceFrame?.mode === "required" && deviceFrame.source === "owner")
+    // Only the design loop's canvas session has place_device_frame: a frame the owner asked for
+    // is never skipped for the one-shot plan (the series' frame is the plan's to follow then).
     throw new Error(
       "İstenen cihaz çerçevesi için Wecra'nın tasarım döngüsü gerekir (Claude ve Mac'teki Studio'nun tuval oturumu); şu an kullanılamıyor. Post üretilmedi: biraz sonra yeniden deneyin ya da HTML / SVG / Kod motorunu seçin.",
     );

@@ -298,6 +298,20 @@ async function designCode(
     });
     shown.push({ label: `${name} (app screenshot ${screen.screen})`, bytes: screen.bytes });
   }
+  // The brand's own phone mockups of a series-driven frame (series-device.ts): sb.place.
+  for (const m of deviceFrame?.mockups ?? []) {
+    const name = `@${m.alias}`;
+    if (pictures.some((p) => p.name === name)) continue;
+    pictures.push({
+      name,
+      kind: `the brand's phone mockup ${m.mockup} (the series' device frame; placed whole)`,
+      label: m.alias,
+      width: m.width,
+      height: m.height,
+      source: { assetId: m.assetId },
+    });
+    shown.push({ label: `${name} (the brand's phone mockup ${m.mockup})`, bytes: m.bytes });
+  }
   // A revision keeps the pictures its program used (and the filled slots).
   for (const p of baseSource?.inputs?.pictures ?? [])
     if (!pictures.some((x) => x.name === p.name)) pictures.push(p);
@@ -549,11 +563,16 @@ async function designCode(
     const deviceIssues = deviceFrameIssues(
       deviceFrame,
       v.slides.map((s) => {
-        const devices = (s.record?.images ?? []).filter((i) => i.kind === "device");
+        const images = s.record?.images ?? [];
+        const devices = images.filter((i) => i.kind === "device");
         return {
           slide: s.id,
           devices: devices.map((i) => foundFromFrameId(i.name)),
           text: devices.map((i) => i.screenshot ?? "").join("\n"),
+          pictures: images
+            .filter((i) => i.kind !== "device")
+            .map((i) => i.name)
+            .join("\n"),
         };
       }),
       "code",

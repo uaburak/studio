@@ -344,6 +344,18 @@ async function designSvg(
     });
     shown.push({ label: `app screenshot ${screen.screen} = ${screen.path}`, bytes: screen.bytes });
   }
+  // The brand's own phone mockups of a series-driven frame (series-device.ts).
+  for (const m of deviceFrame?.mockups ?? []) {
+    mediaIds.add(m.assetId);
+    pictures.push({
+      path: m.path,
+      kind: `the brand's phone mockup ${m.mockup} (the series' device frame; placed whole)`,
+      label: m.alias,
+      width: m.width,
+      height: m.height,
+    });
+    shown.push({ label: `the brand's phone mockup ${m.mockup} = ${m.path}`, bytes: m.bytes });
+  }
   // A revision keeps the pictures its base shows (an approved slot picture among them).
   for (const s of revision?.slides ?? []) for (const id of svgMediaIds(s.html)) mediaIds.add(id);
 
