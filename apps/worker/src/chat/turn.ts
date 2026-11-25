@@ -1178,6 +1178,9 @@ async function runChatTurn(
             },
           },
           {
+            // The owner is waiting on this turn live: first in line at the gate, and it may use
+            // the slot design calls never take (C-07).
+            priority: "interactive",
             onPark,
             onResume,
             // At the limit with nothing said yet, Gemini can take over (S7).

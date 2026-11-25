@@ -247,7 +247,10 @@ export function createBrandSkillDraftHandler(deps: AgentDeps) {
           signal,
           ...(deps.geminiFetch ? { geminiFetch: deps.geminiFetch } : {}),
           onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "brand", jobId: ctx.jobId }),
-          hooks: { onPark: (info) => ctx.progress(0.5, limitParkMessage(info)) },
+          hooks: {
+            priority: "light", // one short pass the owner waits for (C-07)
+            onPark: (info) => ctx.progress(0.5, limitParkMessage(info)),
+          },
         });
         const draft = DraftOutput.parse(result.output);
 

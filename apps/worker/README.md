@@ -107,7 +107,12 @@ sonra hub'a bağlanır. Sonuç `hello`'yu belirler:
 
 ### Sınırlar ve kuyruk
 
-- **Aynı anda tek Claude çağrısı** (`STUDIO_CLAUDE_CONCURRENCY`, varsayılan 1); fazlası sırayla bekler.
+- **Aynı anda en çok 2 Claude çağrısı** (`STUDIO_CLAUDE_CONCURRENCY`, varsayılan 2) + uzun tasarım
+  çağrılarının hiç alamadığı 1 ayrılmış yuva (`STUDIO_CLAUDE_INTERACTIVE_SLOTS`, varsayılan 1; 0 kapatır).
+  Bekleyenler öncelik sınıfına göre sıralanır, sınıf içinde FIFO: **etkileşimli** (sohbet turu) > **hafif**
+  (`content.check` model geçişi, `content.details`, `comments.suggest`, `brand.skill_draft`) > **ağır**
+  (tasarım döngüleri, üretim; sınıf bildirmeyen her çağrı). Ayrılmış yuvayı etkileşimli ve hafif çağrılar
+  kullanır; böylece sohbet turu tasarım döngülerinin arkasında dakikalarca beklemez.
   Hub da `STUDIO_CONCURRENCY` (varsayılan 3) ağır + `STUDIO_LIGHT_CONCURRENCY` (varsayılan 2) hafif
   iş gönderir; gerisi hub kuyruğundadır.
 - **5 saatlik kullanım sınırı:** çağrı sınır hatası verirse iş **başarısız olmaz, bekletilir**: tüm çağrılar

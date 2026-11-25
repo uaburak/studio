@@ -122,7 +122,10 @@ export function createCommentsSuggestHandler(deps: AgentDeps) {
           signal,
           ...(deps.geminiFetch ? { geminiFetch: deps.geminiFetch } : {}),
           onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "chat", jobId: ctx.jobId }),
-          hooks: { onPark: (info) => ctx.progress(0.4, limitParkMessage(info)) },
+          hooks: {
+            priority: "light", // one short pass: ahead of design calls at the gate (C-07)
+            onPark: (info) => ctx.progress(0.4, limitParkMessage(info)),
+          },
         });
         const reply = [...SuggestOutput.parse(result.output).reply.trim()]
           .slice(0, c.maxChars)

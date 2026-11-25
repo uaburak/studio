@@ -1,6 +1,11 @@
 /**
  * The one door to Claude for every job on this Mac:
- * - at most `concurrency` calls at a time (default 1); the rest wait in FIFO order;
+ * - at most `concurrency` calls at a time (default 1), plus `reservedSlots` (default 0) that only
+ *   `interactive` and `light` calls may use: a batch of long design calls (`heavy`, 5–10 minutes
+ *   each) can never hold every slot while the owner's chat turn waits;
+ * - waiting calls are served by priority class (`hooks.priority`: interactive > light > heavy;
+ *   unset is heavy), FIFO within a class — a chat turn, a check's model pass or a comment
+ *   suggestion never queues behind a row of design loops (C-07);
  * - a usage limit parks *all* calls until the window resets (the job keeps its
  *   lease through heartbeats and is never failed for it), then the call is retried;
  * - what a parked call does follows the owner's choice (S7, `limitChoice`): `wait` keeps it
@@ -44,7 +49,27 @@ export class GateSlot {
   lent = false;
 }
 
+/**
+ * A call's priority class at the gate (C-07). `interactive`: the owner is waiting on it live (a
+ * chat turn). `light`: one short pass a light job is waiting on (a check's model pass, post
+ * details, a comment suggestion, a skill draft). `heavy`: everything else — design loops and
+ * generation; the default, so a caller that says nothing never jumps the queue.
+ */
+export type GatePriority = "interactive" | "light" | "heavy";
+
+const PRIORITY_RANK: Record<GatePriority, number> = { interactive: 0, light: 1, heavy: 2 };
+
+interface Waiter {
+  priority: GatePriority;
+  /** FIFO within a class; a call taking its slot back (`front`) gets a negative order. */
+  order: number;
+  resolve: () => void;
+  reject: (e: unknown) => void;
+}
+
 export interface GateHooks {
+  /** Priority class (see `GatePriority`); default `heavy`. */
+  priority?: GatePriority;
   /** The call waits for a usage-limit reset (called once per park, again when the choice changes). */
   onPark?: (info: ParkInfo) => void | Promise<void>;
   /** The park is over and the call is being retried. */
@@ -67,6 +92,11 @@ export interface GateHooks {
 export interface ClaudeGateOptions {
   runner: ClaudeRunner;
   concurrency?: number;
+  /**
+   * Slots on top of `concurrency` that `heavy` calls never take (default 0); `interactive` and
+   * `light` calls may use any free slot. Heavy calls hold at most `concurrency` slots.
+   */
+  reservedSlots?: number;
   /** Retries for transient errors (default 3) and their base delay (default 20 s, doubled each time). */
   transientRetries?: number;
   transientDelayMs?: number;
@@ -92,8 +122,12 @@ export interface GateStatus {
 
 export class ClaudeGate {
   private readonly concurrency: number;
+  private readonly reserved: number;
   private running = 0;
-  private readonly waiters: { resolve: () => void; reject: (e: unknown) => void }[] = [];
+  private runningHeavy = 0;
+  private order = 0;
+  /** Sorted: priority class, then FIFO. */
+  private readonly waiters: Waiter[] = [];
   private parkedUntil = 0;
   private parkReason: string | null = null;
   private parkSource: ParkInfo["source"] = "fallback";
@@ -108,6 +142,7 @@ export class ClaudeGate {
 
   constructor(private readonly options: ClaudeGateOptions) {
     this.concurrency = Math.max(1, options.concurrency ?? 1);
+    this.reserved = Math.max(0, options.reservedSlots ?? 0);
     this.logger = options.logger ?? silentLogger;
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? abortableSleep;
@@ -170,8 +205,9 @@ export class ClaudeGate {
       const host = hooks.within;
       // A tool's call while its agent waits for the answer: on the agent's slot.
       const borrowed = !!host && host.held && !host.lent;
+      const priority = hooks.priority ?? "heavy";
       if (borrowed) host.lent = true;
-      else await this.acquire(signal, hooks);
+      else await this.acquire(signal, priority, hooks.onQueued);
       const slot = { held: false };
       // This call's slot, seen by its tools' calls too (`hooks.slot`).
       const hold = (held: boolean) => {
@@ -188,7 +224,7 @@ export class ClaudeGate {
             start: () => {
               if (!slot.held) return;
               hold(false);
-              this.release();
+              this.release(priority);
             },
             end: () => {
               if (slot.held || signal?.aborted || callDone.signal.aborted) return;
@@ -199,9 +235,9 @@ export class ClaudeGate {
                 try {
                   // It had the slot before: it goes first, so the model is not kept waiting behind a
                   // queue of generation calls (only behind the ones running now).
-                  await this.acquire(endSignal, {}, true);
+                  await this.acquire(endSignal, priority, undefined, true);
                   if (callDone.signal.aborted || signal?.aborted) {
-                    this.release();
+                    this.release(priority);
                     return;
                   }
                   hold(true);
@@ -244,7 +280,7 @@ export class ClaudeGate {
         if (borrowed && host) host.lent = false;
         else if (slot.held) {
           hold(false);
-          this.release();
+          this.release(priority);
         }
       }
       const u = result.usage;
@@ -324,15 +360,34 @@ export class ClaudeGate {
     }
   }
 
-  private acquire(signal: AbortSignal | undefined, hooks: GateHooks, front = false): Promise<void> {
+  /** A call of this class may start now (a free slot it is allowed to use). */
+  private canStart(priority: GatePriority): boolean {
+    if (this.running >= this.concurrency + this.reserved) return false;
+    return priority !== "heavy" || this.runningHeavy < this.concurrency;
+  }
+
+  private take(priority: GatePriority): void {
+    this.running++;
+    if (priority === "heavy") this.runningHeavy++;
+  }
+
+  private acquire(
+    signal: AbortSignal | undefined,
+    priority: GatePriority,
+    onQueued?: (position: number) => void,
+    front = false,
+  ): Promise<void> {
     signal?.throwIfAborted();
-    if (this.running < this.concurrency) {
-      this.running++;
+    // No waiter can start (`pump` runs after every release), so a free slot this call may use is
+    // not taken from anyone ahead of it.
+    if (this.canStart(priority)) {
+      this.take(priority);
       return Promise.resolve();
     }
-    hooks.onQueued?.(this.waiters.length + 1);
     return new Promise<void>((resolve, reject) => {
-      const waiter = {
+      const waiter: Waiter = {
+        priority,
+        order: front ? -++this.order : ++this.order,
         resolve: () => {
           signal?.removeEventListener("abort", onAbort);
           resolve();
@@ -345,16 +400,36 @@ export class ClaudeGate {
         reject(signal?.reason);
       };
       signal?.addEventListener("abort", onAbort, { once: true });
-      if (front) this.waiters.unshift(waiter);
-      else this.waiters.push(waiter);
+      const rank = PRIORITY_RANK[priority];
+      let at = this.waiters.findIndex(
+        (w) =>
+          PRIORITY_RANK[w.priority] > rank ||
+          (PRIORITY_RANK[w.priority] === rank && w.order > waiter.order),
+      );
+      if (at === -1) at = this.waiters.length;
+      this.waiters.splice(at, 0, waiter);
+      onQueued?.(at + 1);
     });
   }
 
-  private release(): void {
-    const next = this.waiters.shift();
-    if (next)
-      next.resolve(); // the slot passes straight to the next caller
-    else this.running = Math.max(0, this.running - 1);
+  private release(priority: GatePriority): void {
+    this.running = Math.max(0, this.running - 1);
+    if (priority === "heavy") this.runningHeavy = Math.max(0, this.runningHeavy - 1);
+    this.pump();
+  }
+
+  /** Hand free slots to the waiters, best class first, FIFO within a class. */
+  private pump(): void {
+    for (let i = 0; i < this.waiters.length; ) {
+      const waiter = this.waiters[i] as Waiter;
+      if (!this.canStart(waiter.priority)) {
+        i++;
+        continue;
+      }
+      this.waiters.splice(i, 1);
+      this.take(waiter.priority);
+      waiter.resolve();
+    }
   }
 }
 

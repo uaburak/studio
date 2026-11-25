@@ -33,6 +33,11 @@ const AgentEnv = z.object({
   STUDIO_CLAUDE_EFFORT_DESIGN: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   /** Claude calls at the same time across all jobs (default 2: a chat turn plus the generation it starts). */
   STUDIO_CLAUDE_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(2),
+  /**
+   * Claude slots on top of STUDIO_CLAUDE_CONCURRENCY that long design calls never take (C-07):
+   * a chat turn (and a short light pass) finds a slot while generation fills the others. 0: off.
+   */
+  STUDIO_CLAUDE_INTERACTIVE_SLOTS: z.coerce.number().int().min(0).max(2).default(1),
   STUDIO_CLAUDE_TIMEOUT_S: z.coerce.number().int().min(30).max(3600).default(900),
   /** Separate Claude login for the worker (`CLAUDE_CONFIG_DIR=<dir> claude auth login`). */
   STUDIO_CLAUDE_CONFIG_DIR: z.string().min(1).optional(),
@@ -99,6 +104,8 @@ export interface AgentSettings {
   effortChat: string | undefined;
   effortDesign: string | undefined;
   claudeConcurrency: number;
+  /** Extra Claude slots heavy (design) calls never take; see STUDIO_CLAUDE_INTERACTIVE_SLOTS. */
+  claudeInteractiveSlots: number;
   claudeTimeoutMs: number;
   claudeConfigDir: string | undefined;
   selfTest: "auto" | "always" | "never";
@@ -171,6 +178,7 @@ export function loadAgentSettings(env: NodeJS.ProcessEnv = process.env): AgentSe
     effortChat: e.STUDIO_CLAUDE_EFFORT_CHAT,
     effortDesign: e.STUDIO_CLAUDE_EFFORT_DESIGN,
     claudeConcurrency: e.STUDIO_CLAUDE_CONCURRENCY,
+    claudeInteractiveSlots: e.STUDIO_CLAUDE_INTERACTIVE_SLOTS,
     claudeTimeoutMs: e.STUDIO_CLAUDE_TIMEOUT_S * 1000,
     claudeConfigDir: e.STUDIO_CLAUDE_CONFIG_DIR,
     selfTest: e.STUDIO_CLAUDE_SELFTEST,

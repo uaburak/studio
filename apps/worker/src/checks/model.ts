@@ -255,7 +255,8 @@ export function checkModelCaller(deps: AgentDeps, jobId: string | null): ModelCa
         timeoutMs: Math.min(settings.claudeTimeoutMs, 180_000),
         signal: req.signal,
       },
-      {},
+      // One short pass: ahead of design calls at the gate (C-07).
+      { priority: "light" },
     );
     return { output: res.output, model: res.model ?? "haiku" };
   };

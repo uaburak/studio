@@ -254,6 +254,7 @@ export class AgentRuntime {
     this.gate = new ClaudeGate({
       runner,
       concurrency: settings.claudeConcurrency,
+      reservedSlots: settings.claudeInteractiveSlots,
       logger,
       // S7: what a call does at the usage limit ("Sor" / "Gemini'ye geç" / "Bekle").
       limitChoice: () => this.aiPolicy.limitChoice(),

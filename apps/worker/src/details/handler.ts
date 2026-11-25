@@ -246,7 +246,10 @@ export async function runContentDetails(
       signal,
       ...(deps.geminiFetch ? { geminiFetch: deps.geminiFetch } : {}),
       onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "generate", jobId: ctx.jobId }),
-      hooks: { onPark: (info) => ctx.progress(0.45, limitParkMessage(info)) },
+      hooks: {
+        priority: "light", // one short pass: ahead of design calls at the gate (C-07)
+        onPark: (info) => ctx.progress(0.45, limitParkMessage(info)),
+      },
     });
     const out = (res.output ?? {}) as Record<string, unknown>;
     const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");

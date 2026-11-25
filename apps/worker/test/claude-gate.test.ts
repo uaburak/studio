@@ -281,4 +281,149 @@ describe("ClaudeGate", () => {
     });
     expect(gate.status()).toMatchObject({ running: 0, queued: 0 });
   });
+
+  describe("priority classes and the interactive slot (C-07)", () => {
+    /** A runner whose calls finish only when the test says so. */
+    function controlled() {
+      const open = new Map<string, () => void>();
+      const started: string[] = [];
+      const runner = async (o: ClaudeCallOptions) => {
+        started.push(o.label);
+        await new Promise<void>((resolve) => open.set(o.label, resolve));
+        return ok(o.label);
+      };
+      const settle = async () => {
+        for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
+      };
+      const finish = async (label: string) => {
+        open.get(label)?.();
+        await settle();
+      };
+      return { runner, started, finish, settle };
+    }
+
+    it("serves waiting calls by class, FIFO within a class; unset is heavy", async () => {
+      const r = controlled();
+      const gate = new ClaudeGate({ concurrency: 1, runner: r.runner });
+      const all = [
+        gate.call(call("design-1")),
+        gate.call(call("design-2")),
+        gate.call(call("design-3"), { priority: "heavy" }),
+        gate.call(call("check-1"), { priority: "light" }),
+        gate.call(call("chat-1"), { priority: "interactive" }),
+        gate.call(call("check-2"), { priority: "light" }),
+        gate.call(call("chat-2"), { priority: "interactive" }),
+      ];
+      await r.settle();
+      expect(r.started).toEqual(["design-1"]);
+      expect(gate.status()).toMatchObject({ running: 1, queued: 6 });
+      for (const label of ["design-1", "chat-1", "chat-2", "check-1", "check-2", "design-2"])
+        await r.finish(label);
+      await r.finish("design-3");
+      await Promise.all(all);
+      expect(r.started).toEqual([
+        "design-1",
+        "chat-1",
+        "chat-2",
+        "check-1",
+        "check-2",
+        "design-2",
+        "design-3",
+      ]);
+      expect(gate.status()).toMatchObject({ running: 0, queued: 0 });
+    });
+
+    it("never lets design calls take the reserved slot; chat and light calls use it", async () => {
+      const r = controlled();
+      const gate = new ClaudeGate({ concurrency: 2, reservedSlots: 1, runner: r.runner });
+      const designs = ["d1", "d2", "d3"].map((l) => gate.call(call(l)));
+      await r.settle();
+      expect(r.started).toEqual(["d1", "d2"]); // the third design call waits
+      expect(gate.status()).toMatchObject({ running: 2, queued: 1 });
+
+      // The owner's chat turn starts at once on the reserved slot.
+      const chat = gate.call(call("chat"), { priority: "interactive" });
+      await r.settle();
+      expect(r.started).toEqual(["d1", "d2", "chat"]);
+      // A light pass waits for the next free slot (all three are busy), then takes it.
+      const check = gate.call(call("check"), { priority: "light" });
+      await r.settle();
+      expect(r.started).toEqual(["d1", "d2", "chat"]);
+      await r.finish("chat");
+      expect(r.started).toEqual(["d1", "d2", "chat", "check"]);
+      // The reserved slot frees up again: d3 still may not take it.
+      await r.finish("check");
+      expect(r.started).toEqual(["d1", "d2", "chat", "check"]);
+      expect(gate.status()).toMatchObject({ running: 2, queued: 1 });
+      await r.finish("d1");
+      expect(r.started.at(-1)).toBe("d3");
+      await r.finish("d2");
+      await r.finish("d3");
+      await Promise.all([...designs, chat, check]);
+      expect(gate.status()).toMatchObject({ running: 0, queued: 0 });
+    });
+
+    it("keeps the park and the transient retries for prioritised calls", async () => {
+      const c = clock();
+      let calls = 0;
+      const gate = new ClaudeGate({
+        now: c.now,
+        sleep: c.sleep,
+        reservedSlots: 1,
+        transientDelayMs: 1000,
+        resetSlackMs: 0,
+        runner: async (o) => {
+          calls++;
+          if (calls === 1)
+            throw new ClaudeUsageLimitError("limit", new Date(c.now() + 5000), "message");
+          if (calls === 2) throw new ClaudeError("transient", "overloaded");
+          return ok(o.label);
+        },
+      });
+      let parked = 0;
+      const res = await gate.call(call("chat"), {
+        priority: "interactive",
+        onPark: () => {
+          parked++;
+        },
+      });
+      expect(res.output).toEqual({ label: "chat" });
+      expect(calls).toBe(3);
+      expect(parked).toBe(1);
+      expect(gate.status()).toMatchObject({ running: 0, queued: 0 });
+    });
+
+    it("gives a chat turn its slot back after a wait ahead of queued light and design calls", async () => {
+      const r = controlled();
+      const gate = new ClaudeGate({ concurrency: 1, runner: r.runner });
+      const waits = new TurnWaits();
+      const chat = gate.call({ ...call("chat"), waits }, { priority: "interactive" });
+      await r.settle();
+      let ended = false;
+      // While the turn waits (a card, wait_jobs), its slot is free: d1 takes it, d2 and a light
+      // call queue. When the wait ends, the turn queues for its slot again.
+      const waitDone = waits
+        .around(async () => [
+          gate.call(call("d1")),
+          gate.call(call("d2")),
+          gate.call(call("light"), { priority: "light" }),
+        ])
+        .then((queued) => {
+          ended = true;
+          return queued;
+        });
+      await r.settle();
+      expect(r.started).toEqual(["chat", "d1"]);
+      expect(ended).toBe(false); // waiting for its slot
+      await r.finish("d1");
+      const queued = await waitDone;
+      expect(r.started).toEqual(["chat", "d1"]); // the chat has the slot, the others wait
+      await r.finish("chat");
+      expect(r.started).toEqual(["chat", "d1", "light"]);
+      await r.finish("light");
+      await r.finish("d2");
+      await Promise.all([chat, ...queued]);
+      expect(gate.status()).toMatchObject({ running: 0, queued: 0 });
+    });
+  });
 });
