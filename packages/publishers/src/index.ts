@@ -19,6 +19,7 @@ export {
 } from "./first-comment.ts";
 export * from "./graph/client.ts";
 export { encodeParamPairs, type Params, type ParamValue } from "./graph/encode.ts";
+export * from "./instagram/history.ts";
 export {
   type InstagramItemState,
   type InstagramPhase,

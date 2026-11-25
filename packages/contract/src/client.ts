@@ -199,6 +199,15 @@ import {
   PerformanceSummary,
 } from "./insights.ts";
 import {
+  InstagramImportStart,
+  InstagramImportStatus,
+  type WorkerInstagramImportCheck,
+  WorkerInstagramImportContext,
+  type WorkerInstagramImportItem,
+  WorkerInstagramImportItemResult,
+  WorkerInstagramImportKnown,
+} from "./instagram-import.ts";
+import {
   Job,
   type JobCreate,
   JobList,
@@ -802,6 +811,35 @@ export function createApiClient(options: ApiClientOptions = {}) {
           json: input,
           init,
         }),
+      /** Queue "Geçmiş paylaşımları çek" for an Instagram account (or get the running one). */
+      importInstagramHistory: (id: string, init?: RequestInit) =>
+        call(InstagramImportStart, `/api/social-accounts/${enc(id)}/instagram-import`, {
+          method: "POST",
+          init,
+        }),
+      /** What the account's history import brought in and how its latest run went. */
+      instagramImportStatus: (id: string, init?: RequestInit) =>
+        call(InstagramImportStatus, `/api/social-accounts/${enc(id)}/instagram-import`, { init }),
+    },
+
+    /** Mac worker: the Instagram history import (`instagram.import_history`). Worker token. */
+    workerInstagramImport: {
+      context: (socialAccountId: string, init?: RequestInit) =>
+        call(WorkerInstagramImportContext, `/api/worker/instagram-import/${enc(socialAccountId)}`, {
+          init,
+        }),
+      check: (socialAccountId: string, input: WorkerInstagramImportCheck, init?: RequestInit) =>
+        call(
+          WorkerInstagramImportKnown,
+          `/api/worker/instagram-import/${enc(socialAccountId)}/check`,
+          { method: "POST", json: input, init },
+        ),
+      item: (socialAccountId: string, input: WorkerInstagramImportItem, init?: RequestInit) =>
+        call(
+          WorkerInstagramImportItemResult,
+          `/api/worker/instagram-import/${enc(socialAccountId)}/items`,
+          { method: "POST", json: input, init },
+        ),
     },
 
     assets: {

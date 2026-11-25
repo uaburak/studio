@@ -85,7 +85,12 @@ const assistant: Message = {
 describe("chat schemas", () => {
   it("adds chat.turn and tool installer jobs as internal job types", () => {
     expect(JobType.options).toContain("chat.turn");
-    expect(INTERNAL_JOB_TYPES).toEqual(["chat.turn", "tool.install", "tool.uninstall"]);
+    expect(INTERNAL_JOB_TYPES).toEqual([
+      "chat.turn",
+      "tool.install",
+      "tool.uninstall",
+      "instagram.import_history",
+    ]);
     expect(JOB_PAYLOAD_SCHEMAS["chat.turn"]).toBe(ChatTurnPayload);
     expect(ChatTurnPayload.safeParse({ conversationId: "c", runId: "r" }).success).toBe(true);
     expect(ChatTurnPayload.safeParse({ conversationId: "c" }).success).toBe(false);
