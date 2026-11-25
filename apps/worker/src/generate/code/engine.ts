@@ -74,8 +74,16 @@ import {
   deviceFrameOutput,
   foundFromFrameId,
 } from "../device-request.ts";
+import { assertDesignable } from "../guards.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
-import { isMalformedDesignOutput, presetFor, reaskNote, slideBounds } from "../pipeline.ts";
+import { ownInstruction } from "../instructions.ts";
+import {
+  fixableErrors,
+  isMalformedDesignOutput,
+  presetFor,
+  reaskNote,
+  slideBounds,
+} from "../pipeline.ts";
 import { queueSlotImageJobs } from "../slot-images.ts";
 import type { SvgHelpers } from "../svg/engine.ts";
 import { productPictures } from "../wecra/engine.ts";
@@ -117,7 +125,7 @@ export async function isCodeRevision(
   signal: AbortSignal,
 ): Promise<boolean> {
   if (payload.engine !== undefined && payload.engine !== "code") return false;
-  if (payload.baseVersion === undefined || !payload.instructions?.trim()) return false;
+  if (payload.baseVersion === undefined || !ownInstruction(payload)) return false;
   try {
     const base = await deps.api.client.contents.versions.get(
       payload.contentId,
@@ -166,8 +174,7 @@ async function designCode(
   const contentType = payload.type ?? content.type;
   if (contentType === "reel")
     throw new Error("Kod motoru Reels üretmez; Reels için HTML motorunu seçin. Post üretilmedi.");
-  if (content.status === "published" || content.status === "publishing")
-    throw new Error(`“${content.title}” yayında ya da yayınlanıyor; yeniden tasarlanamaz.`);
+  assertDesignable(content);
 
   // A previous attempt may have stored the version already (crash before the result).
   const existing = (
@@ -228,9 +235,11 @@ async function designCode(
   const skillsUsed = brandSkillsUsed(skills);
 
   // revise_post: the stored program of the base version.
+  // The owner's words decide a revision and its note; the model gets them with the product facts.
+  const ownWords = ownInstruction(payload);
   const instruction = payload.instructions?.trim() ?? "";
   const base =
-    payload.baseVersion !== undefined && instruction
+    payload.baseVersion !== undefined && ownWords
       ? await api.client.contents.versions.get(contentId, payload.baseVersion, init)
       : null;
   const baseSource =
@@ -729,7 +738,7 @@ async function designCode(
       // (it counts as a pass).
       const loop = await runCraftLoop<CheckedCodeVersion>({
         first,
-        stats: (v) => ({ hardFailures: hardFailures(v), errors: v.errors }),
+        stats: (v) => ({ hardFailures: hardFailures(v), errors: fixableErrors(v) }),
         judge: async (v) => {
           if (!craft?.judgeEnabled || !usable(v)) return null;
           ctx.progress(0.3, "Tasarım bağımsız gözle değerlendiriliyor");
@@ -829,7 +838,7 @@ async function designCode(
     note: [
       fallback ? fallbackNote(fallback, fallbackAlias) : "",
       revision
-        ? `Kod düzenleme (v${revision.version} üzerine): ${instruction.slice(0, 400)}`
+        ? `Kod düzenleme (v${revision.version} üzerine): ${ownWords.slice(0, 400)}`
         : `Kod motoruyla üretildi (${brand.label}).`,
       final.errors === 0
         ? `Denetim temiz (${final.warningCount} uyarı).`

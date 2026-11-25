@@ -24,8 +24,10 @@ import { canvasFacts, textOf } from "../../../packages/design-kit/test/canvas-fi
 import { loadAgentSettings } from "../src/agent.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import type { ClaudeCallOptions, ClaudeCallResult, ClaudeRunner } from "../src/claude/runner.ts";
+import { rememberCaption } from "../src/generate/caption-ledger.ts";
 import { type ContentGenerateDeps, createContentGenerateHandler } from "../src/generate/handler.ts";
 import type { SlideRenderer } from "../src/generate/pipeline.ts";
+import { setWecraCraft } from "../src/generate/wecra/craft-seam.ts";
 import { aiPictureSlots } from "../src/generate/wecra/engine.ts";
 import {
   captionWithHashtags,
@@ -337,6 +339,69 @@ describe("the Wecra engine (content.generate, engine: wecra)", () => {
     // No AI picture without consent.
     expect(state.jobs.some((x) => x.type === "image.generate")).toBe(false);
     expect((out.checks as ContentCheckBrief | null)?.version ?? 2).toBe(2);
+  });
+
+  it("V-13: a retry that finds the canvas version finishes the missing caption", async () => {
+    const { api, state } = await setup();
+    const answers = [DESIGN, { verdict: "ok", issues: [], operations: [] }];
+    let n = 0;
+    const deps0 = deps(api, async () => result(answers[n++]));
+    const handler = createContentGenerateHandler(deps0);
+    const { job: j, ctx } = job({ engine: "wecra" });
+    await handler.run(j.payload as never, ctx);
+    const written = state.contents.get("content_1")?.caption ?? "";
+    expect(written).toContain("Toprağınız kışa hazır mı?");
+    state.contents.set("content_1", {
+      ...(state.contents.get("content_1") as Content),
+      caption: "",
+    });
+    await rememberCaption(deps0.stateDir, "job_wecra", written);
+    // The canvas runner stores the versions under the generation job (`generateJobId`).
+    for (const v of state.versions) v.jobId = "job_wecra";
+    const again = (await handler.run(j.payload as never, job({ engine: "wecra" }).ctx)) as Record<
+      string,
+      unknown
+    >;
+    expect(again.reused).toBe(true);
+    expect(state.contents.get("content_1")?.caption).toBe(written);
+    expect(n).toBe(2);
+  });
+
+  it("U-10: the one-shot retry sends the series references again", async () => {
+    const { api } = await setup();
+    setWecraCraft({
+      prepare: async () => ({
+        guidance: null,
+        briefBlock: "",
+        references: [{ type: "text", text: "SERIES-REFERENCE-BLOCK" }],
+        judge: null,
+        design: null,
+        calls: () => 0,
+        trace: () => ({}),
+      }),
+    });
+    try {
+      const calls: ClaudeCallOptions[] = [];
+      const answers = [
+        { slides: [], caption: "", hashtags: [], rationale: "" },
+        DESIGN,
+        { verdict: "ok", issues: [], operations: [] },
+      ];
+      const runner: ClaudeRunner = async (o) => {
+        calls.push(o);
+        return result(answers[calls.length - 1]);
+      };
+      const handler = createContentGenerateHandler(deps(api, runner));
+      const { job: j, ctx } = job({ engine: "wecra" });
+      await handler.run(j.payload as never, ctx);
+      const hasRefs = (o: ClaudeCallOptions | undefined) =>
+        o?.content.some((b) => b.type === "text" && b.text === "SERIES-REFERENCE-BLOCK");
+      expect(calls[1]?.label).toContain("design-retry");
+      expect(hasRefs(calls[0])).toBe(true);
+      expect(hasRefs(calls[1])).toBe(true);
+    } finally {
+      setWecraCraft(null);
+    }
   });
 
   it("keeps the design when a fix pass can't be applied, and queues the consented AI picture by its layer id", async () => {

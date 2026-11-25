@@ -55,8 +55,10 @@ import {
 import { prepareModelImage } from "../../media.ts";
 import { type JobContext, RetryableError } from "../../registry.ts";
 import { type BrandContext, fileAssetMap, loadBrandContext } from "../brand.ts";
-import { finishCaption } from "../craft/caption-voice.ts";
+import { forgetCaption, rememberCaption, restoreCaption } from "../caption-ledger.ts";
+import { captionVoiceIssues, finishCaption } from "../craft/caption-voice.ts";
 import { type DeviceFrameRule, deviceFrameFailure, deviceFrameOutput } from "../device-request.ts";
+import { assertDesignable } from "../guards.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { slideBounds } from "../pipeline.ts";
 import { type EmptyImageSlot, queueSlotImageJobs } from "../slot-images.ts";
@@ -162,8 +164,7 @@ async function designOnCanvas(
   const contentType = payload.type ?? content.type;
   if (contentType === "reel")
     throw new Error("Wecra motoru Reels üretmez; Reels için HTML motorunu seçin. Post üretilmedi.");
-  if (content.status === "published" || content.status === "publishing")
-    throw new Error(`“${content.title}” yayında ya da yayınlanıyor; yeniden tasarlanamaz.`);
+  assertDesignable(content);
 
   // Idempotency: if an earlier attempt of this job already stored a canvas version, reuse it.
   const existing = await existingVersionForJob(deps, contentId, ctx.jobId, init);
@@ -171,6 +172,18 @@ async function designOnCanvas(
     logger.info(
       `[job ${ctx.jobId}] wecra version ${existing.version} already stored by an earlier attempt`,
     );
+    // V-13: the caption that attempt writes after the design may be missing.
+    await restoreCaption({
+      api,
+      stateDir: deps.stateDir,
+      jobId: ctx.jobId,
+      contentId,
+      currentCaption: content.caption,
+      signal,
+    }).catch((error: unknown) => {
+      signal.throwIfAborted();
+      logger.warn(`could not restore the caption: ${(error as Error).message}`);
+    });
     const read = await readVersion(deps, contentId, existing.version, signal, false);
     const slotImages = await queueSlotImageJobs(deps, {
       jobId: ctx.jobId,
@@ -426,6 +439,7 @@ async function designOnCanvas(
   if (caption && caption !== content.caption) {
     await api.client.contents
       .update(contentId, { caption }, init)
+      .then(() => forgetCaption(deps.stateDir, ctx.jobId))
       .catch((error: unknown) =>
         logger.warn(`could not store the caption: ${(error as Error).message}`),
       );
@@ -640,6 +654,7 @@ async function designWithLoop(
     if (familyIssues.length)
       deps.logger.warn(`[job ${ctx.jobId}] wecra series family: ${familyIssues.join(" | ")}`);
     ctx.progress(0.88, "Tasarım kaydediliyor");
+    if (outcome.finished) await keepCaption(d, outcome.finished.caption, outcome.finished.hashtags);
     const note = `Wecra ile üretildi (${brand.label}).`;
     const committed = await session.commit({
       note,
@@ -673,6 +688,13 @@ async function designWithLoop(
   } finally {
     await session.close();
   }
+}
+
+/** V-13: the design's finished caption, kept until it is on the post (caption-ledger.ts). */
+async function keepCaption(d: DesignContext, caption: string, hashtags: string[]): Promise<void> {
+  const finished = finishCaption(d.brand, captionWithHashtags(caption, hashtags)).caption;
+  if (finished && finished !== d.content.caption)
+    await rememberCaption(d.deps.stateDir, d.ctx.jobId, finished);
 }
 
 /** The one-shot design prompt with the craft plan's direction and series rules. */
@@ -773,6 +795,8 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
             text: `${withCraft(wecraDesignPrompt(brief), d.craft)}\n\nYour previous answer had no usable operation (${plan.problems.slice(0, 5).join(" ") || "empty"}). Return the design again with valid operations.`,
           },
           ...pictureBlocks,
+          // The brand's series references, as in the first call (U-10).
+          ...(d.craft?.references ?? []),
         ],
         designSchema,
       ),
@@ -785,6 +809,7 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
   }
 
   ctx.progress(0.35, "Tuvalde kuruluyor");
+  await keepCaption(d, plan.caption, plan.hashtags);
   const created = await canvasCreate(runner, content, {
     baseVersion: content.currentVersion?.version ?? null,
     slides: plan.slides,
@@ -810,6 +835,8 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
   for (let pass = 1; pass <= passes; pass++) {
     ctx.progress(0.4 + (pass / passes) * 0.4, `Tasarım değerlendiriliyor (${pass}/${passes})`);
     const seen = await readVersion(deps, contentId, version, signal);
+    // The caption's tone breaks ride along with the critique (as in the other engines' passes).
+    const voice = captionVoiceIssues(brand, captionWithHashtags(plan.caption, plan.hashtags));
     const critique = readCritique(
       await ask(
         `critique-${pass}`,
@@ -817,7 +844,14 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
           ...seen.images,
           {
             type: "text",
-            text: wecraCritiquePrompt({ brief, outline: seen.outline, pass, passes, problems }),
+            text: wecraCritiquePrompt({
+              brief,
+              outline: seen.outline,
+              pass,
+              passes,
+              problems,
+              ...(voice.length ? { caption: { text: plan.caption, issues: voice } } : {}),
+            }),
           },
         ],
         critiqueSchema,
@@ -825,6 +859,10 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
     );
     passesRun = pass;
     critiques.push(...critique.issues);
+    if (voice.length && critique.caption) {
+      plan = { ...plan, caption: critique.caption.caption, hashtags: critique.caption.hashtags };
+      await keepCaption(d, plan.caption, plan.hashtags);
+    }
     if (critique.ok) break;
     try {
       const fixed = await canvasApply(runner, content, {

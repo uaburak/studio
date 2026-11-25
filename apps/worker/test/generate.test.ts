@@ -13,6 +13,7 @@ import { ClaudeError, ClaudeUsageLimitError } from "../src/claude/errors.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import type { ClaudeCallOptions, ClaudeCallResult, ClaudeRunner } from "../src/claude/runner.ts";
 import { buildBrandContext, fileAssetMap, NEUTRAL_TOKENS } from "../src/generate/brand.ts";
+import { rememberCaption } from "../src/generate/caption-ledger.ts";
 import { type ContentGenerateDeps, createContentGenerateHandler } from "../src/generate/handler.ts";
 import { presetFor, type SlideRenderer, slideBounds } from "../src/generate/pipeline.ts";
 import { silentLogger } from "../src/log.ts";
@@ -930,6 +931,182 @@ describe("Faz 4: malformed answers, Turkish errors, Claude's limit (U5, U12, S7)
     const error = await handler.run(job.payload as never, ctxFor(job).ctx).catch((e) => e);
     expect((error as Error).message).toContain("1. slayt görsele dönüştürülemedi");
     expect((error as Error).message).not.toMatch(/render failed|Protocol error/);
+  });
+
+  it.each([
+    ["published", /yayınlandı/],
+    ["publishing", /yayınlanıyor/],
+  ] as const)(
+    "U-04: a %s post is refused before any model turn (HTML and template paths)",
+    async (status, why) => {
+      const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+      state.contents.set("content_1", content({ status }));
+      let calls = 0;
+      const handler = createContentGenerateHandler(
+        makeDeps(
+          api,
+          async () => {
+            calls++;
+            return designResult(typographic);
+          },
+          okRenderer,
+        ),
+      );
+      for (const payload of [
+        { brief: "Ürünü tanıt.", type: "post" },
+        { brief: "Ürünü tanıt.", type: "post", template: { templateId: "tpl_1" } },
+      ]) {
+        const job = jobFor(payload);
+        await expect(handler.run(job.payload as never, ctxFor(job).ctx)).rejects.toThrow(why);
+      }
+      expect(calls).toBe(0);
+      expect(state.versionCreates).toHaveLength(0);
+    },
+  );
+
+  it("U-07: the HTML engine designs a 'kare format' post at 1080×1080", async () => {
+    expect(presetFor("post", ["instagram"], { square: true }).id).toBe("instagram-feed-square");
+    expect(presetFor("story", ["instagram"], { square: true }).id).toBe("instagram-story");
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    state.contents.set("content_1", content());
+    const sizes: string[] = [];
+    const handler = createContentGenerateHandler(
+      makeDeps(api, async () => designResult(typographic), {
+        async renderAndLint(req) {
+          sizes.push(`${req.width}x${req.height}`);
+          return okRenderer.renderAndLint(req);
+        },
+      }),
+    );
+    const job = jobFor({ brief: "Ürünü kare format bir postla tanıt.", type: "post" });
+    await handler.run(job.payload as never, ctxFor(job).ctx);
+    expect(sizes[0]).toBe("1080x1080");
+    expect(state.versionCreates[0]?.slides[0]).toMatchObject({ width: 1080, height: 1080 });
+  });
+
+  it("U-09: product facts never make a job without an instruction a revision", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    state.contents.set(
+      "content_1",
+      content({ currentVersion: { id: "ver_1", version: 1, contentHash: "a".repeat(64) } }),
+    );
+    state.versions.push({
+      id: "ver_1",
+      contentId: "content_1",
+      version: 1,
+      origin: "generated",
+      contentHash: "a".repeat(64),
+      slideCount: 1,
+      note: null,
+      jobId: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      slides: [
+        { html: typographic, width: 1080, height: 1350, renderedAssetId: null, layers: null },
+      ],
+    });
+    state.products.push({
+      id: "prod_boro",
+      brandId: "brand_1",
+      name: "Venta Boro",
+      slug: "venta-boro",
+      description: "Sıvı bor gübresi",
+      category: null,
+      tags: [],
+      notes: null,
+      imageAssetIds: [],
+      createdAt: NOW,
+      updatedAt: NOW,
+    } as never);
+    const calls: ClaudeCallOptions[] = [];
+    const handler = createContentGenerateHandler(
+      makeDeps(
+        api,
+        async (o) => {
+          calls.push(o);
+          return designResult(typographic);
+        },
+        okRenderer,
+      ),
+    );
+    const job = jobFor({
+      brief: "Ürünü tanıt.",
+      type: "post",
+      baseVersion: 1,
+      productIds: ["prod_boro"],
+    });
+    await handler.run(job.payload as never, ctxFor(job).ctx);
+    expect(calls[0]?.label).toBe("content-ontent_1-generate");
+    const first = calls[0]?.content[0];
+    expect(first?.type === "text" && first.text).toContain("Sıvı bor gübresi");
+    expect(state.versionCreates[0]?.origin).toBe("generated");
+    expect(state.versionCreates[0]?.note ?? "").not.toContain("Sıvı bor gübresi");
+
+    // With the owner's instruction it is a revision; the note carries only the owner's words.
+    const editCalls: ClaudeCallOptions[] = [];
+    const editor = createContentGenerateHandler(
+      makeDeps(
+        api,
+        async (o) => {
+          editCalls.push(o);
+          return designResult(typographic.replace("</main>", "<!-- e --></main>"));
+        },
+        okRenderer,
+      ),
+    );
+    const edit = {
+      ...jobFor({
+        brief: "Ürünü tanıt.",
+        type: "post",
+        baseVersion: 1,
+        productIds: ["prod_boro"],
+        instructions: "Başlığı küçült",
+      }),
+      id: "job_edit",
+    };
+    await editor.run(edit.payload as never, ctxFor(edit).ctx);
+    expect(editCalls[0]?.label).toBe("content-ontent_1-edit");
+    const note = state.versionCreates.at(-1)?.note ?? "";
+    expect(note).toContain("AI düzenleme (v1 üzerine): Başlığı küçült");
+    expect(note).not.toContain("Sıvı bor gübresi");
+  });
+
+  it("V-13: a retry that reuses the stored version finishes the missing caption", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    state.contents.set("content_1", content());
+    let calls = 0;
+    const deps = makeDeps(
+      api,
+      async () => {
+        calls++;
+        return designResult(typographic);
+      },
+      okRenderer,
+    );
+    const handler = createContentGenerateHandler(deps);
+    const job = jobFor({ brief: "Ürünü tanıt.", type: "post" });
+    await handler.run(job.payload as never, ctxFor(job).ctx);
+    const written = state.contents.get("content_1")?.caption ?? "";
+    expect(written).toContain("Venta Borinc");
+    // The first attempt was cut off after its version: the caption never reached the post.
+    state.contents.set("content_1", {
+      ...(state.contents.get("content_1") as Content),
+      caption: "",
+    });
+    await rememberCaption(deps.stateDir, "job_gen", written);
+    const again = await handler.run(job.payload as never, ctxFor(job).ctx);
+    expect(again).toMatchObject({ reused: true });
+    expect(state.contents.get("content_1")?.caption).toBe(written);
+    const before = calls;
+    // An owner's caption is never replaced.
+    state.contents.set("content_1", {
+      ...(state.contents.get("content_1") as Content),
+      caption: "Benim açıklamam",
+    });
+    await rememberCaption(deps.stateDir, "job_gen", written);
+    await handler.run(job.payload as never, ctxFor(job).ctx);
+    expect(state.contents.get("content_1")?.caption).toBe("Benim açıklamam");
+    expect(calls).toBe(before);
   });
 
   it("U12: a bad payload is refused in Turkish", async () => {

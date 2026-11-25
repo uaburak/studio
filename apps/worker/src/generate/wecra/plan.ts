@@ -58,6 +58,9 @@ export const critiqueSchema = {
     verdict: { type: "string", enum: ["ok", "fix"] },
     issues: { type: "array", items: { type: "string" } },
     operations: { type: "array", items: OPERATION_SCHEMA },
+    /** Only when the prompt names the caption's tone breaks: the caption rewritten (no hashtags). */
+    caption: { type: "string" },
+    hashtags: { type: "array", items: { type: "string" } },
   },
 } as const;
 
@@ -157,6 +160,8 @@ export function readDesign(raw: unknown, bounds: { min: number; max: number }): 
 export interface Critique extends ParsedOperations {
   ok: boolean;
   issues: string[];
+  /** The caption rewritten for its tone breaks (only when asked; absent otherwise). */
+  caption?: { caption: string; hashtags: string[] };
 }
 
 export function readCritique(raw: unknown): Critique {
@@ -166,10 +171,14 @@ export function readCritique(raw: unknown): Critique {
     .filter((x): x is string => typeof x === "string" && x.trim() !== "")
     .map((x) => x.trim().slice(0, 400))
     .slice(0, 12);
+  const caption = typeof out.caption === "string" ? out.caption.trim() : "";
   return {
     ...parsed,
     issues,
     ok: out.verdict === "ok" || parsed.operations.length === 0,
+    ...(caption
+      ? { caption: { caption: caption.slice(0, 2_200), hashtags: normalizeHashtags(out.hashtags) } }
+      : {}),
   };
 }
 

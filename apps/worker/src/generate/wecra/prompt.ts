@@ -213,6 +213,8 @@ export function wecraCritiquePrompt(input: {
   passes: number;
   /** Operations Wecra refused or did not apply in the last round, and the model's own mistakes. */
   problems: readonly string[];
+  /** The caption and where its tone breaks the brand's caption voice (captionVoiceIssues). */
+  caption?: { text: string; issues: readonly string[] } | undefined;
 }): string {
   return [
     `Critique pass ${input.pass}/${input.passes}. Above are the rendered slides as Wecra exported them, in order.`,
@@ -230,6 +232,17 @@ export function wecraCritiquePrompt(input: {
     "",
     "Judge it as the art director: hierarchy, focal point, alignment and margins, spacing rhythm, type sizes and line breaks, contrast and legibility, overflow / clipping / overlaps, brand colours and fonts, the logo, copy errors (Turkish spelling, İ/ı), the brief.",
     'If it is publishable as it is, answer verdict "ok" with no operations. Otherwise verdict "fix", the issues (short, concrete), and the operations that fix them — on the real layer ids of the outline (update_nodes, create_nodes with parentId = a frameId, delete_nodes, set_properties …). Fix what is wrong; keep what works. Never change a slide frame\'s size or delete a slide frame.',
+    ...(input.caption?.issues.length
+      ? [
+          "",
+          "The post's caption (data) breaks the brand's caption voice:",
+          "<caption>",
+          asData(input.caption.text),
+          "</caption>",
+          ...input.caption.issues.map((i) => `- ${asData(i)}`),
+          "Also return `caption` (rewritten in the brand's caption voice, without hashtags) and `hashtags` that fix these; keep its facts and meaning.",
+        ]
+      : []),
   ].join("\n");
 }
 

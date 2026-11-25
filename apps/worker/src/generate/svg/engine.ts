@@ -82,8 +82,16 @@ import {
   deviceFrameOutput,
   foundFromFrameId,
 } from "../device-request.ts";
+import { assertDesignable } from "../guards.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
-import { isMalformedDesignOutput, presetFor, reaskNote, slideBounds } from "../pipeline.ts";
+import { ownInstruction } from "../instructions.ts";
+import {
+  fixableErrors,
+  isMalformedDesignOutput,
+  presetFor,
+  reaskNote,
+  slideBounds,
+} from "../pipeline.ts";
 import { type EmptyImageSlot, queueSlotImageJobs } from "../slot-images.ts";
 import { productPictures } from "../wecra/engine.ts";
 import { captionWithHashtags } from "../wecra/plan.ts";
@@ -173,7 +181,7 @@ export async function isSvgRevision(
   signal: AbortSignal,
 ): Promise<boolean> {
   if (payload.engine !== undefined && payload.engine !== "svg") return false;
-  if (payload.baseVersion === undefined || !payload.instructions?.trim()) return false;
+  if (payload.baseVersion === undefined || !ownInstruction(payload)) return false;
   try {
     const base = await deps.api.client.contents.versions.get(
       payload.contentId,
@@ -218,8 +226,7 @@ async function designSvg(
   const contentType = payload.type ?? content.type;
   if (contentType === "reel")
     throw new Error("SVG motoru Reels üretmez; Reels için HTML motorunu seçin. Post üretilmedi.");
-  if (content.status === "published" || content.status === "publishing")
-    throw new Error(`“${content.title}” yayında ya da yayınlanıyor; yeniden tasarlanamaz.`);
+  assertDesignable(content);
   const renderer = svgRendererOf(deps.renderer());
   if (!renderer)
     throw new Error("SVG motoru bu Mac'in render motorunu kullanamadı; post üretilmedi.");
@@ -284,9 +291,11 @@ async function designSvg(
   const skillsUsed = brandSkillsUsed(skills);
 
   // "Neyi değiştireyim?" / revise_post: the stored SVG of the base version.
+  // The owner's words decide a revision and its note; the model gets them with the product facts.
+  const ownWords = ownInstruction(payload);
   const instruction = payload.instructions?.trim() ?? "";
   const base =
-    payload.baseVersion !== undefined && instruction
+    payload.baseVersion !== undefined && ownWords
       ? await api.client.contents.versions.get(contentId, payload.baseVersion, init)
       : null;
   const revision =
@@ -810,7 +819,7 @@ async function designSvg(
     // lint errors or P0 notes remain (1 + designFixPasses passes); the best version is kept.
     const loop = await runCraftLoop<CheckedSvgVersion>({
       first,
-      stats: (v) => ({ hardFailures: hardFailures(v), errors: v.errors }),
+      stats: (v) => ({ hardFailures: hardFailures(v), errors: fixableErrors(v) }),
       judge: async (v) => {
         if (!craft?.judgeEnabled) return null;
         ctx.progress(0.3, "Tasarım bağımsız gözle değerlendiriliyor");
@@ -904,7 +913,7 @@ async function designSvg(
   const note = [
     fallback ? fallbackNote(fallback, fallbackAlias) : "",
     revision
-      ? `SVG düzenleme (v${revision.version} üzerine): ${instruction.slice(0, 400)}`
+      ? `SVG düzenleme (v${revision.version} üzerine): ${ownWords.slice(0, 400)}`
       : `SVG motoruyla üretildi (${brand.label}).`,
     final.errors === 0
       ? `Denetim temiz (${final.warnings} uyarı).`

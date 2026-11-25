@@ -229,3 +229,22 @@ export const RULE_IDS = Object.keys(LINT_RULES) as RuleId[];
 export function isRuleId(id: string): id is RuleId {
   return Object.hasOwn(LINT_RULES, id);
 }
+
+/**
+ * Rules the design model cannot fix by changing the design: `font-load` (a brand font file that
+ * is broken or missing on this Mac — the design names the right font, the file does not load).
+ * Their errors are reported as usual but never start a fix pass on their own. (`font-family` is
+ * not here: it fires on a declared non-brand font, which the model can change.)
+ */
+export const MODEL_UNFIXABLE_RULES: ReadonlySet<string> = new Set<RuleId>(["font-load"]);
+
+export function isModelFixable(rule: string): boolean {
+  return !MODEL_UNFIXABLE_RULES.has(rule);
+}
+
+/** Errors of a report the model cannot fix (counted in `summary.errors`, see above). */
+export function unfixableErrorCount(report: {
+  issues: readonly { rule: string; severity: string }[];
+}): number {
+  return report.issues.filter((i) => i.severity === "error" && !isModelFixable(i.rule)).length;
+}

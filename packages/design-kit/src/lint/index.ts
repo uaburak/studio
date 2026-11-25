@@ -44,13 +44,16 @@ export {
   type VoidOptions,
 } from "./report.ts";
 export {
+  isModelFixable,
   isRuleId,
   LINT_RULES,
   type LintStage,
+  MODEL_UNFIXABLE_RULES,
   RULE_IDS,
   type RuleId,
   type RuleMeta,
   type Severity,
+  unfixableErrorCount,
 } from "./rules.ts";
 export {
   inPageInput,

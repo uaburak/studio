@@ -48,11 +48,12 @@ import {
 import { prepareModelImage } from "../../media.ts";
 import type { JobContext } from "../../registry.ts";
 import type { BrandContext } from "../brand.ts";
+import { captionVoiceIssues } from "../craft/caption-voice.ts";
 import { deviceFrameIssues, wecraReviewDevices } from "../device-request.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { type WecraCraftPlan, wecraCraft } from "./craft-seam.ts";
 import { DEVICE_FRAME_TOOL, prepareDeviceFrameCall } from "./device-frame.ts";
-import { normalizeHashtags } from "./plan.ts";
+import { captionWithHashtags, normalizeHashtags } from "./plan.ts";
 import {
   AI_PICTURE_LAYER,
   USER_PICTURE_LAYER,
@@ -89,6 +90,22 @@ export function wecraLoopLimits(env: NodeJS.ProcessEnv = process.env): WecraLoop
     maxMinutes: e.STUDIO_WECRA_MAX_MINUTES,
     finishRefusals: e.STUDIO_WECRA_FINISH_REFUSALS,
   };
+}
+
+/**
+ * The caption's tone breaks at finish_design (the brand's caption voice, U-05): lines for the
+ * answer, and whether they alone send the design back — only the first time (`alreadySent`
+ * false); after that they never block (the stored caption is finished and noted as usual).
+ */
+export function captionVoiceFeedback(
+  brand: Pick<BrandContext, "captionVoice">,
+  finish: Pick<WecraFinish, "caption" | "hashtags">,
+  alreadySent: boolean,
+): { lines: string[]; sendsBack: boolean } {
+  const lines = captionVoiceIssues(brand, captionWithHashtags(finish.caption, finish.hashtags)).map(
+    (v) => `caption: ${v}`,
+  );
+  return { lines, sendsBack: lines.length > 0 && !alreadySent };
 }
 
 /** finish_design send-backs a device frame problem gets beyond `finishRefusals`. */
@@ -363,6 +380,8 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
     return fail("The canvas is lost and could not be opened again: stop now.");
   };
 
+  // The caption's tone breaks sent the design back once already (they never block twice).
+  let voiceSentBack = false;
   const finish = async (
     args: Record<string, unknown>,
     callSignal: AbortSignal,
@@ -440,16 +459,25 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
       }
     }
     const budgetLeft = outcome.toolCalls < maxCalls() && Date.now() < deadline - 60_000;
+    // The caption's tone breaks (the brand's caption voice, like the other engines' fix passes):
+    // they ride along with any send-back, and alone send the design back once — never blocking.
+    const { lines: voice, sendsBack: voiceSendsBack } = captionVoiceFeedback(
+      brand,
+      candidate,
+      voiceSentBack,
+    );
     // A device frame problem is sent back a few more times than the rest (never taken as is
     // while the budget lasts; the engine refuses to store it after).
     const refusals = limits.finishRefusals + (deviceIssues.length ? DEVICE_EXTRA_REFUSALS : 0);
-    if (issues.length && outcome.finishRefusals < refusals && budgetLeft) {
+    if ((issues.length || voiceSendsBack) && outcome.finishRefusals < refusals && budgetLeft) {
       outcome.finishRefusals++;
       outcome.critique.push(...issues.slice(0, 12));
+      if (voice.length) voiceSentBack = true;
       return fail(
         [
-          `Not done yet (${outcome.finishRefusals}/${refusals}): fix these on the canvas, check again, then call finish_design again.`,
+          `Not done yet (${outcome.finishRefusals}/${refusals}): fix these${issues.length ? " on the canvas, check again," : " in the caption,"} then call finish_design again.`,
           ...issues.slice(0, 20).map((i) => `- ${i}`),
+          ...voice.map((i) => `- ${i}`),
         ].join("\n"),
       );
     }

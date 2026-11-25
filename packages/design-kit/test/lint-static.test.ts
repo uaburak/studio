@@ -3,6 +3,7 @@ import { createSlideHtml } from "../src/document/index.ts";
 import {
   extractNumbers,
   findUnverifiedNumbers,
+  isModelFixable,
   LINT_RULES,
   type LintConfig,
   LintReportSchema,
@@ -10,6 +11,7 @@ import {
   lintSlideStatic,
   RULE_IDS,
   type RuleId,
+  unfixableErrorCount,
 } from "../src/lint/index.ts";
 import { doc, FINAL_SLIDES, slide, ventaFacts } from "./helpers.ts";
 
@@ -241,5 +243,22 @@ describe("numbers guard", () => {
       "%30",
     ]);
     expect(findUnverifiedNumbers("1.5", ["1,5"])).toEqual([]);
+  });
+});
+
+describe("rules the model cannot fix (U-11)", () => {
+  it("marks font-load only; its errors are counted apart", () => {
+    expect(isModelFixable("font-load")).toBe(false);
+    expect(isModelFixable("font-family")).toBe(true);
+    expect(isModelFixable("text-overlap")).toBe(true);
+    expect(
+      unfixableErrorCount({
+        issues: [
+          { rule: "font-load", severity: "error" },
+          { rule: "font-load", severity: "warning" },
+          { rule: "text-overlap", severity: "error" },
+        ],
+      }),
+    ).toBe(1);
   });
 });

@@ -16,6 +16,7 @@ import {
   type LintReport,
   lintCarousel,
   lintForPrompt,
+  unfixableErrorCount,
 } from "@studio/design-kit/lint";
 import { applyPatch } from "@studio/design-kit/patch";
 import { getPreset, type PlatformPreset, validateExport } from "@studio/design-kit/presets";
@@ -106,6 +107,28 @@ export interface ModelCallerResult {
 }
 
 export type DesignModelCaller = (input: ModelCallerInput) => Promise<ModelCallerResult>;
+
+/**
+ * A version's errors the model can fix: its `errors` less the lint errors no design change fixes
+ * (a brand font file that does not load, design-kit `unfixableErrorCount`). They stay in the
+ * report and the checks; they never start a fix pass (and the judge with it) on their own.
+ */
+export function fixableErrors(v: {
+  errors: number;
+  slides: readonly { report: LintReport | null; failure: string | null }[];
+}): number {
+  const unfixable = v.slides.reduce(
+    (n, s) => n + (!s.failure && s.report ? unfixableErrorCount(s.report) : 0),
+    0,
+  );
+  return Math.max(0, v.errors - unfixable);
+}
+
+/** Critique / fix passes after the first design: 1 + fix passes, at most 3 (as every engine). */
+export const MAX_DESIGN_PASSES = 3;
+export function designPasses(fixPasses: number): number {
+  return Math.min(MAX_DESIGN_PASSES, 1 + Math.max(0, fixPasses));
+}
 
 export interface PipelineInput {
   brand: BrandContext;
@@ -205,8 +228,16 @@ export function reaskNote(problem: string): string {
   ].join("\n");
 }
 
-/** Preset for a content type and platform list (Instagram 4:5 feed by default). */
-export function presetFor(contentType: string, platforms: readonly string[]): PlatformPreset {
+/**
+ * Preset for a content type and platform list (Instagram 4:5 feed by default). `square`: the
+ * brief asked for the square format (`canvasFormatFor`, as the other engines read it) — the
+ * platform's 1:1 feed preset; stories stay vertical.
+ */
+export function presetFor(
+  contentType: string,
+  platforms: readonly string[],
+  options: { square?: boolean } = {},
+): PlatformPreset {
   const platform = platforms.includes("instagram")
     ? "instagram"
     : (platforms.find((p) => p === "facebook" || p === "linkedin") ?? "instagram");
@@ -215,7 +246,7 @@ export function presetFor(contentType: string, platforms: readonly string[]): Pl
       ? platform === "facebook"
         ? "facebook-story"
         : "instagram-story"
-      : `${platform}-feed-portrait`;
+      : `${platform}-feed-${options.square && contentType !== "reel" ? "square" : "portrait"}`;
   return getPreset(id) ?? (getPreset("instagram-feed-portrait") as PlatformPreset);
 }
 
@@ -679,7 +710,10 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
         : [];
   const loop = await runCraftLoop<CheckedVersion>({
     first: v1,
-    stats: (v) => ({ hardFailures: v.slides.filter((s) => s.failure).length, errors: v.errors }),
+    stats: (v) => ({
+      hardFailures: v.slides.filter((s) => s.failure).length,
+      errors: fixableErrors(v),
+    }),
     judge: async (v) => {
       if (!craft?.judgeEnabled) return null;
       input.progress(0.45, "Tasarım bağımsız gözle değerlendiriliyor");
@@ -731,7 +765,7 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
         ),
       );
     },
-    passes: 1 + input.fixPasses,
+    passes: designPasses(input.fixPasses),
   });
   let final = loop.final;
   // Photo-first: the stored version keeps its slot empty, so its render and report are of that.

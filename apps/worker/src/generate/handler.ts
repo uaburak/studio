@@ -14,6 +14,7 @@ import {
   type ContentGenerateJobInput,
   ContentGeneratePayload,
   type ConversationAlias,
+  canvasFormatFor,
   engineNotReadyError,
   parseContentGenerateJob,
   resolveAliasMentions,
@@ -60,6 +61,7 @@ import {
   type ReelEngineTestSeams,
 } from "../video/render-reel.ts";
 import { type BrandContext, loadBrandContext } from "./brand.ts";
+import { forgetCaption, rememberCaption, restoreCaption } from "./caption-ledger.ts";
 import { type CodeProgramRunner, isCodeRevision, runCodeGenerate } from "./code/engine.ts";
 import { structuredCraftCaller } from "./craft/caller.ts";
 import { finishCaption } from "./craft/caption-voice.ts";
@@ -80,6 +82,8 @@ import {
   deviceFrameOutput,
   resolveDeviceFrameRule,
 } from "./device-request.ts";
+import { assertDesignable } from "./guards.ts";
+import { addProductFacts, ownInstruction } from "./instructions.ts";
 import {
   type DesignRevision,
   exportIssues,
@@ -283,14 +287,19 @@ async function runContentGenerate(
   const engineError = engineNotReadyError(payload.engine ?? "html");
   if (engineError) throw new Error(`${engineError}; post üretilmedi.`);
 
+  // A published post gets no new version: fail before any model turn (the HTML and template paths
+  // would otherwise spend every turn and meet the API's 409 at the end; the other engines check
+  // again on their own content read).
+  const current = await api.client.contents.get(contentId, init);
+  assertDesignable(current);
+
   // `@ürün` mentions: the products' own facts go to the designer with the instructions.
   // A plan item's consented slot picture names its products too.
   const factIds = payload.productIds?.length ? payload.productIds : payload.slotImage?.productIds;
   if (factIds?.length) {
     const facts = await productFacts(api, brandId, factIds, signal);
-    if (facts) {
-      payload.instructions = [payload.instructions ?? "", facts].filter(Boolean).join("\n\n");
-    }
+    // The owner's own words stay aside: a revision and its version note read only them.
+    if (facts) addProductFacts(payload, facts);
   }
 
   // A device frame the owner (or the brand's series) asked for, or asked to remove: one rule
@@ -393,6 +402,18 @@ async function runContentGenerate(
       logger.info(
         `[job ${ctx.jobId}] version ${existing.version} already stored by an earlier attempt`,
       );
+      // V-13: the caption that attempt wrote after its version may be missing.
+      await restoreCaption({
+        api,
+        stateDir: deps.stateDir,
+        jobId: ctx.jobId,
+        contentId,
+        currentCaption: current.caption,
+        signal,
+      }).catch((error: unknown) => {
+        signal.throwIfAborted();
+        logger.warn(`could not restore the caption: ${(error as Error).message}`);
+      });
       // The slot picture the earlier attempt may not have queued yet (never twice).
       const slotImages = await queueSlotImageJobs(deps, {
         jobId: ctx.jobId,
@@ -546,10 +567,12 @@ async function runContentGenerate(
         ? content.targetPlatforms
         : ["instagram" as const];
 
-    // "Neyi değiştireyim?": a base version plus an instruction revises that design.
+    // "Neyi değiştireyim?": a base version plus the owner's instruction revises that design (the
+    // product facts added above go to the model with it, never make a revision on their own).
+    const ownWords = ownInstruction(payload);
     const instruction = payload.instructions?.trim() ?? "";
     const revision =
-      payload.baseVersion !== undefined && instruction
+      payload.baseVersion !== undefined && ownWords
         ? await loadRevision(
             deps,
             contentId,
@@ -559,7 +582,9 @@ async function runContentGenerate(
             signal,
           )
         : undefined;
-    const basePreset = presetFor(contentType, platforms);
+    // "Kare format" in the brief is a 1:1 post, as in the other engines (canvasFormatFor).
+    const asked = canvasFormatFor(contentType, `${payload.brief || content.brief}\n${ownWords}`);
+    const basePreset = presetFor(contentType, platforms, { square: asked.width === asked.height });
     const baseSlide = revision?.slides[0];
     const preset =
       baseSlide && (baseSlide.width !== basePreset.width || baseSlide.height !== basePreset.height)
@@ -871,7 +896,7 @@ async function runContentGenerate(
       // Gemini instead of Claude is said on the version (S7).
       result.fallback ? fallbackNote(result.fallback, fallbackAlias) : "",
       revision
-        ? `AI düzenleme (v${revision.input.baseVersion} üzerine): ${instruction.slice(0, 400)}`
+        ? `AI düzenleme (v${revision.input.baseVersion} üzerine): ${ownWords.slice(0, 400)}`
         : `Üretildi (${brand.label}).`,
       repurposeNote,
       final.errors === 0
@@ -893,6 +918,9 @@ async function runContentGenerate(
       .join(" ");
 
     ctx.progress(0.95, "Sürüm kaydediliyor");
+    // V-13: kept until it is on the post (a retry after a cut-off finishes it).
+    if (finished.caption && finished.caption !== content.caption)
+      await rememberCaption(deps.stateDir, ctx.jobId, finished.caption);
     const version = await api.client.contents.versions.create(
       contentId,
       {
@@ -912,6 +940,7 @@ async function runContentGenerate(
     if (finished.caption && finished.caption !== content.caption) {
       await api.client.contents
         .update(contentId, { caption: finished.caption.slice(0, 10_000) }, init)
+        .then(() => forgetCaption(deps.stateDir, ctx.jobId))
         .catch((error: unknown) =>
           logger.warn(`could not store the caption: ${(error as Error).message}`),
         );
