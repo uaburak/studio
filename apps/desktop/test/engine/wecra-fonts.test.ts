@@ -23,6 +23,7 @@ import { EngineStore } from "@/engine/EngineStore";
 import { BUNDLED_FACES, type FontFaceInfo, fonts } from "@/engine/fonts";
 import { DesignerFonts } from "../../src/main/designer-fonts.ts";
 import { buildCmap, cmapMap, readTables, writeSfnt } from "../../src/main/sfnt.ts";
+import { woff2ToSfnt as mainWoff2ToSfnt } from "../../src/main/woff2.ts";
 import {
   BundleImages,
   encodeBundle,
@@ -249,6 +250,19 @@ describe("WOFF / WOFF2 brand files as sfnt (E9)", () => {
     const glyphs = (t: Uint8Array | undefined) => (t ? (t[4] ?? 0) * 256 + (t[5] ?? 0) : -1);
     expect(glyphs(after.get("maxp"))).toBe(glyphs(before.get("maxp")));
     expect(await toSfnt(INTER)).toBe(INTER);
+  });
+
+  it("in Electron, WOFF2 is decoded by the main process (the page's CSP refuses the decoder's glue)", async () => {
+    // The main process's decoder (main/woff2.ts) gives the same sfnt as the in-page one.
+    const sfnt = await mainWoff2ToSfnt(woff2Inter);
+    expect(fontFileFormat(sfnt)).toBe("sfnt");
+    expect([...sfntTables(sfnt).keys()]).toEqual([...sfntTables(INTER).keys()].sort());
+    await expect(mainWoff2ToSfnt(INTER)).rejects.toThrow(/WOFF2 değil/);
+    // The page asks the main process through `window.studio.fonts.woff2ToSfnt` when it has it.
+    const viaMain = vi.fn(async (bytes: Uint8Array) => mainWoff2ToSfnt(bytes));
+    vi.stubGlobal("window", { studio: { fonts: { woff2ToSfnt: viaMain } } });
+    expect(fontFileFormat(await woff2ToSfnt(woff2Inter))).toBe("sfnt");
+    expect(viaMain).toHaveBeenCalledTimes(1);
   });
 
   it("loads the brand's files as uploaded fonts: faces from the files, under the kit's family too", async () => {

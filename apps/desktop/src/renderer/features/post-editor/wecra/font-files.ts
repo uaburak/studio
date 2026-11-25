@@ -106,6 +106,14 @@ let woff2: Promise<(bytes: Uint8Array) => Promise<Uint8Array>> | null = null;
 
 /** WOFF2 → sfnt (Google's decoder; its WebAssembly is loaded once, on first use). */
 export async function woff2ToSfnt(bytes: Uint8Array): Promise<Uint8Array> {
+  // In Electron the main process decodes it: the decoder's glue needs `new Function`, which the
+  // pages' CSP refuses (main/woff2.ts). The in-page decoder is for tests and older apps only.
+  const viaMain = typeof window === "undefined" ? undefined : window.studio?.fonts?.woff2ToSfnt;
+  if (viaMain) {
+    const out = await viaMain(bytes);
+    if (fontFileFormat(out) !== "sfnt") throw new Error("WOFF2 açılamadı.");
+    return out;
+  }
   woff2 ??= import("woff2-encoder/decompress").then(
     (m) => m.default,
     (e: unknown) => {

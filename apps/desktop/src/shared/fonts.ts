@@ -45,6 +45,11 @@ export interface FontsBridge {
    * into one font. Readable through `window.designer.fonts.read(face.id)`.
    */
   brand?(files: BrandFontFileInput[]): Promise<BrandFontsResult>;
+  /**
+   * WOFF2 → sfnt in the main process: the decoder's WebAssembly glue builds functions from strings,
+   * which the pages' Content-Security-Policy (no 'unsafe-eval') refuses. Null when not WOFF2-able.
+   */
+  woff2ToSfnt?(bytes: Uint8Array): Promise<Uint8Array>;
 }
 
 export const FONTS_IPC = { list: "fonts:list", read: "fonts:read" } as const;
@@ -63,7 +68,11 @@ export const DESIGNER_FONTS_IPC = {
   preview: "designer-fonts:preview",
   changed: "designer-fonts:changed",
   brand: "designer-fonts:brand",
+  woff2ToSfnt: "designer-fonts:woff2-to-sfnt",
 } as const;
+
+/** Largest WOFF2 file the main process decodes for a page (a font family's file is far smaller). */
+export const WOFF2_MAX_BYTES = 32 * 1024 * 1024;
 
 /** One face of a font file, as Wecra's font index lists it (its shared/ipc.ts FontFaceInfo). */
 export interface DesignerFontFace {

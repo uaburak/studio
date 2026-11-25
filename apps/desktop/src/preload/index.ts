@@ -58,6 +58,7 @@ const bridge: StudioBridge = {
     list: (options) => ipcRenderer.invoke(FONTS_IPC.list, options),
     read: (postscriptName) => ipcRenderer.invoke(FONTS_IPC.read, postscriptName),
     brand: (files) => ipcRenderer.invoke(DESIGNER_FONTS_IPC.brand, files),
+    woff2ToSfnt: (bytes) => ipcRenderer.invoke(DESIGNER_FONTS_IPC.woff2ToSfnt, bytes),
   },
   drafts: {
     save: (draft) => ipcRenderer.invoke(DRAFTS_IPC.save, draft),

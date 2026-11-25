@@ -18,7 +18,7 @@ import {
 import { ACCOUNTS_IPC } from "../shared/accounts-ipc.ts";
 import { CANVAS_RUNNER_PAGE } from "../shared/canvas-runner.ts";
 import { DRAFTS_IPC } from "../shared/drafts.ts";
-import { DESIGNER_FONTS_IPC, FONTS_IPC } from "../shared/fonts.ts";
+import { DESIGNER_FONTS_IPC, FONTS_IPC, WOFF2_MAX_BYTES } from "../shared/fonts.ts";
 import {
   type DesktopSettings,
   IPC,
@@ -70,6 +70,7 @@ import {
   UPDATES,
 } from "./system-services.ts";
 import { setupWecraFiles } from "./wecra-files-ipc.ts";
+import { woff2ToSfnt } from "./woff2.ts";
 
 export function startApp(): void {
   const isDev = !app.isPackaged && Boolean(process.env.ELECTRON_RENDERER_URL);
@@ -453,6 +454,12 @@ export function startApp(): void {
     ipcMain.handle(DESIGNER_FONTS_IPC.brand, (_event, files: unknown) =>
       designerFonts.brand(brandFilesArg(files)),
     );
+    // WOFF2 is decoded here: the decoder's glue needs `new Function`, refused by the pages' CSP.
+    ipcMain.handle(DESIGNER_FONTS_IPC.woff2ToSfnt, (_event, bytes: unknown) => {
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength > WOFF2_MAX_BYTES)
+        throw new Error("fonts: WOFF2 bytes expected");
+      return woff2ToSfnt(bytes);
+    });
     void designerFonts
       .service()
       .then((service) => mainLog.write("info", `fonts: ${service} font service`));
