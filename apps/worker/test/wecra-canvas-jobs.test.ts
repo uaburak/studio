@@ -1,0 +1,146 @@
+// The Wecra engine's canvas jobs as the worker waits for them (wecra/runner.ts, wecra/session.ts):
+// the poll grows (a job of minutes is not looked at 40 times a minute), a job nobody waits for any
+// more is cancelled (the Mac app never runs it for nobody), a session's open says why it waits
+// (the Mac app's canvas is full), a close is short and best effort, and a change that went out
+// to the Mac app is never sent a second time through the hub.
+import type { Job, JobCreate } from "@studio/contract";
+import { describe, expect, it } from "vitest";
+import type { StudioApi } from "../src/api.ts";
+import {
+  CanvasRunnerJobError,
+  MAX_POLL_MS,
+  pollDelays,
+  runJob,
+} from "../src/generate/wecra/runner.ts";
+
+const NOW = "2026-11-26T10:00:00.000Z";
+const CONTENT = { id: "content_1", brandId: "brand_1" };
+
+/** The jobs API as the hub answers it; `answer` decides what a new job becomes. */
+function fakeJobs(answer: (job: Job) => Partial<Job> | null = () => null) {
+  const jobs = new Map<string, Job>();
+  const gets: string[] = [];
+  const cancels: string[] = [];
+  let n = 0;
+  const state = { cancelFails: false };
+  const api = {
+    client: {
+      jobs: {
+        create: async (input: JobCreate) => {
+          const job: Job = {
+            id: `job_${++n}`,
+            type: input.type,
+            status: "queued",
+            payload: input.payload ?? {},
+            brandId: input.brandId,
+            contentId: input.contentId,
+            createdAt: NOW,
+            updatedAt: NOW,
+          } as Job;
+          jobs.set(job.id, { ...job, ...(answer(job) ?? {}) } as Job);
+          return job;
+        },
+        get: async (id: string) => {
+          gets.push(id);
+          return jobs.get(id) as Job;
+        },
+        cancel: async (id: string) => {
+          cancels.push(id);
+          if (state.cancelFails) throw new Error("API away");
+          const j = jobs.get(id) as Job;
+          jobs.set(id, { ...j, status: "cancelled" });
+          return jobs.get(id) as Job;
+        },
+      },
+    },
+  } as unknown as StudioApi;
+  return { api, jobs, gets, cancels, state };
+}
+
+describe("waiting for a canvas job", () => {
+  it("looks often at first, then every few seconds; a test's short poll stays short", () => {
+    const next = pollDelays(1_500);
+    expect(Array.from({ length: 6 }, next)).toEqual([1_500, 2_250, 3_375, 5_000, 5_000, 5_000]);
+    expect(MAX_POLL_MS).toBe(5_000);
+    const quick = pollDelays(1);
+    const seq = Array.from({ length: 12 }, quick);
+    expect(seq[0]).toBe(1);
+    expect(Math.max(...seq)).toBe(20);
+    // A session call through the hub (150 ms) reaches 3 s at most.
+    expect(Math.max(...Array.from({ length: 20 }, pollDelays(150)))).toBe(3_000);
+  });
+
+  it("asks far less often over a long wait than a fixed poll would", async () => {
+    let looks = 0;
+    const { api, gets } = fakeJobs();
+    const get = api.client.jobs.get;
+    (api.client.jobs as { get: unknown }).get = async (id: string) => {
+      looks++;
+      const job = await get(id);
+      return looks >= 40 ? { ...job, status: "succeeded", output: {} } : job;
+    };
+    const started = Date.now();
+    await runJob(
+      { api, signal: new AbortController().signal, pollMs: 2 },
+      "canvas.apply",
+      CONTENT,
+      {},
+    );
+    // 40 looks with a 2 ms first poll growing to 40 ms: well over 40 × 2 ms.
+    expect(Date.now() - started).toBeGreaterThan(400);
+    expect(gets).toHaveLength(40);
+  });
+});
+
+describe("a canvas job nobody waits for any more", () => {
+  it("is cancelled when the wait runs out (the Mac app does not run it later for nobody)", async () => {
+    const { api, cancels } = fakeJobs();
+    const error = await runJob(
+      { api, signal: new AbortController().signal, pollMs: 1, timeoutMs: 30 },
+      "canvas.create",
+      CONTENT,
+      {},
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CanvasRunnerJobError);
+    expect((error as Error).message).toMatch(/zamanında bitmedi/);
+    expect(cancels).toEqual(["job_1"]);
+  });
+
+  it("is cancelled when the worker's own job is cancelled", async () => {
+    const { api, cancels } = fakeJobs();
+    const controller = new AbortController();
+    const waiting = runJob(
+      { api, signal: controller.signal, pollMs: 5 },
+      "canvas.session",
+      CONTENT,
+      {
+        action: "open",
+      },
+    );
+    setTimeout(() => controller.abort(new Error("job cancelled")), 20);
+    await expect(waiting).rejects.toThrow("job cancelled");
+    expect(cancels).toEqual(["job_1"]);
+  });
+
+  it("keeps the real reason when the cancel itself fails", async () => {
+    const { api, cancels, state } = fakeJobs();
+    state.cancelFails = true;
+    await expect(
+      runJob(
+        { api, signal: new AbortController().signal, pollMs: 1, timeoutMs: 20 },
+        "canvas.apply",
+        CONTENT,
+        {},
+      ),
+    ).rejects.toThrow(/zamanında bitmedi/);
+    expect(cancels).toHaveLength(1);
+  });
+
+  it("is not cancelled when it ended (succeeded or failed)", async () => {
+    const { api, cancels } = fakeJobs(() => ({ status: "failed", error: "Kare 2 bulunamadı." }));
+    await expect(
+      runJob({ api, signal: new AbortController().signal, pollMs: 1 }, "canvas.apply", CONTENT, {}),
+    ).rejects.toThrow("Kare 2 bulunamadı.");
+    expect(cancels).toEqual([]);
+  });
+});

@@ -171,7 +171,7 @@ export class CanvasSession {
       "canvas.session",
       this.content,
       payload as Record<string, unknown>,
-      HUB_CALL_POLL_MS,
+      { pollMs: HUB_CALL_POLL_MS },
     );
     return job.output ?? {};
   }

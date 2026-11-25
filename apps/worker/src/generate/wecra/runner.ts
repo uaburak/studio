@@ -69,36 +69,100 @@ export async function requireCanvasRunner(o: CanvasRunnerOptions): Promise<Canva
   return { sessions: runners.some((w) => w.capabilities.includes("canvas.session")) };
 }
 
-async function waitFor(o: CanvasRunnerOptions, id: string, pollMs?: number): Promise<Job | null> {
-  const deadline = Date.now() + (o.timeoutMs ?? 10 * 60_000);
+/** The longest gap between two looks at a waiting canvas job. */
+export const MAX_POLL_MS = 5_000;
+/** Each look waits this much longer than the one before (up to `MAX_POLL_MS`). */
+const POLL_GROWTH = 1.5;
+
+/**
+ * The gaps between looks at a job: `first` at first (a quick job is seen at once), then each one
+ * longer, up to `MAX_POLL_MS` — or 20× `first` when that is less (tests shorten the poll to a
+ * millisecond and must stay fast). A job of minutes is looked at every few seconds, not 40 times a
+ * minute (2026-11: the 1.5 s poll was 62 % of the API's requests).
+ */
+export function pollDelays(first: number): () => number {
+  const max = Math.max(first, Math.min(MAX_POLL_MS, first * 20));
+  let next = first;
+  return () => {
+    const now = next;
+    next = Math.min(max, next * POLL_GROWTH);
+    return now;
+  };
+}
+
+async function waitFor(
+  o: CanvasRunnerOptions,
+  id: string,
+  options: RunJobOptions,
+): Promise<Job | null> {
+  const deadline = Date.now() + (options.timeoutMs ?? o.timeoutMs ?? 10 * 60_000);
+  const delay = pollDelays(options.pollMs ?? o.pollMs ?? 1_500);
+  let said: string | undefined;
   for (;;) {
     o.signal.throwIfAborted();
     const job = await o.api.client.jobs.get(id, { signal: o.signal });
     if (isTerminalJobStatus(job.status)) return job;
+    if (options.onProgress && job.progressMessage && job.progressMessage !== said) {
+      said = job.progressMessage;
+      options.onProgress(said);
+    }
     const left = deadline - Date.now();
     if (left <= 0) return null;
-    await abortableSleep(Math.min(pollMs ?? o.pollMs ?? 1_500, left), o.signal);
+    await abortableSleep(Math.min(delay(), left), o.signal);
   }
 }
 
-/** A canvas job queued for the Mac app's runner, waited for (`pollMs`: this job's poll). */
+/**
+ * A canvas job nobody waits for any more (the wait ran out, the worker's job was cancelled) is
+ * cancelled, so the Mac app does not run it later for nobody — a session opened for nobody holds
+ * one of the canvas's few places. Best effort: its own short deadline (the job's signal may be
+ * aborted already), and a failure never hides the reason the wait ended.
+ */
+async function cancelQuietly(o: CanvasRunnerOptions, id: string): Promise<void> {
+  try {
+    await o.api.client.jobs.cancel(id, { signal: AbortSignal.timeout(CANCEL_TIMEOUT_MS) });
+  } catch {
+    // finished meanwhile (409), or the API is away: the Mac app's own limits end it
+  }
+}
+
+const CANCEL_TIMEOUT_MS = 5_000;
+
+export interface RunJobOptions {
+  /** The first poll of this job (it grows, `pollDelays`). */
+  pollMs?: number | undefined;
+  /** How long this job may take (else the runner's `timeoutMs`). */
+  timeoutMs?: number | undefined;
+  /** The job's progress message, each time it changes (a session's open waiting for a place). */
+  onProgress?: ((message: string) => void) | undefined;
+}
+
+/** A canvas job queued for the Mac app's runner, waited for. */
 export async function runJob(
   o: CanvasRunnerOptions,
   type: "canvas.create" | "canvas.apply" | "canvas.session",
   content: { id: string; brandId: string },
   payload: Record<string, unknown>,
-  pollMs?: number,
+  options: RunJobOptions = {},
 ): Promise<Job> {
   const job = await o.api.client.jobs.create(
     { type, brandId: content.brandId, contentId: content.id, payload },
     { signal: o.signal },
   );
-  const done = await waitFor(o, job.id, pollMs);
-  if (!done)
+  let done: Job | null;
+  try {
+    done = await waitFor(o, job.id, options);
+  } catch (error) {
+    await cancelQuietly(o, job.id);
+    throw error;
+  }
+  if (!done) {
+    await cancelQuietly(o, job.id);
     throw new CanvasRunnerJobError(
       `Tuval işi (${job.id}) zamanında bitmedi; Mac'te sürüyor olabilir.`,
       job.id,
     );
+  }
   if (done.status !== "succeeded")
     throw new CanvasRunnerJobError(
       done.error ??

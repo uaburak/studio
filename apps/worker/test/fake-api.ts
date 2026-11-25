@@ -906,6 +906,16 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
         return j;
       },
       list: async () => ({ items: state.jobs, nextCursor: null }),
+      cancel: async (id: string) => {
+        const i = state.jobs.findIndex((x) => x.id === id);
+        const j = state.jobs[i];
+        if (!j) throw new ApiError("job not found", 404, "not_found");
+        if (j.status !== "queued" && j.status !== "running")
+          throw new ApiError("job already finished", 409, "conflict");
+        const cancelled: Job = { ...j, status: "cancelled" };
+        state.jobs[i] = cancelled;
+        return cancelled;
+      },
     },
     contents: {
       create: async (input: {
