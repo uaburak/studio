@@ -81,12 +81,25 @@ const COLOUR_WORDS: Record<string, string> = {
   beyaz: "silver",
   açık: "silver",
   white: "silver",
+  "uzay grisi": "space black",
   bordo: "burgundy",
   kırmızı: "burgundy",
   mavi: "glacier",
   buz: "glacier",
+  "buz mavisi": "glacier",
+  "buz mavi": "glacier",
+  "açık mavi": "glacier",
   blue: "glacier",
 };
+
+/**
+ * Apple's colour name for a Turkish or casual one ("gümüş" → "silver", "buz mavisi" →
+ * "glacier"); the input lower-cased when it is not one of them.
+ */
+export function deviceColourWord(colour: string): string {
+  const wanted = norm(colour);
+  return COLOUR_WORDS[wanted] ?? wanted;
+}
 
 export interface DeviceFrameQuery {
   /** A frame id (wins over the rest). */

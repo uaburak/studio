@@ -25,6 +25,7 @@ export {
   type DeviceFrameQuery,
   type DeviceOrientation,
   type DevicePlacement,
+  deviceColourWord,
   deviceFrameCatalogue,
   deviceFrameLayerName,
   deviceFrameUrl,

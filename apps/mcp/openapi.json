@@ -9343,8 +9343,48 @@
           },
           "slotImage": {
             "$ref": "#/components/schemas/SlotImageRequest"
+          },
+          "deviceFrame": {
+            "$ref": "#/components/schemas/DeviceFrameRequest"
           }
         }
+      },
+      "DeviceFrameRequest": {
+        "type": "object",
+        "properties": {
+          "required": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "colour": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "orientation": {
+            "type": "string",
+            "enum": ["portrait", "landscape"]
+          },
+          "screenshotAssetIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 1,
+            "maxItems": 10
+          },
+          "source": {
+            "type": "string",
+            "enum": ["owner", "series"]
+          }
+        },
+        "required": ["required"]
       },
       "PlanItemCreate": {
         "type": "object",

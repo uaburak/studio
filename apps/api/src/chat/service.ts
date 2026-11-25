@@ -2187,6 +2187,8 @@ async function generatePlan(
       engine: resolveGenerationEngine({ requested: chosen, type: content.type }),
       // The item's products: their facts go to the designer, their photos to the AI picture.
       ...(itemProducts.length ? { productIds: itemProducts } : {}),
+      // The owner's device frame ("cihaz çerçevesi kullan"): every item's design honours it.
+      ...(input.deviceFrame ? { deviceFrame: input.deviceFrame } : {}),
       // The owner's consented AI picture goes only to the posts that have an AI image slot; it
       // shows the item's products (and side) unless the request names its own.
       ...(input.slotImage && item.imageSlot === "ai_generate"
