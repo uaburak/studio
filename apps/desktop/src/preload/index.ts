@@ -12,6 +12,7 @@ import { DESIGNER_FONTS_IPC, type DesignerFontsBridge, FONTS_IPC } from "../shar
 import { IPC, type StudioBridge } from "../shared/ipc.ts";
 import { POST_FILES_IPC } from "../shared/post-files.ts";
 import { SYSTEM_IPC as S } from "../shared/system-ipc.ts";
+import { WECRA_FILES_IPC } from "../shared/wecra-files.ts";
 
 function subscribe<T>(channel: string, listener: (value: T) => void): () => void {
   const handler = (_event: IpcRendererEvent, value: T) => listener(value);
@@ -63,6 +64,12 @@ const bridge: StudioBridge = {
     saveSync: (draft) => ipcRenderer.sendSync(DRAFTS_IPC.saveSync, draft) === true,
     load: (contentId) => ipcRenderer.invoke(DRAFTS_IPC.load, contentId),
     remove: (contentId) => ipcRenderer.invoke(DRAFTS_IPC.remove, contentId),
+  },
+  wecraFiles: {
+    list: () => ipcRenderer.invoke(WECRA_FILES_IPC.list),
+    open: (fileKey) => ipcRenderer.invoke(WECRA_FILES_IPC.open, String(fileKey)),
+    read: (copyId, part) => ipcRenderer.invoke(WECRA_FILES_IPC.read, String(copyId), String(part)),
+    close: (copyId) => ipcRenderer.invoke(WECRA_FILES_IPC.close, String(copyId)),
   },
   postFiles: {
     save: (request) => ipcRenderer.invoke(POST_FILES_IPC.save, request),

@@ -7,6 +7,7 @@ import {
   CanvasApplyOutput,
   CanvasApplyPayload,
   CanvasCreatePayload,
+  CanvasImportPayload,
   CanvasReadPayload,
   CONTENT_DETAIL_FIELDS,
   ContentDetailsPayload,
@@ -24,9 +25,24 @@ describe("canvas jobs", () => {
   it("are job types of a post, validated on creation", () => {
     for (const type of CANVAS_JOB_TYPES) {
       expect(JobType.options).toContain(type);
-      expect(JOB_TYPE_REQUIREMENTS[type]).toEqual({ brand: true, content: true });
+      // `canvas.import` is the brand's: it names no post (every matching post of the brand).
+      expect(JOB_TYPE_REQUIREMENTS[type]).toEqual({
+        brand: true,
+        content: type !== "canvas.import",
+      });
       expect(JOB_PAYLOAD_SCHEMAS[type]).toBeDefined();
     }
+  });
+
+  it("import a Wecra file as a dry run unless asked, by a file key", () => {
+    expect(CanvasImportPayload.parse({ fileKey: "9BnwdMIydJxt2hfmH4mXpa" })).toEqual({
+      fileKey: "9BnwdMIydJxt2hfmH4mXpa",
+      dryRun: true,
+      approve: true,
+      force: false,
+    });
+    expect(CanvasImportPayload.safeParse({ fileKey: "../etc" }).success).toBe(false);
+    expect(CanvasImportPayload.safeParse({ fileKey: "a", only: ["x"] }).success).toBe(false);
   });
 
   it("name Wecra's write tools only, a bounded list, against a base version", () => {

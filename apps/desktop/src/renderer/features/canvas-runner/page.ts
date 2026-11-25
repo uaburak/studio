@@ -12,6 +12,7 @@ import type { CanvasRunnerBridge } from "../../../shared/canvas-runner.ts";
 import { createStudioClient } from "../../lib/api.ts";
 import { buildRenderKit } from "../post-editor/model/brand-kit.ts";
 import { WECRA_MISSING, wecraVendored } from "../post-editor/wecra/vendored.ts";
+import { browserDecodeImage } from "../wecra-import/pixel-diff.ts";
 
 function describe(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -72,6 +73,9 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
           },
           openEditor: engine.openEditor,
           settle: engine.settle,
+          // `canvas.import`: the Wecra files (main process) and the pixel difference's decoder.
+          ...(window.studio?.wecraFiles ? { wecraFiles: window.studio.wecraFiles } : {}),
+          decodeImage: browserDecodeImage,
           signal: controller.signal,
           progress: (value, message) => bridge.progress({ id, value, message }),
         });

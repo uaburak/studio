@@ -69,6 +69,7 @@ import {
   setupSystemServices,
   UPDATES,
 } from "./system-services.ts";
+import { setupWecraFiles } from "./wecra-files-ipc.ts";
 
 export function startApp(): void {
   const isDev = !app.isPackaged && Boolean(process.env.ELECTRON_RENDERER_URL);
@@ -483,6 +484,8 @@ export function startApp(): void {
     const apiTarget = () =>
       host.apiPort === null ? null : { port: host.apiPort, ownerSecret: currentOwnerSecret() };
     setupPostFiles({ window: () => mainWindow, target: apiTarget });
+    // "Wecra dosyasından aktar": Wecra's files copied into Studio's folder, then read.
+    setupWecraFiles(stateDir);
     const publishingSync = new PublishingSync({
       target: apiTarget,
       log: (message) => mainLog.write("warn", message),

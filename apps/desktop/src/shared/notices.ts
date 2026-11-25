@@ -13,6 +13,7 @@ export const JOB_LABELS: Record<string, string> = {
   "canvas.read": "Tuval okuma",
   "canvas.apply": "Tuval düzenlemesi",
   "canvas.create": "Boş tuval",
+  "canvas.import": "Wecra aktarımı",
   "content.details": "Post bilgileri",
   "image.generate": "AI görsel üretimi",
   "schedule.publish": "Zamanlı yayın",

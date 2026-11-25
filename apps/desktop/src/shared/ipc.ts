@@ -6,6 +6,7 @@ import type { DraftsBridge, LifecycleBridge } from "./drafts.ts";
 import type { FontsBridge } from "./fonts.ts";
 import type { PostFilesBridge } from "./post-files.ts";
 import type { PackagingBridge } from "./system-ipc.ts";
+import type { WecraFilesBridge } from "./wecra-files.ts";
 
 export type ServiceName = "api" | "gateway" | "worker" | "tunnel";
 
@@ -194,6 +195,8 @@ export interface StudioBridge {
   postFiles?: PostFilesBridge;
   /** Only in the hidden canvas runner's page (shared/canvas-runner.ts). */
   canvasRunner?: CanvasRunnerBridge;
+  /** The Wecra files on this Mac, copied before read (absent outside Electron, older app). */
+  wecraFiles?: WecraFilesBridge;
   /** Health, tools, worker keys, login item (absent outside Electron and in an older app). */
   packaging?: PackagingBridge;
 }

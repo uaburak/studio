@@ -40,3 +40,4 @@ export * from "./social-account.ts";
 export * from "./special-days.ts";
 export * from "./template.ts";
 export * from "./tools.ts";
+export * from "./wecra-import.ts";
