@@ -20,12 +20,11 @@ import {
   combineResolvers,
   createMemoryResolver,
   createRenderer,
-  isChromiumAvailable,
   type RenderAndInspectRequest,
 } from "@studio/design-kit/render";
 import { sanitizeFindings } from "@studio/design-kit/sanitize";
 import sharp from "sharp";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, inject, it } from "vitest";
 import { loadAgentSettings } from "../src/agent.ts";
 import { checkLintConfig, presetForVersion, runContentChecks } from "../src/checks/pipeline.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
@@ -243,10 +242,13 @@ describe("SVG slide sanitiser", () => {
   });
 });
 
-const chromium = await isChromiumAvailable();
+// Checked once for the whole run (chromium-setup.ts).
+const chromium = inject("chromiumAvailable");
 
 describe.skipIf(!chromium || process.env.STUDIO_SKIP_RENDER === "1")(
   "SVG render with Chromium (brand fonts)",
+  // A real browser (launched on the first render) on a busy Mac: seconds, not 5.
+  { timeout: 60_000 },
   () => {
     const renderer = createRenderer({ timeoutMs: 30_000 });
     afterAll(() => renderer.close());

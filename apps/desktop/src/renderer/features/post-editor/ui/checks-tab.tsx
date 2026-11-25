@@ -106,7 +106,7 @@ export function CanvasChecks({
         runLabel="Yeniden kontrol et"
         onRun={number !== null ? () => act(actions.run(number)) : undefined}
         onFix={number !== null ? (checks) => act(actions.fix(number, checks)) : undefined}
-        onShow={ed ? (ref) => void show(ref) : undefined}
+        onShow={ed || onShowCheck ? (ref) => void show(ref) : undefined}
         manualFix={manualFix}
       />
     </div>

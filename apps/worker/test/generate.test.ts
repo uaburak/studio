@@ -4,9 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrandProfile, Content, ConversationAlias, Job } from "@studio/contract";
 import type { LintReport } from "@studio/design-kit/lint";
-import { createRenderer, isChromiumAvailable } from "@studio/design-kit/render";
+import { createRenderer } from "@studio/design-kit/render";
 import sharp from "sharp";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, inject, it, vi } from "vitest";
 import { loadAgentSettings } from "../src/agent.ts";
 import { AiPolicy } from "../src/ai/policy.ts";
 import { ClaudeError, ClaudeUsageLimitError } from "../src/claude/errors.ts";
@@ -817,10 +817,13 @@ describe("content.generate handler (fake renderer)", () => {
   });
 });
 
-const chromium = await isChromiumAvailable();
+// Checked once for the whole run (chromium-setup.ts).
+const chromium = inject("chromiumAvailable");
 
 describe.skipIf(!chromium || process.env.STUDIO_SKIP_RENDER === "1")(
   "content.generate with Chromium",
+  // A real browser (launched on the first render) on a busy Mac: seconds, not 5.
+  { timeout: 60_000 },
   () => {
     const renderer = createRenderer({ timeoutMs: 30_000 });
     afterAll(() => renderer.close());

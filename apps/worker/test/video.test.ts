@@ -2,9 +2,8 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Content, ReelSpec, type ReelSpecInput, readReelVersionInfo } from "@studio/contract";
-import { isChromiumAvailable } from "@studio/design-kit/render";
 import sharp from "sharp";
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { type AgentDeps, loadAgentSettings } from "../src/agent.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import { silentLogger } from "../src/log.ts";
@@ -1012,11 +1011,14 @@ describe("generateAndRenderReel", () => {
   });
 });
 
-const chromiumOk = await isChromiumAvailable();
+// Checked once for the whole run (chromium-setup.ts).
+const chromiumOk = inject("chromiumAvailable");
 const realFfmpeg = resolveFfmpegBin();
 
 describe.skipIf(!chromiumOk || !realFfmpeg || process.env.STUDIO_SKIP_RENDER === "1")(
   "Reels with real Chromium + real ffmpeg",
+  // A real browser (launched on the first render) on a busy Mac: seconds, not 5.
+  { timeout: 60_000 },
   () => {
     it("renders a conformant 1080×1920 30 fps H.264/AAC faststart MP4 and a cover JPEG", async () => {
       const { api, state } = createFakeApi({ brands: [fakeBrand()] });
