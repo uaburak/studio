@@ -1,4 +1,9 @@
 // Node-only renderer (Playwright Chromium + sharp). Never import this from browser code.
+export {
+  createDeviceFrameResolver,
+  type DeviceFrameLibrary,
+  deviceFrameLibrary,
+} from "./device-frames.ts";
 export { decodePng, type ImageInfo, imageInfo, pngToSrgbJpeg } from "./images.ts";
 export { buildImagePdf, type PdfOptions, type PdfPageImage } from "./pdf.ts";
 export {
@@ -29,3 +34,4 @@ export {
   createDirectoryResolver,
   createMemoryResolver,
 } from "./resolver.ts";
+export { decodePngRgba, encodePngRgba, type RgbaImage } from "./rgba-png.ts";

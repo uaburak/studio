@@ -44,6 +44,7 @@ import { EMPTY_DOCUMENT } from "@/editor/fixtures";
 import { BundleImages } from "../post-editor/wecra/bundle.ts";
 import { canvasFrames, frameBlocker, postFormat } from "../post-editor/wecra/frames.ts";
 import { captureDocument, createCanvasVersion, slideFrames } from "../post-editor/wecra/save.ts";
+import { DEVICE_FRAME_TOOL, placeDeviceFrame } from "./device-frame.ts";
 import { headlessToolEnv, resolveImages } from "./operations.ts";
 import { reviewSession } from "./review.ts";
 import {
@@ -431,6 +432,14 @@ async function callTool(
       content: [{ type: "text", text: JSON.stringify(review) }],
       touched: [],
     };
+  }
+  if (tool === DEVICE_FRAME_TOOL) {
+    // Layers go inside a slide like every create_nodes (the same rule, its own name).
+    const why = sessionGuard("create_nodes", args, frames, ed.store.page);
+    if (why) return refused(why.replace(/^create_nodes/, DEVICE_FRAME_TOOL));
+    const r = await placeDeviceFrame(s.env, args, deps);
+    await deps.settle(ed);
+    return { ...toCallOutput(r, frameNotes(s)), frameIds: frameIdsOf(ed) };
   }
   const why = sessionGuard(tool, args, frames, ed.store.page);
   if (why) return refused(why);

@@ -11,6 +11,7 @@ import {
   NEUTRAL_BRAND_TOKENS,
   parseBrandTokens,
 } from "@studio/design-kit/brand";
+import { DEVICE_FRAME_URL_PREFIX } from "@studio/design-kit/device-frames";
 import type { PatchContext } from "@studio/design-kit/patch";
 
 export interface BrandSwatch {
@@ -43,8 +44,27 @@ export function assetContentUrl(id: string): string {
   return `/api/assets/${encodeURIComponent(id)}/content`;
 }
 
-/** `/media/<id>.<ext>` → the asset; `/brand/<path>` → the brand file's asset; else null. */
+/**
+ * Where the app serves Apple's device bezels (plan Faz C): the packaged app's `studio://` handler
+ * reads them from the bundled host (`Contents/Resources/host/device-frames`), the dev server from
+ * `apps/desktop/resources/device-frames` (main/protocol-paths.ts, electron.vite.config.ts).
+ */
+export const DEVICE_FRAMES_APP_PATH = "/device-frames/";
+
+/** A bezel's file name (`iphone-18-pro-black-portrait.png`); nothing else is served. */
+export const DEVICE_FRAME_FILE = /^[a-z0-9][a-z0-9-]*\.png$/;
+
+/**
+ * `/media/<id>.<ext>` → the asset; `/brand/device-frames/<id>.png` → the app's bezel (the
+ * worker renders it from the same files); `/brand/<path>` → the brand file's asset; else null.
+ */
 export function resolveVirtualUrl(url: string, files: Record<string, string>): string | null {
+  if (url.startsWith(DEVICE_FRAME_URL_PREFIX)) {
+    const name = decodeURIComponent(
+      url.slice(DEVICE_FRAME_URL_PREFIX.length).split(/[?#]/)[0] ?? "",
+    );
+    return DEVICE_FRAME_FILE.test(name) ? `${DEVICE_FRAMES_APP_PATH}${name}` : null;
+  }
   if (url.startsWith("/media/")) {
     const name = decodeURIComponent(url.slice("/media/".length).split(/[?#]/)[0] ?? "");
     const id = name.replace(/\.[A-Za-z0-9]+$/, "");

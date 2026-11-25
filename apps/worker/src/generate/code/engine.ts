@@ -64,6 +64,12 @@ import {
   craftSwitches,
   prepareCraft,
 } from "../craft/session.ts";
+import {
+  deviceFrameFailure,
+  deviceFrameIssues,
+  deviceFrameOutput,
+  foundFromFrameId,
+} from "../device-request.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { isMalformedDesignOutput, presetFor, reaskNote, slideBounds } from "../pipeline.ts";
 import { queueSlotImageJobs } from "../slot-images.ts";
@@ -277,6 +283,21 @@ async function designCode(
     });
     if (p.bytes) shown.push({ label: `${name} (${p.picture.label})`, bytes: p.bytes });
   }
+  // A required device frame's app screenshots (device-request.ts): pictures for sb.device.
+  const deviceFrame = helpers.deviceFrame ?? null;
+  for (const screen of deviceFrame?.screens ?? []) {
+    const name = `@${screen.alias}`;
+    if (pictures.some((p) => p.name === name)) continue;
+    pictures.push({
+      name,
+      kind: `app screenshot ${screen.screen} (for sb.device)`,
+      label: screen.alias,
+      width: screen.width,
+      height: screen.height,
+      source: { assetId: screen.assetId },
+    });
+    shown.push({ label: `${name} (app screenshot ${screen.screen})`, bytes: screen.bytes });
+  }
   // A revision keeps the pictures its program used (and the filled slots).
   for (const p of baseSource?.inputs?.pictures ?? [])
     if (!pictures.some((x) => x.name === p.name)) pictures.push(p);
@@ -307,6 +328,7 @@ async function designCode(
     language,
     pictures,
     timeoutS: Math.round(DEFAULT_TIMEOUT_MS / 1000),
+    deviceFrame,
   };
   const inputs: CodeInputs = {
     version: 1,
@@ -520,6 +542,25 @@ async function designCode(
     },
   };
 
+  /** The run's checks plus the device frame rule (blocking; counted in `errors`). */
+  const checkRun = async (label: string, output: CodeDesignOutput): Promise<CheckedCodeVersion> => {
+    const v = await runAndCheck(rc, label, output);
+    if (!deviceFrame || v.runError) return v;
+    const deviceIssues = deviceFrameIssues(
+      deviceFrame,
+      v.slides.map((s) => {
+        const devices = (s.record?.images ?? []).filter((i) => i.kind === "device");
+        return {
+          slide: s.id,
+          devices: devices.map((i) => foundFromFrameId(i.name)),
+          text: devices.map((i) => i.screenshot ?? "").join("\n"),
+        };
+      }),
+      "code",
+    );
+    return { ...v, deviceIssues, errors: v.errors + deviceIssues.length };
+  };
+
   const lintPayload = (v: CheckedCodeVersion) => ({
     slides: v.slides.map((s) =>
       s.report
@@ -538,6 +579,7 @@ async function designCode(
       : {}),
   });
   const extraIssues = (v: CheckedCodeVersion) => [
+    ...(v.deviceIssues ?? []),
     ...v.captionNumbers.map(
       (n) => `caption: the number "${n}" is not in FACTS.allowedNumbers; remove it`,
     ),
@@ -591,8 +633,7 @@ async function designCode(
           );
         }
       }
-      final = await runAndCheck(
-        rc,
+      final = await checkRun(
         "edit",
         await ask(
           "edit",
@@ -609,7 +650,13 @@ async function designCode(
         ),
       );
       versions.push(final);
-      for (let pass = 1; pass < passes && hardFailures(final) > 0; pass++) {
+      // Fix passes for a run that failed, and for a device frame rule the edit still breaks.
+      const editPasses = Math.max(passes, deviceFrame ? 2 : 1);
+      for (
+        let pass = 1;
+        pass < editPasses && (hardFailures(final) > 0 || (final.deviceIssues?.length ?? 0) > 0);
+        pass++
+      ) {
         ctx.progress(0.7, "Program hataları düzeltiliyor");
         const revised = await rewrite(final, pass, passes - 1, null);
         versions.push(revised);
@@ -627,8 +674,7 @@ async function designCode(
         pictureBlocks.push({ type: "text", text: `${p.label}:` });
         pictureBlocks.push({ type: "image", mediaType: img.mediaType, data: img.data });
       }
-      const first = await runAndCheck(
-        rc,
+      const first = await checkRun(
         "v1",
         await ask("generate", codeGeneratePrompt(brief), [
           ...pictureBlocks,
@@ -680,8 +726,7 @@ async function designCode(
   ): Promise<CheckedCodeVersion> {
     const r = await renders(current);
     rewrites += 1;
-    return runAndCheck(
-      rc,
+    return checkRun(
       `v${rewrites + 1}`,
       await ask(
         `revise${pass}`,
@@ -712,6 +757,12 @@ async function designCode(
           ? "Kod motorunun programı süre sınırını aştı; post üretilmedi. Yeniden üretmeyi deneyin; sürerse talimatı sadeleştirin."
           : `Kod motorunun programı slaytları çizemedi (${final.runError ? "program hata verdi" : final.slides.map((s) => `${s.n}. slayt: ${s.failure ?? "?"}`).join("; ")}); post üretilmedi. Yeniden üretmeyi deneyin.`,
     );
+  }
+
+  // A device frame the owner asked for (or asked to remove) is a hard gate: never stored without.
+  if (deviceFrame && (final.deviceIssues?.length ?? 0) > 0) {
+    logger.warn(`[job ${ctx.jobId}] code device frame: ${final.deviceIssues?.join(" | ")}`);
+    throw new Error(deviceFrameFailure(deviceFrame));
   }
 
   ctx.progress(0.9, "Görseller yükleniyor");
@@ -815,6 +866,7 @@ async function designCode(
     rationale: final.output.rationale.slice(0, 2000),
     caption: caption || null,
     media: media.files.map((m) => `@${m.alias}`),
+    ...(deviceFrame ? { deviceFrame: deviceFrameOutput(deviceFrame) } : {}),
     unresolvedAliases: media.unresolved,
     brandSkills: skillsUsed,
     brandProfile: {

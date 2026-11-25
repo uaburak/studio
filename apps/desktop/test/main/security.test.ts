@@ -11,7 +11,12 @@ import {
   writeHostSecrets,
 } from "../../src/main/host/secrets.ts";
 import { permissionAllowed } from "../../src/main/permissions.ts";
-import { needsOwnerHeader, originOf } from "../../src/main/protocol-paths.ts";
+import {
+  deviceFramesDir,
+  needsOwnerHeader,
+  originOf,
+  resolveDeviceFrameFile,
+} from "../../src/main/protocol-paths.ts";
 
 const cipher: Cipher = {
   available: async () => true,
@@ -182,6 +187,33 @@ describe("owner secret on the app's own requests (G1)", () => {
     expect(originOf("studio://app/index.html")).toBe("studio://app");
     expect(originOf("http://127.0.0.1:5183/a?b")).toBe("http://127.0.0.1:5183");
     expect(originOf("garbage")).toBeNull();
+  });
+});
+
+describe("Apple's device bezels for the editor's previews (plan Faz C)", () => {
+  it("serves only a bezel file name from the bezel folder, never a path out of it", () => {
+    const dir = "/App/Contents/Resources/host/device-frames";
+    expect(resolveDeviceFrameFile(dir, "/device-frames/iphone-18-pro-black-portrait.png")).toBe(
+      `${dir}/iphone-18-pro-black-portrait.png`,
+    );
+    for (const p of [
+      "/device-frames/../worker/main.js",
+      "/device-frames/%2e%2e%2fsecret.png",
+      "/device-frames/LICENSE-iPhone-18.rtf",
+      "/device-frames/sub/x.png",
+      "/device-frames/%E0%A4%A.png",
+      "/index.html",
+    ])
+      expect(resolveDeviceFrameFile(dir, p), p).toBeNull();
+    expect(resolveDeviceFrameFile(null, "/device-frames/x.png")).toBeNull();
+  });
+
+  it("finds the folder: the env, the packaged host, else the repo's vendored copy", () => {
+    const base = { isPackaged: false, resourcesPath: "/R", appPath: "/repo/apps/desktop" };
+    expect(deviceFramesDir(base)).toBe("/repo/apps/desktop/resources/device-frames");
+    expect(deviceFramesDir({ ...base, isPackaged: true })).toBe("/R/host/device-frames");
+    expect(deviceFramesDir({ ...base, env: { STUDIO_HOST_DIR: "/h" } })).toBe("/h/device-frames");
+    expect(deviceFramesDir({ ...base, env: { STUDIO_DEVICE_FRAMES_DIR: "/f" } })).toBe("/f");
   });
 });
 

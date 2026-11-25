@@ -2,12 +2,14 @@
  * Prompts and output of the SVG engine (docs/URETIM-RESIM.md, Faz 3): the design model writes
  * every slide as one SVG document, plus the caption and the hashtags.
  */
+import { deviceFramePromptNote } from "@studio/design-kit/device-frames";
 import { z } from "zod";
 import { asData } from "../../prompt-data.ts";
 import type { BrandContext } from "../brand.ts";
 import { type DesignDirection, directionBlock } from "../craft/directions.ts";
 import { craftGuidance } from "../craft/guide.ts";
 import { type Judgement, judgeNotesBlock } from "../craft/judge.ts";
+import { type DeviceFrameRule, deviceFramePromptBlock } from "../device-request.ts";
 import { AI_SLOT_LABEL } from "./document.ts";
 
 /** A picture the design may place, by its served path. */
@@ -43,6 +45,8 @@ export interface SvgBrief {
    * or loose by the brand), in every pass's brief; null: none measured.
    */
   seriesRules?: string | null;
+  /** A device frame the design must (or must not) use (device-request.ts); null: none asked. */
+  deviceFrame?: DeviceFrameRule | null;
 }
 
 function json(value: unknown): string {
@@ -121,7 +125,7 @@ ${status}
 Brand: ${asData(brand.brand.name)} (language: ${brand.brand.defaultLanguage})
 
 Pictures you may use (exact paths):
-${pictures.length ? pictures.join("\n") : "- (none: a typographic/graphic design from type, colour fields and shapes)"}
+${pictures.length ? pictures.join("\n") : "- (none: a typographic/graphic design from type, colour fields and shapes)"}${brand.deviceFrames?.length ? `\n\n${deviceFramePromptNote("svg", brand.deviceFrames)}` : ""}
 
 <brand_tokens>
 ${asData(json(brand.promptTokens))}
@@ -188,6 +192,7 @@ export function svgBriefBlock(brief: SvgBrief): string {
     ...requirements.map((r) => `  - ${r}`),
     brief.direction ? `\n${directionBlock(brief.direction)}` : "",
     brief.seriesRules ? `\n${brief.seriesRules}` : "",
+    brief.deviceFrame ? `\n${deviceFramePromptBlock(brief.deviceFrame, "svg", brief.size)}` : "",
   ]
     .filter(Boolean)
     .join("\n");

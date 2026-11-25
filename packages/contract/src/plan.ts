@@ -9,7 +9,12 @@ import {
   Timestamp,
 } from "./common.ts";
 import { ContentType } from "./content.ts";
-import { GenerationEngine, GenerationVariants, SlotImageRequest } from "./generation.ts";
+import {
+  DeviceFrameRequest,
+  GenerationEngine,
+  GenerationVariants,
+  SlotImageRequest,
+} from "./generation.ts";
 import { Job, JobStatus } from "./job.ts";
 import { ReelGenerateOptions } from "./reel.ts";
 import { RepurposeSpec, TemplateFill } from "./template.ts";
@@ -357,6 +362,11 @@ export const PlanGenerate = z
      * the request names none.
      */
     slotImage: SlotImageRequest.optional(),
+    /**
+     * A device frame these posts must (or must not) use (the owner's "cihaz çerçevesi kullan");
+     * copied into every item's payload (`DeviceFrameRequest`).
+     */
+    deviceFrame: DeviceFrameRequest.optional(),
   })
   .meta({ id: "PlanGenerate" });
 export type PlanGenerate = z.input<typeof PlanGenerate>;
@@ -521,6 +531,12 @@ export const ContentGeneratePayload = z
      * (HTML engine; only after the owner consented to the paid generation).
      */
     slotImage: SlotImageRequest.optional(),
+    /**
+     * A device frame the design must (`required: true`) or must not (`false`) use: the owner's
+     * request in the chat, or the brand's series requirement (`source: "series"`). Absent: the
+     * engine's own choice. Every engine honours it (`DeviceFrameRequest`).
+     */
+    deviceFrame: DeviceFrameRequest.optional(),
   })
   .meta({ id: "ContentGeneratePayload" });
 export type ContentGeneratePayload = z.infer<typeof ContentGeneratePayload>;

@@ -1,5 +1,5 @@
 // Pure helpers of the `studio://` protocol handler (tested without Electron).
-import { normalize, resolve, sep } from "node:path";
+import { join, normalize, resolve, sep } from "node:path";
 
 /** The file under `root` for a request path; null when it would leave `root`. */
 export function resolveAppFile(root: string, pathname: string): string | null {
@@ -8,6 +8,43 @@ export function resolveAppFile(root: string, pathname: string): string | null {
   const file = resolve(root, relative || "index.html");
   if (file !== root && !file.startsWith(root + sep)) return null;
   return file;
+}
+
+/** Where the app serves Apple's device bezels (the renderer maps `/brand/device-frames/` here). */
+export const DEVICE_FRAMES_PATH = "/device-frames/";
+const BEZEL_FILE = /^[a-z0-9][a-z0-9-]*\.png$/;
+
+/**
+ * The bezel folder (plan Faz C): `STUDIO_DEVICE_FRAMES_DIR`; packaged (or a host folder given
+ * with `STUDIO_HOST_DIR`): `<host>/device-frames` (staged by scripts/build-host.mjs); dev:
+ * `apps/desktop/resources/device-frames` (`node scripts/vendor-device-frames.mjs`).
+ */
+export function deviceFramesDir(input: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  appPath: string;
+  env?: Record<string, string | undefined>;
+}): string {
+  const env = input.env ?? {};
+  const explicit = env.STUDIO_DEVICE_FRAMES_DIR?.trim();
+  if (explicit) return explicit;
+  const host = env.STUDIO_HOST_DIR?.trim();
+  if (host) return join(host, "device-frames");
+  return input.isPackaged
+    ? join(input.resourcesPath, "host", "device-frames")
+    : join(input.appPath, "resources", "device-frames");
+}
+
+/** The bezel file for a `/device-frames/<id>.png` request; null for any other path or name. */
+export function resolveDeviceFrameFile(dir: string | null, pathname: string): string | null {
+  if (!dir || !pathname.startsWith(DEVICE_FRAMES_PATH)) return null;
+  let name: string;
+  try {
+    name = decodeURIComponent(pathname.slice(DEVICE_FRAMES_PATH.length));
+  } catch {
+    return null;
+  }
+  return BEZEL_FILE.test(name) ? join(dir, name) : null;
 }
 
 export function apiTargetUrl(requestUrl: string, apiPort: number): string | null {

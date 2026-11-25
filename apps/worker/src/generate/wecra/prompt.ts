@@ -17,6 +17,7 @@ import type { CanvasOutlineSlide } from "@studio/design-kit/canvas";
 import { CONTRACT_LIMITS } from "@studio/design-kit/contract";
 import { asData } from "../../prompt-data.ts";
 import type { BrandContext } from "../brand.ts";
+import { type DeviceFrameRule, deviceFramePromptBlock } from "../device-request.ts";
 
 /** A picture the design may place (`image: {assetId}`). */
 export interface WecraPicture {
@@ -50,6 +51,8 @@ export interface WecraBrief {
   pillar: string | null;
   language: string;
   pictures: WecraPicture[];
+  /** A device frame the design must (or must not) use (device-request.ts); null: none asked. */
+  deviceFrame?: DeviceFrameRule | null;
 }
 
 const json = (v: unknown) => JSON.stringify(v, null, 1);
@@ -188,6 +191,9 @@ export function wecraDesignPrompt(brief: WecraBrief): string {
     ...(brief.pictures.length ? brief.pictures.map(pictureLine) : ["- (none)"]),
     "",
     `Pictures: ${pictureRule(brief)}`,
+    ...(brief.deviceFrame
+      ? ["", deviceFramePromptBlock(brief.deviceFrame, "wecra", brief.size)]
+      : []),
     ...(brief.contentType === "carousel"
       ? [
           "Carousel: a cover that stops the scroll, content slides that each make one point, a closing slide; the same margins, type styles and logo position on every slide.",
@@ -295,6 +301,8 @@ Studio's rules for this post (they win over the instructions above):
   the brief's range. A frame's fills, effects and clip are yours to design.
 - Pictures: only the brand's pictures listed in the brief, by assetId (image: {assetId} in create_nodes /
   update_nodes; place_image {assetId, nodeId}). No file paths, no bytes, no stock photos.
+- A phone or device frame (when the brief asks for one or an app screen is the subject): place_device_frame puts
+  an app screenshot into Apple's official bezel as real layers; never draw a phone yourself.
 - Work like a designer. Decide the idea, the focal point, the grid (margins ≥ 64 px) and the type scale first.
   Build a slide in one or two create_nodes calls (nest children), then look at it — get_screenshot of the slide
   frame — and read it — check_design — and refine. Use the craft the canvas has, with intent: effects (drop and
@@ -365,6 +373,9 @@ export function wecraAgentBriefPrompt(
     ...(brief.pictures.length ? brief.pictures.map(pictureLine) : ["- (none)"]),
     "",
     `Pictures: ${pictureRule(brief)}`,
+    ...(brief.deviceFrame
+      ? ["", deviceFramePromptBlock(brief.deviceFrame, "wecra", brief.size)]
+      : []),
     ...(brief.contentType === "carousel"
       ? [
           "Carousel: a cover that stops the scroll, content slides that each make one point, a closing slide; the same margins, type styles and logo position on every slide (text styles help).",

@@ -1,0 +1,679 @@
+{
+  "version": 1,
+  "source": "Apple Design Resources — Product Bezels (developer.apple.com/design/resources)",
+  "license": "Apple Design Resources License: for mock-ups of software for Apple platforms; the bezels are used unaltered (scaled only) and never committed to git.",
+  "frames": [
+    {
+      "id": "ipad-pro-m5-11in-silver-landscape",
+      "family": "ipad",
+      "model": "iPad Pro (M5) 11\"",
+      "colour": "Silver",
+      "orientation": "landscape",
+      "file": "ipad-pro-m5-11in-silver-landscape.png",
+      "source": "Bezel-iPad-Pro-(M5)/PNG/iPad Pro (M5) 11\" - Silver - Landscape.png",
+      "width": 2640,
+      "height": 1880,
+      "bytes": 199942,
+      "sha256": "4bf599cf70307e83acd8f7507be73c765783238ce1599617b5dd12025dac9cca",
+      "sha1": "6a161d9bb97a91d951bbb3dfee589f3cb96cd3a6",
+      "screen": {
+        "x": 110,
+        "y": 106,
+        "width": 2420,
+        "height": 1668
+      },
+      "screenRadius": 49.9,
+      "body": {
+        "x": 19,
+        "y": 15,
+        "width": 2602,
+        "height": 1850
+      },
+      "bodyRadius": 141
+    },
+    {
+      "id": "ipad-pro-m5-11in-silver-portrait",
+      "family": "ipad",
+      "model": "iPad Pro (M5) 11\"",
+      "colour": "Silver",
+      "orientation": "portrait",
+      "file": "ipad-pro-m5-11in-silver-portrait.png",
+      "source": "Bezel-iPad-Pro-(M5)/PNG/iPad Pro (M5) 11\" - Silver - Portrait.png",
+      "width": 1880,
+      "height": 2640,
+      "bytes": 211356,
+      "sha256": "387eb3ef50ccb070157add0fc7f65fc12b8104fba54b3f848e7330ae369c85d5",
+      "sha1": "7bc0b1771386c1454db0350d4164110cca6ddc16",
+      "screen": {
+        "x": 106,
+        "y": 110,
+        "width": 1668,
+        "height": 2420
+      },
+      "screenRadius": 49.9,
+      "body": {
+        "x": 15,
+        "y": 19,
+        "width": 1850,
+        "height": 2602
+      },
+      "bodyRadius": 141
+    },
+    {
+      "id": "ipad-pro-m5-11in-space-black-landscape",
+      "family": "ipad",
+      "model": "iPad Pro (M5) 11\"",
+      "colour": "Space Black",
+      "orientation": "landscape",
+      "file": "ipad-pro-m5-11in-space-black-landscape.png",
+      "source": "Bezel-iPad-Pro-(M5)/PNG/iPad Pro (M5) 11\" - Space Black - Landscape.png",
+      "width": 2640,
+      "height": 1880,
+      "bytes": 242166,
+      "sha256": "28b1fd8588ebd69fe746294b462457ba7ba509f58d33f2b23f2ca6f20580a544",
+      "sha1": "c464bf79f4af744e20277d4fff5e89a1757c3bef",
+      "screen": {
+        "x": 110,
+        "y": 106,
+        "width": 2420,
+        "height": 1668
+      },
+      "screenRadius": 49.9,
+      "body": {
+        "x": 19,
+        "y": 15,
+        "width": 2602,
+        "height": 1850
+      },
+      "bodyRadius": 141
+    },
+    {
+      "id": "ipad-pro-m5-11in-space-black-portrait",
+      "family": "ipad",
+      "model": "iPad Pro (M5) 11\"",
+      "colour": "Space Black",
+      "orientation": "portrait",
+      "file": "ipad-pro-m5-11in-space-black-portrait.png",
+      "source": "Bezel-iPad-Pro-(M5)/PNG/iPad Pro (M5) 11\" - Space Black - Portrait.png",
+      "width": 1880,
+      "height": 2640,
+      "bytes": 268905,
+      "sha256": "7b7a8fb474f30d7076a48739b61b5f6d5a79fb1e7860471456d5d42fc6dfa670",
+      "sha1": "7b850a8998e2b8ab8cc50a79b2a68a203679239f",
+      "screen": {
+        "x": 106,
+        "y": 110,
+        "width": 1668,
+        "height": 2420
+      },
+      "screenRadius": 49.9,
+      "body": {
+        "x": 15,
+        "y": 19,
+        "width": 1850,
+        "height": 2602
+      },
+      "bodyRadius": 141
+    },
+    {
+      "id": "ipad-pro-m5-13in-silver-landscape",
+      "family": "ipad",
+      "model": "iPad Pro (M5) 13\"",
+      "colour": "Silver",
+      "orientation": "landscape",
+      "file": "ipad-pro-m5-13in-silver-landscape.png",
+      "source": "Bezel-iPad-Pro-(M5)/PNG/iPad Pro (M5) 13\" - Silver - Landscape.png",
+      "width": 3000,
+      "height": 2300,
+      "bytes": 233242,
+      "sha256": "d3c4cc8f58e0a7d3f40930d688330b7311926f83d81ce9c2cd34041b3b780f0a",
+      "sha1": "de6c76e7b209f45f6afdc1dc15e34dd320b2b47f",
+      "screen": {
+        "x": 124,
+        "y": 118,
+        "width": 2752,
+        "height": 2064
+      },
+      "screenRadius": 49.9,
+      "body": {
+        "x": 34,
+        "y": 28,
+        "width": 2932,
+        "height": 2244
+      },
+      "bodyRadius": 140
+    },
+    {
+      "id": "ipad-pro-m5-13in-silver-portrait",
+      "family": "ipad",
+      "model": "iPad Pro (M5) 13\"",
+      "colour": "Silver",
+      "orientation": "portrait",
+      "file": "ipad-pro-m5-13in-silver-portrait.png",
+      "source": "Bezel-iPad-Pro-(M5)/PNG/iPad Pro (M5) 13\" - Silver - Portrait.png",
+      "width": 2300,
+      "height": 3000,
+      "bytes": 251600,
+      "sha256": "0565de2da914c2b289074941c4c1d3ff04d2aad71d2ec27ec67a7876074c4024",
+      "sha1": "efda4ef48c872dfc5250c57186e168b6350e943a",
+      "screen": {
+        "x": 118,
+        "y": 124,
+        "width": 2064,
+        "height": 2752
+      },
+      "screenRadius": 49.9,
+      "body": {
+        "x": 28,
+        "y": 34,
+        "width": 2244,
+        "height": 2932
+      },
+      "bodyRadius": 140
+    },
+    {
+      "id": "ipad-pro-m5-13in-space-black-landscape",
+      "family": "ipad",
+      "model": "iPad Pro (M5) 13\"",
+      "colour": "Space Black",
+      "orientation": "landscape",
+      "file": "ipad-pro-m5-13in-space-black-landscape.png",
+      "source": "Bezel-iPad-Pro-(M5)/PNG/iPad Pro (M5) 13\" - Space Black - Landscape.png",
+      "width": 3000,
+      "height": 2300,
+      "bytes": 282385,
+      "sha256": "1baa558379ab9e0d7e43089927fe9c7f4a16cc020d0675bc21a8c1c898ca619e",
+      "sha1": "05adf2946ca2b7a4574f7763ddf80d37086ae590",
+      "screen": {
+        "x": 124,
+        "y": 118,
+        "width": 2752,
+        "height": 2064
+      },
+      "screenRadius": 49.9,
+      "body": {
+        "x": 34,
+        "y": 28,
+        "width": 2932,
+        "height": 2244
+      },
+      "bodyRadius": 140
+    },
+    {
+      "id": "ipad-pro-m5-13in-space-black-portrait",
+      "family": "ipad",
+      "model": "iPad Pro (M5) 13\"",
+      "colour": "Space Black",
+      "orientation": "portrait",
+      "file": "ipad-pro-m5-13in-space-black-portrait.png",
+      "source": "Bezel-iPad-Pro-(M5)/PNG/iPad Pro (M5) 13\" - Space Black - Portrait.png",
+      "width": 2300,
+      "height": 3000,
+      "bytes": 314484,
+      "sha256": "0f995b4f4f48ea4f50f4da416eb18979ca4b0987a653158730a3b272901c2cc6",
+      "sha1": "493e86eb6250be94b9faef9c4baf8411693aadd2",
+      "screen": {
+        "x": 118,
+        "y": 124,
+        "width": 2064,
+        "height": 2752
+      },
+      "screenRadius": 49.9,
+      "body": {
+        "x": 28,
+        "y": 34,
+        "width": 2244,
+        "height": 2932
+      },
+      "bodyRadius": 140
+    },
+    {
+      "id": "iphone-18-pro-max-black-landscape",
+      "family": "iphone",
+      "model": "iPhone 18 Pro Max",
+      "colour": "Black",
+      "orientation": "landscape",
+      "file": "iphone-18-pro-max-black-landscape.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro Max/iPhone 18 Pro Max - Black - Landscape.png",
+      "width": 3000,
+      "height": 1470,
+      "bytes": 428253,
+      "sha256": "f69c104b8c1852d5b4ef58c0ecf6c5d5699e73d4a526b3f4efb808287350d8d2",
+      "sha1": "ed8b46d876411fb38262e43a9068c08afae5e03f",
+      "screen": {
+        "x": 66,
+        "y": 76,
+        "width": 2868,
+        "height": 1320
+      },
+      "screenRadius": 185.5,
+      "body": {
+        "x": 19,
+        "y": 29,
+        "width": 2962,
+        "height": 1414
+      },
+      "bodyRadius": 232.5
+    },
+    {
+      "id": "iphone-18-pro-max-black-portrait",
+      "family": "iphone",
+      "model": "iPhone 18 Pro Max",
+      "colour": "Black",
+      "orientation": "portrait",
+      "file": "iphone-18-pro-max-black-portrait.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro Max/iPhone 18 Pro Max - Black - Portrait.png",
+      "width": 1470,
+      "height": 3000,
+      "bytes": 489833,
+      "sha256": "13fc8a8f0bc612f50c00d073b12aefa87bce1e4618fbdd3aa882438ae171e2be",
+      "sha1": "76f2e5db07004506d41d48b3afd3946ea4ee4b4e",
+      "screen": {
+        "x": 75,
+        "y": 66,
+        "width": 1320,
+        "height": 2868
+      },
+      "screenRadius": 185.5,
+      "body": {
+        "x": 29,
+        "y": 20,
+        "width": 1412,
+        "height": 2960
+      },
+      "bodyRadius": 231.5
+    },
+    {
+      "id": "iphone-18-pro-max-burgundy-landscape",
+      "family": "iphone",
+      "model": "iPhone 18 Pro Max",
+      "colour": "Burgundy",
+      "orientation": "landscape",
+      "file": "iphone-18-pro-max-burgundy-landscape.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro Max/iPhone 18 Pro Max - Burgundy - Landscape.png",
+      "width": 3000,
+      "height": 1470,
+      "bytes": 477042,
+      "sha256": "0d72aa580559a98c747f2e73e68cae7b109e780547ed2ab50456334a35ae572c",
+      "sha1": "328686607cef739383c1fe742a0a8613273b1f7c",
+      "screen": {
+        "x": 66,
+        "y": 76,
+        "width": 2868,
+        "height": 1320
+      },
+      "screenRadius": 185.5,
+      "body": {
+        "x": 19,
+        "y": 29,
+        "width": 2962,
+        "height": 1414
+      },
+      "bodyRadius": 232.5
+    },
+    {
+      "id": "iphone-18-pro-max-burgundy-portrait",
+      "family": "iphone",
+      "model": "iPhone 18 Pro Max",
+      "colour": "Burgundy",
+      "orientation": "portrait",
+      "file": "iphone-18-pro-max-burgundy-portrait.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro Max/iPhone 18 Pro Max - Burgundy - Portrait.png",
+      "width": 1470,
+      "height": 3000,
+      "bytes": 542121,
+      "sha256": "020a07a5e1b3ab5af80bde60e64192e3af1568576811789dd4d339a0d41f0f69",
+      "sha1": "5e598cf52e833717910909cb204acaaa550c6b80",
+      "screen": {
+        "x": 75,
+        "y": 66,
+        "width": 1320,
+        "height": 2868
+      },
+      "screenRadius": 185.5,
+      "body": {
+        "x": 29,
+        "y": 20,
+        "width": 1412,
+        "height": 2960
+      },
+      "bodyRadius": 231.5
+    },
+    {
+      "id": "iphone-18-pro-max-glacier-landscape",
+      "family": "iphone",
+      "model": "iPhone 18 Pro Max",
+      "colour": "Glacier",
+      "orientation": "landscape",
+      "file": "iphone-18-pro-max-glacier-landscape.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro Max/iPhone 18 Pro Max - Glacier - Landscape.png",
+      "width": 3000,
+      "height": 1470,
+      "bytes": 458727,
+      "sha256": "53c04244d8055b21ebc2ae757dd2f09050d990f9486e92ba14aedd8489537354",
+      "sha1": "45b3c72791c4a4298eea36e17005097ea9dd509d",
+      "screen": {
+        "x": 66,
+        "y": 76,
+        "width": 2868,
+        "height": 1320
+      },
+      "screenRadius": 185.5,
+      "body": {
+        "x": 19,
+        "y": 29,
+        "width": 2962,
+        "height": 1414
+      },
+      "bodyRadius": 232.5
+    },
+    {
+      "id": "iphone-18-pro-max-glacier-portrait",
+      "family": "iphone",
+      "model": "iPhone 18 Pro Max",
+      "colour": "Glacier",
+      "orientation": "portrait",
+      "file": "iphone-18-pro-max-glacier-portrait.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro Max/iPhone 18 Pro Max - Glacier - Portrait.png",
+      "width": 1470,
+      "height": 3000,
+      "bytes": 523437,
+      "sha256": "f6edfdf4f4b84170d79e34b21df4d4b3ab300e738b64d54bdf8297788e32c6af",
+      "sha1": "7ef1e70c30a9a13b4f25087248cb705305daab99",
+      "screen": {
+        "x": 75,
+        "y": 66,
+        "width": 1320,
+        "height": 2868
+      },
+      "screenRadius": 185.5,
+      "body": {
+        "x": 29,
+        "y": 20,
+        "width": 1412,
+        "height": 2960
+      },
+      "bodyRadius": 231.5
+    },
+    {
+      "id": "iphone-18-pro-max-silver-landscape",
+      "family": "iphone",
+      "model": "iPhone 18 Pro Max",
+      "colour": "Silver",
+      "orientation": "landscape",
+      "file": "iphone-18-pro-max-silver-landscape.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro Max/iPhone 18 Pro Max - Silver - Landscape.png",
+      "width": 3000,
+      "height": 1470,
+      "bytes": 340626,
+      "sha256": "a7bfd6e6fa430acb96570c26c84e0642412ab891cad591ee569cdcd3ac48f533",
+      "sha1": "240521fe948da0bded5ea8fe4b2b64b4557fd06a",
+      "screen": {
+        "x": 66,
+        "y": 76,
+        "width": 2868,
+        "height": 1320
+      },
+      "screenRadius": 185.5,
+      "body": {
+        "x": 19,
+        "y": 29,
+        "width": 2962,
+        "height": 1414
+      },
+      "bodyRadius": 232.5
+    },
+    {
+      "id": "iphone-18-pro-max-silver-portrait",
+      "family": "iphone",
+      "model": "iPhone 18 Pro Max",
+      "colour": "Silver",
+      "orientation": "portrait",
+      "file": "iphone-18-pro-max-silver-portrait.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro Max/iPhone 18 Pro Max - Silver - Portrait.png",
+      "width": 1470,
+      "height": 3000,
+      "bytes": 392452,
+      "sha256": "6cb9e72efb88c172710d0388f63f51fad883c86895ee382fb402559c0315343d",
+      "sha1": "45e980fa62addfeea7a6d6071d901833ad988aca",
+      "screen": {
+        "x": 75,
+        "y": 66,
+        "width": 1320,
+        "height": 2868
+      },
+      "screenRadius": 185.5,
+      "body": {
+        "x": 29,
+        "y": 20,
+        "width": 1412,
+        "height": 2960
+      },
+      "bodyRadius": 231.5
+    },
+    {
+      "id": "iphone-18-pro-black-landscape",
+      "family": "iphone",
+      "model": "iPhone 18 Pro",
+      "colour": "Black",
+      "orientation": "landscape",
+      "file": "iphone-18-pro-black-landscape.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro/iPhone 18 Pro - Black - Landscape.png",
+      "width": 2760,
+      "height": 1350,
+      "bytes": 395103,
+      "sha256": "2efad66abda4841c5e750d7520916c9326ad7b18747fbefd4dfdbb322386598d",
+      "sha1": "d077a681c2aa41bb9e9693d8002c7c068908b39f",
+      "screen": {
+        "x": 69,
+        "y": 72,
+        "width": 2622,
+        "height": 1206
+      },
+      "screenRadius": 183.8,
+      "body": {
+        "x": 21,
+        "y": 24,
+        "width": 2718,
+        "height": 1302
+      },
+      "bodyRadius": 231.9
+    },
+    {
+      "id": "iphone-18-pro-black-portrait",
+      "family": "iphone",
+      "model": "iPhone 18 Pro",
+      "colour": "Black",
+      "orientation": "portrait",
+      "file": "iphone-18-pro-black-portrait.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro/iPhone 18 Pro - Black - Portrait.png",
+      "width": 1350,
+      "height": 2760,
+      "bytes": 447742,
+      "sha256": "cb7b20a551c4fd63e794e1dd08ab0096816a12e72d38503f36a242550f07264c",
+      "sha1": "e2e9a546cc12ee7c5a99d8b7162d51a377586945",
+      "screen": {
+        "x": 72,
+        "y": 69,
+        "width": 1206,
+        "height": 2622
+      },
+      "screenRadius": 183.8,
+      "body": {
+        "x": 25,
+        "y": 22,
+        "width": 1300,
+        "height": 2716
+      },
+      "bodyRadius": 230.9
+    },
+    {
+      "id": "iphone-18-pro-burgundy-landscape",
+      "family": "iphone",
+      "model": "iPhone 18 Pro",
+      "colour": "Burgundy",
+      "orientation": "landscape",
+      "file": "iphone-18-pro-burgundy-landscape.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro/iPhone 18 Pro - Burgundy - Landscape.png",
+      "width": 2760,
+      "height": 1350,
+      "bytes": 441476,
+      "sha256": "4e974c520a839194ed6a03d4b6de9d98fc0bc6cacec918872e086249075ce23a",
+      "sha1": "c3a0c678ef1653e2f22f910dbbfab6bd804da512",
+      "screen": {
+        "x": 69,
+        "y": 72,
+        "width": 2622,
+        "height": 1206
+      },
+      "screenRadius": 183.8,
+      "body": {
+        "x": 21,
+        "y": 24,
+        "width": 2718,
+        "height": 1302
+      },
+      "bodyRadius": 231.9
+    },
+    {
+      "id": "iphone-18-pro-burgundy-portrait",
+      "family": "iphone",
+      "model": "iPhone 18 Pro",
+      "colour": "Burgundy",
+      "orientation": "portrait",
+      "file": "iphone-18-pro-burgundy-portrait.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro/iPhone 18 Pro - Burgundy - Portrait.png",
+      "width": 1350,
+      "height": 2760,
+      "bytes": 497155,
+      "sha256": "bdbc629525552ff5c20ad9e7e2197a9ea7ba1a19c0c02430b65be6e4a562be89",
+      "sha1": "1fef12fdcde60492e9d7e8d9ed0ea830dadfc827",
+      "screen": {
+        "x": 72,
+        "y": 69,
+        "width": 1206,
+        "height": 2622
+      },
+      "screenRadius": 183.8,
+      "body": {
+        "x": 25,
+        "y": 22,
+        "width": 1300,
+        "height": 2716
+      },
+      "bodyRadius": 230.9
+    },
+    {
+      "id": "iphone-18-pro-glacier-landscape",
+      "family": "iphone",
+      "model": "iPhone 18 Pro",
+      "colour": "Glacier",
+      "orientation": "landscape",
+      "file": "iphone-18-pro-glacier-landscape.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro/iPhone 18 Pro - Glacier - Landscape.png",
+      "width": 2760,
+      "height": 1350,
+      "bytes": 429804,
+      "sha256": "4702a1a5b781915b7e0378fb310fed192499b23de9017a80747277a1a06229fd",
+      "sha1": "2d1be45cbe9b4ff66c601d577d198eaa6caff416",
+      "screen": {
+        "x": 69,
+        "y": 72,
+        "width": 2622,
+        "height": 1206
+      },
+      "screenRadius": 183.8,
+      "body": {
+        "x": 21,
+        "y": 24,
+        "width": 2718,
+        "height": 1302
+      },
+      "bodyRadius": 231.9
+    },
+    {
+      "id": "iphone-18-pro-glacier-portrait",
+      "family": "iphone",
+      "model": "iPhone 18 Pro",
+      "colour": "Glacier",
+      "orientation": "portrait",
+      "file": "iphone-18-pro-glacier-portrait.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro/iPhone 18 Pro - Glacier - Portrait.png",
+      "width": 1350,
+      "height": 2760,
+      "bytes": 485846,
+      "sha256": "651a3138214a722dacd2f09529c707c253996bab39c4866bf9ddcc6e8a51def2",
+      "sha1": "52fe49924ceda847330c9a4d45b8c105204bca7d",
+      "screen": {
+        "x": 72,
+        "y": 69,
+        "width": 1206,
+        "height": 2622
+      },
+      "screenRadius": 183.8,
+      "body": {
+        "x": 25,
+        "y": 22,
+        "width": 1300,
+        "height": 2716
+      },
+      "bodyRadius": 230.9
+    },
+    {
+      "id": "iphone-18-pro-silver-landscape",
+      "family": "iphone",
+      "model": "iPhone 18 Pro",
+      "colour": "Silver",
+      "orientation": "landscape",
+      "file": "iphone-18-pro-silver-landscape.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro/iPhone 18 Pro - Silver - Landscape.png",
+      "width": 2760,
+      "height": 1350,
+      "bytes": 319892,
+      "sha256": "f1a92f852801ecbfae367c28bf3339f31c555a44fb2c827c11e5857d576dad70",
+      "sha1": "2a30d77fbd0d185d2d4c359ff7da2bf860d04766",
+      "screen": {
+        "x": 69,
+        "y": 72,
+        "width": 2622,
+        "height": 1206
+      },
+      "screenRadius": 183.8,
+      "body": {
+        "x": 21,
+        "y": 24,
+        "width": 2718,
+        "height": 1302
+      },
+      "bodyRadius": 231.9
+    },
+    {
+      "id": "iphone-18-pro-silver-portrait",
+      "family": "iphone",
+      "model": "iPhone 18 Pro",
+      "colour": "Silver",
+      "orientation": "portrait",
+      "file": "iphone-18-pro-silver-portrait.png",
+      "source": "Bezel-iPhone-18/PNG/iPhone 18 Pro/iPhone 18 Pro - Silver - Portrait.png",
+      "width": 1350,
+      "height": 2760,
+      "bytes": 357291,
+      "sha256": "58e2ab0318adbf6dc5bed2e234383ed2bb2fa257ce0c93cea20a86c595fb5f16",
+      "sha1": "1f9d0910573df44e795073a873fca51f051cc00c",
+      "screen": {
+        "x": 72,
+        "y": 69,
+        "width": 1206,
+        "height": 2622
+      },
+      "screenRadius": 183.8,
+      "body": {
+        "x": 25,
+        "y": 22,
+        "width": 1300,
+        "height": 2716
+      },
+      "bodyRadius": 230.9
+    }
+  ]
+}

@@ -3506,6 +3506,7 @@
           "content.details",
           "tool.install",
           "tool.uninstall",
+          "brand.series_profile",
           "instagram.import_history"
         ]
       },
@@ -9649,8 +9650,48 @@
           },
           "slotImage": {
             "$ref": "#/components/schemas/SlotImageRequest"
+          },
+          "deviceFrame": {
+            "$ref": "#/components/schemas/DeviceFrameRequest"
           }
         }
+      },
+      "DeviceFrameRequest": {
+        "type": "object",
+        "properties": {
+          "required": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "colour": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "orientation": {
+            "type": "string",
+            "enum": ["portrait", "landscape"]
+          },
+          "screenshotAssetIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 1,
+            "maxItems": 10
+          },
+          "source": {
+            "type": "string",
+            "enum": ["owner", "series"]
+          }
+        },
+        "required": ["required"]
       },
       "PlanItemCreate": {
         "type": "object",
@@ -10202,6 +10243,629 @@
           }
         },
         "required": ["year"]
+      },
+      "BrandSeriesProfile": {
+        "type": "object",
+        "properties": {
+          "brandId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "profile": {
+            "$ref": "#/components/schemas/SeriesProfileData"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/SeriesSettings"
+          },
+          "next": {
+            "$ref": "#/components/schemas/SeriesSlot"
+          },
+          "updatedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          }
+        },
+        "required": ["brandId", "profile", "settings", "next", "updatedAt"]
+      },
+      "SeriesProfileData": {
+        "type": ["object", "null"],
+        "properties": {
+          "v": {
+            "type": "number",
+            "enum": [1]
+          },
+          "computedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "posts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeriesPostFeatures"
+            },
+            "maxItems": 400
+          },
+          "families": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeriesFamily"
+            },
+            "maxItems": 12
+          },
+          "rhythm": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeriesRhythmRule"
+            },
+            "maxItems": 16
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "label": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "words": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "maxItems": 40
+                }
+              },
+              "required": ["key", "label", "count", "words"]
+            },
+            "maxItems": 24
+          },
+          "stats": {
+            "type": "object",
+            "properties": {
+              "posts": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "measured": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "vision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unknown": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": ["posts", "measured", "vision", "unknown"]
+          }
+        },
+        "required": ["v", "computedAt", "posts", "families", "rhythm", "categories", "stats"]
+      },
+      "SeriesPostFeatures": {
+        "type": "object",
+        "properties": {
+          "contentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "type": {
+            "$ref": "#/components/schemas/ContentType"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ContentStatus"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "dated": {
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SeriesFeatureSource"
+          },
+          "ground": {
+            "$ref": "#/components/schemas/SeriesGround"
+          },
+          "groundColor": {
+            "type": ["string", "null"],
+            "pattern": "^#[0-9A-F]{6}$"
+          },
+          "colors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^#[0-9A-F]{6}$"
+            },
+            "maxItems": 6
+          },
+          "device": {
+            "type": ["object", "null"],
+            "properties": {
+              "present": {
+                "type": "boolean"
+              },
+              "model": {
+                "type": ["string", "null"],
+                "maxLength": 60
+              }
+            },
+            "required": ["present", "model"]
+          },
+          "photo": {
+            "type": ["boolean", "null"]
+          },
+          "textDensity": {
+            "$ref": "#/components/schemas/SeriesTextDensity"
+          },
+          "textChars": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "headline": {
+            "type": ["object", "null"],
+            "properties": {
+              "form": {
+                "type": "string",
+                "enum": ["single", "stack"]
+              },
+              "place": {
+                "type": "string",
+                "enum": ["top", "middle", "bottom"]
+              }
+            },
+            "required": ["form", "place"]
+          },
+          "category": {
+            "type": ["string", "null"],
+            "maxLength": 80
+          },
+          "categorySource": {
+            "type": ["string", "null"],
+            "enum": ["plan", "title", "badge", "caption", null]
+          },
+          "archetype": {
+            "type": ["string", "null"],
+            "maxLength": 60
+          },
+          "slides": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "thumbnailAssetId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "vision": {
+            "type": "boolean"
+          },
+          "family": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "contentId",
+          "version",
+          "title",
+          "type",
+          "status",
+          "at",
+          "dated",
+          "source",
+          "ground",
+          "groundColor",
+          "colors",
+          "device",
+          "photo",
+          "textDensity",
+          "textChars",
+          "headline",
+          "category",
+          "categorySource",
+          "archetype",
+          "slides",
+          "thumbnailAssetId",
+          "vision",
+          "family"
+        ]
+      },
+      "SeriesFeatureSource": {
+        "type": "string",
+        "enum": ["canvas", "html", "svg", "code", "image"]
+      },
+      "SeriesGround": {
+        "type": ["string", "null"],
+        "enum": ["dark", "light", "colour", "photo", null]
+      },
+      "SeriesTextDensity": {
+        "type": ["string", "null"],
+        "enum": ["low", "medium", "high", null]
+      },
+      "SeriesFamily": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SeriesFamilyKind"
+          },
+          "headline": {
+            "type": ["object", "null"],
+            "properties": {
+              "form": {
+                "type": "string",
+                "enum": ["single", "stack"]
+              },
+              "place": {
+                "type": "string",
+                "enum": ["top", "middle", "bottom"]
+              }
+            },
+            "required": ["form", "place"]
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "share": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "contentId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "title": {
+                  "type": "string"
+                },
+                "thumbnailAssetId": {
+                  "type": ["string", "null"],
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": ["contentId", "title", "thumbnailAssetId"]
+            },
+            "maxItems": 6
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": ["category", "count"]
+            },
+            "maxItems": 8
+          },
+          "grounds": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ground": {
+                  "$ref": "#/components/schemas/SeriesGround"
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": ["ground", "count"]
+            },
+            "maxItems": 4
+          },
+          "device": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "model": {
+                "type": ["string", "null"]
+              }
+            },
+            "required": ["count", "model"]
+          },
+          "textDensity": {
+            "$ref": "#/components/schemas/SeriesTextDensity"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "maxItems": 8
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "headline",
+          "count",
+          "share",
+          "examples",
+          "topics",
+          "grounds",
+          "device",
+          "textDensity",
+          "rules"
+        ]
+      },
+      "SeriesFamilyKind": {
+        "type": "string",
+        "enum": ["device", "photo", "graphic"]
+      },
+      "SeriesRhythmRule": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["alternate", "cycle", "category"]
+          },
+          "attribute": {
+            "type": "string",
+            "enum": ["ground", "family", "device"]
+          },
+          "sequence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "minItems": 1,
+            "maxItems": 6
+          },
+          "category": {
+            "type": ["string", "null"],
+            "maxLength": 80
+          },
+          "matches": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "checked": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 400
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "attribute",
+          "sequence",
+          "category",
+          "matches",
+          "checked",
+          "confidence",
+          "text"
+        ]
+      },
+      "SeriesSettings": {
+        "type": "object",
+        "properties": {
+          "disabledFamilies": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "maxItems": 12,
+            "default": []
+          },
+          "rhythm": {
+            "type": "string",
+            "enum": ["auto", "off", "custom"],
+            "default": "auto"
+          },
+          "customGrounds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeriesGround"
+            },
+            "maxItems": 4,
+            "default": []
+          }
+        }
+      },
+      "SeriesSlot": {
+        "type": ["object", "null"],
+        "properties": {
+          "position": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "at": {
+            "type": ["string", "null"]
+          },
+          "previous": {
+            "type": ["object", "null"],
+            "properties": {
+              "contentId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "title": {
+                "type": "string"
+              },
+              "ground": {
+                "$ref": "#/components/schemas/SeriesGround"
+              },
+              "family": {
+                "type": ["string", "null"]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": ["contentId", "title", "ground", "family", "at"]
+          },
+          "next": {
+            "type": ["object", "null"],
+            "properties": {
+              "contentId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "title": {
+                "type": "string"
+              },
+              "ground": {
+                "$ref": "#/components/schemas/SeriesGround"
+              },
+              "family": {
+                "type": ["string", "null"]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": ["contentId", "title", "ground", "family", "at"]
+          },
+          "category": {
+            "type": ["string", "null"]
+          },
+          "ground": {
+            "type": ["object", "null"],
+            "properties": {
+              "value": {
+                "$ref": "#/components/schemas/SeriesGround"
+              },
+              "color": {
+                "type": ["string", "null"],
+                "pattern": "^#[0-9A-F]{6}$"
+              },
+              "confidence": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "reason": {
+                "type": "string"
+              },
+              "rule": {
+                "type": ["string", "null"]
+              }
+            },
+            "required": ["value", "color", "confidence", "reason", "rule"]
+          },
+          "family": {
+            "type": ["object", "null"],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/SeriesFamilyKind"
+              },
+              "device": {
+                "type": "boolean"
+              },
+              "deviceModel": {
+                "type": ["string", "null"]
+              },
+              "confidence": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "reason": {
+                "type": "string"
+              },
+              "rule": {
+                "type": ["string", "null"]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "kind",
+              "device",
+              "deviceModel",
+              "confidence",
+              "reason",
+              "rule"
+            ]
+          }
+        },
+        "required": ["position", "at", "previous", "next", "category", "ground", "family"]
+      },
+      "SeriesProfilePut": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/SeriesProfileData"
+          }
+        },
+        "required": ["profile"]
       },
       "TurnContext": {
         "type": "object",
@@ -22662,6 +23326,217 @@
           },
           "400": {
             "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/brands/{brandId}/series-profile": {
+      "get": {
+        "tags": ["Brands"],
+        "summary": "The brand's series profile",
+        "description": "Families, rhythm and features of the brand's feed posts as the last `brand.series_profile` job computed them (`profile: null` until then), the owner's settings, and `next`: where the next undated post falls and what it expects.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "brandId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The profile.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandSeriesProfile"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["Brands"],
+        "summary": "Store a computed series profile (the worker)",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "brandId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeriesProfilePut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandSeriesProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/brands/{brandId}/series-settings": {
+      "put": {
+        "tags": ["Brands"],
+        "summary": "The owner's series corrections",
+        "description": "Families new posts must not use, and the rhythm: `auto` (learned), `off` (no temporal rule) or `custom` (the ground follows `customGrounds` in a loop).",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "brandId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeriesSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandSeriesProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/brands/{brandId}/series-profile/refresh": {
+      "post": {
+        "tags": ["Brands"],
+        "summary": "Recompute the series profile",
+        "description": "Queues a `brand.series_profile` job (or returns the one already waiting).",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "brandId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
             "content": {
               "application/json": {
                 "schema": {

@@ -24,6 +24,7 @@ import { type AssetResolver, pngToSrgbJpeg } from "@studio/design-kit/render";
 import sharp from "sharp";
 import type { AgentDeps } from "../../agent.ts";
 import type { SlideReport } from "../../checks/pipeline.ts";
+import { linkDeviceFrames } from "../../device-frames.ts";
 import { extensionForMime } from "../../media.ts";
 import { layoutFromReport } from "../../render/layout.ts";
 import { type BrandContext, loadBrandContext } from "../brand.ts";
@@ -116,6 +117,8 @@ export interface CheckedCodeVersion {
   warnings: string[];
   errors: number;
   warningCount: number;
+  /** A device frame rule the design breaks (set by the engine; counted in `errors`). */
+  deviceIssues?: string[];
 }
 
 // --- the run's input folder --------------------------------------------------------------------
@@ -175,6 +178,7 @@ async function prepareRunInput(
   inputs: CodeInputs,
   jobDir: string,
   signal: AbortSignal,
+  program = "",
 ): Promise<Record<string, unknown>> {
   const fontsDir = path.join(jobDir, "input", "fonts");
   const picturesDir = path.join(jobDir, "input", "pictures");
@@ -240,6 +244,11 @@ async function prepareRunInput(
     await writeFile(target, file.bytes);
     slots[slotId] = target;
   }
+  // Apple's bezels (sb.device), only for a program that frames a screenshot: linked into the
+  // input folder (the sandbox reads nothing else).
+  const devices = /\bdevices?\s*\(/.test(program)
+    ? await linkDeviceFrames(path.join(jobDir, "input", "devices"))
+    : [];
   const colors: Record<string, string> = {};
   for (const [name, token] of Object.entries(brand.tokens.color)) colors[name] = colorValue(token);
   const paramsFile = path.join(jobDir, "input", "params.json");
@@ -256,6 +265,7 @@ async function prepareRunInput(
     fonts,
     pictures,
     slots,
+    devices,
     paramsFile,
     allowedNumbers: brand.allowedNumbers,
     seed: 7,
@@ -319,7 +329,7 @@ export async function runAndCheck(
       warningCount: 0,
     };
   }
-  const input = await prepareRunInput(deps, rc.brand, inputs, rc.jobDir, signal);
+  const input = await prepareRunInput(deps, rc.brand, inputs, rc.jobDir, signal, output.program);
   const res = await runnerOf(deps).run({
     jobDir: rc.jobDir,
     program: output.program,

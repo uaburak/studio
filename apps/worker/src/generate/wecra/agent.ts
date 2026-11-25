@@ -48,8 +48,10 @@ import {
 import { prepareModelImage } from "../../media.ts";
 import type { JobContext } from "../../registry.ts";
 import type { BrandContext } from "../brand.ts";
+import { deviceFrameIssues, wecraReviewDevices } from "../device-request.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { type WecraCraftPlan, wecraCraft } from "./craft-seam.ts";
+import { DEVICE_FRAME_TOOL, prepareDeviceFrameCall } from "./device-frame.ts";
 import { normalizeHashtags } from "./plan.ts";
 import {
   AI_PICTURE_LAYER,
@@ -88,6 +90,9 @@ export function wecraLoopLimits(env: NodeJS.ProcessEnv = process.env): WecraLoop
     finishRefusals: e.STUDIO_WECRA_FINISH_REFUSALS,
   };
 }
+
+/** finish_design send-backs a device frame problem gets beyond `finishRefusals`. */
+const DEVICE_EXTRA_REFUSALS = 2;
 
 /** Times a lost canvas session is opened again in one run. */
 const MAX_REOPENS = 2;
@@ -217,6 +222,22 @@ export function pictureAreaProblems(
   ];
 }
 
+/** The judge's note on a device frame the owner asked for (or asked to remove). */
+export function deviceFrameNotes(brief: WecraBrief): string[] {
+  const rule = brief.deviceFrame;
+  if (!rule) return [];
+  return rule.mode === "required"
+    ? [
+        `The ${rule.source === "series" ? "brand's series requires" : "owner asked for"} Apple's ${rule.frame?.model ?? "device"} bezel (${rule.colour ?? rule.frame?.colour ?? ""}) with the app screenshot in it: a missing or replaced device frame is P0; the bezel is used unaltered (judge the layout around it, not the bezel itself).`,
+      ]
+    : ["The owner asked for no device frame: a phone / tablet bezel or mockup on a slide is P0."];
+}
+
+/** The device frame rule's blocking problems in a review (device-request.ts). */
+export function deviceFrameProblems(brief: WecraBrief, review: CanvasSessionCheckOutput): string[] {
+  return deviceFrameIssues(brief.deviceFrame, wecraReviewDevices(review.slides), "wecra");
+}
+
 const summary = (p: CanvasReviewProblem) =>
   `slide ${p.slide}${p.nodeId ? `, ${p.nodeId}` : ""}${p.name ? ` (${p.name})` : ""}: ${p.kind} — ${p.detail}`;
 
@@ -271,6 +292,8 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
   // The loop's Claude slot: the judge in finish_design runs on it while the loop waits for the
   // answer (a second slot would never come with one slot, or with two loops finishing at once).
   const slot = new GateSlot();
+  // The owner's screens framed so far (place_device_frame takes the next one: device-frame.ts).
+  const screensUsed = new Set<string>();
   let finishes = 0;
   let overrun = 0;
   // A rebuild after a lost session gets back the calls the lost design took.
@@ -354,10 +377,12 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
     const problems = [...review.problems, ...pictureAreaProblems(brief, review)].filter(
       (p) => p.blocking,
     );
-    const issues = problems.map(summary);
+    // A device frame the owner asked for (or asked to remove) comes first: P0.
+    const deviceIssues = deviceFrameProblems(brief, review);
+    const issues = [...deviceIssues, ...problems.map(summary)];
     if (judge && review.renders?.length) {
       try {
-        const notes = pictureAreaNotes(brief);
+        const notes = [...pictureAreaNotes(brief), ...deviceFrameNotes(brief)];
         const verdict = await judge(
           {
             brief,
@@ -395,12 +420,15 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
       }
     }
     const budgetLeft = outcome.toolCalls < maxCalls() && Date.now() < deadline - 60_000;
-    if (issues.length && outcome.finishRefusals < limits.finishRefusals && budgetLeft) {
+    // A device frame problem is sent back a few more times than the rest (never taken as is
+    // while the budget lasts; the engine refuses to store it after).
+    const refusals = limits.finishRefusals + (deviceIssues.length ? DEVICE_EXTRA_REFUSALS : 0);
+    if (issues.length && outcome.finishRefusals < refusals && budgetLeft) {
       outcome.finishRefusals++;
       outcome.critique.push(...issues.slice(0, 12));
       return fail(
         [
-          `Not done yet (${outcome.finishRefusals}/${limits.finishRefusals}): fix these on the canvas, check again, then call finish_design again.`,
+          `Not done yet (${outcome.finishRefusals}/${refusals}): fix these on the canvas, check again, then call finish_design again.`,
           ...issues.slice(0, 20).map((i) => `- ${i}`),
         ].join("\n"),
       );
@@ -447,9 +475,28 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
         Math.min(0.85, 0.25 + (outcome.toolCalls / maxCalls()) * 0.6),
         `Wecra'da tasarlanıyor: ${name} (${outcome.toolCalls}/${maxCalls()})`,
       );
+      let callArgs = args;
+      if (name === DEVICE_FRAME_TOOL) {
+        // The frame, the screenshot and the bezel as the brand's media (device-frame.ts).
+        const prepared = await prepareDeviceFrameCall(args, {
+          api: deps.api,
+          brandId: brand.brand.id,
+          signal: callSignal,
+          rule: brief.deviceFrame ?? null,
+          used: screensUsed,
+          ...(deps.deviceFrameLibrary ? { library: deps.deviceFrameLibrary } : {}),
+        }).catch((error: unknown) => ({
+          refusal: `${DEVICE_FRAME_TOOL}: ${(error as Error).message.slice(0, 300)}`,
+        }));
+        if ("refusal" in prepared) {
+          outcome.refused.push(`${name}: ${prepared.refusal.slice(0, 300)}`);
+          return fail(prepared.refusal);
+        }
+        callArgs = prepared.args;
+      }
       let out: Awaited<ReturnType<CanvasSession["call"]>>;
       try {
-        out = await session.call(name, args);
+        out = await session.call(name, callArgs);
       } catch (error) {
         return lostSession(error);
       }

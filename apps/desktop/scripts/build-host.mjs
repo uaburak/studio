@@ -4,6 +4,9 @@
 //   out/host/
 //     manifest.json        what was built (version, latest migration, Chromium revision, …)
 //     bin/node-shim.cjs    preloaded into every Node child run by Electron's own binary
+//     device-frames/       Apple's device bezels (apps/desktop/resources/device-frames, vendored
+//                          by scripts/vendor-device-frames.mjs; never in git); missing → the
+//                          device frame tools say so
 //     bin/studio-vision    Apple Vision helper (apps/vision-helper, `swift build -c release`);
 //                          the worker finds it next to worker/; missing → features say so
 //     api/index.js         the API Worker, bundled (`wrangler deploy --dry-run`)
@@ -335,6 +338,44 @@ function folderSize(dir) {
   return total;
 }
 
+// --- device frames (Apple's bezels, plan Faz C) --------------------------------------------
+
+/**
+ * Copies the vendored bezels (apps/desktop/resources/device-frames, gitignored; filled by
+ * `node scripts/vendor-device-frames.mjs`) to device-frames/, where the bundled worker looks
+ * (`<host>/worker/main.js` → `<host>/device-frames`). Missing → the app ships without them and the
+ * device frame tools say "Cihaz çerçeveleri yüklü değil". Returns how many frames were copied.
+ */
+function copyDeviceFrames() {
+  const src = join(desktop, "resources", "device-frames");
+  const manifestFile = join(
+    repo,
+    "packages",
+    "design-kit",
+    "src",
+    "device-frames",
+    "manifest.json",
+  );
+  const frames = existsSync(manifestFile)
+    ? JSON.parse(readFileSync(manifestFile, "utf8")).frames
+    : [];
+  const present = frames.filter((f) => existsSync(join(src, f.file)));
+  if (!present.length) {
+    log(
+      "WARNING: no device frames (run `node scripts/vendor-device-frames.mjs`); the app ships without them",
+    );
+    return 0;
+  }
+  const dest = join(out, "device-frames");
+  mkdirSync(dest, { recursive: true });
+  for (const f of present) cpSync(join(src, f.file), join(dest, f.file));
+  for (const name of readdirSync(src))
+    if (/^LICENSE.*\.rtf$/i.test(name)) cpSync(join(src, name), join(dest, name));
+  if (present.length < frames.length)
+    log(`WARNING: ${frames.length - present.length} of ${frames.length} device frames missing`);
+  return present.length;
+}
+
 // --- main -----------------------------------------------------------------------------------
 
 async function main() {
@@ -358,6 +399,8 @@ async function main() {
   cpSync(join(workerDir, "code-engine"), join(out, "worker", "code-engine"), { recursive: true });
   log("studio-vision");
   const visionHelper = buildVisionHelper();
+  log("device frames");
+  const deviceFrames = copyDeviceFrames();
 
   log("node_modules");
   const modules = collectModules([
@@ -383,6 +426,7 @@ async function main() {
     },
     modules: modules.length,
     visionHelper,
+    deviceFrames,
   };
   writeFileSync(join(out, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   const mb = (folderSize(out) / 1024 / 1024).toFixed(1);

@@ -71,6 +71,8 @@ export interface CodeImageRecord {
   rect: Box;
   baseRect?: Box;
   fit: string;
+  /** `sb.device`: the picture shown in the bezel (`kind: "device"`, `name`: the bezel's id). */
+  screenshot?: string;
 }
 
 export interface CodeSlotRecord {
@@ -200,6 +202,7 @@ function parseSlideRecord(raw: unknown, fonts: { family: string; status: string 
       rect: box(m.rect),
       ...optionalBox(m.baseRect),
       fit: str(m.fit, "cover"),
+      ...(typeof m.screenshot === "string" ? { screenshot: m.screenshot.slice(0, 200) } : {}),
     }));
   const slots: CodeSlotRecord[] = arr(o.slots)
     .slice(0, 20)

@@ -22,6 +22,7 @@ import {
   canvasFormatFor,
   isSvgSlideHtml,
 } from "@studio/contract";
+import { detectDeviceFramesInMarkup } from "@studio/design-kit/device-frames";
 import {
   type CarouselLintReport,
   findUnverifiedNumbers,
@@ -70,6 +71,13 @@ import {
   craftSwitches,
   prepareCraft,
 } from "../craft/session.ts";
+import {
+  type DeviceFrameRule,
+  deviceFrameFailure,
+  deviceFrameIssues,
+  deviceFrameOutput,
+  foundFromFrameId,
+} from "../device-request.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { isMalformedDesignOutput, presetFor, reaskNote, slideBounds } from "../pipeline.ts";
 import { type EmptyImageSlot, queueSlotImageJobs } from "../slot-images.ts";
@@ -121,6 +129,8 @@ export interface SvgHelpers {
     reports?: ReadonlyMap<number, SlideReport>;
     unresolvedAliases?: readonly string[];
   }): Promise<{ brief: ContentCheckBrief } | null>;
+  /** A device frame the design must (or must not) use (device-request.ts); null: none asked. */
+  deviceFrame?: DeviceFrameRule | null;
 }
 
 /** Most model calls of one design: generate + up to 3 critique/fix passes. */
@@ -143,6 +153,8 @@ interface CheckedSvgVersion {
   slides: CheckedSvgSlide[];
   carousel: CarouselLintReport | null;
   captionNumbers: string[];
+  /** A device frame rule the design breaks (blocking; counted in `errors`). */
+  deviceIssues: string[];
   errors: number;
   warnings: number;
 }
@@ -319,6 +331,19 @@ async function designSvg(
     pictures.push({ path: picturePath, kind: p.picture.kind, label: p.picture.label });
     if (p.bytes) shown.push({ label: `${p.picture.label} = ${picturePath}`, bytes: p.bytes });
   }
+  // A required device frame's app screenshots (device-request.ts): pictures the SVG may place.
+  const deviceFrame = helpers.deviceFrame ?? null;
+  for (const screen of deviceFrame?.screens ?? []) {
+    mediaIds.add(screen.assetId);
+    pictures.push({
+      path: screen.path,
+      kind: `app screenshot ${screen.screen} (for the device frame)`,
+      label: screen.alias,
+      width: screen.width,
+      height: screen.height,
+    });
+    shown.push({ label: `app screenshot ${screen.screen} = ${screen.path}`, bytes: screen.bytes });
+  }
   // A revision keeps the pictures its base shows (an approved slot picture among them).
   for (const s of revision?.slides ?? []) for (const id of svgMediaIds(s.html)) mediaIds.add(id);
 
@@ -345,6 +370,7 @@ async function designSvg(
     pillar: payload.planItem?.pillar ?? null,
     language: brand.brand.defaultLanguage.split("-")[0] ?? "tr",
     pictures,
+    deviceFrame,
   };
 
   // The model: Claude (Gemini when Claude is out or a Gemini model was picked), with the web.
@@ -589,17 +615,30 @@ async function designSvg(
       brand.allowedNumbers.length > 0
         ? findUnverifiedNumbers(output.caption, numbers).map((n) => n.text)
         : [];
+    const deviceIssues = deviceFrameIssues(
+      deviceFrame,
+      slides.map((s, i) => {
+        const markup = s.html ?? output.slides[i]?.svg ?? "";
+        return {
+          slide: s.id,
+          devices: detectDeviceFramesInMarkup(markup).map((d) => foundFromFrameId(d.frameId)),
+          text: markup,
+        };
+      }),
+      "svg",
+    );
     const errors =
       slides.reduce((n, s) => n + (s.failure ? 1 : (s.report?.summary.errors ?? 0)), 0) +
       (carousel?.issues.filter((i) => i.severity === "error").length ?? 0) +
-      captionNumbers.length;
+      captionNumbers.length +
+      deviceIssues.length;
     const warnings =
       slides.reduce((n, s) => n + (s.report?.summary.warnings ?? 0), 0) +
       (carousel?.issues.filter((i) => i.severity === "warning").length ?? 0);
     logger.info(
       `[svg ${contentId.slice(-8)}] ${label}: ${errors} error(s), ${warnings} warning(s)${slides.map((s) => ` | ${s.id}: ${s.failure ?? `${s.report?.summary.errors ?? "?"}e/${s.report?.summary.warnings ?? "?"}w`}`).join("")}`,
     );
-    return { label, output, slides, carousel, captionNumbers, errors, warnings };
+    return { label, output, slides, carousel, captionNumbers, deviceIssues, errors, warnings };
   };
 
   const lintPayload = (v: CheckedSvgVersion) => ({
@@ -620,6 +659,7 @@ async function designSvg(
       : {}),
   });
   const extraIssues = (v: CheckedSvgVersion) => [
+    ...v.deviceIssues,
     ...v.captionNumbers.map(
       (n) => `caption: the number "${n}" is not in FACTS.allowedNumbers; remove it`,
     ),
@@ -695,7 +735,13 @@ async function designSvg(
       ),
     );
     versions.push(final);
-    for (let pass = 1; pass < passes && hardFailures(final) > 0; pass++) {
+    // Fix passes for slides not made, and for a device frame rule the edit still breaks.
+    const editPasses = Math.max(passes, deviceFrame ? 2 : 1);
+    for (
+      let pass = 1;
+      pass < editPasses && (hardFailures(final) > 0 || final.deviceIssues.length > 0);
+      pass++
+    ) {
       ctx.progress(0.7, "Tasarım hataları düzeltiliyor");
       const r = await renders(final);
       const fixed = await check(
@@ -796,6 +842,12 @@ async function designSvg(
         )
         .join("; ")}. Yeniden üretmeyi deneyin; sürerse talimatı sadeleştirin.`,
     );
+  }
+
+  // A device frame the owner asked for (or asked to remove) is a hard gate: never stored without.
+  if (deviceFrame && final.deviceIssues.length > 0) {
+    logger.warn(`[job ${ctx.jobId}] svg device frame: ${final.deviceIssues.join(" | ")}`);
+    throw new Error(deviceFrameFailure(deviceFrame));
   }
 
   ctx.progress(0.9, "Görseller yükleniyor");
@@ -920,6 +972,7 @@ async function designSvg(
     rationale: final.output.rationale.slice(0, 2000),
     caption: caption || null,
     media: media.files.map((m) => `@${m.alias}`),
+    ...(deviceFrame ? { deviceFrame: deviceFrameOutput(deviceFrame) } : {}),
     unresolvedAliases: media.unresolved,
     brandSkills: skillsUsed,
     brandProfile: {

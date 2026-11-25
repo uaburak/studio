@@ -7,7 +7,12 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { net, protocol } from "electron";
-import { apiTargetUrl, resolveAppFile } from "./protocol-paths.ts";
+import {
+  apiTargetUrl,
+  DEVICE_FRAMES_PATH,
+  resolveAppFile,
+  resolveDeviceFrameFile,
+} from "./protocol-paths.ts";
 
 export const APP_SCHEME = "studio";
 export const APP_ORIGIN = `${APP_SCHEME}://app`;
@@ -39,6 +44,8 @@ export function handleAppProtocol(
   rendererRoot: string,
   apiPort: () => number | null,
   ownerSecret: () => string,
+  /** Apple's device bezels (the editor's `/brand/device-frames/` previews); null: none. */
+  deviceFramesDir: () => string | null = () => null,
 ): void {
   protocol.handle(APP_SCHEME, async (request) => {
     const port = apiPort();
@@ -60,7 +67,15 @@ export function handleAppProtocol(
         ...(hasBody ? { body: request.body, duplex: "half" } : {}),
       } as RequestInit);
     }
-    const file = resolveAppFile(rendererRoot, new URL(request.url).pathname);
+    const pathname = new URL(request.url).pathname;
+    if (pathname.startsWith(DEVICE_FRAMES_PATH)) {
+      const bezel = resolveDeviceFrameFile(deviceFramesDir(), pathname);
+      const found = bezel
+        ? await net.fetch(pathToFileURL(bezel).toString()).catch(() => null)
+        : null;
+      return found?.ok ? found : new Response("Not found", { status: 404 });
+    }
+    const file = resolveAppFile(rendererRoot, pathname);
     if (!file) return new Response("Not found", { status: 404 });
     const response = await net.fetch(pathToFileURL(file).toString()).catch(() => null);
     if (response?.ok) return response;

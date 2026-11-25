@@ -58,7 +58,7 @@ import { NoticeLog, Notifier } from "./notifications.ts";
 import { permissionAllowed } from "./permissions.ts";
 import { setupPostFiles } from "./post-files-ipc.ts";
 import { APP_ORIGIN, handleAppProtocol, OWNER_HEADER } from "./protocol.ts";
-import { needsOwnerHeader, originOf } from "./protocol-paths.ts";
+import { deviceFramesDir, needsOwnerHeader, originOf } from "./protocol-paths.ts";
 import { PublishingSync } from "./publishing-sync.ts";
 import { RendererLink, watchRenderer } from "./renderer-link.ts";
 import { defaultSettings, SettingsStore } from "./settings.ts";
@@ -759,6 +759,13 @@ export function startApp(): void {
       join(import.meta.dirname, "../renderer"),
       () => host.apiPort,
       currentOwnerSecret,
+      () =>
+        deviceFramesDir({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appPath: app.getAppPath(),
+          env: process.env,
+        }),
     );
     registerIpc();
     Menu.setApplicationMenu(

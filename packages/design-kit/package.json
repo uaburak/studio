@@ -13,6 +13,7 @@
     "./brand": "./src/brand/index.ts",
     "./canvas": "./src/canvas/index.ts",
     "./canvas/html": "./src/canvas/html.ts",
+    "./device-frames": "./src/device-frames/index.ts",
     "./template": "./src/template/index.ts",
     "./lint": "./src/lint/index.ts",
     "./presets": "./src/presets/index.ts",

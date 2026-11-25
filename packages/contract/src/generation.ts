@@ -224,3 +224,33 @@ export const SlotImageRequest = z
   })
   .meta({ id: "SlotImageRequest" });
 export type SlotImageRequest = z.infer<typeof SlotImageRequest>;
+
+// --- device frames (plan Faz C: Apple's official bezels around an app screenshot) -------------
+
+/** At most this many screenshots one request frames (a carousel: one per slide, in order). */
+export const MAX_DEVICE_SCREENSHOTS = 10;
+
+/**
+ * A device frame a generation must (or must not) use (plan Faz C). `required: true`: the design
+ * puts an app screenshot into one of Apple's official bezels; the engines treat a missing frame
+ * as a blocking problem (fixed, else the job fails: never stored without it). `required: false`:
+ * the owner asked for no frame ("çerçeveyi kaldır"): the design shows none. Absent: the engine's
+ * own choice (a frame only when the brief is about an app screen).
+ *
+ * Model, colour and orientation are Apple's names from the bezel manifest ("iPhone 18 Pro",
+ * "Silver", "portrait"); absent: iPhone 18 Pro, Black, the screenshot's orientation.
+ * `screenshotAssetIds`: the exact screens (the owner's attachments), one per slide in order;
+ * absent: the brand's best app screenshots (a revision keeps the screen it shows).
+ * `source`: who asked: the owner (chat) or the brand's series (a profile requirement).
+ */
+export const DeviceFrameRequest = z
+  .object({
+    required: z.boolean(),
+    model: z.string().trim().min(1).max(80).optional(),
+    colour: z.string().trim().min(1).max(40).optional(),
+    orientation: z.enum(["portrait", "landscape"]).optional(),
+    screenshotAssetIds: z.array(EntityId).min(1).max(MAX_DEVICE_SCREENSHOTS).optional(),
+    source: z.enum(["owner", "series"]).optional(),
+  })
+  .meta({ id: "DeviceFrameRequest" });
+export type DeviceFrameRequest = z.infer<typeof DeviceFrameRequest>;

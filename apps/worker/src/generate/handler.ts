@@ -20,6 +20,7 @@ import {
   type TemplateFill,
   type VersionDesign,
 } from "@studio/contract";
+import type { DeviceFrameLibrary } from "@studio/design-kit/render";
 import type { AgentDeps } from "../agent.ts";
 import { isBudgetExceeded } from "../ai/policy.ts";
 import { geminiUsageSink } from "../ai/usage-recorder.ts";
@@ -70,6 +71,7 @@ import {
   prepareCraft,
 } from "./craft/session.ts";
 import type { CraftBrief } from "./craft/types.ts";
+import { deviceFrameFailure, deviceFrameOutput, resolveDeviceFrameRule } from "./device-request.ts";
 import {
   type DesignRevision,
   exportIssues,
@@ -111,6 +113,8 @@ export interface ContentGenerateDeps extends AgentDeps {
   /** Test seam: photo-first's wait for the picture (default 4 min) and poll interval (3 s). */
   photoFirstWaitMs?: number;
   photoFirstPollMs?: number;
+  /** Test seam: Apple's bezels on this Mac (default: the vendored folder, device-frames.ts). */
+  deviceFrameLibrary?: DeviceFrameLibrary;
 }
 
 /** Most user images a single design takes. */
@@ -235,6 +239,19 @@ async function runContentGenerate(
     }
   }
 
+  // A device frame the owner (or the brand's series) asked for, or asked to remove: one rule
+  // every engine honours (device-request.ts). Not possible → the job fails here, with why.
+  const deviceFrame =
+    payload.template || payload.type === "reel"
+      ? null
+      : await resolveDeviceFrameRule(deps, {
+          brandId,
+          request: payload.deviceFrame,
+          revision: payload.baseVersion !== undefined,
+          signal,
+          ...(deps.deviceFrameLibrary ? { library: deps.deviceFrameLibrary } : {}),
+        });
+
   const requestedModel =
     typeof ctx.job.payload.model === "string" ? ctx.job.payload.model : payload.model;
   const requestedEffort =
@@ -265,6 +282,7 @@ async function runContentGenerate(
       requestedEffort,
       resolveMedia: (p) => resolveMedia(deps, p, signal),
       check: (input) => checkGenerated(deps, ctx, input),
+      deviceFrame,
     });
   }
 
@@ -276,6 +294,7 @@ async function runContentGenerate(
       requestedEffort,
       resolveMedia: (p) => resolveMedia(deps, p, signal),
       check: (input) => checkGenerated(deps, ctx, input),
+      deviceFrame,
     });
   }
 
@@ -287,6 +306,7 @@ async function runContentGenerate(
       requestedEffort,
       resolveMedia: (p) => resolveMedia(deps, p, signal),
       check: (input) => checkGenerated(deps, ctx, input),
+      deviceFrame,
     });
   }
 
@@ -512,8 +532,11 @@ async function runContentGenerate(
       slides: revision
         ? revisionBounds(contentType, revision.slides.length)
         : slideBounds(contentType, `${payload.brief}\n${payload.instructions ?? ""}`),
-      media: [...media.files, ...productPhotos].map(({ bytes: _bytes, ...m }) => m),
+      media: [...media.files, ...productPhotos, ...(deviceFrame?.screens ?? [])].map(
+        ({ bytes: _bytes, ...m }) => m,
+      ),
       language: brand.brand.defaultLanguage.split("-")[0] ?? "tr",
+      deviceFrame,
     };
 
     // At Claude's limit the job shows what it waits for (S7, U3).
@@ -646,6 +669,8 @@ async function runContentGenerate(
       media: [
         ...media.files,
         ...productPhotos,
+        // The app screenshots of a required device frame (device-request.ts).
+        ...(deviceFrame?.screens ?? []),
         ...(photo
           ? [
               {
@@ -699,6 +724,7 @@ async function runContentGenerate(
       webAccess: true,
       label: `content-${contentId.slice(-8)}`,
       craft,
+      deviceFrame,
       ...(photo
         ? {
             previewFills: { [photo.slotId]: photo.path },
@@ -721,6 +747,11 @@ async function runContentGenerate(
         `[job ${ctx.jobId}] design not rendered: ${missing.map((s) => `${s.id}: ${s.failure ?? "?"}`).join("; ")}`,
       );
       throw new Error(slideFailureMessage(final.slides));
+    }
+    // A device frame the owner asked for (or asked to remove) is a hard gate: never stored without.
+    if (deviceFrame && final.deviceIssues.length > 0) {
+      logger.warn(`[job ${ctx.jobId}] device frame: ${final.deviceIssues.join(" | ")}`);
+      throw new Error(deviceFrameFailure(deviceFrame));
     }
 
     ctx.progress(0.9, "Görseller yükleniyor");
@@ -863,6 +894,7 @@ async function runContentGenerate(
       emptySlots,
       media: media.files.map((m) => `@${m.alias}`),
       ...(productPhotos.length ? { productPhotos: productPhotos.map((m) => m.path) } : {}),
+      ...(deviceFrame ? { deviceFrame: deviceFrameOutput(deviceFrame) } : {}),
       unresolvedAliases: media.unresolved,
       brandSkills: skillsUsed,
       ...(missingFonts.length > 0 ? { missingFonts } : {}),

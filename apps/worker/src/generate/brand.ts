@@ -21,13 +21,16 @@ import {
   generateBrandCss,
   parseBrandTokens,
 } from "@studio/design-kit/brand";
+import type { DeviceFrame } from "@studio/design-kit/device-frames";
 import {
   type AssetResolver,
   combineResolvers,
   contentTypeFor,
+  createDeviceFrameResolver,
   createMemoryResolver,
 } from "@studio/design-kit/render";
 import type { StudioApi } from "../api.ts";
+import { deviceFrames } from "../device-frames.ts";
 
 export type BrandMode = "approved" | "provisional" | "neutral";
 
@@ -70,6 +73,11 @@ export interface BrandContext {
   logoClearSpaceByPath: Record<string, number>;
   /** Serves `/brand/brand.css` and the mapped brand files. */
   resolver: AssetResolver;
+  /**
+   * Apple's device bezels on this Mac (device frames, plan Faz C; served under
+   * `/brand/device-frames/`). Absent or empty: not installed, the prompts leave the frame out.
+   */
+  deviceFrames?: readonly DeviceFrame[];
   /** `<brand_skills>` for the design prompt (set by the generation handler; "" = none). */
   skillsBlock?: string;
 }
@@ -270,6 +278,7 @@ export function buildBrandContext(input: {
   signal?: AbortSignal;
 }): BrandContext {
   const { brand, profile } = input;
+  const frames = deviceFrames();
   let fallbackReason: string | undefined;
   if (profile) {
     const raw = profile.tokens;
@@ -325,7 +334,10 @@ export function buildBrandContext(input: {
         resolver: combineResolvers(
           createMemoryResolver({ "/brand/brand.css": css }),
           createApiBrandResolver(input.api, files, input.cacheDir, input.signal),
+          // Apple's bezels under /brand/device-frames/ (device frames, plan Faz C).
+          createDeviceFrameResolver(frames),
         ),
+        deviceFrames: frames.available,
       };
     } catch (error) {
       fallbackReason = `marka profili v${profile.version} belirteçleri kullanılamadı (${(error as Error).message.slice(0, 200)})`;
@@ -353,6 +365,10 @@ export function buildBrandContext(input: {
     designRules: NEUTRAL_DESIGN,
     voice: NEUTRAL_VOICE,
     logoClearSpaceByPath: {},
-    resolver: createMemoryResolver({ "/brand/brand.css": css }),
+    resolver: combineResolvers(
+      createMemoryResolver({ "/brand/brand.css": css }),
+      createDeviceFrameResolver(frames),
+    ),
+    deviceFrames: frames.available,
   };
 }

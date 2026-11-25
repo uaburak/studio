@@ -40,6 +40,7 @@ Studio.app/Contents/
     manifest.json              sürüm, son göç, Chromium sürümü
     bin/node-shim.cjs          Node alt süreçlerine önce yüklenir
     bin/studio-vision          Apple Vision yardımcısı (apps/vision-helper, swift build -c release)
+    device-frames/             Apple'ın cihaz çerçeveleri (git'te değil; scripts/vendor-device-frames.mjs)
     api/index.js, wrangler.json, migrations/   API'nin derlenmiş Worker paketi + D1 göçleri
     gateway/lan-gateway.mjs    yerel ağ geçidi
     worker/main.js             worker, esbuild ile düz JS (tsx yok)
@@ -70,6 +71,17 @@ Görsel yardımcısı (`studio-vision`, Apple Vision; etiketleme N12 ve etiket k
 depodaki `apps/vision-helper/.build/release/studio-vision`'a bakar. Geliştirmede bir kez
 `swift build -c release --package-path apps/vision-helper` gerekir; `build-host.mjs` paket için
 derler (Xcode yoksa uyarır, paket onsuz çıkar ve özellikler bunu Türkçe söyler).
+
+Cihaz çerçeveleri (Apple'ın resmi "Product Bezels" PNG'leri, plan Faz C): Apple Design Resources
+lisansı gereği **git'e girmez**. `node scripts/vendor-device-frames.mjs [--from <klasör>]` indirilip
+açılmış klasörden (varsayılan `~/Library/Application Support/Studio/bezel-downloads/extracted`,
+içinde `Bezel-iPhone-…/PNG/…` ve `Bezel-iPad-…/PNG/…`) dosyaları değiştirmeden
+`apps/desktop/resources/device-frames/`'e (gitignore'da) kopyalar, lisans dosyalarını yanına koyar,
+her çerçevenin ekran boşluğunu alfa kanalından ölçüp `packages/design-kit/src/device-frames/manifest.json`'a
+yazar (git'te). `--check` yalnızca manifestteki her dosyanın klasörde ve aynı SHA-256 ile olduğunu
+denetler. `build-host.mjs` klasörü `host/device-frames/`'e kopyalar; worker önce
+`STUDIO_DEVICE_FRAMES_DIR`'e, sonra `host/device-frames`'e (paket), sonra depodaki klasöre bakar.
+Klasör yoksa paket onsuz çıkar ve çerçeve araçları "Cihaz çerçeveleri yüklü değil" der.
 
 Veri yeri değişmez: `~/Library/Application Support/Studio` (`api/state/v3/…` düzeni aynı;
 veritabanı, R2 ve Durable Object dosyaları geliştirme ve paket arasında ortak). Göçten önce

@@ -14,6 +14,7 @@ import { DEFAULT_SKILLS, skillToAnswer, withDefaults } from "@shared/agents/defa
 import { MCP_INSTRUCTIONS } from "@shared/agents/prompts";
 import { TOOL_BY_NAME, type ToolDef, type ToolResult, textResult } from "@shared/agents/tools";
 import type { CanvasSessionTool } from "@studio/contract";
+import { DEVICE_FRAME_SESSION_TOOL } from "./device-frame.ts";
 
 const versions = import.meta.glob<{ appVersion?: string }>(
   "../../vendor/wecra-editor/VERSION.json",
@@ -149,6 +150,7 @@ export const STUDIO_SESSION_TOOLS: CanvasSessionTool[] = [
       properties: { slide: { type: "integer", minimum: 1 } },
     },
   },
+  DEVICE_FRAME_SESSION_TOOL,
 ];
 
 const STUDIO_IMAGE_ARG =

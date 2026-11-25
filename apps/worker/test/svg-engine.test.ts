@@ -4,7 +4,7 @@
  * fake renderer, the stored SVG source, a chat revision from that source, and the "AI görsel"
  * slot: marker → slot-image job → the approved picture rendered into the SVG.
  */
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,9 +17,16 @@ import {
   type Job,
 } from "@studio/contract";
 import {
+  DEVICE_FRAMES,
+  type DeviceFrame,
+  deviceFrameSvg,
+  findDeviceFrame,
+} from "@studio/design-kit/device-frames";
+import {
   combineResolvers,
   createMemoryResolver,
   createRenderer,
+  deviceFrameLibrary,
   type RenderAndInspectRequest,
 } from "@studio/design-kit/render";
 import { sanitizeFindings } from "@studio/design-kit/sanitize";
@@ -825,5 +832,156 @@ describe("the SVG engine (content.generate, engine: svg)", () => {
     const handler = createContentGenerateHandler(deps(api, runner, fakeSvgRenderer()));
     const reel = job({ engine: "svg", type: "reel" });
     await expect(handler.run(reel.job.payload as never, reel.ctx)).rejects.toThrow(/Reels/);
+  });
+});
+
+// --- device frames (plan Faz C): the owner's required frame, its colour, its removal ----------
+
+const SVG_BLACK = findDeviceFrame({ id: "iphone-18-pro-black-portrait" }) as DeviceFrame;
+const SVG_SILVER = findDeviceFrame({ id: "iphone-18-pro-silver-portrait" }) as DeviceFrame;
+
+/** A bezel folder with synthetic files for every manifest frame. */
+function bezels() {
+  const dir = mkdtempSync(path.join(tmpdir(), "svg-bezels-"));
+  const bytes = new Uint8Array(64).fill(7);
+  for (const f of DEVICE_FRAMES) writeFileSync(path.join(dir, f.file), bytes);
+  return deviceFrameLibrary(
+    dir,
+    DEVICE_FRAMES.map((f) => ({ ...f, bytes: bytes.byteLength })),
+  );
+}
+
+const framed = (f: DeviceFrame, shot = "/media/asset_shot.png") =>
+  svgOf(
+    `<rect width="1080" height="1350" fill="#F4EFE4"/>${HEADLINE("Akorlar")}${deviceFrameSvg({ frame: f, screenshot: shot, x: 300, y: 420, width: 480 })}`,
+  );
+const plain = svgOf(`<rect width="1080" height="1350" fill="#F4EFE4"/>${HEADLINE("Akorlar")}`);
+
+async function framedBase(svg: string) {
+  const base = prepareSvgSlide(svg, { ...SIZE, mediaIds: new Set(["asset_shot"]) });
+  const t = setup(
+    draft({ currentVersion: { id: "ver_1", version: 1, contentHash: "a".repeat(64) } }),
+  );
+  t.state.assets.set("asset_render", { bytes: await jpeg(), contentType: "image/jpeg" });
+  t.state.versions.push({
+    id: "ver_1",
+    contentId: "content_1",
+    version: 1,
+    origin: "generated",
+    contentHash: "a".repeat(64),
+    slideCount: 1,
+    note: null,
+    jobId: "job_old",
+    createdAt: NOW,
+    updatedAt: NOW,
+    slides: [
+      { html: base.html, width: 1080, height: 1350, renderedAssetId: "asset_render", layers: null },
+    ],
+  });
+  return t;
+}
+
+describe("the SVG engine honours a device frame (deviceFrame)", () => {
+  it("required with the owner's screenshot: a design without it is sent back; the framed one stored", async () => {
+    const { api, state } = setup();
+    state.assets.set("asset_shot", {
+      bytes: await color("#3366cc", 120, 260),
+      contentType: "image/png",
+    });
+    const calls: ClaudeCallOptions[] = [];
+    const runner: ClaudeRunner = async (o) => {
+      calls.push(o);
+      return result(design(calls.length === 1 ? plain : framed(SVG_SILVER)));
+    };
+    const handler = createContentGenerateHandler({
+      ...deps(api, runner, fakeSvgRenderer(), {
+        STUDIO_DESIGN_DIRECTIONS: "0",
+        STUDIO_DESIGN_JUDGE: "0",
+        STUDIO_DESIGN_REFERENCES: "0",
+      }),
+      deviceFrameLibrary: bezels(),
+    });
+    const { job: j, ctx } = job({
+      engine: "svg",
+      deviceFrame: { required: true, colour: "Silver", screenshotAssetIds: ["asset_shot"] },
+    });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+    expect(calls.map((c) => c.label)).toEqual(["svg-generate-ontent_1", "svg-revise1-ontent_1"]);
+    const brief = textOfCall(calls[0]);
+    expect(brief).toContain("<device_frame>");
+    expect(brief).toContain("screen 1: /media/asset_shot.png (120x260, portrait)");
+    expect(brief).toContain('data-device="iphone-18-pro-silver-portrait"');
+    expect(calls[0]?.system).toContain("app screenshot 1 (for the device frame)");
+    expect(textOfCall(calls[1])).toContain("P0 device frame missing");
+    const html = state.versionCreates[0]?.slides[0]?.html ?? "";
+    expect(html).toContain('href="/media/asset_shot.png"');
+    expect(html).toContain(`/brand/device-frames/${SVG_SILVER.file}`);
+    expect(out).toMatchObject({
+      errors: 0,
+      passes: [
+        { pass: "v1", errors: 1 },
+        { pass: "v2", errors: 0 },
+      ],
+      deviceFrame: { mode: "required", colour: "Silver", screens: ["asset_shot"] },
+    });
+  });
+
+  it("a revision changes the bezel's colour (and fixes an edit that kept the old one)", async () => {
+    const { api, state } = await framedBase(framed(SVG_BLACK));
+    const calls: ClaudeCallOptions[] = [];
+    const runner: ClaudeRunner = async (o) => {
+      calls.push(o);
+      return result(design(calls.length === 1 ? framed(SVG_BLACK) : framed(SVG_SILVER)));
+    };
+    const handler = createContentGenerateHandler({
+      ...deps(api, runner, fakeSvgRenderer()),
+      deviceFrameLibrary: bezels(),
+    });
+    const { job: j, ctx } = job(
+      {
+        baseVersion: 1,
+        instructions: "Çerçeveyi gümüş yap",
+        deviceFrame: { required: true, colour: "Silver" },
+      },
+      "job_silver",
+    );
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+    expect(calls.map((c) => c.label)).toEqual(["svg-edit-ontent_1", "svg-fix1-ontent_1"]);
+    expect(textOfCall(calls[0])).toContain("Keep the app screenshot the design already shows");
+    expect(textOfCall(calls[1])).toContain(
+      "asked for Silver, but the design uses iPhone 18 Pro Black",
+    );
+    const html = state.versionCreates.at(-1)?.slides[0]?.html ?? "";
+    expect(html).toContain('data-device="iphone-18-pro-silver-portrait"');
+    expect(html).toContain('href="/media/asset_shot.png"');
+    expect(out).toMatchObject({ revised: true, version: 2 });
+  });
+
+  it("'çerçeveyi kaldır' removes it; a design that keeps it is never stored", async () => {
+    const removed = await framedBase(framed(SVG_BLACK));
+    const ok = createContentGenerateHandler({
+      ...deps(removed.api, async () => result(design(plain)), fakeSvgRenderer()),
+      deviceFrameLibrary: deviceFrameLibrary(null),
+    });
+    const a = job(
+      { baseVersion: 1, instructions: "Çerçeveyi kaldır", deviceFrame: { required: false } },
+      "job_remove",
+    );
+    await ok.run(a.job.payload as never, a.ctx);
+    expect(removed.state.versionCreates.at(-1)?.slides[0]?.html).not.toContain("data-device");
+
+    const kept = await framedBase(framed(SVG_BLACK));
+    const stubborn = createContentGenerateHandler({
+      ...deps(kept.api, async () => result(design(framed(SVG_BLACK))), fakeSvgRenderer()),
+      deviceFrameLibrary: deviceFrameLibrary(null),
+    });
+    const b = job(
+      { baseVersion: 1, instructions: "Çerçeveyi kaldır", deviceFrame: { required: false } },
+      "job_remove_2",
+    );
+    await expect(stubborn.run(b.job.payload as never, b.ctx)).rejects.toThrow(
+      /cihaz çerçevesini kaldırmadı/,
+    );
+    expect(kept.state.versionCreates).toEqual([]);
   });
 });

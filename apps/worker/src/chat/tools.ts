@@ -54,6 +54,7 @@ import {
   slugify,
 } from "@studio/contract";
 import { readCanvas } from "@studio/design-kit/canvas";
+import { detectDeviceFramesInSlide } from "@studio/design-kit/device-frames";
 import { z } from "zod";
 import type { StudioApi } from "../api.ts";
 import { abortableSleep } from "../claude/gate.ts";
@@ -70,6 +71,13 @@ import {
   canvasOutlineTool,
   canvasScreenshotTool,
 } from "./canvas-tools.ts";
+import {
+  DEVICE_FRAME_INPUT_SCHEMA,
+  DeviceFrameInput,
+  deviceFrameSummary,
+  type OwnerMessage,
+  resolveDeviceFrameRequest,
+} from "./device-frame.ts";
 import { estimateLine } from "./estimate-text.ts";
 import { historyBlock, similarityReport, specialDaysBlock } from "./planning.ts";
 import { profileFacts } from "./prompt.ts";
@@ -488,6 +496,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
           description:
             "AI görselinin stili (ör. 'vintage', 'retro'); boşsa markanın görsel stili ön ayarı, '' = stil yok.",
         },
+        deviceFrame: DEVICE_FRAME_INPUT_SCHEMA,
       },
     },
   },
@@ -604,6 +613,11 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
           description:
             "Tuval postunda: kullanıcı açıkça yeni bir tasarım / baştan üretim istedi (tuvaldeki elle düzenlemeler yeni sürümde olmaz).",
         },
+        deviceFrame: {
+          ...DEVICE_FRAME_INPUT_SCHEMA,
+          description:
+            'Cihaz çerçevesi değişikliği: "çerçeveyi gümüş yap" → {required: true, colour: "gümüş"}; "iPad çerçevesine geç" → {required: true, model: "iPad Pro 11"}; "çerçeveyi kaldır" → {required: false}; "telefon içinde göster" → {required: true}. Çerçeveden söz edilmediyse verme.',
+        },
       },
     },
   },
@@ -672,6 +686,11 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
           type: "boolean",
           description:
             "true: AI görsel yuvası (ai_generate) olan kalemlerin görselleri de ürün görseli hattıyla üretilir (ücretli; izin kartında tutarıyla yazar, her görsel onay kartıyla gelir, yuva onaylanınca dolar). Yalnızca kullanıcı görselleri de istediyse.",
+        },
+        deviceFrame: {
+          ...DEVICE_FRAME_INPUT_SCHEMA,
+          description:
+            "Kullanıcı planın postlarının cihaz çerçevesi içinde (telefon / iPad) gösterilmesini istediyse: üretilen bütün postlara uygulanır.",
         },
       },
     },
@@ -1070,6 +1089,7 @@ const GeneratePostInput = z
     aiImage: z.boolean().default(true),
     imageView: trimmed(80).optional(),
     imageStyle: z.string().trim().max(500).optional(),
+    deviceFrame: DeviceFrameInput.optional(),
   })
   .refine((v) => Boolean(v.planItemId || v.brief), "planItemId ya da brief gerekli");
 
@@ -1112,6 +1132,7 @@ const RevisePostInput = z.object({
   contentId: z.string().trim().min(1),
   instruction: trimmed(4_000).refine((s) => s.length > 0, "Talimat boş olamaz"),
   newDesign: z.boolean().optional(),
+  deviceFrame: DeviceFrameInput.optional(),
 });
 
 const GetSkillInput = z.object({ name: z.string().trim().min(1) });
@@ -1141,6 +1162,7 @@ const AcceptGeneratePlanInput = z.object({
   generate: z.boolean().optional(),
   force: z.boolean().optional(),
   aiImages: z.boolean().default(false),
+  deviceFrame: DeviceFrameInput.optional(),
 });
 
 const ApproveContentInput = z.object({
@@ -1295,6 +1317,11 @@ export interface StudioToolExecutorOptions {
   stateDir?: string;
   /** Gemini image model `image.generate` will use (shown with its estimated cost). */
   imageModel?: string;
+  /**
+   * The owner's message that started this turn (its words and attachments): a device frame it
+   * asks for is never lost when the agent leaves `deviceFrame` out (chat/device-frame.ts).
+   */
+  ownerMessage?: OwnerMessage | null;
 }
 
 export class StudioToolExecutor {
@@ -2510,6 +2537,9 @@ export class StudioToolExecutor {
       throw new Error(`Geçersiz üretim isteği: ${z.prettifyError(parsed.error).slice(0, 300)}`);
     }
     const input = parsed.data;
+    // A device frame the owner asked for (or asked to remove): never lost (chat/device-frame.ts).
+    const deviceFrame = await this.deviceFrameRequest(input.deviceFrame);
+    const deviceNote = deviceFrameSummary(deviceFrame);
     if (input.planItemId) {
       const has = (p: Plan) => p.items.some((i) => i.id === input.planItemId);
       let plan = this.openPlan && has(this.openPlan) ? this.openPlan : undefined;
@@ -2554,6 +2584,7 @@ export class StudioToolExecutor {
           ...this.generationPayloadExtras(),
           ...(planEngine ? { engine: planEngine } : {}),
           ...(planSlot?.request ? { slotImage: planSlot.request } : {}),
+          ...(deviceFrame ? { deviceFrame } : {}),
         },
         { signal: this.options.signal },
       );
@@ -2567,6 +2598,7 @@ export class StudioToolExecutor {
           note:
             gen.jobs.length === 0 ? "Bu kalemin üretimi zaten sürüyor ya da sırada." : undefined,
           ...(planSlot ? { slotImage: planSlot.result } : {}),
+          ...(deviceNote ? { deviceFrame: deviceNote } : {}),
         },
         summary: `${item.title} · ${gen.jobs.length} iş`,
       };
@@ -2596,6 +2628,7 @@ export class StudioToolExecutor {
       ...(productIds.length ? { productIds } : {}),
       ...(input.imageView ? { imageView: input.imageView } : {}),
       ...(input.imageStyle !== undefined ? { imageStyle: input.imageStyle } : {}),
+      ...(deviceFrame ? { deviceFrame } : {}),
     });
     const earlier = await this.earlierCall("generate_post", key, input.repeat);
     if (earlier) {
@@ -2660,6 +2693,7 @@ export class StudioToolExecutor {
           : {}),
         ...(productIds.length ? { productIds } : {}),
         ...(slot?.request ? { slotImage: slot.request } : {}),
+        ...(deviceFrame ? { deviceFrame } : {}),
       };
       const job = await this.options.api.client.jobs.create(
         { type: "content.generate", brandId, contentId: content.id, payload },
@@ -2679,6 +2713,7 @@ export class StudioToolExecutor {
       jobIds,
       ...(input.variants > 1 ? { contentIds, variants: input.variants } : {}),
       ...(slot ? { slotImage: slot.result } : {}),
+      ...(deviceNote ? { deviceFrame: deviceNote } : {}),
     };
     await this.ledger.put({ key, tool: "generate_post", callId: callId ?? null, data });
     return {
@@ -3309,6 +3344,13 @@ export class StudioToolExecutor {
       const source = origin.kind === "none" ? null : origin.sourceVersion;
       baseVersion = source && source !== current ? source : undefined;
     }
+    // A device frame to add, change ("çerçeveyi gümüş yap") or remove ("çerçeveyi kaldır"): the
+    // post's own frame makes "çerçeve" alone mean it.
+    const hasDevice = (shown?.slides ?? []).some(
+      (s) => detectDeviceFramesInSlide(s.html).length > 0,
+    );
+    const deviceFrame = await this.deviceFrameRequest(parsed.deviceFrame, hasDevice);
+    const deviceNote = deviceFrameSummary(deviceFrame);
     // An SVG post (Faz 3) is revised by the SVG engine from its stored SVG, a code post (Faz 4)
     // by the code engine from its stored program.
     const chatOnly = chatOnlyEngineOf(shown?.slides);
@@ -3324,13 +3366,20 @@ export class StudioToolExecutor {
       conversationId: this.options.conversationId,
       instructions: parsed.instruction,
       ...this.generationPayloadExtras(),
+      ...(deviceFrame ? { deviceFrame } : {}),
     };
     const job = await this.options.api.client.jobs.create(
       { type: "content.generate", brandId: content.brandId, contentId: content.id, payload },
       { signal: this.options.signal },
     );
     return {
-      data: { ok: true, contentId: content.id, baseVersion: baseVersion ?? null, jobIds: [job.id] },
+      data: {
+        ok: true,
+        contentId: content.id,
+        baseVersion: baseVersion ?? null,
+        jobIds: [job.id],
+        ...(deviceNote ? { deviceFrame: deviceNote } : {}),
+      },
       summary: baseVersion
         ? `${content.title} · s${baseVersion} üzerinden`
         : `${content.title} · yeni tasarım`,
@@ -3397,6 +3446,8 @@ export class StudioToolExecutor {
 
     try {
       const parsed = AcceptGeneratePlanInput.parse(args);
+      // A device frame the owner asked for applies to every post generated now.
+      const deviceFrame = await this.deviceFrameRequest(parsed.deviceFrame);
       const planId = parsed.planId ?? this.openPlan?.id;
       if (!planId) {
         throw new Error("Bu konuşmada onaylanacak açık bir plan bulunamadı.");
@@ -3545,6 +3596,7 @@ export class StudioToolExecutor {
           ...(slotPosts > 0
             ? { slotImage: { consented: true, conversationId: this.options.conversationId } }
             : {}),
+          ...(deviceFrame ? { deviceFrame } : {}),
         },
         { signal: this.options.signal },
       );
@@ -3802,6 +3854,31 @@ export class StudioToolExecutor {
       },
       summary: `${brand.name} analizi (${job.id})`,
     };
+  }
+
+  /** The generation's device frame from the agent's input and the owner's message. */
+  private deviceFrameRequest(input: DeviceFrameInput | undefined, hasDevice = false) {
+    return resolveDeviceFrameRequest(input, {
+      owner: this.options.ownerMessage ?? null,
+      hasDevice,
+      resolveScreenshot: (ref) => this.screenshotRef(ref),
+    });
+  }
+
+  /** A screenshot to frame: an attachment of the owner's message, an `@alias` or an asset id. */
+  private async screenshotRef(raw: string): Promise<string> {
+    const cleaned = raw.trim().replace(/^@/, "");
+    const attached = this.options.ownerMessage?.attachments.find(
+      (a) => a.assetId === cleaned || a.alias === cleaned,
+    );
+    if (attached) return attached.assetId;
+    try {
+      return await this.resolveAliasToAssetId(cleaned);
+    } catch (error) {
+      // A brand media asset id (search_media) is not an alias.
+      if (!raw.trim().startsWith("@") && /^[A-Za-z0-9_-]{6,}$/.test(cleaned)) return cleaned;
+      throw error;
+    }
   }
 
   private async resolveAliasToAssetId(rawAlias: string): Promise<string> {
