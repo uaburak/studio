@@ -38,6 +38,12 @@ import {
 } from "./references.ts";
 import { seriesRules } from "./series.ts";
 import { type MeasuredSeries, measureSeriesPosts } from "./series-measure.ts";
+import {
+  familyExamples,
+  loadSeriesSlot,
+  type SeriesSlotContext,
+  seriesSlotBlock,
+} from "./series-slot.ts";
 import { type BrandCard, type CraftBrief, type CraftCaller, lowerEffort } from "./types.ts";
 
 export interface CraftSwitches {
@@ -102,6 +108,8 @@ export interface PrepareCraftInput {
    * to measure the series rules; without it only canvas and code posts are measured.
    */
   renderer?: (() => unknown) | undefined;
+  /** The plan the post comes from (its other items are the batch: consecutive slots, S5). */
+  planId?: string | null | undefined;
   signal: AbortSignal;
   log: (line: string) => void;
 }
@@ -123,6 +131,11 @@ export interface CraftSession {
    * `seriesConsistency`. The engines put them into their brief, the judge gets them too.
    */
   seriesRules: string | null;
+  /**
+   * The post's place in the brand's series (S4: expected ground, family, phone frame; null: a
+   * story / reel, no profile, or nothing confident). Its requirement is part of `seriesRules`.
+   */
+  seriesSlot: SeriesSlotContext["slot"] | null;
   /** The brand's last posts' directions (newest first). */
   recent: RecentDesign[];
   /** What the version stores of the chosen direction (null: none). */
@@ -177,7 +190,7 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
         log: input.log,
       })
     : { references: [], recent: [], posts: [] };
-  const brandRefs = series.references;
+  let brandRefs = series.references;
   const measured: MeasuredSeries = input.switches.references
     ? await measureSeriesPosts(series.posts, {
         renderer: input.renderer,
@@ -186,7 +199,58 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
         log: input.log,
       })
     : { sources: [], measured: { canvas: 0, html: 0, svg: 0, code: 0 } };
-  const rules = seriesRules(measured.sources, { series: card.series });
+  const measuredRules = seriesRules(measured.sources, { series: card.series });
+
+  // The post's place in the series (S4 / S5): a hard requirement for every pass and the judge.
+  const slot =
+    input.switches.references && !input.revision
+      ? await loadSeriesSlot({
+          api: input.api,
+          brandId: input.brandId,
+          contentId: input.contentId,
+          contentType: input.brief.contentType,
+          title: input.brief.title,
+          brief: input.brief.brief,
+          date: input.brief.date ?? null,
+          pillar: input.brief.pillar ?? null,
+          planId: input.planId ?? null,
+          posts: series.posts,
+          imageMaxBytes: input.imageMaxBytes,
+          signal: input.signal,
+          log: input.log,
+        })
+      : null;
+  const slotBlock = slot ? seriesSlotBlock(slot) : null;
+  if (slot)
+    input.log(
+      `series slot #${slot.slot.position}: ground ${slot.slot.ground?.value ?? "free"}, family ${slot.slot.family?.id ?? "free"}${slot.slot.family?.device ? " (phone frame)" : ""} (${slot.source} profile, ${slot.before} before in the batch)`,
+    );
+  const rules = [measuredRules, slotBlock].filter(Boolean).join("\n\n") || null;
+  // The family's own posts lead the references (the look the slot asks for).
+  if (slot) {
+    const have = new Set(brandRefs.map((r) => r.source));
+    const extra: ReferenceImage[] = [];
+    for (const ex of familyExamples(slot)) {
+      if (have.has(ex.assetId) || ex.contentId === input.contentId) continue;
+      try {
+        const { bytes } = await input.api.downloadAsset(ex.assetId, {
+          maxBytes: input.imageMaxBytes,
+          signal: input.signal,
+        });
+        extra.push({
+          kind: "brand-post",
+          label: `The brand's post "${ex.title.slice(0, 80)}" of the family "${slot.slot.family?.name ?? ""}", the family this post must follow`,
+          source: ex.assetId,
+          bytes,
+        });
+      } catch {
+        input.signal.throwIfAborted();
+      }
+    }
+    // The family's posts first; the newest series posts fill the rest of the usual count.
+    if (extra.length)
+      brandRefs = [...extra, ...brandRefs].slice(0, Math.max(brandRefs.length, extra.length + 2));
+  }
 
   let directions: DirectionSet | null = null;
   let reusedDirections = false;
@@ -258,6 +322,7 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
     referenceImageBlocks: refBlocks.blocks,
     referenceNames: refBlocks.names,
     seriesRules: rules,
+    seriesSlot: slot?.slot ?? null,
     recent: series.recent,
     versionDesign: () =>
       direction
@@ -310,6 +375,19 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
           posts: series.posts.length,
           measured: measured.measured,
           recent: series.recent.map((r) => r.archetype),
+          ...(slot
+            ? {
+                slot: {
+                  position: slot.slot.position,
+                  ground: slot.slot.ground?.value ?? null,
+                  family: slot.slot.family?.id ?? null,
+                  device: slot.slot.family?.device ?? false,
+                  category: slot.slot.category,
+                  before: slot.before,
+                  profile: slot.source,
+                },
+              }
+            : {}),
         },
         judge: judgementSummary(final.judgement),
         judged: final.judged.map((j) => judgementSummary(j)),

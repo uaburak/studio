@@ -68,6 +68,8 @@ export interface WecraPrepareInput {
   variants?: number | undefined;
   variantIndex?: number | undefined;
   variantGroup?: unknown;
+  /** The plan the post comes from (the series slot's batch, S5). */
+  planId?: string | null | undefined;
   /** Progress note when Claude is out and Gemini takes the cheap calls. */
   onFallback?: ((note: string) => void) | undefined;
   signal: AbortSignal;

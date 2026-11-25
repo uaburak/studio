@@ -168,6 +168,7 @@ async function prepareWecra(
     variantGroup: input.variantGroup,
     groupParts: [input.brief.title, input.brief.brief, input.brief.instructions, "wecra"],
     renderer: deps.renderer,
+    planId: input.planId ?? null,
     signal: input.signal,
     log: (line) => deps.logger.info(`[job ${input.jobId}] wecra-craft: ${line}`),
   });
