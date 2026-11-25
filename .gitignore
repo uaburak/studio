@@ -34,3 +34,6 @@ apps/desktop/src/renderer/vendor/
 
 # Agent worktrees
 .claude/worktrees/
+# Apple's device bezels (Apple Design Resources License): never commit them.
+# scripts/vendor-device-frames.mjs fills it from the extracted "Product Bezels" download.
+apps/desktop/resources/device-frames/
