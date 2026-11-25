@@ -349,7 +349,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
           background: image.background,
         }}
         onDoubleClick={() => dispatch({ kind: "toggleZoom" })}
-        onPointerDown={(event) => {
+        onPointerDown={(event: React.PointerEvent<HTMLDivElement>) => {
           if (event.button !== 0 || !isPresent) return;
           event.currentTarget.setPointerCapture?.(event.pointerId);
           drag.current = {
@@ -361,7 +361,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
           };
           moved.current = false;
         }}
-        onPointerMove={(event) => {
+        onPointerMove={(event: React.PointerEvent<HTMLDivElement>) => {
           const d = drag.current;
           if (!d || d.id !== event.pointerId) return;
           const dx = event.clientX - d.x;
@@ -383,8 +383,8 @@ function Viewer({ request }: { request: LightboxRequest }) {
           v.scale.set(follow.scale);
           v.scrim.set(1 - follow.progress);
         }}
-        onPointerUp={(event) => endDrag(event, true)}
-        onPointerCancel={(event) => endDrag(event, false)}
+        onPointerUp={(event: React.PointerEvent<HTMLDivElement>) => endDrag(event, true)}
+        onPointerCancel={(event: React.PointerEvent<HTMLDivElement>) => endDrag(event, false)}
       >
         <img
           key={image.assetId}
