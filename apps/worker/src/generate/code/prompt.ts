@@ -76,6 +76,10 @@ const HELPER = `The helper module (import studio_brand as sb) — use it for eve
   (stops: colours or (position, colour)) → RGBA images; sb.rounded_mask(w, h, r) → "L" mask; sb.noise(img, amount=0.04);
   sb.shadow(layer, blur=24, colour=(0,0,0,90), spread=0) → shadow of an RGBA layer's shape; sb.vignette(img, 0.35);
   sb.skia_surface(w, h) → (surface, canvas); sb.from_skia(surface) → RGBA image.
+- Device frame (only when the brief asks for a phone / device frame or an app screen is the subject): sb.device(img,
+  name, x, y, width=None, height=None, model="iPhone 18 Pro", colour="Black", orientation=None, shadow=True) puts a
+  listed app screenshot into Apple's official bezel (the bezel is only scaled: never recolour, crop, cover or
+  redraw it); sb.devices() lists the models and colours on this Mac.
 - sb.save(img, n=None) writes slide n (exactly W×H). Save every slide once, numbered 1..N without gaps.`;
 
 export function codeSystemPrompt(brand: BrandContext, brief: CodeBrief): string {

@@ -50,6 +50,7 @@ import type { JobContext } from "../../registry.ts";
 import type { BrandContext } from "../brand.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { type WecraCraftPlan, wecraCraft } from "./craft-seam.ts";
+import { DEVICE_FRAME_TOOL, prepareDeviceFrameCall } from "./device-frame.ts";
 import { normalizeHashtags } from "./plan.ts";
 import {
   AI_PICTURE_LAYER,
@@ -447,9 +448,25 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
         Math.min(0.85, 0.25 + (outcome.toolCalls / maxCalls()) * 0.6),
         `Wecra'da tasarlanıyor: ${name} (${outcome.toolCalls}/${maxCalls()})`,
       );
+      let callArgs = args;
+      if (name === DEVICE_FRAME_TOOL) {
+        // The frame, the screenshot and the bezel as the brand's media (device-frame.ts).
+        const prepared = await prepareDeviceFrameCall(args, {
+          api: deps.api,
+          brandId: brand.brand.id,
+          signal: callSignal,
+        }).catch((error: unknown) => ({
+          refusal: `${DEVICE_FRAME_TOOL}: ${(error as Error).message.slice(0, 300)}`,
+        }));
+        if ("refusal" in prepared) {
+          outcome.refused.push(`${name}: ${prepared.refusal.slice(0, 300)}`);
+          return fail(prepared.refusal);
+        }
+        callArgs = prepared.args;
+      }
       let out: Awaited<ReturnType<CanvasSession["call"]>>;
       try {
-        out = await session.call(name, args);
+        out = await session.call(name, callArgs);
       } catch (error) {
         return lostSession(error);
       }

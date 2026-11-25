@@ -7,6 +7,7 @@
 
 import { describeBrandCss } from "@studio/design-kit/brand";
 import { DESIGN_CONTRACT_MD } from "@studio/design-kit/contract";
+import { deviceFramePromptNote } from "@studio/design-kit/device-frames";
 import type { PlatformPreset } from "@studio/design-kit/presets";
 import { asData } from "../prompt-data.ts";
 import type { BrandContext } from "./brand.ts";
@@ -131,7 +132,7 @@ ${status}
 Brand: ${asData(brand.brand.name)} (language: ${brand.brand.defaultLanguage})
 
 Brand files you may use (root-relative, served by the renderer):
-${assets.length ? assets.join("\n") : "- (none: no logo or brand images are available; do not draw or typeset a logo)"}
+${assets.length ? assets.join("\n") : "- (none: no logo or brand images are available; do not draw or typeset a logo)"}${brand.deviceFrames?.length ? `\n\n${deviceFramePromptNote("html", brand.deviceFrames)}` : ""}
 
 <design_contract>
 ${DESIGN_CONTRACT_MD}

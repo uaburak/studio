@@ -66,6 +66,8 @@ __all__ = [
     "fit_size",
     "place",
     "slot",
+    "devices",
+    "device",
     "save",
     "linear_gradient",
     "radial_gradient",
@@ -979,6 +981,104 @@ def slot(img, x, y, w, h, ratio="4:5", label="AI görsel", id="ai-image", radius
     if r and h > 0 and abs((w / float(h)) / (r[0] / r[1]) - 1) > 0.02:
         _warn("slot %s is %dx%d but declares %s" % (sid, w, h, ratio))
     return {"x": int(x), "y": int(y), "w": int(w), "h": int(h)}
+
+
+# --- device frames ---------------------------------------------------------------------------
+
+_DEVICES = list(_IN.get("devices") or [])
+DEVICE_FRAMES_MISSING = "Cihaz çerçeveleri yüklü değil; çerçeve kullanılmadı."
+
+
+def devices():
+    """Apple's device bezels on this Mac: [{id, model, colour, orientation, width, height}]
+    (empty when they are not installed: then `device` draws the screenshot without a frame)."""
+    return [{k: d.get(k) for k in ("id", "model", "colour", "orientation", "width", "height")} for d in _DEVICES]
+
+
+def _norm(s):
+    return " ".join("".join(c if c.isalnum() else " " for c in str(s or "").lower().replace('"', "in")).split())
+
+
+def _find_device(model, colour, orientation):
+    m = _norm(model or "iPhone 18 Pro")
+    want_max = "max" in m
+    cands = [d for d in _DEVICES if d.get("orientation") == orientation]
+    scored = []
+    for d in cands:
+        n = _norm(d.get("model"))
+        score = (100 if n == m else 0) + sum(2 for w in m.split() if w in n.split())
+        if ("max" in n) != want_max:
+            score -= 5
+        scored.append((score, d))
+    if not scored:
+        return None
+    best = max(s for s, _ in scored)
+    models = [d for s, d in scored if s == best]
+    c = _norm(colour or "")
+    if not c:
+        return models[0]
+    for d in models:
+        if _norm(d.get("colour")) == c:
+            return d
+    return None
+
+
+def device(img, name, x, y, width=None, height=None, model="iPhone 18 Pro", colour="Black",
+           orientation=None, shadow=True, id="device"):
+    """An app screenshot (a listed picture, `name`) inside Apple's official bezel at (x, y), `width`
+    (or `height`; the other follows the bezel) px wide: the screenshot cover-fitted into the screen
+    opening with its rounded corners, the bezel on top — only ever scaled, never recoloured,
+    cropped or redrawn. `shadow`: a soft shadow under the device. Returns the device's box.
+    Without the bezels on this Mac the screenshot is drawn alone (rounded) and a warning recorded."""
+    pic = picture(name)
+    if orientation is None:
+        orientation = "landscape" if pic.size[0] > pic.size[1] else "portrait"
+    d = _find_device(model, colour, orientation)
+    if d is None:
+        if _DEVICES:
+            raise ValueError("no device %r in %r (%s)" % (model, colour, ", ".join(
+                sorted({"%s %s" % (v["model"], v["colour"]) for v in _DEVICES}))))
+        _warn(DEVICE_FRAMES_MISSING)
+        w = float(width or (height or 600) * 0.46)
+        h = float(height or w / 0.46)
+        place(img, name, x, y, w, h, fit="cover", radius=w * 0.13, id=id)
+        return {"x": int(x), "y": int(y), "w": int(w), "h": int(h)}
+    fw, fh = float(d["width"]), float(d["height"])
+    if width and height:
+        s = min(float(width) / fw, float(height) / fh)
+        x, y = x + (float(width) - fw * s) / 2, y + (float(height) - fh * s) / 2
+    elif width:
+        s = float(width) / fw
+    elif height:
+        s = float(height) / fh
+    else:
+        s = 1.0
+    bw, bh = int(round(fw * s)), int(round(fh * s))
+    scr = d["screen"]
+    sx, sy = int(round(scr["x"] * s)), int(round(scr["y"] * s))
+    sw, sh = int(round(scr["width"] * s)), int(round(scr["height"] * s))
+    layer = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    tile = _fit_picture(pic, sw, sh, "cover", (0.5, 0.0))
+    tile.putalpha(ImageChops.multiply(tile.getchannel("A"), rounded_mask(sw, sh, d["screenRadius"] * s)))
+    layer.alpha_composite(tile, (sx, sy))
+    bezel = Image.open(d["path"]).convert("RGBA")
+    if bezel.size != (bw, bh):
+        bezel = bezel.resize((bw, bh), Image.LANCZOS)
+    layer.alpha_composite(bezel)
+    pos = (int(round(x)), int(round(y)))
+    if shadow:
+        pad = int(round(bh * 0.06))
+        padded = Image.new("RGBA", (bw + 2 * pad, bh + 2 * pad), (0, 0, 0, 0))
+        padded.alpha_composite(layer, (pad, pad))
+        sh_layer = globals()["shadow"](padded, blur=bh * 0.025, colour=(0, 0, 0, 90))
+        _composite(img, sh_layer, (pos[0] - pad, pos[1] - pad + int(round(bh * 0.015))))
+    _composite(img, layer, pos)
+    rect = _box(pos[0], pos[1], bw, bh)
+    _slide_record()["images"].append(
+        {"id": str(id)[:64], "name": d["id"], "kind": "device", "screenshot": name, "rect": rect,
+         "baseRect": rect, "fit": "contain"}
+    )
+    return {"x": pos[0], "y": pos[1], "w": bw, "h": bh}
 
 
 # --- effects ---------------------------------------------------------------------------------

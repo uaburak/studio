@@ -2,6 +2,7 @@
  * Prompts and output of the SVG engine (docs/URETIM-RESIM.md, Faz 3): the design model writes
  * every slide as one SVG document, plus the caption and the hashtags.
  */
+import { deviceFramePromptNote } from "@studio/design-kit/device-frames";
 import { z } from "zod";
 import { asData } from "../../prompt-data.ts";
 import type { BrandContext } from "../brand.ts";
@@ -121,7 +122,7 @@ ${status}
 Brand: ${asData(brand.brand.name)} (language: ${brand.brand.defaultLanguage})
 
 Pictures you may use (exact paths):
-${pictures.length ? pictures.join("\n") : "- (none: a typographic/graphic design from type, colour fields and shapes)"}
+${pictures.length ? pictures.join("\n") : "- (none: a typographic/graphic design from type, colour fields and shapes)"}${brand.deviceFrames?.length ? `\n\n${deviceFramePromptNote("svg", brand.deviceFrames)}` : ""}
 
 <brand_tokens>
 ${asData(json(brand.promptTokens))}
