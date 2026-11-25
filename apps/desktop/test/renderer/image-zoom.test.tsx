@@ -179,7 +179,9 @@ describe("image viewer", () => {
     const img = thumbnail("@iki");
     button.getBoundingClientRect = () => rect(40, 60, 168, 112);
     img.getBoundingClientRect = () => rect(40, 60, 168, 112);
-    await userEvent.click(button);
+    // A synchronous click: the frame is read before the opening flight's first animation frame
+    // (userEvent's awaits let a busy run's animation frame move it already).
+    fireEvent.click(button);
     const frame = screen.getByTestId("lightbox-frame");
     expect(frame.style.left).toBe("40px");
     expect(frame.style.top).toBe("60px");
