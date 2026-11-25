@@ -9,6 +9,7 @@
  *         -> content version (origin "generated").
  */
 import type { Content, ContentVersion } from "@studio/contract";
+import { detectDeviceFramesInMarkup } from "@studio/design-kit/device-frames";
 import {
   type CarouselLintReport,
   findUnverifiedNumbers,
@@ -37,6 +38,7 @@ import type { BrandContext } from "./brand.ts";
 import type { Judgement } from "./craft/judge.ts";
 import { runCraftLoop } from "./craft/loop.ts";
 import type { CraftSession } from "./craft/session.ts";
+import { type DeviceFrameRule, deviceFrameIssues, foundFromFrameId } from "./device-request.ts";
 import {
   buildDesignSystemPrompt,
   buildEditPrompt,
@@ -74,6 +76,8 @@ export interface CheckedVersion {
   slides: CheckedSlide[];
   carousel: CarouselLintReport | null;
   captionNumbers: string[];
+  /** A device frame rule the design breaks (blocking; counted in `errors`). */
+  deviceIssues: string[];
   errors: number;
   warnings: number;
 }
@@ -146,6 +150,11 @@ export interface PipelineInput {
   previewImages?: ClaudeContentBlock[];
   /** Photo-first: the id the design's one empty AI slot must have (renamed when it differs). */
   aiSlotId?: string;
+  /**
+   * A device frame the design must (or must not) use (device-request.ts): a design that breaks
+   * it fails the checks (blocking) until a pass fixes it.
+   */
+  deviceFrame?: DeviceFrameRule | null;
 }
 
 export interface DesignRevision {
@@ -460,10 +469,20 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
         ? lintCarousel(reports)
         : null;
     const captionNumbers = findUnverifiedNumbers(output.caption, allowed).map((n) => n.text);
+    const deviceIssues = deviceFrameIssues(
+      input.deviceFrame,
+      slides.map((s) => ({
+        slide: s.id,
+        devices: detectDeviceFramesInMarkup(s.html).map((d) => foundFromFrameId(d.frameId)),
+        text: s.html,
+      })),
+      "html",
+    );
     const errors =
       slides.reduce((n, s) => n + (s.failure ? 1 : (s.report?.summary.errors ?? 0)), 0) +
       (carousel?.issues.filter((i) => i.severity === "error").length ?? 0) +
-      captionNumbers.length;
+      captionNumbers.length +
+      deviceIssues.length;
     const warnings =
       slides.reduce((n, s) => n + (s.report?.summary.warnings ?? 0), 0) +
       (carousel?.issues.filter((i) => i.severity === "warning").length ?? 0);
@@ -479,6 +498,7 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
       slides,
       carousel,
       captionNumbers,
+      deviceIssues,
       errors,
       warnings,
     };
@@ -502,6 +522,7 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
       : {}),
   });
   const extraIssues = (v: CheckedVersion) => [
+    ...v.deviceIssues,
     ...v.captionNumbers.map(
       (n) =>
         `caption: the number "${n}" is not in FACTS.allowedNumbers; remove it or rephrase without it`,
@@ -563,7 +584,10 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
     const versions = [edited];
     let final = edited;
     const hardFailures = (v: CheckedVersion) => v.slides.filter((s) => s.failure).length;
-    for (let pass = 1; pass <= input.fixPasses && hardFailures(final) > 0; pass++) {
+    // Fix passes for slides not made, and for a device frame rule the edit still breaks.
+    const mustFix = (v: CheckedVersion) => hardFailures(v) > 0 || v.deviceIssues.length > 0;
+    const revisionPasses = Math.max(input.fixPasses, input.deviceFrame ? 1 : 0);
+    for (let pass = 1; pass <= revisionPasses && mustFix(final); pass++) {
       input.progress(0.75, "Render hataları düzeltiliyor");
       const r = await renders(final);
       const fixed = await check(
@@ -580,7 +604,12 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
         ),
       );
       versions.push(fixed);
-      if (hardFailures(fixed) <= hardFailures(final)) final = fixed;
+      if (
+        hardFailures(fixed) < hardFailures(final) ||
+        (hardFailures(fixed) === hardFailures(final) &&
+          fixed.deviceIssues.length <= final.deviceIssues.length)
+      )
+        final = fixed;
     }
     return {
       final,
@@ -604,9 +633,11 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
     if (!img) continue;
     mediaBlocks.push({
       type: "text",
-      text: m.product
-        ? `Product photo "${asData(m.product.label)}" = ${m.path} (${m.width}x${m.height}):`
-        : `User image @${m.alias} = ${m.path} (${m.width}x${m.height}):`,
+      text: m.screen
+        ? `App screenshot ${m.screen} for the device frame = ${m.path} (${m.width}x${m.height}):`
+        : m.product
+          ? `Product photo "${asData(m.product.label)}" = ${m.path} (${m.width}x${m.height}):`
+          : `User image @${m.alias} = ${m.path} (${m.width}x${m.height}):`,
     });
     mediaBlocks.push({ type: "image", mediaType: img.mediaType, data: img.data });
   }

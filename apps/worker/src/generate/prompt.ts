@@ -14,6 +14,7 @@ import type { BrandContext } from "./brand.ts";
 import { type DesignDirection, directionBlock } from "./craft/directions.ts";
 import { craftGuidance } from "./craft/guide.ts";
 import { type Judgement, judgeNotesBlock } from "./craft/judge.ts";
+import { type DeviceFrameRule, deviceFramePromptBlock } from "./device-request.ts";
 
 /** A user image available to the design under `/media/...`. */
 export interface MediaImage {
@@ -29,6 +30,11 @@ export interface MediaImage {
    * name and which photo it is ("Venta Boro (kapak)"). It is a provided picture, never an AI slot.
    */
   product?: { name: string; label: string } | undefined;
+  /**
+   * An app screenshot for a required device frame (1-based: screen N), not a photo for a slot:
+   * the `<device_frame>` block says where it goes (device-request.ts).
+   */
+  screen?: number | undefined;
 }
 
 export interface DesignBrief {
@@ -57,6 +63,8 @@ export interface DesignBrief {
    * owner's approval) and is attached; the design is made around it.
    */
   photoFirst?: { slotId: string; ratio: string; width: number; height: number } | null;
+  /** A device frame the design must (or must not) use (device-request.ts); null: none asked. */
+  deviceFrame?: DeviceFrameRule | null;
 }
 
 function json(value: unknown): string {
@@ -161,7 +169,7 @@ ${brand.facts ? asData(json(brand.facts)) : '{ "allowedNumbers": [], "note": "No
 
 /** The product photos of the brief, as a requirement (none: no line). */
 function productPhotoRequirement(brief: DesignBrief): string[] {
-  const photos = brief.media.filter((m) => m.product);
+  const photos = brief.media.filter((m) => m.product && !m.screen);
   if (photos.length === 0) return [];
   const list = photos.map(
     (m) => `${m.path} (${asData(m.product?.label ?? m.alias)}, ${m.width}x${m.height})`,
@@ -178,8 +186,9 @@ function productPhotoRequirement(brief: DesignBrief): string[] {
 }
 
 function slotRequirement(brief: DesignBrief): string[] {
-  const userMedia = brief.media.filter((m) => !m.product);
-  const hasProductPhotos = userMedia.length < brief.media.length;
+  const pictures = brief.media.filter((m) => !m.screen);
+  const userMedia = pictures.filter((m) => !m.product);
+  const hasProductPhotos = userMedia.length < pictures.length;
   const used = userMedia.map((m) => `${m.path} (@${m.alias}, ${m.width}x${m.height})`);
   switch (brief.imageSlot) {
     case "user_upload":
@@ -259,6 +268,7 @@ export function briefBlock(brief: DesignBrief): string {
     ...requirements.map((r) => `  - ${r}`),
     brief.direction ? `\n${directionBlock(brief.direction)}` : "",
     brief.seriesRules ? `\n${brief.seriesRules}` : "",
+    brief.deviceFrame ? `\n${deviceFramePromptBlock(brief.deviceFrame, "html", brief.preset)}` : "",
   ]
     .filter(Boolean)
     .join("\n");

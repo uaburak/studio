@@ -117,6 +117,8 @@ export interface CheckedCodeVersion {
   warnings: string[];
   errors: number;
   warningCount: number;
+  /** A device frame rule the design breaks (set by the engine; counted in `errors`). */
+  deviceIssues?: string[];
 }
 
 // --- the run's input folder --------------------------------------------------------------------

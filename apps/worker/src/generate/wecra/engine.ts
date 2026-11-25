@@ -55,10 +55,16 @@ import {
 import { prepareModelImage } from "../../media.ts";
 import { type JobContext, RetryableError } from "../../registry.ts";
 import { type BrandContext, fileAssetMap, loadBrandContext } from "../brand.ts";
+import { type DeviceFrameRule, deviceFrameFailure, deviceFrameOutput } from "../device-request.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { slideBounds } from "../pipeline.ts";
 import { type EmptyImageSlot, queueSlotImageJobs } from "../slot-images.ts";
-import { runWecraLoop, type WecraLoopOutcome, wecraLoopLimits } from "./agent.ts";
+import {
+  deviceFrameProblems,
+  runWecraLoop,
+  type WecraLoopOutcome,
+  wecraLoopLimits,
+} from "./agent.ts";
 import { type WecraCraftPlan, wecraCraft } from "./craft-seam.ts";
 import {
   captionWithHashtags,
@@ -105,6 +111,8 @@ export interface WecraHelpers {
     brand?: BrandContext;
     unresolvedAliases?: readonly string[];
   }): Promise<{ brief: ContentCheckBrief } | null>;
+  /** A device frame the design must (or must not) use (device-request.ts); null: none asked. */
+  deviceFrame?: DeviceFrameRule | null;
 }
 
 const MAX_PASSES = 3;
@@ -246,6 +254,22 @@ async function designOnCanvas(
       shown.push({ label: `${p.picture.label} (assetId ${p.picture.assetId})`, bytes: p.bytes });
   }
 
+  // A required device frame's app screenshots (device-request.ts): placed by place_device_frame.
+  const deviceFrame = helpers.deviceFrame ?? null;
+  for (const screen of deviceFrame?.screens ?? []) {
+    pictures.push({
+      assetId: screen.assetId,
+      kind: `app screenshot ${screen.screen} (place_device_frame only)`,
+      label: screen.alias,
+      width: screen.width,
+      height: screen.height,
+    });
+    shown.push({
+      label: `app screenshot ${screen.screen} (assetId ${screen.assetId})`,
+      bytes: screen.bytes,
+    });
+  }
+
   const size = canvasFormatFor(contentType, `${briefText}\n${payload.instructions ?? ""}`);
   const brief: WecraBrief = {
     title,
@@ -261,6 +285,7 @@ async function designOnCanvas(
     pillar: payload.planItem?.pillar ?? null,
     language: brand.brand.defaultLanguage.split("-")[0] ?? "tr",
     pictures,
+    deviceFrame,
   };
 
   // The model: Claude (Gemini when Claude is out or a Gemini model was picked), with the web.
@@ -362,6 +387,12 @@ async function designOnCanvas(
       logger.warn(`[job ${ctx.jobId}] wecra loop at Claude's limit; one-shot plan instead`);
     }
   }
+  if (!design && deviceFrame?.mode === "required")
+    // Only the design loop's canvas session has place_device_frame: a required frame is never
+    // skipped for the one-shot plan.
+    throw new Error(
+      "İstenen cihaz çerçevesi için Wecra'nın tasarım döngüsü gerekir (Claude ve Mac'teki Studio'nun tuval oturumu); şu an kullanılamıyor. Post üretilmedi: biraz sonra yeniden deneyin ya da HTML / SVG / Kod motorunu seçin.",
+    );
   design ??= await designOneShot(ctxDesign);
   const plan = design;
   const version = design.version;
@@ -418,6 +449,7 @@ async function designOnCanvas(
     rationale: plan.rationale,
     caption: caption || null,
     media: media.files.map((m) => `@${m.alias}`),
+    ...(deviceFrame ? { deviceFrame: deviceFrameOutput(deviceFrame) } : {}),
     unresolvedAliases: media.unresolved,
     brandSkills: skillsUsed,
     brandProfile: {
@@ -571,6 +603,14 @@ async function designWithLoop(
       deps.logger.warn(
         `[job ${ctx.jobId}] wecra loop ended without finish_design (${outcome.stopped ? "budget" : ((outcome.error as Error | null)?.message ?? "no finish")}); saving the canvas as it is`,
       );
+    }
+    // A device frame the owner asked for (or asked to remove) is a hard gate: never stored without.
+    if (brief.deviceFrame) {
+      const issues = deviceFrameProblems(brief, await session.check());
+      if (issues.length) {
+        deps.logger.warn(`[job ${ctx.jobId}] wecra device frame: ${issues.join(" | ")}`);
+        throw new Error(deviceFrameFailure(brief.deviceFrame));
+      }
     }
     ctx.progress(0.88, "Tasarım kaydediliyor");
     const note = `Wecra ile üretildi (${brand.label}).`;

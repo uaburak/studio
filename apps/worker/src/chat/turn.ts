@@ -74,6 +74,7 @@ import { describeProviderError, isProviderError } from "../providers/cli.ts";
 import { runCodexTurn } from "../providers/codex.ts";
 import { pickOpenAiModel, runOpenAiTurn } from "../providers/openai.ts";
 import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
+import type { OwnerMessage } from "./device-frame.ts";
 import { latestUserMessage, loadTurnImages, selectTurnImages } from "./images.ts";
 import { startMcpBridge } from "./mcp-bridge.ts";
 import {
@@ -336,6 +337,36 @@ export function resolveChatRoute(input: {
   }
 
   throw new Error(claudeHealth.message);
+}
+
+/**
+ * The owner's message that started the turn, as the generate tools read it (a device frame it
+ * asks for, the screenshots it carries: chat/device-frame.ts); null for any other trigger.
+ */
+export function ownerMessageOf(
+  trigger: TurnContext["messages"][number] | undefined,
+): OwnerMessage | null {
+  if (trigger?.role !== "user") return null;
+  const text = trigger.parts
+    .filter(
+      (p): p is Extract<(typeof trigger.parts)[number], { type: "text" }> => p.type === "text",
+    )
+    .map((p) => p.text)
+    .join("\n");
+  const attachments = trigger.parts
+    .filter(
+      (p): p is Extract<(typeof trigger.parts)[number], { type: "attachment" }> =>
+        p.type === "attachment",
+    )
+    .map((p) => ({
+      assetId: p.assetId,
+      alias: p.alias,
+      mimeType: p.mimeType,
+      filename: p.filename,
+      width: p.width,
+      height: p.height,
+    }));
+  return { text, attachments };
 }
 
 function isUsageSlashCommand(context: TurnContext): boolean {
@@ -656,6 +687,7 @@ async function runChatTurn(
       waits,
       stateDir: deps.stateDir,
       imageModel: settings.parentEnv.STUDIO_GEMINI_IMAGE_MODEL?.trim() || settings.geminiImageModel,
+      ownerMessage: ownerMessageOf(trigger),
       generationChoice: {
         ...(claudeGenModel ? { model: claudeGenModel } : {}),
         ...(genEffort ? { effort: genEffort } : {}),

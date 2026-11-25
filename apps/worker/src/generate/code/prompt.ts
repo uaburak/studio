@@ -10,6 +10,7 @@ import type { BrandContext } from "../brand.ts";
 import { type DesignDirection, directionBlock } from "../craft/directions.ts";
 import { craftGuidance } from "../craft/guide.ts";
 import { type Judgement, judgeNotesBlock } from "../craft/judge.ts";
+import { type DeviceFrameRule, deviceFramePromptBlock } from "../device-request.ts";
 import { AI_SLOT_LABEL } from "../svg/document.ts";
 import { ALLOWED_MODULES } from "./check.ts";
 import type { CodePicture } from "./document.ts";
@@ -38,6 +39,8 @@ export interface CodeBrief {
    * or loose by the brand), in every pass's brief; null: none measured.
    */
   seriesRules?: string | null;
+  /** A device frame the design must (or must not) use (device-request.ts); null: none asked. */
+  deviceFrame?: DeviceFrameRule | null;
 }
 
 function json(value: unknown): string {
@@ -213,6 +216,7 @@ export function codeBriefBlock(brief: CodeBrief): string {
     ...requirements.map((r) => `  - ${r}`),
     brief.direction ? `\n${directionBlock(brief.direction)}` : "",
     brief.seriesRules ? `\n${brief.seriesRules}` : "",
+    brief.deviceFrame ? `\n${deviceFramePromptBlock(brief.deviceFrame, "code", brief.size)}` : "",
   ]
     .filter(Boolean)
     .join("\n");

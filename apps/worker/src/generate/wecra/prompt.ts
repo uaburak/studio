@@ -17,6 +17,7 @@ import type { CanvasOutlineSlide } from "@studio/design-kit/canvas";
 import { CONTRACT_LIMITS } from "@studio/design-kit/contract";
 import { asData } from "../../prompt-data.ts";
 import type { BrandContext } from "../brand.ts";
+import { type DeviceFrameRule, deviceFramePromptBlock } from "../device-request.ts";
 
 /** A picture the design may place (`image: {assetId}`). */
 export interface WecraPicture {
@@ -50,6 +51,8 @@ export interface WecraBrief {
   pillar: string | null;
   language: string;
   pictures: WecraPicture[];
+  /** A device frame the design must (or must not) use (device-request.ts); null: none asked. */
+  deviceFrame?: DeviceFrameRule | null;
 }
 
 const json = (v: unknown) => JSON.stringify(v, null, 1);
@@ -188,6 +191,9 @@ export function wecraDesignPrompt(brief: WecraBrief): string {
     ...(brief.pictures.length ? brief.pictures.map(pictureLine) : ["- (none)"]),
     "",
     `Pictures: ${pictureRule(brief)}`,
+    ...(brief.deviceFrame
+      ? ["", deviceFramePromptBlock(brief.deviceFrame, "wecra", brief.size)]
+      : []),
     ...(brief.contentType === "carousel"
       ? [
           "Carousel: a cover that stops the scroll, content slides that each make one point, a closing slide; the same margins, type styles and logo position on every slide.",
@@ -367,6 +373,9 @@ export function wecraAgentBriefPrompt(
     ...(brief.pictures.length ? brief.pictures.map(pictureLine) : ["- (none)"]),
     "",
     `Pictures: ${pictureRule(brief)}`,
+    ...(brief.deviceFrame
+      ? ["", deviceFramePromptBlock(brief.deviceFrame, "wecra", brief.size)]
+      : []),
     ...(brief.contentType === "carousel"
       ? [
           "Carousel: a cover that stops the scroll, content slides that each make one point, a closing slide; the same margins, type styles and logo position on every slide (text styles help).",
