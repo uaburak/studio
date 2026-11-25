@@ -132,18 +132,6 @@ extension SampleBackend {
 
     public func publishingStatus() async throws -> PublishingStatus { settingsSample.publishing }
 
-    public func setCloudPublisher(url: String, token: String) async throws -> PublishingStatus {
-        settingsSample.publishing.mode = .cloud
-        settingsSample.publishing.cloud = PublishingStatus.Cloud(configured: true, url: url, lastSyncAt: sampleNow, lastSyncOk: true)
-        return settingsSample.publishing
-    }
-
-    public func clearCloudPublisher() async throws -> PublishingStatus {
-        settingsSample.publishing.mode = .local
-        settingsSample.publishing.cloud = PublishingStatus.Cloud(configured: false)
-        return settingsSample.publishing
-    }
-
     public func setPublishingSettings(_ input: PublishingSettingsPatch) async throws -> PublishingStatus {
         if let minutes = input.maxLatenessMinutes {
             guard (PublishingSettingsPatch.minLateness...PublishingSettingsPatch.maxLateness).contains(minutes) else {

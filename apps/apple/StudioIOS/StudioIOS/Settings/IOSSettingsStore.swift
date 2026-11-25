@@ -184,16 +184,6 @@ final class IOSSettingsStore {
         await app.loadAISpend()
     }
 
-    func setCloudPublisher(url: String, token: String) async throws {
-        guard let service else { return }
-        publishing = try await service.setCloudPublisher(url: url, token: token)
-    }
-
-    func clearCloudPublisher() async throws {
-        guard let service else { return }
-        publishing = try await service.clearCloudPublisher()
-    }
-
     func syncPublishing() async throws {
         guard let service else { return }
         publishing = try await service.requestPublishingSync()

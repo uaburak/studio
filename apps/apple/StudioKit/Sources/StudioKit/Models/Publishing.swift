@@ -47,16 +47,6 @@ public struct PublishingStatus: Codable, Sendable, Equatable {
     public static let unknownLocal = PublishingStatus(mode: .local, cloud: Cloud(configured: false), vaultReady: true)
 }
 
-public struct PublishingCloudPut: Encodable, Sendable, Equatable {
-    public var url: String
-    public var token: String
-
-    public init(url: String, token: String) {
-        self.url = url
-        self.token = token
-    }
-}
-
 // MARK: - Preflight
 
 public struct PreflightIssue: Codable, Sendable, Hashable {
