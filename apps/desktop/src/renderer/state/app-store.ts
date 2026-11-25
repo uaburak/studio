@@ -6,12 +6,20 @@ import type { SessionState, WindowState } from "../../shared/ipc.ts";
 import type { ChatImage } from "../lib/transcript.ts";
 
 /** Sections of a brand's profile page (each one is a step of the history). */
-export type BrandTab = "general" | "kit" | "profile" | "accounts" | "products" | "templates";
+export type BrandTab =
+  | "general"
+  | "kit"
+  | "profile"
+  | "series"
+  | "accounts"
+  | "products"
+  | "templates";
 
 export const BRAND_TABS: readonly BrandTab[] = [
   "general",
   "kit",
   "profile",
+  "series",
   "accounts",
   "products",
   "templates",

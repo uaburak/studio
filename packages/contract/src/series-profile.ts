@@ -621,8 +621,8 @@ export function seriesRhythm(
     const what = attribute === "ground" ? "Zemin" : attribute === "family" ? "Tarz" : "Çerçeve";
     const text =
       cycle.period === 2
-        ? `${what} sırayla değişiyor: ${labels.join(", ")}, ${labels.join(", ")}… (${cycle.checked} karşılaştırmanın ${cycle.matches}'i uyuyor)`
-        : `${what} ${cycle.period}'lü döngüde: ${labels.join(" → ")} (${cycle.checked} karşılaştırmanın ${cycle.matches}'i uyuyor)`;
+        ? `${what} sırayla değişiyor: ${labels.join(", ")}, ${labels.join(", ")}… (uyum ${cycle.matches}/${cycle.checked})`
+        : `${what} ${cycle.period}'lü döngüde: ${labels.join(" → ")} (uyum ${cycle.matches}/${cycle.checked})`;
     rules.push({
       id: `${attribute}-${cycle.period === 2 ? "alternate" : `cycle${cycle.period}`}`,
       kind: cycle.period === 2 ? "alternate" : "cycle",
@@ -660,7 +660,7 @@ export function seriesRhythm(
       matches: top[1],
       checked: e.families.length,
       confidence: Math.round((top[1] / e.families.length) * 1000) / 1000,
-      text: `“${e.label}” postları “${name}” ailesinde (${e.families.length} postun ${top[1]}'i)`,
+      text: `“${e.label}” postları “${name}” ailesinde (uyum ${top[1]}/${e.families.length})`,
     });
   }
   return rules.slice(0, 16);
