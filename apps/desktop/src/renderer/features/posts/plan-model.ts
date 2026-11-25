@@ -182,6 +182,11 @@ export function imageSlotsOf(items: readonly PlanItem[]): number {
   return items.filter((i) => i.imageSlot === "ai_generate").length;
 }
 
+/** Reels among the items (the estimate times and prices them apart). */
+export function reelsOf(items: readonly PlanItem[]): number {
+  return items.filter((i) => i.contentType === "reel").length;
+}
+
 export const PLAN_STATUS_LABEL: Record<Plan["status"], string> = {
   draft: "Taslak",
   proposed: "Onay bekliyor",

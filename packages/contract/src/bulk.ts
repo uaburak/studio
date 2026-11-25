@@ -81,6 +81,12 @@ export const GenerationEstimateQuery = z.object({
   brandId: EntityId.optional(),
   /** Items whose plan asks for an AI picture ("ai_generate" slots). */
   imageSlots: z.coerce.number().int().min(0).max(200).default(0),
+  /**
+   * How many of the `count` items are Reels: they are timed and priced on their own (storyboard,
+   * composition and frame review on the design model, Gemini Pro when Claude is not used, then
+   * the render).
+   */
+  reels: z.coerce.number().int().min(0).max(200).default(0),
 });
 export type GenerationEstimateQuery = z.input<typeof GenerationEstimateQuery>;
 
@@ -103,6 +109,17 @@ export const GenerationEstimate = z
     perItemUsd: z.number().min(0),
     textUsd: z.number().min(0),
     imageSlots: z.number().int().min(0),
+    /** Reels among `count` (their time and spend are measured apart from the posts). */
+    reels: z.number().int().min(0),
+    /** Time one Reel adds (seconds): measured from finished Reels, else the dated default. */
+    perReelSeconds: z.number().min(0),
+    /** Paid AI spend per Reel (USD) measured from finished Reels; 0 without history (Claude). */
+    perReelUsd: z.number().min(0),
+    /**
+     * What one Reel's model calls cost when Gemini Pro makes them (no Claude): the dated default
+     * from the price table. Shown so the owner knows the fallback's price; not in `totalUsd`.
+     */
+    reelGeminiUsd: z.number().min(0),
     /** Price of one Gemini picture (measured, else the dated default). */
     perImageUsd: z.number().min(0),
     /**

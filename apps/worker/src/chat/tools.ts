@@ -3446,6 +3446,7 @@ export class StudioToolExecutor {
               count: toGenerate.length,
               brandId: plan.brandId,
               imageSlots: toGenerate.filter((i) => i.imageSlot === "ai_generate").length,
+              reels: toGenerate.filter((i) => i.contentType === "reel").length,
             },
             { signal: this.options.signal },
           );

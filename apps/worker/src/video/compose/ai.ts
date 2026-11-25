@@ -1,12 +1,16 @@
 /**
  * Structured model calls of the composition engine (A5): Claude on the subscription, Gemini Pro
- * as the fallback (design work, not Flash). Effort defaults to `high` for planning and
+ * (DESIGN_GEMINI_ALIAS, like the design engines) as the fallback, not Flash. Effort defaults to `high` for planning and
  * authoring (`STUDIO_REEL_EFFORT` or the job's effort override it).
  */
 import type { AgentDeps } from "../../agent.ts";
 import { geminiUsageSink } from "../../ai/usage-recorder.ts";
 import type { ClaudeContentBlock } from "../../claude/runner.ts";
-import { callStructuredAi, resolveStructuredRoute } from "../../gemini/json-call.ts";
+import {
+  callStructuredAi,
+  DESIGN_GEMINI_ALIAS,
+  resolveStructuredRoute,
+} from "../../gemini/json-call.ts";
 
 export type ReelAiRole = "storyboard" | "author" | "review";
 
@@ -18,6 +22,8 @@ export interface ReelAiCall {
   schema: object;
   requestedModel?: string | undefined;
   requestedEffort?: string | undefined;
+  /** The job the spend is recorded on (the generation estimate measures it per Reel). */
+  jobId?: string | undefined;
   signal: AbortSignal;
 }
 
@@ -41,7 +47,7 @@ export async function callReelAi(deps: AgentDeps, call: ReelAiCall): Promise<Ree
     requestedModel: call.requestedModel,
     requestedEffort: call.requestedEffort,
     defaultEffort: reelEffort(deps, call.role),
-    defaultGeminiAlias: "gemini-pro",
+    defaultGeminiAlias: DESIGN_GEMINI_ALIAS,
     settings: deps.settings,
     claudeHealth: deps.health(),
     limitChoice: deps.aiPolicy?.limitChoice(),
@@ -57,7 +63,7 @@ export async function callReelAi(deps: AgentDeps, call: ReelAiCall): Promise<Ree
     timeoutMs: deps.settings.claudeTimeoutMs,
     signal: call.signal,
     ...(deps.geminiFetch ? { geminiFetch: deps.geminiFetch } : {}),
-    onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "reel" }),
+    onGeminiUsage: geminiUsageSink(deps.aiUsage, { kind: "reel", jobId: call.jobId }),
   });
   return { output: res.output, provider: res.provider, model: res.model };
 }

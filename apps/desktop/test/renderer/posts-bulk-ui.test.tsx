@@ -433,6 +433,10 @@ describe("plans view (N2, N4)", () => {
       perItemUsd: 0,
       textUsd: 0,
       imageSlots: 0,
+      reels: 0,
+      perReelSeconds: 600,
+      perReelUsd: 0,
+      reelGeminiUsd: 0.38,
       perImageUsd: 0.04,
       imagesIncluded: false,
       imageUsd: 0,
@@ -447,7 +451,7 @@ describe("plans view (N2, N4)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Bekleyenleri üret (7)" }));
     const dialog = await screen.findByRole("dialog", { name: "Üretim başlasın mı?" });
     await within(dialog).findByText(/≈ 21 dakika, ≈ \$0 \(Claude aboneliği: ücretsiz/);
-    expect(generation).toHaveBeenCalledWith({ count: 7, brandId: "b1", imageSlots: 0 });
+    expect(generation).toHaveBeenCalledWith({ count: 7, brandId: "b1", imageSlots: 0, reels: 0 });
     expect(generate).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: "Başlat" }));
     await waitFor(() => expect(generate).toHaveBeenCalledWith("pl1", {}));
@@ -596,6 +600,10 @@ describe("the chat plan card's Düzenle (N2)", () => {
       perItemUsd: 0,
       textUsd: 0,
       imageSlots: 1,
+      reels: 0,
+      perReelSeconds: 600,
+      perReelUsd: 0,
+      reelGeminiUsd: 0.38,
       perImageUsd: 0.04,
       imagesIncluded: false,
       imageUsd: 0.04,
@@ -614,7 +622,7 @@ describe("the chat plan card's Düzenle (N2)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Onayla ve üret" }));
     const dialog = await screen.findByRole("dialog", { name: "Üretim başlasın mı?" });
     await within(dialog).findByText(/≈ 18 dakika/);
-    expect(generation).toHaveBeenCalledWith({ count: 6, brandId: "b7", imageSlots: 1 });
+    expect(generation).toHaveBeenCalledWith({ count: 6, brandId: "b7", imageSlots: 1, reels: 0 });
     expect(acceptAndGenerate).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: "Onayla ve üret" }));
     await waitFor(() => expect(acceptAndGenerate).toHaveBeenCalledWith(plan));

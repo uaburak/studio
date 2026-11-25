@@ -223,9 +223,22 @@ async function revise(env: Env, input: z.output<typeof ContentReviseRequest>) {
 // --- estimate (N4) -----------------------------------------------------------------------------
 
 /** When the default figures below were set. */
-export const ESTIMATE_DEFAULTS_AS_OF = "2026-11-18";
+export const ESTIMATE_DEFAULTS_AS_OF = "2026-11-25";
 /** One post's generation with no history: 3 minutes (Claude, one at a time). */
 export const DEFAULT_SECONDS_PER_POST = 180;
+/**
+ * One Reel with no history: 10 minutes (storyboard, composition, frame review with a fix round
+ * on the design model, then voice, mix and the Chromium frame render).
+ */
+export const DEFAULT_SECONDS_PER_REEL = 600;
+/**
+ * The Reels engine's Gemini fallback is the design model, Pro (apps/worker DESIGN_GEMINI_ALIAS →
+ * gemini-2.5-pro by default), not Flash. Tokens of one Reel's calls: storyboard (+ revise),
+ * composition, two contact-sheet reviews and one fix round, thinking included in the output.
+ */
+const REEL_GEMINI_MODEL = "gemini-2.5-pro";
+const REEL_INPUT_TOKENS = 60_000;
+const REEL_OUTPUT_TOKENS = 30_000;
 /** The worker's default picture model (apps/worker STUDIO_GEMINI_IMAGE_MODEL) and a priced twin. */
 const IMAGE_MODELS = ["gemini-nano-banana-2.1", "gemini-3.1-flash-image"];
 /** Image output tokens of one 1K picture; a short prompt. */
@@ -256,6 +269,64 @@ export function perPostMs(
   return median(durations);
 }
 
+/** One Reel's model calls on Gemini Pro (the dated default of `reelGeminiUsd`). */
+export function defaultReelGeminiUsd(at: Date): number {
+  return (
+    aiCallCostUsd(
+      {
+        provider: "gemini",
+        model: REEL_GEMINI_MODEL,
+        inputTokens: REEL_INPUT_TOKENS,
+        outputTokens: REEL_OUTPUT_TOKENS,
+      },
+      at,
+    ) ?? 0.375
+  );
+}
+
+/** Finished generations of one kind: their per-item time and the recorded AI spend per item. */
+async function measured(
+  db: Db,
+  reels: boolean,
+): Promise<{ samples: number; perItemMs: number; perItemUsd: number }> {
+  const recent = await db
+    .select({ id: jobs.id, startedAt: jobs.startedAt, finishedAt: jobs.finishedAt })
+    .from(jobs)
+    .leftJoin(contents, eq(contents.id, jobs.contentId))
+    .where(
+      and(
+        eq(jobs.type, "content.generate"),
+        eq(jobs.status, "succeeded"),
+        isNotNull(jobs.startedAt),
+        isNotNull(jobs.finishedAt),
+        reels
+          ? eq(contents.type, "reel")
+          : sql`(${contents.type} is null or ${contents.type} <> 'reel')`,
+      ),
+    )
+    .orderBy(desc(jobs.finishedAt))
+    .limit(40);
+  const samples = recent.flatMap((r) =>
+    r.startedAt && r.finishedAt
+      ? [{ id: r.id, startedAt: r.startedAt.getTime(), finishedAt: r.finishedAt.getTime() }]
+      : [],
+  );
+  let perItemUsd = 0;
+  if (samples.length > 0) {
+    const [spent] = await db
+      .select({ total: sql<number | null>`sum(${aiUsage.costUsd})` })
+      .from(aiUsage)
+      .where(
+        inArray(
+          aiUsage.jobId,
+          samples.map((s) => s.id),
+        ),
+      );
+    perItemUsd = roundUsd((spent?.total ?? 0) / samples.length);
+  }
+  return { samples: samples.length, perItemMs: perPostMs(samples), perItemUsd };
+}
+
 function defaultImageUsd(at: Date): number {
   for (const model of IMAGE_MODELS) {
     const usd = aiCallCostUsd(
@@ -277,42 +348,19 @@ export async function generationEstimate(
   query: z.output<typeof GenerationEstimateQuery>,
   now: Date = new Date(),
 ): Promise<z.output<typeof GenerationEstimate>> {
-  const recent = await db
-    .select({ id: jobs.id, startedAt: jobs.startedAt, finishedAt: jobs.finishedAt })
-    .from(jobs)
-    .where(
-      and(
-        eq(jobs.type, "content.generate"),
-        eq(jobs.status, "succeeded"),
-        isNotNull(jobs.startedAt),
-        isNotNull(jobs.finishedAt),
-      ),
-    )
-    .orderBy(desc(jobs.finishedAt))
-    .limit(40);
-  const samples = recent.flatMap((r) =>
-    r.startedAt && r.finishedAt
-      ? [{ id: r.id, startedAt: r.startedAt.getTime(), finishedAt: r.finishedAt.getTime() }]
-      : [],
-  );
-  const measured = perPostMs(samples);
-  const basis = samples.length > 0 && measured > 0 ? "history" : "default";
+  const posts = await measured(db, false);
+  const basis = posts.samples > 0 && posts.perItemMs > 0 ? "history" : "default";
   const perItemSeconds =
-    basis === "history" ? Math.round(measured / 1000) : DEFAULT_SECONDS_PER_POST;
+    basis === "history" ? Math.round(posts.perItemMs / 1000) : DEFAULT_SECONDS_PER_POST;
+  const perItemUsd = posts.perItemUsd;
 
-  let perItemUsd = 0;
-  if (samples.length > 0) {
-    const [spent] = await db
-      .select({ total: sql<number | null>`sum(${aiUsage.costUsd})` })
-      .from(aiUsage)
-      .where(
-        inArray(
-          aiUsage.jobId,
-          samples.map((s) => s.id),
-        ),
-      );
-    perItemUsd = roundUsd((spent?.total ?? 0) / samples.length);
-  }
+  const reels = Math.min(query.reels ?? 0, query.count);
+  const reel = reels > 0 ? await measured(db, true) : { samples: 0, perItemMs: 0, perItemUsd: 0 };
+  const perReelSeconds =
+    reel.samples > 0 && reel.perItemMs > 0
+      ? Math.round(reel.perItemMs / 1000)
+      : DEFAULT_SECONDS_PER_REEL;
+  const perReelUsd = reel.perItemUsd;
 
   const images = await db
     .select({ cost: aiUsage.costUsd })
@@ -337,18 +385,23 @@ export async function generationEstimate(
     budgetRemainingUsd = roundUsd(budget - (month?.total ?? 0));
   }
 
-  const textUsd = roundUsd(perItemUsd * query.count);
+  const postCount = query.count - reels;
+  const textUsd = roundUsd(perItemUsd * postCount + perReelUsd * reels);
   const imageUsd = roundUsd(perImageUsd * query.imageSlots);
   return {
     count: query.count,
     perItemSeconds,
-    totalSeconds: perItemSeconds * query.count,
+    totalSeconds: perItemSeconds * postCount + perReelSeconds * reels,
     basis,
-    sampleSize: basis === "history" ? samples.length : 0,
+    sampleSize: basis === "history" ? posts.samples : 0,
     defaultsAsOf: ESTIMATE_DEFAULTS_AS_OF,
     perItemUsd,
     textUsd,
     imageSlots: query.imageSlots,
+    reels,
+    perReelSeconds,
+    perReelUsd,
+    reelGeminiUsd: roundUsd(defaultReelGeminiUsd(now)),
     perImageUsd,
     // Plan generation leaves "AI görsel" slots empty today; the pictures are made separately.
     imagesIncluded: false,

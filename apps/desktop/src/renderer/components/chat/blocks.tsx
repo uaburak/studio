@@ -16,6 +16,7 @@ import {
   acceptGeneratesByDefault,
   designedItems,
   imageSlotsOf,
+  reelsOf,
 } from "../../features/posts/plan-model.ts";
 import { openPlanPage } from "../../features/posts/store.ts";
 import { formatDuration, shortDate } from "../../lib/format.ts";
@@ -394,6 +395,7 @@ export function PlanProposalCard({
             count: toGenerate.length,
             brandId: plan.brandId,
             imageSlots: imageSlotsOf(toGenerate),
+            reels: reelsOf(toGenerate),
           }}
           title="Üretim başlasın mı?"
           what={`${toGenerate.length} post üretilecek.`}

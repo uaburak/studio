@@ -64,6 +64,7 @@ import {
   planCounts,
   planGroups,
   planTitle,
+  reelsOf,
 } from "./plan-model.ts";
 import { coverAssetId } from "./post-media.tsx";
 import { openPostDetail, usePostsStore } from "./store.ts";
@@ -223,9 +224,16 @@ function PlanDetail({
   };
 
   /** Runs `run` at once, or after the estimate when `count` posts are many. */
-  const withEstimate = (count: number, slots: number, what: string, run: () => Promise<void>) => {
+  const withEstimate = (picked: readonly PlanItem[], what: string, run: () => Promise<void>) => {
+    const count = picked.length;
     if (!needsEstimate(count)) return void run();
-    setEstimate({ query: { count, brandId: plan.brandId, imageSlots: slots }, what, run });
+    const query = {
+      count,
+      brandId: plan.brandId,
+      imageSlots: imageSlotsOf(picked),
+      reels: reelsOf(picked),
+    };
+    setEstimate({ query, what, run });
   };
 
   // Hand-made items are never designed; a plan of only those defaults to accepting only.
@@ -258,12 +266,7 @@ function PlanDetail({
   };
 
   const acceptAndGenerate = () =>
-    withEstimate(
-      designed.length,
-      imageSlotsOf(designed),
-      `${designed.length} post üretilecek.`,
-      () => accept(true),
-    );
+    withEstimate(designed, `${designed.length} post üretilecek.`, () => accept(true));
 
   const pendingCount = counts.pending + counts.failed;
   const pendingItems = items.filter((i) => {
@@ -385,8 +388,7 @@ function PlanDetail({
               disabled={busy}
               onClick={() =>
                 withEstimate(
-                  failed.length,
-                  imageSlotsOf(items.filter((i) => failed.includes(i.id))),
+                  items.filter((i) => failed.includes(i.id)),
                   `${failed.length} başarısız post yeniden üretilecek.`,
                   () => generate({ itemIds: failed }),
                 )
@@ -401,8 +403,7 @@ function PlanDetail({
               disabled={busy}
               onClick={() =>
                 withEstimate(
-                  pendingCount,
-                  imageSlotsOf(pendingItems),
+                  pendingItems,
                   `${pendingCount} post üretilecek (üretilmiş ve düzenlenmiş postlara dokunulmaz).`,
                   () => generate({}),
                 )
