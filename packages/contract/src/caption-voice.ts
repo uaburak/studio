@@ -122,6 +122,8 @@ export const CaptionVoiceStats = z
       .array(z.object({ key: z.string().max(64), count: Count }))
       .max(12)
       .optional(),
+    /** The voice in Turkish lines (`captionVoiceLines`), for the apps. */
+    text: z.array(z.string().max(400)).max(12).optional(),
   })
   .meta({ id: "CaptionVoiceStats" });
 export type CaptionVoiceStats = z.infer<typeof CaptionVoiceStats>;
@@ -608,7 +610,7 @@ export function captionVoiceStats(
     .slice(0, 3)
     .map((e) => ({ text: e.text.slice(0, 120), count: e.count }));
   const median = (values: number[]) => quartiles(values).median;
-  return {
+  const stats: CaptionVoiceStats = {
     posts: posts.length,
     captioned: n,
     length: quartiles(f.map((x) => x.chars)),
@@ -656,6 +658,8 @@ export function captionVoiceStats(
       ([key, count]) => ({ key: key.slice(0, 64), count }),
     ),
   };
+  // The Turkish lines travel with the numbers (the iPhone shows them as they are).
+  return { ...stats, text: captionVoiceLines(stats) };
 }
 
 /** The share of a voice's captions that come from turned-off families. */

@@ -2,6 +2,8 @@
 // owner's corrections (a family switched off, the rhythm off / learned / the owner's own ground
 // loop) as the settings the API takes.
 import {
+  type CaptionVoiceExemplar,
+  captionVoiceLines,
   SERIES_GROUND_LABEL,
   type SeriesGround,
   type SeriesProfileData,
@@ -92,4 +94,50 @@ export function confidenceText(c: number): string {
 /** The newest posts of the feed (newest last) for the strip. */
 export function recentPosts(profile: SeriesProfileData, n = 14) {
   return profile.posts.slice(-n);
+}
+
+/** A caption voice as the Seri tab shows it (I3 / I6). */
+export interface VoiceView {
+  captioned: number;
+  /** The measured voice, one Turkish line each. */
+  lines: string[];
+  /** The model's guidance when it belongs to this voice (null: none, or out of date). */
+  guidance: string | null;
+  /** Exemplary captions (turned-off families' left out) and why each was picked. */
+  exemplars: { contentId: string; caption: string; why: string }[];
+}
+
+function exemplarWhy(e: CaptionVoiceExemplar): string {
+  if (e.metric === "rate" && e.score !== null)
+    return `etkileşim oranı %${(e.score * 100).toFixed(1).replace(".", ",")}`;
+  if (e.metric === "interactions" && e.score !== null) return `etkileşim puanı ${e.score}`;
+  return "en yeni";
+}
+
+/**
+ * The brand's caption voice (`familyId` absent) or one family's (null: none learned for it —
+ * too few captions, or the profile has no voice yet).
+ */
+export function voiceView(
+  profile: SeriesProfileData,
+  settings: Pick<SeriesSettings, "disabledFamilies">,
+  familyId?: string,
+): VoiceView | null {
+  const voice = profile.voice;
+  if (!voice?.overall) return null;
+  const stats = familyId ? voice.families.find((f) => f.key === familyId)?.voice : voice.overall;
+  if (!stats) return null;
+  const fresh = voice.summary && voice.summary.hash === voice.hash ? voice.summary : null;
+  const guidance = familyId
+    ? (fresh?.families.find((f) => f.key === familyId)?.text ?? null)
+    : (fresh?.overall ?? null);
+  const off = new Set(settings.disabledFamilies);
+  return {
+    captioned: stats.captioned,
+    lines: captionVoiceLines(stats),
+    guidance: guidance || null,
+    exemplars: stats.exemplars
+      .filter((e) => familyId || !e.familyId || !off.has(e.familyId))
+      .map((e) => ({ contentId: e.contentId, caption: e.caption, why: exemplarWhy(e) })),
+  };
 }

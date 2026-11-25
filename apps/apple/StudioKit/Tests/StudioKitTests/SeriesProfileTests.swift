@@ -50,4 +50,30 @@ struct SeriesProfileTests {
         #expect(SeriesText.ground("colour") == "renkli")
         #expect(JobType.brandSeriesProfile.label == "Seri profili")
     }
+
+    /// Faz I3 / I6: the caption voice decodes, its summary is used only while it belongs to the
+    /// voice, and a turned-off family's captions are never shown as examples.
+    @Test func decodesTheCaptionVoice() throws {
+        let json = #"""
+        {"brandId":"b1","settings":{"disabledFamilies":["device"]},
+         "profile":{"families":[],"voice":{"v":1,"hash":"h1",
+           "overall":{"captioned":28,"text":["Uzunluk: genelde 163 karakter","Hitap: “sen” (17/17)"],
+             "exemplars":[{"contentId":"c1","caption":"Akora dokun 🎸","familyId":"device","metric":null,"score":null},
+                          {"contentId":"c2","caption":"Bu hafta ne çalıyorsun?","familyId":"graphic","metric":"rate","score":0.12}],
+             "length":{"median":163,"q1":149,"q3":182},"newField":true},
+           "families":[{"key":"graphic","label":"Grafik","voice":{"captioned":12,"text":["Açılış: çoğunlukla soruyla (%58)"],"exemplars":[]}}],
+           "categories":[],
+           "summary":{"hash":"h1","overall":"Samimi, kısa yaz.","families":[{"key":"graphic","text":"Soruyla aç."}],"categories":[],"model":"m","at":"2026-11-25T10:00:00.000Z"}}}}
+        """#
+        let series = try StudioJSON.decoder().decode(BrandSeriesProfile.self, from: Data(json.utf8))
+        let voice = try #require(series.profile?.voice)
+        #expect(voice.overall?.text?.last == "Hitap: “sen” (17/17)")
+        #expect(voice.freshSummary?.overall == "Samimi, kısa yaz.")
+        #expect(SeriesText.familyGuidance(voice, family: "graphic") == "Soruyla aç.")
+        #expect(voice.family("graphic")?.captioned == 12)
+        #expect(SeriesText.exemplars(voice.overall, disabled: series.disabledFamilies) == ["Bu hafta ne çalıyorsun?"])
+        var stale = voice
+        stale.hash = "h2"
+        #expect(stale.freshSummary == nil)
+    }
 }

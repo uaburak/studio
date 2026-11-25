@@ -58,10 +58,35 @@ final class BrandSeriesViewController: BrandListPage {
         addBlock(rhythmViews)
         addHairline()
 
-        addBlock([BrandUI.header("Aileler", detail: "Kapatmak ve ritmi düzeltmek Mac'te: Marka → Seri.")])
+        // Faz I3: how the brand writes its captions; new captions follow the post's family.
         let off = series.disabledFamilies
+        let voice = profile.voice
+        var voiceViews: [UIView] = [BrandUI.header("Açıklama tonu", detail: voice?.overall?.captioned.map { "\($0) açıklamadan öğrenildi." })]
+        if let overall = voice?.overall {
+            if let guidance = voice?.freshSummary?.overall, !guidance.isEmpty {
+                voiceViews.append(UILabel.studio(guidance, size: 15, lines: 0, style: .body))
+            }
+            for line in overall.text ?? [] {
+                voiceViews.append(UILabel.studio(line, size: 15, lines: 0, style: .subheadline))
+            }
+            for caption in SeriesText.exemplars(overall, disabled: off, limit: 2) {
+                voiceViews.append(BrandUI.footnote("“\(caption)”"))
+            }
+        } else {
+            voiceViews.append(BrandUI.footnote("Henüz öğrenilmedi."))
+        }
+        addBlock(voiceViews)
+        addHairline()
+
+        addBlock([BrandUI.header("Aileler", detail: "Kapatmak ve ritmi düzeltmek Mac'te: Marka → Seri.")])
         for family in profile.families ?? [] {
-            let rules = (family.rules ?? []).joined(separator: "\n")
+            var lines = family.rules ?? []
+            if let guidance = SeriesText.familyGuidance(voice, family: family.id) {
+                lines.append("Açıklama: \(guidance)")
+            } else if let first = voice?.family(family.id)?.text?.prefix(3), !first.isEmpty {
+                lines.append("Açıklama: " + first.joined(separator: "; "))
+            }
+            let rules = lines.joined(separator: "\n")
             let title = family.name + (off.contains(family.id) ? " (kapalı)" : "")
             let row = BrandRowView(title: title, detail: rules.isEmpty ? nil : rules, value: SeriesText.familyLine(family), chevron: false)
             row.titleLabel.textColor = off.contains(family.id) ? IOSTheme.textSecondary : IOSTheme.textPrimary

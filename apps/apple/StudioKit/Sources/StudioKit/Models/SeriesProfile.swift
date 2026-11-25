@@ -30,6 +30,59 @@ public struct SeriesProfileData: Codable, Sendable, Hashable {
     public var families: [SeriesFamily]?
     public var rhythm: [SeriesRhythmRule]?
     public var stats: SeriesStats?
+    /// The caption voice learned from the posts' captions (Faz I3); nil: not computed yet.
+    public var voice: CaptionVoiceProfile?
+}
+
+/// How the brand writes its captions: overall and per family (contract caption-voice.ts).
+public struct CaptionVoiceProfile: Codable, Sendable, Hashable {
+    public var hash: String?
+    public var overall: CaptionVoiceStats?
+    public var families: [CaptionVoiceGroup]?
+    public var summary: CaptionVoiceSummary?
+
+    /// The model's guidance only while it belongs to this voice (same hash).
+    public var freshSummary: CaptionVoiceSummary? {
+        guard let summary, summary.hash != nil, summary.hash == hash else { return nil }
+        return summary
+    }
+
+    public func family(_ id: String) -> CaptionVoiceStats? {
+        families?.first { $0.key == id }?.voice
+    }
+}
+
+public struct CaptionVoiceGroup: Codable, Sendable, Hashable {
+    public var key: String
+    public var label: String?
+    public var voice: CaptionVoiceStats?
+}
+
+public struct CaptionVoiceStats: Codable, Sendable, Hashable {
+    public var captioned: Int?
+    /// The voice in Turkish lines (as the Mac shows them).
+    public var text: [String]?
+    public var exemplars: [CaptionVoiceExemplar]?
+}
+
+public struct CaptionVoiceExemplar: Codable, Sendable, Hashable {
+    public var contentId: EntityID
+    public var caption: String?
+    public var familyId: String?
+    /// rate / interactions / nil (the newest).
+    public var metric: String?
+    public var score: Double?
+}
+
+public struct CaptionVoiceSummary: Codable, Sendable, Hashable {
+    public var hash: String?
+    public var overall: String?
+    public var families: [CaptionVoiceNote]?
+}
+
+public struct CaptionVoiceNote: Codable, Sendable, Hashable {
+    public var key: String
+    public var text: String?
 }
 
 public struct SeriesStats: Codable, Sendable, Hashable {
@@ -149,6 +202,20 @@ public enum SeriesText {
         if let family = slot.family { bits.append("“\(family.name)” ailesi") }
         if slot.family?.device == true { bits.append("telefon çerçeveli") }
         return "Sıradaki post #\(position): \(bits.isEmpty ? "serbest" : bits.joined(separator: ", "))."
+    }
+
+    /// The exemplary captions to show: a turned-off family's are left out (they are no example).
+    public static func exemplars(_ stats: CaptionVoiceStats?, disabled: Set<String>, limit: Int = 3) -> [String] {
+        (stats?.exemplars ?? [])
+            .filter { $0.familyId.map { !disabled.contains($0) } ?? true }
+            .compactMap(\.caption)
+            .prefix(limit)
+            .map { $0 }
+    }
+
+    /// The guidance of one family (nil: none, or out of date).
+    public static func familyGuidance(_ voice: CaptionVoiceProfile?, family: String) -> String? {
+        voice?.freshSummary?.families?.first { $0.key == family }?.text
     }
 
     /// "8 post · %29"

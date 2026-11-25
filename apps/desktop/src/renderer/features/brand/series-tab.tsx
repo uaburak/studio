@@ -20,6 +20,8 @@ import {
   setRhythmMode,
   slotSentence,
   toggleFamily,
+  type VoiceView,
+  voiceView,
 } from "./series-model.ts";
 
 const RHYTHM_OPTIONS: { value: SeriesSettings["rhythm"]; label: string }[] = [
@@ -235,6 +237,8 @@ export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
             </ol>
           </section>
 
+          <BrandVoice view={voiceView(profile, settings ?? data?.settings ?? DEFAULTS)} />
+
           <section aria-label="Aileler" className="flex flex-col gap-3">
             <div>
               <h3 className="text-body-lg font-semibold text-fg">Aileler</h3>
@@ -245,6 +249,7 @@ export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
                 <FamilyCard
                   key={f.id}
                   family={f}
+                  voice={voiceView(profile, settings ?? DEFAULTS, f.id)}
                   enabled={!settings?.disabledFamilies.includes(f.id)}
                   onToggle={() => settings && save(toggleFamily(settings, f.id))}
                 />
@@ -257,12 +262,66 @@ export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
   );
 }
 
+const DEFAULTS: Pick<SeriesSettings, "disabledFamilies"> = { disabledFamilies: [] };
+
+/** The exemplary captions, folded (they are long). */
+function Exemplars({ view, label }: { view: VoiceView; label: string }) {
+  if (view.exemplars.length === 0) return null;
+  return (
+    <details className="text-footnote text-fg-2">
+      <summary className="cursor-pointer text-fg-3 hover:text-fg">
+        {label} ({view.exemplars.length})
+      </summary>
+      <ol className="mt-1.5 flex flex-col gap-2">
+        {view.exemplars.map((e) => (
+          <li
+            key={e.contentId}
+            className="whitespace-pre-line rounded-[8px] bg-control p-2 text-footnote text-fg"
+          >
+            {e.caption}
+            <span className="mt-1 block text-caption text-fg-3">{e.why}</span>
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
+/** I3: how the brand writes its captions (all its published posts). */
+function BrandVoice({ view }: { view: VoiceView | null }) {
+  return (
+    <section aria-label="Açıklama tonu" className="flex flex-col gap-2">
+      <div>
+        <h3 className="text-body-lg font-semibold text-fg">Açıklama tonu</h3>
+        <p className="text-footnote text-fg-3">
+          {view
+            ? `${view.captioned} açıklamadan öğrenildi. Yeni postların açıklaması, postun düştüğü ailenin (yoksa konusunun) tonunda yazılır.`
+            : "Henüz öğrenilmedi: açıklaması olan onaylı ya da yayımlanmış post yok, ya da profil yeniden hesaplanmadı."}
+        </p>
+      </div>
+      {view && (
+        <div className="flex flex-col gap-2 rounded-[12px] bg-field p-4 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
+          {view.guidance && <p className="text-body text-fg">{view.guidance}</p>}
+          <ul className="flex flex-col gap-0.5 text-footnote text-fg-2">
+            {view.lines.map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+          <Exemplars view={view} label="Örnek açıklamalar" />
+        </div>
+      )}
+    </section>
+  );
+}
+
 function FamilyCard({
   family,
+  voice,
   enabled,
   onToggle,
 }: {
   family: SeriesFamily;
+  voice: VoiceView | null;
   enabled: boolean;
   onToggle(): void;
 }) {
@@ -307,8 +366,31 @@ function FamilyCard({
           <li key={r}>{r}</li>
         ))}
       </ul>
+      <section
+        aria-label={`${family.name} açıklama tonu`}
+        className="flex flex-col gap-1 border-t border-hairline pt-2"
+      >
+        <span className="text-caption font-medium text-fg-3">Açıklama tonu</span>
+        {voice ? (
+          <>
+            {voice.guidance && <p className="text-footnote text-fg">{voice.guidance}</p>}
+            <ul className="flex flex-col gap-0.5 text-footnote text-fg-2">
+              {voice.lines.slice(0, 5).map((l) => (
+                <li key={l}>{l}</li>
+              ))}
+            </ul>
+            <Exemplars view={voice} label="Bu ailenin açıklamaları" />
+          </>
+        ) : (
+          <span className="text-footnote text-fg-3">
+            Kendi tonu için yeterli açıklama yok; markanın genel tonu kullanılır.
+          </span>
+        )}
+      </section>
       {!enabled && (
-        <span className="text-caption text-fg-3">Kapalı: yeni postlar bu aileyi kullanmaz.</span>
+        <span className="text-caption text-fg-3">
+          Kapalı: yeni postlar bu aileyi kullanmaz, açıklamaları örnek alınmaz.
+        </span>
       )}
     </article>
   );

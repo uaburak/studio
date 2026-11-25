@@ -4,6 +4,7 @@ import {
   buildSeriesProfile,
   DEFAULT_SERIES_SETTINGS,
   type SeriesPostFeatures,
+  seriesCaptionVoice,
   seriesSlot,
 } from "@studio/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -18,6 +19,7 @@ import {
   setRhythmMode,
   slotSentence,
   toggleFamily,
+  voiceView,
 } from "../../src/renderer/features/brand/series-model.ts";
 import { SeriesTab } from "../../src/renderer/features/brand/series-tab.tsx";
 import { ApiContext } from "../../src/renderer/lib/api.ts";
@@ -138,6 +140,43 @@ describe("Seri tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "Yeniden hesapla" }));
     expect(refresh).toHaveBeenCalledWith("b1");
     expect(await screen.findByText("Yeniden hesaplanıyor…")).toBeInTheDocument();
+  });
+
+  it("shows the caption voice of the brand and of each family; a turned-off family's captions are no example", () => {
+    const captions = new Map(
+      PROFILE.posts.map((p) => [
+        p.contentId,
+        p.category === "Özellik"
+          ? "Akora dokun, sesini duy 🎸\n\nUygulamayı indir.\n\n#gitar #gituar"
+          : "Yeni ipucumuzu kaydedin.\n\nDetaylar profilimizde.",
+      ]),
+    );
+    const voice = seriesCaptionVoice(PROFILE, captions);
+    if (!voice) throw new Error("no voice");
+    const summary = {
+      hash: voice.hash,
+      overall: "Kısa, samimi yaz.",
+      families: [{ key: "device", text: "Özelliği tek cümleyle söyle." }],
+      categories: [],
+      model: "test",
+      at: "2026-11-25T10:00:00.000Z",
+    };
+    const profile = { ...PROFILE, voice: { ...voice, summary } };
+    const brandView = voiceView(profile, { disabledFamilies: ["device"] });
+    expect(brandView?.guidance).toBe("Kısa, samimi yaz.");
+    expect(brandView?.exemplars.some((e) => e.caption.includes("🎸"))).toBe(false);
+    expect(voiceView(profile, DEFAULT_SERIES_SETTINGS, "device")?.lines.join("\n")).toContain(
+      "Emoji",
+    );
+    mount({}, { ...DATA, profile });
+    const section = screen.getByRole("region", { name: "Açıklama tonu" });
+    expect(section).toHaveTextContent("12 açıklamadan öğrenildi");
+    expect(section).toHaveTextContent("Kısa, samimi yaz.");
+    const card = screen.getByRole("article", { name: "Telefon çerçeveli · Özellik" });
+    expect(
+      within(card).getByLabelText("Telefon çerçeveli · Özellik açıklama tonu"),
+    ).toHaveTextContent("Özelliği tek cümleyle söyle.");
+    expect(within(card).getByText(/Bu ailenin açıklamaları/)).toBeInTheDocument();
   });
 
   it("says when the profile was never computed", () => {
