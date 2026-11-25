@@ -621,6 +621,32 @@ describe("content.render handler", () => {
     expect(res.html).toContain('src="/media/asset_99.jpg"');
   });
 
+  it("U-06: a canvas (Wecra) version refuses slot fills, patches and forced re-renders; exports go on", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    seedVersion(state, [{ html: typographicHtml, renderedAssetId: "asset_old_1", layers: [] }]);
+    const v = state.versions[0] as ContentVersion;
+    v.editorDocument = { kind: "wecra", assetId: "asset_doc", format: 2 };
+    const handler = createContentRenderHandler(makeDeps(api, measuringRenderer()));
+    for (const payload of [
+      { format: "jpeg" as const, slotAssignments: { "2:1": "asset_x" } },
+      { format: "jpeg" as const, patches: [{ op: "setText", layer: "headline", text: "Yeni" }] },
+      { format: "jpeg" as const, force: true },
+    ]) {
+      await expect(handler.run(payload as never, renderJobCtx("cnt_1", payload))).rejects.toThrow(
+        /Wecra tuvalinde tasarlandı/,
+      );
+    }
+    expect(state.versionCreates).toHaveLength(0);
+    // A plain render keeps the stored render; a PNG export still works.
+    const plain = { format: "jpeg" as const };
+    expect(await handler.run(plain, renderJobCtx("cnt_1", plain))).toMatchObject({ version: 1 });
+    const png = { format: "png" as const };
+    expect(await handler.run(png, renderJobCtx("cnt_1", png))).toMatchObject({
+      pngAssetIds: [expect.any(String)],
+    });
+    expect(state.versionCreates).toHaveLength(0);
+  });
+
   it("rejects layer patches on SVG slides with a clear Turkish error", async () => {
     const { api, state } = createFakeApi({ brands: [fakeBrand()] });
     const svgSlide = prepareSvgSlide(

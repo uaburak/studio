@@ -1062,6 +1062,18 @@ async function executeContentRenderUnlocked(
     }
   }
 
+  // A canvas (Wecra) version: the Wecra document is its design and its renders are the canvas's
+  // own 2x exports. A slot fill, a layer patch or a forced re-render here would treat it as HTML
+  // (the picture under an invisible layer, a version cut off from the document, a 1x JPEG); they
+  // go through the canvas (`canvas.apply`). Exports (PNG/PDF) keep using the stored renders.
+  if (targetVersion.editorDocument?.kind === "wecra") {
+    const slots = payload.slotAssignments && Object.keys(payload.slotAssignments).length > 0;
+    if (slots || payload.patches?.length || payload.force)
+      throw new Error(
+        "Bu sürüm Wecra tuvalinde tasarlandı; görsel yuvası doldurma, katman yaması ya da yeniden render burada yapılmaz. Değişikliği tuvalde ya da sohbetten tuval araçlarıyla yap (canvas.apply).",
+      );
+  }
+
   if (
     payload.patches?.length &&
     (chatOnlyEngineOf(targetVersion.slides) === "svg" ||
