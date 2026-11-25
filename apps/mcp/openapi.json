@@ -3193,6 +3193,7 @@
           "canvas.apply",
           "canvas.create",
           "canvas.session",
+          "canvas.import",
           "media.analyze",
           "insights.sync",
           "comments.sync",
