@@ -29,6 +29,7 @@ import {
 import type { AgentDeps, AgentSettings } from "../agent.ts";
 import { isBudgetExceeded } from "../ai/policy.ts";
 import { geminiUsageSink } from "../ai/usage-recorder.ts";
+import { WEB_TOOLS } from "../claude/args.ts";
 import {
   ClaudeError,
   ClaudeUsageLimitError,
@@ -493,6 +494,9 @@ const ANTIGRAVITY_NOTE =
   "ÖNEMLİ: Bu turda Studio araçların (plan, post üretimi, zamanlama, marka okuma) YOK; araç çağırmaya çalışma. " +
   "Yalnızca metinle yanıt ver (fikir, metin, açıklama taslağı). Kullanıcı post / plan / zamanlama isterse bunun için " +
   "model seçiciden Claude, Gemini, Codex ya da GPT seçmesini kısaca söyle.";
+
+/** Claude's built-in web tools (`WEB_TOOLS`) as they appear in stream events. */
+const WEB_READ_TOOLS: ReadonlySet<string> = new Set<string>(WEB_TOOLS);
 
 /** MCP_TOOL_TIMEOUT for the CLI: longer than any tool holds a call (consent 5, ask_user 10 min). */
 const MCP_TOOL_TIMEOUT_MS = 30 * 60_000;
@@ -1108,6 +1112,8 @@ async function runChatTurn(
         }
       } else if (event.type === "tool") {
         firstOutput();
+        // Cards that change public post fields warn when web content was read (G-04).
+        if (WEB_READ_TOOLS.has(event.name)) executor.noteWebContentRead();
       } else if (event.type === "limits") {
         deps.usage?.merge(usageFromRateLimit(event.info, new Date()));
       }

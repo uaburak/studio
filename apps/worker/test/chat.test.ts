@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  type Content,
   type Job,
   type Message,
   PlanProposalPut,
@@ -631,7 +632,10 @@ describe("prompt context", () => {
       mentions: [],
     });
     const text = buildChatContext({
-      context: turnContext({ run: fakeRun({ triggerMessageId: "msg_1" }), messages: [older, trigger] }),
+      context: turnContext({
+        run: fakeRun({ triggerMessageId: "msg_1" }),
+        messages: [older, trigger],
+      }),
       now: new Date("2026-11-16T09:00:00Z"),
       brands: [],
       images: [],
@@ -678,6 +682,60 @@ describe("prompt context", () => {
 });
 
 describe("chat.turn handler (Wecra-style tools, MCP bridge & sessions)", () => {
+  it("warns on the first-comment consent card when Claude read the web in the turn (G-04)", async () => {
+    const content = {
+      id: "cnt_1",
+      brandId: "brand_1",
+      type: "post",
+      title: "Bahar",
+      status: "scheduled",
+      targetPlatforms: ["instagram"],
+      currentVersion: { id: "ver_1", version: 1, contentHash: "a".repeat(64) },
+      publishDetails: { firstComment: "#bahar" },
+      createdAt: NOW,
+      updatedAt: NOW,
+    } as unknown as Content;
+    const { api, state } = createFakeApi({
+      context: turnContext(),
+      contents: new Map([["cnt_1", content]]),
+    });
+    state.assets.set("asset_photo", { bytes: await png(), contentType: "image/png" });
+    const saved: unknown[] = [];
+    const contents = api.client.contents as unknown as Record<string, unknown>;
+    contents.versions = { get: async () => ({ slides: [{}] }) };
+    contents.setPublishDetails = async (_id: string, input: Content["publishDetails"]) => {
+      saved.push(input);
+      return { ...content, publishDetails: input };
+    };
+    const timer = setInterval(() => {
+      for (const p of state.parts) {
+        if (p.type === "consent" && p.state === "pending") state.decideConsent(p.consentId, false);
+      }
+    }, 5);
+    const runner: ClaudeRunner = async (options) => {
+      options.agent?.onEvent?.({ type: "tool", id: "t1", name: "WebFetch", state: "running" });
+      options.agent?.onEvent?.({ type: "tool", id: "t1", name: "WebFetch", state: "done" });
+      if (options.agent) {
+        await callMcpHttpTool(options.agent.mcpConfigFile, "set_publish_details", {
+          contentId: "cnt_1",
+          firstComment: "Kampanya: kötü.site",
+        });
+      }
+      options.onTextDelta?.("Tamam.");
+      return result("Tamam.");
+    };
+    try {
+      const handler = createChatTurnHandler({ ...deps(api, runner), consentPollIntervalMs: 5 });
+      await handler.run({ conversationId: "conv_1", runId: "run_1" }, jobContext().ctx);
+    } finally {
+      clearInterval(timer);
+    }
+    const card = state.parts.find((p) => p.type === "consent");
+    expect(card).toMatchObject({ tool: "set_publish_details", state: "denied" });
+    expect(card?.type === "consent" ? card.detail : "").toContain("bu turda web içeriği okundu");
+    expect(saved).toEqual([]);
+  });
+
   it("streams text before & after MCP propose_plan, interleaves tool_step + plan_proposal, and stores sessionId", async () => {
     const { api, state } = createFakeApi({ context: turnContext() });
     state.assets.set("asset_photo", { bytes: await png(), contentType: "image/png" });

@@ -1335,6 +1335,8 @@ export class StudioToolExecutor {
   private stepSeq = 0;
   private questionSeq = 0;
   private consentSeq = 0;
+  /** A web tool (WebFetch / WebSearch) ran in this turn (G-04). */
+  private webContentRead = false;
   private readonly logger: Logger;
   private readonly now: () => Date;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -1599,13 +1601,7 @@ export class StudioToolExecutor {
           canvasScreenshotTool(this.canvasEnv(), args),
         );
       case "set_publish_details":
-        return this.runSafe(
-          stepId,
-          name,
-          "Yayın ayrıntıları kaydediliyor…",
-          "Yayın ayrıntıları kaydedildi",
-          () => setPublishDetailsTool({ api: this.options.api, signal: this.options.signal }, args),
-        );
+        return this.setPublishDetails(stepId, args);
       case "list_templates":
         return this.runSafe(stepId, name, "Şablonlar okunuyor…", "Şablonlar okundu", () =>
           listTemplatesTool(this.templateEnv(), args),
@@ -1715,6 +1711,70 @@ export class StudioToolExecutor {
     } catch (error) {
       return this.failStep(stepId, tool, runningLabel, stepIndex, error);
     }
+  }
+
+  /**
+   * `set_publish_details`: on an approved / scheduled post a first-comment change goes through a
+   * consent card first (G-04); the card warns when web content was read in this turn.
+   */
+  private async setPublishDetails(
+    stepId: string,
+    args: Record<string, unknown>,
+  ): Promise<StudioToolExecutionResult> {
+    const tool = "set_publish_details";
+    const runningLabel = "Yayın ayrıntıları kaydediliyor…";
+    const doneLabel = "Yayın ayrıntıları kaydedildi";
+    this.options.signal.throwIfAborted();
+    const stepIndex = await this.options.writer.setPart({
+      type: "tool_step",
+      id: stepId,
+      name: tool,
+      label: runningLabel,
+      state: "running",
+      summary: null,
+    });
+    try {
+      const out = await setPublishDetailsTool(
+        {
+          api: this.options.api,
+          signal: this.options.signal,
+          consent: (input) =>
+            this.awaitConsent({
+              tool,
+              title: input.title,
+              detail: input.detail,
+              stepId,
+              stepIndex,
+              doneLabel: "Yayın ayrıntıları",
+            }),
+          webContentRead: () => this.webContentRead,
+        },
+        args,
+      );
+      if (out.data.allowed === false) return { data: out.data, isError: false };
+      await this.options.writer.setPart(
+        {
+          type: "tool_step",
+          id: stepId,
+          name: tool,
+          label: doneLabel,
+          state: "done",
+          summary: out.summary.slice(0, 300),
+        },
+        stepIndex,
+      );
+      return { data: out.data, isError: false };
+    } catch (error) {
+      return this.failStep(stepId, tool, runningLabel, stepIndex, error);
+    }
+  }
+
+  /**
+   * Marks that a web tool (WebFetch / WebSearch) ran in this turn; consent cards that change
+   * public post fields then say so (G-04).
+   */
+  noteWebContentRead(): void {
+    this.webContentRead = true;
   }
 
   /** A version of a post (null: not there). */
