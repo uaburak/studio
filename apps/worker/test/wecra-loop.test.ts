@@ -32,7 +32,7 @@ import type { SlideRenderer } from "../src/generate/pipeline.ts";
 import { pictureAreaProblems, wecraLoopLimits } from "../src/generate/wecra/agent.ts";
 import { setWecraCraft } from "../src/generate/wecra/craft-seam.ts";
 import { silentLogger } from "../src/log.ts";
-import type { JobContext } from "../src/registry.ts";
+import { type JobContext, RetryableError } from "../src/registry.ts";
 import { createFakeApi, fakeBrand, NOW } from "./fake-api.ts";
 
 const usage = {
@@ -117,7 +117,20 @@ afterEach(async () => {
   for (const s of servers.splice(0)) await new Promise((r) => s.close(() => r(null)));
 });
 
-async function setup(options: { direct?: boolean; content?: Content } = {}) {
+const LOST =
+  "Tuval oturumu bulunamadı (bitti ya da Mac uygulaması yeniden başladı); tasarım yeniden başlatılmalı.";
+
+async function setup(
+  options: {
+    direct?: boolean;
+    content?: Content;
+    /** The page loses its sessions after this many tool calls (each time; `always`: every one). */
+    loseAfterCalls?: number;
+    loseAlways?: boolean;
+    /** The first opens find the canvas full. */
+    busyOpens?: number;
+  } = {},
+) {
   const { api, state } = createFakeApi({ brands: [fakeBrand()] });
   const content = options.content ?? draft();
   state.contents.set(content.id, content);
@@ -148,9 +161,22 @@ async function setup(options: { direct?: boolean; content?: Content } = {}) {
   let checks = 0;
   let tokenHash = "";
   let opened: Record<string, unknown> | null = null;
+  const lostSessions = new Set<string>();
+  let busy = options.busyOpens ?? 0;
 
   // The runner's session (what the Mac app's page would answer).
   const session = async (p: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    if (lostSessions.has(p.sessionId as string)) throw new Error(LOST);
+    if (
+      p.action === "call" &&
+      (options.loseAlways ||
+        (options.loseAfterCalls !== undefined && toolCalls.length === options.loseAfterCalls))
+    ) {
+      // The Mac app's canvas page restarted: this session (and its design) is gone.
+      toolCalls.push({ tool: `lost:${p.tool as string}`, args: {} });
+      lostSessions.add(p.sessionId as string);
+      throw new Error(LOST);
+    }
     switch (p.action) {
       case "tools":
         return {
@@ -287,6 +313,16 @@ async function setup(options: { direct?: boolean; content?: Content } = {}) {
     const p = input.payload as Record<string, unknown>;
     hubActions.push(p.action as string);
     let output: Record<string, unknown>;
+    if (p.action === "open" && busy > 0) {
+      busy--;
+      const failed = {
+        ...job,
+        status: "failed" as const,
+        error: "Mac'teki tuvalde şu an 3 tasarım sürüyor; biri bitince yeniden denenecek.",
+      };
+      state.jobs[state.jobs.indexOf(job)] = failed;
+      return failed;
+    }
     if (p.action === "open") {
       opened = p;
       tokenHash = p.tokenHash as string;
@@ -689,6 +725,78 @@ describe("the Wecra engine's design loop", () => {
     expect(JSON.stringify(out)).not.toContain("LATE");
     // The judge got the MCP call's own signal, not the job's.
     expect(signals[0]).not.toBe(ctx.signal);
+  });
+
+  it("opens a lost canvas session again and has the model build the design again", async () => {
+    const { api, state, hubActions, toolCalls } = await setup({ loseAfterCalls: 1 });
+    const answers: { isError?: boolean; content: { text?: string }[] }[] = [];
+    const runner: ClaudeRunner = async (o) => {
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      answers.push(await mcp.call("create_nodes", DESIGN));
+      // The page restarts here: the call answers that the canvas is blank again.
+      answers.push(await mcp.call("create_nodes", DESIGN));
+      answers.push(await mcp.call("create_nodes", DESIGN));
+      for (let i = 0; i < 2; i++)
+        answers.push(
+          await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" }),
+        );
+      return done("ok");
+    };
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx } = job({ engine: "wecra" });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+    expect(answers[1]?.isError).toBe(true);
+    expect(answers[1]?.content[0]?.text).toContain("The canvas was lost");
+    expect(answers[1]?.content[0]?.text).toContain('7:1 ("frame:1")');
+    expect(answers[2]?.isError).toBeUndefined();
+    expect(answers[4]?.isError).toBeUndefined();
+    expect(hubActions.filter((a) => a === "open")).toHaveLength(2);
+    expect(toolCalls.map((c) => c.tool)).toEqual([
+      "create_nodes",
+      "lost:create_nodes",
+      "create_nodes",
+    ]);
+    expect(out).toMatchObject({ version: 1, loop: { finished: true, reopened: 1 } });
+    expect(state.versions.filter((v) => v.contentId === "content_1")).toHaveLength(1);
+  });
+
+  it("stops and has the job retried when the canvas is lost again and again", async () => {
+    const { api, state, hubActions } = await setup({ loseAlways: true });
+    const answers: { isError?: boolean; content: { text?: string }[] }[] = [];
+    const runner: ClaudeRunner = async (o) => {
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      for (let i = 0; i < 3; i++) answers.push(await mcp.call("create_nodes", DESIGN));
+      return done("ok");
+    };
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx } = job({ engine: "wecra" });
+    const error = await handler.run(j.payload as never, ctx).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RetryableError);
+    expect((error as Error).message).toMatch(/tuval oturumu kayboldu.*yeniden denenecek/);
+    expect(answers[2]?.content[0]?.text).toContain("stop now");
+    // The first session and two more: nothing stored.
+    expect(hubActions.filter((a) => a === "open")).toHaveLength(3);
+    expect(state.versions.filter((v) => v.contentId === "content_1")).toHaveLength(0);
+  });
+
+  it("waits for a place when the Mac app's canvas is full, without spending the attempt", async () => {
+    const { api, hubActions } = await setup({ busyOpens: 2 });
+    const runner: ClaudeRunner = async (o) => {
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      for (let i = 0; i < 2; i++)
+        await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" });
+      return done("ok");
+    };
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx, progress } = job({ engine: "wecra" });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+    expect(hubActions.filter((a) => a === "open")).toHaveLength(3);
+    expect(progress).toContain("Mac'teki tuvalde başka tasarımlar sürüyor; sıra bekleniyor");
+    expect(out).toMatchObject({ version: 1, loop: { finished: true } });
   });
 
   it("reads the loop's limits from the environment, with sane defaults", () => {
