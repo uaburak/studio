@@ -77,8 +77,14 @@ export function useCalendarData(brandId: string | null) {
   const brands = useBrands();
   const brandName = brands.data?.find((b) => b.id === brandId)?.name ?? null;
 
-  // A publish, a generation or a render changes what the calendar shows.
-  useRefreshOnJobs(["schedule.publish", "content.generate", "content.render"], brandId, [
+  // A publish, a generation, a render or an Instagram history import changes what it shows.
+  const types = [
+    "schedule.publish",
+    "content.generate",
+    "content.render",
+    "instagram.import_history",
+  ];
+  useRefreshOnJobs(types, brandId, [
     calendarKeys.schedules(brandId),
     calendarKeys.contents(brandId),
     calendarKeys.plans(brandId),
