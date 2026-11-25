@@ -171,6 +171,7 @@ describe("AgentRuntime announcements", () => {
       "media.analyze",
       "insights.sync",
       "comments.sync",
+      "instagram.import_history",
     ]);
     expect(r.versionSuffix()).toBe("+claude.unauthenticated");
 
@@ -184,6 +185,7 @@ describe("AgentRuntime announcements", () => {
       "media.analyze",
       "insights.sync",
       "comments.sync",
+      "instagram.import_history",
       "chat.turn",
       "content.generate",
       "brand.analyze",
@@ -206,6 +208,7 @@ describe("AgentRuntime announcements", () => {
       "media.analyze",
       "insights.sync",
       "comments.sync",
+      "instagram.import_history",
       "chat.turn",
       "content.generate",
       "brand.analyze",
@@ -225,6 +228,7 @@ describe("AgentRuntime announcements", () => {
       "media.analyze",
       "insights.sync",
       "comments.sync",
+      "instagram.import_history",
     ]);
     await r.stop();
   });
@@ -273,6 +277,7 @@ describe("worker with an agent runtime", () => {
         "media.analyze",
         "insights.sync",
         "comments.sync",
+        "instagram.import_history",
         "chat.turn",
         "content.generate",
         "brand.analyze",

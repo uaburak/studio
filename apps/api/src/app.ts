@@ -26,6 +26,7 @@ import { deviceRoutes, readRoutes } from "./routes/devices.ts";
 import { hostSettingsRoutes } from "./routes/host-settings.ts";
 import { hubRoutes } from "./routes/hub.ts";
 import { insightRoutes } from "./routes/insights.ts";
+import { instagramImportRoutes } from "./routes/instagram-import.ts";
 import { createJob, hubStub, jobRoutes } from "./routes/jobs.ts";
 import { planningRoutes } from "./routes/planning.ts";
 import { agentRunRoutes, planRoutes } from "./routes/plans.ts";
@@ -107,6 +108,7 @@ app.route("/", brandKitRoutes);
 app.route("/", brandProductRoutes);
 app.route("/", brandSkillRoutes);
 app.route("/", socialAccountRoutes);
+app.route("/", instagramImportRoutes); // /api/social-accounts/{id}/instagram-import, /api/worker/instagram-import/* (Faz I1)
 app.route("/", assetRoutes);
 app.route("/", assetAnalysisRoutes); // /api/assets/{id}/similar, backfill, /api/worker/assets/* (N12)
 app.route("/", contentRoutes);

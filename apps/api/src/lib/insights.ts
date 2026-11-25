@@ -95,8 +95,14 @@ export function insightRowFor(
     externalPostId: string;
     publishedAt: Date;
     now: Date;
+    /**
+     * First read not before this (an imported past post: now, so its long-past checkpoints do
+     * not sort ahead of the fresh posts' due reads; it is read once, then daily up to 90 days).
+     */
+    notBefore?: Date;
   },
 ) {
+  const first = nextInsightsSyncAt(args.publishedAt.getTime(), null) ?? args.now.getTime();
   return db
     .insert(postInsights)
     .values({
@@ -108,9 +114,7 @@ export function insightRowFor(
       externalPostId: args.externalPostId,
       status: "pending",
       metrics: {},
-      nextSyncAt: new Date(
-        nextInsightsSyncAt(args.publishedAt.getTime(), null) ?? args.now.getTime(),
-      ),
+      nextSyncAt: new Date(Math.max(first, args.notBefore?.getTime() ?? first)),
       updatedAt: args.now,
     })
     .onConflictDoUpdate({

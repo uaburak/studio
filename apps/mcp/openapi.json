@@ -1457,6 +1457,311 @@
         },
         "required": ["brandId", "clientId", "clientSecret", "code", "redirectUri"]
       },
+      "InstagramImportStart": {
+        "type": "object",
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "created": {
+            "type": "boolean"
+          }
+        },
+        "required": ["jobId", "created"]
+      },
+      "InstagramImportStatus": {
+        "type": "object",
+        "properties": {
+          "socialAccountId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "importedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lastImportedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "jobId": {
+            "type": ["string", "null"]
+          },
+          "jobStatus": {
+            "type": ["string", "null"],
+            "enum": ["queued", "running", "succeeded", "failed", "cancelled", null]
+          },
+          "progress": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "message": {
+            "type": ["string", "null"]
+          },
+          "output": {
+            "$ref": "#/components/schemas/InstagramImportOutput"
+          }
+        },
+        "required": [
+          "socialAccountId",
+          "importedCount",
+          "lastImportedAt",
+          "jobId",
+          "jobStatus",
+          "progress",
+          "message",
+          "output"
+        ]
+      },
+      "InstagramImportOutput": {
+        "type": ["object", "null"],
+        "properties": {
+          "socialAccountId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "handle": {
+            "type": "string"
+          },
+          "found": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "imported": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "alreadyInStudio": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skippedItems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstagramImportSkip"
+            },
+            "maxItems": 50
+          },
+          "videosWithoutFile": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "socialAccountId",
+          "handle",
+          "found",
+          "imported",
+          "alreadyInStudio",
+          "skipped",
+          "skippedItems",
+          "videosWithoutFile",
+          "summary"
+        ]
+      },
+      "InstagramImportSkip": {
+        "type": "object",
+        "properties": {
+          "mediaId": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "permalink": {
+            "type": ["string", "null"],
+            "maxLength": 500
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 300
+          }
+        },
+        "required": ["mediaId", "permalink", "reason"]
+      },
+      "WorkerInstagramImportContext": {
+        "type": "object",
+        "properties": {
+          "socialAccountId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "brandId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "igUserId": {
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "accessToken": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["socialAccountId", "brandId", "igUserId", "handle", "accessToken"]
+      },
+      "WorkerInstagramImportKnown": {
+        "type": "object",
+        "properties": {
+          "known": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "uploaded": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "filename": {
+                  "type": "string"
+                },
+                "assetId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": ["filename", "assetId"]
+            }
+          }
+        },
+        "required": ["known", "uploaded"]
+      },
+      "WorkerInstagramImportCheck": {
+        "type": "object",
+        "properties": {
+          "mediaIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "minItems": 1,
+            "maxItems": 200
+          }
+        },
+        "required": ["mediaIds"]
+      },
+      "WorkerInstagramImportItemResult": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["imported", "duplicate"]
+          },
+          "contentId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "scheduleId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": ["status", "contentId", "scheduleId"]
+      },
+      "WorkerInstagramImportItem": {
+        "type": "object",
+        "properties": {
+          "jobId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "mediaId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "mediaType": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "productType": {
+            "type": ["string", "null"],
+            "maxLength": 40
+          },
+          "caption": {
+            "type": "string",
+            "maxLength": 10000
+          },
+          "permalink": {
+            "type": ["string", "null"],
+            "maxLength": 500
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "slides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerInstagramImportSlide"
+            },
+            "minItems": 1,
+            "maxItems": 20
+          },
+          "note": {
+            "type": ["string", "null"],
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "mediaId",
+          "mediaType",
+          "productType",
+          "caption",
+          "permalink",
+          "timestamp",
+          "slides"
+        ]
+      },
+      "WorkerInstagramImportSlide": {
+        "type": "object",
+        "properties": {
+          "imageAssetId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096
+          },
+          "videoAssetId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "durationMs": {
+            "type": ["integer", "null"],
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": ["imageAssetId", "width", "height"]
+      },
       "Asset": {
         "type": "object",
         "properties": {
@@ -3200,7 +3505,8 @@
           "comments.suggest",
           "content.details",
           "tool.install",
-          "tool.uninstall"
+          "tool.uninstall",
+          "instagram.import_history"
         ]
       },
       "JobStatus": {
@@ -13875,6 +14181,331 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/social-accounts/{id}/instagram-import": {
+      "post": {
+        "tags": ["Social accounts"],
+        "summary": "Import the Instagram account's past posts (\"Geçmiş paylaşımları çek\") (owner)",
+        "description": "Queues `instagram.import_history` for the account: every past post becomes a published Studio post with its pictures, caption, time and permalink (statistics are read for them like for Studio's own posts). Nothing is published. Running it again imports only new posts. When an import of the account is already queued or running, that job is returned (`created: false`).",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Queued (or already running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstagramImportStart"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the owner (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": ["Social accounts"],
+        "summary": "How the account's Instagram history import went (owner)",
+        "description": "How many past posts were imported, and the latest import job: its status, progress line while running and its summary (\"312 paylaşım çekildi, 4 atlandı\") when done.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstagramImportStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the owner (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/instagram-import/{id}": {
+      "get": {
+        "tags": ["Worker Instagram import"],
+        "security": [
+          {
+            "workerToken": []
+          }
+        ],
+        "summary": "The Instagram account to import, with its token",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerInstagramImportContext"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong worker token (plain text)."
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/instagram-import/{id}/check": {
+      "post": {
+        "tags": ["Worker Instagram import"],
+        "security": [
+          {
+            "workerToken": []
+          }
+        ],
+        "summary": "Which media are already in Studio; files an interrupted import uploaded",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerInstagramImportCheck"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Known media and reusable files.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerInstagramImportKnown"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong worker token (plain text)."
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/instagram-import/{id}/items": {
+      "post": {
+        "tags": ["Worker Instagram import"],
+        "security": [
+          {
+            "workerToken": []
+          }
+        ],
+        "summary": "Store one Instagram media as a published Studio post",
+        "description": "Writes the post, its version (the pictures as slides), the published schedule (media id, permalink, original time), its publish log and statistics row, and the import ledger in one batch. A media already in Studio answers `duplicate` and writes nothing.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerInstagramImportItem"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stored (or already there).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerInstagramImportItemResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong worker token (plain text)."
           },
           "404": {
             "description": "Resource not found (`not_found`).",

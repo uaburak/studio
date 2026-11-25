@@ -35,6 +35,7 @@ JSON alanları metin sütunudur. Durum sütunlarında CHECK kısıtı vardır; d
 | `content_check_runs`        | içerik, marka, sürüm (no + kimlik), tetik `generate` / `render` / `manual` / `fix`, iş, sıkılık, özet, onayı tutan sayı (`blocking`), sonuçlar (JSON), model, `from_version` / `fixed_version`, not | Üretim kontrolleri (yol haritası 13, göç `0015`). Özet ve `blocking` sunucuda hesaplanır; içerik silinince gider.            |
 | `brand_check_settings`      | marka, kapalı kontroller, yasak kelimeler, sıkılık `relaxed` / `standard` / `strict`, otomatik düzeltme                                                                                             | Satır yoksa varsayılanlar (`updatedAt: null`).                                                                               |
 | `content_version_documents` | sürüm, tür `wecra`, belge varlığı (Wecra paketi, `application/vnd.wecra.document+zip`), biçim, zaman                                                                                                | Post düzenleyicinin tuval belgesi (göç `0016`). Sürüm başına en fazla bir; hash'e girmez; geri yükleme ve çoğaltma kopyalar. |
+| `instagram_imports`         | Instagram hesabı + medya kimliği, marka, post, zamanlama, medya türü, kalıcı bağlantı, Instagram'daki tarih, çekilen dosyalar, iş                                                                   | Instagram geçmişini çekme defteri (göç `0029`). Anahtar hesap + medya: ikinci çekim yalnızca yeniyi ekler; silinen post geri gelmez. |
 
 ### İçerik durumları (PLAN.md §8)
 
