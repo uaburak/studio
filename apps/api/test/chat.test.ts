@@ -1237,7 +1237,16 @@ describe("rules and edge cases", () => {
     const conv = await newConversation();
     const run = await startedRun(conv.id);
     const jobId = run.run.jobId ?? "";
-    await ops(run.run.id, { ops: [{ op: "text.delta", index: 0, seq: 1, text: "yarım" }] });
+    // Only a progress note so far: nothing the owner would see repeated.
+    await ops(run.run.id, {
+      ops: [
+        {
+          op: "part.set",
+          index: 0,
+          part: { type: "progress", stepId: "think", label: "Düşünüyor", state: "running" },
+        },
+      ],
+    });
 
     // The worker loses the job: lease expires, the job is requeued (attempt 2 allowed).
     run.worker.ws.close(1000);
@@ -1283,6 +1292,54 @@ describe("rules and edge cases", () => {
       status: "failed",
       parts: [{ type: "error", message: "claude exited with code 1" }],
     });
+    w2.ws.close(1000);
+  });
+
+  it("does not run a lost turn again once it wrote output (ends it with a note)", async () => {
+    const conv = await newConversation();
+    const run = await startedRun(conv.id);
+    const jobId = run.run.jobId ?? "";
+    await ops(run.run.id, { ops: [{ op: "text.delta", index: 0, seq: 1, text: "yarım" }] });
+
+    // The worker process dies mid-turn: the lease expires and the job is requeued.
+    run.worker.ws.close(1000);
+    await env.DB.prepare("update jobs set lease_expires_at = ? where id = ?")
+      .bind(Date.now() - 1000, jobId)
+      .run();
+    await runDurableObjectAlarm(hub());
+    expect((await getRun(run.run.id)).status).toBe("queued");
+
+    const w2 = await connectWorker();
+    const [dispatch] = dispatches(w2.initial);
+    expect(dispatch?.attempt).toBe(2);
+    w2.send({ type: "job.ack", jobId, attempt: 2 });
+    await w2.sync();
+    // Attempt 2 is refused (the worker throws without calling the model) and the turn is over.
+    expectError(await start(run.run.id, 2), 409, "invalid_transition");
+    expect(await getRun(run.run.id)).toMatchObject({ status: "completed", error: null });
+    const [, assistant] = await messagesOf(conv.id);
+    expect(assistant).toMatchObject({
+      status: "complete",
+      parts: [
+        { type: "text", text: "yarım" },
+        { type: "error", code: "turn_interrupted", retryable: false },
+      ],
+    });
+    // Asking again changes nothing.
+    expectError(await start(run.run.id, 2), 409, "invalid_transition");
+
+    // The worker reports the refused job as failed: the finished run stays as it is.
+    w2.send({
+      type: "job.result",
+      jobId,
+      status: "failed",
+      error: `run ${run.run.id} cannot be started`,
+      attempt: 2,
+    });
+    await w2.sync();
+    expect((await getRun(run.run.id)).status).toBe("completed");
+    const [, after] = await messagesOf(conv.id);
+    expect(after?.parts).toHaveLength(2);
     w2.ws.close(1000);
   });
 

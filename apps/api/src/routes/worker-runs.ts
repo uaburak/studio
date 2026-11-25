@@ -60,7 +60,10 @@ workerRunRoutes
       description:
         "`attempt` is the attempt number from `job.dispatch`. Queued -> running. Repeating it with " +
         "the same attempt only returns the context. A higher attempt (the job was retried) clears " +
-        "the assistant message written by the previous attempt.",
+        "the assistant message written by the previous attempt — unless that attempt already wrote " +
+        "output (text, a tool step, a plan, a card): then the run is completed with a " +
+        "`turn_interrupted` note (what was written stays) and the call answers 409 " +
+        "`invalid_transition`, so the turn is not run again.",
       request: { params: RunParams, body: jsonBody(RunStart) },
       responses: {
         200: json(TurnContext, "The context for this turn."),
