@@ -57,6 +57,9 @@ import { loadBrandContext } from "../brand.ts";
 import { structuredCraftCaller } from "../craft/caller.ts";
 import type { Judgement } from "../craft/judge.ts";
 import { runCraftLoop } from "../craft/loop.ts";
+import { seriesCategoryModel } from "../craft/series-category.ts";
+import { slideFromCodeRecord } from "../craft/series-measure.ts";
+import { isSeriesFamilyIssue } from "../craft/series-slot.ts";
 import {
   type CraftSession,
   cleanVariantTitle,
@@ -450,11 +453,13 @@ async function designCode(
       ],
       renderer: deps.renderer,
       planId: payload.planItem?.planId ?? null,
+      categoryModel: seriesCategoryModel(deps, ctx.jobId),
       signal,
       log: (line) => logger.info(`[job ${ctx.jobId}] ${line}`),
     });
     brief.direction = craft.direction;
     brief.seriesRules = craft.seriesRules;
+    brief.seriesCheck = craft.seriesCheck;
   }
   let calls = 0;
   let reasked = 0;
@@ -559,8 +564,22 @@ async function designCode(
   /** The run's checks plus the device frame rule (blocking; counted in `errors`). */
   const checkRun = async (label: string, output: CodeDesignOutput): Promise<CheckedCodeVersion> => {
     const v = await runAndCheck(rc, label, output);
-    if (!deviceFrame || v.runError) return v;
-    const deviceIssues = deviceFrameIssues(
+    if (v.runError) return v;
+    // The series family the post's place requires, measured on the cover's record.
+    const coverRecord = v.slides[0]?.record;
+    const familyIssues =
+      brief.seriesCheck && coverRecord
+        ? brief.seriesCheck(slideFromCodeRecord(coverRecord, size))
+        : [];
+    if (!deviceFrame)
+      return familyIssues.length
+        ? {
+            ...v,
+            deviceIssues: [...(v.deviceIssues ?? []), ...familyIssues],
+            errors: v.errors + familyIssues.length,
+          }
+        : v;
+    const frameIssues = deviceFrameIssues(
       deviceFrame,
       v.slides.map((s) => {
         const images = s.record?.images ?? [];
@@ -577,6 +596,7 @@ async function designCode(
       }),
       "code",
     );
+    const deviceIssues = [...frameIssues, ...familyIssues];
     return { ...v, deviceIssues, errors: v.errors + deviceIssues.length };
   };
 
@@ -779,8 +799,10 @@ async function designCode(
   }
 
   // A device frame the owner asked for (or asked to remove) is a hard gate: never stored without.
-  if (deviceFrame && (final.deviceIssues?.length ?? 0) > 0) {
-    logger.warn(`[job ${ctx.jobId}] code device frame: ${final.deviceIssues?.join(" | ")}`);
+  // (The series family is not a gate: what still breaks it is in the version's problems.)
+  const frameLeft = (final.deviceIssues ?? []).filter((i) => !isSeriesFamilyIssue(i));
+  if (deviceFrame && frameLeft.length > 0) {
+    logger.warn(`[job ${ctx.jobId}] code device frame: ${frameLeft.join(" | ")}`);
     throw new Error(deviceFrameFailure(deviceFrame));
   }
 

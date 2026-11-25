@@ -18,7 +18,7 @@ import {
   parseContentGenerateJob,
   resolveAliasMentions,
   type TemplateFill,
-  type VersionDesign,
+  VersionDesign,
 } from "@studio/contract";
 import type { DeviceFrameLibrary } from "@studio/design-kit/render";
 import type { AgentDeps } from "../agent.ts";
@@ -62,6 +62,8 @@ import {
 import { type BrandContext, loadBrandContext } from "./brand.ts";
 import { type CodeProgramRunner, isCodeRevision, runCodeGenerate } from "./code/engine.ts";
 import { structuredCraftCaller } from "./craft/caller.ts";
+import { seriesCategoryModel } from "./craft/series-category.ts";
+import { isSeriesFamilyIssue } from "./craft/series-slot.ts";
 import {
   type CraftSession,
   type CraftSwitches,
@@ -148,17 +150,32 @@ export async function recordVersionDesign(
   ctx: Pick<JobContext, "jobId" | "signal">,
   out: Record<string, unknown>,
 ): Promise<void> {
-  const trace = out.design as { direction?: Record<string, unknown> } | undefined;
+  const trace = out.design as
+    | {
+        direction?: Record<string, unknown>;
+        series?: { slot?: { category?: unknown; categorySource?: unknown } };
+      }
+    | undefined;
   const d = trace?.direction;
   const contentId = typeof out.contentId === "string" ? out.contentId : null;
-  if (!d || !contentId || out.reused) return;
-  const name = typeof d.name === "string" ? d.name.slice(0, 120) : null;
-  const archetype = typeof d.archetype === "string" ? d.archetype.slice(0, 40) : null;
-  if (!name && !archetype) return;
+  if (!contentId || out.reused) return;
+  const name = typeof d?.name === "string" ? d.name.slice(0, 120) : null;
+  const archetype = typeof d?.archetype === "string" ? d.archetype.slice(0, 40) : null;
+  // The post's series category as known before the design (series-category.ts).
+  const slot = trace?.series?.slot;
+  const category = typeof slot?.category === "string" ? slot.category.slice(0, 80) : null;
+  const categorySource = VersionDesign.shape.categorySource.safeParse(slot?.categorySource);
+  if (!name && !archetype && !category) return;
   const design: VersionDesign = {
     direction: name,
     archetype,
-    keyMove: typeof d.keyMove === "string" ? d.keyMove.slice(0, 600) : null,
+    keyMove: typeof d?.keyMove === "string" ? d.keyMove.slice(0, 600) : null,
+    ...(category
+      ? {
+          category,
+          categorySource: categorySource.success ? (categorySource.data ?? null) : null,
+        }
+      : {}),
   };
   const versions = new Set(
     [out.generatedVersion, out.version].filter(
@@ -217,6 +234,7 @@ async function seriesFrameOf(
   deps: ContentGenerateDeps,
   payload: ContentGenerateJobInput,
   signal: AbortSignal,
+  jobId: string,
 ): Promise<DeviceFrameRule | null> {
   try {
     const content = await deps.api.client.contents.get(payload.contentId, { signal });
@@ -229,6 +247,8 @@ async function seriesFrameOf(
       date: payload.planItem?.date ?? null,
       pillar: payload.planItem?.pillar ?? null,
       planId: payload.planItem?.planId ?? null,
+      caption: content.caption || null,
+      categoryModel: seriesCategoryModel(deps, jobId),
       signal,
       library: deps.deviceFrameLibrary,
     });
@@ -289,7 +309,7 @@ async function runContentGenerate(
             ...(deps.deviceFrameLibrary ? { library: deps.deviceFrameLibrary } : {}),
           })
         : craftSwitches(deps.designCraft, settings.parentEnv).references
-          ? await seriesFrameOf(deps, payload, signal)
+          ? await seriesFrameOf(deps, payload, signal, ctx.jobId)
           : null;
 
   const requestedModel =
@@ -689,11 +709,13 @@ async function runContentGenerate(
         ],
         renderer: deps.renderer,
         planId: payload.planItem?.planId ?? null,
+        categoryModel: seriesCategoryModel(deps, ctx.jobId),
         signal,
         log: (line) => logger.info(`[job ${ctx.jobId}] ${line}`),
       });
       brief.direction = craft.direction;
       brief.seriesRules = craft.seriesRules;
+      brief.seriesCheck = craft.seriesCheck;
     }
     const photoBlocks: ClaudeContentBlock[] = [];
     if (photo) {
@@ -795,8 +817,10 @@ async function runContentGenerate(
       throw new Error(slideFailureMessage(final.slides));
     }
     // A device frame the owner asked for (or asked to remove) is a hard gate: never stored without.
-    if (deviceFrame && final.deviceIssues.length > 0) {
-      logger.warn(`[job ${ctx.jobId}] device frame: ${final.deviceIssues.join(" | ")}`);
+    // (The series family is not a gate: what still breaks it is in the version's problems.)
+    const frameLeft = final.deviceIssues.filter((i) => !isSeriesFamilyIssue(i));
+    if (deviceFrame && frameLeft.length > 0) {
+      logger.warn(`[job ${ctx.jobId}] device frame: ${frameLeft.join(" | ")}`);
       throw new Error(deviceFrameFailure(deviceFrame));
     }
 

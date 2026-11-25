@@ -26,6 +26,7 @@ import {
 import type { DeviceFrameLibrary } from "@studio/design-kit/render";
 import { DEVICE_FRAME_ASSET_PREFIX, deviceFrames } from "../device-frames.ts";
 import { extensionForMime, imageInfo } from "../media.ts";
+import type { CategoryModel } from "./craft/series-category.ts";
 import { loadSeriesSlot, rememberSeriesSlot, type SeriesSlotContext } from "./craft/series-slot.ts";
 import {
   type DeviceFrameRule,
@@ -320,6 +321,10 @@ export interface SeriesDeviceInput {
   date?: string | null | undefined;
   pillar?: string | null | undefined;
   planId?: string | null | undefined;
+  /** The post's caption (the series category inference reads it too). */
+  caption?: string | null | undefined;
+  /** The cheap category call (craft/series-category.ts); absent: the keyword guess. */
+  categoryModel?: CategoryModel | null | undefined;
   signal: AbortSignal;
   /** Test seam: the bezels on this Mac. */
   library?: DeviceFrameLibrary | undefined;
@@ -349,6 +354,8 @@ export async function seriesDeviceFrameRule(
           date: input.date ?? null,
           pillar: input.pillar ?? null,
           planId: input.planId ?? null,
+          caption: input.caption ?? null,
+          categoryModel: input.categoryModel ?? null,
           posts: [],
           imageMaxBytes: deps.settings.imageMaxBytes,
           signal,

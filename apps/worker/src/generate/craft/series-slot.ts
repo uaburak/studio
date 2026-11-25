@@ -14,20 +14,35 @@
  *   every engine's brief; the judge counts a break as P0.
  */
 import {
+  assignSeriesFamily,
   type BrandSeriesProfile,
   type ContentType,
   isFeedType,
   type Plan,
   SERIES_GROUND_LABEL,
+  type SeriesFamily,
+  type SeriesFamilyKind,
   type SeriesGround,
+  type SeriesHeadlineForm,
+  type SeriesPlace,
   type SeriesProfileData,
   type SeriesSettings,
   type SeriesSlot,
+  type SeriesTextDensity,
+  seriesKind,
   seriesSlot,
 } from "@studio/contract";
+import type { CanvasFacts } from "@studio/design-kit/canvas";
 import type { StudioApi } from "../../api.ts";
 import { asData } from "../../prompt-data.ts";
 import type { SeriesPost } from "./references.ts";
+import type { SeriesSlide } from "./series.ts";
+import {
+  type CategoryModel,
+  inferSeriesCategory,
+  type SeriesCategoryInference,
+} from "./series-category.ts";
+import { slideFeatures } from "./series-features.ts";
 import { computeSeriesProfile, type RawSeriesPost } from "./series-profile-build.ts";
 
 /** Drafts made this close to the post count as its batch (no plan). */
@@ -48,6 +63,8 @@ export interface SeriesSlotContext {
   before: number;
   /** Where the profile came from. */
   source: "stored" | "built";
+  /** The post's category as inferred before the design (null: none known). */
+  category?: SeriesCategoryInference | null | undefined;
 }
 
 /**
@@ -76,6 +93,74 @@ export function batchBefore(
   }).length;
 }
 
+/** Draft statuses a batch is read from (the generator and the offline report alike). */
+export const BATCH_STATUSES = ["draft", "in_review"] as const;
+
+/** A post that may be a batch peer (a content as the API or the database gives it). */
+export interface BatchCandidate {
+  id: string;
+  type: string;
+  status: string;
+  createdAt: string;
+  deletedAt?: string | null | undefined;
+}
+
+/**
+ * S5 without a plan: how many drafts of the post's batch come before it — feed drafts (not
+ * deleted, `BATCH_STATUSES`) made within `BATCH_WINDOW_MS` of it, in the order they were made.
+ * The one rule the generator (`loadSeriesSlot`) and the offline report
+ * (scripts/series-profile.ts) share.
+ */
+export function draftBatchBefore(
+  profile: SeriesProfileData,
+  drafts: readonly BatchCandidate[],
+  me: { id: string; createdAt: string },
+): number {
+  const t = Date.parse(me.createdAt);
+  const statuses = new Set<string>(BATCH_STATUSES);
+  const batch = drafts
+    .filter(
+      (c) =>
+        isFeedType(c.type) &&
+        statuses.has(c.status) &&
+        !c.deletedAt &&
+        Math.abs(Date.parse(c.createdAt) - t) <= BATCH_WINDOW_MS,
+    )
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+    .map((c, order) => ({ contentId: c.id, date: null, order }));
+  const mine = batch.find((b) => b.contentId === me.id) ?? {
+    contentId: me.id,
+    date: null,
+    order: batch.length,
+  };
+  return batchBefore(profile, batch, mine);
+}
+
+/** A plan item as the batch reads it. */
+export interface BatchPlanItem {
+  contentId: string | null;
+  contentType: string;
+  status: string;
+  date: string | null;
+  position: number;
+}
+
+/**
+ * S5 with a plan: how many of the plan's feed items come before the post in its gap (null: the
+ * post is not one of the plan's items).
+ */
+export function planBatchBefore(
+  profile: SeriesProfileData,
+  planItems: readonly BatchPlanItem[],
+  contentId: string,
+): number | null {
+  const items = planItems
+    .filter((i) => i.contentId && isFeedType(i.contentType) && i.status !== "skipped")
+    .map((i) => ({ contentId: i.contentId as string, date: i.date, order: i.position }));
+  const mine = items.find((i) => i.contentId === contentId);
+  return mine ? batchBefore(profile, items, mine) : null;
+}
+
 async function batchOf(input: {
   api: StudioApi;
   brandId: string;
@@ -88,38 +173,53 @@ async function batchOf(input: {
   const init = { signal: input.signal };
   if (input.planId) {
     const plan: Plan = await input.api.client.plans.get(input.planId, init);
-    const items = plan.items
-      .filter((i) => i.contentId && isFeedType(i.contentType) && i.status !== "skipped")
-      .map((i) => ({ contentId: i.contentId as string, date: i.date, order: i.position }));
-    const mine = items.find((i) => i.contentId === input.contentId);
-    if (mine) return batchBefore(input.profile, items, mine);
+    const before = planBatchBefore(input.profile, plan.items, input.contentId);
+    if (before !== null) return before;
   }
   if (input.date) return 0;
   const me = await input.api.client.contents.get(input.contentId, init);
-  const t = Date.parse(me.createdAt);
   const drafts = [];
-  for (const status of ["draft", "in_review"] as const) {
+  for (const status of BATCH_STATUSES) {
     const page = await input.api.client.contents.list(
       { brandId: input.brandId, status, limit: 100 },
       init,
     );
     drafts.push(...page.items);
   }
-  const batch = drafts
-    .filter(
-      (c) =>
-        isFeedType(c.type) &&
-        Math.abs(Date.parse(c.createdAt) - t) <= BATCH_WINDOW_MS &&
-        !c.deletedAt,
-    )
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
-    .map((c, order) => ({ contentId: c.id, date: null, order }));
-  const mine = batch.find((b) => b.contentId === input.contentId) ?? {
-    contentId: input.contentId,
-    date: null,
-    order: batch.length,
-  };
-  return batchBefore(input.profile, batch, mine);
+  return draftBatchBefore(input.profile, drafts, { id: me.id, createdAt: me.createdAt });
+}
+
+/**
+ * The slot of a post once its batch place and category are known: the one call the generator
+ * and the offline report make (a post already in the feed — a redesign — keeps its own place).
+ * `category`: as inferred before the design (series-category.ts, which also covers the
+ * contract's word guess); null leaves the slot without a category rule — no second, weaker guess
+ * from the text.
+ */
+export function resolveSeriesSlot(
+  profile: SeriesProfileData,
+  settings: SeriesSettings,
+  target: {
+    contentId: string;
+    type: string;
+    date?: string | null | undefined;
+    before: number;
+    category: string | null;
+  },
+): SeriesSlot | null {
+  const own = profile.posts.find((p) => p.contentId === target.contentId);
+  return seriesSlot(
+    profile,
+    {
+      contentId: target.contentId,
+      type: target.type,
+      at: target.date ?? own?.at ?? null,
+      before: target.before,
+      category: target.category,
+      text: null,
+    },
+    settings,
+  );
 }
 
 /**
@@ -177,6 +277,10 @@ export async function loadSeriesSlot(input: {
   log?: ((line: string) => void) | undefined;
   /** Only the stored profile (no fallback, no recompute asked for): null without one. */
   storedOnly?: boolean | undefined;
+  /** The post's caption (the category inference reads it too). */
+  caption?: string | null | undefined;
+  /** The cheap category call (series-category.ts); absent / null: the keyword guess. */
+  categoryModel?: CategoryModel | null | undefined;
 }): Promise<SeriesSlotContext | null> {
   if (!isFeedType(input.contentType)) return null;
   const { api, signal } = input;
@@ -237,21 +341,32 @@ export async function loadSeriesSlot(input: {
       signal.throwIfAborted();
       input.log?.(`series batch unknown: ${(error as Error).message}`);
     }
-    // A post already in the feed (redesigned) keeps its own place.
-    const own = profile.posts.find((p) => p.contentId === input.contentId);
-    const slot = seriesSlot(
+    // The category before the design (plan pillar, title, song pattern, model, keywords).
+    const category = await inferSeriesCategory({
       profile,
-      {
-        contentId: input.contentId,
-        type: input.contentType,
-        at: input.date ?? own?.at ?? null,
-        before,
-        category: input.pillar ?? null,
-        text: `${input.title} ${input.brief}`,
+      contentId: input.contentId,
+      post: {
+        title: input.title,
+        brief: input.brief,
+        caption: input.caption ?? null,
+        pillar: input.pillar ?? null,
       },
-      settings,
-    );
-    return slot ? { slot, profile, settings, before, source } : null;
+      model: input.categoryModel ?? null,
+      signal,
+      log: input.log,
+    });
+    if (category)
+      input.log?.(
+        `series category "${category.category}" (${category.source}, ${category.confidence}): ${category.reason}`,
+      );
+    const slot = resolveSeriesSlot(profile, settings, {
+      contentId: input.contentId,
+      type: input.contentType,
+      date: input.date ?? null,
+      before,
+      category: category?.category ?? input.pillar ?? null,
+    });
+    return slot ? { slot, profile, settings, before, source, category } : null;
   } catch (error) {
     signal.throwIfAborted();
     input.log?.(`series slot skipped: ${(error as Error).message}`);
@@ -298,6 +413,10 @@ export function seriesSlotBlock(ctx: SeriesSlotContext): string | null {
     lines.push(
       `- Family: "${asData(f.name)}" (${family?.count ?? "?"} earlier posts; ${rules}). Why: ${asData(f.reason)} (confidence ${f.confidence}). Build it the way this family's reference posts are built (they are attached first and marked as this family).`,
     );
+    if (family)
+      lines.push(
+        `- The family's defining features (measured on the cover after you finish; another family is P0): ${familyDefinition(family, profile.families)}`,
+      );
     if (f.device)
       lines.push(
         `- Device frame: this family shows the app's screen inside a phone frame${f.deviceModel ? ` (${asData(f.deviceModel)})` : ""}, large, as its reference posts do. Put the product's screen in a phone mockup the same way (a picture of the app's screen with the phone's rounded frame around it; when no screenshot is available, build the screen from the brand's UI elements inside the phone frame). A post of this family without the phone is wrong.`,
@@ -305,8 +424,119 @@ export function seriesSlotBlock(ctx: SeriesSlotContext): string | null {
     else if (family?.kind !== "device" && profile.families.some((x) => x.kind === "device"))
       lines.push("- No phone frame: this family does not use one.");
   }
+  if (slot.category)
+    lines.push(
+      `- Category: "${asData(slot.category)}". When the cover carries a category badge / eyebrow (as the brand's posts do), it reads exactly "${asData(slot.category)}" — never another of the brand's categories.`,
+    );
   lines.push(
     "These are hard requirements learned from the brand's earlier posts: the judge treats a break as P0. They decide the ground, the family's layout and the device frame; the brief decides the content.",
   );
   return ["<series_slot>", ...lines, "</series_slot>"].join("\n");
+}
+
+const FORM_EN: Record<SeriesHeadlineForm, string> = {
+  single: "ONE single line",
+  stack: "a stack of several lines",
+};
+const PLACE_EN: Record<SeriesPlace, string> = {
+  top: "top third",
+  middle: "middle third",
+  bottom: "bottom third",
+};
+const KIND_EN: Record<SeriesFamilyKind, string> = {
+  device: "the app's screen in a phone frame, large",
+  photo: "a large photo carries the design (it covers at least a third of the slide)",
+  graphic: "a graphic post — type and shapes, NO phone frame, NO large photo",
+};
+const DENSITY_EN: Record<SeriesTextDensity, string> = {
+  low: "little text (under ~80 characters)",
+  medium: "a medium amount of text (~80–180 characters)",
+  high: "much text (over ~180 characters)",
+};
+
+/**
+ * What makes a family itself, in checkable words (English, for the brief and the judge): its
+ * kind, its headline's form and place (what sets it apart from the brand's other families of the
+ * same kind), its text amount.
+ */
+export function familyDefinition(family: SeriesFamily, all: readonly SeriesFamily[] = []): string {
+  const parts = [`layout: ${KIND_EN[family.kind]}`];
+  if (family.headline) {
+    const { form, place } = family.headline;
+    parts.push(
+      `headline (the biggest text): ${FORM_EN[form]} in the ${PLACE_EN[place]} of the cover${
+        form === "single"
+          ? " — if it does not fit on one line, shorten it or set it smaller; never let it wrap onto a second line (secondary words go in a smaller line below)"
+          : " — the headline breaks over two to four lines, stacked"
+      }`,
+    );
+    const siblings = all.filter((f) => f.id !== family.id && f.kind === family.kind && f.headline);
+    if (siblings.length)
+      parts.push(
+        `NOT ${siblings.map((f) => `"${asData(f.name)}" (${FORM_EN[f.headline?.form ?? "stack"]} in the ${PLACE_EN[f.headline?.place ?? "top"]})`).join(" or ")}`,
+      );
+  }
+  if (family.textDensity) parts.push(DENSITY_EN[family.textDensity]);
+  return `${parts.join("; ")}.`;
+}
+
+/**
+ * The deterministic family check (P0s, English, for the fix passes): the cover as measured (the
+ * series profile's own feature extractor, series-features.ts) is assigned to the brand's nearest
+ * family the way the profile assigns a draft; when that is not the slot's family, the cover breaks
+ * its place. A slot without a family, a phone-frame family (the device frame check covers it) or
+ * a cover whose kind / headline cannot be read is never flagged.
+ */
+const FAMILY_ISSUE = "P0 series family";
+
+/** Whether an issue line is the family check's (the engines' device frame gate leaves it out). */
+export function isSeriesFamilyIssue(line: string): boolean {
+  return line.startsWith(FAMILY_ISSUE);
+}
+
+export type SeriesFamilyCheck = (
+  cover: SeriesSlide | null | undefined,
+  options?: { facts?: CanvasFacts | null | undefined },
+) => string[];
+
+export function seriesFamilyIssues(
+  ctx: Pick<SeriesSlotContext, "slot" | "profile" | "settings">,
+  cover: SeriesSlide | null | undefined,
+  options: { facts?: CanvasFacts | null | undefined } = {},
+): string[] {
+  const want = ctx.slot.family;
+  if (!want || !cover) return [];
+  const family = ctx.profile.families.find((f) => f.id === want.id);
+  if (!family || family.kind === "device") return [];
+  const off = new Set(ctx.settings.disabledFamilies);
+  const families = ctx.profile.families.filter((f) => !off.has(f.id) || f.id === family.id);
+  const f = slideFeatures(cover, { facts: options.facts ?? null });
+  const post = {
+    device: f.device,
+    photo: f.photo || f.ground === "photo",
+    headline: f.headline,
+  };
+  const kind = seriesKind(post);
+  if (!kind) return [];
+  const need = familyDefinition(family, ctx.profile.families);
+  if (kind !== family.kind)
+    return [
+      `P0 series family: the cover is ${kind === "device" ? "a phone-frame post" : kind === "photo" ? "photo-led (a large photo)" : "a graphic post"}, but this post's place requires the family "${asData(family.name)}" — ${need} Rebuild the cover as that family's reference posts are built.`,
+    ];
+  if (!f.headline || !family.headline) return [];
+  const got = assignSeriesFamily(post, families);
+  if (!got || got === family.id) return [];
+  const other = families.find((x) => x.id === got);
+  const what: string[] = [];
+  if (f.headline.form !== family.headline.form)
+    what.push(
+      f.headline.form === "stack"
+        ? "the headline wraps onto several lines"
+        : "the headline is a single line",
+    );
+  if (f.headline.place !== family.headline.place)
+    what.push(`the headline sits in the ${PLACE_EN[f.headline.place]}`);
+  return [
+    `P0 series family: the cover reads as the family "${asData(other?.name ?? got)}"${what.length ? ` (${what.join(", ")})` : ""}, but this post's place requires "${asData(family.name)}" — ${need} Fix the headline${f.headline.form !== family.headline.form && family.headline.form === "single" ? " onto one line (shorter words or a smaller size, a wider box)" : ""} as the family's reference posts do.`,
+  ];
 }

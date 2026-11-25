@@ -37,11 +37,14 @@ import {
   referenceBlocks,
 } from "./references.ts";
 import { seriesRules } from "./series.ts";
+import type { CategoryModel } from "./series-category.ts";
 import { type MeasuredSeries, measureSeriesPosts } from "./series-measure.ts";
 import {
   familyExamples,
   loadSeriesSlot,
+  type SeriesFamilyCheck,
   type SeriesSlotContext,
+  seriesFamilyIssues,
   seriesSlotBlock,
 } from "./series-slot.ts";
 import { type BrandCard, type CraftBrief, type CraftCaller, lowerEffort } from "./types.ts";
@@ -110,6 +113,8 @@ export interface PrepareCraftInput {
   renderer?: (() => unknown) | undefined;
   /** The plan the post comes from (its other items are the batch: consecutive slots, S5). */
   planId?: string | null | undefined;
+  /** The cheap category call of the series slot (series-category.ts); absent: keywords only. */
+  categoryModel?: CategoryModel | null | undefined;
   signal: AbortSignal;
   log: (line: string) => void;
 }
@@ -136,6 +141,12 @@ export interface CraftSession {
    * story / reel, no profile, or nothing confident). Its requirement is part of `seriesRules`.
    */
   seriesSlot: SeriesSlotContext["slot"] | null;
+  /**
+   * The deterministic family check of a new design's cover (series-slot.ts
+   * `seriesFamilyIssues`): P0 lines for the fix passes, empty when it complies or nothing is
+   * required.
+   */
+  seriesCheck: SeriesFamilyCheck;
   /** The brand's last posts' directions (newest first). */
   recent: RecentDesign[];
   /** What the version stores of the chosen direction (null: none). */
@@ -216,6 +227,7 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
           planId: input.planId ?? null,
           posts: series.posts,
           imageMaxBytes: input.imageMaxBytes,
+          categoryModel: input.categoryModel ?? null,
           signal: input.signal,
           log: input.log,
         })
@@ -323,11 +335,21 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
     referenceNames: refBlocks.names,
     seriesRules: rules,
     seriesSlot: slot?.slot ?? null,
+    seriesCheck: (cover, options) => (slot ? seriesFamilyIssues(slot, cover, options) : []),
     recent: series.recent,
-    versionDesign: () =>
-      direction
-        ? { direction: direction.name, archetype: direction.archetype, keyMove: direction.keyMove }
-        : null,
+    versionDesign: () => {
+      const category = slot?.category
+        ? { category: slot.category.category, categorySource: slot.category.source }
+        : {};
+      if (direction)
+        return {
+          direction: direction.name,
+          archetype: direction.archetype,
+          keyMove: direction.keyMove,
+          ...category,
+        };
+      return slot?.category ? { direction: null, archetype: null, ...category } : null;
+    },
     judgeEnabled: input.switches.judge,
     async judge(step, slides, notes, options) {
       if (!input.switches.judge) return null;
@@ -383,6 +405,12 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
                   family: slot.slot.family?.id ?? null,
                   device: slot.slot.family?.device ?? false,
                   category: slot.slot.category,
+                  ...(slot.category
+                    ? {
+                        categorySource: slot.category.source,
+                        categoryConfidence: slot.category.confidence,
+                      }
+                    : {}),
                   before: slot.before,
                   profile: slot.source,
                 },

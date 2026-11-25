@@ -64,6 +64,9 @@ import { type BrandContext, loadBrandContext } from "../brand.ts";
 import { structuredCraftCaller } from "../craft/caller.ts";
 import type { Judgement } from "../craft/judge.ts";
 import { runCraftLoop } from "../craft/loop.ts";
+import { seriesCategoryModel } from "../craft/series-category.ts";
+import { slideFromLintReport } from "../craft/series-measure.ts";
+import { isSeriesFamilyIssue } from "../craft/series-slot.ts";
 import {
   type CraftSession,
   cleanVariantTitle,
@@ -476,11 +479,13 @@ async function designSvg(
       ],
       renderer: deps.renderer,
       planId: payload.planItem?.planId ?? null,
+      categoryModel: seriesCategoryModel(deps, ctx.jobId),
       signal,
       log: (line) => logger.info(`[job ${ctx.jobId}] ${line}`),
     });
     brief.direction = craft.direction;
     brief.seriesRules = craft.seriesRules;
+    brief.seriesCheck = craft.seriesCheck;
   }
   let calls = 0;
   let reasked = 0;
@@ -627,18 +632,23 @@ async function designSvg(
       brand.allowedNumbers.length > 0
         ? findUnverifiedNumbers(output.caption, numbers).map((n) => n.text)
         : [];
-    const deviceIssues = deviceFrameIssues(
-      deviceFrame,
-      slides.map((s, i) => {
-        const markup = s.html ?? output.slides[i]?.svg ?? "";
-        return {
-          slide: s.id,
-          devices: detectDeviceFramesInMarkup(markup).map((d) => foundFromFrameId(d.frameId)),
-          text: markup,
-        };
-      }),
-      "svg",
-    );
+    const cover = slides[0]?.report;
+    const deviceIssues = [
+      ...deviceFrameIssues(
+        deviceFrame,
+        slides.map((s, i) => {
+          const markup = s.html ?? output.slides[i]?.svg ?? "";
+          return {
+            slide: s.id,
+            devices: detectDeviceFramesInMarkup(markup).map((d) => foundFromFrameId(d.frameId)),
+            text: markup,
+          };
+        }),
+        "svg",
+      ),
+      // The series family the post's place requires, measured on the cover (craft session).
+      ...(brief.seriesCheck && cover ? brief.seriesCheck(slideFromLintReport(cover, "svg")) : []),
+    ];
     const errors =
       slides.reduce((n, s) => n + (s.failure ? 1 : (s.report?.summary.errors ?? 0)), 0) +
       (carousel?.issues.filter((i) => i.severity === "error").length ?? 0) +
@@ -857,8 +867,10 @@ async function designSvg(
   }
 
   // A device frame the owner asked for (or asked to remove) is a hard gate: never stored without.
-  if (deviceFrame && final.deviceIssues.length > 0) {
-    logger.warn(`[job ${ctx.jobId}] svg device frame: ${final.deviceIssues.join(" | ")}`);
+  // (The series family is not a gate: what still breaks it is in the version's problems.)
+  const frameLeft = final.deviceIssues.filter((i) => !isSeriesFamilyIssue(i));
+  if (deviceFrame && frameLeft.length > 0) {
+    logger.warn(`[job ${ctx.jobId}] svg device frame: ${frameLeft.join(" | ")}`);
     throw new Error(deviceFrameFailure(deviceFrame));
   }
 

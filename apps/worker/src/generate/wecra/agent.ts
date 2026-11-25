@@ -233,6 +233,22 @@ export function deviceFrameNotes(brief: WecraBrief): string[] {
     : ["The owner asked for no device frame: a phone / tablet bezel or mockup on a slide is P0."];
 }
 
+/**
+ * The series family's blocking problems in a review (the craft plan's `seriesCheck`: the cover
+ * measured and assigned to the brand's families; empty without a plan or a required family).
+ */
+export function seriesProblems(
+  craft: WecraCraftPlan | null | undefined,
+  review: CanvasSessionCheckOutput,
+): string[] {
+  try {
+    return craft?.seriesCheck?.(review) ?? [];
+  } catch {
+    // A review the check cannot read never blocks the design.
+    return [];
+  }
+}
+
 /** The device frame rule's blocking problems in a review (device-request.ts). */
 export function deviceFrameProblems(brief: WecraBrief, review: CanvasSessionCheckOutput): string[] {
   return deviceFrameIssues(brief.deviceFrame, wecraReviewDevices(review.slides), "wecra");
@@ -377,8 +393,12 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
     const problems = [...review.problems, ...pictureAreaProblems(brief, review)].filter(
       (p) => p.blocking,
     );
-    // A device frame the owner asked for (or asked to remove) comes first: P0.
-    const deviceIssues = deviceFrameProblems(brief, review);
+    // A device frame the owner asked for (or asked to remove) comes first: P0; then the series
+    // family the post's place requires, measured on the cover (craft-seam.ts `seriesCheck`).
+    const deviceIssues = [
+      ...deviceFrameProblems(brief, review),
+      ...seriesProblems(input.craft, review),
+    ];
     const issues = [...deviceIssues, ...problems.map(summary)];
     if (judge && review.renders?.length) {
       try {

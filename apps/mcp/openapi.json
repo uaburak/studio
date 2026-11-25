@@ -2695,6 +2695,14 @@
           "keyMove": {
             "type": ["string", "null"],
             "maxLength": 600
+          },
+          "category": {
+            "type": ["string", "null"],
+            "maxLength": 80
+          },
+          "categorySource": {
+            "type": ["string", "null"],
+            "enum": ["plan", "title", "song", "model", "keyword", null]
           }
         },
         "required": ["direction", "archetype"]

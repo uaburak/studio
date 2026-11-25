@@ -10,6 +10,7 @@ import type { BrandContext } from "../brand.ts";
 import { type DesignDirection, directionBlock } from "../craft/directions.ts";
 import { craftGuidance } from "../craft/guide.ts";
 import { type Judgement, judgeNotesBlock } from "../craft/judge.ts";
+import type { SeriesFamilyCheck } from "../craft/series-slot.ts";
 import { type DeviceFrameRule, deviceFramePromptBlock } from "../device-request.ts";
 import { AI_SLOT_LABEL } from "../svg/document.ts";
 import { ALLOWED_MODULES } from "./check.ts";
@@ -39,6 +40,8 @@ export interface CodeBrief {
    * or loose by the brand), in every pass's brief; null: none measured.
    */
   seriesRules?: string | null;
+  /** The series family check of the cover (craft session; P0 lines), absent: none. */
+  seriesCheck?: SeriesFamilyCheck | null;
   /** A device frame the design must (or must not) use (device-request.ts); null: none asked. */
   deviceFrame?: DeviceFrameRule | null;
 }

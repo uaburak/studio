@@ -87,6 +87,11 @@ export interface WecraCraftPlan {
   judge: WecraJudge | null;
   /** What the version stores of the chosen direction (null: none). */
   design: VersionDesign | null;
+  /**
+   * The series family the post's place requires, checked on a review's cover (P0 lines; empty:
+   * it complies, or no family is required). Absent: no check.
+   */
+  seriesCheck?: ((review: CanvasSessionCheckOutput) => string[]) | undefined;
   /** Model calls made by the plan and its judge. */
   calls(): number;
   /** The trace for the job result (directions, references, series, judge). */

@@ -37,6 +37,7 @@ import { asData } from "../prompt-data.ts";
 import type { BrandContext } from "./brand.ts";
 import type { Judgement } from "./craft/judge.ts";
 import { runCraftLoop } from "./craft/loop.ts";
+import { slideFromLintReport } from "./craft/series-measure.ts";
 import type { CraftSession } from "./craft/session.ts";
 import { type DeviceFrameRule, deviceFrameIssues, foundFromFrameId } from "./device-request.ts";
 import {
@@ -469,15 +470,20 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
         ? lintCarousel(reports)
         : null;
     const captionNumbers = findUnverifiedNumbers(output.caption, allowed).map((n) => n.text);
-    const deviceIssues = deviceFrameIssues(
-      input.deviceFrame,
-      slides.map((s) => ({
-        slide: s.id,
-        devices: detectDeviceFramesInMarkup(s.html).map((d) => foundFromFrameId(d.frameId)),
-        text: s.html,
-      })),
-      "html",
-    );
+    const cover = slides[0]?.report;
+    const deviceIssues = [
+      ...deviceFrameIssues(
+        input.deviceFrame,
+        slides.map((s) => ({
+          slide: s.id,
+          devices: detectDeviceFramesInMarkup(s.html).map((d) => foundFromFrameId(d.frameId)),
+          text: s.html,
+        })),
+        "html",
+      ),
+      // The series family the post's place requires, measured on the cover (craft session).
+      ...(brief.seriesCheck && cover ? brief.seriesCheck(slideFromLintReport(cover, "html")) : []),
+    ];
     const errors =
       slides.reduce((n, s) => n + (s.failure ? 1 : (s.report?.summary.errors ?? 0)), 0) +
       (carousel?.issues.filter((i) => i.severity === "error").length ?? 0) +

@@ -14,6 +14,7 @@ import type { BrandContext } from "./brand.ts";
 import { type DesignDirection, directionBlock } from "./craft/directions.ts";
 import { craftGuidance } from "./craft/guide.ts";
 import { type Judgement, judgeNotesBlock } from "./craft/judge.ts";
+import type { SeriesFamilyCheck } from "./craft/series-slot.ts";
 import { type DeviceFrameRule, deviceFramePromptBlock } from "./device-request.ts";
 
 /** A user image available to the design under `/media/...`. */
@@ -63,6 +64,8 @@ export interface DesignBrief {
    * or loose by the brand), in every pass's brief; null: none measured.
    */
   seriesRules?: string | null;
+  /** The series family check of the cover (craft session; P0 lines), absent: none. */
+  seriesCheck?: SeriesFamilyCheck | null;
   /**
    * Photo-first (generate/slot-images.ts): the AI picture of the slot exists already (pending the
    * owner's approval) and is attached; the design is made around it.

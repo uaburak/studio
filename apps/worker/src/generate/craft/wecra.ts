@@ -37,6 +37,8 @@ import { structuredCraftCaller } from "./caller.ts";
 import { directionBlock } from "./directions.ts";
 import { craftGuidance } from "./guide.ts";
 import { type Judgement, judgeCounts, judgeDesign } from "./judge.ts";
+import { seriesCategoryModel } from "./series-category.ts";
+import { slideFromCanvasReview } from "./series-measure.ts";
 import { craftSwitches, prepareCraft } from "./session.ts";
 import { type CraftBrief, type CraftCaller, lowerEffort } from "./types.ts";
 
@@ -169,6 +171,7 @@ async function prepareWecra(
     groupParts: [input.brief.title, input.brief.brief, input.brief.instructions, "wecra"],
     renderer: deps.renderer,
     planId: input.planId ?? null,
+    categoryModel: seriesCategoryModel(deps, input.jobId),
     signal: input.signal,
     log: (line) => deps.logger.info(`[job ${input.jobId}] wecra-craft: ${line}`),
   });
@@ -206,6 +209,10 @@ async function prepareWecra(
         }
       : null,
     design: session.versionDesign(),
+    seriesCheck: (review) => {
+      const cover = review.slides[0];
+      return session.seriesCheck(cover ? slideFromCanvasReview(cover) : null);
+    },
     calls: () => session.calls(),
     trace: () => session.trace({ judgement: judged.at(-1) ?? null, judged }),
   };

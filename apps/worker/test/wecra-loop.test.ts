@@ -739,6 +739,97 @@ describe("the Wecra engine's design loop", () => {
     });
   });
 
+  it("refuses finish_design while the cover breaks the series family (P0), then stores the category", async () => {
+    let fixed = false;
+    const reviewed: number[] = [];
+    setWecraCraft({
+      prepare: async () => ({
+        guidance: null,
+        briefBlock: '<series_slot>\n- Family: "Grafik · Bu haftanın şarkısı"\n</series_slot>',
+        references: [],
+        judge: null,
+        design: null,
+        // The family check (series-slot.ts): P0 until the agent rebuilds the headline.
+        seriesCheck: (review) => {
+          reviewed.push(review.slides.length);
+          return fixed
+            ? []
+            : [
+                'P0 series family: the cover reads as the family "Grafik · çok satırlı başlık" (the headline wraps onto several lines), but this post\'s place requires "Grafik · Bu haftanın şarkısı"',
+              ];
+        },
+        calls: () => 0,
+        trace: () => ({
+          series: { slot: { category: "Bu haftanın şarkısı", categorySource: "song" } },
+        }),
+      }),
+    });
+    const { api, state } = await setup();
+    const answers: { isError?: boolean; content: { text?: string }[] }[] = [];
+    const runner: ClaudeRunner = async (o) => {
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      answers.push(await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" }));
+      answers.push(await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" }));
+      // The headline set on one line.
+      fixed = true;
+      await mcp.call("get_metadata", {});
+      answers.push(await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" }));
+      return done("ok");
+    };
+    const d = deps(api, runner);
+    d.designCraft = { directions: false, judge: false, references: true };
+    const handler = createContentGenerateHandler(d);
+    const { job: j, ctx } = job({ engine: "wecra" });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+    expect(answers.map((a) => Boolean(a.isError))).toEqual([true, true, false]);
+    expect(answers[1]?.content[0]?.text).toContain("P0 series family");
+    expect(answers[1]?.content[0]?.text).toMatch(/Not done yet \(2\/4\)/);
+    // Checked at each finish and once more before the commit.
+    expect(reviewed.length).toBe(4);
+    expect(out.problems ?? []).not.toContainEqual(expect.stringContaining("tarz ailesine"));
+    // The category known before the design is stored on the version.
+    const update = state.versionUpdates.find((u) => u.input.design);
+    expect(update?.input.design).toMatchObject({
+      direction: null,
+      category: "Bu haftanın şarkısı",
+      categorySource: "song",
+    });
+  });
+
+  it("notes a series family break that survives the fix passes (stored, never silent)", async () => {
+    setWecraCraft({
+      prepare: async () => ({
+        guidance: null,
+        briefBlock: "",
+        references: [],
+        judge: null,
+        design: null,
+        seriesCheck: () => ["P0 series family: the cover reads as another family"],
+        calls: () => 0,
+        trace: () => ({}),
+      }),
+    });
+    const { api } = await setup();
+    const runner: ClaudeRunner = async (o) => {
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      for (let i = 0; i < 6; i++)
+        await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" });
+      return done("ok");
+    };
+    const d = deps(api, runner);
+    d.designCraft = { directions: false, judge: false, references: true };
+    const out = (await createContentGenerateHandler(d).run(
+      job({ engine: "wecra" }).job.payload as never,
+      job({ engine: "wecra" }).ctx,
+    )) as Record<string, unknown>;
+    expect(out.version).toBe(1);
+    expect(JSON.stringify(out)).toContain("tarz ailesine uymuyor");
+  });
+
   it("hands the photo-slot note to the judge when the picture area is filled later", async () => {
     const seen: (string[] | undefined)[] = [];
     setWecraCraft({

@@ -62,6 +62,7 @@ import { type EmptyImageSlot, queueSlotImageJobs } from "../slot-images.ts";
 import {
   deviceFrameProblems,
   runWecraLoop,
+  seriesProblems,
   type WecraLoopOutcome,
   wecraLoopLimits,
 } from "./agent.ts";
@@ -627,6 +628,11 @@ async function designWithLoop(
         throw new Error(deviceFrameFailure(brief.deviceFrame));
       }
     }
+    // The series family the post's place requires (P0 in finish_design): what still breaks it
+    // after the fix passes is stored with the version's problems for the owner (never silently).
+    const familyIssues = d.craft?.seriesCheck ? seriesProblems(d.craft, await session.check()) : [];
+    if (familyIssues.length)
+      deps.logger.warn(`[job ${ctx.jobId}] wecra series family: ${familyIssues.join(" | ")}`);
     ctx.progress(0.88, "Tasarım kaydediliyor");
     const note = `Wecra ile üretildi (${brand.label}).`;
     const committed = await session.commit({
@@ -646,6 +652,11 @@ async function designWithLoop(
         ...(outcome.finished
           ? []
           : ["Tasarım ajanı finish_design demeden durdu; tuval olduğu gibi kaydedildi."]),
+        ...(familyIssues.length
+          ? [
+              "Kapak, serideki yerinin istediği tarz ailesine uymuyor (düzeltme turlarından sonra da); yeniden üretmek gerekebilir.",
+            ]
+          : []),
       ],
       critique: outcome.critique,
       passes: outcome.finishRefusals + (outcome.finished ? 1 : 0),

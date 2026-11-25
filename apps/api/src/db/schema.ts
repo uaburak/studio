@@ -496,6 +496,8 @@ export type VersionDesignJson = {
   direction: string | null;
   archetype: string | null;
   keyMove?: string | null;
+  category?: string | null;
+  categorySource?: "plan" | "title" | "song" | "model" | "keyword" | null;
 };
 
 export const contentVersions = sqliteTable(

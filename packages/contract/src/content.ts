@@ -253,6 +253,12 @@ export const VersionDesign = z
     archetype: z.string().max(40).nullable(),
     /** The direction's one memorable move. */
     keyMove: z.string().max(600).nullable().optional(),
+    /**
+     * The post's category in the brand's series ("Özellik", "Bu haftanın şarkısı" …) as known
+     * before the design: the plan's pillar, the title, a song post, or inferred (model / keywords).
+     */
+    category: z.string().max(80).nullable().optional(),
+    categorySource: z.enum(["plan", "title", "song", "model", "keyword"]).nullable().optional(),
   })
   .meta({ id: "VersionDesign" });
 export type VersionDesign = z.infer<typeof VersionDesign>;

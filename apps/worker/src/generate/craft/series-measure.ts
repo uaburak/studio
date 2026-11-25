@@ -17,7 +17,7 @@
  */
 import { isCodeSlideHtml, isSvgSlideHtml } from "@studio/contract";
 import { type CanvasFacts, readCanvas } from "@studio/design-kit/canvas";
-import { IN_PAGE_LINT_SCRIPT, type InPageResult } from "@studio/design-kit/lint";
+import { IN_PAGE_LINT_SCRIPT, type InPageResult, type LintReport } from "@studio/design-kit/lint";
 import { type AssetResolver, createMemoryResolver } from "@studio/design-kit/render";
 import { type CodeSlideRecord, readCodeRecord } from "../code/document.ts";
 import { SVG_INSPECT_SCRIPT, type SvgInspection, svgRendererOf } from "../svg/render.ts";
@@ -228,6 +228,140 @@ export function slideFromHtmlInspection(
       .filter((l) => l.visible && (l.type === "image" || l.type === "slot"))
       .map((l) => ({ name: l.id, box: l.rect })),
   };
+}
+
+/**
+ * A freshly made HTML / SVG slide's render report (the checks' `renderAndLint`: layer boxes,
+ * text metrics) as a series slide: what the family check (series-slot.ts) measures on a new
+ * design. The ground is not known here (null).
+ */
+export function slideFromLintReport(report: LintReport, engine: "html" | "svg"): SeriesSlide {
+  const layers = report.layers.filter((l) => l.visible && l.rect);
+  return {
+    engine,
+    frame: { width: report.artboard.width, height: report.artboard.height, background: null },
+    texts: layers
+      .filter((l) => l.text && l.text.chars > 0)
+      .map((l) => {
+        const t = l.text as NonNullable<typeof l.text>;
+        return {
+          family: primaryFamily(t.family),
+          style: weightName(t.weight),
+          size: t.fontSize,
+          color: hexColor(t.color),
+          box: t.textRect,
+          chars: t.chars,
+          lines: t.lines,
+        };
+      }),
+    logos: layers
+      .filter((l) => l.role === "logo" || isLogoName(l.id))
+      .map((l) => l.rect as SeriesBox),
+    fills: [],
+    named: layers.map((l) => ({ name: l.id, box: l.rect as SeriesBox })),
+    images: layers
+      .filter((l) => (l.type === "image" || l.type === "slot") && !isLogoName(l.id))
+      .map((l) => ({ name: l.id, box: l.rect as SeriesBox })),
+  };
+}
+
+/** One layer of the canvas runner's review (`check`: the canvas outline's layers). */
+interface ReviewLayer {
+  id?: unknown;
+  name?: unknown;
+  type?: unknown;
+  parent?: unknown;
+  box?: unknown;
+  hidden?: unknown;
+  opacity?: unknown;
+  fills?: unknown;
+  text?: unknown;
+  contract?: unknown;
+}
+
+const DEVICE_LAYER =
+  /\b(i ?phone|phone|telefon|mock-?up|device|cihaz|bezel|ipad|tablet|android|pixel|galaxy)\b/i;
+
+/**
+ * A slide of the canvas runner's review (Wecra's `check`: each layer's id, name, kind, box,
+ * visibility, fills and text with its laid-out lines) as a series slide: what the family check
+ * measures while the Wecra agent works. A picture inside a layer named like a device takes that
+ * layer's name (a phone mockup group). Null: not a slide record.
+ */
+export function slideFromCanvasReview(slide: Record<string, unknown>): SeriesSlide | null {
+  const width = typeof slide.width === "number" ? slide.width : 0;
+  const height = typeof slide.height === "number" ? slide.height : 0;
+  if (!(width > 0 && height > 0) || !Array.isArray(slide.layers)) return null;
+  const layers = (slide.layers as ReviewLayer[]).filter(isObject) as ReviewLayer[];
+  const byId = new Map<string, ReviewLayer>();
+  for (const l of layers) if (typeof l.id === "string") byId.set(l.id, l);
+  const parentOf = (l: ReviewLayer) =>
+    typeof l.parent === "string" ? byId.get(l.parent) : undefined;
+  const shown = (l: ReviewLayer): boolean => {
+    for (let cur: ReviewLayer | undefined = l, i = 0; cur && i < 40; cur = parentOf(cur), i++) {
+      if (cur.hidden === true) return false;
+      if (typeof cur.opacity === "number" && cur.opacity <= 0.05) return false;
+    }
+    return true;
+  };
+  const boxOf = (l: ReviewLayer): SeriesBox | null => {
+    const b = l.box;
+    if (!Array.isArray(b) || b.length !== 4 || !b.every((v) => typeof v === "number")) return null;
+    return { x: b[0] as number, y: b[1] as number, w: b[2] as number, h: b[3] as number };
+  };
+  const nameOf = (l: ReviewLayer) => (typeof l.name === "string" ? l.name.trim() : "");
+  const isLogo = (l: ReviewLayer) =>
+    (isObject(l.contract) && l.contract.type === "logo") || isLogoName(nameOf(l));
+  const out: SeriesSlide = {
+    engine: "canvas",
+    frame: {
+      width,
+      height,
+      background: typeof slide.background === "string" ? hexColor(slide.background) : null,
+    },
+    texts: [],
+    logos: [],
+    fills: [],
+    named: [],
+    images: [],
+  };
+  for (const l of layers) {
+    if (!shown(l)) continue;
+    const box = boxOf(l);
+    if (!box) continue;
+    const name = nameOf(l);
+    if (name) out.named.push({ name, box });
+    const text = isObject(l.text) ? l.text : null;
+    const chars = typeof text?.characters === "string" ? text.characters.trim() : "";
+    if (text && chars) {
+      out.texts.push({
+        family: typeof text.font === "string" ? primaryFamily(text.font) : "",
+        style: "",
+        size: typeof text.size === "number" ? text.size : 0,
+        color: typeof text.color === "string" ? hexColor(text.color) : null,
+        box,
+        chars: chars.length,
+        ...(typeof text.lines === "number" && text.lines > 0 ? { lines: text.lines } : {}),
+      });
+      continue;
+    }
+    if (isLogo(l)) {
+      out.logos.push(box);
+      continue;
+    }
+    const fills = Array.isArray(l.fills) ? l.fills.filter((f) => typeof f === "string") : [];
+    if (l.type === "image" || fills.some((f) => (f as string).startsWith("image"))) {
+      // A picture in a phone mockup group is the device frame (named like its group).
+      let device = "";
+      for (let cur: ReviewLayer | undefined = l, i = 0; cur && i < 40; cur = parentOf(cur), i++)
+        if (DEVICE_LAYER.test(nameOf(cur))) {
+          device = nameOf(cur);
+          break;
+        }
+      out.images?.push({ name: device || name, box });
+    }
+  }
+  return out;
 }
 
 const LOGO_HREF = /\/brand\/logos?\//i;
