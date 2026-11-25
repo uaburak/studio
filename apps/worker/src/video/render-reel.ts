@@ -940,6 +940,8 @@ async function withEngine<T>(
     renderer: unknown;
     brandId: string;
     brandProfileVersion?: number | undefined;
+    /** The reel (its caption follows the brand's caption voice, I5). */
+    contentId?: string | undefined;
     signal: AbortSignal;
     progress: Progress;
   },
@@ -953,6 +955,7 @@ async function withEngine<T>(
     profileVersion: options.brandProfileVersion,
     cacheDir: path.join(deps.stateDir, "cache", "assets"),
     signal: options.signal,
+    contentId: options.contentId,
   });
   const workDir = await mkdtemp(path.join(tmpdir(), "studio-reel-"));
   try {
@@ -1205,6 +1208,7 @@ export async function generateAndRenderReel(input: GenerateReelInput): Promise<G
       renderer: input.renderer,
       brandId: input.brandId,
       brandProfileVersion: input.brandProfileVersion,
+      contentId: input.content.id,
       signal,
       progress: input.progress,
     },
@@ -1619,6 +1623,7 @@ export async function renderExistingReelVersion(input: {
       seams: input.seams,
       renderer: input.renderer,
       brandId: input.brandId,
+      contentId: input.content.id,
       signal: input.signal,
       progress: input.progress,
     },
