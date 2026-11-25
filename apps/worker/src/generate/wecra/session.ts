@@ -38,6 +38,12 @@ const DIRECT_TIMEOUT_MS = 5 * 60_000;
  * longer than any other canvas job's.
  */
 export const CANVAS_OPEN_WAIT_MS = 15 * 60_000;
+/**
+ * `close` is best effort and short: a session nobody calls ends by itself on the Mac (its idle
+ * time), so a close never holds the worker's slot — directly, or through the hub when the Mac
+ * app's endpoint is away (its job is cancelled when the time is up).
+ */
+export const CLOSE_TIMEOUT_MS = 10_000;
 
 export interface OpenSessionInput {
   baseVersion: number | null;
@@ -57,7 +63,16 @@ export interface OpenSessionInput {
 type Action = Exclude<CanvasSessionPayloadInput, { action: "open" }>;
 type Fetch = typeof globalThis.fetch;
 
+export type SessionOptions = CanvasRunnerOptions & {
+  fetch?: Fetch;
+  /** How long a close may take (tests shorten it; `CLOSE_TIMEOUT_MS`). */
+  closeTimeoutMs?: number;
+};
+
 export class CanvasSession {
+  private get closeMs(): number {
+    return this.o.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
+  }
   /** Every action through the hub from now on (the endpoint failed once). */
   private viaHub: boolean;
   private closed = false;
@@ -65,7 +80,7 @@ export class CanvasSession {
   reopened = 0;
 
   private constructor(
-    private readonly o: CanvasRunnerOptions & { fetch?: Fetch },
+    private readonly o: SessionOptions,
     private readonly content: { id: string; brandId: string },
     private readonly input: OpenSessionInput,
     private opened: Opened,
@@ -93,7 +108,7 @@ export class CanvasSession {
 
   /** A blank document for the post, held by the Mac app's canvas runner. */
   static async open(
-    o: CanvasRunnerOptions & { fetch?: Fetch },
+    o: SessionOptions,
     content: { id: string; brandId: string },
     input: OpenSessionInput,
   ): Promise<CanvasSession> {
@@ -154,7 +169,11 @@ export class CanvasSession {
     return out;
   }
 
-  /** Ends the session without a version (best effort: an idle one ends by itself). */
+  /**
+   * Ends the session without a version — best effort and short (`CLOSE_TIMEOUT_MS`), also after
+   * the job was cancelled (its own deadline, not the job's signal): an idle session ends by itself
+   * on the Mac, so a close that cannot get through never holds the worker.
+   */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
@@ -166,29 +185,37 @@ export class CanvasSession {
   }
 
   private async send(payload: Action, quick = false): Promise<Record<string, unknown>> {
+    const o = quick ? { ...this.o, signal: AbortSignal.timeout(this.closeMs) } : this.o;
     if (!this.viaHub && this.endpoint) {
       try {
-        return await this.sendDirect(payload, quick);
+        return await this.sendDirect(o.signal, payload, quick);
       } catch (error) {
         if (!(error instanceof UnreachableError)) throw error;
         this.viaHub = true;
       }
     }
     const job = await runJob(
-      this.o,
+      o,
       "canvas.session",
       this.content,
       payload as Record<string, unknown>,
-      { pollMs: HUB_CALL_POLL_MS },
+      {
+        pollMs: HUB_CALL_POLL_MS,
+        ...(quick ? { timeoutMs: this.closeMs } : {}),
+      },
     );
     return job.output ?? {};
   }
 
-  private async sendDirect(payload: Action, quick: boolean): Promise<Record<string, unknown>> {
+  private async sendDirect(
+    outer: AbortSignal,
+    payload: Action,
+    quick: boolean,
+  ): Promise<Record<string, unknown>> {
     const fetchImpl = this.o.fetch ?? globalThis.fetch;
     const signal = AbortSignal.any([
-      this.o.signal,
-      AbortSignal.timeout(quick ? 10_000 : DIRECT_TIMEOUT_MS),
+      outer,
+      AbortSignal.timeout(quick ? this.closeMs : DIRECT_TIMEOUT_MS),
     ]);
     let res: Response;
     try {
@@ -202,7 +229,7 @@ export class CanvasSession {
         signal,
       });
     } catch (error) {
-      this.o.signal.throwIfAborted();
+      if (!quick) this.o.signal.throwIfAborted();
       throw new UnreachableError((error as Error).message);
     }
     type Reply = { ok?: unknown; output?: unknown; error?: unknown };

@@ -3,8 +3,10 @@
 // more is cancelled (the Mac app never runs it for nobody), a session's open says why it waits
 // (the Mac app's canvas is full), a close is short and best effort, and a change that went out
 // to the Mac app is never sent a second time through the hub.
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { Job, JobCreate } from "@studio/contract";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { StudioApi } from "../src/api.ts";
 import {
   CanvasRunnerJobError,
@@ -58,6 +60,44 @@ function fakeJobs(answer: (job: Job) => Partial<Job> | null = () => null) {
   return { api, jobs, gets, cancels, state };
 }
 
+const servers: Server[] = [];
+afterEach(async () => {
+  for (const s of servers.splice(0)) await new Promise((r) => s.close(() => r(null)));
+});
+
+/** The Mac app's session endpoint: `reply` answers each action. */
+async function endpoint(
+  reply: (body: Record<string, unknown>) => { status: number; body?: unknown },
+): Promise<{ url: string; actions: string[] }> {
+  const actions: string[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      actions.push(body.action as string);
+      const r = reply(body);
+      res.writeHead(r.status, { "Content-Type": "application/json" });
+      res.end(r.body === undefined ? "" : JSON.stringify(r.body));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  servers.push(server);
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/canvas-session`,
+    actions,
+  };
+}
+
+/** A loopback port nobody listens on. */
+async function closedPort(): Promise<string> {
+  const server = createServer();
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  const port = (server.address() as AddressInfo).port;
+  await new Promise((r) => server.close(() => r(null)));
+  return `http://127.0.0.1:${port}/canvas-session`;
+}
+
 const OPEN_INPUT = {
   baseVersion: null,
   slides: 1,
@@ -68,6 +108,44 @@ const OPEN_INPUT = {
   platforms: ["instagram" as const],
   generateJobId: "job_gen",
 };
+
+/** A session opened through the fake hub; later hub actions finish as `hub` says. */
+async function session(
+  url: string | undefined,
+  hub: (payload: Record<string, unknown>) => Partial<Job> | null = () => ({
+    status: "succeeded",
+    output: { ok: true, content: [], touched: [] },
+  }),
+) {
+  const fake = fakeJobs((job) => {
+    const p = job.payload as Record<string, unknown>;
+    if (p.action === "open")
+      return {
+        status: "succeeded",
+        output: {
+          sessionId: p.sessionId,
+          contentId: CONTENT.id,
+          frameIds: ["7:1"],
+          ...(url ? { endpoint: url } : {}),
+        },
+      };
+    return hub(p);
+  });
+  const s = await CanvasSession.open(
+    {
+      api: fake.api,
+      signal: new AbortController().signal,
+      pollMs: 1,
+      timeoutMs: 2_000,
+      closeTimeoutMs: 80,
+    },
+    CONTENT,
+    OPEN_INPUT,
+  );
+  const hubActions = () =>
+    [...fake.jobs.values()].map((j) => (j.payload as { action?: string }).action).slice(1);
+  return { s, ...fake, hubActions };
+}
 
 describe("waiting for a canvas job", () => {
   it("looks often at first, then every few seconds; a test's short poll stays short", () => {
@@ -188,5 +266,48 @@ describe("a session's open on a full canvas", () => {
     expect(said).toEqual(["Mac'teki tuvalde 3 tasarım sürüyor; yer açılması bekleniyor"]);
     expect([...fake.jobs.values()].filter((j) => j.type === "canvas.session")).toHaveLength(1);
     expect(CANVAS_OPEN_WAIT_MS).toBe(15 * 60_000);
+  });
+});
+
+describe("closing a session", () => {
+  it("is short when the Mac app is away: the close job is cancelled, nothing waits on it", async () => {
+    // The endpoint is gone and the hub's close job is never taken (the Mac app is closed).
+    const { s, cancels, jobs } = await session(await closedPort(), () => null);
+    const started = Date.now();
+    await s.close();
+    expect(Date.now() - started).toBeLessThan(1_500);
+    const close = [...jobs.values()].find(
+      (j) => (j.payload as { action?: string }).action === "close",
+    );
+    expect(close?.status).toBe("cancelled");
+    expect(cancels).toEqual([close?.id]);
+  });
+
+  it("still goes out after the worker's job was cancelled (its own short deadline)", async () => {
+    const mac = await endpoint(() => ({
+      status: 200,
+      body: { ok: true, output: { closed: true } },
+    }));
+    const fake = fakeJobs((job) => {
+      const p = job.payload as Record<string, unknown>;
+      return {
+        status: "succeeded",
+        output: {
+          sessionId: p.sessionId,
+          contentId: CONTENT.id,
+          frameIds: ["7:1"],
+          endpoint: mac.url,
+        },
+      };
+    });
+    const controller = new AbortController();
+    const s = await CanvasSession.open(
+      { api: fake.api, signal: controller.signal, pollMs: 1, timeoutMs: 2_000 },
+      CONTENT,
+      OPEN_INPUT,
+    );
+    controller.abort();
+    await s.close();
+    expect(mac.actions).toEqual(["close"]);
   });
 });
