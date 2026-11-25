@@ -27,7 +27,7 @@ if (!config.token) {
 }
 
 logger.info(
-  `studio worker ${WORKER_VERSION} (id: ${config.workerId}, concurrency: ${config.concurrency})`,
+  `studio worker ${WORKER_VERSION} (id: ${config.workerId}, concurrency: ${config.concurrency}${config.lightConcurrency > 0 ? ` + ${config.lightConcurrency} light` : ""})`,
 );
 const settings = loadAgentSettings();
 let agent: AgentRuntime | undefined;

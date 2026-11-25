@@ -1,5 +1,6 @@
 import { homedir, hostname } from "node:os";
 import path from "node:path";
+import { DEFAULT_LIGHT_CONCURRENCY } from "@studio/contract";
 import { z } from "zod";
 
 /** Worker configuration, read from environment variables (see .env.example). */
@@ -10,6 +11,14 @@ const ConfigSchema = z.object({
   STUDIO_WORKER_ID: z.string().min(1).max(128).optional(),
   // Default 3: a chat turn holds one slot while the post/reel jobs it starts run in the others.
   STUDIO_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(3),
+  // Slots reserved for light jobs (checks, syncs, publishing, chat turns; contract job.ts
+  // `JOB_TYPE_LANES`) on top of STUDIO_CONCURRENCY, which then counts heavy jobs only. 0: no lanes.
+  STUDIO_LIGHT_CONCURRENCY: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(16)
+    .default(DEFAULT_LIGHT_CONCURRENCY),
   STUDIO_HEARTBEAT_INTERVAL_S: z.coerce.number().positive().default(15),
   STUDIO_SHUTDOWN_TIMEOUT_S: z.coerce.number().positive().default(10),
   STUDIO_STATE_DIR: z.string().min(1).optional(),
@@ -25,7 +34,10 @@ export interface WorkerConfig {
   /** Undefined when not configured; the hub then refuses the connection (main.ts exits early). */
   token: string | undefined;
   workerId: string;
+  /** Heavy slots (all slots when `lightConcurrency` is 0). */
   concurrency: number;
+  /** Slots reserved for light jobs on top of `concurrency`; 0 turns lanes off. */
+  lightConcurrency: number;
   heartbeatIntervalMs: number;
   shutdownTimeoutMs: number;
   /** Where the result outbox is kept between runs. */
@@ -50,6 +62,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
     token: c.STUDIO_WORKER_TOKEN,
     workerId: c.STUDIO_WORKER_ID ?? hostname(),
     concurrency: c.STUDIO_CONCURRENCY,
+    lightConcurrency: c.STUDIO_LIGHT_CONCURRENCY,
     heartbeatIntervalMs: c.STUDIO_HEARTBEAT_INTERVAL_S * 1000,
     shutdownTimeoutMs: c.STUDIO_SHUTDOWN_TIMEOUT_S * 1000,
     stateDir: c.STUDIO_STATE_DIR ?? DEFAULT_STATE_DIR,

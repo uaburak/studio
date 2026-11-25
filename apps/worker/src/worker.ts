@@ -169,6 +169,7 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
     registry,
     outbox,
     concurrency: config.concurrency,
+    lightConcurrency: config.lightConcurrency,
     heartbeatIntervalMs: config.heartbeatIntervalMs,
     logger,
     send: (message) => {

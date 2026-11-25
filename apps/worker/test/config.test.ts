@@ -9,6 +9,7 @@ describe("loadConfig", () => {
       token: undefined,
       workerId: "mac",
       concurrency: 3,
+      lightConcurrency: 2,
       heartbeatIntervalMs: 15_000,
       shutdownTimeoutMs: 10_000,
       stateDir: DEFAULT_STATE_DIR,
@@ -45,6 +46,15 @@ describe("loadConfig", () => {
       heartbeatIntervalMs: 5000,
     });
     expect(() => loadConfig({ STUDIO_CONCURRENCY: "0" })).toThrow(/Invalid worker configuration/);
+  });
+
+  it("reserves light slots by default; 0 turns lanes off", () => {
+    expect(loadConfig({})).toMatchObject({ concurrency: 3, lightConcurrency: 2 });
+    expect(loadConfig({ STUDIO_LIGHT_CONCURRENCY: "0" }).lightConcurrency).toBe(0);
+    expect(loadConfig({ STUDIO_LIGHT_CONCURRENCY: "4" }).lightConcurrency).toBe(4);
+    expect(() => loadConfig({ STUDIO_LIGHT_CONCURRENCY: "-1" })).toThrow(
+      /Invalid worker configuration/,
+    );
   });
 
   it("rejects a non-WebSocket hub URL", () => {

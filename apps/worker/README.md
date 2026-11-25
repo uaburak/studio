@@ -108,7 +108,8 @@ sonra hub'a bağlanır. Sonuç `hello`'yu belirler:
 ### Sınırlar ve kuyruk
 
 - **Aynı anda tek Claude çağrısı** (`STUDIO_CLAUDE_CONCURRENCY`, varsayılan 1); fazlası sırayla bekler.
-  Hub da `STUDIO_CONCURRENCY` (varsayılan 1) kadar iş gönderir; gerisi hub kuyruğundadır.
+  Hub da `STUDIO_CONCURRENCY` (varsayılan 3) ağır + `STUDIO_LIGHT_CONCURRENCY` (varsayılan 2) hafif
+  iş gönderir; gerisi hub kuyruğundadır.
 - **5 saatlik kullanım sınırı:** çağrı sınır hatası verirse iş **başarısız olmaz, bekletilir**: tüm çağrılar
   sıfırlanma saatine (+1 dk) kadar durur, sonra aynı çağrı yeniden yapılır. Sıfırlanma saati CLI'nin
   `rate_limit_event`'inden, yoksa mesajdan (`resets 7pm`, `…|<unix>`), o da yoksa 30 dk sonrası
@@ -331,8 +332,15 @@ hub  job.cancel     ─►               ctx.signal iptal edilir ─► job.resu
   kuyruğa dönmüş işleri geri verir (yeniden çalıştırmaz).
 - **Aynı işin iki kez gelmesi:** Çalışan bir iş için gelen ikinci `job.dispatch` yalnızca ack'lenir; sonucu
   outbox'ta olan iş için sonuç yeniden gönderilir. Handler iki kez çalışmaz.
-- **Kapasite:** `STUDIO_CONCURRENCY` (varsayılan 1). Hub fazlasını göndermez; gönderirse worker işi
+- **Kapasite:** `STUDIO_CONCURRENCY` (varsayılan 3). Hub fazlasını göndermez; gönderirse worker işi
   `job.release {reason: "busy"}` ile geri verir.
+- **Hızlı şerit:** `STUDIO_LIGHT_CONCURRENCY` (varsayılan 2) kadar yuva hafif işlere ayrılır
+  (contract `JOB_TYPE_LANES`: `content.check`, `media.analyze`, `insights.sync`, `comments.sync`,
+  `schedule.publish`, `chat.turn` …); `STUDIO_CONCURRENCY` o zaman yalnızca ağır işleri sayar
+  (`content.generate`, `image.generate`, `brand.analyze`). Worker bunu `hello.lightConcurrency` ile
+  bildirir; hub ağır yuvalar doluyken de hafif işleri gönderir, ağır işi asla ayrılmış yuvaya koymaz
+  (hafif iş boş ağır yuvayı kullanabilir). Şerit içinde sıra: önce öncelik, sonra FIFO. `0`: eski tek
+  havuz. Alanı bilmeyen eski hub en fazla `STUDIO_CONCURRENCY` iş gönderir.
 - **Düzgün kapanış (SIGINT/SIGTERM):** worker `worker.drain` gönderir (hub ona yeni iş vermez), çalışan
   işlerin sinyalini iptal eder ve her birini `job.release` ile geri verir (deneme hakkı yanmaz), gönderilmemiş
   sonuçlar için `STUDIO_SHUTDOWN_TIMEOUT_S` kadar bekler, sonra çıkar. İkinci sinyal hemen çıkar.

@@ -206,6 +206,12 @@ uygulayamaz. Mesajlar, RPC'ler ve alarm Hub içinde sıraya alınır (D1 çağr�
   İsteğe bağlı `priority` (-100..100, varsayılan 0) ve `maxAttempts` (1..10, varsayılan 3).
 - **Dağıtım:** yalnızca worker'ın `hello`'da bildirdiği türler (`capabilities`) ve `concurrency` kadar iş gönderilir.
   Worker'ın yapamadığı türler kuyrukta bekler (presence'taki `queueLength` bunu gösterir).
+- **Hızlı şerit:** worker `hello.lightConcurrency` bildirirse (Mac worker'da varsayılan 2) türler iki şeride
+  ayrılır (contract `JOB_TYPE_LANES`): ağır (`content.generate`, `image.generate`, `brand.analyze`) en fazla
+  `concurrency` yuva alır; hafif (`content.check`, `media.analyze`, senkronlar, `schedule.publish`,
+  `chat.turn` …) `concurrency + lightConcurrency` içindeki her boş yuvayı alabilir. Böylece bir üretim
+  dalgası kontrolleri, yayını ve sohbeti bekletmez. Şerit içinde sıra yine öncelik ↓, sonra FIFO. Alanı
+  bildirmeyen worker (eski sürüm, tuval çalıştırıcısı) eskisi gibi tek havuz kullanır.
 - **Ack ve kiralama:** dağıtılan iş 20 sn içinde `job.ack` ile onaylanmalıdır; onaylanmazsa deneme sayılmadan kuyruğa döner.
   Onaydan sonra `job.progress` ve `job.heartbeat` kiralamayı 60 sn uzatır. Kiralama dolunca DO alarmı işi kuyruğa
   geri koyar; `attempts >= maxAttempts` ise iş açık bir hata ile `failed` olur. Süreler `src/hub/config.ts`.

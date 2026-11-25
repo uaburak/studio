@@ -664,6 +664,7 @@ describe("the worker reports its tools", () => {
         token: "t",
         workerId: "mac-tools",
         concurrency: 1,
+        lightConcurrency: 0,
         heartbeatIntervalMs: 15_000,
         shutdownTimeoutMs: 1000,
         stateDir: path.join(home, "worker"),

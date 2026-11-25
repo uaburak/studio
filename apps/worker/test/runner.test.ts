@@ -12,6 +12,7 @@ import path from "node:path";
 import type { Job, JobResultMessage, WorkerToHubMessage } from "@studio/contract";
 import { DemoEchoPayload } from "@studio/contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { WorkerConfig } from "../src/config.ts";
 import { demoEcho } from "../src/jobs/demo-echo.ts";
 import { silentLogger } from "../src/log.ts";
@@ -42,7 +43,12 @@ const job = (
 });
 
 function setup(
-  opts: { registry?: JobRegistry; concurrency?: number; heartbeatIntervalMs?: number } = {},
+  opts: {
+    registry?: JobRegistry;
+    concurrency?: number;
+    lightConcurrency?: number;
+    heartbeatIntervalMs?: number;
+  } = {},
 ) {
   const sent: WorkerToHubMessage[] = [];
   let connected = true;
@@ -52,6 +58,7 @@ function setup(
     registry: opts.registry ?? new JobRegistry().register("demo.echo", demoEcho),
     outbox,
     concurrency: opts.concurrency ?? 1,
+    ...(opts.lightConcurrency !== undefined ? { lightConcurrency: opts.lightConcurrency } : {}),
     heartbeatIntervalMs: opts.heartbeatIntervalMs ?? 0,
     resendAfterMs: 1000,
     send: (m) => {
@@ -83,6 +90,18 @@ function waitingRegistry(onStart?: () => void) {
         }),
     }),
   );
+}
+
+/** A heavy (`brand.analyze`) and a light (`demo.echo`) type that run until cancelled. */
+function laneRegistry() {
+  const handler = defineHandler({
+    payload: z.object({}).loose(),
+    run: (_payload, ctx) =>
+      new Promise<Record<string, unknown>>((_resolve, reject) => {
+        ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason));
+      }),
+  });
+  return new JobRegistry().register("demo.echo", handler).register("brand.analyze", handler);
 }
 
 afterEach(() => vi.useRealTimers());
@@ -250,6 +269,58 @@ describe("JobRunner", () => {
     runner.handle({ type: "job.cancel", jobId: "a" });
   });
 
+  it("announces its light slots in hello", () => {
+    expect(setup({ concurrency: 3, lightConcurrency: 2 }).runner.helloFields()).toEqual({
+      concurrency: 3,
+      lightConcurrency: 2,
+      activeJobIds: [],
+    });
+    // 0: no lanes, the field is left out (one shared pool, as older workers).
+    expect(setup({ concurrency: 3, lightConcurrency: 0 }).runner.helloFields()).toEqual({
+      concurrency: 3,
+      activeJobIds: [],
+    });
+  });
+
+  it("runs light jobs while every heavy slot is busy, never a heavy job in a light slot", async () => {
+    const { sent, runner } = setup({
+      registry: laneRegistry(),
+      concurrency: 3,
+      lightConcurrency: 2,
+    });
+    const dispatch = (id: string, type: Job["type"]) =>
+      runner.handle({ type: "job.dispatch", job: job({}, id, type), attempt: 1 });
+    for (const id of ["h1", "h2", "h3", "h4"]) dispatch(id, "brand.analyze");
+    for (const id of ["l1", "l2", "l3"]) dispatch(id, "demo.echo");
+    expect(runner.activeJobIds).toEqual(["h1", "h2", "h3", "l1", "l2"]);
+    expect(sent.filter((m) => m.type === "job.release")).toEqual([
+      { type: "job.release", jobId: "h4", attempt: 1, reason: "busy" },
+      { type: "job.release", jobId: "l3", attempt: 1, reason: "busy" },
+    ]);
+    // A light job finishing frees a light slot only: a heavy job still does not fit.
+    runner.handle({ type: "job.cancel", jobId: "l1" });
+    await vi.waitFor(() => expect(runner.activeJobIds).not.toContain("l1"));
+    dispatch("h5", "brand.analyze");
+    expect(sent.at(-1)).toEqual({ type: "job.release", jobId: "h5", attempt: 1, reason: "busy" });
+    dispatch("l4", "demo.echo");
+    expect(runner.activeJobIds).toContain("l4");
+    await runner.shutdown(100);
+  });
+
+  it("lets light jobs use an idle heavy slot", async () => {
+    const { sent, runner } = setup({
+      registry: laneRegistry(),
+      concurrency: 1,
+      lightConcurrency: 1,
+    });
+    runner.handle({ type: "job.dispatch", job: job({}, "l1"), attempt: 1 });
+    runner.handle({ type: "job.dispatch", job: job({}, "l2"), attempt: 1 });
+    runner.handle({ type: "job.dispatch", job: job({}, "h1", "brand.analyze"), attempt: 1 });
+    expect(runner.activeJobIds).toEqual(["l1", "l2"]);
+    expect(sent.at(-1)).toEqual({ type: "job.release", jobId: "h1", attempt: 1, reason: "busy" });
+    await runner.shutdown(100);
+  });
+
   it("graceful shutdown drains, aborts and releases running jobs", async () => {
     const { sent, runner, outbox } = setup({ registry: waitingRegistry(), concurrency: 2 });
     runner.handle({ type: "job.dispatch", job: job({ text: "a" }, "a"), attempt: 1 });
@@ -309,6 +380,7 @@ describe("resend after reconnect", () => {
     token: "t",
     workerId: "mac-test",
     concurrency: 1,
+    lightConcurrency: 0,
     heartbeatIntervalMs: 0,
     shutdownTimeoutMs: 1000,
     stateDir: "/nonexistent",
@@ -358,6 +430,33 @@ describe("resend after reconnect", () => {
     });
     second?.simulateMessage({ type: "job.result.ack", jobId: "job_1" });
     await vi.waitFor(() => expect(worker.runner.helloFields().activeJobIds).toEqual([]));
+    worker.stop();
+  });
+
+  it("advertises its lanes in hello and runs a light job while the heavy slot is busy", async () => {
+    const fake = fakeSocketFactory();
+    const worker = startWorker({
+      config: { ...config, concurrency: 1, lightConcurrency: 2 },
+      logger: silentLogger,
+      socketFactory: fake.factory,
+      registry: laneRegistry(),
+      outbox: new MemoryOutbox(),
+    });
+    const socket = fake.last();
+    socket?.simulateOpen();
+    expect(socket?.sent[0]).toMatchObject({ type: "hello", concurrency: 1, lightConcurrency: 2 });
+    socket?.simulateMessage({
+      type: "job.dispatch",
+      job: job({}, "heavy", "brand.analyze"),
+      attempt: 1,
+    });
+    socket?.simulateMessage({ type: "job.dispatch", job: job({}, "light"), attempt: 1 });
+    expect(worker.runner.activeJobIds).toEqual(["heavy", "light"]);
+    expect(socket?.sent.filter((m) => m.type === "job.ack")).toEqual([
+      { type: "job.ack", jobId: "heavy", attempt: 1 },
+      { type: "job.ack", jobId: "light", attempt: 1 },
+    ]);
+    await worker.runner.shutdown(100);
     worker.stop();
   });
 
@@ -460,6 +559,7 @@ describe("resend after reconnect", () => {
           token: "t",
           workerId: "mac-test",
           concurrency: 1,
+          lightConcurrency: 0,
           heartbeatIntervalMs: 0,
           shutdownTimeoutMs: 1000,
           stateDir,

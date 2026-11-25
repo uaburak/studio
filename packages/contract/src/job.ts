@@ -118,6 +118,84 @@ export const JOB_TYPE_REQUIREMENTS = {
   "tool.uninstall": { brand: false, content: false },
 } as const satisfies Record<JobType, { brand: boolean; content: boolean }>;
 
+/**
+ * Dispatch lanes (the "fast lane"). A worker that announces `lightConcurrency` in `hello` gets
+ * `concurrency` slots for heavy jobs plus `lightConcurrency` slots reserved for light ones; the
+ * hub dispatches light jobs even while every heavy slot is taken, and never lets a heavy job take
+ * a reserved light slot (light jobs may use an idle heavy slot). Within a lane the order stays
+ * priority desc, then FIFO. A worker without `lightConcurrency` (older workers, the Mac app's
+ * canvas runner) keeps one shared pool of `concurrency` slots: lanes do not apply to it.
+ *
+ * Why (2026-11-25): a batch of ~15 `content.generate` jobs (Wecra design loops, 3–10 minutes
+ * each) held all three slots for hours while 31 `content.check`, `media.analyze`, sync jobs and
+ * chat turns sat queued.
+ *
+ * - heavy: paid and / or long work a batch can queue many of — `content.generate` (design loops),
+ *   `image.generate` (paid image model; a generation batch queues one per AI slot),
+ *   `brand.analyze` (long multi-call analysis), and the canvas runner's long `canvas.session` /
+ *   `canvas.import` (the runner itself has no lanes today).
+ * - light: what the owner waits for, or must never wait behind a generation batch — `chat.turn`
+ *   (the owner talks to the chat while posts generate), `schedule.publish` (a due post must go
+ *   out on time), `content.check` (no model pass, seconds), `media.analyze` (Vision, seconds),
+ *   `insights.sync` / `comments.sync` (network reads), `comments.suggest`, `content.details` and
+ *   `brand.skill_draft` (one model pass the owner is waiting for), `content.render` (no model;
+ *   triggered by editor saves, slot fills and approvals — seconds for images, a reel re-render can
+ *   take a few minutes but is a single owner action), `tool.install` / `tool.uninstall` (Settings
+ *   waits for them), `demo.echo`, and the canvas runner's quick `canvas.read` / `canvas.apply` /
+ *   `canvas.create`.
+ * Unknown types count as heavy, so they can never take a reserved light slot.
+ */
+export const JOB_LANES = ["heavy", "light"] as const;
+export type JobLane = (typeof JOB_LANES)[number];
+
+export const JOB_TYPE_LANES = {
+  "demo.echo": "light",
+  "content.generate": "heavy",
+  "content.render": "light",
+  "brand.analyze": "heavy",
+  "image.generate": "heavy",
+  "schedule.publish": "light",
+  "chat.turn": "light",
+  "brand.skill_draft": "light",
+  "content.check": "light",
+  "canvas.read": "light",
+  "canvas.apply": "light",
+  "canvas.create": "light",
+  "canvas.session": "heavy",
+  "canvas.import": "heavy",
+  "media.analyze": "light",
+  "insights.sync": "light",
+  "comments.sync": "light",
+  "comments.suggest": "light",
+  "content.details": "light",
+  "tool.install": "light",
+  "tool.uninstall": "light",
+} as const satisfies Record<JobType, JobLane>;
+
+/** The lane of a job type; unknown types are heavy. */
+export function jobLane(type: string): JobLane {
+  return (JOB_TYPE_LANES as Record<string, JobLane>)[type] ?? "heavy";
+}
+
+/** Light slots the Mac worker reserves next to its heavy `concurrency` by default. */
+export const DEFAULT_LIGHT_CONCURRENCY = 2;
+
+/**
+ * Whether a worker with these slots may start one more job of `lane`, given the heavy and total
+ * jobs it already runs. `light === undefined` (or 0): one shared pool of `concurrency` slots.
+ * Shared by the hub (dispatch) and the worker (accepting a dispatch) so both count the same way.
+ */
+export function laneHasRoom(
+  slots: { concurrency: number; light?: number | undefined },
+  running: { heavy: number; total: number },
+  lane: JobLane,
+): boolean {
+  const light = slots.light ?? 0;
+  if (light <= 0) return running.total < slots.concurrency;
+  if (running.total >= slots.concurrency + light) return false;
+  return lane === "light" || running.heavy < slots.concurrency;
+}
+
 export const MAX_JOB_PAYLOAD_BYTES = 100_000;
 export const JOB_PRIORITY_MIN = -100;
 export const JOB_PRIORITY_MAX = 100;
