@@ -1097,6 +1097,7 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
           const updated: ContentVersion = {
             ...cur,
             ...(input.note !== undefined ? { note: input.note } : {}),
+            ...(input.design !== undefined ? { design: input.design } : {}),
             slides: cur.slides.map((s, i) => ({
               ...s,
               renderedAssetId:
