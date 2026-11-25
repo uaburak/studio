@@ -60,6 +60,9 @@ export type JobId = z.infer<typeof JobId>;
  *   while the worker is connected; `comments.suggest` drafts a reply with AI (never sent).
  * - `tool.install` / `tool.uninstall` install or remove one of the tools Studio uses (ffmpeg,
  *   Claude Code, Python …) on the Mac from its official source (tools.ts, `ToolInstallPayload`).
+ * - `brand.series_profile` recomputes the brand's series profile (series-profile.ts: features,
+ *   families, rhythm) from its approved / scheduled / published posts. The API queues it (one
+ *   waiting job per brand) after approvals, schedules and imports; "Yeniden hesapla" too.
  */
 export const JobType = z
   .enum([
@@ -84,6 +87,7 @@ export const JobType = z
     "content.details",
     "tool.install",
     "tool.uninstall",
+    "brand.series_profile",
   ])
   .meta({ id: "JobType" });
 export type JobType = z.infer<typeof JobType>;
@@ -116,6 +120,7 @@ export const JOB_TYPE_REQUIREMENTS = {
   "content.details": { brand: true, content: true },
   "tool.install": { brand: false, content: false },
   "tool.uninstall": { brand: false, content: false },
+  "brand.series_profile": { brand: true, content: false },
 } as const satisfies Record<JobType, { brand: boolean; content: boolean }>;
 
 /**
@@ -142,7 +147,9 @@ export const JOB_TYPE_REQUIREMENTS = {
  *   triggered by editor saves, slot fills and approvals — seconds for images, a reel re-render can
  *   take a few minutes but is a single owner action), `tool.install` / `tool.uninstall` (Settings
  *   waits for them), `demo.echo`, and the canvas runner's quick `canvas.read` / `canvas.apply` /
- *   `canvas.create`.
+ *   `canvas.create`; `brand.series_profile` (no design loop: it measures stored posts, with a
+ *   vision call only for image-only posts not read before; one waiting job per brand, and the
+ *   next generation reads its result, so it must not wait behind a generation batch).
  * Unknown types count as heavy, so they can never take a reserved light slot.
  */
 export const JOB_LANES = ["heavy", "light"] as const;
@@ -170,6 +177,7 @@ export const JOB_TYPE_LANES = {
   "content.details": "light",
   "tool.install": "light",
   "tool.uninstall": "light",
+  "brand.series_profile": "light",
 } as const satisfies Record<JobType, JobLane>;
 
 /** The lane of a job type; unknown types are heavy. */

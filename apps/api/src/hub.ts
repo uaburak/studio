@@ -49,6 +49,7 @@ import { JobStore } from "./hub/store.ts";
 import { toProblem } from "./lib/errors.ts";
 import { dueEngagementJobs, insertQueuedJob } from "./lib/insights.ts";
 import { purgeTrash } from "./lib/purge.ts";
+import { insertSeriesProfileJob, SERIES_TRIGGER_JOB_TYPES } from "./lib/series-profile.ts";
 
 /** Per-socket state; survives hibernation (serializeAttachment, max 2 KB). */
 type WorkerAttachment = {
@@ -722,6 +723,7 @@ export class Hub extends DurableObject<Env> {
       if (next) {
         await this.publish(next);
         await this.broadcastPresence();
+        await this.queueSeriesAfter(next);
       }
     }
     // Always acknowledge, also duplicates and unknown jobs, so the worker can
@@ -850,6 +852,21 @@ export class Hub extends DurableObject<Env> {
       }
     } catch (error) {
       console.warn("hub: engagement sync check failed", error);
+    }
+  }
+
+  /**
+   * An import that succeeded brought posts into the brand's series: recompute its profile
+   * (Faz S; one waiting job per brand). Never fails the result.
+   */
+  private async queueSeriesAfter(job: JobRow): Promise<void> {
+    if (job.status !== "succeeded" || !job.brandId) return;
+    if (!SERIES_TRIGGER_JOB_TYPES.includes(job.type)) return;
+    try {
+      const id = await insertSeriesProfileJob(this.db, job.brandId, "import", new Date());
+      if (id) await this.onJobCreated(id);
+    } catch (error) {
+      console.warn("hub: could not queue brand.series_profile", error);
     }
   }
 

@@ -268,6 +268,11 @@ import {
   type WorkerStaleSchedulesQuery,
 } from "./schedule.ts";
 import {
+  BrandSeriesProfile,
+  type SeriesProfilePut,
+  type SeriesSettingsPut,
+} from "./series-profile.ts";
+import {
   type LinkedInConnectInput,
   type LinkedInOAuthInput,
   type MetaDiscoverInput,
@@ -693,6 +698,29 @@ export function createApiClient(options: ApiClientOptions = {}) {
           json: input,
           init,
         }),
+    },
+
+    /** The brand's series profile (Faz S): families, rhythm, the next post's place. */
+    brandSeries: {
+      get: (brandId: string, init?: RequestInit) =>
+        call(BrandSeriesProfile, `/api/brands/${enc(brandId)}/series-profile`, { init }),
+      /** The worker's `brand.series_profile` job stores what it computed. */
+      put: (brandId: string, input: SeriesProfilePut, init?: RequestInit) =>
+        call(BrandSeriesProfile, `/api/brands/${enc(brandId)}/series-profile`, {
+          method: "PUT",
+          json: input,
+          init,
+        }),
+      /** The owner's corrections (families switched off, rhythm off / custom). */
+      putSettings: (brandId: string, input: SeriesSettingsPut, init?: RequestInit) =>
+        call(BrandSeriesProfile, `/api/brands/${enc(brandId)}/series-settings`, {
+          method: "PUT",
+          json: input,
+          init,
+        }),
+      /** Queue a recompute ("Yeniden hesapla"). */
+      refresh: (brandId: string, init?: RequestInit) =>
+        call(Job, `/api/brands/${enc(brandId)}/series-profile/refresh`, { method: "POST", init }),
     },
 
     /** Special days and planning context (N5, N6). */

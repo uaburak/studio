@@ -36,6 +36,7 @@ import { preflightTargets } from "../lib/preflight.ts";
 import { readPublishDetails } from "../lib/publish-details.ts";
 import { loadPublishingSettings, publishingMode, requestSyncStatement } from "../lib/publishing.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
+import { queueSeriesProfile } from "../lib/series-profile.ts";
 import {
   approvalMatchesCurrent,
   assertNotTrashed,
@@ -342,6 +343,8 @@ export const scheduleRoutes = createRouter()
         { ...input, scheduledAt: new Date(input.scheduledAt) },
         { immediate: false },
       );
+      // The post's place in the feed is known now (Faz S).
+      await queueSeriesProfile(c.env, row.brandId, "schedule");
       return c.json(toSchedule(row), 201);
     },
   )

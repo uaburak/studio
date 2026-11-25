@@ -1070,6 +1070,21 @@ export const brandPlanningSettings = sqliteTable("brand_planning_settings", {
   updatedAt: updatedAt(),
 });
 
+/**
+ * Per-brand series profile (0029, Faz S): what the worker's `brand.series_profile` job learned
+ * from the brand's posts (`SeriesProfileData`: features, families, rhythm) and the owner's
+ * corrections (`SeriesSettings`), kept apart so a recompute never undoes them.
+ */
+export const brandSeriesProfiles = sqliteTable("brand_series_profiles", {
+  brandId: text("brand_id")
+    .primaryKey()
+    .references(() => brands.id),
+  profile: text("profile", { mode: "json" }).$type<Record<string, unknown>>(),
+  settings: text("settings", { mode: "json" }).$type<Record<string, unknown>>(),
+  computedAt: integer("computed_at", { mode: "timestamp_ms" }),
+  updatedAt: updatedAt(),
+});
+
 export const contentPlans = sqliteTable(
   "content_plans",
   {
