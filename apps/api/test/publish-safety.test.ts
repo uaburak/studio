@@ -24,7 +24,7 @@ import { FakeGraph } from "@studio/publishers/testing";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDb } from "../src/db/client.ts";
-import { publishingSettings, schedules } from "../src/db/schema.ts";
+import { publishingSettings, schedules, socialAccounts } from "../src/db/schema.ts";
 import {
   addVersion,
   api,
@@ -173,6 +173,22 @@ describe("claims and outcomes (Y4)", () => {
     );
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe("invalid_transition");
+  });
+
+  it("hands out no token for a disabled account (G-09)", async () => {
+    const { s, account } = await scheduled();
+    // Only a race can leave a pending schedule on a disabled account (disconnect refuses).
+    await createDb(env.DB)
+      .update(socialAccounts)
+      .set({ status: "disabled" })
+      .where(eq(socialAccounts.id, account.id));
+    const res = await worker<{ error: { code: string; message: string }; accessToken?: unknown }>(
+      "GET",
+      `/api/worker/schedules/${s.id}/credentials`,
+    );
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("conflict");
+    expect(res.body.accessToken).toBeUndefined();
   });
 
   it("claims once, saves the publisher state and lets a stale claim resume it", async () => {

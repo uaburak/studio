@@ -340,7 +340,8 @@ workerScheduleRoutes
       description:
         "Only for a `pending` or `publishing` schedule (409 `invalid_transition` otherwise: a " +
         "cancelled, published or failed schedule is never published) whose content approval " +
-        "still matches its frozen version (409 `hash_mismatch`).",
+        "still matches its frozen version (409 `hash_mismatch`), on an account that is not " +
+        "`disabled` (409 `conflict`: no token for a disconnected account).",
       request: { params: IdParams },
       responses: {
         200: json(WorkerScheduleCredentials, "Full publishing bundle with decrypted access token."),
@@ -357,6 +358,12 @@ workerScheduleRoutes
         throw invalidTransition(`schedule is ${schedule.status}; it is not published`);
       }
       const { account, token } = await loadSocialAccountWithToken(db, schedule.socialAccountId);
+      if (account.status === "disabled") {
+        // A disconnected account is never published to, and its token is never handed out.
+        throw conflict(
+          `${account.handle}: hesabın bağlantısı kesilmiş; bu hesapta yayın yapılmaz.`,
+        );
+      }
       const loadedContent = await loadContent(db, schedule.contentId);
 
       if (!approvalCovers(loadedContent, schedule)) {
