@@ -246,6 +246,9 @@ export class SchedulePoller {
         if (synced.synced > 0 || synced.latestUpdatedAt !== this.updatedSince) {
           this.updatedSince = synced.latestUpdatedAt;
         }
+        if (synced.failedWrites > 0) {
+          syncError = `${synced.failedWrites} bulut yayın sonucu Studio'ya yazılamadı; bir sonraki turda yeniden denenecek.`;
+        }
       } catch (err) {
         syncError = (err as Error).message;
       }

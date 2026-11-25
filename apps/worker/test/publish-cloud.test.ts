@@ -5,13 +5,14 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type {
-  Content,
-  ContentVersion,
-  Job,
-  Schedule,
-  SocialAccount,
-  WorkerScheduleDelivery,
+import {
+  ApiError,
+  type Content,
+  type ContentVersion,
+  type Job,
+  type Schedule,
+  type SocialAccount,
+  type WorkerScheduleDelivery,
 } from "@studio/contract";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
@@ -467,8 +468,67 @@ describe("retrying a failed schedule (same id, same cloud order)", () => {
         target = { status: "failed", attempts };
         bump();
       },
+      publish() {
+        target = { status: "published", attempts: 1 };
+        bump();
+      },
     };
   }
+
+  it("writes a published outcome the API missed once on the next round (Y-01)", async () => {
+    const cloud = statefulCloud({ replacesFailed: true });
+    const { api, state, extras } = fakeApiWithPublishing({
+      url: "https://pub.test",
+      token: "cloud-token-xyz",
+    });
+    const s = seed(state, {
+      bytes: await image("jpeg"),
+      mime: "image/jpeg",
+      scheduledAt: "2026-11-21T12:00:00.000Z",
+    });
+    const ws = (api.client as unknown as Record<string, Record<string, unknown>>)
+      .workerSchedules as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const realOutcome = ws.outcome as (...args: unknown[]) => Promise<unknown>;
+    let failNext = 0;
+    ws.outcome = async (...args: unknown[]) => {
+      if (failNext > 0) {
+        failNext--;
+        throw new Error("fetch failed");
+      }
+      return realOutcome(...args);
+    };
+    const poller = new SchedulePoller(deps(api, {}, cloud.fetchImpl));
+    await poller.tick();
+
+    // Published at the cloud while the API could not take the write.
+    cloud.publish();
+    failNext = 1;
+    await poller.tick();
+    expect(state.schedules[0]?.status).toBe("pending");
+    expect(extras.reports.at(-1)?.ok).toBe(false);
+
+    // Next round: read again and written.
+    await poller.tick();
+    expect(state.schedules[0]?.status).toBe("published");
+    expect(state.scheduleOutcomes.filter((o) => o.id === s.id).map((o) => o.outcome.status)).toEqual(
+      ["published"],
+    );
+    expect(extras.reports.at(-1)).toEqual({ ok: true, error: null });
+
+    // A settled write (409 invalid_transition) is not retried forever.
+    cloud.fail(1);
+    ws.outcome = async () => {
+      throw new ApiError("schedule is published", 409, "invalid_transition");
+    };
+    await poller.tick();
+    let calls = 0;
+    ws.outcome = async (...args: unknown[]) => {
+      calls++;
+      return realOutcome(...args);
+    };
+    await poller.tick();
+    expect(calls).toBe(0);
+  });
 
   it("re-pushes the retried schedule and writes its next failure back even with the same state", async () => {
     const cloud = statefulCloud({ replacesFailed: true });

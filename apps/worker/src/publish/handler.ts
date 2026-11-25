@@ -33,6 +33,7 @@ import {
   type WorkerScheduleClaimRefusal,
   type WorkerScheduleCredentials,
   type WorkerScheduleDelivery,
+  type WorkerScheduleOutcome,
 } from "@studio/contract";
 import sharp from "sharp";
 import {
@@ -897,10 +898,12 @@ export async function syncCloudPublisherOutcomes(input: {
   updatedSince?: string | undefined;
   reportedStates?: Map<string, string>;
   signal: AbortSignal;
-}): Promise<{ synced: number; latestUpdatedAt: string | undefined }> {
+}): Promise<{ synced: number; latestUpdatedAt: string | undefined; failedWrites: number }> {
   const doFetch = input.deps.publisherFetch ?? globalThis.fetch.bind(globalThis);
   let cursor: string | undefined;
   let synced = 0;
+  let failedWrites = 0;
+  let holdAt: string | undefined;
   let latestUpdatedAt = input.updatedSince;
 
   do {
@@ -930,54 +933,60 @@ export async function syncCloudPublisherOutcomes(input: {
         const stateKey = `${target.status}:${target.attempts}:${target.permalink ?? ""}`;
         if (input.reportedStates?.get(target.id) === stateKey) continue;
 
-        if (target.status === "publishing") {
-          await input.deps.api.client.workerSchedules
-            .outcome(
-              target.id,
-              { status: "publishing", attempt: Math.max(1, target.attempts) },
-              { signal: input.signal },
-            )
-            .catch(() => undefined);
-          input.reportedStates?.set(target.id, stateKey);
-          synced++;
-        } else if (target.status === "published") {
-          await input.deps.api.client.workerSchedules
-            .outcome(
-              target.id,
-              {
-                status: "published",
-                attempt: Math.max(1, target.attempts),
-                externalPostId: target.postId ?? target.externalId,
-                permalink: target.permalink,
-                ...(target.warnings?.length ? { warnings: target.warnings.slice(0, 20) } : {}),
-              },
-              { signal: input.signal },
-            )
-            .catch(() => undefined);
-          input.reportedStates?.set(target.id, stateKey);
-          synced++;
-        } else if (target.status === "failed") {
-          await input.deps.api.client.workerSchedules
-            .outcome(
-              target.id,
-              {
-                status: "failed",
-                attempt: Math.max(1, target.attempts),
-                error: target.error?.message ?? "Bulut yayıncı hatası.",
-                accountNeedsReauth: target.error?.action === "reauth",
-              },
-              { signal: input.signal },
-            )
-            .catch(() => undefined);
-          input.reportedStates?.set(target.id, stateKey);
-          synced++;
+        const attempt = Math.max(1, target.attempts);
+        const outcome: WorkerScheduleOutcome | null =
+          target.status === "publishing"
+            ? { status: "publishing", attempt }
+            : target.status === "published"
+              ? {
+                  status: "published",
+                  attempt,
+                  externalPostId: target.postId ?? target.externalId,
+                  permalink: target.permalink,
+                  ...(target.warnings?.length ? { warnings: target.warnings.slice(0, 20) } : {}),
+                }
+              : target.status === "failed"
+                ? {
+                    status: "failed",
+                    attempt,
+                    error: target.error?.message ?? "Bulut yayıncı hatası.",
+                    accountNeedsReauth: target.error?.action === "reauth",
+                  }
+                : null;
+        if (!outcome) continue;
+        try {
+          await input.deps.api.client.workerSchedules.outcome(target.id, outcome, {
+            signal: input.signal,
+          });
+        } catch (error) {
+          if (!outcomeSettled(error)) {
+            // Not written (the API is restarting, the app is closing …): do not mark it as
+            // reported, and do not move the sync cursor past this order, so it is read again.
+            failedWrites++;
+            if (!holdAt || order.updatedAt < holdAt) holdAt = order.updatedAt;
+            continue;
+          }
         }
+        input.reportedStates?.set(target.id, stateKey);
+        synced++;
       }
     }
     cursor = page.nextCursor ?? undefined;
   } while (cursor);
 
-  return { synced, latestUpdatedAt };
+  // `updatedSince` is inclusive: the earliest order not written back is listed again next time.
+  return { synced, latestUpdatedAt: holdAt ?? latestUpdatedAt, failedWrites };
+}
+
+/**
+ * True when an outcome write failed for good, so trying again cannot change anything: the
+ * schedule is gone (404) or the API refuses the transition (409 `invalid_transition`: already
+ * recorded, published, or cancelled here). Anything else (network, 5xx, the compare-and-set
+ * race `conflict`) is worth another try.
+ */
+function outcomeSettled(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return error.status === 404 || (error.status === 409 && error.code === "invalid_transition");
 }
 
 /** Kind, account and texts of a request: what a resumed state must still match. */
