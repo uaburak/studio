@@ -1,0 +1,249 @@
+import {
+  AUTH_INVITE_TTL_MS,
+  AUTH_SESSION_SLIDE_MS,
+  AUTH_SESSION_TTL_MS,
+  type AuthSession,
+  INVITE_TOKEN_PREFIX,
+  SESSION_TOKEN_PREFIX,
+  SESSION_TOKEN_RE,
+  type SessionPlatform,
+  type User,
+  type UserRole,
+} from "@studio/contract";
+import { and, eq, gt, inArray, isNull, lt, ne, or } from "drizzle-orm";
+import type { Db } from "../db/client.ts";
+import { userBrands, userInvites, userSessions, users } from "../db/schema.ts";
+import { randomToken, sha256Hex } from "./crypto.ts";
+import { newId } from "./ids.ts";
+
+/*
+ * Accounts, sessions and invites (paket 1.1). Carried over from the customer panel branch
+ * (`musteri-paneli`: portal/users.ts, portal/session.ts) onto drizzle and this API's tables,
+ * with bearer tokens instead of cookies. Only SHA-256 hashes of tokens are stored.
+ */
+
+export type UserRow = typeof users.$inferSelect;
+type SessionRow = typeof userSessions.$inferSelect;
+
+/** Revoked or expired sessions are deleted this long after they ended. */
+const SESSION_KEEP_MS = 30 * 24 * 3600_000;
+
+export function userStatus(row: UserRow): User["status"] {
+  if (row.disabledAt) return "disabled";
+  return row.passwordHash ? "active" : "invited";
+}
+
+export function toUser(row: UserRow, brandIds: string[]): User {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    email: row.email,
+    name: row.name,
+    role: row.role,
+    status: userStatus(row),
+    brandIds: row.role === "owner" ? [] : [...brandIds].sort(),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+export function toAuthSession(row: SessionRow, currentId: string | null): AuthSession {
+  return {
+    id: row.id,
+    deviceName: row.deviceName,
+    platform: row.platform,
+    createdAt: row.createdAt.toISOString(),
+    lastSeenAt: row.lastSeenAt.toISOString(),
+    expiresAt: row.expiresAt.toISOString(),
+    current: row.id === currentId,
+  };
+}
+
+export async function brandIdsOf(db: Db, userId: string): Promise<string[]> {
+  const rows = await db
+    .select({ brandId: userBrands.brandId })
+    .from(userBrands)
+    .where(eq(userBrands.userId, userId));
+  return rows.map((r) => r.brandId);
+}
+
+/** Users with their brand ids, in two queries. */
+export async function withBrands(db: Db, rows: UserRow[]): Promise<User[]> {
+  if (rows.length === 0) return [];
+  const links = await db
+    .select()
+    .from(userBrands)
+    .where(
+      inArray(
+        userBrands.userId,
+        rows.map((r) => r.id),
+      ),
+    );
+  const byUser = new Map<string, string[]>();
+  for (const link of links) {
+    const list = byUser.get(link.userId) ?? [];
+    list.push(link.brandId);
+    byUser.set(link.userId, list);
+  }
+  return rows.map((r) => toUser(r, byUser.get(r.id) ?? []));
+}
+
+// --- sessions -----------------------------------------------------------------------------------
+
+export interface ResolvedSession {
+  userId: string;
+  tenantId: string;
+  role: UserRole;
+  brandIds: "all" | string[];
+  sessionId: string;
+}
+
+/**
+ * The live session behind a `sus_` token: not revoked, not expired, its account enabled and with
+ * a password. Pushes the expiry forward at most once per AUTH_SESSION_SLIDE_MS.
+ */
+export async function resolveSession(
+  db: Db,
+  token: string,
+  now = Date.now(),
+): Promise<ResolvedSession | null> {
+  if (!SESSION_TOKEN_RE.test(token)) return null;
+  const rows = await db
+    .select({ session: userSessions, user: users })
+    .from(userSessions)
+    .innerJoin(users, eq(users.id, userSessions.userId))
+    .where(
+      and(
+        eq(userSessions.tokenHash, await sha256Hex(token)),
+        isNull(userSessions.revokedAt),
+        gt(userSessions.expiresAt, new Date(now)),
+        isNull(users.disabledAt),
+      ),
+    )
+    .limit(1);
+  const row = rows[0];
+  if (!row?.user.passwordHash) return null;
+  if (now - row.session.lastSeenAt.getTime() >= AUTH_SESSION_SLIDE_MS) {
+    await db
+      .update(userSessions)
+      .set({ lastSeenAt: new Date(now), expiresAt: new Date(now + AUTH_SESSION_TTL_MS) })
+      .where(and(eq(userSessions.id, row.session.id), isNull(userSessions.revokedAt)));
+  }
+  return {
+    userId: row.user.id,
+    tenantId: row.user.tenantId,
+    role: row.user.role,
+    brandIds: row.user.role === "owner" ? "all" : await brandIdsOf(db, row.user.id),
+    sessionId: row.session.id,
+  };
+}
+
+export interface IssuedSession {
+  token: string;
+  expiresAt: Date;
+  sessionId: string;
+}
+
+/** Statements that start a session (to run inside a batch with other writes). */
+export async function newSession(
+  db: Db,
+  userId: string,
+  meta: { deviceName: string; platform: SessionPlatform },
+  now = Date.now(),
+) {
+  const token = `${SESSION_TOKEN_PREFIX}${randomToken(32)}`;
+  const id = newId();
+  const expiresAt = new Date(now + AUTH_SESSION_TTL_MS);
+  const insert = db.insert(userSessions).values({
+    id,
+    userId,
+    tokenHash: await sha256Hex(token),
+    deviceName: meta.deviceName,
+    platform: meta.platform,
+    createdAt: new Date(now),
+    lastSeenAt: new Date(now),
+    expiresAt,
+  });
+  // Housekeeping: this user's sessions that ended long ago.
+  const sweep = db
+    .delete(userSessions)
+    .where(
+      and(
+        eq(userSessions.userId, userId),
+        or(
+          lt(userSessions.expiresAt, new Date(now - SESSION_KEEP_MS)),
+          lt(userSessions.revokedAt, new Date(now - SESSION_KEEP_MS)),
+        ),
+      ),
+    );
+  return { issued: { token, expiresAt, sessionId: id } satisfies IssuedSession, insert, sweep };
+}
+
+/** Ends every live session of the user (optionally all but one). */
+export function revokeSessions(db: Db, userId: string, now: number, exceptSessionId?: string) {
+  return db
+    .update(userSessions)
+    .set({ revokedAt: new Date(now) })
+    .where(
+      and(
+        eq(userSessions.userId, userId),
+        isNull(userSessions.revokedAt),
+        exceptSessionId ? ne(userSessions.id, exceptSessionId) : undefined,
+      ),
+    );
+}
+
+// --- invites ------------------------------------------------------------------------------------
+
+/**
+ * A fresh invite: the user's earlier unused invites stop working. Returns the token (shown once)
+ * and the statements to run in one batch.
+ */
+export async function newInvite(
+  db: Db,
+  userId: string,
+  createdBy: string | null,
+  now = Date.now(),
+) {
+  const token = `${INVITE_TOKEN_PREFIX}${randomToken(32)}`;
+  const expiresAt = new Date(now + AUTH_INVITE_TTL_MS);
+  const retire = db
+    .update(userInvites)
+    .set({ usedAt: new Date(now) })
+    .where(and(eq(userInvites.userId, userId), isNull(userInvites.usedAt)));
+  const insert = db.insert(userInvites).values({
+    id: newId(),
+    userId,
+    codeHash: await sha256Hex(token),
+    createdBy,
+    createdAt: new Date(now),
+    expiresAt,
+  });
+  return { token, expiresAt, retire, insert };
+}
+
+/** Marks the user's unused invites used (disabling an account). */
+export function retireInvites(db: Db, userId: string, now: number) {
+  return db
+    .update(userInvites)
+    .set({ usedAt: new Date(now) })
+    .where(and(eq(userInvites.userId, userId), isNull(userInvites.usedAt)));
+}
+
+/** An unused, unexpired invite of an enabled account, with that account. */
+export async function findLiveInvite(db: Db, tokenHash: string, now = Date.now()) {
+  const rows = await db
+    .select({ invite: userInvites, user: users })
+    .from(userInvites)
+    .innerJoin(users, eq(users.id, userInvites.userId))
+    .where(
+      and(
+        eq(userInvites.codeHash, tokenHash),
+        isNull(userInvites.usedAt),
+        gt(userInvites.expiresAt, new Date(now)),
+        isNull(users.disabledAt),
+      ),
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}

@@ -1,0 +1,102 @@
+import {
+  AUTH_MAX_FAILURES_PER_CLIENT,
+  AUTH_MAX_FAILURES_PER_EMAIL,
+  AUTH_MAX_INVITE_FAILURES_PER_CLIENT,
+  AUTH_RATE_WINDOW_MS,
+} from "@studio/contract";
+import { sql } from "drizzle-orm";
+import type { Db } from "../db/client.ts";
+import { rateLimits } from "../db/schema.ts";
+import { sha256Hex } from "./crypto.ts";
+
+/*
+ * Failure counters for sign-in and invites (paket 1.1), fixed windows in D1 (`rate_limits`).
+ * Based on the customer panel branch's rate-limit.ts, with its flaw fixed: there every attempt
+ * counted, a successful sign-in included, so a busy office address (or someone typing the
+ * owner's e-mail) locked people out. Here only FAILURES count:
+ *
+ *   1. `reserve` counts the attempt BEFORE the password is checked (one atomic upsert per key),
+ *      so a burst of concurrent guesses cannot get past the limit;
+ *   2. over the limit the attempt is refused (429) without checking anything;
+ *   3. a success gives the attempt back (`release`: the e-mail's counter is cleared, the
+ *      address's goes down by one); a failure keeps it.
+ *
+ * The address and the e-mail have separate counters, so an attacker spraying many e-mails from
+ * one address and one guessing a single e-mail from many addresses are both stopped. Keys are
+ * `<rule>:<sha256(subject)>`: no raw e-mail or address is stored.
+ */
+
+export interface RateRule {
+  name: string;
+  limit: number;
+  windowMs: number;
+}
+
+export const RULES = {
+  loginEmail: {
+    name: "login:email",
+    limit: AUTH_MAX_FAILURES_PER_EMAIL,
+    windowMs: AUTH_RATE_WINDOW_MS,
+  },
+  loginClient: {
+    name: "login:client",
+    limit: AUTH_MAX_FAILURES_PER_CLIENT,
+    windowMs: AUTH_RATE_WINDOW_MS,
+  },
+  inviteClient: {
+    name: "invite:client",
+    limit: AUTH_MAX_INVITE_FAILURES_PER_CLIENT,
+    windowMs: AUTH_RATE_WINDOW_MS,
+  },
+} satisfies Record<string, RateRule>;
+
+/** Rows whose window ended this long ago are deleted now and then. */
+const STALE_MS = 24 * 3600_000;
+
+async function keyFor(rule: RateRule, subject: string): Promise<string> {
+  return `${rule.name}:${await sha256Hex(subject)}`;
+}
+
+export type Reservation = { ok: true } | { ok: false; retryAfterSeconds: number };
+
+/** Counts one attempt; refuses it when the subject already used up its window. */
+export async function reserve(
+  db: Db,
+  rule: RateRule,
+  subject: string,
+  now = Date.now(),
+): Promise<Reservation> {
+  const key = await keyFor(rule, subject);
+  const expired = now - rule.windowMs;
+  // SQLite evaluates every SET expression against the old row, so the window reset and the
+  // increment are one atomic statement.
+  const rows = await db.all<{ count: number; window_start: number }>(sql`
+    insert into ${rateLimits} (key, window_start, count) values (${key}, ${now}, 1)
+    on conflict (key) do update set
+      count = case when window_start <= ${expired} then 1 else count + 1 end,
+      window_start = case when window_start <= ${expired} then ${now} else window_start end
+    returning count, window_start`);
+  const row = rows[0];
+  if (!row || row.count <= rule.limit) return { ok: true };
+  return {
+    ok: false,
+    retryAfterSeconds: Math.max(1, Math.ceil((row.window_start + rule.windowMs - now) / 1000)),
+  };
+}
+
+/** Gives back one reserved attempt (it succeeded, or another counter refused it). */
+export async function release(db: Db, rule: RateRule, subject: string): Promise<void> {
+  const key = await keyFor(rule, subject);
+  await db.run(sql`update ${rateLimits} set count = max(count - 1, 0) where key = ${key}`);
+}
+
+/** Forgets the subject's counter (the e-mail's after a successful sign-in). */
+export async function clear(db: Db, rule: RateRule, subject: string): Promise<void> {
+  const key = await keyFor(rule, subject);
+  await db.run(sql`delete from ${rateLimits} where key = ${key}`);
+}
+
+/** Drops long-finished windows (called on failures, so the table stays small). */
+export async function sweep(db: Db, now = Date.now()): Promise<void> {
+  await db.run(sql`delete from ${rateLimits} where window_start < ${now - STALE_MS}`);
+}

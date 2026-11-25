@@ -4,7 +4,8 @@
 // 2. Dangerous operations need an explicit `confirm: true` argument: anything that deletes,
 //    disconnects or edits accounts, publishes (now or on a schedule) or replies publicly, changes
 //    what a post publishes with (publish details) or the publishing settings, changes the
-//    owner's devices / pairing / keys / secrets / sign-ins, spends money above the everyday level
+//    owner's devices / pairing / keys / secrets / sign-ins or accounts (creating, inviting,
+//    changing roles, brands or access, deleting), spends money above the everyday level
 //    (image generation, bulk generation, "go on with Gemini"), changes the AI budget, or installs /
 //    removes software on the Mac (the tool manager).
 // 3. Secrets in responses (tokens, keys, passwords …) are redacted before anything is returned.
@@ -100,6 +101,23 @@ export const DANGER_RULES: readonly DangerRule[] = [
     method: "POST",
     path: /^\/api\/(pairing\/codes|devices\/\{id\}\/revoke)$/,
     reason: "cihaz eşleştirmesini değiştirir (changes device pairing)",
+  },
+  {
+    method: "POST",
+    path: /^\/api\/users$/,
+    reason: "yeni hesap açar ve davet bağlantısı üretir (creates an account and an invite)",
+  },
+  {
+    method: "POST",
+    path: /^\/api\/users\/\{id\}\/invite$/,
+    reason:
+      "yeni davet üretir; kabul edilince hesabın parolası değişir (issues an invite = password reset)",
+  },
+  {
+    method: "PATCH",
+    path: /^\/api\/users\/\{id\}$/,
+    reason:
+      "hesabın rolünü, markalarını ya da durumunu değiştirir (changes an account's role, brands or access)",
   },
   {
     method: "POST",
@@ -282,6 +300,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{16,}/g,
   /\bAIza[0-9A-Za-z_-]{30,}/g,
   /\bEAA[A-Za-z0-9]{40,}/g,
+  // Studio's own bearer tokens: account sessions, invites and device tokens.
+  /\b(sus|sui|sdt)_[A-Za-z0-9_-]{16,}/g,
 ];
 
 /** Removes recognisable secrets from free text. */

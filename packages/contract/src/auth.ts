@@ -1,0 +1,223 @@
+import { z } from "zod";
+import { EntityId, Timestamp } from "./common.ts";
+
+/*
+ * Accounts (paket 1.1: kimlik temeli). Today Studio has one owner who works through the Mac
+ * itself (`local`) and paired phones (`device`). This adds people with accounts, so the same API
+ * can later run in the cloud and serve the Mac, the iPhone, the web and a separate customer app.
+ *
+ *   public:  POST /api/auth/login               {email, password, deviceName, platform}
+ *                                                -> { token, expiresAt, user }   (rate-limited)
+ *            POST /api/auth/invites/inspect     {token} -> { valid, name, email (masked) }
+ *            POST /api/auth/invites/accept      {token, password, deviceName, platform}
+ *                                                -> { token, expiresAt, user }   (rate-limited)
+ *   session: GET  /api/auth/me · POST /api/auth/logout · GET /api/auth/sessions ·
+ *            DELETE /api/auth/sessions/{id} · POST /api/auth/password
+ *   owner:   GET/POST /api/users · PATCH/DELETE /api/users/{id} · POST /api/users/{id}/invite
+ *            (the Mac or a paired phone; `owner` accounts only from the Mac itself)
+ *
+ * Sessions: `Authorization: Bearer sus_…` (an opaque 256-bit token; the server keeps only its
+ * SHA-256). 30 days, sliding. Invites (`sui_…`, also 256 bits) are single use, 72 hours, and are
+ * also how a password is reset. Until brand scoping arrives (paket 1.2) a session reaches ONLY
+ * /api/auth/* and /api/health; every other route answers 403 for it.
+ */
+
+/** The tenant every brand and account belongs to until there is more than one. */
+export const DEFAULT_TENANT_ID = "00000000-0000-7000-8000-000000000001";
+
+export const SESSION_TOKEN_PREFIX = "sus_";
+export const INVITE_TOKEN_PREFIX = "sui_";
+/** Session lifetime; pushed forward on use (at most once per AUTH_SESSION_SLIDE_MS). */
+export const AUTH_SESSION_TTL_MS = 30 * 24 * 3600_000;
+export const AUTH_SESSION_SLIDE_MS = 3600_000;
+export const AUTH_INVITE_TTL_MS = 72 * 3600_000;
+export const AUTH_PASSWORD_MIN = 10;
+export const AUTH_PASSWORD_MAX = 128;
+
+/** Fixed window of the failure counters below. */
+export const AUTH_RATE_WINDOW_MS = 15 * 60_000;
+/** Failed sign-ins (or password checks) allowed per e-mail address in a window. */
+export const AUTH_MAX_FAILURES_PER_EMAIL = 10;
+/** Failed sign-ins allowed per client address in a window (offices share one address). */
+export const AUTH_MAX_FAILURES_PER_CLIENT = 30;
+/** Unknown, used or expired invite tokens allowed per client address in a window. */
+export const AUTH_MAX_INVITE_FAILURES_PER_CLIENT = 20;
+
+const tokenRe = (prefix: string) => new RegExp(`^${prefix}[A-Za-z0-9_-]{43}$`);
+export const SESSION_TOKEN_RE = tokenRe(SESSION_TOKEN_PREFIX);
+export const INVITE_TOKEN_RE = tokenRe(INVITE_TOKEN_PREFIX);
+
+export const SessionToken = z
+  .string()
+  .regex(SESSION_TOKEN_RE, "session token is sus_ + 43 base64url characters")
+  .meta({ id: "SessionToken" });
+
+export const InviteToken = z
+  .string()
+  .regex(INVITE_TOKEN_RE, "invite token is sui_ + 43 base64url characters")
+  .meta({ id: "InviteToken" });
+
+/** owner sees every brand; member and client only the brands they are given. */
+export const UserRole = z.enum(["owner", "member", "client"]).meta({ id: "UserRole" });
+export type UserRole = z.infer<typeof UserRole>;
+
+/** invited: no password yet (the invite was not accepted); disabled: cannot sign in. */
+export const UserStatus = z.enum(["invited", "active", "disabled"]).meta({ id: "UserStatus" });
+export type UserStatus = z.infer<typeof UserStatus>;
+
+export const SessionPlatform = z
+  .enum(["ios", "ipados", "macos", "web", "android", "other"])
+  .meta({ id: "SessionPlatform" });
+export type SessionPlatform = z.infer<typeof SessionPlatform>;
+
+export const Email = z.string().trim().toLowerCase().max(254).pipe(z.email()).meta({ id: "Email" });
+
+export const Password = z
+  .string()
+  .min(AUTH_PASSWORD_MIN, `parola en az ${AUTH_PASSWORD_MIN} karakter olmalı`)
+  .max(AUTH_PASSWORD_MAX, `parola en çok ${AUTH_PASSWORD_MAX} karakter olabilir`)
+  .meta({ id: "Password" });
+
+const DeviceName = z.string().trim().min(1).max(80);
+
+export const User = z
+  .object({
+    id: EntityId,
+    tenantId: EntityId,
+    email: z.string(),
+    name: z.string(),
+    role: UserRole,
+    status: UserStatus,
+    /** Brands a member or client may see. Always empty for `owner` (who sees every brand). */
+    brandIds: z.array(EntityId),
+    createdAt: Timestamp,
+    updatedAt: Timestamp,
+  })
+  .meta({ id: "User", description: "An account (never its password)." });
+export type User = z.infer<typeof User>;
+
+export const UserList = z.object({ items: z.array(User) }).meta({ id: "UserList" });
+export type UserList = z.infer<typeof UserList>;
+
+export const UserCreate = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    email: Email,
+    /** `owner` only from the Mac itself. */
+    role: UserRole,
+    /** Ignored for `owner`. */
+    brandIds: z.array(EntityId).max(500).default([]),
+  })
+  .meta({ id: "UserCreate" });
+export type UserCreate = z.input<typeof UserCreate>;
+
+export const UserUpdate = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    /** Changing to or from `owner` only from the Mac itself. */
+    role: UserRole.optional(),
+    /** Replaces the whole set. */
+    brandIds: z.array(EntityId).max(500).optional(),
+    /** true: cannot sign in, every session ends, open invites stop working. */
+    disabled: z.boolean().optional(),
+  })
+  .meta({ id: "UserUpdate" });
+export type UserUpdate = z.input<typeof UserUpdate>;
+
+export const InviteIssued = z
+  .object({
+    /** For the app link. Shown only in this response; the server keeps its hash. */
+    token: InviteToken,
+    expiresAt: Timestamp,
+  })
+  .meta({ id: "InviteIssued" });
+export type InviteIssued = z.infer<typeof InviteIssued>;
+
+export const UserWithInvite = z
+  .object({ user: User, invite: InviteIssued })
+  .meta({ id: "UserWithInvite" });
+export type UserWithInvite = z.infer<typeof UserWithInvite>;
+
+export const LoginRequest = z
+  .object({
+    email: Email,
+    password: z.string().min(1).max(AUTH_PASSWORD_MAX),
+    deviceName: DeviceName,
+    platform: SessionPlatform.default("other"),
+  })
+  .meta({ id: "LoginRequest" });
+export type LoginRequest = z.input<typeof LoginRequest>;
+
+export const SessionIssued = z
+  .object({
+    /** `Authorization: Bearer <token>`. Shown only here; the server keeps its hash. */
+    token: SessionToken,
+    expiresAt: Timestamp,
+    user: User,
+  })
+  .meta({ id: "SessionIssued" });
+export type SessionIssued = z.infer<typeof SessionIssued>;
+
+export const InviteInspectRequest = z
+  .object({ token: z.string().min(1).max(256) })
+  .meta({ id: "InviteInspectRequest" });
+export type InviteInspectRequest = z.input<typeof InviteInspectRequest>;
+
+export const InviteInspection = z
+  .object({
+    valid: z.boolean(),
+    /** Present when valid. */
+    name: z.string().nullable(),
+    /** Masked ("d***@example.com"); present when valid. */
+    email: z.string().nullable(),
+    expiresAt: Timestamp.nullable(),
+  })
+  .meta({ id: "InviteInspection" });
+export type InviteInspection = z.infer<typeof InviteInspection>;
+
+export const InviteAcceptRequest = z
+  .object({
+    token: z.string().min(1).max(256),
+    password: Password,
+    deviceName: DeviceName,
+    platform: SessionPlatform.default("other"),
+  })
+  .meta({ id: "InviteAcceptRequest" });
+export type InviteAcceptRequest = z.input<typeof InviteAcceptRequest>;
+
+export const AuthSession = z
+  .object({
+    id: EntityId,
+    deviceName: z.string(),
+    platform: SessionPlatform,
+    createdAt: Timestamp,
+    lastSeenAt: Timestamp,
+    expiresAt: Timestamp,
+    /** The session making this request. */
+    current: z.boolean(),
+  })
+  .meta({ id: "AuthSession" });
+export type AuthSession = z.infer<typeof AuthSession>;
+
+export const AuthSessionList = z
+  .object({ items: z.array(AuthSession) })
+  .meta({ id: "AuthSessionList", description: "The caller's live sessions, newest first." });
+export type AuthSessionList = z.infer<typeof AuthSessionList>;
+
+export const AuthMe = z.object({ user: User, session: AuthSession }).meta({ id: "AuthMe" });
+export type AuthMe = z.infer<typeof AuthMe>;
+
+export const PasswordChange = z
+  .object({
+    currentPassword: z.string().min(1).max(AUTH_PASSWORD_MAX),
+    newPassword: Password,
+  })
+  .meta({ id: "PasswordChange" });
+export type PasswordChange = z.input<typeof PasswordChange>;
+
+/** "deniz@example.com" -> "d***@example.com" (never more than the first character). */
+export function maskEmail(email: string): string {
+  const at = email.lastIndexOf("@");
+  if (at <= 0) return "***";
+  return `${email.slice(0, 1)}***${email.slice(at)}`;
+}

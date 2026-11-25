@@ -87,7 +87,17 @@ API'nin tek giriş noktası `apps/api/src/middleware/access.ts`. Üç kimlik var
   ya da 6 haneli kodla yapılır; sunucu anahtarın yalnızca SHA-256'sını tutar. İptal edilen cihazın
   açık akışları anında kapanır. Cihaz yönetimi ve bazı kararlar (ör. Claude sınırı) yalnızca `local`.
 
-`GET /api/health` ve `POST /api/pairing/claim` herkese açıktır (claim hız sınırlı). Sağlık ucu Mac'e,
+- **user** (paket 1.1, hesaplar): `Authorization: Bearer sus_…`. Hesabı Mac (ya da eşli iPhone) açar
+  (`POST /api/users`, rol `member` / `client`; `owner` rolünü yalnızca Mac açar ve yönetir), dönen tek
+  kullanımlık davet (`sui_…`, 72 saat) uygulama bağlantısıyla iletilir; kabul edilince parola kurulur ve
+  oturum açılır. Oturum 30 gün, kayan; sunucu token'ın yalnızca SHA-256'sını, parolanın PBKDF2'sini tutar.
+  **Varsayılan ret:** marka kapsamı (paket 1.2) gelene kadar bir hesap oturumu, rolü ne olursa olsun,
+  yalnızca `/api/auth/*` ve `/api/health`'e ulaşır; diğer her uç 403 (tek merkezî denetim,
+  `accessControl`). Hesap tabloları (`users`, `user_sessions` …) yalnızca `sus_` önekli isteklerde okunur.
+  Tüm markalar varsayılan kiracıdadır (`tenants`, `brands.tenant_id`).
+
+`GET /api/health`, `POST /api/pairing/claim` ve hesapların giriş / davet uçları (`/api/auth/login`,
+`/api/auth/invites/inspect|accept`) herkese açıktır (hepsi hız sınırlı). Sağlık ucu Mac'e,
 worker'a ve eşli cihazlara bileşen ayrıntısı da verir (veritabanı, göç seviyesi, medya, worker, tuval
 çalıştırıcısı, kasa, bulut yayıncı, tünel).
 

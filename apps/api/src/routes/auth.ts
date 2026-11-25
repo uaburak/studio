@@ -1,0 +1,383 @@
+import { createRoute, z } from "@hono/zod-openapi";
+import {
+  ApiErrorBody,
+  AuthMe,
+  AuthSessionList,
+  EntityId,
+  INVITE_TOKEN_RE,
+  InviteAcceptRequest,
+  InviteInspection,
+  InviteInspectRequest,
+  LoginRequest,
+  maskEmail,
+  PasswordChange,
+  SessionIssued,
+} from "@studio/contract";
+import { and, desc, eq, gt, isNull } from "drizzle-orm";
+import type { Context } from "hono";
+import { createDb, type Db } from "../db/client.ts";
+import { userInvites, userSessions, users } from "../db/schema.ts";
+import {
+  brandIdsOf,
+  findLiveInvite,
+  newSession,
+  revokeSessions,
+  toAuthSession,
+  toUser,
+  type UserRow,
+} from "../lib/accounts.ts";
+import { sha256Hex } from "../lib/crypto.ts";
+import { errorBody, notFound } from "../lib/errors.ts";
+import { dummyPasswordHash, hashPassword, verifyPassword } from "../lib/passwords.ts";
+import { clear, RULES, release, reserve, sweep } from "../lib/rate-limit.ts";
+import { type AppEnv, createRouter, errors, json, jsonBody } from "../lib/router.ts";
+import { clientAddress, requireUser } from "../middleware/access.ts";
+
+/*
+ * Sign-in, invites and the caller's own sessions (paket 1.1). The clients are apps (Mac,
+ * iPhone, web, the customer app), so a session is a bearer token (`sus_…`), not a cookie: no
+ * CSRF or Turnstile here. Every failed sign-in looks the same ("e-posta ya da parola hatalı"),
+ * whether the account exists, has no password yet, is disabled or the password is wrong, and
+ * costs the same PBKDF2 work. Rate limits: src/lib/rate-limit.ts.
+ */
+
+const tags = ["Accounts"];
+
+const WRONG_LOGIN = "E-posta ya da parola hatalı.";
+const BAD_INVITE = "Davet bağlantısı geçersiz, kullanılmış ya da süresi dolmuş.";
+const TOO_MANY = "Çok fazla başarısız deneme. Biraz bekleyip yeniden deneyin.";
+
+const unauthorized = json(ApiErrorBody, "Wrong credentials or invite (`unauthorized`).");
+const rateLimited = json(ApiErrorBody, "Too many failed attempts (`rate_limited`, Retry-After).");
+const forbidden = json(ApiErrorBody, "Not an account session (`forbidden`).");
+
+function tooMany(c: Context<AppEnv>, retryAfterSeconds: number) {
+  return c.json(errorBody("rate_limited", TOO_MANY), 429, {
+    "Retry-After": String(retryAfterSeconds),
+  });
+}
+
+/** The account session making the request (`requireUser` ran before). */
+function sessionOf(c: Context<AppEnv>) {
+  const principal = c.get("principal");
+  if (principal?.kind !== "user") throw new Error("requireUser did not run");
+  return principal;
+}
+
+async function issued(db: Db, user: UserRow, token: string, expiresAt: Date) {
+  return SessionIssued.parse({
+    token,
+    expiresAt: expiresAt.toISOString(),
+    user: toUser(user, await brandIdsOf(db, user.id)),
+  });
+}
+
+export const authRoutes = createRouter();
+
+for (const path of ["/api/auth/me", "/api/auth/logout", "/api/auth/password"]) {
+  authRoutes.use(path, requireUser);
+}
+authRoutes.use("/api/auth/sessions", requireUser);
+authRoutes.use("/api/auth/sessions/*", requireUser);
+
+authRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/auth/login",
+    tags,
+    summary: "Sign in with e-mail and password (public, rate-limited)",
+    description:
+      "Returns a session token (`sus_…`, shown only here) for `Authorization: Bearer`. 30 days, sliding. A wrong password, an unknown e-mail, an account without a password and a disabled account all answer the same 401. Only failed attempts count towards the limits (per e-mail and per client address); a successful sign-in clears the e-mail's counter.",
+    request: { body: jsonBody(LoginRequest) },
+    responses: {
+      200: json(SessionIssued, "Signed in."),
+      400: errors[400],
+      401: unauthorized,
+      429: rateLimited,
+    },
+  }),
+  async (c) => {
+    const input = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const now = Date.now();
+    const ip = clientAddress(c);
+
+    const byClient = await reserve(db, RULES.loginClient, ip, now);
+    if (!byClient.ok) return tooMany(c, byClient.retryAfterSeconds);
+    const byEmail = await reserve(db, RULES.loginEmail, input.email, now);
+    if (!byEmail.ok) {
+      await release(db, RULES.loginClient, ip);
+      return tooMany(c, byEmail.retryAfterSeconds);
+    }
+
+    const user = await db.query.users.findFirst({ where: eq(users.email, input.email) });
+    const usable = user?.passwordHash && !user.disabledAt ? user : null;
+    // Same PBKDF2 cost for unknown, uninvited, disabled and real accounts.
+    const ok = await verifyPassword(
+      input.password,
+      usable?.passwordHash ?? (await dummyPasswordHash()),
+    );
+    if (!usable || !ok) {
+      await sweep(db, now);
+      return c.json(errorBody("unauthorized", WRONG_LOGIN), 401);
+    }
+
+    await Promise.all([
+      clear(db, RULES.loginEmail, input.email),
+      release(db, RULES.loginClient, ip),
+    ]);
+    const session = await newSession(db, usable.id, input, now);
+    await db.batch([session.sweep, session.insert]);
+    return c.json(await issued(db, usable, session.issued.token, session.issued.expiresAt), 200);
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/auth/invites/inspect",
+    tags,
+    summary: "Check an invite before accepting it (public, rate-limited)",
+    description:
+      "Says whether the invite is still usable and for whom (name, masked e-mail). Unknown, used and expired invites count towards the client address's limit.",
+    request: { body: jsonBody(InviteInspectRequest) },
+    responses: {
+      200: json(InviteInspection, "The invite."),
+      400: errors[400],
+      429: rateLimited,
+    },
+  }),
+  async (c) => {
+    const { token } = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const now = Date.now();
+    const ip = clientAddress(c);
+    const slot = await reserve(db, RULES.inviteClient, ip, now);
+    if (!slot.ok) return tooMany(c, slot.retryAfterSeconds);
+    const live = INVITE_TOKEN_RE.test(token)
+      ? await findLiveInvite(db, await sha256Hex(token), now)
+      : null;
+    if (!live) {
+      await sweep(db, now);
+      return c.json(
+        InviteInspection.parse({ valid: false, name: null, email: null, expiresAt: null }),
+        200,
+      );
+    }
+    await release(db, RULES.inviteClient, ip);
+    return c.json(
+      InviteInspection.parse({
+        valid: true,
+        name: live.user.name,
+        email: maskEmail(live.user.email),
+        expiresAt: live.invite.expiresAt.toISOString(),
+      }),
+      200,
+    );
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/auth/invites/accept",
+    tags,
+    summary: "Accept an invite: set the password and sign in (public, rate-limited)",
+    description:
+      "Single use: of two concurrent accepts only one wins. Sets the account's password (an invite doubles as a password reset), ends all its other sessions and returns a new one.",
+    request: { body: jsonBody(InviteAcceptRequest) },
+    responses: {
+      200: json(SessionIssued, "Password set, signed in."),
+      400: errors[400],
+      401: unauthorized,
+      429: rateLimited,
+    },
+  }),
+  async (c) => {
+    const input = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const now = Date.now();
+    const ip = clientAddress(c);
+    const slot = await reserve(db, RULES.inviteClient, ip, now);
+    if (!slot.ok) return tooMany(c, slot.retryAfterSeconds);
+    const wrong = async () => {
+      await sweep(db, now);
+      return c.json(errorBody("unauthorized", BAD_INVITE), 401);
+    };
+    if (!INVITE_TOKEN_RE.test(input.token)) return wrong();
+    const tokenHash = await sha256Hex(input.token);
+    const live = await findLiveInvite(db, tokenHash, now);
+    if (!live) return wrong();
+    const passwordHash = await hashPassword(input.password);
+
+    // The conditional update is the acceptance: a concurrent second accept finds used_at set.
+    const claimed = await db
+      .update(userInvites)
+      .set({ usedAt: new Date(now) })
+      .where(
+        and(
+          eq(userInvites.id, live.invite.id),
+          isNull(userInvites.usedAt),
+          gt(userInvites.expiresAt, new Date(now)),
+        ),
+      )
+      .returning({ userId: userInvites.userId });
+    const userId = claimed[0]?.userId;
+    if (!userId) return wrong();
+
+    const session = await newSession(db, userId, input, now);
+    await db.batch([
+      db
+        .update(users)
+        .set({ passwordHash, updatedAt: new Date(now) })
+        .where(eq(users.id, userId)),
+      revokeSessions(db, userId, now),
+      session.sweep,
+      session.insert,
+    ]);
+    await release(db, RULES.inviteClient, ip);
+    const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
+    if (!user) throw notFound("user", userId);
+    return c.json(await issued(db, user, session.issued.token, session.issued.expiresAt), 200);
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "get",
+    path: "/api/auth/me",
+    tags,
+    summary: "The signed-in account and this session",
+    responses: { 200: json(AuthMe, "The account."), 403: forbidden },
+  }),
+  async (c) => {
+    const principal = sessionOf(c);
+    const db = createDb(c.env.DB);
+    const [user, session] = await Promise.all([
+      db.query.users.findFirst({ where: eq(users.id, principal.userId) }),
+      db.query.userSessions.findFirst({ where: eq(userSessions.id, principal.sessionId) }),
+    ]);
+    if (!user || !session) throw notFound("session", principal.sessionId);
+    return c.json(
+      AuthMe.parse({
+        user: toUser(user, await brandIdsOf(db, user.id)),
+        session: toAuthSession(session, principal.sessionId),
+      }),
+      200,
+    );
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/auth/logout",
+    tags,
+    summary: "End this session",
+    responses: { 204: { description: "Signed out." }, 403: forbidden },
+  }),
+  async (c) => {
+    const principal = sessionOf(c);
+    await createDb(c.env.DB)
+      .update(userSessions)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(userSessions.id, principal.sessionId), isNull(userSessions.revokedAt)));
+    return c.body(null, 204);
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "get",
+    path: "/api/auth/sessions",
+    tags,
+    summary: "The account's live sessions",
+    responses: { 200: json(AuthSessionList, "Newest first."), 403: forbidden },
+  }),
+  async (c) => {
+    const principal = sessionOf(c);
+    const rows = await createDb(c.env.DB)
+      .select()
+      .from(userSessions)
+      .where(
+        and(
+          eq(userSessions.userId, principal.userId),
+          isNull(userSessions.revokedAt),
+          gt(userSessions.expiresAt, new Date()),
+        ),
+      )
+      .orderBy(desc(userSessions.createdAt), desc(userSessions.id));
+    return c.json(
+      AuthSessionList.parse({ items: rows.map((r) => toAuthSession(r, principal.sessionId)) }),
+      200,
+    );
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "delete",
+    path: "/api/auth/sessions/{id}",
+    tags,
+    summary: "End one of the account's sessions",
+    description: "Only the caller's own sessions; someone else's answers 404.",
+    request: { params: z.object({ id: EntityId }) },
+    responses: { 204: { description: "Ended." }, 403: forbidden, 404: errors[404] },
+  }),
+  async (c) => {
+    const principal = sessionOf(c);
+    const { id } = c.req.valid("param");
+    const db = createDb(c.env.DB);
+    const row = await db.query.userSessions.findFirst({
+      where: and(eq(userSessions.id, id), eq(userSessions.userId, principal.userId)),
+    });
+    if (!row) throw notFound("session", id);
+    await db
+      .update(userSessions)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(userSessions.id, id), isNull(userSessions.revokedAt)));
+    return c.body(null, 204);
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/auth/password",
+    tags,
+    summary: "Change the password",
+    description:
+      "Needs the current password (wrong ones count towards the account's sign-in limit). Every other session of the account ends; this one stays.",
+    request: { body: jsonBody(PasswordChange) },
+    responses: {
+      204: { description: "Changed." },
+      400: errors[400],
+      401: unauthorized,
+      403: forbidden,
+      429: rateLimited,
+    },
+  }),
+  async (c) => {
+    const principal = sessionOf(c);
+    const input = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const now = Date.now();
+    const user = await db.query.users.findFirst({ where: eq(users.id, principal.userId) });
+    if (!user?.passwordHash) throw notFound("user", principal.userId);
+    // A stolen session must not become a way to guess the password: same counter as sign-in.
+    const slot = await reserve(db, RULES.loginEmail, user.email, now);
+    if (!slot.ok) return tooMany(c, slot.retryAfterSeconds);
+    if (!(await verifyPassword(input.currentPassword, user.passwordHash))) {
+      return c.json(errorBody("unauthorized", "Mevcut parola hatalı."), 401);
+    }
+    await clear(db, RULES.loginEmail, user.email);
+    await db.batch([
+      db
+        .update(users)
+        .set({ passwordHash: await hashPassword(input.newPassword), updatedAt: new Date(now) })
+        .where(eq(users.id, user.id)),
+      revokeSessions(db, user.id, now, principal.sessionId),
+    ]);
+    return c.body(null, 204);
+  },
+);

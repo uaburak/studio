@@ -1,0 +1,269 @@
+import { createRoute } from "@hono/zod-openapi";
+import {
+  ApiErrorBody,
+  DEFAULT_TENANT_ID,
+  User,
+  UserCreate,
+  UserList,
+  type UserRole,
+  UserUpdate,
+  UserWithInvite,
+} from "@studio/contract";
+import { asc, eq, inArray } from "drizzle-orm";
+import type { Context } from "hono";
+import { createDb, type Db } from "../db/client.ts";
+import { brands, userBrands, users } from "../db/schema.ts";
+import {
+  newInvite,
+  retireInvites,
+  revokeSessions,
+  type UserRow,
+  withBrands,
+} from "../lib/accounts.ts";
+import { badRequest, conflict, errorBody, notFound } from "../lib/errors.ts";
+import { newId } from "../lib/ids.ts";
+import { type AppEnv, createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
+import { requireOwner } from "../middleware/access.ts";
+
+/*
+ * Account management (paket 1.1), for today's owner: the Mac itself (`local`) or a paired phone
+ * (`device`), never the worker or an account session. Accounts with the `owner` role are created,
+ * changed, re-invited and deleted only from the Mac itself: a paired phone (or, later, another
+ * account) must not be able to mint or take over an owner. (The customer panel branch let any
+ * admin reset another admin; that is the flaw this rule closes.)
+ *
+ * There is no e-mail yet: the owner passes the invite token (shown once) on as an app link.
+ */
+
+const tags = ["Accounts"];
+
+const forbidden = json(ApiErrorBody, "Not the owner, or an `owner` account from a phone.");
+
+export const userRoutes = createRouter();
+userRoutes.use("/api/users", requireOwner);
+userRoutes.use("/api/users/*", requireOwner);
+
+/** `owner` accounts are the Mac's alone (see above). */
+function ownerAccountRefused(c: Context<AppEnv>, ...roles: (UserRole | undefined)[]) {
+  if (!roles.includes("owner") || c.get("principal")?.kind === "local") return null;
+  return c.json(
+    errorBody("forbidden", "Sahip hesapları yalnızca Mac'in kendisinden yönetilebilir."),
+    403,
+  );
+}
+
+async function requireUserRow(db: Db, id: string): Promise<UserRow> {
+  const row = await db.query.users.findFirst({ where: eq(users.id, id) });
+  if (!row) throw notFound("user", id);
+  return row;
+}
+
+/** All of `ids` must be existing brands (of the default tenant for now). */
+async function assertBrands(db: Db, ids: string[]): Promise<string[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return unique;
+  const found = await db
+    .select({ id: brands.id, tenantId: brands.tenantId })
+    .from(brands)
+    .where(inArray(brands.id, unique));
+  const known = new Set(found.filter((b) => b.tenantId === DEFAULT_TENANT_ID).map((b) => b.id));
+  const missing = unique.filter((id) => !known.has(id));
+  if (missing.length > 0) {
+    throw badRequest(
+      "Bilinmeyen marka.",
+      missing.map((id) => ({ path: "brandIds", message: `brand ${id} not found` })),
+    );
+  }
+  return unique;
+}
+
+function brandLinks(db: Db, userId: string, brandIds: string[], now: number) {
+  return brandIds.map((brandId) =>
+    db.insert(userBrands).values({ userId, brandId, createdAt: new Date(now) }),
+  );
+}
+
+async function one(db: Db, id: string) {
+  const [user] = await withBrands(db, [await requireUserRow(db, id)]);
+  if (!user) throw notFound("user", id);
+  return user;
+}
+
+userRoutes.openapi(
+  createRoute({
+    method: "get",
+    path: "/api/users",
+    tags,
+    summary: "List accounts (owner)",
+    responses: { 200: json(UserList, "Oldest first."), 403: forbidden },
+  }),
+  async (c) => {
+    const db = createDb(c.env.DB);
+    const rows = await db.select().from(users).orderBy(asc(users.createdAt), asc(users.id));
+    return c.json(UserList.parse({ items: await withBrands(db, rows) }), 200);
+  },
+);
+
+userRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/users",
+    tags,
+    summary: "Create an account and its invite (owner)",
+    description:
+      "The account has no password until the invite is accepted. The invite token (`sui_…`, 72 hours, single use) is returned only in this response. `owner` accounts: the Mac itself only.",
+    request: { body: jsonBody(UserCreate) },
+    responses: {
+      201: json(UserWithInvite, "Created."),
+      400: errors[400],
+      403: forbidden,
+      409: errors[409],
+    },
+  }),
+  async (c) => {
+    const input = c.req.valid("json");
+    const refused = ownerAccountRefused(c, input.role);
+    if (refused) return refused;
+    const db = createDb(c.env.DB);
+    const now = Date.now();
+    const taken = await db.query.users.findFirst({ where: eq(users.email, input.email) });
+    if (taken) throw conflict("Bu e-posta ile bir hesap zaten var.");
+    const brandIds = input.role === "owner" ? [] : await assertBrands(db, input.brandIds);
+    const id = newId();
+    const invite = await newInvite(db, id, null, now);
+    await db.batch([
+      db.insert(users).values({
+        id,
+        tenantId: DEFAULT_TENANT_ID,
+        email: input.email,
+        name: input.name,
+        role: input.role,
+        createdAt: new Date(now),
+        updatedAt: new Date(now),
+      }),
+      ...brandLinks(db, id, brandIds, now),
+      invite.insert,
+    ]);
+    return c.json(
+      UserWithInvite.parse({
+        user: await one(db, id),
+        invite: { token: invite.token, expiresAt: invite.expiresAt.toISOString() },
+      }),
+      201,
+    );
+  },
+);
+
+userRoutes.openapi(
+  createRoute({
+    method: "patch",
+    path: "/api/users/{id}",
+    tags,
+    summary: "Change an account (owner)",
+    description:
+      "Name, role, brands (replaces the set) and disabled. Disabling ends every session and open invite of the account at once. Anything about an `owner` account, or making one: the Mac itself only.",
+    request: { params: IdParams, body: jsonBody(UserUpdate) },
+    responses: {
+      200: json(User, "The account."),
+      400: errors[400],
+      403: forbidden,
+      404: errors[404],
+    },
+  }),
+  async (c) => {
+    const { id } = c.req.valid("param");
+    const input = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const current = await requireUserRow(db, id);
+    const refused = ownerAccountRefused(c, current.role, input.role);
+    if (refused) return refused;
+    const now = Date.now();
+    const role = input.role ?? current.role;
+    const brandIds =
+      role === "owner"
+        ? []
+        : input.brandIds !== undefined
+          ? await assertBrands(db, input.brandIds)
+          : undefined;
+
+    const disable = input.disabled === true && !current.disabledAt;
+    const enable = input.disabled === false && current.disabledAt !== null;
+    await db.batch([
+      db
+        .update(users)
+        .set({
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          role,
+          ...(disable ? { disabledAt: new Date(now) } : {}),
+          ...(enable ? { disabledAt: null } : {}),
+          updatedAt: new Date(now),
+        })
+        .where(eq(users.id, id)),
+      ...(brandIds !== undefined
+        ? [
+            db.delete(userBrands).where(eq(userBrands.userId, id)),
+            ...brandLinks(db, id, brandIds, now),
+          ]
+        : []),
+      ...(disable ? [revokeSessions(db, id, now), retireInvites(db, id, now)] : []),
+    ]);
+    return c.json(await one(db, id), 200);
+  },
+);
+
+userRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/users/{id}/invite",
+    tags,
+    summary: "New invite for an account: also a password reset (owner)",
+    description:
+      "Earlier unused invites of the account stop working. Accepting it sets a new password and ends the account's sessions. The token is returned only here. Refused for a disabled account (409).",
+    request: { params: IdParams },
+    responses: {
+      201: json(UserWithInvite, "The invite."),
+      403: forbidden,
+      404: errors[404],
+      409: errors[409],
+    },
+  }),
+  async (c) => {
+    const { id } = c.req.valid("param");
+    const db = createDb(c.env.DB);
+    const current = await requireUserRow(db, id);
+    const refused = ownerAccountRefused(c, current.role);
+    if (refused) return refused;
+    if (current.disabledAt) throw conflict("Hesap devre dışı; önce etkinleştirin.");
+    const invite = await newInvite(db, id, null);
+    await db.batch([invite.retire, invite.insert]);
+    return c.json(
+      UserWithInvite.parse({
+        user: await one(db, id),
+        invite: { token: invite.token, expiresAt: invite.expiresAt.toISOString() },
+      }),
+      201,
+    );
+  },
+);
+
+userRoutes.openapi(
+  createRoute({
+    method: "delete",
+    path: "/api/users/{id}",
+    tags,
+    summary: "Delete an account for good (owner)",
+    description:
+      "Deletes the account, its sessions, invites and brand links (account deletion for KVKK / App Store). Content it worked on stays (it belongs to the brand).",
+    request: { params: IdParams },
+    responses: { 204: { description: "Deleted." }, 403: forbidden, 404: errors[404] },
+  }),
+  async (c) => {
+    const { id } = c.req.valid("param");
+    const db = createDb(c.env.DB);
+    const current = await requireUserRow(db, id);
+    const refused = ownerAccountRefused(c, current.role);
+    if (refused) return refused;
+    await db.delete(users).where(eq(users.id, id));
+    return c.body(null, 204);
+  },
+);
