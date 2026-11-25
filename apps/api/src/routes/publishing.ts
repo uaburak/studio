@@ -26,7 +26,7 @@ import {
 } from "../lib/publishing.ts";
 import { createRouter, errors, json, jsonBody } from "../lib/router.ts";
 import { encryptSetting } from "../lib/token-vault.ts";
-import { requireOwner } from "../middleware/access.ts";
+import { requireLocal, requireOwner } from "../middleware/access.ts";
 import { requireWorkerToken } from "../middleware/worker-auth.ts";
 import { migrateLegacyTokens } from "./social-accounts.ts";
 
@@ -85,8 +85,11 @@ async function workerConfig(row: PublishingSettingsRow | null, env: Env) {
 
 const router = createRouter();
 
-// The owner (the Mac or a paired phone, iOS Ayarlar → Yayın); never the worker token.
-router.use("/api/publishing/cloud", requireOwner);
+// Setting or forgetting the cloud publisher: only the Mac itself. The worker sends every social
+// account token to that URL, so a paired (or stolen) device token must not be able to redirect it
+// (G-02). Phones still read the state (GET /api/publishing/status).
+router.on(["PUT", "DELETE"], "/api/publishing/cloud", requireLocal);
+// Maximum lateness: the owner (the Mac or a paired phone, iOS Ayarlar → Yayın); never the worker.
 router.use("/api/publishing/settings", requireOwner);
 router.use("/api/worker/publishing/*", requireWorkerToken);
 
@@ -110,10 +113,11 @@ export const publishingRoutes = router
       method: "put",
       path: "/api/publishing/cloud",
       tags,
-      summary: "Set the cloud publisher URL and bearer token (owner)",
+      summary: "Set the cloud publisher URL and bearer token (Mac only)",
       description:
         "Probes `{url}/health` and `{url}/v1/orders` with the token first; the token is sealed " +
-        "with the token vault and only handed to the worker.",
+        "with the token vault and only handed to the worker. Only the Mac itself (paired " +
+        "devices get 403): the worker sends every social account token to this URL.",
       request: { body: jsonBody(PublishingCloudPut) },
       responses: {
         200: json(PublishingStatus, "Saved."),
@@ -145,12 +149,13 @@ export const publishingRoutes = router
       method: "delete",
       path: "/api/publishing/cloud",
       tags,
-      summary: "Forget the cloud publisher; this Mac publishes again (owner)",
+      summary: "Forget the cloud publisher; this Mac publishes again (Mac only)",
       description:
         "Refused (409) while schedules handed to the cloud publisher are pending or publishing " +
         "there, or cancelled here but not yet cancelled there: without the cloud publisher the " +
         "Mac could neither cancel nor follow them. With `force=true` it is cleared anyway; those " +
-        "orders stay at the cloud publisher and still publish (the Mac never publishes them).",
+        "orders stay at the cloud publisher and still publish (the Mac never publishes them). " +
+        "Only the Mac itself (paired devices get 403).",
       request: {
         query: z.object({ force: z.enum(["true", "false"]).optional() }),
       },

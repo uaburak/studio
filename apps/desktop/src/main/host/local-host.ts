@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathWithTools, studioToolsDir } from "@studio/contract";
 import type { HostSnapshot, HostStatus, ServiceName, ServicePhase } from "../../shared/ipc.ts";
-import { snapshotDatabase } from "./backup.ts";
+import { removeObservabilityTraces, snapshotDatabase } from "./backup.ts";
 import type { Advertiser } from "./bonjour.ts";
 import * as env from "./environment.ts";
 import * as guards from "./guards.ts";
@@ -174,6 +174,10 @@ export function buildSpecs(input: {
     STUDIO_OWNER_SECRET: input.ownerSecret,
     STUDIO_INSTANCE_ID: input.instance,
     WRANGLER_SEND_METRICS: "false",
+    // No request traces (C-01): wrangler dev's local observability (on unless this says false;
+    // wrangler.jsonc `observability` does not switch it) writes every request under the persist
+    // folder (state/v3/observability) and never prunes it: 1.2 GB in a week.
+    X_LOCAL_OBSERVABILITY: "false",
     // No banner: it also asks npm for a newer wrangler on every start (A11).
     WRANGLER_HIDE_BANNER: "true",
     NO_COLOR: "1",
@@ -661,7 +665,9 @@ export class LocalHost {
     this.lanPort = lan;
     secrets.writeHostFile(stateDir, { apiPort, lanPort: lan, pid: deps.ownPid });
 
-    // 5. A copy of the database, then the migrations (one shot).
+    // 5. Old request traces out (C-01; never blocks the start), a copy of the database, then the
+    //    migrations (one shot).
+    removeObservabilityTraces(stateDir);
     this.status = { kind: "starting", message: "Veritabanı yedekleniyor" };
     try {
       deps.snapshotDatabase(stateDir);

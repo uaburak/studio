@@ -13,7 +13,7 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
-    "test": "STUDIO_WECRA_OPTIONAL=1 pnpm -r run test",
+    "test": "STUDIO_WECRA_OPTIONAL=1 pnpm -r --no-bail run test",
     "build": "STUDIO_WECRA_OPTIONAL=1 pnpm -r run build",
     "package": "pnpm --filter @studio/desktop run package"
   },

@@ -10,7 +10,10 @@
   "name": "studio-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-13",
-  "observability": { "enabled": true },
+  // Off: this API is never deployed (it runs in `wrangler dev` on the Mac). Locally, wrangler's
+  // request tracing is switched by X_LOCAL_OBSERVABILITY=false (the Mac host and `pnpm dev` set
+  // it): it writes every request under the persist folder and never prunes it (C-01).
+  "observability": { "enabled": false },
   // Do not send Wrangler usage telemetry from this project.
   "send_metrics": false,
 

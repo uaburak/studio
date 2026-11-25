@@ -1322,11 +1322,13 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     publishing: {
       status: (init?: RequestInit) => call(PublishingStatus, "/api/publishing/status", { init }),
+      /** Set the cloud publisher (Mac only; a paired device gets 403). */
       setCloud: (input: PublishingCloudPut, init?: RequestInit) =>
         call(PublishingStatus, "/api/publishing/cloud", { method: "PUT", json: input, init }),
       /**
        * Forget the cloud publisher. Refused (409) while schedules handed to it are pending or
        * still to be cancelled there, unless `force` (those orders then stay in the cloud).
+       * Mac only; a paired device gets 403.
        */
       clearCloud: (init?: RequestInit, opts?: { force?: boolean }) =>
         call(PublishingStatus, "/api/publishing/cloud", {

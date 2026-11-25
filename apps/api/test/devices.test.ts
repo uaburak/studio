@@ -197,6 +197,53 @@ describe("access control matrix", () => {
     const worker = await call("GET", "/api/devices", { ...lan(), ...bearer("test-worker-token") });
     expect(worker.status).toBe(403);
   });
+
+  it("lets only the Mac set or forget the cloud publisher; a phone still reads the status (G-02)", async () => {
+    const { token } = await pair();
+    const phone = { ...lan(), ...bearer(token) };
+    const input = { url: "http://127.0.0.1:8788", token: "cloud-token-0123456789abcdef" };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (req: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(req instanceof Request ? req.url : String(req));
+      if (url.hostname === "127.0.0.1" && url.port === "8788") {
+        if (url.pathname === "/health") return Response.json({ ok: true });
+        return Response.json({ items: [], nextCursor: null });
+      }
+      return realFetch(req, init);
+    }) as typeof fetch;
+    try {
+      const put = await call<ApiErrorBody>("PUT", "/api/publishing/cloud", phone, input);
+      expect(put.status).toBe(403);
+      expect(put.body.error.code).toBe("forbidden");
+      const del = await call<ApiErrorBody>("DELETE", "/api/publishing/cloud?force=true", phone);
+      expect(del.status).toBe(403);
+      expect(del.body.error.code).toBe("forbidden");
+
+      const saved = await call<{ mode: string }>("PUT", "/api/publishing/cloud", LOCAL, input);
+      expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+      expect(saved.body.mode).toBe("cloud");
+      // The phone's refused DELETE did not clear it; it may still read the state.
+      const status = await call<{ mode: string }>("GET", "/api/publishing/status", phone);
+      expect(status.status).toBe(200);
+      expect(status.body.mode).toBe("cloud");
+      expect((await call("DELETE", "/api/publishing/cloud?force=true", phone)).status).toBe(403);
+
+      const cleared = await call<{ mode: string }>(
+        "DELETE",
+        "/api/publishing/cloud?force=true",
+        LOCAL,
+      );
+      expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
+      expect(cleared.body.mode).toBe("local");
+      // Maximum lateness stays an owner setting the phone may change.
+      const lateness = await call("PATCH", "/api/publishing/settings", phone, {
+        maxLatenessMinutes: 120,
+      });
+      expect(lateness.status, JSON.stringify(lateness.body)).toBe(200);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
 });
 
 describe("pairing", () => {

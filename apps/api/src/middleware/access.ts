@@ -37,9 +37,9 @@ import type { AppEnv } from "../lib/router.ts";
  *
  * Public: `GET /api/health` and `POST /api/pairing/claim` (rate-limited).
  * Everything else answers `401 unauthorized` with `WWW-Authenticate: Bearer`.
- * Pairing codes, sign-ins, OAuth flows and account tokens additionally require
- * `local` (`requireLocal`, 403 otherwise). The owner's settings (paired devices,
- * AI keys and budget, the cloud publisher, the Mac host settings bridge) take
+ * Pairing codes, sign-ins, OAuth flows, account tokens and setting the cloud publisher
+ * additionally require `local` (`requireLocal`, 403 otherwise). The owner's settings (paired
+ * devices, AI keys and budget, the Mac host settings bridge) take
  * `local` or `device` but never the worker token (`requireOwner`).
  */
 
@@ -156,7 +156,7 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
 };
 
-/** Only the Mac itself (pairing codes, sign-ins, OAuth flows, tokens). */
+/** Only the Mac itself (pairing codes, sign-ins, OAuth flows, tokens, the cloud publisher). */
 export const requireLocal: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (c.get("principal")?.kind !== "local") {
     return c.json(errorBody("forbidden", "only the Mac itself can do this"), 403);
@@ -166,7 +166,8 @@ export const requireLocal: MiddlewareHandler<AppEnv> = async (c, next) => {
 
 /**
  * The owner: the Mac itself or a paired device (never the worker token). Settings a phone may
- * change from iOS Ayarlar (AI keys, budget, cloud publisher, paired devices, the Mac host bridge).
+ * change from iOS Ayarlar (AI keys, budget, publishing lateness, paired devices, the Mac host
+ * bridge).
  */
 export const requireOwner: MiddlewareHandler<AppEnv> = async (c, next) => {
   const kind = c.get("principal")?.kind;

@@ -30,7 +30,10 @@ export function isAllowedCloudPublisherUrl(value: string): boolean {
   return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname.toLowerCase());
 }
 
-/** Body of `PUT /api/publishing/cloud` (Mac only). The token is vaulted, never returned. */
+/**
+ * Body of `PUT /api/publishing/cloud` (Mac only: a paired device gets 403, since the worker sends
+ * every social account token to this URL). The token is vaulted, never returned.
+ */
 export const PublishingCloudPut = z
   .object({
     url: z
