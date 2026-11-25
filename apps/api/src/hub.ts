@@ -111,6 +111,8 @@ const ENGAGEMENT_CHECK_MS = 5 * 60_000;
 /** When the trash was last purged (ms); the alarm purges at most once per PURGE_INTERVAL_MS. */
 const PURGE_KEY = "purge:lastAt";
 const PURGE_INTERVAL_MS = 60 * 60_000;
+/** When the alarm last swept (ms), to tell a suspended Hub from expired leases (C-10). */
+const SWEEP_AT_KEY = "sweep:lastAt";
 
 /**
  * Hub — the job dispatcher (one instance, "main").
@@ -519,12 +521,12 @@ export class Hub extends DurableObject<Env> {
 
     switch (message.type) {
       case "job.ack": {
-        const row = await this.store.touch(
-          message.jobId,
-          workerId,
-          now,
-          now + HUB_TIMING.leaseTtlMs,
-        );
+        // The worker was still running it when the dispatch came: the re-dispatch is not an
+        // attempt (C-10).
+        if (message.resumed) await this.store.refundResumed(message.jobId, workerId, now);
+        const row =
+          (await this.store.touch(message.jobId, workerId, now, now + HUB_TIMING.leaseTtlMs)) ??
+          (await this.adoptRequeued(workerId, message.jobId, now));
         if (!row) {
           await this.stopIfNotOurs(ws, workerId, message.jobId);
           return;
@@ -538,15 +540,16 @@ export class Hub extends DurableObject<Env> {
       case "job.progress": {
         if (message.attempt !== undefined) {
           const current = await this.store.get(message.jobId);
-          if (current && current.attempts !== message.attempt) return; // stale attempt
+          // Stale: from an older attempt. A run that went on through a re-dispatch reports the
+          // newer number (C-10), which may be one above a refunded count.
+          if (current && current.attempts > message.attempt) return;
         }
-        const row = await this.store.touch(
-          message.jobId,
-          workerId,
-          now,
-          now + HUB_TIMING.leaseTtlMs,
-          { value: message.progress, message: message.message ?? null },
-        );
+        const progress = { value: message.progress, message: message.message ?? null };
+        const lease = now + HUB_TIMING.leaseTtlMs;
+        let row = await this.store.touch(message.jobId, workerId, now, lease, progress);
+        if (!row && (await this.adoptRequeued(workerId, message.jobId, now))) {
+          row = await this.store.touch(message.jobId, workerId, now, lease, progress);
+        }
         if (!row) {
           await this.stopIfNotOurs(ws, workerId, message.jobId);
           return;
@@ -559,6 +562,12 @@ export class Hub extends DurableObject<Env> {
         const known = new Map(rows.map((r) => [r.id, r]));
         for (const id of message.jobIds) {
           const row = known.get(id);
+          if (row?.status === "queued" && row.workerId === workerId) {
+            // Requeued (its lease ran out, e.g. while the Mac slept) but still running here:
+            // take it back rather than cancel a run that is fine (C-09 / C-10).
+            await this.adoptRequeued(workerId, id, now);
+            continue;
+          }
           if (row?.status !== "running" || row.workerId !== workerId) {
             sendWorker(ws, {
               type: "job.cancel",
@@ -656,6 +665,8 @@ export class Hub extends DurableObject<Env> {
     if (!isCanvasRunner(hello.capabilities))
       await this.ctx.storage.put(LAST_SEEN_KEY, att.lastSeenAt);
 
+    // A fresh connection after a long idle is not a suspended Hub (see `sweep`).
+    await this.ctx.storage.put(SWEEP_AT_KEY, Date.now());
     if (hello.activeJobIds) await this.reconcile(ws, hello.workerId, hello.activeJobIds);
     await this.dispatchQueued();
     await this.scheduleAlarm();
@@ -704,7 +715,11 @@ export class Hub extends DurableObject<Env> {
     // result (the work is done), but its failure or cancellation must not end
     // the attempt someone else is running now.
     const holder = row?.workerId === workerId;
-    if (row && !isTerminalJobStatus(row.status) && (holder || message.status === "succeeded")) {
+    // A requeued job keeps its last worker id (for `reclaim`), so a requeued row is never "held":
+    // a failure or cancellation from that worker (e.g. the run it aborted on a `job.cancel` sent
+    // while the row was queued) must not end a job that is waiting for its next attempt (C-09).
+    const holds = holder && row?.status === "running";
+    if (row && !isTerminalJobStatus(row.status) && (holds || message.status === "succeeded")) {
       if (row.status === "running" && row.workerId && !holder) {
         // A late result from a previous holder wins; stop the current one.
         this.sendToWorker(row.workerId, { type: "job.cancel", jobId: row.id, reason: "finished" });
@@ -744,6 +759,25 @@ export class Hub extends DurableObject<Env> {
         reason: "job is no longer assigned to this worker",
       });
     }
+  }
+
+  /**
+   * The worker reports (ack, progress, heartbeat) on a job the Hub requeued while it was still
+   * running there — its lease ran out (the Mac slept) or its ack came after the ack timeout.
+   * Take it back, as `reconcile` does after a reconnect, instead of cancelling a run that is fine
+   * (C-09 / C-10). Only a `queued` row whose last worker is this one; `undefined` otherwise.
+   */
+  private async adoptRequeued(
+    workerId: string,
+    jobId: string,
+    now: number,
+  ): Promise<JobRow | undefined> {
+    const back = await this.store.reclaim(jobId, workerId, now, now + HUB_TIMING.leaseTtlMs);
+    if (back) {
+      console.warn(`hub: worker ${workerId} still runs requeued job ${jobId}; taken back`);
+      await this.publish(back);
+    }
+    return back;
   }
 
   // --- queue mechanics --------------------------------------------------------------
@@ -815,7 +849,29 @@ export class Hub extends DurableObject<Env> {
 
   /** Lease expiry and stale sockets. */
   private async sweep(now: number): Promise<void> {
-    for (const { ws, att } of this.workerSockets()) {
+    const lastSweep = await this.ctx.storage.get<number>(SWEEP_AT_KEY);
+    await this.ctx.storage.put(SWEEP_AT_KEY, now);
+    const workers = this.workerSockets();
+    if (
+      lastSweep !== undefined &&
+      workers.length > 0 &&
+      now - lastSweep > HUB_TIMING.suspendGapMs
+    ) {
+      // The Hub was suspended with the workers (the Mac slept): the leases and the silence ran
+      // out while nobody could talk. Give everyone one more lease instead of requeueing jobs
+      // that are still running (each requeue burns an attempt; the third sleep used to fail the
+      // job and throw its result away, C-10).
+      for (const { ws, att } of workers) {
+        att.lastSeenAt = now;
+        ws.serializeAttachment(att);
+      }
+      const extended = await this.store.extendExpiredLeases(now, now + HUB_TIMING.leaseTtlMs);
+      console.warn(
+        `hub: woke up after ${Math.round((now - lastSweep) / 1000)} s; ${extended} lease(s) extended`,
+      );
+      return;
+    }
+    for (const { ws, att } of workers) {
       if (now - att.lastSeenAt > HUB_TIMING.staleWorkerMs) {
         console.warn(`hub: worker ${att.workerId} silent for too long; closing`);
         if (!isCanvasRunner(att.capabilities ?? []))

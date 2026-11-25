@@ -165,8 +165,14 @@ export class JobRunner {
   private onDispatch(job: Job, attempt: number | undefined): void {
     const ack = () =>
       this.options.send({ type: "job.ack", jobId: job.id, ...withAttempt(attempt) });
-    if (this.active.has(job.id)) {
-      ack(); // duplicate dispatch: already running it
+    const running = this.active.get(job.id);
+    if (running) {
+      // Duplicate dispatch: already running it (the hub requeued it — a lease that ran out while
+      // the Mac slept — and gave it back to us). The run goes on under the hub's current attempt
+      // number, so its progress is not dropped as stale; `resumed` tells the hub not to count
+      // the re-dispatch as an attempt (C-10).
+      if (attempt !== undefined) running.attempt = attempt;
+      this.options.send({ type: "job.ack", jobId: job.id, ...withAttempt(attempt), resumed: true });
       return;
     }
     const finished = this.options.outbox.get(job.id);
@@ -221,6 +227,7 @@ export class JobRunner {
     const { workerId, registry } = this.options;
     const log = (message: string, extra?: unknown) =>
       this.logger.info(`[job ${job.id}] ${message}`, extra);
+    const entry: ActiveJob = { job, attempt, controller, done: Promise.resolve() };
     const ctx: JobContext = {
       jobId: job.id,
       job,
@@ -234,14 +241,14 @@ export class JobRunner {
           jobId: job.id,
           progress: Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0)),
           ...(message !== undefined ? { message: message.slice(0, 2000) } : {}),
-          ...withAttempt(attempt),
+          // The current attempt: a duplicate dispatch may have moved it on (C-10).
+          ...withAttempt(entry.attempt),
         });
       },
       log,
     };
 
     this.logger.info(`job ${job.id} (${job.type}) started${attempt ? `, attempt ${attempt}` : ""}`);
-    const entry: ActiveJob = { job, attempt, controller, done: Promise.resolve() };
     this.active.set(job.id, entry);
 
     entry.done = (async () => {
@@ -258,7 +265,7 @@ export class JobRunner {
             const sent = this.options.send({
               type: "job.release",
               jobId: job.id,
-              ...withAttempt(attempt),
+              ...withAttempt(entry.attempt),
               reason: "shutdown",
             });
             this.logger.info(
@@ -280,7 +287,7 @@ export class JobRunner {
           this.logger.warn(`job ${job.id} failed: ${message}`);
         }
       }
-      const final = { ...result, ...withAttempt(attempt) };
+      const final = { ...result, ...withAttempt(entry.attempt) };
       // Into the outbox before it leaves: if the send is lost, it is resent.
       try {
         await this.options.outbox.put(final);

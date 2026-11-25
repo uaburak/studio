@@ -16,6 +16,13 @@ export const HUB_TIMING = {
   sweepIntervalMs: 60_000,
   /** lastSeen is written to DO storage at most this often per socket. */
   presencePersistMs: 30_000,
+  /**
+   * While a worker is connected the sweep runs at least every `sweepIntervalMs`; a gap longer
+   * than this since the last one means the Hub itself was suspended (the Mac slept, C-10). Then
+   * no lease is treated as expired and no socket as stale in that sweep: everyone gets one more
+   * lease to check in.
+   */
+  suspendGapMs: 90_000,
 } as const;
 
 /** Jobs sent in a `jobs.snapshot`. */

@@ -589,6 +589,100 @@ describe("leases", () => {
   });
 });
 
+describe("requeued jobs the worker still runs (C-09, C-10)", () => {
+  /** A job running on a draining worker (so nothing is re-dispatched) whose lease ran out. */
+  async function requeuedOnDrainingWorker() {
+    const job = await createJob();
+    const worker = await connectWorker();
+    worker.send({ type: "job.ack", jobId: job.id, attempt: 1 });
+    worker.send({ type: "worker.drain" });
+    await worker.sync();
+    await expireLease(job.id);
+    await runDurableObjectAlarm(hub());
+    expect(await getJob(job.id)).toMatchObject({
+      status: "queued",
+      workerId: "mac-test",
+      attempts: 1,
+    });
+    return { job, worker };
+  }
+
+  it("does not end a requeued job on a failure or cancellation from its last worker", async () => {
+    const { job, worker } = await requeuedOnDrainingWorker();
+    worker.send({ type: "job.result", jobId: job.id, status: "cancelled", error: "cancelled" });
+    worker.send({ type: "job.result", jobId: job.id, status: "failed", error: "boom" });
+    expect(await worker.sync()).toEqual([
+      { type: "job.result.ack", jobId: job.id },
+      { type: "job.result.ack", jobId: job.id },
+    ]);
+    expect(await getJob(job.id)).toMatchObject({ status: "queued", attempts: 1 });
+    // A finished result is still taken: the work is done.
+    worker.send({ type: "job.result", jobId: job.id, status: "succeeded", output: { ok: 1 } });
+    await worker.sync();
+    expect(await getJob(job.id)).toMatchObject({ status: "succeeded", output: { ok: 1 } });
+    worker.ws.close(1000);
+  });
+
+  it("takes a requeued job back on a heartbeat instead of cancelling it", async () => {
+    const { job, worker } = await requeuedOnDrainingWorker();
+    worker.send({ type: "job.heartbeat", jobIds: [job.id] });
+    expect(await worker.sync()).toEqual([]); // no job.cancel
+    expect(await getJob(job.id)).toMatchObject({
+      status: "running",
+      workerId: "mac-test",
+      attempts: 1,
+    });
+    worker.send({ type: "job.progress", jobId: job.id, progress: 0.7, attempt: 1 });
+    worker.send({ type: "job.result", jobId: job.id, status: "succeeded", output: {} });
+    await worker.sync();
+    expect(await getJob(job.id)).toMatchObject({ status: "succeeded", attempts: 1 });
+    worker.ws.close(1000);
+  });
+
+  it("does not count a re-dispatch to a worker that still runs the job, and keeps its progress", async () => {
+    const job = await createJob({ maxAttempts: 2 });
+    const worker = await connectWorker();
+    worker.send({ type: "job.ack", jobId: job.id, attempt: 1 });
+    await worker.sync();
+    for (let sleep = 0; sleep < 3; sleep++) {
+      await expireLease(job.id);
+      await runDurableObjectAlarm(hub());
+      const [again] = dispatches(await worker.sync());
+      expect(again).toMatchObject({ attempt: 2, job: { id: job.id } });
+      // The worker runs it still: it adopts attempt 2 and says so.
+      worker.send({ type: "job.ack", jobId: job.id, attempt: 2, resumed: true });
+      worker.send({ type: "job.progress", jobId: job.id, progress: 0.5, attempt: 2 });
+      await worker.sync();
+      expect(await getJob(job.id)).toMatchObject({ status: "running", attempts: 1, progress: 0.5 });
+    }
+    worker.send({ type: "job.result", jobId: job.id, status: "succeeded", output: { n: 1 } });
+    await worker.sync();
+    expect(await getJob(job.id)).toMatchObject({ status: "succeeded", output: { n: 1 } });
+    worker.ws.close(1000);
+  });
+
+  it("gives running jobs one more lease when the hub itself was suspended (the Mac slept)", async () => {
+    const job = await createJob({ maxAttempts: 1 });
+    const worker = await connectWorker();
+    worker.send({ type: "job.ack", jobId: job.id, attempt: 1 });
+    await worker.sync();
+    // The last sweep was ten minutes ago; meanwhile the lease ran out.
+    await runInDurableObject(hub(), async (_instance, state) => {
+      await state.storage.put("sweep:lastAt", Date.now() - 10 * 60_000);
+    });
+    await expireLease(job.id);
+    await runDurableObjectAlarm(hub());
+    const after = await getJob(job.id);
+    expect(after).toMatchObject({ status: "running", attempts: 1 });
+    expect(dispatches(await worker.sync())).toEqual([]);
+    // The next sweep is normal again: a lease that runs out now does expire.
+    await expireLease(job.id);
+    await runDurableObjectAlarm(hub());
+    expect(await getJob(job.id)).toMatchObject({ status: "failed" });
+    worker.ws.close(1000);
+  });
+});
+
 describe("idempotency", () => {
   it("accepts a result once and acknowledges duplicates", async () => {
     const job = await createJob();

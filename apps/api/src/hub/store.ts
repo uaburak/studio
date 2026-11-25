@@ -131,13 +131,17 @@ export class JobStore {
     );
   }
 
-  /** Worker holds the job again after a reconnect although the Hub had requeued it. */
+  /**
+   * Worker holds the job again (after a reconnect, or it reports on it) although the Hub had
+   * requeued it. The attempt goes on: its count stays (at least 1, an unacked requeue refunded it).
+   */
   reclaim(id: string, workerId: string, now: number, leaseUntil: number) {
     return this.one(
       this.db
         .update(jobs)
         .set({
           status: "running",
+          attempts: sql`max(${jobs.attempts}, 1)`,
           ackedAt: new Date(now),
           dispatchedAt: sql`coalesce(${jobs.dispatchedAt}, ${now})`,
           leaseExpiresAt: new Date(leaseUntil),
@@ -146,6 +150,40 @@ export class JobStore {
         .where(and(eq(jobs.id, id), eq(jobs.status, "queued"), eq(jobs.workerId, workerId)))
         .returning(),
     );
+  }
+
+  /**
+   * A fresh (not yet acked) dispatch reached a worker that was still running the job: the
+   * re-dispatch is not a new attempt, give back the one `claim` counted (C-10).
+   */
+  refundResumed(id: string, workerId: string, now: number) {
+    return this.one(
+      this.db
+        .update(jobs)
+        .set({ attempts: sql`max(${jobs.attempts} - 1, 1)`, updatedAt: new Date(now) })
+        .where(
+          and(
+            eq(jobs.id, id),
+            eq(jobs.status, "running"),
+            eq(jobs.workerId, workerId),
+            isNull(jobs.ackedAt),
+          ),
+        )
+        .returning(),
+    );
+  }
+
+  /**
+   * After the Hub itself was suspended (the Mac slept): give every running job whose lease ran
+   * out meanwhile one more lease, so its worker can check in before it is requeued.
+   */
+  async extendExpiredLeases(now: number, leaseUntil: number): Promise<number> {
+    const rows = await this.db
+      .update(jobs)
+      .set({ leaseExpiresAt: new Date(leaseUntil) })
+      .where(and(eq(jobs.status, "running"), lte(jobs.leaseExpiresAt, new Date(now))))
+      .returning({ id: jobs.id });
+    return rows.length;
   }
 
   /** running -> queued. `refundAttempt` when the attempt never really started (no ack, or released). */

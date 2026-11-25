@@ -69,6 +69,12 @@ export const JobAckMessage = z.object({
   type: z.literal("job.ack"),
   jobId: JobId,
   attempt: z.number().int().min(1).optional(),
+  /**
+   * The worker was still running this job when the dispatch came (the hub had requeued it, e.g.
+   * a lease that ran out while the Mac slept, and gave it back to the same worker): the run goes
+   * on under the new attempt number, and the hub does not count the re-dispatch as an attempt.
+   */
+  resumed: z.boolean().optional(),
 });
 
 export const JobProgressMessage = z.object({

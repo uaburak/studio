@@ -121,6 +121,13 @@ son boş yuvayı almaz (`SLOT_HOLDING_JOB_TYPES`); böylece üretim ve bekleyen 
 zamanı gelen `schedule.publish`, `content.check`, `comments.sync`, `content.render` için bir yuva
 hep boştur. Hub ve worker aynı fonksiyonla sayar; `hello`'da yeni alan yok.
 
+Uyku: Hub alarmı iki tarama arasında 90 sn'den uzun boşluk görürse kendisinin de askıya alındığını
+anlar; o taramada hiçbir kirayı dolmuş, hiçbir soketi sessiz saymaz, çalışan işlere bir kira daha
+verir. Kuyruğa dönmüş bir işi eski worker'ı hâlâ bildiriyorsa (ack, ilerleme, kalp atışı) Hub onu
+geri alır; o worker'dan gelen başarısız / iptal sonucu bekleyen işi bitirmez. Hâlâ çalıştırdığı işin
+yinelenen dağıtımını worker `job.ack {resumed: true}` ile yanıtlar ve yeni deneme numarasını benimser;
+Hub o dağıtımı deneme saymaz.
+
 `insights.sync` ve `comments.sync`'i Hub kendisi kuyruğa alır (alarmı worker bağlıyken dakikada bir
 çalışır; en çok 5 dakikada bir bakar, aynı türden ikinci bir iş açmaz). Neyin zamanı geldiğine API
 karar verir (`/api/worker/engagement/*`); worker yalnızca okur ve bildirir. Webhook yok (açık adres

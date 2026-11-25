@@ -63,6 +63,16 @@ describe("job lanes (fast lane)", () => {
     expect(laneHasRoom({ concurrency: 3 }, { heavy: 0, total: 2 }, "light", true)).toBe(true);
   });
 
+  it("accepts job.ack with and without resumed (C-10)", () => {
+    const ack = { type: "job.ack", jobId: "job_1", attempt: 2 };
+    expect(decodeMessage(JSON.stringify(ack)).ok).toBe(true);
+    expect(decodeMessage(JSON.stringify({ ...ack, resumed: true }))).toMatchObject({
+      ok: true,
+      message: { resumed: true },
+    });
+    expect(decodeMessage(JSON.stringify({ ...ack, resumed: "yes" })).ok).toBe(false);
+  });
+
   it("accepts hello with and without lightConcurrency", () => {
     const hello = { type: "hello", protocolVersion: 1, workerId: "mac", capabilities: [] };
     expect(decodeMessage(JSON.stringify(hello)).ok).toBe(true);

@@ -249,7 +249,7 @@ describe("JobRunner", () => {
     expect(starts).toBe(1);
     expect(sent).toEqual([
       { type: "job.ack", jobId: "job_1", attempt: 1 },
-      { type: "job.ack", jobId: "job_1", attempt: 1 },
+      { type: "job.ack", jobId: "job_1", attempt: 1, resumed: true },
     ]);
     runner.handle({ type: "job.cancel", jobId: "job_1" });
     await runner.idle();
@@ -258,6 +258,41 @@ describe("JobRunner", () => {
     expect(starts).toBe(1);
     expect(sent).toEqual([
       { type: "job.result", jobId: "job_1", status: "cancelled", error: "cancelled", attempt: 1 },
+    ]);
+  });
+
+  it("adopts the attempt of a re-dispatch of a job it still runs (C-10)", async () => {
+    let progress!: (value: number) => void;
+    let finish!: () => void;
+    const registry = new JobRegistry().register(
+      "demo.echo",
+      defineHandler({
+        payload: DemoEchoPayload,
+        run: (_payload, ctx) =>
+          new Promise<Record<string, unknown>>((resolve) => {
+            progress = (v) => ctx.progress(v);
+            finish = () => resolve({ done: true });
+          }),
+      }),
+    );
+    const { sent, runner } = setup({ registry });
+    runner.handle({ type: "job.dispatch", job: job({ text: "x" }), attempt: 1 });
+    // The Mac slept, the hub requeued the job and gave it back as attempt 2.
+    runner.handle({ type: "job.dispatch", job: job({ text: "x" }), attempt: 2 });
+    progress(0.5);
+    finish();
+    await runner.idle();
+    expect(sent).toEqual([
+      { type: "job.ack", jobId: "job_1", attempt: 1 },
+      { type: "job.ack", jobId: "job_1", attempt: 2, resumed: true },
+      { type: "job.progress", jobId: "job_1", progress: 0.5, attempt: 2 },
+      {
+        type: "job.result",
+        jobId: "job_1",
+        status: "succeeded",
+        output: { done: true },
+        attempt: 2,
+      },
     ]);
   });
 
