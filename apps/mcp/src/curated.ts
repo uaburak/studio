@@ -6,6 +6,7 @@
 //   studio_answer          answer a question card or allow / deny a consent card, then wait
 //   studio_wait_job        poll a job to its end, with progress
 //   studio_upload_file     upload a local file as a brand asset
+//   studio_wecra_import    a Wecra file's designs into the brand's posts (dry run by default)
 import { randomUUID } from "node:crypto";
 import { type HttpMethod, StudioError } from "./client.ts";
 import { FileRefused } from "./files.ts";
@@ -315,6 +316,88 @@ const waitJobTool: CuratedTool = {
       }
       await sleep(timing.pollMs, ctx.signal);
     }
+  },
+};
+
+// --- studio_wecra_import ------------------------------------------------------------------------
+
+const wecraImportTool: CuratedTool = {
+  name: "studio_wecra_import",
+  title: "Wecra dosyasından aktar",
+  description:
+    "Mac'teki bir Wecra dosyasının sayfasındaki kareleri markanın postlarına numarayla eşler " +
+    "(“06 · …” ↔ “06 · …”, carousel'in diğer kareleri “06 · 2/4 · …”) ve her postu düzenlenebilir " +
+    "Wecra sürümü olarak aktarır (`canvas.import` işi; Studio'nun Mac uygulaması açık olmalı). " +
+    "Varsayılan dryRun: yalnızca eşleştirme raporu. dryRun: false sürüm ekler, onaylar ve planlı " +
+    "yayınları aynı saatlere yeniden kurar: confirm: true ister. Rapor: eşleşmeler, eşleşmeyen " +
+    "kareler / postlar, piksel farkı, onay ve planlar. (Imports a Wecra file's designs into the " +
+    "brand's posts as Wecra versions; dry run by default.)",
+  inputSchema: {
+    type: "object",
+    properties: {
+      brandId: id("Marka kimliği (Brand id)."),
+      fileKey: id("Wecra dosya anahtarı (Workspace/files/<fileKey>)."),
+      page: { type: "string", description: "Sayfa adı ya da kimliği (yoksa en uygun sayfa)." },
+      dryRun: { type: "boolean", description: "Yalnızca rapor (varsayılan true)." },
+      approve: {
+        type: "boolean",
+        description: "Aktarılan sürümü onayla ve planları geri kur (varsayılan true).",
+      },
+      maxDiffPercent: {
+        type: "number",
+        minimum: 0,
+        maximum: 100,
+        description: "Yalnızca ortalama piksel farkı bu yüzdeden küçükse onayla.",
+      },
+      only: {
+        type: "array",
+        items: { type: "string" },
+        description: 'Yalnızca bu post numaraları (örn. ["06", "07"]).',
+      },
+      force: {
+        type: "boolean",
+        description: "Aynı aktarım zaten güncel sürümse de yeniden aktar.",
+      },
+      confirm: {
+        type: "boolean",
+        description: "dryRun: false için gerekli; yalnızca sahip istediyse.",
+      },
+      timeoutSeconds: { type: "number", minimum: 1, maximum: 1800 },
+    },
+    required: ["brandId", "fileKey"],
+  },
+  annotations: { title: "Wecra dosyasından aktar", readOnlyHint: false, destructiveHint: true },
+  async run(args, ctx) {
+    const brandId = requireStr(args, "brandId");
+    const fileKey = requireStr(args, "fileKey");
+    const dryRun = args.dryRun !== false;
+    if (!dryRun && args.confirm !== true)
+      return needsConfirm(
+        "studio_wecra_import",
+        "postlara yeni sürüm ekler, onaylar ve planlı yayınları yeniden kurar (adds, approves and reschedules versions)",
+      );
+    const payload: Record<string, unknown> = { fileKey, dryRun };
+    if (str(args, "page")) payload.page = args.page;
+    if (typeof args.approve === "boolean") payload.approve = args.approve;
+    if (typeof args.maxDiffPercent === "number") payload.maxDiffPercent = args.maxDiffPercent;
+    if (Array.isArray(args.only)) payload.only = args.only.map(String);
+    if (args.force === true) payload.force = true;
+    let job: Job;
+    try {
+      job = (await api(ctx, "POST", "/api/jobs", {
+        json: { type: "canvas.import", brandId, payload, maxAttempts: 1 },
+      })) as Job;
+    } catch (error) {
+      if (error instanceof ApiFailure)
+        return jsonResult(
+          { httpStatus: error.status, error: error.body },
+          (t) => ctx.client.scrub(t),
+          0,
+          true,
+        );
+      throw error;
+    }
+    return waitJobTool.run({ jobId: job.id, timeoutSeconds: args.timeoutSeconds ?? 1800 }, ctx);
   },
 };
 
@@ -772,4 +855,5 @@ export const CURATED_TOOLS: readonly CuratedTool[] = [
   waitJobTool,
   brandOverviewTool,
   uploadTool,
+  wecraImportTool,
 ];

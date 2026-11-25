@@ -160,6 +160,18 @@ export const DANGER_RULES: readonly DangerRule[] = [
   },
   {
     method: "POST",
+    path: /^\/api\/jobs$/,
+    reason:
+      "Wecra'dan aktarım postlara sürüm ekler, onaylar ve planları yeniden kurar (imports, approves, reschedules)",
+    when: (args) => {
+      const b = body(args);
+      const payload =
+        b.payload && typeof b.payload === "object" ? (b.payload as Record<string, unknown>) : {};
+      return b.type === "canvas.import" && payload.dryRun === false;
+    },
+  },
+  {
+    method: "POST",
     path: /^\/api\/conversations\/\{id\}\/messages\/\{messageId\}\/consent$/,
     reason: "ajanın istediği işleme sahibin adına izin verir (allows an agent action as the owner)",
     when: (args) => body(args).allow === true,
