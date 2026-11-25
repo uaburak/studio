@@ -13,7 +13,7 @@ import { useEffect, useRef } from "react";
 import { cn } from "../../components/ui/controls.tsx";
 import { useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
-import { isHostUp, useHost, useJobsSnapshot } from "../../state/studio.tsx";
+import { isHostUp, useHost, useJobs } from "../../state/studio.tsx";
 
 export const instagramImportKey = (accountId: string) => ["instagram-import", accountId] as const;
 
@@ -52,7 +52,7 @@ export function importLine(
 export function useInstagramImport(accountId: string, enabled: boolean) {
   const api = useApi();
   const up = isHostUp(useHost());
-  const { jobs } = useJobsSnapshot();
+  const { jobs } = useJobs();
   const live = enabled ? liveImportJob(jobs, accountId) : null;
   const active = live?.status === "queued" || live?.status === "running";
   const query = useQuery({

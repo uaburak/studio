@@ -316,6 +316,7 @@ describe("worker with an agent runtime", () => {
         "media.analyze",
         "insights.sync",
         "comments.sync",
+        "instagram.import_history",
       ],
       workerVersion: "0.1.0+claude.unauthenticated",
     });
