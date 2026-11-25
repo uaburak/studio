@@ -20,6 +20,18 @@ const ConfigSchema = z.object({
     .max(16)
     .default(DEFAULT_LIGHT_CONCURRENCY),
   STUDIO_HEARTBEAT_INTERVAL_S: z.coerce.number().positive().default(15),
+  /**
+   * Longest a job may run, in minutes (C-16; runner.ts `DEFAULT_JOB_MAX_RUNTIME_MS`, 120). The
+   * time Claude is parked at a usage limit and the time the Mac sleeps do not count. 0: no limit.
+   */
+  STUDIO_JOB_MAX_RUNTIME_MIN: z.coerce.number().min(0).optional(),
+  /** Per-type maximum in minutes: `chat.turn=90,instagram.import_history=480` (0: no limit). */
+  STUDIO_JOB_MAX_RUNTIME: z
+    .string()
+    .regex(/^\s*[a-z_.]+\s*=\s*\d+(\.\d+)?\s*(,\s*[a-z_.]+\s*=\s*\d+(\.\d+)?\s*)*$/, {
+      message: "use type=minutes pairs, e.g. chat.turn=90,instagram.import_history=480",
+    })
+    .optional(),
   STUDIO_SHUTDOWN_TIMEOUT_S: z.coerce.number().positive().default(10),
   STUDIO_STATE_DIR: z.string().min(1).optional(),
   STUDIO_RECONNECT_BASE_MS: z.coerce.number().int().positive().default(500),
@@ -39,6 +51,8 @@ export interface WorkerConfig {
   /** Slots reserved for light jobs on top of `concurrency`; 0 turns lanes off. */
   lightConcurrency: number;
   heartbeatIntervalMs: number;
+  /** Maximum run time per job (runner.ts); unset fields keep the runner's defaults. */
+  maxRuntime?: { defaultMs?: number; byType?: Record<string, number> };
   shutdownTimeoutMs: number;
   /** Where the result outbox is kept between runs. */
   stateDir: string;
@@ -64,6 +78,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
     concurrency: c.STUDIO_CONCURRENCY,
     lightConcurrency: c.STUDIO_LIGHT_CONCURRENCY,
     heartbeatIntervalMs: c.STUDIO_HEARTBEAT_INTERVAL_S * 1000,
+    maxRuntime: {
+      ...(c.STUDIO_JOB_MAX_RUNTIME_MIN !== undefined
+        ? { defaultMs: c.STUDIO_JOB_MAX_RUNTIME_MIN * 60_000 }
+        : {}),
+      ...(c.STUDIO_JOB_MAX_RUNTIME ? { byType: parseRuntimeList(c.STUDIO_JOB_MAX_RUNTIME) } : {}),
+    },
     shutdownTimeoutMs: c.STUDIO_SHUTDOWN_TIMEOUT_S * 1000,
     stateDir: c.STUDIO_STATE_DIR ?? DEFAULT_STATE_DIR,
     backoff: {
@@ -74,4 +94,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
     pingIntervalMs: c.STUDIO_PING_INTERVAL_S * 1000,
     logLevel: c.STUDIO_LOG_LEVEL,
   };
+}
+
+/** `chat.turn=90, instagram.import_history=480` → ms per type (validated by the schema). */
+function parseRuntimeList(raw: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const pair of raw.split(",")) {
+    const [type, minutes] = pair.split("=").map((s) => s.trim());
+    if (type && minutes) out[type] = Number(minutes) * 60_000;
+  }
+  return out;
 }

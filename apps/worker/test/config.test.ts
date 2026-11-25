@@ -11,6 +11,7 @@ describe("loadConfig", () => {
       concurrency: 3,
       lightConcurrency: 2,
       heartbeatIntervalMs: 15_000,
+      maxRuntime: {},
       shutdownTimeoutMs: 10_000,
       stateDir: DEFAULT_STATE_DIR,
       backoff: { baseMs: 500, maxMs: 30_000, jitter: 0.2 },
@@ -53,6 +54,22 @@ describe("loadConfig", () => {
     expect(loadConfig({ STUDIO_LIGHT_CONCURRENCY: "0" }).lightConcurrency).toBe(0);
     expect(loadConfig({ STUDIO_LIGHT_CONCURRENCY: "4" }).lightConcurrency).toBe(4);
     expect(() => loadConfig({ STUDIO_LIGHT_CONCURRENCY: "-1" })).toThrow(
+      /Invalid worker configuration/,
+    );
+  });
+
+  it("reads the maximum run time per job (C-16)", () => {
+    expect(
+      loadConfig({
+        STUDIO_JOB_MAX_RUNTIME_MIN: "90",
+        STUDIO_JOB_MAX_RUNTIME: "chat.turn=45, instagram.import_history=480",
+      }).maxRuntime,
+    ).toEqual({
+      defaultMs: 90 * 60_000,
+      byType: { "chat.turn": 45 * 60_000, "instagram.import_history": 480 * 60_000 },
+    });
+    expect(loadConfig({ STUDIO_JOB_MAX_RUNTIME_MIN: "0" }).maxRuntime).toEqual({ defaultMs: 0 });
+    expect(() => loadConfig({ STUDIO_JOB_MAX_RUNTIME: "chat.turn" })).toThrow(
       /Invalid worker configuration/,
     );
   });

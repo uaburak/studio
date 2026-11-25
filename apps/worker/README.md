@@ -127,6 +127,9 @@ sonra hub'a bağlanır. Sonuç `hello`'yu belirler:
   Son değer `~/.studio/worker/claude-usage.json`'da saklanır; yalnızca kullanım okumak için **çağrı yapılmaz**.
 - Geçici hatalar (aşırı yük, 5xx, ağ) 3 kez artan aralıkla yeniden denenir; zaman aşımı (`STUDIO_CLAUDE_TIMEOUT_S`,
   900 sn) ve geçici hatalar işi `retryable` bitirir (hub deneme hakkı varsa yeniden kuyruğa koyar).
+- **İş başına üst süre:** bir iş `STUDIO_JOB_MAX_RUNTIME_MIN` (varsayılan 120 dk; `instagram.import_history`
+  360 dk; 0 kapatır; tür başına `STUDIO_JOB_MAX_RUNTIME=chat.turn=90,…`) aşarsa sinyali iptal edilir ve iş
+  `retryable` hatayla biter. Claude sınırında park edilen süre ve Mac'in uykusu sayılmaz.
 
 ### Ölçümler (bu Mac, 2026-11-16, uçtan uca çalıştırma, CLI varsayılan eforu)
 

@@ -171,6 +171,12 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
     concurrency: config.concurrency,
     lightConcurrency: config.lightConcurrency,
     heartbeatIntervalMs: config.heartbeatIntervalMs,
+    ...(config.maxRuntime ? { maxRuntime: config.maxRuntime } : {}),
+    // A job waiting for Claude's usage limit to reset is never stopped for it (C-16).
+    paused: () => {
+      const status = agent?.gate.status();
+      return !!status && (status.parked > 0 || status.parkedUntil !== null);
+    },
     logger,
     send: (message) => {
       if (connection?.send(message)) return true;

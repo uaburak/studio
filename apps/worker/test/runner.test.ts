@@ -381,6 +381,102 @@ describe("JobRunner", () => {
     await runner.shutdown(100);
   });
 
+  describe("maximum run time (C-16)", () => {
+    function timed(opts: { paused?: () => boolean; now?: () => number } = {}) {
+      const sent: WorkerToHubMessage[] = [];
+      const runner = new JobRunner({
+        workerId: "mac-test",
+        registry: waitingRegistry(),
+        outbox: new MemoryOutbox(),
+        concurrency: 1,
+        heartbeatIntervalMs: 15_000,
+        maxRuntime: { defaultMs: 60_000 },
+        ...opts,
+        send: (m) => {
+          sent.push(m);
+          return true;
+        },
+      });
+      const results = () => sent.filter((m) => m.type === "job.result");
+      return { runner, results };
+    }
+
+    it("uses generous defaults above every per-call limit, overridable per type", () => {
+      const base = { workerId: "w", registry: new JobRegistry(), outbox: new MemoryOutbox() };
+      const send = () => true;
+      const plain = new JobRunner({ ...base, send, concurrency: 1, heartbeatIntervalMs: 0 });
+      expect(plain.maxRuntimeMs("chat.turn")).toBe(2 * 60 * 60_000);
+      expect(plain.maxRuntimeMs("content.generate")).toBe(2 * 60 * 60_000);
+      expect(plain.maxRuntimeMs("instagram.import_history")).toBe(6 * 60 * 60_000);
+      const tuned = new JobRunner({
+        ...base,
+        send,
+        concurrency: 1,
+        heartbeatIntervalMs: 0,
+        maxRuntime: { defaultMs: 30 * 60_000, byType: { "chat.turn": 0 } },
+      });
+      expect(tuned.maxRuntimeMs("content.generate")).toBe(30 * 60_000);
+      expect(tuned.maxRuntimeMs("chat.turn")).toBe(0); // no limit
+      expect(tuned.maxRuntimeMs("instagram.import_history")).toBe(6 * 60 * 60_000);
+      const off = new JobRunner({
+        ...base,
+        send,
+        concurrency: 1,
+        heartbeatIntervalMs: 0,
+        maxRuntime: { defaultMs: 0 },
+      });
+      expect(off.maxRuntimeMs("instagram.import_history")).toBe(0);
+    });
+
+    it("stops a job past its maximum and reports a retryable failure", async () => {
+      vi.useFakeTimers();
+      const t = timed();
+      t.runner.start();
+      t.runner.handle({ type: "job.dispatch", job: job({ text: "x" }), attempt: 1 });
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(t.results()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await t.runner.idle();
+      expect(t.results()).toEqual([
+        {
+          type: "job.result",
+          jobId: "job_1",
+          status: "failed",
+          error: "job ran longer than its maximum run time (1 min); stopped",
+          retryable: true,
+          attempt: 1,
+        },
+      ]);
+      t.runner.stop();
+    });
+
+    it("does not count time parked at a Claude usage limit, nor the Mac's sleep", async () => {
+      vi.useFakeTimers();
+      let parked = true;
+      let clock = Date.now();
+      const t = timed({ paused: () => parked, now: () => clock });
+      t.runner.start();
+      t.runner.handle({ type: "job.dispatch", job: job({ text: "x" }), attempt: 1 });
+      for (let i = 0; i < 20; i++) {
+        clock += 15_000;
+        await vi.advanceTimersByTimeAsync(15_000); // five minutes parked
+      }
+      expect(t.results()).toEqual([]);
+      parked = false;
+      clock += 15_000;
+      await vi.advanceTimersByTimeAsync(15_000); // 15 s counted
+      // The Mac sleeps an hour: only two heartbeats (30 s) of it count.
+      clock += 60 * 60_000;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(t.results()).toEqual([]);
+      clock += 15_000;
+      await vi.advanceTimersByTimeAsync(15_000); // 60 s in all
+      await t.runner.idle();
+      expect(t.results()).toMatchObject([{ status: "failed", retryable: true }]);
+      t.runner.stop();
+    });
+  });
+
   it("graceful shutdown drains, aborts and releases running jobs", async () => {
     const { sent, runner, outbox } = setup({ registry: waitingRegistry(), concurrency: 2 });
     runner.handle({ type: "job.dispatch", job: job({ text: "a" }, "a"), attempt: 1 });

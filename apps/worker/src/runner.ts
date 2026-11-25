@@ -17,17 +17,41 @@ import { type JobContext, type JobRegistry, RetryableError } from "./registry.ts
 
 /** Abort reasons the runner uses; handlers only see an aborted signal. */
 class AbortReason extends Error {
-  constructor(readonly kind: "cancel" | "shutdown") {
-    super(kind === "cancel" ? "job cancelled" : "worker shutting down");
+  constructor(readonly kind: "cancel" | "shutdown" | "timeout") {
+    super(
+      kind === "cancel"
+        ? "job cancelled"
+        : kind === "shutdown"
+          ? "worker shutting down"
+          : "job ran past its maximum run time",
+    );
     this.name = "AbortError";
   }
 }
+
+/**
+ * Longest a job may run (C-16), counted only while the worker is awake and Claude is not parked
+ * at a usage limit (see `JobRunnerOptions.paused`). Far above every limit a normal job runs into:
+ * a Claude call stops at STUDIO_CLAUDE_TIMEOUT_S (15 min), a chat turn's waits at 5–15 min each
+ * (consent / question cards, `wait_jobs`), MCP tool calls at 30 min, a design loop is a few such
+ * calls, ffmpeg stops at 15 min. Only a run that hangs past all of them gets here.
+ */
+export const DEFAULT_JOB_MAX_RUNTIME_MS = 2 * 60 * 60_000;
+/** Per-type defaults above `DEFAULT_JOB_MAX_RUNTIME_MS`. */
+export const DEFAULT_JOB_MAX_RUNTIME_BY_TYPE: Readonly<Record<string, number>> = {
+  // Pages through a whole account and downloads every file, with Meta rate-limit waits of up to
+  // 30 min each; it resumes where it stopped.
+  "instagram.import_history": 6 * 60 * 60_000,
+};
 
 interface ActiveJob {
   job: Job;
   attempt: number | undefined;
   controller: AbortController;
   done: Promise<void>;
+  /** Run time counted towards the maximum (C-16), and when it was last counted. */
+  usedMs: number;
+  countedAt: number;
 }
 
 export interface JobRunnerOptions {
@@ -51,6 +75,17 @@ export interface JobRunnerOptions {
   heartbeatIntervalMs: number;
   /** Resend a result the hub has not acknowledged after this long (default 30 s). */
   resendAfterMs?: number;
+  /**
+   * Maximum run time per job (C-16): `defaultMs` for every type (0 turns the limit off), `byType`
+   * on top of it (0 turns it off for that type). Defaults: `DEFAULT_JOB_MAX_RUNTIME_MS` and
+   * `DEFAULT_JOB_MAX_RUNTIME_BY_TYPE`. Past it the job's signal is aborted and it ends as a
+   * retryable failure. Counted on the heartbeat timer, so it needs `heartbeatIntervalMs` > 0.
+   */
+  maxRuntime?: { defaultMs?: number; byType?: Readonly<Record<string, number>> };
+  /** While true the run-time clock stands still (Claude parked at a usage limit). */
+  paused?: () => boolean;
+  /** Clock (tests). */
+  now?: () => number;
   logger?: Logger;
 }
 
@@ -60,6 +95,7 @@ export interface JobRunnerOptions {
  * - keeps every result in the outbox until the hub sends `job.result.ack`
  *   (resent after reconnect and periodically), so none is lost or doubled;
  * - aborts on `job.cancel` and reports `cancelled`;
+ * - aborts a job past its maximum run time and reports a retryable failure (C-16);
  * - on shutdown aborts running jobs and hands them back (`job.release`).
  * All I/O goes through `send`, so tests can drive it without a socket.
  */
@@ -70,8 +106,21 @@ export class JobRunner {
   private timer: ReturnType<typeof setInterval> | undefined;
   private draining = false;
 
+  private readonly now: () => number;
+
   constructor(private readonly options: JobRunnerOptions) {
     this.logger = options.logger ?? silentLogger;
+    this.now = options.now ?? Date.now;
+  }
+
+  /** The maximum run time for a job type in ms; 0: no limit. */
+  maxRuntimeMs(type: string): number {
+    const defaultMs = this.options.maxRuntime?.defaultMs ?? DEFAULT_JOB_MAX_RUNTIME_MS;
+    const own = this.options.maxRuntime?.byType?.[type];
+    if (own !== undefined) return Math.max(0, own);
+    // A default of 0 turns the limit off, built-in per-type ones included.
+    if (defaultMs <= 0) return 0;
+    return Math.max(DEFAULT_JOB_MAX_RUNTIME_BY_TYPE[type] ?? 0, defaultMs);
   }
 
   /** Extra `hello` fields: what this worker still holds and how much it can run. */
@@ -227,7 +276,14 @@ export class JobRunner {
     const { workerId, registry } = this.options;
     const log = (message: string, extra?: unknown) =>
       this.logger.info(`[job ${job.id}] ${message}`, extra);
-    const entry: ActiveJob = { job, attempt, controller, done: Promise.resolve() };
+    const entry: ActiveJob = {
+      job,
+      attempt,
+      controller,
+      done: Promise.resolve(),
+      usedMs: 0,
+      countedAt: this.now(),
+    };
     const ctx: JobContext = {
       jobId: job.id,
       job,
@@ -273,8 +329,21 @@ export class JobRunner {
             );
             return;
           }
-          result = { type: "job.result", jobId: job.id, status: "cancelled", error: "cancelled" };
-          this.logger.info(`job ${job.id} cancelled`);
+          if (reason.kind === "timeout") {
+            const minutes = Math.round(this.maxRuntimeMs(job.type) / 60_000);
+            const message = `job ran longer than its maximum run time (${minutes} min); stopped`;
+            result = {
+              type: "job.result",
+              jobId: job.id,
+              status: "failed",
+              error: message,
+              retryable: true,
+            };
+            this.logger.warn(`job ${job.id} ${message}`);
+          } else {
+            result = { type: "job.result", jobId: job.id, status: "cancelled", error: "cancelled" };
+            this.logger.info(`job ${job.id} cancelled`);
+          }
         } else {
           const message = error instanceof Error ? error.message : String(error);
           result = {
@@ -303,7 +372,30 @@ export class JobRunner {
     if (this.options.send(result)) this.lastSent.set(result.jobId, Date.now());
   }
 
+  /**
+   * Count run time and stop jobs past their maximum (C-16). A gap longer than two heartbeats is
+   * the Mac sleeping: only two heartbeats of it count. Nothing counts while `paused()`.
+   */
+  private countRuntime(): void {
+    const now = this.now();
+    const paused = this.options.paused?.() ?? false;
+    const cap = 2 * Math.max(this.options.heartbeatIntervalMs, 1);
+    for (const entry of this.active.values()) {
+      const delta = Math.min(Math.max(0, now - entry.countedAt), cap);
+      entry.countedAt = now;
+      if (!paused) entry.usedMs += delta;
+      const limit = this.maxRuntimeMs(entry.job.type);
+      if (limit > 0 && entry.usedMs >= limit && !entry.controller.signal.aborted) {
+        this.logger.warn(
+          `job ${entry.job.id} (${entry.job.type}) ran ${Math.round(entry.usedMs / 60_000)} min, past its maximum; stopping it`,
+        );
+        entry.controller.abort(new AbortReason("timeout"));
+      }
+    }
+  }
+
   private tick(): void {
+    this.countRuntime();
     if (this.active.size > 0) {
       this.options.send({
         type: "job.heartbeat",
