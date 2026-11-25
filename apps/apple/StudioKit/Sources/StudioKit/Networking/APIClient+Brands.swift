@@ -73,6 +73,13 @@ extension APIClient {
         try await send(BrandCheckSettings.self, .put, "/api/brands/\(Self.enc(brandId))/check-settings", body: input)
     }
 
+    // MARK: Series profile (Faz S)
+
+    /// Families, rhythm and the next post's place (read-only on the iPhone).
+    public func seriesProfile(brandId: EntityID) async throws(StudioAPIError) -> BrandSeriesProfile {
+        try await get(BrandSeriesProfile.self, "/api/brands/\(Self.enc(brandId))/series-profile")
+    }
+
     // MARK: Special days (N5)
 
     public func planningSettings(brandId: EntityID) async throws(StudioAPIError) -> BrandPlanningSettings {
