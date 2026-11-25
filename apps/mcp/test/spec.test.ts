@@ -204,4 +204,12 @@ describe("the committed openapi.json", () => {
     expect(dangerous.has("get_brands")).toBe(false);
     expect(dangerous.has("post_conversations_messages")).toBe(false);
   });
+
+  it("is current with the API's job types (studio_wecra_import posts canvas.import)", () => {
+    const postJobs = tools.find((t) => t.name === "post_jobs");
+    const schema = JSON.stringify(postJobs?.inputSchema);
+    for (const type of ["canvas.import", "canvas.create", "content.details", "tool.install"]) {
+      expect(schema, type).toContain(`"${type}"`);
+    }
+  });
 });

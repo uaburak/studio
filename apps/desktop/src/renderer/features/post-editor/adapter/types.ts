@@ -149,6 +149,11 @@ export interface EngineAdapter {
   showCheck(ref: CheckRef, slideHtml: string | null): boolean;
   /** Why unsaved edits / the shown version can't be saved / approved, that the engine knows. */
   blockers: { dirty: string | null; version: string | null };
+  /**
+   * What the engine warns about without blocking anything (the HTML / SVG canvases' missing
+   * fonts): the title bar's warning, as a blocker shows.
+   */
+  warning?: string | null;
   /** What the status pill says while the document opens. */
   openingText: string;
 }

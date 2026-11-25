@@ -16,6 +16,12 @@ import {
   useImagePicker,
 } from "../adapter/document-assets.tsx";
 import { DocumentLayers } from "../adapter/layers-panel.tsx";
+import { documentMissingFontMessage } from "../adapter/missing-fonts.ts";
+import {
+  type MarkupSource,
+  MissingFontsNotice,
+  useDocumentMissingFonts,
+} from "../adapter/missing-fonts-notice.tsx";
 import { DocumentToolbar, ZoomMenu } from "../adapter/toolbar.tsx";
 import {
   type EditableDocument,
@@ -215,6 +221,20 @@ export function useHtmlAdapter(options: UseHtmlAdapterOptions): EngineAdapter {
   const drop = useDocumentDrop(assets, (x, y) => canvasHandle.current?.hitAt(x, y) ?? null);
   const picker = useImagePicker(assets, currentSlide);
 
+  // Fonts the slides name that the renderer lacks (E14): warned, not blocking.
+  const markup = useMemo<MarkupSource | null>(
+    () =>
+      doc
+        ? {
+            subscribe: doc.subscribe,
+            slides: () => Array.from({ length: doc.slideCount }, (_, i) => doc.html(i)),
+          }
+        : null,
+    [doc],
+  );
+  const missingFonts = useDocumentMissingFonts(markup, kit.css);
+  const fontWarning = documentMissingFontMessage(missingFonts);
+
   const convertHeader = (
     <div className="flex items-center justify-between gap-2 border-b border-hairline px-3.5 py-2 text-footnote text-fg-3">
       <span>HTML motoru</span>
@@ -230,7 +250,17 @@ export function useHtmlAdapter(options: UseHtmlAdapterOptions): EngineAdapter {
     state,
     ready: state.phase === "ready" && doc !== null,
     columnProps: drop,
-    renderOverlay: () => picker.dialog,
+    renderOverlay: () => (
+      <>
+        {state.phase === "ready" && (
+          <MissingFontsNotice
+            message={fontWarning}
+            closeKey={`${content.id}\u0000${missingFonts.join("\u0000")}`}
+          />
+        )}
+        {picker.dialog}
+      </>
+    ),
     renderCanvas: () =>
       doc ? (
         <HtmlCanvas
@@ -283,6 +313,7 @@ export function useHtmlAdapter(options: UseHtmlAdapterOptions): EngineAdapter {
     describe,
     showCheck,
     blockers: { dirty: null, version: null },
+    warning: fontWarning,
     openingText: "HTML tasarım açılıyor…",
   };
 }
