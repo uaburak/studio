@@ -453,7 +453,8 @@ describe("A5 voice notes in a narrated reel", () => {
   });
 });
 
-describe("A5 review loop (fake locked page, scripted model)", () => {
+// Contact sheets are real images (sharp): under the whole repo's parallel run a loop takes > 5 s.
+describe("A5 review loop (fake locked page, scripted model)", { timeout: 60_000 }, () => {
   async function run(script: Parameters<typeof scriptedModel>[0], log?: FakeSessionLog) {
     const { api, state } = createFakeApi({ brands: [fakeBrand()] });
     const content = reelContent();
