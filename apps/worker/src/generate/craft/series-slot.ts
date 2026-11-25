@@ -374,7 +374,19 @@ export async function loadSeriesSlot(input: {
   }
 }
 
-/** The family's reference posts (newest first) for the design call. */
+/** Reference posts of an image-only family (photos from Instagram): its look is only in them. */
+export const IMAGE_FAMILY_EXAMPLES = 4;
+
+/** Whether most of a family's posts are image-only (an Instagram import: no design to measure). */
+export function isImageOnlyFamily(profile: SeriesProfileData, familyId: string): boolean {
+  const posts = profile.posts.filter((p) => p.family === familyId);
+  return posts.length > 0 && posts.filter((p) => p.source === "image").length * 2 >= posts.length;
+}
+
+/**
+ * The family's reference posts (newest first) for the design call: `max` of them, or
+ * `IMAGE_FAMILY_EXAMPLES` for an image-only family (its pictures are all there is of its look).
+ */
 export function familyExamples(
   ctx: SeriesSlotContext,
   max = 2,
@@ -382,13 +394,14 @@ export function familyExamples(
   const id = ctx.slot.family?.id;
   if (!id) return [];
   const family = ctx.profile.families.find((f) => f.id === id);
+  const n = isImageOnlyFamily(ctx.profile, id) ? Math.max(max, IMAGE_FAMILY_EXAMPLES) : max;
   return (family?.examples ?? [])
     .flatMap((e) =>
       e.thumbnailAssetId
         ? [{ contentId: e.contentId, title: e.title, assetId: e.thumbnailAssetId }]
         : [],
     )
-    .slice(0, max);
+    .slice(0, n);
 }
 
 /** The `<series_slot>` block: the hard requirement of this post's place (English, data quoted). */

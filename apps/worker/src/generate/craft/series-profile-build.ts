@@ -17,12 +17,15 @@
  */
 import {
   buildSeriesProfile,
+  type CaptionVoiceProfile,
   type ContentStatus,
   type ContentType,
   guessSeriesCategory,
+  type InsightMetrics,
   isFeedType,
   type SeriesPostFeatures,
   type SeriesProfileData,
+  seriesCaptionVoice,
   seriesCategories,
 } from "@studio/contract";
 import { type CanvasFacts, readCanvas } from "@studio/design-kit/canvas";
@@ -255,4 +258,19 @@ export async function computeSeriesProfile(
     pixels,
     reused,
   };
+}
+
+/**
+ * I3: the caption voice of a computed profile — its posts' captions (from the raw posts) with
+ * their family, category and statistics (`metrics`: content id → the post's numbers).
+ */
+export function profileCaptionVoice(
+  profile: SeriesProfileData,
+  posts: readonly Pick<RawSeriesPost, "contentId" | "caption">[],
+  metrics: ReadonlyMap<string, InsightMetrics> = new Map(),
+): CaptionVoiceProfile | null {
+  const captions = new Map(
+    posts.flatMap((p) => (p.caption?.trim() ? [[p.contentId, p.caption] as [string, string]] : [])),
+  );
+  return seriesCaptionVoice(profile, captions, metrics);
 }

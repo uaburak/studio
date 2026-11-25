@@ -55,6 +55,7 @@ import { prepareModelImage } from "../../media.ts";
 import { type JobContext, RetryableError } from "../../registry.ts";
 import { loadBrandContext } from "../brand.ts";
 import { structuredCraftCaller } from "../craft/caller.ts";
+import { captionVoiceIssues, finishCaption } from "../craft/caption-voice.ts";
 import type { Judgement } from "../craft/judge.ts";
 import { runCraftLoop } from "../craft/loop.ts";
 import { seriesCategoryModel } from "../craft/series-category.ts";
@@ -208,6 +209,7 @@ async function designCode(
     profileVersion: payload.brandProfileVersion,
     cacheDir: path.join(deps.stateDir, "cache", "assets"),
     signal,
+    contentId: payload.contentId,
   });
   const platforms = payload.targetPlatforms?.length
     ? payload.targetPlatforms
@@ -622,6 +624,8 @@ async function designCode(
     ...v.captionNumbers.map(
       (n) => `caption: the number "${n}" is not in FACTS.allowedNumbers; remove it`,
     ),
+    // The caption's tone breaks (I5): fixed in the passes that run anyway.
+    ...captionVoiceIssues(brand, captionWithHashtags(v.output.caption, v.output.hashtags)),
     ...v.slides.filter((s) => s.failure && !v.runError).map((s) => `${s.id}: ${s.failure}`),
     ...v.warnings.slice(0, 10),
   ];
@@ -807,6 +811,11 @@ async function designCode(
   }
 
   ctx.progress(0.9, "Görseller yükleniyor");
+  // I5: the caption's tone, fixed where it can be without a model; the rest is noted.
+  const finished = finishCaption(
+    brand,
+    captionWithHashtags(final.output.caption, final.output.hashtags),
+  );
   const stored = await storeCodeVersion(deps, {
     brandId,
     contentId,
@@ -826,6 +835,7 @@ async function designCode(
         ? `Denetim temiz (${final.warningCount} uyarı).`
         : `Denetimde ${final.errors} hata kaldı; sohbetten düzeltilebilir.`,
       craft ? craftNote(craft.direction, finalJudgement) : "",
+      finished.note ?? "",
       skillsUsed.length > 0 ? `Skill'ler: ${skillsUsed.join(", ")}.` : "",
       `${calls + (craft?.calls() ?? 0)} model çağrısı.`,
     ]
@@ -835,7 +845,7 @@ async function designCode(
     signal,
   });
   const version = stored.version;
-  const caption = captionWithHashtags(final.output.caption, final.output.hashtags);
+  const caption = finished.caption;
   if (caption && caption !== content.caption) {
     await api.client.contents
       .update(contentId, { caption: caption.slice(0, 10_000) }, init)

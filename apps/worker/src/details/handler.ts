@@ -201,6 +201,7 @@ export async function runContentDetails(
       brandId: content.brandId,
       cacheDir: path.join(deps.stateDir, "cache", "assets"),
       signal,
+      contentId: content.id,
     });
     const skills = selectBrandSkills(await loadEnabledBrandSkills(api, content.brandId, signal), {
       budget: DESIGN_SKILLS_BUDGET,

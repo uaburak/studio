@@ -35,6 +35,7 @@ import type { Logger } from "../log.ts";
 import { prepareModelImage } from "../media.ts";
 import { asData } from "../prompt-data.ts";
 import type { BrandContext } from "./brand.ts";
+import { captionVoiceIssues } from "./craft/caption-voice.ts";
 import type { Judgement } from "./craft/judge.ts";
 import { runCraftLoop } from "./craft/loop.ts";
 import { slideFromLintReport } from "./craft/series-measure.ts";
@@ -533,6 +534,8 @@ export async function runDesignPipeline(input: PipelineInput): Promise<PipelineR
       (n) =>
         `caption: the number "${n}" is not in FACTS.allowedNumbers; remove it or rephrase without it`,
     ),
+    // The caption's tone breaks (I5): fixed in the passes that run anyway, never a pass of their own.
+    ...captionVoiceIssues(input.brand, v.output.caption),
     ...v.slides.filter((s) => s.failure).map((s) => `${s.id}: ${s.failure}`),
   ];
   const renders = async (

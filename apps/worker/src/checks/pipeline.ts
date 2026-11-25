@@ -371,6 +371,7 @@ export async function runContentChecks(o: RunChecksOptions): Promise<RunChecksRe
       brandId: content.brandId,
       cacheDir: path.join(deps.stateDir, "cache", "assets"),
       signal,
+      contentId: content.id,
     }));
   const preset = presetForVersion(content, version.slides[0]);
   const colors = brandColors(brand);

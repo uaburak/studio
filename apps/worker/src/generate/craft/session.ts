@@ -10,12 +10,13 @@
  * Switches (all on by default): the test seam `ContentGenerateDeps.designCraft`, and the worker
  * environment `STUDIO_DESIGN_DIRECTIONS=0`, `STUDIO_DESIGN_JUDGE=0`, `STUDIO_DESIGN_REFERENCES=0`.
  */
-import type { VersionDesign } from "@studio/contract";
+import { captionVoiceTarget, type VersionDesign } from "@studio/contract";
 import type { StudioApi } from "../../api.ts";
 import type { ClaudeContentBlock, ClaudeUsage } from "../../claude/runner.ts";
 import { addUsage } from "../../claude/runner.ts";
 import type { BrandContext } from "../brand.ts";
 import { brandCard } from "./brand-card.ts";
+import { attachCaptionVoice, captionVoiceTrace } from "./caption-voice.ts";
 import {
   type DesignDirection,
   type DirectionSet,
@@ -41,6 +42,7 @@ import type { CategoryModel } from "./series-category.ts";
 import { type MeasuredSeries, measureSeriesPosts } from "./series-measure.ts";
 import {
   familyExamples,
+  isImageOnlyFamily,
   loadSeriesSlot,
   type SeriesFamilyCheck,
   type SeriesSlotContext,
@@ -233,6 +235,21 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
         })
       : null;
   const slotBlock = slot ? seriesSlotBlock(slot) : null;
+  // I5: the caption follows the voice of the slot's family and category (it replaces the guess
+  // the brand context made from the stored profile; turned-off families never give it).
+  if (slot?.profile.voice) {
+    const target = captionVoiceTarget(
+      slot.profile.voice,
+      { familyId: slot.slot.family?.id ?? null, category: slot.slot.category },
+      slot.settings,
+    );
+    if (target) {
+      attachCaptionVoice(input.brand, target);
+      input.log(
+        `caption voice: ${target.scope}${target.familyId ? ` ${target.familyId}` : ""}${target.category ? ` / ${target.category}` : ""} (${target.voice.captioned} captions, ${target.exemplars.length} exemplars)`,
+      );
+    }
+  }
   if (slot)
     input.log(
       `series slot #${slot.slot.position}: ground ${slot.slot.ground?.value ?? "free"}, family ${slot.slot.family?.id ?? "free"}${slot.slot.family?.device ? " (phone frame)" : ""} (${slot.source} profile, ${slot.before} before in the batch)`,
@@ -259,8 +276,12 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
         input.signal.throwIfAborted();
       }
     }
-    // The family's posts first; the newest series posts fill the rest of the usual count.
-    if (extra.length)
+    // The family's posts first; the newest series posts fill the rest of the usual count. An
+    // image-only family (photos from Instagram) is shown through its own newest posts only.
+    const familyId = slot.slot.family?.id;
+    if (extra.length && familyId && isImageOnlyFamily(slot.profile, familyId))
+      brandRefs = [...extra, ...brandRefs].slice(0, Math.max(extra.length, 2));
+    else if (extra.length)
       brandRefs = [...extra, ...brandRefs].slice(0, Math.max(brandRefs.length, extra.length + 2));
   }
 
@@ -417,6 +438,7 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
               }
             : {}),
         },
+        ...(input.brand.captionVoice ? { captionVoice: captionVoiceTrace(input.brand) } : {}),
         judge: judgementSummary(final.judgement),
         judged: final.judged.map((j) => judgementSummary(j)),
         craftCalls: calls,

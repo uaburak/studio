@@ -62,6 +62,7 @@ import {
 import { type BrandContext, loadBrandContext } from "./brand.ts";
 import { type CodeProgramRunner, isCodeRevision, runCodeGenerate } from "./code/engine.ts";
 import { structuredCraftCaller } from "./craft/caller.ts";
+import { finishCaption } from "./craft/caption-voice.ts";
 import { seriesCategoryModel } from "./craft/series-category.ts";
 import { isSeriesFamilyIssue } from "./craft/series-slot.ts";
 import {
@@ -499,6 +500,7 @@ async function runContentGenerate(
       profileVersion: payload.brandProfileVersion,
       cacheDir: path.join(deps.stateDir, "cache", "assets"),
       signal,
+      contentId,
     });
     if (brand.mode === "neutral") {
       logger.warn(
@@ -863,6 +865,8 @@ async function runContentGenerate(
     const providerLabel = result.provider === "gemini" ? "Gemini" : "Claude";
     const craftCalls = craft?.calls() ?? 0;
     const missingFonts = missingSystemFonts(final.slides.map((s) => s.report));
+    // I5: the caption's tone, fixed where it can be without a model; the rest is noted.
+    const finished = finishCaption(brand, final.output.caption);
     const note = [
       // Gemini instead of Claude is said on the version (S7).
       result.fallback ? fallbackNote(result.fallback, fallbackAlias) : "",
@@ -875,6 +879,7 @@ async function runContentGenerate(
         : `Denetimde ${final.errors} hata kaldı; düzenleyicide düzeltilmeli.`,
       emptySlots ? `${emptySlots} boş görsel yuvası.` : "",
       craft ? craftNote(craft.direction, result.finalJudgement ?? null) : "",
+      finished.note ?? "",
       photo
         ? "AI görsel tasarımdan önce üretildi; yerleşim ona göre yapıldı (yuva onayla dolar)."
         : "",
@@ -904,9 +909,9 @@ async function runContentGenerate(
       },
       init,
     );
-    if (final.output.caption && final.output.caption !== content.caption) {
+    if (finished.caption && finished.caption !== content.caption) {
       await api.client.contents
-        .update(contentId, { caption: final.output.caption.slice(0, 10_000) }, init)
+        .update(contentId, { caption: finished.caption.slice(0, 10_000) }, init)
         .catch((error: unknown) =>
           logger.warn(`could not store the caption: ${(error as Error).message}`),
         );
@@ -1325,6 +1330,7 @@ async function runTemplateJob(
       profileVersion: payload.brandProfileVersion,
       cacheDir: path.join(deps.stateDir, "cache", "assets"),
       signal,
+      contentId: payload.contentId,
     });
     return brandContext;
   };

@@ -62,6 +62,7 @@ import { layoutFromReport } from "../../render/layout.ts";
 import { createApiAssetPathResolver } from "../../video/render-reel.ts";
 import { type BrandContext, loadBrandContext } from "../brand.ts";
 import { structuredCraftCaller } from "../craft/caller.ts";
+import { captionVoiceIssues, finishCaption } from "../craft/caption-voice.ts";
 import type { Judgement } from "../craft/judge.ts";
 import { runCraftLoop } from "../craft/loop.ts";
 import { seriesCategoryModel } from "../craft/series-category.ts";
@@ -263,6 +264,7 @@ async function designSvg(
     profileVersion: payload.brandProfileVersion,
     cacheDir: path.join(deps.stateDir, "cache", "assets"),
     signal,
+    contentId: payload.contentId,
   });
   const platforms = payload.targetPlatforms?.length
     ? payload.targetPlatforms
@@ -685,6 +687,8 @@ async function designSvg(
     ...v.captionNumbers.map(
       (n) => `caption: the number "${n}" is not in FACTS.allowedNumbers; remove it`,
     ),
+    // The caption's tone breaks (I5): fixed in the passes that run anyway.
+    ...captionVoiceIssues(brand, captionWithHashtags(v.output.caption, v.output.hashtags)),
     ...v.slides.filter((s) => s.failure).map((s) => `${s.id}: ${s.failure}`),
     ...v.slides.flatMap((s) => s.findings.slice(0, 6).map((f) => `${s.id}: cleaned: ${f}`)),
   ];
@@ -891,7 +895,12 @@ async function designSvg(
     );
     renderedAssetIds.push(asset.id);
   }
-  const caption = captionWithHashtags(final.output.caption, final.output.hashtags);
+  // I5: the caption's tone, fixed where it can be without a model; the rest is noted.
+  const finished = finishCaption(
+    brand,
+    captionWithHashtags(final.output.caption, final.output.hashtags),
+  );
+  const caption = finished.caption;
   const note = [
     fallback ? fallbackNote(fallback, fallbackAlias) : "",
     revision
@@ -901,6 +910,7 @@ async function designSvg(
       ? `Denetim temiz (${final.warnings} uyarı).`
       : `Denetimde ${final.errors} hata kaldı; sohbetten düzeltilebilir.`,
     craft ? craftNote(craft.direction, finalJudgement) : "",
+    finished.note ?? "",
     skillsUsed.length > 0 ? `Skill'ler: ${skillsUsed.join(", ")}.` : "",
     `${calls + (craft?.calls() ?? 0)} model çağrısı.`,
   ]

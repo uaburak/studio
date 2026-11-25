@@ -55,6 +55,7 @@ import {
 import { prepareModelImage } from "../../media.ts";
 import { type JobContext, RetryableError } from "../../registry.ts";
 import { type BrandContext, fileAssetMap, loadBrandContext } from "../brand.ts";
+import { finishCaption } from "../craft/caption-voice.ts";
 import { type DeviceFrameRule, deviceFrameFailure, deviceFrameOutput } from "../device-request.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { slideBounds } from "../pipeline.ts";
@@ -213,6 +214,7 @@ async function designOnCanvas(
     profileVersion: payload.brandProfileVersion,
     cacheDir: path.join(deps.stateDir, "cache", "assets"),
     signal,
+    contentId: payload.contentId,
   });
   const platforms = payload.targetPlatforms?.length
     ? payload.targetPlatforms
@@ -417,7 +419,10 @@ async function designOnCanvas(
 
   // 3. The caption, the checks, the consented AI picture.
   ctx.progress(0.9, "Açıklama yazılıyor");
-  const caption = captionWithHashtags(plan.caption, plan.hashtags);
+  // I5: the caption's tone, fixed where it can be without a model; the rest is reported.
+  const finished = finishCaption(brand, captionWithHashtags(plan.caption, plan.hashtags));
+  const caption = finished.caption;
+  if (finished.note) logger.info(`[job ${ctx.jobId}] ${finished.note}`);
   if (caption && caption !== content.caption) {
     await api.client.contents
       .update(contentId, { caption }, init)
@@ -463,6 +468,7 @@ async function designOnCanvas(
     critique: critiques.slice(0, 12),
     rationale: plan.rationale,
     caption: caption || null,
+    ...(finished.note ? { captionTone: finished.note } : {}),
     media: media.files.map((m) => `@${m.alias}`),
     ...(deviceFrame ? { deviceFrame: deviceFrameOutput(deviceFrame) } : {}),
     unresolvedAliases: media.unresolved,

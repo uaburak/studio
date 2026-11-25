@@ -11,17 +11,26 @@
  * read before): Gemini Flash when a key is set, else Claude Sonnet at low effort when signed in,
  * else none (the pixels still give the ground). At most `MAX_VISION_PER_RUN` reads per run; a
  * version read once is never read again (the stored profile keeps it).
+ *
+ * The caption voice (Faz I3, brand/caption-voice.ts) is recomputed with it: the posts' captions
+ * per family and category, the published posts' numbers (exemplars: the best-performing ones) and
+ * one cheap Turkish summary per changed voice (budget-aware; kept while the voice is unchanged).
+ * After an Instagram import into a brand without any profile and with an empty kit, a first
+ * `brand.analyze` is queued (I4): its profile stays a draft for the owner to approve.
  */
 import {
+  ApiError,
   type Content,
   type ContentStatus,
   isFeedType,
   type Schedule,
   type SeriesPostFeatures,
+  type SeriesProfileData,
   SeriesProfilePayload,
 } from "@studio/contract";
 import type { AgentDeps } from "../agent.ts";
 import { geminiUsageSink } from "../ai/usage-recorder.ts";
+import { checkModelCaller, type ModelCaller } from "../checks/model.ts";
 import { callGeminiJson, getGeminiApiKey } from "../gemini/json-call.ts";
 import { resolveGeminiModelId } from "../gemini/models.ts";
 import {
@@ -33,15 +42,82 @@ import {
 } from "../generate/craft/series-features.ts";
 import {
   computeSeriesProfile,
+  profileCaptionVoice,
   type RawSeriesPost,
 } from "../generate/craft/series-profile-build.ts";
 import { defineHandler, type JobContext } from "../registry.ts";
+import { readPostMetrics, summarizeCaptionVoice } from "./caption-voice.ts";
 
 export interface SeriesProfileDeps extends AgentDeps {
   /** The shared Chromium renderer (HTML / SVG covers); absent: they are read from pixels. */
   renderer?: () => unknown;
   /** How long a job waits for the rest of a burst (default 5 s; tests 0). */
   seriesSettleMs?: number;
+  /**
+   * Test seam: the caption voice summary's caller (default: Gemini Flash-Lite with a key, else
+   * Claude Haiku when signed in; `null`: no summary).
+   */
+  voiceSummaryCaller?: ModelCaller | null;
+}
+
+/** Image-only published posts (an Instagram import) a first brand analysis needs (I4). */
+export const MIN_IMPORTED_FOR_DRAFT = 3;
+
+/**
+ * I4: after an import, a brand that has no profile at all (no draft either) and an empty kit gets
+ * one `brand.analyze` (never auto-approved): its first profile, learned from the imported posts,
+ * waits for the owner. Null when not needed, already queued, or the API refused; never throws but
+ * for aborts.
+ */
+export async function queueDraftProfileAfterImport(
+  deps: Pick<AgentDeps, "api">,
+  brandId: string,
+  profile: Pick<SeriesProfileData, "posts">,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const imported = profile.posts.filter(
+    (p) => p.source === "image" && p.status === "published",
+  ).length;
+  if (imported < MIN_IMPORTED_FOR_DRAFT) return null;
+  const init = { signal };
+  try {
+    const profiles = await deps.api.client.brandProfiles.list(brandId, { limit: 1 }, init);
+    if (profiles.items.length > 0) return null;
+    try {
+      const kit = await deps.api.client.brandKits.get(brandId, init);
+      const filled =
+        kit.samples.length + kit.logos.length + kit.fonts.length + kit.palette.length > 0;
+      if (filled) return null;
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+    }
+    for (const status of ["queued", "running"] as const) {
+      const waiting = await deps.api.client.jobs.list(
+        { brandId, type: "brand.analyze", status, limit: 1 },
+        init,
+      );
+      if (waiting.items.length > 0) return null;
+    }
+    const job = await deps.api.client.jobs.create(
+      {
+        type: "brand.analyze",
+        brandId,
+        payload: {
+          includeApprovedContentFeedback: true,
+          autoApprove: false,
+          notes:
+            "İlk marka profili taslağı: Instagram'dan çekilen paylaşımlardan (görseller ve açıklamalar) öğrenildi; sahibinin onayını bekler.",
+        },
+        priority: -20,
+      },
+      init,
+    );
+    return job.id;
+  } catch (error) {
+    signal.throwIfAborted();
+    void error;
+    return null;
+  }
 }
 
 const SERIES_STATUSES: ContentStatus[] = ["approved", "scheduled", "publishing", "published"];
@@ -202,9 +278,11 @@ export function createSeriesProfileHandler(deps: SeriesProfileDeps) {
       ctx.progress(0.05, "Markanın postları okunuyor");
       const posts = await readSeriesPosts(deps, brandId, signal);
       let previous: SeriesPostFeatures[] = [];
+      let previousVoice: SeriesProfileData["voice"] = null;
       try {
-        previous =
-          (await deps.api.client.brandSeries.get(brandId, { signal })).profile?.posts ?? [];
+        const stored = (await deps.api.client.brandSeries.get(brandId, { signal })).profile;
+        previous = stored?.posts ?? [];
+        previousVoice = stored?.voice ?? null;
       } catch {
         previous = [];
       }
@@ -236,9 +314,38 @@ export function createSeriesProfileHandler(deps: SeriesProfileDeps) {
         },
         new Date(),
       );
+      // I3: the caption voice of the same posts (their numbers rank the exemplars).
+      ctx.progress(0.8, "Açıklama tonu çıkarılıyor");
+      const metrics = await readPostMetrics(deps.api, built.profile, signal);
+      let voice = profileCaptionVoice(built.profile, posts, metrics);
+      let voiceCalled = false;
+      if (voice) {
+        const brandName = await deps.api.client.brands
+          .get(brandId, { signal })
+          .then((b) => b.name)
+          .catch(() => "");
+        const summarized = await summarizeCaptionVoice({
+          voice,
+          previous: previousVoice,
+          caller:
+            deps.voiceSummaryCaller !== undefined
+              ? deps.voiceSummaryCaller
+              : checkModelCaller(deps, ctx.jobId),
+          brandName,
+          label: `caption-voice-${brandId.slice(-8)}`,
+          signal,
+          log: (l) => ctx.log(l),
+        });
+        voice = summarized.voice;
+        voiceCalled = summarized.called;
+      }
+      const profile: SeriesProfileData = { ...built.profile, voice };
       ctx.progress(0.9, "Seri profili kaydediliyor");
-      await deps.api.client.brandSeries.put(brandId, { profile: built.profile }, { signal });
-      const { profile } = built;
+      await deps.api.client.brandSeries.put(brandId, { profile }, { signal });
+      const draftJob =
+        payload.reason === "import"
+          ? await queueDraftProfileAfterImport(deps, brandId, profile, signal)
+          : null;
       return {
         reason: payload.reason,
         posts: profile.stats.posts,
@@ -248,6 +355,17 @@ export function createSeriesProfileHandler(deps: SeriesProfileDeps) {
         visionReused: built.reused,
         families: profile.families.map((f) => ({ id: f.id, name: f.name, count: f.count })),
         rhythm: profile.rhythm.map((r) => ({ id: r.id, confidence: r.confidence })),
+        voice: voice
+          ? {
+              captioned: voice.overall?.captioned ?? 0,
+              families: voice.families.map((f) => f.key),
+              categories: voice.categories.map((c) => c.label),
+              withMetrics: metrics.size,
+              summary: Boolean(voice.summary && voice.summary.hash === voice.hash),
+              summaryCall: voiceCalled,
+            }
+          : null,
+        ...(draftJob ? { draftProfileJobId: draftJob } : {}),
       };
     },
   });

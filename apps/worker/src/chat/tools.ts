@@ -28,6 +28,7 @@ import {
   type ContentGeneratePayload,
   ContentStatus,
   ContentType,
+  captionVoiceLines,
   chatOnlyEngineOf,
   checkPlanPeriod,
   computeContentHash,
@@ -1890,6 +1891,36 @@ export class StudioToolExecutor {
       ? `${brand.name} (sürüm ${profile.version})`
       : `${brand.name} (onaylı profil yok)`;
     const pf = profile ? profileFacts(profile.tokens) : null;
+    // I3: the caption voice learned from the brand's published posts (the series profile).
+    let captionVoice: Record<string, unknown> | null = null;
+    try {
+      const series = await this.options.api.client.brandSeries.get(brand.id, {
+        signal: this.options.signal,
+      });
+      const v = series.profile?.voice;
+      if (v?.overall) {
+        const off = new Set(series.settings.disabledFamilies);
+        const fresh = v.summary && v.summary.hash === v.hash ? v.summary : null;
+        captionVoice = {
+          overall: captionVoiceLines(v.overall),
+          ...(fresh?.overall ? { guidance: fresh.overall } : {}),
+          families: v.families
+            .filter((f) => !off.has(f.key))
+            .map((f) => ({
+              id: f.key,
+              name: f.label,
+              lines: captionVoiceLines(f.voice),
+              exemplars: f.voice.exemplars.slice(0, 2).map((e) => e.caption),
+            })),
+          exemplars: v.overall.exemplars
+            .filter((e) => !e.familyId || !off.has(e.familyId))
+            .slice(0, 3)
+            .map((e) => e.caption),
+        };
+      }
+    } catch (error) {
+      if (this.options.signal?.aborted) throw error;
+    }
     return {
       data: {
         ok: true,
@@ -1909,6 +1940,7 @@ export class StudioToolExecutor {
               facts: pf?.facts ?? null,
             }
           : null,
+        ...(captionVoice ? { captionVoice } : {}),
       },
       summary,
     };

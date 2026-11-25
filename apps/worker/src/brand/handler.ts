@@ -8,6 +8,11 @@
  *   valid `@studio/design-kit` `BrandTokens` (`brand.json`), Turkish `designRules` (`DESIGN.md`),
  *   and Turkish `voice` (`VOICE.md`),
  * - Stores a new draft `BrandProfile` and optionally approves it when `autoApprove: true`.
+ * - I4: a brand with posts imported from Instagram (image-only published posts of its series
+ *   profile) is learned from them too — their pictures lead the visual references, the colours
+ *   measured from their pixels, the families and the caption voice (with exemplars) go into the
+ *   prompt (brand/instagram-evidence.ts). Without a kit such a profile is the brand's first draft:
+ *   it is never auto-approved (the owner approves it).
  */
 import {
   ApiError,
@@ -39,12 +44,15 @@ import { fileAssetMap, NEUTRAL_TOKENS } from "../generate/brand.ts";
 import { extensionForMime, imageBlock, prepareModelImage } from "../media.ts";
 import { asData } from "../prompt-data.ts";
 import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
+import { loadInstagramEvidence } from "./instagram-evidence.ts";
 
 const MAX_VISUAL_REFS = 8;
 /** With a kit: every sample (3–12) plus a few logos. */
 const MAX_KIT_LOGO_REFS = 3;
 /** Sample posts are compositions, not detail shots: a smaller edge keeps 12 of them affordable. */
 const KIT_SAMPLE_MAX_EDGE = 1024;
+/** Imported Instagram posts shown next to a kit's samples (without a kit: `MAX_VISUAL_REFS`). */
+const MAX_INSTAGRAM_WITH_KIT = 4;
 
 const LOGO_BACKGROUND_LABEL = {
   any: "her zemin",
@@ -686,6 +694,16 @@ export function createBrandAnalyzeHandler(deps: AgentDeps) {
           }
         }
 
+        // I4: the posts imported from Instagram (pictures, colours, families, caption voice).
+        const instagram = await loadInstagramEvidence(
+          deps.api,
+          brandId,
+          kit ? MAX_INSTAGRAM_WITH_KIT : MAX_VISUAL_REFS,
+          signal,
+        );
+        // Without a kit, a profile learned from them is the brand's first draft (owner approves).
+        const draftFromInstagram = !kit && instagram !== null;
+
         ctx.progress(0.18, "Görsel referanslar hazırlanıyor");
         const candidateImageIds: {
           id: string;
@@ -717,9 +735,22 @@ export function createBrandAnalyzeHandler(deps: AgentDeps) {
               matte: logo.background === "dark" ? "#141414" : "#FFFFFF",
             });
           }
-        } else {
+        }
+        const instagramRefs = (instagram?.images ?? []).map((img) => ({
+          id: img.assetId,
+          label: img.label,
+          maxEdge: Math.min(fullEdge, KIT_SAMPLE_MAX_EDGE),
+          sample: true,
+        }));
+        if (kit) candidateImageIds.push(...instagramRefs);
+        else {
+          // The imported posts lead; the other uploads fill the rest (the import's own files
+          // are not shown twice).
+          candidateImageIds.push(...instagramRefs);
           for (const a of uploadedAssets) {
             if (a.source === "generated") continue;
+            if (instagram && /^instagram-/.test(a.originalFilename ?? "")) continue;
+            if (candidateImageIds.some((c) => c.id === a.id)) continue;
             if (a.kind === "logo" || a.kind === "image") {
               candidateImageIds.push({
                 id: a.id,
@@ -740,7 +771,9 @@ export function createBrandAnalyzeHandler(deps: AgentDeps) {
             });
           }
         }
-        const maxRefs = kit ? MAX_KIT_SAMPLES + MAX_KIT_LOGO_REFS : MAX_VISUAL_REFS;
+        const maxRefs = kit
+          ? MAX_KIT_SAMPLES + MAX_KIT_LOGO_REFS + instagramRefs.length
+          : MAX_VISUAL_REFS;
 
         const visualBlocks: ClaudeContentBlock[] = [];
         let visualRefsCount = 0;
@@ -853,6 +886,9 @@ Kullanıcı paleti ve font aileleri verildiyse onlar kesindir; görsellerden far
             ? `<onayli_icerik_ve_duzenleme_gecmisi>\n${feedbackBlock}\n</onayli_icerik_ve_duzenleme_gecmisi>`
             : "",
           performance ? `<yayin_performansi>\n${performance}\n</yayin_performansi>` : "",
+          instagram
+            ? `<instagram_paylasimlari>\n${instagram.block}\n</instagram_paylasimlari>`
+            : "",
           "Yukarıdaki tüm kanıtları ve ekli görselleri inceleyerek JSON şemasına tam uyan marka profilini üret.",
         ]
           .filter(Boolean)
@@ -895,7 +931,7 @@ Kullanıcı paleti ve font aileleri verildiyse onlar kesindir; görsellerden far
           init,
         );
 
-        if (payload.autoApprove) {
+        if (payload.autoApprove && !draftFromInstagram) {
           ctx.progress(0.94, "Marka profili onaylanıyor");
           saved = await deps.api.client.brandProfiles.approve(brandId, saved.version, init);
         }
@@ -911,6 +947,8 @@ Kullanıcı paleti ve font aileleri verildiyse onlar kesindir; görsellerden far
           samplesUsed,
           usedKit: kit !== null,
           feedbackItemsAnalyzed: feedbackCount,
+          instagramPosts: instagram?.imported ?? 0,
+          ...(draftFromInstagram ? { draftFromInstagram: true } : {}),
         };
       } catch (error) {
         if (signal.aborted) throw signal.reason ?? error;

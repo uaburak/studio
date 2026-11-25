@@ -13,7 +13,7 @@
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Brand, BrandProfile } from "@studio/contract";
+import type { Brand, BrandProfile, CaptionVoiceTarget } from "@studio/contract";
 import {
   type BrandCssManifest,
   type BrandTokens,
@@ -31,6 +31,7 @@ import {
 } from "@studio/design-kit/render";
 import type { StudioApi } from "../api.ts";
 import { deviceFrames } from "../device-frames.ts";
+import { attachCaptionVoice, loadPostCaptionVoice } from "./craft/caption-voice.ts";
 
 export type BrandMode = "approved" | "provisional" | "neutral";
 
@@ -80,6 +81,13 @@ export interface BrandContext {
   deviceFrames?: readonly DeviceFrame[];
   /** `<brand_skills>` for the design prompt (set by the generation handler; "" = none). */
   skillsBlock?: string;
+  /**
+   * The post's caption voice (I5, craft/caption-voice.ts `attachCaptionVoice`): its
+   * `<caption_voice>` block follows the profile's VOICE in `voice`; null / absent: none learned.
+   */
+  captionVoice?: CaptionVoiceTarget | null;
+  /** The profile's VOICE without the caption voice block (set with `captionVoice`). */
+  voiceBase?: string;
 }
 
 /** Neutral default: system fonts (present on every Mac), quiet colours, no logo. */
@@ -246,9 +254,28 @@ export interface LoadBrandOptions {
   profileVersion?: number | undefined;
   cacheDir: string;
   signal?: AbortSignal;
+  /**
+   * The post the context is for: its caption voice (the stored series profile's family /
+   * category voice, I5) follows the brand's VOICE. Absent: no caption voice.
+   */
+  contentId?: string | undefined;
 }
 
 export async function loadBrandContext(options: LoadBrandOptions): Promise<BrandContext> {
+  const context = await loadBrandContextOnly(options);
+  if (options.contentId) {
+    const target = await loadPostCaptionVoice({
+      api: options.api,
+      brandId: options.brandId,
+      contentId: options.contentId,
+      signal: options.signal,
+    });
+    if (target) attachCaptionVoice(context, target);
+  }
+  return context;
+}
+
+async function loadBrandContextOnly(options: LoadBrandOptions): Promise<BrandContext> {
   const { api, brandId, signal } = options;
   const init = signal ? { signal } : undefined;
   const brand = await api.client.brands.get(brandId, init);
