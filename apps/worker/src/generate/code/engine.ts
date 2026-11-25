@@ -412,10 +412,12 @@ async function designCode(
         contentType,
         "code",
       ],
+      renderer: deps.renderer,
       signal,
       log: (line) => logger.info(`[job ${ctx.jobId}] ${line}`),
     });
     brief.direction = craft.direction;
+    brief.seriesRules = craft.seriesRules;
   }
   let calls = 0;
   let reasked = 0;
@@ -629,7 +631,7 @@ async function designCode(
         "v1",
         await ask("generate", codeGeneratePrompt(brief), [
           ...pictureBlocks,
-          ...(craft?.referenceBlocks ?? []),
+          ...(craft?.referenceImageBlocks ?? []),
         ]),
       );
       // The independent judge, then critique → rewrite with its notes, then fix passes while

@@ -1,10 +1,11 @@
 /**
  * One design job's use of the design intelligence, the same for every engine: the brand's series
- * (its newest approved / scheduled / published posts as reference images, the measured series
- * rules of its canvas posts, its last directions), the shared design directions and the chosen
- * one, and the independent judge, which sees a few of the references — plus the trace that goes
- * into the job result. The engines build a `CraftCaller` on their own model
- * route and call `prepareCraft` before their first design call.
+ * (its newest approved / scheduled / published posts as reference images, the series rules
+ * measured from those posts — canvas, HTML, SVG and code alike — its last directions), the shared
+ * design directions and the chosen one, and the independent judge, which sees a few of the
+ * references and the series rules — plus the trace that goes into the job result. The engines
+ * build a `CraftCaller` on their own model route and call `prepareCraft` before their first
+ * design call; each puts the series rules into its brief (every pass sees them).
  *
  * Switches (all on by default): the test seam `ContentGenerateDeps.designCraft`, and the worker
  * environment `STUDIO_DESIGN_DIRECTIONS=0`, `STUDIO_DESIGN_JUDGE=0`, `STUDIO_DESIGN_REFERENCES=0`.
@@ -36,6 +37,7 @@ import {
   referenceBlocks,
 } from "./references.ts";
 import { seriesRules } from "./series.ts";
+import { type MeasuredSeries, measureSeriesPosts } from "./series-measure.ts";
 import { type BrandCard, type CraftBrief, type CraftCaller, lowerEffort } from "./types.ts";
 
 export interface CraftSwitches {
@@ -95,6 +97,11 @@ export interface PrepareCraftInput {
   variantGroup?: unknown;
   /** Extra parts of the variant group key when there is no `variantGroup`. */
   groupParts: readonly (string | null | undefined)[];
+  /**
+   * The shared Chromium renderer: the brand's HTML and SVG posts are rendered once (per version)
+   * to measure the series rules; without it only canvas and code posts are measured.
+   */
+  renderer?: (() => unknown) | undefined;
   signal: AbortSignal;
   log: (line: string) => void;
 }
@@ -111,7 +118,10 @@ export interface CraftSession {
   /** The same without the series rules (an engine that puts the rules in its brief). */
   referenceImageBlocks: ClaudeContentBlock[];
   referenceNames: string[];
-  /** The measured series rules of the brand's canvas posts (null: none). */
+  /**
+   * The measured series rules of the brand's posts (null: none), strict or loose by the brand's
+   * `seriesConsistency`. The engines put them into their brief, the judge gets them too.
+   */
   seriesRules: string | null;
   /** The brand's last posts' directions (newest first). */
   recent: RecentDesign[];
@@ -155,7 +165,7 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
   const cheapEffort = lowerEffort(input.designEffort, "medium");
 
   // The brand's series: its own posts, shown to the directions call (small), to the design call
-  // and (a few) to the judge; the measured rules of its canvas posts; its last directions.
+  // and (a few) to the judge; the rules measured from its posts (any engine); its last directions.
   const series: BrandSeries = input.switches.references
     ? await loadBrandSeries({
         api: input.api,
@@ -168,7 +178,15 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
       })
     : { references: [], recent: [], posts: [] };
   const brandRefs = series.references;
-  const rules = seriesRules(series.posts, { series: card.series });
+  const measured: MeasuredSeries = input.switches.references
+    ? await measureSeriesPosts(series.posts, {
+        renderer: input.renderer,
+        resolver: input.brand.resolver,
+        signal: input.signal,
+        log: input.log,
+      })
+    : { sources: [], measured: { canvas: 0, html: 0, svg: 0, code: 0 } };
+  const rules = seriesRules(measured.sources, { series: card.series });
 
   let directions: DirectionSet | null = null;
   let reusedDirections = false;
@@ -290,6 +308,7 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
           consistency: card.series,
           rules: Boolean(rules),
           posts: series.posts.length,
+          measured: measured.measured,
           recent: series.recent.map((r) => r.archetype),
         },
         judge: judgementSummary(final.judgement),

@@ -620,10 +620,12 @@ async function runContentGenerate(
           contentType,
           payload.engine ?? "html",
         ],
+        renderer: deps.renderer,
         signal,
         log: (line) => logger.info(`[job ${ctx.jobId}] ${line}`),
       });
       brief.direction = craft.direction;
+      brief.seriesRules = craft.seriesRules;
     }
     const photoBlocks: ClaudeContentBlock[] = [];
     if (photo) {

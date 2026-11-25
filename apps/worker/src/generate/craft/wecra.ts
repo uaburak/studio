@@ -48,6 +48,8 @@ export interface WecraCraftDeps {
   aiPolicy?: AiPolicy;
   aiUsage?: AiUsageRecorder;
   geminiFetch?: typeof globalThis.fetch;
+  /** The shared Chromium renderer (the brand's HTML / SVG posts are measured for the series rules). */
+  renderer?: () => unknown;
 }
 
 /** The judge's label (the loop's logs and tests look for it). */
@@ -165,6 +167,7 @@ async function prepareWecra(
     variantIndex: input.variantIndex,
     variantGroup: input.variantGroup,
     groupParts: [input.brief.title, input.brief.brief, input.brief.instructions, "wecra"],
+    renderer: deps.renderer,
     signal: input.signal,
     log: (line) => deps.logger.info(`[job ${input.jobId}] wecra-craft: ${line}`),
   });

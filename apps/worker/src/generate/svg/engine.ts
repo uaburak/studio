@@ -436,10 +436,12 @@ async function designSvg(
         contentType,
         "svg",
       ],
+      renderer: deps.renderer,
       signal,
       log: (line) => logger.info(`[job ${ctx.jobId}] ${line}`),
     });
     brief.direction = craft.direction;
+    brief.seriesRules = craft.seriesRules;
   }
   let calls = 0;
   let reasked = 0;
@@ -728,7 +730,7 @@ async function designSvg(
       "v1",
       await ask("generate", svgGeneratePrompt(brief), [
         ...pictureBlocks,
-        ...(craft?.referenceBlocks ?? []),
+        ...(craft?.referenceImageBlocks ?? []),
       ]),
     );
     // 2. The independent judge, then critique → revise with its notes, then fix passes while
