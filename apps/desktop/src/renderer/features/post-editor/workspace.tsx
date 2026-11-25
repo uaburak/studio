@@ -458,6 +458,7 @@ function PostWorkspaceShell({
     draftSavedAt: ws.draftSavedAt,
     ready: adapter.ready && !ws.readOnly,
     blocker: ws.blocker ?? (ws.dirty ? adapter.blockers.dirty : null),
+    warning: adapter.warning ?? null,
     save: (note) => session.save(note),
     flush: () => session.flush(),
     notify,

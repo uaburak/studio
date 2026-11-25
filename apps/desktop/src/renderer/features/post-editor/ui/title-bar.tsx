@@ -31,6 +31,8 @@ export interface SaveControl {
   ready?: boolean;
   /** Why the canvas can't become a version as it is (frames), or null. */
   blocker?: string | null;
+  /** A warning that does not stop saving (an HTML / SVG slide's missing fonts), or null. */
+  warning?: string | null;
   /** Creates a version now (`note` names it). */
   save(note?: string): Promise<boolean>;
   /** Unsaved edits made a version (true also when there are none). */
@@ -90,8 +92,14 @@ export function TitleBar({
     save.error ??
     (save.dirty
       ? (save.blocker ??
-        "Değişiklikler bu Mac'te taslak olarak saklanıyor. ⌘S sürüm kaydeder; Onayla, Zamanla, sohbet mesajı ve postu kapatmak da kaydeder.")
-      : undefined);
+        [
+          save.warning,
+          "Değişiklikler bu Mac'te taslak olarak saklanıyor. ⌘S sürüm kaydeder; Onayla, Zamanla, sohbet mesajı ve postu kapatmak da kaydeder.",
+        ]
+          .filter(Boolean)
+          .join(" "))
+      : (save.warning ?? undefined));
+  const warningIcon = save.dirty ? (save.blocker ?? save.warning) : save.warning;
 
   return (
     <>
@@ -173,8 +181,8 @@ export function TitleBar({
           title={saveTitle}
         >
           {save.saving && <Spinner size={11} />}
-          {!save.saving && !save.error && save.dirty && save.blocker && (
-            <IconWarning size={11} className="text-warning" aria-label={save.blocker} />
+          {!save.saving && !save.error && warningIcon && (
+            <IconWarning size={11} className="text-warning" aria-label={warningIcon} />
           )}
           <span className={cn(!save.error && "hidden @[700px]:inline")}>{saveLabel}</span>
           {save.error && (

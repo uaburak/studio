@@ -27,11 +27,9 @@ export function missingFamilies(facts: readonly (CanvasFacts | null | undefined)
   return out;
 }
 
-/** "Eksik font: X. Mac'e yükleyin ya da marka kitine ekleyin." (null: none missing). */
-export function missingFontMessage(families: readonly string[]): string | null {
-  if (families.length === 0) return null;
-  return `Eksik font: ${families.join(", ")}. Mac'e yükleyin ya da marka kitine ekleyin.`;
-}
+import { missingFontMessage } from "../adapter/missing-fonts.ts";
+
+export { missingFontMessage };
 
 /** The families a canvas version's renders were drawn without (from its slide HTML's facts). */
 export function versionMissingFonts(

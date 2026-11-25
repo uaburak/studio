@@ -16,6 +16,12 @@ import {
   useImagePicker,
 } from "../adapter/document-assets.tsx";
 import { DocumentLayers } from "../adapter/layers-panel.tsx";
+import { documentMissingFontMessage } from "../adapter/missing-fonts.ts";
+import {
+  type MarkupSource,
+  MissingFontsNotice,
+  useDocumentMissingFonts,
+} from "../adapter/missing-fonts-notice.tsx";
 import { DocumentToolbar, ZoomMenu } from "../adapter/toolbar.tsx";
 import {
   type EditableDocument,
@@ -153,6 +159,14 @@ export function useSvgAdapter(options: UseSvgAdapterOptions): EngineAdapter {
   const drop = useDocumentDrop(assets, (x, y) => canvasHandle.current?.hitAt(x, y) ?? null);
   const picker = useImagePicker(assets, currentSlide);
 
+  // Fonts the slides name that the renderer lacks (E14): warned, not blocking.
+  const markup = useMemo<MarkupSource | null>(
+    () => (doc ? { subscribe: doc.subscribe, slides: () => doc.currentSlides() } : null),
+    [doc],
+  );
+  const missingFonts = useDocumentMissingFonts(markup, kit.css);
+  const fontWarning = documentMissingFontMessage(missingFonts);
+
   const onZoomChange = useCallback((value: ZoomValue, effective: number) => {
     setZoom(value);
     setEffectiveZoom(effective);
@@ -215,7 +229,17 @@ export function useSvgAdapter(options: UseSvgAdapterOptions): EngineAdapter {
           handle={canvasHandle}
         />
       ) : null,
-    renderOverlay: () => picker.dialog,
+    renderOverlay: () => (
+      <>
+        {state.phase === "ready" && (
+          <MissingFontsNotice
+            message={fontWarning}
+            closeKey={`${content.id}\u0000${missingFonts.join("\u0000")}`}
+          />
+        )}
+        {picker.dialog}
+      </>
+    ),
     renderScoped: (dock) => <ScopedDocumentDock doc={doc} dock={dock} />,
     renderLayers: () =>
       doc ? (
@@ -257,6 +281,7 @@ export function useSvgAdapter(options: UseSvgAdapterOptions): EngineAdapter {
     describe,
     showCheck,
     blockers: { dirty: null, version: null },
+    warning: fontWarning,
     openingText: "SVG tasarım açılıyor…",
   };
 }
