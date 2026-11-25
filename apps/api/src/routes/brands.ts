@@ -89,6 +89,7 @@ export const brandRoutes = createRouter()
           status: "active",
           defaultEngine: input.defaultEngine ?? null,
           imageStylePreset: input.imageStylePreset ?? "",
+          seriesConsistency: input.seriesConsistency ?? "strict",
           createdAt: now,
           updatedAt: now,
         })

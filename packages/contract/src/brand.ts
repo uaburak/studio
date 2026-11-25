@@ -25,6 +25,16 @@ const BrandName = z.string().trim().min(1).max(120);
 export const MAX_IMAGE_STYLE_PRESET_LENGTH = 500;
 const ImageStylePreset = z.string().trim().max(MAX_IMAGE_STYLE_PRESET_LENGTH);
 
+/**
+ * How closely a brand's new posts follow its earlier ones (approved, scheduled, published) —
+ * "Seri tutarlılığı": `strict` (sıkı, the default) keeps the series' grid, type scale, logo /
+ * sign-off position, colour usage and recurring elements and varies only the content and the
+ * layout pattern by post type; `loose` (esnek) keeps the colours and type but lets layouts roam.
+ */
+export const SeriesConsistency = z.enum(["strict", "loose"]).meta({ id: "SeriesConsistency" });
+export type SeriesConsistency = z.infer<typeof SeriesConsistency>;
+export const DEFAULT_SERIES_CONSISTENCY: SeriesConsistency = "strict";
+
 export const Brand = z
   .object({
     id: EntityId,
@@ -41,6 +51,8 @@ export const Brand = z
     defaultEngine: GenerationEngine.nullable().optional(),
     /** Style preset for generated pictures ("" = none). Always sent by this server. */
     imageStylePreset: z.string().optional(),
+    /** Series consistency of new posts (`strict` by default). Always sent by this server. */
+    seriesConsistency: SeriesConsistency.optional(),
   })
   .meta({ id: "Brand" });
 export type Brand = z.infer<typeof Brand>;
@@ -53,6 +65,7 @@ export const BrandCreate = z
     defaultLanguage: LanguageTag.default("tr"),
     defaultEngine: GenerationEngine.nullable().optional(),
     imageStylePreset: ImageStylePreset.optional(),
+    seriesConsistency: SeriesConsistency.optional(),
   })
   .meta({ id: "BrandCreate" });
 export type BrandCreate = z.input<typeof BrandCreate>;
@@ -67,6 +80,7 @@ export const BrandUpdate = z
     /** null clears it (the agent asks each time). */
     defaultEngine: GenerationEngine.nullable().optional(),
     imageStylePreset: ImageStylePreset.optional(),
+    seriesConsistency: SeriesConsistency.optional(),
   })
   .refine(nonEmptyUpdate, "at least one field is required")
   .meta({ id: "BrandUpdate" });

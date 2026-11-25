@@ -7,6 +7,33 @@ public enum BrandStatus: String, OpenEnum {
     case unknown
 }
 
+/// "Seri tutarlılığı" (`SeriesConsistency` in brand.ts): how closely new posts follow the brand's
+/// earlier ones. `strict` (sıkı, the default) keeps the series' grid, type scale, logo place and
+/// colour usage; `loose` (esnek) keeps colours and type, the layout is free.
+public enum SeriesConsistency: String, OpenEnum {
+    case strict, loose
+    case unknown
+
+    /// What an older server (no field) means.
+    public static let `default`: SeriesConsistency = .strict
+
+    public var label: String {
+        switch self {
+        case .strict: "Sıkı"
+        case .loose: "Esnek"
+        case .unknown: "Sıkı"
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .strict: "Izgara, yazı ölçeği, logo yeri ve renk kullanımı korunur"
+        case .loose: "Renk ve yazı tipleri korunur, düzen serbest"
+        case .unknown: ""
+        }
+    }
+}
+
 public struct Brand: Codable, Sendable, Hashable, Identifiable {
     public var id: EntityID
     public var name: String
@@ -20,14 +47,24 @@ public struct Brand: Codable, Sendable, Hashable, Identifiable {
     public var defaultEngine: GenerationEngine?
     /// Style preset for generated pictures ("" / nil = none).
     public var imageStylePreset: String?
+    /// Series consistency of new posts (nil: an older server, which means `.strict`).
+    public var seriesConsistency: SeriesConsistency?
+
+    /// The series consistency in effect.
+    public var effectiveSeriesConsistency: SeriesConsistency {
+        guard let value = seriesConsistency, value != .unknown else { return .default }
+        return value
+    }
 
     public init(
         id: EntityID, name: String, slug: String, defaultLanguage: String = "tr",
         status: BrandStatus = .active, createdAt: Date, updatedAt: Date,
-        defaultEngine: GenerationEngine? = nil, imageStylePreset: String? = nil
+        defaultEngine: GenerationEngine? = nil, imageStylePreset: String? = nil,
+        seriesConsistency: SeriesConsistency? = nil
     ) {
         self.defaultEngine = defaultEngine
         self.imageStylePreset = imageStylePreset
+        self.seriesConsistency = seriesConsistency
         self.id = id
         self.name = name
         self.slug = slug
@@ -101,11 +138,15 @@ public struct BrandUpdate: Codable, Sendable, Equatable {
     public var clearsDefaultEngine = false
     /// "" clears the preset.
     public var imageStylePreset: String?
+    /// "Seri tutarlılığı" (never `.unknown`).
+    public var seriesConsistency: SeriesConsistency?
 
     public init(
         name: String? = nil, slug: String? = nil, defaultLanguage: String? = nil, status: BrandStatus? = nil,
-        defaultEngine: GenerationEngine? = nil, clearsDefaultEngine: Bool = false, imageStylePreset: String? = nil
+        defaultEngine: GenerationEngine? = nil, clearsDefaultEngine: Bool = false, imageStylePreset: String? = nil,
+        seriesConsistency: SeriesConsistency? = nil
     ) {
+        self.seriesConsistency = seriesConsistency == .unknown ? nil : seriesConsistency
         self.name = name
         self.slug = slug
         self.defaultLanguage = defaultLanguage
@@ -120,7 +161,7 @@ public struct BrandUpdate: Codable, Sendable, Equatable {
         BrandUpdate(defaultEngine: engine, clearsDefaultEngine: engine == nil)
     }
 
-    private enum CodingKeys: String, CodingKey { case name, slug, defaultLanguage, status, defaultEngine, imageStylePreset }
+    private enum CodingKeys: String, CodingKey { case name, slug, defaultLanguage, status, defaultEngine, imageStylePreset, seriesConsistency }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -134,6 +175,7 @@ public struct BrandUpdate: Codable, Sendable, Equatable {
             try c.encodeIfPresent(defaultEngine, forKey: .defaultEngine)
         }
         try c.encodeIfPresent(imageStylePreset, forKey: .imageStylePreset)
+        try c.encodeIfPresent(seriesConsistency, forKey: .seriesConsistency)
     }
 }
 

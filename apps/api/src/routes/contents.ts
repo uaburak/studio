@@ -842,7 +842,11 @@ export const contentRoutes = createRouter()
       const stmts: BatchItem<"sqlite">[] = [
         db
           .update(contentVersions)
-          .set({ ...(input.note !== undefined ? { note: input.note } : {}), updatedAt: now })
+          .set({
+            ...(input.note !== undefined ? { note: input.note } : {}),
+            ...(input.design !== undefined ? { design: input.design } : {}),
+            updatedAt: now,
+          })
           .where(eq(contentVersions.id, versionRow.id)),
       ];
       const renders =

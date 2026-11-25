@@ -502,6 +502,25 @@ describe("brand engine and picture style", () => {
     );
   });
 
+  it("stores the series consistency (sıkı by default, esnek on request)", async () => {
+    const brand = await createBrand();
+    expect(brand).toMatchObject({ seriesConsistency: "strict" });
+    const loose = Brand.parse(
+      (await api("PATCH", `/api/brands/${brand.id}`, { seriesConsistency: "loose" })).body,
+    );
+    expect(loose.seriesConsistency).toBe("loose");
+    // Other fields leave it as it is.
+    const renamed = Brand.parse(
+      (await api("PATCH", `/api/brands/${brand.id}`, { name: "Yeni ad" })).body,
+    );
+    expect(renamed.seriesConsistency).toBe("loose");
+    expectError(
+      await api("PATCH", `/api/brands/${brand.id}`, { seriesConsistency: "tight" }),
+      400,
+      "validation_error",
+    );
+  });
+
   it("generates a plan with any engine, the code engine too (Faz 4)", async () => {
     const brand = await createBrand();
     const planId = await seedPlan(brand.id, [{ title: "Hasat" }]);

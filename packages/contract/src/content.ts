@@ -239,6 +239,23 @@ export const EditorDocument = z
 export type EditorDocument = z.infer<typeof EditorDocument>;
 
 const VersionNote = z.string().max(2_000);
+
+/**
+ * The design direction a generated version was built from (the craft layer's choice): its name
+ * and layout archetype. Later designs of the brand read the last posts' archetypes so they rotate
+ * within the series instead of repeating one. Not part of the content hash.
+ */
+export const VersionDesign = z
+  .object({
+    /** The direction's short name ("Kalın manşet, alt imza"). */
+    direction: z.string().max(120).nullable(),
+    /** The layout archetype id (`typographic-poster`, `split-photo` …). */
+    archetype: z.string().max(40).nullable(),
+    /** The direction's one memorable move. */
+    keyMove: z.string().max(600).nullable().optional(),
+  })
+  .meta({ id: "VersionDesign" });
+export type VersionDesign = z.infer<typeof VersionDesign>;
 const RenderedAssetIds = z.array(EntityId.nullable()).max(SLIDE_LIMITS.carousel.max);
 /** Empty, or one layout per slide (`null` = not measured). */
 const SlideLayouts = z.array(SlideLayout.nullable()).max(SLIDE_LIMITS.carousel.max);
@@ -258,6 +275,8 @@ export const ContentVersionSummary = z
     note: z.string().nullable(),
     /** Job that produced this version, when it was generated. */
     jobId: EntityId.nullable(),
+    /** The design direction it was built from (`null`: none; absent from older servers). */
+    design: VersionDesign.nullable().optional(),
     createdAt: Timestamp,
     updatedAt: Timestamp,
   })
@@ -298,6 +317,8 @@ export const ContentVersionUpdate = z
     note: VersionNote.nullable().optional(),
     renderedAssetIds: RenderedAssetIds.optional(),
     layouts: SlideLayouts.optional(),
+    /** The design direction it was built from (`null` clears it). */
+    design: VersionDesign.nullable().optional(),
   })
   .refine(nonEmptyUpdate, "at least one field is required")
   .meta({ id: "ContentVersionUpdate" });

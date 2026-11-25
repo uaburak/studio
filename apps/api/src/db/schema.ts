@@ -77,6 +77,8 @@ export const ENUMS = {
   approvalStatus: ["pending", "approved", "rejected", "superseded"],
   // --- Mac host settings bridge (iOS Ayarlar; 0027) ---
   hostSettingsChangeStatus: ["pending", "applied", "failed"],
+  // --- design continuity (docs/DENETIM-2026-11-25.md Faz 3; 0028) ---
+  seriesConsistency: ["strict", "loose"],
 } as const;
 
 /** `col in ('a', 'b')` for CHECK constraints (values are constants above, never input). */
@@ -113,6 +115,13 @@ export const brands = sqliteTable(
     defaultEngine: text("default_engine", { enum: ENUMS.generationEngine }),
     /** Style preset for generated pictures (0024; "" = none). */
     imageStylePreset: text("image_style_preset").notNull().default(""),
+    /**
+     * Series consistency of new posts (0028; `ENUMS.seriesConsistency`, "strict" by default). No
+     * CHECK (an added column), the API validates it.
+     */
+    seriesConsistency: text("series_consistency", { enum: ENUMS.seriesConsistency })
+      .notNull()
+      .default("strict"),
   },
   (t) => [
     uniqueIndex("brands_slug_unique").on(t.slug),
@@ -482,6 +491,13 @@ export const contents = sqliteTable(
 
 // --- content_versions + slides ----------------------------------------------------
 
+/** Stored shape of `content_versions.design` (mirrors `VersionDesign` in @studio/contract). */
+export type VersionDesignJson = {
+  direction: string | null;
+  archetype: string | null;
+  keyMove?: string | null;
+};
+
 export const contentVersions = sqliteTable(
   "content_versions",
   {
@@ -495,6 +511,8 @@ export const contentVersions = sqliteTable(
     slideCount: integer("slide_count").notNull(),
     note: text("note"),
     jobId: text("job_id").references(() => jobs.id, { onDelete: "set null" }),
+    /** The design direction it was built from (0028; `VersionDesign` in @studio/contract). */
+    design: text("design", { mode: "json" }).$type<VersionDesignJson>(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

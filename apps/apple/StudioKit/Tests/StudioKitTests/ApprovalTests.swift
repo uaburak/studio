@@ -80,6 +80,13 @@ struct ApprovalTests {
         #expect(withEngine.imageStylePreset == "vintage")
         let asks = try decode(Brand.self, brand.replacingOccurrences(of: "\"status\"", with: "\"defaultEngine\":null,\"status\""))
         #expect(asks.defaultEngine == nil)
+        // Series consistency: absent (older server) means strict; unknown values decode safely.
+        #expect(try decode(Brand.self, brand).effectiveSeriesConsistency == .strict)
+        let loose = try decode(Brand.self, brand.replacingOccurrences(of: "\"status\"", with: "\"seriesConsistency\":\"loose\",\"status\""))
+        #expect(loose.seriesConsistency == .loose)
+        let future = try decode(Brand.self, brand.replacingOccurrences(of: "\"status\"", with: "\"seriesConsistency\":\"tight\",\"status\""))
+        #expect(future.seriesConsistency == .unknown)
+        #expect(future.effectiveSeriesConsistency == .strict)
 
         let product = #"{"id":"p1","brandId":"b1","name":"Boro","createdAt":"2026-11-20T10:00:00Z","updatedAt":"2026-11-20T10:00:00Z","slug":"boro"}"#
         #expect(try decode(BrandProduct.self, product).slug == "boro")
@@ -94,6 +101,8 @@ struct ApprovalTests {
         #expect(html == #"{"defaultEngine":"html"}"#)
         let style = String(decoding: try encoder.encode(BrandUpdate(imageStylePreset: "  retro  ")), as: UTF8.self)
         #expect(style == #"{"imageStylePreset":"retro"}"#)
+        let series = String(decoding: try encoder.encode(BrandUpdate(seriesConsistency: .loose)), as: UTF8.self)
+        #expect(series == #"{"seriesConsistency":"loose"}"#)
         // Name-only updates say nothing about the engine.
         #expect(String(decoding: try encoder.encode(BrandUpdate(name: "A")), as: UTF8.self) == #"{"name":"A"}"#)
         #expect(GenerationEngine.listed.filter(\.isReady) == [.wecra, .html, .svg, .code])

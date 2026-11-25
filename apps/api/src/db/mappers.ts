@@ -72,6 +72,7 @@ export function toBrand(r: BrandRow): Brand {
     updatedAt: iso(r.updatedAt),
     defaultEngine: r.defaultEngine ?? null,
     imageStylePreset: r.imageStylePreset,
+    seriesConsistency: r.seriesConsistency,
   };
 }
 
@@ -226,6 +227,7 @@ export function toVersionSummary(r: ContentVersionRow): ContentVersionSummary {
     slideCount: r.slideCount,
     note: r.note,
     jobId: r.jobId,
+    design: r.design ?? null,
     createdAt: iso(r.createdAt),
     updatedAt: iso(r.updatedAt),
   };

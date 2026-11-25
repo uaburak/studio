@@ -166,6 +166,11 @@ export const PlanningHistoryEntry = z
     /** Why the plan was rejected (the owner's words), when given. */
     reason: z.string().nullable(),
     /**
+     * The layout archetype of the post's current version (the design direction it was built
+     * from), when Studio stored one; absent otherwise and from older servers.
+     */
+    archetype: z.string().max(40).nullable().optional(),
+    /**
      * Published posts with statistics (N15): relative engagement (1 = the brand's typical post)
      * and reach. Absent from older servers.
      */

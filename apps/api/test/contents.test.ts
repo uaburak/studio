@@ -223,6 +223,38 @@ describe("content versions", () => {
       "not_found",
     );
   });
+
+  it("stores the design direction a version was built from (series rotation)", async () => {
+    const brand = await createBrand();
+    const content = await createContent(brand.id);
+    const v1 = await addVersion(content.id);
+    expect(v1.design ?? null).toBeNull();
+    const design = {
+      direction: "Dev başlık",
+      archetype: "typographic-poster",
+      keyMove: "tek kelime",
+    };
+    const patched = ContentVersion.parse(
+      (await api("PATCH", `/api/contents/${content.id}/versions/1`, { design })).body,
+    );
+    expect(patched.design).toEqual(design);
+    expect(patched.contentHash).toBe(v1.contentHash);
+    const listed = (await api("GET", `/api/contents/${content.id}/versions`)).body as {
+      items: { design?: unknown }[];
+    };
+    expect(listed.items[0]?.design).toEqual(design);
+    const cleared = ContentVersion.parse(
+      (await api("PATCH", `/api/contents/${content.id}/versions/1`, { design: null })).body,
+    );
+    expect(cleared.design).toBeNull();
+    expectError(
+      await api("PATCH", `/api/contents/${content.id}/versions/1`, {
+        design: { direction: "x".repeat(200), archetype: null },
+      }),
+      400,
+      "validation_error",
+    );
+  });
 });
 
 describe("approval by hash", () => {
