@@ -280,10 +280,11 @@ const EN_STOP = new Set([
 ]);
 
 /** Calls to action the voice reads (label, pattern on the lower-cased caption). */
+const DM_LABEL = "dm / mesaj";
 const CTA_PATTERNS: { label: string; re: RegExp }[] = [
   {
     label: "bio / profildeki bağlantı",
-    re: /\b(?:bio|biyo|profil)\w*\s*(?:'?d[ae]ki)?\s*(?:link|bağlantı)|link (?:bio|profil)|link in bio/u,
+    re: /\b(?:bio|biyo|profil)\w*\s*(?:'?d[ae]ki)?\s*(?:link|bağlantı)|(?:link|bağlantı)\w*\s+(?:bio|profil)|link in bio/u,
   },
   { label: "kaydet", re: /\bkaydet\w*|\bsave (?:this|it|for)/u },
   { label: "paylaş / etiketle", re: /\bpaylaş\w*|\betiketle\w*|\btag (?:a|your)|\bshare\b/u },
@@ -293,11 +294,8 @@ const CTA_PATTERNS: { label: string; re: RegExp }[] = [
     label: "indir / dene",
     re: /\bindir\w*|\bdene(?:yin|yebilir|\b)|app ?store|google play|\bdownload\b|\btry\b/u,
   },
-  // Not a bare "dm": that is also a chord (Dm).
-  {
-    label: "dm / mesaj",
-    re: /\bdm(?:'?(?:den|e|ye|den yaz)\b|\s+(?:at|gönder|kutu))|\bmesaj\w*\s*(?:at|gönder)|\bdirect\b/u,
-  },
+  // Not a bare "dm": that is also a chord (Dm, Dm'ye); an upper-case "DM" is read apart.
+  { label: DM_LABEL, re: /\bdm\s+(?:at|gönder|kutu)|\bmesaj\w*\s*(?:at|gönder)|\bdirect\b/u },
   { label: "sipariş / satın al", re: /\bsipariş\w*|\bsatın al\w*|\bshop\b|\border\b/u },
   { label: "dinle / izle", re: /\bdinle(?:yin|\b)|\bizle(?:yin|\b)|\blisten\b|\bwatch\b/u },
 ];
@@ -402,6 +400,7 @@ export function analyzeCaption(caption: string): CaptionFeatures {
   const sentences = body.split(/[.!?…]+(?:\s|$)/).filter((s) => s.trim().length > 3).length;
   const lower = body.toLocaleLowerCase("tr-TR");
   const ctas = CTA_PATTERNS.filter((p) => p.re.test(lower)).map((p) => p.label);
+  if (/\bDM\b/u.test(body) && !ctas.includes(DM_LABEL)) ctas.push(DM_LABEL);
   const firstSentence = /^[^.!?\n]*[.!?]?/.exec(first)?.[0] ?? first;
   let opening: CaptionOpening | null = null;
   if (first) {

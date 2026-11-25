@@ -338,6 +338,10 @@ describe("the series profile carries the voice", () => {
 describe("calls to action", () => {
   it("does not take a chord name for a DM call", () => {
     expect(analyzeCaption("Ton Dm; Dm, Gm ve A. Üç akor, bir şarkı.").ctas).toEqual([]);
+    expect(analyzeCaption("Em'den Ebm'ye, oradan Dm'ye geç.").ctas).toEqual([]);
+    expect(analyzeCaption("Akorlar için bağlantı profilde: gituar.com").ctas).toEqual([
+      "bio / profildeki bağlantı",
+    ]);
     expect(analyzeCaption("Sorularını DM'den yaz.").ctas).toContain("dm / mesaj");
     expect(analyzeCaption("Bize dm at, cevaplayalım.").ctas).toContain("dm / mesaj");
   });
