@@ -1,6 +1,8 @@
 import { z } from "zod";
+import { buildCaptionVoice, type CaptionVoicePost, CaptionVoiceProfile } from "./caption-voice.ts";
 import { EntityId, Timestamp } from "./common.ts";
 import { ContentStatus, ContentType } from "./content.ts";
+import type { InsightMetrics } from "./insights.ts";
 import { normalizeTurkish, topicWords } from "./similarity.ts";
 
 /*
@@ -207,6 +209,11 @@ export const SeriesProfileData = z
       /** Posts whose ground is not known. */
       unknown: Count,
     }),
+    /**
+     * The caption voice of these posts (Faz I3: overall, per family, per category, exemplars);
+     * absent / null: not computed (an older profile) or no post has a caption.
+     */
+    voice: CaptionVoiceProfile.nullable().optional(),
   })
   .meta({ id: "SeriesProfileData" });
 export type SeriesProfileData = z.infer<typeof SeriesProfileData>;
@@ -769,6 +776,29 @@ export function buildSeriesProfile(
       unknown: posts.filter((p) => !p.ground).length,
     },
   };
+}
+
+/**
+ * I3: the caption voice of a profile's posts — each with its family and category, its caption
+ * (`captions`: content id → caption) and its statistics (`metrics`, when read).
+ */
+export function seriesCaptionVoice(
+  profile: Pick<SeriesProfileData, "posts" | "families">,
+  captions: ReadonlyMap<string, string>,
+  metrics: ReadonlyMap<string, InsightMetrics> = new Map(),
+): CaptionVoiceProfile | null {
+  const posts: CaptionVoicePost[] = profile.posts.map((p) => ({
+    contentId: p.contentId,
+    title: p.title,
+    caption: captions.get(p.contentId) ?? null,
+    at: p.at,
+    familyId: p.family,
+    category: p.category,
+    metrics: metrics.get(p.contentId) ?? null,
+  }));
+  return buildCaptionVoice(posts, {
+    families: profile.families.map((f) => ({ id: f.id, name: f.name })),
+  });
 }
 
 // --- S4 / S5 the slot ------------------------------------------------------------------------------------

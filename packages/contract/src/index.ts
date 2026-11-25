@@ -10,6 +10,7 @@ export * from "./brand-product.ts";
 export * from "./brand-profile.ts";
 export * from "./brand-skill.ts";
 export * from "./bulk.ts";
+export * from "./caption-voice.ts";
 export * from "./chat.ts";
 export * from "./chat-alias.ts";
 export * from "./chat-stream.ts";
