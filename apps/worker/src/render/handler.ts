@@ -935,6 +935,7 @@ export async function executeContentRender(
   const mutatesVersion =
     (payload.slotAssignments !== undefined && Object.keys(payload.slotAssignments).length > 0) ||
     (payload.patches !== undefined && payload.patches.length > 0) ||
+    payload.codeParams !== undefined ||
     payload.reel !== undefined;
   if (mutatesVersion) {
     return withContentEditLock(options.contentId, options.signal, () =>
@@ -1013,8 +1014,18 @@ async function executeContentRenderUnlocked(
     const hasSlots = Boolean(
       payload.slotAssignments && Object.keys(payload.slotAssignments).length > 0,
     );
-    const hasParams = Boolean(payload.codeParams && Object.keys(payload.codeParams).length > 0);
+    const hasParams = payload.codeParams !== undefined;
     if (hasSlots || hasParams) {
+      // An edit made against the current version: a revision that landed meanwhile is not
+      // replaced by it silently (the editor asks which to keep).
+      const current = content.currentVersion?.version ?? null;
+      if (
+        payload.expectedCurrentVersion !== undefined &&
+        current !== payload.expectedCurrentVersion
+      )
+        throw new Error(
+          `Bu arada yeni bir sürüm geldi (v${current ?? "?"}); düzenlemen v${payload.expectedCurrentVersion} üzerineydi ve kaydedilmedi. Düzenleyicide duruyor: yeni sürümü aç ya da benimkini kaydet.`,
+        );
       const out = await executeCodeSlotFill({
         deps: {
           ...deps,

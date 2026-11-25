@@ -16,6 +16,13 @@ Every `text`, `place` and `slot` call is recorded (box, font, size, colour, the 
 the text) in `record.json` next to the PNGs: the worker's lint reads it (overflow, safe area,
 minimum size, brand font, contrast, allowed numbers, slot ratio). Text drawn any other way is
 invisible to the checks, so all copy goes through `text`.
+
+The post editor's edits arrive as `params.json` (layer key "<slide-1>:<id>" → text, dx, dy,
+colour, fontSize, opacity, hidden). Each layer records both where it is drawn (`rect`) and where
+the program put it (`baseRect`), and a text its `source` (line breaks and case as given). A layer
+hidden in the editor is not drawn, but it is recorded under the slide's `hidden` (so it can be
+shown again) and still counts for the automatic ids ("text-N"), so the layers after it keep theirs.
+A colour in params.json this helper can't draw is reported and left as the program had it.
 """
 
 import atexit
@@ -159,7 +166,27 @@ _current = [1]
 
 def _slide_record(n=None):
     key = str(n if n is not None else _current[0])
-    return _record["slides"].setdefault(key, {"texts": [], "images": [], "slots": [], "saved": False})
+    return _record["slides"].setdefault(
+        key, {"texts": [], "images": [], "slots": [], "hidden": [], "saved": False}
+    )
+
+
+def _auto_number(kinds):
+    """The next automatic id number of a `text` ("text-N") or a `place` ("image-N"/"logo-N"):
+    the layers of that kind recorded on this slide, the ones hidden from the editor included (so a
+    hidden layer keeps the ids of the layers after it where they were)."""
+    rec = _slide_record()
+    drawn = len(rec["texts"]) if "text" in kinds else len(rec["images"])
+    return drawn + len([h for h in rec["hidden"] if h.get("kind") in kinds]) + 1
+
+
+def _offset(ov, key):
+    v = ov.get(key) if ov else None
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+
+def _box(x, y, w, h):
+    return {"x": float(x), "y": float(y), "w": float(w), "h": float(h)}
 
 
 def _write_record():
@@ -191,19 +218,54 @@ def color(value="ink", alpha=255):
         if len(vals) == 3:
             vals.append(int(alpha))
         return tuple(vals[:4])
-    name = str(value)
+    name = str(value).strip()
     if name in USAGE and USAGE[name] in COLORS:
         name = USAGE[name]
-    hexv = COLORS.get(name, name)
-    hexv = str(hexv).strip()
-    if not hexv.startswith("#"):
-        raise ValueError("unknown colour %r (brand colours: %s)" % (value, ", ".join(sorted(COLORS))))
-    h = hexv[1:]
+    hexv = str(COLORS.get(name, name)).strip()
+    css = _css_rgb(hexv)
+    if css is not None:
+        return css if len(css) == 4 else css + (int(alpha),)
+    h = hexv[1:] if hexv.startswith("#") else ""
     if len(h) == 3:
         h = "".join(c * 2 for c in h)
+    if len(h) not in (6, 8) or any(c not in "0123456789abcdefABCDEF" for c in h):
+        raise ValueError("unknown colour %r (brand colours: %s)" % (value, ", ".join(sorted(COLORS))))
     if len(h) == 8:
         return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), int(h[6:8], 16))
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), int(alpha))
+
+
+def _css_rgb(value):
+    """"rgb(r, g, b)" / "rgba(r, g, b, a)" (what the record writes) → (r, g, b[, a]), else None."""
+    v = value.strip().lower()
+    if not (v.startswith("rgb(") or v.startswith("rgba(")) or not v.endswith(")"):
+        return None
+    parts = [p.strip() for p in v[v.index("(") + 1 : -1].replace("/", ",").split(",")]
+    try:
+        if len(parts) == 3:
+            return tuple(max(0, min(255, int(round(float(p))))) for p in parts)
+        if len(parts) == 4:
+            a = parts[3]
+            alpha = float(a[:-1]) / 100.0 if a.endswith("%") else float(a)
+            rgb = tuple(max(0, min(255, int(round(float(p))))) for p in parts[:3])
+            return rgb + (max(0, min(255, int(round(alpha * 255)))),)
+    except ValueError:
+        return None
+    return None
+
+
+def _override_colour(ov, layer_id, fallback):
+    """The editor's colour for a layer when it is one this helper can draw, else `fallback` (a bad
+    value in params.json is reported, never the reason the post can't be drawn)."""
+    c = ov.get("color") if ov else None
+    if not isinstance(c, str) or not c.strip():
+        return fallback
+    try:
+        color(c)
+        return c
+    except (ValueError, TypeError):
+        _warn("params.json: the colour %r of %s was ignored (not a brand colour or #RRGGBB)" % (c, layer_id))
+        return fallback
 
 
 def _rgb_css(rgba):
@@ -639,23 +701,22 @@ def text(
     Returns {x, y, w, h, lines, next_y}: the ink box of the drawn text and `next_y`, the bottom of
     its last line box (y + every line's advance), where the next text block may start."""
     r = _role(role)
-    eff_id = str(id or ("text-%d" % (len(_slide_record()["texts"]) + 1)))[:64]
+    eff_id = str(id or ("text-%d" % _auto_number(("text",))))[:64]
     ov = _layer_override(eff_id)
+    hidden = bool(ov) and ov.get("hidden") is True
+    dx, dy = _offset(ov, "dx"), _offset(ov, "dy")
     if ov:
-        if ov.get("hidden") is True:
-            return {"x": int(x), "y": int(y), "w": 0, "h": 0, "lines": 0, "next_y": int(y)}
         if isinstance(ov.get("text"), str):
-            text = ov["text"]
-        if isinstance(ov.get("dx"), (int, float)):
-            x = x + float(ov["dx"])
-        if isinstance(ov.get("dy"), (int, float)):
-            y = y + float(ov["dy"])
-        if isinstance(ov.get("color"), str) and ov["color"]:
-            color = ov["color"]
-        if isinstance(ov.get("fontSize"), (int, float)) and ov["fontSize"] > 0:
-            size = float(ov["fontSize"])
-        if isinstance(ov.get("opacity"), (int, float)):
-            opacity = float(ov["opacity"])
+            text = ov["text"][:4000]
+        x, y = x + dx, y + dy
+        color = _override_colour(ov, eff_id, color)
+        fs = ov.get("fontSize")
+        if isinstance(fs, (int, float)) and not isinstance(fs, bool) and fs > 0:
+            size = max(6.0, min(600.0, float(fs)))
+        op = ov.get("opacity")
+        if isinstance(op, (int, float)) and not isinstance(op, bool):
+            opacity = max(0.0, min(1.0, float(op)))
+    source = str(text)
     weight = int(weight or _default_weight(r))
     f = _Face(r, size, weight, italic)
     s = tr_upper(text) if uppercase else str(text)
@@ -688,13 +749,43 @@ def text(
     by0 = min(b[1] for b in boxes)
     bx1 = max(b[2] for b in boxes)
     by1 = max(b[3] for b in boxes)
-    stats = _background_stats(img, (bx0, by0, bx1, by1))
     # The line boxes: the space the wrapped block takes with its line spacing, every line's
     # advance (and at least the font's ascent + descent for the last one). Another block set
     # inside it collides with this text even when the glyphs themselves do not touch.
     asc, desc = f.primary.getmetrics()
     line_top = min(float(y), by0)
     line_bottom = max(float(y) + adv * (len(lines) - 1) + max(adv, float(asc + desc)), by1)
+    geometry = {
+        "x": int(bx0),
+        "y": int(by0),
+        "w": int(math.ceil(bx1 - bx0)),
+        "h": int(math.ceil(by1 - by0)),
+        "lines": len(lines),
+        "next_y": int(math.ceil(line_bottom)),
+    }
+    # The editor's own: where the block is (`rect`, after the editor's move), where the program
+    # put it (`baseRect`), and the text as it was given (`source`: line breaks and case kept).
+    rect = _box(bx0, by0, bx1 - bx0, by1 - by0)
+    base_rect = _box(bx0 - dx, by0 - dy, bx1 - bx0, by1 - by0)
+    if hidden:
+        # Hidden in the editor: not drawn and not checked, but recorded so it can be shown again
+        # (and the ids after it stay); the layout around it stays where it was.
+        _slide_record()["hidden"].append(
+            {
+                "kind": "text",
+                "id": eff_id,
+                "text": s.replace("\n", " ")[:2000],
+                "source": source[:4000],
+                "rect": rect,
+                "baseRect": base_rect,
+                "fontSize": float(size),
+                "family": FONTS[r].get("family") or f.primary.getname()[0],
+                "role": r,
+                "color": _rgb_css(rgba),
+            }
+        )
+        return geometry
+    stats = _background_stats(img, (bx0, by0, bx1, by1))
 
     pad = int(size) + (int(shadow[2]) * 3 + int(abs(shadow[0]) + abs(shadow[1])) if shadow else 0)
     ox, oy = int(math.floor(bx0)) - pad, int(math.floor(by0)) - pad
@@ -724,12 +815,13 @@ def text(
         layer = moved
     _composite(img, layer, (ox, oy))
 
-    tid = id or "text-%d" % (len(_slide_record()["texts"]) + 1)
     _slide_record()["texts"].append(
         {
-            "id": str(tid)[:64],
+            "id": eff_id,
             "text": s.replace("\n", " ")[:2000],
-            "rect": {"x": bx0, "y": by0, "w": bx1 - bx0, "h": by1 - by0},
+            "source": source[:4000],
+            "rect": rect,
+            "baseRect": base_rect,
             "fontSize": float(size),
             "weight": str(weight),
             "family": FONTS[r].get("family") or f.primary.getname()[0],
@@ -743,14 +835,7 @@ def text(
             "allowOverlap": bool(allow_overlap),
         }
     )
-    return {
-        "x": int(bx0),
-        "y": int(by0),
-        "w": int(math.ceil(bx1 - bx0)),
-        "h": int(math.ceil(by1 - by0)),
-        "lines": len(lines),
-        "next_y": int(math.ceil(line_bottom)),
-    }
+    return geometry
 
 
 def _composite(img, layer, pos):
@@ -800,17 +885,20 @@ def place(img, name, x, y, w, h, fit="cover", radius=0, opacity=1.0, focus=(0.5,
     logos). Never stretched. Returns the box."""
     p = _PICTURES.get(name)
     kind = (p or {}).get("kind") or "image"
-    eff_id = str(id or "%s-%d" % ("logo" if kind == "logo" else "image", len(_slide_record()["images"]) + 1))[:64]
+    eff_id = str(id or "%s-%d" % ("logo" if kind == "logo" else "image", _auto_number(("image", "logo"))))[:64]
     ov = _layer_override(eff_id)
+    base_rect = _box(x, y, w, h)
+    dx, dy = _offset(ov, "dx"), _offset(ov, "dy")
+    x, y = x + dx, y + dy
     if ov:
+        op = ov.get("opacity")
+        if isinstance(op, (int, float)) and not isinstance(op, bool):
+            opacity = max(0.0, min(1.0, float(op)))
         if ov.get("hidden") is True:
-            return {"x": int(x), "y": int(y), "w": 0, "h": 0}
-        if isinstance(ov.get("dx"), (int, float)):
-            x = x + float(ov["dx"])
-        if isinstance(ov.get("dy"), (int, float)):
-            y = y + float(ov["dy"])
-        if isinstance(ov.get("opacity"), (int, float)):
-            opacity = float(ov["opacity"])
+            _slide_record()["hidden"].append(
+                {"kind": kind, "id": eff_id, "name": name, "rect": _box(x, y, w, h), "baseRect": base_rect}
+            )
+            return {"x": int(x), "y": int(y), "w": int(w), "h": int(h)}
     pic = picture(name)
     tile = _fit_picture(pic, w, h, fit, focus)
     if radius:
@@ -819,13 +907,13 @@ def place(img, name, x, y, w, h, fit="cover", radius=0, opacity=1.0, focus=(0.5,
     if opacity < 1:
         tile.putalpha(tile.getchannel("A").point(lambda v: int(v * max(0.0, float(opacity)))))
     _composite(img, tile, (int(round(x)), int(round(y))))
-    kind = (p or {}).get("kind") or "image"
     _slide_record()["images"].append(
         {
-            "id": str(id or "%s-%d" % ("logo" if kind == "logo" else "image", len(_slide_record()["images"]) + 1))[:64],
+            "id": eff_id,
             "name": name,
             "kind": kind,
-            "rect": {"x": float(x), "y": float(y), "w": float(w), "h": float(h)},
+            "rect": _box(x, y, w, h),
+            "baseRect": base_rect,
             "fit": fit,
         }
     )
@@ -847,14 +935,23 @@ def slot(img, x, y, w, h, ratio="4:5", label="AI görsel", id="ai-image", radius
     must equal `ratio`. Never put text over it."""
     sid = str(id)[:64]
     ov = _layer_override(sid)
-    if ov:
-        if ov.get("hidden") is True:
-            return {"x": int(x), "y": int(y), "w": 0, "h": 0}
-        if isinstance(ov.get("dx"), (int, float)):
-            x = x + float(ov["dx"])
-        if isinstance(ov.get("dy"), (int, float)):
-            y = y + float(ov["dy"])
+    base_rect = _box(x, y, w, h)
+    dx, dy = _offset(ov, "dx"), _offset(ov, "dy")
+    x, y = x + dx, y + dy
     assigned = _SLOT_PICTURES.get(sid)
+    if ov and ov.get("hidden") is True:
+        _slide_record()["hidden"].append(
+            {
+                "kind": "slot",
+                "id": sid,
+                "label": label,
+                "ratio": str(ratio) if ratio else None,
+                "state": "filled" if assigned else "empty",
+                "rect": _box(x, y, w, h),
+                "baseRect": base_rect,
+            }
+        )
+        return {"x": int(x), "y": int(y), "w": int(w), "h": int(h)}
     if assigned:
         pic = Image.open(assigned).convert("RGBA")
         tile = _fit_picture(pic, w, h, "cover", (0.5, 0.5))
@@ -873,7 +970,8 @@ def slot(img, x, y, w, h, ratio="4:5", label="AI görsel", id="ai-image", radius
             "state": "filled" if assigned else "empty",
             "ratio": str(ratio) if ratio else None,
             "label": label,
-            "rect": {"x": float(x), "y": float(y), "w": float(w), "h": float(h)},
+            "rect": _box(x, y, w, h),
+            "baseRect": base_rect,
             "radius": float(radius or 0),
         }
     )

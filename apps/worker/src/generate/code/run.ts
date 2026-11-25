@@ -564,11 +564,11 @@ export async function executeCodeSlotFill(o: {
   const known = new Set(o.version.slides.flatMap((s) => codeSlideSlots(s.html).map((x) => x.id)));
   for (const slotId of Object.keys(o.slotAssignments))
     if (!known.has(slotId)) throw new Error(`Görsel yuvası hiçbir slaytta bulunamadı: "${slotId}"`);
-  const mergedParams = o.codeParams
-    ? { ...(source.inputs.params ?? {}), ...o.codeParams }
-    : source.inputs.params;
+  // The editor sends the version's whole parameter map as it is now (a reset layer is not in it).
+  const mergedParams = o.codeParams ?? source.inputs.params;
+  const { params: _previous, ...rest } = source.inputs;
   const inputs: CodeInputs = {
-    ...source.inputs,
+    ...rest,
     slots: { ...source.inputs.slots, ...o.slotAssignments },
     ...(mergedParams && Object.keys(mergedParams).length > 0 ? { params: mergedParams } : {}),
   };
@@ -607,7 +607,15 @@ export async function executeCodeSlotFill(o: {
     onWait: () =>
       progress(0.3, "Kod motoru için Python ortamı hazırlanıyor (ilk kurulum birkaç dakika sürer)"),
   };
-  progress(0.35, "Program onaylanan görselle yeniden çalıştırılıyor");
+  const filled = Object.keys(o.slotAssignments);
+  const edited = Object.keys(o.codeParams ?? {}).length > 0;
+  const what =
+    filled.length && edited
+      ? "onaylanan görselle ve düzenleyicideki değişikliklerle"
+      : filled.length
+        ? "onaylanan görselle"
+        : "düzenleyicideki değişikliklerle";
+  progress(0.35, `Program ${what} yeniden çalıştırılıyor`);
   let checked: CheckedCodeVersion;
   try {
     checked = await runAndCheck(rc, "fill", {
@@ -623,13 +631,17 @@ export async function executeCodeSlotFill(o: {
   }
   if (!usable(checked))
     throw new Error(
-      `Kod motorunun programı onaylanan görselle yeniden çalıştırılamadı (${
+      `Kod motorunun programı ${what} yeniden çalıştırılamadı (${
         checked.runError?.split("\n").pop()?.slice(0, 200) ??
         checked.slides
           .map((s) => s.failure)
           .filter(Boolean)
           .join("; ")
-      }). Görseli sohbetten yeniden yerleştirmeyi isteyin.`,
+      }). ${
+        edited
+          ? "Düzenlemelerin kaydedilmedi; düzenleyicide duruyor. Değişikliği geri alıp yeniden kaydet ya da sohbetten iste."
+          : "Görseli sohbetten yeniden yerleştirmeyi isteyin."
+      }`,
     );
   progress(0.8, "Görseller yükleniyor");
   const stored = await storeCodeVersion(deps, {
@@ -644,7 +656,9 @@ export async function executeCodeSlotFill(o: {
     origin: "manual_edit",
     note: [
       o.note ?? "",
-      `Görsel yuvası dolduruldu (${Object.keys(o.slotAssignments).join(", ")}; v${o.version.version} programı yeniden çalıştı).`,
+      filled.length
+        ? `Görsel yuvası dolduruldu (${filled.join(", ")}; v${o.version.version} programı yeniden çalıştı).`
+        : `Düzenleyicideki değişikliklerle v${o.version.version} programı yeniden çalıştı.`,
     ]
       .filter(Boolean)
       .join(" "),
