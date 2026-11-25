@@ -813,6 +813,72 @@ describe("cloud publisher settings", () => {
   });
 });
 
+describe("moving the cloud publisher to another address (Y-02)", () => {
+  it("refuses while orders are held there, allows a token change, and re-pushes on force", async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.host.endsWith(".example.test")) {
+        if (url.pathname === "/health") return Response.json({ ok: true });
+        return Response.json({ items: [], nextCursor: null });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    const token = "cloud-token-0123456789abcdef";
+    const first = await api("PUT", "/api/publishing/cloud", {
+      url: "https://old.example.test",
+      token,
+    });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+
+    const brand = await createBrand();
+    const account = await createAccount(brand.id);
+    const { content } = await approvedContent(brand.id);
+    const s = Schedule.parse(
+      (
+        await api("POST", "/api/schedules", {
+          contentId: content.id,
+          socialAccountId: account.id,
+          scheduledAt: inOneHour(),
+        })
+      ).body,
+    );
+    await worker("POST", `/api/worker/schedules/${s.id}/delivery`, {
+      delivery: "cloud",
+      cloudSyncedAt: new Date().toISOString(),
+    });
+
+    // Same address, new token: fine.
+    const rotated = await api("PUT", "/api/publishing/cloud", {
+      url: "https://old.example.test/",
+      token: "cloud-token-rotated-0123456789",
+    });
+    expect(rotated.status, JSON.stringify(rotated.body)).toBe(200);
+
+    // Another address while a schedule is held at the old one: refused, nothing changes.
+    const moved = await api("PUT", "/api/publishing/cloud", {
+      url: "https://new.example.test",
+      token,
+    });
+    expect(expectError(moved, 409, "conflict").message).toContain("eski yayıncıda kalır");
+    expect(
+      PublishingStatus.parse((await api("GET", "/api/publishing/status")).body).cloud.url,
+    ).toBe("https://old.example.test");
+
+    // Forced: saved, and the pending cloud schedule is pushed again (cloudSyncedAt cleared).
+    const forced = await api("PUT", "/api/publishing/cloud?force=true", {
+      url: "https://new.example.test",
+      token,
+    });
+    expect(forced.status, JSON.stringify(forced.body)).toBe(200);
+    expect(PublishingStatus.parse(forced.body).cloud.url).toBe("https://new.example.test");
+    const due = WorkerDueSchedules.parse((await worker("GET", "/api/worker/schedules/due")).body);
+    expect(due.items.find((i) => i.id === s.id)).toMatchObject({
+      delivery: "cloud",
+      cloudSyncedAt: null,
+    });
+  });
+});
+
 describe("publish details, reschedule preflight, and LinkedIn little-text limits (F3.5 & F3.6)", () => {
   it("validates reelCover JPEG / 8MB, validates pending schedule platforms, and requests sync", async () => {
     const brand = await createBrand();

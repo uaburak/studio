@@ -31,6 +31,12 @@ interface SharedState {
    * the one already reported.
    */
   reported: Map<string, string>;
+  /**
+   * The cloud publisher (base URL) `pushed` and `reported` are about; null = not known yet (a
+   * fresh start or a state file from before it was kept). Another URL resets both maps: the
+   * new publisher holds none of those orders.
+   */
+  url: string | null;
   config: {
     value: CloudPublisherConfig | null;
     syncRequestedAt: string | null;
@@ -44,10 +50,28 @@ const shared = new WeakMap<object, SharedState>();
 export function cloudState(deps: object): SharedState {
   let s = shared.get(deps);
   if (!s) {
-    s = { pushed: new Map(), reported: new Map(), config: null };
+    s = { pushed: new Map(), reported: new Map(), url: null, config: null };
     shared.set(deps, s);
   }
   return s;
+}
+
+/**
+ * Point the shared maps at the cloud publisher `url`. When they were kept for another one, they
+ * are cleared (every pending schedule is pushed again, every outcome read again) and true is
+ * returned. An unknown previous URL is adopted as is.
+ */
+export function bindCloudUrl(deps: object, url: string): boolean {
+  const state = cloudState(deps);
+  const normalized = url.replace(/\/+$/, "");
+  if (state.url === normalized) return false;
+  const changed = state.url !== null;
+  if (changed) {
+    state.pushed.clear();
+    state.reported.clear();
+  }
+  state.url = normalized;
+  return changed;
 }
 
 export function pushKey(s: {

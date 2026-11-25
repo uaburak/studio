@@ -22,7 +22,7 @@
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { cloudState, pushKey, resolveCloudPublisherConfig } from "./cloud-state.ts";
+import { bindCloudUrl, cloudState, pushKey, resolveCloudPublisherConfig } from "./cloud-state.ts";
 import {
   cancelCloudOrders,
   publishScheduleLocally,
@@ -37,6 +37,8 @@ interface PersistedCloudSyncState {
   pushedVersions: Record<string, string>;
   reportedStates: Record<string, string>;
   updatedSince?: string;
+  /** The cloud publisher the rest is about (absent from older state files). */
+  cloudUrl?: string;
 }
 
 export interface SchedulePollerOptions {
@@ -50,6 +52,8 @@ export class SchedulePoller {
   private ticking: Promise<void> | undefined;
   private loaded = false;
   private updatedSince: string | undefined;
+  /** The cloud publisher `updatedSince` belongs to. */
+  private cloudUrl: string | undefined;
   private readonly stateFile: string;
   private lastTickAt = 0;
   private lastSyncRequest: string | null = null;
@@ -127,6 +131,10 @@ export class SchedulePoller {
     this.loaded = true;
     try {
       const raw = JSON.parse(await readFile(this.stateFile, "utf8")) as PersistedCloudSyncState;
+      const fileUrl = typeof raw.cloudUrl === "string" ? raw.cloudUrl : undefined;
+      const current = cloudState(this.deps).url;
+      // Saved for another cloud publisher than the one already in use: nothing in it applies.
+      if (fileUrl && current !== null && current !== fileUrl) return;
       for (const [k, v] of Object.entries(raw.pushedVersions ?? {})) {
         if (!this.pushedVersions.has(k)) this.pushedVersions.set(k, v);
       }
@@ -135,6 +143,10 @@ export class SchedulePoller {
       }
       if (typeof raw.updatedSince === "string") {
         this.updatedSince = raw.updatedSince;
+      }
+      if (fileUrl) {
+        this.cloudUrl = fileUrl;
+        if (current === null) bindCloudUrl(this.deps, fileUrl);
       }
     } catch {
       // Fresh state
@@ -148,6 +160,7 @@ export class SchedulePoller {
         pushedVersions: Object.fromEntries(this.pushedVersions),
         reportedStates: Object.fromEntries(this.reportedStates),
         ...(this.updatedSince ? { updatedSince: this.updatedSince } : {}),
+        ...(this.cloudUrl ? { cloudUrl: this.cloudUrl } : {}),
       };
       await writeFile(this.stateFile, JSON.stringify(data, null, 2));
     } catch {
@@ -179,6 +192,12 @@ export class SchedulePoller {
     if (signal.aborted) return;
 
     if (cloud) {
+      // Another cloud publisher (its address changed in Ayarlar → Yayın): what was pushed to and
+      // read from the old one says nothing about the new one.
+      bindCloudUrl(this.deps, cloud.url);
+      if (this.cloudUrl !== undefined && this.cloudUrl !== cloud.url) this.updatedSince = undefined;
+      const urlChanged = this.cloudUrl !== cloud.url;
+      this.cloudUrl = cloud.url;
       const before = JSON.stringify([...this.pushedVersions, ...this.reportedStates]);
       const errors: string[] = [];
 
@@ -257,6 +276,7 @@ export class SchedulePoller {
       if (syncError) errors.unshift(syncError);
       await this.report(errors.length === 0, errors[0] ?? null, signal);
       if (
+        urlChanged ||
         before !== JSON.stringify([...this.pushedVersions, ...this.reportedStates]) ||
         this.updatedSince
       ) {

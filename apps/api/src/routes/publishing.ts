@@ -117,8 +117,17 @@ export const publishingRoutes = router
       description:
         "Probes `{url}/health` and `{url}/v1/orders` with the token first; the token is sealed " +
         "with the token vault and only handed to the worker. Only the Mac itself (paired " +
-        "devices get 403): the worker sends every social account token to this URL.",
-      request: { body: jsonBody(PublishingCloudPut) },
+        "devices get 403): the worker sends every social account token to this URL. Changing " +
+        "the token at the same URL is always allowed. Moving to a different URL is refused " +
+        "(409) while the current cloud publisher holds schedules (the same rule as DELETE): " +
+        "their orders would stay there (and publish) while cancels went to the new one. With " +
+        "`force=true` it is moved anyway and pending cloud schedules are pushed again to the " +
+        "new publisher (their `cloudSyncedAt` is cleared); orders already publishing or " +
+        "cancelled here stay at the old one.",
+      request: {
+        body: jsonBody(PublishingCloudPut),
+        query: z.object({ force: z.enum(["true", "false"]).optional() }),
+      },
       responses: {
         200: json(PublishingStatus, "Saved."),
         400: errors[400],
@@ -128,11 +137,32 @@ export const publishingRoutes = router
     }),
     async (c) => {
       const input = c.req.valid("json");
+      const force = c.req.valid("query").force === "true";
       const url = input.url.replace(/\/+$/, "");
+      const db = createDb(c.env.DB);
+      const previousUrl = (await loadPublishingSettings(db))?.cloudUrl?.replace(/\/+$/, "") ?? null;
+      const moved = previousUrl !== null && previousUrl !== url;
+      if (moved && !force) {
+        const held = await cloudHeldSchedules(db);
+        if (held > 0) {
+          throw conflict(
+            `Kayıtlı bulut yayıncıda ${held} zamanlama var (bekleyen, yayınlanan ya da iptali henüz iletilmemiş). ` +
+              "Adres değişirse bunlar eski yayıncıda kalır ve yine paylaşılır, iptaller yeni adrese gider. " +
+              "Önce Takvim'den iptal edip eşitlenmesini bekleyin ya da yine de değiştirmek için zorlayın; " +
+              "zorlarsanız bekleyen zamanlamalar yeni yayıncıya yeniden gönderilir (eski yayıncıdaki siparişleri orada iptal etmeniz gerekir).",
+          );
+        }
+      }
       const problem = await probeCloudPublisher(url, input.token);
       if (problem) throw badRequest(problem, [{ path: "url", message: problem }]);
       const sealed = await encryptSetting(c.env, CLOUD_TOKEN_SETTING, input.token);
-      const db = createDb(c.env.DB);
+      if (moved) {
+        // The new publisher has none of them: the worker pushes pending ones there again.
+        await db
+          .update(schedules)
+          .set({ cloudSyncedAt: null, updatedAt: new Date() })
+          .where(and(eq(schedules.delivery, "cloud"), eq(schedules.status, "pending")));
+      }
       await savePublishingSettings(db, {
         cloudUrl: url,
         cloudTokenCiphertext: sealed.ciphertext,

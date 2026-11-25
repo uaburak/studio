@@ -52,6 +52,7 @@ import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
 import { type ContentRenderDeps, executeContentRender } from "../render/handler.ts";
 import { extractReelVersionAssets } from "../video/recipes.ts";
 import {
+  bindCloudUrl,
   type CloudPublisherConfig,
   cloudState,
   envCloudPublisherConfig,
@@ -480,6 +481,7 @@ export async function pushScheduleToCloudPublisher(input: {
   signal: AbortSignal;
 }): Promise<{ orderId: string; mediaUploaded: number; status: string }> {
   const { scheduleId, deps, signal } = input;
+  bindCloudUrl(deps, input.cloud.url);
   try {
     const pushed = await pushOrder(input);
     const state = cloudState(deps);

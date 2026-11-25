@@ -20582,7 +20582,18 @@
       "put": {
         "tags": ["Publishing"],
         "summary": "Set the cloud publisher URL and bearer token (Mac only)",
-        "description": "Probes `{url}/health` and `{url}/v1/orders` with the token first; the token is sealed with the token vault and only handed to the worker. Only the Mac itself (paired devices get 403): the worker sends every social account token to this URL.",
+        "description": "Probes `{url}/health` and `{url}/v1/orders` with the token first; the token is sealed with the token vault and only handed to the worker. Only the Mac itself (paired devices get 403): the worker sends every social account token to this URL. Changing the token at the same URL is always allowed. Moving to a different URL is refused (409) while the current cloud publisher holds schedules (the same rule as DELETE): their orders would stay there (and publish) while cancels went to the new one. With `force=true` it is moved anyway and pending cloud schedules are pushed again to the new publisher (their `cloudSyncedAt` is cleared); orders already publishing or cancelled here stay at the old one.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "name": "force",
+            "in": "query"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {

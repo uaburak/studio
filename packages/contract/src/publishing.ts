@@ -32,7 +32,10 @@ export function isAllowedCloudPublisherUrl(value: string): boolean {
 
 /**
  * Body of `PUT /api/publishing/cloud` (Mac only: a paired device gets 403, since the worker sends
- * every social account token to this URL). The token is vaulted, never returned.
+ * every social account token to this URL). The token is vaulted, never returned. A new token
+ * for the same URL is always accepted; a different URL is refused (409) while the current
+ * publisher holds schedules, unless the request carries `?force=true` (pending cloud schedules
+ * are then pushed again to the new publisher).
  */
 export const PublishingCloudPut = z
   .object({

@@ -19,6 +19,7 @@ import { describe, expect, it } from "vitest";
 import { loadAgentSettings } from "../src/agent.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import { silentLogger } from "../src/log.ts";
+import { cloudState } from "../src/publish/cloud-state.ts";
 import {
   createSchedulePublishHandler,
   pushScheduleToCloudPublisher,
@@ -397,6 +398,74 @@ describe("cloud publisher configured in the app (API), not in the worker env", (
     const order = cloud.calls[0]?.body as { scheduledAt: string };
     // Sent a few seconds into the future (the cloud publisher needs a future time).
     expect(Date.parse(order.scheduledAt)).toBeGreaterThan(Date.parse(NOW));
+  });
+});
+
+describe("cloud publisher address changed (Y-02)", () => {
+  it("pushes pending schedules to the new address and reads outcomes from the start", async () => {
+    const cloud = fakeCloud();
+    const { api, state, extras } = fakeApiWithPublishing({
+      url: "https://old.pub.test",
+      token: "cloud-token-xyz",
+    });
+    const s = seed(state, {
+      bytes: await image("jpeg"),
+      mime: "image/jpeg",
+      scheduledAt: "2026-11-20T12:00:00.000Z",
+    });
+    const seen: string[] = [];
+    const tracking: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      seen.push(`${init?.method ?? "GET"} ${url.origin}${url.pathname}${url.search}`);
+      // The old publisher has one order updated at 10:00, so the sync cursor moves there.
+      if (url.origin === "https://old.pub.test" && url.pathname === "/v1/orders") {
+        const order = {
+          id: "ord_old",
+          contentId: "cnt_old",
+          versionId: "ver_old",
+          contentHash: "d".repeat(64),
+          scheduledAt: "2026-11-20T12:00:00.000Z",
+          status: "scheduled",
+          caption: null,
+          title: null,
+          isAiGenerated: false,
+          media: [],
+          targets: [],
+          cancelledAt: null,
+          createdAt: "2026-11-20T10:00:00.000Z",
+          updatedAt: "2026-11-20T10:00:00.000Z",
+        };
+        return Response.json({ items: [order], nextCursor: null });
+      }
+      return cloud.fetchImpl(input, init);
+    };
+    const d = deps(api, {}, tracking);
+    const poller = new SchedulePoller(d);
+    await poller.tick();
+    expect(seen).toContain(`PUT https://old.pub.test/v1/orders/${s.id}`);
+
+    // Unchanged at the same address: not pushed again.
+    seen.length = 0;
+    await poller.tick();
+    expect(seen.filter((x) => x.startsWith("PUT"))).toEqual([]);
+
+    // Ayarlar → Yayın: another address (forced; the API cleared cloudSyncedAt too, but even
+    // without that the worker must not trust what it pushed to the old one).
+    extras.cloud = { url: "https://new.pub.test", token: "cloud-token-xyz" };
+    cloudState(d).config = null;
+    seen.length = 0;
+    await poller.tick();
+    expect(seen).toContain(`PUT https://new.pub.test/v1/orders/${s.id}`);
+    expect(seen.find((x) => x.startsWith("GET https://new.pub.test/v1/orders?"))).not.toContain(
+      "updatedSince",
+    );
+    expect(cloudState(d).url).toBe("https://new.pub.test");
+
+    // A new poller (app restart) reading the saved state keeps the new address.
+    const again = new SchedulePoller(d);
+    seen.length = 0;
+    await again.tick();
+    expect(seen.filter((x) => x.startsWith("PUT"))).toEqual([]);
   });
 });
 
