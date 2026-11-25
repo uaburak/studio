@@ -30,7 +30,7 @@ import type {
 } from "@studio/contract";
 import { z } from "zod";
 import type { AgentStreamEvent } from "../../claude/events.ts";
-import type { GateHooks } from "../../claude/gate.ts";
+import { type GateHooks, GateSlot } from "../../claude/gate.ts";
 import type { ClaudeCallResult, ClaudeContentBlock } from "../../claude/runner.ts";
 import {
   type McpContent,
@@ -240,6 +240,10 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
   };
   const stop = new AbortController();
   const runSignal = AbortSignal.any([signal, stop.signal]);
+  // The loop's Claude slot: the judge in finish_design runs on it while the loop waits for the
+  // answer (a second slot would never come with one slot, or with two loops finishing at once).
+  const slot = new GateSlot();
+  let finishes = 0;
   let overrun = 0;
   const overBudget = (): string | null => {
     if (outcome.toolCalls >= limits.maxToolCalls)
@@ -258,7 +262,16 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
     );
   };
 
-  const finish = async (args: Record<string, unknown>): Promise<McpToolResult> => {
+  const finish = async (
+    args: Record<string, unknown>,
+    callSignal: AbortSignal,
+  ): Promise<McpToolResult> => {
+    const turn = ++finishes;
+    const startedAt = Date.now();
+    // An answer nobody waits for any more (the CLI's tool timeout, a newer finish_design) changes
+    // nothing: the model has moved on.
+    const stale = () => callSignal.aborted || turn !== finishes;
+    const late = () => fail("finish_design: this call was cancelled or superseded; call it again.");
     const caption = typeof args.caption === "string" ? args.caption.trim() : "";
     if (!caption) return fail("finish_design: give the caption (without hashtags).");
     const candidate: WecraFinish = {
@@ -268,6 +281,7 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
     };
     const craft = wecraCraft();
     const review = await session.check({ renders: Boolean(craft.judge), renderMaxEdge: 1024 });
+    if (stale()) return late();
     const problems = [...review.problems, ...pictureAreaProblems(brief, review)].filter(
       (p) => p.blocking,
     );
@@ -285,8 +299,16 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
               mimeType: r.mimeType,
             })),
           },
-          signal,
+          // The call's own signal, ended before the CLI gives up on the tool.
+          AbortSignal.any([
+            callSignal,
+            AbortSignal.timeout(
+              Math.max(1_000, MCP_TOOL_TIMEOUT_MS - 15_000 - (Date.now() - startedAt)),
+            ),
+          ]),
+          { slot },
         );
+        if (stale()) return late();
         if (verdict) {
           outcome.judge = {
             verdict: verdict.verdict,
@@ -297,6 +319,7 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
         }
       } catch (error) {
         signal.throwIfAborted();
+        if (stale()) return late();
         logger.warn(`[job ${ctx.jobId}] wecra judge failed: ${(error as Error).message}`);
       }
     }
@@ -338,7 +361,7 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
     tools: () => descriptors,
     call: async (name, args, { signal: callSignal }) => {
       callSignal.throwIfAborted();
-      if (name === "finish_design") return finish(args);
+      if (name === "finish_design") return finish(args, callSignal);
       if (outcome.finished) return fail("The design is already finished and saved: end your turn.");
       const over = overBudget();
       if (over) return spent(over);
@@ -419,7 +442,7 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
             onEvent,
           },
         },
-        input.hooks,
+        { ...input.hooks, slot },
       );
     } catch (error) {
       if (signal.aborted) throw signal.reason ?? error;

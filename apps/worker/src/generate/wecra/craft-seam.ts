@@ -12,6 +12,7 @@
  * alone gate the finish.
  */
 import type { CanvasSessionCheckOutput } from "@studio/contract";
+import type { GateSlot } from "../../claude/gate.ts";
 import type { BrandContext } from "../brand.ts";
 import type { WecraBrief } from "./prompt.ts";
 
@@ -35,8 +36,16 @@ export interface WecraJudgeVerdict {
 export interface WecraCraftSeam {
   /** Extra design guidance for this brief (null: none). */
   guidance?(input: { brief: WecraBrief; brand: BrandContext }): Promise<string | null>;
-  /** An independent judge of the renders (null: no verdict this time). */
-  judge?(input: WecraJudgeInput, signal: AbortSignal): Promise<WecraJudgeVerdict | null>;
+  /**
+   * An independent judge of the renders (null: no verdict this time). `signal`: the
+   * `finish_design` call's own; `slot`: the loop's Claude slot, which the judge runs on while the
+   * loop waits for its answer (it must not wait for a second one).
+   */
+  judge?(
+    input: WecraJudgeInput,
+    signal: AbortSignal,
+    options?: { slot?: GateSlot },
+  ): Promise<WecraJudgeVerdict | null>;
 }
 
 let craft: WecraCraftSeam = {};

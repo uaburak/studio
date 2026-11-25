@@ -25,6 +25,8 @@ import { canvasFacts, textOf } from "../../../packages/design-kit/test/canvas-fi
 import { loadAgentSettings } from "../src/agent.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import type { ClaudeCallOptions, ClaudeCallResult, ClaudeRunner } from "../src/claude/runner.ts";
+import { JUDGE_CRITERIA } from "../src/generate/craft/judge.ts";
+import { registerWecraCraft } from "../src/generate/craft/wecra.ts";
 import { type ContentGenerateDeps, createContentGenerateHandler } from "../src/generate/handler.ts";
 import type { SlideRenderer } from "../src/generate/pipeline.ts";
 import { pictureAreaProblems, wecraLoopLimits } from "../src/generate/wecra/agent.ts";
@@ -590,6 +592,103 @@ describe("the Wecra engine's design loop", () => {
     // Sent back twice at most (the limit), then taken as it is.
     expect(answers.map((a) => Boolean(a.isError))).toEqual([true, true, false]);
     expect(out.loop).toMatchObject({ finishRefusals: 2, judge: { verdict: "fix", score: 5 } });
+  });
+
+  it("runs the real judge on the loop's own Claude slot: no deadlock with one slot", async () => {
+    const { api } = await setup();
+    const judgement = {
+      criteria: Object.fromEntries(JUDGE_CRITERIA.map((c) => [c, { pass: true, note: "" }])),
+      notes: [
+        {
+          priority: "P0",
+          slide: "slide-1",
+          where: "Başlık",
+          problem: "Başlık çok küçük",
+          change: "Büyüt",
+        },
+      ],
+      bannedSeen: [],
+      keep: "",
+    };
+    const labels: string[] = [];
+    const answers: { isError?: boolean; content: { text?: string }[] }[] = [];
+    const runner: ClaudeRunner = async (o) => {
+      labels.push(o.label);
+      if (!o.agent) return { ...done(""), output: judgement };
+      const mcp = mcpClient(o.agent.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      for (let i = 0; i < 2; i++)
+        answers.push(
+          await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" }),
+        );
+      return done("ok");
+    };
+    // One Claude slot (the default), held by the loop while the judge runs.
+    const d = deps(api, runner, { STUDIO_WECRA_FINISH_REFUSALS: "1" });
+    expect(d.gate.status()).toMatchObject({ running: 0 });
+    registerWecraCraft({
+      gate: d.gate,
+      settings: d.settings,
+      health: d.health,
+      logger: silentLogger,
+    });
+    const handler = createContentGenerateHandler(d);
+    const { job: j, ctx } = job({ engine: "wecra" });
+    const out = (await Promise.race([
+      handler.run(j.payload as never, ctx),
+      new Promise((_r, reject) =>
+        setTimeout(() => reject(new Error("deadlock: the judge waited for a second slot")), 4_000),
+      ),
+    ])) as Record<string, unknown>;
+    expect(labels.filter((l) => l === "wecra-judge")).toHaveLength(2);
+    expect(answers[0]?.isError).toBe(true);
+    expect(answers[0]?.content[0]?.text).toContain("reviewer: slide-1 · Başlık: Başlık çok küçük");
+    expect(out.loop).toMatchObject({ finished: true, judge: { verdict: "fix" } });
+    expect(d.gate.status()).toMatchObject({ running: 0, queued: 0 });
+  });
+
+  it("ignores a judge's late answer: a finish_design nobody waits for changes nothing", async () => {
+    let secondStarted: () => void = () => {};
+    const second = new Promise<void>((r) => {
+      secondStarted = r;
+    });
+    const signals: AbortSignal[] = [];
+    let judged = 0;
+    setWecraCraft({
+      judge: async (_input, signal) => {
+        signals.push(signal);
+        if (++judged === 1) {
+          // The CLI gave up on this call; the model called finish_design again meanwhile.
+          await second;
+          return { verdict: "fix", issues: ["LATE: should be ignored"], score: 1 };
+        }
+        secondStarted();
+        return { verdict: "ok", issues: [], score: 9 };
+      },
+    });
+    const { api } = await setup();
+    const answers: { isError?: boolean; content: { text?: string }[] }[] = [];
+    const runner: ClaudeRunner = async (o) => {
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      const first = mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" });
+      await new Promise((r) => setTimeout(r, 50));
+      answers.push(await mcp.call("finish_design", { caption: "B", hashtags: [], rationale: "" }));
+      answers.push(await first);
+      return done("ok");
+    };
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx } = job({ engine: "wecra" });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+    expect(answers[0]?.isError).toBeUndefined();
+    expect(answers[1]?.isError).toBe(true);
+    expect(answers[1]?.content[0]?.text).toContain("superseded");
+    expect(out.loop).toMatchObject({ finished: true, judge: { verdict: "ok", score: 9 } });
+    expect(JSON.stringify(out)).not.toContain("LATE");
+    // The judge got the MCP call's own signal, not the job's.
+    expect(signals[0]).not.toBe(ctx.signal);
   });
 
   it("reads the loop's limits from the environment, with sane defaults", () => {
