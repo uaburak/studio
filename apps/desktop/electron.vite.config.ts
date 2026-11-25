@@ -74,6 +74,41 @@ function apiProxy(): Plugin {
   };
 }
 
+/**
+ * Dev only: Apple's device bezels at `/device-frames/<id>.png` (the editor maps the designs'
+ * `/brand/device-frames/` there) from `resources/device-frames` (vendored, gitignored:
+ * `node scripts/vendor-device-frames.mjs`) or `STUDIO_DEVICE_FRAMES_DIR`. The packaged app serves
+ * the same path from its bundled host (src/main/protocol.ts).
+ */
+function deviceFramesDev(): Plugin {
+  const dir =
+    process.env.STUDIO_DEVICE_FRAMES_DIR?.trim() ||
+    resolve(import.meta.dirname, "resources/device-frames");
+  return {
+    name: "studio-device-frames",
+    configureServer(server) {
+      server.middlewares.use("/device-frames", (req, res) => {
+        const name = decodeURIComponent((req.url ?? "").replace(/^\//, "").split(/[?#]/)[0] ?? "");
+        let bytes: Buffer | null = null;
+        if (/^[a-z0-9][a-z0-9-]*\.png$/.test(name)) {
+          try {
+            bytes = readFileSync(join(dir, name));
+          } catch {
+            bytes = null;
+          }
+        }
+        if (!bytes) {
+          res.writeHead(404, { "content-type": "text/plain" });
+          res.end("Not found");
+          return;
+        }
+        res.writeHead(200, { "content-type": "image/png", "cache-control": "max-age=3600" });
+        res.end(bytes);
+      });
+    },
+  };
+}
+
 export default defineConfig({
   main: {
     build: {
@@ -99,7 +134,7 @@ export default defineConfig({
   },
   renderer: {
     root: resolve(import.meta.dirname, "src/renderer"),
-    plugins: [wecraStubs(), react(), tailwindcss(), apiProxy()],
+    plugins: [wecraStubs(), react(), tailwindcss(), apiProxy(), deviceFramesDev()],
     resolve: {
       // `@renderer/…` is Studio's; `@/…` and `@shared/…` are Wecra's vendored editor (wecra.vite.ts).
       alias: [

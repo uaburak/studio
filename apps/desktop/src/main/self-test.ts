@@ -26,6 +26,7 @@ import { loadOrCreateHostSecrets, loadOrCreateOwnerSecret } from "./host/secrets
 import { detectTools, findChromium } from "./host/tools.ts";
 import { installMainLog, MainLog } from "./main-log.ts";
 import { APP_ORIGIN, handleAppProtocol, OWNER_HEADER } from "./protocol.ts";
+import { deviceFramesDir } from "./protocol-paths.ts";
 
 export const SELF_TEST_ARG = "--self-test";
 
@@ -277,6 +278,13 @@ export async function runSelfTest(ctx: SelfTestContext): Promise<number> {
           join(import.meta.dirname, "../renderer"),
           () => host.apiPort,
           () => ownerSecret,
+          () =>
+            deviceFramesDir({
+              isPackaged: app.isPackaged,
+              resourcesPath: process.resourcesPath,
+              appPath: app.getAppPath(),
+              env: process.env,
+            }),
         );
         const runner = new CanvasRunnerWindow({
           url: () => `${APP_ORIGIN}/${CANVAS_RUNNER_PAGE}`,
