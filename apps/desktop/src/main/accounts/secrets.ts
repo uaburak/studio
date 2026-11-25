@@ -16,11 +16,11 @@ export interface SecretStore {
   delete(name: SecretName): Promise<void>;
 }
 
-/** safeStorage in the app; a reversible stand-in in tests. */
+/** safeStorage (its async API) in the app; a reversible stand-in in tests. */
 export interface Cipher {
-  available(): boolean;
-  encrypt(text: string): Buffer;
-  decrypt(data: Buffer): string;
+  available(): Promise<boolean>;
+  encrypt(text: string): Promise<Buffer>;
+  decrypt(data: Buffer): Promise<string>;
 }
 
 interface SecretsFile {
@@ -60,18 +60,18 @@ export class FileSecretStore implements SecretStore {
     const stored = this.read()[name];
     if (stored === null || stored === undefined) return null;
     try {
-      return this.cipher.decrypt(Buffer.from(stored, "base64"));
+      return await this.cipher.decrypt(Buffer.from(stored, "base64"));
     } catch {
       return null;
     }
   }
 
   async save(name: SecretName, value: string): Promise<void> {
-    if (!this.cipher.available()) {
+    if (!(await this.cipher.available())) {
       throw new Error("Bu Mac'te şifreli saklama kullanılamıyor (Anahtar Zinciri erişimi yok).");
     }
     const data = this.read();
-    data[name] = this.cipher.encrypt(value).toString("base64");
+    data[name] = (await this.cipher.encrypt(value)).toString("base64");
     this.write(data);
   }
 

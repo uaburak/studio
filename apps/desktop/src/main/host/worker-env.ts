@@ -145,32 +145,36 @@ export class WorkerEnvStore {
     writeSecretFile(this.file, `${JSON.stringify(data, null, 2)}\n`);
   }
 
-  private seal(value: string, source: WorkerEnvSource): StoredValue {
-    if (this.cipher?.available()) {
-      return { value: this.cipher.encrypt(value).toString("base64"), sealed: true, source };
+  private async sealing(): Promise<boolean> {
+    return this.cipher ? await this.cipher.available() : false;
+  }
+
+  private async seal(value: string, source: WorkerEnvSource): Promise<StoredValue> {
+    if (this.cipher && (await this.cipher.available())) {
+      return { value: (await this.cipher.encrypt(value)).toString("base64"), sealed: true, source };
     }
     return { value, sealed: false, source };
   }
 
-  private open(stored: StoredValue): string | null {
+  private async open(stored: StoredValue): Promise<string | null> {
     if (!stored.sealed) return stored.value;
-    if (!this.cipher?.available()) return null;
+    if (!this.cipher || !(await this.cipher.available())) return null;
     try {
-      return this.cipher.decrypt(Buffer.from(stored.value, "base64"));
+      return await this.cipher.decrypt(Buffer.from(stored.value, "base64"));
     } catch {
       return null;
     }
   }
 
   /** The worker's variables (values that cannot be opened are left out). */
-  env(options?: { emptyRemoved?: boolean }): Record<string, string> {
+  async env(options?: { emptyRemoved?: boolean }): Promise<Record<string, string>> {
     const data = this.read();
     const out: Record<string, string> = {};
     if (options?.emptyRemoved) {
       for (const name of data.removed ?? []) out[name] = "";
     }
     for (const [name, stored] of Object.entries(data.values)) {
-      const value = this.open(stored);
+      const value = await this.open(stored);
       if (value) out[name] = value;
     }
     return out;
@@ -180,12 +184,12 @@ export class WorkerEnvStore {
    * Worker environment including empty-string overrides (`KEY: ""`) for explicitly removed keys so
    * Node's `--env-file-if-exists=.env` in dev mode never resurrects a deleted key.
    */
-  toEnv(): Record<string, string> {
+  toEnv(): Promise<Record<string, string>> {
     return this.env({ emptyRemoved: true });
   }
 
   /** Names and where they came from (never values). */
-  summary(): WorkerEnvSummary {
+  async summary(): Promise<WorkerEnvSummary> {
     const data = this.read();
     return {
       entries: Object.entries(data.values)
@@ -194,17 +198,19 @@ export class WorkerEnvStore {
       imported: data.imported
         ? { from: data.imported.from, at: data.imported.at, count: data.imported.names.length }
         : null,
-      sealed: Boolean(this.cipher?.available()),
+      sealed: await this.sealing(),
     };
   }
 
-  set(name: string, value: string): void {
+  async set(name: string, value: string): Promise<void> {
     if (!allowedWorkerEnvName(name)) throw new Error(`${name} worker'a verilemez.`);
     const clean = value.trim();
+    // Sealed before the file is read, so read → change → write has no await in between.
+    const sealed = clean ? await this.seal(clean, "settings") : null;
     const data = this.read();
     const removed = new Set(data.removed ?? []);
-    if (clean) {
-      data.values[name] = this.seal(clean, "settings");
+    if (sealed) {
+      data.values[name] = sealed;
       removed.delete(name);
     } else {
       delete data.values[name];
@@ -233,23 +239,29 @@ export class WorkerEnvStore {
    * them; keys explicitly removed in Settings stay removed; names dropped from `.env` that came
    * from it are removed. Returns the imported names, or null when nothing was done.
    */
-  syncFromDotEnv(file: string): string[] | null {
+  async syncFromDotEnv(file: string): Promise<string[] | null> {
     const print = fingerprint(file);
     if (print === null) return null;
-    const data = this.read();
-    if (data.imported?.from === file && data.imported.fingerprint === print) return null;
+    const before = this.read();
+    if (before.imported?.from === file && before.imported.fingerprint === print) return null;
     let parsed: Record<string, string>;
     try {
       parsed = parseEnv(readFileSync(file, "utf8")) as Record<string, string>;
     } catch {
       return null;
     }
-    const removed = new Set(data.removed ?? []);
-    const names: string[] = [];
+    const sealed: Record<string, StoredValue> = {};
     for (const [name, raw] of Object.entries(parsed)) {
       const value = typeof raw === "string" ? raw.trim() : "";
-      if (!value || !allowedWorkerEnvName(name) || removed.has(name)) continue;
-      data.values[name] = this.seal(value, "env-file");
+      if (value && allowedWorkerEnvName(name)) sealed[name] = await this.seal(value, "env-file");
+    }
+    // Read again after sealing: read → change → write has no await in between.
+    const data = this.read();
+    const removed = new Set(data.removed ?? []);
+    const names: string[] = [];
+    for (const [name, stored] of Object.entries(sealed)) {
+      if (removed.has(name)) continue;
+      data.values[name] = stored;
       names.push(name);
     }
     for (const [name, stored] of Object.entries(data.values)) {

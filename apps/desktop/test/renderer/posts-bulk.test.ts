@@ -37,6 +37,7 @@ import {
   durationText,
   estimateLine,
   needsEstimate,
+  reelLine,
 } from "../../src/renderer/features/posts/estimate.tsx";
 import { failureText } from "../../src/renderer/features/posts/failure.ts";
 import {
@@ -469,6 +470,10 @@ describe("estimate (N4)", () => {
     perItemUsd: 0,
     textUsd: 0,
     imageSlots: 4,
+    reels: 0,
+    perReelSeconds: 600,
+    perReelUsd: 0,
+    reelGeminiUsd: 0.38,
     perImageUsd: 0.04,
     imagesIncluded: false,
     imageUsd: 0.16,
@@ -489,6 +494,10 @@ describe("estimate (N4)", () => {
     expect(basisLine(e)).toBe("Bu Mac'teki son 24 üretimden ölçüldü; post başına 3 dakika.");
     expect(basisLine({ ...e, basis: "default", sampleSize: 0 })).toMatch(
       /varsayılan değerler \(2026-11-18\)/,
+    );
+    expect(reelLine(e)).toBeNull();
+    expect(reelLine({ ...e, reels: 3 })).toBe(
+      "3 Reels, her biri ≈ 10 dakika; Claude kullanılmazsa storyboard ve kompozisyon Gemini Pro ile yapılır: Reels başına ≈ $0.380.",
     );
     expect(budgetLine(e)).toBe("Bu ayın kalan yapay zekâ bütçesi: $12.00.");
     expect(budgetLine({ ...e, budgetRemainingUsd: null })).toBeNull();

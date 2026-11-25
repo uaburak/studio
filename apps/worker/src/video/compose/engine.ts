@@ -93,6 +93,8 @@ export interface ComposeContext {
   warnings: string[];
   sessions: CompositionSessionFactory;
   resolver: AssetResolver;
+  /** The job whose AI spend the model calls are recorded on. */
+  jobId?: string | undefined;
 }
 
 export interface PreparedVoice {
@@ -406,6 +408,7 @@ async function evaluate(
     let looked: ReelNote[] = [];
     try {
       const res = await callReelAi(ctx.deps, {
+        jobId: ctx.jobId,
         label: review.label,
         role: "review",
         system: REVIEW_SYSTEM,
@@ -500,6 +503,7 @@ export async function composeNewReel(
   let first: Awaited<ReturnType<typeof callReelAi>>;
   try {
     first = await callReelAi(ctx.deps, {
+      jobId: ctx.jobId,
       label: `${label}-storyboard`,
       role: "storyboard",
       system,
@@ -538,6 +542,7 @@ export async function composeNewReel(
     ctx.progress(0.17, "Hikâye taslağı düzeltiliyor");
     try {
       const revised = await callReelAi(ctx.deps, {
+        jobId: ctx.jobId,
         label: `${label}-storyboard-fix`,
         role: "storyboard",
         system,
@@ -636,6 +641,7 @@ export async function composeNewReel(
   const authorCall = async (prompt: string, pass: number): Promise<ModelComposition | null> => {
     try {
       const res = await callReelAi(ctx.deps, {
+        jobId: ctx.jobId,
         label: `${label}-compose-${pass}`,
         role: "author",
         system: authorSys,

@@ -241,15 +241,15 @@ export function setupSystemServices(input: SystemServicesInput): SystemServices 
     };
   });
 
-  const view = (): WorkerEnvView => ({
-    ...created.workerEnv.summary(),
+  const view = async (): Promise<WorkerEnvView> => ({
+    ...(await created.workerEnv.summary()),
     editable: EDITABLE_WORKER_ENV.map((e) => ({ ...e })),
   });
   ipcMain.handle(SYSTEM_IPC.workerEnv, () => view());
-  ipcMain.handle(SYSTEM_IPC.workerEnvSet, (_e, name: unknown, value: unknown) => {
+  ipcMain.handle(SYSTEM_IPC.workerEnvSet, async (_e, name: unknown, value: unknown) => {
     if (typeof name !== "string" || typeof value !== "string") return view();
     if (!EDITABLE_WORKER_ENV.some((e) => e.name === name)) return view();
-    created.workerEnv.set(name, value);
+    await created.workerEnv.set(name, value);
     input.send(SYSTEM_IPC.changed, undefined);
     return view();
   });

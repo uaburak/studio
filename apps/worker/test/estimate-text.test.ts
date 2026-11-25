@@ -12,6 +12,10 @@ const base: GenerationEstimate = {
   perItemUsd: 0,
   textUsd: 0,
   imageSlots: 0,
+  reels: 0,
+  perReelSeconds: 600,
+  perReelUsd: 0,
+  reelGeminiUsd: 0.38,
   perImageUsd: 0.08,
   imagesIncluded: false,
   imageUsd: 0,
@@ -39,6 +43,12 @@ describe("consent card estimate (N4)", () => {
       }),
     ).toBe(
       "≈ 1 saat 40 dakika, ≈ $0.050 (Claude aboneliği: ücretsiz; Gemini görselleri: 3 yuva, bu üretimde yapılmaz (ayrıca üretilirse ≈ $0.24); aylık bütçeden kalan $12.50). Geçmiş üretim yok; 2026-11-18 varsayımı kullanıldı.",
+    );
+  });
+
+  it("times Reels apart and names Gemini Pro's price for them", () => {
+    expect(estimateLine({ ...base, count: 10, reels: 2, totalSeconds: 8 * 60 + 2 * 600 })).toBe(
+      "≈ 28 dakika, ≈ $0 (Claude aboneliği: ücretsiz; Gemini görselleri: yok; 2 Reels: her biri ≈ 10 dakika; Claude yoksa Gemini Pro ile Reels başına ≈ $0.38).",
     );
   });
 });

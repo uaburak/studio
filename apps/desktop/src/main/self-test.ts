@@ -286,7 +286,7 @@ export async function runSelfTest(ctx: SelfTestContext): Promise<number> {
         });
         canvas.runner = runner;
         await runner.warmUp();
-        const token = loadOrCreateHostSecrets(ctx.stateDir, null).workerToken;
+        const token = (await loadOrCreateHostSecrets(ctx.stateDir, null)).workerToken;
         const executor = new CanvasExecutor({
           workerId: "studio-canvas",
           version: app.getVersion(),

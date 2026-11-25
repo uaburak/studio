@@ -348,8 +348,8 @@ export function startApp(): void {
         if (!quitting) canvasExecutor?.start();
       }
     },
-    readSecrets: () => {
-      const sealed = loadOrCreateHostSecrets(stateDir, safeStorageCipher);
+    readSecrets: async () => {
+      const sealed = await loadOrCreateHostSecrets(stateDir, safeStorageCipher);
       return {
         workerToken: sealed.workerToken,
         vaultKey: sealed.vaultKey,
@@ -357,8 +357,8 @@ export function startApp(): void {
         instanceId: loadOrCreateInstanceId(stateDir),
       };
     },
-    applySecrets: (restored) => {
-      writeHostSecrets(
+    applySecrets: async (restored) => {
+      await writeHostSecrets(
         stateDir,
         { workerToken: restored.workerToken, vaultKey: restored.vaultKey },
         safeStorageCipher,
@@ -553,8 +553,8 @@ export function startApp(): void {
         keepAwake: () => ({ active: keepAwake.active, reason: keepAwake.reason }),
         workerEnv: {
           summary: () => created.workerEnv.summary(),
-          set: (name, value) => {
-            created.workerEnv.set(name, value);
+          set: async (name, value) => {
+            await created.workerEnv.set(name, value);
             send(SYSTEM_IPC.changed, undefined);
           },
           remove: (name) => {
@@ -637,24 +637,38 @@ export function startApp(): void {
       log,
     });
     canvasSessions = new CanvasSessionServer({ runner: canvasRunner, log });
+    const hostUp = () => {
+      const snapshot = host.snapshot();
+      const up = snapshot.status.kind === "running" || snapshot.status.kind === "attached";
+      return up && snapshot.apiPort !== null ? snapshot.apiPort : null;
+    };
+    // The worker token is opened with safeStorage's async API, so it is read here whenever the
+    // host comes up (a restore may have replaced it) and handed to the executor from memory.
+    let hubToken: string | null = null;
+    const readHubToken = async () => {
+      if (hostUp() === null) return;
+      try {
+        hubToken = (await loadOrCreateHostSecrets(stateDir, safeStorageCipher)).workerToken;
+      } catch (error) {
+        hubToken = null;
+        log(`canvas runner: worker token unreadable: ${(error as Error).message}`);
+      }
+    };
     canvasExecutor = new CanvasExecutor({
       workerId: "studio-canvas",
       version: app.getVersion(),
       target: () => {
-        const snapshot = host.snapshot();
-        const up = snapshot.status.kind === "running" || snapshot.status.kind === "attached";
-        if (!up || snapshot.apiPort === null) return null;
-        return {
-          url: `ws://127.0.0.1:${snapshot.apiPort}/api/hub`,
-          token: loadOrCreateHostSecrets(stateDir, safeStorageCipher).workerToken,
-        };
+        const apiPort = hostUp();
+        if (apiPort === null || hubToken === null) return null;
+        return { url: `ws://127.0.0.1:${apiPort}/api/hub`, token: hubToken };
       },
       socket: nodeHubSocket,
       runner: withCanvasSessions(canvasRunner, canvasSessions, log),
       log,
     });
     canvasExecutor.start();
-    host.onChange(() => canvasExecutor?.refresh());
+    void readHubToken().then(() => canvasExecutor?.refresh());
+    host.onChange(() => void readHubToken().then(() => canvasExecutor?.refresh()));
   }
 
   function stopCanvasRunner(): void {

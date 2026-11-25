@@ -574,7 +574,15 @@ function InstructionSheet({
         </div>
       </Dialog>
       <EstimateDialog
-        query={confirming && brandId ? { count: going.length, brandId } : null}
+        query={
+          confirming && brandId
+            ? {
+                count: going.length,
+                brandId,
+                reels: going.filter((c) => c.content.type === "reel").length,
+              }
+            : null
+        }
         title="Talimat uygulansın mı?"
         what={`${going.length} post yeniden üretilecek.`}
         onClose={() => setConfirming(false)}

@@ -17,14 +17,16 @@ import type { ProcessLauncher, ProcessSpec, RunningProcess } from "../../src/mai
 import type { Cipher } from "../../src/main/host/secrets.ts";
 
 /** A reversible stand-in for safeStorage. */
+function unseal(data: Buffer): string {
+  const text = data.toString("utf8");
+  if (!text.startsWith("sealed:")) throw new Error("not sealed");
+  return text.slice("sealed:".length);
+}
+
 const cipher: Cipher = {
-  available: () => true,
-  encrypt: (text) => Buffer.from(`sealed:${text}`, "utf8"),
-  decrypt: (data) => {
-    const text = data.toString("utf8");
-    if (!text.startsWith("sealed:")) throw new Error("not sealed");
-    return text.slice("sealed:".length);
-  },
+  available: async () => true,
+  encrypt: async (text) => Buffer.from(`sealed:${text}`, "utf8"),
+  decrypt: async (data) => unseal(data),
 };
 
 const OWNER = "owner-secret-0123456789abcdef0123456789abcdef";
@@ -36,7 +38,7 @@ function sealed(stateDir: string): Record<string, string> {
     string
   >;
   return Object.fromEntries(
-    Object.entries(raw).map(([k, v]) => [k, cipher.decrypt(Buffer.from(v, "base64"))]),
+    Object.entries(raw).map(([k, v]) => [k, unseal(Buffer.from(v, "base64"))]),
   );
 }
 

@@ -92,11 +92,11 @@ export function createHost(input: CreateHostInput): CreatedHost {
       layout,
       nodeRuntime,
       lock,
-      workerEnv: (l) => {
+      workerEnv: async (l) => {
         if (useStore && l.mode === "dev" && l.repo) {
           // The repo `.env` → the app's sealed store, when it changed (never logged).
           try {
-            const names = workerEnv.syncFromDotEnv(join(l.repo, ".env"));
+            const names = await workerEnv.syncFromDotEnv(join(l.repo, ".env"));
             if (names)
               input.log?.(`.env içe aktarıldı: ${names.length} değişken (${names.join(", ")})`);
           } catch (error) {
@@ -104,7 +104,7 @@ export function createHost(input: CreateHostInput): CreatedHost {
           }
         }
         return {
-          ...(useStore ? (l.mode === "dev" ? workerEnv.toEnv() : workerEnv.env()) : {}),
+          ...(useStore ? await (l.mode === "dev" ? workerEnv.toEnv() : workerEnv.env()) : {}),
           ...chromiumEnv(l, input.stateDir),
           ...(input.workerEnvOverrides ?? {}),
         };

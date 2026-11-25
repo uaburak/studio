@@ -44,6 +44,12 @@ export function estimateLine(e: GenerationEstimate): string {
   return `${durationText(e.totalSeconds)}, ≈ ${formatUsd(e.totalUsd)} (${text}; ${images})`;
 }
 
+/** Reels: their own time, and what Gemini Pro (the fallback without Claude) charges for one. */
+export function reelLine(e: GenerationEstimate): string | null {
+  if (e.reels === 0) return null;
+  return `${e.reels} Reels, her biri ${durationText(e.perReelSeconds)}; Claude kullanılmazsa storyboard ve kompozisyon Gemini Pro ile yapılır: Reels başına ≈ ${formatUsd(e.reelGeminiUsd)}.`;
+}
+
 /** Where the figures come from. */
 export function basisLine(e: GenerationEstimate): string {
   return e.basis === "history"
@@ -134,6 +140,7 @@ export function EstimateDialog({
           <>
             <p className="selectable font-medium text-fg">{estimateLine(e)}</p>
             <p className="text-footnote text-fg-2">{basisLine(e)}</p>
+            {reelLine(e) && <p className="text-footnote text-fg-2">{reelLine(e)}</p>}
             {budget && <p className="text-footnote text-fg-2">{budget}</p>}
           </>
         )}

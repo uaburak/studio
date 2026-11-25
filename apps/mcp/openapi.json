@@ -3382,6 +3382,22 @@
             "type": "integer",
             "minimum": 0
           },
+          "reels": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "perReelSeconds": {
+            "type": "number",
+            "minimum": 0
+          },
+          "perReelUsd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "reelGeminiUsd": {
+            "type": "number",
+            "minimum": 0
+          },
           "perImageUsd": {
             "type": "number",
             "minimum": 0
@@ -3411,6 +3427,10 @@
           "perItemUsd",
           "textUsd",
           "imageSlots",
+          "reels",
+          "perReelSeconds",
+          "perReelUsd",
+          "reelGeminiUsd",
           "perImageUsd",
           "imagesIncluded",
           "imageUsd",
@@ -16289,6 +16309,17 @@
             },
             "required": false,
             "name": "imageSlots",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "maximum": 200,
+              "default": 0
+            },
+            "required": false,
+            "name": "reels",
             "in": "query"
           }
         ],

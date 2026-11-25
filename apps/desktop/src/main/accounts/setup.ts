@@ -9,11 +9,17 @@ import { waitForCallback } from "./loopback.ts";
 import { type Cipher, FileSecretStore, type SecretStore } from "./secrets.ts";
 import { AccountsService } from "./service.ts";
 
-/** Electron's safeStorage (its key lives in the macOS Keychain). */
+/**
+ * Electron's safeStorage (its key lives in the macOS Keychain), through its async API: the sync
+ * one (`isEncryptionAvailable` / `encryptString` / `decryptString`) is deprecated and warned on
+ * every start. `decryptStringAsync` also opens values sealed by the old `encryptString`, so
+ * secrets saved before keep working; `shouldReEncrypt` is not acted on (an old value stays
+ * readable as it is, and is sealed anew the next time it is saved).
+ */
 export const safeStorageCipher: Cipher = {
-  available: () => safeStorage.isEncryptionAvailable(),
-  encrypt: (text) => safeStorage.encryptString(text),
-  decrypt: (data) => safeStorage.decryptString(data),
+  available: () => safeStorage.isAsyncEncryptionAvailable(),
+  encrypt: (text) => safeStorage.encryptStringAsync(text),
+  decrypt: async (data) => (await safeStorage.decryptStringAsync(data)).result,
 };
 
 /** The secret store of this app (also the host's tunnel token source). */

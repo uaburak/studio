@@ -26,6 +26,12 @@ export function estimateLine(e: GenerationEstimate): string {
         ? `${e.imageSlots} görsel ≈ ${usd(e.imageUsd)}`
         : `${e.imageSlots} yuva, bu üretimde yapılmaz (ayrıca üretilirse ≈ ${usd(e.imageUsd)})`;
   const notes = [`Claude aboneliği: ücretsiz`, `Gemini görselleri: ${images}`];
+  if (e.reels > 0) {
+    // Reels' storyboard and composition fall back to Gemini Pro (the design model) without Claude.
+    notes.push(
+      `${e.reels} Reels: her biri ≈ ${duration(e.perReelSeconds)}; Claude yoksa Gemini Pro ile Reels başına ≈ ${usd(e.reelGeminiUsd)}`,
+    );
+  }
   if (e.budgetRemainingUsd !== null)
     notes.push(`aylık bütçeden kalan ${usd(e.budgetRemainingUsd)}`);
   const basis =

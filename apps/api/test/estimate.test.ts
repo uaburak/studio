@@ -1,8 +1,8 @@
 import { env } from "cloudflare:workers";
 import { GenerationEstimate } from "@studio/contract";
 import { describe, expect, it } from "vitest";
-import { perPostMs } from "../src/routes/bulk.ts";
-import { api, createBrand, expectError } from "./helpers.ts";
+import { DEFAULT_SECONDS_PER_REEL, defaultReelGeminiUsd, perPostMs } from "../src/routes/bulk.ts";
+import { api, createBrand, createContent, expectError } from "./helpers.ts";
 
 async function estimate(query: string) {
   const res = await api("GET", `/api/estimates/generation?${query}`);
@@ -19,14 +19,20 @@ describe("generation estimate (N4)", () => {
       sampleSize: 0,
       perItemSeconds: 180,
       totalSeconds: 1800,
-      defaultsAsOf: "2026-11-18",
+      defaultsAsOf: "2026-11-25",
       perItemUsd: 0,
       textUsd: 0,
       imageSlots: 2,
+      reels: 0,
+      perReelSeconds: 600,
+      perReelUsd: 0,
       imagesIncluded: false,
       totalUsd: 0,
       budgetRemainingUsd: null,
     });
+    // What a Reel's calls cost on Gemini Pro (the engine's fallback), from the price table.
+    expect(result.reelGeminiUsd).toBeCloseTo(defaultReelGeminiUsd(new Date()), 6);
+    expect(result.reelGeminiUsd).toBeGreaterThan(0.2);
     // A priced picture model from the shared pricing table.
     expect(result.perImageUsd).toBeGreaterThan(0);
     expect(result.imageUsd).toBeCloseTo(result.perImageUsd * 2, 6);
@@ -76,6 +82,41 @@ describe("generation estimate (N4)", () => {
       totalUsd: 0.1,
       budgetRemainingUsd: 9.91,
     });
+  });
+
+  it("times and prices Reels on their own", async () => {
+    // Defaults first: 3 Reels of 10 take 7 × 3 min + 3 × 10 min.
+    const fresh = await estimate("count=10&reels=3");
+    expect(fresh.reels).toBe(3);
+    expect(fresh.perReelSeconds).toBe(DEFAULT_SECONDS_PER_REEL);
+    expect(fresh.totalSeconds).toBe(fresh.perItemSeconds * 7 + DEFAULT_SECONDS_PER_REEL * 3);
+    // More Reels than items: capped.
+    expect((await estimate("count=2&reels=9")).reels).toBe(2);
+
+    const brand = await createBrand();
+    const now = Date.now();
+    // Two Reels, 400 s each, hours apart (median duration), each with $0.30 of Gemini Pro.
+    for (let i = 0; i < 2; i++) {
+      const reel = await createContent(brand.id, { type: "reel", title: `Reel ${i}` });
+      const id = crypto.randomUUID();
+      const finished = now - (i + 1) * 3_600_000;
+      await env.DB.prepare(
+        "insert into jobs (id, type, status, brand_id, content_id, payload, created_at, updated_at, started_at, finished_at) values (?, 'content.generate', 'succeeded', ?, ?, '{}', ?, ?, ?, ?)",
+      )
+        .bind(id, brand.id, reel.id, finished - 400_000, finished, finished - 400_000, finished)
+        .run();
+      await env.DB.prepare(
+        "insert into ai_usage (id, provider, model, kind, job_id, cost_usd, occurred_at, created_at) values (?, 'gemini', 'gemini-2.5-pro', 'reel', ?, 0.3, ?, ?)",
+      )
+        .bind(crypto.randomUUID(), id, now, now)
+        .run();
+    }
+    const result = await estimate("count=4&reels=2");
+    expect(result).toMatchObject({ reels: 2, perReelSeconds: 400, perReelUsd: 0.3 });
+    // The Reels' runs do not count as posts (0 here, or the earlier test's 4 posts).
+    expect([0, 4]).toContain(result.sampleSize);
+    expect(result.totalSeconds).toBe(result.perItemSeconds * 2 + 800);
+    expect(result.textUsd).toBeCloseTo(result.perItemUsd * 2 + 0.6, 6);
   });
 
   it("falls back to the median duration without back-to-back runs", () => {

@@ -38,6 +38,7 @@ import { geminiUsageSink } from "../ai/usage-recorder.ts";
 import type { StudioApi } from "../api.ts";
 import {
   callStructuredAi,
+  DESIGN_GEMINI_ALIAS,
   getGeminiApiKey,
   hasGeminiApiKey,
   resolveStructuredRoute,
@@ -769,6 +770,7 @@ function composeContext(ctx: EngineContext): ComposeContext {
     warnings: ctx.warnings,
     sessions: ctx.seams?.compositionSessions ?? createChromiumCompositionSession(),
     resolver: reelResolver(ctx),
+    jobId: ctx.jobId,
   };
 }
 
@@ -1117,7 +1119,8 @@ async function callPlanner(
     requestedEffort: input.requestedEffort,
     // Planning is the film's foundation: high effort (A5; was `low`).
     defaultEffort: reelEffort(deps, "storyboard"),
-    defaultGeminiAlias: "gemini-flash",
+    // The design model, like the composition engine and the design engines (was Flash).
+    defaultGeminiAlias: DESIGN_GEMINI_ALIAS,
     settings: deps.settings,
     claudeHealth: deps.health(),
     limitChoice: deps.aiPolicy?.limitChoice(),
