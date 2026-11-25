@@ -21,6 +21,7 @@ import {
   type PerformanceSummary,
 } from "@studio/contract";
 import { parseBrandTokens } from "@studio/design-kit/brand";
+import { contrastRatio } from "@studio/design-kit/lint";
 import sharp from "sharp";
 import { z } from "zod";
 import type { AgentDeps } from "../agent.ts";
@@ -191,6 +192,23 @@ function safeFileSlug(name: string, fallback: string): string {
  * Build guaranteed-valid `@studio/design-kit` `BrandTokens` (`brand.json`) combining
  * AI-extracted palette/typography/facts with uploaded brand logos, fonts, and existing mappings.
  */
+/** Light text for a dark ground when the brand names no text colour. */
+const LIGHT_TEXT = "#F5F3EE";
+
+function hexRgb(hex: string): [number, number, number] {
+  const h = hex.replace("#", "");
+  return [0, 2, 4].map((i) => Number.parseInt(h.slice(i, i + 2), 16) || 0) as [
+    number,
+    number,
+    number,
+  ];
+}
+
+/** WCAG contrast of two `#RRGGBB` colours. */
+function hexContrast(a: string, b: string): number {
+  return contrastRatio(hexRgb(a), hexRgb(b));
+}
+
 export function buildValidatedBrandTokens(input: {
   brand: Brand;
   existingProfile: BrandProfile | null;
@@ -336,18 +354,33 @@ export function buildValidatedBrandTokens(input: {
     const v = NEUTRAL_TOKENS.color.paper;
     colorMap.paper = { value: v.value, use: v.use };
   }
-  const textKey = (["ink", "graphite", "text"] as const).find((k) => Boolean(colorMap[k]));
-  if (!textKey) {
-    const v = NEUTRAL_TOKENS.color.ink;
-    colorMap.ink = { value: v.value, use: v.use };
-  }
+  const groundHex = colorMap[groundKey ?? "paper"]?.value ?? NEUTRAL_TOKENS.color.paper.value;
+  // The text colour is the first one that reads on the ground (a dark "graphite" on a dark ground
+  // does not); with none, the neutral ink on a light ground or a light one on a dark ground — under
+  // a token name the brand does not use yet (its own colours are never overwritten).
+  const textKey = (["ink", "graphite", "text"] as const).find((k) => {
+    const c = colorMap[k];
+    return c !== undefined && hexContrast(c.value, groundHex) >= 4.5;
+  });
+  const fallbackText = (): string => {
+    const ink = NEUTRAL_TOKENS.color.ink;
+    const dark = hexContrast(ink.value, groundHex) >= 4.5;
+    const key = (dark ? ["ink", "text", "text-on-ground"] : ["text", "text-on-ground"]).find(
+      (k) => !colorMap[k],
+    ) as string;
+    colorMap[key] = dark
+      ? { value: ink.value, use: ink.use }
+      : { value: LIGHT_TEXT, use: "primary text on the dark ground" };
+    return key;
+  };
+  const fallbackTextKey = textKey ? null : fallbackText();
   const accentKey = (["accent", "primary"] as const).find((k) => Boolean(colorMap[k]));
   if (!accentKey) {
     const v = NEUTRAL_TOKENS.color.accent;
     colorMap.accent = { value: v.value, use: v.use };
   }
   const resolvedGround = groundKey ?? "paper";
-  const resolvedText = textKey ?? "ink";
+  const resolvedText = textKey ?? fallbackTextKey ?? "ink";
   const resolvedAccent = accentKey ?? "accent";
   const accentSecondary = (["accent-2", "accent-secondary", "secondary"] as const).find((k) =>
     Boolean(colorMap[k]),
@@ -439,7 +472,12 @@ export function buildValidatedBrandTokens(input: {
       text: resolvedText,
       accent: resolvedAccent,
       ...(accentSecondary ? { accentSecondary } : {}),
-      muted: colorMap.stone ? "stone" : colorMap.graphite ? "graphite" : resolvedText,
+      // Secondary text that still reads on the ground (graphite or stone on a dark ground do not).
+      muted:
+        (["stone", "graphite"] as const).find((k) => {
+          const c = colorMap[k];
+          return c !== undefined && k !== resolvedText && hexContrast(c.value, groundHex) >= 3;
+        }) ?? resolvedText,
       slotFill: colorMap.mist ? "mist" : resolvedGround,
       slotInk: colorMap["accent-deep"] ? "accent-deep" : resolvedAccent,
       textFont: "text",

@@ -3,7 +3,8 @@
  * directions call, the independent judge): colours with their use, font roles, logos and the
  * first part of DESIGN.md.
  */
-import { colorValue } from "@studio/design-kit/brand";
+import { DEFAULT_SERIES_CONSISTENCY } from "@studio/contract";
+import { colorValue, resolveUsage } from "@studio/design-kit/brand";
 import { asData } from "../../prompt-data.ts";
 import type { BrandContext } from "../brand.ts";
 import type { BrandCard, CraftBrief } from "./types.ts";
@@ -11,9 +12,18 @@ import type { BrandCard, CraftBrief } from "./types.ts";
 const DESIGN_RULES_CHARS = 1_800;
 
 export function brandCard(brand: BrandContext): BrandCard {
+  const usage = resolveUsage(brand.tokens);
   return {
     name: brand.brand.name,
     mode: brand.mode,
+    series: brand.brand.seriesConsistency ?? DEFAULT_SERIES_CONSISTENCY,
+    roles: {
+      ground: usage.background,
+      text: usage.text,
+      accent: usage.accent,
+      accent2: usage.accentSecondary ?? null,
+      muted: usage.muted,
+    },
     colors: Object.entries(brand.tokens.color).map(([token, value]) => ({
       token,
       hex: colorValue(value).toUpperCase(),
@@ -30,6 +40,7 @@ export function brandCardText(card: BrandCard): string {
     `Brand: ${asData(card.name)} (profile: ${card.mode})`,
     "Colour tokens (only these exist; tints of them are fine):",
     ...card.colors.map((c) => `- ${asData(c.token)} ${c.hex}${c.use ? ` — ${asData(c.use)}` : ""}`),
+    `Colour roles: ground = ${asData(card.roles.ground)}; text = ${asData(card.roles.text)}; accent = ${asData(card.roles.accent)}${card.roles.accent2 ? `; accent-2 = ${asData(card.roles.accent2)} (the second accent, used sparingly)` : ""}; muted text = ${asData(card.roles.muted)}`,
     `Fonts: ${card.fonts.map((f) => `${asData(f.role)} = ${asData(f.family)}`).join("; ") || "(none)"}`,
     `Logos: ${card.logos.length ? card.logos.map(asData).join(", ") : "none (no logo may appear)"}`,
     `DESIGN.md (start):\n${asData(card.designRules || "(none)")}`,

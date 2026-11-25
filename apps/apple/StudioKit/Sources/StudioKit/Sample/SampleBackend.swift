@@ -896,6 +896,7 @@ public actor SampleBackend: ConversationService, StudioDataService {
             data.brands[index].defaultEngine = engine
         }
         if let preset = input.imageStylePreset { data.brands[index].imageStylePreset = preset }
+        if let series = input.seriesConsistency { data.brands[index].seriesConsistency = series }
         data.brands[index].updatedAt = now
         return data.brands[index]
     }

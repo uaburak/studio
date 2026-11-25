@@ -14,7 +14,15 @@ import {
   UserMessageResult,
 } from "@studio/contract";
 import { describe, expect, it } from "vitest";
-import { api, BASE, createBrand, createContent, expectError, localFetch } from "./helpers.ts";
+import {
+  addVersion,
+  api,
+  BASE,
+  createBrand,
+  createContent,
+  expectError,
+  localFetch,
+} from "./helpers.ts";
 import { seedPlan } from "./lifecycle-helpers.ts";
 
 /*
@@ -174,6 +182,12 @@ describe("planning history (N6)", () => {
       skipItemIds: [accepted.items[1]?.id],
     });
 
+    // The design direction stored on the current version reaches the history (series rotation).
+    await addVersion(post.id);
+    await api("PATCH", `/api/contents/${post.id}/versions/1`, {
+      design: { direction: "Dev başlık", archetype: "typographic-poster" },
+    });
+
     const ctx = await context(brand.id);
     expect(ctx.history.from).toBe("2026-09-01");
     const byTitle = new Map(ctx.history.entries.map((e) => [e.title, e]));
@@ -183,7 +197,9 @@ describe("planning history (N6)", () => {
       date: "2026-10-12",
       hook: "Toprağın kışa hazır mı?",
       status: "draft",
+      archetype: "typographic-poster",
     });
+    expect(byTitle.get("Eski kampanya")?.archetype).toBeUndefined();
     expect(byTitle.get("Eski kampanya")).toMatchObject({ kind: "deleted", date: "2026-10-20" });
     expect(byTitle.has("Çok eski post")).toBe(false);
     expect(byTitle.get("Black Friday indirim duyurusu")).toMatchObject({

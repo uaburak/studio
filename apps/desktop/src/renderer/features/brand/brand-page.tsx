@@ -10,7 +10,13 @@ import type {
   BrandProfile,
   GenerationEngine,
 } from "@studio/contract";
-import { MAX_IMAGE_STYLE_PRESET_LENGTH, MAX_KIT_SAMPLES, MIN_KIT_SAMPLES } from "@studio/contract";
+import {
+  DEFAULT_SERIES_CONSISTENCY,
+  MAX_IMAGE_STYLE_PRESET_LENGTH,
+  MAX_KIT_SAMPLES,
+  MIN_KIT_SAMPLES,
+  type SeriesConsistency,
+} from "@studio/contract";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
@@ -247,8 +253,10 @@ function GeneralTab({ brand }: { brand: Brand }) {
   const [confirmArchive, setConfirmArchive] = useState(false);
   const savedEngine = brand.defaultEngine ?? null;
   const savedStyle = brand.imageStylePreset ?? "";
+  const savedSeries = brand.seriesConsistency ?? DEFAULT_SERIES_CONSISTENCY;
   const [engine, setEngine] = useState<GenerationEngine | null>(savedEngine);
   const [style, setStyle] = useState(savedStyle);
+  const [series, setSeries] = useState<SeriesConsistency>(savedSeries);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const changed =
@@ -256,7 +264,8 @@ function GeneralTab({ brand }: { brand: Brand }) {
     slug.trim() !== brand.slug ||
     language !== brand.defaultLanguage ||
     engine !== savedEngine ||
-    style.trim() !== savedStyle;
+    style.trim() !== savedStyle ||
+    series !== savedSeries;
   const save = async (input: Parameters<typeof actions.update>[1], message: string) => {
     setBusy(true);
     setError(null);
@@ -300,6 +309,20 @@ function GeneralTab({ brand }: { brand: Brand }) {
           onChange={(e) => setStyle(e.target.value)}
         />
       </Row>
+      <Row
+        label="Seri tutarlılığı"
+        detail="Sıkı: yeni postlar markanın onaylı, planlı ve yayımlanmış postlarının ızgarasını, yazı ölçeğini, logo yerini ve renk kullanımını korur; yalnızca içerik ve düzen kalıbı değişir. Esnek: renk ve yazı tipleri korunur, düzen serbest kalır."
+      >
+        <select
+          aria-label="Seri tutarlılığı"
+          value={series}
+          onChange={(e) => setSeries(e.target.value === "loose" ? "loose" : "strict")}
+          className="no-drag h-7 w-[240px] rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control"
+        >
+          <option value="strict">Sıkı (önerilen)</option>
+          <option value="loose">Esnek</option>
+        </select>
+      </Row>
       <div className="flex items-center gap-3 pt-4">
         <Button
           variant="primary"
@@ -312,6 +335,7 @@ function GeneralTab({ brand }: { brand: Brand }) {
                 ...(language !== brand.defaultLanguage ? { defaultLanguage: language } : {}),
                 ...(engine !== savedEngine ? { defaultEngine: engine } : {}),
                 ...(style.trim() !== savedStyle ? { imageStylePreset: style.trim() } : {}),
+                ...(series !== savedSeries ? { seriesConsistency: series } : {}),
               },
               "Marka kaydedildi.",
             )

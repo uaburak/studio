@@ -18,6 +18,7 @@ export {
   directionsKey,
   pickDirection,
   planDirections,
+  recentDesignsBlock,
   sharedDirections,
 } from "./directions.ts";
 export { type CraftEngine, craftCore, craftGuidance } from "./guide.ts";
@@ -40,12 +41,19 @@ export {
   runCraftLoop,
 } from "./loop.ts";
 export {
+  type BrandSeries,
+  clearBrandSeriesCache,
   curatedReferenceDirs,
   loadBrandReferences,
+  loadBrandSeries,
   loadCuratedReferences,
+  pickSeriesSlides,
+  type RecentDesign,
   type ReferenceImage,
   referenceBlocks,
+  type SeriesPost,
 } from "./references.ts";
+export { seriesRules } from "./series.ts";
 export {
   type CraftSession,
   type CraftSwitches,
@@ -55,4 +63,9 @@ export {
   prepareCraft,
 } from "./session.ts";
 export type { BrandCard, CraftBrief, CraftCaller, CraftCallRequest } from "./types.ts";
-export { createWecraCraftSeam, registerWecraCraft, type WecraCraftDeps } from "./wecra.ts";
+export {
+  createWecraCraftSeam,
+  registerWecraCraft,
+  verdictOf,
+  type WecraCraftDeps,
+} from "./wecra.ts";

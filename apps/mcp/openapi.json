@@ -148,6 +148,9 @@
           },
           "imageStylePreset": {
             "type": "string"
+          },
+          "seriesConsistency": {
+            "$ref": "#/components/schemas/SeriesConsistency"
           }
         },
         "required": ["id", "name", "slug", "defaultLanguage", "status", "createdAt", "updatedAt"]
@@ -159,6 +162,10 @@
       "GenerationEngine": {
         "type": ["string", "null"],
         "enum": ["wecra", "html", "svg", "code", null]
+      },
+      "SeriesConsistency": {
+        "type": "string",
+        "enum": ["strict", "loose"]
       },
       "ApiErrorBody": {
         "type": "object",
@@ -235,6 +242,9 @@
           "imageStylePreset": {
             "type": "string",
             "maxLength": 500
+          },
+          "seriesConsistency": {
+            "$ref": "#/components/schemas/SeriesConsistency"
           }
         },
         "required": ["name"]
@@ -266,6 +276,9 @@
           "imageStylePreset": {
             "type": "string",
             "maxLength": 500
+          },
+          "seriesConsistency": {
+            "$ref": "#/components/schemas/SeriesConsistency"
           }
         }
       },
@@ -2334,6 +2347,9 @@
             "minLength": 1,
             "maxLength": 128
           },
+          "design": {
+            "$ref": "#/components/schemas/VersionDesign"
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -2359,6 +2375,24 @@
       "ContentVersionOrigin": {
         "type": "string",
         "enum": ["generated", "manual_edit", "ai_edit"]
+      },
+      "VersionDesign": {
+        "type": ["object", "null"],
+        "properties": {
+          "direction": {
+            "type": ["string", "null"],
+            "maxLength": 120
+          },
+          "archetype": {
+            "type": ["string", "null"],
+            "maxLength": 40
+          },
+          "keyMove": {
+            "type": ["string", "null"],
+            "maxLength": 600
+          }
+        },
+        "required": ["direction", "archetype"]
       },
       "ContentVersion": {
         "type": "object",
@@ -2395,6 +2429,9 @@
             "type": ["string", "null"],
             "minLength": 1,
             "maxLength": 128
+          },
+          "design": {
+            "$ref": "#/components/schemas/VersionDesign"
           },
           "createdAt": {
             "type": "string",
@@ -2608,6 +2645,9 @@
               "$ref": "#/components/schemas/SlideLayout"
             },
             "maxItems": 20
+          },
+          "design": {
+            "$ref": "#/components/schemas/VersionDesign"
           }
         }
       },
@@ -2619,6 +2659,69 @@
             "maxLength": 2000
           }
         }
+      },
+      "ContentHtmlEditResult": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/ContentVersion"
+          },
+          "unchanged": {
+            "type": "boolean"
+          },
+          "jobId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "sanitized": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "findings": {
+                  "type": "integer"
+                }
+              },
+              "required": ["index", "findings"]
+            }
+          }
+        },
+        "required": ["version", "unchanged", "jobId", "sanitized"]
+      },
+      "ContentHtmlEdit": {
+        "type": "object",
+        "properties": {
+          "slides": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 19
+                },
+                "html": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": ["index", "html"],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 20
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "required": ["slides"]
       },
       "ContentDuplicate": {
         "type": "object",
@@ -3089,6 +3192,7 @@
           "canvas.read",
           "canvas.apply",
           "canvas.create",
+          "canvas.session",
           "media.analyze",
           "insights.sync",
           "comments.sync",
@@ -9637,6 +9741,10 @@
           "reason": {
             "type": ["string", "null"]
           },
+          "archetype": {
+            "type": ["string", "null"],
+            "maxLength": 40
+          },
           "performance": {
             "type": ["object", "null"],
             "properties": {
@@ -15307,6 +15415,96 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ContentVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/contents/{id}/versions/{version}/html-edit": {
+      "post": {
+        "tags": ["Contents"],
+        "summary": "Save the HTML editor's edit of a version as a new version",
+        "description": "The post editor's HTML engine sends the slides it changed (each slide's whole HTML). They are sanitised with the worker's edit rules (assets only from /brand/, /media/, /api/assets/; nothing that runs); every other slide keeps its HTML, render and layer layout. A `manual_edit` version is added (it clears the approval and cancels pending schedules, like any new version) and a `content.render` job (`editedFrom`) renders the changed slides and checks the version. Nothing changed once sanitised: no version (`unchanged`). Refused (409) while publishing or published, and for versions another engine owns (a Wecra canvas document, the code engine's program).",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": true,
+            "name": "version",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContentHtmlEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContentHtmlEditResult"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContentHtmlEditResult"
                 }
               }
             }

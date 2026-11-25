@@ -1,12 +1,15 @@
 /**
- * One design job's use of the design intelligence, the same for every engine: the reference
- * images, the shared design directions and the chosen one, and the independent judge — plus the
- * trace that goes into the job result. The engines build a `CraftCaller` on their own model
+ * One design job's use of the design intelligence, the same for every engine: the brand's series
+ * (its newest approved / scheduled / published posts as reference images, the measured series
+ * rules of its canvas posts, its last directions), the shared design directions and the chosen
+ * one, and the independent judge, which sees a few of the references — plus the trace that goes
+ * into the job result. The engines build a `CraftCaller` on their own model
  * route and call `prepareCraft` before their first design call.
  *
  * Switches (all on by default): the test seam `ContentGenerateDeps.designCraft`, and the worker
  * environment `STUDIO_DESIGN_DIRECTIONS=0`, `STUDIO_DESIGN_JUDGE=0`, `STUDIO_DESIGN_REFERENCES=0`.
  */
+import type { VersionDesign } from "@studio/contract";
 import type { StudioApi } from "../../api.ts";
 import type { ClaudeContentBlock, ClaudeUsage } from "../../claude/runner.ts";
 import { addUsage } from "../../claude/runner.ts";
@@ -24,12 +27,15 @@ import {
 } from "./directions.ts";
 import { type Judgement, judgeDesign, judgementSummary } from "./judge.ts";
 import {
+  type BrandSeries,
   curatedReferenceDirs,
-  loadBrandReferences,
+  loadBrandSeries,
   loadCuratedReferences,
+  type RecentDesign,
   type ReferenceImage,
   referenceBlocks,
 } from "./references.ts";
+import { seriesRules } from "./series.ts";
 import { type BrandCard, type CraftBrief, type CraftCaller, lowerEffort } from "./types.ts";
 
 export interface CraftSwitches {
@@ -60,6 +66,9 @@ export function cleanVariantTitle(title: string): string {
 const REFERENCE_MAX_EDGE = 1024;
 /** Max edge of the brand posts shown to the cheap directions call. */
 const DIRECTIONS_REFERENCE_MAX_EDGE = 640;
+/** Brand posts the judge compares the design with (continuity), and their size. */
+export const JUDGE_REFERENCES = 3;
+const JUDGE_REFERENCE_MAX_EDGE = 512;
 
 export interface PrepareCraftInput {
   switches: CraftSwitches;
@@ -97,15 +106,28 @@ export interface CraftSession {
   direction: DesignDirection | null;
   reusedDirections: boolean;
   references: ReferenceImage[];
-  /** Label + image blocks for the generate call. */
+  /** Label + image blocks for the generate call (the series rules first, when there are some). */
   referenceBlocks: ClaudeContentBlock[];
+  /** The same without the series rules (an engine that puts the rules in its brief). */
+  referenceImageBlocks: ClaudeContentBlock[];
   referenceNames: string[];
+  /** The measured series rules of the brand's canvas posts (null: none). */
+  seriesRules: string | null;
+  /** The brand's last posts' directions (newest first). */
+  recent: RecentDesign[];
+  /** What the version stores of the chosen direction (null: none). */
+  versionDesign(): VersionDesign | null;
   /** Whether the judge runs (the loop passes a no-op otherwise). */
   judgeEnabled: boolean;
+  /**
+   * The independent judge. `options.caller` / `options.signal`: another route for this one call
+   * (the Wecra loop's slot and the tool call's signal); calls and usage are still counted here.
+   */
   judge(
     step: string,
     slides: { id: string; image: Uint8Array }[],
     notes?: string[],
+    options?: { caller?: CraftCaller; signal?: AbortSignal; label?: string },
   ): Promise<Judgement | null>;
   /** Model calls made here (directions + judge). */
   calls(): number;
@@ -121,25 +143,32 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
   const card = brandCard(input.brand);
   let calls = 0;
   let usage: ClaudeUsage | undefined;
-  const caller: CraftCaller = async (req) => {
-    calls++;
-    const res = await input.caller(req);
-    if (res.usage) usage = addUsage(usage, res.usage);
-    return res;
-  };
+  const counted =
+    (inner: CraftCaller): CraftCaller =>
+    async (req) => {
+      calls++;
+      const res = await inner(req);
+      if (res.usage) usage = addUsage(usage, res.usage);
+      return res;
+    };
+  const caller = counted(input.caller);
   const cheapEffort = lowerEffort(input.designEffort, "medium");
 
-  // The brand's own posts: shown to the directions call (small) and to the design call.
-  const brandRefs = input.switches.references
-    ? await loadBrandReferences({
+  // The brand's series: its own posts, shown to the directions call (small), to the design call
+  // and (a few) to the judge; the measured rules of its canvas posts; its last directions.
+  const series: BrandSeries = input.switches.references
+    ? await loadBrandSeries({
         api: input.api,
         brandId: input.brandId,
+        contentType: input.brief.contentType,
         exclude: [input.contentId],
         maxBytes: input.imageMaxBytes,
         signal: input.signal,
         log: input.log,
       })
-    : [];
+    : { references: [], recent: [], posts: [] };
+  const brandRefs = series.references;
+  const rules = seriesRules(series.posts, { series: card.series });
 
   let directions: DirectionSet | null = null;
   let reusedDirections = false;
@@ -151,7 +180,9 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
       parts: [input.brandId, ...input.groupParts],
     });
     const shared = await sharedDirections(input.stateDir, key, async () => {
-      const small = await referenceBlocks(brandRefs, DIRECTIONS_REFERENCE_MAX_EDGE);
+      const small = await referenceBlocks(brandRefs, DIRECTIONS_REFERENCE_MAX_EDGE, {
+        series: card.series,
+      });
       return planDirections({
         caller,
         label: `${input.label}-directions`,
@@ -160,6 +191,8 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
         count: directionCount(input.variants),
         references: small.blocks,
         referenceNames: small.names,
+        recent: series.recent,
+        seriesRules: rules,
         effort: cheapEffort,
         signal: input.signal,
         log: input.log,
@@ -168,7 +201,7 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
     directions = shared.set;
     reusedDirections = shared.reused;
   }
-  const direction = pickDirection(directions, input.variantIndex);
+  const direction = pickDirection(directions, input.variantIndex, series.recent);
   if (direction)
     input.log(
       `design direction ${direction.id} "${direction.name}" (${direction.archetype})${reusedDirections ? ", shared set" : ""}`,
@@ -182,7 +215,17 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
         )
       : [];
   const references = [...brandRefs, ...curated];
-  const refBlocks = await referenceBlocks(references, REFERENCE_MAX_EDGE);
+  const refBlocks = await referenceBlocks(references, REFERENCE_MAX_EDGE, {
+    series: card.series,
+  });
+  // The judge's references: the newest few of the brand's own (made once, when it first runs).
+  let judgeRefs: Promise<{ blocks: ClaudeContentBlock[]; names: string[] }> | null = null;
+  const judgeReferences = () => {
+    judgeRefs ??= referenceBlocks(brandRefs.slice(0, JUDGE_REFERENCES), JUDGE_REFERENCE_MAX_EDGE, {
+      series: card.series,
+    });
+    return judgeRefs;
+  };
 
   return {
     card,
@@ -191,22 +234,34 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
     direction,
     reusedDirections,
     references,
-    referenceBlocks: refBlocks.blocks,
+    referenceBlocks: rules
+      ? [{ type: "text", text: rules }, ...refBlocks.blocks]
+      : refBlocks.blocks,
+    referenceImageBlocks: refBlocks.blocks,
     referenceNames: refBlocks.names,
+    seriesRules: rules,
+    recent: series.recent,
+    versionDesign: () =>
+      direction
+        ? { direction: direction.name, archetype: direction.archetype, keyMove: direction.keyMove }
+        : null,
     judgeEnabled: input.switches.judge,
-    async judge(step, slides, notes) {
+    async judge(step, slides, notes, options) {
       if (!input.switches.judge) return null;
+      const refs = await judgeReferences();
       return judgeDesign({
-        caller,
-        label: `${input.label}-judge-${step}`,
+        caller: options?.caller ? counted(options.caller) : caller,
+        label: options?.label ?? `${input.label}-judge-${step}`,
         brief: input.brief,
         brand: card,
         direction,
         slides,
         maxEdge: input.imageMaxEdge,
         ...(notes?.length ? { notes } : {}),
+        ...(refs.blocks.length ? { references: refs.blocks, referenceNames: refs.names } : {}),
+        ...(rules ? { seriesRules: rules } : {}),
         effort: cheapEffort,
-        signal: input.signal,
+        signal: options?.signal ?? input.signal,
         log: input.log,
       });
     },
@@ -231,6 +286,12 @@ export async function prepareCraft(input: PrepareCraftInput): Promise<CraftSessi
           ? { direction: { ...directionSummary(direction), wireframe: direction.wireframe } }
           : {}),
         references: references.map((r) => ({ kind: r.kind, source: r.source })),
+        series: {
+          consistency: card.series,
+          rules: Boolean(rules),
+          posts: series.posts.length,
+          recent: series.recent.map((r) => r.archetype),
+        },
         judge: judgementSummary(final.judgement),
         judged: final.judged.map((j) => judgementSummary(j)),
         craftCalls: calls,

@@ -159,6 +159,7 @@ async function setup(
   const directActions: string[] = [];
   const toolCalls: { tool: string; args: Record<string, unknown> }[] = [];
   let checks = 0;
+  const checkRenders: boolean[] = [];
   let tokenHash = "";
   let opened: Record<string, unknown> | null = null;
   const lostSessions = new Set<string>();
@@ -209,6 +210,7 @@ async function setup(
       }
       case "check": {
         checks++;
+        checkRenders.push(Boolean(p.renders));
         return {
           slides: [
             {
@@ -337,7 +339,15 @@ async function setup(
     state.jobs[state.jobs.indexOf(job)] = finished;
     return finished;
   };
-  return { api, state, hubActions, directActions, toolCalls, opened: () => opened };
+  return {
+    api,
+    state,
+    hubActions,
+    directActions,
+    toolCalls,
+    checkRenders,
+    opened: () => opened,
+  };
 }
 
 function deps(
@@ -628,6 +638,112 @@ describe("the Wecra engine's design loop", () => {
     // Sent back twice at most (the limit), then taken as it is.
     expect(answers.map((a) => Boolean(a.isError))).toEqual([true, true, false]);
     expect(out.loop).toMatchObject({ finishRefusals: 2, judge: { verdict: "fix", score: 5 } });
+  });
+
+  it("gives the agent the craft plan (direction, series rules, references) and stores the direction", async () => {
+    const prepared: Record<string, unknown>[] = [];
+    setWecraCraft({
+      prepare: async (input) => {
+        prepared.push({
+          jobId: input.jobId,
+          contentId: input.contentId,
+          switches: input.switches,
+          requestedModel: input.requestedModel,
+        });
+        return {
+          guidance: "PLAN-GUIDE",
+          briefBlock:
+            '<design_direction>Direction "Kalın manşet"</design_direction>\n\n<series_rules>\n- Logo / sign-off: bottom-right\n</series_rules>',
+          references: [{ type: "text", text: "reference-1: The brand's approved post" }],
+          judge: null,
+          design: {
+            direction: "Kalın manşet",
+            archetype: "typographic-poster",
+            keyMove: "dev başlık",
+          },
+          calls: () => 1,
+          trace: () => ({
+            direction: {
+              name: "Kalın manşet",
+              archetype: "typographic-poster",
+              keyMove: "dev başlık",
+            },
+          }),
+        };
+      },
+      // Never used when there is a plan.
+      guidance: async () => "SEAM-GUIDE",
+      judge: async () => {
+        throw new Error("the seam's judge must not run when the plan has none");
+      },
+    });
+    const { api, state, checkRenders } = await setup();
+    let system = "";
+    let brief = "";
+    const runner: ClaudeRunner = async (o) => {
+      system = o.system;
+      brief = o.content
+        .map((b) => (b.type === "text" ? b.text : ""))
+        .filter(Boolean)
+        .join("\n");
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" });
+      await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" });
+      return done("ok");
+    };
+    const d = deps(api, runner);
+    d.designCraft = { directions: true, judge: false, references: true };
+    const handler = createContentGenerateHandler(d);
+    const { job: j, ctx } = job({ engine: "wecra" });
+    const out = (await handler.run(j.payload as never, ctx)) as Record<string, unknown>;
+    expect(prepared[0]).toMatchObject({
+      jobId: "job_wecra",
+      contentId: "content_1",
+      switches: { directions: true, judge: false, references: true },
+    });
+    expect(system).toContain("PLAN-GUIDE");
+    expect(system).not.toContain("SEAM-GUIDE");
+    expect(brief).toContain("<series_rules>");
+    expect(brief).toContain('Direction "Kalın manşet"');
+    expect(brief).toContain("reference-1: The brand's approved post");
+    expect(brief).toContain("this post continues that series");
+    // No judge: the checks ask for no renders.
+    expect(checkRenders.length).toBeGreaterThan(0);
+    expect(checkRenders.every((r) => r === false)).toBe(true);
+    expect(out.design).toMatchObject({ direction: { archetype: "typographic-poster" } });
+    // The direction is stored on the version (later posts rotate away from it).
+    const update = state.versionUpdates.find((u) => u.input.design);
+    expect(update).toMatchObject({
+      contentId: "content_1",
+      version: 1,
+      input: { design: { direction: "Kalın manşet", archetype: "typographic-poster" } },
+    });
+  });
+
+  it("hands the photo-slot note to the judge when the picture area is filled later", async () => {
+    const seen: (string[] | undefined)[] = [];
+    setWecraCraft({
+      judge: async (input) => {
+        seen.push(input.notes);
+        return { verdict: "ok", issues: [] };
+      },
+    });
+    const { api } = await setup();
+    const runner: ClaudeRunner = async (o) => {
+      const mcp = mcpClient(o.agent?.mcpConfigFile as string);
+      await mcp.init();
+      await mcp.call("create_nodes", DESIGN);
+      await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" });
+      await mcp.call("finish_design", { caption: "A", hashtags: [], rationale: "" });
+      return done("ok");
+    };
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx } = job({ engine: "wecra", imageSlot: "ai_generate" });
+    await handler.run(j.payload as never, ctx);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]?.[0]).toContain("is a photo filled later");
   });
 
   it("runs the real judge on the loop's own Claude slot: no deadlock with one slot", async () => {

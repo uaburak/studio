@@ -30,6 +30,7 @@ import {
   brands,
   contentPlans,
   contents,
+  contentVersions,
   type PlanItemSimilarJson,
   planItems,
   schedules,
@@ -241,8 +242,10 @@ export async function planningHistory(
       status: contents.status,
       createdAt: contents.createdAt,
       deletedAt: contents.deletedAt,
+      design: contentVersions.design,
     })
     .from(contents)
+    .leftJoin(contentVersions, eq(contents.currentVersionId, contentVersions.id))
     .where(
       and(
         eq(contents.brandId, brandId),
@@ -314,6 +317,8 @@ export async function planningHistory(
       status: row.deletedAt ? null : row.status,
       reason: null,
       ...(scores.has(row.id) && !row.deletedAt ? { performance: scores.get(row.id) } : {}),
+      // The layout archetype its current version was built from (the series rotates).
+      ...(row.design?.archetype ? { archetype: row.design.archetype } : {}),
     });
   }
 

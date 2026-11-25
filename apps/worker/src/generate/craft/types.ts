@@ -3,6 +3,7 @@
  * post is (`CraftBrief`), what the brand is (`BrandCard`) and how a model is called
  * (`CraftCaller`). Every engine (HTML, SVG, code; Wecra later) maps its own brief onto these.
  */
+import type { SeriesConsistency } from "@studio/contract";
 import type { Effort } from "../../claude/models.ts";
 import type { ClaudeContentBlock, ClaudeUsage } from "../../claude/runner.ts";
 
@@ -26,7 +27,14 @@ export interface CraftBrief {
 export interface BrandCard {
   name: string;
   mode: "approved" | "provisional" | "neutral";
+  /**
+   * Series consistency (the brand setting "Seri tutarlılığı"): `strict` keeps the series of the
+   * brand's earlier posts, `loose` keeps colours and type but lets layouts roam.
+   */
+  series: SeriesConsistency;
   colors: { token: string; hex: string; use: string }[];
+  /** Colour roles (token names): ground, text, accent, the second accent when there is one. */
+  roles: { ground: string; text: string; accent: string; accent2: string | null; muted: string };
   fonts: { role: string; family: string }[];
   logos: string[];
   /** DESIGN.md, trimmed. */

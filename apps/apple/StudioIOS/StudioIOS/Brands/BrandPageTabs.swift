@@ -54,6 +54,9 @@ extension BrandProfileViewController {
             BrandRowView(
                 title: "Görsel stili", detail: "İsteğe bağlı. Üretilen görsellere eklenir (ör. vintage, retro, sıcak film tonu); ürünün kendisi değişmez.",
                 value: Self.styleValue(brand.imageStylePreset)) { [weak self] in self?.editImageStyle() },
+            BrandRowView(
+                title: "Seri tutarlılığı", detail: "Sıkı: yeni postlar onaylı, planlı ve yayımlanmış postların ızgarasını, yazı ölçeğini, logo yerini ve renk kullanımını korur. Esnek: renk ve yazı tipleri korunur, düzen serbest.",
+                value: brand.effectiveSeriesConsistency.label, menu: seriesMenu(brand)),
             BrandRowView(title: "Seçili marka", detail: "Sohbet, Profil ve Takvim seçili markayla çalışır.", value: model.isCurrent ? "Bu marka" : "Başka marka", chevron: !model.isCurrent,
                          onTap: model.isCurrent || model.isArchived ? nil : { [weak self] in self?.selectBrand() }),
         ])
@@ -103,6 +106,20 @@ extension BrandProfileViewController {
                 attributes: engine.isReady ? [] : .disabled, state: current == engine ? .on : .off) { _ in choose(engine) }
         }
         return UIMenu(title: "Varsayılan üretim motoru", children: [UIMenu(options: .displayInline, children: [ask]), UIMenu(options: .displayInline, children: engines)])
+    }
+
+    /// "Sıkı" (the default) or "Esnek".
+    private func seriesMenu(_ brand: Brand) -> UIMenu {
+        let current = brand.effectiveSeriesConsistency
+        let actions = SeriesConsistency.knownCases.map { value in
+            UIAction(
+                title: value == .default ? "\(value.label) (önerilen)" : value.label,
+                subtitle: value.detail, state: current == value ? .on : .off) { [weak self] _ in
+                guard let self, value != current else { return }
+                Task { self.report(await self.model.updateBrand(BrandUpdate(seriesConsistency: value)), success: "Seri tutarlılığı: \(value.label)") }
+            }
+        }
+        return UIMenu(title: "Seri tutarlılığı", children: actions)
     }
 
     static func styleValue(_ preset: String?) -> String {
