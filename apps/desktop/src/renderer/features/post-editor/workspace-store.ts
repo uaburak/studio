@@ -14,6 +14,7 @@ export const DEFAULT_MODE: WorkspaceMode = "edit";
 const MODES_KEY = "studio.post-workspace.modes";
 const CHATS_KEY = "studio.post-workspace.chats";
 const LAYERS_KEY = "studio.post-workspace.layers-open";
+const CONVERTED_KEY = "studio.post-workspace.converted";
 /** Remembered posts (oldest forgotten first). */
 const MEMORY_LIMIT = 300;
 
@@ -58,6 +59,13 @@ function remember<T>(record: Record<string, T>, id: string, value: T): Record<st
 
 const isMode = (v: unknown): v is WorkspaceMode => v === "chat" || v === "edit";
 const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const isTrue = (v: unknown): v is "1" => v === "1";
+
+function readConverted(): Record<string, true> {
+  return Object.fromEntries(
+    Object.keys(readRecord(CONVERTED_KEY, isTrue)).map((id) => [id, true as const]),
+  );
+}
 
 function readLayersOpen(): boolean {
   try {
@@ -77,8 +85,9 @@ interface WorkspaceState {
   /** The post the workspace shows (set while it is mounted). */
   active: string | null;
   /**
-   * HTML versions the user converted to Wecra layers for this app session ("Wecra'da düzenle
-   * (dönüştür)"; version id → true). Once saved, the converted version is a Wecra document anyway.
+   * HTML versions the user converted to Wecra layers ("Wecra'da düzenle (dönüştür)"; version id
+   * → true), remembered on this Mac (E12). Once saved, the converted version is a Wecra document
+   * anyway.
    */
   converted: Record<string, true>;
 
@@ -100,7 +109,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   layersOpen: readLayersOpen(),
   editTab: "design",
   active: null,
-  converted: {},
+  converted: readConverted(),
 
   setMode(postId, mode) {
     if (get().modes[postId] === mode) return;
@@ -133,14 +142,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (get().active !== active) set({ active });
   },
   markConverted(versionId) {
-    if (get().converted[versionId]) return;
-    set({ converted: { ...get().converted, [versionId]: true } });
+    if (!versionId || get().converted[versionId]) return;
+    const converted = remember(get().converted, versionId, true as const);
+    set({ converted });
+    writeRecord(CONVERTED_KEY, Object.fromEntries(Object.keys(converted).map((id) => [id, "1"])));
   },
   reload() {
     set({
       modes: readRecord(MODES_KEY, isMode),
       chats: readRecord(CHATS_KEY, isId),
       layersOpen: readLayersOpen(),
+      converted: readConverted(),
     });
   },
 }));

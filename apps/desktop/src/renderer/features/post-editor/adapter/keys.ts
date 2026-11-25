@@ -52,7 +52,7 @@ export function handleDocumentKey(
     mod &&
     (e.code === "BracketRight" || e.code === "BracketLeft" || e.key === "]" || e.key === "[")
   ) {
-    if (options.readOnly) return done();
+    if (options.readOnly || doc.can?.arrange === false) return done();
     const forward = e.code === "BracketRight" || e.key === "]";
     doc.arrange(sel, e.altKey ? (forward ? "front" : "back") : forward ? "forward" : "backward");
     return done();
@@ -71,7 +71,7 @@ export function handleDocumentKey(
       doc.moveBy(sel, d[0], d[1], { coalesce: true });
       return done();
     }
-    if (e.key === "Backspace" || e.key === "Delete") {
+    if ((e.key === "Backspace" || e.key === "Delete") && doc.can?.remove !== false) {
       doc.remove(sel);
       return done();
     }
@@ -84,7 +84,7 @@ export function handleDocumentKey(
     }
   }
   if (mod && !e.shiftKey && !e.altKey && (e.key === "d" || e.key === "D")) {
-    doc.duplicate(sel);
+    if (doc.can?.duplicate !== false) doc.duplicate(sel);
     return done();
   }
   return false;

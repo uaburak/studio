@@ -317,6 +317,10 @@ async function designCode(
     profileVersion: brand.profile?.version ?? null,
     pictures,
     slots: { ...(baseSource?.inputs?.slots ?? {}) },
+    // A revision keeps the hand edits made in the post editor (params.json over the program).
+    ...(revision && baseSource?.inputs?.params && Object.keys(baseSource.inputs.params).length
+      ? { params: baseSource.inputs.params }
+      : {}),
   };
 
   // The model: Claude (Gemini when Claude is out or a Gemini model was picked), with the web.
@@ -596,6 +600,7 @@ async function designCode(
             caption: content.caption,
             imageNames: names,
             program: baseSource.program,
+            ...(inputs.params ? { params: inputs.params } : {}),
           }),
           blocks,
         ),

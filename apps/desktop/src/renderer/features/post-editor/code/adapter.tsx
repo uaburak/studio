@@ -1,71 +1,35 @@
-// The Code engine's adapter for PostWorkspaceShell (Dalga B): edits a Python-generated post
-// through `params.json` (`CodeDocument` + `CodePostSession` + `CodeCanvas`), reusing the shared
-// layers, Design panel, toolbar and zoom menu.
+// The code engine's adapter for PostWorkspaceShell: a Python-drawn post edited through its
+// parameter map (CodeDocument + CodePostSession + CodeCanvas) with the shared layers, Design
+// panel, toolbar (only what a program's layers can do: undo / redo) and zoom menu.
 import type { CheckRef, Content, ContentVersion } from "@studio/contract";
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useApi } from "../../../lib/api.ts";
+import { bridge } from "../../../lib/bridge.ts";
 import { useAppStore } from "../../../state/app-store.ts";
 import type { PostEditor } from "../../post-detail/editor.ts";
 import { type BrandPicks, DocumentDesignPanel } from "../adapter/design-panel.tsx";
 import { DocumentLayers } from "../adapter/layers-panel.tsx";
 import { DocumentToolbar, ZoomMenu } from "../adapter/toolbar.tsx";
-import { type EditableDocument, type EngineAdapter, LAYER_KIND_LABEL } from "../adapter/types.ts";
+import { type EngineAdapter, LAYER_KIND_LABEL } from "../adapter/types.ts";
 import type { ScopeLayer } from "../chat.ts";
 import type { ZoomValue } from "../html/canvas.tsx";
 import type { RenderKit } from "../model/brand-kit.ts";
+import { ScopedDocumentDock } from "../svg/adapter.tsx";
 import { type Insets, postPreset, safeAreasByDefault } from "../wecra/safe-areas.ts";
-import { type ChatLayer, type ChatLayers, NO_LAYERS } from "../wecra/scope.ts";
 import { CodeCanvas, type CodeCanvasHandle } from "./canvas.tsx";
 import { CodePostSession } from "./session.ts";
-
-function ScopedCodeDock({
-  doc,
-  dock,
-}: {
-  doc: EditableDocument | null;
-  dock: (layers: ChatLayers) => React.ReactNode;
-}) {
-  const snap = useSyncExternalStore(
-    doc ? doc.subscribe : () => () => {},
-    doc ? doc.getSnapshot : () => null,
-  );
-  const layers = useMemo<ChatLayers>(() => {
-    if (!doc || !snap) return NO_LAYERS;
-    const all: ChatLayer[] = [];
-    for (const s of snap.slides) {
-      for (const l of s.layers) all.push({ key: l.key, label: l.name, detail: s.name });
-    }
-    return {
-      selection: snap.selection,
-      label: (key) => doc.layer(key)?.name ?? key,
-      search: (query) => {
-        const q = query.trim().toLowerCase();
-        if (!q) return all.slice(0, 20);
-        return all
-          .filter(
-            (i) =>
-              i.label.toLowerCase().includes(q) ||
-              i.detail.toLowerCase().includes(q) ||
-              i.key.toLowerCase().includes(q),
-          )
-          .slice(0, 20);
-      },
-      deselect: (key) => doc.select(snap.selection.filter((k) => k !== key)),
-    };
-  }, [doc, snap]);
-  return <>{dock(layers)}</>;
-}
 
 export interface UseCodeAdapterOptions {
   content: Content;
   version: ContentVersion | null;
   editor: PostEditor;
   kit: RenderKit;
+  draftMs?: number;
   onEditIntent(): void;
 }
 
 export function useCodeAdapter(options: UseCodeAdapterOptions): EngineAdapter {
-  const { content, version, editor, kit, onEditIntent } = options;
+  const { content, version, editor, kit, draftMs, onEditIntent } = options;
   const api = useApi();
   const latest = useRef({ content, editor });
   latest.current = { content, editor };
@@ -76,7 +40,9 @@ export function useCodeAdapter(options: UseCodeAdapterOptions): EngineAdapter {
         api,
         content: () => latest.current.content,
         refresh: () => latest.current.editor.refresh(),
+        drafts: bridge().drafts ?? null,
         report: (message) => useAppStore.getState().showToast({ message, tone: "danger" }),
+        ...(draftMs !== undefined ? { draftMs } : {}),
       }),
   );
   const state = useSyncExternalStore(session.subscribe, session.getState);
@@ -156,12 +122,13 @@ export function useCodeAdapter(options: UseCodeAdapterOptions): EngineAdapter {
           zoom={zoom}
           onZoom={onZoomChange}
           safeArea={safeAreas ? safeArea : null}
+          progress={state.saving ? (state.progress ?? "Program yeniden çalışıyor…") : null}
           onEditIntent={onEditIntent}
           onSlide={onSlide}
           handle={canvasHandle}
         />
       ) : null,
-    renderScoped: (dock) => <ScopedCodeDock doc={doc} dock={dock} />,
+    renderScoped: (dock) => <ScopedDocumentDock doc={doc} dock={dock} />,
     renderLayers: () =>
       doc ? (
         <DocumentLayers
@@ -180,7 +147,7 @@ export function useCodeAdapter(options: UseCodeAdapterOptions): EngineAdapter {
           brand={brandPicks}
           header={
             <div className="border-b border-hairline px-3.5 py-2 text-footnote text-fg-3">
-              Kod motoru · parametreler (params.json) · kaydettiğinde Python yeniden çalışır
+              Kod motoru · değişiklikler program yeniden çalışınca görünür (⌘S)
             </div>
           }
         />

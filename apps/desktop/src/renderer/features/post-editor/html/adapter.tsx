@@ -9,6 +9,12 @@ import { bridge } from "../../../lib/bridge.ts";
 import { useAppStore } from "../../../state/app-store.ts";
 import type { PostEditor } from "../../post-detail/editor.ts";
 import { type BrandPicks, DocumentDesignPanel } from "../adapter/design-panel.tsx";
+import {
+  type DocumentAssetsContext,
+  DocumentAssetsPanel,
+  useDocumentDrop,
+  useImagePicker,
+} from "../adapter/document-assets.tsx";
 import { DocumentLayers } from "../adapter/layers-panel.tsx";
 import { DocumentToolbar, ZoomMenu } from "../adapter/toolbar.tsx";
 import {
@@ -89,7 +95,8 @@ export interface UseHtmlAdapterOptions {
   kit: RenderKit;
   draftMs?: number;
   onEditIntent(): void;
-  onConvertToWecra(): void;
+  /** "Wecra'da düzenle (dönüştür)": the version to open on Wecra (the one a save just made). */
+  onConvertToWecra(versionId: string): void;
 }
 
 export function useHtmlAdapter(options: UseHtmlAdapterOptions): EngineAdapter {
@@ -182,9 +189,31 @@ export function useHtmlAdapter(options: UseHtmlAdapterOptions): EngineAdapter {
   const handleConvert = useCallback(() => {
     void (async () => {
       if (session.getState().dirty && !(await session.flush())) return;
-      onConvertToWecra();
+      // The version the canvas shows now: the one the save made, else the one opened (E12).
+      const id = session.versionId ?? version?.id;
+      if (id) onConvertToWecra(id);
     })();
-  }, [session, onConvertToWecra]);
+  }, [session, onConvertToWecra, version?.id]);
+
+  // The post's pictures: slots, Medya drops, the brand's logo, "Görsel ekle" (E14).
+  const assets = useMemo<DocumentAssetsContext | null>(
+    () =>
+      doc
+        ? {
+            doc,
+            brandId: content.brandId,
+            kit,
+            readOnly: state.readOnly,
+            notify: (message, tone) =>
+              useAppStore
+                .getState()
+                .showToast({ message, tone: tone === "error" ? "danger" : "default" }),
+          }
+        : null,
+    [doc, content.brandId, kit, state.readOnly],
+  );
+  const drop = useDocumentDrop(assets, (x, y) => canvasHandle.current?.hitAt(x, y) ?? null);
+  const picker = useImagePicker(assets, currentSlide);
 
   const convertHeader = (
     <div className="flex items-center justify-between gap-2 border-b border-hairline px-3.5 py-2 text-footnote text-fg-3">
@@ -200,6 +229,8 @@ export function useHtmlAdapter(options: UseHtmlAdapterOptions): EngineAdapter {
     session,
     state,
     ready: state.phase === "ready" && doc !== null,
+    columnProps: drop,
+    renderOverlay: () => picker.dialog,
     renderCanvas: () =>
       doc ? (
         <HtmlCanvas
@@ -227,15 +258,19 @@ export function useHtmlAdapter(options: UseHtmlAdapterOptions): EngineAdapter {
         <p className="px-5 pt-1 text-footnote text-fg-3">Katmanlar hazırlanıyor…</p>
       ),
     renderDesign: () =>
-      doc ? (
-        <DocumentDesignPanel
-          doc={doc}
-          readOnly={state.readOnly}
-          brand={brandPicks}
-          header={convertHeader}
-        />
+      doc && assets ? (
+        <>
+          <DocumentAssetsPanel {...assets} slide={currentSlide} />
+          <DocumentDesignPanel
+            doc={doc}
+            readOnly={state.readOnly}
+            brand={brandPicks}
+            header={convertHeader}
+          />
+        </>
       ) : null,
-    renderTools: () => (doc ? <DocumentToolbar doc={doc} slide={currentSlide} /> : null),
+    renderTools: () =>
+      doc ? <DocumentToolbar doc={doc} slide={currentSlide} onAddImage={picker.open} /> : null,
     renderPanelHeader: () =>
       doc ? (
         <ZoomMenu

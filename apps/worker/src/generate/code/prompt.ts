@@ -3,6 +3,7 @@
  * ONE Python program that draws every slide of the post (Pillow, skia-python, numpy, OpenCV,
  * through the `studio_brand` helper), plus the caption and the hashtags.
  */
+import type { CodeParamOverride } from "@studio/contract";
 import { z } from "zod";
 import { asData } from "../../prompt-data.ts";
 import type { BrandContext } from "../brand.ts";
@@ -268,7 +269,25 @@ export function codeEditPrompt(input: {
   caption: string;
   imageNames: string[];
   program: string;
+  /** Hand edits from the post editor (params.json: "<slide-1>:<id>" → overrides). */
+  params?: Record<string, CodeParamOverride>;
 }): string {
+  const edits = Object.entries(input.params ?? {});
+  const handEdits = edits.length
+    ? `
+
+The owner also edited some layers by hand in the post editor. studio_brand applies these edits over your
+program at run time, matched by slide number and layer id ("<slide index from 0>:<id>": text, dx/dy moves in
+px, colour, fontSize, opacity, hidden). They stay after your rewrite:
+- keep the ids (and slides) of the layers you don't change, so their hand edits still apply;
+- when the instruction changes a layer that has a hand edit, give that layer a new id (e.g. "headline" →
+  "headline-2") so the old hand edit no longer overrides your change;
+- the rendered images already show the hand edits.
+
+<hand_edits>
+${asData(JSON.stringify(Object.fromEntries(edits.slice(0, 200)), null, 1))}
+</hand_edits>`
+    : "";
   return `Revise the existing design
 
 The user reviewed version ${input.baseVersion} of this design (attached render(s): ${input.imageNames.join(", ") || "none"}), drawn by the
@@ -286,7 +305,7 @@ Rules for this revision:
 2. If the instruction is about the caption or hashtags, revise them; otherwise return them unchanged.
 3. No new numbers or claims; FACTS still apply. If the request conflicts with the brand rules, do the closest
    compliant thing and explain it in \`rationale\`.
-4. Return the complete program; \`changes\` in Turkish, one short item each.
+4. Return the complete program; \`changes\` in Turkish, one short item each.${handEdits}
 
 ${OUTPUT}
 

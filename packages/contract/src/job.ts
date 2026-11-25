@@ -236,15 +236,9 @@ export type ChatTurnPayload = z.infer<typeof ChatTurnPayload>;
 // --- content.render / image.generate / brand.analyze / schedule.publish --------
 
 /**
- * `content.render`:
- * - with `slotAssignments` / `patches` (design-kit patch ops, each with a `slide`
- *   index): a new `manual_edit` version based on `version` (default: current) is
- *   stored and rendered; unchanged slides keep their renders;
- * - `jpeg` without edits: renders slides that have no render or no measured
- *   layout yet (`force` re-renders all) and stores them on that version;
- * - `png`: lossless exports (`pngAssetIds`, one per slide, `null` for slides not
- *   in `slides`); the version is not changed;
- * - `pdf` / `both`: one multi-page PDF (`pdfAssetId`).
+ * A code engine layer's edit in the post editor (params.json, keyed "<slide index>:<layer id>"):
+ * the text (line breaks kept), a move in artboard px, a colour (a brand token, "#RRGGBB" or
+ * "rgb()"), the font size, the opacity, hidden. studio_brand applies it over the program.
  */
 export const CodeParamOverride = z
   .object({
@@ -259,13 +253,32 @@ export const CodeParamOverride = z
   .meta({ id: "CodeParamOverride" });
 export type CodeParamOverride = z.infer<typeof CodeParamOverride>;
 
+/**
+ * `content.render`:
+ * - with `slotAssignments` / `patches` (design-kit patch ops, each with a `slide`
+ *   index): a new `manual_edit` version based on `version` (default: current) is
+ *   stored and rendered; unchanged slides keep their renders;
+ * - `jpeg` without edits: renders slides that have no render or no measured
+ *   layout yet (`force` re-renders all) and stores them on that version;
+ * - `png`: lossless exports (`pngAssetIds`, one per slide, `null` for slides not
+ *   in `slides`); the version is not changed;
+ * - `pdf` / `both`: one multi-page PDF (`pdfAssetId`).
+ */
 export const ContentRenderPayload = z
   .object({
     version: z.number().int().min(1).optional(),
     format: z.enum(["jpeg", "png", "pdf", "both", "mp4"]).default("jpeg"),
     slotAssignments: z.record(z.string(), EntityId).optional(),
-    /** Code engine: parameter overrides written to params.json before re-running the program. */
+    /**
+     * Code engine: the version's whole parameter map as the editor has it (replaces the
+     * version's), written to params.json before re-running the program.
+     */
     codeParams: z.record(z.string(), CodeParamOverride).optional(),
+    /**
+     * The post's current version the edit was made against: a different current version (a
+     * revision landed meanwhile) fails the job without a change, so it isn't replaced silently.
+     */
+    expectedCurrentVersion: z.number().int().min(1).optional(),
     patches: z.array(z.record(z.string(), z.unknown())).optional(),
     /** Slide indexes (0-based) to export as PNG; default all. */
     slides: z.array(z.number().int().min(0).max(19)).max(20).optional(),

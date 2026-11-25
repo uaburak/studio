@@ -1,7 +1,10 @@
-// The Code engine's canvas (Dalga B): renders each slide's Python-generated image with
-// interactive bounding boxes for every recorded text/image/slot layer, live drag-to-move and
-// text override editing (saved to params.json and re-rendered by Python), zoom/fit, safe areas
-// and shared keyboard shortcuts.
+// The code engine's canvas: each slide's render (the picture the Python program drew), with the
+// shared selection layer on top (adapter/selection-overlay.tsx) over what the program recorded:
+// click selects the layer under the pointer (texts over pictures over slots), drag moves it,
+// double-click or ↩ edits a text's words (line breaks kept), the keys are adapter/keys.ts. The
+// picture changes only when the program runs again (a save); until then a moved layer is shown
+// where it goes — the render's pixels of it, cut out, at its new place — with a dashed outline
+// where it was, and a hidden layer is greyed in its box.
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   useEffect,
@@ -11,10 +14,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { handleDocumentKey } from "../adapter/keys.ts";
+import { SelectionOverlay } from "../adapter/selection-overlay.tsx";
 import type { ZoomValue } from "../html/canvas.tsx";
 import { assetContentUrl } from "../model/brand-kit.ts";
+import { TextEditBar } from "../ui/text-edit-bar.tsx";
 import type { Insets } from "../wecra/safe-areas.ts";
-import type { CodeDocument } from "./model.ts";
+import { CODE_PARAM_LIMITS, type CodeDocument } from "./model.ts";
 
 export interface CodeCanvasHandle {
   reveal(slide: number): void;
@@ -27,6 +32,7 @@ export function CodeCanvas({
   zoom,
   onZoom,
   safeArea,
+  progress,
   onEditIntent,
   onSlide,
   handle,
@@ -36,6 +42,8 @@ export function CodeCanvas({
   zoom: ZoomValue;
   onZoom(value: ZoomValue, effective: number): void;
   safeArea: Insets | null;
+  /** A save's program is running (what it is doing), else null. */
+  progress?: string | null;
   onEditIntent?(): void;
   onSlide?(index: number): void;
   handle?: React.MutableRefObject<CodeCanvasHandle | null>;
@@ -44,8 +52,8 @@ export function CodeCanvas({
   const scroller = useRef<HTMLDivElement | null>(null);
   const slideRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const [viewport, setViewport] = useState({ width: 900, height: 700 });
-  const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [draftText, setDraftText] = useState("");
+  const [editing, setEditing] = useState<{ key: string; text: string } | null>(null);
+  const [drag, setDrag] = useState<{ keys: string[]; dx: number; dy: number } | null>(null);
 
   useEffect(() => {
     const el = scroller.current;
@@ -75,13 +83,16 @@ export function CodeCanvas({
     }
   }, [z, zoom, onZoom]);
 
+  const first = snap.selection[0];
+  useEffect(() => {
+    const slide = first ? doc.record(first)?.slide : undefined;
+    if (slide !== undefined) onSlide?.(slide);
+  }, [first, doc, onSlide]);
+
   const startEdit = (key: string) => {
-    if (readOnly) return;
-    const rec = doc.record(key);
-    if (rec?.kind !== "text") return;
-    const ov = doc.override(key);
-    setEditingKey(key);
-    setDraftText(typeof ov?.text === "string" ? ov.text : (rec.text ?? ""));
+    if (readOnly || doc.record(key)?.kind !== "text") return;
+    doc.select([key]);
+    setEditing({ key, text: doc.textOf(key) });
     doc.setEditing(key);
   };
 
@@ -89,7 +100,7 @@ export function CodeCanvas({
     if (!handle) return;
     handle.current = {
       reveal: (slide) => {
-        slideRefs.current.get(slide)?.scrollIntoView({ behavior: "smooth", block: "center" });
+        slideRefs.current.get(slide)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
       },
       startEdit,
     };
@@ -99,19 +110,16 @@ export function CodeCanvas({
   });
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (editingKey) return;
+    if (editing) return;
     handleDocumentKey(doc, e.nativeEvent, { readOnly, startEdit });
   };
 
-  const commitText = () => {
-    if (editingKey) {
-      doc.setText(editingKey, draftText);
-      doc.setEditing(null);
-      setEditingKey(null);
-    }
+  const finishEdit = (commit: boolean) => {
+    if (!editing) return;
+    if (commit) doc.setText(editing.key, editing.text);
+    doc.setEditing(null);
+    setEditing(null);
   };
-
-  const selectedSet = new Set(snap.selection);
 
   return (
     <div
@@ -121,7 +129,10 @@ export function CodeCanvas({
       aria-label="Kod motoru tuvali"
       data-editor-region="canvas"
       onKeyDown={onKeyDown}
-      onPointerDown={() => onEditIntent?.()}
+      onPointerDown={(e) => {
+        onEditIntent?.();
+        if (e.target === e.currentTarget) doc.select([]);
+      }}
       className="scroll-area absolute inset-0 flex items-center justify-center gap-12 overflow-auto bg-[var(--bg-canvas,var(--bg-page))] px-12 pt-12 pb-24 outline-none"
     >
       {snap.slides.map((slide) => {
@@ -140,10 +151,6 @@ export function CodeCanvas({
             <div
               className="relative overflow-hidden rounded-[6px] bg-white shadow-md"
               style={{ width: slide.width * z, height: slide.height * z }}
-              onPointerDown={() => {
-                onSlide?.(slide.index);
-                doc.select([]);
-              }}
             >
               {imgUrl && (
                 <img
@@ -154,35 +161,71 @@ export function CodeCanvas({
                 />
               )}
               {slide.layers.map((layer) => {
+                const moving = drag?.keys.includes(layer.key) ? drag : null;
+                const pend = doc.pending(layer.key);
                 const rec = doc.record(layer.key);
-                if (!rec) return null;
-                const ov = doc.override(layer.key);
-                const left = (rec.rect.x + (ov?.dx ?? 0)) * z;
-                const top = (rec.rect.y + (ov?.dy ?? 0)) * z;
-                const width = Math.max(16, rec.rect.w * z);
-                const height = Math.max(16, rec.rect.h * z);
-                const selected = selectedSet.has(layer.key);
+                const box = doc.boxOf(layer.key);
+                if (!rec || !box) return null;
+                if (layer.hidden && !rec.hiddenInRender)
+                  // Hidden since the render: its pixels are still in the picture.
+                  return (
+                    <div
+                      key={layer.key}
+                      aria-hidden="true"
+                      data-code-hidden=""
+                      className="pointer-events-none absolute bg-white/70"
+                      style={{
+                        left: rec.rect.x * z,
+                        top: rec.rect.y * z,
+                        width: rec.rect.w * z,
+                        height: rec.rect.h * z,
+                      }}
+                    />
+                  );
+                if (!pend && !moving) return null;
+                const to = {
+                  x: box.x + (moving?.dx ?? 0),
+                  y: box.y + (moving?.dy ?? 0),
+                };
+                const from = pend?.from ?? (moving ? rec.rect : null);
                 return (
-                  <button
-                    key={layer.key}
-                    type="button"
-                    aria-label={layer.name}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSlide?.(slide.index);
-                      doc.select([layer.key]);
-                    }}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      if (layer.kind === "text") startEdit(layer.key);
-                    }}
-                    className={`absolute border transition-colors ${
-                      selected
-                        ? "border-accent bg-accent/10"
-                        : "border-transparent hover:border-accent/50"
-                    } ${layer.hidden ? "opacity-30" : ""}`}
-                    style={{ left, top, width, height }}
-                  />
+                  <div key={layer.key} aria-hidden="true" data-code-pending="">
+                    {from && (
+                      <div
+                        className="pointer-events-none absolute border border-dashed border-fg-3/70"
+                        style={{
+                          left: from.x * z,
+                          top: from.y * z,
+                          width: from.w * z,
+                          height: from.h * z,
+                        }}
+                      />
+                    )}
+                    {from && imgUrl ? (
+                      <div
+                        className="pointer-events-none absolute"
+                        style={{
+                          left: to.x * z,
+                          top: to.y * z,
+                          width: from.w * z,
+                          height: from.h * z,
+                          backgroundImage: `url("${imgUrl}")`,
+                          backgroundSize: `${slide.width * z}px ${slide.height * z}px`,
+                          backgroundPosition: `${-from.x * z}px ${-from.y * z}px`,
+                        }}
+                      />
+                    ) : (
+                      <div
+                        className="pointer-events-none absolute border border-dashed border-accent bg-accent/10"
+                        style={{
+                          left: to.x * z,
+                          top: to.y * z,
+                          width: box.w * z,
+                          height: box.h * z,
+                        }}
+                      />
+                    )}
+                  </div>
                 );
               })}
               {safeArea && (
@@ -197,34 +240,45 @@ export function CodeCanvas({
                   }}
                 />
               )}
+              <SelectionOverlay
+                doc={doc}
+                slide={slide.index}
+                zoom={z}
+                readOnly={readOnly}
+                selection={snap.selection.filter((k) => doc.record(k)?.slide === slide.index)}
+                hit={(p) => doc.layersAt(slide.index, p)[0] ?? null}
+                box={(key) => {
+                  const b = doc.boxOf(key);
+                  return b ? { x: b.x, y: b.y, width: b.w, height: b.h } : null;
+                }}
+                onPreview={setDrag}
+                onStartEdit={startEdit}
+                onPress={() => {
+                  onEditIntent?.();
+                  onSlide?.(slide.index);
+                }}
+              />
             </div>
           </div>
         );
       })}
-      {editingKey && (
-        <div className="glass fixed inset-x-0 bottom-20 z-30 mx-auto flex w-[420px] max-w-[90vw] items-center gap-2 rounded-xl px-3 py-2 shadow-lg">
-          <input
-            type="text"
-            value={draftText}
-            onChange={(e) => setDraftText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") commitText();
-              if (e.key === "Escape") {
-                doc.setEditing(null);
-                setEditingKey(null);
-              }
-            }}
-            className="min-w-0 flex-1 rounded-md border border-hairline bg-surface px-2.5 py-1 text-body text-fg outline-none focus:border-accent"
-            aria-label="Metin parametresi"
-          />
-          <button
-            type="button"
-            onClick={commitText}
-            className="rounded-md bg-accent px-2.5 py-1 text-footnote font-medium text-white"
-          >
-            Uygula
-          </button>
+      {progress && (
+        <div
+          role="status"
+          className="glass pointer-events-none fixed inset-x-0 top-16 z-30 mx-auto w-fit max-w-[90vw] rounded-full px-4 py-1.5 text-footnote text-fg-2"
+        >
+          {progress}
         </div>
+      )}
+      {editing && (
+        <TextEditBar
+          value={editing.text}
+          label="Metin parametresi (her satır ayrı)"
+          maxLength={CODE_PARAM_LIMITS.text}
+          onChange={(text) => setEditing({ ...editing, text })}
+          onCommit={() => finishEdit(true)}
+          onCancel={() => finishEdit(false)}
+        />
       )}
     </div>
   );

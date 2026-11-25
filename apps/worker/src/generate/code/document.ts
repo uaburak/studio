@@ -58,6 +58,10 @@ export interface CodeTextRecord {
   lineBox?: Box | null;
   /** `sb.text(..., allow_overlap=True)`: meant to sit on other text. */
   allowOverlap?: boolean;
+  /** The text as given (line breaks and case kept; `text` is what was drawn, on one line). */
+  source?: string;
+  /** Where the program put it, before the editor's move (params.json dx / dy). */
+  baseRect?: Box;
 }
 
 export interface CodeImageRecord {
@@ -65,6 +69,7 @@ export interface CodeImageRecord {
   name: string;
   kind: string;
   rect: Box;
+  baseRect?: Box;
   fit: string;
 }
 
@@ -74,7 +79,28 @@ export interface CodeSlotRecord {
   ratio: string | null;
   label: string | null;
   rect: Box;
+  baseRect?: Box;
   radius: number;
+}
+
+/**
+ * A layer hidden in the post editor (params.json `hidden`): not drawn and not checked, recorded so
+ * the editor can show it again.
+ */
+export interface CodeHiddenRecord {
+  kind: "text" | "image" | "logo" | "slot";
+  id: string;
+  rect: Box;
+  baseRect: Box;
+  text?: string;
+  source?: string;
+  fontSize?: number;
+  color?: string;
+  family?: string;
+  role?: string;
+  name?: string;
+  label?: string;
+  ratio?: string;
 }
 
 export interface CodeSlideRecord {
@@ -83,6 +109,8 @@ export interface CodeSlideRecord {
   slots: CodeSlotRecord[];
   /** Brand families the program loaded (`studio_brand.font`). */
   fonts: { family: string; status: string }[];
+  /** Layers hidden in the post editor (absent in records written before). */
+  hidden?: CodeHiddenRecord[];
 }
 
 export interface CodeRunRecord {
@@ -123,6 +151,8 @@ const box = (v: unknown): Box => {
   const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
   return { x: num(o.x), y: num(o.y), w: Math.max(0, num(o.w)), h: Math.max(0, num(o.h)) };
 };
+const optionalBox = (v: unknown): { baseRect?: Box } =>
+  v && typeof v === "object" ? { baseRect: box(v) } : {};
 const rgb = (v: unknown): number[] | null =>
   Array.isArray(v) && v.length >= 3 && v.every((x) => typeof x === "number")
     ? (v.slice(0, 3) as number[])
@@ -157,6 +187,8 @@ function parseSlideRecord(raw: unknown, fonts: { family: string; status: string 
         maxWidth: typeof t.maxWidth === "number" ? t.maxWidth : null,
         lineBox: t.lineBox && typeof t.lineBox === "object" ? box(t.lineBox) : null,
         allowOverlap: t.allowOverlap === true,
+        ...(typeof t.source === "string" ? { source: t.source.slice(0, 4_000) } : {}),
+        ...optionalBox(t.baseRect),
       };
     });
   const images: CodeImageRecord[] = arr(o.images)
@@ -166,6 +198,7 @@ function parseSlideRecord(raw: unknown, fonts: { family: string; status: string 
       name: str(m.name),
       kind: str(m.kind, "image"),
       rect: box(m.rect),
+      ...optionalBox(m.baseRect),
       fit: str(m.fit, "cover"),
     }));
   const slots: CodeSlotRecord[] = arr(o.slots)
@@ -177,9 +210,31 @@ function parseSlideRecord(raw: unknown, fonts: { family: string; status: string 
       ratio: typeof s.ratio === "string" ? s.ratio : null,
       label: typeof s.label === "string" ? s.label : null,
       rect: box(s.rect),
+      ...optionalBox(s.baseRect),
       radius: num(s.radius),
     }));
-  return { texts, images, slots, fonts };
+  const kinds = new Set(["text", "image", "logo", "slot"]);
+  const optStr = (key: string, v: unknown, max: number) =>
+    typeof v === "string" ? { [key]: v.slice(0, max) } : {};
+  const hidden: CodeHiddenRecord[] = arr(o.hidden)
+    .filter((h) => typeof h.id === "string" && h.id && kinds.has(String(h.kind)))
+    .slice(0, 200)
+    .map((h) => ({
+      kind: h.kind as CodeHiddenRecord["kind"],
+      id: str(h.id).slice(0, 64),
+      rect: box(h.rect),
+      baseRect: box(h.baseRect ?? h.rect),
+      ...optStr("text", h.text, 2_000),
+      ...optStr("source", h.source, 4_000),
+      ...(typeof h.fontSize === "number" ? { fontSize: h.fontSize } : {}),
+      ...optStr("color", h.color, 120),
+      ...optStr("family", h.family, 200),
+      ...optStr("role", h.role, 64),
+      ...optStr("name", h.name, 200),
+      ...optStr("label", h.label, 200),
+      ...optStr("ratio", h.ratio, 32),
+    }));
+  return { texts, images, slots, fonts, ...(hidden.length ? { hidden } : {}) };
 }
 
 /** `record.json` (what studio_brand recorded) → per slide records. */

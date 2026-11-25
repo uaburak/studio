@@ -17,6 +17,7 @@
 import type { ApiClient, ContentType, ContentVersion, Job } from "@studio/contract";
 import { isTerminalJobStatus } from "@studio/contract";
 import type { Draft, DraftsBridge } from "../../../../shared/drafts.ts";
+import { draftEngineOf } from "../adapter/drafts.ts";
 import type { DraftNotice, EngineSession, EngineSessionState } from "../adapter/types.ts";
 import { decodeHtmlDraft, encodeHtmlDraft, isHtmlDraft } from "./draft.ts";
 import { HtmlDocument, type HtmlDocumentOptions } from "./model.ts";
@@ -205,14 +206,14 @@ export class HtmlPostSession implements EngineSession {
         draft.baseVersion === version.version &&
         (!draft.baseVersionId || draft.baseVersionId === version.id);
       if (!isHtmlDraft(draft.bundle)) {
-        // Another engine's (the Wecra canvas's): offered, opened there, never overwritten here.
+        // Another engine's (Wecra's, SVG's, code's): offered, opened there, never overwritten here.
         this.offered = draft;
         notice = {
           kind: "offer",
           savedAt: draft.savedAt,
           baseVersion: draft.baseVersion,
           reason: "engine",
-          engine: "wecra",
+          engine: draftEngineOf(draft.bundle),
         };
       } else {
         const slides = decodeHtmlDraft(draft.bundle);
@@ -510,6 +511,25 @@ export class HtmlPostSession implements EngineSession {
     this.doc?.commitPending();
     if (!this.state.dirty) return true;
     return this.save();
+  }
+
+  dropIncoming(): void {
+    this.pendingIncoming = null;
+    if (this.state.incoming) this.set({ incoming: null });
+  }
+
+  /** The id of the version the canvas shows (after a save: the version it made). */
+  get versionId(): string | null {
+    return this.loadedVersionId;
+  }
+
+  /** The shell moves to another engine's version: unsaved edits go to the draft (no version). */
+  async park(): Promise<void> {
+    clearTimeout(this.timer);
+    this.doc?.commitPending();
+    if (!this.state.dirty || !this.doc) return;
+    await this.writeDraft(true);
+    await this.drafting;
   }
 
   async close(): Promise<void> {

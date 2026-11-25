@@ -30,6 +30,12 @@ export function DocumentToolbar({
 }) {
   const snap = useSyncExternalStore(doc.subscribe, doc.getSnapshot);
   const sel = snap.selection;
+  // What the document can't do isn't offered (the code engine's layers are the program's).
+  const can = doc.can ?? {};
+  const add = can.add !== false;
+  const images = add && can.images !== false && !!onAddImage;
+  const duplicate = can.duplicate !== false;
+  const remove = can.remove !== false;
   return (
     <div
       role="toolbar"
@@ -53,44 +59,52 @@ export function DocumentToolbar({
         disabled={!snap.canRedo}
         onClick={() => doc.redo()}
       />
-      <span aria-hidden="true" className="mx-1 h-4 w-px bg-hairline" />
-      <IconButton
-        size={32}
-        icon={<IconText size={16} strokeWidth={1.5} />}
-        label="Metin ekle"
-        onClick={() => doc.addLayer(slide, "text")}
-      />
-      <IconButton
-        size={32}
-        icon={<IconShape size={16} strokeWidth={1.5} />}
-        label="Şekil ekle"
-        onClick={() => doc.addLayer(slide, "shape")}
-      />
-      {onAddImage && (
+      {add && (
+        <>
+          <span aria-hidden="true" className="mx-1 h-4 w-px bg-hairline" />
+          <IconButton
+            size={32}
+            icon={<IconText size={16} strokeWidth={1.5} />}
+            label="Metin ekle"
+            onClick={() => doc.addLayer(slide, "text")}
+          />
+          <IconButton
+            size={32}
+            icon={<IconShape size={16} strokeWidth={1.5} />}
+            label="Şekil ekle"
+            onClick={() => doc.addLayer(slide, "shape")}
+          />
+          {images && (
+            <IconButton
+              size={32}
+              icon={<IconImagePlus size={16} strokeWidth={1.5} />}
+              label="Görsel ekle"
+              onClick={() => onAddImage?.()}
+            />
+          )}
+        </>
+      )}
+      {(duplicate || remove) && <span aria-hidden="true" className="mx-1 h-4 w-px bg-hairline" />}
+      {duplicate && (
         <IconButton
           size={32}
-          icon={<IconImagePlus size={16} strokeWidth={1.5} />}
-          label="Görsel ekle"
-          onClick={onAddImage}
+          icon={<IconDuplicate size={16} strokeWidth={1.5} />}
+          label="Çoğalt"
+          shortcut="⌘D"
+          disabled={!sel.length}
+          onClick={() => doc.duplicate(sel)}
         />
       )}
-      <span aria-hidden="true" className="mx-1 h-4 w-px bg-hairline" />
-      <IconButton
-        size={32}
-        icon={<IconDuplicate size={16} strokeWidth={1.5} />}
-        label="Çoğalt"
-        shortcut="⌘D"
-        disabled={!sel.length}
-        onClick={() => doc.duplicate(sel)}
-      />
-      <IconButton
-        size={32}
-        icon={<IconTrash size={16} strokeWidth={1.5} />}
-        label="Sil"
-        shortcut="⌫"
-        disabled={!sel.length}
-        onClick={() => doc.remove(sel)}
-      />
+      {remove && (
+        <IconButton
+          size={32}
+          icon={<IconTrash size={16} strokeWidth={1.5} />}
+          label="Sil"
+          shortcut="⌫"
+          disabled={!sel.length}
+          onClick={() => doc.remove(sel)}
+        />
+      )}
     </div>
   );
 }
