@@ -131,7 +131,10 @@ export const CloudOrderCreate = z
     contentId: EntityId,
     versionId: EntityId,
     contentHash: ContentHash,
-    /** Publish time, UTC (`...Z`). Must be in the future on create/replace. */
+    /**
+     * Publish time, UTC (`...Z`). Must be in the future on create/replace; a time at most a few
+     * minutes in the past (clock drift) is taken as now by current publishers (older ones refuse it).
+     */
     scheduledAt: Timestamp,
     /**
      * Latest time publishing may start (the original publish time + the maximum lateness).

@@ -541,6 +541,8 @@ function credentialsRefusal(err: ApiError): { message: string; reauth: boolean }
  * a hung call must not hold the poller's round, and every other schedule with it, forever.
  */
 const CLOUD_TIMEOUT_MS = 30_000;
+/** How far ahead of now a due (or past) schedule is sent to the cloud publisher (Y-08). */
+const CLOUD_SCHEDULE_LEAD_MS = 30_000;
 const CLOUD_UPLOAD_TIMEOUT_MS = 10 * 60_000;
 const within = (signal: AbortSignal, ms: number) =>
   AbortSignal.any([signal, AbortSignal.timeout(ms)]);
@@ -650,7 +652,9 @@ async function pushOrder(input: {
   await deps.api.client.workerSchedules.credentials(scheduleId, init);
 
   const originalMs = Date.parse(creds.schedule.scheduledAt);
-  const scheduledMs = Math.max(originalMs, nowMs(deps) + 5_000);
+  // A time in the past goes as "a little later than now": older cloud publishers refuse any time
+  // that is not in the future by their clock, so leave room for clock drift.
+  const scheduledMs = Math.max(originalMs, nowMs(deps) + CLOUD_SCHEDULE_LEAD_MS);
   const externalId =
     creds.schedule.platform === "linkedin"
       ? normalizeLinkedInAuthorUrn(creds.account.externalId)

@@ -218,6 +218,12 @@ function errorOf(e: PublishErrorData | CloudPublishError): CloudPublishError {
   return { code: e.code, message: e.message, action: e.action };
 }
 
+/**
+ * How far in the past an order's `scheduledAt` may be (clock drift between the Mac and the
+ * publisher); such a time is taken as now. Further back is refused.
+ */
+export const SCHEDULED_AT_PAST_GRACE_MS = 5 * 60_000;
+
 /** True for a failed target whose error asks the owner to check the platform first. */
 function needsManualCheck(t: { error: string | null }): boolean {
   if (!t.error) return false;
@@ -294,12 +300,14 @@ export class Scheduler extends DurableObject<Env> {
     input: CloudOrderCreate,
   ): Promise<RpcResult<{ order: CloudOrder; created: boolean }>> {
     const now = this.getDeps().clock.now();
-    const scheduledAt = Date.parse(input.scheduledAt);
-    if (!(scheduledAt > now)) {
+    const requestedAt = Date.parse(input.scheduledAt);
+    // The Mac's clock may run a little ahead of this one: a time just passed means "now".
+    if (!(requestedAt > now - SCHEDULED_AT_PAST_GRACE_MS)) {
       return fail("validation_error", "scheduledAt must be in the future", [
         { path: "scheduledAt", message: "must be in the future" },
       ]);
     }
+    const scheduledAt = Math.max(requestedAt, now);
     const notAfter = input.notAfter ? Date.parse(input.notAfter) : null;
     if (notAfter !== null && !(notAfter > now)) {
       return fail("validation_error", "notAfter has already passed", [

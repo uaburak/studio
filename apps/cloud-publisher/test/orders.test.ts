@@ -380,8 +380,15 @@ describe("validation", () => {
     expectError(bad, 400, "validation_error");
     expect((bad.body as { error: { issues: unknown[] } }).error.issues.length).toBeGreaterThan(0);
 
-    const past = await orderBody([img(1)], [target("instagram.image")], T0 - 1000);
+    const past = await orderBody([img(1)], [target("instagram.image")], T0 - 10 * 60_000);
     expectError(await api("PUT", "/v1/orders/v-1", past), 400, "validation_error");
+
+    // A few seconds behind (the Mac's clock runs ahead): taken as now (Y-08).
+    const drift = await orderBody([img(1)], [target("instagram.image")], T0 - 20_000);
+    const drifted = await api<CloudOrder>("PUT", "/v1/orders/v-drift", drift);
+    expect(drifted.status, drifted.text).toBe(201);
+    expect(drifted.body.scheduledAt).toBe(new Date(T0).toISOString());
+    expect(drifted.body.targets[0]?.nextRunAt).toBe(new Date(T0).toISOString());
 
     // Pre-flight with @studio/publishers rules: a carousel needs at least two items.
     const carousel = await orderBody([img(1)], [target("instagram.carousel")]);

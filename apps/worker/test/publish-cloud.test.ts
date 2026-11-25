@@ -396,8 +396,8 @@ describe("cloud publisher configured in the app (API), not in the worker env", (
     const out = (await handler.run({ scheduleId: s.id }, ctx)) as { mode: string };
     expect(out.mode).toBe("cloud");
     const order = cloud.calls[0]?.body as { scheduledAt: string };
-    // Sent a few seconds into the future (the cloud publisher needs a future time).
-    expect(Date.parse(order.scheduledAt)).toBeGreaterThan(Date.parse(NOW));
+    // Sent into the future with room for clock drift (older cloud publishers need a future time).
+    expect(Date.parse(order.scheduledAt)).toBe(Date.parse(NOW) + 30_000);
   });
 });
 
