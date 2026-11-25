@@ -66,6 +66,8 @@ export interface SeriesMeasureDeps {
   resolver?: AssetResolver | undefined;
   signal: AbortSignal;
   log?: ((line: string) => void) | undefined;
+  /** How many of the posts (the first ones) render (default `MAX_RENDERED_POSTS`). */
+  renderPosts?: number | undefined;
 }
 
 export interface MeasuredSeries {
@@ -214,12 +216,17 @@ export function slideFromHtmlInspection(
         size: t.fontSize,
         color: hexColor(t.color),
         box: t.textRect,
+        chars: t.chars,
+        lines: t.lines,
       })),
     logos: (Array.isArray(lint.logos) ? lint.logos : [])
       .filter((l) => !l.id || visibleIds.has(l.id))
       .map((l) => l.rect),
     fills: paint.fills,
     named: lint.layers.filter((l) => l.visible && l.id).map((l) => ({ name: l.id, box: l.rect })),
+    images: lint.layers
+      .filter((l) => l.visible && (l.type === "image" || l.type === "slot"))
+      .map((l) => ({ name: l.id, box: l.rect })),
   };
 }
 
@@ -244,12 +251,20 @@ export function slideFromSvgInspection(
       size: t.fontSize,
       color: hexColor(t.color),
       box: t.rect,
+      chars: typeof t.text === "string" ? t.text.trim().length : 0,
+      lines: t.lines,
     })),
     logos,
     fills: paint.fills,
     named: [
       ...svg.texts.map((t) => ({ name: t.id, box: t.rect })),
       ...logos.map((box) => ({ name: "logo", box })),
+    ],
+    images: [
+      ...images
+        .filter((i) => !LOGO_HREF.test(i.href))
+        .map((i) => ({ name: i.slot ?? i.href.split("/").pop() ?? "image", box: i.rect })),
+      ...(Array.isArray(svg.slots) ? svg.slots : []).map((s) => ({ name: s.id, box: s.rect })),
     ],
   };
 }
@@ -277,8 +292,16 @@ export function slideFromCodeRecord(
         size: t.fontSize,
         color: hexColor(t.color),
         box: t.rect,
+        chars: t.text.trim().length,
+        lines: t.lines,
       })),
     logos: logos.map((l) => l.rect),
+    images: [
+      ...record.images
+        .filter((i) => !(i.kind === "logo" || isLogoName(i.name)))
+        .map((i) => ({ name: i.name, box: i.rect })),
+      ...(record.slots ?? []).map((s) => ({ name: s.id, box: s.rect })),
+    ],
     fills: [],
     named: [
       ...record.texts.map((t) => ({ name: t.id, box: t.rect })),
@@ -437,7 +460,8 @@ export async function measureSeriesPosts(
     }
     return out;
   };
-  const results = await Promise.all(posts.map((p, i) => one(p, i < MAX_RENDERED_POSTS)));
+  const renderPosts = deps.renderPosts ?? MAX_RENDERED_POSTS;
+  const results = await Promise.all(posts.map((p, i) => one(p, i < renderPosts)));
   deps.signal.throwIfAborted();
   const sources = posts.map((p, i) => {
     const slides = results[i] ?? [];

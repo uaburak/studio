@@ -32,14 +32,27 @@ export interface SeriesSlide {
   engine: SeriesEngine;
   /** The slide's size and its ground (`#RRGGBB`, null: not a solid colour / unknown). */
   frame: { width: number; height: number; background: string | null };
-  /** Visible texts: face, style ("Bold", "Extra Bold" …), size in px, colour (`#RRGGBB`). */
-  texts: { family: string; style: string; size: number; color: string | null; box: SeriesBox }[];
+  /**
+   * Visible texts: face, style ("Bold", "Extra Bold" …), size in px, colour (`#RRGGBB`); their
+   * characters and laid-out lines when the engine knows them (the series profile's features).
+   */
+  texts: {
+    family: string;
+    style: string;
+    size: number;
+    color: string | null;
+    box: SeriesBox;
+    chars?: number;
+    lines?: number;
+  }[];
   /** The logo / sign-off marks (outermost ones). */
   logos: SeriesBox[];
   /** Solid fills of shapes that are neither the ground nor full-bleed (`#RRGGBB`). */
   fills: string[];
   /** Named layers (layer ids / names), for the recurring ones. */
   named: { name: string; box: SeriesBox }[];
+  /** Pictures and picture slots that are not logos (absent: not known). */
+  images?: { name: string; box: SeriesBox }[];
 }
 
 export interface SeriesSource {
@@ -165,6 +178,7 @@ export function slideFromCanvas(f: CanvasFacts): SeriesSlide {
     logos: [],
     fills: [],
     named: [],
+    images: [],
   };
   for (const n of f.nodes) {
     if (!visible(n)) continue;
@@ -175,7 +189,14 @@ export function slideFromCanvas(f: CanvasFacts): SeriesSlide {
         size: n.text.size,
         color: n.text.color,
         box: n.bounds,
+        chars: n.text.characters.trim().length,
+        ...(n.text.lines.length ? { lines: n.text.lines.length } : {}),
       });
+    } else if (
+      !isCanvasLogo(n) &&
+      (n.type === "image" || n.fills.some((p) => p.type === "image" && p.opacity > 0.3))
+    ) {
+      slide.images?.push({ name: n.name.trim(), box: n.bounds });
     } else if (!isCanvasLogo(n) && (n.type === "shape" || n.type === "frame")) {
       const solid = n.fills.find((p) => p.type === "solid" && p.opacity > 0.3);
       const big = n.bounds.w * n.bounds.h > area * 0.9;
