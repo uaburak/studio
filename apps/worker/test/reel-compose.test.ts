@@ -610,3 +610,79 @@ describe("A5 review loop (fake locked page, scripted model)", () => {
     expect(log.closed).toBe(log.opened);
   });
 });
+
+describe("A5 Reels on Gemini (R3)", () => {
+  it("without Claude, the storyboard and the simple plan both go to Gemini Pro and the spend names the job", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const content = reelContent("cnt_gemini");
+    state.contents.set(content.id, content);
+    const deps = scriptedDeps(
+      api,
+      scriptedModel({ storyboard: motionStoryboard, review: () => ({ notes: [] }) }),
+    );
+    deps.settings = loadAgentSettings({ GEMINI_API_KEY: "gem-key-123456" });
+    deps.health = () => ({
+      state: "unauthenticated",
+      message: "Claude oturumu yok",
+      checkedAt: new Date().toISOString(),
+    });
+    const usage: { kind: string; jobId?: string | undefined; model: string }[] = [];
+    deps.aiUsage = {
+      gemini: (sample: { model: string }, ctx: { kind: string; jobId?: string }) =>
+        usage.push({ ...ctx, model: sample.model }),
+      assertBudget: () => {},
+      reserveBudget: async () => () => {},
+    } as unknown as NonNullable<typeof deps.aiUsage>;
+    const urls: string[] = [];
+    const plan = {
+      hook: "Toprağın dili bor",
+      scenes: [
+        { eyebrow: "", headline: "Toprağın dili bor", subhead: "", durationSec: 3 },
+        { eyebrow: "", headline: "Doğru zamanda verin", subhead: "", durationSec: 3 },
+      ],
+      narrationScript: "",
+      overlays: [],
+      cta: "Bayinize sorun",
+      caption: "Bor neden önemli?",
+      durationSec: 8,
+    };
+    deps.geminiFetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      // The first answer (the storyboard) is not one: the engine falls back to the simple plan.
+      const output = urls.length === 1 ? { nope: true } : plan;
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(output) }] } }],
+          usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 500 },
+          modelVersion: "gemini-2.5-pro",
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+    const out = await generateAndRenderReel({
+      deps,
+      seams: {
+        ffmpeg: reelFfmpeg([]),
+        frameCapturer: async function* () {
+          yield new Uint8Array([1]);
+        },
+      },
+      jobId: "job_gemini",
+      brandId: "brand_1",
+      content,
+      title: content.title,
+      brief: content.brief,
+      options: { recipe: "motion_graphics", music: false },
+      signal: new AbortController().signal,
+      progress: () => {},
+    });
+    expect(urls.length).toBeGreaterThanOrEqual(2);
+    for (const url of urls) {
+      expect(url).toContain("gemini-2.5-pro");
+      expect(url).not.toContain("flash");
+    }
+    expect(out.provider).toBe("gemini");
+    expect(usage.length).toBeGreaterThanOrEqual(2);
+    expect(usage.every((u) => u.kind === "reel" && u.jobId === "job_gemini")).toBe(true);
+  });
+});
