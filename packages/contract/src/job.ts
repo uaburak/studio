@@ -610,6 +610,9 @@ const SessionArgs = z
     message: `arguments over ${MAX_CANVAS_SESSION_ARGS_BYTES} bytes`,
   });
 
+/** The longest a canvas session may wait for its next call (the design loop's longest budget). */
+export const CANVAS_SESSION_MAX_IDLE_MS = 65 * 60_000;
+
 export const CanvasSessionOpen = z.object({
   action: z.literal("open"),
   sessionId: CanvasSessionId,
@@ -627,6 +630,11 @@ export const CanvasSessionOpen = z.object({
   platforms: z.array(Platform).max(3).optional(),
   /** The `content.generate` job the session is part of (the version's job, logs). */
   generateJobId: JobId.optional(),
+  /**
+   * How long the session may wait for its next call before the runner ends it: the design loop's
+   * own budget (the model may think for minutes between calls). The runner's default otherwise.
+   */
+  idleMs: z.number().int().min(60_000).max(CANVAS_SESSION_MAX_IDLE_MS).optional(),
 });
 
 export const CanvasSessionTools = z.object({

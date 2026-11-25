@@ -407,7 +407,7 @@ const DESIGN = {
 
 describe("the Wecra engine's design loop", () => {
   it("designs with the runner's Wecra tools, reads back, is sent back by the checks, then stored", async () => {
-    const { api, state, hubActions, directActions, toolCalls } = await setup();
+    const { api, state, hubActions, directActions, toolCalls, opened } = await setup();
     const seen: Record<string, unknown> = {};
     const calls: ClaudeCallOptions[] = [];
     const runner: ClaudeRunner = async (o) => {
@@ -464,8 +464,10 @@ describe("the Wecra engine's design loop", () => {
     expect(first.content[0]?.text).toContain("text_overflow");
     expect((seen.second as { isError?: boolean }).isError).toBeUndefined();
 
-    // Opened through the hub, everything else straight to the Mac app; stored once.
+    // Opened through the hub, everything else straight to the Mac app; stored once. The session
+    // waits between calls as long as the loop may run (20 min) and its last answer.
     expect(hubActions).toEqual(["open"]);
+    expect(opened()?.idleMs).toBe(25 * 60_000);
     expect(directActions).toEqual([
       "tools",
       "call",

@@ -31,7 +31,13 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
   let fonts: { brandId: string; at: number } | null = null;
   let queue: Promise<unknown> = Promise.resolve();
 
+  // The design sessions the page holds (session.ts, loaded with the first job).
+  let openSessions: () => number = () => 0;
+
   bridge.onCancel((id) => controllers.get(id)?.abort());
+  // Answered at once (not behind the jobs): the main process asks whether the page still runs and
+  // whether a design is open before it closes the page.
+  bridge.onPing((id) => bridge.pong({ id, sessions: openSessions() }));
   bridge.onJob(({ id, job }) => {
     const controller = new AbortController();
     controllers.set(id, controller);
@@ -44,11 +50,13 @@ export function startCanvasRunnerPage(bridge: CanvasRunnerBridge): void {
         // own WebGPU fallback count (the post editor's stays the editor's).
         const { setGfxScope } = await import("../post-editor/wecra/embed.ts");
         setGfxScope("canvas-runner");
-        const [{ runCanvasJob }, { runSessionJob }, engine] = await Promise.all([
+        const [{ runCanvasJob }, sessionModule, engine] = await Promise.all([
           import("./run.ts"),
           import("./session.ts"),
           import("./engine.ts"),
         ]);
+        const { runSessionJob } = sessionModule;
+        openSessions = sessionModule.openSessions;
         const run = job.type === "canvas.session" ? runSessionJob : runCanvasJob;
         const output = await run(job, {
           api,

@@ -108,9 +108,11 @@ const canvasRunner: CanvasRunnerBridge | undefined = process.argv.includes(CANVA
   ? {
       onJob: (listener) => subscribe(CANVAS_RUNNER_IPC.job, listener),
       onCancel: (listener) => subscribe(CANVAS_RUNNER_IPC.cancel, listener),
+      onPing: (listener) => subscribe(CANVAS_RUNNER_IPC.ping, listener),
       ready: () => ipcRenderer.send(CANVAS_RUNNER_IPC.ready),
       progress: (update) => ipcRenderer.send(CANVAS_RUNNER_IPC.progress, update),
       done: (result) => ipcRenderer.send(CANVAS_RUNNER_IPC.done, result),
+      pong: (reply) => ipcRenderer.send(CANVAS_RUNNER_IPC.pong, reply),
     }
   : undefined;
 

@@ -21,6 +21,7 @@
 import path from "node:path";
 import {
   ApiError,
+  CANVAS_SESSION_MAX_IDLE_MS,
   type CanvasOperation,
   type ContentCheckBrief,
   type ContentGenerateJobInput,
@@ -463,6 +464,7 @@ async function designWithLoop(
 ): Promise<CanvasDesign> {
   const { ctx, deps, payload, content, brand, brief, size, runner } = d;
   ctx.progress(0.15, "Wecra tuvali açılıyor");
+  const limits = wecraLoopLimits(deps.settings.parentEnv);
   const session = await CanvasSession.open(runner, content, {
     baseVersion: content.currentVersion?.version ?? null,
     slides: brief.slides.min,
@@ -472,10 +474,12 @@ async function designWithLoop(
     height: size.height,
     platforms: brief.platforms as Platform[],
     generateJobId: ctx.jobId,
+    // The model may think for minutes between two calls: the session waits as long as the loop
+    // may run (and its last answer), never less.
+    idleMs: Math.min((limits.maxMinutes + 5) * 60_000, CANVAS_SESSION_MAX_IDLE_MS),
   });
   try {
     const surface = await session.tools();
-    const limits = wecraLoopLimits(deps.settings.parentEnv);
     ctx.progress(0.2, "Wecra'da tasarlanıyor");
     const outcome = await runWecraLoop({
       ctx,

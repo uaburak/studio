@@ -168,51 +168,118 @@ describe("CanvasRunnerWindow (F2.10)", () => {
     runner2.close();
   });
 
-  it("destroys the wedged hidden window on jobTimeoutMs and opens a fresh window for the next job", async () => {
-    vi.useFakeTimers();
+  const readyOnLoad = () =>
     state.setLoadBehavior(async (win) => {
       queueMicrotask(() => {
         state.ipc.emit(CANVAS_RUNNER_IPC.ready, { sender: win.webContents });
       });
     });
+  const ctx = () => ({ signal: new AbortController().signal, progress: () => undefined });
+  const jobIds = (win: FakeWindowInstance | undefined) =>
+    (win?.webContents.sent ?? [])
+      .filter((m) => m.channel === CANVAS_RUNNER_IPC.job)
+      .map((m) => (m.payload as { id: number }).id);
+  const pingIds = (win: FakeWindowInstance | undefined) =>
+    (win?.webContents.sent ?? [])
+      .filter((m) => m.channel === CANVAS_RUNNER_IPC.ping)
+      .map((m) => m.payload as number);
+  const pong = (win: FakeWindowInstance | undefined, id: number, sessions: number) =>
+    state.ipc.emit(CANVAS_RUNNER_IPC.pong, { sender: win?.webContents }, { id, sessions });
+  const done = (win: FakeWindowInstance | undefined, id: number, output: unknown) =>
+    state.ipc.emit(CANVAS_RUNNER_IPC.done, { sender: win?.webContents }, { id, ok: true, output });
+
+  it("cancels only the call that took too long: the page and the other designs in it stay", async () => {
+    vi.useFakeTimers();
+    readyOnLoad();
     const runner = new CanvasRunnerWindow({
       url: () => "app://studio/canvas-runner.html",
       preload: "/preload.cjs",
       jobTimeoutMs: 2_000,
+      pingTimeoutMs: 1_000,
     });
-    const controller = new AbortController();
-    const firstRun = runner.run(sampleJob("hung-job"), {
-      signal: controller.signal,
-      progress: () => undefined,
-    });
-    // Attach a rejection handler before advancing timers so Node never flags an unhandled rejection.
-    const firstError = firstRun.catch((e: unknown) => e);
-    await vi.advanceTimersByTimeAsync(2_000);
-    const err = await firstError;
-    expect(err).toBeInstanceOf(Error);
+    const slow = runner.run(sampleJob("slow"), ctx()).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const other = runner.run(sampleJob("other-session-call"), ctx());
+    await vi.advanceTimersByTimeAsync(1_000);
+    const err = await slow;
     expect((err as Error).message).toBe("Tuval işi zamanında bitmedi.");
-    // The wedged hidden window was destroyed instead of staying open with corrupted state.
+    const win = state.windows[0];
+    // The slow call alone was cancelled; the page is asked whether it still runs.
+    expect(win?.webContents.sent.filter((m) => m.channel === CANVAS_RUNNER_IPC.cancel)).toEqual([
+      { channel: CANVAS_RUNNER_IPC.cancel, payload: 1 },
+    ]);
+    const [ping] = pingIds(win);
+    expect(ping).toBeDefined();
+    pong(win, ping as number, 2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(win?.isDestroyed()).toBe(false);
     expect(state.windows).toHaveLength(1);
-    expect(state.windows[0]?.isDestroyed()).toBe(true);
+    // The other call (another design's) still gets its answer from the same page.
+    done(win, jobIds(win)[1] as number, { ok: true });
+    await expect(other).resolves.toEqual({ ok: true });
+    runner.close();
+  });
 
-    // Next job opens a brand-new window, re-attaches IPC listeners and finishes cleanly.
-    const secondPromise = runner.run(sampleJob("clean-job"), {
-      signal: new AbortController().signal,
-      progress: () => undefined,
+  it("recreates a page that no longer answers after a timeout and fails the calls waiting on it", async () => {
+    vi.useFakeTimers();
+    readyOnLoad();
+    const runner = new CanvasRunnerWindow({
+      url: () => "app://studio/canvas-runner.html",
+      preload: "/preload.cjs",
+      jobTimeoutMs: 2_000,
+      pingTimeoutMs: 1_000,
     });
+    const hung = runner.run(sampleJob("hung"), ctx()).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(1_500);
+    const waiting = runner.run(sampleJob("waiting"), ctx()).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(((await hung) as Error).message).toBe("Tuval işi zamanında bitmedi.");
+    // No answer to the ping: the page is wedged.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(state.windows[0]?.isDestroyed()).toBe(true);
+    expect(((await waiting) as Error).message).toMatch(
+      /Tuval çalıştırıcısı kapandı \(sayfa yanıt vermiyor/,
+    );
+
+    // The next call opens a fresh page.
+    const next = runner.run(sampleJob("clean-job"), ctx());
     await vi.advanceTimersByTimeAsync(0);
     expect(state.windows).toHaveLength(2);
-    const secondWin = state.windows[1];
-    expect(secondWin?.isDestroyed()).toBe(false);
-    const dispatched = secondWin?.webContents.sent.find((m) => m.channel === CANVAS_RUNNER_IPC.job)
-      ?.payload as { id: number };
-    expect(dispatched?.id).toBe(2);
-    state.ipc.emit(
-      CANVAS_RUNNER_IPC.done,
-      { sender: secondWin?.webContents },
-      { id: dispatched.id, ok: true, output: { version: 7 } },
-    );
-    await expect(secondPromise).resolves.toEqual({ version: 7 });
+    const fresh = state.windows[1];
+    expect(fresh?.isDestroyed()).toBe(false);
+    done(fresh, jobIds(fresh)[0] as number, { version: 7 });
+    await expect(next).resolves.toEqual({ version: 7 });
+    runner.close();
+  });
+
+  it("does not close the idle page while it holds a design session", async () => {
+    vi.useFakeTimers();
+    readyOnLoad();
+    const runner = new CanvasRunnerWindow({
+      url: () => "app://studio/canvas-runner.html",
+      preload: "/preload.cjs",
+      idleMs: 10_000,
+      pingTimeoutMs: 1_000,
+    });
+    const open = runner.run(sampleJob("open"), ctx());
+    await vi.advanceTimersByTimeAsync(0);
+    const win = state.windows[0];
+    done(win, jobIds(win)[0] as number, { sessionId: "s1" });
+    await open;
+    // Idle while the model thinks: the page says a session is open, so it stays.
+    await vi.advanceTimersByTimeAsync(10_000);
+    pong(win, pingIds(win)[0] as number, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(win?.isDestroyed()).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    pong(win, pingIds(win)[1] as number, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(win?.isDestroyed()).toBe(false);
+    // The session ended: the next idle check closes the page.
+    await vi.advanceTimersByTimeAsync(10_000);
+    pong(win, pingIds(win)[2] as number, 0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(win?.isDestroyed()).toBe(true);
     runner.close();
   });
 });

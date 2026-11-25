@@ -21,6 +21,10 @@ export const CANVAS_RUNNER_IPC = {
   progress: "canvas-runner:progress",
   /** page → main: a job ended. */
   done: "canvas-runner:done",
+  /** main → page: are you there (answered at once, not behind the jobs)? */
+  ping: "canvas-runner:ping",
+  /** page → main: the answer, with the design sessions the page holds. */
+  pong: "canvas-runner:pong",
 } as const;
 
 export interface CanvasRunnerRequest {
@@ -38,10 +42,19 @@ export type CanvasRunnerResult =
   | { id: number; ok: true; output: Record<string, unknown> }
   | { id: number; ok: false; error: string };
 
+/** The page's answer to a ping. */
+export interface CanvasRunnerPong {
+  id: number;
+  /** Design sessions (`canvas.session`) open in the page now. */
+  sessions: number;
+}
+
 export interface CanvasRunnerBridge {
   onJob(listener: (request: CanvasRunnerRequest) => void): () => void;
   onCancel(listener: (id: number) => void): () => void;
+  onPing(listener: (id: number) => void): () => void;
   ready(): void;
   progress(update: CanvasRunnerProgress): void;
   done(result: CanvasRunnerResult): void;
+  pong(reply: CanvasRunnerPong): void;
 }

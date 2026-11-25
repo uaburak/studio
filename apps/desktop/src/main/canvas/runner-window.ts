@@ -3,12 +3,20 @@
 // `canvas-runner.html` with the app's preload (Studio's font list, the runner's channels) and the
 // app's session (its API requests carry the owner secret like the app's pages). Only that window
 // may answer a job; a page that crashes fails its job and the next job opens a new one.
+//
+// The page also holds the Wecra engine's design sessions (`canvas.session`, in the page's memory):
+// - a call that takes too long is cancelled alone — the page stays, and with it every other
+//   design open in it. Only a page that no longer answers a ping (wedged) is recreated, which
+//   fails the calls waiting on it (their sessions are gone: the worker sees it and starts over);
+// - the page is not closed as idle while it holds a session (the model may think for minutes
+//   between two calls): it asks the page first.
 
 import type { Job } from "@studio/contract";
 import { BrowserWindow, type IpcMainEvent, ipcMain } from "electron";
 import {
   CANVAS_RUNNER_ARG,
   CANVAS_RUNNER_IPC,
+  type CanvasRunnerPong,
   type CanvasRunnerProgress,
   type CanvasRunnerResult,
 } from "../../shared/canvas-runner.ts";
@@ -26,10 +34,12 @@ export interface RunnerWindowOptions {
   preload: string;
   /** How long the page may take to come up. */
   readyTimeoutMs?: number;
-  /** How long one job may take. */
+  /** How long one job may take (then it alone is cancelled). */
   jobTimeoutMs?: number;
-  /** The page closes after this long without a job. */
+  /** The page closes after this long without a job and without an open design session. */
   idleMs?: number;
+  /** How long the page may take to answer a ping (else it is wedged and recreated). */
+  pingTimeoutMs?: number;
   log?: (message: string) => void;
 }
 
@@ -38,8 +48,16 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
   private ready: Promise<void> | null = null;
   private markReady: (() => void) | null = null;
   private abortReady: ((why: string) => void) | null = null;
+  /** Ends the current page (its calls fail with `why`). */
+  private drop: ((why: string) => void) | null = null;
   private seq = 0;
   private readonly pending = new Map<number, Pending>();
+  /** `run()` calls under way (also while the page opens). */
+  private running = 0;
+  private pingSeq = 0;
+  private readonly pings = new Map<number, (reply: CanvasRunnerPong) => void>();
+  /** A health check after a timeout is under way. */
+  private checking: Promise<void> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly off: (() => void)[] = [];
 
@@ -65,15 +83,20 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
       this.pending.delete(result.id);
       if (result.ok) p.resolve(result.output ?? {});
       else p.reject(new Error(String(result.error || "Tuval işi başarısız oldu.")));
-      this.scheduleIdle();
+    };
+    const onPong = (event: IpcMainEvent, reply: CanvasRunnerPong) => {
+      if (!own(event) || typeof reply?.id !== "number") return;
+      this.pings.get(reply.id)?.(reply);
     };
     ipcMain.on(CANVAS_RUNNER_IPC.ready, onReady);
     ipcMain.on(CANVAS_RUNNER_IPC.progress, onProgress);
     ipcMain.on(CANVAS_RUNNER_IPC.done, onDone);
+    ipcMain.on(CANVAS_RUNNER_IPC.pong, onPong);
     this.off.push(
       () => ipcMain.removeListener(CANVAS_RUNNER_IPC.ready, onReady),
       () => ipcMain.removeListener(CANVAS_RUNNER_IPC.progress, onProgress),
       () => ipcMain.removeListener(CANVAS_RUNNER_IPC.done, onDone),
+      () => ipcMain.removeListener(CANVAS_RUNNER_IPC.pong, onPong),
     );
   }
 
@@ -118,6 +141,7 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
       this.log(why);
       this.window = null;
       this.ready = null;
+      if (this.drop === gone) this.drop = null;
       const reject = rejectReady;
       clearReady();
       reject?.(readyError ?? new Error(`Tuval çalıştırıcısı kapandı (${why}).`));
@@ -125,6 +149,7 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
       if (!window.isDestroyed()) window.destroy();
     };
     this.abortReady = gone;
+    this.drop = gone;
     window.webContents.on("render-process-gone", (_e, details) => gone(details.reason));
     window.on("closed", () => gone("closed"));
     this.ready = new Promise<void>((resolve, reject) => {
@@ -149,42 +174,102 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
     this.pending.clear();
   }
 
+  /** The page's answer (the sessions it holds), or null when it does not answer in time. */
+  private ping(window: BrowserWindow): Promise<CanvasRunnerPong | null> {
+    if (window.isDestroyed()) return Promise.resolve(null);
+    const id = ++this.pingSeq;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pings.delete(id);
+        resolve(null);
+      }, this.o.pingTimeoutMs ?? 30_000);
+      this.pings.set(id, (reply) => {
+        clearTimeout(timer);
+        this.pings.delete(id);
+        resolve({ id, sessions: Math.max(0, Number(reply.sessions) || 0) });
+      });
+      window.webContents.send(CANVAS_RUNNER_IPC.ping, id);
+    });
+  }
+
+  /** After a call timed out: a page that no longer answers is recreated (its sessions are lost). */
+  private checkHealth(window: BrowserWindow): void {
+    if (this.checking) return;
+    this.checking = (async () => {
+      const reply = await this.ping(window);
+      if (reply || this.window !== window) return;
+      this.drop?.("sayfa yanıt vermiyor; yeniden açılacak, açık tasarım oturumları bitti");
+    })().finally(() => {
+      this.checking = null;
+      this.scheduleIdle();
+    });
+  }
+
   private scheduleIdle(): void {
     clearTimeout(this.idleTimer);
-    if (this.pending.size) return;
-    this.idleTimer = setTimeout(
-      () => {
-        if (this.pending.size) return;
-        const window = this.window;
-        this.window = null;
-        this.ready = null;
-        if (window && !window.isDestroyed()) window.destroy();
-      },
-      this.o.idleMs ?? 10 * 60_000,
-    );
+    if (this.running || !this.window) return;
+    this.idleTimer = setTimeout(() => void this.closeIfIdle(), this.o.idleMs ?? 10 * 60_000);
+  }
+
+  /** Closes the page when nothing runs and it holds no design session (it asks the page). */
+  private async closeIfIdle(): Promise<void> {
+    const window = this.window;
+    if (!window || window.isDestroyed() || this.running) return;
+    const reply = await this.ping(window);
+    if (this.window !== window || this.running) return;
+    if (reply && reply.sessions > 0) {
+      // A design is open (its model is thinking): the page stays.
+      this.scheduleIdle();
+      return;
+    }
+    this.log(reply ? "idle: closed" : "idle and not answering: closed");
+    this.window = null;
+    this.ready = null;
+    this.drop = null;
+    if (!window.isDestroyed()) window.destroy();
   }
 
   /** Opens the (hidden) page and waits until it is ready (the self-test's check). */
   async warmUp(): Promise<void> {
     clearTimeout(this.idleTimer);
-    await this.open();
-    this.scheduleIdle();
+    this.running++;
+    try {
+      await this.open();
+    } finally {
+      this.running--;
+      this.scheduleIdle();
+    }
   }
 
   async run(job: Job, ctx: CanvasJobContext): Promise<Record<string, unknown>> {
     clearTimeout(this.idleTimer);
-    await this.open();
-    const window = this.window;
-    if (!window || window.isDestroyed()) throw new Error("Tuval çalıştırıcısı açık değil.");
+    this.running++;
+    try {
+      await this.open();
+      const window = this.window;
+      if (!window || window.isDestroyed()) throw new Error("Tuval çalıştırıcısı açık değil.");
+      return await this.dispatch(window, job, ctx);
+    } finally {
+      this.running--;
+      this.scheduleIdle();
+    }
+  }
+
+  private dispatch(
+    window: BrowserWindow,
+    job: Job,
+    ctx: CanvasJobContext,
+  ): Promise<Record<string, unknown>> {
     const id = ++this.seq;
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       const timer = setTimeout(
         () => {
           if (!this.pending.has(id)) return;
           this.pending.delete(id);
+          // This call alone stops: the page and the other designs in it stay.
           if (!window.isDestroyed()) window.webContents.send(CANVAS_RUNNER_IPC.cancel, id);
-          this.close();
           reject(new Error("Tuval işi zamanında bitmedi."));
+          this.checkHealth(window);
         },
         this.o.jobTimeoutMs ?? 5 * 60_000,
       );
@@ -217,11 +302,13 @@ export class CanvasRunnerWindow implements CanvasJobRunner {
     for (const off of this.off.splice(0)) off();
     this.abortReady?.("Uygulama kapanıyor.");
     this.fail(new Error("Uygulama kapanıyor."));
+    for (const answer of [...this.pings.values()]) answer({ id: -1, sessions: 0 });
     const window = this.window;
     this.window = null;
     this.ready = null;
     this.markReady = null;
     this.abortReady = null;
+    this.drop = null;
     if (window && !window.isDestroyed()) window.destroy();
   }
 }

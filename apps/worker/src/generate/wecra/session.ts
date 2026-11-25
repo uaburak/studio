@@ -38,6 +38,8 @@ export interface OpenSessionInput {
   height: number;
   platforms: readonly Platform[];
   generateJobId: string;
+  /** How long the runner keeps it between two calls (the loop's own budget). */
+  idleMs?: number;
 }
 
 type Action = Exclude<CanvasSessionPayloadInput, { action: "open" }>;
@@ -81,6 +83,7 @@ export class CanvasSession {
       height: input.height,
       platforms: [...input.platforms],
       generateJobId: input.generateJobId,
+      ...(input.idleMs ? { idleMs: input.idleMs } : {}),
     };
     const job = await runJob(o, "canvas.session", content, payload as Record<string, unknown>);
     const out = CanvasSessionOpenOutput.parse(job.output ?? {});
