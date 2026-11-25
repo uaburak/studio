@@ -229,7 +229,12 @@ async function openLog(
   await mkdir(runnerOptions.logDir, { recursive: true });
   const stamp = now().toISOString().replace(/[:.]/g, "-");
   const safe = label.replace(/[^a-zA-Z0-9_.-]+/g, "_").slice(0, 80);
-  return createWriteStream(path.join(runnerOptions.logDir, `${stamp}-${safe}.stream.jsonl`));
+  const stream = createWriteStream(
+    path.join(runnerOptions.logDir, `${stamp}-${safe}.stream.jsonl`),
+  );
+  // A debug log must never crash the worker (disk full, folder removed, a late write).
+  stream.on("error", () => undefined);
+  return stream;
 }
 
 interface ExecuteInput {
@@ -325,7 +330,8 @@ function execute(input: ExecuteInput): Promise<ClaudeCallResult> {
     };
 
     const handleLine = (line: string) => {
-      log?.write(`${line}\n`);
+      // A stopped child can still print after the call ended and its log was closed.
+      if (log && !log.writableEnded && !log.destroyed) log.write(`${line}\n`);
       let event: Record<string, unknown>;
       try {
         event = JSON.parse(line) as Record<string, unknown>;
