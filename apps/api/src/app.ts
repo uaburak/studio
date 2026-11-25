@@ -32,6 +32,7 @@ import { agentRunRoutes, planRoutes } from "./routes/plans.ts";
 import { publishDetailRoutes } from "./routes/publish-details.ts";
 import { publishingRoutes } from "./routes/publishing.ts";
 import { scheduleRoutes } from "./routes/schedules.ts";
+import { seriesProfileRoutes } from "./routes/series-profile.ts";
 import { socialAccountRoutes } from "./routes/social-accounts.ts";
 import { templateRoutes } from "./routes/templates.ts";
 import { toolRoutes } from "./routes/tools.ts";
@@ -131,6 +132,7 @@ app.route("/", conversationRoutes);
 app.route("/", agentRunRoutes);
 app.route("/", planRoutes);
 app.route("/", planningRoutes); // /api/special-days*, /api/brands/{id}/planning-* (N5, N6)
+app.route("/", seriesProfileRoutes); // /api/brands/{id}/series-* (Faz S)
 app.route("/", workerRunRoutes); // /api/worker/* (worker token)
 app.route("/", workerScheduleRoutes); // /api/worker/schedules/* (worker token)
 app.route("/", workerEngagementRoutes); // /api/worker/engagement/*, /api/worker/comments/* (N15, N16)

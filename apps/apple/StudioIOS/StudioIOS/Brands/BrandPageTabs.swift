@@ -57,6 +57,12 @@ extension BrandProfileViewController {
             BrandRowView(
                 title: "Seri tutarlılığı", detail: "Sıkı: yeni postlar onaylı, planlı ve yayımlanmış postların ızgarasını, yazı ölçeğini, logo yerini ve renk kullanımını korur. Esnek: renk ve yazı tipleri korunur, düzen serbest.",
                 value: brand.effectiveSeriesConsistency.label, menu: seriesMenu(brand)),
+            BrandRowView(
+                title: "Seri", detail: "Önceki postlardan öğrenilen tarz aileleri, zemin ritmi ve sıradaki postun yeri. Düzenlemesi Mac'te.",
+                value: Self.seriesValue(model.series)) { [weak self] in
+                    guard let self else { return }
+                    self.navigationController?.pushViewController(BrandSeriesViewController(model: self.model), animated: true)
+                },
             BrandRowView(title: "Seçili marka", detail: "Sohbet, Profil ve Takvim seçili markayla çalışır.", value: model.isCurrent ? "Bu marka" : "Başka marka", chevron: !model.isCurrent,
                          onTap: model.isCurrent || model.isArchived ? nil : { [weak self] in self?.selectBrand() }),
         ])
@@ -120,6 +126,12 @@ extension BrandProfileViewController {
             }
         }
         return UIMenu(title: "Seri tutarlılığı", children: actions)
+    }
+
+    /// "Seri": the families' count, or that it is not computed yet.
+    static func seriesValue(_ series: BrandSeriesProfile?) -> String {
+        guard let families = series?.profile?.families else { return "Hesaplanmadı" }
+        return families.isEmpty ? "Aile yok" : "\(families.count) aile"
     }
 
     static func styleValue(_ preset: String?) -> String {

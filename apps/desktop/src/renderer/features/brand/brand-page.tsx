@@ -71,6 +71,7 @@ import {
 import { BrandMark, EngineSelect, LanguageSelect } from "./brand-views.tsx";
 import { AddSystemFontButton, KitFontList } from "./kit-fonts.tsx";
 import { ProductsTab } from "./products-tab.tsx";
+import { SeriesTab } from "./series-tab.tsx";
 import { SkillsSection } from "./skills-section.tsx";
 import { SpecialDaysSection } from "./special-days-section.tsx";
 import { TemplatesTab } from "./templates-tab.tsx";
@@ -79,6 +80,7 @@ export const BRAND_TAB_OPTIONS: { value: BrandTab; label: string }[] = [
   { value: "general", label: "Genel" },
   { value: "kit", label: "Marka Kiti" },
   { value: "profile", label: "Profil" },
+  { value: "series", label: "Seri" },
   { value: "accounts", label: "Hesaplar" },
   { value: "products", label: "Ürünler" },
   { value: "templates", label: "Şablonlar" },
@@ -165,6 +167,7 @@ function BrandPageBody({ brand, tab }: { brand: Brand; tab: BrandTab }) {
           {tab === "general" && <GeneralTab brand={brand} />}
           {tab === "kit" && <KitTab brand={brand} />}
           {tab === "profile" && <ProfileTab brand={brand} profiles={profiles.data ?? []} />}
+          {tab === "series" && <SeriesTab brand={brand} />}
           {tab === "accounts" && <AccountsTab lines={card.platforms} />}
           {tab === "products" && <ProductsTab brand={brand} />}
           {tab === "templates" && <TemplatesTab brand={brand} />}

@@ -28,6 +28,8 @@ final class BrandPageModel {
     private(set) var templatesError: String?
     private(set) var checks: BrandCheckSettings?
     private(set) var planning: BrandPlanningSettings?
+    /// The series profile (Faz S; read-only on the iPhone, edited on the Mac).
+    private(set) var series: BrandSeriesProfile?
     /// The brand's font files, for their names.
     private(set) var fontAssets: [EntityID: Asset] = [:]
     let products: IOSProductsModel
@@ -94,6 +96,7 @@ final class BrandPageModel {
         async let checksResult = Self.result { try await service.checkSettings(brandId: id) }
         async let planningResult = Self.result { try await service.planningSettings(brandId: id) }
         async let fontsResult = Self.result { try await service.assets(brandId: id, kind: .font) }
+        async let seriesResult = Self.result { try await service.seriesProfile(brandId: id) }
         switch await kitResult {
         case .success(let loaded):
             // A change waiting to be saved stays on screen.
@@ -119,6 +122,7 @@ final class BrandPageModel {
         }
         if case .success(let loaded) = await checksResult, checksTask == nil { checks = loaded }
         if case .success(let loaded) = await planningResult, planningTask == nil { planning = loaded }
+        if case .success(let loaded) = await seriesResult { series = loaded }
         if case .success(let loaded) = await fontsResult { fontAssets = Dictionary(loaded.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
         await products.load()
         loadFontFaces()
@@ -135,16 +139,22 @@ final class BrandPageModel {
 
     /// Reloads what a finished analysis or skill draft wrote.
     func jobsChanged(_ jobs: [Job]) {
-        let mine = jobs.filter { $0.brandId == brandId && ($0.type == .brandAnalyze || $0.type == .brandSkillDraft) }
+        let mine = jobs.filter { $0.brandId == brandId && ($0.type == .brandAnalyze || $0.type == .brandSkillDraft || $0.type == .brandSeriesProfile) }
         let running = Dictionary(mine.filter { !$0.status.isTerminal }.map { ($0.id, $0.type) }, uniquingKeysWith: { a, _ in a })
         let ended = runningJobs.filter { running[$0.key] == nil }
         runningJobs = running
         guard !ended.isEmpty else { return }
-        Task { await self.reload(profiles: ended.values.contains(.brandAnalyze), skills: ended.values.contains(.brandSkillDraft)) }
+        Task {
+            await self.reload(
+                profiles: ended.values.contains(.brandAnalyze),
+                skills: ended.values.contains(.brandSkillDraft),
+                series: ended.values.contains(.brandSeriesProfile))
+        }
     }
 
-    private func reload(profiles reloadProfiles: Bool, skills reloadSkills: Bool) async {
+    private func reload(profiles reloadProfiles: Bool, skills reloadSkills: Bool, series reloadSeries: Bool = false) async {
         guard let service else { return }
+        if reloadSeries, let loaded = try? await service.seriesProfile(brandId: brandId) { series = loaded }
         if reloadProfiles, let loaded = try? await service.brandProfiles(brandId: brandId) {
             profiles = loaded.sorted { $0.version > $1.version }
             if pendingKit == nil, let loadedKit = try? await service.brandKit(brandId: brandId) { kit = loadedKit }

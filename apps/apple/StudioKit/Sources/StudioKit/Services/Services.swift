@@ -207,6 +207,8 @@ public protocol StudioDataService: Sendable {
     func saveCheckSettings(brandId: EntityID, _ input: BrandCheckSettingsPut) async throws -> BrandCheckSettings
     func planningSettings(brandId: EntityID) async throws -> BrandPlanningSettings
     func savePlanningSettings(brandId: EntityID, _ input: BrandPlanningSettingsPut) async throws -> BrandPlanningSettings
+    /// The brand's series profile (Faz S; read-only here). Default in SeriesServices.swift: nil.
+    func seriesProfile(brandId: EntityID) async throws -> BrandSeriesProfile?
     /// Special days between two `YYYY-MM-DD` dates (no brand filter).
     func specialDays(from: String, to: String) async throws -> [SpecialDay]
     func specialDayOverrides() async throws -> SpecialDayOverrides

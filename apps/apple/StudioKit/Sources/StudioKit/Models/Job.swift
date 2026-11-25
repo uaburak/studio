@@ -40,6 +40,8 @@ public struct JobType: RawRepresentable, Codable, Hashable, Sendable, Expressibl
     /// Ayarlar → Araçlar: install / remove a program Studio uses on the Mac.
     public static let toolInstall: JobType = "tool.install"
     public static let toolUninstall: JobType = "tool.uninstall"
+    /// Faz S: the brand's series profile is recomputed after approvals, schedules and imports.
+    public static let brandSeriesProfile: JobType = "brand.series_profile"
 
     /// Short Turkish label for job lists.
     public var label: String {
@@ -62,6 +64,7 @@ public struct JobType: RawRepresentable, Codable, Hashable, Sendable, Expressibl
         case .commentsSuggest: "Yorum yanıtı önerisi"
         case .toolInstall: "Araç kurulumu"
         case .toolUninstall: "Araç kaldırma"
+        case .brandSeriesProfile: "Seri profili"
         case .demoEcho: "Deneme işi"
         default: rawValue
         }

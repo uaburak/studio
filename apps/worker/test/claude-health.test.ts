@@ -171,6 +171,7 @@ describe("AgentRuntime announcements", () => {
       "media.analyze",
       "insights.sync",
       "comments.sync",
+      "brand.series_profile",
     ]);
     expect(r.versionSuffix()).toBe("+claude.unauthenticated");
 
@@ -184,6 +185,7 @@ describe("AgentRuntime announcements", () => {
       "media.analyze",
       "insights.sync",
       "comments.sync",
+      "brand.series_profile",
       "chat.turn",
       "content.generate",
       "brand.analyze",
@@ -206,6 +208,7 @@ describe("AgentRuntime announcements", () => {
       "media.analyze",
       "insights.sync",
       "comments.sync",
+      "brand.series_profile",
       "chat.turn",
       "content.generate",
       "brand.analyze",
@@ -225,6 +228,7 @@ describe("AgentRuntime announcements", () => {
       "media.analyze",
       "insights.sync",
       "comments.sync",
+      "brand.series_profile",
     ]);
     await r.stop();
   });
@@ -273,6 +277,7 @@ describe("worker with an agent runtime", () => {
         "media.analyze",
         "insights.sync",
         "comments.sync",
+        "brand.series_profile",
         "chat.turn",
         "content.generate",
         "brand.analyze",
@@ -311,6 +316,7 @@ describe("worker with an agent runtime", () => {
         "media.analyze",
         "insights.sync",
         "comments.sync",
+        "brand.series_profile",
       ],
       workerVersion: "0.1.0+claude.unauthenticated",
     });

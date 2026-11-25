@@ -27,6 +27,7 @@ import {
   type EditorDocument,
   EntityId,
   isCodeSlideHtml,
+  isFeedType,
   isManualContentTransition,
   SLIDE_LIMITS,
   type SlideLayout,
@@ -63,6 +64,7 @@ import { toPage } from "../lib/pagination.ts";
 import { requestSyncStatement } from "../lib/publishing.ts";
 import { purgeContent } from "../lib/purge.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
+import { queueSeriesProfile } from "../lib/series-profile.ts";
 import { requireBrand } from "./brands.ts";
 import { createJob } from "./jobs.ts";
 
@@ -635,6 +637,8 @@ export const contentRoutes = createRouter()
         )
         .returning({ id: contents.id });
       if (updated.length === 0) throw conflict("content changed while approving; reload and retry");
+      // An approved post is part of the series: recompute the brand's profile (Faz S).
+      if (isFeedType(row.type)) await queueSeriesProfile(c.env, row.brandId, "approval");
       return c.json(await respondContent(db, id), 200);
     },
   )

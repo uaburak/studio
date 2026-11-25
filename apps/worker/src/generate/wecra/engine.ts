@@ -501,6 +501,7 @@ async function prepareWecraCraft(
       variants: payload.variants,
       variantIndex: payload.variantIndex,
       variantGroup: ctx.job.payload.variantGroup,
+      planId: payload.planItem?.planId ?? null,
       onFallback: (note) => ctx.progress(0.12, note),
       signal: ctx.signal,
     });

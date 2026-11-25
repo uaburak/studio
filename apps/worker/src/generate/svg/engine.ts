@@ -437,6 +437,7 @@ async function designSvg(
         "svg",
       ],
       renderer: deps.renderer,
+      planId: payload.planItem?.planId ?? null,
       signal,
       log: (line) => logger.info(`[job ${ctx.jobId}] ${line}`),
     });
