@@ -266,6 +266,7 @@ export async function planningHistory(
         .select({
           contentId: schedules.contentId,
           scheduledAt: schedules.scheduledAt,
+          publishedAt: schedules.publishedAt,
           status: schedules.status,
         })
         .from(schedules)
@@ -282,12 +283,14 @@ export async function planningHistory(
         .from(planItems)
         .where(inArray(planItems.contentId, part)),
     ]);
-    // The published (or else the latest) schedule decides the day.
+    // The published (or else the latest) schedule decides the day; a published one by when it
+    // went out (publish now, or late after the Mac slept), not by the time it was planned for.
     for (const s of scheduleRows.sort(
       (a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime(),
     )) {
       if (scheduleDay.has(s.contentId) && s.status !== "published") continue;
-      scheduleDay.set(s.contentId, dayOf(s.scheduledAt));
+      const at = s.status === "published" ? (s.publishedAt ?? s.scheduledAt) : s.scheduledAt;
+      scheduleDay.set(s.contentId, dayOf(at));
     }
     for (const i of itemRows) {
       if (i.contentId) itemOf.set(i.contentId, i);

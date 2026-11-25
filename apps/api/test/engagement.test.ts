@@ -13,6 +13,7 @@ import {
   CommentThread,
   Content,
   ContentPerformance,
+  istanbulToday,
   Job,
   KnownLocationList,
   PerformanceSummary,
@@ -25,7 +26,7 @@ import {
   WorkerInsightsAck,
 } from "@studio/contract";
 import { and, eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDb } from "../src/db/client.ts";
 import { commentActions, jobs, postInsights, schedules } from "../src/db/schema.ts";
 import { dueEngagementJobs } from "../src/lib/insights.ts";
@@ -297,128 +298,178 @@ describe("published outcome (N13, N15)", () => {
   });
 });
 
+/** Y-06: late evening in Istanbul (an hour ahead is already tomorrow there) and the daytime. */
+const CLOCKS = [
+  ["23:40 TRT", "2026-11-25T20:40:00.000Z"],
+  ["12:00 TRT", "2026-11-25T09:00:00.000Z"],
+] as const;
+
+/** Moves `Date` (only) to `clock`; it keeps ticking. Undone after each test. */
+function atClock(clock: string): void {
+  vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+  vi.setSystemTime(new Date(clock));
+}
+
 describe("statistics (N15)", () => {
-  it("worker targets, reports, history, performance page, best times and planning", async () => {
-    const brand = await createBrand();
-    const account = await connectedAccount(brand.id);
-    const a = await published(brand.id, account.id, { publishedAgoMs: 2 * H });
-    const b = await published(brand.id, account.id, { publishedAgoMs: 30 * H });
-
-    const targets = WorkerEngagementTargets.parse(
-      (await worker("GET", `/api/worker/engagement/targets?kind=insights&brandId=${brand.id}`))
-        .body,
-    );
-    expect(targets.posts.map((p) => p.scheduleId).sort()).toEqual(
-      [a.schedule.id, b.schedule.id].sort(),
-    );
-    const acc = targets.accounts.find((x) => x.socialAccountId === account.id);
-    expect(acc?.accessToken).toMatch(/^EAAtoken/);
-    expect(acc?.followersDue).toBe(true);
-
-    const ack = WorkerInsightsAck.parse(
-      (
-        await worker("POST", "/api/worker/engagement/insights", {
-          posts: [
-            {
-              scheduleId: a.schedule.id,
-              status: "ok",
-              metrics: {
-                reach: 1000,
-                likes: 50,
-                comments: 5,
-                saves: 10,
-                shares: 5,
-                interactions: 70,
-                bogus: 3,
-              },
-            },
-            {
-              scheduleId: b.schedule.id,
-              status: "partial",
-              metrics: { likes: 4, comments: 1 },
-              note: "Yalnızca beğeni ve yorum sayıları okundu.",
-            },
-          ],
-          accounts: [
-            {
-              socialAccountId: account.id,
-              status: "ok",
-              followers: 1234,
-              pageLocation: { id: "998877", name: "MTM Agro Merkez" },
-            },
-          ],
-        })
-      ).body,
-    );
-    expect(ack).toEqual({ posts: 2, snapshots: 2 });
-
-    // Not due again until the next checkpoint; the account's followers are read for today.
-    const again = WorkerEngagementTargets.parse(
-      (await worker("GET", `/api/worker/engagement/targets?kind=insights&brandId=${brand.id}`))
-        .body,
-    );
-    expect(again.posts).toEqual([]);
-    expect(again.accounts).toEqual([]);
-
-    const perf = ContentPerformance.parse(
-      (await api("GET", `/api/contents/${a.content.id}/performance`)).body,
-    );
-    expect(perf.posts).toHaveLength(1);
-    expect(perf.posts[0]?.metrics).toEqual({
-      reach: 1000,
-      likes: 50,
-      comments: 5,
-      saves: 10,
-      shares: 5,
-      interactions: 70,
-    });
-    expect(perf.posts[0]?.engagementRate).toBe(0.07);
-    expect(perf.posts[0]?.snapshots).toHaveLength(1);
-    expect(perf.posts[0]?.snapshots[0]?.hoursAfterPublish).toBeCloseTo(2, 0);
-    expect(perf.posts[0]?.accountHandle).toBe("@mtmagro");
-    // Next read at the 24 h checkpoint.
-    const next = Date.parse(perf.posts[0]?.nextSyncAt as string);
-    const pub = Date.parse(perf.posts[0]?.publishedAt as string);
-    expect(next - pub).toBe(24 * H);
-
-    const page = BrandPerformance.parse(
-      (await api("GET", `/api/brands/${brand.id}/performance?days=30`)).body,
-    );
-    expect(page.posts).toBe(2);
-    expect(page.topPosts[0]?.contentId).toBe(a.content.id);
-    expect(page.byFormat.map((g) => g.key)).toEqual(["post"]);
-    expect(page.followers[0]?.points.at(-1)?.followers).toBe(1234);
-    expect(page.bestTimes.basis).toBe("general");
-    expect(page.accounts[0]?.needsReconnect).toBe(false);
-
-    const best = BestTimes.parse((await api("GET", `/api/brands/${brand.id}/best-times`)).body);
-    expect(best.sampleSize).toBe(2);
-    expect(best.suggestions.length).toBeGreaterThan(0);
-
-    const summary = PerformanceSummary.parse(
-      (await api("GET", `/api/brands/${brand.id}/performance-summary`)).body,
-    );
-    expect(summary.posts).toBe(2);
-    expect(summary.top[0]?.title).toBe("Hasat duyurusu");
-
-    const locations = KnownLocationList.parse(
-      (await api("GET", `/api/brands/${brand.id}/publish-locations`)).body,
-    );
-    expect(locations.items[0]).toMatchObject({ id: "998877", source: "page" });
-
-    const today = new Date(Date.now() + 3 * H).toISOString().slice(0, 10);
-    const ctx = PlanningContext.parse(
-      (
-        await api(
-          "GET",
-          `/api/brands/${brand.id}/planning-context?periodStart=${today}&periodEnd=${today}`,
-        )
-      ).body,
-    );
-    expect(ctx.performance?.posts).toBe(2);
-    const entry = ctx.history.entries.find((e) => e.contentId === a.content.id);
-    expect(entry?.performance?.index).toBeGreaterThan(0);
+  afterEach(() => {
+    vi.useRealTimers();
   });
+
+  it.each(CLOCKS)(
+    "worker targets, reports, history, performance page, best times and planning (%s)",
+    async (_label, clock) => {
+      atClock(clock);
+      const brand = await createBrand();
+      const account = await connectedAccount(brand.id);
+      const a = await published(brand.id, account.id, { publishedAgoMs: 2 * H });
+      const b = await published(brand.id, account.id, { publishedAgoMs: 30 * H });
+
+      const targets = WorkerEngagementTargets.parse(
+        (await worker("GET", `/api/worker/engagement/targets?kind=insights&brandId=${brand.id}`))
+          .body,
+      );
+      expect(targets.posts.map((p) => p.scheduleId).sort()).toEqual(
+        [a.schedule.id, b.schedule.id].sort(),
+      );
+      const acc = targets.accounts.find((x) => x.socialAccountId === account.id);
+      expect(acc?.accessToken).toMatch(/^EAAtoken/);
+      expect(acc?.followersDue).toBe(true);
+
+      const ack = WorkerInsightsAck.parse(
+        (
+          await worker("POST", "/api/worker/engagement/insights", {
+            posts: [
+              {
+                scheduleId: a.schedule.id,
+                status: "ok",
+                metrics: {
+                  reach: 1000,
+                  likes: 50,
+                  comments: 5,
+                  saves: 10,
+                  shares: 5,
+                  interactions: 70,
+                  bogus: 3,
+                },
+              },
+              {
+                scheduleId: b.schedule.id,
+                status: "partial",
+                metrics: { likes: 4, comments: 1 },
+                note: "Yalnızca beğeni ve yorum sayıları okundu.",
+              },
+            ],
+            accounts: [
+              {
+                socialAccountId: account.id,
+                status: "ok",
+                followers: 1234,
+                pageLocation: { id: "998877", name: "MTM Agro Merkez" },
+              },
+            ],
+          })
+        ).body,
+      );
+      expect(ack).toEqual({ posts: 2, snapshots: 2 });
+
+      // Not due again until the next checkpoint; the account's followers are read for today.
+      const again = WorkerEngagementTargets.parse(
+        (await worker("GET", `/api/worker/engagement/targets?kind=insights&brandId=${brand.id}`))
+          .body,
+      );
+      expect(again.posts).toEqual([]);
+      expect(again.accounts).toEqual([]);
+
+      const perf = ContentPerformance.parse(
+        (await api("GET", `/api/contents/${a.content.id}/performance`)).body,
+      );
+      expect(perf.posts).toHaveLength(1);
+      expect(perf.posts[0]?.metrics).toEqual({
+        reach: 1000,
+        likes: 50,
+        comments: 5,
+        saves: 10,
+        shares: 5,
+        interactions: 70,
+      });
+      expect(perf.posts[0]?.engagementRate).toBe(0.07);
+      expect(perf.posts[0]?.snapshots).toHaveLength(1);
+      expect(perf.posts[0]?.snapshots[0]?.hoursAfterPublish).toBeCloseTo(2, 0);
+      expect(perf.posts[0]?.accountHandle).toBe("@mtmagro");
+      // Next read at the 24 h checkpoint.
+      const next = Date.parse(perf.posts[0]?.nextSyncAt as string);
+      const pub = Date.parse(perf.posts[0]?.publishedAt as string);
+      expect(next - pub).toBe(24 * H);
+
+      const page = BrandPerformance.parse(
+        (await api("GET", `/api/brands/${brand.id}/performance?days=30`)).body,
+      );
+      expect(page.posts).toBe(2);
+      expect(page.topPosts[0]?.contentId).toBe(a.content.id);
+      expect(page.byFormat.map((g) => g.key)).toEqual(["post"]);
+      expect(page.followers[0]?.points.at(-1)?.followers).toBe(1234);
+      expect(page.bestTimes.basis).toBe("general");
+      expect(page.accounts[0]?.needsReconnect).toBe(false);
+
+      const best = BestTimes.parse((await api("GET", `/api/brands/${brand.id}/best-times`)).body);
+      expect(best.sampleSize).toBe(2);
+      expect(best.suggestions.length).toBeGreaterThan(0);
+
+      const summary = PerformanceSummary.parse(
+        (await api("GET", `/api/brands/${brand.id}/performance-summary`)).body,
+      );
+      expect(summary.posts).toBe(2);
+      expect(summary.top[0]?.title).toBe("Hasat duyurusu");
+
+      const locations = KnownLocationList.parse(
+        (await api("GET", `/api/brands/${brand.id}/publish-locations`)).body,
+      );
+      expect(locations.items[0]).toMatchObject({ id: "998877", source: "page" });
+
+      // Any hour (Y-06): `a` was scheduled an hour ahead (tomorrow after 23:00 TRT) but went out
+      // two hours ago, and a published post's day is when it went out.
+      const today = istanbulToday(new Date());
+      const ctx = PlanningContext.parse(
+        (
+          await api(
+            "GET",
+            `/api/brands/${brand.id}/planning-context?periodStart=${today}&periodEnd=${today}`,
+          )
+        ).body,
+      );
+      expect(ctx.performance?.posts).toBe(2);
+      const entry = ctx.history.entries.find((e) => e.contentId === a.content.id);
+      expect(entry?.performance?.index).toBeGreaterThan(0);
+    },
+  );
+
+  it.each(CLOCKS)(
+    "planning history dates a published post by when it went out, not its planned time (Y-06, %s)",
+    async (_label, clock) => {
+      atClock(clock);
+      const brand = await createBrand();
+      const account = await connectedAccount(brand.id);
+      // Planned three days ahead but published 26 hours ago (late, or "publish now"): the planned
+      // day is outside a window that ends today, at any hour of the day.
+      const p = await published(brand.id, account.id, { publishedAgoMs: 26 * H });
+      const db = createDb(env.DB);
+      await db
+        .update(schedules)
+        .set({ scheduledAt: new Date(Date.now() + 72 * H) })
+        .where(eq(schedules.id, p.schedule.id));
+      const today = istanbulToday(new Date());
+      const ctx = PlanningContext.parse(
+        (
+          await api(
+            "GET",
+            `/api/brands/${brand.id}/planning-context?periodStart=${today}&periodEnd=${today}`,
+          )
+        ).body,
+      );
+      const entry = ctx.history.entries.find((e) => e.contentId === p.content.id);
+      expect(entry?.date).toBe(istanbulToday(new Date(Date.now() - 26 * H)));
+    },
+  );
 
   it("a post missing twice is deleted; errors retry later; rate limits pause the account", async () => {
     const brand = await createBrand();
