@@ -18,6 +18,7 @@ import {
   parseContentGenerateJob,
   resolveAliasMentions,
   type TemplateFill,
+  type VersionDesign,
 } from "@studio/contract";
 import type { AgentDeps } from "../agent.ts";
 import { isBudgetExceeded } from "../ai/policy.ts";
@@ -118,8 +119,57 @@ const MAX_MEDIA = 3;
 export function createContentGenerateHandler(deps: ContentGenerateDeps) {
   return defineHandler({
     payload: ContentGeneratePayload,
-    run: (_payload, ctx) => runContentGenerate(ctx, deps),
+    run: async (_payload, ctx) => {
+      const out = await runContentGenerate(ctx, deps);
+      await recordVersionDesign(deps, ctx, out);
+      return out;
+    },
   });
+}
+
+/**
+ * Stores the design direction a generated version was built from on that version (and on the
+ * automatic fix's newer one) — every engine's result says it the same way (`design.direction`,
+ * the craft trace). Later designs of the brand read it to rotate within the series. A failure
+ * only costs the rotation hint: it is logged, never fails the job.
+ */
+export async function recordVersionDesign(
+  deps: Pick<ContentGenerateDeps, "api" | "logger">,
+  ctx: Pick<JobContext, "jobId" | "signal">,
+  out: Record<string, unknown>,
+): Promise<void> {
+  const trace = out.design as { direction?: Record<string, unknown> } | undefined;
+  const d = trace?.direction;
+  const contentId = typeof out.contentId === "string" ? out.contentId : null;
+  if (!d || !contentId || out.reused) return;
+  const name = typeof d.name === "string" ? d.name.slice(0, 120) : null;
+  const archetype = typeof d.archetype === "string" ? d.archetype.slice(0, 40) : null;
+  if (!name && !archetype) return;
+  const design: VersionDesign = {
+    direction: name,
+    archetype,
+    keyMove: typeof d.keyMove === "string" ? d.keyMove.slice(0, 600) : null,
+  };
+  const versions = new Set(
+    [out.generatedVersion, out.version].filter(
+      (v): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1,
+    ),
+  );
+  for (const v of versions) {
+    try {
+      await deps.api.client.contents.versions.update(
+        contentId,
+        v,
+        { design },
+        { signal: ctx.signal },
+      );
+    } catch (error) {
+      ctx.signal.throwIfAborted();
+      deps.logger.warn(
+        `[job ${ctx.jobId}] could not store the design direction on v${v}: ${(error as Error).message}`,
+      );
+    }
+  }
 }
 
 /**

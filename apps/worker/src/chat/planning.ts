@@ -131,6 +131,7 @@ function postLine(e: PlanningHistoryEntry): string {
     e.pillar ?? "-",
     clip(e.title, 90),
     e.hook ? `kanca: "${clip(e.hook, 110)}"` : "",
+    e.archetype ? `düzen: ${clip(e.archetype, 40)}` : "",
     e.performance ? `etkileşim ${idx(e.performance.index)}` : "",
   ]
     .filter(Boolean)
@@ -206,7 +207,9 @@ export function historyBlock(ctx: PlanningContext): string {
     }).${posts.length ? ` Sütunlar: ${countBy(posts, (p) => p.pillar ?? "belirsiz")}. Türler: ${countBy(posts, (p) => p.contentType)}.` : ""}`,
   ];
   if (posts.length) {
-    lines.push("Postlar (tarih | durum | tür | sütun | konu | kanca | yayınlandıysa etkileşim):");
+    lines.push(
+      "Postlar (tarih | durum | tür | sütun | konu | kanca | düzen kalıbı, biliniyorsa | yayınlandıysa etkileşim). Düzen kalıbı tasarımın arketipidir: art arda gelen postlar aynı seride kalır ama aynı kalıbı tekrarlamaz.",
+    );
     lines.push(...posts.slice(0, MAX_HISTORY_LINES).map((p) => `- ${asData(postLine(p))}`));
     if (posts.length > MAX_HISTORY_LINES) {
       lines.push(`- … ve ${posts.length - MAX_HISTORY_LINES} eski post daha`);
