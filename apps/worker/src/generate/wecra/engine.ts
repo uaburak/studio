@@ -81,6 +81,7 @@ import {
   type CanvasRunnerOptions,
   canvasApply,
   canvasCreate,
+  isCanvasTimeout,
   requireCanvasRunner,
 } from "./runner.ts";
 import { CanvasSession, isCanvasBusy, isCanvasSessionLost } from "./session.ts";
@@ -988,6 +989,15 @@ function describeWecraError(error: unknown, ctx: JobContext, deps: ContentGenera
   if (isCanvasBusy(error))
     return new RetryableError(
       `${(error as Error).message.slice(0, 600)} Üretim yeniden denenecek.`,
+    );
+  // The canvas job did not end in time (the Mac's canvas was busy with a long job, or asleep): no
+  // design was lost, a later attempt sets it up again.
+  if (error instanceof CanvasRunnerJobError && isCanvasTimeout(error))
+    return new RetryableError(
+      `Wecra tuvali zamanında kurulamadı (${error.message}); üretim yeniden denenecek.`.slice(
+        0,
+        1_000,
+      ),
     );
   if (error instanceof CanvasRunnerJobError)
     return new Error(`Wecra tuvali kurulamadı: ${error.message}`.slice(0, 1_000));

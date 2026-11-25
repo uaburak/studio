@@ -18,6 +18,12 @@ export const RUNNER_MISSING =
   "Mac'teki Studio uygulaması açık değil (tuval çalıştırıcısı bağlı değil); Wecra motoru tasarlayamadı. Studio'yu Mac'te açıp yeniden deneyin.";
 
 /** A canvas job that ended without a result (the runner's own Turkish reason). */
+/** A canvas job that did not end in time: the worker's wait or the Mac's own limit ran out. */
+export function isCanvasTimeout(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /Tuval işi( \([^)]*\))? zamanında bitmedi/.test(message);
+}
+
 export class CanvasRunnerJobError extends Error {
   override name = "CanvasRunnerJobError";
   constructor(
