@@ -11,6 +11,7 @@ import {
   type HostDeps,
   LocalHost,
   type MacRoutesInput,
+  parseHealth,
 } from "../../src/main/host/local-host.ts";
 import { HostLock, type LockDeps } from "../../src/main/host/lock.ts";
 import type { ProcessLauncher, ProcessSpec, RunningProcess } from "../../src/main/host/process.ts";
@@ -521,6 +522,111 @@ describe("LocalHost start", () => {
   });
 });
 
+describe("LocalHost health watchdog (C-12)", () => {
+  /** A host whose clock and `/api/health` answers the test sets; the timer never fires. */
+  function watched() {
+    const clock = { t: 5_000_000 };
+    let answer: { instance?: string; worker?: "ok" | "warn" | "fail" } | null = {
+      instance: "inst-1",
+      worker: "ok",
+    };
+    const ctx = setup({
+      now: () => clock.t,
+      probeHealth: vi.fn(async () => answer),
+      watchdog: { pollMs: 60_000_000 },
+    });
+    hosts.push(ctx.host);
+    const checks = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        clock.t += 30_000;
+        await ctx.host.watchdog.check();
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    };
+    const count = (name: string) => ctx.launcher.names().filter((n) => n === name).length;
+    return { ctx, clock, checks, count, set: (a: typeof answer) => (answer = a) };
+  }
+
+  it("restarts an API that runs but stops answering, and notes it in api.log", async () => {
+    const w = watched();
+    await w.ctx.host.start();
+    expect(w.ctx.host.status).toEqual({ kind: "running" });
+    await w.checks(3);
+    expect(w.count("api")).toBe(1);
+    w.set(null); // frozen: the process lives, /api/health times out
+    await w.checks(4);
+    expect(w.count("api")).toBe(1);
+    await w.checks(1);
+    expect(w.count("api")).toBe(2);
+    expect(w.count("worker")).toBe(1);
+    expect(w.ctx.host.status).toEqual({ kind: "running" });
+    expect(readFileSync(w.ctx.host.logFile("api"), "utf8")).toContain("bekçi: API 120 sn");
+  });
+
+  it("reads the instance and the worker's state from a /api/health body", () => {
+    expect(
+      parseHealth({
+        instance: "inst-1",
+        components: [
+          { id: "db", state: "ok" },
+          { id: "worker", state: "fail" },
+        ],
+      }),
+    ).toEqual({ instance: "inst-1", worker: "fail" });
+    expect(parseHealth({ instance: "inst-1" })).toEqual({ instance: "inst-1" });
+    expect(parseHealth({ components: [{ id: "worker", state: "weird" }] })).toEqual({});
+    expect(parseHealth(null)).toEqual({});
+  });
+
+  it("an API answering with another instance id counts as unanswered", async () => {
+    const w = watched();
+    await w.ctx.host.start();
+    w.set({ instance: "someone-else", worker: "ok" });
+    await w.checks(5);
+    expect(w.count("api")).toBe(2);
+  });
+
+  it("restarts a worker that stays disconnected while the API answers", async () => {
+    const w = watched();
+    await w.ctx.host.start();
+    w.set({ instance: "inst-1", worker: "fail" });
+    await w.checks(6);
+    expect(w.count("worker")).toBe(1);
+    await w.checks(1);
+    expect(w.count("worker")).toBe(2);
+    expect(w.count("api")).toBe(1);
+    expect(readFileSync(w.ctx.host.logFile("worker"), "utf8")).toContain("bekçi: worker");
+  });
+
+  it("stays out of the way during a backup (withStopped)", async () => {
+    const w = watched();
+    await w.ctx.host.start();
+    w.set(null);
+    await w.ctx.host.withStopped("Yedekleniyor", async () => {
+      await w.checks(20);
+    });
+    expect(w.count("api")).toBe(1);
+  });
+
+  it("a service that failed is tried again later and the host runs again", async () => {
+    const w = watched();
+    let wake: (() => void) | undefined;
+    w.ctx.deps.supervisor = {
+      sleep: (ms) => (ms >= 60_000 ? new Promise((r) => (wake = r)) : Promise.resolve()),
+      policy: { maxQuickFailures: 0 },
+    };
+    await w.ctx.host.start();
+    w.ctx.launcher.started.find((p) => p.spec.name === "worker")?.end(1);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.ctx.host.status.kind).toBe("error");
+    expect(w.ctx.host.snapshot().services.worker?.kind).toBe("failed");
+    wake?.();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.count("worker")).toBe(2);
+    expect(w.ctx.host.status).toEqual({ kind: "running" });
+  });
+});
+
 describe("Remote Control tunnel", () => {
   const remote = { remoteControlEnabled: true };
   const withCloudflared = (overrides: Partial<HostDeps> = {}) =>
@@ -547,7 +653,10 @@ describe("Remote Control tunnel", () => {
   it("a failing tunnel leaves the rest of the host running", async () => {
     const ctx = withCloudflared();
     hosts.push(ctx.host);
-    ctx.deps.supervisor = { sleep: async () => undefined, policy: { maxQuickFailures: 0 } };
+    ctx.deps.supervisor = {
+      sleep: async () => undefined,
+      policy: { maxQuickFailures: 0, failedRetryBaseMs: 0 },
+    };
     await ctx.host.start();
     const tunnel = ctx.launcher.started.find((p) => p.spec.name === "tunnel");
     tunnel?.end(1);
@@ -556,6 +665,35 @@ describe("Remote Control tunnel", () => {
     expect(ctx.host.snapshot().services.tunnel?.kind).toBe("failed");
     expect(ctx.host.status).toEqual({ kind: "running" });
     expect(ctx.host.tunnelNote).toContain("tüneli durdu");
+  });
+
+  it("a failed tunnel is tried again after a pause and gets its note back", async () => {
+    const ctx = withCloudflared();
+    hosts.push(ctx.host);
+    const pauses: number[] = [];
+    let wake: (() => void) | undefined;
+    ctx.deps.supervisor = {
+      sleep: (ms) => {
+        pauses.push(ms);
+        // The long pause out of "failed" waits for the test; backoff pauses pass at once.
+        return ms >= 60_000 ? new Promise((r) => (wake = r)) : Promise.resolve();
+      },
+      policy: { maxQuickFailures: 0 },
+    };
+    await ctx.host.start();
+    const activeNote = ctx.host.tunnelNote;
+    const activeUrl = ctx.host.tunnelUrl;
+    ctx.launcher.started.find((p) => p.spec.name === "tunnel")?.end(1);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ctx.host.snapshot().services.tunnel?.kind).toBe("failed");
+    expect(ctx.host.tunnelNote).toContain("kendiliğinden yeniden denenir");
+    expect(pauses).toEqual([120_000]);
+    wake?.();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ctx.launcher.names().filter((n) => n === "tunnel")).toHaveLength(2);
+    expect(ctx.host.snapshot().services.tunnel?.kind).toBe("running");
+    expect(ctx.host.tunnelNote).toBe(activeNote);
+    expect(ctx.host.tunnelUrl).toBe(activeUrl);
   });
 
   it("a new token restarts only the tunnel", async () => {

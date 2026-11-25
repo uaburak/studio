@@ -11,7 +11,7 @@
 //
 // Secrets reach children only through their environment, never their command line; anything
 // shown in the app (status, log tails, notes) goes through the redactor first (G2).
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathWithTools, studioToolsDir } from "@studio/contract";
 import type { HostSnapshot, HostStatus, ServiceName, ServicePhase } from "../../shared/ipc.ts";
@@ -30,6 +30,7 @@ import {
 import { Redactor } from "./redact.ts";
 import * as secrets from "./secrets.ts";
 import { ServiceSupervisor, type SupervisorDeps } from "./supervisor.ts";
+import { HealthWatchdog, type WatchdogPolicy, type WatchedService } from "./watchdog.ts";
 
 export interface HostConfiguration {
   /** Run the children; false: only attach to a host that already runs. */
@@ -44,6 +45,8 @@ export interface HostConfiguration {
 
 export interface HealthInfo {
   instance?: string;
+  /** The worker as the API sees it (the health's `worker` component; only for the owner). */
+  worker?: "ok" | "warn" | "fail";
 }
 
 /** Everything the host touches outside itself (real implementations in `defaultHostDeps`). */
@@ -57,6 +60,11 @@ export interface HostDeps {
   /** This app's owner secret (the API's `local` principal). */
   ownerSecret(): string;
   health(port: number): Promise<HealthInfo | null>;
+  /**
+   * The watchdog's check: like `health`, but as this app's owner so the answer includes the
+   * worker (default: `health`).
+   */
+  probeHealth?(port: number): Promise<HealthInfo | null>;
   /** Whether the API on `port` accepts this app's owner secret (before attaching to it). */
   ownerCheck(port: number): Promise<boolean>;
   isAlive(pid: number): boolean;
@@ -112,6 +120,8 @@ export interface HostDeps {
   networkPollMs?: number;
   /** Interval of the log size check while the children run. */
   logPollMs?: number;
+  /** The health watchdog (watchdog.ts): its thresholds; `pollMs` 0 turns it off. */
+  watchdog?: Partial<WatchdogPolicy>;
 }
 
 export interface MacRoutesInput {
@@ -300,6 +310,13 @@ export class LocalHost {
   private attachAbort: AbortController | undefined;
   private networkTimer: ReturnType<typeof setInterval> | undefined;
   private logTimer: ReturnType<typeof setInterval> | undefined;
+  private watchdogTimer: ReturnType<typeof setInterval> | undefined;
+  /** Restarts a child that runs but no longer answers (only while `running`). */
+  readonly watchdog: HealthWatchdog;
+  /** The service whose "failed" put the host in error (cleared when it runs again). */
+  private failedService: ServiceName | null = null;
+  /** The tunnel's note and address while it worked, restored when a retry brings it back. */
+  private tunnelBeforeFailure: { note: string | null; url: string | null } | null = null;
   private publishedRoutes: string | null = null;
   private advertisedAddresses: string | null = null;
   private tunnelTarget: TunnelTarget | null = null;
@@ -313,7 +330,29 @@ export class LocalHost {
   constructor(
     private readonly deps: HostDeps,
     private readonly configuration: () => HostConfiguration,
-  ) {}
+  ) {
+    this.watchdog = new HealthWatchdog(
+      {
+        active: () => this.statusValue.kind === "running" && this.apiPort !== null,
+        phase: (service) => this.phases[service],
+        probe: async () => {
+          const port = this.apiPort;
+          const info =
+            port === null
+              ? null
+              : await (this.deps.probeHealth ?? this.deps.health)(port).catch(() => null);
+          const apiOk = info !== null && info.instance === this.instance;
+          const worker =
+            info?.worker === undefined ? "unknown" : info.worker === "fail" ? "down" : "ok";
+          return { apiOk, worker };
+        },
+        restart: (service, reason) => this.restartUnresponsive(service, reason),
+        log: (message) => console.warn(`[host] ${message}`),
+      },
+      () => this.deps.now(),
+      deps.watchdog,
+    );
+  }
 
   // --- state ---------------------------------------------------------------------------------
 
@@ -440,6 +479,9 @@ export class LocalHost {
     this.networkTimer = undefined;
     if (this.logTimer) clearInterval(this.logTimer);
     this.logTimer = undefined;
+    this.stopWatchdog();
+    this.failedService = null;
+    this.tunnelBeforeFailure = null;
     this.publishedRoutes = null;
     this.advertisedAddresses = null;
     this.tunnelTarget = null;
@@ -738,6 +780,35 @@ export class LocalHost {
     this.status = { kind: "running" };
     this.startNetworkMonitor();
     this.startLogMonitor();
+    this.startWatchdog();
+  }
+
+  /** The health watchdog's timer (stopped with the host, so backup / restore pause it too). */
+  private startWatchdog(): void {
+    this.stopWatchdog();
+    const pollMs = this.watchdog.policy.pollMs;
+    if (pollMs <= 0) return;
+    this.watchdogTimer = setInterval(() => void this.watchdog.check(), pollMs);
+    this.watchdogTimer.unref?.();
+  }
+
+  private stopWatchdog(): void {
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = undefined;
+    this.watchdog.reset();
+  }
+
+  /** The watchdog's restart: noted in the child's own log, then a fresh process. */
+  private async restartUnresponsive(service: WatchedService, reason: string): Promise<void> {
+    try {
+      appendFileSync(
+        this.logFile(service),
+        `=== ${new Date(this.deps.now()).toISOString()} bekçi: ${reason}; yeniden başlatılıyor\n`,
+      );
+    } catch {
+      // log folder gone: the console line is enough
+    }
+    await this.supervisors[service]?.restart();
   }
 
   /** Long runs: the children's logs are kept under their size limit while they write them. */
@@ -960,13 +1031,34 @@ export class LocalHost {
     this.phases[service] = phase;
     if (phase.kind === "failed" && service === "tunnel") {
       // Remote access is optional: the rest of the host keeps running.
+      this.tunnelBeforeFailure ??= { note: this.tunnelNote, url: this.tunnelUrl };
       this.tunnelUrl = null;
-      this.tunnelNote = `Uzaktan erişim tüneli durdu: ${phase.message} Ayrıntı: tunnel.log. Anahtarı yeniden kaydedince tünel tekrar denenir.`;
+      this.tunnelNote = `Uzaktan erişim tüneli durdu: ${phase.message} Ayrıntı: tunnel.log. Birkaç dakika sonra kendiliğinden yeniden denenir; anahtarı yeniden kaydedince hemen denenir.`;
       this.emit();
       void this.publishRoutes();
       return;
     }
+    if (phase.kind === "running" && service === "tunnel" && this.tunnelBeforeFailure) {
+      // An automatic retry brought it back.
+      this.tunnelNote = this.tunnelBeforeFailure.note;
+      this.tunnelUrl = this.tunnelBeforeFailure.url;
+      this.tunnelBeforeFailure = null;
+      this.emit();
+      void this.publishRoutes();
+      return;
+    }
+    if (
+      phase.kind === "running" &&
+      this.failedService === service &&
+      this.statusValue.kind === "error"
+    ) {
+      // The supervisor's automatic retry out of "failed" worked: the host runs again.
+      this.failedService = null;
+      this.status = { kind: "running" };
+      return;
+    }
     if (phase.kind === "failed" && this.statusValue.kind === "running") {
+      this.failedService = service;
       this.status = {
         kind: "error",
         message: phase.message,
@@ -1026,18 +1118,39 @@ export class LocalHost {
 /** The header that makes the API treat a request as this app's own (G1). */
 export const OWNER_HEADER = "X-Studio-Owner";
 
-export async function fetchHealth(port: number): Promise<HealthInfo | null> {
+export async function fetchHealth(
+  port: number,
+  options: { ownerSecret?: string; timeoutMs?: number } = {},
+): Promise<HealthInfo | null> {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
-      signal: AbortSignal.timeout(2_000),
-      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(options.timeoutMs ?? 2_000),
+      headers: {
+        accept: "application/json",
+        ...(options.ownerSecret ? { [OWNER_HEADER]: options.ownerSecret } : {}),
+      },
     });
     if (!res.ok) return null;
-    const body = (await res.json()) as { instance?: unknown };
-    return typeof body.instance === "string" ? { instance: body.instance } : {};
+    return parseHealth(await res.json());
   } catch {
     return null;
   }
+}
+
+/** The parts of a `/api/health` body the host uses. */
+export function parseHealth(raw: unknown): HealthInfo {
+  const body = (raw ?? {}) as { instance?: unknown; components?: unknown };
+  const info: HealthInfo = {};
+  if (typeof body.instance === "string") info.instance = body.instance;
+  if (Array.isArray(body.components)) {
+    const worker = (body.components as { id?: unknown; state?: unknown }[]).find(
+      (c) => c?.id === "worker",
+    );
+    if (worker?.state === "ok" || worker?.state === "warn" || worker?.state === "fail") {
+      info.worker = worker.state;
+    }
+  }
+  return info;
 }
 
 /** True when the API on `port` treats `ownerSecret` as this Mac (a Mac-only route answers). */
@@ -1101,7 +1214,10 @@ export function defaultHostDeps(input: {
   return {
     ...input,
     ownPid: process.pid,
-    health: fetchHealth,
+    health: (port) => fetchHealth(port),
+    // A busy API gets more time here; the owner header adds the worker's state.
+    probeHealth: (port) =>
+      fetchHealth(port, { ownerSecret: input.ownerSecret(), timeoutMs: 5_000 }),
     ownerCheck: (port) => checkOwner(port, input.ownerSecret()),
     isAlive: guards.isAlive,
     stopLeftovers: guards.stopLeftovers,
