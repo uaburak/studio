@@ -476,6 +476,31 @@ export interface CallStructuredAiOptions {
   webAccess?: boolean;
 }
 
+/**
+ * A structured Gemini call bounded by the job's `timeoutMs` as well as its signal (C-20): the
+ * Claude path has always had the cap. Running out of time is a retryable `timeout` error; the
+ * job's own abort stays the job's.
+ */
+export async function withGeminiTimeout<T>(
+  signal: AbortSignal,
+  timeoutMs: number,
+  call: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (!(timeoutMs > 0) || !Number.isFinite(timeoutMs)) return call(signal);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  try {
+    return await call(AbortSignal.any([signal, timeout]));
+  } catch (error) {
+    if (timeout.aborted && !signal.aborted) {
+      throw new GeminiError(
+        "timeout",
+        `Gemini yapılandırılmış çağrısı ${Math.round(timeoutMs / 1000)} sn içinde yanıt vermedi.`,
+      );
+    }
+    throw error;
+  }
+}
+
 export async function callStructuredAi(
   options: CallStructuredAiOptions,
 ): Promise<StructuredAiResult> {
@@ -486,18 +511,20 @@ export async function callStructuredAi(
     if (!apiKey) {
       throw new GeminiError("auth", GEMINI_KEY_MISSING);
     }
-    const res = await callGeminiJson({
-      onUsage: options.onGeminiUsage,
-      apiKey,
-      modelId: route.modelId,
-      system: options.system,
-      content: options.content,
-      schema: options.schema,
-      effort: route.effort,
-      signal: options.signal,
-      ...(options.geminiFetch ? { fetch: options.geminiFetch } : {}),
-      ...(options.geminiSleep ? { sleep: options.geminiSleep } : {}),
-    });
+    const res = await withGeminiTimeout(options.signal, options.timeoutMs, (signal) =>
+      callGeminiJson({
+        onUsage: options.onGeminiUsage,
+        apiKey,
+        modelId: route.modelId,
+        system: options.system,
+        content: options.content,
+        schema: options.schema,
+        effort: route.effort,
+        signal,
+        ...(options.geminiFetch ? { fetch: options.geminiFetch } : {}),
+        ...(options.geminiSleep ? { sleep: options.geminiSleep } : {}),
+      }),
+    );
     return route.fallback ? { ...res, fallback: route.fallback } : res;
   }
 
@@ -542,18 +569,21 @@ export async function callStructuredAi(
           ? { reason: "claude_limit", resetsAt: (error as ClaudeUsageLimitError).resetsAt }
           : { reason: "claude_unavailable" };
         await options.onFallback?.(fallback);
-        const res = await callGeminiJson({
-          onUsage: options.onGeminiUsage,
-          apiKey,
-          modelId: route.fallbackModelId,
-          system: options.system,
-          content: options.content,
-          schema: options.schema,
-          effort: route.effort,
-          signal: options.signal,
-          ...(options.geminiFetch ? { fetch: options.geminiFetch } : {}),
-          ...(options.geminiSleep ? { sleep: options.geminiSleep } : {}),
-        });
+        const fallbackModelId = route.fallbackModelId;
+        const res = await withGeminiTimeout(options.signal, options.timeoutMs, (signal) =>
+          callGeminiJson({
+            onUsage: options.onGeminiUsage,
+            apiKey,
+            modelId: fallbackModelId,
+            system: options.system,
+            content: options.content,
+            schema: options.schema,
+            effort: route.effort,
+            signal,
+            ...(options.geminiFetch ? { fetch: options.geminiFetch } : {}),
+            ...(options.geminiSleep ? { sleep: options.geminiSleep } : {}),
+          }),
+        );
         return { ...res, fallback };
       }
     }

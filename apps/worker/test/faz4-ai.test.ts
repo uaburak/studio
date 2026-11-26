@@ -557,6 +557,51 @@ describe("structured calls at Claude's limit (S7, U3)", () => {
     expect(fallbacks).toHaveLength(1);
   });
 
+  it("bounds a structured Gemini call by timeoutMs; the timeout is retryable (C-20)", async () => {
+    const agentSettings = loadAgentSettings({ GEMINI_API_KEY: "gem-key-123" });
+    const route = resolveStructuredRoute({
+      settings: agentSettings,
+      claudeHealth: { state: "ok", message: "ok", checkedAt: NOW },
+      requestedModel: "gemini-flash",
+    });
+    expect(route.provider).toBe("gemini");
+    // Gemini never answers: the request only ends when its signal aborts.
+    const hanging: typeof fetch = (_url, init) =>
+      new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) return reject(signal.reason);
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    const call = (timeoutMs: number, signal: AbortSignal) =>
+      callStructuredAi({
+        label: "x",
+        system: "s",
+        content: [{ type: "text", text: "t" }],
+        schema: {},
+        route,
+        gate: new ClaudeGate({
+          runner: async () => {
+            throw new Error("unused");
+          },
+        }),
+        settings: agentSettings,
+        timeoutMs,
+        signal,
+        geminiFetch: hanging,
+        geminiSleep: async () => {},
+      });
+    const err = await call(50, new AbortController().signal).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GeminiError);
+    expect((err as GeminiError).code).toBe("timeout");
+    // The job's own abort stays an abort, not a timeout.
+    const job = new AbortController();
+    const pending = call(60_000, job.signal).catch((e: unknown) => e);
+    job.abort(new Error("job cancelled"));
+    const aborted = await pending;
+    expect(aborted).not.toBeInstanceOf(GeminiError);
+    expect((aborted as Error).message).toBe("job cancelled");
+  });
+
   it("stays on Claude when Claude is already limited and the owner asks or waits", () => {
     const agentSettings = loadAgentSettings({ GEMINI_API_KEY: "gem-key-123" });
     const limited = {
