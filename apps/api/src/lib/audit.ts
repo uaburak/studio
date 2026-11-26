@@ -61,6 +61,20 @@ export function deviceActor(device: { id: string; name: string }): AuditActor {
   return { kind: "device", id: device.id, label: device.name, tenantId: DEFAULT_TENANT_ID };
 }
 
+/**
+ * The actor of a worker route (`/api/worker/*`): the worker token's id and name when the worker
+ * used its own token (`swt_…`), otherwise the shared "Worker".
+ */
+export function workerActorOf(principal: Principal | undefined): AuditActor {
+  if (principal?.kind !== "worker" || !principal.workerTokenId) return WORKER_ACTOR;
+  return {
+    kind: "worker",
+    id: principal.workerTokenId,
+    label: principal.name ?? WORKER_ACTOR.label,
+    tenantId: principal.tenantId,
+  };
+}
+
 /** The actor behind a request. Public routes (no principal) count as the Mac. */
 export async function auditActor(db: Db, principal: Principal | undefined): Promise<AuditActor> {
   switch (principal?.kind) {
@@ -84,7 +98,7 @@ export async function auditActor(db: Db, principal: Principal | undefined): Prom
       };
     }
     case "worker":
-      return WORKER_ACTOR;
+      return workerActorOf(principal);
     default:
       return MAC_ACTOR;
   }

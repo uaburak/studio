@@ -2,6 +2,7 @@ import { type ApiErrorBody, ERROR_STATUS, type ErrorCode, type ErrorIssue } from
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { ZodError } from "zod";
+import { isCloud } from "./mode.ts";
 
 /** Throw from any handler; the app's onError turns it into the contract error shape. */
 export class ApiProblem extends Error {
@@ -82,6 +83,17 @@ export function toProblem(err: unknown): ApiProblem {
 
 export function handleError(err: unknown, c: Context) {
   const problem = toProblem(err);
+  if (problem.code === "internal_error" && isCloud(c.env ?? {})) {
+    // Cloud mode: nothing about the failure leaves the server but an id to find it in the logs
+    // (Cloudflare's ray id when there is one).
+    const requestId = c.req.header("CF-Ray")?.trim() || crypto.randomUUID();
+    console.error(`api: unhandled error (request ${requestId})`, err);
+    return c.json(
+      errorBody("internal_error", `Beklenmeyen bir hata oluştu. İstek kimliği: ${requestId}`),
+      500,
+      { "X-Request-Id": requestId },
+    );
+  }
   if (problem.code === "internal_error") console.error("api: unhandled error", err);
   return c.json(errorBody(problem.code, problem.message, problem.issues), problem.status);
 }

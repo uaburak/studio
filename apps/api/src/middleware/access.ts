@@ -1,13 +1,21 @@
-import { DEFAULT_TENANT_ID, SESSION_TOKEN_PREFIX, type UserRole } from "@studio/contract";
+import {
+  AUTH_REAUTH_WINDOW_MS,
+  DEFAULT_TENANT_ID,
+  SESSION_TOKEN_PREFIX,
+  type UserRole,
+} from "@studio/contract";
 import { eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import { createDb } from "../db/client.ts";
 import { devices } from "../db/schema.ts";
-import { authenticateWorker, bearerToken, tokensMatch } from "../hub/auth.ts";
+import { bearerToken, tokensMatch } from "../hub/auth.ts";
 import { resolveSession } from "../lib/accounts.ts";
 import { sha256Hex } from "../lib/crypto.ts";
 import { errorBody } from "../lib/errors.ts";
+import { isCloud } from "../lib/mode.ts";
+import { requestRule, reserve } from "../lib/rate-limit.ts";
 import type { AppEnv } from "../lib/router.ts";
+import { authenticateWorkerRequest, isWorkerTokenShape } from "../lib/worker-tokens.ts";
 
 /**
  * AUTH SEAM — every /api request passes through `accessControl` (task L1, G1).
@@ -33,7 +41,8 @@ import type { AppEnv } from "../lib/router.ts";
  *      a browser on this Mac cannot know it, so it can neither POST here nor
  *      open a WebSocket. Without the secret configured nothing is local
  *      (fails closed).
- * - `worker`: `Authorization: Bearer <WORKER_TOKEN>` (the local worker).
+ * - `worker`: `Authorization: Bearer <WORKER_TOKEN>` (the local worker) or a worker's own token
+ *   (`swt_…`, `worker_tokens`, minted by the owner: src/lib/worker-tokens.ts).
  * - `device`: `Authorization: Bearer <device token>` of a paired, not revoked
  *   device (routes/devices.ts). Only the token's SHA-256 is stored.
  *
@@ -66,9 +75,38 @@ import type { AppEnv } from "../lib/router.ts";
  * every brand. Routes are opened to those roles only together with that scoping.
  */
 
+/*
+ * CLOUD MODE (`STUDIO_MODE=cloud`, src/lib/mode.ts) — the same code as the deployed single source
+ * of truth. There is no Mac behind the API, so:
+ *
+ * - no `local` principal, ever: `isLocalRequest` is false whatever the peer address, `Host` or
+ *   `X-Studio-Owner` say (`STUDIO_OWNER_SECRET` is ignored);
+ * - no `device` principal and no Mac-host routes: pairing (`/api/pairing/*`), paired devices
+ *   (`/api/devices*`), the Mac settings bridge (`/api/host/*`) and starting a CLI sign-in on the
+ *   Mac (`/api/workers/{claude,codex,antigravity}/login`) answer 404 (`MAC_HOST_PATHS`, before
+ *   authentication: they do not exist there);
+ * - `requireLocal` (the Mac itself in local mode) becomes STEP-UP: an `owner` session of the
+ *   default tenant whose password was checked in the last AUTH_REAUTH_WINDOW_MS (sign-in,
+ *   `POST /api/auth/reauth`); without that `403 reauth_required`, so the client asks for the
+ *   password again; any other caller `403 forbidden`;
+ * - workers authenticate with their own `swt_` tokens (`worker_tokens`); the shared
+ *   `WORKER_TOKEN` environment secret is refused (src/lib/worker-tokens.ts);
+ * - every authenticated request counts against a per-session / per-worker limit
+ *   (`STUDIO_RATE_LIMIT_PER_MINUTE`; WebSocket upgrades do not count).
+ *
+ * Local mode is unchanged by all of this.
+ */
+
 export type Principal =
   | { kind: "local" }
-  | { kind: "worker" }
+  | {
+      kind: "worker";
+      /** The `worker_tokens` row; null for the shared local `WORKER_TOKEN`. */
+      workerTokenId: string | null;
+      tenantId: string;
+      /** The token's name (the audit log's actor label); null for the shared local token. */
+      name: string | null;
+    }
   | { kind: "device"; deviceId: string }
   | {
       kind: "user";
@@ -78,6 +116,8 @@ export type Principal =
       /** "all" for `owner`; otherwise the brands in `user_brands`. Not enforced yet (1.2). */
       brandIds: "all" | string[];
       sessionId: string;
+      /** When the password was last checked on this session (ms), for cloud step-up. */
+      reauthAt: number | null;
     };
 
 /** Set by the LAN gateway on every request it forwards. */
@@ -95,7 +135,26 @@ const PUBLIC_PATHS = new Set([
   "/api/auth/login",
   "/api/auth/invites/inspect",
   "/api/auth/invites/accept",
+  // Cloud mode only (the route answers 404 in local mode); bootstrap token + rate limit.
+  "/api/auth/bootstrap",
 ]);
+
+/**
+ * Routes that exist only on the Mac (cloud mode answers 404 before authentication): pairing and
+ * paired devices, the Mac app's settings bridge, and starting a CLI sign-in in the Mac's browser.
+ */
+const MAC_HOST_PATHS = [
+  /^\/api\/pairing(\/|$)/,
+  /^\/api\/devices(\/|$)/,
+  /^\/api\/host(\/|$)/,
+  /^\/api\/workers\/(claude|codex|antigravity)\/login$/,
+];
+
+export function isMacHostPath(path: string): boolean {
+  return MAC_HOST_PATHS.some((re) => re.test(path));
+}
+
+const NOT_IN_CLOUD = "Bu uç bulut kipinde yok; yalnızca Mac'te çalışan Studio'da var.";
 
 export type UserPrincipal = Extract<Principal, { kind: "user" }>;
 
@@ -166,8 +225,12 @@ export function isAllowedOrigin(origin: string | undefined): boolean {
   }
 }
 
-/** True only for the desktop app's own requests made on this Mac (see `local` above). */
+/**
+ * True only for the desktop app's own requests made on this Mac (see `local` above). Never in
+ * cloud mode, whatever the request carries (the owner secret is ignored there).
+ */
 export async function isLocalRequest(c: Context<AppEnv>): Promise<boolean> {
+  if (isCloud(c.env)) return false;
   if (c.req.header(GATEWAY_HEADER) !== undefined) return false;
   if (!isLoopback(c.req.header("CF-Connecting-IP"))) return false;
   if (!isLoopbackHost(c.req.url)) return false;
@@ -189,9 +252,13 @@ export async function authenticate(c: Context<AppEnv>): Promise<Principal | null
     const session = await resolveSession(createDb(c.env.DB), token);
     return session ? { kind: "user", ...session } : null;
   }
-  if ((await authenticateWorker(c.env.WORKER_TOKEN, authorization)) === "ok") {
-    return { kind: "worker" };
-  }
+  // Worker tokens: `swt_…` (the `worker_tokens` table, read only for that prefix) or, in local
+  // mode only, the shared WORKER_TOKEN. An `swt_` token is never a device token.
+  const worker = await authenticateWorkerRequest(c.env, authorization);
+  if (worker.result === "ok") return { kind: "worker", ...worker.worker };
+  if (isWorkerTokenShape(token)) return null;
+  // Cloud mode: no paired devices.
+  if (isCloud(c.env)) return null;
   const db = createDb(c.env.DB);
   const row = await db.query.devices.findFirst({
     where: eq(devices.tokenHash, await sha256Hex(token)),
@@ -208,6 +275,10 @@ export async function authenticate(c: Context<AppEnv>): Promise<Principal | null
 }
 
 export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const cloud = isCloud(c.env);
+  if (cloud && isMacHostPath(c.req.path)) {
+    return c.json(errorBody("not_found", NOT_IN_CLOUD), 404);
+  }
   if (PUBLIC_PATHS.has(c.req.path)) {
     await next();
     return;
@@ -230,8 +301,37 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
     );
   }
   c.set("principal", principal);
+  if (cloud) {
+    const limited = await overRequestLimit(c, principal);
+    if (limited !== null) {
+      return c.json(
+        errorBody("rate_limited", "Çok fazla istek. Biraz bekleyip yeniden deneyin."),
+        429,
+        { "Retry-After": String(limited) },
+      );
+    }
+  }
   await next();
 };
+
+/**
+ * Cloud mode's request limit: `null` when the request may go on, else the seconds to wait. Counts
+ * per session (`user`) or per worker token; WebSocket upgrades (job and conversation streams, the
+ * worker's hub socket and so its heartbeats) do not count.
+ */
+async function overRequestLimit(c: Context<AppEnv>, principal: Principal): Promise<number | null> {
+  if (c.req.header("Upgrade")?.toLowerCase() === "websocket") return null;
+  let subject: string;
+  if (principal.kind === "user") subject = `session:${principal.sessionId}`;
+  else if (principal.kind === "worker") subject = `worker:${principal.workerTokenId ?? "shared"}`;
+  else return null;
+  const slot = await reserve(
+    createDb(c.env.DB),
+    requestRule(c.env, principal.kind === "worker"),
+    subject,
+  );
+  return slot.ok ? null : slot.retryAfterSeconds;
+}
 
 /** An account session (the /api/auth/* routes after sign-in). */
 export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -241,11 +341,61 @@ export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
 };
 
+export type SensitiveGate =
+  | { ok: true }
+  | { ok: false; code: "forbidden" | "reauth_required"; message: string };
+
 /**
- * Only the Mac itself (pairing codes, sign-ins, OAuth flows, tokens, the cloud publisher). Neither
- * a paired device nor an `owner` session passes.
+ * Who may do the sensitive actions (finishing an account OAuth, putting a token, the cloud
+ * publisher, `owner` accounts, minting worker tokens):
+ * - local mode: only the Mac itself (`local`); neither a paired device nor an `owner` session;
+ * - cloud mode: an `owner` session of the default tenant whose password was checked within
+ *   AUTH_REAUTH_WINDOW_MS (step-up); an older one gets `reauth_required`.
+ */
+export function sensitiveGate(
+  env: Env,
+  principal: Principal | undefined,
+  now = Date.now(),
+): SensitiveGate {
+  if (!isCloud(env)) {
+    return principal?.kind === "local"
+      ? { ok: true }
+      : { ok: false, code: "forbidden", message: "only the Mac itself can do this" };
+  }
+  if (!isOwnerSession(principal)) {
+    return {
+      ok: false,
+      code: "forbidden",
+      message: "Bu işlem yalnızca sahip hesabıyla yapılabilir.",
+    };
+  }
+  if (principal.reauthAt === null || now - principal.reauthAt > AUTH_REAUTH_WINDOW_MS) {
+    return {
+      ok: false,
+      code: "reauth_required",
+      message: "Bu işlem için parolanızı yeniden girin (POST /api/auth/reauth).",
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * The sensitive actions (`sensitiveGate`): only the Mac itself in local mode; in cloud mode an
+ * `owner` session with a recent password check (403 `reauth_required` otherwise).
  */
 export const requireLocal: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const gate = sensitiveGate(c.env, c.get("principal"));
+  if (!gate.ok) return c.json(errorBody(gate.code, gate.message), 403);
+  await next();
+};
+
+/**
+ * Work that needs the Mac machine itself (pairing codes, the Mac app's settings sync, starting a
+ * CLI sign-in in the Mac's browser): `local` only, and missing in cloud mode (404; accessControl
+ * already answers for MAC_HOST_PATHS, this is the second lock).
+ */
+export const requireMacHost: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (isCloud(c.env)) return c.json(errorBody("not_found", NOT_IN_CLOUD), 404);
   if (c.get("principal")?.kind !== "local") {
     return c.json(errorBody("forbidden", "only the Mac itself can do this"), 403);
   }

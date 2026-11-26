@@ -26,7 +26,7 @@ import { randomDigits, randomToken, sha256Hex } from "../lib/crypto.ts";
 import { errorBody, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { type AppEnv, createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
-import { clientAddress, requireLocal, requireOwner } from "../middleware/access.ts";
+import { clientAddress, requireMacHost, requireOwner } from "../middleware/access.ts";
 import { hubStub } from "./jobs.ts";
 
 /*
@@ -80,7 +80,7 @@ const forbidden = json(ApiErrorBody, "Not called from the Mac itself (`forbidden
 
 export const deviceRoutes = createRouter();
 
-deviceRoutes.use("/api/pairing/codes", requireLocal);
+deviceRoutes.use("/api/pairing/codes", requireMacHost);
 // The owner may see and revoke paired devices from the phone too (iOS Ayarlar → Cihazlar).
 deviceRoutes.use("/api/devices", requireOwner);
 deviceRoutes.use("/api/devices/*", requireOwner);

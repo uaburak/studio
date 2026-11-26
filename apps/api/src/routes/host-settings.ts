@@ -26,7 +26,7 @@ import {
   VAULT_UNAVAILABLE_MESSAGE,
   vaultReady,
 } from "../lib/token-vault.ts";
-import { requestRoute, requireLocal, requireOwner } from "../middleware/access.ts";
+import { requestRoute, requireMacHost, requireOwner } from "../middleware/access.ts";
 import { readRoutes } from "./devices.ts";
 
 /*
@@ -292,7 +292,7 @@ const router = createRouter();
 
 router.use("/api/host/settings", requireOwner);
 router.use("/api/host/settings/changes", requireOwner);
-router.use("/api/host/settings/sync", requireLocal);
+router.use("/api/host/settings/sync", requireMacHost);
 
 export const hostSettingsRoutes = router
   .openapi(

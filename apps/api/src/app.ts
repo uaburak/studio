@@ -6,8 +6,10 @@ import { toJob } from "./db/mappers.ts";
 import { jobs } from "./db/schema.ts";
 import { errorBody, handleError } from "./lib/errors.ts";
 import { hostComponents } from "./lib/health.ts";
+import { studioMode } from "./lib/mode.ts";
 import { createRouter } from "./lib/router.ts";
 import { accessControl, authenticate, isOwnerSession } from "./middleware/access.ts";
+import { cloudCors } from "./middleware/cors.ts";
 import { aiRoutes } from "./routes/ai.ts";
 import { approvalRoutes } from "./routes/approvals.ts";
 import { assetAnalysisRoutes } from "./routes/asset-analysis.ts";
@@ -43,6 +45,7 @@ import { userRoutes } from "./routes/users.ts";
 import { workerEngagementRoutes } from "./routes/worker-engagement.ts";
 import { workerRunRoutes } from "./routes/worker-runs.ts";
 import { workerScheduleRoutes } from "./routes/worker-schedules.ts";
+import { workerTokenRoutes } from "./routes/worker-tokens.ts";
 import { API_VERSION } from "./version.ts";
 
 const app = createRouter();
@@ -52,6 +55,8 @@ app.notFound((c) =>
   c.json(errorBody("not_found", `no route for ${c.req.method} ${c.req.path}`), 404),
 );
 
+// Cloud mode only: browser origins from STUDIO_WEB_ORIGINS (middleware/cors.ts). Local: no-op.
+app.use("/api/*", cloudCors);
 // Authentication seam: local Mac, worker token or paired device (middleware/access.ts).
 app.use("/api/*", accessControl);
 
@@ -102,6 +107,7 @@ app.openapi(healthRoute, async (c) => {
     time: new Date().toISOString(),
     checks: { db },
     ...(c.env.STUDIO_INSTANCE_ID ? { instance: c.env.STUDIO_INSTANCE_ID } : {}),
+    mode: studioMode(c.env),
     ...(detail ? { components: detail.components, migrations: detail.migrations } : {}),
   });
   return c.json(body, 200);
@@ -132,6 +138,7 @@ app.route("/", publishingRoutes); // /api/publishing/*, /api/publish-logs, /api/
 app.route("/", aiRoutes); // /api/ai/*, /api/worker/ai/* (roadmap 7 + 11)
 app.route("/", hostSettingsRoutes); // /api/host/settings* (the Mac app settings bridge, iOS Ayarlar)
 app.route("/", hubRoutes); // /api/hub (worker WebSocket), /api/workers/presence
+app.route("/", workerTokenRoutes); // /api/workers/tokens* (one revocable token per worker)
 app.route("/", toolRoutes); // /api/tools/* (in-app tool installs on the Mac)
 
 // --- Chat (A2): conversations, agent runs, plans, the worker's turn API -------------

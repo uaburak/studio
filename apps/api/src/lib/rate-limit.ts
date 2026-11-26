@@ -48,7 +48,34 @@ export const RULES = {
     limit: AUTH_MAX_INVITE_FAILURES_PER_CLIENT,
     windowMs: AUTH_RATE_WINDOW_MS,
   },
+  /** Cloud mode's one-time first-owner setup: wrong bootstrap tokens per client address. */
+  bootstrapClient: {
+    name: "bootstrap:client",
+    limit: 10,
+    windowMs: AUTH_RATE_WINDOW_MS,
+  },
 } satisfies Record<string, RateRule>;
+
+/** Cloud mode default: requests per minute per session (workers: REQUEST_WORKER_FACTOR times). */
+export const DEFAULT_REQUESTS_PER_MINUTE = 600;
+export const REQUEST_WORKER_FACTOR = 3;
+
+/**
+ * Cloud mode's request limit (every request counts, not only failures): a fixed one-minute
+ * window per session or worker token. `STUDIO_RATE_LIMIT_PER_MINUTE` overrides the default.
+ */
+export function requestRule(
+  env: { STUDIO_RATE_LIMIT_PER_MINUTE?: string | undefined },
+  worker: boolean,
+): RateRule {
+  const raw = Number.parseInt(env.STUDIO_RATE_LIMIT_PER_MINUTE ?? "", 10);
+  const base = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_REQUESTS_PER_MINUTE;
+  return {
+    name: worker ? "req:worker" : "req:session",
+    limit: worker ? base * REQUEST_WORKER_FACTOR : base,
+    windowMs: 60_000,
+  };
+}
 
 /** Rows whose window ended this long ago are deleted now and then. */
 const STALE_MS = 24 * 3600_000;

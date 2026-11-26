@@ -24,8 +24,9 @@ import {
 import { auditActor, auditStatement } from "../lib/audit.ts";
 import { badRequest, conflict, errorBody, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
+import { isCloud } from "../lib/mode.ts";
 import { type AppEnv, createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
-import { requireOwner } from "../middleware/access.ts";
+import { requireOwner, sensitiveGate } from "../middleware/access.ts";
 import { closeAccountStreams } from "./jobs.ts";
 
 /*
@@ -46,13 +47,21 @@ export const userRoutes = createRouter();
 userRoutes.use("/api/users", requireOwner);
 userRoutes.use("/api/users/*", requireOwner);
 
-/** `owner` accounts are the Mac's alone (see above). */
+/**
+ * `owner` accounts are the Mac's alone (see above). Cloud mode has no Mac: an `owner` session with
+ * a recent password check manages them (`sensitiveGate`, 403 `reauth_required` otherwise).
+ */
 function ownerAccountRefused(c: Context<AppEnv>, ...roles: (UserRole | undefined)[]) {
-  if (!roles.includes("owner") || c.get("principal")?.kind === "local") return null;
-  return c.json(
-    errorBody("forbidden", "Sahip hesapları yalnızca Mac'in kendisinden yönetilebilir."),
-    403,
-  );
+  if (!roles.includes("owner")) return null;
+  const gate = sensitiveGate(c.env, c.get("principal"));
+  if (gate.ok) return null;
+  if (!isCloud(c.env)) {
+    return c.json(
+      errorBody("forbidden", "Sahip hesapları yalnızca Mac'in kendisinden yönetilebilir."),
+      403,
+    );
+  }
+  return c.json(errorBody(gate.code, gate.message), 403);
 }
 
 async function requireUserRow(db: Db, id: string): Promise<UserRow> {

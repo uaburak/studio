@@ -15,6 +15,14 @@ interface Env {
    * (Meta cannot fetch media from this Mac). Only for FakeGraph runs.
    */
   STUDIO_ALLOW_PRIVATE_MEDIA_URLS?: string;
+  /** "cloud": the deployed API (src/lib/mode.ts, wrangler.cloud.jsonc). Unset: "local". */
+  STUDIO_MODE?: string;
+  /** Cloud mode: proves the one-time `POST /api/auth/bootstrap` (first owner). A secret. */
+  STUDIO_BOOTSTRAP_TOKEN?: string;
+  /** Cloud mode: browser origins allowed (comma-separated). Empty: no browser requests. */
+  STUDIO_WEB_ORIGINS?: string;
+  /** Cloud mode: requests per minute per session (workers get three times as many). */
+  STUDIO_RATE_LIMIT_PER_MINUTE?: string;
 }
 declare namespace Cloudflare {
   interface Env {
@@ -24,5 +32,9 @@ declare namespace Cloudflare {
     LINKEDIN_OAUTH_BASE_URL?: string;
     LINKEDIN_API_BASE_URL?: string;
     STUDIO_ALLOW_PRIVATE_MEDIA_URLS?: string;
+    STUDIO_MODE?: string;
+    STUDIO_BOOTSTRAP_TOKEN?: string;
+    STUDIO_WEB_ORIGINS?: string;
+    STUDIO_RATE_LIMIT_PER_MINUTE?: string;
   }
 }

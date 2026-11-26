@@ -29,7 +29,7 @@ import {
   socialAccounts,
   socialAccountTokens,
 } from "../db/schema.ts";
-import { auditStatement, WORKER_ACTOR } from "../lib/audit.ts";
+import { type AuditActor, auditStatement, WORKER_ACTOR, workerActorOf } from "../lib/audit.ts";
 import { ApiProblem, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { insightRowFor } from "../lib/insights.ts";
@@ -149,6 +149,7 @@ async function outcomeSideEffects(
     warnings?: { code: string; message: string }[] | undefined;
   },
   now: Date,
+  actor: AuditActor = WORKER_ACTOR,
 ): Promise<BatchItem<"sqlite">[]> {
   const loadedContent = await loadContent(db, schedule.contentId);
   const siblingSchedules = await db
@@ -235,7 +236,7 @@ async function outcomeSideEffects(
     stmts.push(
       auditStatement(
         db,
-        WORKER_ACTOR,
+        actor,
         {
           action: input.status === "published" ? "publish.succeeded" : "publish.failed",
           entityType: "schedule",
@@ -291,6 +292,7 @@ async function applyOutcome(
   input: Parameters<typeof outcomeSideEffects>[2],
   now: Date,
   extra: Partial<typeof schedules.$inferInsert> = {},
+  actor: AuditActor = WORKER_ACTOR,
 ): Promise<boolean> {
   const moved = await db
     .update(schedules)
@@ -315,7 +317,7 @@ async function applyOutcome(
     .where(and(eq(schedules.id, schedule.id), eq(schedules.status, expected)))
     .returning({ id: schedules.id });
   if (moved.length === 0) return false;
-  const stmts = await outcomeSideEffects(db, schedule, input, now);
+  const stmts = await outcomeSideEffects(db, schedule, input, now, actor);
   await db.batch(stmts as Batch);
   return true;
 }
@@ -464,7 +466,17 @@ workerScheduleRoutes
             `schedule is ${schedule.status}; a ${input.status} outcome does not apply`,
           );
         }
-        if (await applyOutcome(db, schedule, schedule.status, input, now)) {
+        if (
+          await applyOutcome(
+            db,
+            schedule,
+            schedule.status,
+            input,
+            now,
+            {},
+            workerActorOf(c.get("principal")),
+          )
+        ) {
           return c.json(toSchedule(await requireSchedule(db, id)), 200);
         }
       }
@@ -611,6 +623,8 @@ workerScheduleRoutes
                   "Yayın önceki bir sürümde yarıda kalmış; paylaşılıp paylaşılmadığını platformda kontrol edin, gerekirse yeniden zamanlayın.",
               },
               now,
+              {},
+              workerActorOf(c.get("principal")),
             );
             return refuse("failed");
           }
@@ -659,6 +673,7 @@ workerScheduleRoutes
               },
               now,
               { delivery: "local" },
+              workerActorOf(c.get("principal")),
             );
             return refuse("missed");
           }

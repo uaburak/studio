@@ -238,7 +238,7 @@ async function upsertPlatformAccount(args: {
   expiresAt: Date | null;
   scopes: string[];
   skipForeignBrand?: boolean;
-  /** Every caller is a Mac-only route (`requireLocal`): the Mac itself by default. */
+  /** Every caller is a sensitive route (`requireLocal`): the Mac itself, or the owner session in cloud mode. */
   actor?: AuditActor;
 }): Promise<SocialAccount | null> {
   const now = new Date();
@@ -448,6 +448,7 @@ export const socialAccountRoutes = router
           if (pick.facebook !== false) {
             const fbAccount = await upsertPlatformAccount({
               db,
+              actor: await auditActor(db, c.get("principal")),
               env: c.env,
               brandId: input.brandId,
               platform: "facebook",
@@ -467,6 +468,7 @@ export const socialAccountRoutes = router
               : `@${page.instagram.username}`;
             const igAccount = await upsertPlatformAccount({
               db,
+              actor: await auditActor(db, c.get("principal")),
               env: c.env,
               brandId: input.brandId,
               platform: "instagram",
@@ -516,6 +518,7 @@ export const socialAccountRoutes = router
       const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
       const connected = await upsertPlatformAccount({
         db,
+        actor: await auditActor(db, c.get("principal")),
         env: c.env,
         brandId: input.brandId,
         platform: "linkedin",
@@ -884,6 +887,7 @@ export const socialAccountRoutes = router
       });
       const connected = await upsertPlatformAccount({
         db,
+        actor: await auditActor(db, c.get("principal")),
         env: c.env,
         brandId: input.brandId,
         platform: "linkedin",

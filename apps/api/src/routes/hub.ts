@@ -6,10 +6,10 @@ import {
   GeminiControl,
   WorkerPresence,
 } from "@studio/contract";
-import { authenticateWorker } from "../hub/auth.ts";
 import { conflict } from "../lib/errors.ts";
 import { createRouter, errors, json } from "../lib/router.ts";
-import { requireLocal } from "../middleware/access.ts";
+import { authenticateWorkerRequest } from "../lib/worker-tokens.ts";
+import { requireMacHost } from "../middleware/access.ts";
 import { hubStub } from "./jobs.ts";
 
 export const hubRoutes = createRouter();
@@ -22,17 +22,20 @@ hubRoutes.get("/api/hub", async (c) => {
   if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
     return c.text("Expected WebSocket upgrade", 426);
   }
-  const auth = await authenticateWorker(c.env.WORKER_TOKEN, c.req.header("Authorization"));
-  if (auth === "not_configured") {
+  // A worker's own token (`swt_…`) or, in local mode only, the shared WORKER_TOKEN.
+  const auth = await authenticateWorkerRequest(c.env, c.req.header("Authorization"));
+  if (auth.result === "not_configured") {
     console.error("api: WORKER_TOKEN is not set; refusing worker connections");
     return c.text("worker authentication is not configured", 503);
   }
-  if (auth === "denied") {
-    // Plain text like the 426 above: the contract has no `unauthorized` error
-    // code yet, and only the worker (not a JSON client) talks to this route.
+  if (auth.result === "denied") {
+    // Plain text like the 426 above: only the worker (not a JSON client) talks to this route.
     return c.text("invalid or missing worker token", 401, { "WWW-Authenticate": "Bearer" });
   }
-  return hubStub(c.env).fetch("https://hub.internal/worker", { headers: c.req.raw.headers });
+  // The Hub tags the socket with its token, so revoking the token closes it.
+  const target = new URL("https://hub.internal/worker");
+  if (auth.worker.workerTokenId) target.searchParams.set("token", auth.worker.workerTokenId);
+  return hubStub(c.env).fetch(target.toString(), { headers: c.req.raw.headers });
 });
 
 // --- GET /api/workers/presence -------------------------------------------------
@@ -75,7 +78,7 @@ hubRoutes.openapi(
   },
 );
 
-hubRoutes.use("/api/workers/claude/login", requireLocal);
+hubRoutes.use("/api/workers/claude/login", requireMacHost);
 
 hubRoutes.openapi(
   createRoute({
@@ -193,7 +196,7 @@ hubRoutes.openapi(
   },
 );
 
-hubRoutes.use("/api/workers/codex/login", requireLocal);
+hubRoutes.use("/api/workers/codex/login", requireMacHost);
 
 hubRoutes.openapi(
   createRoute({
@@ -218,7 +221,7 @@ hubRoutes.openapi(
   },
 );
 
-hubRoutes.use("/api/workers/antigravity/login", requireLocal);
+hubRoutes.use("/api/workers/antigravity/login", requireMacHost);
 
 hubRoutes.openapi(
   createRoute({

@@ -64,6 +64,8 @@ type WorkerAttachment = {
   concurrency?: number;
   /** Reserved light slots (`hello.lightConcurrency`); unset: one shared pool (lanes off). */
   lightConcurrency?: number;
+  /** The `worker_tokens` row the socket authenticated with (revoking it closes the socket). */
+  workerTokenId?: string;
   draining?: boolean;
   persistedAt?: number;
 };
@@ -154,12 +156,18 @@ export class Hub extends DurableObject<Env> {
     const now = Date.now();
 
     if (url.pathname === "/worker") {
-      // Authentication happened in the Worker route (/api/hub) before we got here.
-      this.ctx.acceptWebSocket(server, ["worker"]);
+      // Authentication happened in the Worker route (/api/hub) before we got here. `token` is the
+      // worker token's id (set by that route, never by the worker), absent for the shared token.
+      const workerTokenId = url.searchParams.get("token") ?? undefined;
+      this.ctx.acceptWebSocket(server, [
+        "worker",
+        ...(workerTokenId ? [`wtok:${workerTokenId}`] : []),
+      ]);
       server.serializeAttachment({
         role: "worker",
         connectedAt: now,
         lastSeenAt: now,
+        ...(workerTokenId ? { workerTokenId } : {}),
       } satisfies WorkerAttachment);
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -287,6 +295,43 @@ export class Hub extends DurableObject<Env> {
     }
     if (target.userId) closed += this.closeTagged(`user:${target.userId}`, "session ended");
     return closed;
+  }
+
+  /**
+   * A worker token was revoked: close the hub sockets opened with it (they authenticated only at
+   * upgrade). Its running jobs keep their leases and are requeued when those run out, as after
+   * any disconnect. Returns how many were closed.
+   */
+  async closeWorkerTokenSockets(workerTokenId: string): Promise<number> {
+    return this.serial(async () => {
+      // Forget the identity first so nothing more is dispatched to it.
+      for (const ws of this.ctx.getWebSockets(`wtok:${workerTokenId}`)) {
+        const att = attachmentOf(ws);
+        if (att.role === "worker") {
+          try {
+            ws.serializeAttachment({ ...att, workerId: undefined });
+          } catch {
+            // closing
+          }
+        }
+      }
+      const closed = this.closeTagged(`wtok:${workerTokenId}`, "worker token revoked");
+      if (closed > 0) {
+        await this.broadcastPresence();
+        await this.scheduleAlarm();
+      }
+      return closed;
+    });
+  }
+
+  /** Ids of the worker tokens with an open hub socket (GET /api/workers/tokens `connected`). */
+  async connectedWorkerTokens(): Promise<string[]> {
+    const ids = new Set<string>();
+    for (const ws of this.ctx.getWebSockets("worker")) {
+      const att = attachmentOf(ws);
+      if (att.role === "worker" && att.workerTokenId) ids.add(att.workerTokenId);
+    }
+    return [...ids];
   }
 
   private closeTagged(tag: string, reason: string): number {

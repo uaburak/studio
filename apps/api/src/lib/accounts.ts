@@ -96,6 +96,8 @@ export interface ResolvedSession {
   role: UserRole;
   brandIds: "all" | string[];
   sessionId: string;
+  /** When the password was last checked on this session (ms; null: never recorded). */
+  reauthAt: number | null;
 }
 
 /**
@@ -135,6 +137,7 @@ export async function resolveSession(
     role: row.user.role,
     brandIds: row.user.role === "owner" ? "all" : await brandIdsOf(db, row.user.id),
     sessionId: row.session.id,
+    reauthAt: row.session.reauthedAt ? row.session.reauthedAt.getTime() : null,
   };
 }
 
@@ -144,7 +147,11 @@ export interface IssuedSession {
   sessionId: string;
 }
 
-/** Statements that start a session (to run inside a batch with other writes). */
+/**
+ * Statements that start a session (to run inside a batch with other writes). Every caller has just
+ * checked the password (sign-in, invite, bootstrap), so the session counts as freshly
+ * re-authenticated (cloud mode's step-up).
+ */
 export async function newSession(
   db: Db,
   userId: string,
@@ -163,6 +170,7 @@ export async function newSession(
     createdAt: new Date(now),
     lastSeenAt: new Date(now),
     expiresAt,
+    reauthedAt: new Date(now),
   });
   // Housekeeping: this user's sessions that ended long ago.
   const sweep = db

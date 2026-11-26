@@ -1,8 +1,11 @@
 import { createRoute, z } from "@hono/zod-openapi";
 import {
   ApiErrorBody,
+  AUTH_REAUTH_WINDOW_MS,
   AuthMe,
   AuthSessionList,
+  BootstrapRequest,
+  DEFAULT_TENANT_ID,
   EntityId,
   INVITE_TOKEN_RE,
   InviteAcceptRequest,
@@ -11,12 +14,15 @@ import {
   LoginRequest,
   maskEmail,
   PasswordChange,
+  ReauthRequest,
+  ReauthResult,
   SessionIssued,
 } from "@studio/contract";
-import { and, desc, eq, gt, isNull, ne } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { createDb, type Db } from "../db/client.ts";
 import { userInvites, userSessions, users } from "../db/schema.ts";
+import { tokensMatch } from "../hub/auth.ts";
 import {
   brandIdsOf,
   findLiveInvite,
@@ -26,8 +32,11 @@ import {
   toUser,
   type UserRow,
 } from "../lib/accounts.ts";
+import { auditStatement } from "../lib/audit.ts";
 import { sha256Hex } from "../lib/crypto.ts";
 import { errorBody, notFound } from "../lib/errors.ts";
+import { newId } from "../lib/ids.ts";
+import { isCloud } from "../lib/mode.ts";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "../lib/passwords.ts";
 import { clear, RULES, release, reserve, sweep } from "../lib/rate-limit.ts";
 import { type AppEnv, createRouter, errors, json, jsonBody } from "../lib/router.ts";
@@ -75,10 +84,17 @@ async function issued(db: Db, user: UserRow, token: string, expiresAt: Date) {
 
 export const authRoutes = createRouter();
 
-for (const path of ["/api/auth/me", "/api/auth/logout", "/api/auth/password"]) {
+for (const path of ["/api/auth/me", "/api/auth/logout", "/api/auth/password", "/api/auth/reauth"]) {
   authRoutes.use(path, requireUser);
 }
 authRoutes.use("/api/auth/sessions", requireUser);
+// Cloud mode only: in local mode the route does not exist (404 before body validation).
+authRoutes.use("/api/auth/bootstrap", async (c, next) => {
+  if (!isCloud(c.env)) {
+    return c.json(errorBody("not_found", `no route for ${c.req.method} ${c.req.path}`), 404);
+  }
+  await next();
+});
 authRoutes.use("/api/auth/sessions/*", requireUser);
 
 authRoutes.openapi(
@@ -397,3 +413,130 @@ authRoutes.openapi(
     return c.body(null, 204);
   },
 );
+
+authRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/auth/reauth",
+    tags,
+    summary: "Check the password again (step-up for sensitive actions)",
+    description:
+      "Records that this session's password was just checked. In cloud mode the sensitive actions (finishing an account OAuth, putting a token, the cloud publisher, owner accounts, worker tokens) need an owner session checked within the last 10 minutes; they answer `403 reauth_required` otherwise. Wrong passwords count towards the account's sign-in limit.",
+    request: { body: jsonBody(ReauthRequest) },
+    responses: {
+      200: json(ReauthResult, "Checked."),
+      400: errors[400],
+      401: unauthorized,
+      403: forbidden,
+      429: rateLimited,
+    },
+  }),
+  async (c) => {
+    const principal = sessionOf(c);
+    const { password } = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const now = Date.now();
+    const user = await db.query.users.findFirst({ where: eq(users.id, principal.userId) });
+    if (!user?.passwordHash) throw notFound("user", principal.userId);
+    // A stolen session must not become a way to guess the password: same counter as sign-in.
+    const slot = await reserve(db, RULES.loginEmail, user.email, now);
+    if (!slot.ok) return tooMany(c, slot.retryAfterSeconds);
+    if (!(await verifyPassword(password, user.passwordHash))) {
+      return c.json(errorBody("unauthorized", "Parola hatalı."), 401);
+    }
+    await clear(db, RULES.loginEmail, user.email);
+    await db
+      .update(userSessions)
+      .set({ reauthedAt: new Date(now) })
+      .where(and(eq(userSessions.id, principal.sessionId), isNull(userSessions.revokedAt)));
+    return c.json(
+      ReauthResult.parse({
+        reauthenticatedAt: new Date(now).toISOString(),
+        validUntil: new Date(now + AUTH_REAUTH_WINDOW_MS).toISOString(),
+      }),
+      200,
+    );
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/auth/bootstrap",
+    tags,
+    summary: "Create the first owner (cloud mode only, once; public, rate-limited)",
+    description:
+      "Only while the deployment has no `owner` account yet, proven by the `STUDIO_BOOTSTRAP_TOKEN` secret (compared in constant time). Creates the owner in the default tenant and signs it in. Answers 409 as soon as any owner exists (whatever the token), 401 for a wrong token (counted per client address) and 404 in local mode, where the Mac itself manages owners.",
+    request: { body: jsonBody(BootstrapRequest) },
+    responses: {
+      200: json(SessionIssued, "The owner, signed in."),
+      400: errors[400],
+      401: unauthorized,
+      404: errors[404],
+      409: errors[409],
+      429: rateLimited,
+    },
+  }),
+  async (c) => {
+    const input = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const now = Date.now();
+    const ip = clientAddress(c);
+    const slot = await reserve(db, RULES.bootstrapClient, ip, now);
+    if (!slot.ok) return tooMany(c, slot.retryAfterSeconds);
+    if (await ownerExists(db)) {
+      await release(db, RULES.bootstrapClient, ip);
+      return c.json(errorBody("conflict", "Sahip hesabı zaten kurulmuş."), 409);
+    }
+    const expected = c.env.STUDIO_BOOTSTRAP_TOKEN?.trim();
+    // Same work whether the secret is set or not; an unset secret never matches.
+    const matches = await tokensMatch(expected || "\u0000unset", input.bootstrapToken);
+    if (!expected || !matches) {
+      await sweep(db, now);
+      return c.json(errorBody("unauthorized", "Kurulum anahtarı hatalı."), 401);
+    }
+    const taken = await db.query.users.findFirst({ where: eq(users.email, input.email) });
+    if (taken) {
+      await release(db, RULES.bootstrapClient, ip);
+      return c.json(errorBody("conflict", "Bu e-posta ile bir hesap zaten var."), 409);
+    }
+
+    const id = newId();
+    const passwordHash = await hashPassword(input.password);
+    const actor = { kind: "user" as const, id, label: input.name, tenantId: DEFAULT_TENANT_ID };
+    // One statement decides: the owner is inserted only while no owner exists, so of two
+    // concurrent bootstraps only one creates an account; its audit entry follows only then.
+    await db.batch([
+      db.insert(users).select(
+        sql`select ${id}, ${DEFAULT_TENANT_ID}, ${input.email}, ${input.name}, 'owner',
+          ${passwordHash}, null, ${now}, ${now}
+        where not exists (select 1 from ${users} where ${users.role} = 'owner')`,
+      ),
+      auditStatement(
+        db,
+        actor,
+        {
+          action: "user.create",
+          entityType: "user",
+          entityId: id,
+          detail: { name: input.name, role: "owner", brandIds: [], bootstrap: true },
+        },
+        { at: new Date(now), whenChanged: true },
+      ),
+    ]);
+    await release(db, RULES.bootstrapClient, ip);
+    const user = await db.query.users.findFirst({ where: eq(users.id, id) });
+    if (!user) return c.json(errorBody("conflict", "Sahip hesabı zaten kurulmuş."), 409);
+    const session = await newSession(db, user.id, input, now);
+    await db.batch([session.sweep, session.insert]);
+    return c.json(await issued(db, user, session.issued.token, session.issued.expiresAt), 200);
+  },
+);
+
+async function ownerExists(db: Db): Promise<boolean> {
+  const row = await db.query.users.findFirst({
+    columns: { id: true },
+    where: eq(users.role, "owner"),
+  });
+  return row !== undefined;
+}

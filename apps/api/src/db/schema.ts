@@ -1709,6 +1709,11 @@ export const userSessions = sqliteTable(
     lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }).notNull(),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+    /**
+     * When the password was last checked on this session (sign-in, invite, bootstrap,
+     * `POST /api/auth/reauth`; 0033). Cloud mode's step-up reads it. Null for older sessions.
+     */
+    reauthedAt: integer("reauthed_at", { mode: "timestamp_ms" }),
   },
   (t) => [
     uniqueIndex("user_sessions_token_hash_unique").on(t.tokenHash),
@@ -1780,5 +1785,35 @@ export const auditLog = sqliteTable(
     index("audit_log_entity_idx").on(t.entityType, t.entityId, t.at),
     index("audit_log_action_at_idx").on(t.action, t.at),
     check("audit_log_actor_kind_check", oneOf(t.actorKind, ENUMS.auditActorKind)),
+  ],
+);
+
+// --- worker tokens (0034) -------------------------------------------------------------------------
+// One revocable credential per worker (`Authorization: Bearer swt_…`): the Mac's worker and cloud
+// workers once the API runs in the cloud. Only the token's SHA-256 is stored; the token itself is
+// shown once, when it is made. Read ONLY for `swt_` requests, so local mode with the shared
+// `WORKER_TOKEN` keeps working against a database this migration has not reached yet.
+// `created_by` is the account that made it (null: the Mac itself); no foreign key, so the row
+// (and the audit trail it explains) outlives a deleted account.
+
+export const workerTokens = sqliteTable(
+  "worker_tokens",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .default(DEFAULT_TENANT_ID)
+      .references(() => tenants.id),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    createdBy: text("created_by"),
+    createdAt: createdAt(),
+    /** Written at most once a minute. */
+    lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    uniqueIndex("worker_tokens_token_hash_unique").on(t.tokenHash),
+    index("worker_tokens_tenant_idx").on(t.tenantId, t.createdAt),
   ],
 );
