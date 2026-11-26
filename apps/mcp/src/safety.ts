@@ -152,6 +152,12 @@ export const DANGER_RULES: readonly DangerRule[] = [
   },
   {
     method: "POST",
+    path: /^\/api\/workers\/tokens$/,
+    reason:
+      "yeni worker token'ı üretir; sahibi işleri alır ve hesap token'larıyla yayın yapabilir (mints a worker credential)",
+  },
+  {
+    method: "POST",
     path: /^\/api\/workers\/(claude|codex|antigravity)\/login$/,
     reason: "Mac'te hesap oturumu açmayı başlatır (starts a sign-in)",
   },
@@ -300,8 +306,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{16,}/g,
   /\bAIza[0-9A-Za-z_-]{30,}/g,
   /\bEAA[A-Za-z0-9]{40,}/g,
-  // Studio's own bearer tokens: account sessions, invites and device tokens.
-  /\b(sus|sui|sdt)_[A-Za-z0-9_-]{16,}/g,
+  // Studio's own bearer tokens: account sessions, invites, device and worker tokens.
+  /\b(sus|sui|sdt|swt)_[A-Za-z0-9_-]{16,}/g,
 ];
 
 /** Removes recognisable secrets from free text. */

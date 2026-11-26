@@ -176,6 +176,20 @@ describe("dangerous operation classification", () => {
     expect(dangerFor("GET", "/api/users")).toBeNull();
   });
 
+  it("covers worker tokens: minting and revoking are dangerous, listing is free", () => {
+    expect(dangerFor("POST", "/api/workers/tokens", { body: { name: "Mac" } })).not.toBeNull();
+    expect(dangerFor("DELETE", "/api/workers/tokens/{id}", { id: "w1" })).not.toBeNull();
+    expect(dangerFor("GET", "/api/workers/tokens")).toBeNull();
+  });
+
+  it("masks a minted worker token in the output", () => {
+    const token = `swt_${"e".repeat(43)}`;
+    const out = redact({ worker: { id: "w1", name: "Mac" }, token }) as Record<string, unknown>;
+    expect(out.token).toBe(REDACTED);
+    expect(out.worker).toEqual({ id: "w1", name: "Mac" });
+    expect(redactText(`worker: ${token}`)).toBe(`worker: ${REDACTED}`);
+  });
+
   it("depends on the arguments where it should", () => {
     const jobs = "/api/jobs";
     expect(dangerFor("POST", jobs, { body: { type: "image.generate" } })).not.toBeNull();

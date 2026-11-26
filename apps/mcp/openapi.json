@@ -47,6 +47,10 @@
             "minLength": 1,
             "maxLength": 128
           },
+          "mode": {
+            "type": "string",
+            "enum": ["local", "cloud"]
+          },
           "components": {
             "type": "array",
             "items": {
@@ -213,6 +217,7 @@
           "unsupported_media_type",
           "unauthorized",
           "forbidden",
+          "reauth_required",
           "rate_limited",
           "internal_error"
         ]
@@ -7647,6 +7652,9 @@
           },
           "draining": {
             "type": "boolean"
+          },
+          "preference": {
+            "type": "integer"
           }
         },
         "required": [
@@ -8078,6 +8086,87 @@
           }
         },
         "required": ["providers", "online", "sent"]
+      },
+      "WorkerTokenList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerToken"
+            }
+          }
+        },
+        "required": ["items"],
+        "description": "Newest first, revoked ones included."
+      },
+      "WorkerToken": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "name": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": ["string", "null"]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastSeenAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "revokedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "connected": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "createdBy",
+          "createdAt",
+          "lastSeenAt",
+          "revokedAt",
+          "connected"
+        ],
+        "description": "A worker's credential (never the token itself)."
+      },
+      "WorkerTokenIssued": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "$ref": "#/components/schemas/WorkerToken"
+          },
+          "token": {
+            "$ref": "#/components/schemas/WorkerTokenSecret"
+          }
+        },
+        "required": ["worker", "token"]
+      },
+      "WorkerTokenSecret": {
+        "type": "string",
+        "pattern": "^swt_[A-Za-z0-9_-]{43}$"
+      },
+      "WorkerTokenCreate": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "required": ["name"]
       },
       "ToolsControl": {
         "type": "object",
@@ -13395,6 +13484,61 @@
         },
         "required": ["currentPassword", "newPassword"]
       },
+      "ReauthResult": {
+        "type": "object",
+        "properties": {
+          "reauthenticatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "validUntil": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": ["reauthenticatedAt", "validUntil"]
+      },
+      "ReauthRequest": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": ["password"]
+      },
+      "BootstrapRequest": {
+        "type": "object",
+        "properties": {
+          "bootstrapToken": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "email": {
+            "$ref": "#/components/schemas/Email"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "password": {
+            "$ref": "#/components/schemas/Password"
+          },
+          "deviceName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "platform": {
+            "$ref": "#/components/schemas/SessionPlatform"
+          }
+        },
+        "required": ["bootstrapToken", "email", "name", "password", "deviceName"]
+      },
       "UserList": {
         "type": "object",
         "properties": {
@@ -13603,7 +13747,9 @@
           "publishing.cloud_clear",
           "ai_key.save",
           "ai_key.delete",
-          "ai.budget"
+          "ai.budget",
+          "worker_token.create",
+          "worker_token.revoke"
         ]
       },
       "AuditEntityType": {
@@ -13616,7 +13762,8 @@
           "device",
           "publishing",
           "ai_key",
-          "ai"
+          "ai",
+          "worker_token"
         ]
       }
     },
@@ -22330,6 +22477,125 @@
         }
       }
     },
+    "/api/workers/tokens": {
+      "get": {
+        "tags": ["Workers"],
+        "summary": "List worker tokens (owner)",
+        "responses": {
+          "200": {
+            "description": "Newest first, revoked ones included.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerTokenList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the owner (`forbidden`, `reauth_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Workers"],
+        "summary": "Mint a worker token (the Mac, or an owner session after reauth)",
+        "description": "The token (`swt_…`) is returned only in this response; the server keeps its SHA-256. The worker sends it as `Authorization: Bearer` on /api/hub and /api/worker/*. Cloud mode: an owner session whose password was checked in the last 10 minutes (`403 reauth_required` otherwise).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerTokenCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Minted; the token is shown only here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerTokenIssued"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the owner (`forbidden`, `reauth_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workers/tokens/{id}": {
+      "delete": {
+        "tags": ["Workers"],
+        "summary": "Revoke a worker token (owner)",
+        "description": "The token stops working at once and the worker's open hub socket closes; its running jobs are requeued when their leases run out. Revoking an already revoked token changes nothing.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked."
+          },
+          "403": {
+            "description": "Not the owner (`forbidden`, `reauth_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tools": {
       "get": {
         "tags": ["Tools"],
@@ -26574,6 +26840,154 @@
           },
           "403": {
             "description": "Not an account session (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts (`rate_limited`, Retry-After).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/reauth": {
+      "post": {
+        "tags": ["Accounts"],
+        "summary": "Check the password again (step-up for sensitive actions)",
+        "description": "Records that this session's password was just checked. In cloud mode the sensitive actions (finishing an account OAuth, putting a token, the cloud publisher, owner accounts, worker tokens) need an owner session checked within the last 10 minutes; they answer `403 reauth_required` otherwise. Wrong passwords count towards the account's sign-in limit.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReauthRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Checked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReauthResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong credentials or invite (`unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an account session (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts (`rate_limited`, Retry-After).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/bootstrap": {
+      "post": {
+        "tags": ["Accounts"],
+        "summary": "Create the first owner (cloud mode only, once; public, rate-limited)",
+        "description": "Only while the deployment has no `owner` account yet, proven by the `STUDIO_BOOTSTRAP_TOKEN` secret (compared in constant time). Creates the owner in the default tenant and signs it in. Answers 409 as soon as any owner exists (whatever the token), 401 for a wrong token (counted per client address) and 404 in local mode, where the Mac itself manages owners.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BootstrapRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The owner, signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionIssued"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong credentials or invite (`unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
             "content": {
               "application/json": {
                 "schema": {
