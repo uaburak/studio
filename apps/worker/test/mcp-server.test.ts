@@ -192,7 +192,7 @@ describe("Studio MCP server (Streamable HTTP)", () => {
     const token = server.grant(echoGrant());
     const auth = { authorization: `Bearer ${token}` };
     const slow = await raw(url, {
-      body: rpc(1, "tools/call", { name: "slow", arguments: { ms: 200 } }),
+      body: rpc(1, "tools/call", { name: "slow", arguments: { ms: 1_000 } }),
       headers: auth,
     });
     expect(slow.headers["content-type"]).toContain("text/event-stream");
