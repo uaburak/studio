@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import StudioKit
 import UIKit
 
@@ -18,6 +19,9 @@ final class IOSPostsModel {
     /// Slot uploads started from the grid, by content id (0...1).
     private(set) var slotUploads: [EntityID: Double] = [:]
     var error: String?
+    /// Posts whose current version could not be read (network or decoding): the grid says so
+    /// instead of a silent placeholder, and the next load tries again.
+    private(set) var versionFailures: Set<EntityID> = []
     @ObservationIgnored private var versions: [EntityID: ContentVersion] = [:]
     @ObservationIgnored private var jobs: [Job] = []
     @ObservationIgnored private var plans: [Plan] = []
@@ -39,6 +43,7 @@ final class IOSPostsModel {
         loadedBrandId = nil
         hasLoaded = false
         error = nil
+        versionFailures = []
     }
 
     func load() async {
@@ -88,14 +93,34 @@ final class IOSPostsModel {
             if let cached = versions[content.id], cached.id == ref.id, cached.slides.allSatisfy({ $0.renderedAssetId != nil }) { return nil }
             return (content.id, ref.version)
         }
-        await withTaskGroup(of: ContentVersion?.self) { group in
+        await withTaskGroup(of: (EntityID, Result<ContentVersion, any Error>).self) { group in
             for (contentId, version) in needed {
-                group.addTask { try? await service.version(contentId: contentId, version: version) }
+                group.addTask {
+                    do { return (contentId, .success(try await service.version(contentId: contentId, version: version))) } catch {
+                        return (contentId, .failure(error))
+                    }
+                }
             }
-            for await version in group {
-                if let version { versions[version.contentId] = version }
+            for await (contentId, result) in group {
+                switch result {
+                case .success(let version):
+                    versions[version.contentId] = version
+                    versionFailures.remove(contentId)
+                case .failure(let error):
+                    // Never silent: a version the phone cannot read (a model out of step with the
+                    // API) once left every canvas post as a bare placeholder.
+                    Self.log.error("post \(contentId, privacy: .public): version could not be loaded: \(String(describing: error), privacy: .public)")
+                    if versions[contentId] == nil { versionFailures.insert(contentId) }
+                }
             }
         }
+    }
+
+    static let log = Logger(subsystem: "net.burakkoc.studio", category: "posts")
+
+    /// The post has a design the phone could not load.
+    func designFailed(_ card: PostCard) -> Bool {
+        card.version == nil && card.content.currentVersion != nil && versionFailures.contains(card.id)
     }
 
     private func rebuild(contents: [Content]) {

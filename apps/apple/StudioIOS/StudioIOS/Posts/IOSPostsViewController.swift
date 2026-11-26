@@ -103,7 +103,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
 
         let cellRegistration = UICollectionView.CellRegistration<PostGridCell, EntityID> { [weak self] cell, _, id in
             guard let self, let card = self.model.card(id) else { return }
-            cell.configure(card: card, images: self.app.images, job: self.model.activeJob(for: id), upload: self.model.slotUploads[id])
+            cell.configure(card: card, images: self.app.images, job: self.model.activeJob(for: id), upload: self.model.slotUploads[id], designFailed: self.model.designFailed(card))
             cell.transform = CGAffineTransform(translationX: self.pageOffset, y: 0)
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { collectionView, indexPath, id in
@@ -476,7 +476,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
                 if top + y > visibleBottom { break }
                 if top + y + rowHeight < visibleTop { continue }
                 let cell = PostGridCell(frame: CGRect(x: CGFloat(index % 3) * (itemWidth + pageGap), y: y, width: itemWidth, height: rowHeight))
-                cell.configure(card: card, images: app.images, job: model.activeJob(for: card.id), upload: model.slotUploads[card.id])
+                cell.configure(card: card, images: app.images, job: model.activeJob(for: card.id), upload: model.slotUploads[card.id], designFailed: model.designFailed(card))
                 page.addSubview(cell)
                 cell.layoutIfNeeded()
             }
@@ -906,8 +906,10 @@ final class PostGridCell: UICollectionViewCell {
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.clipsToBounds = true
+        // Laid out by hand (`artworkFrame`): the whole design at its own ratio, never cropped.
+        imageView.translatesAutoresizingMaskIntoConstraints = true
+        imageView.backgroundColor = .clear
         contentView.addSubview(imageView)
-        imageView.pin(to: contentView)
 
         placeholder.axis = .vertical
         placeholder.alignment = .leading
@@ -960,11 +962,44 @@ final class PostGridCell: UICollectionViewCell {
         transform = .identity
     }
 
-    func configure(card: PostCard, images: IOSImageStore, job: Job?, upload: Double?) {
+    /// The design's width / height (a 1080×1350 slide: 0.8); nil until the version is known.
+    private var artworkAspect: CGFloat?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        imageView.frame = Self.artworkFrame(aspect: artworkAspect, in: contentView.bounds)
+    }
+
+    /// Where the design sits in a tile: the whole picture at its own ratio, as large as fits,
+    /// centred (a 4:5 post in a 3:4 tile gets thin bands above and below in the post's tone
+    /// instead of losing its sides). Without a known ratio it fills the tile.
+    static func artworkFrame(aspect: CGFloat?, in bounds: CGRect) -> CGRect {
+        guard let aspect, aspect.isFinite, aspect > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
+        let tileAspect = bounds.width / bounds.height
+        var size = bounds.size
+        if aspect > tileAspect {
+            size.height = bounds.width / aspect
+        } else {
+            size.width = bounds.height * aspect
+        }
+        let scale = UITraitCollection.current.displayScale > 0 ? UITraitCollection.current.displayScale : 2
+        size.width = (size.width * scale).rounded() / scale
+        size.height = (size.height * scale).rounded() / scale
+        let origin = CGPoint(x: bounds.minX + ((bounds.width - size.width) / 2 * scale).rounded() / scale,
+                             y: bounds.minY + ((bounds.height - size.height) / 2 * scale).rounded() / scale)
+        return CGRect(origin: origin, size: size)
+    }
+
+    func configure(card: PostCard, images: IOSImageStore, job: Job?, upload: Double?, designFailed: Bool = false) {
         imageView.store = images
         let rendered = card.renderedAssetIds.first
         let showImage = rendered != nil && !card.needsImage
         if showImage { imageView.assetId = rendered }
+        let aspect = PostPresentation.aspect(card)
+        if aspect != artworkAspect {
+            artworkAspect = aspect
+            setNeedsLayout()
+        }
         imageView.isHidden = !showImage
         placeholder.isHidden = showImage
         switch card.placeholderTone {
@@ -974,7 +1009,12 @@ final class PostGridCell: UICollectionViewCell {
         }
         titleLabel.text = TurkishFormat.upper(card.title)
         titleLabel.textColor = card.placeholderTone == .dark ? .white : (card.placeholderTone == .light ? .black : IOSTheme.textPrimary)
-        slotHint.isHidden = !card.needsImage
+        // A design the phone could not read says so (not a silent placeholder); pulling the
+        // grid down loads it again.
+        slotHint.text = designFailed ? "Tasarım yüklenemedi · aşağı çekip yenile" : "+ Görsel"
+        slotHint.textColor = designFailed ? titleLabel.textColor.withAlphaComponent(0.7) : IOSTheme.accent
+        slotHint.numberOfLines = designFailed ? 3 : 1
+        slotHint.isHidden = !(card.needsImage || designFailed)
 
         let mark: String? = switch card.content.type {
         case .carousel: "square.fill.on.square.fill"

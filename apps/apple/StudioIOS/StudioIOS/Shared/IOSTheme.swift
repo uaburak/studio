@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import StudioKit
 import UIKit
 
@@ -484,12 +485,22 @@ final class IOSImageStore {
                     cache.setObject(image, forKey: KeyBox(key), cost: Self.cost(image))
                     revisions[key, default: 0] += 1
                 } else {
+                    Self.log.error("asset \(assetId, privacy: .public) w\(key.width): \(data.count) bytes could not be decoded")
                     failed.insert(key)
                 }
             } catch {
+                Self.log.error("asset \(assetId, privacy: .public) w\(key.width): picture could not be loaded: \(String(describing: error), privacy: .public)")
                 failed.insert(key)
             }
         }
+    }
+
+    nonisolated static let log = Logger(subsystem: "net.burakkoc.studio", category: "images")
+
+    /// "Yeniden dene" on one picture that failed.
+    func retry(_ assetId: EntityID) {
+        failed = failed.filter { $0.assetId != assetId }
+        failedPhoneMade.remove(assetId)
     }
 
     /// Full-size bytes for sharing / saving.
@@ -529,6 +540,8 @@ final class IOSAssetImageView: UIImageView {
     }
     private var token: IOSObservationToken?
     private let spinner = UIActivityIndicatorView(style: .medium)
+    /// Shown when the picture could not be loaded (never a silent empty frame): tap to retry.
+    private let failureButton = UIButton(type: .system)
     /// Pixel width to load (nil: full size). Set from the view's width in points.
     private var pixelWidth: Int?
 
@@ -560,10 +573,39 @@ final class IOSAssetImageView: UIImageView {
         spinner.translatesAutoresizingMaskIntoConstraints = false
         spinner.hidesWhenStopped = true
         addSubview(spinner)
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        config.imagePlacement = .top
+        config.imagePadding = 4
+        config.title = "Görsel yüklenemedi"
+        config.subtitle = "Dokun: yeniden dene"
+        config.titleAlignment = .center
+        config.baseForegroundColor = IOSTheme.textSecondary
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = .systemFont(ofSize: 11, weight: .semibold); return a }
+        config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = .systemFont(ofSize: 10); return a }
+        failureButton.configuration = config
+        failureButton.translatesAutoresizingMaskIntoConstraints = false
+        failureButton.isHidden = true
+        failureButton.addAction(UIAction { [weak self] _ in self?.retry() }, for: .touchUpInside)
+        addSubview(failureButton)
+        isUserInteractionEnabled = true
         NSLayoutConstraint.activate([
             spinner.centerXAnchor.constraint(equalTo: centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+            failureButton.centerXAnchor.constraint(equalTo: centerXAnchor),
+            failureButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            failureButton.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -8),
         ])
+        bind()
+    }
+
+    /// Whether the "could not load" note is showing (tests).
+    var showsFailure: Bool { !failureButton.isHidden }
+
+    private func retry() {
+        guard let store, let assetId else { return }
+        store.retry(assetId)
+        failureButton.isHidden = true
         bind()
     }
 
@@ -572,6 +614,7 @@ final class IOSAssetImageView: UIImageView {
     private func bind() {
         token?.cancel()
         token = nil
+        failureButton.isHidden = true
         guard let store, let assetId else {
             image = nil
             spinner.stopAnimating()
@@ -584,8 +627,10 @@ final class IOSAssetImageView: UIImageView {
             if let loaded = store.image(assetId, width: width) {
                 self.image = loaded
                 self.spinner.stopAnimating()
+                self.failureButton.isHidden = true
             } else if store.hasFailed(assetId, width: width) {
                 self.spinner.stopAnimating()
+                self.failureButton.isHidden = self.image != nil
             } else {
                 // Evicted (memory warning) while bound: keep what is shown and load it again.
                 if self.image == nil { self.spinner.startAnimating() }

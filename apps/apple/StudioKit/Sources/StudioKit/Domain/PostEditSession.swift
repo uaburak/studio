@@ -279,10 +279,14 @@ public final class PostEditSession {
     public func load() async {
         await refreshVersionList()
         if displayedVersion == nil || card.version == nil, let ref = content.currentVersion {
-            if let version = try? await service.version(contentId: content.id, version: ref.version) {
+            do {
+                let version = try await service.version(contentId: content.id, version: ref.version)
                 displayedVersion = displayedVersion ?? version
                 if card.version == nil { card.version = version }
                 onCardChange?(card)
+            } catch {
+                // Said, not swallowed: a dark empty page with no reason was all the user saw.
+                self.error = "Tasarım yüklenemedi: \((error as? StudioAPIError)?.errorDescription ?? error.localizedDescription)"
             }
         }
         ensureLayouts()

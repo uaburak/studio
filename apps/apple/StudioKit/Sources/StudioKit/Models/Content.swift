@@ -91,14 +91,43 @@ public enum ContentVersionOrigin: String, OpenEnum {
     case unknown
 }
 
-/// Wecra editor document reference stored on canvas versions (`editorDocument` in content.ts).
+/// Wecra editor document reference stored on canvas versions (`EditorDocument` in content.ts):
+/// on the wire `{ "kind": "wecra", "assetId": "…", "format": 1 }`.
+///
+/// Decoding is lenient on purpose: an earlier copy of this type required a `formatVersion` key
+/// the API never sends, so every canvas (Wecra) version failed to decode and the phone showed
+/// placeholders instead of the designs. A missing or unknown format never fails the version.
 public struct EditorDocumentRef: Codable, Sendable, Hashable {
+    /// `wecra` (the only kind today); kept as text so a new kind does not fail the version.
+    public var kind: String
     public var assetId: EntityID
+    /// The bundle's format version (`format` on the wire).
     public var formatVersion: Int
 
-    public init(assetId: EntityID, formatVersion: Int = 1) {
+    public init(assetId: EntityID, formatVersion: Int = 1, kind: String = "wecra") {
+        self.kind = kind
         self.assetId = assetId
         self.formatVersion = formatVersion
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, assetId, format
+        case legacyFormatVersion = "formatVersion"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        assetId = try c.decode(EntityID.self, forKey: .assetId)
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "wecra"
+        formatVersion = (try? c.decodeIfPresent(Int.self, forKey: .format))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .legacyFormatVersion)) ?? 1
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(assetId, forKey: .assetId)
+        try c.encode(formatVersion, forKey: .format)
     }
 }
 
