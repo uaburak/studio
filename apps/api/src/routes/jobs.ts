@@ -16,6 +16,7 @@ import { toJob } from "../db/mappers.ts";
 import { jobs, schedules } from "../db/schema.ts";
 import { badRequest, conflict, invalidTransition, notFound, zodIssues } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
+import { computeRequirements } from "../lib/job-requirements.ts";
 import { toPage } from "../lib/pagination.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import type { Principal } from "../middleware/access.ts";
@@ -138,6 +139,8 @@ export async function createJob(
   }
 
   const now = new Date();
+  // What a worker needs besides the type (lib/job-requirements.ts); the Hub matches it.
+  const requirements = await computeRequirements(db, input.type, input.payload, input.contentId);
   const [row] = await db
     .insert(jobs)
     .values({
@@ -147,6 +150,7 @@ export async function createJob(
       brandId: brandId ?? null,
       contentId: input.contentId ?? null,
       payload: input.payload,
+      requirements,
       priority: input.priority ?? 0,
       maxAttempts: input.maxAttempts ?? DEFAULT_JOB_MAX_ATTEMPTS,
       createdAt: now,

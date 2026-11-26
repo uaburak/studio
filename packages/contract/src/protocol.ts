@@ -4,6 +4,7 @@ import { AiProviderStatus } from "./ai.ts";
 import { ApprovalRequest } from "./approval.ts";
 import { Job, JobId, WorkerPresence, WorkerUsage } from "./job.ts";
 import { ToolStatus } from "./tools.ts";
+import { WorkerFeatureList } from "./worker-features.ts";
 
 /**
  * Worker <-> hub WebSocket protocol.
@@ -62,6 +63,13 @@ export const HelloMessage = z.object({
    * cloud worker while it is off. Older hubs ignore the field.
    */
   preference: z.number().int().min(-1000).max(1000).optional(),
+  /**
+   * What this worker can do inside its job types (worker-features.ts: `engine:wecra`,
+   * `ai:claude`, `vision:apple` …). The hub gives a job with requirements (`jobs.requirements`)
+   * only to a worker whose features meet them. Omitted (older workers, the Mac app's canvas
+   * runner): the worker meets every requirement, as before. Older hubs ignore the field.
+   */
+  features: WorkerFeatureList.optional(),
 });
 
 export const JobDispatchMessage = z.object({

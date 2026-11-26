@@ -7655,6 +7655,12 @@
           },
           "preference": {
             "type": "integer"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [

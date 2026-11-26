@@ -46,4 +46,5 @@ export * from "./special-days.ts";
 export * from "./template.ts";
 export * from "./tools.ts";
 export * from "./wecra-import.ts";
+export * from "./worker-features.ts";
 export * from "./worker-token.ts";

@@ -428,6 +428,11 @@ export const jobs = sqliteTable(
     ackedAt: integer("acked_at", { mode: "timestamp_ms" }),
     cancelRequestedAt: integer("cancel_requested_at", { mode: "timestamp_ms" }),
     progressMessage: text("progress_message"),
+    /**
+     * What a worker needs to run the job besides its type (0035; worker-features.ts in
+     * @studio/contract): computed from the payload when the job is created. Null: none.
+     */
+    requirements: text("requirements", { mode: "json" }).$type<string[]>(),
   },
   (t) => [
     index("jobs_status_idx").on(t.status, t.id),

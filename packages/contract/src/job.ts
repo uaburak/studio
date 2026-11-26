@@ -1059,6 +1059,8 @@ export const ConnectedWorker = z
     draining: z.boolean(),
     /** `hello.preference` when the worker sent one (higher gets jobs first). */
     preference: z.number().int().optional(),
+    /** `hello.features` when the worker sent them (worker-features.ts); absent: older worker. */
+    features: z.array(z.string()).optional(),
   })
   .meta({ id: "ConnectedWorker" });
 export type ConnectedWorker = z.infer<typeof ConnectedWorker>;

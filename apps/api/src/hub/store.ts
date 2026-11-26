@@ -1,7 +1,23 @@
-import { and, asc, count, desc, eq, inArray, isNull, lte, min, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  min,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import type { Db } from "../db/client.ts";
 import type { JobRow } from "../db/mappers.ts";
 import { jobs } from "../db/schema.ts";
+
+/** Most queued rows one dispatch looks at for a worker when requirements filter them. */
+const QUEUE_SCAN_LIMIT = 500;
 
 /**
  * D1 access for the Hub. D1 is the source of truth for jobs; every state
@@ -22,15 +38,65 @@ export class JobStore {
     return this.db.select().from(jobs).where(inArray(jobs.id, ids));
   }
 
-  /** Next queued jobs for a worker with these capabilities: priority desc, then FIFO. */
-  async nextQueued(types: string[], limit: number): Promise<JobRow[]> {
+  /**
+   * Next queued jobs for a worker with these capabilities: priority desc, then FIFO. With
+   * `accept` (job requirements, worker-features.ts) rows it refuses are skipped, so a waiting
+   * Wecra job never hides the HTML job behind it: the queue is read page by page until `limit`
+   * rows are accepted (at most `QUEUE_SCAN_LIMIT` rows looked at).
+   */
+  async nextQueued(
+    types: string[],
+    limit: number,
+    accept?: (row: JobRow) => boolean,
+  ): Promise<JobRow[]> {
     if (types.length === 0 || limit <= 0) return [];
+    const where = and(eq(jobs.status, "queued"), inArray(jobs.type, types));
+    if (!accept) {
+      return this.db
+        .select()
+        .from(jobs)
+        .where(where)
+        .orderBy(desc(jobs.priority), asc(jobs.id))
+        .limit(limit);
+    }
+    const out: JobRow[] = [];
+    const page = Math.max(limit, 50);
+    for (let offset = 0; offset < QUEUE_SCAN_LIMIT && out.length < limit; offset += page) {
+      const rows = await this.db
+        .select()
+        .from(jobs)
+        .where(where)
+        .orderBy(desc(jobs.priority), asc(jobs.id))
+        .limit(page)
+        .offset(offset);
+      for (const row of rows) {
+        if (out.length >= limit) break;
+        if (accept(row)) out.push(row);
+      }
+      if (rows.length < page) break;
+    }
+    return out;
+  }
+
+  /** Queued jobs that carry requirements (to tell why they wait). */
+  async queuedWithRequirements(limit = QUEUE_SCAN_LIMIT): Promise<JobRow[]> {
     return this.db
       .select()
       .from(jobs)
-      .where(and(eq(jobs.status, "queued"), inArray(jobs.type, types)))
+      .where(and(eq(jobs.status, "queued"), isNotNull(jobs.requirements)))
       .orderBy(desc(jobs.priority), asc(jobs.id))
       .limit(limit);
+  }
+
+  /** A queued job's progress message (why it waits); `undefined` when it is no longer queued. */
+  setQueuedMessage(id: string, message: string | null, now: number) {
+    return this.one(
+      this.db
+        .update(jobs)
+        .set({ progressMessage: message, updatedAt: new Date(now) })
+        .where(and(eq(jobs.id, id), eq(jobs.status, "queued")))
+        .returning(),
+    );
   }
 
   async runningFor(workerId: string): Promise<JobRow[]> {
@@ -97,6 +163,8 @@ export class JobStore {
           dispatchedAt: new Date(now),
           ackedAt: null,
           leaseExpiresAt: new Date(ackDeadline),
+          // A waiting reason ("Bekliyor: Mac'teki Studio açılınca …") ends with the dispatch.
+          progressMessage: null,
           updatedAt: new Date(now),
         })
         .where(and(eq(jobs.id, id), eq(jobs.status, "queued")))

@@ -18,6 +18,7 @@ import {
 import { Job, JobStatus } from "./job.ts";
 import { ReelGenerateOptions } from "./reel.ts";
 import { RepurposeSpec, TemplateFill } from "./template.ts";
+import { EngineSource } from "./worker-features.ts";
 
 /*
  * Content plans (task A2). The chat agent proposes a plan for a period
@@ -520,6 +521,13 @@ export const ContentGeneratePayload = z
      * fails the job with "Bu motor henüz hazır değil" for the others (never falls back).
      */
     engine: GenerationEngine.optional(),
+    /**
+     * How `engine` was chosen: the request named it, the brand's default, or nobody did (the
+     * default engine). A Wecra post nobody chose Wecra for may be made with HTML by the cloud
+     * worker while the Mac is off (worker-features.ts); one the owner or the brand chose waits
+     * for the Mac. Absent (older producers): treated as chosen.
+     */
+    engineSource: EngineSource.optional(),
     /** How many variants the owner asked for in this request (each is its own post and job). */
     variants: GenerationVariants.optional(),
     /** Which of the `variants` this job makes (1-based). */

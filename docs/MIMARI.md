@@ -136,6 +136,12 @@ davranışın tamamı) ya da `cloud` (`apps/api/wrangler.cloud.jsonc`). Sağlık
 - Worker'lar kendi token'larıyla bağlanır (`worker_tokens`, `swt_…`; iptal Hub soketini kapatır); `WORKER_TOKEN`
   kabul edilmez. Hub, işi yapabilen ve yeri olan worker'lar arasından `hello.preference`'ı en yüksek olanı seçer
   ("önce Mac"); Mac düşünce kuyruktaki işler bulut worker'ına gider, çalışan işin kirası değişmez.
+- İş gereksinimleri (`packages/contract/src/worker-features.ts`): worker `hello.features` ile yeteneklerini
+  ilan eder (`STUDIO_WORKER_PROFILE=mac|cloud`); API her işin gereksinimini iş açılırken yükten hesaplayıp
+  `jobs.requirements`'a yazar (Wecra / Kod motoru, tuval şablonu, Claude'a sabitlenmiş model, etiket koruma).
+  Hub işi yalnızca gereksinimi karşılayan worker'a verir; karşılayan yoksa iş kuyrukta bekler ve ilerleme
+  mesajı nedenini söyler. Motor seçilmemiş post Mac bağlıyken Wecra, değilken HTML. `features` göndermeyen
+  worker (eski Mac worker'ı, tuval çalıştırıcısı) her gereksinimi karşılar. Bulut worker'ı: `apps/worker/README.md`.
 - Kimlikli istekler oturum / worker başına dakikada sınırlı (`STUDIO_RATE_LIMIT_PER_MINUTE`, varsayılan 600,
   worker'a 3 katı, WebSocket sayılmaz); tarayıcı kökenleri `STUDIO_WEB_ORIGINS` listesiyle sınırlı; beklenmeyen
   hatada yalnızca genel mesaj + istek kimliği.

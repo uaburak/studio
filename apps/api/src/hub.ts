@@ -11,6 +11,7 @@ import {
   decodeMessage,
   type ErrorCode,
   type ErrorIssue,
+  effectiveRequirements,
   encodeConversationStreamMessage,
   encodeJobStreamMessage,
   encodeMessage,
@@ -30,10 +31,13 @@ import {
   PROTOCOL_VERSION,
   type ToolStatus,
   type ToolsControl,
+  WAITING_MESSAGE_PREFIX,
   type WorkerCommand,
   type WorkerPresence,
   type WorkerToHubMessage,
   type WorkerUsage,
+  waitingMessage,
+  workerMeets,
 } from "@studio/contract";
 import { conversationSnapshot, eventsAfter, requireConversation } from "./chat/read.ts";
 import {
@@ -66,6 +70,11 @@ type WorkerAttachment = {
   lightConcurrency?: number;
   /** `hello.preference`: among workers that can take a job, the highest goes first (default 0). */
   preference?: number;
+  /**
+   * `hello.features` (contract worker-features.ts); unset: an older worker or the canvas runner,
+   * which meets every job requirement.
+   */
+  features?: string[];
   /** The `worker_tokens` row the socket authenticated with (revoking it closes the socket). */
   workerTokenId?: string;
   draining?: boolean;
@@ -266,6 +275,7 @@ export class Hub extends DurableObject<Env> {
       try {
         await this.sweep(Date.now());
         await this.dispatchQueued();
+        await this.markWaiting();
         await this.purgeIfDue(Date.now());
         await this.queueEngagementIfDue(Date.now());
       } finally {
@@ -403,6 +413,7 @@ export class Hub extends DurableObject<Env> {
     const row = await this.store.get(jobId);
     if (row) await this.publish(row);
     await this.dispatchQueued();
+    if (row?.requirements?.length) await this.markWaiting();
     await this.broadcastPresence();
   }
 
@@ -561,7 +572,7 @@ export class Hub extends DurableObject<Env> {
     att.lastSeenAt = now;
     if (
       att.workerId &&
-      !isCanvasRunner(att.capabilities ?? []) &&
+      isMacAttachment(att) &&
       now - (att.persistedAt ?? 0) > HUB_TIMING.presencePersistMs
     ) {
       att.persistedAt = now;
@@ -692,6 +703,7 @@ export class Hub extends DurableObject<Env> {
       case "worker.drain":
         att.draining = true;
         ws.serializeAttachment(att);
+        await this.markWaiting();
         await this.broadcastPresence();
         return;
     }
@@ -724,18 +736,19 @@ export class Hub extends DurableObject<Env> {
       concurrency: hello.concurrency ?? 1,
       lightConcurrency: hello.lightConcurrency || undefined,
       preference: hello.preference,
+      features: hello.features,
       draining: false,
       persistedAt: Date.now(),
       ...(hello.workerVersion ? { workerVersion: hello.workerVersion } : {}),
     });
     ws.serializeAttachment(att);
-    if (!isCanvasRunner(hello.capabilities))
-      await this.ctx.storage.put(LAST_SEEN_KEY, att.lastSeenAt);
+    if (isMacAttachment(att)) await this.ctx.storage.put(LAST_SEEN_KEY, att.lastSeenAt);
 
     // A fresh connection after a long idle is not a suspended Hub (see `sweep`).
     await this.ctx.storage.put(SWEEP_AT_KEY, Date.now());
     if (hello.activeJobIds) await this.reconcile(ws, hello.workerId, hello.activeJobIds);
     await this.dispatchQueued();
+    await this.markWaiting();
     await this.scheduleAlarm();
     await this.broadcastPresence();
   }
@@ -867,9 +880,12 @@ export class Hub extends DurableObject<Env> {
     const byPreference = this.workerSockets().sort(
       (a, b) => (b.att.preference ?? 0) - (a.att.preference ?? 0),
     );
+    const pool = byPreference.filter((w) => !w.att.draining);
     for (const { ws, att } of byPreference) {
       if (att.draining) continue;
       const capabilities = att.capabilities ?? [];
+      // Job requirements (contract worker-features.ts): only what this worker can really do.
+      const accept = (row: JobRow) => this.workerMayRun(att, row, pool);
       const slots = { concurrency: att.concurrency ?? 1, light: att.lightConcurrency };
       const runningRows = await this.store.runningFor(att.workerId);
       const running = {
@@ -878,7 +894,11 @@ export class Hub extends DurableObject<Env> {
       };
       let candidates: JobRow[];
       if (!slots.light) {
-        candidates = await this.store.nextQueued(capabilities, slots.concurrency - running.total);
+        candidates = await this.store.nextQueued(
+          capabilities,
+          slots.concurrency - running.total,
+          accept,
+        );
       } else {
         const free = slots.concurrency + slots.light - running.total;
         const heavyFree = Math.min(free, slots.concurrency - running.heavy);
@@ -886,12 +906,13 @@ export class Hub extends DurableObject<Env> {
         // Chat turns are read apart from the other light jobs: a row of queued chat turns that
         // may not take the last slot (C-08) must not hide a due publish behind them.
         const [holding, light, heavy] = await Promise.all([
-          this.store.nextQueued(lightTypes.filter(jobHoldsSlotWhileWaiting), free),
+          this.store.nextQueued(lightTypes.filter(jobHoldsSlotWhileWaiting), free, accept),
           this.store.nextQueued(
             lightTypes.filter((t) => !jobHoldsSlotWhileWaiting(t)),
             free,
+            accept,
           ),
-          this.store.nextQueued(laneTypes(capabilities, "heavy"), heavyFree),
+          this.store.nextQueued(laneTypes(capabilities, "heavy"), heavyFree, accept),
         ]);
         // One queue again, ordered as nextQueued orders it: priority desc, then FIFO (ids are
         // time-ordered). Each list is already its own prefix of that order.
@@ -922,6 +943,57 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Whether this worker may run the job: no requirements, or the requirements as they hold for
+   * the workers connected now (`effectiveRequirements`: an ordered alternative such as
+   * `engine:wecra|engine:html` narrows to Wecra while a worker that has it runs the type) are
+   * met by this worker's features. A worker that announced no features meets everything.
+   */
+  private workerMayRun(att: WorkerAttachment, row: JobRow, pool: WorkerSocket[]): boolean {
+    const requirements = row.requirements;
+    if (!requirements?.length) return true;
+    const effective = effectiveRequirements(
+      requirements,
+      pool.filter((w) => (w.att.capabilities ?? []).includes(row.type)).map((w) => w.att.features),
+    );
+    return effective !== null && workerMeets(att.features, effective);
+  }
+
+  /**
+   * Tell why queued jobs wait (their progress message): a job whose requirements no connected
+   * worker meets gets "Bekliyor: Mac'teki Studio açılınca üretilecek (Wecra motoru)"; once
+   * some worker could take it, the Hub's own message is cleared (the dispatch clears it too).
+   * Only jobs with requirements are looked at; failures never break dispatch.
+   */
+  private async markWaiting(): Promise<void> {
+    try {
+      const rows = await this.store.queuedWithRequirements();
+      if (rows.length === 0) return;
+      const pool = this.workerSockets().filter((w) => !w.att.draining);
+      const now = Date.now();
+      for (const row of rows) {
+        const candidates = pool.filter((w) => (w.att.capabilities ?? []).includes(row.type));
+        const effective = effectiveRequirements(
+          row.requirements,
+          candidates.map((w) => w.att.features),
+        );
+        const waits =
+          effective === null || !candidates.some((w) => workerMeets(w.att.features, effective));
+        const ours = row.progressMessage?.startsWith(WAITING_MESSAGE_PREFIX) ?? false;
+        const next = waits
+          ? waitingMessage(row.type, row.requirements ?? [])
+          : ours
+            ? null
+            : row.progressMessage;
+        if (next === row.progressMessage) continue;
+        const updated = await this.store.setQueuedMessage(row.id, next, now);
+        if (updated) await this.publish(updated);
+      }
+    } catch (error) {
+      console.warn("hub: could not mark waiting jobs", error);
+    }
+  }
+
   /** Lease expiry and stale sockets. */
   private async sweep(now: number): Promise<void> {
     const lastSweep = await this.ctx.storage.get<number>(SWEEP_AT_KEY);
@@ -949,8 +1021,7 @@ export class Hub extends DurableObject<Env> {
     for (const { ws, att } of workers) {
       if (now - att.lastSeenAt > HUB_TIMING.staleWorkerMs) {
         console.warn(`hub: worker ${att.workerId} silent for too long; closing`);
-        if (!isCanvasRunner(att.capabilities ?? []))
-          await this.ctx.storage.put(LAST_SEEN_KEY, att.lastSeenAt);
+        if (isMacAttachment(att)) await this.ctx.storage.put(LAST_SEEN_KEY, att.lastSeenAt);
         ws.serializeAttachment({ ...att, workerId: undefined });
         try {
           ws.close(CLOSE.stale, "no message within the stale timeout");
@@ -977,7 +1048,8 @@ export class Hub extends DurableObject<Env> {
    * at every 5 minutes at most; never two of a type.
    */
   private async queueEngagementIfDue(now: number): Promise<void> {
-    if (this.macWorkers().length === 0) return;
+    // Any worker that runs jobs (the Mac's or the cloud's), never the canvas runner alone.
+    if (!this.workerSockets().some((w) => !isCanvasRunner(w.att.capabilities ?? []))) return;
     const last = (await this.ctx.storage.get<number>(ENGAGEMENT_CHECK_KEY)) ?? 0;
     if (now - last < ENGAGEMENT_CHECK_MS) return;
     await this.ctx.storage.put(ENGAGEMENT_CHECK_KEY, now);
@@ -1070,21 +1142,21 @@ export class Hub extends DurableObject<Env> {
   private async onSocketGone(ws: WebSocket): Promise<void> {
     const att = attachmentOf(ws);
     if (att.role !== "worker" || !att.workerId) return;
-    if (!isCanvasRunner(att.capabilities ?? []))
-      await this.ctx.storage.put(LAST_SEEN_KEY, att.lastSeenAt);
+    if (isMacAttachment(att)) await this.ctx.storage.put(LAST_SEEN_KEY, att.lastSeenAt);
     // Running jobs keep their lease: a quick reconnect (hello.activeJobIds)
     // keeps them; otherwise the alarm requeues them when the lease runs out.
     await this.serial(async () => {
+      await this.markWaiting();
       await this.broadcastPresence(ws);
       await this.scheduleAlarm();
     });
   }
 
   private async computePresence(exclude?: WebSocket): Promise<WorkerPresence> {
-    // The Mac worker first; the Mac app's canvas runner (canvas jobs only) after it, never what
-    // makes the Mac "online" or its last-seen time.
+    // The Mac worker first; the Mac app's canvas runner (canvas jobs only) and the cloud worker
+    // after it, never what makes the Mac "online" or its last-seen time.
     const all = this.workerSockets().filter(({ ws }) => ws !== exclude);
-    const mac = all.filter((w) => !isCanvasRunner(w.att.capabilities ?? []));
+    const mac = all.filter((w) => isMacAttachment(w.att));
     const workers = [...mac, ...all.filter((w) => !mac.includes(w))];
     const [running, queueLength, stored, usage, claude, gemini, providers, tools] =
       await Promise.all([
@@ -1110,6 +1182,7 @@ export class Hub extends DurableObject<Env> {
         lastSeenAt: new Date(att.lastSeenAt).toISOString(),
         draining: att.draining ?? false,
         ...(att.preference !== undefined ? { preference: att.preference } : {}),
+        ...(att.features ? { features: att.features } : {}),
       })),
       currentJobs: running.map((r) => {
         const job = toJob(r);
@@ -1276,9 +1349,12 @@ export class Hub extends DurableObject<Env> {
     if (target) trySend(target.ws, encodeMessage(message));
   }
 
-  /** The Mac worker's sockets: every identified worker but the Mac app's canvas runner. */
+  /**
+   * The Mac worker's sockets: every identified worker but the Mac app's canvas runner and a
+   * cloud worker (one that announced features without `host:mac`).
+   */
   private macWorkers(): WorkerSocket[] {
-    return this.workerSockets().filter((w) => !isCanvasRunner(w.att.capabilities ?? []));
+    return this.workerSockets().filter((w) => isMacAttachment(w.att));
   }
 
   /** Identified (post-hello) worker sockets. */
@@ -1315,6 +1391,16 @@ function principalTags(url: URL): string[] {
   const user = url.searchParams.get("user");
   if (user) tags.push(`user:${user}`);
   return tags;
+}
+
+/**
+ * The owner's Mac worker: not the canvas runner (canvas jobs only), and not a worker that
+ * announced features without `host:mac` (the cloud worker). A worker without features is an
+ * older Mac worker.
+ */
+function isMacAttachment(att: WorkerAttachment): boolean {
+  if (isCanvasRunner(att.capabilities ?? [])) return false;
+  return att.features === undefined || att.features.includes("host:mac");
 }
 
 /** The worker's capabilities in one lane (unknown types are heavy, as `jobLane` says). */

@@ -89,6 +89,7 @@ import {
   brands,
   contentPlans,
   contents,
+  contentTemplates,
   contentVersionDocuments,
   contentVersions,
   conversationAliases,
@@ -101,6 +102,7 @@ import {
 } from "../db/schema.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
+import { requirementsColumn } from "../lib/job-requirements.ts";
 import { brandMentions } from "../lib/mentions.ts";
 import { marksChanged, similarityMarks, storedMarks } from "../lib/planning.ts";
 import { assertPlanProducts, assertPlanTemplates, existingProducts } from "../lib/templates.ts";
@@ -633,6 +635,12 @@ function startTurn(
       brandId: conv.brandId,
       contentId: null,
       payload: { conversationId: conv.id, runId },
+      // A turn pinned to Claude / Codex / Antigravity needs the Mac (worker-features.ts).
+      requirements: requirementsColumn(
+        "chat.turn",
+        { conversationId: conv.id, runId },
+        { model: choice.model ?? null },
+      ),
       priority: CHAT_TURN_PRIORITY,
       maxAttempts: CHAT_TURN_MAX_ATTEMPTS,
       createdAt: now,
@@ -2190,6 +2198,22 @@ async function generatePlan(
     ).keys(),
   );
 
+  // Canvas templates need the Mac's canvas runner (job requirements, worker-features.ts).
+  const templateIds = [...new Set(targets.flatMap((i) => (i.templateId ? [i.templateId] : [])))];
+  const templateKinds = new Map(
+    templateIds.length
+      ? (
+          await db
+            .select({ id: contentTemplates.id, kind: contentTemplates.kind })
+            .from(contentTemplates)
+            .where(inArray(contentTemplates.id, templateIds))
+        ).map((t) => [t.id, t.kind] as const)
+      : [],
+  );
+  // How the engine was chosen: a Wecra post nobody chose Wecra for may be made with HTML by the
+  // cloud worker while the Mac is off; a chosen one waits for the Mac.
+  const engineSource = input.engine ? "requested" : brandRow?.defaultEngine ? "brand" : "default";
+
   const created: JobRow[] = [];
   const nextItems = items.map((item) => {
     if (!targets.includes(item)) return item;
@@ -2221,6 +2245,7 @@ async function generatePlan(
       ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
       engine: resolveGenerationEngine({ requested: chosen, type: content.type }),
+      engineSource,
       // The item's products: their facts go to the designer, their photos to the AI picture.
       ...(itemProducts.length ? { productIds: itemProducts } : {}),
       // The owner's device frame ("cihaz çerçevesi kullan"): every item's design honours it.
@@ -2265,6 +2290,9 @@ async function generatePlan(
       ackedAt: null,
       cancelRequestedAt: null,
       progressMessage: null,
+      requirements: requirementsColumn("content.generate", payload, {
+        templateKind: item.templateId ? (templateKinds.get(item.templateId) ?? null) : null,
+      }),
     };
     change.add(db.insert(jobs).values(job));
     change.add(
