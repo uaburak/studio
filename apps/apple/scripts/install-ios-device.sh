@@ -5,15 +5,18 @@
 # imzasız derler, sonra bu Mac'teki "Apple Development" sertifikası ve telefonu
 # kapsayan joker ("*") geliştirme profiliyle elle imzalar.
 #
-# Kullanım: apps/apple/scripts/install-ios-device.sh [--launch] [cihaz-udid]
+# Kullanım: apps/apple/scripts/install-ios-device.sh [--client] [--launch] [cihaz-udid]
+#   --client: sahip uygulaması (StudioIOS) yerine müşteri uygulamasını (StudioClient) kurar.
 #   (udid verilmezse bağlı ilk iPhone kullanılır)
 #   Varsayılan: yalnızca kurar, uygulamayı AÇMAZ (telefon kullanılırken araya girmesin).
 #   --launch yalnızca telefonun sahibi açıkça istediğinde kullanılır.
 #   Paket kimliği derlenen uygulamadan okunur (StudioIOS/Config: STUDIO_BUNDLE_ID).
 set -euo pipefail
 LAUNCH=0
+TARGET=StudioIOS
+if [ "${1:-}" = "--client" ]; then TARGET=StudioClient; shift; fi
 if [ "${1:-}" = "--launch" ]; then LAUNCH=1; shift; fi
-cd "$(dirname "$0")/../StudioIOS"
+cd "$(dirname "$0")/../$TARGET"
 
 DEVICE="${1:-$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && /connected|available/ {for (i=1;i<=NF;i++) if ($i ~ /^[0-9A-F]{8}-[0-9A-F]{16}$/) {print $i; exit}}')}"
 [ -n "$DEVICE" ] || { echo "Bağlı iPhone bulunamadı." >&2; exit 1; }
@@ -29,10 +32,11 @@ TEAM_ID="$TEAM"
 IDENTITY=$(security find-identity -v -p codesigning | grep "Apple Development" | head -1 | awk '{print $2}' || true)
 [ -n "$IDENTITY" ] || { echo "Bu Mac'te geçerli bir \"Apple Development\" sertifikası yok. Xcode → Ayarlar → Hesaplar → Sertifikaları yönet → + Apple Development ile oluştur." >&2; exit 1; }
 
-xcodebuild -project StudioIOS.xcodeproj -scheme StudioIOS -configuration Debug \
+xcodebuild -project "$TARGET.xcodeproj" -scheme "$TARGET" -configuration Debug \
   -destination 'generic/platform=iOS' -derivedDataPath build/DeviceData CODE_SIGNING_ALLOWED=NO \
   ENABLE_DEBUG_DYLIB=NO build -quiet
-APP=build/DeviceData/Build/Products/Debug-iphoneos/Studio.app
+if [ "$TARGET" = StudioClient ]; then APP=build/DeviceData/Build/Products/Debug-iphoneos/StudioClient.app
+else APP=build/DeviceData/Build/Products/Debug-iphoneos/Studio.app; fi
 cp "$PROFILE" "$APP/embedded.mobileprovision"
 BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
 
