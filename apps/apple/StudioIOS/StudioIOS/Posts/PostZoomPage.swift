@@ -1,3 +1,4 @@
+import os
 import StudioKit
 import UIKit
 
@@ -56,8 +57,15 @@ class PostZoomPage: UIViewController, ZoomTransitionDestination {
     /// brings its own drag to close and swipe back, so this page's flight and pull stay unused.
     var usesNativeZoom: Bool { preferredTransition != nil }
 
+    /// The zoom out of the grid tile, from the tap to the page standing (Instruments).
+    var openSignpost: OSSignpostIntervalState?
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if let openSignpost {
+            IOSPerf.signposter.endInterval("PostZoomOpen", openSignpost)
+            self.openSignpost = nil
+        }
         openingDidFinish()
         guard !usesNativeZoom, !keepsSystemSwipeBack, let navigation = navigationController, pausedPopGestures.isEmpty else { return }
         for gesture in [navigation.interactivePopGestureRecognizer, navigation.interactiveContentPopGestureRecognizer].compactMap({ $0 }) where gesture.isEnabled {

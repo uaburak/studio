@@ -382,8 +382,10 @@ struct IOSImageKey: Hashable, Sendable {
 @Observable
 final class IOSImageStore {
     weak var app: IOSAppModel?
-    /// Bumped when a picture lands, so bound views refresh (the pictures live in `cache`).
-    private(set) var revisions: [IOSImageKey: Int] = [:]
+    /// One per asset, bumped when a copy of that asset lands (the pictures live in `cache`), so
+    /// only the views bound to it refresh. One shared dictionary used to wake every bound
+    /// picture on screen, and the screen around them, each time any picture landed.
+    @ObservationIgnored private var signals: [EntityID: IOSImageSignal] = [:]
     private(set) var failed: Set<IOSImageKey> = []
     @ObservationIgnored private var loading: Set<IOSImageKey> = []
     @ObservationIgnored private let cache = NSCache<KeyBox, UIImage>()
@@ -423,8 +425,19 @@ final class IOSImageStore {
 
     func seed(_ image: UIImage, for assetId: EntityID) {
         seeded.setObject(image, forKey: assetId as NSString, cost: Self.cost(image))
-        for key in revisions.keys where key.assetId == assetId { failed.remove(key) }
-        revisions[IOSImageKey(assetId), default: 0] += 1
+        if failed.contains(where: { $0.assetId == assetId }) { failed = failed.filter { $0.assetId != assetId } }
+        bump(assetId)
+    }
+
+    private func signal(_ assetId: EntityID) -> IOSImageSignal {
+        if let existing = signals[assetId] { return existing }
+        let made = IOSImageSignal()
+        signals[assetId] = made
+        return made
+    }
+
+    private func bump(_ assetId: EntityID) {
+        signal(assetId).revision += 1
     }
 
     /// Marks an asset the Mac makes no thumbnail of (a video): it is never fetched here (the
@@ -440,7 +453,7 @@ final class IOSImageStore {
         let key = IOSImageKey(assetId)
         cache.setObject(image, forKey: KeyBox(key), cost: Self.cost(image))
         failedPhoneMade.remove(assetId)
-        revisions[key, default: 0] += 1
+        bump(assetId)
     }
 
     func phoneMadeFailed(_ assetId: EntityID) {
@@ -450,8 +463,14 @@ final class IOSImageStore {
 
     /// The picture at `width` px (nil: full size); a seeded or larger cached copy stands in.
     func image(_ assetId: EntityID, width: Int? = nil) -> UIImage? {
+        _ = signal(assetId).revision
+        return cachedImage(assetId, width: width)
+    }
+
+    /// `image` without observing: what is decoded right now (a view shows it at once, without
+    /// subscribing the screen that configures it).
+    func cachedImage(_ assetId: EntityID, width: Int? = nil) -> UIImage? {
         let key = IOSImageKey(assetId, width: width)
-        _ = revisions[key]
         if let hit = cache.object(forKey: KeyBox(key)) { return hit }
         for other in AssetThumbnail.widths where other > key.width {
             if let larger = cache.object(forKey: KeyBox(IOSImageKey(assetId, width: other))) { return larger }
@@ -480,10 +499,12 @@ final class IOSImageStore {
         Task {
             defer { loading.remove(key) }
             do {
+                let fetchState = IOSPerf.signposter.beginInterval("ImageFetch", id: IOSPerf.signposter.makeSignpostID(), "w\(key.width)")
                 let data = try await service.thumbnailData(assetId: assetId, width: key.width)
+                IOSPerf.signposter.endInterval("ImageFetch", fetchState)
                 if let image = await Self.decode(data, width: key.width) {
                     cache.setObject(image, forKey: KeyBox(key), cost: Self.cost(image))
-                    revisions[key, default: 0] += 1
+                    bump(assetId)
                 } else {
                     Self.log.error("asset \(assetId, privacy: .public) w\(key.width): \(data.count) bytes could not be decoded")
                     failed.insert(key)
@@ -516,7 +537,7 @@ final class IOSImageStore {
 
     func clear() {
         purge()
-        revisions = [:]
+        for signal in signals.values { signal.revision += 1 }
         failed = []
         failedPhoneMade = []
     }
@@ -526,12 +547,34 @@ final class IOSImageStore {
         return Int(image.size.width * image.scale * image.size.height * image.scale * 4)
     }
 
-    /// Decode at `width` px off the main thread (ImageIO thumbnail; no full-size bitmap).
-    nonisolated private static func decode(_ data: Data, width: Int) async -> UIImage? {
+    /// Decode at `width` px off the main thread (ImageIO thumbnail; no full-size bitmap), in
+    /// the format the screen draws (`preparingForDisplay`): a picture in another pixel format
+    /// (a wide-colour or 16-bit PNG) was otherwise converted on the main thread when first drawn.
+    nonisolated static func decode(_ data: Data, width: Int) async -> UIImage? {
         await Task.detached(priority: .userInitiated) {
-            ImageDownsampler.downsample(data, width: width).map { UIImage(cgImage: $0) }
+            decodeNow(data, width: width)
         }.value
     }
+
+    nonisolated static func decodeNow(_ data: Data, width: Int) -> UIImage? {
+        let state = IOSPerf.signposter.beginInterval("ImageDecode", id: IOSPerf.signposter.makeSignpostID(), "w\(width) \(data.count) B")
+        defer { IOSPerf.signposter.endInterval("ImageDecode", state) }
+        guard let cg = ImageDownsampler.downsample(data, width: width) else { return nil }
+        let image = UIImage(cgImage: cg)
+        return image.preparingForDisplay() ?? image
+    }
+}
+
+/// Bumped when a copy of one asset lands (see `IOSImageStore.signals`).
+@Observable
+final class IOSImageSignal {
+    var revision = 0
+}
+
+/// Signposts for Instruments (Points of Interest): picture fetches and decodes, the zoom out of
+/// a grid tile. Cheap when nothing records.
+enum IOSPerf {
+    nonisolated static let signposter = OSSignposter(subsystem: "net.burakkoc.studio", category: .pointsOfInterest)
 }
 
 final class IOSAssetImageView: UIImageView {
@@ -552,6 +595,28 @@ final class IOSAssetImageView: UIImageView {
             bind()
         }
     }
+
+    /// Called when the picture shown changes size (a tile fits its frame to the picture's ratio).
+    var onImageSizeChange: (() -> Void)?
+
+    override var image: UIImage? {
+        didSet {
+            if image != nil { spinner.stopAnimating() }
+            if image?.size != oldValue?.size { onImageSizeChange?() }
+        }
+    }
+
+    /// While on, a sharper copy that lands does not replace the picture already shown (a page
+    /// flying out of its grid tile keeps the tile's copy for the flight: swapping in a large
+    /// picture mid-flight uploaded a new texture during the animation). Turning it off shows it.
+    var holdsShownPicture = false {
+        didSet {
+            if oldValue, !holdsShownPicture { bind() }
+        }
+    }
+
+    /// Bumped on every bind: a deferred start of an older bind does nothing.
+    private var bindGeneration = 0
 
     /// `displayWidth`: about how wide the view is shown, in points (nil: full screen / zoomable).
     init(store: IOSImageStore?, assetId: EntityID? = nil, cornerRadius: CGFloat = 0, contentMode: UIView.ContentMode = .scaleAspectFill, displayWidth: CGFloat? = nil) {
@@ -614,6 +679,7 @@ final class IOSAssetImageView: UIImageView {
     private func bind() {
         token?.cancel()
         token = nil
+        bindGeneration += 1
         failureButton.isHidden = true
         guard let store, let assetId else {
             image = nil
@@ -621,10 +687,34 @@ final class IOSAssetImageView: UIImageView {
             return
         }
         let width = pixelWidth
+        // A picture already decoded shows at once (no empty frame on a reused tile), read
+        // without observing anything.
+        if let ready = store.cachedImage(assetId, width: width), !(holdsShownPicture && image != nil) {
+            image = ready
+            spinner.stopAnimating()
+        } else if image == nil {
+            spinner.startAnimating()
+        }
+        // The observing starts on the next turn of the main queue, never inside the caller's
+        // own observation: a screen that configures its cells in its render (the grid, the
+        // feed) used to be subscribed to every picture, and re-rendered whole (snapshot, header,
+        // bar buttons) each time one landed, also while scrolling and during the zoom.
+        let generation = bindGeneration
+        DispatchQueue.main.async { [weak self, weak store] in
+            guard let self, let store, self.bindGeneration == generation else { return }
+            self.observe(store, assetId: assetId, width: width)
+        }
+    }
+
+    private func observe(_ store: IOSImageStore, assetId: EntityID, width: Int?) {
         store.load(assetId, width: width)
         token = observeIOS { [weak self, weak store] in
             guard let self, let store else { return }
             if let loaded = store.image(assetId, width: width) {
+                if self.holdsShownPicture, self.image != nil {
+                    self.spinner.stopAnimating()
+                    return
+                }
                 self.image = loaded
                 self.spinner.stopAnimating()
                 self.failureButton.isHidden = true
