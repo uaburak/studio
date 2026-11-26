@@ -7,5 +7,8 @@ export default defineConfig({
     globalSetup: ["./test/chromium-setup.ts"],
     // Hooks that start or close a real browser (the renderer suites) take seconds on a busy Mac.
     hookTimeout: 60_000,
+    // The full `pnpm test` round runs every package at once; under that load a test that takes
+    // a second alone has crossed the 5 s default more than once (never a real failure).
+    testTimeout: 20_000,
   },
 });
