@@ -187,6 +187,11 @@ function CalendarPageBody({ brandId, brandName }: { brandId: string; brandName: 
             {describeError(data.error)}
           </p>
         )}
+        {data.truncated && (
+          <p className="mb-3 text-footnote text-fg-3">
+            En eski postlar gösterilmiyor (en yeni 1000 post ve paylaşım listeleniyor).
+          </p>
+        )}
         {attention.length > 0 && (
           <section
             aria-label="İlgini bekleyenler"

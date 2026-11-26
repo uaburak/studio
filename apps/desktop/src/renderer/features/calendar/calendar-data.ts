@@ -5,7 +5,7 @@ import type { Content, Plan, PublishingMode, Schedule } from "@studio/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { describeError, useApi } from "../../lib/api.ts";
-import { fetchAllPages } from "../../lib/paging.ts";
+import { fetchAllPages, truncatedKey, useListTruncated } from "../../lib/paging.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { isHostUp, useAccounts, useBrands, useHost } from "../../state/studio.tsx";
 import { useRefreshOnJobs } from "../job-refresh.ts";
@@ -28,17 +28,24 @@ export const calendarKeys = {
 
 export function useCalendarData(brandId: string | null) {
   const api = useApi();
+  const queryClient = useQueryClient();
   const up = isHostUp(useHost());
   const enabled = up && brandId !== null;
+  // A list cut at its page cap: the calendar says its oldest entries are not shown.
+  const mark = (key: readonly unknown[]) => (more: boolean) =>
+    queryClient.setQueryData(truncatedKey(key), more);
   const schedules = useQuery({
     queryKey: calendarKeys.schedules(brandId),
     queryFn: (): Promise<Schedule[]> =>
-      fetchAllPages((cursor) =>
-        api.schedules.list({
-          brandId: brandId as string,
-          limit: 100,
-          ...(cursor ? { cursor } : {}),
-        }),
+      fetchAllPages(
+        (cursor) =>
+          api.schedules.list({
+            brandId: brandId as string,
+            limit: 100,
+            ...(cursor ? { cursor } : {}),
+          }),
+        10,
+        mark(calendarKeys.schedules(brandId)),
       ),
     enabled,
     refetchInterval: 30_000,
@@ -46,12 +53,15 @@ export function useCalendarData(brandId: string | null) {
   const contents = useQuery({
     queryKey: calendarKeys.contents(brandId),
     queryFn: (): Promise<Content[]> =>
-      fetchAllPages((cursor) =>
-        api.contents.list({
-          brandId: brandId as string,
-          limit: 100,
-          ...(cursor ? { cursor } : {}),
-        }),
+      fetchAllPages(
+        (cursor) =>
+          api.contents.list({
+            brandId: brandId as string,
+            limit: 100,
+            ...(cursor ? { cursor } : {}),
+          }),
+        10,
+        mark(calendarKeys.contents(brandId)),
       ),
     enabled,
     refetchInterval: 60_000,
@@ -63,6 +73,7 @@ export function useCalendarData(brandId: string | null) {
         (cursor) =>
           api.plans.list({ brandId: brandId as string, limit: 100, ...(cursor ? { cursor } : {}) }),
         3,
+        mark(calendarKeys.plans(brandId)),
       ),
     enabled,
     staleTime: 30_000,
@@ -73,6 +84,11 @@ export function useCalendarData(brandId: string | null) {
     enabled: up,
     staleTime: 60_000,
   });
+  const truncated = [
+    useListTruncated(calendarKeys.schedules(brandId)),
+    useListTruncated(calendarKeys.contents(brandId)),
+    useListTruncated(calendarKeys.plans(brandId)),
+  ].some(Boolean);
   const accounts = useAccounts();
   const brands = useBrands();
   const brandName = brands.data?.find((b) => b.id === brandId)?.name ?? null;
@@ -108,6 +124,8 @@ export function useCalendarData(brandId: string | null) {
     loaded: schedules.isSuccess && contents.isSuccess,
     loading: enabled && (schedules.isLoading || contents.isLoading),
     error: schedules.error ?? contents.error ?? null,
+    /** A list stopped at its cap (1000 posts / schedules, 300 plans): the oldest are not shown. */
+    truncated,
     refetch: () => {
       void schedules.refetch();
       void contents.refetch();

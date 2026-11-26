@@ -16294,7 +16294,7 @@
       "get": {
         "tags": ["Assets"],
         "summary": "List assets (newest first)",
-        "description": "Files in the trash are left out unless `deleted` is `only` or `include`. Each picture carries what Vision read in it (`analysis`, N12). `q` searches the file name, kind, Turkish tags (and Vision's English identifiers), the text on the picture, its colours and the AI caption; every word must match, Turkish-insensitive.",
+        "description": "Files in the trash are left out unless `deleted` is `only` or `include`. Each picture carries what Vision read in it (`analysis`, N12). `q` searches the file name, kind, Turkish tags (and Vision's English identifiers), the text on the picture, its colours and the AI caption; every word must match, Turkish-insensitive. `library=true` lists the brand's library: post renders, canvas documents and other generated outputs (exports, publish copies, rendered reels) are left out; uploads, ingested files and AI pictures stay.",
         "parameters": [
           {
             "schema": {
@@ -16358,6 +16358,14 @@
             },
             "required": false,
             "name": "q",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "library",
             "in": "query"
           }
         ],
@@ -16922,7 +16930,7 @@
       "get": {
         "tags": ["Contents"],
         "summary": "List content items (newest first)",
-        "description": "Posts in the trash are left out unless `deleted` is `only` or `include`.",
+        "description": "Posts in the trash are left out unless `deleted` is `only` or `include`. `q` searches the title, brief and caption; every word must match, Turkish-insensitive.",
         "parameters": [
           {
             "schema": {
@@ -16997,6 +17005,15 @@
             },
             "required": false,
             "name": "templateId",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "required": false,
+            "name": "q",
             "in": "query"
           }
         ],

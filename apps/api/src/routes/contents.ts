@@ -59,6 +59,7 @@ import {
 import { assertChecksAllowApproval } from "../lib/approval-checks.ts";
 import { pendingCounts } from "../lib/approvals.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
+import { contentIdsFilter, matchingContentIds } from "../lib/content-search.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { toPage } from "../lib/pagination.ts";
@@ -399,12 +400,14 @@ export const contentRoutes = createRouter()
       path: "/api/contents",
       tags,
       summary: "List content items (newest first)",
-      description: "Posts in the trash are left out unless `deleted` is `only` or `include`.",
+      description:
+        "Posts in the trash are left out unless `deleted` is `only` or `include`. `q` searches " +
+        "the title, brief and caption; every word must match, Turkish-insensitive.",
       request: { query: ContentListQuery },
       responses: { 200: json(ContentList, "A page of content items."), 400: errors[400] },
     }),
     async (c) => {
-      const { limit, cursor, brandId, status, type, deleted, sourceContentId, templateId } =
+      const { limit, cursor, brandId, status, type, deleted, sourceContentId, templateId, q } =
         c.req.valid("query");
       const where: SQL[] = [];
       if (brandId) where.push(eq(contents.brandId, brandId));
@@ -416,6 +419,8 @@ export const contentRoutes = createRouter()
       else if (deleted !== "include") where.push(isNull(contents.deletedAt));
       if (cursor) where.push(lt(contents.id, cursor));
       const db = createDb(c.env.DB);
+      if (q?.trim())
+        where.push(contentIdsFilter(await matchingContentIds(db, where, q, limit + 1)));
       const rows = await db
         .select({ row: contents, current: currentVersionColumns })
         .from(contents)

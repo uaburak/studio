@@ -10,7 +10,7 @@ import { describeError, useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { openPostDetail } from "../posts/store.ts";
 import { UNDO_TOAST_MS } from "../posts/trash.ts";
-import { mediaKeys } from "./media-data.ts";
+import { mediaKeys, removeFromLibrary } from "./media-data.ts";
 
 const USAGE_GROUP: Record<AssetUsage["kind"], string> = {
   version: "Postlarda",
@@ -40,7 +40,6 @@ export function useAssetDelete(brandId: string) {
   const [blocked, setBlocked] = useState<{ asset: Asset; usages: AssetUsage[] } | null>(null);
   const [confirmPurge, setConfirmPurge] = useState<Asset | null>(null);
   const [purging, setPurging] = useState(false);
-  const key = mediaKeys.assets(brandId);
   const trashedKey = mediaKeys.trashed(brandId);
   const toast = useAppStore.getState().showToast;
 
@@ -58,7 +57,7 @@ export function useAssetDelete(brandId: string) {
       toast({ message: `${name}: ${describeError(e)}`, tone: "danger" });
       return;
     }
-    queryClient.setQueryData<Asset[]>(key, (list) => list?.filter((a) => a.id !== asset.id));
+    removeFromLibrary(queryClient, brandId, asset.id);
     toast({
       message: `“${name}” Silinenler'e taşındı.`,
       durationMs: UNDO_TOAST_MS,
