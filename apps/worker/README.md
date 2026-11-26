@@ -477,10 +477,15 @@ tekrarında sürümün yeniden kullanılması, Reels reddi) ve Chromium varsa ge
 
 ## Zamanlı yayın (P3)
 
-`src/publish/`: `poller.ts` 5 sn'de bir API'den bulut yayıncı ayarını okur (`/api/worker/publishing/config`); 30 sn'de bir
-ve uygulama eşitleme istediğinde (`POST /api/publishing/sync`) tur atar. Bulut modunda bekleyen zamanlamaları sipariş
+`src/publish/`: `poller.ts` sabit aralıkla yoklamaz (API her istekte ücretli): bir sonraki zamanlamanın vakti
+gelince (yerel kipte `due` yanıtındaki `nextAt`, bulut kipinde en erken bekleyen sipariş), Hub `hub.notify` deyince
+(`schedules`: zamanlama oluşturuldu / taşındı / iptal edildi / şimdi yayınla; `publishing`: yayın ayarı değişti ya da
+uygulama eşitleme istedi, ayar o an yeniden okunur) ve güvenlik ağı olarak en geç 5 dk'da bir tur atar; takip işi
+varken (vakti gelmiş ama sonucu beklenen bulut siparişi, başarısız gönderim) 30 sn'de bir
+(`STUDIO_SCHEDULE_POLL_INTERVAL_S`). Ayar en geç 5 dk'da bir okunur; tur sonucu yalnızca değişince ya da 9 dk'da
+bir raporlanır. Bulut modunda bekleyen zamanlamaları sipariş
 olarak gönderir (medya yüklenir, Instagram için PNG → JPEG çevrilir), taşınanları yeniden gönderir, iptal edilenleri
-bulutta iptal eder, durumu geri çeker ve her turu raporlar; zamanlamaya `delivery`/`cloudSyncedAt`/`lastError` yazar.
+bulutta iptal eder, durumu geri çeker ve turu raporlar; zamanlamaya `delivery`/`cloudSyncedAt`/`lastError` yazar.
 Bulut yoksa vakti gelen zamanlamayı kendisi yayınlar (`delivery: local`). `schedule.publish` işi (Şimdi yayınla) bulut
 varken her zaman buluta gider. Canlı kontrol (FakeGraph, özel API, Meta'ya gerçek çağrı yok): `scripts/e2e-publish.ts`
 (başındaki yorumdaki komutlar).

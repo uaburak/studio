@@ -1,4 +1,4 @@
-import type { Job } from "@studio/contract";
+import { type Job, KEEPALIVE_PING_FRAME } from "@studio/contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerConfig } from "../src/config.ts";
 import { HubConnection } from "../src/connection.ts";
@@ -42,6 +42,7 @@ describe("HubConnection", () => {
       workerVersion: "0.1.0",
       concurrency: 1,
       activeJobIds: [],
+      notify: true,
     });
     expect(conn.state).toBe("connected");
     conn.stop();
@@ -88,6 +89,20 @@ describe("HubConnection", () => {
     socket?.simulateOpen();
     vi.advanceTimersByTime(5000);
     expect(socket?.sent.at(-1)?.type).toBe("ping");
+    // Byte for byte the frame the hub auto-answers without waking up.
+    expect(socket?.raw.at(-1)).toBe(KEEPALIVE_PING_FRAME);
+    vi.advanceTimersByTime(5000);
+    expect(socket?.raw.at(-1)).toBe(KEEPALIVE_PING_FRAME);
+    conn.stop();
+  });
+
+  it("takes hub.notify without an agent (nothing to wake) and stays connected", () => {
+    const fake = fakeSocketFactory();
+    const conn = startWorker({ config, logger: silentLogger, socketFactory: fake.factory });
+    const socket = fake.last();
+    socket?.simulateOpen();
+    socket?.simulateMessage({ type: "hub.notify", topics: ["schedules", "some-future-topic"] });
+    expect(conn.state).toBe("connected");
     conn.stop();
   });
 

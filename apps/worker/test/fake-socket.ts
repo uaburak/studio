@@ -6,6 +6,8 @@ export class FakeSocket implements SocketLike {
   open = false;
   closed = false;
   readonly sent: ProtocolMessage[] = [];
+  /** The frames exactly as sent (the keepalive ping must match byte for byte). */
+  readonly raw: string[] = [];
 
   constructor(
     readonly url: string,
@@ -18,6 +20,7 @@ export class FakeSocket implements SocketLike {
     const decoded = decodeMessage(data);
     if (!decoded.ok) throw new Error(`worker sent an invalid frame: ${decoded.error}`);
     this.sent.push(decoded.message);
+    this.raw.push(data);
   }
 
   close(): void {

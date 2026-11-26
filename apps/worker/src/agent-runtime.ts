@@ -126,7 +126,11 @@ export interface AgentRuntimeOptions {
   codexSpawn?: typeof nodeSpawn;
   antigravitySpawn?: typeof nodeSpawn;
   openaiFetch?: typeof globalThis.fetch;
-  /** How often to read the stored AI keys again (default 5 min; 0 = only on command). */
+  /**
+   * How often to read the stored AI keys and settings again (default 30 min; 0 = only on
+   * command). The API sends `worker.command ai.credentials` whenever they change, so this is
+   * only the safety net.
+   */
   credentialsIntervalMs?: number;
   /** Apple Vision helper (default: `studio-vision` found on disk; none in hermetic tests). */
   vision?: VisionHelper;
@@ -609,7 +613,8 @@ export class AgentRuntime {
     }
 
     const credentialsInterval =
-      this.options.credentialsIntervalMs ?? (this.options.recheckIntervalMs === 0 ? 0 : 5 * 60_000);
+      this.options.credentialsIntervalMs ??
+      (this.options.recheckIntervalMs === 0 ? 0 : 30 * 60_000);
     if (credentialsInterval > 0) {
       this.credentialsTimer = setInterval(() => {
         void this.refreshCredentials();

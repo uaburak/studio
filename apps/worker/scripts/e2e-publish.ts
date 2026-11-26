@@ -291,7 +291,7 @@ const deps: SchedulePublishDeps = {
   publisherFetch: fake.fetch as typeof fetch,
   inFlightSchedules: new Set(),
 };
-const poller = new SchedulePoller(deps, { controlIntervalMs: 1_000 });
+const poller = new SchedulePoller(deps, { firstRoundDelayMs: 1_000 });
 poller.start(2_000);
 const since = new Date(Date.now() - 1_000).toISOString();
 

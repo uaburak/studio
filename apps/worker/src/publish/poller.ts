@@ -16,9 +16,20 @@
  * - Unknown publishing path (the cloud publisher is set but its token is unreadable):
  *   nothing is published; the round reports the error.
  *
- * Timing: a light control check every `controlIntervalMs` (5 s) reads the config from
- * the local API; a full round runs every `intervalMs` (30 s by default) and at once
- * when the app asks for it (`POST /api/publishing/sync`, sent on app focus).
+ * Timing (the API is billed per request once it runs on Cloudflare, so the loop sleeps until
+ * there is something to do instead of polling every few seconds):
+ * - a round runs when the next schedule comes due (local mode: the API's `nextAt`; cloud mode:
+ *   the earliest pending schedule), at most `maxIntervalMs` (5 min) apart as a safety net, at
+ *   least `intervalMs` (30 s) apart while there is follow-up work (a due item still pending, a
+ *   cloud order whose outcome is awaited, a failed push or pull to retry);
+ * - at once when the hub says so (`hub.notify`: `schedules` when a schedule is created, moved,
+ *   cancelled or published now; `publishing` when the publishing settings changed or the app
+ *   asked for a sync), which also makes the config be read again;
+ * - the config is otherwise read again at most every `configMaxAgeMs` (5 min);
+ * - a cloud round reports to the API only when its result changed, or every `reportEveryMs`
+ *   (9 min) so the status stays fresh; stale local claims are looked for every 5 min.
+ * Publishing on time does not depend on the poll: a due schedule wakes the loop itself, and the
+ * lateness limit is the API's claim (unchanged).
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -42,12 +53,38 @@ interface PersistedCloudSyncState {
 }
 
 export interface SchedulePollerOptions {
-  /** How often the cheap config check runs (default 5 s). */
-  controlIntervalMs?: number;
+  /** Longest sleep between rounds when nothing is due or awaited (default 5 min). */
+  maxIntervalMs?: number;
+  /** The publishing config is read again at least this often (default 5 min). */
+  configMaxAgeMs?: number;
+  /** After a cloud order came due, its outcome is followed at the short interval this long (10 min). */
+  followUpMs?: number;
+  /** Delay of the first round after `start` (default 5 s). */
+  firstRoundDelayMs?: number;
+  /** A cloud round whose result did not change is still reported this often (default 9 min). */
+  reportEveryMs?: number;
+  /** Stale local publishes are looked for at least this often (default 5 min). */
+  staleEveryMs?: number;
 }
 
+export const POLLER_DEFAULTS = {
+  maxIntervalMs: 5 * 60_000,
+  configMaxAgeMs: 5 * 60_000,
+  followUpMs: 10 * 60_000,
+  firstRoundDelayMs: 5_000,
+  reportEveryMs: 9 * 60_000,
+  staleEveryMs: 5 * 60_000,
+} as const;
+
+/** A hub nudge is acted on this soon (several nudges in a row make one round). */
+const NOTIFY_DELAY_MS = 250;
+/** Never sleep less than this between rounds (a clock skew must not make a busy loop). */
+const MIN_SLEEP_MS = 1_000;
+/** A cloud order is looked at this long after its time (the cloud publisher publishes at it). */
+const CLOUD_OUTCOME_GRACE_MS = 5_000;
+
 export class SchedulePoller {
-  private timer: ReturnType<typeof setInterval> | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
   private controller: AbortController | undefined;
   private ticking: Promise<void> | undefined;
   private loaded = false;
@@ -55,15 +92,29 @@ export class SchedulePoller {
   /** The cloud publisher `updatedSince` belongs to. */
   private cloudUrl: string | undefined;
   private readonly stateFile: string;
-  private lastTickAt = 0;
-  private lastSyncRequest: string | null = null;
-  private intervalMs = 0;
+  private started = false;
+  /** Shortest sleep while there is follow-up work (`start(intervalMs)`, default 30 s). */
+  private intervalMs = 30_000;
+  /** Sleep before the next round, decided by the last round. */
+  private nextDelayMs: number | undefined;
+  /** A nudge came while a round ran: run another one right after it. */
+  private rerun = false;
+  /** Until then a cloud order that came due is followed at the short interval. */
+  private followUntil = 0;
+  private lastReport: { key: string; at: number } | null = null;
+  private lastStaleCheck = Number.NEGATIVE_INFINITY;
+  private readonly o: Required<SchedulePollerOptions>;
 
   constructor(
     private readonly deps: SchedulePublishDeps,
-    private readonly options: SchedulePollerOptions = {},
+    options: SchedulePollerOptions = {},
   ) {
     this.stateFile = path.join(deps.stateDir, "schedule-sync.json");
+    this.o = { ...POLLER_DEFAULTS, ...options };
+  }
+
+  private now(): number {
+    return this.deps.now ? this.deps.now().getTime() : Date.now();
   }
 
   private get pushedVersions(): Map<string, string> {
@@ -75,21 +126,17 @@ export class SchedulePoller {
   }
 
   start(intervalMs: number): void {
-    if (this.timer || intervalMs <= 0) return;
+    if (this.started || intervalMs <= 0) return;
+    this.started = true;
     this.intervalMs = intervalMs;
     this.controller = new AbortController();
-    const control = Math.min(intervalMs, this.options.controlIntervalMs ?? 5_000);
-    this.timer = setInterval(() => {
-      void this.control().catch((err: unknown) => {
-        this.deps.logger.warn(`schedule poller tick failed: ${(err as Error).message}`);
-      });
-    }, control);
-    this.timer.unref?.();
+    this.schedule(this.o.firstRoundDelayMs);
   }
 
   async stop(): Promise<void> {
+    this.started = false;
     if (this.timer) {
-      clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = undefined;
     }
     this.controller?.abort();
@@ -98,19 +145,61 @@ export class SchedulePoller {
     }
   }
 
-  /** Run a round when it is time, or when the app asked for a sync since the last one. */
-  private async control(): Promise<void> {
-    if (this.ticking) return;
-    const signal = this.controller?.signal;
-    const { syncRequestedAt } = await resolveCloudPublisherConfig(this.deps, {
-      maxAgeMs: 0,
-      ...(signal ? { signal } : {}),
-    });
-    const requested = syncRequestedAt !== null && syncRequestedAt !== this.lastSyncRequest;
-    if (requested || Date.now() - this.lastTickAt >= this.intervalMs) {
-      this.lastSyncRequest = syncRequestedAt;
-      await this.tick();
+  /**
+   * The hub's `hub.notify` (contract WORKER_NOTIFY_TOPICS): `publishing` reads the config again,
+   * both run a round now. Unknown topics are ignored.
+   */
+  notify(topics: readonly string[]): void {
+    const publishing = topics.includes("publishing");
+    if (publishing) {
+      const state = cloudState(this.deps);
+      if (state.config) state.config = { ...state.config, at: Number.NEGATIVE_INFINITY };
     }
+    if (publishing || topics.includes("schedules")) this.wake();
+  }
+
+  /** The sleep the last round chose before the next one (ms). For tests and logs. */
+  get nextRoundInMs(): number | undefined {
+    return this.nextDelayMs;
+  }
+
+  private wake(): void {
+    if (!this.started) return;
+    if (this.ticking) {
+      this.rerun = true;
+      return;
+    }
+    this.schedule(NOTIFY_DELAY_MS);
+  }
+
+  private schedule(delayMs: number): void {
+    if (!this.started) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.runScheduled(), Math.max(0, delayMs));
+    this.timer.unref?.();
+  }
+
+  private async runScheduled(): Promise<void> {
+    this.timer = undefined;
+    try {
+      await this.tick();
+    } catch (err) {
+      this.deps.logger.warn(`schedule poller round failed: ${(err as Error).message}`);
+      this.nextDelayMs = this.intervalMs;
+    }
+    if (!this.started) return;
+    if (this.rerun) {
+      this.rerun = false;
+      this.schedule(NOTIFY_DELAY_MS);
+      return;
+    }
+    this.schedule(this.nextDelayMs ?? this.intervalMs);
+  }
+
+  /** Sleep until `at` (ms), within the poller's bounds; `null`: nothing known, the safety net. */
+  private sleepUntil(at: number | null): number {
+    if (at === null) return this.o.maxIntervalMs;
+    return Math.min(this.o.maxIntervalMs, Math.max(MIN_SLEEP_MS, at - this.now()));
   }
 
   /** Run one sync/publish cycle immediately (also callable directly in tests). */
@@ -121,7 +210,6 @@ export class SchedulePoller {
     try {
       await run;
     } finally {
-      this.lastTickAt = Date.now();
       if (this.ticking === run) this.ticking = undefined;
     }
   }
@@ -168,9 +256,18 @@ export class SchedulePoller {
     }
   }
 
+  /**
+   * The round's result to the API (the status screens and health show the last sync): when it
+   * changed, or every `reportEveryMs` so "son eşitleme" stays recent. An unchanged quiet round
+   * sends nothing.
+   */
   private async report(ok: boolean, error: string | null, signal: AbortSignal): Promise<void> {
+    const key = `${ok}:${error ?? ""}`;
+    const now = this.now();
+    if (this.lastReport?.key === key && now - this.lastReport.at < this.o.reportEveryMs) return;
     try {
       await this.deps.api.client.workerPublishing.report({ ok, error }, { signal });
+      this.lastReport = { key, at: now };
     } catch {
       // Older API: nothing to report to.
     }
@@ -180,15 +277,20 @@ export class SchedulePoller {
     await this.loadState();
     const signal = this.controller?.signal ?? new AbortController().signal;
     if (signal.aborted) return;
+    // Until this round says otherwise: try again after the short interval.
+    this.nextDelayMs = this.intervalMs;
 
-    const { cloud, unavailable } = await resolveCloudPublisherConfig(this.deps, { signal });
+    const { cloud, unavailable, maxLatenessMs } = await resolveCloudPublisherConfig(this.deps, {
+      signal,
+      maxAgeMs: this.o.configMaxAgeMs,
+    });
     const lockSet = this.deps.inFlightSchedules;
     if (unavailable) {
       await this.report(false, unavailable, signal);
       return;
     }
 
-    await this.resumeStaleLocalPublishes(signal);
+    const resumed = await this.resumeStaleLocalPublishes(signal);
     if (signal.aborted) return;
 
     if (cloud) {
@@ -224,6 +326,7 @@ export class SchedulePoller {
 
       // 2. Push new and moved pending schedules.
       const pending = await this.deps.api.client.workerSchedules.due({ limit: 100 }, { signal });
+      const roundAt = this.now();
       for (const sched of pending.items) {
         if (signal.aborted) return;
         if (lockSet?.has(sched.id)) continue;
@@ -275,6 +378,24 @@ export class SchedulePoller {
 
       if (syncError) errors.unshift(syncError);
       await this.report(errors.length === 0, errors[0] ?? null, signal);
+
+      // Next round: a pending order whose time came (not yet missed) is being published by the
+      // cloud publisher; follow its outcome for a while at the short interval. Otherwise sleep
+      // until the next order's time (plus a moment), at most the safety-net interval.
+      let nextAt: number | null = null;
+      for (const sched of pending.items) {
+        const at = Date.parse(sched.scheduledAt);
+        if (at <= roundAt) {
+          if (roundAt - at <= maxLatenessMs) this.followUntil = roundAt + this.o.followUpMs;
+        } else if (nextAt === null || at < nextAt) {
+          nextAt = at;
+        }
+      }
+      const retry = errors.length > 0 || pending.items.length >= 100 || resumed > 0;
+      this.nextDelayMs =
+        retry || roundAt < this.followUntil
+          ? this.intervalMs
+          : this.sleepUntil(nextAt === null ? null : nextAt + CLOUD_OUTCOME_GRACE_MS);
       if (
         urlChanged ||
         before !== JSON.stringify([...this.pushedVersions, ...this.reportedStates]) ||
@@ -297,20 +418,36 @@ export class SchedulePoller {
       if (Date.parse(sched.scheduledAt) > Date.parse(nowIso)) continue;
       await this.publishLocally(sched.id, signal);
     }
+
+    // Next round: when the next schedule comes due (the API says; an older API does not, then
+    // the short interval as before). A full page may hide more due ones: look again soon.
+    if (due.items.length >= 50 || resumed > 0 || due.nextAt === undefined) {
+      this.nextDelayMs = this.intervalMs;
+    } else {
+      this.nextDelayMs = this.sleepUntil(due.nextAt === null ? null : Date.parse(due.nextAt));
+    }
   }
 
-  /** Local `publishing` claims whose worker stopped (crash, restart): resume them. */
-  private async resumeStaleLocalPublishes(signal: AbortSignal): Promise<void> {
+  /**
+   * Local `publishing` claims whose worker stopped (crash, restart): resume them. Looked for on
+   * the first round and then every `staleEveryMs` (a claim goes stale only after minutes).
+   * Returns how many were found.
+   */
+  private async resumeStaleLocalPublishes(signal: AbortSignal): Promise<number> {
+    const now = this.now();
+    if (now - this.lastStaleCheck < this.o.staleEveryMs) return 0;
     let stale: { items: { id: string }[] };
     try {
       stale = await this.deps.api.client.workerSchedules.stale({ limit: 20 }, { signal });
     } catch {
-      return; // older API or not reachable: the next round tries again
+      return 0; // older API or not reachable: the next round tries again
     }
+    this.lastStaleCheck = now;
     for (const sched of stale.items) {
-      if (signal.aborted) return;
+      if (signal.aborted) return stale.items.length;
       await this.publishLocally(sched.id, signal);
     }
+    return stale.items.length;
   }
 
   private async publishLocally(scheduleId: string, signal: AbortSignal): Promise<void> {

@@ -65,7 +65,7 @@ export interface HubConnectionOptions {
   helloFields?: () => Partial<
     Pick<
       HelloMessage,
-      "concurrency" | "lightConcurrency" | "activeJobIds" | "preference" | "features"
+      "concurrency" | "lightConcurrency" | "activeJobIds" | "preference" | "features" | "notify"
     >
   >;
   /**
@@ -312,7 +312,9 @@ export class HubConnection {
         this.halfOpen(timeout);
         return;
       }
-      this.send({ type: "ping", ts: Date.now() });
+      // Always ts 0: byte for byte the contract's KEEPALIVE_PING_FRAME, which the hub answers
+      // without waking up (the pong only proves the connection lives; nothing reads its ts).
+      this.send({ type: "ping", ts: 0 });
     }, this.options.pingIntervalMs);
   }
 

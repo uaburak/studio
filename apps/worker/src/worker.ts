@@ -257,6 +257,8 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
     socketFactory: options.socketFactory ?? nodeSocketFactory,
     helloFields: () => ({
       ...runner.helloFields(),
+      // This worker acts on `hub.notify` (the schedule loop wakes on it).
+      notify: true,
       ...(config.profile
         ? { preference: config.preference ?? 0, features: workerFeatures(config.profile) }
         : {}),
@@ -281,6 +283,10 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
       void sendTools();
     },
     onMessage: (message) => {
+      if (message.type === "hub.notify") {
+        agent?.schedulePoller.notify(message.topics);
+        return;
+      }
       if (message.type === "worker.command") {
         void handleWorkerCommand(message.command).catch((err: unknown) =>
           logger.error(`worker.command ${message.command} failed`, err),
