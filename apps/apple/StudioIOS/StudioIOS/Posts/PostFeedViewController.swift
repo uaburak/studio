@@ -15,6 +15,9 @@ final class PostFeedViewController: PostZoomPage, UITableViewDataSource, UITable
     /// The post whose picture is out flying (its own copy is hidden meanwhile).
     private weak var hiddenMedia: UIView?
     private var placedStart = false
+    /// Until the page stands, its pictures keep the grid tile's copy (no large texture swapped
+    /// in during the zoom); the sharp copies load meanwhile and show right after.
+    private var holdsPictures = true
 
     init(app: IOSAppModel, ids: [EntityID], start: EntityID, sourceFor: @escaping (EntityID) -> UIView?) {
         self.startId = start
@@ -121,6 +124,13 @@ final class PostFeedViewController: PostZoomPage, UITableViewDataSource, UITable
         currentRow = row
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard holdsPictures else { return }
+        holdsPictures = false
+        for case let cell as PostFeedCell in tableView.visibleCells { cell.holdPictures(false) }
+    }
+
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         let bar = navigationController.map { $0.navigationBar.convert($0.navigationBar.bounds, to: $0.view).maxY } ?? 0
@@ -218,6 +228,7 @@ final class PostFeedViewController: PostZoomPage, UITableViewDataSource, UITable
         let id = card.id
         cell.configure(card: card, brand: PostPresentation.brandName(app), images: app.images,
                        width: tableView.bounds.width, expanded: expanded.contains(id), actions: actions)
+        cell.holdPictures(holdsPictures)
         cell.onExpand = { [weak self] in
             guard let self, let row = self.ids.firstIndex(of: id) else { return }
             self.expanded.insert(id)
@@ -282,6 +293,11 @@ final class PostFeedCell: UITableViewCell, UIScrollViewDelegate {
     }
 
     func mediaFrame(in view: UIView) -> CGRect { mediaView.convert(mediaView.bounds, to: view) }
+
+    /// See `PostFeedViewController.holdsPictures`.
+    func holdPictures(_ on: Bool) {
+        for page in pages where page.holdsShownPicture != on { page.holdsShownPicture = on }
+    }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -450,13 +466,106 @@ final class PostFeedCell: UITableViewCell, UIScrollViewDelegate {
         let textWidth = max(width - 28, 1)
         var caption: CGFloat = 0
         if !card.content.caption.isEmpty {
-            let (text, _) = Self.caption(brand: brand, text: card.content.caption, width: textWidth, expanded: expanded)
-            caption = text.boundingRect(with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
-                                        options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height.rounded(.up)
+            caption = captionHeight(brand: brand, text: card.content.caption, width: textWidth, expanded: expanded)
         }
         let meta = IOSTheme.font(12, style: .caption1).lineHeight.rounded(.up)
         return Metrics(media: (width / aspect).rounded(), caption: caption, meta: meta)
     }
+
+    /// The caption's laid-out text and height, kept per caption, brand, width and state: the
+    /// table asks every row's height at once when the feed opens (exact heights), and cutting
+    /// a caption to three lines measures it a dozen times, all on the main thread while the
+    /// zoom starts. Same text, same width: same result, so it is worked out once.
+    private struct CaptionKey: Hashable {
+        var brand: String
+        var text: String
+        var width: CGFloat
+        var expanded: Bool
+        var textSize: UIContentSizeCategory
+    }
+
+    /// Immutable once made (an `NSAttributedString` never changes), so it may cross threads.
+    private struct CaptionLayout: @unchecked Sendable {
+        var text: NSAttributedString
+        var truncated: Bool
+        var height: CGFloat
+    }
+
+    /// The caption's two fonts, made on the main thread (they follow Dynamic Type there).
+    struct CaptionFonts: @unchecked Sendable {
+        var regular: UIFont
+        var bold: UIFont
+
+        static var current: CaptionFonts {
+            CaptionFonts(regular: IOSTheme.font(14, style: .subheadline), bold: IOSTheme.font(14, .semibold, style: .subheadline))
+        }
+    }
+
+    private static var captionLayouts: [CaptionKey: CaptionLayout] = [:]
+    private static var warming: Set<CaptionKey> = []
+
+    private static func captionKey(brand: String, text: String, width: CGFloat, expanded: Bool) -> CaptionKey {
+        CaptionKey(brand: brand, text: text, width: width, expanded: expanded,
+                   textSize: UITraitCollection.current.preferredContentSizeCategory)
+    }
+
+    nonisolated private static func makeCaptionLayout(brand: String, text: String, width: CGFloat, expanded: Bool, fonts: CaptionFonts) -> CaptionLayout {
+        let (attributed, truncated) = measureCaption(brand: brand, text: text, width: width, expanded: expanded, fonts: fonts)
+        let height = attributed.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height.rounded(.up)
+        return CaptionLayout(text: attributed, truncated: truncated, height: height)
+    }
+
+    private static func keep(_ layout: CaptionLayout, for key: CaptionKey) {
+        if captionLayouts.count > 600 { captionLayouts.removeAll(keepingCapacity: true) }
+        captionLayouts[key] = layout
+    }
+
+    private static func captionLayout(brand: String, text: String, width: CGFloat, expanded: Bool) -> CaptionLayout {
+        let key = captionKey(brand: brand, text: text, width: width, expanded: expanded)
+        if let kept = captionLayouts[key] { return kept }
+        let layout = makeCaptionLayout(brand: brand, text: text, width: width, expanded: expanded, fonts: .current)
+        keep(layout, for: key)
+        return layout
+    }
+
+    /// Lays the feed's captions out ahead, off the main thread (the grid calls it while it
+    /// shows), so the feed opening out of a tile finds every row's height ready.
+    static func prepareCaptions(_ cards: [PostCard], brand: String, feedWidth: CGFloat) async {
+        guard feedWidth > 0 else { return }
+        let width = max(feedWidth - 28, 1)
+        var wanted: [(key: CaptionKey, text: String)] = []
+        for card in cards where !card.content.caption.isEmpty {
+            let key = captionKey(brand: brand, text: card.content.caption, width: width, expanded: false)
+            guard captionLayouts[key] == nil, !warming.contains(key) else { continue }
+            warming.insert(key)
+            wanted.append((key, card.content.caption))
+        }
+        guard !wanted.isEmpty else { return }
+        let fonts = CaptionFonts.current
+        let texts = wanted.map(\.text)
+        let state = IOSPerf.signposter.beginInterval("CaptionPrepare", id: IOSPerf.signposter.makeSignpostID(), "\(texts.count)")
+        let layouts = await Task.detached(priority: .utility) {
+            texts.map { makeCaptionLayout(brand: brand, text: $0, width: width, expanded: false, fonts: fonts) }
+        }.value
+        IOSPerf.signposter.endInterval("CaptionPrepare", state)
+        for (item, layout) in zip(wanted, layouts) {
+            warming.remove(item.key)
+            if captionLayouts[item.key] == nil { keep(layout, for: item.key) }
+        }
+    }
+
+    /// Whether a caption's layout is kept (tests).
+    static func hasCaptionLayout(brand: String, text: String, feedWidth: CGFloat) -> Bool {
+        captionLayouts[captionKey(brand: brand, text: text, width: max(feedWidth - 28, 1), expanded: false)] != nil
+    }
+
+    static func captionHeight(brand: String, text: String, width: CGFloat, expanded: Bool) -> CGFloat {
+        captionLayout(brand: brand, text: text, width: width, expanded: expanded).height
+    }
+
+    /// Forget the kept captions (tests measure the uncached cost).
+    static func forgetCaptionLayouts() { captionLayouts.removeAll() }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -519,8 +628,14 @@ final class PostFeedCell: UITableViewCell, UIScrollViewDelegate {
 
     /// "brand **name** caption…", cut to three lines with "… devamı" (unless opened).
     static func caption(brand: String, text: String, width: CGFloat, expanded: Bool) -> (NSAttributedString, Bool) {
-        let font = IOSTheme.font(14, style: .subheadline)
-        let bold = IOSTheme.font(14, .semibold, style: .subheadline)
+        let layout = captionLayout(brand: brand, text: text, width: width, expanded: expanded)
+        return (layout.text, layout.truncated)
+    }
+
+    /// `caption` worked out (no cache).
+    nonisolated static func measureCaption(brand: String, text: String, width: CGFloat, expanded: Bool, fonts: CaptionFonts? = nil) -> (NSAttributedString, Bool) {
+        let font = fonts?.regular ?? IOSTheme.font(14, style: .subheadline)
+        let bold = fonts?.bold ?? IOSTheme.font(14, .semibold, style: .subheadline)
         let build: (String, Bool) -> NSAttributedString = { body, more in
             let result = NSMutableAttributedString(string: brand + " ", attributes: [.font: bold, .foregroundColor: IOSTheme.textPrimary])
             result.append(NSAttributedString(string: body, attributes: [.font: font, .foregroundColor: IOSTheme.textPrimary]))

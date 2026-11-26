@@ -48,7 +48,7 @@ enum PostTab: Int, CaseIterable {
 /// stay pinned and also change with a sideways swipe; a three-column grid. A post opens like
 /// Instagram (zooming out of its tile): posts as a feed, Reels full screen, stories in the story
 /// player; "Düzenle" there opens the editor.
-final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, UIGestureRecognizerDelegate, DrawerSwipeBlocking {
+final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching, UIGestureRecognizerDelegate, DrawerSwipeBlocking {
     private unowned let app: IOSAppModel
     private var model: IOSPostsModel { app.posts }
 
@@ -91,6 +91,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.backgroundColor = IOSTheme.canvas
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
         collectionView.alwaysBounceVertical = true
         collectionView.contentInset.bottom = 90
         collectionView.topEdgeEffect.style = .soft
@@ -188,8 +189,14 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         navigationItem.rightBarButtonItem = create
     }
 
+    /// What the bar last showed: it is rebuilt only when that changes (a new bar button mid-zoom
+    /// or mid-scroll relaid the whole navigation bar).
+    private var barState: (title: String, filter: PostListFilter)?
+
     private func renderBar() {
         let name = app.currentBrand?.name ?? (app.brands.isEmpty ? "Marka yok" : "Marka seç")
+        if let barState, barState.title == name, barState.filter == model.filter { return }
+        barState = (name, model.filter)
         var config = brandButton.configuration
         config?.title = name.count > 20 ? String(name.prefix(19)) + "…" : name
         brandButton.configuration = config
@@ -304,7 +311,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         }
         renderBar()
         let counts = Dictionary(uniqueKeysWithValues: PostTab.allCases.map { ($0, cards(on: $0).count) })
-        profile.configure(brand: app.currentBrand?.name ?? "Marka seçilmedi", counts: counts, waiting: model.attentionCount, loading: model.isLoading)
+        profile.configureIfChanged(brand: app.currentBrand?.name ?? "Marka seçilmedi", counts: counts, waiting: model.attentionCount, loading: model.isLoading)
         tabs.select(currentTab, animated: false)
 
         let cards = cards(on: currentTab)
@@ -324,6 +331,12 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         snapshot.appendItems(cards.map(\.id), toSection: 1)
         snapshot.reconfigureItems(changed)
         dataSource.apply(snapshot, animatingDifferences: view.window != nil && !isPaging)
+        // The feed a grid post opens into measures every caption at once; done here ahead,
+        // off the main thread, so the zoom starts without that pause.
+        let feedCards = currentTab == .grid ? cards : self.cards(on: .grid)
+        let feedWidth = view.bounds.width
+        let brand = PostPresentation.brandName(app)
+        Task { await PostFeedCell.prepareCaptions(feedCards, brand: brand, feedWidth: feedWidth) }
 
         if app.connection == .notPaired {
             emptyView.isHidden = false
@@ -570,6 +583,19 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         Haptics.selection()
     }
 
+    // MARK: Prefetching
+
+    /// Pictures of the rows coming into view are fetched and decoded before their tiles show
+    /// (off the main thread), so a tile scrolled in finds its picture ready.
+    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        let width = PostGridCell.pixelWidth
+        for path in indexPaths {
+            guard let id = dataSource.itemIdentifier(for: path), let card = model.card(id),
+                  let asset = PostGridCell.prefetchKey(card) else { continue }
+            app.images.load(asset, width: width)
+        }
+    }
+
     // MARK: Opening a post
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -616,6 +642,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         page.preferredTransition = .zoom(options: options) { context in
             (context.zoomedViewController as? PostZoomPage)?.currentSource()
         }
+        (page as? PostZoomPage)?.openSignpost = IOSPerf.signposter.beginInterval("PostZoomOpen", id: IOSPerf.signposter.makeSignpostID(), "\(tab.label)")
         navigationController?.pushViewController(page, animated: true)
     }
 
@@ -797,6 +824,16 @@ final class PostsProfileHeader: UIView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    private var shown: (brand: String, counts: [PostTab: Int], waiting: Int, loading: Bool)?
+
+    /// `configure` when something changed (the grid renders often; the counts were rebuilt as
+    /// new labels each time).
+    func configureIfChanged(brand: String, counts: [PostTab: Int], waiting: Int, loading: Bool) {
+        if let shown, shown.brand == brand, shown.counts == counts, shown.waiting == waiting, shown.loading == loading { return }
+        shown = (brand, counts, waiting, loading)
+        configure(brand: brand, counts: counts, waiting: waiting, loading: loading)
+    }
+
     func configure(brand: String, counts: [PostTab: Int], waiting: Int, loading: Bool) {
         nameLabel.text = brand
         avatar.text = String(brand.prefix(1)).uppercased(with: Locale(identifier: "tr_TR"))
@@ -909,6 +946,8 @@ final class PostGridCell: UICollectionViewCell {
         // Laid out by hand (`artworkFrame`): the whole design at its own ratio, never cropped.
         imageView.translatesAutoresizingMaskIntoConstraints = true
         imageView.backgroundColor = .clear
+        // The frame follows the picture itself once it is shown (see `shownAspect`).
+        imageView.onImageSizeChange = { [weak self] in self?.setNeedsLayout() }
         contentView.addSubview(imageView)
 
         placeholder.axis = .vertical
@@ -927,6 +966,10 @@ final class PostGridCell: UICollectionViewCell {
         kindMark.layer.shadowOpacity = 0.35
         kindMark.layer.shadowRadius = 3
         kindMark.layer.shadowOffset = .zero
+        // The same shadow, drawn once into a bitmap: a shadow without a path was worked out
+        // again offscreen on every frame while the grid scrolled (every Reels tile carries one).
+        kindMark.layer.shouldRasterize = true
+        kindMark.layer.rasterizationScale = UITraitCollection.current.displayScale > 0 ? UITraitCollection.current.displayScale : 3
         contentView.addSubview(kindMark)
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.layer.borderColor = UIColor.white.cgColor
@@ -967,7 +1010,29 @@ final class PostGridCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        imageView.frame = Self.artworkFrame(aspect: artworkAspect, in: contentView.bounds)
+        imageView.frame = Self.artworkFrame(aspect: shownAspect, in: contentView.bounds)
+    }
+
+    /// The ratio the design is fitted by: the picture's own once it is shown (a version whose
+    /// slide size differs from its render, a 1080×1080 slide rendered 1080×1350, was otherwise
+    /// filled into the wrong frame and lost its top and bottom), else the version's slide.
+    var shownAspect: CGFloat? {
+        Self.fittingAspect(image: imageView.isHidden ? nil : imageView.image?.size, slide: artworkAspect)
+    }
+
+    static func fittingAspect(image: CGSize?, slide: CGFloat?) -> CGFloat? {
+        if let image, image.width > 0, image.height > 0 { return image.width / image.height }
+        return slide
+    }
+
+    /// The asset the tile shows and the pixel width it loads (the grid prefetches the same).
+    static func prefetchKey(_ card: PostCard) -> EntityID? {
+        guard let rendered = card.renderedAssetIds.first, !card.needsImage else { return nil }
+        return rendered
+    }
+
+    static var pixelWidth: Int {
+        AssetThumbnail.width(points: Double(displayWidth), scale: Double(UITraitCollection.current.displayScale))
     }
 
     /// Where the design sits in a tile: the whole picture at its own ratio, as large as fits,
@@ -1000,6 +1065,7 @@ final class PostGridCell: UICollectionViewCell {
             artworkAspect = aspect
             setNeedsLayout()
         }
+        if imageView.isHidden == showImage { setNeedsLayout() }
         imageView.isHidden = !showImage
         placeholder.isHidden = showImage
         switch card.placeholderTone {
