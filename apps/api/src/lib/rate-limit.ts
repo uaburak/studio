@@ -11,6 +11,7 @@ import { sha256Hex } from "./crypto.ts";
 
 /*
  * Failure counters for sign-in and invites (paket 1.1), fixed windows in D1 (`rate_limits`).
+ * (Cloud mode's general request limit is counted in memory instead: `MemoryRateLimiter` below.)
  * Based on the customer panel branch's rate-limit.ts, with its flaw fixed: there every attempt
  * counted, a successful sign-in included, so a busy office address (or someone typing the
  * owner's e-mail) locked people out. Here only FAILURES count:
@@ -62,7 +63,8 @@ export const REQUEST_WORKER_FACTOR = 3;
 
 /**
  * Cloud mode's request limit (every request counts, not only failures): a fixed one-minute
- * window per session or worker token. `STUDIO_RATE_LIMIT_PER_MINUTE` overrides the default.
+ * window per session or worker token, counted in memory (`requestLimiter`).
+ * `STUDIO_RATE_LIMIT_PER_MINUTE` overrides the default.
  */
 export function requestRule(
   env: { STUDIO_RATE_LIMIT_PER_MINUTE?: string | undefined },
@@ -76,6 +78,57 @@ export function requestRule(
     windowMs: 60_000,
   };
 }
+
+/**
+ * Cloud mode's per-session / per-worker request limit, counted in memory (fixed one-minute
+ * windows per isolate), never in D1. It is a guard against a runaway client loop, not a security
+ * boundary: writing a D1 row for every request would cost more than the requests themselves (and
+ * an idle setup makes thousands a day). A deployment with several isolates counts per isolate, so
+ * the effective limit is approximate (at most the limit per isolate); that is enough to stop a
+ * loop. The identity routes (sign-in, invites, bootstrap) keep their exact D1 counters above:
+ * they are rare and guard passwords.
+ */
+export class MemoryRateLimiter {
+  private readonly windows = new Map<string, { start: number; count: number }>();
+
+  constructor(private readonly maxKeys = 10_000) {}
+
+  /** Counts one request; refuses it when the subject already used up its window. */
+  hit(rule: RateRule, subject: string, now = Date.now()): Reservation {
+    const key = `${rule.name}:${subject}`;
+    let entry = this.windows.get(key);
+    if (!entry || entry.start <= now - rule.windowMs) {
+      entry = { start: now, count: 0 };
+      this.windows.set(key, entry);
+      if (this.windows.size > this.maxKeys) this.prune(now, rule.windowMs);
+    }
+    entry.count++;
+    if (entry.count <= rule.limit) return { ok: true };
+    return {
+      ok: false,
+      retryAfterSeconds: Math.max(1, Math.ceil((entry.start + rule.windowMs - now) / 1000)),
+    };
+  }
+
+  /** Subjects with a live window (tests). */
+  get size(): number {
+    return this.windows.size;
+  }
+
+  private prune(now: number, windowMs: number): void {
+    for (const [key, entry] of this.windows) {
+      if (entry.start <= now - windowMs) this.windows.delete(key);
+    }
+    // Still too many live subjects: forget the oldest (Map keeps insertion order).
+    for (const key of this.windows.keys()) {
+      if (this.windows.size <= this.maxKeys) break;
+      this.windows.delete(key);
+    }
+  }
+}
+
+/** The isolate's request limiter (middleware/access.ts). */
+export const requestLimiter = new MemoryRateLimiter();
 
 /** Rows whose window ended this long ago are deleted now and then. */
 const STALE_MS = 24 * 3600_000;

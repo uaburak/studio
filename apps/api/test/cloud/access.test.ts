@@ -172,6 +172,16 @@ describe("cloud mode: request limit", () => {
     expect((await call("GET", "/api/health")).status).toBe(200);
   });
 
+  it("counts in memory: no D1 row per request (sign-in counters stay in D1)", async () => {
+    const owner = await signedIn("owner");
+    for (let i = 0; i < 61; i++) await call("GET", "/api/brands", bearer(owner.token));
+    expectCode(await call("GET", "/api/brands", bearer(owner.token)), 429, "rate_limited");
+    const row = await env.DB.prepare(
+      "select count(*) as n from rate_limits where key like 'req:%'",
+    ).first<{ n: number }>();
+    expect(row?.n).toBe(0);
+  });
+
   it("does not count WebSocket upgrades", async () => {
     const owner = await signedIn("owner");
     for (let i = 0; i < 59; i++) {

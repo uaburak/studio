@@ -13,7 +13,7 @@ import { resolveSession } from "../lib/accounts.ts";
 import { sha256Hex } from "../lib/crypto.ts";
 import { errorBody } from "../lib/errors.ts";
 import { isCloud } from "../lib/mode.ts";
-import { requestRule, reserve } from "../lib/rate-limit.ts";
+import { requestLimiter, requestRule } from "../lib/rate-limit.ts";
 import type { AppEnv } from "../lib/router.ts";
 import { authenticateWorkerRequest, isWorkerTokenShape } from "../lib/worker-tokens.ts";
 
@@ -302,7 +302,7 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
   }
   c.set("principal", principal);
   if (cloud) {
-    const limited = await overRequestLimit(c, principal);
+    const limited = overRequestLimit(c, principal);
     if (limited !== null) {
       return c.json(
         errorBody("rate_limited", "Çok fazla istek. Biraz bekleyip yeniden deneyin."),
@@ -316,20 +316,18 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
 
 /**
  * Cloud mode's request limit: `null` when the request may go on, else the seconds to wait. Counts
- * per session (`user`) or per worker token; WebSocket upgrades (job and conversation streams, the
- * worker's hub socket and so its heartbeats) do not count.
+ * per session (`user`) or per worker token, in the isolate's memory (approximate across isolates;
+ * see `MemoryRateLimiter`); WebSocket upgrades (job and conversation streams, the worker's hub
+ * socket and so its heartbeats) do not count.
  */
-async function overRequestLimit(c: Context<AppEnv>, principal: Principal): Promise<number | null> {
+function overRequestLimit(c: Context<AppEnv>, principal: Principal): number | null {
   if (c.req.header("Upgrade")?.toLowerCase() === "websocket") return null;
   let subject: string;
   if (principal.kind === "user") subject = `session:${principal.sessionId}`;
   else if (principal.kind === "worker") subject = `worker:${principal.workerTokenId ?? "shared"}`;
   else return null;
-  const slot = await reserve(
-    createDb(c.env.DB),
-    requestRule(c.env, principal.kind === "worker"),
-    subject,
-  );
+  // In memory, never a D1 write per request (lib/rate-limit.ts `MemoryRateLimiter`).
+  const slot = requestLimiter.hit(requestRule(c.env, principal.kind === "worker"), subject);
   return slot.ok ? null : slot.retryAfterSeconds;
 }
 
