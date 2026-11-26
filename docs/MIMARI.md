@@ -74,7 +74,7 @@ cihaz anahtarı telefonun Anahtar Zinciri'ndedir.
 
 ## Kimlik doğrulama
 
-API'nin tek giriş noktası `apps/api/src/middleware/access.ts`. Üç kimlik vardır:
+API'nin tek giriş noktası `apps/api/src/middleware/access.ts`. Dört kimlik vardır:
 
 - **local** (sahip): yalnızca masaüstü uygulaması. Beş koşulun hepsi gerekir: geçit işareti yok,
   istemci adresi loopback, `Host` `127.0.0.1` / `localhost` / `[::1]`, `Origin` varsa `studio://app`
@@ -91,14 +91,33 @@ API'nin tek giriş noktası `apps/api/src/middleware/access.ts`. Üç kimlik var
   (`POST /api/users`, rol `member` / `client`; `owner` rolünü yalnızca Mac açar ve yönetir), dönen tek
   kullanımlık davet (`sui_…`, 72 saat) uygulama bağlantısıyla iletilir; kabul edilince parola kurulur ve
   oturum açılır. Oturum 30 gün, kayan; sunucu token'ın yalnızca SHA-256'sını, parolanın PBKDF2'sini tutar.
-  **Varsayılan ret:** marka kapsamı (paket 1.2) gelene kadar bir hesap oturumu, rolü ne olursa olsun,
-  yalnızca `/api/auth/*` ve `/api/health`'e ulaşır; diğer her uç 403 (tek merkezî denetim,
-  `accessControl`). Hesap tabloları (`users`, `user_sessions` …) yalnızca `sus_` önekli isteklerde okunur.
+  **Sahip oturumu (paket 1.3):** `owner` rolündeki oturum eşli cihazın yaptığı her şeyi yapar (veri
+  uçları, `requireOwner` ayarları); Mac'e özel işler (`requireLocal`: eşleştirme kodu, OAuth bitirme, token
+  koyma, bulut yayıncı, sahip hesaplarını yönetme) yine yalnızca `local`. API buluta taşındığında sahibin Mac
+  ve iPhone uygulamaları buna girer. **Kiracı kuralı:** `tenant_id` yalnızca `brands` ve `users`'ta var;
+  her tabloya kiracı süzmesi gelene kadar varsayılan kiracı (`DEFAULT_TENANT_ID`) dışındaki bir oturum,
+  sahip olsa da, hiçbir veri ucuna ulaşamaz (403).
+  **Varsayılan ret:** marka kapsamı (paket 1.2) gelene kadar `member` ve `client` oturumları yalnızca
+  `/api/auth/*` ve `/api/health`'e ulaşır; diğer her uç 403 (tek merkezî denetim, `accessControl`).
+  Akışlar (`/api/jobs/stream`, sohbet akışı) bearer ile açılabilir; oturum çıkışta, iptalde, parola
+  değişiminde, hesap devre dışı kalınca, rolü değişince ya da silinince açık akışlar kapanır (4004).
+  Hesap tabloları (`users`, `user_sessions` …) yalnızca `sus_` önekli isteklerde okunur.
   Tüm markalar varsayılan kiracıdadır (`tenants`, `brands.tenant_id`).
+
+Eşli bir telefon kendi eşleşmesini `POST /api/devices/self/revoke` ile bitirir (yalnızca `device`;
+`{ ok: true }`); `POST /api/devices/{id}/revoke` kendini iptali 409 ile reddetmeye devam eder.
+
+**Denetim kaydı (paket 1.3):** `audit_log` kim neyi yaptı tablosu. Kayıt, asıl yazımla aynı D1 batch'inde
+düşer (koşullu yazımlarda `changes() > 0` ile yalnızca değişiklik olduysa): içerik onayı / onayın geri
+alınması / silme / kalıcı silme / geri yükleme, zamanlama oluşturma / taşıma / iptal / şimdi yayınla, yayın
+sonucu (worker), hesap bağlama / kesme, hesap oluşturma / değişim / devre dışı / silme / davet, cihaz
+eşleştirme / iptal, bulut yayıncı, AI anahtarı, bütçe. Aktör: `local` (Mac), `device` (cihaz adı), `user`
+(hesap adı) ya da `worker`; ad o anki haliyle kopyalanır. `detail` küçük, sır ve token içermez. Okuma:
+`GET /api/audit-log` (yalnızca sahip; marka, varlık, eylem süzgeci, sayfalı). Saklama şimdilik sınırsız.
 
 `GET /api/health`, `POST /api/pairing/claim` ve hesapların giriş / davet uçları (`/api/auth/login`,
 `/api/auth/invites/inspect|accept`) herkese açıktır (hepsi hız sınırlı). Sağlık ucu Mac'e,
-worker'a ve eşli cihazlara bileşen ayrıntısı da verir (veritabanı, göç seviyesi, medya, worker, tuval
+worker'a, eşli cihazlara ve sahip oturumuna bileşen ayrıntısı da verir (veritabanı, göç seviyesi, medya, worker, tuval
 çalıştırıcısı, kasa, bulut yayıncı, tünel).
 
 ## İşler

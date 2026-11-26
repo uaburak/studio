@@ -3,6 +3,7 @@ import {
   ApiErrorBody,
   Device,
   DeviceList,
+  DeviceSelfRevokeResult,
   MacRoutes,
   MacRoutesInput,
   PAIRING_CODE_LENGTH,
@@ -434,7 +435,7 @@ deviceRoutes.openapi(
 async function revokeDevice(
   c: Context<AppEnv>,
   id: string,
-  reason: "owner",
+  reason: "owner" | "self",
 ): Promise<DeviceRow | undefined> {
   const db = createDb(c.env.DB);
   const actor = await auditActor(db, c.get("principal"));
@@ -460,6 +461,32 @@ async function revokeDevice(
   await closeDeviceStreams(c.env, id);
   return db.query.devices.findFirst({ where: eq(devices.id, id) });
 }
+
+// Registered before /api/devices/{id}/revoke so "self" is not taken for an id.
+deviceRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/devices/self/revoke",
+    tags,
+    summary: "End this device's own pairing (paired device only)",
+    description:
+      "The calling phone's token stops working immediately and its open live streams close " +
+      "(iPhone: Ayarlar → Mac → Bağlantıyı kaldır). Only a device token may call it; the Mac " +
+      "and account sessions get 403.",
+    responses: {
+      200: json(DeviceSelfRevokeResult, "Revoked."),
+      403: json(ApiErrorBody, "Not a paired device (`forbidden`)."),
+    },
+  }),
+  async (c) => {
+    const principal = c.get("principal");
+    if (principal?.kind !== "device") {
+      return c.json(errorBody("forbidden", "only a paired device can revoke itself"), 403);
+    }
+    await revokeDevice(c, principal.deviceId, "self");
+    return c.json(DeviceSelfRevokeResult.parse({ ok: true }), 200);
+  },
+);
 
 deviceRoutes.openapi(
   createRoute({

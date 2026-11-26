@@ -180,6 +180,7 @@ import {
 import {
   Device,
   DeviceList,
+  DeviceSelfRevokeResult,
   MacRoutes,
   type MacRoutesInput,
   type PairingClaim,
@@ -1309,6 +1310,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
       /** Revoke a device: its token stops working immediately (a phone cannot revoke itself). */
       revoke: (id: string, init?: RequestInit) =>
         call(Device, `/api/devices/${enc(id)}/revoke`, { method: "POST", init }),
+      /** The calling paired device ends its own pairing (device token only). */
+      revokeSelf: (init?: RequestInit) =>
+        call(DeviceSelfRevokeResult, "/api/devices/self/revoke", { method: "POST", init }),
     },
 
     /** Who did what (the owner: the Mac, a paired phone or an `owner` session), newest first. */

@@ -149,7 +149,8 @@ kendi doğrudan çağrıları). Anahtar yapılandırılmamışsa hiçbir istek y
 | Masaüstü uygulamasının kendisi (yukarıdaki beş koşul)                | `local`: her şey                                           |
 | `Authorization: Bearer <WORKER_TOKEN>`                               | `worker` (`/api/hub` ve `/api/worker/*` ayrıca bunu ister) |
 | `Authorization: Bearer <cihaz anahtarı>` (eşleşmiş, iptal edilmemiş) | `device`; `last_seen_at` en fazla dakikada bir yazılır     |
-| `Authorization: Bearer sus_…` (hesap oturumu, paket 1.1)             | `user`: YALNIZCA `/api/auth/*` ve `/api/health`; diğer 403 |
+| `Authorization: Bearer sus_…`, rol `owner`, varsayılan kiracı (1.3)  | `user` sahip: `device` gibi; `requireLocal` uçlarında 403  |
+| `Authorization: Bearer sus_…` (`member` / `client`, başka kiracı)    | `user`: YALNIZCA `/api/auth/*` ve `/api/health`; diğer 403 |
 | `POST /api/auth/login`, `/api/auth/invites/inspect\|accept`          | herkese açık (hata sayaçlı hız sınırı)                     |
 | diğer her şey (adres bilinmiyorsa da)                                | `401 unauthorized`, `WWW-Authenticate: Bearer`             |
 
@@ -170,7 +171,20 @@ cihaz ya da worker anahtarıyla `403 forbidden`. Yeni hata kodları: `unauthoriz
    dakikada aynı adresten 5 ya da tüm adreslerden 100 başarısız kod denemesi olunca kod denemeleri `429 rate_limited` +
    `Retry-After` alır.
 4. `POST /api/devices/{id}/revoke` anahtarı anında geçersiz kılar ve cihazın açık iş ve sohbet akışlarını (WebSocket)
-   kapatır (kod 4004); kayıt `revokedAt` ile listede kalır.
+   kapatır (kod 4004); kayıt `revokedAt` ile listede kalır. Telefon kendini bu uçla kaldıramaz (409); kendi
+   eşleşmesini `POST /api/devices/self/revoke` ile bitirir (yalnızca cihaz anahtarı; `200 { ok: true }`).
+
+**Sahip oturumu (paket 1.3):** `owner` rolündeki hesap oturumu (varsayılan kiracı) `requireOwner`'ı geçer ve
+her veri ucuna ulaşır; `requireLocal` uçları ona da 403. Başka kiracının oturumu, kiracı süzmesi her tabloya
+gelene kadar hiçbir veri ucuna ulaşamaz. Akışlar oturum ve hesap kimliğiyle etiketlenir (`session:` / `user:`);
+çıkış, oturum iptali, parola değişimi, devre dışı bırakma, rol değişimi ve silme açık akışları kapatır.
+
+**Denetim kaydı (`audit_log`, göç `0032`):** `src/lib/audit.ts`. Kayıt asıl yazımla aynı D1 batch'inde yazılır;
+koşullu yazımlarda (`whenChanged`) hemen ardından `INSERT … SELECT … WHERE changes() > 0` ile, yani yalnızca satır
+değiştiyse. Aktör `local` / `device` / `user` / `worker`, etiket o anki cihaz ya da hesap adı. `detail` küçük JSON;
+`safeDetail` sır gibi görünen anahtarları (token, secret, password, hint …) atar. `GET /api/audit-log` (sahip;
+`brandId`, `entityType` + `entityId`, `action`, imleçli sayfalama, yeniden eskiye). Saklama şimdilik sınırsız.
+Otomatik çöp temizliği ve onay kaybında sistemin yaptığı iptaller kaydedilmez (kişi eylemi değil).
 
 Tablolar (`0006_devices`): `devices` (ad, platform, `token_hash` benzersiz, son görülme, iptal), `pairing_codes`
 (kod hash'i, bitiş, kullanım, cihaz), `pairing_failures` (adres, zaman; pencere dışındakiler her claim'de silinir).
@@ -526,6 +540,8 @@ olmayan bir sütunu `REFERENCES` ile ekleyemez; `brands`'i yeniden kurmak gereks
 artık bu sütunu seçer, yani API bu göçten önceki bir veritabanında marka okuyamaz; Mac uygulaması göçleri API'yi
 başlatmadan önce uyguladığı için sorun değil. Hesap tablolarının kendisi ise yalnızca `sus_` isteklerinde okunur
 (`test/auth-isolation.test.ts` tabloları gizleyip `local` / `device` / `worker` isteklerini dener).
+`0032_audit_log` yalnızca `audit_log` tablosunu ve indekslerini ekler (yabancı anahtar yok: kayıt anılan cihaz,
+hesap, marka ya da posttan uzun yaşar).
 
 ```sh
 pnpm --filter @studio/api db:generate --name <kisa_ad>      # şema değişince yeni migration üretir (çevrimdışı)
