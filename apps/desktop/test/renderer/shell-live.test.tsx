@@ -118,7 +118,14 @@ describe("⌘K search", () => {
     await userEvent.keyboard("{Enter}");
     expect(usePostsStore.getState().opened?.contentId).toBe("p2");
     expect(useAppStore.getState().searchOpen).toBe(false);
-    expect(live.calls.some((c) => c.path.startsWith("/api/contents"))).toBe(true);
+    // Posts and pictures are searched on the server (every post, the library without renders).
+    const asked = live.calls.map((c) => decodeURIComponent(c.path));
+    expect(asked.some((p) => p.startsWith("/api/contents") && p.includes("q=kış"))).toBe(true);
+    expect(
+      asked.some(
+        (p) => p.startsWith("/api/assets") && p.includes("q=kış") && p.includes("library=true"),
+      ),
+    ).toBe(true);
     usePostsStore.getState().close();
   });
 

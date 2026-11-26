@@ -2,19 +2,23 @@
 // what Vision read in pictures: Turkish tags, text, colours — N12), tag chips, "Benzerleri",
 // upload (button or drop files on the page), "AI ile görsel üret", click → lightbox, right-click
 // menu (Sil: to the trash with "Geri al", refused while the file is used), drag pictures into a
-// chat's composer. Only the rows near the viewport are drawn (thumbnails, A4).
+// chat's composer. Only the rows near the viewport are drawn (thumbnails, A4). The library
+// (without post renders and canvas documents, V-08) comes a page at a time as the grid scrolls;
+// the search and the kind filter ask the server.
 import type { Asset } from "@studio/contract";
 import { useMemo, useRef, useState } from "react";
 import { Button, cn, SearchField, SegmentedControl } from "../../components/ui/controls.tsx";
 import { IconClose, IconImage, IconSparkles, IconUpload } from "../../components/ui/icons.tsx";
 import { useContextMenu } from "../../components/ui/menu.tsx";
 import { describeError } from "../../lib/api.ts";
+import { useDebounced } from "../../lib/use-debounced.ts";
 import { PageHeader, PaneMessage } from "../pane-ui.tsx";
 import { usePanelBrand } from "../panel-brand.ts";
 import { useAssetDelete } from "./asset-delete.tsx";
 import { ImageGeneratorSheet } from "./image-generator.tsx";
 import {
-  useBrandAssets,
+  useLibraryAssets,
+  useLoadMoreOnScroll,
   useSimilarAssets,
   useTrashedAssets,
   useUploadAssets,
@@ -23,7 +27,6 @@ import {
   filterAssets,
   MEDIA_FILTERS,
   type MediaFilter,
-  mediaCounts,
   tileDetail,
   topTags,
   UPLOAD_ACCEPT,
@@ -56,12 +59,18 @@ export default function MediaPage() {
 }
 
 function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: string }) {
-  const assets = useBrandAssets(brandId);
   const { upload, uploading } = useUploadAssets(brandId);
   const [filter, setFilter] = useState<MediaTab>("all");
   const isTrashed = filter === "trashed";
   const trashed = useTrashedAssets(brandId, isTrashed);
   const [query, setQuery] = useState("");
+  // The library is searched on the server (debounced while typing); the trash, small, here.
+  const serverQuery = useDebounced(query);
+  const assets = useLibraryAssets(brandId, {
+    filter: isTrashed ? "all" : filter,
+    query: serverQuery,
+    enabled: !isTrashed,
+  });
   const [generator, setGenerator] = useState(false);
   const [dropping, setDropping] = useState(false);
   const fileInput = useRef<HTMLInputElement | null>(null);
@@ -71,13 +80,12 @@ function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: str
   // "Benzerleri": the grid shows the pictures closest to this one (N12).
   const [similarTo, setSimilarTo] = useState<Asset | null>(null);
   const similar = useSimilarAssets(similarTo?.id ?? null);
-  const all = assets.data ?? [];
+  const all = assets.assets;
   const trashedAll = trashed.data ?? [];
-  const counts = useMemo(() => mediaCounts(all), [all]);
   const tags = useMemo(() => topTags(all), [all]);
   const filtered = useMemo(
-    () => (isTrashed ? filterAssets(trashedAll, query, "all") : filterAssets(all, query, filter)),
-    [all, trashedAll, query, filter, isTrashed],
+    () => (isTrashed ? filterAssets(trashedAll, query, "all") : all),
+    [all, trashedAll, query, isTrashed],
   );
   const shown = useMemo(
     () => (!isTrashed && similarTo ? (similar.data?.items ?? []).map((i) => i.asset) : filtered),
@@ -88,6 +96,13 @@ function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: str
   const activeLoading = isTrashed
     ? trashed.isLoading
     : assets.isLoading || (Boolean(similarTo) && similar.isLoading);
+  // The next page loads as the grid nears its end (not while showing the trash or "Benzerleri").
+  useLoadMoreOnScroll(
+    scrollRef,
+    isTrashed || similarTo ? () => undefined : assets.loadMore,
+    `${assets.data?.pages.length ?? 0}:${all.length}:${filter}:${serverQuery}`,
+  );
+  const count = `${all.length}${assets.hasMore ? "+" : ""}`;
   const showSimilar = (asset: Asset) => {
     setSimilarTo(asset);
     scrollRef.current?.scrollTo({ top: 0 });
@@ -120,7 +135,7 @@ function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: str
         title="Medya"
         subtitle={
           brandName
-            ? `${brandName} · ${counts.all} dosya${uploading ? ` · ${uploading} yükleniyor…` : ""}`
+            ? `${brandName} · ${count} dosya${uploading ? ` · ${uploading} yükleniyor…` : ""}`
             : undefined
         }
         actions={
@@ -163,7 +178,7 @@ function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: str
             options={[
               ...MEDIA_FILTERS.map((f) => ({
                 value: f.id as MediaTab,
-                label: `${f.label} ${counts[f.id]}`,
+                label: f.id === filter ? `${f.label} ${count}` : f.label,
               })),
               {
                 value: "trashed",
@@ -220,9 +235,11 @@ function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: str
                 : "Bu filtreyle eşleşen silinen dosya yok."
               : similarTo
                 ? (similar.data?.note ?? "Benzer görsel bulunamadı.")
-                : all.length === 0
-                  ? "Henüz dosya yok. Yükle ya da dosyaları buraya bırak."
-                  : "Bu filtreyle eşleşen dosya yok."}
+                : assets.hasMore
+                  ? "Yükleniyor…"
+                  : filter === "all" && !serverQuery.trim()
+                    ? "Henüz dosya yok. Yükle ya da dosyaları buraya bırak."
+                    : "Bu filtreyle eşleşen dosya yok."}
           </p>
         ) : (
           <VirtualGrid
@@ -302,13 +319,11 @@ function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: str
             )}
           />
         )}
+        {!isTrashed && !similarTo && assets.isFetchingNextPage && (
+          <p className="mt-4 text-footnote text-fg-3">Yükleniyor…</p>
+        )}
       </div>
-      <ImageGeneratorSheet
-        open={generator}
-        onClose={() => setGenerator(false)}
-        brandId={brandId}
-        assets={all}
-      />
+      <ImageGeneratorSheet open={generator} onClose={() => setGenerator(false)} brandId={brandId} />
       {menu.element}
       {deletion.dialog}
     </div>

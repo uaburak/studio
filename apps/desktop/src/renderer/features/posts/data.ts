@@ -17,9 +17,16 @@ import {
   type PublishingStatus,
   type Schedule,
 } from "@studio/contract";
-import { type QueryClient, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  type QueryKey,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
 import { useApi } from "../../lib/api.ts";
+import { fetchAllPages, truncatedKey, useListTruncated } from "../../lib/paging.ts";
 import { isHostUp, useHost, useJobs, useJobsSnapshot } from "../../state/studio.tsx";
 import { boardMonths, buildBoard, cardMonth, nearestMonth, type PostCard } from "./board.ts";
 import { addMonths, type MonthKey, monthKeyOf } from "./dates.ts";
@@ -38,21 +45,8 @@ export const postKeys = {
   trash: (scope: string) => ["posts", "trash", scope] as const,
 };
 
-/** Every page of a cursor list (bounded). */
-export async function allPages<T>(
-  fetchPage: (cursor: string | undefined) => Promise<{ items: T[]; nextCursor: string | null }>,
-  maxPages = 10,
-): Promise<T[]> {
-  const items: T[] = [];
-  let cursor: string | undefined;
-  for (let page = 0; page < maxPages; page++) {
-    const list = await fetchPage(cursor);
-    items.push(...list.items);
-    if (!list.nextCursor) break;
-    cursor = list.nextCursor;
-  }
-  return items;
-}
+/** Every page of a cursor list (bounded; `onMore`: the cap cut it). */
+export const allPages = fetchAllPages;
 
 const scopeKey = (brandId: string | null) => brandId ?? "all";
 const brandQuery = (brandId: string | null) => (brandId ? { brandId } : {});
@@ -61,18 +55,33 @@ function useUp(): boolean {
   return isHostUp(useHost());
 }
 
+/** `onMore` of a list query: keeps its "cut at the cap" flag (`useListTruncated`). */
+export function markTruncated(queryClient: QueryClient, key: QueryKey) {
+  return (more: boolean) => queryClient.setQueryData(truncatedKey(key), more);
+}
+
 export function useContents(brandId: string | null, enabled = true) {
   const api = useApi();
+  const queryClient = useQueryClient();
   const up = useUp();
+  const queryKey = postKeys.contents(scopeKey(brandId));
   return useQuery({
-    queryKey: postKeys.contents(scopeKey(brandId)),
+    queryKey,
     queryFn: (): Promise<Content[]> =>
-      allPages((cursor) =>
-        api.contents.list({ ...brandQuery(brandId), limit: 100, ...(cursor ? { cursor } : {}) }),
+      allPages(
+        (cursor) =>
+          api.contents.list({ ...brandQuery(brandId), limit: 100, ...(cursor ? { cursor } : {}) }),
+        10,
+        markTruncated(queryClient, queryKey),
       ),
     enabled: up && enabled,
     staleTime: 15_000,
   });
+}
+
+/** The post list stopped at its cap (1000): the oldest posts are not shown. */
+export function useContentsTruncated(brandId: string | null): boolean {
+  return useListTruncated(postKeys.contents(scopeKey(brandId)));
 }
 
 export function useSchedules(brandId: string | null, enabled = true) {
@@ -91,18 +100,26 @@ export function useSchedules(brandId: string | null, enabled = true) {
 
 export function usePlans(brandId: string | null, enabled = true) {
   const api = useApi();
+  const queryClient = useQueryClient();
   const up = useUp();
+  const queryKey = postKeys.plans(scopeKey(brandId));
   return useQuery({
-    queryKey: postKeys.plans(scopeKey(brandId)),
+    queryKey,
     queryFn: (): Promise<Plan[]> =>
       allPages(
         (cursor) =>
           api.plans.list({ ...brandQuery(brandId), limit: 100, ...(cursor ? { cursor } : {}) }),
         3,
+        markTruncated(queryClient, queryKey),
       ),
     enabled: up && enabled,
     staleTime: 30_000,
   });
+}
+
+/** The plan list stopped at its cap (300): the oldest plans are not shown. */
+export function usePlansTruncated(brandId: string | null): boolean {
+  return useListTruncated(postKeys.plans(scopeKey(brandId)));
 }
 
 /** First pause before asking again for a version whose renders are missing. */

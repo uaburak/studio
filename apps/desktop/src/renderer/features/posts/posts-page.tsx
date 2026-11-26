@@ -58,7 +58,7 @@ import {
   waitingText,
 } from "./board.ts";
 import { BulkBar } from "./bulk-bar.tsx";
-import { useBoard, useTrash } from "./data.ts";
+import { useBoard, useContentsTruncated, useTrash } from "./data.ts";
 import { addMonths, monthKeyOf, monthName, monthTitle } from "./dates.ts";
 import { downloadMenuEntry, exportMenuEntries, usePostExport } from "./export.ts";
 import { NewPostMenu } from "./new-post-menu.tsx";
@@ -100,6 +100,7 @@ export function PostsPage() {
   const scope = allBrands ? null : currentBrandId;
   const enabled = allBrands || currentBrandId !== null;
   const board = useBoard(scope, enabled && view === "board", storedMonth);
+  const truncated = useContentsTruncated(scope);
   const brandList = brands.data ?? [];
   const brandName = useCallback(
     (id: string) => brandList.find((b) => b.id === id)?.name,
@@ -143,6 +144,7 @@ export function PostsPage() {
       grouped={allBrands}
       brandId={currentBrandId}
       tabs
+      truncated={truncated}
     />
   );
 }
@@ -203,6 +205,7 @@ export function Board({
   grouped,
   brandId,
   tabs = false,
+  truncated = false,
   now = new Date(),
 }: {
   cards: PostCard[];
@@ -215,6 +218,8 @@ export function Board({
   brandId: string | null;
   /** Show the Pano / Planlar switch. */
   tabs?: boolean;
+  /** The post list stopped at its cap: the oldest posts are not shown. */
+  truncated?: boolean;
   now?: Date;
 }) {
   const storedMonth = usePostsStore((s) => s.month);
@@ -598,6 +603,11 @@ export function Board({
                 )}
               </p>
               {waitingLine && <p className="text-body text-fg-2">{waitingLine}</p>}
+              {truncated && (
+                <p className="text-footnote text-fg-3">
+                  En eski postlar gösterilmiyor (en yeni 1000 post listeleniyor).
+                </p>
+              )}
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <Button
                   variant="primary"

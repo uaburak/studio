@@ -274,6 +274,33 @@ describe("F1.5 — MediaPage Silinenler tab, Geri yükle & Kalıcı sil", () => 
   });
 });
 
+describe("V-08 — MediaPage reads the library page by page, searched on the server", () => {
+  it("asks for library=true, loads the next page at the end and sends the search", async () => {
+    const user = userEvent.setup();
+    const list = vi.fn(async (q?: { cursor?: string; q?: string; library?: boolean }) => {
+      if (q?.q)
+        return { items: [makeAsset("ara-1", { originalFilename: "çuval.jpg" })], nextCursor: null };
+      if (q?.cursor === "yeni-1")
+        return { items: [makeAsset("eski-1", { originalFilename: "eski.jpg" })], nextCursor: null };
+      return {
+        items: [makeAsset("yeni-1", { originalFilename: "yeni.jpg" })],
+        nextCursor: "yeni-1",
+      };
+    });
+    wrap(<MediaPage />, { assets: { list, similar: async () => ({ items: [] }) } });
+
+    expect(await screen.findByText("yeni.jpg")).toBeInTheDocument();
+    expect(await screen.findByText("eski.jpg")).toBeInTheDocument();
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ brandId: "b1", library: true }));
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ cursor: "yeni-1", library: true }));
+
+    await user.type(screen.getByRole("searchbox", { name: "Medyada ara" }), "çuval");
+    expect(await screen.findByText("çuval.jpg")).toBeInTheDocument();
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ q: "çuval", library: true }));
+    await waitFor(() => expect(screen.queryByText("yeni.jpg")).toBeNull());
+  });
+});
+
 describe("F1.6 — bridge().host.restart() and RightPanel Uzaktan erişim feedback", () => {
   it("calls bridge().host.restart() from HostBanner and RightPanel and gives accurate Uzaktan erişim toasts", async () => {
     const user = userEvent.setup();

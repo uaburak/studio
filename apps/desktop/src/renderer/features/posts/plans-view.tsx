@@ -38,7 +38,7 @@ import {
   planSpecialDays,
 } from "../calendar/special-days-model.ts";
 import { CONTENT_TYPE_LABEL, PLATFORM_LABEL } from "./board.ts";
-import { useContents, useCurrentVersions, usePlans } from "./data.ts";
+import { useContents, useCurrentVersions, usePlans, usePlansTruncated } from "./data.ts";
 import { localDate, shortDay } from "./dates.ts";
 import { EstimateDialog, needsEstimate } from "./estimate.tsx";
 import {
@@ -80,6 +80,7 @@ export function PlansView({
   brandName(id: string): string | undefined;
 }) {
   const plans = usePlans(brandId);
+  const plansTruncated = usePlansTruncated(brandId);
   const contents = useContents(brandId);
   const planId = usePostsStore((s) => s.planId);
   const groups = useMemo(() => planGroups(plans.data ?? []), [plans.data]);
@@ -157,6 +158,11 @@ export function PlansView({
             </ul>
           </section>
         ))}
+        {plansTruncated && (
+          <p className="px-3 text-footnote text-fg-3">
+            En eski planlar gösterilmiyor (en yeni 300 plan listeleniyor).
+          </p>
+        )}
       </nav>
       {open && <PlanDetail key={open.id} plan={open} contentOf={contentOf} />}
     </div>

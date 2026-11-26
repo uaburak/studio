@@ -1,16 +1,26 @@
 // Window overlays: ⌘K search palette and the host status banner (Ayarlar lives in
 // features/settings).
 //
-// The palette searches conversation titles, posts (title and caption), brands and media (file
-// name, and the open conversation's @aliases); results come in groups. The field is a combobox
+// The palette searches conversation titles, posts (title, brief and caption), brands and media
+// (the library's pictures by name, tags and text, and the open conversation's @aliases); results
+// come in groups. Posts and pictures are searched on the server while typing (debounced), so old
+// ones are found too, and post renders stay out of the media results (library filter). The field is a combobox
 // over one listbox (aria-activedescendant), and the palette is modal (focus trap, Esc).
-import type { Asset, Brand, Content, Conversation, ConversationAlias } from "@studio/contract";
-import { useQuery } from "@tanstack/react-query";
+import {
+  type Asset,
+  assetMatchesQuery,
+  type Brand,
+  type Content,
+  type Conversation,
+  type ConversationAlias,
+} from "@studio/contract";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { openPostDetail } from "../../features/posts/store.ts";
 import { useApi } from "../../lib/api.ts";
 import { bridge } from "../../lib/bridge.ts";
 import { formatAgo } from "../../lib/format.ts";
+import { useDebounced } from "../../lib/use-debounced.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import {
   isHostUp,
@@ -88,8 +98,14 @@ export function searchAll(sources: SearchSources, query: string): SearchGroup[] 
       subtitle: `${brandName(c.brandId)} · ${formatAgo(c.lastActivityAt)}`,
     }));
   if (!q) return [{ id: "conversation", label: "Sohbetler", items: conversations }];
+  // Every word somewhere in the title, brief or caption (what the server's `q` matches).
+  const words = q.split(/\s+/).filter(Boolean);
   const posts = sources.contents
-    .filter((c) => !c.deletedAt && (fold(c.title).includes(q) || fold(c.caption).includes(q)))
+    .filter((c) => {
+      if (c.deletedAt) return false;
+      const text = fold(`${c.title} ${c.brief} ${c.caption}`);
+      return words.every((w) => text.includes(w));
+    })
     .slice(0, GROUP_LIMIT)
     .map<SearchItem>((c) => ({
       key: `post-${c.id}`,
@@ -98,7 +114,10 @@ export function searchAll(sources: SearchSources, query: string): SearchGroup[] 
       title: c.title || "Adsız post",
       subtitle: fold(c.title).includes(q)
         ? brandName(c.brandId)
-        : `${brandName(c.brandId)} · ${snippet(c.caption, query)}`,
+        : `${brandName(c.brandId)} · ${snippet(
+            fold(c.caption).includes(q) || !c.brief.trim() ? c.caption : c.brief,
+            query,
+          )}`,
     }));
   const brands = sources.brands
     .filter((b) => b.status === "active" && fold(b.name).includes(q))
@@ -124,13 +143,14 @@ export function searchAll(sources: SearchSources, query: string): SearchGroup[] 
   }
   for (const a of sources.assets) {
     if (media.length >= GROUP_LIMIT) break;
-    if (a.deletedAt || !a.originalFilename || !fold(a.originalFilename).includes(q)) continue;
+    // Name, tags, the text on the picture … (N12), like the server's search.
+    if (a.deletedAt || !assetMatchesQuery(a, query)) continue;
     if (media.some((m) => m.id === a.id)) continue;
     media.push({
       key: `asset-${a.id}`,
       kind: "media",
       id: a.id,
-      title: a.originalFilename,
+      title: a.originalFilename ?? "Adsız görsel",
       subtitle: `${brandName(a.brandId)} · Medya`,
       asset: { id: a.id, width: a.width, height: a.height },
     });
@@ -159,22 +179,29 @@ const KIND_ICON = {
   new: IconPlus,
 } as const;
 
-/** Posts and media for the palette (fetched while it is open; one page of the newest each). */
+/**
+ * Posts and pictures for the palette: searched on the server (every post and the whole library,
+ * not just the newest), asked once typing pauses; the last results stay while the next load.
+ */
 function useSearchSources(open: boolean, query: string) {
   const api = useApi();
   const up = isHostUp(useHost());
-  const typed = query.trim().length > 0;
+  const q = useDebounced(query.trim());
+  const typed = q.length > 0;
   const contents = useQuery({
-    queryKey: ["search", "contents"],
-    queryFn: async () => (await api.contents.list({ limit: 100 })).items,
+    queryKey: ["search", "contents", q],
+    queryFn: async () => (await api.contents.list({ limit: 30, q })).items,
     enabled: open && up && typed,
     staleTime: 30_000,
+    placeholderData: keepPreviousData,
   });
   const assets = useQuery({
-    queryKey: ["search", "assets"],
-    queryFn: async () => (await api.assets.list({ limit: 100, kind: "image" })).items,
+    queryKey: ["search", "assets", q],
+    queryFn: async () =>
+      (await api.assets.list({ limit: 30, kind: "image", library: true, q })).items,
     enabled: open && up && typed,
     staleTime: 30_000,
+    placeholderData: keepPreviousData,
   });
   return { contents, assets };
 }

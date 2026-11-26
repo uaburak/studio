@@ -147,9 +147,10 @@ describe("posts board", () => {
     jobs: [job({ contentId: "p3", type: "content.generate", status: "running" })],
   });
 
-  function renderBoard(api: unknown = {}) {
+  function renderBoard(api: unknown = {}, truncated = false) {
     return providers(
       <Board
+        truncated={truncated}
         cards={cards}
         loading={false}
         error={null}
@@ -163,6 +164,16 @@ describe("posts board", () => {
       api,
     );
   }
+
+  it("says when the post list stopped at its cap (the oldest posts are not shown)", () => {
+    renderBoard({}, true);
+    expect(screen.getByText(/En eski postlar gösterilmiyor/)).toBeInTheDocument();
+  });
+
+  it("shows no cap line while every post is listed", () => {
+    renderBoard();
+    expect(screen.queryByText(/En eski postlar gösterilmiyor/)).toBeNull();
+  });
 
   it("shows the profile header, the month, the count, the filters with counts and the tiles", () => {
     renderBoard();
