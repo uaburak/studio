@@ -3,11 +3,12 @@
 import { join } from "node:path";
 import { app, type BrowserWindow, dialog, ipcMain, ShareMenu, shell } from "electron";
 import { POST_FILES_IPC, type PostFilesRequest } from "../shared/post-files.ts";
+import type { ApiTarget } from "./cloud/target.ts";
 import { dialogFilter, PostFiles } from "./post-files.ts";
 
 export function setupPostFiles(options: {
   window(): BrowserWindow | null;
-  target(): { port: number; ownerSecret: string } | null;
+  target(): ApiTarget | null;
 }): PostFiles {
   const files = new PostFiles({
     target: options.target,

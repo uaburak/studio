@@ -2,7 +2,7 @@
 // listener). Kept apart so the logic above stays testable without Electron.
 import { join } from "node:path";
 import { app, ipcMain, safeStorage, shell } from "electron";
-import { createAccountsApi } from "./api.ts";
+import { type AccountsCloud, createAccountsApi } from "./api.ts";
 import { AppIdsStore } from "./apps-store.ts";
 import { registerAccountsIpc } from "./ipc.ts";
 import { waitForCallback } from "./loopback.ts";
@@ -39,9 +39,11 @@ export function setupAccounts(input: {
   /** A tunnel token was saved or removed: restart the tunnel only. */
   onTunnelTokenChange: () => void;
   send: (channel: string, value: unknown) => void;
+  /** Cloud mode: the flows' API calls go to the cloud API (null / absent: this Mac's API). */
+  cloud?: AccountsCloud | null;
 }): AccountsService {
   const service = new AccountsService({
-    api: createAccountsApi(input.apiPort, input.ownerSecret),
+    api: createAccountsApi(input.apiPort, input.ownerSecret, fetch, input.cloud ?? null),
     secrets: input.secrets,
     ids: new AppIdsStore(join(input.stateDir, "desktop-accounts.json")),
     openExternal: (url) => shell.openExternal(url),

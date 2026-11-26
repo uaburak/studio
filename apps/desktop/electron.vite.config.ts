@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "electron-vite";
 import type { Plugin } from "vite";
+import { widenCsp } from "./src/main/cloud/url.ts";
 import { wecraAliases, wecraStubs, wecraVendored } from "./wecra.vite.ts";
 
 if (!wecraVendored())
@@ -39,14 +41,69 @@ function apiPort(): number {
   return 8790;
 }
 
-/** `/api/*` → http://127.0.0.1:<current port>/api/* (HTTP only; WebSockets connect directly). */
+/**
+ * Cloud mode (the app wrote `cloud-mode.json` at start-up, src/main/cloud/marker.ts): the cloud
+ * API's address; null in local mode. Read per request, like the port.
+ */
+function cloudUrl(): string | null {
+  try {
+    const file = join(homedir(), "Library/Application Support/Studio/cloud-mode.json");
+    const marker = JSON.parse(readFileSync(file, "utf8")) as { url?: unknown };
+    return typeof marker.url === "string" && /^https?:\/\//.test(marker.url) ? marker.url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `/api/*` → http://127.0.0.1:<current port>/api/* (HTTP only; WebSockets connect directly).
+ * Cloud mode: → the cloud API instead; the Electron main process has already put the session's
+ * bearer on the dev renderer's `/api/` requests (and taken `Origin` off), so this proxy still
+ * holds no secret. Its CSP is widened for the cloud's WebSocket origin, as in the packaged app.
+ */
 function apiProxy(): Plugin {
   return {
     name: "studio-api-proxy",
+    transformIndexHtml(html) {
+      const cloud = cloudUrl();
+      return cloud ? widenCsp(html, cloud) : html;
+    },
     configureServer(server) {
       server.middlewares.use("/api", (req, res) => {
         const headers = { ...req.headers };
         delete headers.referer;
+        const cloud = cloudUrl();
+        if (cloud) {
+          const target = new URL(cloud);
+          delete headers.origin;
+          delete headers.cookie;
+          headers.host = target.host;
+          const send = target.protocol === "https:" ? httpsRequest : request;
+          const upstream = send(
+            {
+              protocol: target.protocol,
+              hostname: target.hostname,
+              port: target.port || undefined,
+              method: req.method,
+              path: `/api${req.url ?? ""}`,
+              headers,
+            },
+            (answer) => {
+              res.writeHead(answer.statusCode ?? 502, answer.headers);
+              answer.pipe(res);
+            },
+          );
+          upstream.on("error", () => {
+            res.writeHead(503, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                error: { code: "unavailable", message: "Bulut sunucusuna ulaşılamadı." },
+              }),
+            );
+          });
+          req.pipe(upstream);
+          return;
+        }
         const upstream = request(
           {
             host: "127.0.0.1",

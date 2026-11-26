@@ -16,12 +16,13 @@ import {
   requestProblem,
   safeFileName,
 } from "../shared/post-files.ts";
+import { type ApiTarget, apiAuthHeaders, apiHttpUrl } from "./cloud/target.ts";
 
 export const OWNER_HEADER = "X-Studio-Owner";
 
 export interface PostFilesDeps {
-  /** The local API (null while the host is down). */
-  target(): { port: number; ownerSecret: string } | null;
+  /** The local API (null while the host is down); in cloud mode the cloud API. */
+  target(): ApiTarget | null;
   /** Save dialog for one file; the chosen path or null. */
   chooseFile(suggestedName: string, format: PostFileFormat): Promise<string | null>;
   /** Folder dialog for several files; the chosen folder or null. */
@@ -70,8 +71,8 @@ export class PostFiles {
     const target = this.deps.target();
     if (!target) throw new Error("Studio sunucusu hazır değil.");
     const res = await this.fetchFn(
-      `http://127.0.0.1:${target.port}/api/assets/${encodeURIComponent(file.assetId)}/content`,
-      { headers: { [OWNER_HEADER]: target.ownerSecret } },
+      apiHttpUrl(target, `/api/assets/${encodeURIComponent(file.assetId)}/content`),
+      { headers: apiAuthHeaders(target) },
     );
     if (!res.ok) throw new Error(`${file.name} indirilemedi (HTTP ${res.status}).`);
     return new Uint8Array(await res.arrayBuffer());

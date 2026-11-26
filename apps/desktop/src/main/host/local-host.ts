@@ -11,6 +11,11 @@
 //
 // Secrets reach children only through their environment, never their command line; anything
 // shown in the app (status, log tails, notes) goes through the redactor first (G2).
+//
+// Cloud mode (`HostConfiguration.cloud`, shared/cloud-ipc.ts): the API lives in the cloud, so no
+// local API, migrations, LAN gateway, Bonjour or tunnel are started; only the worker runs here,
+// pointed at the cloud (`STUDIO_API_URL`, profile `mac`, this Mac's own `swt_` key), and the
+// watchdog watches only the worker (a remote API is never "restarted").
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathWithTools, studioToolsDir } from "@studio/contract";
@@ -30,7 +35,12 @@ import {
 import { Redactor } from "./redact.ts";
 import * as secrets from "./secrets.ts";
 import { ServiceSupervisor, type SupervisorDeps } from "./supervisor.ts";
-import { HealthWatchdog, type WatchdogPolicy, type WatchedService } from "./watchdog.ts";
+import {
+  HealthWatchdog,
+  type ProbeResult,
+  type WatchdogPolicy,
+  type WatchedService,
+} from "./watchdog.ts";
 
 export interface HostConfiguration {
   /** Run the children; false: only attach to a host that already runs. */
@@ -41,6 +51,8 @@ export interface HostConfiguration {
   remoteHostname: string;
   preferredAPIPort: number;
   preferredLANPort: number;
+  /** Cloud mode: only the worker runs here, against this API (null / absent: local mode). */
+  cloud?: { apiUrl: string } | null;
 }
 
 export interface HealthInfo {
@@ -122,6 +134,10 @@ export interface HostDeps {
   logPollMs?: number;
   /** The health watchdog (watchdog.ts): its thresholds; `pollMs` 0 turns it off. */
   watchdog?: Partial<WatchdogPolicy>;
+  /** Cloud mode: this Mac's worker key (`swt_…`, sealed by the app; null: not readable). */
+  cloudWorkerToken?(): Promise<string | null>;
+  /** Cloud mode: the watchdog's look at the cloud (whether it answers, this Mac's worker). */
+  cloudProbe?(): Promise<ProbeResult>;
 }
 
 export interface MacRoutesInput {
@@ -169,6 +185,11 @@ export function buildSpecs(input: {
   runtime?: NodeRuntime;
   /** Worker variables from the app (keys, Chromium folder); the host's own win over these. */
   workerExtra?: Record<string, string>;
+  /**
+   * Cloud mode: the worker connects to this API (`STUDIO_API_URL`, the hub address derived from
+   * it) as the Mac profile, instead of this Mac's own hub.
+   */
+  cloudApiUrl?: string;
 }) {
   const layout = input.layout ?? devLayout(input.repo);
   const runtime = input.runtime ?? shellNodeRuntime(input.node);
@@ -251,7 +272,15 @@ export function buildSpecs(input: {
     ...input.base,
     ...(input.workerExtra ?? {}),
     ...runtime.env,
-    STUDIO_HUB_URL: `ws://127.0.0.1:${input.apiPort}/api/hub`,
+    // Cloud: the hub address is set too (derived the worker's way), so a `STUDIO_HUB_URL` in a
+    // dev repo's `.env` can never point the worker back at a local hub.
+    ...(input.cloudApiUrl
+      ? {
+          STUDIO_API_URL: input.cloudApiUrl,
+          STUDIO_HUB_URL: `${input.cloudApiUrl.replace(/^http/i, "ws")}/api/hub`,
+          STUDIO_WORKER_PROFILE: "mac",
+        }
+      : { STUDIO_HUB_URL: `ws://127.0.0.1:${input.apiPort}/api/hub` }),
     STUDIO_WORKER_TOKEN: input.token,
     STUDIO_STATE_DIR: join(input.stateDir, "worker"),
     // Studio's own tools (Ayarlar → Gelişmiş → Araçlar), installed by the worker's `tool.install`.
@@ -333,9 +362,12 @@ export class LocalHost {
   ) {
     this.watchdog = new HealthWatchdog(
       {
-        active: () => this.statusValue.kind === "running" && this.apiPort !== null,
+        active: () =>
+          this.statusValue.kind === "running" &&
+          (this.apiPort !== null || Boolean(this.configuration().cloud)),
         phase: (service) => this.phases[service],
         probe: async () => {
+          if (this.configuration().cloud && this.deps.cloudProbe) return this.deps.cloudProbe();
           const port = this.apiPort;
           const info =
             port === null
@@ -554,6 +586,7 @@ export class LocalHost {
     } catch (error) {
       return this.fail(`Durum klasörü oluşturulamadı: ${(error as Error).message}`);
     }
+    if (config.cloud) return this.performCloudStart(config, config.cloud.apiUrl, signal);
     const instance = secrets.loadOrCreateInstanceId(stateDir);
     this.instance = instance;
     this.macName = await deps.computerName();
@@ -779,6 +812,109 @@ export class LocalHost {
 
     this.status = { kind: "running" };
     this.startNetworkMonitor();
+    this.startLogMonitor();
+    this.startWatchdog();
+  }
+
+  /**
+   * Cloud mode: only the worker, against the cloud API with this Mac's own worker key. No local
+   * API, database, gateway, Bonjour, tunnel or host file; the state folder's lock is still taken
+   * (one app per state folder runs a worker).
+   */
+  private async performCloudStart(
+    config: HostConfiguration,
+    apiUrl: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { deps } = this;
+    const stateDir = deps.stateDir;
+    this.instance = null;
+    this.apiPort = null;
+    this.lanPort = null;
+    this.macName = await deps.computerName();
+    const layout = deps.layout ? deps.layout(config) : devLayout(env.expandTilde(config.repoPath));
+    if (!layout) {
+      return this.fail(
+        "Studio'nun worker dosyaları bulunamadı: bu kopya ne paketlenmiş uygulama ne de bir depo klasöründen çalışıyor. Ayarlar → Gelişmiş → Depo klasörü'nü seç.",
+      );
+    }
+    const repo = layout.root;
+    if (deps.lock) {
+      const outcome = deps.lock.acquire();
+      if (outcome.kind === "held") return this.fail(lockHeldMessage(outcome.holder));
+    }
+    this.lockGeneration += 1;
+    const previous = secrets.readHostFile(stateDir);
+    if (previous && previous.pid !== deps.ownPid && !deps.isAlive(previous.pid)) {
+      // Children a crashed local-mode app left behind.
+      await deps.stopLeftovers(layout, stateDir);
+      if (signal.aborted) return;
+    }
+    const path = pathWithTools(await deps.loginShellPath(), studioToolsDir(stateDir));
+    if (signal.aborted) return;
+    let runtime = deps.nodeRuntime?.(layout, path) ?? null;
+    if (!runtime) {
+      const node = deps.which("node", path);
+      if (!node) return this.fail(`node bulunamadı. PATH: ${path}`);
+      runtime = shellNodeRuntime(node);
+    }
+    let workerExtra: Record<string, string> = {};
+    try {
+      workerExtra = (await deps.workerEnv?.(layout, path)) ?? {};
+    } catch (error) {
+      return this.fail(`Worker ayarları okunamadı: ${(error as Error).message}`);
+    }
+    if (signal.aborted) return;
+    let token: string | null = null;
+    try {
+      token = (await deps.cloudWorkerToken?.()) ?? null;
+    } catch {
+      token = null;
+    }
+    if (signal.aborted) return;
+    if (!token) {
+      return this.fail(
+        "Bu Mac'in bulut worker anahtarı okunamadı. Ayarlar → Gelişmiş → Bulut'tan çıkış yapıp yeniden giriş yap.",
+      );
+    }
+    this.redactor.add(token);
+    for (const [name, value] of Object.entries(workerExtra)) {
+      if (value && /(KEY|TOKEN|SECRET|PASSWORD)/.test(name)) this.redactor.add(value);
+    }
+    const specs = buildSpecs({
+      node: runtime.executable,
+      repo,
+      stateDir,
+      base: env.baseEnvironment(path),
+      token,
+      vaultKey: "",
+      ownerSecret: "",
+      instance: "",
+      apiPort: 0,
+      layout,
+      runtime,
+      workerExtra,
+      cloudApiUrl: apiUrl,
+    });
+    for (const required of specs.required) {
+      if (!deps.fileExists(required)) return this.fail(layout.missingMessage(required));
+    }
+    const access = await deps.checkRepoAccess(
+      specs.probe,
+      () => {
+        if (!signal.aborted)
+          this.status = { kind: "starting", message: guards.waitingMessage(repo) };
+      },
+      signal,
+    );
+    if (access.kind === "cancelled" || signal.aborted) return;
+    if (access.kind !== "readable") {
+      return this.fail(guards.accessFailureMessage(access, repo, specs.probe));
+    }
+    deps.rotate(this.logFile("worker"));
+    this.status = { kind: "starting", message: "Worker başlatılıyor" };
+    this.supervise("worker", specs.worker);
+    this.status = { kind: "running" };
     this.startLogMonitor();
     this.startWatchdog();
   }

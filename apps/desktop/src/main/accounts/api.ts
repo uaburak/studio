@@ -13,6 +13,13 @@ import type {
   SocialAccountCheckInput,
   SocialAccountList,
 } from "@studio/contract";
+import { withReauth } from "../cloud/reauth.ts";
+import {
+  type ApiTarget,
+  apiAuthHeaders,
+  apiHttpUrl,
+  type CloudApiTarget,
+} from "../cloud/target.ts";
 
 export class ApiFailure extends Error {
   constructor(
@@ -36,21 +43,40 @@ export interface AccountsApi {
 
 type Fetch = typeof fetch;
 
+/**
+ * Cloud mode: the same calls go to the cloud API with the owner's session; there they are
+ * sensitive (step-up), so a `403 reauth_required` asks for the password once (the page's dialog,
+ * cloud/reauth.ts) and retries.
+ */
+export interface AccountsCloud {
+  target(): CloudApiTarget | null;
+  reauth(): Promise<boolean>;
+}
+
 export function createAccountsApi(
   port: () => number | null,
   ownerSecret: () => string,
   doFetch: Fetch = fetch,
+  cloud: AccountsCloud | null = null,
 ): AccountsApi {
-  async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
-    const p = port();
-    if (p === null) throw new ApiFailure("Studio sunucusu hazır değil.", 503);
+  async function once<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+    let target: ApiTarget;
+    if (cloud) {
+      const t = cloud.target();
+      if (!t) throw new ApiFailure("Bulut oturumu yok; yeniden giriş yap.", 401);
+      target = t;
+    } else {
+      const p = port();
+      if (p === null) throw new ApiFailure("Studio sunucusu hazır değil.", 503);
+      target = { port: p, ownerSecret: ownerSecret() };
+    }
     let res: Response;
     try {
-      res = await doFetch(`http://127.0.0.1:${p}${path}`, {
+      res = await doFetch(apiHttpUrl(target, path), {
         method,
         headers: {
           accept: "application/json",
-          "X-Studio-Owner": ownerSecret(),
+          ...apiAuthHeaders(target),
           ...(body !== undefined ? { "content-type": "application/json" } : {}),
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -65,6 +91,8 @@ export function createAccountsApi(
     }
     return json as T;
   }
+  const call = <T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> =>
+    withReauth(() => once<T>(method, path, body), cloud ? () => cloud.reauth() : null);
   const enc = encodeURIComponent;
   return {
     listAccounts: async (brandId) =>

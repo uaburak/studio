@@ -226,6 +226,11 @@ export interface SystemServicesInput {
   log: (level: "info" | "warn" | "error", message: string) => void;
   /** The job stream the main process follows (activity-notices.ts), for presence and nudges. */
   stream?: { listen(listener: StreamListener): () => void };
+  /**
+   * Cloud mode: where the owner's JSON reads go (the cloud API with the session); absent: this
+   * Mac's API with the owner secret.
+   */
+  apiJson?: <T>(path: string) => Promise<T | null>;
 }
 
 export interface SystemServices {
@@ -238,6 +243,7 @@ export function setupSystemServices(input: SystemServicesInput): SystemServices 
   const host = created.host;
 
   async function ownerJson<T>(path: string): Promise<T | null> {
+    if (input.apiJson) return input.apiJson<T>(path);
     const port = host.apiPort;
     if (port === null) return null;
     try {

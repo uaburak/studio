@@ -19,6 +19,7 @@ import { HostLock, realLockDeps } from "./lock.ts";
 import { type ProcessLauncher, SpawnLauncher } from "./process.ts";
 import type { Cipher } from "./secrets.ts";
 import { chromiumEnv } from "./tools.ts";
+import { CLOUD_WATCHDOG_POLICY, type ProbeResult } from "./watchdog.ts";
 import { WorkerEnvStore } from "./worker-env.ts";
 
 export interface CreateHostInput {
@@ -45,6 +46,14 @@ export interface CreateHostInput {
   advertiser?: Advertiser;
   deps?: Partial<HostDeps>;
   log?: (message: string) => void;
+  /**
+   * Cloud mode (fixed for the life of the app): the worker's key and the watchdog's look at the
+   * cloud; the configuration's `cloud` says where the API is. Absent: local mode, as before.
+   */
+  cloud?: {
+    workerToken(): Promise<string | null>;
+    probe(): Promise<ProbeResult>;
+  } | null;
 }
 
 export interface CreatedHost {
@@ -89,6 +98,14 @@ export function createHost(input: CreateHostInput): CreatedHost {
         ownerSecret: input.ownerSecret,
       }),
       ...(input.readTunnelToken ? { readTunnelToken: input.readTunnelToken } : {}),
+      ...(input.cloud
+        ? {
+            cloudWorkerToken: () => input.cloud?.workerToken() ?? Promise.resolve(null),
+            cloudProbe: () =>
+              input.cloud?.probe() ?? Promise.resolve({ apiOk: false, worker: "unknown" as const }),
+            watchdog: CLOUD_WATCHDOG_POLICY,
+          }
+        : {}),
       layout,
       nodeRuntime,
       lock,

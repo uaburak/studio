@@ -17,6 +17,7 @@ import {
 } from "electron";
 import { ACCOUNTS_IPC } from "../shared/accounts-ipc.ts";
 import { CANVAS_RUNNER_PAGE } from "../shared/canvas-runner.ts";
+import { CLOUD_IPC, type CloudLoginInput, type CloudView } from "../shared/cloud-ipc.ts";
 import { DRAFTS_IPC } from "../shared/drafts.ts";
 import { DESIGNER_FONTS_IPC, FONTS_IPC, WOFF2_MAX_BYTES } from "../shared/fonts.ts";
 import {
@@ -35,12 +36,18 @@ import { BackupService } from "./backup-service.ts";
 import { CanvasExecutor, nodeHubSocket } from "./canvas/executor.ts";
 import { CanvasRunnerWindow } from "./canvas/runner-window.ts";
 import { CanvasSessionServer, withCanvasSessions } from "./canvas/session-server.ts";
+import { CloudAccount } from "./cloud/account.ts";
+import { CloudLink } from "./cloud/link.ts";
+import { writeCloudMarker } from "./cloud/marker.ts";
+import { ReauthBroker } from "./cloud/reauth.ts";
+import type { ApiTarget, CloudApiTarget } from "./cloud/target.ts";
+import { cloudSocketOrigin, needsCloudAuth } from "./cloud/url.ts";
 import { brandFilesArg, DesignerFonts, loadWecraFonts, textArg } from "./designer-fonts.ts";
 import { DraftStore } from "./drafts.ts";
 import { RendererFlush } from "./flush.ts";
 import { FontFiles, FontLister } from "./fonts.ts";
 import { createHost } from "./host/create-host.ts";
-import { defaultRepoPath, macUserName, stateDirectory } from "./host/environment.ts";
+import { computerName, defaultRepoPath, macUserName, stateDirectory } from "./host/environment.ts";
 import type { HostConfiguration } from "./host/local-host.ts";
 import {
   loadOrCreateHostSecrets,
@@ -94,6 +101,38 @@ export function startApp(): void {
     defaultSettings(defaultRepoPath(app.getAppPath())),
   );
 
+  // Meta / LinkedIn app secrets, the tunnel token and cloud mode's tokens (safeStorage).
+  const secrets = createSecretStore(stateDir);
+
+  // Cloud mode (shared/cloud-ipc.ts) is chosen here, once: a saved cloud address AND a stored
+  // session + worker key. Anything else is local mode, exactly as before. Changing it takes a
+  // restart (Ayarlar → Gelişmiş → Bulut says so and offers it).
+  const cloudAccount = new CloudAccount({
+    stateDir,
+    secrets,
+    computerName,
+    log: (message) => mainLog.write("info", message),
+  });
+  const cloudUrl: string | null = cloudAccount.active() ? cloudAccount.url() : null;
+  writeCloudMarker(stateDir, cloudUrl);
+  if (cloudUrl) mainLog.write("info", `bulut kipi: ${cloudUrl}`);
+  /** The owner's session, read (async safeStorage) before anything uses it; null: none. */
+  let cloudSession: string | null = null;
+  let cloudCanvasToken: string | null = null;
+  const cloudLink = cloudUrl
+    ? new CloudLink({
+        url: cloudUrl,
+        email: () => cloudAccount.config()?.email ?? "",
+        probe: () => cloudAccount.probe(),
+        log: (message) => mainLog.write("info", message),
+      })
+    : null;
+  /** The cloud API as the owner, while a session is stored and not known to be dead. */
+  const cloudTarget = (): CloudApiTarget | null =>
+    cloudUrl && cloudSession && cloudLink?.state !== "auth_required"
+      ? { cloud: cloudUrl, token: cloudSession }
+      : null;
+
   function hostConfiguration(): HostConfiguration {
     const s = settings.get();
     return {
@@ -104,11 +143,9 @@ export function startApp(): void {
       remoteHostname: s.remoteHostname,
       preferredAPIPort: 8790,
       preferredLANPort: 8791,
+      cloud: cloudUrl ? { apiUrl: cloudUrl } : null,
     };
   }
-
-  // Meta / LinkedIn app secrets and the tunnel token (safeStorage).
-  const secrets = createSecretStore(stateDir);
 
   // Proves to the API that a request is this app's own (G1). Replaced by a restore.
   let ownerSecret = loadOrCreateOwnerSecret(stateDir);
@@ -128,8 +165,30 @@ export function startApp(): void {
     hostDirOverride: process.env.STUDIO_HOST_DIR,
     readTunnelToken: () => secrets.load("cloudflare-tunnel-token"),
     log: (message) => mainLog.write("info", message),
+    cloud: cloudLink
+      ? {
+          workerToken: () => cloudAccount.workerToken(),
+          // The watchdog's one look every 5 minutes is also the link's own check.
+          probe: async () => {
+            const result = await cloudLink.check();
+            if (result.kind !== "connected") return { apiOk: false, worker: "unknown" };
+            return {
+              apiOk: true,
+              worker:
+                result.workerConnected === null
+                  ? "unknown"
+                  : result.workerConnected
+                    ? "ok"
+                    : "down",
+            };
+          },
+        }
+      : null,
   });
   const host = created.host;
+  /** What the page sees: the host, and in cloud mode the cloud link. */
+  const hostSnapshot = () =>
+    cloudLink ? { ...host.snapshot(), cloud: cloudLink.status() } : host.snapshot();
 
   let mainWindow: BrowserWindow | null = null;
 
@@ -202,7 +261,8 @@ export function startApp(): void {
 
   // Job, publish and consent notices come from here, also while the window is closed (A8).
   const activity = new ActivityNotices({
-    target: () => {
+    target: (): ApiTarget | null => {
+      if (cloudUrl) return cloudTarget();
       const snapshot = host.snapshot();
       const up = snapshot.status.kind === "running" || snapshot.status.kind === "attached";
       return up && snapshot.apiPort !== null
@@ -232,6 +292,24 @@ export function startApp(): void {
   function secureSession(): void {
     const ses = session.defaultSession;
     ses.webRequest.onBeforeSendHeaders((details, callback) => {
+      if (cloudUrl) {
+        // Cloud mode: the session's bearer on the page's cloud-bound requests and streams (the
+        // page never holds it), without `Origin`; the owner secret goes nowhere.
+        if (cloudSession && needsCloudAuth(details.url, cloudUrl, devOrigin)) {
+          const headers: Record<string, string> = {};
+          for (const [name, value] of Object.entries(details.requestHeaders)) {
+            const lower = name.toLowerCase();
+            if (lower === "origin" || lower === "authorization" || lower === "x-studio-owner")
+              continue;
+            headers[name] = value;
+          }
+          headers.Authorization = `Bearer ${cloudSession}`;
+          callback({ requestHeaders: headers });
+        } else {
+          callback({});
+        }
+        return;
+      }
       if (needsOwnerHeader(details.url, host.apiPort, devOrigin)) {
         callback({ requestHeaders: { ...details.requestHeaders, [OWNER_HEADER]: ownerSecret } });
       } else {
@@ -405,7 +483,7 @@ export function startApp(): void {
   });
 
   function registerIpc(): void {
-    ipcMain.handle(IPC.hostGet, () => host.snapshot());
+    ipcMain.handle(IPC.hostGet, () => hostSnapshot());
     ipcMain.handle(IPC.hostRestart, () => host.restart());
     ipcMain.handle(IPC.settingsGet, () => settings.get());
     ipcMain.handle(IPC.settingsUpdate, (_event, patch: SettingsPatch) => settings.update(patch));
@@ -490,19 +568,35 @@ export function startApp(): void {
     // Post export (save dialog, share menu, Finder) and the cloud sync when Studio comes forward.
     const apiTarget = () =>
       host.apiPort === null ? null : { port: host.apiPort, ownerSecret: currentOwnerSecret() };
-    setupPostFiles({ window: () => mainWindow, target: apiTarget });
+    setupPostFiles({
+      window: () => mainWindow,
+      target: (): ApiTarget | null => (cloudUrl ? cloudTarget() : apiTarget()),
+    });
     // "Wecra dosyasından aktar": Wecra's files copied into Studio's folder, then read.
     setupWecraFiles(stateDir);
-    const publishingSync = new PublishingSync({
-      target: apiTarget,
-      log: (message) => mainLog.write("warn", message),
+    // "Öne gelince bulut eşitleme" is this Mac's own API's (the cloud API has no such step).
+    if (!cloudUrl) {
+      const publishingSync = new PublishingSync({
+        target: apiTarget,
+        log: (message) => mainLog.write("warn", message),
+      });
+      app.on("browser-window-focus", (_event, window) => {
+        if (window === mainWindow) void publishingSync.focused();
+      });
+    }
+    const cloudBackup = {
+      status: "failed" as const,
+      message: "Bulut kipinde veriler bulutta durur; bu Mac'ten yedeklenmez ve geri yüklenmez.",
+    };
+    ipcMain.handle(ACCOUNTS_IPC.backupCreate, () => (cloudUrl ? cloudBackup : backups.backup()));
+    ipcMain.handle(ACCOUNTS_IPC.backupRestore, () => (cloudUrl ? cloudBackup : backups.restore()));
+    host.onChange(() => send(IPC.hostChanged, hostSnapshot()));
+    cloudLink?.onChange(() => {
+      send(IPC.hostChanged, hostSnapshot());
+      activity.refresh();
+      canvasExecutor?.refresh();
     });
-    app.on("browser-window-focus", (_event, window) => {
-      if (window === mainWindow) void publishingSync.focused();
-    });
-    ipcMain.handle(ACCOUNTS_IPC.backupCreate, () => backups.backup());
-    ipcMain.handle(ACCOUNTS_IPC.backupRestore, () => backups.restore());
-    host.onChange((snapshot) => send(IPC.hostChanged, snapshot));
+    registerCloudIpc();
     const accounts = setupAccounts({
       stateDir,
       logsDir: host.logsDir,
@@ -516,6 +610,9 @@ export function startApp(): void {
         void host.restartTunnel();
       },
       send,
+      // Cloud mode: the connect flows finish on the cloud API (step-up through the page's
+      // password dialog); the browser still returns to this Mac's loopback port.
+      cloud: cloudUrl ? { target: cloudTarget, reauth: () => reauthBroker.request() } : null,
     });
     accountsRef = accounts;
     // Health, tools, worker keys, login item, keeping the Mac awake (P1, P2, P9).
@@ -529,8 +626,39 @@ export function startApp(): void {
       send,
       log: (level, message) => mainLog.write(level, message),
       stream: activity,
+      ...(cloudUrl ? { apiJson: cloudJson } : {}),
     });
     // iOS Ayarlar: the phone sees and changes this app's own settings through the local API.
+    // Cloud mode has no such bridge (the cloud API has no `/api/host/settings*`).
+    if (!cloudUrl) startHostSettingsBridge(accounts);
+    let prevLanEnabled = settings.get().lanEnabled;
+    let prevRemoteControlEnabled = settings.get().remoteControlEnabled;
+    let prevRemoteHostname = settings.get().remoteHostname;
+    settings.onChange((value) => {
+      applyAppearance(value.appearance);
+      send(IPC.settingsChanged, value);
+      const prev = {
+        lanEnabled: prevLanEnabled,
+        remoteControlEnabled: prevRemoteControlEnabled,
+        remoteHostname: prevRemoteHostname,
+      };
+      prevLanEnabled = value.lanEnabled;
+      prevRemoteControlEnabled = value.remoteControlEnabled;
+      prevRemoteHostname = value.remoteHostname;
+      // Cloud mode runs no gateway or tunnel: those switches change nothing here.
+      if (suppressSettingsHostRestart || cloudUrl) return;
+      const action = settingsChangeRestart(
+        prev,
+        value,
+        host.snapshot().services.gateway?.kind === "running",
+      );
+      if (action === "host") void host.restart();
+      else if (action === "tunnel") void host.restartTunnel();
+    });
+  }
+
+  function startHostSettingsBridge(accounts: AccountsService): void {
+    if (!systemServices) return;
     const keepAwake = systemServices.keepAwake;
     hostSettingsBridge = new HostSettingsBridge({
       ports: {
@@ -616,28 +744,98 @@ export function startApp(): void {
       },
       connected: () => void bridge.sync(),
     });
-    let prevLanEnabled = settings.get().lanEnabled;
-    let prevRemoteControlEnabled = settings.get().remoteControlEnabled;
-    let prevRemoteHostname = settings.get().remoteHostname;
-    settings.onChange((value) => {
-      applyAppearance(value.appearance);
-      send(IPC.settingsChanged, value);
-      const prev = {
-        lanEnabled: prevLanEnabled,
-        remoteControlEnabled: prevRemoteControlEnabled,
-        remoteHostname: prevRemoteHostname,
+  }
+
+  /** Cloud mode's JSON reads as the owner (health, presence, schedules); null on failure. */
+  async function cloudJson<T>(path: string): Promise<T | null> {
+    const target = cloudTarget();
+    if (!target) return null;
+    try {
+      const res = await fetch(`${target.cloud}${path}`, {
+        headers: { accept: "application/json", Authorization: `Bearer ${target.token}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.status === 401) cloudLink?.note("unauthorized");
+      if (!res.ok) return null;
+      return (await res.json()) as T;
+    } catch {
+      cloudLink?.note("network");
+      return null;
+    }
+  }
+
+  // A main-process request that needs the password again asks the page's dialog (cloud/reauth.ts).
+  const reauthBroker = new ReauthBroker((id) => {
+    if (!mainWindow) createWindow();
+    mainWindow?.show();
+    mainWindow?.focus();
+    return rendererLink.isReady ? send(CLOUD_IPC.reauthRequest, id) : false;
+  });
+
+  function cloudView(): CloudView {
+    const config = cloudAccount.config();
+    return {
+      mode: cloudUrl ? "cloud" : "local",
+      url: config?.url ?? "",
+      email: config?.email ?? "",
+      signedIn: secrets.hasSync("cloud-session"),
+      state: cloudLink?.state ?? null,
+      detail: cloudLink?.status().detail ?? null,
+    };
+  }
+
+  /** Ayarlar → Gelişmiş → Bulut and the status band (shared/cloud-ipc.ts). */
+  function registerCloudIpc(): void {
+    ipcMain.handle(CLOUD_IPC.view, () => cloudView());
+    ipcMain.handle(CLOUD_IPC.login, async (_event, raw: unknown) => {
+      const input = (raw ?? {}) as Partial<CloudLoginInput>;
+      if (
+        typeof input.url !== "string" ||
+        typeof input.email !== "string" ||
+        typeof input.password !== "string" ||
+        input.url.length > 512 ||
+        input.email.length > 254 ||
+        input.password.length > 128
+      ) {
+        return { ok: false, message: "E-posta, parola ve adres gerekli." };
+      }
+      // Cloud mode signs in again only to the cloud it runs against.
+      const url = cloudUrl ?? input.url;
+      const result = await cloudAccount.login({ ...input, url } as CloudLoginInput);
+      if (!result.ok) return result;
+      if (cloudUrl) {
+        cloudSession = await cloudAccount.session();
+        cloudCanvasToken = await cloudAccount.canvasToken();
+        cloudLink?.reset();
+        activity.refresh();
+        canvasExecutor?.refresh();
+        return { ok: true, message: "Yeniden giriş yapıldı." };
+      }
+      return {
+        ok: true,
+        message: "Giriş yapıldı. Studio yeniden başlayınca bulut kipinde açılır.",
       };
-      prevLanEnabled = value.lanEnabled;
-      prevRemoteControlEnabled = value.remoteControlEnabled;
-      prevRemoteHostname = value.remoteHostname;
-      if (suppressSettingsHostRestart) return;
-      const action = settingsChangeRestart(
-        prev,
-        value,
-        host.snapshot().services.gateway?.kind === "running",
-      );
-      if (action === "host") void host.restart();
-      else if (action === "tunnel") void host.restartTunnel();
+    });
+    ipcMain.handle(CLOUD_IPC.logout, async () => {
+      const result = await cloudAccount.logout();
+      if (cloudUrl) {
+        cloudSession = null;
+        cloudCanvasToken = null;
+        activity.refresh();
+        canvasExecutor?.refresh();
+      }
+      return result;
+    });
+    ipcMain.handle(CLOUD_IPC.relaunch, () => {
+      app.relaunch();
+      app.quit();
+    });
+    ipcMain.handle(CLOUD_IPC.check, async () => {
+      await cloudLink?.check();
+    });
+    ipcMain.on(CLOUD_IPC.sessionLost, () => cloudLink?.note("unauthorized"));
+    ipcMain.on(CLOUD_IPC.reauthDone, (_event, id: unknown, ok: unknown) => {
+      if (typeof id === "number") reauthBroker.done(id, ok === true);
     });
   }
 
@@ -663,7 +861,7 @@ export function startApp(): void {
     // host comes up (a restore may have replaced it) and handed to the executor from memory.
     let hubToken: string | null = null;
     const readHubToken = async () => {
-      if (hostUp() === null) return;
+      if (cloudUrl || hostUp() === null) return;
       try {
         hubToken = (await loadOrCreateHostSecrets(stateDir, safeStorageCipher)).workerToken;
       } catch (error) {
@@ -675,6 +873,12 @@ export function startApp(): void {
       workerId: "studio-canvas",
       version: app.getVersion(),
       target: () => {
+        // Cloud mode: the cloud's hub with this Mac's own canvas key (cloud/account.ts).
+        if (cloudUrl) {
+          return cloudCanvasToken && cloudLink?.state !== "auth_required"
+            ? { url: `${cloudSocketOrigin(cloudUrl)}/api/hub`, token: cloudCanvasToken }
+            : null;
+        }
         const apiPort = hostUp();
         if (apiPort === null || hubToken === null) return null;
         return { url: `ws://127.0.0.1:${apiPort}/api/hub`, token: hubToken };
@@ -702,6 +906,7 @@ export function startApp(): void {
     quitting = true;
     systemServices?.stop();
     hostSettingsBridge?.stop();
+    cloudLink?.stop();
     stopCanvasRunner();
     activity.stop();
     try {
@@ -762,8 +967,13 @@ export function startApp(): void {
     if (!mainWindow) createWindow();
   });
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     applyAppearance(settings.get().appearance);
+    if (cloudUrl) {
+      // safeStorage's async API: read once, before the first page request needs them.
+      cloudSession = await cloudAccount.session();
+      cloudCanvasToken = await cloudAccount.canvasToken();
+    }
     secureSession();
     handleAppProtocol(
       join(import.meta.dirname, "../renderer"),
@@ -776,6 +986,13 @@ export function startApp(): void {
           appPath: app.getAppPath(),
           env: process.env,
         }),
+      cloudUrl && cloudLink
+        ? {
+            url: cloudUrl,
+            token: () => cloudSession,
+            note: (outcome) => cloudLink.note(outcome),
+          }
+        : null,
     );
     registerIpc();
     Menu.setApplicationMenu(
@@ -789,5 +1006,6 @@ export function startApp(): void {
     startCanvasRunner();
     activity.start();
     host.onChange(() => activity.refresh());
+    void cloudLink?.check();
   });
 }

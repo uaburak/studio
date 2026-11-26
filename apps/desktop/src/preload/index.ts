@@ -7,6 +7,7 @@ import {
   CANVAS_RUNNER_IPC,
   type CanvasRunnerBridge,
 } from "../shared/canvas-runner.ts";
+import { CLOUD_IPC } from "../shared/cloud-ipc.ts";
 import { DRAFTS_IPC } from "../shared/drafts.ts";
 import { DESIGNER_FONTS_IPC, type DesignerFontsBridge, FONTS_IPC } from "../shared/fonts.ts";
 import { IPC, type StudioBridge } from "../shared/ipc.ts";
@@ -108,6 +109,17 @@ const bridge: StudioBridge = {
       set: (enabled) => ipcRenderer.invoke(S.loginItemSet, enabled),
     },
     runtime: () => ipcRenderer.invoke(S.runtime),
+  },
+  // Cloud mode: never a token, only the address, the state and the sign-in / out steps.
+  cloud: {
+    view: () => ipcRenderer.invoke(CLOUD_IPC.view),
+    login: (input) => ipcRenderer.invoke(CLOUD_IPC.login, input),
+    logout: () => ipcRenderer.invoke(CLOUD_IPC.logout),
+    relaunch: () => ipcRenderer.invoke(CLOUD_IPC.relaunch),
+    check: () => ipcRenderer.invoke(CLOUD_IPC.check),
+    sessionLost: () => ipcRenderer.send(CLOUD_IPC.sessionLost),
+    onReauthRequest: (listener) => subscribe<number>(CLOUD_IPC.reauthRequest, listener),
+    reauthDone: (id, ok) => ipcRenderer.send(CLOUD_IPC.reauthDone, id, ok),
   },
 };
 

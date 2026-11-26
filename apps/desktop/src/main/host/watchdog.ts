@@ -23,6 +23,11 @@ export interface WatchdogPolicy {
   minFailures: number;
   /** A gap between two checks above this means sleep or a clock change: start over. */
   jumpMs: number;
+  /**
+   * The API is this Mac's own child and may be restarted (local mode). Cloud mode: false, the
+   * API is remote; an unanswered check only means the worker is not judged this time.
+   */
+  restartApi: boolean;
 }
 
 /**
@@ -37,6 +42,21 @@ export const DEFAULT_WATCHDOG_POLICY: WatchdogPolicy = {
   workerUnhealthyMs: 3 * 60_000,
   minFailures: 3,
   jumpMs: 150_000,
+  restartApi: true,
+};
+
+/**
+ * Cloud mode (only the worker runs here): one look every 5 minutes at the cloud (each request is
+ * paid for), never a restart of the remote API, and the worker restarted only after it has
+ * stayed disconnected for 15 minutes (three looks in a row).
+ */
+export const CLOUD_WATCHDOG_POLICY: WatchdogPolicy = {
+  pollMs: 5 * 60_000,
+  apiUnhealthyMs: Number.POSITIVE_INFINITY,
+  workerUnhealthyMs: 15 * 60_000,
+  minFailures: 3,
+  jumpMs: 7.5 * 60_000,
+  restartApi: false,
 };
 
 export interface ProbeResult {
@@ -122,7 +142,10 @@ export class HealthWatchdog {
       this.lastCheck = now;
       return;
     }
-    if (await this.judge("api", !result.apiOk, this.policy.apiUnhealthyMs, now)) {
+    if (
+      this.policy.restartApi &&
+      (await this.judge("api", !result.apiOk, this.policy.apiUnhealthyMs, now))
+    ) {
       this.watches.worker = fresh();
       return;
     }

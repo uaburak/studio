@@ -4,9 +4,17 @@
 // a request that names another origin is refused here. WebSockets go straight to
 // ws://127.0.0.1:<port>; the main process's webRequest hook adds the secret to those
 // (see app.ts).
+//
+// Cloud mode (shared/cloud-ipc.ts): `/api/` goes to the cloud API instead, with the owner's
+// session as `Authorization: Bearer` added here (the page never holds it) and no `Origin` (the
+// cloud API treats the Mac app like its other native clients). Media come the same way, so
+// Chromium's HTTP cache keeps them (the API answers `private, max-age=…, immutable` + ETag).
+// The pages' CSP is widened only then, and only by the cloud's WebSocket origin (cloud/url.ts).
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { net, protocol } from "electron";
+import { cloudTargetUrl, widenCsp } from "./cloud/url.ts";
 import {
   apiTargetUrl,
   DEVICE_FRAMES_PATH,
@@ -40,21 +48,79 @@ function problem(status: number, code: string, message: string): Response {
   });
 }
 
+/** Cloud mode's part of the protocol handler (absent: local mode). */
+export interface ProtocolCloud {
+  url: string;
+  /** The owner's session (null: none stored or not read yet). */
+  token(): string | null;
+  /** What the request showed about the link (cloud/link.ts `note`). */
+  note(outcome: "ok" | "network" | "unauthorized"): void;
+}
+
+/** A page under the renderer root, its CSP widened for the cloud. */
+async function cloudPage(file: string, cloudUrl: string): Promise<Response | null> {
+  try {
+    const html = await readFile(file, "utf8");
+    return new Response(widenCsp(html, cloudUrl), {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** `/api/…` of the page → the cloud API, with the session and without `Origin`. */
+export async function forwardToCloud(
+  request: Request,
+  cloud: ProtocolCloud,
+  doFetch: (url: string, init: RequestInit) => Promise<Response>,
+): Promise<Response> {
+  const target = cloudTargetUrl(request.url, cloud.url);
+  if (!target) return problem(404, "not_found", "Bulunamadı.");
+  const token = cloud.token();
+  if (!token) return problem(401, "unauthorized", "Bulut oturumu yok; yeniden giriş yap.");
+  const headers = new Headers(request.headers);
+  headers.delete("origin");
+  headers.delete("referer");
+  headers.delete("cookie");
+  headers.delete(OWNER_HEADER);
+  headers.set("authorization", `Bearer ${token}`);
+  const hasBody = request.method !== "GET" && request.method !== "HEAD";
+  let response: Response;
+  try {
+    response = await doFetch(target, {
+      method: request.method,
+      headers,
+      ...(hasBody ? { body: request.body, duplex: "half" } : {}),
+    } as RequestInit);
+  } catch {
+    cloud.note("network");
+    return problem(503, "unavailable", "Bulut sunucusuna ulaşılamadı.");
+  }
+  cloud.note(response.status === 401 ? "unauthorized" : "ok");
+  return response;
+}
+
 export function handleAppProtocol(
   rendererRoot: string,
   apiPort: () => number | null,
   ownerSecret: () => string,
   /** Apple's device bezels (the editor's `/brand/device-frames/` previews); null: none. */
   deviceFramesDir: () => string | null = () => null,
+  /** Cloud mode (fixed for the life of the app); absent: local mode, exactly as before. */
+  cloud: ProtocolCloud | null = null,
 ): void {
   protocol.handle(APP_SCHEME, async (request) => {
-    const port = apiPort();
-    const target = port === null ? null : apiTargetUrl(request.url, port);
     if (new URL(request.url).pathname.startsWith("/api/")) {
       const origin = request.headers.get("origin");
       if (origin !== null && origin !== APP_ORIGIN) {
         return problem(403, "forbidden", "Bu istek Studio'nun kendi sayfasından gelmiyor.");
       }
+      if (cloud) return forwardToCloud(request, cloud, (url, init) => net.fetch(url, init));
+    }
+    const port = apiPort();
+    const target = port === null ? null : apiTargetUrl(request.url, port);
+    if (new URL(request.url).pathname.startsWith("/api/")) {
       if (!target) return problem(503, "unavailable", "Studio sunucusu hazır değil.");
       const headers = new Headers(request.headers);
       // Checked above; the API sees the owner secret instead.
@@ -77,9 +143,17 @@ export function handleAppProtocol(
     }
     const file = resolveAppFile(rendererRoot, pathname);
     if (!file) return new Response("Not found", { status: 404 });
+    if (cloud && file.endsWith(".html")) {
+      const page = await cloudPage(file, cloud.url);
+      if (page) return page;
+    }
     const response = await net.fetch(pathToFileURL(file).toString()).catch(() => null);
     if (response?.ok) return response;
     // Client-side routes fall back to the app shell.
+    if (cloud) {
+      const shell = await cloudPage(resolve(rendererRoot, "index.html"), cloud.url);
+      if (shell) return shell;
+    }
     return net.fetch(pathToFileURL(resolve(rendererRoot, "index.html")).toString());
   });
 }

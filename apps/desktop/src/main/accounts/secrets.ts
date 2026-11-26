@@ -6,12 +6,21 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-export type SecretName = "meta-app-secret" | "linkedin-client-secret" | "cloudflare-tunnel-token";
+export type SecretName =
+  | "meta-app-secret"
+  | "linkedin-client-secret"
+  | "cloudflare-tunnel-token"
+  /** Cloud mode (main/cloud/account.ts): the owner's `sus_` session and this Mac's `swt_` keys. */
+  | "cloud-session"
+  | "cloud-worker-token"
+  | "cloud-canvas-token";
 
 export interface SecretStore {
   load(name: SecretName): Promise<string | null>;
   /** Whether a value exists, without reading it (no Keychain prompt). */
   has(name: SecretName): Promise<boolean>;
+  /** `has` without a promise (the app's mode is chosen synchronously at start-up). */
+  hasSync(name: SecretName): boolean;
   save(name: SecretName, value: string): Promise<void>;
   delete(name: SecretName): Promise<void>;
 }
@@ -52,6 +61,11 @@ export class FileSecretStore implements SecretStore {
   }
 
   async has(name: SecretName): Promise<boolean> {
+    return this.hasSync(name);
+  }
+
+  /** `has` without a promise (the app's mode is chosen synchronously at start-up). */
+  hasSync(name: SecretName): boolean {
     const stored = this.read()[name];
     return stored !== null && stored !== undefined;
   }
@@ -93,6 +107,9 @@ export class MemorySecretStore implements SecretStore {
   }
 
   async has(name: SecretName) {
+    return this.values.has(name);
+  }
+  hasSync(name: SecretName) {
     return this.values.has(name);
   }
   async load(name: SecretName) {

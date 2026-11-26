@@ -27,6 +27,7 @@ import {
   waitingNotice,
 } from "../shared/notices.ts";
 import { tokenNotices } from "../shared/token-health.ts";
+import { type ApiTarget, apiAuthHeaders, apiHttpUrl, apiWsUrl, targetKey } from "./cloud/target.ts";
 
 export interface ActivitySocket {
   close(): void;
@@ -44,10 +45,8 @@ export type ActivitySocketFactory = (
   events: ActivitySocketEvents,
 ) => ActivitySocket;
 
-export interface ActivityTarget {
-  port: number;
-  ownerSecret: string;
-}
+/** This Mac's API (owner secret) or, in cloud mode, the cloud API (the owner's session). */
+export type ActivityTarget = ApiTarget;
 
 export interface ActivityDeps {
   /** The local API (null while the host is down). */
@@ -239,7 +238,7 @@ export class ActivityNotices {
   /** The host changed (up, down, another port): follow the stream where the API is now. */
   refresh(): void {
     const target = this.running ? this.deps.target() : null;
-    const key = target ? `${target.port}` : null;
+    const key = target ? targetKey(target) : null;
     if (key === this.connectedTo && (this.socket || this.retry !== undefined)) return;
     this.disconnect();
     if (!target || !key) return;
@@ -259,12 +258,12 @@ export class ActivityNotices {
   }
 
   private headers(target: ActivityTarget): Record<string, string> {
-    return { [OWNER_HEADER]: target.ownerSecret };
+    return apiAuthHeaders(target);
   }
 
   private connect(target: ActivityTarget): void {
     let socket: ActivitySocket | null = null;
-    const url = `ws://127.0.0.1:${target.port}/api/jobs/stream`;
+    const url = apiWsUrl(target, "/api/jobs/stream");
     socket = this.deps.socket(url, this.headers(target), {
       onOpen: () => {
         this.failures = 0;
@@ -284,7 +283,7 @@ export class ActivityNotices {
         this.retry = this.setTimer(() => {
           this.retry = undefined;
           const now = this.deps.target();
-          if (this.running && now && `${now.port}` === this.connectedTo) this.connect(now);
+          if (this.running && now && targetKey(now) === this.connectedTo) this.connect(now);
           else this.refresh();
         }, delay);
       },
@@ -456,7 +455,7 @@ export class ActivityNotices {
   }
 
   private openConversation(target: ActivityTarget, id: string, entry: Watched): void {
-    const url = `ws://127.0.0.1:${target.port}/api/conversations/${encodeURIComponent(id)}/stream`;
+    const url = apiWsUrl(target, `/api/conversations/${encodeURIComponent(id)}/stream`);
     const socket = this.deps.socket(url, this.headers(target), {
       onOpen: () => undefined,
       onMessage: (data) => {
@@ -551,11 +550,11 @@ export const nodeActivitySocket: ActivitySocketFactory = (url, headers, events) 
   return { close: () => ws.close() };
 };
 
-/** GET with the owner header (2 s at most). */
+/** GET with the owner header, or the cloud session's bearer (2 s at most; 10 s to the cloud). */
 export async function getOwnerJson(target: ActivityTarget, path: string): Promise<unknown> {
-  const res = await fetch(`http://127.0.0.1:${target.port}${path}`, {
-    headers: { accept: "application/json", [OWNER_HEADER]: target.ownerSecret },
-    signal: AbortSignal.timeout(2_000),
+  const res = await fetch(apiHttpUrl(target, path), {
+    headers: { accept: "application/json", ...apiAuthHeaders(target) },
+    signal: AbortSignal.timeout("cloud" in target ? 10_000 : 2_000),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

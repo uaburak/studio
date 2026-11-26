@@ -2,6 +2,7 @@
 // Only plain JSON values cross it.
 import type { AccountsBridge, SystemBridge } from "./accounts-ipc.ts";
 import type { CanvasRunnerBridge } from "./canvas-runner.ts";
+import type { CloudBridge, CloudStatus } from "./cloud-ipc.ts";
 import type { DraftsBridge, LifecycleBridge } from "./drafts.ts";
 import type { FontsBridge } from "./fonts.ts";
 import type { PostFilesBridge } from "./post-files.ts";
@@ -39,6 +40,11 @@ export interface HostSnapshot {
   services: Partial<Record<ServiceName, ServicePhase>>;
   /** This app runs the children (quitting stops them). */
   ownsChildren: boolean;
+  /**
+   * Cloud mode only (shared/cloud-ipc.ts): the app talks to this cloud API and runs only the
+   * worker here; absent in local mode.
+   */
+  cloud?: CloudStatus;
 }
 
 export type Appearance = "system" | "light" | "dark";
@@ -199,4 +205,6 @@ export interface StudioBridge {
   wecraFiles?: WecraFilesBridge;
   /** Health, tools, worker keys, login item (absent outside Electron and in an older app). */
   packaging?: PackagingBridge;
+  /** Cloud mode: sign in / out, the link's state (absent outside Electron and in an older app). */
+  cloud?: CloudBridge;
 }
