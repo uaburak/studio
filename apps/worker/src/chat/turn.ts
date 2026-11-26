@@ -105,6 +105,8 @@ export interface ChatTurnOutputSummary extends Record<string, unknown> {
   usage?: RunUsage;
   /** The turn stopped after output (time cap, lost connection); "devam et" continues it (U1). */
   interrupted?: boolean;
+  /** The API refused the start because the run was already closed; nothing ran (C-11b). */
+  alreadyClosed?: boolean;
   /** Gemini answered instead of Claude (S7). */
   fallback?: "claude_limit" | "claude_unavailable";
 }
@@ -546,6 +548,13 @@ async function runChatTurn(
     context = await api.client.workerTurns.start(payload.runId, attempt, { signal });
   } catch (error) {
     if (signal.aborted) throw signal.reason ?? error;
+    if (error instanceof ApiError && error.status === 409 && error.code === "invalid_transition") {
+      // The run is already closed: e.g. the API ended a re-dispatched turn whose lost attempt
+      // had written output ("yarıda kaldı" note, C-11b). Nothing to run; the job succeeded.
+      logger.info(`[job ${ctx.jobId}] run ${payload.runId} already closed: ${error.message}`);
+      ctx.progress(1, "Tur zaten kapanmış");
+      return { runId: payload.runId, action: "none", images: [], alreadyClosed: true };
+    }
     if (error instanceof ApiError && error.status === 409) {
       throw new Error(`run ${payload.runId} cannot be started: ${error.message}`);
     }

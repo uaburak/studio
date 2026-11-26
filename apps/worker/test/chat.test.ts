@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  ApiError,
   type Content,
   type Job,
   type Message,
@@ -682,6 +683,38 @@ describe("prompt context", () => {
 });
 
 describe("chat.turn handler (Wecra-style tools, MCP bridge & sessions)", () => {
+  it("ends successfully without the model when the API says the run is already closed (C-11b)", async () => {
+    const { api, state } = createFakeApi({ context: turnContext() });
+    const turns = api.client.workerTurns as unknown as Record<string, unknown>;
+    turns.start = async () => {
+      throw new ApiError("run run_1: attempt 1 was lost", 409, "invalid_transition");
+    };
+    let called = false;
+    const runner: ClaudeRunner = async () => {
+      called = true;
+      return result("x");
+    };
+    const out = await createChatTurnHandler(deps(api, runner)).run(
+      { conversationId: "conv_1", runId: "run_1" },
+      jobContext().ctx,
+    );
+    expect(out).toMatchObject({ runId: "run_1", action: "none", alreadyClosed: true });
+    expect(called).toBe(false);
+    expect(state.completed).toEqual([]);
+    expect(state.failed).toEqual([]);
+
+    // Another 409 (a stale attempt) is still an error.
+    turns.start = async () => {
+      throw new ApiError("stale attempt", 409, "conflict");
+    };
+    await expect(
+      createChatTurnHandler(deps(api, runner)).run(
+        { conversationId: "conv_1", runId: "run_1" },
+        jobContext().ctx,
+      ),
+    ).rejects.toThrow(/cannot be started/);
+  });
+
   it("warns on the first-comment consent card when Claude read the web in the turn (G-04)", async () => {
     const content = {
       id: "cnt_1",
