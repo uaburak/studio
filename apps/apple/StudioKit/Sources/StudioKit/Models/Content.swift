@@ -92,13 +92,41 @@ public enum ContentVersionOrigin: String, OpenEnum {
 }
 
 /// Wecra editor document reference stored on canvas versions (`editorDocument` in content.ts).
+///
+/// The API sends `{ kind, assetId, format }`. This struct used to require a `formatVersion` key
+/// that the API never sends, so every version with a canvas document (all Wecra posts) failed to
+/// decode: the grid showed only the title placeholder and the post opened on a dark screen.
 public struct EditorDocumentRef: Codable, Sendable, Hashable {
+    /// `wecra` today; kept as text so a new editor kind does not break decoding.
+    public var kind: String
     public var assetId: EntityID
+    /// The bundle's format version (`format` on the wire).
     public var formatVersion: Int
 
-    public init(assetId: EntityID, formatVersion: Int = 1) {
+    public init(assetId: EntityID, formatVersion: Int = 1, kind: String = "wecra") {
+        self.kind = kind
         self.assetId = assetId
         self.formatVersion = formatVersion
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, assetId, format, formatVersion
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "wecra"
+        assetId = try c.decode(EntityID.self, forKey: .assetId)
+        // `format` is what the API sends; `formatVersion` is accepted for older fixtures.
+        formatVersion = try c.decodeIfPresent(Int.self, forKey: .format)
+            ?? c.decodeIfPresent(Int.self, forKey: .formatVersion) ?? 1
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(assetId, forKey: .assetId)
+        try c.encode(formatVersion, forKey: .format)
     }
 }
 

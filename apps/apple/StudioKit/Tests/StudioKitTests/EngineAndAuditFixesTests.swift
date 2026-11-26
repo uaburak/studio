@@ -33,6 +33,33 @@ struct EngineAndAuditFixesTests {
 
     // MARK: - F2.2 & F6.4: StudioEngine, editorDocument, edit blockers, chat references
 
+    /// The API's real wire shape is `{ kind, assetId, format }` (packages/contract content.ts
+    /// `EditorDocument`). The model once required `formatVersion`, so every Wecra post failed to
+    /// decode on the phone (title placeholder in the grid, dark screen on open).
+    @Test func decodesEditorDocumentAsTheAPISendsIt() throws {
+        let json = #"""
+        {
+          "id": "v2", "contentId": "c1", "version": 2, "origin": "manual_edit",
+          "contentHash": "sha256:abc", "slideCount": 1, "note": null, "jobId": null,
+          "editorDocument": { "kind": "wecra", "assetId": "asset-doc-1", "format": 1 },
+          "createdAt": "2026-11-25T10:00:00.000Z", "updatedAt": "2026-11-25T10:00:00.000Z",
+          "slides": [{ "html": "<html></html>", "width": 1080, "height": 1350,
+                       "renderedAssetId": "asset-render-1", "layers": null }]
+        }
+        """#
+        let version = try StudioJSON.decoder().decode(ContentVersion.self, from: Self.json(json))
+        #expect(version.editorDocument?.assetId == "asset-doc-1")
+        #expect(version.editorDocument?.formatVersion == 1)
+        #expect(version.editorDocument?.kind == "wecra")
+        #expect(version.slides.first?.renderedAssetId == "asset-render-1")
+
+        // Written back with the API's key, never the old one.
+        let encoded = try JSONSerialization.jsonObject(
+            with: StudioJSON.encoder().encode(version.editorDocument)) as? [String: Any]
+        #expect(encoded?["format"] as? Int == 1)
+        #expect(encoded?["formatVersion"] == nil)
+    }
+
     @Test func detectsAllStudioEnginesAndEditorDocument() throws {
         let wecraDocJSON = #"""
         {
