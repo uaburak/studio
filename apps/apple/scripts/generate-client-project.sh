@@ -6,7 +6,7 @@
 #
 # - File-system-synchronized groups (Xcode 16+, objectVersion 77): every file under
 #   StudioClient/StudioClient and StudioClient/StudioClientTests belongs to its target.
-# - Targets: the app (StudioClient.app, shown as "Studio") and its unit tests.
+# - Targets: the app (StudioClient.app, shown as "Studio Müşteri") and its unit tests.
 # - StudioKit (models, API, caches) and StudioUI (theme, picture store, shared views) come from
 #   the local Swift package ../StudioKit, shared with the owner app (StudioIOS).
 # - Build settings live in StudioClient/Config/*.xcconfig.

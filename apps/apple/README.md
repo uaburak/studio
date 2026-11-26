@@ -118,7 +118,7 @@ dener (yerel ağ izni uygulamanınkidir; evin dışında tünel gerekir).
 ## Müşteri uygulaması (`StudioClient`)
 
 Ajansın müşterileri (`client` rolü) için ayrı iPhone uygulaması: paket kimliği `net.burakkoc.studio.client`,
-ekranda adı "Studio". Kendi projesi `StudioClient/StudioClient.xcodeproj` (`scripts/generate-client-project.sh`
+ekranda adı "Studio Müşteri". Kendi projesi `StudioClient/StudioClient.xcodeproj` (`scripts/generate-client-project.sh`
 üretir); StudioKit'i ve onun UIKit kütüphanesi **StudioUI**'yi (tema, küçük fabrikalar, görsel deposu
 `StudioImageStore` ve `StudioAssetImageView`, `Toast`, `EmptyStateView`; sahibin uygulamasıyla ortak) kullanır.
 Yalnızca `/api/auth/*` ve `/api/client/*` (`ClientService`, `ClientBackend`) konuşur; sahip yetkisi taşıyan kod yolu yok.
