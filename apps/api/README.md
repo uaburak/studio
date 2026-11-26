@@ -629,12 +629,125 @@ Kontrol: `curl -s https://<api-adresi>/api/health` → `"mode":"cloud"`. Tip den
 (`pnpm --filter @studio/api typecheck`: `worker-configuration.d.ts` ve `worker-configuration.cloud.d.ts`;
 yapılandırma değişince `pnpm --filter @studio/api cf-typegen`).
 
+## Buluta veri taşıma (sahibi yapar)
+
+Mac'teki canlı veriyi (D1 veritabanı, R2 medyası) buluttaki D1 ve R2'ye taşıyan araç:
+`scripts/cloud-migrate/` (bağımlılıksız Node 24, `node:sqlite`). Tek giriş noktası:
+
+```sh
+pnpm --filter @studio/api migrate:cloud -- plan                 # özet; hiçbir şey yazmaz
+pnpm --filter @studio/api migrate:cloud -- export               # anlık görüntü + SQL + yükleme listesi
+pnpm --filter @studio/api migrate:cloud -- apply                # KURU: ne çalıştıracağını yazar
+pnpm --filter @studio/api migrate:cloud -- apply --apply        # gerçekten taşır (tekrar çalıştırılabilir)
+pnpm --filter @studio/api migrate:cloud -- verify --apply       # kaynak ↔ hedef fark tablosu
+pnpm --filter @studio/api migrate:cloud -- --help               # tüm seçenekler
+```
+
+**Güvenlik kuralları.** Kaynak (`~/Library/Application Support/Studio`, `--source` ile değişir) yalnızca okunur:
+SQLite dosyaları salt okunur açılır ve `VACUUM INTO` ile tutarlı bir anlık görüntüye kopyalanır (WAL dahil; açılamazsa
+dosyalar kopyalanıp kopyadan alınır), R2 blob dosyaları yalnızca okunur. Hedefe dokunan her komut `--apply` ister;
+`--apply` yokken komutlar yalnızca yazdırılır. Araç sır okumaz, yazdırmaz, taşımaz. Çıktılar `--out` klasöründedir
+(varsayılan `~/Studio-bulut-tasima`): `snapshot/` (anlık görüntü ve taşınacak verinin çalışma kopyası), `d1/files/*.sql`
+ve `d1/manifest.json`, `r2/manifest.json`, ilerleme dosyaları ve elle çalıştırma betikleri `apply-d1.sh`, `apply-r2.sh`.
+
+**Akış.**
+
+1. Studio'yu kapatın ve taşıma bitene kadar açmayın (araç `host.lock` görürse uyarır). Kuyrukta / çalışan iş ya da
+   sohbet turu varsa önce bitmelerini bekleyin: `export` bunlar varken durur (`--allow-active-work` ile geçilir; bu işler
+   taşınmaz, onlara bağlanan alanlar boşaltılır).
+2. "Buluta dağıtım" 1–8. adımları: D1, R2, gizliler, **göçler** (`d1 migrations apply --remote`), dağıtım. Mac'teki Studio
+   ile buluta dağıtılan kod aynı sürümde olmalı: `apply` önce hedefin `d1_migrations` listesini kaynağınkiyle
+   karşılaştırır, farklıysa hiçbir şey yazmadan durur. Araç şema kurmaz, yalnızca veri taşır.
+3. `TOKEN_ENCRYPTION_KEY`: bulutta Mac'tekiyle **aynı** anahtar olmalı (aşağıda). 6. adımdaki `openssl rand` yeni bir
+   anahtar üretir; taşıma yapılacaksa onun yerine Mac'in anahtarını koyun.
+4. `plan` → `export` → `apply` (kuru) → `apply --apply` → `verify --apply`. İstenirse önce yerel bir prova:
+   `--rehearse <klasör>` aynı komutları `--local --persist-to <klasör>` ile yerel bir Miniflare hedefine çalıştırır
+   (önce `npx wrangler d1 migrations apply DB --local --persist-to <klasör> -c wrangler.cloud.jsonc`).
+5. Bootstrap (9. adım) taşımadan önce ya da sonra yapılabilir; hesaplar taşınmaz (`--include-users` ile taşınırsa yerel
+   sahip hesabı buluta gelir ve bootstrap 409 döner, yerel parola ile girilir).
+
+**Neler taşınır.** Markalar, profiller, kit referansları, ürünler, skill'ler, içerikler, sürümler, slaytlar, belgeler,
+şablonlar, kontrol çalışmaları, planlar, sohbetler, mesajlar ve akış olayları (`conversation_events`), varlıklar ve
+analizleri, sosyal hesaplar ve şifreli token'ları, zamanlamalar ve yayın günlükleri, istatistikler, yorumlar, onay
+istekleri, AI kullanım kayıtları, ayarları ve şifreli anahtarları, bulut yayıncı ayarı, denetim kaydı, kiracı.
+`jobs` yalnızca biten (`succeeded` / `failed` / `cancelled`) işlerle taşınır. Bu araç yazıldığında bilinmeyen bir tablo
+güvenli taraf olarak taşınır ve `plan`'da `[!]` ile işaretlenir.
+
+**Neler taşınmaz.** `devices`, `pairing_codes`, `pairing_failures` (bulutta eşleştirme yok), `host_settings_changes`
+(Mac ayar köprüsü), `rate_limits`, `user_sessions`, `worker_tokens` (bulutta yeniden oluşur), `users`, `user_brands`,
+`user_invites` (bulutta bootstrap; `--include-users` ile taşınır). `app_meta` anahtar anahtar: `special_days.overrides`
+taşınır, `mac_routes` ve `host_settings_state` taşınmaz, bilinmeyen anahtarlar taşınır ve işaretlenir. Taşınmayan bir
+satıra işaret eden alan şemadaki gibi düzeltilir (boş olabilen alan NULL, zorunluysa satır taşınmaz) ve `plan` her
+düzeltmeyi sayısıyla gösterir. Kaynakta zaten yetim olan zorunlu bağlantılar `--fix-orphans` ister.
+
+**Durable Object (Hub).** Taşınmaz: Hub yalnızca geçici durum tutar (worker'ın son görülme zamanı, Claude giriş
+durumu, kiralama alarmı). İşler ve sohbet akışı D1'dedir ve taşınır; bulutta Hub boş başlar, worker bağlanınca dolar.
+
+**D1 dosyaları.** Tablolar yabancı anahtar sırasıyla; döngüler (`contents` ↔ `content_versions`, `messages` ↔
+`agent_runs`, kendine işaret eden `contents.source_content_id`) boş olabilen sütunlarda kırılır: bu sütunlar önce NULL
+yazılır, tüm tablolardan sonra `UPDATE` ile doldurulur (CHECK ile bağlı sütunlar birlikte, ör. `approved_version_id` +
+`approved_hash`). Böylece taşıma D1'in yabancı anahtar ertelemesine ya da dosyanın tek işlem olmasına dayanmaz.
+Her satır `INSERT … ON CONFLICT (birincil anahtar) DO UPDATE` ile yazılır (asla `REPLACE`: silip kaskad çalıştırırdı):
+dosyalar tekrar tekrar ya da yarıdan çalıştırılabilir. İfade başına en fazla `--statement-bytes` (varsayılan 90 000;
+D1 sınırı 100 KB), dosya başına `--chunk-bytes` (varsayılan 2 MB). Tek ifadeye sığmayan satır (uzun slayt HTML'i) büyük
+metin / blob hücreleri boş eklenip parça parça `col = col || …` ile tamamlanır. D1'in 2 MB satır sınırını aşan satır
+varsa `plan` gösterir, `export` durur. `apply` her dosyadan sonra `d1/progress.json`'a yazar; durursa aynı komut
+kaldığı dosyadan sürer (`export` yenilenirse baştan; yine güvenli).
+
+**R2.** Miniflare deposundaki her nesne (`brands/{brandId}/assets/…`, `brands/{id}/kit.json`, `thumbs/…`) içerik türü ve
+diğer HTTP meta verisiyle yüklenir; çok parçalı yüklenmiş nesneler tek dosya olarak. İki yol:
+`wrangler r2 object put --remote` (varsayılan; nesne başına bir süreç, yavaş; özel meta veri `assetId` / `brandId`
+taşınamaz, kod okumuyor) ya da R2 API anahtarıyla S3 API'si (çok daha hızlı, özel meta veriyi de taşır):
+`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` ortam değişkenleri verilince kendiliğinden (`--r2-mode`).
+Yüklenen nesneler `r2/progress.json`'a yazılır, tekrar çalıştırmada atlanır (S3 yolunda boyut + MD5 eşleşeni de).
+Küçük resimler bulutta yeniden üretilebilir: `--skip-thumbnails` (Images dönüşümü ücretlidir; varsayılan taşımak).
+
+**Zamanlanmış postlar ve bulut yayıncı.** Bugün zamanlanmış postları `apps/cloud-publisher` (`social.burakkoc.net`)
+yayımlar; siparişler orada zamanlama kimliğiyle durur, D1'deki satırlar `delivery = 'cloud'` ve `cloud_synced_at`
+doludur. Taşıma bu satırları (ve `publishing_settings`'i) kimlikleri değişmeden aynen taşır; taşımadan sonra bulut API'ye
+bağlanan worker aynı siparişleri izlemeye ve sonuçlarını raporlamaya devam eder. `plan` bekleyen zamanlama ve bulut
+siparişi sayısını D1'e göre gösterir (bulut yayıncının kendisine sorulmaz). Taşıma sürerken Mac kapalı olduğundan
+eşitleme durur; bulut yayıncı kendi takvimiyle yayımlamaya devam eder, sonuçlar worker bağlanınca gelir.
+
+**Şifreli alanlar ve `TOKEN_ENCRYPTION_KEY`.** Sosyal hesap token'ları, AI anahtarları ve bulut yayıncı token'ı kasada
+AES-256-GCM ile, satıra bağlı ek veriyle şifrelidir (`src/lib/token-vault.ts`). Araç şifreyi çözmez; satırlar bayt bayt
+taşınır. Bulutta **aynı** `TOKEN_ENCRYPTION_KEY` kurulmazsa token'lar çözülemez ve hesapların yeniden bağlanması
+gerekir. Anahtar Mac'te `~/Library/Application Support/Studio/host-secrets.json` içinde macOS Anahtar Zinciri
+(Electron safeStorage) ile şifreli durur; dışarı almanın yolu Studio yedeğidir (zip içindeki `Studio-yedek/secrets.json`,
+`vaultKey` alanı). Ekrana yazdırmadan buluta koymak için:
+
+```sh
+unzip -p <yedek.zip> 'Studio-yedek/secrets.json' \
+  | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).vaultKey)' \
+  | npx wrangler secret put TOKEN_ENCRYPTION_KEY -c wrangler.cloud.jsonc
+```
+
+Eski anahtar sürümündeki kasa satırları (`key_version = 1`, P3 öncesi) bulutta hiç çözülemez; `plan` sayar. Önce
+Studio'yu Mac'te bir kez açın (yayın durumu okunurken yeniden şifrelenir), sonra `export`.
+
+**Doğrulama (`verify --apply`).** Kaynak olarak `export` anındaki çalışma kopyası alınır (sonradan değişen canlı veri
+değil). D1: her taşınan tablo için satır sayısı ve satırların sıradan bağımsız özeti (SHA-256), farklıysa eksik / farklı /
+yalnızca hedefte olan ilk anahtarlar. Hedef sayfa sayfa `d1 execute --json --command` ile okunur. R2: S3 yolunda
+listeleme + nesne başına HEAD (boyut, MD5, içerik türü, özel meta veri); wrangler yolunda her nesne indirilip SHA-256
+özetlenir (içerik türü wrangler ile okunamaz). Fark varsa çıkış kodu 1.
+
+**Geri dönüş.** Araç kaynağı hiç değiştirmez: taşıma başarısız olursa ya da vazgeçilirse Mac'te Studio'yu açmak yeter,
+yerel kip olduğu gibi çalışır (hiçbir şey değişmedi). Hedefi boşaltmak isteğe bağlıdır ve açık onay ister:
+`reset --apply --yes-delete-remote-data` (taşınan tabloları boşaltır, `tenants` hariç; `app_meta`'da yalnızca taşınan
+anahtarlar; R2'de yalnızca taşıma listesindeki nesneler). Daha eski bir ana dönmek için D1 Time Travel.
+
+**İlk gerçek çalıştırmada bakılacaklar.** `plan` çıktısındaki uyarılar ve `[!]` işaretleri; `apply` öncesi kuru çıktıdaki
+komutlar; ilk SQL dosyasından sonra `verify --apply --only d1`; R2 için önce `--rehearse` ile yerel prova ya da birkaç
+nesneyle S3 yolunun denenmesi. Testler: `pnpm --filter @studio/api test:migrate` (geçici klasörlerde sahte veriyle; gerçek
+uzak çağrı yok, wrangler yerine sahte çalıştırıcı).
+
 ## Test
 
 ```sh
 pnpm --filter @studio/api test
 ```
 
+`test` ayrıca taşıma aracının Node testlerini (`test:migrate`, `scripts/cloud-migrate/test/`) çalıştırır.
 İki Vitest projesi vardır (`vitest.config.ts`): `local` (bugünkü kip; `test/*.test.ts`) ve `cloud`
 (`STUDIO_MODE=cloud`, bootstrap anahtarı, web kökenleri, dakikada 60 istek; `test/cloud/*.test.ts`: `local` kimliğin
 reddi, kapalı Mac uçları, bootstrap, step-up, worker token'ları, hız sınırı, CORS). Bulut projesinde `WORKER_TOKEN`
