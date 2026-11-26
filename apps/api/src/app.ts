@@ -7,6 +7,7 @@ import { jobs } from "./db/schema.ts";
 import { errorBody, handleError } from "./lib/errors.ts";
 import { hostComponents } from "./lib/health.ts";
 import { studioMode } from "./lib/mode.ts";
+import { meterRequests, requestMeter } from "./lib/request-meter.ts";
 import { createRouter } from "./lib/router.ts";
 import { accessControl, authenticate, isOwnerSession } from "./middleware/access.ts";
 import { cloudCors } from "./middleware/cors.ts";
@@ -55,6 +56,8 @@ app.notFound((c) =>
   c.json(errorBody("not_found", `no route for ${c.req.method} ${c.req.path}`), 404),
 );
 
+// Request budget: every /api request counted by route pattern, in memory (lib/request-meter.ts).
+app.use("/api/*", meterRequests);
 // Cloud mode only: browser origins from STUDIO_WEB_ORIGINS (middleware/cors.ts). Local: no-op.
 app.use("/api/*", cloudCors);
 // Authentication seam: local Mac, worker token or paired device (middleware/access.ts).
@@ -108,7 +111,13 @@ app.openapi(healthRoute, async (c) => {
     checks: { db },
     ...(c.env.STUDIO_INSTANCE_ID ? { instance: c.env.STUDIO_INSTANCE_ID } : {}),
     mode: studioMode(c.env),
-    ...(detail ? { components: detail.components, migrations: detail.migrations } : {}),
+    ...(detail
+      ? {
+          components: detail.components,
+          migrations: detail.migrations,
+          requests: requestMeter.snapshot(),
+        }
+      : {}),
   });
   return c.json(body, 200);
 });

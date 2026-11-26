@@ -65,6 +65,23 @@ export const HealthResponse = z
         expected: z.string(),
       })
       .optional(),
+    /**
+     * Request budget (owner only: the Mac, its paired devices, an `owner` session): requests this
+     * API instance served in the last full hour and the current one, by route pattern
+     * (`GET /api/schedules/:id`). Counted in memory per instance (a cloud deployment runs several:
+     * each answers for itself); never written anywhere.
+     */
+    requests: z
+      .object({
+        /** Start of the counted span (the previous hour's start, or the instance's start). */
+        since: z.iso.datetime(),
+        total: z.number().int().min(0),
+        /** The most called routes, most first (at most 10). */
+        top: z
+          .array(z.object({ route: z.string().min(1).max(200), count: z.number().int().min(0) }))
+          .max(10),
+      })
+      .optional(),
   })
   .meta({ id: "HealthResponse", description: "API health check result." });
 export type HealthResponse = z.infer<typeof HealthResponse>;
