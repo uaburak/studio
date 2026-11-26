@@ -146,7 +146,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         refresh.addAction(UIAction { [weak self, weak refresh] _ in
             guard let self else { return }
             Task {
-                await self.model.load()
+                await self.model.refreshFully()
                 refresh?.endRefreshing()
             }
         }, for: .valueChanged)

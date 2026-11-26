@@ -483,11 +483,16 @@ final class ReelInlinePlayer {
                     try data.write(to: url, options: .atomic)
                     file = url
                     item = AVPlayerItem(url: url)
+                } else if let local = await app.mediaCache?.fileURL(assetId, .original) {
+                    // Played before and kept whole: from the phone.
+                    item = AVPlayerItem(asset: VideoStream.localAsset(local))
                 } else {
                     let url = try app.client.assetContentURL(assetId)
-                    let made = AuthenticatedMediaLoader(source: url, headers: try await app.client.authHeaders(), session: app.client.session)
+                    let headers = try await app.client.authHeaders()
+                    let made = AuthenticatedMediaLoader(source: url, headers: headers, session: app.client.session)
                     loader = made
                     item = AVPlayerItem(asset: made.makeAsset())
+                    VideoStream.keepWhole(assetId, url: url, headers: headers, app: app)
                 }
                 guard let self, !Task.isCancelled else {
                     if let file { try? FileManager.default.removeItem(at: file) }

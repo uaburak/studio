@@ -23,16 +23,39 @@ final class VideoStream: @unchecked Sendable {
     }
 
     @MainActor
-    static func open(_ assetId: EntityID, app: IOSAppModel) async throws -> VideoStream {
+    /// `keep`: also download the whole file once for the next play (a poster frame does not).
+    static func open(_ assetId: EntityID, app: IOSAppModel, keep: Bool = true) async throws -> VideoStream {
         if app.isSample {
             let data = try await app.dataService.imageData(assetId: assetId)
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(ReelVideo.tempPrefix)\(UUID().uuidString).mp4")
             try data.write(to: url, options: .atomic)
             return VideoStream(asset: AVURLAsset(url: url), loader: nil, temporaryFile: url)
         }
+        // Played before and kept whole: from the phone, no request.
+        if let local = await app.mediaCache?.fileURL(assetId, .original) {
+            return VideoStream(asset: Self.localAsset(local), loader: nil, temporaryFile: nil)
+        }
         let url = try app.client.assetContentURL(assetId)
-        let loader = AuthenticatedMediaLoader(source: url, headers: try await app.client.authHeaders(), session: app.client.session)
+        let headers = try await app.client.authHeaders()
+        let loader = AuthenticatedMediaLoader(source: url, headers: headers, session: app.client.session)
+        if keep { keepWhole(assetId, url: url, headers: headers, app: app) }
         return VideoStream(asset: loader.makeAsset(), loader: loader, temporaryFile: nil)
+    }
+
+    /// A kept video (its file has no extension: say it is a movie).
+    static func localAsset(_ file: URL) -> AVURLAsset {
+        AVURLAsset(url: file, options: [AVURLAssetOverrideMIMETypeKey: "video/mp4"])
+    }
+
+    /// While it streams, the whole file downloads once into the media cache; the next play is
+    /// local. A download that stops early is not kept.
+    @MainActor
+    static func keepWhole(_ assetId: EntityID, url: URL, headers: [String: String], app: IOSAppModel) {
+        guard let cache = app.mediaCache else { return }
+        var request = URLRequest(url: url)
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        let session = app.client.session
+        Task.detached(priority: .utility) { await cache.cacheWholeFile(assetId, request: request, session: session) }
     }
 
     /// The first frame, at most `side` px on its long side, the right way up.
@@ -62,8 +85,12 @@ enum VideoPosters {
         if let task = running[assetId] { return await task.value }
         guard let app = images.app else { return nil }
         let task = Task<UIImage?, Never> {
-            guard let stream = try? await VideoStream.open(assetId, app: app) else { return nil }
-            return await stream.firstFrame(side: side)
+            // Made once, kept on disk with the media (`thumbnail(0)`: the phone's poster).
+            if let data = await app.mediaCache?.cached(assetId, .thumbnail(0)), let kept = UIImage(data: data) { return kept }
+            guard let stream = try? await VideoStream.open(assetId, app: app, keep: false) else { return nil }
+            let frame = await stream.firstFrame(side: side)
+            if let jpeg = frame?.jpegData(compressionQuality: 0.85) { await app.mediaCache?.store(jpeg, for: assetId, .thumbnail(0)) }
+            return frame
         }
         running[assetId] = task
         let image = await task.value

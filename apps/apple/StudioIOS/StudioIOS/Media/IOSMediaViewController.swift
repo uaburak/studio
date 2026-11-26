@@ -90,6 +90,11 @@ final class IOSMediaModel {
         guard let app, let brandId else { return }
         isLoading = true
         defer { isLoading = false }
+        // The kept list first (at once, also offline); then only what changed.
+        if loadedBrandId != brandId, let kept = await app.localSync?.cached(SyncSpecs.assets(brandId: brandId, kind: nil)), brandId == self.brandId {
+            assets = kept.filter { Filter.all.matches($0) }.sorted { $0.createdAt > $1.createdAt }
+            loadedBrandId = brandId
+        }
         do {
             let loaded = try await app.dataService.assets(brandId: brandId, kind: nil)
             guard brandId == self.brandId else { return }
@@ -97,7 +102,7 @@ final class IOSMediaModel {
             loadedBrandId = brandId
             error = nil
         } catch {
-            self.error = IOSAppModel.describe(error)
+            if assets.isEmpty || loadedBrandId != brandId { self.error = IOSAppModel.describe(error) }
         }
         hasLoaded = true
     }
@@ -276,7 +281,7 @@ final class IOSMediaViewController: UIViewController, UICollectionViewDelegate, 
         setContentScrollView(bottomEdge, for: .bottom)
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self, weak refresh] _ in
-            Task { await self?.model.load(); refresh?.endRefreshing() }
+            Task { await self?.app.dataService.requestFullRefresh(); await self?.model.load(); refresh?.endRefreshing() }
         }, for: .valueChanged)
         collection.refreshControl = refresh
         let registration = UICollectionView.CellRegistration<MediaCell, EntityID> { [weak self] cell, _, id in

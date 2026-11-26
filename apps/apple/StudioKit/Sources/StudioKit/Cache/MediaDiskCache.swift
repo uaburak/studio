@@ -115,6 +115,42 @@ public actor MediaDiskCache {
         record(key, bytes: bytes)
     }
 
+    /// Download a whole file (a video) once and keep it; the next play is local. A download that
+    /// stops early or comes back shorter than the server said is never kept (a partial video
+    /// must not pass for the file). Returns where it is, nil when it could not be kept.
+    @discardableResult
+    public func cacheWholeFile(_ assetId: EntityID, request: URLRequest, session: URLSession) async -> URL? {
+        if let local = fileURL(assetId, .original) { return local }
+        let key = Self.key(assetId, .original)
+        if let task = running[key] {
+            _ = try? await task.value
+            return fileURL(assetId, .original)
+        }
+        let task = Task<Data, any Error> {
+            let (temporary, response) = try await session.download(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                try? FileManager.default.removeItem(at: temporary)
+                throw StudioAPIError.unexpectedResponse("video download")
+            }
+            let size = (try? FileManager.default.attributesOfItem(atPath: temporary.path)[.size] as? Int64) ?? 0
+            guard Self.isComplete(size: size, expected: http.expectedContentLength) else {
+                try? FileManager.default.removeItem(at: temporary)
+                throw StudioAPIError.unexpectedResponse("partial video")
+            }
+            self.store(fileAt: temporary, for: assetId, .original)
+            return Data()
+        }
+        running[key] = task
+        defer { running[key] = nil }
+        _ = try? await task.value
+        return fileURL(assetId, .original)
+    }
+
+    /// A download counts only when it has bytes and, when the server said how many, all of them.
+    static func isComplete(size: Int64, expected: Int64) -> Bool {
+        size > 0 && (expected <= 0 || size == expected)
+    }
+
     // MARK: Size
 
     public var totalBytes: Int {

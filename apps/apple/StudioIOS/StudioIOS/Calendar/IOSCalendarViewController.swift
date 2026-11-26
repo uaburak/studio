@@ -216,6 +216,7 @@ final class IOSCalendarViewController: UIViewController, UITableViewDataSource, 
         refresh.addAction(UIAction { [weak self, weak refresh] _ in
             guard let self else { return }
             Task {
+                await self.model.app?.dataService.requestFullRefresh()
                 await self.model.load()
                 refresh?.endRefreshing()
             }

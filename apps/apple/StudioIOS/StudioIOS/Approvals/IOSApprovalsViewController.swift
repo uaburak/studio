@@ -327,6 +327,7 @@ final class IOSApprovalsViewController: UIViewController, UITableViewDelegate {
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self, weak refresh] _ in
             Task {
+                await self?.app.dataService.requestFullRefresh()
                 await self?.app.approvals.load()
                 refresh?.endRefreshing()
             }

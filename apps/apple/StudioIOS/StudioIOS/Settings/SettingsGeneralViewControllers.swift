@@ -139,3 +139,48 @@ final class SettingsAboutViewController: SettingsTableViewController {
         return sections
     }
 }
+
+/// Depolama: what this iPhone keeps (pictures, videos, lists), its size limit and "Önbelleği
+/// temizle". Kept copies save requests: a picture seen once is not downloaded again.
+final class SettingsStorageViewController: SettingsTableViewController {
+    static let limits: [(Int, String)] = [
+        (256 * 1024 * 1024, "256 MB"), (512 * 1024 * 1024, "512 MB"),
+        (1024 * 1024 * 1024, "1 GB"), (2 * 1024 * 1024 * 1024, "2 GB"),
+    ]
+
+    init(app: IOSAppModel) {
+        super.init(app: app, title: "Depolama")
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func refresh() async { await app.refreshCacheSizes() }
+
+    static func format(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    override func buildSections() -> [SettingsSection] {
+        let sizes = app.cacheSizes
+        let limit = app.settings.mediaCacheLimit
+        let limitLabel = Self.limits.first { $0.0 == limit }?.1 ?? Self.format(limit)
+        return [
+            SettingsSection("Bu iPhone'da", footer: "Görseller ve videolar bir kez iner; sonraki bakışlarda telefondan gelir. Listeler de saklanır: uygulama açılınca önce bunlar görünür, sonra yalnızca değişenler sunucudan alınır.", rows: [
+                .info("Görseller ve videolar", value: sizes.map { Self.format($0.media) } ?? "—", icon: "photo.on.rectangle"),
+                .info("Postlar ve listeler", value: sizes.map { Self.format($0.data) } ?? "—", icon: "list.bullet.rectangle"),
+                .menu("En çok", value: limitLabel, icon: "externaldrive", Self.choiceMenu(Self.limits, selected: limit) { [weak self] value in
+                    guard let self else { return }
+                    Task { await self.app.setMediaCacheLimit(value) }
+                }),
+            ]),
+            SettingsSection(footer: "Silinenler gerektiğinde yeniden iner. Çıkış yapınca bu iPhone'daki kopyalar kendiliğinden silinir.", rows: [
+                .action("Önbelleği temizle", icon: "trash", destructive: true) { [weak self] in
+                    guard let self else { return }
+                    self.confirm("Önbellek temizlensin mi?", message: "Görseller, videolar ve saklanan listeler bu iPhone'dan silinir.", action: "Temizle") {
+                        Task { await self.app.clearCaches() }
+                    }
+                },
+            ]),
+        ]
+    }
+}

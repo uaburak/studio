@@ -20,6 +20,8 @@ final class IOSAppSettings {
     nonisolated static let noticePrefix = "studio.ios.notices."
     nonisolated static let lastBackgroundKey = "studio.ios.notices.lastCheck"
     nonisolated static let ownerNameKey = "studio.ios.ownerName"
+    /// Size limit of the media cache in bytes (Ayarlar → Depolama).
+    nonisolated static let mediaCacheLimitKey = "studio.ios.mediaCacheLimit"
     /// "Seni bekliyor" notices already shown (by the app or the background check), newest last.
     nonisolated static let announcedKey = "studio.ios.notices.announced"
     /// A placeholder only: there is no default address, the owner types the Mac's tunnel address.
@@ -190,6 +192,46 @@ final class IOSAppSettings {
     func forgetPairing() {
         try? pairingClient.forget()
         credentialChanged()
+    }
+
+    // MARK: Disk cache
+
+    /// The cache folder name of this server + account (the Mac: its id); nil when there is
+    /// nothing to keep (signed out, sample data).
+    var cacheScope: String? {
+        if useSampleData { return nil }
+        if let account = accountSession { return StudioCacheScope.name(server: account.serverURL, account: account.userId) }
+        if let credential = savedCredential {
+            return StudioCacheScope.name(server: URL(string: "studio-mac://local")!, account: credential.macId ?? "mac")
+        }
+        return nil
+    }
+
+    var mediaCacheLimit: Int {
+        get {
+            let stored = defaults.integer(forKey: Self.mediaCacheLimitKey)
+            return stored > 0 ? stored : MediaDiskCache.defaultLimit
+        }
+        set { defaults.set(newValue, forKey: Self.mediaCacheLimitKey) }
+    }
+
+    /// The disk copies for this scope: lists and versions (Application Support) and media (Caches).
+    func makeCaches(client: APIClient) -> (sync: StudioSync?, media: MediaDiskCache?) {
+        guard let scope = cacheScope else { return (nil, nil) }
+        let files = FileManager.default
+        guard let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+              let caches = files.urls(for: .cachesDirectory, in: .userDomainMask).first else { return (nil, nil) }
+        let store = LocalStore(directory: LocalStore.directory(in: support, scope: scope))
+        let media = MediaDiskCache(directory: MediaDiskCache.directory(in: caches, scope: scope), limitBytes: mediaCacheLimit)
+        // Another account's or server's copies never stay behind.
+        let mediaParent = MediaDiskCache.directory(in: caches, scope: scope).deletingLastPathComponent()
+        Task.detached(priority: .utility) {
+            await store.removeOtherScopes()
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: mediaParent.path)) ?? [] where name != scope {
+                try? FileManager.default.removeItem(at: mediaParent.appendingPathComponent(name))
+            }
+        }
+        return (StudioSync(client: client, store: store), media)
     }
 
     func isNoticeEnabled(_ category: ActivityNotice.Category) -> Bool { noticeCategories[category] ?? true }
@@ -386,6 +428,13 @@ final class IOSAppModel {
     /// search succeeds again ("Yeniden bağla") or a new pairing.
     @ObservationIgnored private var liveWorkStopped = false
 
+    /// Lists and versions kept on disk (nil: sample data, signed out).
+    @ObservationIgnored private(set) var localSync: StudioSync?
+    /// Pictures and videos kept on disk.
+    @ObservationIgnored private(set) var mediaCache: MediaDiskCache?
+    /// Bytes on disk (Ayarlar → Depolama), nil until measured.
+    private(set) var cacheSizes: (media: Int, data: Int)?
+
     // Connection to the Mac (see `connectToMac`).
     /// The one client every remote service uses; its address follows the Mac.
     private(set) var client: APIClient
@@ -455,8 +504,11 @@ final class IOSAppModel {
             self.dataService = sample
             self.isSample = true
         } else {
-            self.conversationService = RemoteConversationService(client: client, streamDependencies: settings.streamDependencies)
-            self.dataService = RemoteStudioDataService(client: client, streamDependencies: settings.streamDependencies)
+            let caches = settings.makeCaches(client: client)
+            self.localSync = caches.sync
+            self.mediaCache = caches.media
+            self.conversationService = RemoteConversationService(client: client, streamDependencies: settings.streamDependencies, sync: caches.sync)
+            self.dataService = RemoteStudioDataService(client: client, streamDependencies: settings.streamDependencies, sync: caches.sync, media: caches.media)
             self.isSample = false
             IOSUploads.configure(client)
         }
@@ -607,8 +659,11 @@ final class IOSAppModel {
         let client = settings.makeClient()
         IOSUploads.configure(client)
         self.client = client
-        conversationService = RemoteConversationService(client: client, streamDependencies: settings.streamDependencies)
-        dataService = RemoteStudioDataService(client: client, streamDependencies: settings.streamDependencies)
+        let caches = settings.makeCaches(client: client)
+        localSync = caches.sync
+        mediaCache = caches.media
+        conversationService = RemoteConversationService(client: client, streamDependencies: settings.streamDependencies, sync: caches.sync)
+        dataService = RemoteStudioDataService(client: client, streamDependencies: settings.streamDependencies, sync: caches.sync, media: caches.media)
         configureAccountHooks()
         feedTask?.cancel()
         feedTask = nil
@@ -651,6 +706,8 @@ final class IOSAppModel {
             hasLoaded = true
             return
         }
+        // Screens open on what the phone kept (also offline); the server's changes follow.
+        await fillFromDisk()
         if case .connected = linkPhase {
             await loadData()
         } else {
@@ -921,6 +978,39 @@ final class IOSAppModel {
         if !isSample { await IOSShareInbox.deliverReady(app: self) }
     }
 
+    /// The last brands, chats and posts from disk, before any request (first launch: nothing).
+    func fillFromDisk() async {
+        guard brands.isEmpty, let sync = localSync else { return }
+        if let kept = await sync.cached(SyncSpecs.brands()), !kept.isEmpty {
+            brands = kept
+            if currentBrandId == nil || !kept.contains(where: { $0.id == currentBrandId }) { currentBrandId = kept.first?.id }
+        }
+        if conversations.isEmpty, let kept = await sync.cached(SyncSpecs.conversations()) { conversations = kept }
+        await posts.fillFromDisk()
+    }
+
+    // MARK: Disk cache (Ayarlar → Depolama)
+
+    func refreshCacheSizes() async {
+        let media = await mediaCache?.totalBytes ?? 0
+        let data = await localSync?.store.totalBytes ?? 0
+        cacheSizes = (media, data)
+    }
+
+    /// "Önbelleği temizle": pictures, videos and kept lists go; screens load from the server again.
+    func clearCaches() async {
+        await mediaCache?.removeAll()
+        await localSync?.store.removeAll()
+        images.clear()
+        await refreshCacheSizes()
+    }
+
+    func setMediaCacheLimit(_ bytes: Int) async {
+        settings.mediaCacheLimit = bytes
+        await mediaCache?.setLimit(bytes)
+        await refreshCacheSizes()
+    }
+
     // MARK: Pairing
 
     /// Pair with the Mac whose QR code was scanned (or whose link was opened), then connect.
@@ -1109,6 +1199,9 @@ final class IOSAppModel {
                 return first
             }
         }
+        // This account's copies leave the phone with it.
+        await mediaCache?.removeAll()
+        await localSync?.store.removeAll()
         settings.forgetAccountSession()
         sessionNotice = nil
         reconnect()
@@ -1121,6 +1214,8 @@ final class IOSAppModel {
     /// Forget it, say why, and show the sign-in screen.
     func sessionRejected() async {
         guard !isSample, isCloud, settings.accountSession != nil else { return }
+        await mediaCache?.removeAll()
+        await localSync?.store.removeAll()
         settings.forgetAccountSession()
         sessionNotice = "Oturumun sona erdi. Yeniden giriş yap."
         reconnect()

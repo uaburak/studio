@@ -151,6 +151,7 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
         refresh.addAction(UIAction { [weak self, weak refresh] _ in
             guard let self else { return }
             Task {
+                await self.app.dataService.requestFullRefresh()
                 await self.app.load()
                 refresh?.endRefreshing()
             }

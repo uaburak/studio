@@ -121,6 +121,10 @@ final class IOSSettingsViewController: SettingsTableViewController {
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         sections.append(SettingsSection(rows: [
+            .navigate("Depolama", value: app.cacheSizes.map { SettingsStorageViewController.format($0.media + $0.data) }, icon: "internaldrive") { [weak self] in
+                guard let self else { return }
+                self.push(SettingsStorageViewController(app: self.app))
+            },
             .navigate("Hakkında", value: "Sürüm \(version)", icon: "info.circle") { [weak self] in
                 guard let self else { return }
                 self.push(SettingsAboutViewController(app: self.app))

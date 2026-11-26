@@ -46,6 +46,32 @@ final class IOSPostsModel {
         versionFailures = []
     }
 
+    /// The brand's last posts from disk (lists and versions the phone kept), before any request:
+    /// the grid opens at once, also offline. The server's changes follow with `load()`.
+    func fillFromDisk() async {
+        guard let sync = app?.localSync, let brandId, board.cards.isEmpty || loadedBrandId != brandId else { return }
+        guard let contents = await sync.cached(SyncSpecs.contents(brandId: brandId)), !contents.isEmpty else { return }
+        plans = await sync.cached(SyncSpecs.plans(brandId: brandId)) ?? []
+        schedules = await sync.cached(SyncSpecs.schedules(brandId: brandId)) ?? []
+        for content in contents {
+            if let ref = content.currentVersion, let kept = await sync.cachedVersion(for: ref) { versions[content.id] = kept }
+        }
+        guard brandId == self.brandId, board.cards.isEmpty || loadedBrandId != brandId else { return }
+        rebuild(contents: contents)
+        loadedBrandId = brandId
+        let months = board.months()
+        if !months.contains(month), let nearest = months.min(by: { abs($0.distance(to: month)) < abs($1.distance(to: month)) }) {
+            month = nearest
+        }
+    }
+
+    /// Pull to refresh: every kept list is asked for in full this once (reconciles what a delta
+    /// cannot tell), then the usual load.
+    func refreshFully() async {
+        await app?.dataService.requestFullRefresh()
+        await load()
+    }
+
     func load() async {
         guard let app, let brandId else { return }
         loadGeneration += 1
@@ -81,38 +107,43 @@ final class IOSPostsModel {
             error = nil
         } catch {
             guard generation == loadGeneration else { return }
-            self.error = IOSAppModel.describe(error)
+            // Offline with posts from disk: they stay on screen (read only; a write says why it
+            // failed); the connection state tells the rest.
+            if !board.cards.isEmpty, loadedBrandId == brandId {
+                Self.log.notice("posts: showing the kept list, the server did not answer: \(String(describing: error), privacy: .public)")
+            } else {
+                self.error = IOSAppModel.describe(error)
+            }
         }
         hasLoaded = true
     }
 
+    /// Whether the version in memory is still the one the post names (its renders included).
+    static func isCurrent(_ version: ContentVersion?, for ref: ContentVersionRef) -> Bool {
+        guard let version, version.id == ref.id else { return false }
+        if let updatedAt = ref.updatedAt { return version.updatedAt >= updatedAt }
+        return version.slides.allSatisfy { $0.renderedAssetId != nil }
+    }
+
+    /// The current versions the board lacks: from disk when fresh, the rest in one batch request
+    /// (never one request per post; an older server: per post, then kept on disk).
     private func loadVersions(for contents: [Content]) async {
         guard let service = app?.dataService else { return }
-        let needed = contents.compactMap { content -> (EntityID, Int)? in
-            guard let ref = content.currentVersion else { return nil }
-            if let cached = versions[content.id], cached.id == ref.id, cached.slides.allSatisfy({ $0.renderedAssetId != nil }) { return nil }
-            return (content.id, ref.version)
+        let needed = contents.filter { content in
+            guard let ref = content.currentVersion else { return false }
+            return !Self.isCurrent(versions[content.id], for: ref)
         }
-        await withTaskGroup(of: (EntityID, Result<ContentVersion, any Error>).self) { group in
-            for (contentId, version) in needed {
-                group.addTask {
-                    do { return (contentId, .success(try await service.version(contentId: contentId, version: version))) } catch {
-                        return (contentId, .failure(error))
-                    }
-                }
-            }
-            for await (contentId, result) in group {
-                switch result {
-                case .success(let version):
-                    versions[version.contentId] = version
-                    versionFailures.remove(contentId)
-                case .failure(let error):
-                    // Never silent: a version the phone cannot read (a model out of step with the
-                    // API) once left every canvas post as a bare placeholder.
-                    Self.log.error("post \(contentId, privacy: .public): version could not be loaded: \(String(describing: error), privacy: .public)")
-                    if versions[contentId] == nil { versionFailures.insert(contentId) }
-                }
-            }
+        guard !needed.isEmpty else { return }
+        let answer = await service.currentVersions(of: needed)
+        for (contentId, version) in answer.versions {
+            versions[contentId] = version
+            versionFailures.remove(contentId)
+        }
+        for (contentId, reason) in answer.failed {
+            // Never silent: a version the phone cannot read (a model out of step with the API)
+            // once left every canvas post as a bare placeholder.
+            Self.log.error("post \(contentId, privacy: .public): version could not be loaded: \(reason, privacy: .public)")
+            if versions[contentId] == nil { versionFailures.insert(contentId) }
         }
     }
 

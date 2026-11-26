@@ -29,13 +29,17 @@ final class IOSProductsModel {
         guard let app, let brandId else { return }
         isLoading = true
         defer { isLoading = false }
+        // The kept list first (at once, also offline); then only what changed.
+        if products.isEmpty, let kept = await app.localSync?.cached(SyncSpecs.products(brandId: brandId)), brandId == self.brandId {
+            products = kept
+        }
         do {
             let loaded = try await app.dataService.products(brandId: brandId)
             guard brandId == self.brandId else { return }
             products = loaded
             error = nil
         } catch {
-            self.error = IOSAppModel.describe(error)
+            if products.isEmpty { self.error = IOSAppModel.describe(error) }
         }
         hasLoaded = true
     }
@@ -125,7 +129,7 @@ final class IOSProductsViewController: UIViewController, UICollectionViewDelegat
 
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self, weak refresh] _ in
-            Task { await self?.model.load(); refresh?.endRefreshing() }
+            Task { await self?.app.dataService.requestFullRefresh(); await self?.model.load(); refresh?.endRefreshing() }
         }, for: .valueChanged)
         collectionView.refreshControl = refresh
         observation = observeIOS { [weak self] in self?.render() }
