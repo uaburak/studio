@@ -215,11 +215,12 @@ final class OfflineBanner: UIView {
 
 // MARK: - Cover tile
 
-/// A post's cover in a grid: the picture fills the tile, a mark for carousels and Reels, an
-/// orange dot while it waits for the customer.
+/// A post's cover in a grid: the whole design inside the 3:4 tile (a 4:5 post or a 9:16 Reels
+/// cover is never cut, the customer approves what they see), a mark for carousels and Reels,
+/// an orange dot while it waits for the customer.
 final class PostTileCell: UICollectionViewCell {
     static let displayWidth: CGFloat = 140
-    let imageView = StudioAssetImageView(store: nil, cornerRadius: 0, contentMode: .scaleAspectFill, displayWidth: PostTileCell.displayWidth)
+    let imageView = StudioAssetImageView(store: nil, cornerRadius: 0, contentMode: .scaleAspectFit, displayWidth: PostTileCell.displayWidth)
     private let kindMark = UIImageView()
     private let dot = StudioStatusDotView(size: 9)
     private let placeholder = UILabel.studio("", size: 11, weight: .heavy, color: StudioTheme.textSecondary, lines: 4, style: .caption1)

@@ -126,9 +126,15 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
             }
         }
         // Nothing saved (no account, no paired Mac): the cloud sign-in is the first screen.
+        // A session that arrives without the sign-in screen (the Debug simulator launch, a
+        // restored session) closes the sign-in that was put up while nothing was saved.
         signInObservation = observeIOS { [weak self] in
-            guard let self, self.app.needsSignIn else { return }
-            Task { @MainActor in self.presentSignInIfNeeded() }
+            guard let self else { return }
+            if self.app.needsSignIn {
+                Task { @MainActor in self.presentSignInIfNeeded() }
+            } else {
+                Task { @MainActor in self.dismissSignInIfShown() }
+            }
         }
         applyDrawer(progress: 0)
     }
@@ -144,6 +150,12 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
     private func presentSignInIfNeeded() {
         guard app.needsSignIn, isOnScreen, presentedViewController == nil else { return }
         presentSignIn()
+    }
+
+    private func dismissSignInIfShown() {
+        guard let nav = presentedViewController as? UINavigationController,
+              nav.viewControllers.first is CloudSignInViewController, !nav.isBeingDismissed else { return }
+        dismiss(animated: isOnScreen)
     }
 
     /// The cloud sign-in, full screen ("Giriş yap", a session that ended, the first launch).

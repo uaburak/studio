@@ -134,12 +134,12 @@ public struct PostCard: Sendable, Hashable, Identifiable {
         return TurkishFormat.upper(pillar)
     }
 
-    public var slots: [ImageSlot] { version.map { SlotScanner.slots(in: $0.slides) } ?? [] }
+    public var slots: [ImageSlot] { version.map(SlotScanner.slots(of:)) ?? [] }
 
     /// Whether the user still owes an image.
     public var needsImage: Bool {
         if let version {
-            let slots = SlotScanner.slots(in: version.slides)
+            let slots = SlotScanner.slots(of: version)
             if !slots.isEmpty { return slots.contains(where: \.isEmpty) }
         }
         return planItem?.imageSlot == .userUpload && version == nil
@@ -208,7 +208,7 @@ public struct PostCard: Sendable, Hashable, Identifiable {
     public var approvableHash: String? {
         guard content.status.isApprovable, let ref = content.currentVersion else { return nil }
         guard let version, version.version == ref.version else { return nil }
-        let local = ContentHash.compute(version.slides)
+        let local = ContentHash.cached(version.slides)
         return local == ref.contentHash ? local : nil
     }
 }

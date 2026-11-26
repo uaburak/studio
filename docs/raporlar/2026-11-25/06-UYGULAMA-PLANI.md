@@ -56,6 +56,13 @@ Bu belge kararları verir ve işi sıraya koyar. Gerekçeler önceki belgelerde;
 
 - **Aşama 4 hazırlığı (2026-11-26, dağıtılmadı):** bulut worker'ı Cloudflare Containers için hazır (`apps/cloud-worker`): yalnızca iş varken açık. Hub, bağlı hiçbir worker'ın alamadığı ve bulutun alabileceği bir iş görünce servis bağlantısıyla uyandırır; worker 5 dakika işsiz kalınca kapanır; boş gün ≈ 0 istek. Saatte 6, günde 48 başlatma sınırı. Tahmini ek gider ayda ~1,5–3,5 $ (20 iş/gün). `Dockerfile.cloud` yenilendi; imaj elle başlatılan GitHub iş akışıyla derlenip sınanacak (hiç derlenmedi). Devreye alma adımları ve geri almaları: `apps/cloud-worker/README.md`.
 
+- **Aynı gün, sahip dışarıdayken biten işler (2026-11-26, push yok, dağıtım yok):**
+  - **Mac:** bulut kipinde Claude/Codex/Antigravity giriş düğmeleri yerine "Terminal'de giriş yap" notu (bulut API bu uçları bilerek kapatıyor); geliştirme kipinde "Yeniden başlat" artık uygulamayı kapatmıyor, `pnpm dev`'i yeniden başlatmayı söylüyor; Ctrl-C ile durdurunca alt süreçler (worker, yerel API, tünel) arkada kalmıyor.
+  - **iPhone:** sohbetler cihazda tutuluyor, açılınca yalnızca değişen geliyor (API değişmedi). Akıcılık: ızgarada her hücre için tasarım belgesinin ve onay özetinin ana iş parçacığında baştan hesaplanması kaldırıldı (sürüm başına bir kez); akışa geçişte tablo genişliği bilinmeden yazı ölçümü yapılmıyor; resim çözme arka planda ve ekrana uygun boyutta; küçük resimler resmin kendi oranıyla, kırpılmadan. Animasyon, süre ve tasarım değişmedi. Simülatörde Gituar verisiyle ölçüldü: kaydırma sırasında takılma kalmadı, postu açarken ana iş parçacığındaki uygulama yükü belirgin azaldı (kalan kısım UIKit'in geçiş kurulumu).
+  - **Müşteri tarafı:** API'de müşteri rolü ve marka kapsamı (göç 0037, `/api/client/*`, davet kodu, hesap silme); yeni müşteri iPhone uygulaması `apps/apple/StudioClient` (Onay, Profil, Takvim, Sonuçlar, Hesap, malzeme gönderme). Simülatörde Gituar müşteri hesabıyla onay akışı ve Reels oynatma denendi.
+  - **Bulut worker'ı:** dağıtıma hazır, dağıtılmadı.
+- **Sahibin onayını bekleyen:** bulut API'sinin yeniden dağıtımı ve 0037 göçü (müşteri uygulaması buna bağlı); yeni iPhone sürümünün telefona kurulması; bulut worker'ının devreye alınması (7 adım, ücretli); push.
+
 ## Aşamalar
 
 | Aşama                   | İçerik                                                                                                                                        | Sonunda                                                    | Senden gereken                                                      |

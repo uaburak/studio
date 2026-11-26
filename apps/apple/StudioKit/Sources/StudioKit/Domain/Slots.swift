@@ -36,6 +36,21 @@ public enum SlotScanner {
         var slots: [SlotEntry]?
     }
 
+    /// The slots of a loaded version, scanned once per version. Scanning decodes every slide's
+    /// document; the posts grid asks for it several times per cell while scrolling (`needsImage`,
+    /// `state`, `placeholderTone`), which cost ~280 ms of main-thread time per batch of cells.
+    /// The key covers the version, its hash and edit time and the slides' sizes, so a version
+    /// whose slides changed in memory is scanned again.
+    public static func slots(of version: ContentVersion) -> [ImageSlot] {
+        let key = VersionSlotsCache.Key(
+            id: version.id, contentHash: version.contentHash, updatedAt: version.updatedAt,
+            sizes: version.slides.map(\.html.utf8.count))
+        if let hit = VersionSlotsCache.shared.value(for: key) { return hit }
+        let found = slots(in: version.slides)
+        VersionSlotsCache.shared.store(found, for: key)
+        return found
+    }
+
     /// Every slot in `slides`, in document order.
     public static func slots(in slides: [Slide]) -> [ImageSlot] {
         slides.enumerated().flatMap { index, slide in slots(inHTML: slide.html, slideIndex: index) }
@@ -364,5 +379,38 @@ public struct CaptionParts: Sendable, Equatable {
         if body.isEmpty { return tags }
         if tags.isEmpty { return body }
         return body + "\n\n" + tags
+    }
+}
+
+/// Scanned slots per version (see `SlotScanner.slots(of:)`).
+enum VersionSlotsCache {
+    struct Key: Hashable {
+        var id: EntityID
+        var contentHash: String
+        var updatedAt: Date
+        var sizes: [Int]
+    }
+
+    static let shared = BoundedCache<Key, [ImageSlot]>(limit: 512)
+}
+
+/// A small thread-safe cache that forgets its oldest entries past `limit`.
+final class BoundedCache<Key: Hashable, Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var entries: [Key: Value] = [:]
+    private var order: [Key] = []
+
+    init(limit: Int) { self.limit = limit }
+
+    func value(for key: Key) -> Value? {
+        lock.lock(); defer { lock.unlock() }
+        return entries[key]
+    }
+
+    func store(_ value: Value, for key: Key) {
+        lock.lock(); defer { lock.unlock() }
+        if entries.updateValue(value, forKey: key) == nil { order.append(key) }
+        while order.count > limit { entries[order.removeFirst()] = nil }
     }
 }

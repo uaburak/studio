@@ -241,7 +241,11 @@ final class PostFeedViewController: PostZoomPage, UITableViewDataSource, UITable
     /// The row's height comes from the same metrics the cell lays itself out by.
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
         guard ids.indices.contains(indexPath.row), let card = app.posts.card(ids[indexPath.row]) else { return 0 }
-        return PostFeedCell.metrics(card: card, brand: PostPresentation.brandName(app), width: max(tableView.bounds.width, 1),
+        // Before the table is laid out (it asks every row while moving into the window during
+        // the zoom) its width is 0: measuring every caption 1pt wide is slow (each word a line)
+        // and misses the captions prepared ahead. `placeStart` reloads once the width is known.
+        guard tableView.bounds.width > 1 else { return 1 }
+        return PostFeedCell.metrics(card: card, brand: PostPresentation.brandName(app), width: tableView.bounds.width,
                                     expanded: expanded.contains(card.id)).height
     }
 }
