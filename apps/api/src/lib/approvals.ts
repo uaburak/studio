@@ -227,8 +227,51 @@ async function decide(
     .set({ ...set, updatedAt: now, decidedAt: now })
     .where(and(eq(approvalRequests.id, row.id), inArray(approvalRequests.status, [...from])))
     .returning();
-  if (!updated) throw conflict(`approval request ${row.id} was decided meanwhile`);
+  if (!updated) {
+    throw conflict(`Bu onay isteği bu arada karara bağlandı (${row.id}); listeyi yenile.`);
+  }
   return updated;
+}
+
+/**
+ * Take back a decision whose side effect failed (the product photo could not be changed, the job
+ * could not be queued): the request is as it was before, so the owner can decide again. Only if
+ * nothing changed it since (conditional on the decided status).
+ */
+async function undoDecision(db: Db, before: ApprovalRow, decided: ApprovalRow): Promise<void> {
+  try {
+    await db
+      .update(approvalRequests)
+      .set({
+        status: before.status,
+        approvedAssetId: before.approvedAssetId,
+        regenerateJobId: before.regenerateJobId,
+        decisionNote: before.decisionNote,
+        decidedAt: before.decidedAt,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(approvalRequests.id, decided.id), eq(approvalRequests.status, decided.status)));
+  } catch (error) {
+    console.warn(`api: could not take back the decision of approval ${decided.id}`, error);
+  }
+}
+
+/**
+ * Run a decided request's side effect; when it throws, the decision is taken back and the error
+ * goes to the caller.
+ */
+async function afterDecision<T>(
+  db: Db,
+  before: ApprovalRow,
+  decided: ApprovalRow,
+  effect: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await effect();
+  } catch (error) {
+    await undoDecision(db, before, decided);
+    throw error;
+  }
 }
 
 export async function approveRequest(
@@ -252,15 +295,36 @@ export async function approveRequest(
     throw conflict("Seçilen görsel bulunamadı; kalıcı olarak silinmiş olabilir.");
   }
 
+  // The decision first: of two approvals at once (a double tap, the Mac and the iPhone) only the
+  // one that moves the request out of `pending` goes on; the other gets a 409 having done nothing.
+  const updated = await decide(db, row, { status: "approved", approvedAssetId: chosen });
+
   if (row.kind === "product_photo_upgrade") {
-    const product = await upgradeProductPhoto(db, row, chosen);
-    const updated = await decide(db, row, { status: "approved", approvedAssetId: chosen });
+    const product = await afterDecision(db, row, updated, () =>
+      upgradeProductPhoto(ctx.env, row, chosen),
+    );
     await trashUnusedCandidates(ctx.env, updated);
     const view = toApproval(updated);
     await ctx.announce(view);
     return { approval: view, content: null, product, job: null };
   }
 
+  const job = await afterDecision(db, row, updated, () => placeApproved(ctx, db, row, chosen));
+  // The candidates not chosen (a multi-picture request) leave the media library.
+  await trashUnusedCandidates(ctx.env, updated);
+  const view = toApproval(updated);
+  await ctx.announce(view);
+  const content = row.contentId ? await ctx.loadContent(row.contentId) : null;
+  return { approval: view, content, product: null, job };
+}
+
+/** The approved picture goes into its post: the job that places it (null: no slot to fill). */
+async function placeApproved(
+  ctx: ApprovalEnv,
+  db: Db,
+  row: ApprovalRow,
+  chosen: string,
+): Promise<Job | null> {
   // A picture back from the trash if it was put there meanwhile.
   await db.update(assets).set({ deletedAt: null }).where(eq(assets.id, chosen));
 
@@ -307,13 +371,7 @@ export async function approveRequest(
       },
     });
   }
-  const updated = await decide(db, row, { status: "approved", approvedAssetId: chosen });
-  // The candidates not chosen (a multi-picture request) leave the media library.
-  await trashUnusedCandidates(ctx.env, updated);
-  const view = toApproval(updated);
-  await ctx.announce(view);
-  const content = row.contentId ? await ctx.loadContent(row.contentId) : null;
-  return { approval: view, content, product: null, job };
+  return job;
 }
 
 /**
@@ -381,13 +439,16 @@ export async function engineSlot(
 /**
  * The product's photo becomes the approved picture: it takes the replaced photo's place (the
  * cover stays the cover), or comes first when none is replaced. The old photo goes to the trash
- * (restorable for TRASH_RETENTION_DAYS) unless another product still uses it.
+ * (restorable for TRASH_RETENTION_DAYS) unless something still uses it: another product, a
+ * post's slide or render, a template, the brand kit, a pending request, a running job (the
+ * media library's usage check, `assetHeld`).
  */
 async function upgradeProductPhoto(
-  db: Db,
+  env: Env,
   row: ApprovalRow,
   chosen: string,
 ): Promise<BrandProduct> {
+  const db = createDb(env.DB);
   if (!row.productId) throw conflict("this request names no product");
   const product = await db.query.brandProducts.findFirst({
     where: and(eq(brandProducts.id, row.productId), eq(brandProducts.brandId, row.brandId)),
@@ -409,11 +470,15 @@ async function upgradeProductPhoto(
   // A picture back from the trash if it was put there meanwhile.
   await db.update(assets).set({ deletedAt: null }).where(eq(assets.id, chosen));
   if (old && at >= 0) {
-    const others = await db
-      .select({ id: brandProducts.id, photos: brandProducts.imageAssetIds })
-      .from(brandProducts)
-      .where(and(eq(brandProducts.brandId, row.brandId), ne(brandProducts.id, product.id)));
-    if (!others.some((p) => p.photos.includes(old))) {
+    // Read after the product no longer lists it: any use left is someone else's. A failed check
+    // keeps the photo (never trash what might be in use).
+    let held = true;
+    try {
+      held = await assetHeld(db, env.MEDIA, { id: old, brandId: row.brandId });
+    } catch (error) {
+      console.warn(`api: could not check the uses of replaced product photo ${old}`, error);
+    }
+    if (!held) {
       await db
         .update(assets)
         .set({ deletedAt: now })
@@ -495,16 +560,29 @@ export async function regenerateRequest(
     };
     payload.approval = target;
   }
-  const job = await ctx.createJob({
-    type: jobType,
-    brandId: row.brandId,
-    ...(row.contentId && jobType !== "image.generate" ? { contentId: row.contentId } : {}),
-    payload,
+  // The decision first (the paid job is queued only by the request that wins it): two taps at
+  // once, or the Mac and the iPhone together, queue one generation; the other gets a 409.
+  const superseded = await decide(db, row, { status: "superseded" }, ["pending", "rejected"]);
+  const { job, updated } = await afterDecision(db, row, superseded, async () => {
+    const queued = await ctx.createJob({
+      type: jobType,
+      brandId: row.brandId,
+      ...(row.contentId && jobType !== "image.generate" ? { contentId: row.contentId } : {}),
+      payload,
+    });
+    // The job is queued: from here on the request stays superseded, naming it.
+    try {
+      const [linked] = await db
+        .update(approvalRequests)
+        .set({ regenerateJobId: queued.id, updatedAt: new Date() })
+        .where(eq(approvalRequests.id, row.id))
+        .returning();
+      return { job: queued, updated: linked ?? { ...superseded, regenerateJobId: queued.id } };
+    } catch (error) {
+      console.warn(`api: could not link approval ${row.id} to its job ${queued.id}`, error);
+      return { job: queued, updated: { ...superseded, regenerateJobId: queued.id } };
+    }
   });
-  const updated = await decide(db, row, { status: "superseded", regenerateJobId: job.id }, [
-    "pending",
-    "rejected",
-  ]);
   // The new job's payload is the stored request: products' photos and the owner's own pictures,
   // never this request's candidates, so they can go.
   await trashUnusedCandidates(ctx.env, updated);
