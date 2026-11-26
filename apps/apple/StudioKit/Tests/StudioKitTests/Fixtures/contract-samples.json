@@ -1,0 +1,589 @@
+{
+  "Brand": {
+    "minimal": {
+      "id": "x",
+      "name": "x",
+      "slug": "xx",
+      "defaultLanguage": "x",
+      "status": "active",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "name": "x",
+      "slug": "xx",
+      "defaultLanguage": "x",
+      "status": "active",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "defaultEngine": "wecra",
+      "imageStylePreset": "x",
+      "seriesConsistency": "strict"
+    }
+  },
+  "BrandProduct": {
+    "minimal": {
+      "id": "x",
+      "brandId": "x",
+      "name": "x",
+      "description": "x",
+      "category": "x",
+      "tags": [],
+      "notes": "x",
+      "imageAssetIds": [],
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "brandId": "x",
+      "name": "x",
+      "slug": "x",
+      "description": "x",
+      "category": "x",
+      "tags": [
+        "x"
+      ],
+      "notes": "x",
+      "imageAssetIds": [
+        "x"
+      ],
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    }
+  },
+  "Asset": {
+    "minimal": {
+      "id": "x",
+      "brandId": "x",
+      "kind": "image",
+      "source": "upload",
+      "objectKey": "x",
+      "mimeType": "x",
+      "bytes": 1,
+      "sha256": "x",
+      "width": null,
+      "height": null,
+      "durationMs": null,
+      "originalFilename": null,
+      "createdAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "brandId": "x",
+      "kind": "image",
+      "source": "upload",
+      "objectKey": "x",
+      "mimeType": "x",
+      "bytes": 1,
+      "sha256": "x",
+      "width": 1,
+      "height": 1,
+      "durationMs": 1,
+      "originalFilename": "x",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "deletedAt": "2026-11-26T10:00:00.000Z",
+      "analysis": {
+        "status": "complete",
+        "tags": [
+          {
+            "id": "x",
+            "label": "x",
+            "confidence": 1
+          }
+        ],
+        "text": "x",
+        "colors": [
+          {
+            "hex": "x",
+            "share": 1,
+            "name": "x"
+          }
+        ],
+        "orientation": "portrait",
+        "aspectRatio": 1,
+        "isCutout": false,
+        "isLogoLike": false,
+        "caption": "x",
+        "hasFeaturePrint": false,
+        "note": "x",
+        "analyzedAt": "2026-11-26T10:00:00.000Z"
+      }
+    }
+  },
+  "Content": {
+    "minimal": {
+      "id": "x",
+      "brandId": "x",
+      "type": "post",
+      "title": "x",
+      "brief": "x",
+      "status": "draft",
+      "targetPlatforms": [],
+      "caption": "x",
+      "currentVersion": null,
+      "approval": null,
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "brandId": "x",
+      "type": "post",
+      "title": "x",
+      "brief": "x",
+      "status": "draft",
+      "targetPlatforms": [
+        "instagram"
+      ],
+      "caption": "x",
+      "currentVersion": {
+        "id": "x",
+        "version": 1,
+        "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "updatedAt": "2026-11-26T10:00:00.000Z"
+      },
+      "approval": {
+        "versionId": "x",
+        "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "approvedAt": "2026-11-26T10:00:00.000Z"
+      },
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "deletedAt": "2026-11-26T10:00:00.000Z",
+      "templateId": "x",
+      "source": {
+        "contentId": "x",
+        "version": 1,
+        "kind": "story"
+      },
+      "publishDetails": {
+        "firstComment": "x",
+        "altTexts": [
+          "x"
+        ],
+        "altTextSources": [
+          "auto"
+        ],
+        "location": {
+          "id": "x",
+          "name": "x"
+        },
+        "collaborators": [
+          "x"
+        ],
+        "userTags": [
+          {
+            "slide": 1,
+            "username": "x",
+            "x": 1,
+            "y": 1
+          }
+        ],
+        "reelCover": {
+          "kind": "frame",
+          "offsetMs": 1
+        },
+        "shareToFeed": false
+      },
+      "pendingApprovals": 1
+    }
+  },
+  "ContentVersion": {
+    "minimal": {
+      "id": "x",
+      "contentId": "x",
+      "version": 1,
+      "origin": "generated",
+      "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "slideCount": 1,
+      "note": null,
+      "jobId": null,
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "slides": []
+    },
+    "full": {
+      "id": "x",
+      "contentId": "x",
+      "version": 1,
+      "origin": "generated",
+      "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "slideCount": 1,
+      "note": "x",
+      "jobId": "x",
+      "design": {
+        "direction": "x",
+        "archetype": "x",
+        "keyMove": "x",
+        "category": "x",
+        "categorySource": "plan"
+      },
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "slides": [
+        {
+          "html": "x",
+          "width": 1,
+          "height": 1,
+          "renderedAssetId": "x",
+          "layers": [
+            {
+              "id": "x",
+              "type": "x",
+              "role": "x",
+              "parent": "x",
+              "x": 1,
+              "y": 1,
+              "w": 1,
+              "h": 1,
+              "visible": false
+            }
+          ]
+        }
+      ],
+      "editorDocument": {
+        "kind": "wecra",
+        "assetId": "x",
+        "format": 1
+      }
+    }
+  },
+  "ContentVersionSummary": {
+    "minimal": {
+      "id": "x",
+      "contentId": "x",
+      "version": 1,
+      "origin": "generated",
+      "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "slideCount": 1,
+      "note": null,
+      "jobId": null,
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "contentId": "x",
+      "version": 1,
+      "origin": "generated",
+      "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "slideCount": 1,
+      "note": "x",
+      "jobId": "x",
+      "design": {
+        "direction": "x",
+        "archetype": "x",
+        "keyMove": "x",
+        "category": "x",
+        "categorySource": "plan"
+      },
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    }
+  },
+  "Schedule": {
+    "minimal": {
+      "id": "x",
+      "contentId": "x",
+      "brandId": "x",
+      "platform": "instagram",
+      "socialAccountId": "x",
+      "versionId": "x",
+      "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "scheduledAt": "2026-11-26T10:00:00.000Z",
+      "status": "pending",
+      "cancelledAt": null,
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "contentId": "x",
+      "brandId": "x",
+      "platform": "instagram",
+      "socialAccountId": "x",
+      "versionId": "x",
+      "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "scheduledAt": "2026-11-26T10:00:00.000Z",
+      "status": "pending",
+      "permalink": "x",
+      "delivery": "local",
+      "cloudSyncedAt": "2026-11-26T10:00:00.000Z",
+      "lastError": "x",
+      "externalPostId": "x",
+      "publishedAt": "2026-11-26T10:00:00.000Z",
+      "warnings": [
+        {
+          "code": "x",
+          "message": "x"
+        }
+      ],
+      "detailsRevision": 1,
+      "cancelledAt": "2026-11-26T10:00:00.000Z",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    }
+  },
+  "Plan": {
+    "minimal": {
+      "id": "x",
+      "brandId": "x",
+      "conversationId": null,
+      "runId": null,
+      "title": "x",
+      "periodStart": "2026-11-26",
+      "periodEnd": "2026-11-26",
+      "status": "draft",
+      "summary": "x",
+      "revision": 1,
+      "decidedAt": null,
+      "rejectionReason": null,
+      "items": [],
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "brandId": "x",
+      "conversationId": "x",
+      "runId": "x",
+      "title": "x",
+      "periodStart": "2026-11-26",
+      "periodEnd": "2026-11-26",
+      "status": "draft",
+      "summary": "x",
+      "revision": 1,
+      "decidedAt": "2026-11-26T10:00:00.000Z",
+      "rejectionReason": "x",
+      "items": [
+        {
+          "id": "x",
+          "planId": "x",
+          "position": 1,
+          "date": "2026-11-26",
+          "platforms": [
+            "instagram"
+          ],
+          "contentType": "post",
+          "title": "x",
+          "brief": "x",
+          "pillar": "x",
+          "hook": "x",
+          "imageSlot": "none",
+          "imageBrief": "x",
+          "templateId": "x",
+          "productIds": [
+            "x"
+          ],
+          "imageView": "x",
+          "generate": false,
+          "status": "planned",
+          "similar": [
+            {
+              "kind": "post",
+              "contentId": "x",
+              "planItemId": "x",
+              "title": "x",
+              "date": "2026-11-26",
+              "field": "title",
+              "score": 1
+            }
+          ],
+          "contentId": "x",
+          "generation": {
+            "jobId": "x",
+            "status": "queued",
+            "error": "x"
+          },
+          "createdAt": "2026-11-26T10:00:00.000Z",
+          "updatedAt": "2026-11-26T10:00:00.000Z"
+        }
+      ],
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    }
+  },
+  "PlanItem": {
+    "minimal": {
+      "id": "x",
+      "planId": "x",
+      "position": 1,
+      "date": null,
+      "platforms": [],
+      "contentType": "post",
+      "title": "x",
+      "brief": "x",
+      "pillar": null,
+      "imageSlot": "none",
+      "imageBrief": null,
+      "status": "planned",
+      "contentId": null,
+      "generation": null,
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "planId": "x",
+      "position": 1,
+      "date": "2026-11-26",
+      "platforms": [
+        "instagram"
+      ],
+      "contentType": "post",
+      "title": "x",
+      "brief": "x",
+      "pillar": "x",
+      "hook": "x",
+      "imageSlot": "none",
+      "imageBrief": "x",
+      "templateId": "x",
+      "productIds": [
+        "x"
+      ],
+      "imageView": "x",
+      "generate": false,
+      "status": "planned",
+      "similar": [
+        {
+          "kind": "post",
+          "contentId": "x",
+          "planItemId": "x",
+          "title": "x",
+          "date": "2026-11-26",
+          "field": "title",
+          "score": 1
+        }
+      ],
+      "contentId": "x",
+      "generation": {
+        "jobId": "x",
+        "status": "queued",
+        "error": "x"
+      },
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    }
+  },
+  "ApprovalRequest": {
+    "minimal": {
+      "id": "x",
+      "brandId": "x",
+      "contentId": null,
+      "productId": null,
+      "conversationId": null,
+      "messageId": null,
+      "kind": "product_image",
+      "assetIds": [],
+      "checkReport": null,
+      "status": "pending",
+      "slotId": null,
+      "replacesAssetId": null,
+      "approvedAssetId": null,
+      "sourceJobId": null,
+      "regenerateJobId": null,
+      "canRegenerate": false,
+      "decisionNote": null,
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "decidedAt": null
+    },
+    "full": {
+      "id": "x",
+      "brandId": "x",
+      "contentId": "x",
+      "productId": "x",
+      "conversationId": "x",
+      "messageId": "x",
+      "kind": "product_image",
+      "assetIds": [
+        "x"
+      ],
+      "checkReport": {
+        "passed": false,
+        "items": [
+          {
+            "aspect": "x",
+            "ok": false,
+            "note": "x"
+          }
+        ],
+        "summary": "x"
+      },
+      "status": "pending",
+      "slotId": "x",
+      "replacesAssetId": "x",
+      "approvedAssetId": "x",
+      "sourceJobId": "x",
+      "regenerateJobId": "x",
+      "canRegenerate": false,
+      "decisionNote": "x",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "decidedAt": "2026-11-26T10:00:00.000Z"
+    }
+  },
+  "Conversation": {
+    "minimal": {
+      "id": "x",
+      "brandId": null,
+      "title": "x",
+      "status": "active",
+      "activeRunId": null,
+      "lastSeq": 1,
+      "lastActivityAt": "2026-11-26T10:00:00.000Z",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "brandId": "x",
+      "title": "x",
+      "status": "active",
+      "activeRunId": "x",
+      "lastSeq": 1,
+      "agentSession": {
+        "id": "x",
+        "messageCount": 1,
+        "runId": "x",
+        "updatedAt": "2026-11-26T10:00:00.000Z"
+      },
+      "lastActivityAt": "2026-11-26T10:00:00.000Z",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    }
+  },
+  "Job": {
+    "minimal": {
+      "id": "x",
+      "type": "demo.echo",
+      "status": "queued",
+      "payload": {},
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "type": "demo.echo",
+      "status": "queued",
+      "payload": {},
+      "brandId": "x",
+      "contentId": "x",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "startedAt": "2026-11-26T10:00:00.000Z",
+      "finishedAt": "2026-11-26T10:00:00.000Z",
+      "progress": 1,
+      "output": {},
+      "error": "x",
+      "priority": 1,
+      "attempts": 1,
+      "maxAttempts": 1,
+      "workerId": "x",
+      "progressMessage": "x",
+      "cancelRequestedAt": "2026-11-26T10:00:00.000Z"
+    }
+  }
+}
