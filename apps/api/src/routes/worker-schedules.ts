@@ -29,6 +29,7 @@ import {
   socialAccounts,
   socialAccountTokens,
 } from "../db/schema.ts";
+import { auditStatement, WORKER_ACTOR } from "../lib/audit.ts";
 import { ApiProblem, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { insightRowFor } from "../lib/insights.ts";
@@ -226,6 +227,36 @@ async function outcomeSideEffects(
         publishedAt: schedule.publishedAt ?? now,
         now,
       }),
+    );
+  }
+
+  // The publishing result in the audit log (paket 1.3), with the rest of the outcome.
+  if (input.status === "published" || input.status === "failed") {
+    stmts.push(
+      auditStatement(
+        db,
+        WORKER_ACTOR,
+        {
+          action: input.status === "published" ? "publish.succeeded" : "publish.failed",
+          entityType: "schedule",
+          entityId: schedule.id,
+          brandId: schedule.brandId,
+          detail: {
+            contentId: schedule.contentId,
+            platform: schedule.platform,
+            socialAccountId: schedule.socialAccountId,
+            attempt,
+            delivery: schedule.delivery,
+            ...(input.status === "published"
+              ? { externalPostId: externalPostId ?? null, permalink: input.permalink ?? null }
+              : {
+                  error: input.error ?? null,
+                  accountNeedsReauth: input.accountNeedsReauth ?? false,
+                }),
+          },
+        },
+        { at: now },
+      ),
     );
   }
 

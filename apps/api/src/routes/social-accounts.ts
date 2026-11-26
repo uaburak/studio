@@ -21,6 +21,13 @@ import { and, count, desc, eq, inArray, lt, type SQL } from "drizzle-orm";
 import { createDb, type Db } from "../db/client.ts";
 import { toSocialAccount } from "../db/mappers.ts";
 import { schedules, socialAccounts, socialAccountTokens } from "../db/schema.ts";
+import {
+  type AuditActor,
+  type AuditFact,
+  auditActor,
+  auditStatement,
+  MAC_ACTOR,
+} from "../lib/audit.ts";
 import { conflict, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { queueImportAfterConnect } from "../lib/instagram-import.ts";
@@ -85,6 +92,8 @@ async function saveEncryptedToken(args: {
   scopes: string[];
   now: Date;
   health?: TokenHealthStatus;
+  /** Recorded in the same batch as the token (connecting an account, paket 1.3). */
+  audit?: { actor: AuditActor; fact: AuditFact };
 }) {
   const { ciphertext, iv, keyVersion } = await encryptAccountToken(
     args.env,
@@ -133,8 +142,25 @@ async function saveEncryptedToken(args: {
         ),
       ),
     requestSyncStatement(args.db, args.now),
+    ...(args.audit
+      ? [auditStatement(args.db, args.audit.actor, args.audit.fact, { at: args.now })]
+      : []),
   ]);
   return health;
+}
+
+/** The audit fact of connecting an account (never the token: platform, handle and scopes). */
+function connectFact(
+  account: { id: string; brandId: string; platform: Platform; handle: string },
+  scopes: string[],
+): AuditFact {
+  return {
+    action: "social_account.connect",
+    entityType: "social_account",
+    entityId: account.id,
+    brandId: account.brandId,
+    detail: { platform: account.platform, handle: account.handle, scopes },
+  };
 }
 
 const migratedKeys = new Set<string>();
@@ -212,6 +238,8 @@ async function upsertPlatformAccount(args: {
   expiresAt: Date | null;
   scopes: string[];
   skipForeignBrand?: boolean;
+  /** Every caller is a Mac-only route (`requireLocal`): the Mac itself by default. */
+  actor?: AuditActor;
 }): Promise<SocialAccount | null> {
   const now = new Date();
   const existing = await args.db.query.socialAccounts.findFirst({
@@ -260,6 +288,13 @@ async function upsertPlatformAccount(args: {
     expiresAt: args.expiresAt,
     scopes: args.scopes,
     now,
+    audit: {
+      actor: args.actor ?? MAC_ACTOR,
+      fact: connectFact(
+        { id: accountId, brandId: args.brandId, platform: args.platform, handle: args.handle },
+        args.scopes,
+      ),
+    },
   });
 
   const loaded = await loadSocialAccountWithToken(args.db, accountId);
@@ -562,7 +597,7 @@ export const socialAccountRoutes = router
       const { id } = c.req.valid("param");
       const input = c.req.valid("json");
       const db = createDb(c.env.DB);
-      await requireSocialAccount(db, id);
+      const existing = await requireSocialAccount(db, id);
 
       const now = new Date();
       const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
@@ -574,6 +609,13 @@ export const socialAccountRoutes = router
         expiresAt,
         scopes: input.scopes ?? [],
         now,
+        audit: {
+          actor: await auditActor(db, c.get("principal")),
+          fact: connectFact(
+            { ...existing, handle: input.handle ?? existing.handle },
+            input.scopes ?? [],
+          ),
+        },
       });
 
       await db
@@ -705,7 +747,7 @@ export const socialAccountRoutes = router
     async (c) => {
       const { id } = c.req.valid("param");
       const db = createDb(c.env.DB);
-      await requireSocialAccount(db, id);
+      const account = await requireSocialAccount(db, id);
       const [active] = await db
         .select({ n: count() })
         .from(schedules)
@@ -721,12 +763,25 @@ export const socialAccountRoutes = router
         );
       }
       const now = new Date();
+      const actor = await auditActor(db, c.get("principal"));
       await db.batch([
         db.delete(socialAccountTokens).where(eq(socialAccountTokens.socialAccountId, id)),
         db
           .update(socialAccounts)
           .set({ status: "disabled", updatedAt: now })
           .where(eq(socialAccounts.id, id)),
+        auditStatement(
+          db,
+          actor,
+          {
+            action: "social_account.disconnect",
+            entityType: "social_account",
+            entityId: id,
+            brandId: account.brandId,
+            detail: { platform: account.platform, handle: account.handle },
+          },
+          { at: now },
+        ),
       ]);
       const updated = await loadSocialAccountWithToken(db, id);
       return c.json(toSocialAccount(updated.account, updated.token), 200);

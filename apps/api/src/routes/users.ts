@@ -14,12 +14,14 @@ import type { Context } from "hono";
 import { createDb, type Db } from "../db/client.ts";
 import { brands, userBrands, users } from "../db/schema.ts";
 import {
+  brandIdsOf,
   newInvite,
   retireInvites,
   revokeSessions,
   type UserRow,
   withBrands,
 } from "../lib/accounts.ts";
+import { auditActor, auditStatement } from "../lib/audit.ts";
 import { badRequest, conflict, errorBody, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { type AppEnv, createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
@@ -132,6 +134,7 @@ userRoutes.openapi(
     const brandIds = input.role === "owner" ? [] : await assertBrands(db, input.brandIds);
     const id = newId();
     const invite = await newInvite(db, id, null, now);
+    const actor = await auditActor(db, c.get("principal"));
     await db.batch([
       db.insert(users).values({
         id,
@@ -144,6 +147,17 @@ userRoutes.openapi(
       }),
       ...brandLinks(db, id, brandIds, now),
       invite.insert,
+      auditStatement(
+        db,
+        actor,
+        {
+          action: "user.create",
+          entityType: "user",
+          entityId: id,
+          detail: { name: input.name, role: input.role, brandIds },
+        },
+        { at: new Date(now) },
+      ),
     ]);
     return c.json(
       UserWithInvite.parse({
@@ -189,6 +203,33 @@ userRoutes.openapi(
 
     const disable = input.disabled === true && !current.disabledAt;
     const enable = input.disabled === false && current.disabledAt !== null;
+
+    // What the audit log records: changed fields only (the e-mail and secrets never).
+    const actor = await auditActor(db, c.get("principal"));
+    const at = new Date(now);
+    const changes: Record<string, unknown> = {};
+    if (input.name !== undefined && input.name !== current.name) {
+      changes.name = { from: current.name, to: input.name };
+    }
+    if (role !== current.role) changes.role = { from: current.role, to: role };
+    if (brandIds !== undefined) {
+      const before = [...(await brandIdsOf(db, id))].sort();
+      const after = [...brandIds].sort();
+      if (before.join(",") !== after.join(",")) changes.brandIds = { from: before, to: after };
+    }
+    const fact = (action: "user.update" | "user.disable" | "user.enable", detail = {}) =>
+      auditStatement(
+        db,
+        actor,
+        { action, entityType: "user", entityId: id, detail: { name: current.name, ...detail } },
+        { at },
+      );
+    const audits = [
+      ...(Object.keys(changes).length > 0 ? [fact("user.update", changes)] : []),
+      ...(disable ? [fact("user.disable")] : []),
+      ...(enable ? [fact("user.enable")] : []),
+    ];
+
     await db.batch([
       db
         .update(users)
@@ -207,6 +248,7 @@ userRoutes.openapi(
           ]
         : []),
       ...(disable ? [revokeSessions(db, id, now), retireInvites(db, id, now)] : []),
+      ...audits,
     ]);
     // Streams opened by its sessions authenticated at upgrade: a disabled account, or one whose
     // role changed, must not keep them (paket 1.3).
@@ -239,7 +281,17 @@ userRoutes.openapi(
     if (refused) return refused;
     if (current.disabledAt) throw conflict("Hesap devre dışı; önce etkinleştirin.");
     const invite = await newInvite(db, id, null);
-    await db.batch([invite.retire, invite.insert]);
+    const actor = await auditActor(db, c.get("principal"));
+    await db.batch([
+      invite.retire,
+      invite.insert,
+      auditStatement(db, actor, {
+        action: "user.invite",
+        entityType: "user",
+        entityId: id,
+        detail: { name: current.name, expiresAt: invite.expiresAt.toISOString() },
+      }),
+    ]);
     return c.json(
       UserWithInvite.parse({
         user: await one(db, id),
@@ -267,7 +319,21 @@ userRoutes.openapi(
     const current = await requireUserRow(db, id);
     const refused = ownerAccountRefused(c, current.role);
     if (refused) return refused;
-    await db.delete(users).where(eq(users.id, id));
+    const actor = await auditActor(db, c.get("principal"));
+    await db.batch([
+      db.delete(users).where(eq(users.id, id)),
+      auditStatement(
+        db,
+        actor,
+        {
+          action: "user.delete",
+          entityType: "user",
+          entityId: id,
+          detail: { name: current.name, role: current.role },
+        },
+        { whenChanged: true },
+      ),
+    ]);
     await closeAccountStreams(c.env, { userId: id });
     return c.body(null, 204);
   },

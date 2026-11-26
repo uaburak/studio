@@ -1,5 +1,6 @@
 import { type PurgeResult, TRASH_RETENTION_DAYS } from "@studio/contract";
 import { and, eq, inArray, isNotNull, isNull, lte } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db/client.ts";
 import type { AssetRow } from "../db/mappers.ts";
 import {
@@ -82,6 +83,8 @@ export async function purgeContent(
   db: Db,
   bucket: R2Bucket,
   contentId: string,
+  /** Run in the batch that deletes the row, right after it (the owner's audit entry). */
+  extra: BatchItem<"sqlite">[] = [],
 ): Promise<{ contents: number; assets: number; objects: number }> {
   const row = await db.query.contents.findFirst({ where: eq(contents.id, contentId) });
   if (!row) return { contents: 0, assets: 0, objects: 0 };
@@ -107,7 +110,7 @@ export async function purgeContent(
     for (const d of documents) candidates.add(d.assetId);
   }
 
-  await db.delete(contents).where(eq(contents.id, contentId));
+  await db.batch([db.delete(contents).where(eq(contents.id, contentId)), ...extra]);
 
   let removed = 0;
   let objects = 0;

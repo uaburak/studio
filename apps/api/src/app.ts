@@ -12,6 +12,7 @@ import { aiRoutes } from "./routes/ai.ts";
 import { approvalRoutes } from "./routes/approvals.ts";
 import { assetAnalysisRoutes } from "./routes/asset-analysis.ts";
 import { assetRoutes } from "./routes/assets.ts";
+import { auditLogRoutes } from "./routes/audit-log.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { brandKitRoutes } from "./routes/brand-kits.ts";
 import { brandProductRoutes } from "./routes/brand-products.ts";
@@ -152,6 +153,7 @@ app.route("/", deviceRoutes);
 
 app.route("/", authRoutes); // /api/auth/* (public sign-in and invites; account sessions)
 app.route("/", userRoutes); // /api/users/* (owner)
+app.route("/", auditLogRoutes); // /api/audit-log (owner; paket 1.3)
 
 // --- GET /api/openapi.json --------------------------------------------------
 

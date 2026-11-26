@@ -47,6 +47,7 @@ import {
   toPreferences,
   toTotals,
 } from "../lib/ai-keys.ts";
+import { auditActor, auditStatement } from "../lib/audit.ts";
 import { badRequest, conflict, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { type AppEnv, createRouter, errors, json, jsonBody } from "../lib/router.ts";
@@ -246,7 +247,17 @@ export const aiRoutes = router
       const check = await checkKey(provider, key);
       if (check.valid === false)
         throw badRequest(check.detail, [{ path: "key", message: check.detail }]);
-      const row = await saveKey(createDb(c.env.DB), c.env, provider, key, check);
+      const db = createDb(c.env.DB);
+      const actor = await auditActor(db, c.get("principal"));
+      // The provider and the check result only: never the key or its hint.
+      const row = await saveKey(db, c.env, provider, key, check, [
+        auditStatement(db, actor, {
+          action: "ai_key.save",
+          entityType: "ai_key",
+          entityId: provider,
+          detail: { provider, valid: check.valid },
+        }),
+      ]);
       await notifyWorker(c.env);
       return c.json(shown(c, toKeyState(provider, row)), 200);
     },
@@ -283,7 +294,21 @@ export const aiRoutes = router
     async (c) => {
       const { provider } = c.req.valid("param");
       const db = createDb(c.env.DB);
-      await db.delete(aiKeys).where(eq(aiKeys.provider, provider));
+      const actor = await auditActor(db, c.get("principal"));
+      await db.batch([
+        db.delete(aiKeys).where(eq(aiKeys.provider, provider)),
+        auditStatement(
+          db,
+          actor,
+          {
+            action: "ai_key.delete",
+            entityType: "ai_key",
+            entityId: provider,
+            detail: { provider },
+          },
+          { whenChanged: true },
+        ),
+      ]);
       await notifyWorker(c.env);
       return c.json(toKeyState(provider, null), 200);
     },
@@ -319,7 +344,21 @@ export const aiRoutes = router
     async (c) => {
       const input = c.req.valid("json");
       const db = createDb(c.env.DB);
-      await saveBudget(db, input.geminiMonthlyUsd);
+      const before = await loadSettings(db);
+      const actor = await auditActor(db, c.get("principal"));
+      await saveBudget(db, input.geminiMonthlyUsd, [
+        auditStatement(db, actor, {
+          action: "ai.budget",
+          entityType: "ai",
+          entityId: null,
+          detail: {
+            monthlyUsd: {
+              from: before?.geminiMonthlyBudgetUsd ?? null,
+              to: input.geminiMonthlyUsd,
+            },
+          },
+        }),
+      ]);
       await notifyWorker(c.env);
       return c.json(await spendSummary(db, input.tzOffset), 200);
     },
@@ -353,7 +392,32 @@ export const aiRoutes = router
     async (c) => {
       const input = c.req.valid("json");
       const db = createDb(c.env.DB);
-      await savePreferences(db, input);
+      // The budget part of the preferences is the same budget: recorded like PUT /api/ai/budget.
+      const budget: Record<string, unknown> = {};
+      if (input.monthlyBudgetUsd !== undefined || input.stopAtBudget !== undefined) {
+        const before = await loadSettings(db);
+        if (input.monthlyBudgetUsd !== undefined) {
+          budget.monthlyUsd = {
+            from: before?.geminiMonthlyBudgetUsd ?? null,
+            to: input.monthlyBudgetUsd,
+          };
+        }
+        if (input.stopAtBudget !== undefined) {
+          budget.stopAtBudget = { from: before?.stopAtBudget ?? false, to: input.stopAtBudget };
+        }
+      }
+      const extra =
+        Object.keys(budget).length > 0
+          ? [
+              auditStatement(db, await auditActor(db, c.get("principal")), {
+                action: "ai.budget",
+                entityType: "ai",
+                entityId: null,
+                detail: budget,
+              }),
+            ]
+          : [];
+      await savePreferences(db, input, extra);
       await notifyWorker(c.env);
       return c.json(toPreferences(await loadSettings(db)), 200);
     },

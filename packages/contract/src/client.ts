@@ -45,6 +45,7 @@ import {
   type AssetAnalysisPendingQuery,
   type AssetAnalysisPut,
 } from "./asset-analysis.ts";
+import { AuditLogList, type AuditLogQuery } from "./audit.ts";
 import {
   AuthMe,
   AuthSessionList,
@@ -1308,6 +1309,12 @@ export function createApiClient(options: ApiClientOptions = {}) {
       /** Revoke a device: its token stops working immediately (a phone cannot revoke itself). */
       revoke: (id: string, init?: RequestInit) =>
         call(Device, `/api/devices/${enc(id)}/revoke`, { method: "POST", init }),
+    },
+
+    /** Who did what (the owner: the Mac, a paired phone or an `owner` session), newest first. */
+    auditLog: {
+      list: (query?: AuditLogQuery, init?: RequestInit) =>
+        call(AuditLogList, "/api/audit-log", { query: q(query), init }),
     },
 
     /**
