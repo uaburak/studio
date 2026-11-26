@@ -3,6 +3,7 @@ import { AgentRuntime } from "./agent-runtime.ts";
 import { runStdioMcpBridgeFromEnv } from "./chat/mcp-bridge.ts";
 import { loadConfig } from "./config.ts";
 import { installCrashGuard } from "./crash-guard.ts";
+import { IdleExit } from "./idle-exit.ts";
 import { createLogger } from "./log.ts";
 import { usePathWithTools } from "./tools/paths.ts";
 import { ToolService } from "./tools/service.ts";
@@ -83,6 +84,18 @@ const tools = cloud
       },
     });
 worker = startWorker({ config, logger, tools, ...(agent ? { agent } : {}) });
+// The woken-on-demand cloud container (apps/cloud-worker) sets STUDIO_IDLE_EXIT_S: with nothing to
+// do for that long the worker exits in order, which stops (and stops billing) the container.
+if (config.idleExitMs) {
+  const running = worker;
+  const idle = new IdleExit({
+    idleMs: config.idleExitMs,
+    busy: () => running.busy,
+    onIdle: (ms) => void shutdown(`idle for ${Math.round(ms / 1000)} s`, 0),
+  });
+  idle.start();
+  logger.info(`idle exit after ${Math.round(config.idleExitMs / 1000)} s without work`);
+}
 
 let stopping = false;
 async function shutdown(reason: string, exitCode = 0) {

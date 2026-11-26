@@ -52,6 +52,13 @@ import {
 } from "./chat/service.ts";
 import { createDb } from "./db/client.ts";
 import { type JobRow, toJob } from "./db/mappers.ts";
+import {
+  type CloudWakeReason,
+  cloudWorkerBinding,
+  queuedForWake,
+  rememberCloudWorker,
+  wakeCloudWorkerIfNeeded,
+} from "./hub/cloud-wake.ts";
 import { CLOSE, HUB_TIMING, SNAPSHOT_LIMIT } from "./hub/config.ts";
 import { JobStore } from "./hub/store.ts";
 import { toProblem } from "./lib/errors.ts";
@@ -483,6 +490,7 @@ export class Hub extends DurableObject<Env> {
     await this.dispatchQueued();
     if (row?.requirements?.length) await this.markWaiting();
     await this.broadcastPresence();
+    if (row?.status === "queued") await this.wakeCloud("job");
   }
 
   private async cancelJobNow(jobId: string): Promise<CancelJobResult> {
@@ -812,6 +820,7 @@ export class Hub extends DurableObject<Env> {
     });
     ws.serializeAttachment(att);
     if (isMacAttachment(att)) await this.ctx.storage.put(LAST_SEEN_KEY, att.lastSeenAt);
+    await rememberCloudWorker(this.ctx.storage, att);
 
     // A fresh connection after a long idle is not a suspended Hub (see `sweep`).
     await this.ctx.storage.put(SWEEP_AT_KEY, Date.now());
@@ -1110,7 +1119,10 @@ export class Hub extends DurableObject<Env> {
       await this.loseJob(row, now, "its lease expired");
       changed = true;
     }
-    if (changed) await this.broadcastPresence();
+    if (changed) {
+      await this.broadcastPresence();
+      await this.wakeCloud("requeued");
+    }
   }
 
   /**
@@ -1232,6 +1244,23 @@ export class Hub extends DurableObject<Env> {
       await this.markWaiting();
       await this.broadcastPresence(ws);
       await this.scheduleAlarm();
+      await this.wakeCloud("worker-gone", ws);
+    });
+  }
+
+  /**
+   * Wake the on-demand cloud worker when a queued job needs it (hub/cloud-wake.ts). A no-op
+   * without the optional `CLOUD_WORKER` binding.
+   */
+  private async wakeCloud(reason: CloudWakeReason, gone?: WebSocket): Promise<void> {
+    await wakeCloudWorkerIfNeeded({
+      binding: cloudWorkerBinding(this.env),
+      storage: this.ctx.storage,
+      queued: () => queuedForWake(this.db),
+      connected: this.workerSockets()
+        .filter((w) => w.ws !== gone)
+        .map((w) => w.att),
+      reason,
     });
   }
 

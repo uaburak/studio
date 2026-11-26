@@ -1,5 +1,6 @@
 # Docker build context = the repo root (apps/worker/Dockerfile.cloud, the cloud worker).
-# DOĞRULANMADI: no image has been built with it yet (no Docker on the Mac it was written on).
+# DOĞRULANMADI: no image has been built with it yet (no Docker on the Mac it was written on);
+# the first build runs in .github/workflows/cloud-worker-image.yml (manual).
 
 # Never into an image: secrets and local state.
 **/.env
@@ -27,6 +28,9 @@ apps/mcp/**
 !apps/mcp/package.json
 apps/api/**
 !apps/api/package.json
+apps/cloud-worker/**
+!apps/cloud-worker/package.json
+.github
 apps/apple
 apps/vision-helper
 spikes

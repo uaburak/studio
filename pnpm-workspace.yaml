@@ -4,6 +4,7 @@ packages:
   - apps/desktop
   - apps/api
   - apps/worker
+  - apps/cloud-worker
   - apps/cloud-publisher
   - apps/mcp
   - packages/*

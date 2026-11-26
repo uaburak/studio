@@ -1,81 +1,99 @@
 # syntax=docker/dockerfile:1.7
 #
-# Studio — BULUT WORKER'I (STUDIO_WORKER_PROFILE=cloud), Linux konteyneri.
+# Studio — BULUT WORKER'I (STUDIO_WORKER_PROFILE=cloud), linux/amd64 konteyneri.
 #
-# DOĞRULANMADI: bu dosya yazıldığı Mac'te Docker yoktu; imaj hiç derlenmedi ve denenmedi.
-# İlk derlemede paket adları (Debian bookworm), Playwright'ın Chromium kurulumu ve pnpm sürümü
-# kontrol edilmeli. Ayrıntılar: apps/worker/README.md "Bulut worker'ı".
+# Kim çalıştırır: Cloudflare Containers (apps/cloud-worker). Konteyner yalnızca iş olduğunda
+# başlatılır; worker STUDIO_IDLE_EXIT_S (apps/cloud-worker/wrangler.jsonc, 300 sn) boyunca işsiz
+# kalınca kendisi kapanır, konteyner de onunla durur.
 #
-# Derleme (deponun KÖKÜNDEN; bağlam tüm monorepo, .dockerignore küçültür):
-#   docker build -f apps/worker/Dockerfile.cloud -t studio-cloud-worker .
-# Çalıştırma:
-#   docker run --rm \
-#     -e STUDIO_API_URL=https://studio.example.com \
-#     -e STUDIO_WORKER_TOKEN=swt_... \
-#     -e STUDIO_WORKER_ID=cloud-1 \
-#     -v studio-worker-state:/data \
-#     studio-cloud-worker
+# DOĞRULANMADI: bu dosyanın yazıldığı Mac'te Docker yok; imaj hiç derlenmedi. İlk derleme ve duman
+# sınaması .github/workflows/cloud-worker-image.yml ile (elle başlatılır) GitHub'da yapılır.
+#
+# Derleme (deponun KÖKÜNDEN; bağlam tüm monorepo, kök .dockerignore küçültür). Cloudflare
+# Containers yalnızca linux/amd64 çalıştırır; Apple Silicon'da --platform şart:
+#   docker buildx build --platform linux/amd64 -f apps/worker/Dockerfile.cloud -t studio-cloud-worker .
+# Elle çalıştırma (her zaman açık bir sunucuda; o zaman STUDIO_IDLE_EXIT_S verilmez):
+#   docker run --rm -e STUDIO_API_URL=https://studio-api.example.com \
+#     -e STUDIO_WORKER_TOKEN=swt_... -e STUDIO_WORKER_ID=cloud-1 studio-cloud-worker
 
 # Node sürümü .nvmrc ile aynı (24).
 ARG NODE_VERSION=24
 
-# --- 1. derleme: pnpm ile bağımlılıklar, esbuild ile tek dosya (dist/main.js) ----------------
-FROM node:${NODE_VERSION}-bookworm-slim AS build
+# --- 1. derleme: pnpm ile bağımlılıklar, esbuild ile tek dosya (dist/main.js) ------------------
+FROM --platform=linux/amd64 node:${NODE_VERSION}-bookworm-slim AS build
 ENV CI=1
 WORKDIR /repo
 # packageManager alanındaki pnpm sürümü (corepack).
 RUN corepack enable
 COPY . .
+# Yalnızca worker ve onun çalışma alanı bağımlılıkları (contract, design-kit).
 RUN pnpm install --frozen-lockfile --filter "@studio/worker..."
 RUN pnpm --filter @studio/worker run build
 
-# --- 2. çalışma imajı -------------------------------------------------------------------------
-FROM node:${NODE_VERSION}-bookworm-slim AS runtime
+# esbuild'in dışarıda bıraktığı paketler (package.json "build": --external:sharp
+# --external:playwright-core) ve dosyadan okunabilen gsap: sürümler apps/worker/package.json'dan
+# okunur (orada sabit sürüm yazılı), elle tekrar yazılmaz. Linux x64 ikilileri (sharp) burada iner.
+WORKDIR /runtime
+RUN node -e ' \
+    const w = require("/repo/apps/worker/package.json"); \
+    const pick = ["sharp", "playwright-core", "gsap"]; \
+    const deps = Object.fromEntries(pick.map((n) => { \
+      const v = w.dependencies[n]; \
+      if (!/^\d+\.\d+\.\d+$/.test(v)) throw new Error(n + " must be pinned, got " + v); \
+      return [n, v]; \
+    })); \
+    require("fs").writeFileSync("package.json", JSON.stringify({ private: true, type: "module", dependencies: deps }, null, 2)); \
+  ' \
+  && npm install --omit=dev --no-audit --no-fund --no-package-lock \
+  && cp -r /repo/apps/worker/dist ./dist \
+  && mkdir -p /agent && cp -r /repo/agent/skills /repo/agent/references /agent/
 
-# ffmpeg (Reels), marka dışı temel fontlar (Latin + Türkçe karakterler, emoji), sertifikalar,
-# tini (PID 1: SIGTERM'i worker'a iletir, worker işleri geri verip kapanır).
+# --- 2. çalışma imajı ---------------------------------------------------------------------------
+FROM --platform=linux/amd64 node:${NODE_VERSION}-bookworm-slim AS runtime
+
+# ffmpeg (Reels), fontlar, sertifikalar, tini (PID 1: SIGTERM'i worker'a iletir; worker işleri
+# geri verip kapanır). Fontlar: DejaVu ve Liberation (Latin Genişletilmiş-A: ç ğ ı İ ö ş ü),
+# Noto (Noto Sans/Serif, çok yazı sistemi), Noto Color Emoji. Marka fontları sistemde değil, API'deki
+# marka kitinden gelir.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ca-certificates \
     ffmpeg \
+    fontconfig \
     fonts-dejavu-core \
     fonts-liberation2 \
     fonts-noto-core \
     fonts-noto-color-emoji \
-    fontconfig \
     tini \
+  && fc-cache -f \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app/apps/worker
+COPY --from=build /runtime/node_modules ./node_modules
+COPY --from=build /runtime/package.json ./package.json
 
-# esbuild'in dışarıda bıraktığı paketler (package.json "build": --external:sharp
-# --external:playwright-core) ve dosyadan okunan gsap. Sürümler apps/worker/package.json ile aynı
-# tutulmalı.
-RUN npm init -y >/dev/null \
-  && npm install --omit=dev --no-audit --no-fund \
-    sharp@0.35.5 \
-    playwright-core@1.65.1 \
-    gsap@3.15.1
-
-# Playwright'ın kendi Chromium'u ve sistem kütüphaneleri (render, kontroller, Reels kareleri).
+# Playwright'ın başsız Chromium'u (yalnızca headless shell: render, kontroller, Reels kareleri;
+# kodda `headless: true`) ve onun sistem kütüphaneleri. Sürüm, kurulu playwright-core'un kendisi.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN npx --no-install playwright-core install --with-deps chromium \
-  && rm -rf /var/lib/apt/lists/*
+RUN node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium \
+  && rm -rf /var/lib/apt/lists/* /tmp/* \
+  && chmod -R a+rX /ms-playwright
 
-COPY --from=build /repo/apps/worker/dist ./dist
-# Ajan becerileri ve tasarım referansları (chat/skills.ts ve generate/craft/references.ts
-# dist'ten yukarı doğru `agent/` klasörünü arar).
-COPY --from=build /repo/agent /app/agent
+COPY --from=build /runtime/dist ./dist
+# Ajan becerileri ve tasarım referansları: chat/skills.ts ve generate/craft/references.ts
+# dist'ten yukarı doğru `agent/` klasörünü arar (/app/apps/worker/dist → /app/agent).
+COPY --from=build /agent /app/agent
 
 ENV NODE_ENV=production \
   STUDIO_WORKER_PROFILE=cloud \
   STUDIO_STATE_DIR=/data \
   STUDIO_FFMPEG_BIN=/usr/bin/ffmpeg \
-  STUDIO_LOG_LEVEL=info
+  STUDIO_LOG_LEVEL=info \
+  LANG=C.UTF-8
 
-# Sonuç kutusu (outbox), medya önbelleği ve geçici iş klasörleri burada; kalıcı bir birim bağlayın.
+# Sonuç kutusu (outbox), medya önbelleği ve geçici iş klasörleri. Cloudflare Containers'ta disk
+# geçicidir (her başlatmada boş); worker onaylanmamış sonuç varken kapanmaz (idle-exit.ts).
 RUN mkdir -p /data && chown node:node /data
-VOLUME ["/data"]
 USER node
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
