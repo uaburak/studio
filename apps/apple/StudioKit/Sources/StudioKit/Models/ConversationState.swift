@@ -6,7 +6,10 @@ import Foundation
 /// packages/contract/src/chat-stream.ts: before the first snapshot only a
 /// snapshot creates state; events at or below `seq` are duplicates and are
 /// ignored; a gap marks the state `stale` (reconnect with `after = seq`).
-public struct ConversationState: Sendable, Equatable {
+///
+/// Codable so the phone can keep an opened chat on disk (`StudioSync.keepConversation`) and
+/// resume its stream after the kept `seq` on the next open.
+public struct ConversationState: Sendable, Equatable, Codable {
     /// Last applied seq; reconnect with `?after=` this value.
     public var seq: Int
     public var conversation: Conversation

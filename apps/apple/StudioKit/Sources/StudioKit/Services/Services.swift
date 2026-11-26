@@ -26,6 +26,9 @@ public protocol ConversationService: PostChatSender {
     /// The same, resuming after the last event `state` holds (`?after=<seq>`): a chat whose
     /// stream was closed while off screen picks up where it stopped.
     func observe(_ id: EntityID, startingFrom state: ConversationState?) -> AsyncStream<ConversationFeedEvent>
+    /// The chat as this device last kept it (nil: nothing kept). A chat opens from it at once
+    /// (also offline) and its stream resumes after its `seq`.
+    func keptConversation(_ id: EntityID) async -> ConversationState?
     /// Send a user message; the server starts an agent run (a `chat.turn` job).
     func send(_ message: OutgoingMessage, to conversationId: EntityID) async throws -> UserMessageResult
     func answer(conversationId: EntityID, messageId: EntityID, _ answer: QuestionAnswerCreate) async throws -> QuestionAnswerResult
@@ -454,6 +457,9 @@ extension ConversationService {
         observe(id)
     }
 
+    /// Default for in-memory conformers: nothing is kept on disk.
+    public func keptConversation(_ id: EntityID) async -> ConversationState? { nil }
+
     /// Accept and generate with the worker's default model and effort.
     public func acceptAndGenerate(_ plan: Plan) async throws -> Plan {
         try await acceptAndGenerate(plan, model: nil, effort: nil)
@@ -520,7 +526,7 @@ public enum MessageWire {
 public struct RemoteConversationService: ConversationService {
     public let client: APIClient
     public var streamDependencies: StreamDependencies
-    /// The conversation list kept on disk (nil: read whole each time).
+    /// The conversation list and opened chats kept on disk (nil: read whole each time).
     public var sync: StudioSync?
 
     public init(client: APIClient, streamDependencies: StreamDependencies = StreamDependencies(), sync: StudioSync? = nil) {
@@ -535,23 +541,48 @@ public struct RemoteConversationService: ConversationService {
     }
 
     public func createConversation(brandId: EntityID?, title: String?) async throws -> Conversation {
-        try await client.createConversation(ConversationCreate(brandId: brandId, title: title))
+        let conversation = try await client.createConversation(ConversationCreate(brandId: brandId, title: title))
+        await sync?.upsert([conversation], in: SyncSpecs.conversations())
+        return conversation
     }
 
     public func renameConversation(_ id: EntityID, title: String) async throws -> Conversation {
-        try await client.updateConversation(id, ConversationUpdate(title: title))
+        let conversation = try await client.updateConversation(id, ConversationUpdate(title: title))
+        await sync?.upsert([conversation], in: SyncSpecs.conversations())
+        return conversation
     }
 
     public func archiveConversation(_ id: EntityID) async throws -> Conversation {
-        try await client.updateConversation(id, ConversationUpdate(status: .archived))
+        let conversation = try await client.updateConversation(id, ConversationUpdate(status: .archived))
+        await sync?.forgetConversation(id)
+        return conversation
     }
 
     public func observe(_ id: EntityID) -> AsyncStream<ConversationFeedEvent> {
-        ConversationStream(client: client, conversationId: id, deps: streamDependencies).events()
+        observe(id, startingFrom: nil)
     }
 
+    /// The live stream; with a disk copy every state it reaches is kept too (gathered, see
+    /// `StudioSync.keepConversation`), so the next open starts from it.
     public func observe(_ id: EntityID, startingFrom state: ConversationState?) -> AsyncStream<ConversationFeedEvent> {
-        ConversationStream(client: client, conversationId: id, deps: streamDependencies).events(startingFrom: state)
+        let events = ConversationStream(client: client, conversationId: id, deps: streamDependencies).events(startingFrom: state)
+        guard let sync else { return events }
+        return AsyncStream(bufferingPolicy: .bufferingNewest(512)) { continuation in
+            let task = Task {
+                for await event in events {
+                    if case .conversation(let next) = event { await sync.keepConversation(next) }
+                    continuation.yield(event)
+                }
+                // Closed (off screen, background) or ended: the last state is written now.
+                await sync.flushConversations()
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    public func keptConversation(_ id: EntityID) async -> ConversationState? {
+        await sync?.cachedConversation(id)
     }
 
     public func send(_ message: OutgoingMessage, to conversationId: EntityID) async throws -> UserMessageResult {

@@ -94,9 +94,16 @@ public enum Timestamp {
         (try? withFraction.parse(raw)) ?? (try? withoutFraction.parse(raw))
     }
 
-    /// `2026-11-20T07:00:00.000Z`
+    /// `2026-11-20T07:00:00.000Z`, to the nearest millisecond. (The format style truncates, and
+    /// most parsed milliseconds are a hair below theirs as a `Double`: `.367` came back `.366`,
+    /// so a kept copy looked older than the server's.)
     public static func format(_ date: Date) -> String {
-        withFraction.format(date)
+        let totalMs = (date.timeIntervalSince1970 * 1000).rounded()
+        let seconds = (totalMs / 1000).rounded(.down)
+        let ms = Int(totalMs - seconds * 1000)
+        let whole = withoutFraction.format(Date(timeIntervalSince1970: seconds))
+        guard whole.hasSuffix("Z") else { return withFraction.format(date) }
+        return String(whole.dropLast()) + String(format: ".%03dZ", ms)
     }
 }
 

@@ -197,6 +197,97 @@ public actor StudioSync {
     public func keep(_ version: ContentVersion) async {
         await store.saveRecord(version, Self.versionKey(version.id))
     }
+
+    // MARK: Chats
+
+    // An opened chat is kept whole (`ConversationState`: messages, plans, aliases, the running
+    // turn, and the `seq` of the last event applied). The next open shows it at once, also
+    // offline, and its stream resumes with `?after=<seq>`: the server replays only the events
+    // stored since (new messages *and* changes to earlier ones: streamed text, answered cards,
+    // finished turns), or sends a fresh snapshot when the copy is too far behind.
+
+    /// Chats kept on disk (the most recently written win).
+    public static let keptConversationLimit = 30
+    /// Messages kept per chat (the newest; a snapshot carries 50).
+    public static let keptMessageLimit = 300
+
+    private static func chatKey(_ id: EntityID) -> String { "chat.\(id)" }
+
+    /// The newest state per chat not written yet (streamed text changes it many times a second).
+    private var pendingChats: [EntityID: ConversationState] = [:]
+    private var chatFlush: Task<Void, Never>?
+    /// How long writes of a streaming chat are gathered into one.
+    public var chatWriteDelay: Duration = .seconds(1)
+
+    public func setChatWriteDelay(_ delay: Duration) { chatWriteDelay = delay }
+
+    /// The kept copy of a chat (nil: never opened on this phone, or dropped).
+    public func cachedConversation(_ id: EntityID) async -> ConversationState? {
+        if let pending = pendingChats[id] { return pending }
+        guard let state = await store.record(Self.chatKey(id), as: ConversationState.self), state.conversation.id == id else { return nil }
+        return state
+    }
+
+    /// The chat changed (a stream frame): written within `chatWriteDelay`, many changes at once.
+    public func keepConversation(_ state: ConversationState) {
+        pendingChats[state.conversation.id] = state
+        guard chatFlush == nil else { return }
+        let delay = chatWriteDelay
+        chatFlush = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            await self?.flushConversations()
+        }
+    }
+
+    /// Write the gathered chat states now (a stream ended, tests).
+    public func flushConversations() async {
+        chatFlush?.cancel()
+        chatFlush = nil
+        let states = pendingChats
+        pendingChats = [:]
+        guard !states.isEmpty else { return }
+        for state in states.values {
+            await store.saveRecord(Self.trimmed(state), Self.chatKey(state.conversation.id))
+            // The kept conversation list follows the live title / activity / running turn.
+            let conversation = state.conversation
+            if conversation.status == .active {
+                await store.upsert([conversation], into: SyncSpecs.conversations().key)
+            } else {
+                await store.remove([conversation.id], from: SyncSpecs.conversations().key, as: Conversation.self)
+            }
+        }
+        for key in await store.keysByRecency(prefix: "chat.").dropFirst(Self.keptConversationLimit) {
+            await store.forget(key)
+        }
+    }
+
+    /// What is written: the newest messages, no presence (the Mac's state comes from the live
+    /// stream, never from an old copy), not stale.
+    static func trimmed(_ state: ConversationState) -> ConversationState {
+        var kept = state
+        if kept.messages.count > keptMessageLimit {
+            kept.messages = Array(kept.messages.suffix(keptMessageLimit))
+            kept.hasMoreMessages = true
+        }
+        kept.presence = nil
+        kept.stale = false
+        return kept
+    }
+
+    /// An archived chat leaves the phone.
+    public func forgetConversation(_ id: EntityID) async {
+        pendingChats[id] = nil
+        await store.forget(Self.chatKey(id))
+        await store.remove([id], from: SyncSpecs.conversations().key, as: Conversation.self)
+    }
+
+    /// Delete everything kept (sign out, "Önbelleği temizle"); chat writes not made yet are dropped.
+    public func clear() async {
+        chatFlush?.cancel()
+        chatFlush = nil
+        pendingChats = [:]
+        await store.removeAll()
+    }
 }
 
 // MARK: - The lists the phone keeps

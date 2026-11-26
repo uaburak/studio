@@ -1000,7 +1000,7 @@ final class IOSAppModel {
     /// "Önbelleği temizle": pictures, videos and kept lists go; screens load from the server again.
     func clearCaches() async {
         await mediaCache?.removeAll()
-        await localSync?.store.removeAll()
+        await localSync?.clear()
         images.clear()
         await refreshCacheSizes()
     }
@@ -1201,7 +1201,7 @@ final class IOSAppModel {
         }
         // This account's copies leave the phone with it.
         await mediaCache?.removeAll()
-        await localSync?.store.removeAll()
+        await localSync?.clear()
         settings.forgetAccountSession()
         sessionNotice = nil
         reconnect()
@@ -1215,7 +1215,7 @@ final class IOSAppModel {
     func sessionRejected() async {
         guard !isSample, isCloud, settings.accountSession != nil else { return }
         await mediaCache?.removeAll()
-        await localSync?.store.removeAll()
+        await localSync?.clear()
         settings.forgetAccountSession()
         sessionNotice = "Oturumun sona erdi. Yeniden giriş yap."
         reconnect()

@@ -424,10 +424,13 @@ final class IOSConversationModel {
     var isStreaming: Bool { streamTask != nil }
 
     /// Open the live stream; after a `stop()` it resumes after the last event already applied.
+    /// The first open shows the chat as the phone kept it (also offline) and resumes after it:
+    /// only what changed since comes from the server.
     func start() {
         guard streamTask == nil, let id else { return }
-        let stream = service.observe(id, startingFrom: state)
         streamTask = Task { [weak self] in
+            await self?.fillFromDisk(id)
+            guard !Task.isCancelled, let stream = self?.service.observe(id, startingFrom: self?.state) else { return }
             for await event in stream {
                 guard let self else { return }
                 switch event {
@@ -448,6 +451,15 @@ final class IOSConversationModel {
     func stop() {
         streamTask?.cancel()
         streamTask = nil
+    }
+
+    /// The kept copy while nothing is on screen yet. Not announced (its cards may be answered
+    /// already): notices come from the live stream.
+    private func fillFromDisk(_ id: EntityID) async {
+        guard state == nil, let kept = await service.keptConversation(id), state == nil, self.id == id else { return }
+        state = kept
+        composer.updateConversationAliases(kept.aliases)
+        refreshComposerState()
     }
 
     // MARK: Actions

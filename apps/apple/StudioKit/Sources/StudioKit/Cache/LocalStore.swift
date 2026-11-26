@@ -85,6 +85,15 @@ public actor LocalStore {
         return names.filter { $0.hasPrefix(prefix) && $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }
     }
 
+    /// Stored keys starting with `prefix`, most recently written first (file modification date).
+    public func keysByRecency(prefix: String) -> [String] {
+        let dated = keys(prefix: prefix).map { key -> (String, Date) in
+            let date = (try? file(key).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return (key, date)
+        }
+        return dated.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }.map(\.0)
+    }
+
     public func forget(_ key: String) {
         try? fileManager.removeItem(at: file(key))
     }
