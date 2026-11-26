@@ -173,6 +173,20 @@ Yerel kipte yalnızca Mac'e açık uçların (`requireLocal` ve benzeri denetiml
 `GET/DELETE /api/workers/tokens*` sahibe açıktır (step-up gerekmez). Ayrıntı ve dağıtım adımları:
 [apps/api/README.md](../apps/api/README.md) → "Bulut kipi" ve "Buluta dağıtım (sahibi yapar)".
 
+**Mac uygulamasının bulut kipi** (`apps/desktop/src/main/cloud/*`, `src/shared/cloud-ipc.ts`; doğrulanmadı:
+gerçek bulut yok, sahte sunucu ve birim testleri). Varsayılan yerel kiptir ve değişmez. Ayarlar → Gelişmiş →
+Bulut'tan adres + sahip hesabıyla giriş yapılınca uygulama `sus_` oturumunu ve bu Mac'in iki `swt_` anahtarını
+("Mac: <ad>" worker için, "Mac tuval: <ad>" gizli tuval çalıştırıcısı için) safeStorage ile `desktop-secrets.json`'a,
+adresi `cloud-account.json`'a yazar; kip yalnızca açılışta seçilir (adres + oturum + worker anahtarı varsa bulut),
+değişimi yeniden başlatma ister. Bulut kipinde yerel API, göç, LAN geçidi, Bonjour, tünel, Mac ayar köprüsü ve
+"öne gelince eşitleme" çalışmaz; yalnızca worker (`STUDIO_API_URL`, `STUDIO_WORKER_PROFILE=mac`) başlar. Sayfanın
+`/api/*` istekleri `studio://` protokolünden (dev: Vite vekili) buluta gider; `Authorization: Bearer` başlığını ana
+süreç ekler (sayfa token görmez), `Origin` kaldırılır. WebSocket'ler doğrudan `wss://<bulut>`'a açılır; CSP
+`connect-src` yalnızca bu kipte ve yalnızca o kökenle genişler. `403 reauth_required` sayfada tek yerde (parola
+penceresi → `POST /api/auth/reauth` → bir kez yeniden dene), 401 ana sürece bildirilir (oturum yoklanır, giriş
+istenir). Bekçi 5 dakikada bir `GET /api/workers/tokens` ile bakar, uzak API'yi yeniden başlatmaz. Çıkış iki
+anahtarı iptal eder, oturumu kapatır, yerelde siler ve yerel kipte yeniden başlatır.
+
 ## İşler
 
 D1 `jobs` tablosu tek doğru kaynaktır; Hub işleri bağlı worker'lara dağıtır (kiralama, heartbeat,
