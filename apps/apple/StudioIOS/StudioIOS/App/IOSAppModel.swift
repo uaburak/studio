@@ -24,11 +24,17 @@ final class IOSAppSettings {
     nonisolated static let announcedKey = "studio.ios.notices.announced"
     /// A placeholder only: there is no default address, the owner types the Mac's tunnel address.
     nonisolated static let remoteURLExample = "https://studio.ornek.com"
+    /// The cloud server typed on the sign-in screen last time (no secret; the session is in the Keychain).
+    nonisolated static let cloudServerKey = "studio.ios.cloudServer"
+    /// The e-mail of the last sign-in, offered again (never the password).
+    nonisolated static let cloudEmailKey = "studio.ios.cloudEmail"
 
     @ObservationIgnored let defaults: UserDefaults
     /// The App Group's defaults (or `defaults` without it): what the extensions read too.
     @ObservationIgnored let sharedDefaults: UserDefaults
     @ObservationIgnored let tokenStore: any DeviceTokenStore
+    /// The cloud account session (shared Keychain item; the widget and the share sheet read it too).
+    @ObservationIgnored let accountStore: any AccountSessionStore
     let useSampleData: Bool
     @ObservationIgnored let agentStore: AgentSelectionStore
 
@@ -64,12 +70,14 @@ final class IOSAppSettings {
         defaults: UserDefaults = .standard,
         sharedDefaults: UserDefaults? = nil,
         tokenStore: (any DeviceTokenStore)? = nil,
+        accountStore: (any AccountSessionStore)? = nil,
         useSampleData: Bool? = nil
     ) {
         self.defaults = defaults
         let shared = sharedDefaults ?? (defaults === UserDefaults.standard ? SharedDefaults.store(fallback: defaults) : defaults)
         self.sharedDefaults = shared
         self.tokenStore = tokenStore ?? SharedDeviceTokenStore.standard()
+        self.accountStore = accountStore ?? SharedAccountSessionStore.standard()
         self.agentStore = AgentSelectionStore(defaults: defaults, prefix: "studio.ios.agent")
         self.appearance = IOSAppearancePreference(rawValue: defaults.string(forKey: Self.appearanceKey) ?? "") ?? .system
         self.useRemoteControlURL = shared.bool(forKey: Self.remoteEnabledKey)
@@ -100,8 +108,37 @@ final class IOSAppSettings {
         return pairingClient.credential()
     }
 
-    /// Paired (or on sample data): the app can talk to a Mac.
-    var isConnectedSetup: Bool { useSampleData || savedCredential != nil }
+    /// The cloud account this phone is signed in to (nil: signed out).
+    var accountSession: AccountSession? {
+        _ = credentialRevision
+        return try? accountStore.load()
+    }
+
+    /// Cloud when signed in, the Mac when only paired, and cloud (sign in) when neither: the
+    /// cloud is the primary way, the Mac pairing the alternative.
+    var connectionMode: ConnectionMode {
+        if accountSession != nil { return .cloud }
+        return savedCredential != nil ? .mac : .cloud
+    }
+
+    /// Signed in (cloud) or paired (Mac), for the current mode.
+    var hasConnectionRecord: Bool {
+        connectionMode == .cloud ? accountSession != nil : savedCredential != nil
+    }
+
+    /// Signed in, paired, or on sample data: the app can talk to Studio.
+    var isConnectedSetup: Bool { useSampleData || accountSession != nil || savedCredential != nil }
+
+    /// The sign-in screen's server field (the last one used, else the default).
+    var cloudServerText: String {
+        get { defaults.string(forKey: Self.cloudServerKey) ?? CloudServer.defaultURL.absoluteString }
+        set { defaults.set(newValue, forKey: Self.cloudServerKey) }
+    }
+
+    var lastCloudEmail: String {
+        get { defaults.string(forKey: Self.cloudEmailKey) ?? "" }
+        set { defaults.set(newValue, forKey: Self.cloudEmailKey) }
+    }
 
     var remoteURL: URL? {
         let trimmed = remoteURLString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,11 +155,37 @@ final class IOSAppSettings {
         savedCredential?.serverURL ?? manualRemoteURL
     }
 
+    /// The client for the current mode: the cloud address with the account's bearer, or the
+    /// Mac's last answering address with the device key.
     func makeClient() -> APIClient {
-        APIClient(baseURL: activeBaseURL ?? APIClient.localDefaultURL, auth: DeviceTokenAuth(store: tokenStore))
+        if let account = accountSession {
+            return APIClient(baseURL: account.serverURL, auth: AccountSessionAuth(store: accountStore))
+        }
+        return APIClient(baseURL: activeBaseURL ?? APIClient.localDefaultURL, auth: DeviceTokenAuth(store: tokenStore))
+    }
+
+    /// Streams against the cloud poll over HTTP at most every 30 s while their socket is down.
+    var streamDependencies: StreamDependencies {
+        connectionMode == .cloud ? .cloud() : StreamDependencies()
     }
 
     func credentialChanged() { credentialRevision += 1 }
+
+    /// A successful sign-in: keep only the session (never the password). The old Mac pairing is
+    /// forgotten on this phone (the Mac no longer runs its own server); it stays revocable there.
+    func saveAccountSession(_ session: AccountSession) throws {
+        try accountStore.save(session)
+        try? pairingClient.forget()
+        lastCloudEmail = session.email
+        cloudServerText = session.serverURL.absoluteString
+        credentialChanged()
+    }
+
+    /// Sign out on this phone (the Keychain item goes).
+    func forgetAccountSession() {
+        try? accountStore.delete()
+        credentialChanged()
+    }
 
     func forgetPairing() {
         try? pairingClient.forget()
@@ -141,6 +204,10 @@ final class IOSAppSettings {
     var greetingName: String? {
         let typed = ownerName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !typed.isEmpty { return typed }
+        if let account = accountSession {
+            let first = account.name.split(separator: " ").first.map(String.init) ?? ""
+            return first.isEmpty ? nil : first
+        }
         return savedCredential.flatMap { StudioGreeting.ownerName(fromMacName: $0.serverName) }
     }
 
@@ -157,6 +224,7 @@ final class IOSAppSettings {
     /// Where the token lives (Gelişmiş shows whether the share sheet and widget can use it).
     var tokenLocation: SharedDeviceTokenStore.Location? {
         _ = credentialRevision
+        if connectionMode == .cloud { return (accountStore as? SharedAccountSessionStore)?.location }
         return (tokenStore as? SharedDeviceTokenStore)?.location
     }
 }
@@ -184,6 +252,8 @@ enum IOSRoute: Equatable {
     /// "iPhone'u bağla" / "Yeniden bağla": the QR scanner (with `IOSAppModel.pendingInvite`
     /// when a `studio://pair` link was opened).
     case pair
+    /// "Giriş yap": the cloud sign-in screen.
+    case signIn
     /// "Onay bekleyenler" (the ⋯ menu), optionally one post's.
     case approvals(contentId: EntityID?)
     /// A conversation scrolled to one of its messages (an approval request's card).
@@ -341,6 +411,28 @@ final class IOSAppModel {
     @ObservationIgnored private var lastSearchAt: Date?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
 
+    // Cloud account (see `connectToCloud`).
+    /// Why the sign-in screen is shown again ("Oturumun sona erdi…"); cleared by a sign-in.
+    var sessionNotice: String?
+    /// Asks for the password (step-up). Tests inject an answer; nil = cancelled.
+    @ObservationIgnored var passwordPrompt: @MainActor (_ message: String) async -> String? = { message in
+        await IOSPasswordPrompt.ask(message: message)
+    }
+    /// One password prompt at a time, however many requests asked for it.
+    @ObservationIgnored private var reauthTask: Task<Bool, Never>?
+    /// Off in tests: the error texts follow the connection mode (process-wide wording).
+    @ObservationIgnored var updatesErrorWording = !AppDelegate.isUnderTest
+    /// `studio.changed` topics waiting for the short coalescing delay.
+    @ObservationIgnored private var pendingChanges: Set<StudioChange.Topic> = []
+    @ObservationIgnored private var pendingChangeBrands: Set<String> = []
+    @ObservationIgnored private var changeTask: Task<Void, Never>?
+    /// How long `studio.changed` frames are gathered before refetching (tests shorten it).
+    @ObservationIgnored var changeCoalesceDelay: Duration = .milliseconds(400)
+    /// Refetches `studio.changed` caused (tests read it).
+    @ObservationIgnored private(set) var changeRefreshes: [StudioChange.Topic] = []
+    /// The job feed stopped after the background grace period (no polling in the background).
+    @ObservationIgnored private var feedParked = false
+
     init(
         settings: IOSAppSettings,
         conversationService: (any ConversationService)? = nil,
@@ -363,8 +455,8 @@ final class IOSAppModel {
             self.dataService = sample
             self.isSample = true
         } else {
-            self.conversationService = RemoteConversationService(client: client)
-            self.dataService = RemoteStudioDataService(client: client)
+            self.conversationService = RemoteConversationService(client: client, streamDependencies: settings.streamDependencies)
+            self.dataService = RemoteStudioDataService(client: client, streamDependencies: settings.streamDependencies)
             self.isSample = false
             IOSUploads.configure(client)
         }
@@ -374,6 +466,7 @@ final class IOSAppModel {
         calendar.app = self
         approvals.app = self
         settingsStore.app = self
+        configureAccountHooks()
     }
 
     var presence: WorkerPresence? { jobBoard.presence }
@@ -422,15 +515,47 @@ final class IOSAppModel {
         }
     }
 
+    /// Cloud (account) or Mac (pairing); sample data counts as the Mac.
+    var connectionMode: ConnectionMode { isSample ? .mac : settings.connectionMode }
+
+    var isCloud: Bool { connectionMode == .cloud }
+
     /// The connection in plain words: "Mac'e bağlı", "Mac'e bağlanıyor…", "Mac'e ulaşılamıyor"
-    /// (with one reason and one action) or "Bağlı değil".
+    /// (with one reason and one action) or "Bağlı değil"; in cloud mode "Buluta bağlı",
+    /// "Bağlantı yok", "Giriş yapılmadı" (`connectionTitle`).
     var connection: MacLinkState {
         if isSample { return .connected }
-        return MacLinkState.make(isPaired: settings.savedCredential != nil, phase: linkPhase)
+        return MacLinkState.make(isPaired: settings.hasConnectionRecord, phase: linkPhase, mode: connectionMode)
     }
 
+    /// The state's title for the current mode.
+    var connectionTitle: String { connection.title(in: connectionMode) }
+
+    /// The single button next to the state for the current mode.
+    var connectionAction: MacLinkAction? { connection.action(in: connectionMode) }
+
     /// Connected, but the Mac's worker is not taking jobs (messages wait until it is back).
-    var isMacIdle: Bool { connection == .connected && presence?.online == false }
+    /// In cloud mode a cloud worker may take them: `macWorkerLine` says what the Mac does.
+    var isMacIdle: Bool { !isCloud && connection == .connected && presence?.online == false }
+
+    /// Cloud mode: the Mac's worker, separate from the connection (presence `online` counts only
+    /// the Mac). nil before the first presence and in Mac mode.
+    var macWorkerLine: String? {
+        guard isCloud, let presence else { return nil }
+        return presence.online ? "Mac açık: üretim Mac'te" : "Mac kapalı: Wecra işleri Mac açılınca"
+    }
+
+    /// Needs the cloud sign-in screen: neither signed in nor paired (nor sample data).
+    var needsSignIn: Bool { !isSample && !settings.isConnectedSetup }
+
+    /// What a connection button does (Tekrar dene, Yeniden bağla, iPhone'u bağla, Giriş yap).
+    func perform(_ action: MacLinkAction) {
+        switch action {
+        case .retry: retryConnection()
+        case .repair, .pair: open(.pair)
+        case .signIn: open(.signIn)
+        }
+    }
 
     /// The greeting name: typed in Settings, else the name of the Claude account on the Mac,
     /// else a guess from the Mac's name.
@@ -482,8 +607,13 @@ final class IOSAppModel {
         let client = settings.makeClient()
         IOSUploads.configure(client)
         self.client = client
-        conversationService = RemoteConversationService(client: client)
-        dataService = RemoteStudioDataService(client: client)
+        conversationService = RemoteConversationService(client: client, streamDependencies: settings.streamDependencies)
+        dataService = RemoteStudioDataService(client: client, streamDependencies: settings.streamDependencies)
+        configureAccountHooks()
+        feedTask?.cancel()
+        feedTask = nil
+        feedParked = false
+        settingsStore.reset()
         conversationModels.values.forEach { $0.stop() }
         conversationModels = [:]
         conversationUse = [:]
@@ -510,13 +640,13 @@ final class IOSAppModel {
         Task { await load() }
     }
 
-    /// Load everything; finds the Mac first when not connected yet.
+    /// Load everything; connects first (the cloud, or finds the Mac) when not connected yet.
     func load() async {
         if isSample {
             await loadData()
             return
         }
-        guard settings.savedCredential != nil else {
+        guard settings.hasConnectionRecord else {
             linkPhase = .idle
             hasLoaded = true
             return
@@ -524,8 +654,67 @@ final class IOSAppModel {
         if case .connected = linkPhase {
             await loadData()
         } else {
-            await connectToMac()
+            await connect()
         }
+    }
+
+    /// Connect the current way: the cloud check, or the search for the Mac.
+    func connect(userInitiated: Bool = false) async {
+        if isCloud {
+            await connectToCloud(userInitiated: userInitiated)
+        } else {
+            await connectToMac(userInitiated: userInitiated)
+        }
+    }
+
+    /// Cloud mode: one fixed https address, no route search, no Bonjour, no local network. An
+    /// authenticated request decides: it works (connected, data loads), the internet or the
+    /// server is out of reach (backoff), or the session is gone (sign in again).
+    func connectToCloud(userInitiated: Bool = false) async {
+        guard !isSample, isCloud, let session = settings.accountSession else { return }
+        if let running = linkTask {
+            await running.value
+            return
+        }
+        retryTask?.cancel()
+        retryTask = nil
+        if !connection.isConnected { linkPhase = .searching }
+        let task = Task { await self.checkCloud(session) }
+        linkTask = task
+        await task.value
+        if linkTask == task { linkTask = nil }
+    }
+
+    private func checkCloud(_ session: AccountSession) async {
+        lastSearchAt = Date()
+        if client.baseURL != session.serverURL { client.updateBaseURL(session.serverURL) }
+        let accessError = await checkAccess()
+        if Task.isCancelled { return }
+        if let accessError {
+            // A 401 went through the session hooks already (signed out, sign-in shown).
+            guard settings.accountSession != nil else { return }
+            if let failure = MacLinkState.failure(for: accessError) {
+                linkLost(failure)
+                return
+            }
+            // Any other refusal (a role without access to this route…): the server answered.
+        }
+        let wasStopped = liveWorkStopped
+        liveWorkStopped = false
+        if hasLoaded, wasStopped { restartConversationStreams() }
+        linkPhase = .connected(MacRoute(.manual, session.serverURL))
+        linkFailures = 0
+        await loadData()
+        await refreshAccount()
+    }
+
+    /// The account's current name, e-mail and role (`GET /api/auth/me`), kept with the session.
+    func refreshAccount() async {
+        guard isCloud, let session = settings.accountSession, let me = try? await dataService.accountMe() else { return }
+        let updated = session.updated(with: me.user, expiresAt: me.session.expiresAt)
+        guard updated != session, settings.accountSession?.token == session.token else { return }
+        try? settings.accountStore.save(updated)
+        settings.credentialChanged()
     }
 
     /// Find the paired Mac and connect: the Bonjour service, the last answering address, the
@@ -534,7 +723,7 @@ final class IOSAppModel {
     /// A Mac that no longer knows this phone is searched for again only when the owner asks
     /// (`userInitiated`: "Tekrar dene") or after a new pairing (`reconnect()`).
     func connectToMac(userInitiated: Bool = false) async {
-        guard !isSample, let credential = settings.savedCredential else { return }
+        guard !isSample, !isCloud, let credential = settings.savedCredential else { return }
         guard userInitiated || MacLinkPolicy.mayAutoSearch(phase: linkPhase) else { return }
         if let running = linkTask {
             await running.value
@@ -599,10 +788,16 @@ final class IOSAppModel {
     /// (`notRecognized`). The first searches again with backoff; the second waits for "Yeniden bağla".
     func linkLost(_ failure: MacLinkFailure) {
         guard !isSample else { return }
+        if isCloud, failure == .notRecognized {
+            // The session is not accepted any more: sign in again.
+            Task { await sessionRejected() }
+            return
+        }
         // It was working a moment ago: the Mac probably moved. Look again right away, quietly.
+        // (Cloud: one quick check; the address does not move.)
         if failure == .notFound, connection.isConnected, linkTask == nil, autoRetry {
             linkPhase = .searching
-            Task { await connectToMac() }
+            Task { await connect() }
             return
         }
         linkPhase = .failed(failure)
@@ -619,14 +814,14 @@ final class IOSAppModel {
         retryTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard let self, !Task.isCancelled else { return }
-            await self.connectToMac()
+            await self.connect()
         }
     }
 
     /// "Tekrar dene": search now (resets the backoff).
     func retryConnection() {
         linkFailures = 0
-        Task { await connectToMac(userInitiated: true) }
+        Task { await connect(userInitiated: true) }
     }
 
     /// An authenticated request against the address that answered (tests use the in-memory
@@ -658,13 +853,15 @@ final class IOSAppModel {
         case .polling: break
         default: return
         }
-        if let last = lastSearchAt, Date().timeIntervalSince(last) < 10 { return }
-        Task { await connectToMac() }
+        // The cloud costs a request per check: at most one every 30 s.
+        if let last = lastSearchAt, Date().timeIntervalSince(last) < (isCloud ? 30 : 10) { return }
+        Task { await connect() }
     }
 
-    /// Follow network changes (Wi-Fi on/off, another network): look for the Mac again.
+    /// Follow network changes (Wi-Fi on/off, another network): look for the Mac again. Mac mode
+    /// only: the cloud has one address (its retries use the backoff and coming back to the app).
     func startNetworkMonitor() {
-        guard autoRetry, pathMonitor == nil, !isSample else { return }
+        guard autoRetry, pathMonitor == nil, !isSample, !isCloud else { return }
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let satisfied = path.status == .satisfied
@@ -675,7 +872,7 @@ final class IOSAppModel {
     }
 
     private func networkChanged(satisfied: Bool) {
-        guard satisfied, isInForeground, settings.savedCredential != nil, hasLoaded,
+        guard satisfied, isInForeground, !isCloud, settings.savedCredential != nil, hasLoaded,
               MacLinkPolicy.mayAutoSearch(phase: linkPhase) else { return }
         linkFailures = 0
         Task {
@@ -845,7 +1042,125 @@ final class IOSAppModel {
         return DeviceSelfRevoke.needsMacSideRemoval(after: failure) ? DeviceSelfRevoke.macSideNotice : nil
     }
 
+    // MARK: Cloud account
+
+    /// Cloud mode: the client asks for the password on `403 reauth_required` and signs out on a
+    /// `401`, for every request in one place. Mac mode: refusals go to the callers as before.
+    private func configureAccountHooks() {
+        guard !isSample else { return }
+        if updatesErrorWording { StudioAPIError.wording = connectionMode }
+        guard isCloud else {
+            client.setSessionHooks(nil)
+            return
+        }
+        client.setSessionHooks(makeAccountHooks())
+    }
+
+    /// The model's answers to the account session's refusals (password prompt, sign-out).
+    func makeAccountHooks() -> AccountSessionHooks {
+        AccountSessionHooks(
+            reauthenticate: { [weak self] client in
+                guard let self else { return false }
+                return await self.reauthenticate(using: client)
+            },
+            sessionRejected: { [weak self] in
+                await self?.sessionRejected()
+            })
+    }
+
+    /// Sign in to the cloud (the sign-in screen). The password goes into this one request; only
+    /// the session token is kept. Then the app connects and loads as usual.
+    func signIn(server: String, email: String, password: String, session: URLSession = .shared) async throws(StudioAPIError) {
+        let url = try CloudServer.normalize(server)
+        let account = try await AccountSignIn.signIn(
+            server: url, email: email, password: password, deviceName: UIDevice.current.name, platform: .ios, session: session)
+        do {
+            try settings.saveAccountSession(account)
+        } catch {
+            throw .invalidConfiguration("Oturum Anahtar Zinciri'ne yazılamadı: \(error.localizedDescription)")
+        }
+        sessionNotice = nil
+        reconnect()
+    }
+
+    /// "Çıkış yap": end the session on the server (`POST /api/auth/logout`), then forget it here
+    /// whatever the server said. Returns a note when the server could not be told.
+    @discardableResult
+    func signOut(timeout: Duration = .seconds(8)) async -> String? {
+        var failure: StudioAPIError?
+        if !isSample, isCloud {
+            let service = dataService
+            client.setSessionHooks(nil)
+            failure = await withTaskGroup(of: StudioAPIError?.self) { group in
+                group.addTask {
+                    do {
+                        try await service.signOut()
+                        return nil
+                    } catch {
+                        return StudioAPIError.from(error)
+                    }
+                }
+                group.addTask {
+                    try? await Task.sleep(for: timeout)
+                    return .timedOut
+                }
+                let first: StudioAPIError? = await group.next() ?? Optional(StudioAPIError.timedOut)
+                group.cancelAll()
+                return first
+            }
+        }
+        settings.forgetAccountSession()
+        sessionNotice = nil
+        reconnect()
+        // A session the server had already ended (401) is signed out all the same.
+        guard let failure, !failure.isSessionRejected else { return nil }
+        return "Sunucuya ulaşılamadı; oturum bu iPhone'dan silindi. Sunucudaki oturumu başka bir cihazdan Ayarlar → Açık oturumlar'dan kapatabilirsin."
+    }
+
+    /// A `401`: the session ended, was revoked (another device, a password change) or expired.
+    /// Forget it, say why, and show the sign-in screen.
+    func sessionRejected() async {
+        guard !isSample, isCloud, settings.accountSession != nil else { return }
+        settings.forgetAccountSession()
+        sessionNotice = "Oturumun sona erdi. Yeniden giriş yap."
+        reconnect()
+        open(.signIn)
+    }
+
+    /// `403 reauth_required`: ask for the password (once for every request waiting on it), check
+    /// it with `POST /api/auth/reauth`, and say whether the request may be sent again.
+    func reauthenticate(using client: APIClient) async -> Bool {
+        if let running = reauthTask { return await running.value }
+        let task = Task { await self.runReauth(client) }
+        reauthTask = task
+        let ok = await task.value
+        reauthTask = nil
+        return ok
+    }
+
+    private func runReauth(_ client: APIClient) async -> Bool {
+        var message = "Bu işlem için parolanı yeniden gir."
+        for _ in 0..<3 {
+            guard let password = await passwordPrompt(message), !password.isEmpty else { return false }
+            do throws(StudioAPIError) {
+                _ = try await client.reauth(password: password)
+                return true
+            } catch {
+                switch error {
+                case .server(401, _, let text, _):
+                    message = text.isEmpty ? "Parola hatalı. Yeniden dene." : "\(text) Yeniden dene."
+                default:
+                    // Too many tries, no connection, anything else: the request fails with its
+                    // own "parolanı yeniden girmen gerekiyor" message.
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
     private func startJobFeed() {
+        feedParked = false
         feedTask?.cancel()
         let stream = dataService.jobFeed()
         feedTask = Task { [weak self] in
@@ -879,8 +1194,57 @@ final class IOSAppModel {
             for notice in notices { deliver(notice) }
             // The post turns "Onay bekliyor": the widget follows.
             if !notices.isEmpty, !isSample { IOSWidgets.reload() }
+        case .message(.studioChanged(let change)):
+            studioChanged(change)
         default:
             break
+        }
+    }
+
+    // MARK: Change notices (`studio.changed`)
+
+    /// The server says a list changed: refetch it (after a short pause that gathers a burst of
+    /// frames into one refetch per topic) instead of polling for it.
+    func studioChanged(_ change: StudioChange) {
+        let topics = change.topics
+        guard !topics.isEmpty else { return }
+        pendingChanges.formUnion(topics)
+        pendingChangeBrands.insert(change.brandId ?? "")
+        guard changeTask == nil else { return }
+        changeTask = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(for: self.changeCoalesceDelay)
+            let topics = self.pendingChanges
+            let brands = self.pendingChangeBrands
+            self.pendingChanges = []
+            self.pendingChangeBrands = []
+            self.changeTask = nil
+            await self.refresh(topics, brands: brands)
+        }
+    }
+
+    /// `brands`: the brands the frames named ("" = no brand / all).
+    private func refresh(_ topics: Set<StudioChange.Topic>, brands: Set<String>) async {
+        let concernsCurrent = brands.contains("") || currentBrandId.map(brands.contains) == true
+        for topic in StudioChange.Topic.allCases where topics.contains(topic) {
+            changeRefreshes.append(topic)
+            switch topic {
+            case .conversations:
+                if let list = try? await conversationService.conversations() { conversations = list }
+            case .schedules:
+                if !isSample { IOSWidgets.reload() }
+                if concernsCurrent {
+                    await calendar.load()
+                    await posts.load()
+                }
+            case .comments:
+                // The phone shows no comment summary yet; nothing to refetch.
+                break
+            case .hostSettings:
+                await settingsStore.hostChanged()
+            case .publishing:
+                await settingsStore.publishingChanged()
+            }
         }
     }
 
@@ -1078,7 +1442,19 @@ final class IOSAppModel {
         trimTask?.cancel()
         trimTask = nil
         conversationModels.values.forEach { $0.stop() }
+        // No polling in the background: the job feed (and its HTTP fallback) stops too and
+        // starts again with the next load in the foreground.
+        if feedTask != nil {
+            feedTask?.cancel()
+            feedTask = nil
+            feedParked = true
+        }
+        retryTask?.cancel()
+        retryTask = nil
     }
+
+    /// The job feed is stopped for the background (tests).
+    var isFeedParked: Bool { feedParked }
 
     func conversationUpdated(_ conv: Conversation) {
         if conv.status == .archived {

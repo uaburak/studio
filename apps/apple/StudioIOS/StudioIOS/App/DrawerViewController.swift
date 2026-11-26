@@ -373,7 +373,7 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
             let text: String = if isSearching {
                 query.trimmingCharacters(in: .whitespaces).isEmpty ? "Başlıkta aramak için yaz" : "Sonuç yok"
             } else if app.connection == .notPaired {
-                "iPhone'u bağla"
+                app.connectionAction?.title ?? MacLinkAction.pair.title
             } else {
                 app.isLoading ? "Yükleniyor…" : "Henüz sohbet yok"
             }
@@ -391,7 +391,7 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
                 hasher.combine(destination)
                 hasher.combine(destination == activeDestination)
                 if destination == .posts { hasher.combine(app.posts.attentionCount) }
-                if destination == .jobs { hasher.combine(app.connection.title) }
+                if destination == .jobs { hasher.combine(jobsRowValue) }
             case .conversation(let id):
                 hasher.combine(rows[id])
                 hasher.combine(id == current)
@@ -438,8 +438,15 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
         let connection = app.connection
         // Same as the Mac: an orange dot means the Mac is ready, grey that it is not.
         avatarDot.dotColor = connection.isConnected && !app.isMacIdle ? IOSTheme.accent : IOSTheme.textTertiary
-        avatarButton.accessibilityValue = connection.title
-        avatarButton.accessibilityHint = "Mac bağlantısı, bildirimler ve görünüm"
+        avatarButton.accessibilityValue = app.connectionTitle
+        avatarButton.accessibilityHint = app.isCloud ? "Hesap, bildirimler ve görünüm" : "Mac bağlantısı, bildirimler ve görünüm"
+    }
+
+    /// The small text beside "Mac durumu": the connection (Mac mode) or the Mac's worker (cloud).
+    private var jobsRowValue: String {
+        guard app.isCloud, app.connection.isConnected else { return app.connectionTitle }
+        guard let online = app.presence?.online else { return app.connectionTitle }
+        return online ? "Mac açık" : "Mac kapalı"
     }
 
     private func configure(_ cell: UITableViewCell, item: Item) {
@@ -470,11 +477,11 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
                 cell.accessoryView = Self.countBadge(count)
                 cell.accessibilityValue = "\(count) post onayını bekliyor"
             } else if destination == .jobs {
-                let label = UILabel.studio(app.connection.title, size: 13, color: IOSTheme.textTertiary, style: .footnote)
+                let label = UILabel.studio(jobsRowValue, size: 13, color: IOSTheme.textTertiary, style: .footnote)
                 label.translatesAutoresizingMaskIntoConstraints = true
                 label.sizeToFit()
                 cell.accessoryView = label
-                cell.accessibilityValue = app.connection.title
+                cell.accessibilityValue = jobsRowValue
             }
         case .conversation(let id):
             guard let conversation = rows[id] else { break }
@@ -628,7 +635,7 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
             reload()
             onConversation?(id)
         case .placeholder:
-            if app.connection == .notPaired { app.open(.pair) }
+            if app.connection == .notPaired, let action = app.connectionAction { app.perform(action) }
         case .brandPicker:
             // VoiceOver activation of the row: the button behind it shows the menu.
             break

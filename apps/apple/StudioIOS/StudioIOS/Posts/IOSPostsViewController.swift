@@ -327,8 +327,13 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
 
         if app.connection == .notPaired {
             emptyView.isHidden = false
-            emptyView.configure(icon: "laptopcomputer.and.iphone", title: MacLinkState.notPaired.title, message: "Postlar Mac'te üretilir. Mac'teki QR kodu okutarak iPhone'u bağla.",
-                                actions: [UIButton.studioPill(title: MacLinkAction.pair.title, kind: .primary) { [weak self] in self?.app.open(.pair) }])
+            if app.isCloud {
+                emptyView.configure(icon: "person.crop.circle", title: app.connectionTitle, message: "Postları görmek için Studio hesabınla giriş yap.",
+                                    actions: [UIButton.studioPill(title: MacLinkAction.signIn.title, kind: .primary) { [weak self] in self?.app.open(.signIn) }])
+            } else {
+                emptyView.configure(icon: "laptopcomputer.and.iphone", title: MacLinkState.notPaired.title, message: "Postlar Mac'te üretilir. Mac'teki QR kodu okutarak iPhone'u bağla.",
+                                    actions: [UIButton.studioPill(title: MacLinkAction.pair.title, kind: .primary) { [weak self] in self?.app.open(.pair) }])
+            }
         } else if let error = model.error, model.board.cards.isEmpty {
             emptyView.isHidden = false
             emptyView.configure(icon: "exclamationmark.triangle", title: "Postlar yüklenemedi", message: error,

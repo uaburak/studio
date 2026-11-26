@@ -166,15 +166,15 @@ final class ShareFormViewController: UITableViewController, UITextViewDelegate {
             cell.selectionStyle = .none
             switch model.connection {
             case .connecting:
-                content.text = "Mac'e bağlanıyor…"
+                content.text = "Studio'ya bağlanıyor…"
                 content.image = UIImage(systemName: "laptopcomputer")
             case .connected(let name):
                 content.text = name
-                content.secondaryText = "Bağlı"
-                content.image = UIImage(systemName: "laptopcomputer")
+                content.secondaryText = model.isCloud ? "Buluta bağlı" : "Bağlı"
+                content.image = UIImage(systemName: model.isCloud ? "cloud" : "laptopcomputer")
             case .failed(let reason):
                 content = UIListContentConfiguration.subtitleCell()
-                content.text = "Mac'e ulaşılamıyor"
+                content.text = model.isCloud ? "Studio'ya ulaşılamıyor" : "Mac'e ulaşılamıyor"
                 content.secondaryText = reason + " Dokun: yeniden dene."
                 content.secondaryTextProperties.color = .secondaryLabel
                 content.image = UIImage(systemName: "exclamationmark.triangle")

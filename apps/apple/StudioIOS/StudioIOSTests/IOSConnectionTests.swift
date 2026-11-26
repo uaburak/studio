@@ -39,12 +39,17 @@ private func makeRemoteApp(
 @Suite("Finding the Mac from the phone")
 @MainActor
 struct IOSConnectionTests {
-    @Test func notPairedSaysSoAndOffersToPair() async {
+    @Test func nothingSavedOffersTheCloudSignInFirst() async {
+        // Neither signed in nor paired: the cloud sign-in is the primary way (Mac pairing is
+        // the alternative offered under it).
         let (app, _) = makeRemoteApp(credential: nil)
         await app.load()
         #expect(app.connection == .notPaired)
+        #expect(app.connectionMode == .cloud)
+        #expect(app.connectionTitle == "Giriş yapılmadı")
+        #expect(app.connectionAction?.title == "Giriş yap")
+        // Mac mode still says what it said.
         #expect(app.connection.title == "Bağlı değil")
-        #expect(app.connection.action?.title == "iPhone'u bağla")
     }
 
     @Test func usesTheTunnelWhenTheLANAddressIsGoneAndRemembersIt() async throws {
@@ -150,7 +155,7 @@ struct IOSConnectionTests {
         await unpaired.load()
         let first = IOSSettingsViewController(app: unpaired)
         first.loadViewIfNeeded()
-        #expect(first.macRowTitles == ["Bağlı değil", "iPhone'u bağla", "Kodu elle gir"])
+        #expect(first.macRowTitles == ["Giriş yapılmadı", "Giriş yap", "Bunun yerine Mac'e eşleş"])
 
         let (app, _) = makeRemoteApp(answering: ["192.168.1.20": "mac-1"])
         await app.load()

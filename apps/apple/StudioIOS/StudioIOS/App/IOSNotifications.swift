@@ -156,15 +156,11 @@ private final class BackgroundTaskBox: @unchecked Sendable {
 /// Claude limit that waits for "Gemini ile devam et / Sınırı bekle".
 enum BackgroundJobCheck {
     static func run(defaults: UserDefaults = .standard) async -> Bool {
-        let store = SharedDeviceTokenStore.standard()
-        let pairing = PairingClient(store: store)
-        guard let credential = pairing.credential() else { return true }
-        let shared = SharedDefaults.store(fallback: defaults)
-        let manual = SharedSettingsKeys.manualRemoteURL(in: shared)
-        let candidates = MacRoutePlanner.candidates(lastKnown: credential.serverURL, routes: credential.routes, manual: manual)
-        guard let found = await MacConnector().firstReachable(candidates, macId: credential.macId) else { return false }
-        if found.url != credential.serverURL { try? pairing.updateServerURL(found.url) }
-        let client = APIClient(baseURL: found.url, auth: DeviceTokenAuth(store: store))
+        guard let client = await connect(defaults: defaults) else {
+            // Nothing saved: nothing to check (true); saved but not reachable: try later (false).
+            let saved = (try? SharedAccountSessionStore.standard().load()) != nil || PairingClient(store: SharedDeviceTokenStore.standard()).credential() != nil
+            return !saved
+        }
         let since = defaults.object(forKey: IOSAppSettings.lastBackgroundKey) as? Date ?? Date().addingTimeInterval(-3600)
         let enabled = { (notice: ActivityNotice) -> Bool in
             defaults.object(forKey: IOSAppSettings.noticePrefix + notice.kind.category.rawValue) as? Bool ?? true
@@ -192,6 +188,24 @@ enum BackgroundJobCheck {
         } catch {
             return false
         }
+    }
+
+    /// The cloud account when signed in (its one address, no search), else the paired Mac found
+    /// where it is now (the last address, its LAN addresses, then the tunnel; no Bonjour).
+    static func connect(defaults: UserDefaults) async -> APIClient? {
+        let accountStore = SharedAccountSessionStore.standard()
+        if let account = try? accountStore.load() {
+            return APIClient(baseURL: account.serverURL, auth: AccountSessionAuth(store: accountStore))
+        }
+        let store = SharedDeviceTokenStore.standard()
+        let pairing = PairingClient(store: store)
+        guard let credential = pairing.credential() else { return nil }
+        let shared = SharedDefaults.store(fallback: defaults)
+        let manual = SharedSettingsKeys.manualRemoteURL(in: shared)
+        let candidates = MacRoutePlanner.candidates(lastKnown: credential.serverURL, routes: credential.routes, manual: manual)
+        guard let found = await MacConnector().firstReachable(candidates, macId: credential.macId) else { return nil }
+        if found.url != credential.serverURL { try? pairing.updateServerURL(found.url) }
+        return APIClient(baseURL: found.url, auth: DeviceTokenAuth(store: store))
     }
 
     /// Pending approval requests created after `since`, named after their post or product.

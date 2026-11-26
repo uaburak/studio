@@ -78,26 +78,31 @@ enum StudioWidgetLoader {
         return StudioEntry(date: Date(), snapshot: snapshot, thumbnails: thumbnails(snapshot, cache), problem: problem)
     }
 
-    /// Ask the Mac; on failure, the last answer with the reason.
+    /// Ask Studio (the cloud account when signed in, else the paired Mac without Bonjour); on
+    /// failure, the last answer with the reason.
     static func load() async -> StudioEntry {
         let cache = WidgetSnapshotCache.standard(container: container)
-        let store = SharedDeviceTokenStore.standard(container: container)
         let manual = container.sharedDefaults.flatMap { SharedSettingsKeys.manualRemoteURL(in: $0) }
-        let connected: (client: APIClient, credential: DeviceCredential)
+        let connected: StudioReach.Connection
         do {
-            connected = try await PairedMac.connect(store: store, manual: manual)
+            connected = try await StudioReach.connect(container: container, manual: manual)
         } catch {
             return cached(problem: error.message)
         }
+        StudioAPIError.wording = connected.mode
         do {
-            let name = connected.credential.routes?.macName ?? connected.credential.serverName
+            let name = connected.mode == .mac ? connected.name : nil
             let (snapshot, thumbnailData) = try await WidgetSnapshotFetcher.fetch(client: connected.client, macName: name)
             try? cache.save(snapshot, thumbnails: thumbnailData)
             return StudioEntry(date: Date(), snapshot: snapshot, thumbnails: thumbnails(snapshot, cache), problem: nil)
         } catch {
             let apiError = StudioAPIError.from(error)
-            if case .unauthorized = apiError { return cached(problem: "Mac bu iPhone'u artık tanımıyor. Studio'yu açıp yeniden bağla.") }
-            return cached(problem: "Mac'ten okunamadı.")
+            var rejected = apiError.isSessionRejected
+            if case .unauthorized = apiError { rejected = true }
+            if rejected {
+                return cached(problem: StudioReach.rejectedMessage(connected.mode))
+            }
+            return cached(problem: connected.mode == .cloud ? "Studio'dan okunamadı." : "Mac'ten okunamadı.")
         }
     }
 

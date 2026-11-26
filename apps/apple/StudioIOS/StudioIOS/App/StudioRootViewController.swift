@@ -37,6 +37,7 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
     private var backInteraction: UIPercentDrivenInteractiveTransition?
     private var routeObservation: IOSObservationToken?
     private var staleObservation: IOSObservationToken?
+    private var signInObservation: IOSObservationToken?
     private(set) var isDrawerOpen = false
     /// 0 closed … 1 open (follows the finger while dragging).
     private(set) var drawerProgress: CGFloat = 0
@@ -124,7 +125,44 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
                 Task { @MainActor in self.refreshRootChat(id) }
             }
         }
+        // Nothing saved (no account, no paired Mac): the cloud sign-in is the first screen.
+        signInObservation = observeIOS { [weak self] in
+            guard let self, self.app.needsSignIn else { return }
+            Task { @MainActor in self.presentSignInIfNeeded() }
+        }
         applyDrawer(progress: 0)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // Also after the pairing scanner closed without pairing: back to the sign-in.
+        presentSignInIfNeeded()
+    }
+
+    /// Show the sign-in when nothing is saved and nothing else is on top (the pairing scanner
+    /// the owner chose instead stays until it closes).
+    private func presentSignInIfNeeded() {
+        guard app.needsSignIn, isOnScreen, presentedViewController == nil else { return }
+        presentSignIn()
+    }
+
+    /// The cloud sign-in, full screen ("Giriş yap", a session that ended, the first launch).
+    private func presentSignIn() {
+        if let nav = presentedViewController as? UINavigationController, nav.viewControllers.first is CloudSignInViewController { return }
+        let show = { [weak self] in
+            guard let self else { return }
+            self.setDrawer(open: false, animated: false)
+            let signIn = CloudSignInViewController(app: self.app)
+            let nav = UINavigationController(rootViewController: signIn)
+            nav.navigationBar.prefersLargeTitles = true
+            nav.modalPresentationStyle = .fullScreen
+            self.present(nav, animated: self.isOnScreen)
+        }
+        if presentedViewController != nil {
+            dismiss(animated: false, completion: show)
+        } else {
+            show()
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -439,6 +477,10 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
             presentPairing()
             return
         }
+        if route == .signIn {
+            presentSignIn()
+            return
+        }
         if route == .usage {
             setDrawer(open: false, animated: true)
             let present = { [weak self] in
@@ -475,7 +517,7 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
             show(.jobs)
         case .settings:
             show(.settings)
-        case .pair, .usage:
+        case .pair, .usage, .signIn:
             break
         case .approvals(let contentId):
             showApprovals(contentId: contentId)

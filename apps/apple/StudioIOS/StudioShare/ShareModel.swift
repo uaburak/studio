@@ -63,6 +63,8 @@ final class ShareModel {
     private(set) var slotTargets: [SlotTarget] = []
     var slotTarget: SlotTarget?
     private(set) var connection: Connection = .connecting
+    /// Connected to the cloud account (not a paired Mac).
+    private(set) var isCloud = false
     private(set) var phase: Phase = .editing
     /// Every upload is in the system's hands: the sheet may close.
     private(set) var canContinueInBackground = false
@@ -109,7 +111,7 @@ final class ShareModel {
     var sendBlocker: String? {
         if isLoadingItems { return "Dosyalar okunuyor…" }
         if sendableItems.isEmpty { return items.isEmpty ? "Paylaşılan görsel ya da video yok." : "Gönderilebilecek dosya yok." }
-        if !isConnected { return "Mac'e bağlanınca gönderebilirsin." }
+        if !isConnected { return isCloud ? "Studio'ya bağlanınca gönderebilirsin." : "Mac'e bağlanınca gönderebilirsin." }
         if brandId == nil { return "Bir marka seç." }
         if destination == .slot {
             if !canUseSlot { return "Görsel yuvasına tek bir fotoğraf konur." }
@@ -136,11 +138,13 @@ final class ShareModel {
     private func connect() async {
         connection = .connecting
         changed()
-        let store = SharedDeviceTokenStore.standard(container: container)
         let manual = container.sharedDefaults.flatMap { SharedSettingsKeys.manualRemoteURL(in: $0) }
         do {
-            let found = try await PairedMac.connect(store: store, manual: manual)
+            // The cloud account when signed in (one address, no search), else the paired Mac.
+            let found = try await StudioReach.connect(container: container, manual: manual)
             let client = found.client
+            isCloud = found.mode == .cloud
+            StudioAPIError.wording = found.mode
             if usesBackgroundUploads {
                 let transport = BackgroundUploadTransport(identifier: container.shareUploadSessionId, sharedContainerIdentifier: container.appGroupId)
                 // Uploads an earlier share left running finish here: record them for the app.
@@ -152,7 +156,7 @@ final class ShareModel {
             }
             self.client = client
             thumbnailLoader = { id in try? await client.assetThumbnailData(id, width: 160) }
-            connection = .connected(found.credential.routes?.macName ?? found.credential.serverName)
+            connection = .connected(found.name)
             changed()
             await loadBrands()
         } catch {
@@ -426,7 +430,7 @@ final class ShareModel {
         canContinueInBackground = false
 
         // 4. The message or the slot.
-        set(.working("Mac'e iletiliyor", nil))
+        set(.working(isCloud ? "Gönderiliyor" : "Mac'e iletiliyor", nil))
         do {
             let result = try await ShareDelivery.deliver(share, client: client)
             share.deliveredAt = Date()

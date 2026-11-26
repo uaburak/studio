@@ -28,6 +28,13 @@ final class IOSSettingsViewController: SettingsTableViewController {
 
     override func refresh() async {
         guard app.settings.isConnectedSetup else { return }
+        if app.isCloud {
+            // No Mac settings bridge and no paired devices in the cloud (404 there).
+            async let spend: Void = app.loadAISpend()
+            async let publishing: Void = store.loadPublishing()
+            _ = await (spend, publishing)
+            return
+        }
         async let host: Void = store.loadHost()
         async let spend: Void = app.loadAISpend()
         async let publishing: Void = store.loadPublishing()
@@ -36,8 +43,9 @@ final class IOSSettingsViewController: SettingsTableViewController {
     }
 
     override func buildSections() -> [SettingsSection] {
-        var sections = [macSection()]
+        var sections = app.isCloud ? accountSections() : [macSection()]
         guard app.settings.isConnectedSetup else { return sections }
+        let cloud = app.isCloud
         let presence = app.presence
         let values = store.hostValues
         let offline = !store.canChange
@@ -45,7 +53,10 @@ final class IOSSettingsViewController: SettingsTableViewController {
         let model = values?.defaultModel.flatMap(AgentModel.init(rawValue:))
         let effort = values?.defaultEffort.flatMap(AgentEffort.init(rawValue:))
         let modelText = [model?.displayName, effort?.displayName].compactMap { $0 }.joined(separator: " · ")
-        sections.append(SettingsSection(footer: offline ? "Mac'e ulaşılamıyor; son bilinen değerler gösteriliyor. Değişiklik için Mac'e bağlan." : nil, rows: [
+        let offlineNote = cloud
+            ? "Sunucuya ulaşılamıyor; son bilinen değerler gösteriliyor."
+            : "Mac'e ulaşılamıyor; son bilinen değerler gösteriliyor. Değişiklik için Mac'e bağlan."
+        sections.append(SettingsSection(footer: offline ? offlineNote : nil, rows: [
             .navigate("Yapay zekâ", value: modelText.isEmpty ? nil : modelText, icon: "sparkles") { [weak self] in
                 guard let self else { return }
                 self.push(SettingsAIViewController(app: self.app))
@@ -91,7 +102,9 @@ final class IOSSettingsViewController: SettingsTableViewController {
         ]))
 
         let activeDevices = store.devices?.items.filter { !$0.isRevoked }.count
-        sections.append(SettingsSection(rows: [
+        // Paired devices, the Mac app's own settings and installing programs on the Mac belong
+        // to the Mac's server: not in the cloud.
+        if !cloud { sections.append(SettingsSection(rows: [
             .navigate("Cihazlar", value: activeDevices.map { "\($0) cihaz" }, icon: "iphone") { [weak self] in
                 guard let self else { return }
                 self.push(SettingsDevicesViewController(app: self.app))
@@ -104,7 +117,7 @@ final class IOSSettingsViewController: SettingsTableViewController {
                 guard let self else { return }
                 self.push(SettingsToolsViewController(app: self.app))
             },
-        ]))
+        ])) }
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         sections.append(SettingsSection(rows: [
@@ -163,6 +176,70 @@ final class IOSSettingsViewController: SettingsTableViewController {
         return SettingsSection("Mac", rows: rows)
     }
 
+    // MARK: Cloud: the account
+
+    /// Titles of the account section's rows (tests).
+    var accountRowTitles: [String] { app.isCloud ? (sections.first?.rows.map(\.title) ?? []) : [] }
+
+    /// Hesap: who is signed in and where, the connection in one line, the Mac's worker, and
+    /// "Parolayı değiştir", "Açık oturumlar", "Çıkış yap".
+    private func accountSections() -> [SettingsSection] {
+        let connection = app.connection
+        guard let account = app.settings.accountSession else {
+            return [SettingsSection("Hesap", rows: [
+                .info(app.connectionTitle, detail: "Studio hesabınla giriş yap ya da Mac'e eşleş.", icon: "person.crop.circle.badge.questionmark"),
+                SettingsRow(title: MacLinkAction.signIn.title, icon: "person.crop.circle", tint: IOSTheme.accent, kind: .action(destructive: false) { [weak self] in
+                    self?.app.open(.signIn)
+                }),
+                .navigate("Bunun yerine Mac'e eşleş", icon: "qrcode.viewfinder") { [weak self] in
+                    self?.app.open(.pair)
+                },
+            ])]
+        }
+        var detail = app.connectionTitle
+        if let reason = connection.reason { detail += " · \(reason)" }
+        var rows: [SettingsRow] = [
+            .info(account.email, detail: detail, icon: "person.crop.circle.fill", tint: connection.isConnected ? IOSTheme.accent : IOSTheme.textTertiary),
+        ]
+        if let action = app.connectionAction {
+            rows.append(SettingsRow(title: action.title, icon: action == .signIn ? "person.crop.circle" : "arrow.clockwise", tint: IOSTheme.accent, kind: .action(destructive: false) { [weak self] in
+                self?.perform(action)
+            }))
+        }
+        rows.append(.info("Sunucu", value: CloudServer.display(account.serverURL), icon: "cloud"))
+        rows.append(.info("Rol", value: account.role.label, icon: "person.badge.key"))
+        rows.append(.navigate("Parolayı değiştir", icon: "key") { [weak self] in
+            guard let self else { return }
+            self.presentSheet(SettingsPasswordChangeViewController(app: self.app), detents: [.large()])
+        })
+        rows.append(.navigate("Açık oturumlar", value: store.accountSessions.map { "\($0.count)" }, icon: "iphone.and.arrow.forward") { [weak self] in
+            guard let self else { return }
+            self.push(SettingsAccountSessionsViewController(app: self.app))
+        })
+        rows.append(SettingsRow(title: "Çıkış yap", icon: "rectangle.portrait.and.arrow.right", tint: .systemRed, kind: .action(destructive: true) { [weak self] in
+            guard let self else { return }
+            self.confirm("Çıkış yapılsın mı?", message: "Bu iPhone'daki oturum kapanır. Yeniden girmek için e-posta ve parolan gerekir.", action: "Çıkış yap") {
+                Task {
+                    if let notice = await self.app.signOut() {
+                        self.presentError(notice, title: "Çıkış yapıldı")
+                    }
+                }
+            }
+        }))
+        let accountSection = SettingsSection(
+            "Hesap",
+            footer: "Hesabını silmek için Studio'nun sahibine (yöneticisine) yaz; hesap silme şimdilik uygulamadan yapılamıyor.",
+            rows: rows)
+        let mac = SettingsSection("Mac", footer: "Mac kapalıyken bulut işleri sürer; Wecra ve Claude isteyen işler Mac açılınca üretilir.", rows: [
+            .navigate("Mac durumu ve işler", detail: [app.macWorkerLine, jobsSummary()].compactMap { $0 }.joined(separator: " · "), icon: "laptopcomputer",
+                      tint: app.presence?.online == true ? IOSTheme.accent : nil) { [weak self] in
+                guard let self else { return }
+                self.push(JobsViewController(app: self.app))
+            },
+        ])
+        return [accountSection, mac]
+    }
+
     private func jobsSummary() -> String {
         let active = app.jobBoard.jobs.filter { $0.status.isActive }.count
         let queue = app.presence?.queueLength ?? 0
@@ -171,13 +248,8 @@ final class IOSSettingsViewController: SettingsTableViewController {
     }
 
     private func perform(_ action: MacLinkAction) {
-        switch action {
-        case .retry:
-            app.retryConnection()
-            Toast.show(MacLinkState.connecting.title, in: view)
-        case .repair, .pair:
-            app.open(.pair)
-        }
+        app.perform(action)
+        if action == .retry { Toast.show(MacLinkState.connecting.title(in: app.connectionMode), in: view) }
     }
 
     private func openCodeEntry() {

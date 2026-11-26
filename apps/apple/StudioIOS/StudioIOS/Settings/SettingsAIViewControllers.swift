@@ -11,7 +11,9 @@ final class SettingsAIViewController: SettingsTableViewController {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func refresh() async {
-        async let host: Void = store.loadHost()
+        // The Mac app's own settings come through its bridge, which the cloud does not have.
+        let cloud = app.isCloud
+        async let host: Void = cloud ? () : store.loadHost()
         async let keys: Void = store.loadAIKeys()
         async let spend: Void = app.loadAISpend()
         _ = await (host, keys, spend)
@@ -47,7 +49,7 @@ final class SettingsAIViewController: SettingsTableViewController {
         let macModel = values?.defaultModel.flatMap(AgentModel.init(rawValue:))
         let macEffort = values?.defaultEffort.flatMap(AgentEffort.init(rawValue:))
         let canChangeMac = store.canChange && values != nil
-        sections.append(SettingsSection(
+        if !app.isCloud { sections.append(SettingsSection(
             "Mac'te yeni sohbetler",
             footer: store.hostError ?? "Mac'teki Studio yeni sohbetleri bu modelle başlatır; sohbette değiştirilebilir.",
             rows: [
@@ -57,7 +59,7 @@ final class SettingsAIViewController: SettingsTableViewController {
                 .menu("Efor", value: macEffort?.displayName ?? "Varsayılan", icon: "dial.medium", enabled: canChangeMac, Self.choiceMenu(AgentEffort.knownCases.map { ($0, $0.displayName) }, selected: macEffort) { [weak self] effort in
                     self?.run { try await self?.store.changeHost(values: HostSettingsPatch(defaultEffort: effort)) }
                 }),
-            ]))
+            ])) }
 
         // Claude
         let limit = app.aiPreferences?.claudeLimit ?? .ask

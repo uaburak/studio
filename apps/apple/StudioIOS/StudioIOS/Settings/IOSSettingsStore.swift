@@ -137,19 +137,89 @@ final class IOSSettingsStore {
         try await changeHost(HostSettingsChangeCreate(values: values, keys: keys))
     }
 
-    /// Poll the view about once a second until no change is pending (at most ~20 s).
+    /// How long a sent change may wait for the Mac before one last look (tests shorten it).
+    @ObservationIgnored var hostSafetyDelay: Duration = .seconds(20)
+
+    /// Wait for the Mac to take the change: the API announces it (`studio.changed`
+    /// `host-settings` on the job stream → `hostChanged()`), so nothing polls. One safety look
+    /// after `hostSafetyDelay` covers an older API that does not announce.
     private func follow() {
         followTask?.cancel()
         waitingForMac = host?.pendingCount ?? 0 > 0
+        guard waitingForMac else { return }
         followTask = Task { [weak self] in
-            for _ in 0..<20 {
-                try? await Task.sleep(for: .seconds(1))
-                guard let self, !Task.isCancelled else { return }
-                await self.loadHost()
-                if (self.host?.pendingCount ?? 0) == 0 { break }
-            }
-            self?.waitingForMac = false
+            guard let delay = self?.hostSafetyDelay else { return }
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            await self.loadHost()
+            self.waitingForMac = false
         }
+    }
+
+    /// `studio.changed` `host-settings`: the Mac took (or refused) a change. Reloads only what a
+    /// screen has shown (or is waiting for).
+    func hostChanged() async {
+        guard host != nil || waitingForMac else { return }
+        await loadHost()
+        if (host?.pendingCount ?? 0) == 0 {
+            followTask?.cancel()
+            followTask = nil
+            waitingForMac = false
+        }
+    }
+
+    /// `studio.changed` `publishing`: the publishing settings or the cloud sync state changed.
+    func publishingChanged() async {
+        guard publishing != nil else { return }
+        await loadPublishing()
+    }
+
+    /// A new connection (sign-in, sign-out, another Mac): nothing of the old one is shown.
+    func reset() {
+        followTask?.cancel()
+        followTask = nil
+        host = nil
+        hostError = nil
+        aiKeys = nil
+        publishing = nil
+        devices = nil
+        health = nil
+        healthError = nil
+        tools = nil
+        toolsError = nil
+        toolJobRunning = false
+        waitingForMac = false
+        accountSessions = nil
+        accountSessionsError = nil
+    }
+
+    // MARK: Cloud account (Ayarlar → Hesap)
+
+    /// The account's live sessions (Açık oturumlar).
+    private(set) var accountSessions: [AccountSessionInfo]?
+    private(set) var accountSessionsError: String?
+
+    func loadAccountSessions() async {
+        guard let service else { return }
+        do {
+            accountSessions = try await service.accountSessions()
+            accountSessionsError = nil
+        } catch {
+            accountSessionsError = Self.describe(error)
+        }
+    }
+
+    func endAccountSession(_ id: EntityID) async throws {
+        guard let service else { return }
+        try await service.endAccountSession(id)
+        accountSessions?.removeAll { $0.id == id }
+    }
+
+    /// Every other session ends on the server; the list follows.
+    func changePassword(current: String, new: String) async throws {
+        guard let service else { throw StudioAPIError.invalidConfiguration("Hesaba bağlı değil.") }
+        try await service.changePassword(current: current, new: new)
+        accountSessions?.removeAll { !$0.current }
     }
 
     func setAIKey(_ provider: AIKeyProvider, key: String) async throws {

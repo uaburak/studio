@@ -387,16 +387,25 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
         let connection = app.connection
         switch connection {
         case .notPaired:
-            detail = "Studio Mac'inde çalışır. Mac'teki QR kodu okutarak iPhone'u bağla."
-            action = (MacLinkAction.pair.title, true, { [weak self] in self?.app.open(.pair) })
+            if app.isCloud {
+                detail = "Studio hesabınla giriş yap."
+                action = (MacLinkAction.signIn.title, true, { [weak self] in self?.app.open(.signIn) })
+            } else {
+                detail = "Studio Mac'inde çalışır. Mac'teki QR kodu okutarak iPhone'u bağla."
+                action = (MacLinkAction.pair.title, true, { [weak self] in self?.app.open(.pair) })
+            }
         case .unreachable(let reason, let linkAction):
-            detail = "\(connection.title). \(reason)"
-            action = (linkAction.title, linkAction == .repair, { [weak self] in
-                guard let self else { return }
-                if linkAction == .repair { self.app.open(.pair) } else { self.app.retryConnection() }
+            detail = "\(app.connectionTitle). \(reason)"
+            action = (linkAction.title, linkAction == .repair || linkAction == .signIn, { [weak self] in
+                self?.app.perform(linkAction)
             })
         case .connected:
-            detail = app.isMacIdle ? "Mac'e bağlı; Studio şu an iş almıyor, mesajın sonra yanıtlanır." : nil
+            if app.isCloud {
+                // The Mac's worker, apart from the connection: off means Wecra work waits.
+                detail = app.presence?.online == false ? "Mac kapalı: Wecra işleri Mac açılınca üretilir." : nil
+            } else {
+                detail = app.isMacIdle ? "Mac'e bağlı; Studio şu an iş almıyor, mesajın sonra yanıtlanır." : nil
+            }
         case .connecting:
             detail = nil
         }

@@ -115,7 +115,30 @@ dener (yerel ağ izni uygulamanınkidir; evin dışında tünel gerekir).
 - **Bildirimler**: biten işler, onay / soru bekleyen sohbetler, yayın sonuçları; arka planda yenileme
   önce yerel adresleri, sonra tünel adresini dener. Gerçek push yok (Apple Developer üyeliği bekliyor, S8).
 
-## Mac'e bağlanma
+## Buluta bağlanma (birincil yol)
+
+API bulutta (`https://studio-api.burakkoc.net`, `STUDIO_MODE=cloud`). Hiçbir kayıt yoksa ilk ekran
+**bulut girişi**: sunucu adresi (varsayılan bulut, yalnızca https), e-posta, parola (AutoFill uyumlu).
+`POST /api/auth/login` dönen `sus_…` oturumu ve sunucu / e-posta / ad / rol / bitiş tek bir Anahtar
+Zinciri kaydında durur (`SharedAccountSessionStore`: cihaz anahtarıyla aynı paylaşılan grup ve erişim
+sınıfı; widget, paylaşım uzantısı ve arka plan denetimi aynı kaydı okur). Parola hiçbir yerde saklanmaz.
+
+- Bağlantı kipi (`ConnectionMode`): oturum varsa `cloud`, yalnızca eşleştirme varsa `mac`, hiçbiri
+  yoksa `cloud` (giriş). Bulut kipinde Bonjour, LAN, tünel, yol arama ve `NWPathMonitor` çalışmaz;
+  yerel ağ izni istenmez. Durumlar: "Buluta bağlı", "Bağlantı yok" (geri çekilmeli yeniden deneme),
+  "Giriş yapılmadı" / "Oturum süresi doldu". Mac worker'ı ayrı gösterilir (presence `online`).
+- `403 reauth_required` ve `401` tek yerde: `APIClient.setSessionHooks` (parola sor → `POST
+  /api/auth/reauth` → isteği bir kez yeniden gönder; 401'de oturum silinir, giriş ekranı açılır).
+  Parola denetleyen uçların 401'i (giriş, reauth, parola değişimi) oturumu düşürmez.
+- Ayarlar → Hesap: e-posta, sunucu, rol, Parolayı değiştir, Açık oturumlar, Çıkış yap. Cihazlar,
+  Gelişmiş (Mac'in ayar köprüsü, tünel, yerel ağ), Araçlar ve "Mac'te yeni sohbetler" bulut kipinde gizli.
+- Yoklama yerine iş akışındaki `studio.changed` çerçevesi (sohbetler, zamanlamalar, host-settings,
+  yayın); akış koptuğunda HTTP yedeği bulutta en sık 30 sn'de bir, arka planda hiç. İstemci ping'i
+  tam olarak `{"type":"ping","ts":0}` (sunucu Durable Object'i uyandırmadan yanıtlar).
+- "Bunun yerine Mac'e eşleş" bağlantısı aşağıdaki eski eşleştirmeyi açar; buluta giriş yapılınca eski
+  eşleştirme bu telefonda unutulur.
+
+## Mac'e bağlanma (eski yol)
 
 Mac uygulaması yerel sunucuyu çalıştırır; telefon ona **yerel ağ geçidinden** (`:8791`) ya da evin
 dışındaysa **Cloudflare Tunnel** adresinden bağlanır. Mimari: [docs/MIMARI.md](../../docs/MIMARI.md).
