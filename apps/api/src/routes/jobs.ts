@@ -28,6 +28,30 @@ const tags = ["Jobs"];
 export const hubStub = (env: Env) => env.HUB.getByName("main");
 
 /**
+ * Tag a live stream with who opened it, so revoking that access closes it (streams authenticate
+ * only at upgrade): a paired device (G8), an account session and its account (paket 1.3).
+ */
+export function tagStream(target: URL, principal: Principal | undefined): void {
+  if (principal?.kind === "device") target.searchParams.set("device", principal.deviceId);
+  if (principal?.kind === "user") {
+    target.searchParams.set("session", principal.sessionId);
+    target.searchParams.set("user", principal.userId);
+  }
+}
+
+/** Close the streams of ended account sessions or of a whole account (best effort). */
+export async function closeAccountStreams(
+  env: Env,
+  target: { sessionIds?: string[]; userId?: string },
+): Promise<void> {
+  try {
+    await hubStub(env).closeAccountSockets(target);
+  } catch (error) {
+    console.warn("api: could not close the streams of ended account sessions", error);
+  }
+}
+
+/**
  * Validate and persist a job as `queued`, then tell the Hub. The row in D1 is
  * the commitment: if the notification fails (Hub unreachable), the Hub's
  * periodic sweep or the next worker `hello` still dispatches it.
@@ -152,8 +176,8 @@ async function openStream(
   const target = new URL("https://hub.internal/clients");
   if (query.jobId) target.searchParams.set("jobId", query.jobId);
   if (query.brandId) target.searchParams.set("brandId", query.brandId);
-  // A device's sockets are tagged so revoking the device closes them (G8).
-  if (principal?.kind === "device") target.searchParams.set("device", principal.deviceId);
+  // A device's or session's sockets are tagged so revoking it closes them (G8, paket 1.3).
+  tagStream(target, principal);
   return hubStub(env).fetch(target.toString(), { headers: request.headers });
 }
 

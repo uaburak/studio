@@ -13,7 +13,7 @@ import {
   PasswordChange,
   SessionIssued,
 } from "@studio/contract";
-import { and, desc, eq, gt, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, ne } from "drizzle-orm";
 import type { Context } from "hono";
 import { createDb, type Db } from "../db/client.ts";
 import { userInvites, userSessions, users } from "../db/schema.ts";
@@ -32,6 +32,7 @@ import { dummyPasswordHash, hashPassword, verifyPassword } from "../lib/password
 import { clear, RULES, release, reserve, sweep } from "../lib/rate-limit.ts";
 import { type AppEnv, createRouter, errors, json, jsonBody } from "../lib/router.ts";
 import { clientAddress, requireUser } from "../middleware/access.ts";
+import { closeAccountStreams } from "./jobs.ts";
 
 /*
  * Sign-in, invites and the caller's own sessions (paket 1.1). The clients are apps (Mac,
@@ -236,6 +237,8 @@ authRoutes.openapi(
       session.insert,
     ]);
     await release(db, RULES.inviteClient, ip);
+    // The account's earlier sessions ended above; the new one has opened nothing yet.
+    await closeAccountStreams(c.env, { userId });
     const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
     if (!user) throw notFound("user", userId);
     return c.json(await issued(db, user, session.issued.token, session.issued.expiresAt), 200);
@@ -282,6 +285,7 @@ authRoutes.openapi(
       .update(userSessions)
       .set({ revokedAt: new Date() })
       .where(and(eq(userSessions.id, principal.sessionId), isNull(userSessions.revokedAt)));
+    await closeAccountStreams(c.env, { sessionIds: [principal.sessionId] });
     return c.body(null, 204);
   },
 );
@@ -336,6 +340,7 @@ authRoutes.openapi(
       .update(userSessions)
       .set({ revokedAt: new Date() })
       .where(and(eq(userSessions.id, id), isNull(userSessions.revokedAt)));
+    await closeAccountStreams(c.env, { sessionIds: [id] });
     return c.body(null, 204);
   },
 );
@@ -371,6 +376,16 @@ authRoutes.openapi(
       return c.json(errorBody("unauthorized", "Mevcut parola hatalı."), 401);
     }
     await clear(db, RULES.loginEmail, user.email);
+    const ending = await db
+      .select({ id: userSessions.id })
+      .from(userSessions)
+      .where(
+        and(
+          eq(userSessions.userId, user.id),
+          isNull(userSessions.revokedAt),
+          ne(userSessions.id, principal.sessionId),
+        ),
+      );
     await db.batch([
       db
         .update(users)
@@ -378,6 +393,7 @@ authRoutes.openapi(
         .where(eq(users.id, user.id)),
       revokeSessions(db, user.id, now, principal.sessionId),
     ]);
+    await closeAccountStreams(c.env, { sessionIds: ending.map((s) => s.id) });
     return c.body(null, 204);
   },
 );

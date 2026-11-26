@@ -7,7 +7,7 @@ import { jobs } from "./db/schema.ts";
 import { errorBody, handleError } from "./lib/errors.ts";
 import { hostComponents } from "./lib/health.ts";
 import { createRouter } from "./lib/router.ts";
-import { accessControl, authenticate } from "./middleware/access.ts";
+import { accessControl, authenticate, isOwnerSession } from "./middleware/access.ts";
 import { aiRoutes } from "./routes/ai.ts";
 import { approvalRoutes } from "./routes/approvals.ts";
 import { assetAnalysisRoutes } from "./routes/asset-analysis.ts";
@@ -81,8 +81,9 @@ app.openapi(healthRoute, async (c) => {
   // route is public: an anonymous caller on the LAN gets the summary only).
   const principal = await authenticate(c).catch(() => null);
   // Account sessions (paket 1.1) get the summary only: the host's parts are the owner's business.
+  // An `owner` session of the default tenant is the owner (paket 1.3) and sees them like a phone.
   const detail =
-    principal && principal.kind !== "user"
+    principal && (principal.kind !== "user" || isOwnerSession(principal))
       ? await hostComponents({
           db: database,
           dbOk: db === "ok",

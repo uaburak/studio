@@ -24,12 +24,13 @@ import { badRequest, conflict, errorBody, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { type AppEnv, createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { requireOwner } from "../middleware/access.ts";
+import { closeAccountStreams } from "./jobs.ts";
 
 /*
- * Account management (paket 1.1), for today's owner: the Mac itself (`local`) or a paired phone
- * (`device`), never the worker or an account session. Accounts with the `owner` role are created,
- * changed, re-invited and deleted only from the Mac itself: a paired phone (or, later, another
- * account) must not be able to mint or take over an owner. (The customer panel branch let any
+ * Account management (paket 1.1), for the owner: the Mac itself (`local`), a paired phone
+ * (`device`) or an `owner` session (paket 1.3); never the worker or a member / client session.
+ * Accounts with the `owner` role are created, changed, re-invited and deleted only from the Mac
+ * itself: a paired phone or an account session must not be able to mint or take over an owner. (The customer panel branch let any
  * admin reset another admin; that is the flaw this rule closes.)
  *
  * There is no e-mail yet: the owner passes the invite token (shown once) on as an app link.
@@ -207,6 +208,9 @@ userRoutes.openapi(
         : []),
       ...(disable ? [revokeSessions(db, id, now), retireInvites(db, id, now)] : []),
     ]);
+    // Streams opened by its sessions authenticated at upgrade: a disabled account, or one whose
+    // role changed, must not keep them (paket 1.3).
+    if (disable || role !== current.role) await closeAccountStreams(c.env, { userId: id });
     return c.json(await one(db, id), 200);
   },
 );
@@ -264,6 +268,7 @@ userRoutes.openapi(
     const refused = ownerAccountRefused(c, current.role);
     if (refused) return refused;
     await db.delete(users).where(eq(users.id, id));
+    await closeAccountStreams(c.env, { userId: id });
     return c.body(null, 204);
   },
 );

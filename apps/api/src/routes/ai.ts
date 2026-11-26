@@ -109,9 +109,12 @@ async function keyList(db: Db, env: Env): Promise<AiKeyList> {
   return { items, vaultReady: vaultReady(env) };
 }
 
-/** A paired phone sees only whether a key is stored, never its last characters. */
+/**
+ * A paired phone or an `owner` account session (a remote client) sees only whether a key is
+ * stored, never its last characters; only the Mac itself does.
+ */
 function shown(c: Context<AppEnv>, state: AiKeyState): AiKeyState {
-  return c.get("principal")?.kind === "device" ? { ...state, hint: null } : state;
+  return c.get("principal")?.kind === "local" ? state : { ...state, hint: null };
 }
 
 const totalsColumns = {

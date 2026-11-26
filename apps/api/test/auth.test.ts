@@ -594,15 +594,40 @@ describe("account management", () => {
     ).toBe(200);
   });
 
-  it("refuses the worker token and account sessions (owner role included)", async () => {
+  it("refuses the worker token and member / client sessions", async () => {
     expectCode(
       await call("GET", "/api/users", { ...lan(), ...bearer("test-worker-token") }),
       403,
       "forbidden",
     );
+    for (const role of ["member", "client"] as const) {
+      const account = await signedIn({ role });
+      expectCode(
+        await call("GET", "/api/users", { ...lan(), ...bearer(account.token) }),
+        403,
+        "forbidden",
+      );
+    }
+  });
+
+  it("lets an owner session manage member accounts, never owner accounts (paket 1.3)", async () => {
     const owner = await signedIn({ role: "owner" });
+    const headers = { ...lan(), ...bearer(owner.token) };
+    expect((await call("GET", "/api/users", headers)).status).toBe(200);
+    const member = await createUser({ role: "member" }, headers);
+    expect(member.user.role).toBe("member");
     expectCode(
-      await call("GET", "/api/users", { ...lan(), ...bearer(owner.token) }),
+      await call("PATCH", `/api/users/${owner.user.id}`, headers, { name: "Başka" }),
+      403,
+      "forbidden",
+    );
+    expectCode(
+      await call("POST", "/api/users", headers, {
+        name: "Yeni sahip",
+        email: email(),
+        role: "owner",
+        brandIds: [],
+      }),
       403,
       "forbidden",
     );
@@ -693,10 +718,11 @@ describe("default deny for account sessions", () => {
     ["GET", "/api/brands/x/kit"],
   ];
 
-  for (const role of ["owner", "member", "client"] as const) {
+  // `owner` sessions of the default tenant reach data since paket 1.3 (test/owner-session.test.ts).
+  for (const role of ["member", "client"] as const) {
     it(`gives a ${role} session only /api/auth/* and /api/health`, async () => {
       const brand = await createBrand();
-      const { token } = await signedIn({ role, brandIds: role === "owner" ? [] : [brand.id] });
+      const { token } = await signedIn({ role, brandIds: [brand.id] });
       const headers = { ...lan(), ...bearer(token) };
       for (const [method, path] of [
         ...blocked,

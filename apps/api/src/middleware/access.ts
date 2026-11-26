@@ -1,4 +1,4 @@
-import { SESSION_TOKEN_PREFIX, type UserRole } from "@studio/contract";
+import { DEFAULT_TENANT_ID, SESSION_TOKEN_PREFIX, type UserRole } from "@studio/contract";
 import { eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import { createDb } from "../db/client.ts";
@@ -48,12 +48,22 @@ import type { AppEnv } from "../lib/router.ts";
  * Pairing codes, sign-ins, OAuth flows, account tokens and setting the cloud publisher
  * additionally require `local` (`requireLocal`, 403 otherwise). The owner's settings (paired
  * devices, AI keys and budget, the Mac host settings bridge, accounts) take
- * `local` or `device` but never the worker token (`requireOwner`).
+ * `local`, `device` or an `owner` session, but never the worker token (`requireOwner`).
  *
- * DEFAULT DENY FOR ACCOUNTS: a `user` principal, whatever its role (`owner` included), reaches
- * only /api/auth/* and /api/health (`USER_ALLOWED`). Every other route answers 403 for it, here,
- * in one place: no route checks brand scope yet (paket 1.2), so letting a session through would
- * let a `client` read every brand. Routes are opened to accounts only together with that scoping.
+ * OWNER SESSIONS (paket 1.3): a `user` principal with the `owner` role is the owner signed in
+ * with an account (the Mac and iPhone apps once the API runs in the cloud). It may do everything a
+ * paired device may: every data route and `requireOwner`, but never `requireLocal` (pairing codes,
+ * OAuth flows, account tokens, the cloud publisher, `owner` accounts stay the Mac's alone).
+ *
+ * TENANT RULE: only `brands` and `users` carry `tenant_id` so far; every other table is the
+ * default tenant's by construction. Until tenant filtering reaches every table, a session of any
+ * other tenant (owner included) must not read data at all: it gets /api/auth/* and /api/health
+ * only, like the other roles (`isOwnerSession`).
+ *
+ * DEFAULT DENY FOR THE OTHER ROLES: a `member` or `client` session reaches only /api/auth/* and
+ * /api/health (`userMayReach`). Every other route answers 403 for it, here, in one place: no route
+ * checks brand scope yet (paket 1.2), so letting a session through would let a `client` read
+ * every brand. Routes are opened to those roles only together with that scoping.
  */
 
 export type Principal =
@@ -87,9 +97,28 @@ const PUBLIC_PATHS = new Set([
   "/api/auth/invites/accept",
 ]);
 
-/** The only paths an account session may reach until brand scoping (paket 1.2), see above. */
-export function userMayReach(path: string): boolean {
+export type UserPrincipal = Extract<Principal, { kind: "user" }>;
+
+/** The only paths a `member` / `client` session may reach until brand scoping (paket 1.2). */
+export function accountPathOnly(path: string): boolean {
   return path === "/api/health" || path.startsWith("/api/auth/");
+}
+
+/**
+ * An `owner` session of the default tenant: the owner, like the Mac's paired phone (see OWNER
+ * SESSIONS and TENANT RULE above).
+ */
+export function isOwnerSession(principal: Principal | undefined): principal is UserPrincipal {
+  return (
+    principal?.kind === "user" &&
+    principal.role === "owner" &&
+    principal.tenantId === DEFAULT_TENANT_ID
+  );
+}
+
+/** Whether an account session may reach `path` (see above). */
+export function userMayReach(principal: UserPrincipal, path: string): boolean {
+  return accountPathOnly(path) || isOwnerSession(principal);
 }
 
 /** Hostnames (as `URL.hostname` spells them) that can only mean this Mac. */
@@ -191,7 +220,7 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
       { "WWW-Authenticate": "Bearer" },
     );
   }
-  if (principal.kind === "user" && !userMayReach(c.req.path)) {
+  if (principal.kind === "user" && !userMayReach(principal, c.req.path)) {
     return c.json(
       errorBody(
         "forbidden",
@@ -212,7 +241,10 @@ export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
 };
 
-/** Only the Mac itself (pairing codes, sign-ins, OAuth flows, tokens, the cloud publisher). */
+/**
+ * Only the Mac itself (pairing codes, sign-ins, OAuth flows, tokens, the cloud publisher). Neither
+ * a paired device nor an `owner` session passes.
+ */
 export const requireLocal: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (c.get("principal")?.kind !== "local") {
     return c.json(errorBody("forbidden", "only the Mac itself can do this"), 403);
@@ -220,14 +252,18 @@ export const requireLocal: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
 };
 
+/** The owner: the Mac itself, a paired device or an `owner` session of the default tenant. */
+export function isOwner(principal: Principal | undefined): boolean {
+  return principal?.kind === "local" || principal?.kind === "device" || isOwnerSession(principal);
+}
+
 /**
- * The owner: the Mac itself or a paired device (never the worker token). Settings a phone may
- * change from iOS Ayarlar (AI keys, budget, publishing lateness, paired devices, the Mac host
- * bridge).
+ * The owner (never the worker token): the Mac itself, a paired device or an `owner` account
+ * session. Settings a phone may change from iOS Ayarlar (AI keys, budget, publishing lateness,
+ * paired devices, the Mac host bridge, accounts).
  */
 export const requireOwner: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const kind = c.get("principal")?.kind;
-  if (kind !== "local" && kind !== "device") {
+  if (!isOwner(c.get("principal"))) {
     return c.json(
       errorBody("forbidden", "only the owner (the Mac or a paired phone) can do this"),
       403,
