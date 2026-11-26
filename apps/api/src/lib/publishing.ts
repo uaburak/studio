@@ -51,8 +51,16 @@ export async function savePublishingSettings(
   db: Db,
   patch: Partial<Omit<PublishingSettingsRow, "id">>,
 ): Promise<void> {
+  await publishingSettingsStatement(db, patch);
+}
+
+/** The settings upsert as a statement (to run in a batch with other writes, e.g. the audit). */
+export function publishingSettingsStatement(
+  db: Db,
+  patch: Partial<Omit<PublishingSettingsRow, "id">>,
+) {
   const now = new Date();
-  await db
+  return db
     .insert(publishingSettings)
     .values({ id: SETTINGS_ID, ...patch, updatedAt: now })
     .onConflictDoUpdate({ target: publishingSettings.id, set: { ...patch, updatedAt: now } });

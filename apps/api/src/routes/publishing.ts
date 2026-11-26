@@ -14,6 +14,7 @@ import { z } from "zod";
 import { createDb, type Db } from "../db/client.ts";
 import { toPublishLog, toSchedule } from "../db/mappers.ts";
 import { contents, publishLogs, schedules, socialAccounts } from "../db/schema.ts";
+import { auditActor, auditStatement } from "../lib/audit.ts";
 import { badRequest, conflict } from "../lib/errors.ts";
 import {
   CLOUD_TOKEN_SETTING,
@@ -21,6 +22,7 @@ import {
   loadPublishingSettings,
   maxLatenessMinutes,
   type PublishingSettingsRow,
+  publishingSettingsStatement,
   savePublishingSettings,
   toPublishingStatus,
 } from "../lib/publishing.ts";
@@ -156,21 +158,33 @@ export const publishingRoutes = router
       const problem = await probeCloudPublisher(url, input.token);
       if (problem) throw badRequest(problem, [{ path: "url", message: problem }]);
       const sealed = await encryptSetting(c.env, CLOUD_TOKEN_SETTING, input.token);
-      if (moved) {
+      const actor = await auditActor(db, c.get("principal"));
+      await db.batch([
+        publishingSettingsStatement(db, {
+          cloudUrl: url,
+          cloudTokenCiphertext: sealed.ciphertext,
+          cloudTokenIv: sealed.iv,
+          cloudTokenKeyVersion: sealed.keyVersion,
+          syncRequestedAt: new Date(),
+          lastSyncError: null,
+        }),
         // The new publisher has none of them: the worker pushes pending ones there again.
-        await db
-          .update(schedules)
-          .set({ cloudSyncedAt: null, updatedAt: new Date() })
-          .where(and(eq(schedules.delivery, "cloud"), eq(schedules.status, "pending")));
-      }
-      await savePublishingSettings(db, {
-        cloudUrl: url,
-        cloudTokenCiphertext: sealed.ciphertext,
-        cloudTokenIv: sealed.iv,
-        cloudTokenKeyVersion: sealed.keyVersion,
-        syncRequestedAt: new Date(),
-        lastSyncError: null,
-      });
+        ...(moved
+          ? [
+              db
+                .update(schedules)
+                .set({ cloudSyncedAt: null, updatedAt: new Date() })
+                .where(and(eq(schedules.delivery, "cloud"), eq(schedules.status, "pending"))),
+            ]
+          : []),
+        // The URL only: the token never reaches the audit log.
+        auditStatement(db, actor, {
+          action: "publishing.cloud_set",
+          entityType: "publishing",
+          entityId: null,
+          detail: { url, previousUrl, forced: moved && force },
+        }),
+      ]);
       return c.json(toPublishingStatus(await loadPublishingSettings(db), c.env), 200);
     },
   )
@@ -197,7 +211,8 @@ export const publishingRoutes = router
     }),
     async (c) => {
       const db = createDb(c.env.DB);
-      if (c.req.valid("query").force !== "true") {
+      const force = c.req.valid("query").force === "true";
+      if (!force) {
         const held = await cloudHeldSchedules(db);
         if (held > 0) {
           throw conflict(
@@ -206,15 +221,25 @@ export const publishingRoutes = router
           );
         }
       }
-      await savePublishingSettings(db, {
-        cloudUrl: null,
-        cloudTokenCiphertext: null,
-        cloudTokenIv: null,
-        cloudTokenKeyVersion: null,
-        lastSyncAt: null,
-        lastSyncOk: null,
-        lastSyncError: null,
-      });
+      const previousUrl = (await loadPublishingSettings(db))?.cloudUrl ?? null;
+      const actor = await auditActor(db, c.get("principal"));
+      await db.batch([
+        publishingSettingsStatement(db, {
+          cloudUrl: null,
+          cloudTokenCiphertext: null,
+          cloudTokenIv: null,
+          cloudTokenKeyVersion: null,
+          lastSyncAt: null,
+          lastSyncOk: null,
+          lastSyncError: null,
+        }),
+        auditStatement(db, actor, {
+          action: "publishing.cloud_clear",
+          entityType: "publishing",
+          entityId: null,
+          detail: { previousUrl, forced: force },
+        }),
+      ]);
       return c.json(toPublishingStatus(await loadPublishingSettings(db), c.env), 200);
     },
   )

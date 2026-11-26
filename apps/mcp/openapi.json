@@ -13127,6 +13127,16 @@
         "required": ["items"],
         "description": "Paired devices, newest first (revoked ones included)."
       },
+      "DeviceSelfRevokeResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          }
+        },
+        "required": ["ok"]
+      },
       "SessionIssued": {
         "type": "object",
         "properties": {
@@ -13469,6 +13479,137 @@
             "type": "boolean"
           }
         }
+      },
+      "AuditLogList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            }
+          },
+          "nextCursor": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["items", "nextCursor"]
+      },
+      "AuditEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "tenantId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "actor": {
+            "$ref": "#/components/schemas/AuditActor"
+          },
+          "action": {
+            "$ref": "#/components/schemas/AuditAction"
+          },
+          "brandId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "entityType": {
+            "$ref": "#/components/schemas/AuditEntityType"
+          },
+          "entityId": {
+            "type": ["string", "null"]
+          },
+          "detail": {
+            "type": "object",
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "id",
+          "tenantId",
+          "at",
+          "actor",
+          "action",
+          "brandId",
+          "entityType",
+          "entityId",
+          "detail"
+        ],
+        "description": "One recorded action."
+      },
+      "AuditActor": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/AuditActorKind"
+          },
+          "id": {
+            "type": ["string", "null"]
+          },
+          "label": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["kind", "id", "label"]
+      },
+      "AuditActorKind": {
+        "type": "string",
+        "enum": ["local", "device", "user", "worker"],
+        "description": "The Mac itself, a paired device, an account, the worker."
+      },
+      "AuditAction": {
+        "type": "string",
+        "enum": [
+          "content.approve",
+          "content.unapprove",
+          "content.delete",
+          "content.purge",
+          "content.restore",
+          "schedule.create",
+          "schedule.move",
+          "schedule.cancel",
+          "schedule.publish_now",
+          "publish.succeeded",
+          "publish.failed",
+          "social_account.connect",
+          "social_account.disconnect",
+          "user.create",
+          "user.update",
+          "user.disable",
+          "user.enable",
+          "user.delete",
+          "user.invite",
+          "device.pair",
+          "device.revoke",
+          "publishing.cloud_set",
+          "publishing.cloud_clear",
+          "ai_key.save",
+          "ai_key.delete",
+          "ai.budget"
+        ]
+      },
+      "AuditEntityType": {
+        "type": "string",
+        "enum": [
+          "content",
+          "schedule",
+          "social_account",
+          "user",
+          "device",
+          "publishing",
+          "ai_key",
+          "ai"
+        ]
       }
     },
     "parameters": {}
@@ -25989,6 +26130,35 @@
         }
       }
     },
+    "/api/devices/self/revoke": {
+      "post": {
+        "tags": ["Devices"],
+        "summary": "End this device's own pairing (paired device only)",
+        "description": "The calling phone's token stops working immediately and its open live streams close (iPhone: Ayarlar → Mac → Bağlantıyı kaldır). Only a device token may call it; the Mac and account sessions get 403.",
+        "responses": {
+          "200": {
+            "description": "Revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceSelfRevokeResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a paired device (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/devices/{id}/revoke": {
       "post": {
         "tags": ["Devices"],
@@ -26648,6 +26818,104 @@
           },
           "409": {
             "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/audit-log": {
+      "get": {
+        "tags": ["Audit log"],
+        "summary": "Who did what: recorded actions, newest first (owner)",
+        "description": "Approvals, schedules, publishing results, deletions, account connections, accounts, devices, the cloud publisher, AI keys and the budget. Filters: `brandId`, `entityType` (+ `entityId`), `action`. `detail` never carries a secret.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "required": false,
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": false,
+            "name": "brandId",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/AuditEntityType"
+            },
+            "required": false,
+            "name": "entityType",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": false,
+            "name": "entityId",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/AuditAction"
+            },
+            "required": false,
+            "name": "action",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditLogList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the owner (`forbidden`).",
             "content": {
               "application/json": {
                 "schema": {

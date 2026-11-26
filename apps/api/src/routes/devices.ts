@@ -3,6 +3,7 @@ import {
   ApiErrorBody,
   Device,
   DeviceList,
+  DeviceSelfRevokeResult,
   MacRoutes,
   MacRoutesInput,
   PAIRING_CODE_LENGTH,
@@ -17,12 +18,14 @@ import {
   PairingResult,
 } from "@studio/contract";
 import { and, count, desc, eq, gt, gte, isNull, lt, min } from "drizzle-orm";
+import type { Context } from "hono";
 import { createDb, type Db } from "../db/client.ts";
 import { appMeta, devices, pairingCodes, pairingFailures } from "../db/schema.ts";
+import { auditActor, auditStatement, deviceActor } from "../lib/audit.ts";
 import { randomDigits, randomToken, sha256Hex } from "../lib/crypto.ts";
 import { errorBody, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
-import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
+import { type AppEnv, createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { clientAddress, requireLocal, requireOwner } from "../middleware/access.ts";
 import { hubStub } from "./jobs.ts";
 
@@ -204,6 +207,7 @@ deviceRoutes.openapi(
 
     const token = `sdt_${randomToken(32)}`;
     const id = newId();
+    const actor = deviceActor({ id, name: input.deviceName });
     const [row] = await db.batch([
       db
         .insert(devices)
@@ -216,23 +220,44 @@ deviceRoutes.openapi(
         })
         .returning(),
       db.update(pairingCodes).set({ deviceId: id }).where(eq(pairingCodes.id, codeId)),
+      auditStatement(db, actor, {
+        action: "device.pair",
+        entityType: "device",
+        entityId: id,
+        detail: { name: input.deviceName, platform: input.platform },
+      }),
     ]);
     const device = row[0];
     if (!device) throw new Error("device insert returned nothing");
 
     // Re-pairing the same phone: retire the device its previous token belonged to.
     if (input.replacesToken) {
-      const retired = await db
-        .update(devices)
-        .set({ revokedAt: new Date(now) })
-        .where(
-          and(
-            eq(devices.tokenHash, await sha256Hex(input.replacesToken)),
-            isNull(devices.revokedAt),
+      const old = await db.query.devices.findFirst({
+        where: and(
+          eq(devices.tokenHash, await sha256Hex(input.replacesToken)),
+          isNull(devices.revokedAt),
+        ),
+      });
+      if (old) {
+        await db.batch([
+          db
+            .update(devices)
+            .set({ revokedAt: new Date(now) })
+            .where(and(eq(devices.id, old.id), isNull(devices.revokedAt))),
+          auditStatement(
+            db,
+            actor,
+            {
+              action: "device.revoke",
+              entityType: "device",
+              entityId: old.id,
+              detail: { name: old.name, reason: "re-paired" },
+            },
+            { whenChanged: true },
           ),
-        )
-        .returning({ id: devices.id });
-      for (const old of retired) await closeDeviceStreams(c.env, old.id);
+        ]);
+        await closeDeviceStreams(c.env, old.id);
+      }
     }
 
     const routes = await readRoutes(db);
@@ -406,6 +431,63 @@ deviceRoutes.openapi(
   },
 );
 
+/** Revoke a device and record it, in one batch (a second revoke changes nothing, records nothing). */
+async function revokeDevice(
+  c: Context<AppEnv>,
+  id: string,
+  reason: "owner" | "self",
+): Promise<DeviceRow | undefined> {
+  const db = createDb(c.env.DB);
+  const actor = await auditActor(db, c.get("principal"));
+  const before = await db.query.devices.findFirst({ where: eq(devices.id, id) });
+  if (!before) return undefined;
+  await db.batch([
+    db
+      .update(devices)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(devices.id, id), isNull(devices.revokedAt))),
+    auditStatement(
+      db,
+      actor,
+      {
+        action: "device.revoke",
+        entityType: "device",
+        entityId: id,
+        detail: { name: before.name, reason },
+      },
+      { whenChanged: true },
+    ),
+  ]);
+  await closeDeviceStreams(c.env, id);
+  return db.query.devices.findFirst({ where: eq(devices.id, id) });
+}
+
+// Registered before /api/devices/{id}/revoke so "self" is not taken for an id.
+deviceRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/devices/self/revoke",
+    tags,
+    summary: "End this device's own pairing (paired device only)",
+    description:
+      "The calling phone's token stops working immediately and its open live streams close " +
+      "(iPhone: Ayarlar → Mac → Bağlantıyı kaldır). Only a device token may call it; the Mac " +
+      "and account sessions get 403.",
+    responses: {
+      200: json(DeviceSelfRevokeResult, "Revoked."),
+      403: json(ApiErrorBody, "Not a paired device (`forbidden`)."),
+    },
+  }),
+  async (c) => {
+    const principal = c.get("principal");
+    if (principal?.kind !== "device") {
+      return c.json(errorBody("forbidden", "only a paired device can revoke itself"), 403);
+    }
+    await revokeDevice(c, principal.deviceId, "self");
+    return c.json(DeviceSelfRevokeResult.parse({ ok: true }), 200);
+  },
+);
+
 deviceRoutes.openapi(
   createRoute({
     method: "post",
@@ -434,14 +516,8 @@ deviceRoutes.openapi(
         409,
       );
     }
-    const db = createDb(c.env.DB);
-    await db
-      .update(devices)
-      .set({ revokedAt: new Date() })
-      .where(and(eq(devices.id, id), isNull(devices.revokedAt)));
-    const row = await db.query.devices.findFirst({ where: eq(devices.id, id) });
+    const row = await revokeDevice(c, id, "owner");
     if (!row) throw notFound("device", id);
-    await closeDeviceStreams(c.env, id);
     return c.json(toDevice(row), 200);
   },
 );

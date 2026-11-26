@@ -34,7 +34,7 @@ import { newId } from "../lib/ids.ts";
 import { decodeTimeCursor, encodeTimeCursor, toPage } from "../lib/pagination.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { requireBrand } from "./brands.ts";
-import { hubStub } from "./jobs.ts";
+import { hubStub, tagStream } from "./jobs.ts";
 
 const tags = ["Conversations"];
 const MessageParams = z.object({ id: EntityId, messageId: EntityId });
@@ -76,9 +76,8 @@ conversationRoutes.get("/api/conversations/:id/stream", async (c) => {
   const target = new URL("https://hub.internal/conversations");
   target.searchParams.set("conversationId", id);
   if (query.data.after !== undefined) target.searchParams.set("after", String(query.data.after));
-  // A device's sockets are tagged so revoking the device closes them (G8).
-  const principal = c.get("principal");
-  if (principal?.kind === "device") target.searchParams.set("device", principal.deviceId);
+  // A device's or session's sockets are tagged so revoking it closes them (G8, paket 1.3).
+  tagStream(target, c.get("principal"));
   return hubStub(c.env).fetch(target.toString(), { headers: c.req.raw.headers });
 });
 

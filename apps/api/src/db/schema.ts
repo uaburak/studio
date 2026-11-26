@@ -82,6 +82,8 @@ export const ENUMS = {
   // --- accounts (paket 1.1; 0031) ---
   userRole: ["owner", "member", "client"],
   sessionPlatform: ["ios", "ipados", "macos", "web", "android", "other"],
+  // --- audit log (paket 1.3; 0032) ---
+  auditActorKind: ["local", "device", "user", "worker"],
 } as const;
 
 /**
@@ -1750,3 +1752,33 @@ export const rateLimits = sqliteTable("rate_limits", {
   windowStart: integer("window_start").notNull(),
   count: integer("count").notNull(),
 });
+
+// --- audit log (paket 1.3; 0032) ----------------------------------------------------------------
+// Who did what: one row per recorded action, written in the same D1 batch as the change itself
+// (src/lib/audit.ts). No foreign keys on purpose: an entry outlives the device, account, brand or
+// post it names (`actor_label` keeps the name of the moment). Kept indefinitely for now (no
+// retention yet). `detail` is small JSON and never holds a secret or token.
+
+export const auditLog = sqliteTable(
+  "audit_log",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull().default(DEFAULT_TENANT_ID),
+    at: integer("at", { mode: "timestamp_ms" }).notNull(),
+    actorKind: text("actor_kind", { enum: ENUMS.auditActorKind }).notNull(),
+    actorId: text("actor_id"),
+    actorLabel: text("actor_label"),
+    action: text("action").notNull(),
+    brandId: text("brand_id"),
+    entityType: text("entity_type").notNull(),
+    entityId: text("entity_id"),
+    detail: text("detail", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+  },
+  (t) => [
+    index("audit_log_tenant_at_idx").on(t.tenantId, t.at, t.id),
+    index("audit_log_brand_at_idx").on(t.brandId, t.at),
+    index("audit_log_entity_idx").on(t.entityType, t.entityId, t.at),
+    index("audit_log_action_at_idx").on(t.action, t.at),
+    check("audit_log_actor_kind_check", oneOf(t.actorKind, ENUMS.auditActorKind)),
+  ],
+);

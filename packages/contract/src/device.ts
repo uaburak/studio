@@ -12,8 +12,11 @@ import { EntityId, Timestamp } from "./common.ts";
  *                                                                          (127.0.0.1 only)
  *   phone:    POST /api/pairing/claim {code | secret, deviceName, platform}
  *                                      -> { device, token, routes }        (public, rate-limited)
- *   owner:    GET  /api/devices, POST /api/devices/{id}/revoke  (the Mac or a paired phone;
- *                                                               a phone cannot revoke itself)
+ *   owner:    GET  /api/devices, POST /api/devices/{id}/revoke  (the Mac, a paired phone or an
+ *                                                               `owner` session; a phone cannot
+ *                                                               revoke itself here)
+ *   phone:    POST /api/devices/self/revoke  -> { ok: true }    (a paired device ends its own
+ *                                                               pairing)
  *   Mac app:  PUT  /api/pairing/routes  (127.0.0.1 only; where phones can reach this Mac)
  *   phone:    GET  /api/pairing/routes  (paired device; keeps its saved routes fresh)
  *
@@ -173,3 +176,12 @@ export const DeviceList = z
   })
   .meta({ id: "DeviceList", description: "Paired devices, newest first (revoked ones included)." });
 export type DeviceList = z.infer<typeof DeviceList>;
+
+/**
+ * `POST /api/devices/self/revoke` (a paired device only): the calling phone ends its own pairing
+ * ("Bağlantıyı kaldır"); its token stops working and its open streams close.
+ */
+export const DeviceSelfRevokeResult = z
+  .object({ ok: z.literal(true) })
+  .meta({ id: "DeviceSelfRevokeResult" });
+export type DeviceSelfRevokeResult = z.infer<typeof DeviceSelfRevokeResult>;

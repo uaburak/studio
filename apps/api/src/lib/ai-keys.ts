@@ -10,6 +10,7 @@ import {
   DEFAULT_CLAUDE_LIMIT_MODE,
 } from "@studio/contract";
 import { eq } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db/client.ts";
 import { aiKeys, aiSettings } from "../db/schema.ts";
 import { decryptSetting, encryptSetting, type VaultEnv } from "./token-vault.ts";
@@ -172,6 +173,8 @@ export async function saveKey(
   provider: AiKeyProvider,
   key: string,
   check: KeyCheck,
+  /** Written in the same batch (the audit entry). */
+  extra: BatchItem<"sqlite">[] = [],
 ): Promise<AiKeyRow> {
   const sealed = await encryptSetting(env, settingName(provider), key);
   const now = new Date();
@@ -186,10 +189,13 @@ export async function saveKey(
     models: JSON.stringify(check.models),
     updatedAt: now,
   };
-  await db
-    .insert(aiKeys)
-    .values({ provider, ...values, createdAt: now })
-    .onConflictDoUpdate({ target: aiKeys.provider, set: values });
+  await db.batch([
+    db
+      .insert(aiKeys)
+      .values({ provider, ...values, createdAt: now })
+      .onConflictDoUpdate({ target: aiKeys.provider, set: values }),
+    ...extra,
+  ]);
   return (await loadKeyRow(db, provider)) as AiKeyRow;
 }
 
@@ -382,16 +388,28 @@ export function toPreferences(row: AiSettingsRow | null, nowMs = Date.now()): Ai
 type SettingsPatch = Partial<Omit<AiSettingsRow, "id" | "updatedAt">>;
 
 /** Upsert the single settings row with only the given columns. */
-async function patchSettings(db: Db, patch: SettingsPatch): Promise<void> {
+async function patchSettings(
+  db: Db,
+  patch: SettingsPatch,
+  extra: BatchItem<"sqlite">[] = [],
+): Promise<void> {
   const now = new Date();
-  await db
-    .insert(aiSettings)
-    .values({ id: SETTINGS_ID, ...patch, updatedAt: now })
-    .onConflictDoUpdate({ target: aiSettings.id, set: { ...patch, updatedAt: now } });
+  await db.batch([
+    db
+      .insert(aiSettings)
+      .values({ id: SETTINGS_ID, ...patch, updatedAt: now })
+      .onConflictDoUpdate({ target: aiSettings.id, set: { ...patch, updatedAt: now } }),
+    ...extra,
+  ]);
 }
 
-export async function saveBudget(db: Db, monthlyUsd: number | null): Promise<void> {
-  await patchSettings(db, { geminiMonthlyBudgetUsd: monthlyUsd });
+/** `extra`: written in the same batch (the audit entry). */
+export async function saveBudget(
+  db: Db,
+  monthlyUsd: number | null,
+  extra: BatchItem<"sqlite">[] = [],
+): Promise<void> {
+  await patchSettings(db, { geminiMonthlyBudgetUsd: monthlyUsd }, extra);
 }
 
 /**
@@ -406,6 +424,8 @@ export async function savePreferences(
     stopAtBudget?: boolean;
     mediaCaptions?: boolean;
   },
+  /** Written in the same batch when anything changes (the audit entry). */
+  extra: BatchItem<"sqlite">[] = [],
 ): Promise<void> {
   const patch: SettingsPatch = {};
   if (input.claudeLimit !== undefined) {
@@ -421,7 +441,7 @@ export async function savePreferences(
   if (input.stopAtBudget !== undefined) patch.stopAtBudget = input.stopAtBudget;
   if (input.mediaCaptions !== undefined) patch.mediaCaptions = input.mediaCaptions;
   if (Object.keys(patch).length === 0) return;
-  await patchSettings(db, patch);
+  await patchSettings(db, patch, extra);
 }
 
 export async function saveLimitDecision(

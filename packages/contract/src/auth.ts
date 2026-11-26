@@ -14,12 +14,14 @@ import { EntityId, Timestamp } from "./common.ts";
  *   session: GET  /api/auth/me · POST /api/auth/logout · GET /api/auth/sessions ·
  *            DELETE /api/auth/sessions/{id} · POST /api/auth/password
  *   owner:   GET/POST /api/users · PATCH/DELETE /api/users/{id} · POST /api/users/{id}/invite
- *            (the Mac or a paired phone; `owner` accounts only from the Mac itself)
+ *            (the Mac, a paired phone or an `owner` session; `owner` accounts only from the Mac)
  *
  * Sessions: `Authorization: Bearer sus_…` (an opaque 256-bit token; the server keeps only its
  * SHA-256). 30 days, sliding. Invites (`sui_…`, also 256 bits) are single use, 72 hours, and are
- * also how a password is reset. Until brand scoping arrives (paket 1.2) a session reaches ONLY
- * /api/auth/* and /api/health; every other route answers 403 for it.
+ * also how a password is reset. An `owner` session of the default tenant (paket 1.3) may do what
+ * a paired phone may (every data route, owner settings; never the Mac-only routes). Until brand
+ * scoping arrives (paket 1.2) a `member` or `client` session, and a session of any other tenant,
+ * reaches ONLY /api/auth/* and /api/health; every other route answers 403 for it.
  */
 
 /** The tenant every brand and account belongs to until there is more than one. */

@@ -29,6 +29,7 @@ import {
   socialAccounts,
   socialAccountTokens,
 } from "../db/schema.ts";
+import { type AuditActor, type AuditFact, auditActor, auditStatement } from "../lib/audit.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { decodeTimeCursor, encodeTimeCursor, toPage } from "../lib/pagination.ts";
@@ -223,13 +224,27 @@ async function checkSchedulable(
  * Publish-now on an account that already has a pending schedule of the post: move that
  * schedule to `scheduledAt` the way PATCH does (the cloud copy is pushed again).
  */
-async function advanceSchedule(db: Db, pending: typeof schedules.$inferSelect, scheduledAt: Date) {
+async function advanceSchedule(
+  db: Db,
+  pending: typeof schedules.$inferSelect,
+  scheduledAt: Date,
+  actor: AuditActor,
+) {
   const now = new Date();
   await db.batch([
     db
       .update(schedules)
       .set({ scheduledAt, cloudSyncedAt: null, updatedAt: now })
       .where(and(eq(schedules.id, pending.id), eq(schedules.status, "pending"))),
+    auditStatement(
+      db,
+      actor,
+      scheduleFact("schedule.publish_now", pending, {
+        from: pending.scheduledAt.toISOString(),
+        scheduledAt: scheduledAt.toISOString(),
+      }),
+      { at: now, whenChanged: true },
+    ),
     requestSyncStatement(db, now),
   ]);
   const row = await requireSchedule(db, pending.id);
@@ -239,14 +254,58 @@ async function advanceSchedule(db: Db, pending: typeof schedules.$inferSelect, s
   return row;
 }
 
+/** The audit fact of a schedule action (paket 1.3). */
+function scheduleFact(
+  action: "schedule.create" | "schedule.move" | "schedule.cancel" | "schedule.publish_now",
+  schedule: {
+    id: string;
+    brandId: string;
+    contentId: string;
+    platform: string;
+    socialAccountId: string;
+  },
+  detail: Record<string, unknown> = {},
+): AuditFact {
+  return {
+    action,
+    entityType: "schedule",
+    entityId: schedule.id,
+    brandId: schedule.brandId,
+    detail: {
+      contentId: schedule.contentId,
+      platform: schedule.platform,
+      socialAccountId: schedule.socialAccountId,
+      ...detail,
+    },
+  };
+}
+
 /** Insert one schedule (shared by create and publish-now) after `checkSchedulable`. */
 async function writeSchedule(
   db: Db,
   checked: Awaited<ReturnType<typeof checkSchedulable>>,
   scheduledAt: Date,
+  audit: { actor: AuditActor; action: "schedule.create" | "schedule.publish_now" },
 ) {
   const { content, current, account } = checked;
   const now = new Date();
+  const recorded = (id: string, whenChanged: boolean) =>
+    auditStatement(
+      db,
+      audit.actor,
+      scheduleFact(
+        audit.action,
+        {
+          id,
+          brandId: content.brandId,
+          contentId: content.id,
+          platform: account.platform,
+          socialAccountId: account.id,
+        },
+        { scheduledAt: scheduledAt.toISOString(), version: current.version, retry: whenChanged },
+      ),
+      { at: now, whenChanged },
+    );
   const markScheduled = db
     .update(contents)
     .set({ status: "scheduled", updatedAt: now })
@@ -284,6 +343,7 @@ async function writeSchedule(
           updatedAt: now,
         })
         .where(and(eq(schedules.id, failed.id), eq(schedules.status, "failed"))),
+      recorded(failed.id, true),
       markScheduled,
     ]);
     const reused = await requireSchedule(db, failed.id);
@@ -306,6 +366,7 @@ async function writeSchedule(
       createdAt: now,
       updatedAt: now,
     }),
+    recorded(id, false),
     markScheduled,
   ]);
   return requireSchedule(db, id);
@@ -317,8 +378,12 @@ async function insertSchedule(
   env: Env,
   input: ScheduleInput,
   opts: { immediate: boolean },
+  actor: AuditActor,
 ) {
-  return writeSchedule(db, await checkSchedulable(db, env, input, opts), input.scheduledAt);
+  return writeSchedule(db, await checkSchedulable(db, env, input, opts), input.scheduledAt, {
+    actor,
+    action: "schedule.create",
+  });
 }
 
 export const scheduleRoutes = createRouter()
@@ -393,6 +458,7 @@ export const scheduleRoutes = createRouter()
         c.env,
         { ...input, scheduledAt: new Date(input.scheduledAt) },
         { immediate: false },
+        await auditActor(db, c.get("principal")),
       );
       // The post's place in the feed is known now (Faz S).
       await queueSeriesProfile(c.env, row.brandId, "schedule");
@@ -480,10 +546,11 @@ export const scheduleRoutes = createRouter()
       }
       const created = [];
       const jobs = [];
+      const actor = await auditActor(db, c.get("principal"));
       for (const ok of checked) {
         const row = ok.pending
-          ? await advanceSchedule(db, ok.pending, scheduledAt)
-          : await writeSchedule(db, ok, scheduledAt);
+          ? await advanceSchedule(db, ok.pending, scheduledAt, actor)
+          : await writeSchedule(db, ok, scheduledAt, { actor, action: "schedule.publish_now" });
         created.push(toSchedule(row));
         jobs.push(
           await createJob(
@@ -552,6 +619,7 @@ export const scheduleRoutes = createRouter()
         );
       }
       const now = new Date();
+      const actor = await auditActor(db, c.get("principal"));
       await db.batch([
         db
           .update(schedules)
@@ -562,6 +630,15 @@ export const scheduleRoutes = createRouter()
             updatedAt: now,
           })
           .where(and(eq(schedules.id, id), eq(schedules.status, "pending"))),
+        auditStatement(
+          db,
+          actor,
+          scheduleFact("schedule.move", schedule, {
+            from: schedule.scheduledAt.toISOString(),
+            to: scheduledAt.toISOString(),
+          }),
+          { at: now, whenChanged: true },
+        ),
         requestSyncStatement(db, now),
       ]);
       const row = await requireSchedule(db, id);
@@ -608,11 +685,21 @@ export const scheduleRoutes = createRouter()
         );
       }
       const now = new Date();
+      const actor = await auditActor(db, c.get("principal"));
       const stmts: Batch = [
         db
           .update(schedules)
           .set({ status: "cancelled", cancelledAt: now, updatedAt: now })
           .where(and(eq(schedules.id, id), eq(schedules.status, "pending"))),
+        // Right after the cancel: recorded only when this request cancelled it.
+        auditStatement(
+          db,
+          actor,
+          scheduleFact("schedule.cancel", schedule, {
+            scheduledAt: schedule.scheduledAt.toISOString(),
+          }),
+          { at: now, whenChanged: true },
+        ),
         db
           .update(contents)
           .set({ status: "approved", updatedAt: now })

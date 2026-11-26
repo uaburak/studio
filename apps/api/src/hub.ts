@@ -168,7 +168,7 @@ export class Hub extends DurableObject<Env> {
       const jobId = url.searchParams.get("jobId") ?? undefined;
       const brandId = url.searchParams.get("brandId") ?? undefined;
       const tag = jobId ? `job:${jobId}` : brandId ? `brand:${brandId}` : "all";
-      const device = deviceTags(url);
+      const device = principalTags(url);
       await this.serial(async () => {
         // Inside the serial queue: no update can slip in between the
         // snapshot query and the socket joining the broadcast set.
@@ -197,7 +197,7 @@ export class Hub extends DurableObject<Env> {
       this.ctx.acceptWebSocket(server, [
         "conversation",
         `conv:${conversationId}`,
-        ...deviceTags(url),
+        ...principalTags(url),
       ]);
       server.serializeAttachment({
         role: "conversation",
@@ -271,10 +271,29 @@ export class Hub extends DurableObject<Env> {
    * only when they were opened (G8). Returns how many were closed.
    */
   async closeDeviceSockets(deviceId: string): Promise<number> {
-    const sockets = this.ctx.getWebSockets(`device:${deviceId}`);
+    return this.closeTagged(`device:${deviceId}`, "device revoked");
+  }
+
+  /**
+   * Account sessions ended (logout, revoked, password changed, account disabled, its role changed
+   * or deleted): close the streams those sessions opened, which authenticated only at upgrade
+   * (paket 1.3). `sessionIds` closes those sessions' sockets; `userId` every socket of the
+   * account. Returns how many were closed.
+   */
+  async closeAccountSockets(target: { sessionIds?: string[]; userId?: string }): Promise<number> {
+    let closed = 0;
+    for (const id of target.sessionIds ?? []) {
+      closed += this.closeTagged(`session:${id}`, "session ended");
+    }
+    if (target.userId) closed += this.closeTagged(`user:${target.userId}`, "session ended");
+    return closed;
+  }
+
+  private closeTagged(tag: string, reason: string): number {
+    const sockets = this.ctx.getWebSockets(tag);
     for (const ws of sockets) {
       try {
-        ws.close(CLOSE.revoked, "device revoked");
+        ws.close(CLOSE.revoked, reason);
       } catch {
         // already closing
       }
@@ -1225,10 +1244,20 @@ export class Hub extends DurableObject<Env> {
   }
 }
 
-/** `device:<id>` when a paired device opened the stream (set by the Worker route, not the client). */
-function deviceTags(url: URL): string[] {
+/**
+ * `device:<id>` when a paired device opened the stream; `session:<id>` and `user:<id>` when an
+ * account session did (set by the Worker route from the authenticated principal, never by the
+ * client: `streamTarget` in routes/jobs.ts). Revoking closes the tagged sockets.
+ */
+function principalTags(url: URL): string[] {
+  const tags: string[] = [];
   const device = url.searchParams.get("device");
-  return device ? [`device:${device}`] : [];
+  if (device) tags.push(`device:${device}`);
+  const session = url.searchParams.get("session");
+  if (session) tags.push(`session:${session}`);
+  const user = url.searchParams.get("user");
+  if (user) tags.push(`user:${user}`);
+  return tags;
 }
 
 /** The worker's capabilities in one lane (unknown types are heavy, as `jobLane` says). */

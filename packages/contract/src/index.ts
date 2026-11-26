@@ -4,6 +4,7 @@ export * from "./ai-pricing.ts";
 export * from "./approval.ts";
 export * from "./asset.ts";
 export * from "./asset-analysis.ts";
+export * from "./audit.ts";
 export * from "./auth.ts";
 export * from "./brand.ts";
 export * from "./brand-kit.ts";

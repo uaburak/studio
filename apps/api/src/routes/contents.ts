@@ -58,6 +58,7 @@ import {
 } from "../db/schema.ts";
 import { assertChecksAllowApproval } from "../lib/approval-checks.ts";
 import { pendingCounts } from "../lib/approvals.ts";
+import { auditActor, auditStatement } from "../lib/audit.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { toPage } from "../lib/pagination.ts";
@@ -479,11 +480,22 @@ export const contentRoutes = createRouter()
       const { permanent } = c.req.valid("query");
       const db = createDb(c.env.DB);
       const { row } = await loadContent(db, id);
+      const actor = await auditActor(db, c.get("principal"));
+      const fact = (action: "content.delete" | "content.purge") => ({
+        action,
+        entityType: "content" as const,
+        entityId: id,
+        brandId: row.brandId,
+        detail: { title: row.title, type: row.type, status: row.status },
+      });
       if (permanent) {
         if (!row.deletedAt) {
           throw conflict("Kalıcı silmek için post önce Silinenler'de olmalı.");
         }
-        await purgeContent(db, c.env.MEDIA, id);
+        // Recorded in the batch that deletes the row (only if it was still there).
+        await purgeContent(db, c.env.MEDIA, id, [
+          auditStatement(db, actor, fact("content.purge"), { whenChanged: true }),
+        ]);
         return c.body(null, 204);
       }
       if (row.deletedAt) return c.body(null, 204);
@@ -515,10 +527,13 @@ export const contentRoutes = createRouter()
         );
       }
       const now = new Date();
-      await db
-        .update(contents)
-        .set({ deletedAt: now, updatedAt: now })
-        .where(and(eq(contents.id, id), isNull(contents.deletedAt)));
+      await db.batch([
+        db
+          .update(contents)
+          .set({ deletedAt: now, updatedAt: now })
+          .where(and(eq(contents.id, id), isNull(contents.deletedAt))),
+        auditStatement(db, actor, fact("content.delete"), { at: now, whenChanged: true }),
+      ]);
       // Its work stops: a generation finishing later would only fill a post in the trash.
       const active = await db
         .select({ id: jobs.id })
@@ -557,10 +572,25 @@ export const contentRoutes = createRouter()
       const db = createDb(c.env.DB);
       const { row } = await loadContent(db, id);
       if (row.deletedAt) {
-        await db
-          .update(contents)
-          .set({ deletedAt: null, updatedAt: new Date() })
-          .where(eq(contents.id, id));
+        const now = new Date();
+        await db.batch([
+          db
+            .update(contents)
+            .set({ deletedAt: null, updatedAt: now })
+            .where(and(eq(contents.id, id), isNotNull(contents.deletedAt))),
+          auditStatement(
+            db,
+            await auditActor(db, c.get("principal")),
+            {
+              action: "content.restore",
+              entityType: "content",
+              entityId: id,
+              brandId: row.brandId,
+              detail: { title: row.title, type: row.type },
+            },
+            { at: now, whenChanged: true },
+          ),
+        ]);
       }
       return c.json(await respondContent(db, id), 200);
     },
@@ -619,23 +649,43 @@ export const contentRoutes = createRouter()
       // explicit "approve anyway".
       if (acknowledgeChecks !== true) await assertChecksAllowApproval(db, row, current);
       const now = new Date();
-      const updated = await db
-        .update(contents)
-        .set({
-          status: "approved",
-          approvedVersionId: current.id,
-          approvedHash: current.contentHash,
-          approvedAt: now,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(contents.id, id),
-            eq(contents.status, row.status),
-            eq(contents.currentVersionId, current.id),
-          ),
-        )
-        .returning({ id: contents.id });
+      const actor = await auditActor(db, c.get("principal"));
+      const [updated] = await db.batch([
+        db
+          .update(contents)
+          .set({
+            status: "approved",
+            approvedVersionId: current.id,
+            approvedHash: current.contentHash,
+            approvedAt: now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(contents.id, id),
+              eq(contents.status, row.status),
+              eq(contents.currentVersionId, current.id),
+            ),
+          )
+          .returning({ id: contents.id }),
+        auditStatement(
+          db,
+          actor,
+          {
+            action: "content.approve",
+            entityType: "content",
+            entityId: id,
+            brandId: row.brandId,
+            detail: {
+              title: row.title,
+              version: current.version,
+              hash: current.contentHash,
+              checksAcknowledged: acknowledgeChecks === true,
+            },
+          },
+          { at: now, whenChanged: true },
+        ),
+      ]);
       if (updated.length === 0) throw conflict("content changed while approving; reload and retry");
       // An approved post is part of the series: recompute the brand's profile (Faz S).
       if (isFeedType(row.type)) await queueSeriesProfile(c.env, row.brandId, "approval");
@@ -681,11 +731,30 @@ export const contentRoutes = createRouter()
 
       const now = new Date();
       const set: Partial<typeof contents.$inferInsert> = { status: to, updatedAt: now };
-      const updated = await db
+      const move = db
         .update(contents)
         .set(to === "draft" ? { ...set, ...clearedApproval } : set)
         .where(and(eq(contents.id, id), eq(contents.status, row.status)))
         .returning({ id: contents.id });
+      // Revoking an approval (approved -> draft) is recorded with the move itself.
+      const [updated] =
+        row.status === "approved" && to === "draft"
+          ? await db.batch([
+              move,
+              auditStatement(
+                db,
+                await auditActor(db, c.get("principal")),
+                {
+                  action: "content.unapprove",
+                  entityType: "content",
+                  entityId: id,
+                  brandId: row.brandId,
+                  detail: { title: row.title, version: current?.version ?? null },
+                },
+                { at: now, whenChanged: true },
+              ),
+            ])
+          : [await move];
       if (updated.length === 0) throw conflict("content changed concurrently; reload and retry");
       return c.json(await respondContent(db, id), 200);
     },

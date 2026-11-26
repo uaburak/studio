@@ -64,6 +64,8 @@ export function snakeCase(text: string): string {
 export function isExcluded(method: string, path: string): boolean {
   if (path.startsWith("/api/worker/")) return true;
   if (path === "/api/pairing/claim") return true;
+  // A paired phone ending its own pairing (the MCP server runs as the Mac itself, not a device).
+  if (path === "/api/devices/self/revoke") return true;
   // Account sign-in and the account's own session (the MCP server is the owner, not an account).
   if (path.startsWith("/api/auth/")) return true;
   // The Mac app's own settings sync (it hands out queued secret values).
