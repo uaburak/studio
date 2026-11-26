@@ -366,3 +366,57 @@ describe("host settings bridge: sync loop", () => {
     expect(calls).toBe(0);
   });
 });
+
+describe("HostSettingsBridge: request budget", () => {
+  function counted(f: ReturnType<typeof fakes>, clock: { t: number }) {
+    const posts: number[] = [];
+    const bridge = new HostSettingsBridge({
+      ports: f.ports,
+      target: () => ({ port: 8790, ownerSecret: "owner" }),
+      restartHost: () => undefined,
+      restartTunnel: () => undefined,
+      now: () => clock.t,
+      fetch: (async () => {
+        posts.push(clock.t);
+        return new Response(JSON.stringify({ pending: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as unknown as typeof fetch,
+    });
+    return { bridge, posts };
+  }
+
+  it("an idle hour: a sync every 30 s at most (it was every 3 s); a change goes out at once", async () => {
+    const f = fakes();
+    const clock = { t: 0 };
+    const { bridge, posts } = counted(f, clock);
+    await bridge.sync();
+    // The local look every 3 s for an hour (start()'s timer, driven by hand here).
+    for (clock.t = 3_000; clock.t <= 3_600_000; clock.t += 3_000) await bridge.check();
+    expect(posts.length).toBeLessThanOrEqual(121);
+    expect(posts.length).toBeGreaterThanOrEqual(120);
+    // Before: 1 200 an hour.
+
+    // The owner changes a setting on the Mac: sent with the next local look (≤ 3 s).
+    const before = posts.length;
+    clock.t += 3_000;
+    f.settings.update({ ownerName: "Burak" });
+    await bridge.check();
+    expect(posts.length).toBe(before + 1);
+    // Unchanged again: quiet until the idle interval.
+    clock.t += 3_000;
+    await bridge.check();
+    expect(posts.length).toBe(before + 1);
+  });
+
+  it("a phone's queued change (the host-settings nudge calls sync) is fetched at once", async () => {
+    const f = fakes();
+    const clock = { t: 0 };
+    const { bridge, posts } = counted(f, clock);
+    await bridge.sync();
+    clock.t = 1_000;
+    await bridge.sync();
+    expect(posts).toEqual([0, 1_000]);
+  });
+});

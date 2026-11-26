@@ -25,12 +25,18 @@ export interface WatchdogPolicy {
   jumpMs: number;
 }
 
+/**
+ * One look a minute (it was every 30 s): the API's health answer asks the hub for the worker's
+ * presence and reads the database, and the watchdog only acts after minutes anyway. It always
+ * probes this Mac's own API (127.0.0.1, the children it supervises), never a remote one; a minute
+ * keeps it cheap wherever the API's data lives. The restart times stay the same (2 / 3 min).
+ */
 export const DEFAULT_WATCHDOG_POLICY: WatchdogPolicy = {
-  pollMs: 30_000,
+  pollMs: 60_000,
   apiUnhealthyMs: 2 * 60_000,
   workerUnhealthyMs: 3 * 60_000,
-  minFailures: 4,
-  jumpMs: 75_000,
+  minFailures: 3,
+  jumpMs: 150_000,
 };
 
 export interface ProbeResult {

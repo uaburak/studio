@@ -20,6 +20,7 @@ import {
   type ToolsReport,
   type WorkerEnvView,
 } from "../shared/system-ipc.ts";
+import type { StreamListener } from "./activity-notices.ts";
 import type { CreatedHost } from "./host/create-host.ts";
 import { loginShellPath, which } from "./host/environment.ts";
 import { detectTools, findChromium } from "./host/tools.ts";
@@ -147,6 +148,71 @@ export class KeepAwake {
   }
 }
 
+/**
+ * What keep-awake decides on, with as few API requests as possible: the worker's presence comes
+ * from the job stream the main process follows anyway (read from the API only while the stream is
+ * down), and the next pending schedule is read on start, when a schedule changes (`studio.changed`
+ * schedules) and every 15 minutes, looking 2 hours ahead so "within the hour" is decided locally
+ * each minute. Before: presence and schedules from the API every minute (2 880 requests a day).
+ */
+export class KeepAwakeSource {
+  static readonly SCHEDULE_TTL_MS = 15 * 60_000;
+  static readonly HORIZON_MS = 2 * 3_600_000;
+  private presence: { currentJobs: unknown[]; queueLength: number } | null = null;
+  private next: { at: number | null; readAt: number } | null = null;
+
+  constructor(
+    private readonly deps: {
+      isUp(): boolean;
+      getJson<T>(path: string): Promise<T | null>;
+      now?: () => number;
+    },
+  ) {}
+
+  /** The stream's presence (null: the stream is down). */
+  setPresence(value: unknown): void {
+    const p = value as { currentJobs?: unknown; queueLength?: unknown } | null;
+    this.presence =
+      p && Array.isArray(p.currentJobs) && typeof p.queueLength === "number"
+        ? { currentJobs: p.currentJobs, queueLength: p.queueLength }
+        : null;
+  }
+
+  /** A schedule changed (or nudges may have been missed): read the next one again. */
+  schedulesChanged(): void {
+    this.next = null;
+  }
+
+  async busy(): Promise<{ jobs: number; nextScheduleAt: number | null } | null> {
+    if (!this.deps.isUp()) return null;
+    const now = (this.deps.now ?? Date.now)();
+    const presence =
+      this.presence ??
+      (await this.deps.getJson<{ currentJobs: unknown[]; queueLength: number }>(
+        "/api/workers/presence",
+      ));
+    if (!this.next || now - this.next.readAt >= KeepAwakeSource.SCHEDULE_TTL_MS) {
+      const from = encodeURIComponent(new Date(now - 6 * 3_600_000).toISOString());
+      const to = encodeURIComponent(new Date(now + KeepAwakeSource.HORIZON_MS).toISOString());
+      const schedules = await this.deps.getJson<{ items: { scheduledAt: string }[] }>(
+        `/api/schedules?status=pending&from=${from}&to=${to}&limit=1`,
+      );
+      const first = schedules?.items[0]?.scheduledAt;
+      // An unreadable answer is not cached: the next check asks again.
+      if (schedules) this.next = { at: first ? Date.parse(first) : null, readAt: now };
+      else this.next = null;
+      return {
+        jobs: (presence?.currentJobs.length ?? 0) + (presence?.queueLength ?? 0),
+        nextScheduleAt: first ? Date.parse(first) : null,
+      };
+    }
+    return {
+      jobs: (presence?.currentJobs.length ?? 0) + (presence?.queueLength ?? 0),
+      nextScheduleAt: this.next.at,
+    };
+  }
+}
+
 // --- wiring ---------------------------------------------------------------------------------------
 
 export interface SystemServicesInput {
@@ -158,6 +224,8 @@ export interface SystemServicesInput {
   onSettingsChange: (listener: (settings: DesktopSettings) => void) => void;
   send: (channel: string, ...args: unknown[]) => boolean;
   log: (level: "info" | "warn" | "error", message: string) => void;
+  /** The job stream the main process follows (activity-notices.ts), for presence and nudges. */
+  stream?: { listen(listener: StreamListener): () => void };
 }
 
 export interface SystemServices {
@@ -184,24 +252,25 @@ export function setupSystemServices(input: SystemServicesInput): SystemServices 
     }
   }
 
+  const source = new KeepAwakeSource({ isUp: () => host.isUp, getJson: ownerJson });
   const keepAwake = new KeepAwake({
     enabled: () => input.settings().keepAwake,
     log: (message) => input.log("info", message),
-    busy: async () => {
-      if (!host.isUp) return null;
-      const presence = await ownerJson<{ currentJobs: unknown[]; queueLength: number }>(
-        "/api/workers/presence",
-      );
-      const now = Date.now();
-      const schedules = await ownerJson<{ items: { scheduledAt: string }[] }>(
-        `/api/schedules?status=pending&from=${encodeURIComponent(new Date(now - 6 * 3_600_000).toISOString())}&to=${encodeURIComponent(new Date(now + 3_600_000).toISOString())}&limit=1`,
-      );
-      const next = schedules?.items[0]?.scheduledAt;
-      return {
-        jobs: (presence?.currentJobs.length ?? 0) + (presence?.queueLength ?? 0),
-        nextScheduleAt: next ? Date.parse(next) : null,
-      };
+    busy: () => source.busy(),
+  });
+  const unlisten = input.stream?.listen({
+    presence: (presence) => {
+      source.setPresence(presence);
+      // Jobs started or ended: decide now, not at the next minute.
+      if (presence) void keepAwake.check();
     },
+    changed: (topics) => {
+      if (topics.includes("schedules")) {
+        source.schedulesChanged();
+        void keepAwake.check();
+      }
+    },
+    connected: () => source.schedulesChanged(),
   });
   keepAwake.start();
   input.onSettingsChange(() => void keepAwake.check());
@@ -293,6 +362,7 @@ export function setupSystemServices(input: SystemServicesInput): SystemServices 
   return {
     keepAwake,
     stop() {
+      unlisten?.();
       keepAwake.stopAll();
     },
   };

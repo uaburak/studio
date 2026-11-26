@@ -133,10 +133,9 @@ export class CanvasExecutor {
     if (!this.stopped) return;
     this.stopped = false;
     this.beatTimer = setInterval(() => this.beat(), this.o.heartbeatMs ?? 15_000);
-    this.pingTimer = setInterval(
-      () => this.send({ type: "ping", ts: Date.now() }),
-      this.o.pingMs ?? 30_000,
-    );
+    // ts 0: byte for byte the contract's KEEPALIVE_PING_FRAME, answered by the hub without
+    // waking it (nothing reads the pong's ts).
+    this.pingTimer = setInterval(() => this.send({ type: "ping", ts: 0 }), this.o.pingMs ?? 30_000);
     this.connect();
   }
 

@@ -528,6 +528,7 @@ export function startApp(): void {
       onSettingsChange: (listener) => settings.onChange(listener),
       send,
       log: (level, message) => mainLog.write(level, message),
+      stream: activity,
     });
     // iOS Ayarlar: the phone sees and changes this app's own settings through the local API.
     const keepAwake = systemServices.keepAwake;
@@ -606,6 +607,15 @@ export function startApp(): void {
       log: (message) => mainLog.write("warn", message),
     });
     hostSettingsBridge.start();
+    // A phone queued a change: sync now (the bridge otherwise looks every 30 s); after a
+    // reconnect too, when the nudge may have been missed.
+    const bridge = hostSettingsBridge;
+    activity.listen({
+      changed: (topics) => {
+        if (topics.includes("host-settings")) void bridge.sync();
+      },
+      connected: () => void bridge.sync(),
+    });
     let prevLanEnabled = settings.get().lanEnabled;
     let prevRemoteControlEnabled = settings.get().remoteControlEnabled;
     let prevRemoteHostname = settings.get().remoteHostname;

@@ -137,8 +137,21 @@ interface Watched {
   retry: unknown;
 }
 
+/**
+ * What the job stream says, for other main-process parts that would otherwise poll the API (the
+ * settings bridge, keep-awake): `changed` for `studio.changed` nudges, `presence` for the worker's
+ * presence (null while the stream is down: poll then), `connected` after every snapshot (nudges
+ * may have been missed before it).
+ */
+export interface StreamListener {
+  changed?(topics: string[]): void;
+  presence?(presence: unknown): void;
+  connected?(): void;
+}
+
 export class ActivityNotices {
   private socket: ActivitySocket | null = null;
+  private readonly streamListeners = new Set<StreamListener>();
   private connectedTo: string | null = null;
   private retry: unknown;
   private failures = 0;
@@ -163,6 +176,22 @@ export class ActivityNotices {
     this.running = true;
     this.refresh();
     this.scheduleTokenCheck();
+  }
+
+  /** Follow the job stream's nudges and presence (see `StreamListener`). */
+  listen(listener: StreamListener): () => void {
+    this.streamListeners.add(listener);
+    return () => this.streamListeners.delete(listener);
+  }
+
+  private emit(fn: (listener: StreamListener) => void): void {
+    for (const listener of this.streamListeners) {
+      try {
+        fn(listener);
+      } catch (error) {
+        this.deps.log?.(`stream listener failed: ${(error as Error).message}`);
+      }
+    }
   }
 
   stop(): void {
@@ -225,6 +254,7 @@ export class ActivityNotices {
     this.socket = null;
     this.connectedTo = null;
     socket?.close();
+    if (socket) this.emit((l) => l.presence?.(null));
     for (const id of [...this.conversations.keys()]) this.unwatch(id);
   }
 
@@ -246,6 +276,7 @@ export class ActivityNotices {
       onClose: () => {
         if (this.socket !== socket) return;
         this.socket = null;
+        this.emit((l) => l.presence?.(null));
         if (!this.running || this.connectedTo === null) return;
         this.failures += 1;
         const base = this.deps.retryMs ?? 1_000;
@@ -265,7 +296,17 @@ export class ActivityNotices {
 
   private onJobFrame(target: ActivityTarget, frame: Record<string, unknown> | null): void {
     if (!frame) return;
+    if (frame.type === "studio.changed") {
+      const topics = Array.isArray(frame.topics)
+        ? frame.topics.filter((t): t is string => typeof t === "string")
+        : [];
+      if (topics.length > 0) this.emit((l) => l.changed?.(topics));
+      return;
+    }
     if (frame.type === "presence" || frame.type === "jobs.snapshot") {
+      const presence = frame.presence ?? null;
+      this.emit((l) => l.presence?.(presence));
+      if (frame.type === "jobs.snapshot") this.emit((l) => l.connected?.());
       // Claude's limit waits for the owner's answer: worth a notice even with the window in
       // front (the question sits in Ayarlar).
       const limit = claudeLimitNotice(frame.presence);

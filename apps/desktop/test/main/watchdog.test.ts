@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_WATCHDOG_POLICY,
   HealthWatchdog,
   type ProbeResult,
+  type WatchdogPolicy,
   type WatchedService,
 } from "../../src/main/host/watchdog.ts";
 import type { ServicePhase } from "../../src/shared/ipc.ts";
 
+/** The stretch logic is tested at a 30 s poll (the timings below); the defaults further down. */
+const POLICY_30S: Partial<WatchdogPolicy> = { pollMs: 30_000, minFailures: 4, jumpMs: 75_000 };
+
 /** A fake host: a hand-moved clock, phases and probe answers set by the test. */
-function setup() {
+function setup(policy: Partial<WatchdogPolicy> = POLICY_30S) {
   const clock = { t: 1_000_000 };
   const state = {
     active: true,
@@ -41,6 +46,7 @@ function setup() {
       log: (m) => logs.push(m),
     },
     () => clock.t,
+    policy,
   );
   /** `n` checks, one poll interval apart. */
   const run = async (n: number, stepMs = dog.policy.pollMs) => {
@@ -53,6 +59,25 @@ function setup() {
 }
 
 describe("HealthWatchdog", () => {
+  it("defaults: one look a minute, the API still restarted after two silent minutes", async () => {
+    expect(DEFAULT_WATCHDOG_POLICY.pollMs).toBe(60_000);
+    const t = setup({});
+    await t.run(1);
+    t.state.probe = { apiOk: false, worker: "unknown" };
+    await t.run(2); // failures at 0 s and 60 s: not yet
+    expect(t.restarts).toEqual([]);
+    await t.run(1); // 120 s
+    expect(t.restarts).toEqual(["api"]);
+    // A night's sleep between two looks never counts.
+    const s = setup({});
+    s.state.probe = { apiOk: false, worker: "unknown" };
+    await s.run(2);
+    s.clock.t += 8 * 60 * 60_000;
+    await s.dog.check();
+    await s.run(1);
+    expect(s.restarts).toEqual([]);
+  });
+
   it("restarts an API that stays unanswered for two minutes (not sooner)", async () => {
     const t = setup();
     await t.run(2);

@@ -1,7 +1,9 @@
-// The Mac side of the host settings bridge (contract host-settings.ts): every few seconds the
-// main process sends its non-secret settings to the local API (`POST /api/host/settings/sync`,
-// with the owner secret) together with the results of the changes it applied, and gets back the
-// changes a paired phone queued. It applies each one here (desktop-settings.json, the login item,
+// The Mac side of the host settings bridge (contract host-settings.ts): the main process sends
+// its non-secret settings to the local API (`POST /api/host/settings/sync`, with the owner
+// secret) together with the results of the changes it applied, and gets back the changes a paired
+// phone queued. It syncs when its state changed (looked at locally every few seconds), when the
+// phone queued a change (the job stream's `studio.changed` host-settings nudge, app.ts), and
+// otherwise every `idleMs` (30 s) as a safety net; it used to POST every 3 s regardless. It applies each one here (desktop-settings.json, the login item,
 // the worker's keys, the tunnel token, the Meta / LinkedIn app credentials), reports the results
 // on the next sync, and only then restarts what has to restart (the host for local network or
 // remote access, the tunnel for its token), so a change is never applied twice.
@@ -395,7 +397,11 @@ export interface BridgeInput {
   restartTunnel(): void;
   fetch?: typeof fetch;
   log?: (message: string) => void;
+  /** How often the state is compared locally (no request unless it changed; default 3 s). */
   intervalMs?: number;
+  /** A sync at least this often even when nothing changed (safety net; default 30 s). */
+  idleMs?: number;
+  now?: () => number;
 }
 
 /** The sync loop. One sync at a time; results are kept until a sync carried them. */
@@ -404,14 +410,44 @@ export class HostSettingsBridge {
   private running: Promise<void> | null = null;
   private results: HostSettingsResult[] = [];
   private lastError = "";
+  /** The state the API last took, and when (a change is sent at once, the same one rarely). */
+  private lastSent: string | null = null;
+  private lastPostAt = Number.NEGATIVE_INFINITY;
+  private checking = false;
 
   constructor(private readonly input: BridgeInput) {}
 
+  private now(): number {
+    return (this.input.now ?? Date.now)();
+  }
+
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => void this.sync(), this.input.intervalMs ?? 3_000);
+    this.timer = setInterval(() => void this.check(), this.input.intervalMs ?? 3_000);
     this.timer.unref?.();
     void this.sync();
+  }
+
+  /**
+   * The periodic look: sync when the state differs from what the API has, when results wait to
+   * be reported, or when the last sync is `idleMs` old. Otherwise nothing leaves the Mac.
+   */
+  async check(): Promise<void> {
+    if (this.running || this.checking) return;
+    if (!this.input.target()) return;
+    if (this.input.ports.host.snapshot().status.kind !== "running") return;
+    this.checking = true;
+    try {
+      const due =
+        this.results.length > 0 || this.now() - this.lastPostAt >= (this.input.idleMs ?? 30_000);
+      const changed =
+        !due && JSON.stringify(await buildHostState(this.input.ports)) !== this.lastSent;
+      if (due || changed) await this.sync();
+    } catch (error) {
+      this.note(`ayar eşitleme: ${errorText(error)}`);
+    } finally {
+      this.checking = false;
+    }
   }
 
   stop(): void {
@@ -434,6 +470,9 @@ export class HostSettingsBridge {
     if (this.input.ports.host.snapshot().status.kind !== "running") return null;
     const state = await buildHostState(this.input.ports);
     const results = [...this.results];
+    // Any attempt counts for the idle interval (an older API without the bridge answers 404, an
+    // unreachable one throws: neither is asked again before `idleMs` unless the state changes).
+    this.lastPostAt = this.now();
     try {
       const res = await (this.input.fetch ?? fetch)(
         `http://127.0.0.1:${target.port}/api/host/settings/sync`,
@@ -455,8 +494,9 @@ export class HostSettingsBridge {
         return null;
       }
       const parsed = HostSettingsSyncResult.safeParse(await res.json());
-      // The API took the results (even if its answer cannot be read).
+      // The API took the results and the state (even if its answer cannot be read).
       this.results = this.results.filter((r) => !results.some((x) => x.id === r.id));
+      this.lastSent = JSON.stringify(state);
       if (!parsed.success) {
         this.note("ayar eşitleme: beklenmeyen yanıt");
         return null;

@@ -143,8 +143,16 @@ davranışın tamamı) ya da `cloud` (`apps/api/wrangler.cloud.jsonc`). Sağlık
   mesajı nedenini söyler. Motor seçilmemiş post Mac bağlıyken Wecra, değilken HTML. `features` göndermeyen
   worker (eski Mac worker'ı, tuval çalıştırıcısı) her gereksinimi karşılar. Bulut worker'ı: `apps/worker/README.md`.
 - Kimlikli istekler oturum / worker başına dakikada sınırlı (`STUDIO_RATE_LIMIT_PER_MINUTE`, varsayılan 600,
-  worker'a 3 katı, WebSocket sayılmaz); tarayıcı kökenleri `STUDIO_WEB_ORIGINS` listesiyle sınırlı; beklenmeyen
-  hatada yalnızca genel mesaj + istek kimliği.
+  worker'a 3 katı, WebSocket sayılmaz); sayaç bellekte, isolate başına yaklaşık (her istekte D1 yazımı yok;
+  giriş / davet / bootstrap sayaçları kesin, D1'de); tarayıcı kökenleri `STUDIO_WEB_ORIGINS` listesiyle sınırlı;
+  beklenmeyen hatada yalnızca genel mesaj + istek kimliği.
+- İstek bütçesi: her istek ücretli olduğundan istemciler ve worker yoklamaz. Bir şey değişince API Hub'a
+  haber verir (`src/lib/changes.ts`); Hub açık soketlere veri taşımayan bir dürtme yollar (iş akışı
+  `studio.changed`, worker soketi `hub.notify`; yalnızca `hello.notify` diyen worker'a). Alıcılar o an
+  yeniden çeker; dakikalar mertebesinde bir güvenlik ağı yoklaması kalır. Worker'ın yayın döngüsü bir sonraki
+  zamanlamaya kadar uyur (`due` yanıtındaki `nextAt`). Boştaki Hub 5 dakikada bir süpürür; worker'ın
+  `{"type":"ping","ts":0}` keepalive'ı Hub'ı uyandırmadan otomatik yanıtlanır. Sahip `GET /api/health`
+  `requests` alanında son saatin istek sayısını ve en çok çağrılan 10 yolu görür (bellekte, isolate başına).
 
 Yerel kipte yalnızca Mac'e açık uçların (`requireLocal` ve benzeri denetimler) bulut kipindeki sınıfı:
 
