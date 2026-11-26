@@ -91,14 +91,13 @@ public enum ContentVersionOrigin: String, OpenEnum {
     case unknown
 }
 
-/// Wecra editor document reference stored on canvas versions (`EditorDocument` in content.ts):
-/// on the wire `{ "kind": "wecra", "assetId": "…", "format": 1 }`.
+/// Wecra editor document reference stored on canvas versions (`editorDocument` in content.ts).
 ///
-/// Decoding is lenient on purpose: an earlier copy of this type required a `formatVersion` key
-/// the API never sends, so every canvas (Wecra) version failed to decode and the phone showed
-/// placeholders instead of the designs. A missing or unknown format never fails the version.
+/// The API sends `{ kind, assetId, format }`. This struct used to require a `formatVersion` key
+/// that the API never sends, so every version with a canvas document (all Wecra posts) failed to
+/// decode: the grid showed only the title placeholder and the post opened on a dark screen.
 public struct EditorDocumentRef: Codable, Sendable, Hashable {
-    /// `wecra` (the only kind today); kept as text so a new kind does not fail the version.
+    /// `wecra` today; kept as text so a new editor kind does not break decoding.
     public var kind: String
     public var assetId: EntityID
     /// The bundle's format version (`format` on the wire).
@@ -111,16 +110,16 @@ public struct EditorDocumentRef: Codable, Sendable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, assetId, format
-        case legacyFormatVersion = "formatVersion"
+        case kind, assetId, format, formatVersion
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "wecra"
         assetId = try c.decode(EntityID.self, forKey: .assetId)
-        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "wecra"
-        formatVersion = (try? c.decodeIfPresent(Int.self, forKey: .format))
-            ?? (try? c.decodeIfPresent(Int.self, forKey: .legacyFormatVersion)) ?? 1
+        // `format` is what the API sends; `formatVersion` is accepted for older fixtures.
+        formatVersion = try c.decodeIfPresent(Int.self, forKey: .format)
+            ?? c.decodeIfPresent(Int.self, forKey: .formatVersion) ?? 1
     }
 
     public func encode(to encoder: any Encoder) throws {
