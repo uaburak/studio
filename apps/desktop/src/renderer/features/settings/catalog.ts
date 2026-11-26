@@ -63,10 +63,17 @@ export function isSectionId(value: unknown): value is SectionId {
   return typeof value === "string" && SECTIONS.some((s) => s.id === value);
 }
 
-/** Sections split into sidebar groups, in order. */
-export function sectionGroups(): SectionInfo[][] {
+/**
+ * Sections that make no sense in cloud mode (shared/cloud-ipc.ts): pairing an iPhone with this
+ * Mac (the phone signs in to the cloud with its own account instead).
+ */
+export const CLOUD_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>(["devices"]);
+
+/** Sections split into sidebar groups, in order (`hidden` ones left out). */
+export function sectionGroups(hidden: ReadonlySet<SectionId> = new Set()): SectionInfo[][] {
   const groups: SectionInfo[][] = [];
   for (const section of SECTIONS) {
+    if (hidden.has(section.id)) continue;
     const last = groups.at(-1);
     if (last && last[0]?.group === section.group) last.push(section);
     else groups.push([section]);
@@ -294,6 +301,13 @@ export const ITEMS = {
     "sil",
   ),
   // Gelişmiş
+  cloud: item(
+    "advanced.cloud",
+    "advanced",
+    "Bulut",
+    "Veriler buluttaki Studio sunucusunda durur; bu Mac yalnızca worker'ı çalıştırır. Sahip hesabıyla giriş yapılır, kip değişince Studio yeniden başlar.",
+    "bulut cloud giriş çıkış oturum hesap sunucu adres",
+  ),
   hostEnabled: item(
     "advanced.host",
     "advanced",

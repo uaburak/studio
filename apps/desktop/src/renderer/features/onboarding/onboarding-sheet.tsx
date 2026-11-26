@@ -10,6 +10,7 @@ import type { OnboardingState } from "../../../shared/ipc.ts";
 import { Button, cn, Spinner } from "../../components/ui/controls.tsx";
 import { describeError, useApi } from "../../lib/api.ts";
 import { bridge, isElectron } from "../../lib/bridge.ts";
+import { isCloudMode } from "../../lib/cloud-mode.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import {
   isHostUp,
@@ -19,6 +20,7 @@ import {
   useJobs,
   useSettings,
 } from "../../state/studio.tsx";
+import { CLOUD_PHONE_NOTE } from "../devices/phone-pane.tsx";
 import { LivePairingCard } from "../settings/sections/devices.tsx";
 import { openSettings } from "../settings/store.ts";
 import { ToolRequired } from "../tools/tools.tsx";
@@ -582,6 +584,8 @@ function ServerStep({ hostUp, online }: { hostUp: boolean; online: boolean }) {
           ? { tone: "error", text: "Studio başlatılamadı", title: status.message }
           : { tone: "off", text: "Studio durdu" };
   const lan = (host?.lanUrls.length ?? 0) > 0;
+  // Cloud mode: no pairing with this Mac and no LAN access (the phone signs in to the cloud).
+  const cloudMode = isCloudMode(host);
   return (
     <Page
       title="Mac ve iPhone"
@@ -602,11 +606,15 @@ function ServerStep({ hostUp, online }: { hostUp: boolean; online: boolean }) {
                 online ? "Hazır: işler hemen çalışır" : "Arka plan çalışmıyor: işler sırada bekler"
               }
             />
-            <StatusLine
-              tone={lan ? "ok" : "off"}
-              text={lan ? "iPhone bağlanabilir" : "iPhone şu an bağlanamaz"}
-            />
-            {!lan && hostUp && (
+            {cloudMode ? (
+              <p className="text-footnote text-fg-2">{CLOUD_PHONE_NOTE}</p>
+            ) : (
+              <StatusLine
+                tone={lan ? "ok" : "off"}
+                text={lan ? "iPhone bağlanabilir" : "iPhone şu an bağlanamaz"}
+              />
+            )}
+            {!lan && hostUp && !cloudMode && (
               <p className="text-footnote text-fg-2">
                 iPhone'un bağlanabilmesi için Ayarlar → Gelişmiş → Yerel ağdan erişim açık olmalı.
               </p>
@@ -625,7 +633,7 @@ function ServerStep({ hostUp, online }: { hostUp: boolean; online: boolean }) {
             </Button>
           </div>
         </div>
-        {hostUp && (
+        {hostUp && !cloudMode && (
           <div className="w-[270px] shrink-0">
             <LivePairingCard />
           </div>

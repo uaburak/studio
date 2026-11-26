@@ -20,14 +20,16 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { cn, IconButton, SearchField } from "../../components/ui/controls.tsx";
 import { IconClose } from "../../components/ui/icons.tsx";
 import { useModal } from "../../components/ui/modal.ts";
+import { isCloudMode } from "../../lib/cloud-mode.ts";
 import { usageMeters } from "../../lib/usage.ts";
 import { useAppStore } from "../../state/app-store.ts";
-import { useAccounts, useBrands, useJobs, useSettings } from "../../state/studio.tsx";
+import { useAccounts, useBrands, useHost, useJobs, useSettings } from "../../state/studio.tsx";
 import { AccountsSection } from "../accounts/accounts-section.tsx";
 import { accountRows, flowBusy } from "../accounts/model.ts";
 import { accountsBridge, usePublishingApps } from "../accounts/use-accounts.ts";
 import {
   ALL_ITEMS,
+  CLOUD_HIDDEN_SECTIONS,
   escapeAction,
   initialSection,
   itemRow,
@@ -64,6 +66,8 @@ export const SECTION_ICONS: Record<SectionId, LucideIcon> = {
   advanced: Settings2,
   about: Info,
 };
+
+const NO_HIDDEN: ReadonlySet<SectionId> = new Set();
 
 function SectionView({ id }: { id: SectionId }): ReactNode {
   switch (id) {
@@ -140,9 +144,12 @@ function SettingsPanel() {
   const setOpen = useAppStore((s) => s.setSettingsOpen);
   const { settings, update } = useSettings();
   const requestId = useSettingsSheet((s) => s.requestId);
-  const [section, setSection] = useState<SectionId>(() =>
+  // Cloud mode leaves this Mac's pairing out (catalog.ts CLOUD_HIDDEN_SECTIONS).
+  const hidden = isCloudMode(useHost()) ? CLOUD_HIDDEN_SECTIONS : NO_HIDDEN;
+  const [chosen, setSection] = useState<SectionId>(() =>
     initialSection(useSettingsSheet.getState().requested, settings.settingsSection),
   );
+  const section: SectionId = hidden.has(chosen) ? "advanced" : chosen;
   const [query, setQuery] = useState("");
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -221,8 +228,13 @@ function SettingsPanel() {
   const dynamicRows = useDynamicRows();
   const searching = query.trim().length > 0;
   const results = useMemo(
-    () => (searching ? search(query, [...ALL_ITEMS.map(itemRow), ...dynamicRows]) : []),
-    [searching, query, dynamicRows],
+    () =>
+      searching
+        ? search(query, [...ALL_ITEMS.map(itemRow), ...dynamicRows]).filter(
+            (r) => !hidden.has(r.section),
+          )
+        : [],
+    [searching, query, dynamicRows, hidden],
   );
   const filter = useMemo<SettingsFilter>(() => {
     if (!searching) return { searching: false, visible: () => true };
@@ -268,7 +280,7 @@ function SettingsPanel() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
-            {sectionGroups().map((group, index, all) => (
+            {sectionGroups(hidden).map((group, index, all) => (
               <div
                 key={group[0]?.id}
                 className={cn(

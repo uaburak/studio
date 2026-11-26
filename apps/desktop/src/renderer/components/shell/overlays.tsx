@@ -16,6 +16,8 @@ import {
 } from "@studio/contract";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { HostSnapshot } from "../../../shared/ipc.ts";
+import { openCloudLogin } from "../../features/cloud/store.ts";
 import { openPostDetail } from "../../features/posts/store.ts";
 import { useApi } from "../../lib/api.ts";
 import { bridge } from "../../lib/bridge.ts";
@@ -420,10 +422,53 @@ function Option({
   );
 }
 
+/**
+ * Cloud mode's line: nothing while connected; otherwise where the link stands (cannot reach the
+ * cloud / sign in again / connecting), with the one thing to do.
+ */
+export function CloudBanner({ cloud }: { cloud: NonNullable<HostSnapshot["cloud"]> }) {
+  if (cloud.state === "connected") return null;
+  if (cloud.state === "connecting") {
+    return (
+      <div className="flex items-center gap-2 border-b border-hairline px-4 py-1.5 text-footnote text-fg-2">
+        <span className="size-1.5 animate-pulse rounded-full bg-accent" />
+        Buluta bağlanılıyor…
+      </div>
+    );
+  }
+  const unreachable = cloud.state === "unreachable";
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 border-b border-hairline bg-danger/8 px-4 py-2 text-body text-fg"
+    >
+      <IconWarning size={15} className="mt-0.5 shrink-0 text-danger" />
+      <div className="selectable min-w-0 flex-1">
+        {unreachable
+          ? `Bulut sunucusuna ulaşılamıyor (${cloud.url}). İnternet bağlantını denetle; taslaklar bu Mac'te kalmaya devam eder.`
+          : "Bulut oturumu gerekli: oturum sona erdi ya da iptal edildi."}
+        {unreachable && cloud.detail && (
+          <div className="mt-0.5 text-footnote text-fg-2">{cloud.detail}</div>
+        )}
+      </div>
+      {unreachable ? (
+        <Button size="sm" variant="secondary" onClick={() => void bridge().cloud?.check()}>
+          Yeniden dene
+        </Button>
+      ) : (
+        <Button size="sm" variant="primary" onClick={openCloudLogin}>
+          Giriş yap
+        </Button>
+      )}
+    </div>
+  );
+}
+
 /** A thin line under the top bar while the host starts or after it failed. */
 export function HostBanner() {
   const host = useHost();
   const status = host?.status;
+  if (host?.cloud && host.cloud.state !== "connected") return <CloudBanner cloud={host.cloud} />;
   if (!status || status.kind === "running" || status.kind === "attached") return null;
   if (status.kind === "error") {
     return (

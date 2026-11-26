@@ -27,6 +27,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { DesktopSettings, HostSnapshot, SettingsPatch } from "../../shared/ipc.ts";
+import { requestReauth } from "../features/cloud/store.ts";
 import { mentionKeys } from "../features/mentions/mentions-data.ts";
 import { invalidatePosts } from "../features/posts/data.ts";
 import { ApiContext, createStudioClient, useApi } from "../lib/api.ts";
@@ -57,6 +58,9 @@ export function useHost(): HostSnapshot | null {
 }
 
 export function isHostUp(host: HostSnapshot | null): boolean {
+  // Cloud mode: the data is in the cloud, so "up" is the cloud link (the worker here may be
+  // down without the app being unusable).
+  if (host?.cloud) return host.cloud.state === "connected";
   return host?.status.kind === "running" || host?.status.kind === "attached";
 }
 
@@ -323,7 +327,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const { host, settings, updateSettings } = useBridgeState();
   const portRef = useRef<number | null>(null);
   portRef.current = host?.apiPort ?? null;
-  const client = useMemo<ApiClient>(() => createStudioClient(() => portRef.current), []);
+  const cloudRef = useRef<string | null>(null);
+  cloudRef.current = host?.cloud?.url ?? null;
+  const client = useMemo<ApiClient>(
+    () =>
+      createStudioClient(() => portRef.current, {
+        cloudUrl: () => cloudRef.current,
+        reauth: requestReauth,
+        unauthorized: () => bridge().cloud?.sessionLost(),
+      }),
+    [],
+  );
   const queryClient = useMemo(
     () =>
       new QueryClient({

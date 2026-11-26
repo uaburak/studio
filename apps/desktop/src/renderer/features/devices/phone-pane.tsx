@@ -8,6 +8,7 @@ import { Button, cn, Spinner } from "../../components/ui/controls.tsx";
 import { IconCircleCheck, IconPhone, IconTablet } from "../../components/ui/icons.tsx";
 import { QrCode } from "../../components/ui/qr-code.tsx";
 import { useApi } from "../../lib/api.ts";
+import { isCloudMode } from "../../lib/cloud-mode.ts";
 import { isHostUp, useHost } from "../../state/studio.tsx";
 import {
   activeDevices,
@@ -48,7 +49,18 @@ export function usePairingController(): PairingController {
   return shared.controller;
 }
 
+/** Cloud mode: no pairing with this Mac; the phone signs in to the cloud itself. */
+export const CLOUD_PHONE_NOTE =
+  "Bulut kipinde iPhone bu Mac'le eşleştirilmez: iPhone'daki Studio'da bulut adresi ve sahip hesabıyla giriş yap.";
+
 export function PhonePane() {
+  if (isCloudMode(useHost())) {
+    return <p className="selectable text-body text-fg-2">{CLOUD_PHONE_NOTE}</p>;
+  }
+  return <LocalPhonePane />;
+}
+
+function LocalPhonePane() {
   const controller = usePairingController();
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   useEffect(() => {

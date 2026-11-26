@@ -171,11 +171,17 @@ const SERVICE_LABELS: Record<string, string> = {
 /** "Durum" row of Gelişmiş: status, address, then each service's phase. */
 export function hostStatusText(host: HostSnapshot | null): { text: string; error: boolean } {
   if (!host) return { text: "Okunuyor…", error: false };
-  const address = host.apiPort ? `http://127.0.0.1:${host.apiPort}` : "";
+  const address = host.cloud
+    ? host.cloud.url
+    : host.apiPort
+      ? `http://127.0.0.1:${host.apiPort}`
+      : "";
   let text: string;
   switch (host.status.kind) {
     case "running":
-      text = `Çalışıyor · ${address}`;
+      text = host.cloud
+        ? `Bu Mac'in worker'ı çalışıyor · bulut: ${address}`
+        : `Çalışıyor · ${address}`;
       break;
     case "attached":
       text = `Bu Mac'te zaten çalışan Studio sunucusuna bağlandı · ${address}`;

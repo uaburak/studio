@@ -1,12 +1,14 @@
 // Ayarlar → Yayın: who publishes (the cloud publisher or this Mac), the cloud publisher's address
 // and token (the token goes straight to the API's vault and is never shown again), last sync,
-// and removing it.
+// and removing it. Cloud mode (shared/cloud-ipc.ts): the cloud publisher's setup is hidden (it is
+// handled separately for a cloud API); who publishes and the last sync stay.
 import type { PublishingStatus } from "@studio/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { SETUP_GUIDE } from "../../../../shared/accounts-ipc.ts";
 import { Button, Spinner, TextField } from "../../../components/ui/controls.tsx";
 import { describeError, useApi } from "../../../lib/api.ts";
+import { isCloudMode } from "../../../lib/cloud-mode.ts";
 import { isHostUp, useHost } from "../../../state/studio.tsx";
 import { numbered } from "../../accounts/model.ts";
 import { ITEMS } from "../catalog.ts";
@@ -41,7 +43,9 @@ export function syncLines(status: PublishingStatus | undefined, error: string | 
 
 export function PublishingSection() {
   const api = useApi();
-  const up = isHostUp(useHost());
+  const host = useHost();
+  const up = isHostUp(host);
+  const cloudMode = isCloudMode(host);
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const status = useQuery({
@@ -109,52 +113,59 @@ export function PublishingSection() {
           detailTone={syncProblem ? "accent" : "default"}
         />
       )}
-      <Row
-        item={ITEMS.cloudPublisher}
-        footer={
-          <FormFooter
-            fields={
-              <>
-                {!cloud && (
-                  <p className="selectable text-footnote whitespace-pre-line text-fg-2">
-                    {`Kurulum (bir kez, Cloudflare hesabınla):\n${numbered(SETUP_GUIDE.cloud)}`}
-                  </p>
-                )}
-                <TextField
-                  aria-label="Bulut yayıncı adresi"
-                  placeholder="Adres (ör. https://publish.ornek.com)"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                />
-                <TextField
-                  ref={token}
-                  aria-label="PUBLISHER_TOKEN"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={
-                    cloud ? "PUBLISHER_TOKEN (kayıtlı; değiştirmek için yaz)" : "PUBLISHER_TOKEN"
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void save();
-                  }}
-                />
-              </>
-            }
-            buttons={
-              <Button
-                disabled={busy || !up}
-                icon={busy ? <Spinner size={12} /> : undefined}
-                onClick={() => void save()}
-              >
-                Kaydet ve dene
-              </Button>
-            }
-            message={message?.text ?? null}
-            messageTone={message?.error ? "danger" : "default"}
-          />
-        }
-      />
-      {cloud && (
+      {cloudMode ? (
+        <Row
+          item={ITEMS.cloudPublisher}
+          detail="Bulut kipinde bulut yayıncı ayarı bu Mac'ten yapılmaz; bulut sunucusu tarafında ayrıca ele alınacak."
+        />
+      ) : (
+        <Row
+          item={ITEMS.cloudPublisher}
+          footer={
+            <FormFooter
+              fields={
+                <>
+                  {!cloud && (
+                    <p className="selectable text-footnote whitespace-pre-line text-fg-2">
+                      {`Kurulum (bir kez, Cloudflare hesabınla):\n${numbered(SETUP_GUIDE.cloud)}`}
+                    </p>
+                  )}
+                  <TextField
+                    aria-label="Bulut yayıncı adresi"
+                    placeholder="Adres (ör. https://publish.ornek.com)"
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                  />
+                  <TextField
+                    ref={token}
+                    aria-label="PUBLISHER_TOKEN"
+                    type="password"
+                    autoComplete="off"
+                    placeholder={
+                      cloud ? "PUBLISHER_TOKEN (kayıtlı; değiştirmek için yaz)" : "PUBLISHER_TOKEN"
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void save();
+                    }}
+                  />
+                </>
+              }
+              buttons={
+                <Button
+                  disabled={busy || !up}
+                  icon={busy ? <Spinner size={12} /> : undefined}
+                  onClick={() => void save()}
+                >
+                  Kaydet ve dene
+                </Button>
+              }
+              message={message?.text ?? null}
+              messageTone={message?.error ? "danger" : "default"}
+            />
+          }
+        />
+      )}
+      {cloud && !cloudMode && (
         <Row item={ITEMS.removeCloudPublisher}>
           <Button
             onClick={() =>

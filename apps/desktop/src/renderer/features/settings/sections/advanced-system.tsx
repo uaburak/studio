@@ -8,7 +8,7 @@ import { Button, Switch, TextField } from "../../../components/ui/controls.tsx";
 import { describeError } from "../../../lib/api.ts";
 import { bridge } from "../../../lib/bridge.ts";
 import { useAppStore } from "../../../state/app-store.ts";
-import { useHost, useSettings } from "../../../state/studio.tsx";
+import { isHostUp, useHost, useSettings } from "../../../state/studio.tsx";
 import { ToolsList } from "../../tools/tools.tsx";
 import { ITEMS } from "../catalog.ts";
 import { FormFooter, Row, Subheader, useConfirm } from "../parts.tsx";
@@ -39,7 +39,7 @@ const STATE_TONE: Record<HealthItem["state"], string> = {
 export function HealthRows() {
   const p = packaging();
   const host = useHost();
-  const up = host?.status.kind === "running" || host?.status.kind === "attached";
+  const up = isHostUp(host);
   const health = useQuery({
     queryKey: ["host-health", host?.apiPort ?? null, host?.status.kind ?? null],
     queryFn: () => p?.health() ?? Promise.resolve(null),

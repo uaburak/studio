@@ -1,11 +1,16 @@
 // Ayarlar → Gelişmiş: the local host (API + LAN gateway + worker): run it here or attach, status
 // and ports, LAN access, repository folder; remote access (Cloudflare Tunnel: hostname, token,
 // switch); logs. Changing how the host runs restarts it.
+//
+// Cloud mode (shared/cloud-ipc.ts): the Bulut rows, the worker's status, the system rows and the
+// logs; the local server switch, LAN access, remote access and backups are not shown (the data
+// is in the cloud; a short note says so).
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { OAUTH_PORT } from "../../../../shared/accounts-ipc.ts";
 import { Button, Switch, TextField } from "../../../components/ui/controls.tsx";
 import { bridge } from "../../../lib/bridge.ts";
+import { isCloudMode } from "../../../lib/cloud-mode.ts";
 import { useHost, useSettings } from "../../../state/studio.tsx";
 import { systemBridge } from "../../accounts/use-accounts.ts";
 import { ToolRequired } from "../../tools/tools.tsx";
@@ -13,6 +18,7 @@ import { ITEMS } from "../catalog.ts";
 import { FormFooter, Pane, Row, Subheader, useConfirm } from "../parts.tsx";
 import { hostStatusText } from "../status-text.ts";
 import { SystemRows } from "./advanced-system.tsx";
+import { CloudRows } from "./cloud.tsx";
 
 /** A placeholder only: there is no default address, the owner types theirs. */
 export const REMOTE_HOSTNAME_EXAMPLE = "studio.ornek.com";
@@ -79,6 +85,7 @@ export function AdvancedSection() {
     .filter(Boolean)
     .join(" · ");
   const errorLog = host?.status.kind === "error" ? host.status.log : "";
+  const cloudMode = isCloudMode(host);
   const cleanHost = normalizedHostname(settings.remoteHostname);
   const tokenSaved = hasToken.data === true;
 
@@ -144,6 +151,76 @@ export function AdvancedSection() {
       setBackupBusy(false);
     }
   };
+
+  if (cloudMode) {
+    return (
+      <Pane title="Gelişmiş">
+        <CloudRows />
+        <Subheader title="Bu Mac" ids={[ITEMS.hostStatus.id]} />
+        <Row
+          item={ITEMS.hostStatus}
+          detail={status.text}
+          detailTone={status.error ? "accent" : "default"}
+        >
+          <Button disabled={host?.status.kind === "starting"} onClick={restartHost}>
+            Yeniden başlat
+          </Button>
+        </Row>
+        <SystemRows />
+        <Row
+          item={ITEMS.repo}
+          footer={
+            <FormFooter
+              fields={
+                <TextField
+                  aria-label={ITEMS.repo.title}
+                  placeholder="Depo klasörü"
+                  value={repo}
+                  onChange={(e) => setRepo(e.target.value)}
+                />
+              }
+              buttons={
+                <Button
+                  disabled={!repo.trim() || repo.trim() === settings.repoPath}
+                  onClick={() => {
+                    update({ repoPath: repo.trim() });
+                    restartHost();
+                  }}
+                >
+                  Kaydet
+                </Button>
+              }
+            />
+          }
+        />
+        <Subheader title="Yedek" ids={[ITEMS.backup.id, ITEMS.restore.id]} />
+        <Row
+          item={ITEMS.backup}
+          title="Yedekle ve geri yükle"
+          detail="Bulut kipinde veriler buluttaki sunucuda durur: yedekleme ve geri yükleme bu Mac'ten yapılmaz. Yerel ağ erişimi, uzaktan erişim tüneli ve iPhone eşleştirme de bu kipte kapalıdır; iPhone buluta kendi hesabıyla bağlanır."
+        />
+        <Subheader title="Kayıtlar" ids={[ITEMS.errorLog.id, ITEMS.logsFolder.id]} />
+        {errorLog && (
+          <Row
+            item={ITEMS.errorLog}
+            footer={
+              <pre className="selectable max-h-[120px] overflow-auto rounded-[8px] bg-field p-2 font-mono text-caption text-fg">
+                {errorLog}
+              </pre>
+            }
+          />
+        )}
+        <Row
+          item={ITEMS.logsFolder}
+          detail={`${ITEMS.logsFolder.detail}${info.data ? ` ${info.data.logsDir}` : ""}`}
+        >
+          <Button disabled={!system} onClick={() => void system?.reveal("logs")}>
+            Aç
+          </Button>
+        </Row>
+      </Pane>
+    );
+  }
 
   return (
     <Pane title="Gelişmiş">
@@ -335,6 +412,7 @@ export function AdvancedSection() {
           )}
         </>
       )}
+      <CloudRows />
     </Pane>
   );
 }

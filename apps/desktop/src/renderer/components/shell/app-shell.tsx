@@ -9,6 +9,7 @@ import type { MenuCommand } from "../../../shared/ipc.ts";
 import { useApprovalStream } from "../../features/approvals/approvals-data.ts";
 import { openApprovalNoticeRoute } from "../../features/approvals/notice-route.ts";
 import { requestNewBrand } from "../../features/brand/new-brand-request.ts";
+import { CloudPrompts } from "../../features/cloud/prompts.tsx";
 import { OnboardingSheet } from "../../features/onboarding/onboarding-sheet.tsx";
 import { openOnboarding } from "../../features/onboarding/store.ts";
 import { PostDetailLayer } from "../../features/post-detail/post-detail.tsx";
@@ -332,6 +333,7 @@ export function AppShell() {
         )}
         <TopBar panelWidth={panelWidth} />
         <HostBanner />
+        <CloudPrompts />
         <div className="flex min-h-0 flex-1">
           <div className="relative flex min-w-0 flex-1 flex-col">
             {route.kind === "new" && <NewChatView />}

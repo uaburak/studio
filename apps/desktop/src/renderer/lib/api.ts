@@ -2,6 +2,11 @@
 // Vite dev proxy or the `studio://` protocol forwards it to the local API. WebSockets connect
 // straight to ws://127.0.0.1:<apiPort>. The main process adds the app's owner secret to both
 // (the page never sees it), which is what makes the API count them as the Mac itself.
+//
+// Cloud mode (shared/cloud-ipc.ts): HTTP still goes to the page's own origin (forwarded to the
+// cloud), WebSockets connect to the cloud's origin, and the main process adds the owner's session
+// instead. A `403 reauth_required` asks for the password once (features/cloud) and retries; a 401
+// tells the main process, which checks the session and asks for a sign-in.
 import { type ApiClient, createApiClient } from "@studio/contract";
 import { createContext, useContext } from "react";
 
@@ -11,18 +16,102 @@ export function rewriteSocketUrl(url: string, port: number): string {
   return `ws://127.0.0.1:${port}${parsed.pathname}${parsed.search}`;
 }
 
-export function socketClassFor(port: () => number | null): typeof WebSocket {
+/** ws(s)://<anything>/api/… → wss://<cloud host>/api/… (ws:// for a loopback test address). */
+export function rewriteCloudSocketUrl(url: string, cloudUrl: string): string {
+  const parsed = new URL(url, "http://placeholder");
+  return `${cloudUrl.replace(/^http/i, "ws")}${parsed.pathname}${parsed.search}`;
+}
+
+export function socketClassFor(
+  port: () => number | null,
+  cloudUrl: () => string | null = () => null,
+): typeof WebSocket {
   const Base = globalThis.WebSocket;
   return class ApiWebSocket extends Base {
     constructor(url: string | URL, protocols?: string | string[]) {
+      const cloud = cloudUrl();
+      if (cloud) {
+        super(rewriteCloudSocketUrl(String(url), cloud), protocols);
+        return;
+      }
       const p = port() ?? 8790;
       super(rewriteSocketUrl(String(url), p), protocols);
     }
   } as typeof WebSocket;
 }
 
-export function createStudioClient(port: () => number | null): ApiClient {
-  return createApiClient({ baseUrl: "", WebSocket: socketClassFor(port) });
+export interface CloudFetchOptions {
+  /** Cloud mode right now (local mode: responses pass through untouched). */
+  active(): boolean;
+  /** Ask for the password (`POST /api/auth/reauth`); true when it was checked. */
+  reauth(): Promise<boolean>;
+  /** The session is no longer accepted (the main process checks and asks for a sign-in). */
+  unauthorized(): void;
+}
+
+/** Answers that are about the password itself, not about the session. */
+const OWN_401 = new Set(["/api/auth/reauth", "/api/auth/login"]);
+
+function pathOf(input: RequestInfo | URL): string {
+  const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  try {
+    return new URL(raw, "http://placeholder").pathname;
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * The one place cloud mode's step-up and lost sessions are handled for the page's requests: a
+ * `403 reauth_required` shows the password dialog, then the same request is sent once more; a
+ * 401 is reported. Request bodies the client sends (JSON text, FormData) can be sent again.
+ */
+export function cloudAwareFetch(
+  options: CloudFetchOptions,
+  base: typeof fetch = (input, init) => globalThis.fetch(input, init),
+): typeof fetch {
+  return async (input, init) => {
+    const res = await base(input, init);
+    if (!options.active()) return res;
+    const path = pathOf(input);
+    if (res.status === 401 && !OWN_401.has(path)) {
+      options.unauthorized();
+      return res;
+    }
+    if (res.status === 403 && path !== "/api/auth/reauth") {
+      const body = (await res
+        .clone()
+        .json()
+        .catch(() => null)) as { error?: { code?: unknown } } | null;
+      if (body?.error?.code === "reauth_required" && (await options.reauth())) {
+        return base(input, init);
+      }
+    }
+    return res;
+  };
+}
+
+export interface StudioClientOptions {
+  /** Cloud mode: the cloud API's address (null: local mode). */
+  cloudUrl?: () => string | null;
+  reauth?: () => Promise<boolean>;
+  unauthorized?: () => void;
+}
+
+export function createStudioClient(
+  port: () => number | null,
+  options: StudioClientOptions = {},
+): ApiClient {
+  const cloudUrl = options.cloudUrl ?? (() => null);
+  return createApiClient({
+    baseUrl: "",
+    WebSocket: socketClassFor(port, cloudUrl),
+    fetch: cloudAwareFetch({
+      active: () => cloudUrl() !== null,
+      reauth: options.reauth ?? (async () => false),
+      unauthorized: options.unauthorized ?? (() => undefined),
+    }),
+  });
 }
 
 export const ApiContext = createContext<ApiClient | null>(null);
