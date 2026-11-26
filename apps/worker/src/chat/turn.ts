@@ -253,6 +253,8 @@ export function resolveChatRoute(input: {
   const status = (id: AiProviderStatus["provider"]) =>
     input.providers?.find((p) => p.provider === id);
 
+  if (settings.workerProfile === "cloud") return resolveCloudChatRoute(runModel, effort, settings);
+
   if (runModel === "codex") {
     const codex = status("codex");
     if (codex?.state !== "ready") throw providerNotReady(codex, "Codex");
@@ -340,6 +342,57 @@ export function resolveChatRoute(input: {
   }
 
   throw new Error(claudeHealth.message);
+}
+
+/** Turkish: the cloud worker has neither key. */
+export const CLOUD_NO_AI_KEY =
+  "Bulut worker'ında yapay zekâ için API anahtarı yok: Ayarlar → Yapay zekâ'dan bir Gemini API ya da OpenAI API anahtarı girin. (Claude Code ve diğer abonelikli araçlar yalnızca Mac'te çalışır.)";
+
+/**
+ * The cloud worker's route: never Claude or a CLI (none of them is there). A Gemini model the
+ * owner picked runs on the Gemini API, `gpt` on the OpenAI API; anything else (no model, a Claude,
+ * Codex or Antigravity model — the Hub sends turns pinned to those to the Mac, so this is only an
+ * older job) goes to the Gemini API, else the OpenAI API, else a clear Turkish error.
+ */
+function resolveCloudChatRoute(
+  runModel: string | null | undefined,
+  effort: Effort,
+  settings: AgentSettings,
+): ResolvedRoute {
+  const gemini = getGeminiApiKey(settings);
+  const openai = settings.vault?.openai;
+  const viaGemini = (alias: GeminiModelAlias): ResolvedRoute => ({
+    provider: "gemini",
+    alias,
+    modelId: resolveGeminiModelId(alias, settings.geminiModels),
+    effort,
+    execution: "api",
+  });
+  const viaOpenAi = (key: NonNullable<typeof openai>): ResolvedRoute => ({
+    provider: "openai",
+    model: pickOpenAiModel(settings.openaiModel, key.models),
+    effort,
+  });
+  if (isGeminiModelAlias(runModel)) {
+    if (!gemini) throw new GeminiError("auth", `Gemini modeli seçildi. ${GEMINI_KEY_MISSING}`);
+    return viaGemini(runModel);
+  }
+  if (runModel === "gpt") {
+    if (!openai?.apiKey) {
+      throw new Error(
+        "OpenAI API anahtarı yok: Ayarlar → Yapay zekâ'dan girin ya da başka bir model seçin.",
+      );
+    }
+    return viaOpenAi(openai);
+  }
+  if (gemini) {
+    const route = viaGemini("gemini-flash-lite") as Extract<ResolvedRoute, { provider: "gemini" }>;
+    return typeof runModel === "string" && (MODEL_ALIASES as readonly string[]).includes(runModel)
+      ? { ...route, fallback: { reason: "claude_unavailable" } }
+      : route;
+  }
+  if (openai?.apiKey) return viaOpenAi(openai);
+  throw new Error(CLOUD_NO_AI_KEY);
 }
 
 /**

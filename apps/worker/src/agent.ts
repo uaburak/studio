@@ -25,6 +25,8 @@ import type { VisionHelper } from "./vision/helper.ts";
 const AgentEnv = z.object({
   /** `0` runs the worker without the AI-backed job types (demo/smoke only). */
   STUDIO_CLAUDE_ENABLED: z.enum(["0", "1"]).default("1"),
+  /** `mac` (default) or `cloud` (config.ts): the cloud never routes to Claude or a CLI. */
+  STUDIO_WORKER_PROFILE: z.enum(["mac", "cloud"]).default("mac"),
   /** API origin; default derived from STUDIO_HUB_URL. */
   STUDIO_API_URL: z.url({ protocol: /^https?$/ }).optional(),
   STUDIO_CLAUDE_BIN: z.string().min(1).default("claude"),
@@ -98,6 +100,12 @@ const AgentEnv = z.object({
 
 export interface AgentSettings {
   enabled: boolean;
+  /**
+   * `cloud`: the Linux cloud worker. Chat and structured calls never choose Claude (or a CLI):
+   * the Gemini API, else the OpenAI API (chat/turn.ts `resolveChatRoute`, gemini/json-call.ts
+   * `resolveStructuredRoute`). Unset / `mac`: as before.
+   */
+  workerProfile?: "mac" | "cloud";
   apiUrl: string | undefined;
   claudeBin: string;
   model: string;
@@ -170,8 +178,10 @@ export function loadAgentSettings(env: NodeJS.ProcessEnv = process.env): AgentSe
     ...(e.STUDIO_GEMINI_MODEL_FLASH ? { "gemini-flash": e.STUDIO_GEMINI_MODEL_FLASH } : {}),
     ...(e.STUDIO_GEMINI_MODEL_PRO ? { "gemini-pro": e.STUDIO_GEMINI_MODEL_PRO } : {}),
   };
+  const cloud = e.STUDIO_WORKER_PROFILE === "cloud";
   const settings: AgentSettings = {
     enabled: e.STUDIO_CLAUDE_ENABLED === "1",
+    workerProfile: e.STUDIO_WORKER_PROFILE,
     apiUrl: e.STUDIO_API_URL,
     claudeBin: e.STUDIO_CLAUDE_BIN,
     model: e.STUDIO_CLAUDE_MODEL,
@@ -190,7 +200,7 @@ export function loadAgentSettings(env: NodeJS.ProcessEnv = process.env): AgentSe
     imageMaxBytes: 25 * 1024 * 1024,
     geminiApiKey: e.GEMINI_API_KEY,
     geminiBin: e.STUDIO_GEMINI_BIN,
-    geminiMode: e.STUDIO_GEMINI_MODE,
+    geminiMode: cloud ? "api" : e.STUDIO_GEMINI_MODE,
     geminiModelOverrides,
     // The vault is filled (and replaced) by the runtime later: read it on every lookup.
     geminiModels: liveGeminiModels(geminiModelOverrides, () => settings.vault?.gemini?.models),

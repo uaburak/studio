@@ -96,6 +96,10 @@ export const AI_JOB_TYPES = [
 ] as const;
 export const CLAUDE_JOB_TYPES = AI_JOB_TYPES;
 
+/** Why the cloud worker never runs Claude Code (its health message; never logged as an error). */
+export const CLOUD_NO_CLAUDE =
+  "Bulut worker'ında Claude Code yok: yapay zekâ yalnızca API anahtarıyla (Gemini API, OpenAI API).";
+
 export interface AgentRuntimeOptions {
   config: WorkerConfig;
   settings: AgentSettings;
@@ -166,9 +170,19 @@ export class AgentRuntime {
   private readonly runSelfTest: () => Promise<ClaudeHealth>;
   private readonly runGeminiCheck: () => Promise<GeminiAccount>;
 
+  /** `STUDIO_WORKER_PROFILE=cloud`: none of the Mac's CLIs, helpers or sign-ins are tried. */
+  readonly cloud: boolean;
+
   constructor(private readonly options: AgentRuntimeOptions) {
     const { config, settings, logger } = options;
     settings.vault ??= {};
+    this.cloud = config.profile === "cloud" || settings.workerProfile === "cloud";
+    const cloud = this.cloud;
+    if (cloud) {
+      // Only the Gemini API (a key from the API's vault or GEMINI_API_KEY): no `gemini` CLI.
+      settings.geminiMode = "api";
+      settings.workerProfile = "cloud";
+    }
     const hasKey = Boolean(getGeminiApiKey(settings));
     this.gemini = {
       status: hasKey && settings.geminiMode !== "cli" ? "ready" : "not_configured",
@@ -228,8 +242,8 @@ export class AgentRuntime {
       logger,
       read:
         options.usageReader ??
-        (options.selfTest
-          ? async () => null // unit tests with an injected self-test never spawn `claude`
+        (options.selfTest || cloud
+          ? async () => null // unit tests with an injected self-test (and the cloud) never spawn `claude`
           : () =>
               readCliUsage({
                 bin: settings.claudeBin,
@@ -277,16 +291,20 @@ export class AgentRuntime {
         : {}),
       ...(options.claudeProbe
         ? { probe: options.claudeProbe }
-        : options.selfTest
+        : cloud
           ? {
-              // Keep unit tests that inject `selfTest` hermetic without spawning `claude`.
-              probe: async () => ({
-                cliVersion: this.current.cliVersion ?? "test",
-                loggedIn: this.current.state === "ok" || this.current.state === "limited",
-                subscriptionType: this.current.subscriptionType ?? null,
-              }),
+              probe: async () => ({ cliVersion: null, notInstalled: true, loggedIn: false }),
             }
-          : {}),
+          : options.selfTest
+            ? {
+                // Keep unit tests that inject `selfTest` hermetic without spawning `claude`.
+                probe: async () => ({
+                  cliVersion: this.current.cliVersion ?? "test",
+                  loggedIn: this.current.state === "ok" || this.current.state === "limited",
+                  subscriptionType: this.current.subscriptionType ?? null,
+                }),
+              }
+            : {}),
       onLoginComplete: async () => {
         await this.check();
       },
@@ -294,6 +312,13 @@ export class AgentRuntime {
 
     this.runSelfTest =
       options.selfTest ??
+      (cloud
+        ? async () => ({
+            state: "unauthenticated" as const,
+            message: CLOUD_NO_CLAUDE,
+            checkedAt: new Date().toISOString(),
+          })
+        : undefined) ??
       (() =>
         claudeSelfTest({
           bin: settings.claudeBin,
@@ -315,6 +340,8 @@ export class AgentRuntime {
           preferredMode: settings.geminiMode,
           defaultModel: settings.geminiModels["gemini-flash-lite"],
           parentEnv: settings.parentEnv,
+          // The cloud has no `gemini` CLI: never look for one.
+          ...(cloud ? { cliVersion: async () => null } : {}),
         }));
 
     this.aiUsage = new AiUsageRecorder({
@@ -323,7 +350,7 @@ export class AgentRuntime {
       policy: this.aiPolicy,
       loadSettings: () => this.refreshAiSettings(),
     });
-    const hermetic = Boolean(options.selfTest);
+    const hermetic = Boolean(options.selfTest) || cloud;
     this.vision =
       options.vision ??
       (hermetic
@@ -485,6 +512,7 @@ export class AgentRuntime {
   }
 
   versionSuffix(): string {
+    if (this.cloud) return "+cloud";
     return this.current.state === "ok" ? "" : `+claude.${this.current.state}`;
   }
 
@@ -515,6 +543,8 @@ export class AgentRuntime {
    */
   async startMediaBackfill(): Promise<void> {
     const { logger } = this.options;
+    // No Apple Vision in the cloud: the Mac's worker redoes the pictures read without it.
+    if (this.cloud) return;
     try {
       if (!(await this.vision.available())) {
         logger.warn(`media tagging without Vision (no backfill): ${VISION_HELPER_MISSING}`);
@@ -708,7 +738,7 @@ export class AgentRuntime {
   }
 
   markUnauthenticated(detail: string): void {
-    if (this.current.state === "unauthenticated") return;
+    if (this.current.state === "unauthenticated" || this.cloud) return;
     this.options.logger.error(`claude: authentication lost (${detail})`);
     this.claudeAuth.markSignedOut(
       "Claude oturumu yok/süresi doldu: Ayarlar'dan giriş yapın ya da `claude auth login` çalıştırın.",
@@ -740,7 +770,13 @@ export class AgentRuntime {
     const beforeAi = this.aiAvailable();
     const previous = this.current.state;
     this.current = health;
-    const log = health.state === "ok" ? this.options.logger.info : this.options.logger.error;
+    // The cloud worker has no Claude by design: not an error, and said once at start (main.ts).
+    const log =
+      health.state === "ok"
+        ? this.options.logger.info
+        : this.cloud
+          ? this.options.logger.debug
+          : this.options.logger.error;
     log.call(
       this.options.logger,
       `claude: ${health.state} — ${health.message}${health.cliVersion ? ` (CLI ${health.cliVersion}${health.subscriptionType ? `, ${health.subscriptionType}` : ""})` : ""}`,

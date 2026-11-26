@@ -7,6 +7,8 @@ describe("loadConfig", () => {
     expect(c).toEqual({
       hubUrl: "ws://127.0.0.1:8787/api/hub",
       token: undefined,
+      profile: "mac",
+      preference: 10,
       workerId: "mac",
       concurrency: 3,
       lightConcurrency: 2,
@@ -16,6 +18,8 @@ describe("loadConfig", () => {
       stateDir: DEFAULT_STATE_DIR,
       backoff: { baseMs: 500, maxMs: 30_000, jitter: 0.2 },
       pingIntervalMs: 25_000,
+      pongTimeoutMs: 60_000,
+      authRetryMs: 60_000,
       logLevel: "info",
     });
   });

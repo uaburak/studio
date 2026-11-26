@@ -16,6 +16,7 @@ import {
   type ConversationAlias,
   canvasFormatFor,
   engineNotReadyError,
+  type GenerationEngine,
   parseContentGenerateJob,
   resolveAliasMentions,
   type TemplateFill,
@@ -264,6 +265,29 @@ async function seriesFrameOf(
   }
 }
 
+/** Turkish: a Mac-only engine reached the cloud worker (the Hub should never send one). */
+export const CLOUD_ENGINE_MAC_ONLY =
+  "Bu motor yalnızca Mac'te çalışır (Wecra tuvali / Kod motoru); Mac'teki Studio açıkken yeniden deneyin. Post üretilmedi.";
+
+/**
+ * The cloud worker's engine (contract worker-features.ts): a Wecra design nobody chose Wecra for
+ * (`engineSource: "default"`) is made with HTML here — the Hub gives it to the cloud worker only
+ * while no Mac worker is connected. A chosen Wecra or the code engine never runs here.
+ */
+export function cloudEngine<
+  P extends { engine?: GenerationEngine | undefined; engineSource?: string | undefined },
+>(payload: P, cloud: boolean, ctx?: Pick<JobContext, "log">): P {
+  if (!cloud) return payload;
+  if (payload.engine === "wecra" && payload.engineSource === "default") {
+    ctx?.log("cloud worker: no Wecra canvas here; the default engine falls back to HTML");
+    return { ...payload, engine: "html" };
+  }
+  if (payload.engine === "wecra" || payload.engine === "code") {
+    throw new Error(CLOUD_ENGINE_MAC_ONLY);
+  }
+  return payload;
+}
+
 async function runContentGenerate(
   ctx: JobContext,
   deps: ContentGenerateDeps,
@@ -278,7 +302,7 @@ async function runContentGenerate(
       "Üretim isteği eksik ya da bozuk geldi; post üretilemedi. Postu yeniden üretmeyi deneyin.",
     );
   }
-  const payload = parsed.payload;
+  const payload = cloudEngine(parsed.payload, settings.workerProfile === "cloud", ctx);
   const { brandId, contentId } = payload;
 
   // The design engine the owner picked (all four run); one that is not ready fails clearly and
@@ -371,6 +395,8 @@ async function runContentGenerate(
   // The code engine (Faz 4): one Python program draws every slide in a sandbox (code/engine.ts).
   // A chat revision of a code post (a base version + an instruction) is the code engine's too.
   if (payload.engine === "code" || (await isCodeRevision(deps, payload, signal))) {
+    // macOS `sandbox-exec` runs the program: never on the cloud worker.
+    if (settings.workerProfile === "cloud") throw new Error(CLOUD_ENGINE_MAC_ONLY);
     return runCodeGenerate(ctx, deps, payload, {
       requestedModel,
       requestedEffort,

@@ -1,8 +1,15 @@
 import path from "node:path";
-import type { WorkerCommand } from "@studio/contract";
+import { CLOUD_WORKER_FEATURES, MAC_WORKER_FEATURES, type WorkerCommand } from "@studio/contract";
 import { type AgentRuntime, AI_JOB_TYPES } from "./agent-runtime.ts";
-import type { WorkerConfig } from "./config.ts";
-import { type ConnectionState, HubConnection } from "./connection.ts";
+import { apiBaseFromHubUrl } from "./api.ts";
+import type { WorkerConfig, WorkerProfile } from "./config.ts";
+import {
+  type ConnectionState,
+  describeError,
+  HubConnection,
+  type HubProbeResult,
+  isTlsError,
+} from "./connection.ts";
 import { demoEcho } from "./jobs/demo-echo.ts";
 import type { Logger } from "./log.ts";
 import { FileOutbox, type Outbox } from "./outbox.ts";
@@ -15,11 +22,55 @@ import { encodableUsageFrame } from "./usage-report.ts";
 export const WORKER_VERSION = "0.1.0";
 
 /**
+ * What this worker announces in `hello.features` (contract worker-features.ts): the Mac's
+ * worker everything the Mac has; the cloud worker the HTML / SVG engines and API-key AI, plus
+ * paid voice-over when an ElevenLabs key is set.
+ */
+export function workerFeatures(
+  profile: WorkerProfile,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (profile === "mac") return [...MAC_WORKER_FEATURES];
+  const out: string[] = [...CLOUD_WORKER_FEATURES];
+  if (env.ELEVENLABS_API_KEY?.trim()) out.push("tts:paid");
+  return out;
+}
+
+/**
+ * Why the hub socket did not open, from an HTTP look at `/api/hub` with the same token: 401 is
+ * a refused token, 426 ("expected WebSocket upgrade") means the token was accepted.
+ */
+export async function probeHub(options: {
+  apiBase: string;
+  token: string | undefined;
+  fetch?: typeof globalThis.fetch;
+  timeoutMs?: number;
+}): Promise<HubProbeResult> {
+  const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+  try {
+    const res = await doFetch(`${options.apiBase.replace(/\/$/, "")}/api/hub`, {
+      headers: options.token ? { Authorization: `Bearer ${options.token}` } : {},
+      signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+    });
+    await res.body?.cancel().catch(() => undefined);
+    if (res.status === 401) return { kind: "unauthorized", detail: "HTTP 401" };
+    if (res.status === 426) return { kind: "ok", detail: "the API accepted the token" };
+    return { kind: "other", detail: `HTTP ${res.status} from /api/hub` };
+  } catch (error) {
+    const detail = describeError(error);
+    return { kind: isTlsError(error) ? "tls" : "unreachable", detail };
+  }
+}
+
+/**
  * The job types this worker can run: `demo.echo`, the tool installs (`tool.install`,
  * `tool.uninstall`, always: a fresh Mac installs Claude Code with them), plus `chat.turn` and
  * `content.generate` when an agent runtime (Claude / Gemini) is given.
  */
-export function createDefaultRegistry(agent?: AgentRuntime, tools?: ToolService): JobRegistry {
+export function createDefaultRegistry(
+  agent?: AgentRuntime,
+  tools?: ToolService | null,
+): JobRegistry {
   const registry = new JobRegistry().register("demo.echo", demoEcho);
   if (tools) {
     registry
@@ -60,8 +111,10 @@ export interface RunningWorker {
 export function startWorker(options: StartWorkerOptions): RunningWorker {
   const { config, logger } = options;
   const agent = options.agent;
-  const tools = options.tools ?? null;
-  const registry = options.registry ?? createDefaultRegistry(agent, tools ?? undefined);
+  const cloud = config.profile === "cloud";
+  // The cloud worker installs nothing (no `tool.install` / `tool.uninstall`): it has no Mac.
+  const tools = cloud ? null : (options.tools ?? null);
+  const registry = options.registry ?? createDefaultRegistry(agent, tools);
   const aiTypes = new Set<string>(AI_JOB_TYPES);
   const baseTypes = registry.types().filter((t) => !agent || !aiTypes.has(t));
   const outbox =
@@ -70,7 +123,10 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
   let usageUnsupported = false;
 
   /** Latest subscription usage to the hub (`worker.usage`), when the contract knows the frame. */
+  // The presence reports (`worker.usage` / `claude` / `gemini` / `providers` / `tools`) describe
+  // the Mac's subscriptions and tools; the cloud worker sends none, so it never overwrites them.
   const sendUsage = () => {
+    if (cloud) return;
     const report = agent?.usage.latest();
     if (!report || !connection) return;
     const frame = encodableUsageFrame(report);
@@ -83,17 +139,17 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
   };
 
   const sendClaude = () => {
-    if (!agent || !connection) return;
+    if (cloud || !agent || !connection) return;
     connection.send({ type: "worker.claude", account: agent.claudeAccount() });
   };
 
   const sendGemini = () => {
-    if (!agent || !connection) return;
+    if (cloud || !agent || !connection) return;
     connection.send({ type: "worker.gemini", account: agent.geminiAccount() });
   };
 
   const sendProviders = () => {
-    if (!agent || !connection) return;
+    if (cloud || !agent || !connection) return;
     connection.send({ type: "worker.providers", providers: agent.providerStatuses() });
   };
 
@@ -130,6 +186,11 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
     }
     if (!agent) {
       logger.debug(`ignoring worker.command (${command}): agent runtime disabled`);
+      return;
+    }
+    if (cloud && command !== "ai.credentials") {
+      // Sign-ins and status reads are about the Mac's CLIs; the cloud worker has none.
+      logger.debug(`ignoring worker.command (${command}) on the cloud worker`);
       return;
     }
     logger.info(`hub command received: ${command}`);
@@ -194,7 +255,23 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
     backoff: config.backoff,
     pingIntervalMs: config.pingIntervalMs,
     socketFactory: options.socketFactory ?? nodeSocketFactory,
-    helloFields: () => runner.helloFields(),
+    helloFields: () => ({
+      ...runner.helloFields(),
+      ...(config.profile
+        ? { preference: config.preference ?? 0, features: workerFeatures(config.profile) }
+        : {}),
+    }),
+    ...(config.pongTimeoutMs ? { pongTimeoutMs: config.pongTimeoutMs } : {}),
+    ...(config.authRetryMs ? { authRetryMs: config.authRetryMs } : {}),
+    ...(config.profile
+      ? {
+          probe: () =>
+            probeHub({
+              apiBase: config.apiUrl ?? apiBaseFromHubUrl(config.hubUrl),
+              token: config.token,
+            }),
+        }
+      : {}),
     onReady: () => {
       runner.onConnected();
       sendClaude();
@@ -221,15 +298,21 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
 
   const conn = connection;
   const unsubUsage = agent?.usage.onUpdate(() => sendUsage());
-  const unsubClaude = agent?.onClaudeAccountChange((account) => {
-    conn.send({ type: "worker.claude", account });
-  });
-  const unsubGemini = agent?.onGeminiAccountChange((account) => {
-    conn.send({ type: "worker.gemini", account });
-  });
-  const unsubProviders = agent?.onProvidersChange((providers) => {
-    conn.send({ type: "worker.providers", providers });
-  });
+  const unsubClaude = cloud
+    ? undefined
+    : agent?.onClaudeAccountChange((account) => {
+        conn.send({ type: "worker.claude", account });
+      });
+  const unsubGemini = cloud
+    ? undefined
+    : agent?.onGeminiAccountChange((account) => {
+        conn.send({ type: "worker.gemini", account });
+      });
+  const unsubProviders = cloud
+    ? undefined
+    : agent?.onProvidersChange((providers) => {
+        conn.send({ type: "worker.providers", providers });
+      });
   agent?.onHealthChange(() => {
     logger.info("agent health changed: re-announcing capabilities to the hub");
     conn.reannounce();

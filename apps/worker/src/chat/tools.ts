@@ -32,6 +32,7 @@ import {
   chatOnlyEngineOf,
   checkPlanPeriod,
   computeContentHash,
+  type EngineSource,
   ESTIMATE_CONFIRM_THRESHOLD,
   elevenLabsCostUsd,
   engineNotReadyError,
@@ -2654,7 +2655,7 @@ export class StudioToolExecutor {
         );
       }
       const planEngine = input.engine
-        ? await this.engineFor(plan.brandId, input.engine)
+        ? (await this.engineFor(plan.brandId, input.engine)).engine
         : undefined;
       // The item's "AI görsel" slot: one paid-consent card, the picture after the design.
       // The item's own products (and side) unless the call names others.
@@ -2699,7 +2700,11 @@ export class StudioToolExecutor {
     }
     const brandId = this.brandId;
     if (!brandId) throw new Error("Konuşmanın markası yok; önce set_conversation_brand kullan.");
-    const engine = await this.engineFor(brandId, input.engine, input.type);
+    const { engine, source: engineSource } = await this.engineFor(
+      brandId,
+      input.engine,
+      input.type,
+    );
     const productIds: string[] = [];
     for (const ref of input.products) {
       const product = await this.productRef(ref, brandId);
@@ -2781,7 +2786,7 @@ export class StudioToolExecutor {
         conversationId: this.options.conversationId,
         ...(input.instructions ? { instructions: input.instructions } : {}),
         ...this.generationPayloadExtras(),
-        ...(engine ? { engine } : {}),
+        ...(engine ? { engine, engineSource } : {}),
         ...(input.variants > 1
           ? { variants: input.variants, variantIndex: index, variantGroup }
           : {}),
@@ -2913,12 +2918,14 @@ export class StudioToolExecutor {
    * The engine of a new design: the owner's choice, else the brand's default, else the default
    * engine (Wecra; a Reel: HTML — `resolveGenerationEngine`). Always named in the payload, so the
    * worker never guesses. A not-ready engine fails here, never falls back to another engine.
+   * `source` says how it was chosen (`engineSource` in the payload): a Wecra post nobody chose
+   * Wecra for may be made with HTML by the cloud worker while the Mac is off.
    */
   private async engineFor(
     brandId: string,
     requested: GenerationEngine | undefined,
     type?: ContentType,
-  ): Promise<GenerationEngine> {
+  ): Promise<{ engine: GenerationEngine; source: EngineSource }> {
     let brandDefault: GenerationEngine | null = null;
     if (!requested) {
       try {
@@ -2938,7 +2945,7 @@ export class StudioToolExecutor {
         `${notReady}. Kullanıcıya söyle ve başka bir motor öner; kendiliğinden motor değiştirme.`,
       );
     }
-    return engine;
+    return { engine, source: requested ? "requested" : brandDefault ? "brand" : "default" };
   }
 
   /** The brand's products with their @names (oldest first). */

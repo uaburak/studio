@@ -299,6 +299,10 @@ export type StructuredRoute =
     };
 
 /** Turkish: no Gemini key anywhere (vault or .env). */
+/** Turkish: a structured call (design, analysis, checks) on the cloud worker without a Gemini key. */
+export const CLOUD_STRUCTURED_NO_KEY =
+  "Bulut worker'ında Gemini API anahtarı yok: tasarım ve analiz işleri Gemini API ile çalışır. Ayarlar → Yapay zekâ'dan anahtarı girin. (Claude Code yalnızca Mac'te çalışır.)";
+
 export const GEMINI_KEY_MISSING =
   "Gemini API anahtarı yok: Ayarlar → Yapay zekâ'dan anahtarı girin (ya da .env dosyasına GEMINI_API_KEY ekleyin).";
 
@@ -334,6 +338,29 @@ export function resolveStructuredRoute(input: StructuredRouteOptions): Structure
   });
   const effort: Effort =
     rawChoice.effort ?? (input.defaultEffort as Effort | undefined) ?? DEFAULT_EFFORT;
+
+  // The cloud worker: never Claude (no Claude Code there). Structured calls run on the Gemini
+  // API only; without a key the job fails with a clear Turkish message.
+  if (settings.workerProfile === "cloud") {
+    if (!geminiReady) throw new GeminiError("auth", CLOUD_STRUCTURED_NO_KEY);
+    const alias = isGeminiModelAlias(input.requestedModel) ? input.requestedModel : fallbackAlias;
+    const explicitClaude =
+      typeof input.requestedModel === "string" &&
+      (MODEL_ALIASES as readonly string[]).includes(input.requestedModel);
+    return {
+      provider: "gemini",
+      alias,
+      modelId:
+        typeof input.requestedModel === "string" &&
+        input.requestedModel.toLowerCase().startsWith("gemini-") &&
+        !isGeminiModelAlias(input.requestedModel)
+          ? input.requestedModel
+          : resolveGeminiModelId(alias, settings.geminiModels),
+      effort,
+      // Only a Claude model the owner named is "instead of Claude"; no model is plain Gemini here.
+      ...(explicitClaude ? { fallback: { reason: "claude_unavailable" as const } } : {}),
+    };
+  }
 
   if (isGeminiModelAlias(input.requestedModel)) {
     if (!geminiReady) {

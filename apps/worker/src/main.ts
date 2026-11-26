@@ -13,10 +13,12 @@ if (process.argv.includes("--studio-mcp-bridge")) {
   process.exit(0);
 }
 
-// Studio's own tools (Ayarlar → Gelişmiş → Araçlar) first on PATH for every child: an installed
-// Claude Code / ffmpeg works at once, without restarting the worker.
-usePathWithTools();
 const config = loadConfig();
+const cloud = config.profile === "cloud";
+// Studio's own tools (Ayarlar → Gelişmiş → Araçlar) first on PATH for every child: an installed
+// Claude Code / ffmpeg works at once, without restarting the worker. The cloud worker has no
+// tool installer: its container brings ffmpeg and Chromium.
+if (!cloud) usePathWithTools();
 const logger = createLogger(config.logLevel);
 let worker: ReturnType<typeof startWorker> | undefined;
 // Before anything async: an error nothing caught ends the worker through the orderly shutdown
@@ -37,7 +39,7 @@ if (!config.token) {
 }
 
 logger.info(
-  `studio worker ${WORKER_VERSION} (id: ${config.workerId}, concurrency: ${config.concurrency}${config.lightConcurrency > 0 ? ` + ${config.lightConcurrency} light` : ""})`,
+  `studio worker ${WORKER_VERSION} (id: ${config.workerId}, profile: ${config.profile ?? "mac"}, preference: ${config.preference ?? 0}, concurrency: ${config.concurrency}${config.lightConcurrency > 0 ? ` + ${config.lightConcurrency} light` : ""}) → ${config.hubUrl}`,
 );
 const settings = loadAgentSettings();
 let agent: AgentRuntime | undefined;
@@ -45,7 +47,13 @@ if (settings.enabled) {
   agent = new AgentRuntime({ config, settings, logger });
   // Self-test before connecting, so the first `hello` announces only what can run.
   const health = await agent.start();
-  if (health.state === "unauthenticated" || health.state === "error") {
+  if (cloud) {
+    logger.info(
+      agent.aiAvailable() || agent.otherChatAvailable()
+        ? "cloud worker: AI through API keys (Gemini API / OpenAI API); no Claude Code, Wecra, Apple Vision or sandbox-exec here"
+        : "cloud worker: no Gemini / OpenAI API key yet (Ayarlar → Yapay zekâ); AI job types are not announced until one is stored",
+    );
+  } else if (health.state === "unauthenticated" || health.state === "error") {
     if (agent.geminiAvailable()) {
       logger.warn(
         `Claude unavailable (${health.state}), Gemini ready (${agent.geminiAccount().mode}): ` +
@@ -61,17 +69,19 @@ if (settings.enabled) {
 } else {
   logger.warn("STUDIO_CLAUDE_ENABLED=0: running without the AI-backed job types");
 }
-// The in-app tool installs (`tool.install` / `tool.uninstall`), always announced: a fresh Mac
-// installs Claude Code with them before any AI runs.
-const tools = new ToolService({
-  stateDir: config.stateDir,
-  log: (line) => logger.info(`tools: ${line}`),
-  afterChange: async (id) => {
-    // A new / removed CLI: re-read its sign-in, so the announced job types follow.
-    if (id === "claude") await agent?.refreshClaudeStatus();
-    if (id === "gemini") await agent?.refreshGeminiStatus();
-  },
-});
+// The in-app tool installs (`tool.install` / `tool.uninstall`), always announced on the Mac: a
+// fresh Mac installs Claude Code with them before any AI runs. Never on the cloud worker.
+const tools = cloud
+  ? null
+  : new ToolService({
+      stateDir: config.stateDir,
+      log: (line) => logger.info(`tools: ${line}`),
+      afterChange: async (id) => {
+        // A new / removed CLI: re-read its sign-in, so the announced job types follow.
+        if (id === "claude") await agent?.refreshClaudeStatus();
+        if (id === "gemini") await agent?.refreshGeminiStatus();
+      },
+    });
 worker = startWorker({ config, logger, tools, ...(agent ? { agent } : {}) });
 
 let stopping = false;
