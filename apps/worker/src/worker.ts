@@ -101,6 +101,8 @@ export interface RunningWorker {
   readonly connection: HubConnection;
   readonly runner: JobRunner;
   readonly state: ConnectionState;
+  /** Work in hand: a running job or a result the hub has not acknowledged (idle-exit.ts). */
+  readonly busy: boolean;
   /** Graceful: hand back running jobs, flush results, then disconnect. */
   shutdown(): Promise<void>;
   /** Immediate disconnect (no hand-back). */
@@ -329,6 +331,9 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
     runner,
     get state() {
       return conn.state;
+    },
+    get busy() {
+      return runner.activeJobIds.length > 0 || outbox.size > 0;
     },
     async shutdown() {
       unsubTools?.();

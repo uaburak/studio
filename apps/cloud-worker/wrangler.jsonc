@@ -1,0 +1,65 @@
+// Studio — CLOUD WORKER HOST (Aşama 4): the on-demand Linux worker for when the owner's Mac is off.
+//
+// NOT DEPLOYED. Deploying follows README.md (Turkish, step by step, each step with its rollback);
+// do not run `wrangler deploy` / `secret put` from an agent session without the owner's go-ahead.
+//
+// One Durable Object (`CloudWorkerHost`, one instance "main") owns one container: the image of
+// apps/worker/Dockerfile.cloud. The API's Hub wakes it through a service binding when a queued job
+// needs it; the worker inside exits after STUDIO_IDLE_EXIT_S without work, which stops the
+// container. No cron, no public route: an idle day costs no request.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "studio-cloud-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-13",
+  "observability": { "enabled": true },
+  "send_metrics": false,
+  // Reachable only through the API's service binding (no *.workers.dev address, no route).
+  "workers_dev": false,
+
+  "vars": {
+    // The cloud API the worker connects to (wss://…/api/hub is derived from it).
+    "STUDIO_API_URL": "https://studio-api.burakkoc.net",
+    // A fixed id: the Hub keeps one connection per worker id.
+    "STUDIO_WORKER_ID": "cloud-1",
+    // The worker exits after this many seconds without work (5 min).
+    "STUDIO_IDLE_EXIT_S": "300",
+    "STUDIO_LOG_LEVEL": "info",
+    // Backstop: a container lives at most this long without a new wake (minutes, max 360).
+    "MAX_SESSION_MIN": "180",
+    // Backstops against a crash loop: container starts per rolling hour / day.
+    "MAX_STARTS_PER_HOUR": "6",
+    "MAX_STARTS_PER_DAY": "48"
+  },
+
+  // Secrets: `wrangler secret put <NAME>` in this folder (never in this file).
+  // - STUDIO_WORKER_TOKEN: the cloud worker's own `swt_…` token (Studio → POST /api/workers/tokens).
+  // Optional (not listed as required):
+  // - ELEVENLABS_API_KEY: paid voice-over for Reels (announces `tts:paid`).
+  // - GEMINI_API_KEY: only a fallback; the worker reads AI keys from the API's vault.
+  "secrets": { "required": ["STUDIO_WORKER_TOKEN"] },
+
+  "containers": [
+    {
+      "class_name": "CloudWorkerHost",
+      // Docker is not installed on the owner's Mac: build and push the image with the manual
+      // GitHub Actions workflow (.github/workflows/cloud-worker-image.yml), then replace this with
+      // the registry reference it prints, e.g.
+      // "registry.cloudflare.com/<ACCOUNT_ID>/studio-cloud-worker:<git sha>".
+      // A Dockerfile path makes `wrangler deploy` build locally (needs Docker, linux/amd64).
+      "image": "../worker/Dockerfile.cloud",
+      "image_build_context": "../..",
+      // 1/2 vCPU, 4 GiB, 8 GB disk: headless Chromium + ffmpeg + Node. `basic` (1 GiB) is too
+      // small for Chromium with Reels frames.
+      "instance_type": "standard-1",
+      "max_instances": 1
+    }
+  ],
+
+  "durable_objects": {
+    "bindings": [{ "name": "HOST", "class_name": "CloudWorkerHost" }]
+  },
+  "exports": {
+    "CloudWorkerHost": { "type": "durable-object", "storage": "sqlite" }
+  }
+}

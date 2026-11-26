@@ -54,6 +54,8 @@ Bu belge kararları verir ve işi sıraya koyar. Gerekçeler önceki belgelerde;
 - **Cihazda önbellek ve yalnızca değişeni çekme (2026-11-26):** medya telefona bir kez iniyor ve diskte kalıyor (1 GB, en eski kullanılan silinir); listeler diskten açılıyor; API `updatedSince` ile yalnızca değişeni ve silineni veriyor. Göç: 0036. Tam tur: typecheck ve lint temiz; sekiz paketin 3.499 testi ve 338 StudioKit testi geçiyor.
 - **Dağıtıldı ve kuruldu (2026-11-26, sahibin onayıyla):** 0036 göçü buluta uygulandı, bulut API'si yeniden dağıtıldı (sağlık ucu ve kimlik denetimi doğrulandı), yeni sürüm iPhone'a kuruldu. Telefonda elle denenmedi. Sohbet mesajları henüz diskte tutulmuyor.
 
+- **Aşama 4 hazırlığı (2026-11-26, dağıtılmadı):** bulut worker'ı Cloudflare Containers için hazır (`apps/cloud-worker`): yalnızca iş varken açık. Hub, bağlı hiçbir worker'ın alamadığı ve bulutun alabileceği bir iş görünce servis bağlantısıyla uyandırır; worker 5 dakika işsiz kalınca kapanır; boş gün ≈ 0 istek. Saatte 6, günde 48 başlatma sınırı. Tahmini ek gider ayda ~1,5–3,5 $ (20 iş/gün). `Dockerfile.cloud` yenilendi; imaj elle başlatılan GitHub iş akışıyla derlenip sınanacak (hiç derlenmedi). Devreye alma adımları ve geri almaları: `apps/cloud-worker/README.md`.
+
 ## Aşamalar
 
 | Aşama                   | İçerik                                                                                                                                        | Sonunda                                                    | Senden gereken                                                      |

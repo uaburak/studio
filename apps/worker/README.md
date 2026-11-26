@@ -53,15 +53,20 @@ başlamaz. Gerçek değerler hiçbir zaman depoya girmez.
 ## Bulut worker'ı
 
 > **DOĞRULANMADI:** `Dockerfile.cloud` ve kök `.dockerignore` Docker olmayan bir Mac'te yazıldı;
-> imaj hiç derlenmedi, konteyner hiç çalıştırılmadı. Kod tarafı (profil, özellikler, uzak bağlantı)
-> birim testleriyle doğrulandı (`test/cloud-worker.test.ts`).
+> imaj hiç derlenmedi, konteyner hiç çalıştırılmadı. İlk derleme ve duman sınaması elle başlatılan
+> GitHub iş akışıyla yapılır (`.github/workflows/cloud-worker-image.yml`). Kod tarafı (profil,
+> özellikler, uzak bağlantı, işsiz kalınca kapanma) birim testleriyle doğrulandı
+> (`test/cloud-worker.test.ts`, `test/idle-exit.test.ts`).
+>
+> **Barındırma ve dağıtım:** Cloudflare Containers, yalnızca iş varken açık. Kılavuz, maliyet ve
+> geri alma adımları: [apps/cloud-worker/README.md](../cloud-worker/README.md).
 
 API bulutta tek doğru kaynak olduğunda (`STUDIO_MODE=cloud`, [apps/api/README.md](../api/README.md)
 "Buluta dağıtım") işleri iki tür worker yapar:
 
 |                    | Mac worker'ı (`STUDIO_WORKER_PROFILE=mac`, varsayılan)                                                      | Bulut worker'ı (`cloud`)                                                                                                                                                                                                                                                                   |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Nerede             | Sahibin Mac'i, Mac uygulaması açıkken                                                                       | Linux konteyneri, her zaman açık                                                                                                                                                                                                                                                           |
+| Nerede             | Sahibin Mac'i, Mac uygulaması açıkken                                                                       | Linux konteyneri, yalnızca iş varken                                                                                                                                                                                                                                                       |
 | `hello.preference` | 10 (işler Mac açıkken ona gider)                                                                            | 0                                                                                                                                                                                                                                                                                          |
 | `hello.features`   | `host:mac`, tüm motorlar, `canvas`, `ai:claude/codex/antigravity/gemini/openai`, `vision:apple`, `tts:free` | `engine:html`, `engine:svg`, `ai:gemini`, `ai:openai` (+ `ELEVENLABS_API_KEY` varsa `tts:paid`)                                                                                                                                                                                            |
 | Yapay zekâ         | Claude Code aboneliği, CLI'lar, API anahtarları                                                             | Yalnızca API anahtarı: sohbet Gemini API, yoksa OpenAI API; tasarım/analiz Gemini API                                                                                                                                                                                                      |
@@ -85,7 +90,9 @@ etiket korumalı ürün görseli Mac'i bekler; bekleyen işin ilerleme mesajı
 | `STUDIO_WORKER_ID`      | Sabit bir ad, ör. `cloud-1` (yoksa konteynerin hostname'i, her yeniden başlatmada değişir).                                                                                                                                                                                                                         |
 | `STUDIO_STATE_DIR`      | `/data` (imajda hazır; kalıcı birim bağlayın: sonuç kutusu, medya önbelleği, geçici iş klasörleri).                                                                                                                                                                                                                 |
 
-İsteğe bağlı: `STUDIO_WORKER_PREFERENCE`, `STUDIO_PONG_TIMEOUT_S` (yarı açık bağlantı algılama,
+İsteğe bağlı: `STUDIO_IDLE_EXIT_S` (bu kadar saniye işsiz kalınca düzenli kapanır; çalışan iş ya da
+hub'ın onaylamadığı sonuç varken kapanmaz; Cloudflare'de `apps/cloud-worker` 300 verir, her zaman açık
+bir sunucuda verilmez), `STUDIO_WORKER_PREFERENCE`, `STUDIO_PONG_TIMEOUT_S` (yarı açık bağlantı algılama,
 varsayılan 2 × ping + 10 sn), `STUDIO_AUTH_RETRY_S`, `STUDIO_CONCURRENCY`, `ELEVENLABS_API_KEY`
 (ücretli seslendirme; yoksa bulutta Reels seslendirmesiz kalır), `STUDIO_LOG_LEVEL`.
 
@@ -98,7 +105,7 @@ yoksa yapay zekâ iş türleri ilan edilmez; `GEMINI_API_KEY` ortam değişkeni 
 
 ```sh
 # deponun kökünden (bağlam tüm monorepo)
-docker build -f apps/worker/Dockerfile.cloud -t studio-cloud-worker .
+docker buildx build --platform linux/amd64 -f apps/worker/Dockerfile.cloud -t studio-cloud-worker .
 docker run -d --name studio-cloud-worker --restart unless-stopped \
   -e STUDIO_API_URL=https://studio.example.com \
   -e STUDIO_WORKER_TOKEN=swt_... \

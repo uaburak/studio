@@ -1,0 +1,95 @@
+# Studio — cloud worker image (apps/worker/Dockerfile.cloud), built on GitHub because the owner's
+# Mac has no Docker. MANUAL ONLY (workflow_dispatch): it never runs on push or pull request.
+#
+# - Always: builds the linux/amd64 image and smoke-tests it (headless Chromium renders Turkish text,
+#   ffmpeg, fonts, gsap, the worker bundle starts and refuses to run without a token).
+# - Only with `push: true`: pushes it to Cloudflare's registry with `wrangler containers push`.
+#   Needs the repository secrets CLOUDFLARE_API_TOKEN (Workers / Containers edit) and
+#   CLOUDFLARE_ACCOUNT_ID. Pushing stores an image (counts towards the account's image storage);
+#   it starts nothing and deploys nothing. See apps/cloud-worker/README.md.
+name: cloud-worker-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      push:
+        description: "Push the image to Cloudflare's registry (needs CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-worker-image
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      IMAGE: studio-cloud-worker:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build (linux/amd64)
+        run: |
+          docker buildx build \
+            --platform linux/amd64 \
+            --file apps/worker/Dockerfile.cloud \
+            --tag "$IMAGE" \
+            --load \
+            .
+
+      - name: Image size
+        run: docker image ls "$IMAGE" --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+
+      - name: Smoke test — tools and fonts
+        run: |
+          docker run --rm --entrypoint sh "$IMAGE" -c '
+            set -e
+            id -un
+            ffmpeg -hide_banner -version | head -1
+            fc-list | grep -qi "DejaVu Sans" && echo "fonts: DejaVu ok"
+            fc-list | grep -qi "Noto Color Emoji" && echo "fonts: emoji ok"
+            node -e "require.resolve(\"gsap/dist/gsap.min.js\"); console.log(\"gsap ok\")"
+            test -d /app/agent/skills && test -d /app/agent/references && echo "agent folder ok"
+          '
+
+      - name: Smoke test — headless Chromium renders Turkish glyphs
+        run: |
+          docker run --rm --entrypoint node "$IMAGE" --input-type=module -e '
+            import { chromium } from "playwright-core";
+            const browser = await chromium.launch({ headless: true });
+            const page = await browser.newPage();
+            await page.setContent("<p style=\"font:40px sans-serif\">çğıİöşü ÇĞÖŞÜ</p>");
+            const text = await page.textContent("p");
+            const png = await page.screenshot();
+            await browser.close();
+            if (text !== "çğıİöşü ÇĞÖŞÜ") throw new Error("unexpected text: " + text);
+            console.log("chromium ok, screenshot bytes:", png.length);
+          '
+
+      - name: Smoke test — worker bundle starts (and stops without a token)
+        run: |
+          set +e
+          out=$(docker run --rm "$IMAGE" 2>&1)
+          code=$?
+          set -e
+          echo "$out" | tail -5
+          test "$code" -eq 1
+          echo "$out" | grep -q "STUDIO_WORKER_TOKEN is not set"
+
+      - name: Push to Cloudflare's registry
+        if: ${{ inputs.push }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          npx --yes wrangler@4.162.0 containers push "$IMAGE"
+          echo "Image: registry.cloudflare.com/<ACCOUNT_ID>/$IMAGE"
+          echo "Put that reference into apps/cloud-worker/wrangler.jsonc → containers[0].image."

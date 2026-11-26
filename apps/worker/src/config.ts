@@ -64,6 +64,11 @@ const ConfigSchema = z.object({
   /** Wait at least this long before retrying after a refused token or a TLS error (default 60). */
   STUDIO_AUTH_RETRY_S: z.coerce.number().positive().default(60),
   STUDIO_LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+  /**
+   * Exit after this many seconds without work (no running job, no unacknowledged result); 0 or
+   * unset: never. Set by apps/cloud-worker when it starts the woken-on-demand container (idle-exit.ts).
+   */
+  STUDIO_IDLE_EXIT_S: z.coerce.number().min(0).max(86_400).optional(),
 });
 
 export type WorkerProfile = "mac" | "cloud";
@@ -102,6 +107,8 @@ export interface WorkerConfig {
   /** Least wait after a refused token / TLS error (connection.ts). */
   authRetryMs?: number;
   logLevel: "debug" | "info" | "warn" | "error";
+  /** Exit after this long without work (ms; idle-exit.ts); 0 / unset: never. */
+  idleExitMs?: number;
 }
 
 /** `https://x/` → `wss://x/api/hub`. */
@@ -153,6 +160,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
         : pingIntervalMs * 2 + 10_000,
     authRetryMs: c.STUDIO_AUTH_RETRY_S * 1000,
     logLevel: c.STUDIO_LOG_LEVEL,
+    ...(c.STUDIO_IDLE_EXIT_S ? { idleExitMs: c.STUDIO_IDLE_EXIT_S * 1000 } : {}),
   };
 }
 
