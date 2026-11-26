@@ -55,6 +55,13 @@ export const HelloMessage = z.object({
    * to skip that reconciliation and rely on leases alone.
    */
   activeJobIds: z.array(JobId).max(MAX_ACTIVE_JOBS_IN_FRAME).optional(),
+  /**
+   * Which worker gets a job first when several connected workers can run it and have room:
+   * the highest preference wins; equal preferences keep the hub's earlier order (default 0).
+   * The Mac's worker will announce a high one, so jobs go to it while the Mac is on and to the
+   * cloud worker while it is off. Older hubs ignore the field.
+   */
+  preference: z.number().int().min(-1000).max(1000).optional(),
 });
 
 export const JobDispatchMessage = z.object({

@@ -46,22 +46,34 @@ export const AUDIT_ACTIONS = [
   "ai_key.save",
   "ai_key.delete",
   "ai.budget",
+  "worker_token.create",
+  "worker_token.revoke",
 ] as const;
 
 export const AuditAction = z.enum(AUDIT_ACTIONS).meta({ id: "AuditAction" });
 export type AuditAction = z.infer<typeof AuditAction>;
 
 export const AuditEntityType = z
-  .enum(["content", "schedule", "social_account", "user", "device", "publishing", "ai_key", "ai"])
+  .enum([
+    "content",
+    "schedule",
+    "social_account",
+    "user",
+    "device",
+    "publishing",
+    "ai_key",
+    "ai",
+    "worker_token",
+  ])
   .meta({ id: "AuditEntityType" });
 export type AuditEntityType = z.infer<typeof AuditEntityType>;
 
 export const AuditActor = z
   .object({
     kind: AuditActorKind,
-    /** Device id / account id; null for the Mac itself and the worker. */
+    /** Device id / account id / worker token id; null for the Mac itself and the shared worker token. */
     id: z.string().nullable(),
-    /** The display name at the time (device or account name). */
+    /** The display name at the time (device, account or worker token name). */
     label: z.string().nullable(),
   })
   .meta({ id: "AuditActor" });

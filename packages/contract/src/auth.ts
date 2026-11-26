@@ -217,6 +217,47 @@ export const PasswordChange = z
   .meta({ id: "PasswordChange" });
 export type PasswordChange = z.input<typeof PasswordChange>;
 
+// --- cloud mode: step-up and the first owner ----------------------------------------------------
+
+/**
+ * Cloud mode (API `STUDIO_MODE=cloud`): the actions that only the Mac itself may do in local mode
+ * (finishing an account OAuth, putting a token, the cloud publisher, `owner` accounts, worker
+ * tokens) are open to an `owner` session whose password was checked at most this long ago (at
+ * sign-in or with `POST /api/auth/reauth`). Otherwise `403 reauth_required`.
+ */
+export const AUTH_REAUTH_WINDOW_MS = 10 * 60_000;
+
+export const ReauthRequest = z
+  .object({ password: z.string().min(1).max(AUTH_PASSWORD_MAX) })
+  .meta({ id: "ReauthRequest" });
+export type ReauthRequest = z.input<typeof ReauthRequest>;
+
+export const ReauthResult = z
+  .object({
+    /** When the password was checked. */
+    reauthenticatedAt: Timestamp,
+    /** Sensitive actions are open to this session until then. */
+    validUntil: Timestamp,
+  })
+  .meta({ id: "ReauthResult" });
+export type ReauthResult = z.infer<typeof ReauthResult>;
+
+/**
+ * `POST /api/auth/bootstrap` (cloud mode only, once): the first `owner` of the default tenant,
+ * proven by the deployment's `STUDIO_BOOTSTRAP_TOKEN` secret. 409 as soon as any owner exists.
+ */
+export const BootstrapRequest = z
+  .object({
+    bootstrapToken: z.string().min(1).max(512),
+    email: Email,
+    name: z.string().trim().min(1).max(120),
+    password: Password,
+    deviceName: DeviceName,
+    platform: SessionPlatform.default("other"),
+  })
+  .meta({ id: "BootstrapRequest" });
+export type BootstrapRequest = z.input<typeof BootstrapRequest>;
+
 /** "deniz@example.com" -> "d***@example.com" (never more than the first character). */
 export function maskEmail(email: string): string {
   const at = email.lastIndexOf("@");

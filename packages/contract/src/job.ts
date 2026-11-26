@@ -1057,6 +1057,8 @@ export const ConnectedWorker = z
     lastSeenAt: Timestamp,
     /** True after the worker announced a graceful shutdown. */
     draining: z.boolean(),
+    /** `hello.preference` when the worker sent one (higher gets jobs first). */
+    preference: z.number().int().optional(),
   })
   .meta({ id: "ConnectedWorker" });
 export type ConnectedWorker = z.infer<typeof ConnectedWorker>;

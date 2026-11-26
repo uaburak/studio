@@ -48,6 +48,11 @@ export const HealthResponse = z
      */
     instance: z.string().min(1).max(128).optional(),
     /**
+     * How the API runs (`STUDIO_MODE`): `local` on the owner's Mac (wrangler dev), `cloud` as the
+     * deployed single source of truth. Absent from older APIs (= local).
+     */
+    mode: z.enum(["local", "cloud"]).optional(),
+    /**
      * Every part of the host (P9): only for the Mac itself, its worker and paired devices;
      * anonymous callers get the summary above.
      */

@@ -79,6 +79,11 @@ export const ErrorCode = z
     "unsupported_media_type",
     "unauthorized",
     "forbidden",
+    /**
+     * Cloud mode: an `owner` session asked for a sensitive action (a Mac-only route in local mode)
+     * without a recent password check. Ask for the password, `POST /api/auth/reauth`, retry.
+     */
+    "reauth_required",
     "rate_limited",
     "internal_error",
   ])
@@ -95,6 +100,7 @@ export const ERROR_STATUS = {
   unsupported_media_type: 415,
   unauthorized: 401,
   forbidden: 403,
+  reauth_required: 403,
   rate_limited: 429,
   internal_error: 500,
 } as const satisfies Record<ErrorCode, number>;

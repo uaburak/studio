@@ -49,11 +49,14 @@ import { AuditLogList, type AuditLogQuery } from "./audit.ts";
 import {
   AuthMe,
   AuthSessionList,
+  type BootstrapRequest,
   type InviteAcceptRequest,
   InviteInspection,
   type InviteInspectRequest,
   type LoginRequest,
   type PasswordChange,
+  type ReauthRequest,
+  ReauthResult,
   SessionIssued,
   User,
   type UserCreate,
@@ -329,6 +332,7 @@ import {
 } from "./template.ts";
 import type { ToolId, ToolInstallRequest } from "./tools.ts";
 import { ToolsControl } from "./tools.ts";
+import { type WorkerTokenCreate, WorkerTokenIssued, WorkerTokenList } from "./worker-token.ts";
 
 export class ApiError extends Error {
   constructor(
@@ -1348,6 +1352,27 @@ export function createApiClient(options: ApiClientOptions = {}) {
       /** Changes the password; every other session of the account ends. */
       changePassword: async (input: PasswordChange, init?: RequestInit): Promise<void> => {
         await send("/api/auth/password", { method: "POST", json: input, init });
+      },
+      /**
+       * Cloud mode step-up: checks the password again so this session may do the sensitive
+       * actions (answered `403 reauth_required` before) for AUTH_REAUTH_WINDOW_MS.
+       */
+      reauth: (input: ReauthRequest, init?: RequestInit) =>
+        call(ReauthResult, "/api/auth/reauth", { method: "POST", json: input, init }),
+      /** Cloud mode only, once: the first `owner` (needs the deployment's bootstrap token). */
+      bootstrap: (input: BootstrapRequest, init?: RequestInit) =>
+        call(SessionIssued, "/api/auth/bootstrap", { method: "POST", json: input, init }),
+    },
+
+    /** Worker tokens (`swt_…`): one per worker (the Mac's, a cloud worker), each revocable. */
+    workerTokens: {
+      list: (init?: RequestInit) => call(WorkerTokenList, "/api/workers/tokens", { init }),
+      /** The token is returned only here, once (the Mac, or an owner session after reauth). */
+      create: (input: WorkerTokenCreate, init?: RequestInit) =>
+        call(WorkerTokenIssued, "/api/workers/tokens", { method: "POST", json: input, init }),
+      /** Revokes the token; the worker's open hub socket closes. */
+      revoke: async (id: string, init?: RequestInit): Promise<void> => {
+        await send(`/api/workers/tokens/${enc(id)}`, { method: "DELETE", init });
       },
     },
 
