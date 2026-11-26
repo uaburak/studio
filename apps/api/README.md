@@ -580,6 +580,40 @@ hiçbir davranışı değişmez. `cloud` API'nin Cloudflare'de tek doğru kaynak
   hatada yanıt yalnızca genel bir mesaj ve istek kimliği taşır (`X-Request-Id`, ayrıntı logda).
 - `GET /api/health` `mode: "local" | "cloud"` bildirir.
 
+## Müşteri yüzeyi (`client` rolü, Aşama 5)
+
+Müşteri (ajansın müşterisi, ayrı müşteri iPhone uygulaması) `client` rolüyle bir hesapla girer. Göç: `0037`
+(`client_shares`, `client_feedback`, `client_uploads`; yalnızca ekleme). Şemalar:
+`packages/contract/src/client-portal.ts`.
+
+- **Varsayılan ret, açık izin listesi.** `client` oturumu yalnızca `/api/auth/*` ve `CLIENT_ROUTES`
+  (`src/middleware/access.ts`) içindeki `/api/client/*` uçlarına ulaşır; geri kalan her uç (sahip verisi,
+  `/api/assets/*` medya uçları, `updatedSince` eşitlemesi, iş / sohbet akışları ve değişiklik dürtmeleri, Hub) daha
+  işleyiciye gelmeden `403` döner. `/api/client/*` uçları da müşteri olmayana `403` döner. `member` rolü hâlâ
+  yalnızca `/api/auth/*`.
+- **Marka kapsamı sorguda.** Her uç oturumun markalarını (`user_brands`, her istekte taze okunur) SQL'in içine koyar
+  (`src/lib/client-scope.ts`); kapsam dışı marka ya da post `404` (varlığı bile belli olmaz).
+- **Müşteri ne görür:** yalnızca sahibin gönderdiği postlar (`POST /api/contents/{id}/client-share`), gönderilen
+  sürümüyle (yeni taslak asla), müşteriye verilen başlıkla (iç başlık asla); takvimde bunların zamanlanmış /
+  yayımlanmış saatleri; sonuçlarda markanın yayımlanan postlarının toplamları ve gönderilmiş postlardan en iyileri;
+  medya olarak yalnızca bu sürümlerin render / reel dosyaları, markanın müşteri yüklemeleri ve marka kitinin logoları.
+  Brief, istem, kontrol sonucu, maliyet, başarısız yayın ayrıntısı, başka marka görünmez.
+- **Müşteri ne yapar:** gönderilen sürümü hash'iyle onaylar, revize ister ya da not bırakır (slayt üstünde nokta
+  olabilir; not yapay zekâya değil ajansa gider), markasına dosya yükler, kendi hesabını yönetir. Her yazma denetim
+  kaydına düşer (`client.*`) ve hesap başına sınırlıdır (dakikada 30 yazma, saatte 60 dosya; bulutta ayrıca genel
+  istek sınırı).
+- **Sahip tarafı:** `POST|GET|DELETE /api/contents/{id}/client-share` (gönder / durum, `stale` / geri çek),
+  `POST /api/contents/{id}/client-feedback` (yanıt), `GET /api/client-feedback` (gelen kutusu),
+  `GET /api/users?role=client&brandId=…`. Müşteri hesabı en az bir markaya bağlıdır.
+- **Davet akışı (e-posta yok):** sahip `POST /api/users` (`role: "client"`, `brandIds`) ile hesabı açar; yanıttaki
+  davet token'ı (`sui_…`, 72 saat, tek kullanımlık, sunucuda yalnızca SHA-256'sı) yalnızca bir kez görünür. Sahip
+  bunu müşteriye bağlantı ya da kopyalanabilir kod olarak iletir. Müşteri uygulamada `POST /api/auth/invites/inspect`
+  ile daveti görür, `POST /api/auth/invites/accept` ile kendi parolasını koyar ve oturum (`sus_…`) alır. Kabul
+  denetim kaydına düşer (`user.invite_accept`). Yeni davet (`POST /api/users/{id}/invite`) parola sıfırlamadır;
+  bulutta o ve hesap silme parolanın son 10 dakikada doğrulanmasını ister (`reauth_required`).
+- **Hesap silme:** her rol `POST /api/auth/account/delete` (`{ password }`) ile kendi hesabını siler; son etkin sahip
+  silemez (`409`).
+
 ## Buluta dağıtım (sahibi yapar)
 
 Bu bölümdeki komutları **yalnızca sahip**, kendi Cloudflare hesabında çalıştırır; ajanlar çalıştırmaz. Hepsi

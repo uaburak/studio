@@ -1,5 +1,6 @@
 import { createRoute, z } from "@hono/zod-openapi";
 import {
+  AccountDeleteRequest,
   ApiErrorBody,
   AUTH_REAUTH_WINDOW_MS,
   AuthMe,
@@ -84,7 +85,13 @@ async function issued(db: Db, user: UserRow, token: string, expiresAt: Date) {
 
 export const authRoutes = createRouter();
 
-for (const path of ["/api/auth/me", "/api/auth/logout", "/api/auth/password", "/api/auth/reauth"]) {
+for (const path of [
+  "/api/auth/me",
+  "/api/auth/logout",
+  "/api/auth/password",
+  "/api/auth/reauth",
+  "/api/auth/account/delete",
+]) {
   authRoutes.use(path, requireUser);
 }
 authRoutes.use("/api/auth/sessions", requireUser);
@@ -251,6 +258,22 @@ authRoutes.openapi(
       revokeSessions(db, userId, now),
       session.sweep,
       session.insert,
+      auditStatement(
+        db,
+        {
+          kind: "user",
+          id: userId,
+          label: live.user.name,
+          tenantId: live.user.tenantId,
+        },
+        {
+          action: "user.invite_accept",
+          entityType: "user",
+          entityId: userId,
+          detail: { name: live.user.name, role: live.user.role, platform: input.platform },
+        },
+        { at: new Date(now) },
+      ),
     ]);
     await release(db, RULES.inviteClient, ip);
     // The account's earlier sessions ended above; the new one has opened nothing yet.
@@ -456,6 +479,87 @@ authRoutes.openapi(
       }),
       200,
     );
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/auth/account/delete",
+    tags,
+    summary: "Delete the signed-in account for good (any role)",
+    description:
+      "Account deletion for the App Store and KVKK: needs the current password (wrong ones count towards the account's sign-in limit). Deletes the account, its sessions, invites and brand links; notes and approvals it wrote stay with the brand (without the link to the account). The last enabled `owner` cannot delete itself (409).",
+    request: { body: jsonBody(AccountDeleteRequest) },
+    responses: {
+      204: { description: "Deleted." },
+      400: errors[400],
+      401: unauthorized,
+      403: forbidden,
+      409: errors[409],
+      429: rateLimited,
+    },
+  }),
+  async (c) => {
+    const principal = sessionOf(c);
+    const { password } = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const now = Date.now();
+    const user = await db.query.users.findFirst({ where: eq(users.id, principal.userId) });
+    if (!user?.passwordHash) throw notFound("user", principal.userId);
+    // A stolen session must not become a way to guess the password: same counter as sign-in.
+    const slot = await reserve(db, RULES.loginEmail, user.email, now);
+    if (!slot.ok) return tooMany(c, slot.retryAfterSeconds);
+    if (!(await verifyPassword(password, user.passwordHash))) {
+      return c.json(errorBody("unauthorized", "Parola hatalı."), 401);
+    }
+    await clear(db, RULES.loginEmail, user.email);
+    const actor = {
+      kind: "user" as const,
+      id: user.id,
+      label: user.name,
+      tenantId: user.tenantId,
+    };
+    const statements = [
+      // The last enabled owner stays: the delete runs only while another enabled owner exists.
+      user.role === "owner"
+        ? db
+            .delete(users)
+            .where(
+              and(
+                eq(users.id, user.id),
+                sql`exists (select 1 from ${users} o where o.role = 'owner' and o.id <> ${user.id} and o.disabled_at is null)`,
+              ),
+            )
+        : db.delete(users).where(eq(users.id, user.id)),
+      auditStatement(
+        db,
+        actor,
+        {
+          action: "user.self_delete",
+          entityType: "user",
+          entityId: user.id,
+          detail: { name: user.name, role: user.role },
+        },
+        { at: new Date(now), whenChanged: true },
+      ),
+    ] as const;
+    await db.batch(statements);
+    const still = await db.query.users.findFirst({
+      columns: { id: true },
+      where: eq(users.id, user.id),
+    });
+    if (still) {
+      return c.json(
+        errorBody(
+          "conflict",
+          "Son sahip hesabı kendini silemez; önce başka bir sahip hesabı ekleyin.",
+        ),
+        409,
+      );
+    }
+    await closeAccountStreams(c.env, { userId: user.id });
+    return c.body(null, 204);
   },
 );
 

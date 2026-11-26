@@ -16,8 +16,9 @@ import {
   thumbnailWidth,
 } from "@studio/contract";
 import { and, desc, eq, gte, isNotNull, isNull, lt, or, type SQL, sql } from "drizzle-orm";
+import type { Context } from "hono";
 import { createDb, type Db } from "../db/client.ts";
-import { toAsset } from "../db/mappers.ts";
+import { type AssetRow, toAsset } from "../db/mappers.ts";
 import { assetAnalyses, assets } from "../db/schema.ts";
 import {
   assetWithAnalysis,
@@ -32,7 +33,7 @@ import { ApiProblem, badRequest, notFound, validationProblem } from "../lib/erro
 import { newId } from "../lib/ids.ts";
 import { toPage } from "../lib/pagination.ts";
 import { thumbnailPrefix } from "../lib/purge.ts";
-import { createRouter, errors, IdParams, json } from "../lib/router.ts";
+import { type AppEnv, createRouter, errors, IdParams, json } from "../lib/router.ts";
 import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
 import { requireBrand } from "./brands.ts";
 
@@ -147,7 +148,10 @@ router.openAPIRegistry.registerPath({
   },
 });
 
-router.post("/api/assets", async (c) => {
+/** Reads a multipart upload: the `file` part and the text fields (size checked first). */
+export async function readUploadForm(
+  c: Context<AppEnv>,
+): Promise<{ file: File; fields: Record<string, string> }> {
   const declared = Number(c.req.header("content-length") ?? "0");
   if (declared > MAX_ASSET_BYTES + MULTIPART_SLACK) {
     throw new ApiProblem("payload_too_large", `request exceeds ${MAX_ASSET_BYTES} bytes`);
@@ -169,18 +173,50 @@ router.post("/api/assets", async (c) => {
   for (const [key, value] of form.entries()) {
     if (key !== "file" && typeof value === "string") fields[key] = value;
   }
-  const parsed = AssetUploadFields.safeParse(fields);
-  if (!parsed.success) throw validationProblem(parsed.error, "form fields");
-  const input = parsed.data;
+  return { file, fields };
+}
 
+export interface StoreAssetInput {
+  file: File;
+  brandId: string;
+  kind?: AssetKind | undefined;
+  source: AssetSource;
+  width?: number | undefined;
+  height?: number | undefined;
+  durationMs?: number | undefined;
+  /** Refuse mime types whose rule is not one of these default kinds (415). */
+  allowedDefaultKinds?: readonly AssetKind[];
+  /** Refuse these mime types outright (415). */
+  refusedMimeTypes?: readonly string[];
+}
+
+/** The mime type of an uploaded file, or 415 when it is not allowed (see `StoreAssetInput`). */
+export function uploadMimeRule(
+  file: File,
+  opts: Pick<StoreAssetInput, "allowedDefaultKinds" | "refusedMimeTypes"> = {},
+) {
   const mimeType = (file.type.split(";")[0] ?? "").trim().toLowerCase();
   const rule = assetMimeRule(mimeType);
-  if (!rule) {
+  if (
+    !rule ||
+    (opts.allowedDefaultKinds && !opts.allowedDefaultKinds.includes(rule.defaultKind)) ||
+    opts.refusedMimeTypes?.includes(mimeType)
+  ) {
     throw new ApiProblem(
       "unsupported_media_type",
       `file type "${mimeType || "unknown"}" is not allowed`,
     );
   }
+  return { mimeType, rule };
+}
+
+/**
+ * Checks an uploaded file against the mime allow-list, size limits and content sniffing, stores it
+ * in R2 and records the `assets` row (the caller checked the brand). Returns the row.
+ */
+export async function storeAsset(env: Env, db: Db, input: StoreAssetInput): Promise<AssetRow> {
+  const { file } = input;
+  const { mimeType, rule } = uploadMimeRule(file, input);
   const kind = input.kind ?? rule.defaultKind;
   if (!rule.kinds.includes(kind)) {
     throw badRequest(`a ${mimeType} file cannot be stored as kind "${kind}"`, [
@@ -195,9 +231,6 @@ router.post("/api/assets", async (c) => {
     );
   }
 
-  const db = createDb(c.env.DB);
-  await requireBrand(db, input.brandId);
-
   const data = await file.arrayBuffer();
   if (!contentMatches(mimeType, new Uint8Array(data, 0, Math.min(data.byteLength, 4096)))) {
     throw new ApiProblem("unsupported_media_type", `file content does not look like ${mimeType}`);
@@ -207,7 +240,7 @@ router.post("/api/assets", async (c) => {
   const objectKey = `brands/${input.brandId}/assets/${id}${rule.ext}`;
   const originalFilename = file.name && file.name !== "blob" ? file.name.slice(0, 255) : null;
 
-  await c.env.MEDIA.put(objectKey, data, {
+  await env.MEDIA.put(objectKey, data, {
     httpMetadata: { contentType: mimeType },
     customMetadata: { assetId: id, brandId: input.brandId },
     sha256,
@@ -235,15 +268,152 @@ router.post("/api/assets", async (c) => {
     if (!row) throw new Error("insert returned no row");
     // N12: the Mac reads a new picture (tags, text, colours) right away. Never fails the upload.
     if (isAnalyzable(row) && (row.source === "upload" || row.source === "ingested")) {
-      await queueMediaAnalysis(c.env, { brandId: row.brandId, reason: "upload" });
+      await queueMediaAnalysis(env, { brandId: row.brandId, reason: "upload" });
     }
-    return c.json({ ...toAsset(row), analysis: null }, 201);
+    return row;
   } catch (err) {
     // Do not leave an orphaned object behind if the metadata write failed.
-    await c.env.MEDIA.delete(objectKey).catch(() => undefined);
+    await env.MEDIA.delete(objectKey).catch(() => undefined);
     throw err;
   }
+}
+
+router.post("/api/assets", async (c) => {
+  const { file, fields } = await readUploadForm(c);
+  const parsed = AssetUploadFields.safeParse(fields);
+  if (!parsed.success) throw validationProblem(parsed.error, "form fields");
+  const input = parsed.data;
+  // Type, kind, size and emptiness are refused before the brand is looked up (as before).
+  const { mimeType, rule } = uploadMimeRule(file);
+  const kind = input.kind ?? rule.defaultKind;
+  if (!rule.kinds.includes(kind)) {
+    throw badRequest(`a ${mimeType} file cannot be stored as kind "${kind}"`, [
+      { path: "kind", message: `allowed: ${rule.kinds.join(", ")}` },
+    ]);
+  }
+  if (file.size === 0) throw badRequest("file is empty", [{ path: "file", message: "empty" }]);
+  if (file.size > rule.maxBytes) {
+    throw new ApiProblem(
+      "payload_too_large",
+      `${mimeType} files are limited to ${rule.maxBytes} bytes (got ${file.size})`,
+    );
+  }
+  const db = createDb(c.env.DB);
+  await requireBrand(db, input.brandId);
+  const row = await storeAsset(c.env, db, { file, ...input });
+  return c.json({ ...toAsset(row), analysis: null }, 201);
 });
+
+/** Streams an asset's file (Range, If-None-Match), as untrusted content. */
+export async function serveAssetContent(c: Context<AppEnv>, row: AssetRow): Promise<Response> {
+  const reqHeaders = c.req.raw.headers;
+  const range = parseRange(reqHeaders.get("range"), row.bytes);
+  if (range === "unsatisfiable") {
+    return new Response(null, {
+      status: 416,
+      headers: { "content-range": `bytes */${row.bytes}` },
+    });
+  }
+
+  const object = await c.env.MEDIA.get(row.objectKey, {
+    onlyIf: reqHeaders,
+    ...(range ? { range } : {}),
+  });
+  if (!object) throw notFound("stored object for asset", row.id);
+
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  headers.set("content-type", row.mimeType);
+  headers.set("etag", object.httpEtag);
+  headers.set("accept-ranges", "bytes");
+  // Objects are immutable (one key per asset id).
+  headers.set("cache-control", "private, max-age=31536000, immutable");
+  headers.set("content-disposition", contentDisposition(row.originalFilename));
+  // Treat stored files as untrusted: no sniffing, no script execution (SVG).
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+
+  if (!("body" in object)) {
+    return new Response(null, { status: 304, headers });
+  }
+
+  if (range) {
+    const last = range.offset + range.length - 1;
+    headers.set("content-range", `bytes ${range.offset}-${last}/${object.size}`);
+    headers.set("content-length", String(range.length));
+    return new Response(object.body, { status: 206, headers });
+  }
+
+  headers.set("content-length", String(object.size));
+  return new Response(object.body, { status: 200, headers });
+}
+
+/** A resized WebP copy of an image asset, made once and kept under `thumbs/`. */
+export async function serveAssetThumbnail(
+  c: Context<AppEnv>,
+  row: AssetRow,
+  requestedWidth: number,
+): Promise<Response> {
+  if (!(THUMBNAILABLE_MIME_TYPES as readonly string[]).includes(row.mimeType)) {
+    throw new ApiProblem(
+      "unsupported_media_type",
+      `${row.mimeType} files have no thumbnail; use /content`,
+    );
+  }
+  const width = thumbnailWidth(requestedWidth);
+  const key = `${thumbnailPrefix(row.id)}w${width}.webp`;
+  const etagOf = (value: string) => `"${row.id}-w${width}-${value}"`;
+  const thumbHeaders = (etag: string) => {
+    const headers = new Headers({
+      "content-type": "image/webp",
+      etag,
+      // A thumbnail of an asset never changes (assets are immutable).
+      "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+    });
+    return headers;
+  };
+
+  const cached = await c.env.MEDIA.get(key);
+  if (cached) {
+    const etag = etagOf(cached.etag);
+    if (c.req.header("if-none-match") === etag) {
+      return new Response(null, { status: 304, headers: thumbHeaders(etag) });
+    }
+    return new Response(cached.body, { status: 200, headers: thumbHeaders(etag) });
+  }
+
+  const original = await c.env.MEDIA.get(row.objectKey);
+  if (!original) throw notFound("stored object for asset", row.id);
+  try {
+    const result = await c.env.IMAGES.input(original.body)
+      .transform({ width, fit: "scale-down" })
+      .output({ format: "image/webp", quality: 80 });
+    if (!result.contentType().startsWith("image/")) {
+      throw new Error(`unexpected thumbnail type ${result.contentType()}`);
+    }
+    const bytes = await result.response().arrayBuffer();
+    if (bytes.byteLength === 0) throw new Error("empty thumbnail");
+    const stored = await c.env.MEDIA.put(key, bytes, {
+      httpMetadata: { contentType: "image/webp" },
+      customMetadata: { assetId: row.id, width: String(width) },
+    });
+    return new Response(bytes, { status: 200, headers: thumbHeaders(etagOf(stored.etag)) });
+  } catch (error) {
+    console.warn(`api: thumbnail of asset ${row.id} failed; serving the original`, error);
+    const again = await c.env.MEDIA.get(row.objectKey);
+    if (!again) throw notFound("stored object for asset", row.id);
+    return new Response(again.body, {
+      status: 200,
+      headers: {
+        "content-type": row.mimeType,
+        "cache-control": "private, max-age=60",
+        "x-content-type-options": "nosniff",
+        "x-studio-thumbnail": "original",
+      },
+    });
+  }
+}
 
 export const assetRoutes = router
   .openapi(
@@ -353,49 +523,7 @@ export const assetRoutes = router
     }),
     async (c) => {
       const row = await requireAsset(createDb(c.env.DB), c.req.valid("param").id);
-      const reqHeaders = c.req.raw.headers;
-      const range = parseRange(reqHeaders.get("range"), row.bytes);
-      if (range === "unsatisfiable") {
-        return new Response(null, {
-          status: 416,
-          headers: { "content-range": `bytes */${row.bytes}` },
-        });
-      }
-
-      const object = await c.env.MEDIA.get(row.objectKey, {
-        onlyIf: reqHeaders,
-        ...(range ? { range } : {}),
-      });
-      if (!object) throw notFound("stored object for asset", row.id);
-
-      const headers = new Headers();
-      object.writeHttpMetadata(headers);
-      headers.set("content-type", row.mimeType);
-      headers.set("etag", object.httpEtag);
-      headers.set("accept-ranges", "bytes");
-      // Objects are immutable (one key per asset id).
-      headers.set("cache-control", "private, max-age=31536000, immutable");
-      headers.set("content-disposition", contentDisposition(row.originalFilename));
-      // Treat stored files as untrusted: no sniffing, no script execution (SVG).
-      headers.set("x-content-type-options", "nosniff");
-      headers.set(
-        "content-security-policy",
-        "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-      );
-
-      if (!("body" in object)) {
-        return new Response(null, { status: 304, headers });
-      }
-
-      if (range) {
-        const last = range.offset + range.length - 1;
-        headers.set("content-range", `bytes ${range.offset}-${last}/${object.size}`);
-        headers.set("content-length", String(range.length));
-        return new Response(object.body, { status: 206, headers });
-      }
-
-      headers.set("content-length", String(object.size));
-      return new Response(object.body, { status: 200, headers });
+      return serveAssetContent(c, row);
     },
   )
   .openapi(
@@ -491,64 +619,6 @@ export const assetRoutes = router
     }),
     async (c) => {
       const row = await requireAsset(createDb(c.env.DB), c.req.valid("param").id);
-      if (!(THUMBNAILABLE_MIME_TYPES as readonly string[]).includes(row.mimeType)) {
-        throw new ApiProblem(
-          "unsupported_media_type",
-          `${row.mimeType} files have no thumbnail; use /content`,
-        );
-      }
-      const width = thumbnailWidth(c.req.valid("query").w);
-      const key = `${thumbnailPrefix(row.id)}w${width}.webp`;
-      const etagOf = (value: string) => `"${row.id}-w${width}-${value}"`;
-      const thumbHeaders = (etag: string) => {
-        const headers = new Headers({
-          "content-type": "image/webp",
-          etag,
-          // A thumbnail of an asset never changes (assets are immutable).
-          "cache-control": "private, max-age=31536000, immutable",
-          "x-content-type-options": "nosniff",
-        });
-        return headers;
-      };
-
-      const cached = await c.env.MEDIA.get(key);
-      if (cached) {
-        const etag = etagOf(cached.etag);
-        if (c.req.header("if-none-match") === etag) {
-          return new Response(null, { status: 304, headers: thumbHeaders(etag) });
-        }
-        return new Response(cached.body, { status: 200, headers: thumbHeaders(etag) });
-      }
-
-      const original = await c.env.MEDIA.get(row.objectKey);
-      if (!original) throw notFound("stored object for asset", row.id);
-      try {
-        const result = await c.env.IMAGES.input(original.body)
-          .transform({ width, fit: "scale-down" })
-          .output({ format: "image/webp", quality: 80 });
-        if (!result.contentType().startsWith("image/")) {
-          throw new Error(`unexpected thumbnail type ${result.contentType()}`);
-        }
-        const bytes = await result.response().arrayBuffer();
-        if (bytes.byteLength === 0) throw new Error("empty thumbnail");
-        const stored = await c.env.MEDIA.put(key, bytes, {
-          httpMetadata: { contentType: "image/webp" },
-          customMetadata: { assetId: row.id, width: String(width) },
-        });
-        return new Response(bytes, { status: 200, headers: thumbHeaders(etagOf(stored.etag)) });
-      } catch (error) {
-        console.warn(`api: thumbnail of asset ${row.id} failed; serving the original`, error);
-        const again = await c.env.MEDIA.get(row.objectKey);
-        if (!again) throw notFound("stored object for asset", row.id);
-        return new Response(again.body, {
-          status: 200,
-          headers: {
-            "content-type": row.mimeType,
-            "cache-control": "private, max-age=60",
-            "x-content-type-options": "nosniff",
-            "x-studio-thumbnail": "original",
-          },
-        });
-      }
+      return serveAssetThumbnail(c, row, c.req.valid("query").w);
     },
   );

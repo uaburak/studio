@@ -601,7 +601,7 @@ describe("account management", () => {
       "forbidden",
     );
     for (const role of ["member", "client"] as const) {
-      const account = await signedIn({ role });
+      const account = await signedIn({ role, brandIds: [(await createBrand()).id] });
       expectCode(
         await call("GET", "/api/users", { ...lan(), ...bearer(account.token) }),
         403,

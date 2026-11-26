@@ -24,6 +24,8 @@ import { brandProfileRoutes } from "./routes/brand-profiles.ts";
 import { brandSkillRoutes } from "./routes/brand-skills.ts";
 import { brandRoutes } from "./routes/brands.ts";
 import { bulkRoutes } from "./routes/bulk.ts";
+import { clientRoutes } from "./routes/client.ts";
+import { clientShareRoutes } from "./routes/client-shares.ts";
 import { commentRoutes } from "./routes/comments.ts";
 import { contentCheckRoutes } from "./routes/content-checks.ts";
 import { contentRoutes } from "./routes/contents.ts";
@@ -173,6 +175,11 @@ app.route("/", deviceRoutes);
 app.route("/", authRoutes); // /api/auth/* (public sign-in and invites; account sessions)
 app.route("/", userRoutes); // /api/users/* (owner)
 app.route("/", auditLogRoutes); // /api/audit-log (owner; paket 1.3)
+
+// --- The customer surface (Aşama 5): client sessions on an allow-list, brand-scoped ------------
+
+app.route("/", clientRoutes); // /api/client/* (client sessions only; access.ts CLIENT_ROUTES)
+app.route("/", clientShareRoutes); // /api/contents/{id}/client-share|client-feedback, /api/client-feedback (owner)
 
 // --- GET /api/openapi.json --------------------------------------------------
 

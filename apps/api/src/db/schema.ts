@@ -84,6 +84,11 @@ export const ENUMS = {
   sessionPlatform: ["ios", "ipados", "macos", "web", "android", "other"],
   // --- audit log (paket 1.3; 0032) ---
   auditActorKind: ["local", "device", "user", "worker"],
+  // --- the customer surface (Aşama 5; 0037) ---
+  clientShareMode: ["approval", "info"],
+  clientShareState: ["pending", "approved", "changes_requested"],
+  clientFeedbackAuthor: ["client", "agency"],
+  clientFeedbackKind: ["comment", "changes_requested", "approved"],
 } as const;
 
 /**
@@ -1863,4 +1868,94 @@ export const syncTombstones = sqliteTable(
     primaryKey({ columns: [t.collection, t.rowId] }),
     index("sync_tombstones_time_idx").on(t.collection, t.deletedAt),
   ],
+);
+
+// --- the customer surface (Aşama 5; 0037) -----------------------------------------------------------
+// What a `client` account (the agency's customer) may see: only posts the owner sent them, in the
+// version sent (`client_shares`), the notes both sides wrote on them (`client_feedback`), and the
+// files customers uploaded to their brand (`client_uploads`). Every customer query joins these
+// tables and filters by the account's brands (`user_brands`) in SQL (src/lib/client-scope.ts).
+
+/** A post sent to the brand's customers: one row per post, replaced when it is sent again. */
+export const clientShares = sqliteTable(
+  "client_shares",
+  {
+    contentId: text("content_id")
+      .primaryKey()
+      .references(() => contents.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brands.id),
+    /** The version the customer sees (never a newer draft). */
+    versionId: text("version_id")
+      .notNull()
+      .references(() => contentVersions.id, { onDelete: "cascade" }),
+    contentHash: text("content_hash").notNull(),
+    mode: text("mode", { enum: ENUMS.clientShareMode }).notNull(),
+    state: text("state", { enum: ENUMS.clientShareState }).notNull(),
+    /** The title the customer sees (the internal one never goes out). */
+    title: text("title"),
+    message: text("message"),
+    sharedAt: integer("shared_at", { mode: "timestamp_ms" }).notNull(),
+    /** Who sent it (the audit actor's label at the time). */
+    sharedBy: text("shared_by"),
+    decidedAt: integer("decided_at", { mode: "timestamp_ms" }),
+    decidedBy: text("decided_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("client_shares_brand_idx").on(t.brandId, t.sharedAt),
+    index("client_shares_version_idx").on(t.versionId),
+    check("client_shares_mode_check", oneOf(t.mode, ENUMS.clientShareMode)),
+    check("client_shares_state_check", oneOf(t.state, ENUMS.clientShareState)),
+  ],
+);
+
+/** Notes on a shared post: the customer's comments, change requests and approvals, the agency's replies. */
+export const clientFeedback = sqliteTable(
+  "client_feedback",
+  {
+    id: text("id").primaryKey(),
+    contentId: text("content_id")
+      .notNull()
+      .references(() => contents.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brands.id),
+    versionId: text("version_id").references(() => contentVersions.id, { onDelete: "set null" }),
+    /** The account that wrote it (null: the Mac / a paired phone, or the account is gone). */
+    userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    authorKind: text("author_kind", { enum: ENUMS.clientFeedbackAuthor }).notNull(),
+    /** The author's name at the time. */
+    authorName: text("author_name").notNull(),
+    kind: text("kind", { enum: ENUMS.clientFeedbackKind }).notNull(),
+    body: text("body").notNull(),
+    slideIndex: integer("slide_index"),
+    x: real("x"),
+    y: real("y"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("client_feedback_content_idx").on(t.contentId, t.id),
+    index("client_feedback_brand_idx").on(t.brandId, t.id),
+    check("client_feedback_author_check", oneOf(t.authorKind, ENUMS.clientFeedbackAuthor)),
+    check("client_feedback_kind_check", oneOf(t.kind, ENUMS.clientFeedbackKind)),
+  ],
+);
+
+/** Files a customer uploaded to their brand (the asset itself is an ordinary `assets` row). */
+export const clientUploads = sqliteTable(
+  "client_uploads",
+  {
+    assetId: text("asset_id")
+      .primaryKey()
+      .references(() => assets.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brands.id),
+    userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    note: text("note").notNull().default(""),
+    createdAt: createdAt(),
+  },
+  (t) => [index("client_uploads_brand_idx").on(t.brandId, t.createdAt)],
 );
