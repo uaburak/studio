@@ -166,7 +166,7 @@ final class UsageSheetViewController: UIViewController {
         if spend.month.unpricedCalls > 0 {
             card.stack.addArrangedSubview(UILabel.studio("\(spend.month.unpricedCalls) çağrının fiyatı bilinmiyor; toplama katılmadı.", size: 12, color: IOSTheme.textTertiary, lines: 0, style: .caption1))
         }
-        card.stack.addArrangedSubview(UILabel.studio("Bütçe Mac'teki Studio'da ayarlanır.", size: 12, color: IOSTheme.textTertiary, lines: 0, style: .caption1))
+        card.stack.addArrangedSubview(UILabel.studio("Bütçe Ayarlar → Yapay zekâ'da ayarlanır.",size: 12, color: IOSTheme.textTertiary, lines: 0, style: .caption1))
         return card
     }
 

@@ -394,12 +394,13 @@ final class IOSAppModel {
         }
     }
 
-    /// The API takes the answer from the Mac only today (403): say where to give it.
+    /// The decision is taken from the phone; only a Mac that refuses it (403: an older Studio
+    /// that takes it from the Mac itself) needs it given there.
     static func claudeLimitRefusal(_ error: any Error) -> String? {
         let apiError = StudioAPIError.from(error)
         switch apiError {
         case .server(let status, _, _, _), .unauthorized(let status), .http(let status):
-            return status == 403 ? "Bu kararı şimdilik Mac'teki Studio'dan ver (Ayarlar → Yapay zekâ ya da sohbetteki kart)." : nil
+            return status == 403 ? "Mac bu kararı telefondan almadı (Studio'yu güncellemek gerekebilir). Mac'te Ayarlar → Yapay zekâ'dan ya da sohbetteki karttan ver." : nil
         default:
             return nil
         }
