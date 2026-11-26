@@ -15,6 +15,7 @@ import { abortableSleep } from "../claude/gate.ts";
 import type { Effort } from "../claude/models.ts";
 import { startTurnTimer, type TurnWaits } from "../claude/turn-waits.ts";
 import type { GeminiContent } from "../gemini/api-runner.ts";
+import type { Logger } from "../log.ts";
 import { classifyFailure, ProviderError } from "./cli.ts";
 
 const RESPONSES_URL = "https://api.openai.com/v1/responses";
@@ -163,6 +164,8 @@ export interface OpenAiTurnOptions {
   maxRounds?: number;
   fetch?: typeof globalThis.fetch;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** Warnings (never keys or payloads), e.g. tool pictures turned off after a refusal. */
+  logger?: Pick<Logger, "warn">;
   /** Before each paid request (the monthly budget check/reservation, S7); throwing stops the turn. */
   beforeRequest?: () => void | (() => void) | Promise<undefined | (() => void)>;
   /** Each request's tokens (spend tracking, U8). */
@@ -318,6 +321,11 @@ async function runOpenAiRounds(options: OpenAiTurnOptions): Promise<OpenAiTurnRe
   let reasoningTokens = 0;
   let rounds = 0;
   let wroteAny = false;
+  // Tool pictures (U-12) as a user message of `input_image`s; the format is unverified against
+  // the live API, so a 400 for a request carrying them sends it once more without them and
+  // keeps them off for the rest of the turn.
+  const toolImageItems = new WeakSet<InputItem>();
+  let toolImagesOn = true;
 
   for (let round = 0; round < maxRounds; round++) {
     rounds++;
@@ -332,7 +340,23 @@ async function runOpenAiRounds(options: OpenAiTurnOptions): Promise<OpenAiTurnRe
     const releaseBudget = await options.beforeRequest?.();
     let res: ResponsesBody;
     try {
-      res = await post(options, body);
+      try {
+        res = await post(options, body);
+      } catch (error) {
+        const refused =
+          error instanceof ProviderError && error.status === 400 && error.code === "api";
+        if (!refused || !toolImagesOn || !input.some((item) => toolImageItems.has(item))) {
+          throw error;
+        }
+        // A refused request is not billed: the same reservation covers the one resend.
+        input = input.filter((item) => !toolImageItems.has(item));
+        body.input = input;
+        toolImagesOn = false;
+        options.logger?.warn(
+          "openai: request with tool pictures refused (HTTP 400); sent again without them, tool pictures off for this turn",
+        );
+        res = await post(options, body);
+      }
       if (typeof releaseBudget === "function") releaseBudget();
       if (res.usage) {
         try {
@@ -409,7 +433,7 @@ async function runOpenAiRounds(options: OpenAiTurnOptions): Promise<OpenAiTurnRe
         call_id: call.call_id as string,
         output: JSON.stringify(out.data),
       });
-      const images = toolImagesForModel(out.images);
+      const images = toolImagesOn ? toolImagesForModel(out.images) : [];
       if (images.length > 0) {
         imageContent.push({
           type: "input_text",
@@ -423,7 +447,11 @@ async function runOpenAiRounds(options: OpenAiTurnOptions): Promise<OpenAiTurnRe
         }
       }
     }
-    if (imageContent.length > 0) outputs.push({ role: "user", content: imageContent });
+    if (imageContent.length > 0) {
+      const item: InputItem = { role: "user", content: imageContent };
+      toolImageItems.add(item);
+      outputs.push(item);
+    }
     input = outputs;
   }
 

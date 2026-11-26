@@ -791,6 +791,7 @@ async function runChatTurn(
         // A time cap (none before U8) that stops during the waits, spend and budget (U8, S7).
         timeoutMs: settings.claudeTimeoutMs,
         waits,
+        logger,
         beforeRequest: () => deps.aiUsage?.reserveBudget(0.005),
         onUsage: (sample) =>
           deps.aiUsage?.openai(sample, { kind: "chat", jobId: ctx.jobId, runId: payload.runId }),
@@ -886,6 +887,7 @@ async function runChatTurn(
           signal,
           timeoutMs: settings.claudeTimeoutMs,
           waits,
+          logger,
           ...(deps.geminiFetch ? { fetch: deps.geminiFetch } : {}),
           onUsage: geminiUsageSink(deps.aiUsage, {
             kind: "chat",

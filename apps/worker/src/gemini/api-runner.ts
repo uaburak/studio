@@ -15,6 +15,7 @@ import { abortableSleep } from "../claude/gate.ts";
 import type { Effort } from "../claude/models.ts";
 import type { ClaudeContentBlock } from "../claude/runner.ts";
 import { startTurnTimer, type TurnWaits } from "../claude/turn-waits.ts";
+import type { Logger } from "../log.ts";
 import { GeminiError } from "./errors.ts";
 import { type GeminiModelAlias, thinkingConfigFor } from "./models.ts";
 import { type GeminiUsageMetadata, type GeminiUsageSample, sampleFromMetadata } from "./pricing.ts";
@@ -133,6 +134,8 @@ export interface GeminiApiTurnOptions {
    * `geminiUsageSink` also checks the monthly budget before each round (S7).
    */
   onUsage?: (sample: GeminiUsageSample) => void;
+  /** Warnings (never keys or payloads), e.g. tool pictures turned off after a refusal. */
+  logger?: Pick<Logger, "warn">;
 }
 
 export interface GeminiTurnResult {
@@ -297,6 +300,19 @@ async function runGeminiApiRounds(options: GeminiApiTurnOptions): Promise<Gemini
   let thoughtsTokens = 0;
   let modelVersion: string | undefined;
   let rounds = 0;
+  // Tool pictures (U-12) as inline parts; the request format is unverified against the live
+  // API, so a 400 for a request carrying them sends it once more without them and keeps them
+  // off for the rest of the turn instead of failing every tool-using turn.
+  const toolImageParts = new WeakSet<GeminiPart>();
+  let toolImagesOn = true;
+  const hasToolImages = () => contents.some((c) => c.parts.some((p) => toolImageParts.has(p)));
+  const dropToolImages = () => {
+    for (const turn of contents) turn.parts = turn.parts.filter((p) => !toolImageParts.has(p));
+    toolImagesOn = false;
+    options.logger?.warn(
+      "gemini: request with tool pictures refused (HTTP 400); sent again without them, tool pictures off for this turn",
+    );
+  };
 
   for (let round = 0; round < maxRounds; round++) {
     options.signal?.throwIfAborted();
@@ -319,14 +335,31 @@ async function runGeminiApiRounds(options: GeminiApiTurnOptions): Promise<Gemini
     let roundMeta: GeminiUsageMetadata | undefined;
 
     try {
-      const res = await fetchWithRetry(
-        doFetch,
-        url,
-        options.apiKey,
-        requestBody,
-        options.signal,
-        sleep,
-      );
+      let res: Response;
+      try {
+        res = await fetchWithRetry(
+          doFetch,
+          url,
+          options.apiKey,
+          requestBody,
+          options.signal,
+          sleep,
+        );
+      } catch (error) {
+        const refused =
+          error instanceof GeminiError && error.status === 400 && error.code === "api";
+        if (!refused || !toolImagesOn || !hasToolImages()) throw error;
+        // A refused request is not billed: the same reservation covers the one resend.
+        dropToolImages();
+        res = await fetchWithRetry(
+          doFetch,
+          url,
+          options.apiKey,
+          requestBody,
+          options.signal,
+          sleep,
+        );
+      }
       if (!res.body) {
         throw new GeminiError("api", "Gemini boş yanıt gövdesi döndürdü.", res.status);
       }
@@ -406,7 +439,7 @@ async function runGeminiApiRounds(options: GeminiApiTurnOptions): Promise<Gemini
           response: out.data,
         },
       });
-      const images = toolImagesForModel(out.images);
+      const images = toolImagesOn ? toolImagesForModel(out.images) : [];
       if (images.length > 0) {
         imageParts.push({ text: `[${fc.name} aracının görselleri: ${images.length}]` });
         for (const image of images) {
@@ -414,6 +447,7 @@ async function runGeminiApiRounds(options: GeminiApiTurnOptions): Promise<Gemini
         }
       }
     }
+    for (const part of imageParts) toolImageParts.add(part);
     contents.push({ role: "user", parts: [...responseParts, ...imageParts] });
   }
 
