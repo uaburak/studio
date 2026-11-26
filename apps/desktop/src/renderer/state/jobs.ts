@@ -24,6 +24,7 @@ export class JobsController {
   private watch: JobWatch | undefined;
   private approvalListeners = new Set<(approval: ApprovalRequest) => void>();
   private snapshotListeners = new Set<() => void>();
+  private changeListeners = new Set<(topics: string[], brandId: string | null) => void>();
   /** Called for every job that changed (after the first snapshot). */
   onJobChange: ((job: Job, previous: Job | undefined) => void) | undefined;
 
@@ -40,6 +41,15 @@ export class JobsController {
   onApproval = (listener: (approval: ApprovalRequest) => void): (() => void) => {
     this.approvalListeners.add(listener);
     return () => this.approvalListeners.delete(listener);
+  };
+
+  /**
+   * `studio.changed`: something the app lists changed (conversations, schedules, comments …);
+   * refetch it (state/live-refresh.ts).
+   */
+  onChange = (listener: (topics: string[], brandId: string | null) => void): (() => void) => {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
   };
 
   /** `jobs.snapshot`: initial connect or WebSocket reconnect snapshot arrived. */
@@ -90,6 +100,9 @@ export class JobsController {
         return;
       case "approval.updated":
         for (const l of this.approvalListeners) l(message.approval);
+        return;
+      case "studio.changed":
+        for (const l of this.changeListeners) l(message.topics, message.brandId ?? null);
         return;
       default:
         return;

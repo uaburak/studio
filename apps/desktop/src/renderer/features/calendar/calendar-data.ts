@@ -7,6 +7,7 @@ import { useCallback, useMemo } from "react";
 import { describeError, useApi } from "../../lib/api.ts";
 import { fetchAllPages, truncatedKey, useListTruncated } from "../../lib/paging.ts";
 import { useAppStore } from "../../state/app-store.ts";
+import { LIVE_REFRESH } from "../../state/live-refresh.ts";
 import { isHostUp, useAccounts, useBrands, useHost } from "../../state/studio.tsx";
 import { useRefreshOnJobs } from "../job-refresh.ts";
 import { invalidatePosts } from "../posts/data.ts";
@@ -48,7 +49,8 @@ export function useCalendarData(brandId: string | null) {
         mark(calendarKeys.schedules(brandId)),
       ),
     enabled,
-    refetchInterval: 30_000,
+    // Safety net: a schedule change anywhere refetches at once (`studio.changed` schedules).
+    refetchInterval: LIVE_REFRESH.calendarMs,
   });
   const contents = useQuery({
     queryKey: calendarKeys.contents(brandId),
@@ -64,7 +66,7 @@ export function useCalendarData(brandId: string | null) {
         mark(calendarKeys.contents(brandId)),
       ),
     enabled,
-    refetchInterval: 60_000,
+    refetchInterval: LIVE_REFRESH.calendarMs,
   });
   const plans = useQuery({
     queryKey: calendarKeys.plans(brandId),

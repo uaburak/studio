@@ -39,6 +39,7 @@ import {
   type ConversationSnapshot,
 } from "./conversation.ts";
 import { JobsController, type JobsSnapshot } from "./jobs.ts";
+import { LIVE_REFRESH, LiveRefresh } from "./live-refresh.ts";
 
 // --- host & settings ------------------------------------------------------------------------------
 
@@ -176,10 +177,12 @@ export function useBrands() {
   });
 }
 
-export function useConversations() {
-  const api = useApi();
-  const up = isHostUp(useHost());
-  return useQuery({
+/**
+ * The sidebar's conversation list: every page on load, on window focus and as a slow safety net;
+ * a `studio.changed` nudge refetches only the first page (state/live-refresh.ts).
+ */
+export function conversationsQuery(api: ApiClient, enabled: boolean) {
+  return {
     queryKey: queryKeys.conversations,
     queryFn: async (): Promise<Conversation[]> => {
       const items: Conversation[] = [];
@@ -197,9 +200,15 @@ export function useConversations() {
       }
       return items;
     },
-    enabled: up,
-    refetchInterval: 20_000,
-  });
+    enabled,
+    refetchInterval: LIVE_REFRESH.conversationsMs,
+  };
+}
+
+export function useConversations() {
+  const api = useApi();
+  const up = isHostUp(useHost());
+  return useQuery(conversationsQuery(api, up));
 }
 
 /** Archived conversations, newest activity first, 50 at a time ("Daha fazla göster"). */
@@ -347,11 +356,23 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         }),
     );
     // Notifications for finished jobs come from the main process (one source, also with the
-    // window closed); the page only refreshes what a job changed.
-    jobs.onJobChange = (job) => {
-      if (job.type === "chat.turn")
-        void queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+    // window closed); the page only refreshes what a job changed. A chat turn that starts or
+    // ends moves its conversation (activity, running state); its progress ticks do not.
+    const refresh = new LiveRefresh({
+      queryClient,
+      conversationsKey: queryKeys.conversations,
+      firstConversationPage: () => client.conversations.list({ status: "active", limit: 100 }),
+    });
+    jobs.onJobChange = (job, previous) => {
+      if (job.type === "chat.turn" && job.status !== previous?.status)
+        refresh.changed(["conversations"]);
     };
+    jobs.onChange((topics) => refresh.changed(topics));
+    // A reconnect may have missed nudges: refetch once (not on the very first snapshot).
+    let snapshots = 0;
+    jobs.onSnapshot(() => {
+      if (snapshots++ > 0) refresh.resync();
+    });
     jobs.onCancelError = (message) => useAppStore.getState().showToast({ message, tone: "danger" });
     return { jobs, conversations };
   }, [client, queryClient]);

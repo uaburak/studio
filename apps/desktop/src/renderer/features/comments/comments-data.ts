@@ -2,6 +2,7 @@
 // reply, hide / delete, retry, read marks, "Yanıt öner" (watched until its job ends) and "Şimdi
 // yenile". Finished comment reads refresh everything.
 import type {
+  ApiClient,
   CommentFilter,
   CommentList,
   CommentModerate,
@@ -12,6 +13,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useCallback, useEffect, useState } from "react";
 import { describeError, useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
+import { LIVE_REFRESH } from "../../state/live-refresh.ts";
 import { isHostUp, useHost, useJobList } from "../../state/studio.tsx";
 import { useRefreshOnJobList } from "../performance/performance-data.ts";
 import { failureText } from "../posts/failure.ts";
@@ -23,20 +25,28 @@ export const commentKeys = {
     ["comments", "threads", brandId, filter, contentId] as const,
 };
 
-/** Re-read the counts at least this often (the worker reads every 15 minutes). */
-const SUMMARY_REFRESH_MS = 60_000;
+/**
+ * Re-read the counts at least this often (safety net): a finished comment read refreshes them,
+ * and so does a reply, moderation or read mark made anywhere (`studio.changed` comments,
+ * state/live-refresh.ts). The worker reads comments every 15 minutes.
+ */
+const SUMMARY_REFRESH_MS = LIVE_REFRESH.commentsMs;
+
+export function commentSummaryQuery(api: ApiClient, brandId: string | null, enabled: boolean) {
+  return {
+    queryKey: commentKeys.summary(brandId),
+    queryFn: () => api.comments.summary(brandId ? { brandId } : {}),
+    enabled,
+    refetchInterval: SUMMARY_REFRESH_MS,
+    staleTime: 10_000,
+  };
+}
 
 export function useCommentSummary(brandId: string | null) {
   const api = useApi();
   const up = isHostUp(useHost());
   useRefreshOnJobList(["comments.sync"], [commentKeys.all]);
-  return useQuery({
-    queryKey: commentKeys.summary(brandId),
-    queryFn: () => api.comments.summary(brandId ? { brandId } : {}),
-    enabled: up,
-    refetchInterval: SUMMARY_REFRESH_MS,
-    staleTime: 10_000,
-  });
+  return useQuery(commentSummaryQuery(api, brandId, up));
 }
 
 /** Unread comments of the brand (all brands without one), for the sidebar. */
