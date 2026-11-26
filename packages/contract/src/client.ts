@@ -888,8 +888,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
     },
 
     assets: {
-      list: (query?: AssetListQuery, init?: RequestInit) =>
-        call(AssetList, "/api/assets", { query: q(query), init }),
+      /** `library: true`: the brand's library, without post renders and canvas documents. */
+      list: (
+        query?: Omit<AssetListQuery, "library"> & { library?: boolean | "true" | "false" },
+        init?: RequestInit,
+      ) => call(AssetList, "/api/assets", { query: q(query), init }),
       get: (id: string, init?: RequestInit) => call(Asset, `/api/assets/${enc(id)}`, { init }),
       upload: (input: AssetUploadInput, init?: RequestInit) => {
         const { file, filename, ...fields } = input;

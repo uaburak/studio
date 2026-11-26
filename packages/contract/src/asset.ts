@@ -166,6 +166,13 @@ export const AssetListQuery = PageQuery.extend({
    * identifiers), the text read on the picture, its colours or the AI caption. Turkish-insensitive.
    */
   q: z.string().trim().max(200).optional(),
+  /**
+   * The library (V-08): `true` leaves out what Studio writes out of a post: a version's or a
+   * template's rendered slides and canvas document, and other generated outputs (generated
+   * documents, videos and audio; generated pictures named like a render, export, publish copy or
+   * device frame). Uploads, ingested files and AI pictures stay. Default: every file (as before).
+   */
+  library: z.stringbool().optional(),
 });
 export type AssetListQuery = z.input<typeof AssetListQuery>;
 

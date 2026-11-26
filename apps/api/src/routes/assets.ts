@@ -26,6 +26,7 @@ import {
   searchAssets,
   withAnalyses,
 } from "../lib/asset-analysis.ts";
+import { libraryAssetCondition } from "../lib/asset-library.ts";
 import { assetUsages } from "../lib/asset-usage.ts";
 import { ApiProblem, badRequest, notFound, validationProblem } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
@@ -254,16 +255,20 @@ export const assetRoutes = router
         "Files in the trash are left out unless `deleted` is `only` or `include`. Each picture " +
         "carries what Vision read in it (`analysis`, N12). `q` searches the file name, kind, " +
         "Turkish tags (and Vision's English identifiers), the text on the picture, its colours " +
-        "and the AI caption; every word must match, Turkish-insensitive.",
+        "and the AI caption; every word must match, Turkish-insensitive. `library=true` lists " +
+        "the brand's library: post renders, canvas documents and other generated outputs " +
+        "(exports, publish copies, rendered reels) are left out; uploads, ingested files and AI " +
+        "pictures stay.",
       request: { query: AssetListQuery },
       responses: { 200: json(AssetList, "A page of assets."), 400: errors[400] },
     }),
     async (c) => {
-      const { limit, cursor, brandId, kind, source, deleted, q } = c.req.valid("query");
+      const { limit, cursor, brandId, kind, source, deleted, q, library } = c.req.valid("query");
       const where: SQL[] = [];
       if (brandId) where.push(eq(assets.brandId, brandId));
       if (kind) where.push(eq(assets.kind, kind));
       if (source) where.push(eq(assets.source, source));
+      if (library) where.push(libraryAssetCondition());
       if (deleted === "only") where.push(isNotNull(assets.deletedAt));
       else if (deleted !== "include") where.push(isNull(assets.deletedAt));
       const db = createDb(c.env.DB);

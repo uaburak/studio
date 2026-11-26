@@ -555,6 +555,8 @@ export const ContentListQuery = PageQuery.extend({
   sourceContentId: EntityId.optional(),
   /** Posts made from this template (N9). */
   templateId: EntityId.optional(),
+  /** Search: every word must appear in the title, brief or caption (Turkish-insensitive). */
+  q: z.string().trim().max(200).optional(),
 });
 export type ContentListQuery = z.input<typeof ContentListQuery>;
 
