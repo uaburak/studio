@@ -64,12 +64,18 @@ export function CloudRows() {
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: cloudKey });
 
+  // Packaged: the app quits and comes back. Dev (`pnpm dev`): it cannot, and says so here.
+  const restart = async () => {
+    const result = await cloud.relaunch();
+    if (result && !result.ok) setMessage({ text: result.message, error: true });
+  };
+
   const relaunch = (title: string, text: string) =>
     confirm({
       title,
       message: text,
       confirm: "Yeniden başlat",
-      onConfirm: () => void cloud.relaunch(),
+      onConfirm: () => void restart(),
     });
 
   const login = async () => {
@@ -107,7 +113,7 @@ export function CloudRows() {
           const result = await cloud.logout();
           setMessage({ text: result.message, error: !result.ok });
           await refresh();
-          if (data?.mode === "cloud") void cloud.relaunch();
+          if (data?.mode === "cloud") await restart();
         } finally {
           setBusy(false);
         }
@@ -134,7 +140,7 @@ export function CloudRows() {
               buttons={
                 <>
                   {pending && (
-                    <Button variant="primary" disabled={busy} onClick={() => void cloud.relaunch()}>
+                    <Button variant="primary" disabled={busy} onClick={() => void restart()}>
                       Yeniden başlat
                     </Button>
                   )}

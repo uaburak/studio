@@ -47,6 +47,10 @@ export interface CloudLoginInput {
 
 export type CloudResult = { ok: true; message: string } | { ok: false; message: string };
 
+/** `relaunch()` under `electron-vite dev`: the app cannot restart its own dev server. */
+export const DEV_RELAUNCH_MESSAGE =
+  "Geliştirme kipinde (pnpm dev) Studio kendini yeniden başlatamaz. Terminalde Ctrl-C ile durdurup `pnpm dev`i yeniden çalıştır; Studio yeni kipte açılır.";
+
 export const CLOUD_IPC = {
   view: "cloud:view",
   login: "cloud:login",
@@ -71,7 +75,11 @@ export interface CloudBridge {
   login(input: CloudLoginInput): Promise<CloudResult>;
   /** Revoke this Mac's worker keys, end the session, forget it here; then local mode on relaunch. */
   logout(): Promise<CloudResult>;
-  relaunch(): Promise<void>;
+  /**
+   * Restart into the mode now stored. Packaged: quits and starts again (`ok`). Under
+   * `electron-vite dev` nothing happens and `ok: false` says to rerun `pnpm dev`.
+   */
+  relaunch(): Promise<CloudResult>;
   /** Check the cloud now (the banner's "Yeniden dene"). */
   check(): Promise<void>;
   sessionLost(): void;

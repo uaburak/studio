@@ -17,7 +17,13 @@ import {
 } from "electron";
 import { ACCOUNTS_IPC } from "../shared/accounts-ipc.ts";
 import { CANVAS_RUNNER_PAGE } from "../shared/canvas-runner.ts";
-import { CLOUD_IPC, type CloudLoginInput, type CloudView } from "../shared/cloud-ipc.ts";
+import {
+  CLOUD_IPC,
+  type CloudLoginInput,
+  type CloudResult,
+  type CloudView,
+  DEV_RELAUNCH_MESSAGE,
+} from "../shared/cloud-ipc.ts";
 import { DRAFTS_IPC } from "../shared/drafts.ts";
 import { DESIGNER_FONTS_IPC, FONTS_IPC, WOFF2_MAX_BYTES } from "../shared/fonts.ts";
 import {
@@ -67,6 +73,7 @@ import { setupPostFiles } from "./post-files-ipc.ts";
 import { APP_ORIGIN, handleAppProtocol, OWNER_HEADER } from "./protocol.ts";
 import { deviceFramesDir, needsOwnerHeader, originOf } from "./protocol-paths.ts";
 import { PublishingSync } from "./publishing-sync.ts";
+import { installQuitSignals } from "./quit-signals.ts";
 import { RendererLink, watchRenderer } from "./renderer-link.ts";
 import { defaultSettings, SettingsStore } from "./settings.ts";
 import {
@@ -826,9 +833,14 @@ export function startApp(): void {
       }
       return result;
     });
-    ipcMain.handle(CLOUD_IPC.relaunch, () => {
+    ipcMain.handle(CLOUD_IPC.relaunch, (): CloudResult => {
+      // `electron-vite dev`: app.relaunch() starts Electron without the Vite dev server, so the
+      // app would quit and never come back. The mode is chosen once at start-up (above), so the
+      // owner restarts `pnpm dev` instead; the packaged app relaunches itself as before.
+      if (isDev) return { ok: false, message: DEV_RELAUNCH_MESSAGE };
       app.relaunch();
       app.quit();
+      return { ok: true, message: "Yeniden başlatılıyor…" };
     });
     ipcMain.handle(CLOUD_IPC.check, async () => {
       await cloudLink?.check();
@@ -923,6 +935,8 @@ export function startApp(): void {
     } catch (error) {
       mainLog.write("error", `shutdown: ${(error as Error).message}`);
     } finally {
+      // The 12 s ran out (or stop failed): what is left goes with its process group.
+      host.killChildrenNow("SIGKILL");
       app.exit(0);
     }
   }
@@ -955,9 +969,25 @@ export function startApp(): void {
     }
   });
 
-  for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    process.on(signal, () => void shutdown());
-  }
+  // Ctrl-C (`pnpm dev`), `kill`, a closed terminal (quit-signals.ts): the children are stopped
+  // gracefully; a second Ctrl-C kills their process groups and exits at once. Installed again
+  // once the app is ready, because Electron puts its own handlers in place meanwhile.
+  const quitSignalHandlers = {
+    graceful: (signal: string) => {
+      mainLog.write("info", `${signal}: kapatılıyor`);
+      void shutdown();
+    },
+    immediate: (signal: string) => {
+      mainLog.write("warn", `${signal}: hemen kapatılıyor`);
+      host.killChildrenNow("SIGKILL");
+      host.releaseHostFile();
+      app.exit(130);
+    },
+  };
+  const quitSignals = installQuitSignals(quitSignalHandlers);
+  // The last moment of any exit (app.exit included): whatever child is still there is killed
+  // with its whole group, so nothing outlives the app.
+  process.once("exit", () => host.killChildrenNow("SIGKILL"));
 
   app.on("window-all-closed", () => {
     // macOS: the app (and the host) keeps running until quit.
@@ -968,6 +998,7 @@ export function startApp(): void {
   });
 
   void app.whenReady().then(async () => {
+    installQuitSignals(quitSignalHandlers, { state: quitSignals });
     applyAppearance(settings.get().appearance);
     if (cloudUrl) {
       // safeStorage's async API: read once, before the first page request needs them.

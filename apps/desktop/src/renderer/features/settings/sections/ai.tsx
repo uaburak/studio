@@ -29,6 +29,7 @@ import {
 } from "../../../components/ui/controls.tsx";
 import { describeError, useApi } from "../../../lib/api.ts";
 import { bridge } from "../../../lib/bridge.ts";
+import { cloudLoginNote, isCloudMode } from "../../../lib/cloud-mode.ts";
 import { formatAgo } from "../../../lib/format.ts";
 import {
   EFFORTS,
@@ -184,6 +185,7 @@ function ClaudeRow() {
   const queryClient = useQueryClient();
   const { presence } = useJobs();
   const fetched = useClaudeControl();
+  const cloudMode = isCloudMode(useHost());
   const [override, setOverride] = useState<ClaudeControl | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -247,6 +249,7 @@ function ClaudeRow() {
     lines.push(claudeLimitLine(limit));
     if (choice) lines.push(claudeLimitChoiceText(choice));
   }
+  if (cloudMode && status.canLogin) lines.push(cloudLoginNote("claude auth login"));
   if (error) lines.push(error);
   return (
     <Row
@@ -277,14 +280,16 @@ function ClaudeRow() {
       >
         Yenile
       </Button>
-      <Button
-        variant={status.action.primary ? "primary" : "secondary"}
-        disabled={!status.canLogin || busy}
-        icon={busy ? <Spinner size={12} /> : undefined}
-        onClick={() => void run(() => api.workers.claudeLogin(), true)}
-      >
-        {status.action.title}
-      </Button>
+      {!cloudMode && (
+        <Button
+          variant={status.action.primary ? "primary" : "secondary"}
+          disabled={!status.canLogin || busy}
+          icon={busy ? <Spinner size={12} /> : undefined}
+          onClick={() => void run(() => api.workers.claudeLogin(), true)}
+        >
+          {status.action.title}
+        </Button>
+      )}
     </Row>
   );
 }
@@ -601,6 +606,7 @@ function ProviderRow({
   const api = useApi();
   const { presence } = useJobs();
   const fetched = useProvidersControl();
+  const cloudMode = isCloudMode(useHost());
   const [override, setOverride] = useState<AiProvidersControl | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -638,10 +644,14 @@ function ProviderRow({
     }
   };
   const login = provider === "codex" ? api.workers.codexLogin : api.workers.antigravityLogin;
+  const cloudNote =
+    cloudMode && status.canLogin
+      ? cloudLoginNote(provider === "codex" ? "codex login" : "agy acp --login")
+      : null;
   return (
     <Row
       item={item}
-      detail={[...status.lines, error].filter(Boolean).join("\n")}
+      detail={[...status.lines, cloudNote, error].filter(Boolean).join("\n")}
       detailTone={error ? "danger" : "default"}
     >
       {row?.loginUrl && (
@@ -655,7 +665,7 @@ function ProviderRow({
       >
         Yenile
       </Button>
-      {status.canLogin && (
+      {status.canLogin && !cloudMode && (
         <Button
           variant={row?.state === "signed_out" ? "primary" : "secondary"}
           disabled={!online || busy}
