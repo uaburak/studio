@@ -190,11 +190,14 @@ public struct ContentVersionRef: Codable, Sendable, Hashable {
     public var id: EntityID
     public var version: Int
     public var contentHash: String
+    /// When the version last changed (renders arrive after it was made); nil from older servers.
+    public var updatedAt: Date?
 
-    public init(id: EntityID, version: Int, contentHash: String) {
+    public init(id: EntityID, version: Int, contentHash: String, updatedAt: Date? = nil) {
         self.id = id
         self.version = version
         self.contentHash = contentHash
+        self.updatedAt = updatedAt
     }
 }
 

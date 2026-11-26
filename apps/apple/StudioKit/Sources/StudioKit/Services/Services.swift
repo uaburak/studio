@@ -90,6 +90,11 @@ public protocol StudioDataService: Sendable {
     func content(_ id: EntityID) async throws -> Content
     func version(contentId: EntityID, version: Int) async throws -> ContentVersion
     func versions(contentId: EntityID) async throws -> [ContentVersionSummary]
+    /// The current version of each post that has one (by content id), and why the rest could
+    /// not be read. The real service keeps them on disk and asks in batches (no request per post).
+    func currentVersions(of contents: [Content]) async -> (versions: [EntityID: ContentVersion], failed: [EntityID: String])
+    /// The next round of every kept list asks for everything (pull to refresh).
+    func requestFullRefresh() async
     func plans(brandId: EntityID) async throws -> [Plan]
     func schedules(brandId: EntityID) async throws -> [Schedule]
     func cancelSchedule(_ id: EntityID) async throws -> Schedule
@@ -265,6 +270,33 @@ public protocol StudioDataService: Sendable {
     func signOut() async throws
     /// Check the password again (step-up for sensitive actions).
     func reauthenticate(password: String) async throws -> ReauthResult
+}
+
+/// Versions one by one (sample data, tests); the real service overrides it with its disk copy
+/// and the batch endpoint.
+extension StudioDataService {
+    public func currentVersions(of contents: [Content]) async -> (versions: [EntityID: ContentVersion], failed: [EntityID: String]) {
+        var versions: [EntityID: ContentVersion] = [:]
+        var failed: [EntityID: String] = [:]
+        await withTaskGroup(of: (EntityID, Result<ContentVersion, any Error>).self) { group in
+            for content in contents {
+                guard let ref = content.currentVersion else { continue }
+                let id = content.id
+                group.addTask {
+                    do { return (id, .success(try await self.version(contentId: id, version: ref.version))) } catch { return (id, .failure(error)) }
+                }
+            }
+            for await (id, result) in group {
+                switch result {
+                case .success(let version): versions[id] = version
+                case .failure(let error): failed[id] = String(describing: error)
+                }
+            }
+        }
+        return (versions, failed)
+    }
+
+    public func requestFullRefresh() async {}
 }
 
 /// Brand page defaults (skills, templates, checks, special days): other conformers keep
@@ -488,14 +520,18 @@ public enum MessageWire {
 public struct RemoteConversationService: ConversationService {
     public let client: APIClient
     public var streamDependencies: StreamDependencies
+    /// The conversation list kept on disk (nil: read whole each time).
+    public var sync: StudioSync?
 
-    public init(client: APIClient, streamDependencies: StreamDependencies = StreamDependencies()) {
+    public init(client: APIClient, streamDependencies: StreamDependencies = StreamDependencies(), sync: StudioSync? = nil) {
         self.client = client
         self.streamDependencies = streamDependencies
+        self.sync = sync
     }
 
     public func conversations() async throws -> [Conversation] {
-        try await client.conversations()
+        if let sync { return try await sync.sync(SyncSpecs.conversations()) }
+        return try await client.conversations()
     }
 
     public func createConversation(brandId: EntityID?, title: String?) async throws -> Conversation {
@@ -584,13 +620,26 @@ extension MessageWire.Attachment: Sendable {}
 public struct RemoteStudioDataService: StudioDataService {
     public let client: APIClient
     public var streamDependencies: StreamDependencies
+    /// Lists and versions kept on disk and brought up to date with deltas (nil: every list is
+    /// read whole, as before).
+    public var sync: StudioSync?
+    /// Pictures and videos kept on disk (nil: memory only).
+    public var media: MediaDiskCache?
 
-    public init(client: APIClient, streamDependencies: StreamDependencies = StreamDependencies()) {
+    public init(
+        client: APIClient, streamDependencies: StreamDependencies = StreamDependencies(),
+        sync: StudioSync? = nil, media: MediaDiskCache? = nil
+    ) {
         self.client = client
         self.streamDependencies = streamDependencies
+        self.sync = sync
+        self.media = media
     }
 
-    public func brands() async throws -> [Brand] { try await client.brands() }
+    public func brands() async throws -> [Brand] {
+        if let sync { return try await sync.sync(SyncSpecs.brands()) }
+        return try await client.brands()
+    }
     public func createBrand(_ input: BrandCreate) async throws -> Brand { try await client.createBrand(input) }
     public func updateBrand(_ id: EntityID, _ input: BrandUpdate) async throws -> Brand { try await client.updateBrand(id, input) }
     public func brandProfiles(brandId: EntityID) async throws -> [BrandProfile] { try await client.brandProfiles(brandId: brandId) }
@@ -616,36 +665,74 @@ public struct RemoteStudioDataService: StudioDataService {
     public func discoverMetaAccounts(_ input: MetaDiscoverInput) async throws -> MetaDiscoverResult { try await client.discoverMetaAccounts(input) }
     public func connectLinkedInAccount(_ input: LinkedInConnectInput) async throws -> SocialAccount { try await client.connectLinkedInAccount(input) }
 
-    public func contents(brandId: EntityID) async throws -> [Content] { try await client.contents(brandId: brandId) }
+    public func contents(brandId: EntityID) async throws -> [Content] {
+        if let sync { return try await sync.sync(SyncSpecs.contents(brandId: brandId)) }
+        return try await client.contents(brandId: brandId)
+    }
+
+    public func currentVersions(of contents: [Content]) async -> (versions: [EntityID: ContentVersion], failed: [EntityID: String]) {
+        if let sync { return await sync.currentVersions(of: contents) }
+        var versions: [EntityID: ContentVersion] = [:]
+        var failed: [EntityID: String] = [:]
+        for content in contents {
+            guard let ref = content.currentVersion else { continue }
+            do { versions[content.id] = try await client.contentVersion(contentId: content.id, version: ref.version) } catch {
+                failed[content.id] = String(describing: error)
+            }
+        }
+        return (versions, failed)
+    }
+
+    public func requestFullRefresh() async { await sync?.requestFullRound() }
+
+    /// A post the phone changed: the kept list follows.
+    private func kept(_ content: Content) async -> Content {
+        await sync?.upsert([content], in: SyncSpecs.contents(brandId: content.brandId))
+        return content
+    }
     public func content(_ id: EntityID) async throws -> Content { try await client.content(id) }
 
     public func version(contentId: EntityID, version: Int) async throws -> ContentVersion {
-        try await client.contentVersion(contentId: contentId, version: version)
+        let fetched = try await client.contentVersion(contentId: contentId, version: version)
+        await sync?.keep(fetched)
+        return fetched
     }
 
     public func versions(contentId: EntityID) async throws -> [ContentVersionSummary] {
         try await client.versions(contentId: contentId)
     }
 
-    public func plans(brandId: EntityID) async throws -> [Plan] { try await client.plans(brandId: brandId) }
-    public func schedules(brandId: EntityID) async throws -> [Schedule] { try await client.schedules(brandId: brandId) }
-    public func cancelSchedule(_ id: EntityID) async throws -> Schedule { try await client.cancelSchedule(id) }
+    public func plans(brandId: EntityID) async throws -> [Plan] {
+        if let sync { return try await sync.sync(SyncSpecs.plans(brandId: brandId)) }
+        return try await client.plans(brandId: brandId)
+    }
+    public func schedules(brandId: EntityID) async throws -> [Schedule] {
+        if let sync { return try await sync.sync(SyncSpecs.schedules(brandId: brandId)) }
+        return try await client.schedules(brandId: brandId)
+    }
+    public func cancelSchedule(_ id: EntityID) async throws -> Schedule {
+        let schedule = try await client.cancelSchedule(id)
+        await sync?.upsert([schedule], in: SyncSpecs.schedules(brandId: schedule.brandId))
+        return schedule
+    }
     public func scheduleLogs(scheduleId: EntityID) async throws -> [PublishLog] { try await client.scheduleLogs(scheduleId: scheduleId) }
 
     public func updateCaption(contentId: EntityID, caption: String) async throws -> Content {
-        try await client.updateContent(contentId, ContentUpdate(caption: caption))
+        await kept(try await client.updateContent(contentId, ContentUpdate(caption: caption)))
     }
 
     public func approve(contentId: EntityID, hash: String, acknowledgeChecks: Bool) async throws -> Content {
-        try await client.approveContent(contentId, hash: hash, acknowledgeChecks: acknowledgeChecks)
+        await kept(try await client.approveContent(contentId, hash: hash, acknowledgeChecks: acknowledgeChecks))
     }
 
     public func revokeApproval(contentId: EntityID) async throws -> Content {
-        try await client.transitionContent(contentId, to: .draft)
+        await kept(try await client.transitionContent(contentId, to: .draft))
     }
 
     public func createSchedule(_ input: ScheduleCreate) async throws -> Schedule {
-        try await client.createSchedule(input)
+        let schedule = try await client.createSchedule(input)
+        await sync?.upsert([schedule], in: SyncSpecs.schedules(brandId: schedule.brandId))
+        return schedule
     }
 
     public func requestEdit(of content: Content, instructions: String) async throws -> Job {
@@ -671,7 +758,10 @@ public struct RemoteStudioDataService: StudioDataService {
         try await client.exportContent(contentId: contentId, format: format)
     }
 
-    public func deleteContent(_ id: EntityID) async throws { try await client.deleteContent(id) }
+    public func deleteContent(_ id: EntityID) async throws {
+        try await client.deleteContent(id)
+        await sync?.forgetContent(id)
+    }
     public func duplicateContent(_ id: EntityID) async throws -> Content { try await client.duplicateContent(id) }
 
     public func restoreVersion(contentId: EntityID, version: Int) async throws -> ContentVersion {
@@ -695,7 +785,8 @@ public struct RemoteStudioDataService: StudioDataService {
     }
 
     public func assets(brandId: EntityID?, kind: AssetKind?) async throws -> [Asset] {
-        try await client.assets(brandId: brandId, kind: kind)
+        if let sync { return try await sync.sync(SyncSpecs.assets(brandId: brandId, kind: kind)) }
+        return try await client.assets(brandId: brandId, kind: kind)
     }
 
     public func uploadAsset(_ file: UploadFile, brandId: EntityID, kind: AssetKind?, progress: @escaping @Sendable (Double) -> Void) async throws -> Asset {
@@ -706,14 +797,24 @@ public struct RemoteStudioDataService: StudioDataService {
         try await client.uploadAsset(file, brandId: brandId, kind: file.assetKind, progress: progress)
     }
 
-    public func products(brandId: EntityID) async throws -> [BrandProduct] { try await client.products(brandId: brandId) }
+    public func products(brandId: EntityID) async throws -> [BrandProduct] {
+        if let sync { return try await sync.sync(SyncSpecs.products(brandId: brandId)) }
+        return try await client.products(brandId: brandId)
+    }
     public func createProduct(brandId: EntityID, _ input: BrandProductCreate) async throws -> BrandProduct {
-        try await client.createProduct(brandId: brandId, input)
+        let product = try await client.createProduct(brandId: brandId, input)
+        await sync?.upsert([product], in: SyncSpecs.products(brandId: brandId))
+        return product
     }
     public func updateProduct(brandId: EntityID, id: EntityID, _ input: BrandProductUpdate) async throws -> BrandProduct {
-        try await client.updateProduct(brandId: brandId, id: id, input)
+        let product = try await client.updateProduct(brandId: brandId, id: id, input)
+        await sync?.upsert([product], in: SyncSpecs.products(brandId: brandId))
+        return product
     }
-    public func deleteProduct(brandId: EntityID, id: EntityID) async throws { try await client.deleteProduct(brandId: brandId, id: id) }
+    public func deleteProduct(brandId: EntityID, id: EntityID) async throws {
+        try await client.deleteProduct(brandId: brandId, id: id)
+        await sync?.remove([id], in: SyncSpecs.products(brandId: brandId))
+    }
     public func asset(_ id: EntityID) async throws -> Asset { try await client.asset(id) }
     public func createReel(_ request: ReelFromFootage) async throws -> (Content, Job) { try await client.createReel(request) }
 
@@ -763,11 +864,28 @@ public struct RemoteStudioDataService: StudioDataService {
         )
     }
 
-    public func imageData(assetId: EntityID) async throws -> Data { try await client.assetData(assetId) }
-    public func thumbnailData(assetId: EntityID, width: Int) async throws -> Data {
-        try await client.assetThumbnailData(assetId, width: width)
+    public func imageData(assetId: EntityID) async throws -> Data {
+        let client = client
+        guard let media else { return try await client.assetData(assetId) }
+        return try await media.data(assetId, .original) { (try await client.assetData(assetId), true) }
     }
-    public func restoreContent(_ id: EntityID) async throws -> Content { try await client.restoreContent(id) }
+
+    /// From disk when it was seen before (no request at all: assets never change). A server that
+    /// sends the original instead of a thumbnail (`x-studio-thumbnail: original`) costs one
+    /// download: the phone makes the thumbnail and keeps only that.
+    public func thumbnailData(assetId: EntityID, width: Int) async throws -> Data {
+        let client = client
+        let size = AssetThumbnail.width(for: Double(width))
+        guard let media else { return try await client.assetThumbnailData(assetId, width: width) }
+        return try await media.data(assetId, .thumbnail(size), validate: { ImageDownsampler.pixelSize(of: $0) != nil }) {
+            let answer = try await client.assetThumbnail(assetId, width: size)
+            guard answer.isOriginal else { return (answer.data, true) }
+            if let small = ImageDownsampler.thumbnailData(answer.data, width: size) { return (small, true) }
+            // Not a picture ImageIO reads: hand it over, keep nothing.
+            return (answer.data, false)
+        }
+    }
+    public func restoreContent(_ id: EntityID) async throws -> Content { await kept(try await client.restoreContent(id)) }
     public func retryJob(_ id: EntityID) async throws -> Job { try await client.retryJob(id) }
     public func aiSpend() async throws -> AISpendSummary { try await client.aiSpend() }
     public func aiPreferences() async throws -> AIPreferences { try await client.aiPreferences() }

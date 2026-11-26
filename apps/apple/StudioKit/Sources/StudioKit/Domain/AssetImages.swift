@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 /// Sizes of `GET /api/assets/{id}/thumbnail?w=` (`THUMBNAIL_WIDTHS` in asset.ts).
 public enum AssetThumbnail {
@@ -55,6 +56,22 @@ public enum ImageDownsampler {
             kCGImageSourceThumbnailMaxPixelSize: limit,
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    /// A small encoded copy `width` px wide (JPEG; PNG when the picture has transparency), for a
+    /// server that sent the original instead of a thumbnail. nil for data that is not a picture.
+    public static func thumbnailData(_ data: Data, width: Int) -> Data? {
+        guard let image = downsample(data, width: width) else { return nil }
+        let alpha: Bool = switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: false
+        default: true
+        }
+        let type = (alpha ? UTType.png : UTType.jpeg).identifier as CFString
+        let out = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(out, type, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return out as Data
     }
 
     /// Bytes a decoded image holds in memory (the cache's cost).

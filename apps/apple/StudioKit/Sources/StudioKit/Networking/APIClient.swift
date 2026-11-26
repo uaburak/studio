@@ -121,6 +121,11 @@ public final class APIClient: Sendable {
     /// `403 reauth_required` asks for the password and sends the request once more, and a `401`
     /// outside the password checks reports the session as gone.
     public func data(for request: URLRequest) async throws(StudioAPIError) -> Data {
+        try await dataAndResponse(for: request).0
+    }
+
+    /// `data(for:)` with the response (headers), same session handling.
+    public func dataAndResponse(for request: URLRequest) async throws(StudioAPIError) -> (Data, URLResponse) {
         do throws(StudioAPIError) {
             return try await perform(request)
         } catch {
@@ -137,7 +142,7 @@ public final class APIClient: Sendable {
         }
     }
 
-    private func perform(_ request: URLRequest) async throws(StudioAPIError) -> Data {
+    private func perform(_ request: URLRequest) async throws(StudioAPIError) -> (Data, URLResponse) {
         let data: Data
         let response: URLResponse
         do {
@@ -146,7 +151,7 @@ public final class APIClient: Sendable {
             throw StudioAPIError.from(error)
         }
         try Self.check(response, data)
-        return data
+        return (data, response)
     }
 
     static func check(_ response: URLResponse, _ data: Data) throws(StudioAPIError) {

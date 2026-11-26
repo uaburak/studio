@@ -26,14 +26,30 @@ extension StudioDataService {
 
 extension RemoteStudioDataService {
     public func approvals(brandId: EntityID?, contentId: EntityID?, conversationId: EntityID?, status: ApprovalStatusFilter) async throws -> [ApprovalRequest] {
-        try await client.approvals(brandId: brandId, contentId: contentId, conversationId: conversationId, status: status)
+        // The "Onay bekleyenler" list (a brand's pending requests) is kept on disk.
+        if let sync, status == .pending, contentId == nil, conversationId == nil {
+            return try await sync.sync(SyncSpecs.pendingApprovals(brandId: brandId))
+        }
+        return try await client.approvals(brandId: brandId, contentId: contentId, conversationId: conversationId, status: status)
     }
     public func approval(_ id: EntityID) async throws -> ApprovalRequest { try await client.approval(id) }
     public func approveApproval(_ id: EntityID, assetId: EntityID?) async throws -> ApprovalActionResult {
-        try await client.approveApproval(id, ApprovalApprove(assetId: assetId))
+        let result = try await client.approveApproval(id, ApprovalApprove(assetId: assetId))
+        await decided(id)
+        return result
     }
     public func rejectApproval(_ id: EntityID, note: String?) async throws -> ApprovalActionResult {
-        try await client.rejectApproval(id, ApprovalReject(note: note))
+        let result = try await client.rejectApproval(id, ApprovalReject(note: note))
+        await decided(id)
+        return result
+    }
+
+    /// A request decided here leaves the kept pending lists.
+    private func decided(_ id: EntityID) async {
+        guard let sync else { return }
+        for key in await sync.store.keys(prefix: "approvals.") {
+            await sync.store.remove([id], from: key, as: ApprovalRequest.self)
+        }
     }
     public func regenerateApproval(_ id: EntityID, _ input: ApprovalRegenerate) async throws -> ApprovalActionResult {
         try await client.regenerateApproval(id, input)
