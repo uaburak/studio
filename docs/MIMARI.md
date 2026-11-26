@@ -82,7 +82,8 @@ API'nin tek giriş noktası `apps/api/src/middleware/access.ts`. Dört kimlik va
   ve yalnızca ana süreç ekler (sayfaların isteklerine de); tarayıcıdaki bir web sayfası bu yüzden
   Studio'yu kullanamaz.
 - **worker**: `Authorization: Bearer <WORKER_TOKEN>`. Worker ve tuval çalıştırıcısı; Hub ve
-  `/api/worker/*` uçları bunu ister.
+  `/api/worker/*` uçları bunu ister. Ayrıca worker'a özel, iptal edilebilir token'lar (`swt_…`,
+  `POST /api/workers/tokens`; bulut kipinde yalnızca bunlar geçerlidir).
 - **device**: eşleşmiş iPhone, `Authorization: Bearer <cihaz anahtarı>`. Eşleştirme Mac'te QR kodu
   ya da 6 haneli kodla yapılır; sunucu anahtarın yalnızca SHA-256'sını tutar. İptal edilen cihazın
   açık akışları anında kapanır. Cihaz yönetimi ve bazı kararlar (ör. Claude sınırı) yalnızca `local`.
@@ -119,6 +120,44 @@ eşleştirme / iptal, bulut yayıncı, AI anahtarı, bütçe. Aktör: `local` (M
 `/api/auth/invites/inspect|accept`) herkese açıktır (hepsi hız sınırlı). Sağlık ucu Mac'e,
 worker'a, eşli cihazlara ve sahip oturumuna bileşen ayrıntısı da verir (veritabanı, göç seviyesi, medya, worker, tuval
 çalıştırıcısı, kasa, bulut yayıncı, tünel).
+
+## Bulut kipi (hazırlık; henüz dağıtılmadı)
+
+Aynı API kodu yakında Cloudflare'e dağıtılıp tek doğru kaynak olacak; Mac, iPhone, web ve müşteri uygulaması ona
+hesapla (`Bearer sus_…`) bağlanacak, üretim işleri Mac'teki worker'a (Mac açıkken) ve bir bulut worker'ına gidecek.
+Kip `STUDIO_MODE` ile seçilir ve tek yerden okunur (`apps/api/src/lib/mode.ts`): `local` (varsayılan, bugünkü
+davranışın tamamı) ya da `cloud` (`apps/api/wrangler.cloud.jsonc`). Sağlık ucu `mode` bildirir. Bulut kipinde:
+
+- `local` kimliği hiç oluşmaz (sahip anahtarı yok sayılır); `device` kimliği ve eşleştirme yoktur.
+- Hassas işler **step-up** ister: varsayılan kiracının `owner` oturumu, parolası son 10 dakikada doğrulanmışsa
+  (`AUTH_REAUTH_WINDOW_MS`; girişte, davet kabulünde, bootstrap'ta ya da `POST /api/auth/reauth` ile; oturum
+  başına `user_sessions.reauthed_at`). Değilse `403 reauth_required`.
+- İlk sahip `POST /api/auth/bootstrap` ile kurulur (`STUDIO_BOOTSTRAP_TOKEN`, tek seferlik).
+- Worker'lar kendi token'larıyla bağlanır (`worker_tokens`, `swt_…`; iptal Hub soketini kapatır); `WORKER_TOKEN`
+  kabul edilmez. Hub, işi yapabilen ve yeri olan worker'lar arasından `hello.preference`'ı en yüksek olanı seçer
+  ("önce Mac"); Mac düşünce kuyruktaki işler bulut worker'ına gider, çalışan işin kirası değişmez.
+- Kimlikli istekler oturum / worker başına dakikada sınırlı (`STUDIO_RATE_LIMIT_PER_MINUTE`, varsayılan 600,
+  worker'a 3 katı, WebSocket sayılmaz); tarayıcı kökenleri `STUDIO_WEB_ORIGINS` listesiyle sınırlı; beklenmeyen
+  hatada yalnızca genel mesaj + istek kimliği.
+
+Yerel kipte yalnızca Mac'e açık uçların (`requireLocal` ve benzeri denetimler) bulut kipindeki sınıfı:
+
+| Uç                                                                         | Yerel kip          | Bulut kipi                       | Sınıf            |
+| -------------------------------------------------------------------------- | ------------------ | -------------------------------- | ---------------- |
+| `POST /api/pairing/codes`, `PUT /api/pairing/routes`                       | yalnızca Mac       | 404 (eşleştirme yok)             | Mac'e bağlı      |
+| `POST /api/host/settings/sync`                                             | yalnızca Mac       | 404 (Mac ayar köprüsü yok)       | Mac'e bağlı      |
+| `POST /api/workers/claude/login`, `…/codex/login`, `…/antigravity/login`   | yalnızca Mac       | 404 (giriş Mac'in tarayıcısında) | Mac'e bağlı      |
+| `PUT` / `DELETE /api/publishing/cloud`                                     | yalnızca Mac       | `owner` + step-up                | hassas (step-up) |
+| `POST /api/social-accounts/meta/discover`, `…/meta/exchange`               | yalnızca Mac       | `owner` + step-up                | hassas (step-up) |
+| `POST /api/social-accounts/linkedin/connect`, `…/linkedin/oauth`           | yalnızca Mac       | `owner` + step-up                | hassas (step-up) |
+| `PUT /api/social-accounts/{id}/token`                                      | yalnızca Mac       | `owner` + step-up                | hassas (step-up) |
+| `owner` hesabı oluşturma / değiştirme / davet / silme (`/api/users*`)      | yalnızca Mac       | `owner` + step-up                | hassas (step-up) |
+| `POST /api/workers/tokens` (yeni)                                          | yalnızca Mac       | `owner` + step-up                | hassas (step-up) |
+| AI anahtarının son karakterleri (`GET /api/ai/keys` `hint`)                | yalnızca Mac görür | kimse görmez (`hint: null`)      | gösterilmez      |
+| `GET/DELETE /api/devices*`, `/api/host/settings*` (yerelde `requireOwner`) | sahip              | 404                              | Mac'e bağlı      |
+
+`GET/DELETE /api/workers/tokens*` sahibe açıktır (step-up gerekmez). Ayrıntı ve dağıtım adımları:
+[apps/api/README.md](../apps/api/README.md) → "Bulut kipi" ve "Buluta dağıtım (sahibi yapar)".
 
 ## İşler
 

@@ -542,19 +542,104 @@ başlatmadan önce uyguladığı için sorun değil. Hesap tablolarının kendis
 (`test/auth-isolation.test.ts` tabloları gizleyip `local` / `device` / `worker` isteklerini dener).
 `0032_audit_log` yalnızca `audit_log` tablosunu ve indekslerini ekler (yabancı anahtar yok: kayıt anılan cihaz,
 hesap, marka ya da posttan uzun yaşar).
+`0033_session_reauth` `user_sessions.reauthed_at`'i ekler (parolanın o oturumda en son ne zaman doğrulandığı;
+bulut kipinin step-up kuralı okur; eski oturumlarda boş). `0034_worker_tokens` yalnızca `worker_tokens` tablosunu
+ekler; tablo yalnızca `swt_` önekli isteklerde okunur, yani yerel kipte paylaşılan `WORKER_TOKEN` bu göçten önceki
+bir veritabanında da çalışır.
 
 ```sh
 pnpm --filter @studio/api db:generate --name <kisa_ad>      # şema değişince yeni migration üretir (çevrimdışı)
 pnpm --filter @studio/api db:migrate                       # elle çalıştırılan API'nin D1'ine uygular (.wrangler/state)
 ```
 
-API buluta dağıtılmaz; uzak D1 yoktur.
+Bugün API buluta dağıtılmış değildir; uzak D1 yoktur. Dağıtım yapılandırması hazırdır (aşağıda).
+
+## Bulut kipi (`STUDIO_MODE=cloud`)
+
+Aynı kod iki kipte çalışır; kip tek yerden okunur (`src/lib/mode.ts`). `local` (varsayılan) bugünkü Mac kipidir ve
+hiçbir davranışı değişmez. `cloud` API'nin Cloudflare'de tek doğru kaynak olduğu kiptir (`wrangler.cloud.jsonc`):
+
+- **Mac'in kendisi yok:** `local` kimliği hiçbir koşulda oluşmaz (loopback adres, `Host` ve `X-Studio-Owner` dahil;
+  `STUDIO_OWNER_SECRET` yok sayılır).
+- **Cihaz ve eşleştirme yok:** `/api/pairing/*`, `/api/devices*`, `/api/host/*` ve Mac'te CLI girişi başlatan
+  `/api/workers/{claude,codex,antigravity}/login` kimlik doğrulamadan önce `404 not_found` döner; `sdt_`/cihaz
+  token'ları kabul edilmez.
+- **Step-up:** yerel kipte yalnızca Mac'e açık hassas işler (`requireLocal`) bulutta varsayılan kiracının `owner`
+  oturumuna açılır, ama parola son 10 dakikada doğrulanmışsa (girişte ya da `POST /api/auth/reauth`); değilse
+  `403 reauth_required` (istemci parolayı yeniden sorar). Sınıflandırma: [docs/MIMARI.md](../../docs/MIMARI.md).
+- **İlk sahip:** `POST /api/auth/bootstrap` (`STUDIO_BOOTSTRAP_TOKEN` ile, tek seferlik; sahip varken her zaman 409;
+  adres başına hız sınırlı; yerel kipte 404).
+- **Worker kimliği:** her worker'ın kendi token'ı (`swt_…`, `POST /api/workers/tokens`, yalnızca o yanıtta bir kez;
+  `DELETE /api/workers/tokens/{id}` iptal eder ve açık Hub soketini kapatır). Bulutta `WORKER_TOKEN` kabul edilmez.
+  Denetim kaydında aktör etiketi token'ın adıdır.
+- **Önce Mac:** worker `hello.preference` (yüksek olan önce, varsayılan 0) bildirir; Hub bir işi yapabilen ve yeri
+  olan worker'lar arasından en yüksek tercihliyi seçer (her iki kipte; alan gönderilmezse eski davranış).
+- **Güvenlik zemini:** kimlikli her istek oturum / worker token'ı başına dakikada `STUDIO_RATE_LIMIT_PER_MINUTE`
+  (varsayılan 600; worker'lara 3 katı; WebSocket yükseltmeleri sayılmaz) ile sınırlı (`rate_limits`); tarayıcı kökenli
+  istekler yalnızca `STUDIO_WEB_ORIGINS`'teki kökenlerden (boşsa hiç; CORS başlıkları yalnızca onlara); beklenmeyen
+  hatada yanıt yalnızca genel bir mesaj ve istek kimliği taşır (`X-Request-Id`, ayrıntı logda).
+- `GET /api/health` `mode: "local" | "cloud"` bildirir.
+
+## Buluta dağıtım (sahibi yapar)
+
+Bu bölümdeki komutları **yalnızca sahip**, kendi Cloudflare hesabında çalıştırır; ajanlar çalıştırmaz. Hepsi
+`apps/api` klasöründe ve `-c wrangler.cloud.jsonc` ile (yerel `wrangler.jsonc` hiç değişmez).
+
+1. **Giriş:** `npx wrangler login` (tarayıcıda Cloudflare hesabına izin verir). Geri alma: `npx wrangler logout`.
+2. **D1 veritabanı:** `npx wrangler d1 create studio` → çıktıdaki `database_id`'yi `wrangler.cloud.jsonc` →
+   `d1_databases[0].database_id`'ye yaz. Geri alma: `npx wrangler d1 delete studio` (tüm veri gider).
+3. **R2 deposu:** `npx wrangler r2 bucket create studio-media` (ad değişirse `bucket_name`'i de değiştir). Geri alma:
+   depo boşken `npx wrangler r2 bucket delete studio-media`.
+4. **Images:** Cloudflare panelinde Images'ı aç (küçük resimler için; ücretli dönüşüm). Açılmazsa yalnızca
+   `GET /api/assets/{id}/thumbnail` çalışmaz.
+5. **Alan adı ve kökenler:** `routes[0].pattern`'i API'nin adresiyle değiştir (hesaptaki bir alan, ör.
+   `api.<alan>`); tarayıcıdan erişecek web uygulaması varsa `STUDIO_WEB_ORIGINS`'e kökenini yaz.
+6. **Gizliler:** her biri sorulunca yapıştırılır, dosyaya yazılmaz:
+
+   ```sh
+   openssl rand -base64 48 | npx wrangler secret put TOKEN_ENCRYPTION_KEY -c wrangler.cloud.jsonc
+   openssl rand -base64 48 | tee /dev/tty | npx wrangler secret put STUDIO_BOOTSTRAP_TOKEN -c wrangler.cloud.jsonc
+   ```
+
+   `TOKEN_ENCRYPTION_KEY`'in bir kopyasını çevrimdışı sakla (kaybolursa kasadaki sosyal hesap token'ları çözülemez).
+   Meta bağlantısı buluttan yapılacaksa `META_APP_ID` / `META_APP_SECRET` de konur. Geri alma:
+   `npx wrangler secret delete <AD> -c wrangler.cloud.jsonc`.
+7. **Göçler (uzak D1):** `npx wrangler d1 migrations apply DB --remote -c wrangler.cloud.jsonc` (her göç bir kez,
+   sırayla; `d1_migrations` tablosu izler). Geri alma: D1 Time Travel ile önceki ana dönmek
+   (`npx wrangler d1 time-travel restore studio --timestamp <ISO>`), göçlerin geri alma betiği yoktur.
+8. **Dağıtım:** `npx wrangler deploy -c wrangler.cloud.jsonc` (Worker'ı ve `Hub` Durable Object'ini kurar, alan
+   adını bağlar). Geri alma: `npx wrangler rollback -c wrangler.cloud.jsonc` (önceki sürüm) ya da
+   `npx wrangler delete -c wrangler.cloud.jsonc` (Worker tamamen kalkar; D1 ve R2 kalır).
+9. **İlk sahip (bootstrap):**
+
+   ```sh
+   curl -s https://<api-adresi>/api/auth/bootstrap -H 'content-type: application/json' -d '{
+     "bootstrapToken": "<6. adımdaki STUDIO_BOOTSTRAP_TOKEN>",
+     "email": "<e-posta>", "name": "<ad>", "password": "<en az 10 karakter>",
+     "deviceName": "Kurulum", "platform": "macos" }'
+   ```
+
+   Yanıttaki `token` (`sus_…`) sahip oturumudur. Sahip oluştuktan sonra bu uç her zaman 409 döner; istenirse
+   `npx wrangler secret delete STUDIO_BOOTSTRAP_TOKEN -c wrangler.cloud.jsonc`.
+10. **Worker token'ları:** sahip oturumuyla (parola son 10 dakikada doğrulanmış olmalı) her worker için
+    `POST /api/workers/tokens {"name":"Mac"}` / `{"name":"Bulut worker"}`; dönen `swt_…` yalnızca bir kez görünür,
+    worker'ın ortamına konur. İptal: `DELETE /api/workers/tokens/{id}`.
+
+Kontrol: `curl -s https://<api-adresi>/api/health` → `"mode":"cloud"`. Tip denetimi iki yapılandırmayı da doğrular
+(`pnpm --filter @studio/api typecheck`: `worker-configuration.d.ts` ve `worker-configuration.cloud.d.ts`;
+yapılandırma değişince `pnpm --filter @studio/api cf-typegen`).
 
 ## Test
 
 ```sh
 pnpm --filter @studio/api test
 ```
+
+İki Vitest projesi vardır (`vitest.config.ts`): `local` (bugünkü kip; `test/*.test.ts`) ve `cloud`
+(`STUDIO_MODE=cloud`, bootstrap anahtarı, web kökenleri, dakikada 60 istek; `test/cloud/*.test.ts`: `local` kimliğin
+reddi, kapalı Mac uçları, bootstrap, step-up, worker token'ları, hız sınırı, CORS). Bulut projesinde `WORKER_TOKEN`
+ve `STUDIO_OWNER_SECRET` bilerek tanımlıdır: bulut kipi ikisini de yok saymalıdır. Tek proje:
+`pnpm --filter @studio/api test --project cloud`.
 
 Testler `@cloudflare/vitest-plugin` ile workerd içinde koşar. `test/apply-migrations.ts` her çalıştırmada tüm migration'ları
 test D1'ine uygular; R2 ve Durable Object da yerelde taklit edilir. Testlerde `WORKER_TOKEN` değeri `vitest.config.ts` içinde verilir. Testlerin soketi olmadığı için istekler `test/helpers.ts` → `localFetch` ile `CF-Connecting-IP: 127.0.0.1` ve sahip anahtarını (`STUDIO_OWNER_SECRET`, `vitest.config.ts`) taşır (Mac'in kendisi gibi); `access.test.ts` yabancı Origin, eksik anahtar ve yanlış Host durumlarını dener.

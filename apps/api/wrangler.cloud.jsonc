@@ -1,0 +1,80 @@
+// Studio API — CLOUD MODE configuration (STUDIO_MODE=cloud): the same code as wrangler.jsonc,
+// deployed to Cloudflare as the single source of truth for the Mac, iPhone, web and customer apps.
+//
+// NOT DEPLOYED. Nothing here exists on Cloudflare yet. The owner creates the resources and deploys
+// by hand, following apps/api/README.md → "Buluta dağıtım (sahibi yapar)". Every id below is a
+// PLACEHOLDER the owner replaces with the value the matching `wrangler … create` command prints.
+//
+// Local development keeps using wrangler.jsonc (the default config; `pnpm dev`, the Mac app).
+// This file is only used with an explicit `-c wrangler.cloud.jsonc`.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "studio-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-13",
+  // Logs and traces in the Cloudflare dashboard (Workers → studio-api → Observability).
+  "observability": { "enabled": true },
+  "send_metrics": false,
+  // No *.workers.dev address: the API answers only on the custom domain below.
+  "workers_dev": false,
+
+  // PLACEHOLDER: the owner's API host name (a zone in this Cloudflare account). Example:
+  // "api.example.com". `custom_domain` makes Cloudflare create the DNS record and certificate.
+  "routes": [{ "pattern": "studio-api.example.com", "custom_domain": true }],
+
+  "vars": {
+    // /api/dev/* stays off in the cloud.
+    "ENVIRONMENT": "production",
+    // The switch everything in src/lib/mode.ts reads: no `local` principal, no devices / pairing /
+    // Mac-host routes, step-up for sensitive actions, worker tokens only, request limits, CORS.
+    "STUDIO_MODE": "cloud",
+    // Only the Mac host sets this (attach to its own API); empty in the cloud.
+    "STUDIO_INSTANCE_ID": "",
+    // Browser origins allowed to call the API (comma-separated, exact scheme://host[:port]).
+    // Empty: no browser-originated requests (the native apps and workers send no Origin).
+    "STUDIO_WEB_ORIGINS": "",
+    // Requests per minute per session (workers: three times as many). Generous on purpose.
+    "STUDIO_RATE_LIMIT_PER_MINUTE": "600"
+  },
+
+  // Secrets: `wrangler secret put <NAME> -c wrangler.cloud.jsonc` (never in this file).
+  // - TOKEN_ENCRYPTION_KEY: the token vault key (32+ random characters, src/lib/token-vault.ts).
+  //   Keep a copy offline: without it the stored social account tokens cannot be decrypted.
+  // - STUDIO_BOOTSTRAP_TOKEN: proves the one-time POST /api/auth/bootstrap (first owner). Can be
+  //   deleted after the first owner exists (`wrangler secret delete`): bootstrap then always 409.
+  // Optional (only when the matching feature is used from the cloud):
+  // - META_APP_ID, META_APP_SECRET (Meta account connections), LINKEDIN_* overrides are for tests.
+  // NOT used in the cloud: WORKER_TOKEN (workers use their own swt_ tokens from
+  // POST /api/workers/tokens) and STUDIO_OWNER_SECRET (there is no "Mac itself").
+  "secrets": { "required": ["TOKEN_ENCRYPTION_KEY", "STUDIO_BOOTSTRAP_TOKEN"] },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "studio",
+      // PLACEHOLDER: printed by `wrangler d1 create studio` (the owner runs it).
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      // PLACEHOLDER name: created by `wrangler r2 bucket create studio-media` (the owner runs it).
+      "bucket_name": "studio-media"
+    }
+  ],
+
+  // Thumbnails (GET /api/assets/{id}/thumbnail). Cloudflare Images must be enabled on the account
+  // (the owner turns it on; billed per transformation). Without it thumbnails fail, nothing else.
+  "images": { "binding": "IMAGES" },
+
+  // The job dispatcher (Hub). Created with the first deploy; nothing to make by hand.
+  "durable_objects": {
+    "bindings": [{ "name": "HUB", "class_name": "Hub" }]
+  },
+  "exports": {
+    "Hub": { "type": "durable-object", "storage": "sqlite" }
+  }
+}

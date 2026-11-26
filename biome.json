@@ -15,6 +15,7 @@
       "!**/dist",
       "!**/.wrangler",
       "!**/worker-configuration.d.ts",
+      "!**/worker-configuration.cloud.d.ts",
       "!**/migrations/meta",
       "!apps/apple",
       "!agent/skills",
