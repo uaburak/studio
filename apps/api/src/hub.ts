@@ -64,6 +64,8 @@ type WorkerAttachment = {
   concurrency?: number;
   /** Reserved light slots (`hello.lightConcurrency`); unset: one shared pool (lanes off). */
   lightConcurrency?: number;
+  /** `hello.preference`: among workers that can take a job, the highest goes first (default 0). */
+  preference?: number;
   /** The `worker_tokens` row the socket authenticated with (revoking it closes the socket). */
   workerTokenId?: string;
   draining?: boolean;
@@ -721,6 +723,7 @@ export class Hub extends DurableObject<Env> {
       capabilities: hello.capabilities,
       concurrency: hello.concurrency ?? 1,
       lightConcurrency: hello.lightConcurrency || undefined,
+      preference: hello.preference,
       draining: false,
       persistedAt: Date.now(),
       ...(hello.workerVersion ? { workerVersion: hello.workerVersion } : {}),
@@ -854,9 +857,17 @@ export class Hub extends DurableObject<Env> {
    * turn (which holds its slot while it waits on cards) never takes the last free slot, so chat
    * turns can never starve a due publish either (C-08, contract `laneHasRoom`). Without it,
    * one shared pool of `concurrency` slots, as before.
+   *
+   * Workers are filled in `hello.preference` order, highest first (a stable sort: equal
+   * preferences keep the earlier order). So when several workers can run a job and have room, the
+   * most preferred one gets it (the Mac's worker while the Mac is on); the next one only gets what
+   * the first cannot take, and everything once the first is gone.
    */
   private async dispatchQueued(): Promise<void> {
-    for (const { ws, att } of this.workerSockets()) {
+    const byPreference = this.workerSockets().sort(
+      (a, b) => (b.att.preference ?? 0) - (a.att.preference ?? 0),
+    );
+    for (const { ws, att } of byPreference) {
       if (att.draining) continue;
       const capabilities = att.capabilities ?? [];
       const slots = { concurrency: att.concurrency ?? 1, light: att.lightConcurrency };
@@ -1098,6 +1109,7 @@ export class Hub extends DurableObject<Env> {
         connectedAt: new Date(att.connectedAt).toISOString(),
         lastSeenAt: new Date(att.lastSeenAt).toISOString(),
         draining: att.draining ?? false,
+        ...(att.preference !== undefined ? { preference: att.preference } : {}),
       })),
       currentJobs: running.map((r) => {
         const job = toJob(r);
