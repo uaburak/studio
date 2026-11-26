@@ -36,6 +36,7 @@ import {
   elevenLabsCostUsd,
   engineNotReadyError,
   GenerationEngine,
+  IMAGE_ASPECT_RATIOS,
   isHandMadeItem,
   isStrongSimilarity,
   isTerminalJobStatus,
@@ -792,8 +793,9 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
         prompt: { type: "string", description: "Üretilecek sahnenin detaylı tarifi." },
         aspectRatio: {
           type: "string",
-          enum: ["4:5", "9:16", "1:1"],
-          description: "Görsel oranı (varsayılan '4:5').",
+          enum: [...IMAGE_ASPECT_RATIOS],
+          description:
+            "Görsel oranı (varsayılan '4:5'; dikey hikâye 9:16, kare 1:1, yatay 16:9 / 3:2 / 21:9 vb.).",
         },
         imageSize: {
           type: "string",
@@ -1196,7 +1198,7 @@ const GenerateAiImageInput = z.object({
   repeat: z.boolean().default(false),
   brandId: z.string().trim().min(1).optional(),
   prompt: trimmed(4_000).refine((s) => s.length >= 1, "Görsel tarifi (prompt) boş olamaz"),
-  aspectRatio: z.enum(["4:5", "9:16", "1:1"]).default("4:5"),
+  aspectRatio: z.enum(IMAGE_ASPECT_RATIOS).default("4:5"),
   imageSize: z.enum(["1K", "2K"]).default("2K"),
   referenceAliases: z.array(z.string()).default([]),
   referenceAssetIds: z.array(z.string().trim().min(1)).default([]),
