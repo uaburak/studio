@@ -37,7 +37,7 @@ import {
   WECRA_DOCUMENT_MIME,
 } from "@studio/contract";
 import { sanitizeSlideHtml } from "@studio/design-kit/sanitize";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, max, or, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { createDb, type Db } from "../db/client.ts";
 import {
@@ -135,21 +135,6 @@ function assertTransition(from: ContentStatus, to: ContentStatus, why: string) {
   }
 }
 
-/**
- * Statements cancelling the content's pending schedules (used when approval is lost), and
- * asking the worker for an immediate sync so orders at the cloud publisher are cancelled
- * there now.
- */
-function cancelPendingSchedules(db: Db, contentId: string, now: Date): BatchItem<"sqlite">[] {
-  return [
-    db
-      .update(schedules)
-      .set({ status: "cancelled", cancelledAt: now, updatedAt: now })
-      .where(and(eq(schedules.contentId, contentId), eq(schedules.status, "pending"))),
-    requestSyncStatement(db, now),
-  ];
-}
-
 async function respondContent(db: Db, id: string) {
   const loaded = await loadContent(db, id);
   const pending = await pendingCounts(db, [id]);
@@ -244,8 +229,39 @@ function checkLayouts(
   return [...layouts];
 }
 
-/** Next version number and the statements that insert a version with its slides. */
-async function insertVersionStatements(
+/**
+ * The post still takes a new version: not in the trash, in a versionable status and (when the
+ * writer names it) still on the version the writer worked from. Evaluated inside the statement
+ * that inserts the version, so a worker moving the post to `publishing` meanwhile, or another
+ * version landing first, makes the insert (and everything chained to it) write nothing.
+ */
+export function versionableGuard(contentId: string, expectedCurrentVersion?: number): SQL {
+  const statuses = sql.join(
+    VERSIONABLE_STATUSES.map((s) => sql`${s}`),
+    sql`, `,
+  );
+  const onExpected =
+    expectedCurrentVersion === undefined
+      ? sql``
+      : sql` and c.current_version_id is (select ev.id from content_versions ev
+          where ev.content_id = ${contentId} and ev.version = ${expectedCurrentVersion})`;
+  return sql`exists (select 1 from contents c where c.id = ${contentId}
+    and c.deleted_at is null and c.status in (${statuses})${onExpected})`;
+}
+
+/** True once the version row exists (in the same batch: only if its guarded insert ran). */
+function versionStored(versionId: string): SQL {
+  return sql`exists (select 1 from content_versions sv where sv.id = ${versionId})`;
+}
+
+/**
+ * The statements that insert a version with its slides. The number is taken inside the insert
+ * (`max(version) + 1` of the post), so two writers adding versions at once both succeed with
+ * consecutive numbers instead of one losing on the unique index. `guard` (default: the post
+ * exists) is checked in the same statement; when it fails nothing is inserted, and the slide and
+ * document rows (chained to the version row) are not inserted either.
+ */
+export async function insertVersionStatements(
   db: Db,
   input: {
     contentId: string;
@@ -258,52 +274,117 @@ async function insertVersionStatements(
     /** The editor's document the slides come from (copied as it is). */
     editorDocument?: EditorDocument | null;
     now: Date;
+    guard?: SQL;
   },
 ) {
   const contentHash = await computeContentHash(input.slides);
-  const [last] = await db
-    .select({ version: max(contentVersions.version) })
-    .from(contentVersions)
-    .where(eq(contentVersions.contentId, input.contentId));
   const versionId = newId();
+  const at = input.now.getTime();
+  const guard =
+    input.guard ?? sql`exists (select 1 from contents c where c.id = ${input.contentId})`;
+  const stored = versionStored(versionId);
+  // INSERT … SELECT lists every column in the table's order (schema.ts): keep these in step.
   const stmts: BatchItem<"sqlite">[] = [
-    db.insert(contentVersions).values({
-      id: versionId,
-      contentId: input.contentId,
-      version: (last?.version ?? 0) + 1,
-      origin: input.origin,
-      contentHash,
-      slideCount: input.slides.length,
-      note: input.note,
-      jobId: input.jobId,
-      createdAt: input.now,
-      updatedAt: input.now,
-    }),
-    // One statement per slide: D1 caps bound parameters per query at 100.
-    ...input.slides.map((slide, position) =>
-      db.insert(contentVersionSlides).values({
-        versionId,
-        position,
-        html: slide.html,
-        width: slide.width,
-        height: slide.height,
-        renderedAssetId: input.renders[position] ?? null,
-        layers: input.layouts[position] ?? null,
-      }),
+    db.insert(contentVersions).select(
+      sql`select ${versionId}, ${input.contentId},
+        (select coalesce(max(mv.version), 0) + 1 from content_versions mv
+          where mv.content_id = ${input.contentId}),
+        ${input.origin}, ${contentHash}, ${input.slides.length}, ${input.note}, ${input.jobId},
+        null, ${at}, ${at}
+      where ${guard}`,
     ),
+    // One statement per slide: D1 caps bound parameters per query at 100.
+    ...input.slides.map((slide, position) => {
+      const layers = input.layouts[position] ?? null;
+      return db.insert(contentVersionSlides).select(
+        sql`select ${versionId}, ${position}, ${slide.html}, ${slide.width}, ${slide.height},
+          ${input.renders[position] ?? null}, ${layers === null ? null : JSON.stringify(layers)}
+        where ${stored}`,
+      );
+    }),
   ];
   if (input.editorDocument) {
     stmts.push(
-      db.insert(contentVersionDocuments).values({
-        versionId,
-        kind: input.editorDocument.kind,
-        assetId: input.editorDocument.assetId,
-        format: input.editorDocument.format,
-        createdAt: input.now,
-      }),
+      db.insert(contentVersionDocuments).select(
+        sql`select ${versionId}, ${input.editorDocument.kind}, ${input.editorDocument.assetId},
+          ${input.editorDocument.format}, ${at}
+        where ${stored}`,
+      ),
     );
   }
   return { versionId, stmts };
+}
+
+/**
+ * Store a new version of a post and make it current, in one batch: the version insert is guarded
+ * (see versionableGuard), and the post's move (current version, back to draft, approval cleared)
+ * and the cancelling of its pending schedules only apply when that version row was stored. A post
+ * that changed meanwhile gets a 409 and nothing is written.
+ */
+export async function commitNewVersion(
+  db: Db,
+  input: {
+    row: ContentRow;
+    versionId: string;
+    stmts: BatchItem<"sqlite">[];
+    expectedCurrentVersion?: number | undefined;
+    now: Date;
+  },
+): Promise<void> {
+  const { row, versionId, stmts, now } = input;
+  const stored = versionStored(versionId);
+  stmts.push(
+    db
+      .update(schedules)
+      .set({ status: "cancelled", cancelledAt: now, updatedAt: now })
+      .where(and(eq(schedules.contentId, row.id), eq(schedules.status, "pending"), stored)),
+  );
+  if (row.status === "scheduled") stmts.push(requestSyncStatement(db, now));
+  stmts.push(
+    db
+      .update(contents)
+      .set({ currentVersionId: versionId, status: "draft", ...clearedApproval, updatedAt: now })
+      .where(and(eq(contents.id, row.id), stored))
+      .returning({ id: contents.id }),
+  );
+  const results = await db.batch(stmts as Batch);
+  const moved = results[results.length - 1] as Array<{ id: string }>;
+  if (moved.length === 0) throw await versionRefusal(db, row.id, input.expectedCurrentVersion);
+}
+
+/** Why a guarded version write stored nothing (read after the fact, for the message). */
+async function versionRefusal(
+  db: Db,
+  id: string,
+  expectedCurrentVersion?: number,
+): Promise<ApiProblem> {
+  const { row, current } = await loadContent(db, id);
+  if (row.deletedAt) return conflict(TRASHED_CONTENT_MESSAGE);
+  if (!statusIn(row.status, VERSIONABLE_STATUSES)) {
+    return invalidTransition(
+      `Post bu arada "${row.status}" durumuna geçti; yeni sürüm kaydedilmedi.`,
+    );
+  }
+  if (expectedCurrentVersion !== undefined && current?.version !== expectedCurrentVersion) {
+    return staleVersion(current?.version ?? null, expectedCurrentVersion);
+  }
+  return conflict("Post bu arada değişti; sürüm kaydedilmedi. Yenileyip yeniden dene.");
+}
+
+function staleVersion(current: number | null, expected: number): ApiProblem {
+  return conflict(
+    `Bu arada yeni bir sürüm geldi (v${current ?? "?"}); düzenleme v${expected} üzerineydi ve kaydedilmedi.`,
+  );
+}
+
+/** Early refusal when the writer's version is already not the current one. */
+function assertExpectedCurrent(
+  current: CurrentVersionRef | null,
+  expectedCurrentVersion: number | undefined,
+): void {
+  if (expectedCurrentVersion !== undefined && current?.version !== expectedCurrentVersion) {
+    throw staleVersion(current?.version ?? null, expectedCurrentVersion);
+  }
 }
 
 function sameSet(a: readonly string[], b: readonly string[]) {
@@ -438,23 +519,52 @@ export const contentRoutes = createRouter()
 
       const now = new Date();
       let set: Partial<typeof contents.$inferInsert> = { ...input, updatedAt: now };
-      const stmts: BatchItem<"sqlite">[] = [];
+      let revokes = false;
 
       if (publishedFieldsChange && row.approvedVersionId !== null) {
         assertTransition(row.status, "draft", "caption or platforms changed after approval");
         set = { ...set, ...clearedApproval, status: "draft" };
-        if (row.status === "scheduled") stmts.push(...cancelPendingSchedules(db, id, now));
+        revokes = true;
       } else if (publishedFieldsChange && statusIn(row.status, ["publishing", "published"])) {
         throw invalidTransition(`content is ${row.status}; caption and platforms are frozen`);
       }
 
-      stmts.push(
-        db
-          .update(contents)
-          .set(set)
-          .where(and(eq(contents.id, id), eq(contents.status, row.status))),
-      );
-      await db.batch(stmts as Batch);
+      // The update is the batch's first statement and is conditional on what was checked above
+      // (the status, and the approval it revokes); the schedule cancelling right after it only
+      // runs when it changed the row (`changes() > 0`), so a post a worker moved to
+      // `publishing` meanwhile keeps its schedules and the caller gets a 409.
+      const where = publishedFieldsChange
+        ? and(
+            eq(contents.id, id),
+            isNull(contents.deletedAt),
+            eq(contents.status, row.status),
+            row.approvedVersionId === null
+              ? isNull(contents.approvedVersionId)
+              : eq(contents.approvedVersionId, row.approvedVersionId),
+          )
+        : and(eq(contents.id, id), isNull(contents.deletedAt));
+      const stmts: Batch = [
+        db.update(contents).set(set).where(where).returning({ id: contents.id }),
+      ];
+      if (revokes) {
+        stmts.push(
+          db
+            .update(schedules)
+            .set({ status: "cancelled", cancelledAt: now, updatedAt: now })
+            .where(
+              and(eq(schedules.contentId, id), eq(schedules.status, "pending"), sql`changes() > 0`),
+            ),
+        );
+        if (row.status === "scheduled") stmts.push(requestSyncStatement(db, now));
+      }
+      const [updated] = (await db.batch(stmts)) as [Array<{ id: string }>, ...unknown[]];
+      if (updated.length === 0) {
+        const fresh = await loadContent(db, id);
+        assertNotTrashed(fresh.row);
+        throw conflict(
+          `Post bu arada değişti (şu an "${fresh.row.status}"); değişiklik kaydedilmedi. Yenileyip yeniden dene.`,
+        );
+      }
       return c.json(await respondContent(db, id), 200);
     },
   )
@@ -801,7 +911,9 @@ export const contentRoutes = createRouter()
       description:
         "The server computes the content hash. Any approval is cleared and pending " +
         "schedules are cancelled, because approval is bound to a specific hash. " +
-        "Refused (409) while publishing or published.",
+        "Refused (409) while publishing or published, checked in the same write (a post moved " +
+        "to publishing meanwhile stores nothing). Concurrent writers each get the next number. " +
+        "`expectedCurrentVersion`: 409 and nothing stored unless that is still the current version.",
       request: { params: IdParams, body: jsonBody(ContentVersionCreate) },
       responses: {
         201: json(ContentVersion, "Created."),
@@ -814,13 +926,14 @@ export const contentRoutes = createRouter()
       const { id } = c.req.valid("param");
       const input = c.req.valid("json");
       const db = createDb(c.env.DB);
-      const { row } = await loadContent(db, id);
+      const { row, current } = await loadContent(db, id);
       assertNotTrashed(row);
 
       if (!statusIn(row.status, VERSIONABLE_STATUSES)) {
         throw invalidTransition(`content is ${row.status}; no new versions can be added`);
       }
       assertTransition(row.status, "draft", "new version");
+      assertExpectedCurrent(current, input.expectedCurrentVersion);
 
       const limits = SLIDE_LIMITS[row.type];
       if (input.slides.length < limits.min || input.slides.length > limits.max) {
@@ -852,15 +965,15 @@ export const contentRoutes = createRouter()
         layouts,
         editorDocument,
         now,
+        guard: versionableGuard(id, input.expectedCurrentVersion),
       });
-      if (row.status === "scheduled") stmts.push(...cancelPendingSchedules(db, id, now));
-      stmts.push(
-        db
-          .update(contents)
-          .set({ currentVersionId: versionId, status: "draft", ...clearedApproval, updatedAt: now })
-          .where(eq(contents.id, id)),
-      );
-      await db.batch(stmts as Batch);
+      await commitNewVersion(db, {
+        row,
+        versionId,
+        stmts,
+        expectedCurrentVersion: input.expectedCurrentVersion,
+        now,
+      });
 
       const created = await db.query.contentVersions.findFirst({
         where: eq(contentVersions.id, versionId),
@@ -1018,15 +1131,9 @@ export const contentRoutes = createRouter()
         layouts: source.slides.map((s) => s.layers ?? null),
         editorDocument: source.editorDocument ?? null,
         now,
+        guard: versionableGuard(id),
       });
-      if (row.status === "scheduled") stmts.push(...cancelPendingSchedules(db, id, now));
-      stmts.push(
-        db
-          .update(contents)
-          .set({ currentVersionId: versionId, status: "draft", ...clearedApproval, updatedAt: now })
-          .where(eq(contents.id, id)),
-      );
-      await db.batch(stmts as Batch);
+      await commitNewVersion(db, { row, versionId, stmts, now });
       const created = await db.query.contentVersions.findFirst({
         where: eq(contentVersions.id, versionId),
       });
@@ -1048,7 +1155,8 @@ export const contentRoutes = createRouter()
         "like any new version) and a `content.render` job (`editedFrom`) renders the changed " +
         "slides and checks the version. Nothing changed once sanitised: no version (`unchanged`). " +
         "Refused (409) while publishing or published, and for versions another engine owns " +
-        "(a Wecra canvas document, the code engine's program).",
+        "(a Wecra canvas document, the code engine's program). `expectedCurrentVersion`: 409 " +
+        "and nothing stored unless that is still the post's current version.",
       request: { params: VersionParams, body: jsonBody(ContentHtmlEdit) },
       responses: {
         200: json(ContentHtmlEditResult, "Nothing changed."),
@@ -1062,11 +1170,12 @@ export const contentRoutes = createRouter()
       const { id, version } = c.req.valid("param");
       const input = c.req.valid("json");
       const db = createDb(c.env.DB);
-      const { row } = await loadContent(db, id);
+      const { row, current } = await loadContent(db, id);
       assertNotTrashed(row);
       if (!statusIn(row.status, VERSIONABLE_STATUSES)) {
         throw invalidTransition(`content is ${row.status}; no new versions can be added`);
       }
+      assertExpectedCurrent(current, input.expectedCurrentVersion);
       const base = await versionWithSlides(db, await requireVersion(db, id, version));
       if (base.editorDocument) {
         throw conflict(
@@ -1120,15 +1229,15 @@ export const contentRoutes = createRouter()
         renders: base.slides.map((s, i) => (changed[i] ? null : s.renderedAssetId)),
         layouts: base.slides.map((s, i) => (changed[i] ? null : (s.layers ?? null))),
         now,
+        guard: versionableGuard(id, input.expectedCurrentVersion),
       });
-      if (row.status === "scheduled") stmts.push(...cancelPendingSchedules(db, id, now));
-      stmts.push(
-        db
-          .update(contents)
-          .set({ currentVersionId: versionId, status: "draft", ...clearedApproval, updatedAt: now })
-          .where(eq(contents.id, id)),
-      );
-      await db.batch(stmts as Batch);
+      await commitNewVersion(db, {
+        row,
+        versionId,
+        stmts,
+        expectedCurrentVersion: input.expectedCurrentVersion,
+        now,
+      });
       const created = await db.query.contentVersions.findFirst({
         where: eq(contentVersions.id, versionId),
       });

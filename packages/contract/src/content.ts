@@ -309,6 +309,11 @@ export const ContentVersionCreate = z
     layouts: SlideLayouts.optional(),
     /** The editor's document the slides were rendered from (the post editor's canvas). */
     editorDocument: EditorDocument.optional(),
+    /**
+     * The post's current version this one was made against. When it is no longer current (another
+     * version landed meanwhile) nothing is stored: 409. Absent: the newest write becomes current.
+     */
+    expectedCurrentVersion: z.number().int().min(1).optional(),
   })
   .meta({ id: "ContentVersionCreate" });
 export type ContentVersionCreate = z.input<typeof ContentVersionCreate>;
@@ -360,6 +365,11 @@ export const ContentHtmlEdit = z
         "slide indexes must be unique",
       ),
     note: VersionNote.optional(),
+    /**
+     * The post's current version the edit was made against. When it is no longer current (another
+     * version landed meanwhile) nothing is stored: 409. Absent: the edit becomes current.
+     */
+    expectedCurrentVersion: z.number().int().min(1).optional(),
   })
   .meta({ id: "ContentHtmlEdit" });
 export type ContentHtmlEdit = z.input<typeof ContentHtmlEdit>;

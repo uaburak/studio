@@ -2905,6 +2905,10 @@
           },
           "editorDocument": {
             "$ref": "#/components/schemas/EditorDocument"
+          },
+          "expectedCurrentVersion": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "required": ["origin", "slides"]
@@ -3025,6 +3029,10 @@
           "note": {
             "type": "string",
             "maxLength": 2000
+          },
+          "expectedCurrentVersion": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "required": ["slides"]
@@ -17487,7 +17495,7 @@
       "post": {
         "tags": ["Contents"],
         "summary": "Add a version (becomes current; content returns to draft)",
-        "description": "The server computes the content hash. Any approval is cleared and pending schedules are cancelled, because approval is bound to a specific hash. Refused (409) while publishing or published.",
+        "description": "The server computes the content hash. Any approval is cleared and pending schedules are cancelled, because approval is bound to a specific hash. Refused (409) while publishing or published, checked in the same write (a post moved to publishing meanwhile stores nothing). Concurrent writers each get the next number. `expectedCurrentVersion`: 409 and nothing stored unless that is still the current version.",
         "parameters": [
           {
             "schema": {
@@ -17765,7 +17773,7 @@
       "post": {
         "tags": ["Contents"],
         "summary": "Save the HTML editor's edit of a version as a new version",
-        "description": "The post editor's HTML engine sends the slides it changed (each slide's whole HTML). They are sanitised with the worker's edit rules (assets only from /brand/, /media/, /api/assets/; nothing that runs); every other slide keeps its HTML, render and layer layout. A `manual_edit` version is added (it clears the approval and cancels pending schedules, like any new version) and a `content.render` job (`editedFrom`) renders the changed slides and checks the version. Nothing changed once sanitised: no version (`unchanged`). Refused (409) while publishing or published, and for versions another engine owns (a Wecra canvas document, the code engine's program).",
+        "description": "The post editor's HTML engine sends the slides it changed (each slide's whole HTML). They are sanitised with the worker's edit rules (assets only from /brand/, /media/, /api/assets/; nothing that runs); every other slide keeps its HTML, render and layer layout. A `manual_edit` version is added (it clears the approval and cancels pending schedules, like any new version) and a `content.render` job (`editedFrom`) renders the changed slides and checks the version. Nothing changed once sanitised: no version (`unchanged`). Refused (409) while publishing or published, and for versions another engine owns (a Wecra canvas document, the code engine's program). `expectedCurrentVersion`: 409 and nothing stored unless that is still the post's current version.",
         "parameters": [
           {
             "schema": {
