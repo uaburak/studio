@@ -1,9 +1,9 @@
 // Studio API — CLOUD MODE configuration (STUDIO_MODE=cloud): the same code as wrangler.jsonc,
 // deployed to Cloudflare as the single source of truth for the Mac, iPhone, web and customer apps.
 //
-// NOT DEPLOYED. Nothing here exists on Cloudflare yet. The owner creates the resources and deploys
-// by hand, following apps/api/README.md → "Buluta dağıtım (sahibi yapar)". Every id below is a
-// PLACEHOLDER the owner replaces with the value the matching `wrangler … create` command prints.
+// Resources created 2026-11-26 with the owner's go-ahead (D1 `studio`, R2 `studio-media`), at
+// https://studio-api.burakkoc.net. Deploys follow apps/api/README.md → "Buluta dağıtım"; do not
+// run `wrangler deploy` from an agent session without the owner's go-ahead.
 //
 // Local development keeps using wrangler.jsonc (the default config; `pnpm dev`, the Mac app).
 // This file is only used with an explicit `-c wrangler.cloud.jsonc`.
@@ -20,7 +20,7 @@
 
   // PLACEHOLDER: the owner's API host name (a zone in this Cloudflare account). Example:
   // "api.example.com". `custom_domain` makes Cloudflare create the DNS record and certificate.
-  "routes": [{ "pattern": "studio-api.example.com", "custom_domain": true }],
+  "routes": [{ "pattern": "studio-api.burakkoc.net", "custom_domain": true }],
 
   "vars": {
     // /api/dev/* stays off in the cloud.
@@ -52,8 +52,8 @@
     {
       "binding": "DB",
       "database_name": "studio",
-      // PLACEHOLDER: printed by `wrangler d1 create studio` (the owner runs it).
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // Created 2026-11-26 (`wrangler d1 create studio`, owner-approved).
+      "database_id": "17274711-df70-431e-afca-6a5e52146f72",
       "migrations_dir": "migrations"
     }
   ],
