@@ -157,6 +157,14 @@ extension SampleBackend {
         return settingsSample.devices[index]
     }
 
+    public func revokeThisDevice() async throws {
+        let own = settingsSample.currentDeviceId
+        guard let index = settingsSample.devices.firstIndex(where: { $0.id == own }) else {
+            throw StudioAPIError.server(status: 404, code: .notFound, message: "device not found", issues: [])
+        }
+        if settingsSample.devices[index].revokedAt == nil { settingsSample.devices[index].revokedAt = sampleNow }
+    }
+
     public func tools() async throws -> ToolsControl {
         ToolsControl(tools: settingsSample.tools, online: true, reportedAt: sampleNow)
     }

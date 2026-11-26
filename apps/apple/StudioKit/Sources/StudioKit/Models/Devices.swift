@@ -201,4 +201,33 @@ extension APIClient {
     public func revokeDevice(_ id: EntityID) async throws(StudioAPIError) -> PairedDevice {
         try await send(PairedDevice.self, .post, "/api/devices/\(id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id)/revoke")
     }
+
+    /// `POST /api/devices/self/revoke` (a paired phone, no body): the asking phone's own key
+    /// stops working on the Mac ("Bağlantıyı kaldır").
+    @discardableResult
+    public func revokeOwnDevice() async throws(StudioAPIError) -> DeviceSelfRevoke {
+        try await send(DeviceSelfRevoke.self, .post, "/api/devices/self/revoke")
+    }
+}
+
+/// `{ "ok": true }` from `POST /api/devices/self/revoke`.
+public struct DeviceSelfRevoke: Codable, Sendable, Equatable {
+    public var ok: Bool
+
+    public init(ok: Bool) { self.ok = ok }
+
+    /// The note shown when the phone forgot the Mac but could not tell the Mac.
+    public static let macSideNotice = "Mac'e ulaşılamadı; bu iPhone'u Mac'te Ayarlar → Cihazlar'dan da kaldır."
+
+    /// Whether the owner must also remove this phone on the Mac after "Bağlantıyı kaldır":
+    /// nil error (revoked) and 401 (the key already does not work) need nothing; anything else
+    /// (no answer, an older Mac without the route: 404, a server error) does.
+    public static func needsMacSideRemoval(after error: StudioAPIError?) -> Bool {
+        guard let error else { return false }
+        switch error {
+        case .unauthorized(let status), .http(let status): return status != 401
+        case .server(let status, _, _, _): return status != 401
+        default: return true
+        }
+    }
 }

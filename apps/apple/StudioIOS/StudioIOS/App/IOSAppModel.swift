@@ -747,10 +747,37 @@ final class IOSAppModel {
         }
     }
 
-    /// Forget the Mac on this phone (the Mac lists it until removed there).
-    func forgetMac() {
+    /// "Bağlantıyı kaldır": first ask the Mac to revoke this phone's key, then forget the Mac
+    /// here. Returns a note when the Mac could not be told (no answer within a few seconds, or
+    /// an older Mac without the route): the phone forgets it anyway, the owner removes it there.
+    @discardableResult
+    func forgetMac(timeout: Duration = .seconds(8)) async -> String? {
+        var failure: StudioAPIError?
+        if !isSample {
+            let service = dataService
+            // Not connected right now: a short try only, the owner is waiting on the button.
+            let wait = connection.isConnected ? timeout : min(timeout, .seconds(3))
+            failure = await withTaskGroup(of: StudioAPIError?.self) { group in
+                group.addTask {
+                    do {
+                        try await service.revokeThisDevice()
+                        return nil
+                    } catch {
+                        return StudioAPIError.from(error)
+                    }
+                }
+                group.addTask {
+                    try? await Task.sleep(for: wait)
+                    return .timedOut
+                }
+                let first: StudioAPIError? = await group.next() ?? Optional(StudioAPIError.timedOut)
+                group.cancelAll()
+                return first
+            }
+        }
         settings.forgetPairing()
         reconnect()
+        return DeviceSelfRevoke.needsMacSideRemoval(after: failure) ? DeviceSelfRevoke.macSideNotice : nil
     }
 
     private func startJobFeed() {

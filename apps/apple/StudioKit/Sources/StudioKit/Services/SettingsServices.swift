@@ -29,6 +29,9 @@ extension StudioDataService {
     public func revokeDevice(_ id: EntityID) async throws -> PairedDevice {
         throw StudioAPIError.invalidConfiguration("Cihaz bu bağlantıda kaldırılamıyor.")
     }
+    public func revokeThisDevice() async throws {
+        throw StudioAPIError.invalidConfiguration("Cihaz bu bağlantıda kaldırılamıyor.")
+    }
     public func serverHealth() async throws -> HealthResponse {
         throw StudioAPIError.invalidConfiguration("Sunucu sağlığı bu bağlantıda okunamıyor.")
     }
@@ -61,6 +64,7 @@ extension RemoteStudioDataService {
     }
     public func pairedDevices() async throws -> DeviceList { try await client.deviceList() }
     public func revokeDevice(_ id: EntityID) async throws -> PairedDevice { try await client.revokeDevice(id) }
+    public func revokeThisDevice() async throws { try await client.revokeOwnDevice() }
     public func serverHealth() async throws -> HealthResponse { try await client.health() }
     public func tools() async throws -> ToolsControl { try await client.tools() }
     public func refreshTools() async throws -> ToolsControl { try await client.refreshTools() }

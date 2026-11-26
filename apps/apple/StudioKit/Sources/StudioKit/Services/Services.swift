@@ -238,6 +238,8 @@ public protocol StudioDataService: Sendable {
     /// Paired devices with the asking phone's own id.
     func pairedDevices() async throws -> DeviceList
     func revokeDevice(_ id: EntityID) async throws -> PairedDevice
+    /// "Bağlantıyı kaldır": this phone's own key stops working on the Mac.
+    func revokeThisDevice() async throws
     /// `GET /api/health` (the server's parts).
     func serverHealth() async throws -> HealthResponse
     /// Ayarlar → Araçlar: the programs Studio uses on the Mac.
