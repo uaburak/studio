@@ -55,6 +55,7 @@ import {
   requireClient,
   scopeBrands,
   scopedBrands,
+  syncAutoShares,
   visibleContentCondition,
 } from "../lib/client-scope.ts";
 import { ApiProblem, badRequest, conflict, validationProblem } from "../lib/errors.ts";
@@ -171,6 +172,7 @@ clientRoutes.openapi(
     const brandIds = scopedBrands(scope, q.brandId);
     if (brandIds.length === 0) return c.json({ items: [], nextCursor: null }, 200);
     const db = createDb(c.env.DB);
+    await syncAutoShares(db, brandIds);
     const where = [visibleContentCondition(brandIds)];
     if (q.state) where.push(clientStateCondition(q.state));
     if (q.cursor) {
@@ -529,6 +531,7 @@ clientRoutes.openapi(
     const body = { from: from.toISOString(), to: to.toISOString(), items: [] as unknown[] };
     if (brandIds.length === 0) return c.json(ClientCalendar.parse(body), 200);
     const db = createDb(c.env.DB);
+    await syncAutoShares(db, brandIds);
     const rows = await db
       .select({
         contentId: contents.id,
@@ -606,6 +609,7 @@ clientRoutes.openapi(
     };
     if (brandIds.length === 0) return c.json(ClientPerformance.parse(empty), 200);
     const db = createDb(c.env.DB);
+    await syncAutoShares(db, brandIds);
     const rows = await db
       .select({
         contentId: postInsights.contentId,

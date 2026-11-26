@@ -19,6 +19,7 @@ import {
 } from "@studio/contract";
 import { beforeEach, describe, expect, it } from "vitest";
 import { app } from "../src/app.ts";
+import { resetAutoShareRuns } from "../src/lib/client-scope.ts";
 import { newId } from "../src/lib/ids.ts";
 import { CLIENT_ROUTES, clientMayReach } from "../src/middleware/access.ts";
 import {
@@ -325,6 +326,68 @@ describe("client brand scope", () => {
         expectCode(res, 404, "not_found");
       }
     }
+  });
+
+  it("shows the agency's approved, scheduled and published posts without sending them", async () => {
+    const { a, b, draftA, client } = await world();
+    resetAutoShareRuns();
+    const scheduledA = await renderedPost(a.id, "Zamanlanan iç başlık");
+    const publishedA = await renderedPost(a.id);
+    const approvedB = await renderedPost(b.id);
+    const setStatus = (id: string, status: string) =>
+      env.DB.prepare("update contents set status = ? where id = ?").bind(status, id).run();
+    await setStatus(scheduledA.content.id, "scheduled");
+    await setStatus(publishedA.content.id, "published");
+    await setStatus(approvedB.content.id, "approved");
+    await setStatus(draftA.content.id, "in_review");
+
+    const list = await call<ClientContentList>(
+      "GET",
+      "/api/client/contents?limit=50",
+      client.headers(),
+    );
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    const ids = ClientContentList.parse(list.body).items.map((i) => i.id);
+    expect(ids).toContain(scheduledA.content.id);
+    expect(ids).toContain(publishedA.content.id);
+    expect(ids).not.toContain(approvedB.content.id); // another brand
+    expect(ids).not.toContain(draftA.content.id); // still with the agency
+    const item = ClientContentList.parse(list.body).items.find(
+      (i) => i.id === scheduledA.content.id,
+    );
+    expect(item?.mode).toBe("info");
+    expect(item?.title).toBeNull(); // the internal title never goes out
+
+    // The file of an automatically shown post is downloadable; the draft's is not.
+    const media = await call("GET", `/api/client/media/${scheduledA.render.id}`, client.headers());
+    expect(media.status).toBe(200);
+    expectCode(
+      await call("GET", `/api/client/media/${draftA.render.id}`, client.headers()),
+      404,
+      "not_found",
+    );
+
+    // A newer current version replaces the shown one.
+    const render2 = await uploadFile(a.id, await solidPng(5, 5), "image/png", "render2.png");
+    const v2 = await api<ContentVersion>(
+      "POST",
+      `/api/contents/${scheduledA.content.id}/versions`,
+      {
+        origin: "generated",
+        slides: [slide(`<html><body>${uniq("s2")}</body></html>`)],
+        renderedAssetIds: [render2.id],
+      },
+    );
+    expect(v2.status, JSON.stringify(v2.body)).toBe(201);
+    await setStatus(scheduledA.content.id, "scheduled");
+    resetAutoShareRuns();
+    await call("GET", "/api/client/contents?limit=50", client.headers());
+    const detail = await call<ClientContent>(
+      "GET",
+      `/api/client/contents/${scheduledA.content.id}`,
+      client.headers(),
+    );
+    expect(ClientContent.parse(detail.body).slides[0]?.imageAssetId).toBe(render2.id);
   });
 
   it("follows a change of the account's brands at once", async () => {
@@ -634,7 +697,7 @@ describe("client media of reels", () => {
 });
 
 describe("client calendar and results", () => {
-  it("shows scheduled times of shared posts only", async () => {
+  it("shows scheduled times of shared and agency-scheduled posts of its brands", async () => {
     const { a, sharedA, draftA, client } = await world();
     const social = await createAccount(a.id);
     for (const post of [sharedA, draftA]) {
@@ -653,9 +716,17 @@ describe("client calendar and results", () => {
     const cal = ClientCalendar.parse(
       (await call("GET", "/api/client/calendar", client.headers())).body,
     );
-    expect(cal.items.map((i) => [i.contentId, i.status, i.platform])).toEqual([
-      [sharedA.content.id, "scheduled", "instagram"],
-    ]);
+    // A scheduled post reaches the customer whether or not it was sent (automatic share).
+    expect(
+      cal.items
+        .map((i) => [i.contentId, i.status, i.platform])
+        .sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+    ).toEqual(
+      [
+        [sharedA.content.id, "scheduled", "instagram"],
+        [draftA.content.id, "scheduled", "instagram"],
+      ].sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+    );
     const detail = ClientContent.parse(
       (await call("GET", `/api/client/contents/${sharedA.content.id}`, client.headers())).body,
     );

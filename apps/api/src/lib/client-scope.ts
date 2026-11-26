@@ -27,7 +27,8 @@ import type { AppEnv } from "./router.ts";
  *   3. puts the brand list into the SQL itself (`inArray(... brandId, brands)`) together with the
  *      visibility rule below. Nothing is fetched first and filtered afterwards.
  *
- * Visible posts: a row in `client_shares` (the owner sent it), the post not in the trash, and both
+ * Visible posts: a row in `client_shares` (the owner sent it, or `syncAutoShares` made it for a
+ * post the agency approved, scheduled or published), the post not in the trash, and both
  * the share's and the post's brand inside the scope. The version the customer sees is the shared
  * one, never `contents.current_version_id`.
  */
@@ -84,6 +85,62 @@ export function scopedBrands(scope: ClientScope, brandId?: string | undefined): 
   if (brandId === undefined) return scope.brandIds;
   if (!scope.brandIds.includes(brandId)) throw brandNotFound();
   return [brandId];
+}
+
+/**
+ * Posts the agency already settled (approved, scheduled, publishing, published) reach the customer
+ * without being sent one by one: a `client_shares` row in "info" mode (`shared_by = 'auto'`), in the
+ * post's current version. Sent posts (a share by the owner) are left alone; an automatic share
+ * follows the post to its newer current version. Run before the customer lists read; at most
+ * once per brand every 30 s per isolate (two statements), so browsing adds no write per request.
+ */
+export const AUTO_SHARED_BY = "auto";
+const AUTO_STATUSES = ["approved", "scheduled", "publishing", "published"] as const;
+const autoShareRuns = new Map<string, number>();
+
+export async function syncAutoShares(db: Db, brandIds: string[], now = Date.now()): Promise<void> {
+  const due = brandIds.filter((id) => (autoShareRuns.get(id) ?? 0) + 30_000 <= now);
+  if (due.length === 0) return;
+  for (const id of due) autoShareRuns.set(id, now);
+  const brandList = sql.join(
+    due.map((id) => sql`${id}`),
+    sql`, `,
+  );
+  const statusList = sql.join(
+    AUTO_STATUSES.map((s) => sql`${s}`),
+    sql`, `,
+  );
+  try {
+    await db.run(sql`
+        insert into client_shares (content_id, brand_id, version_id, content_hash, mode, state,
+          title, message, shared_at, shared_by, decided_at, decided_by, updated_at)
+        select c.id, c.brand_id, v.id, v.content_hash, 'info', 'pending',
+          null, null, c.updated_at, ${AUTO_SHARED_BY}, null, null, ${now}
+        from contents c
+        join content_versions v on v.id = c.current_version_id
+        where c.brand_id in (${brandList}) and c.deleted_at is null
+          and c.status in (${statusList})
+          and not exists (select 1 from client_shares s where s.content_id = c.id)`);
+    await db.run(sql`
+        update client_shares
+        set version_id = (select c.current_version_id from contents c where c.id = client_shares.content_id),
+            content_hash = (select v.content_hash from contents c join content_versions v
+                            on v.id = c.current_version_id where c.id = client_shares.content_id),
+            updated_at = ${now}
+        where shared_by = ${AUTO_SHARED_BY} and mode = 'info' and brand_id in (${brandList})
+          and exists (select 1 from contents c where c.id = client_shares.content_id
+                      and c.current_version_id is not null
+                      and c.current_version_id <> client_shares.version_id)`);
+  } catch (error) {
+    // Lists still answer with what is shared; the next request tries again.
+    for (const id of due) autoShareRuns.delete(id);
+    throw error;
+  }
+}
+
+/** Tests: forget when brands were last synced. */
+export function resetAutoShareRuns(): void {
+  autoShareRuns.clear();
 }
 
 /** The SQL rule for posts a customer with `brandIds` may see (join `client_shares` on the post). */
