@@ -513,7 +513,15 @@ final class IOSAppModel {
             IOSUploads.configure(client)
         }
         currentBrandId = settings.lastBrandId
-        images.app = self
+        images.owner = self
+        images.thumbnailLoader = { [weak self] assetId, width in
+            guard let self else { throw CancellationError() }
+            return try await self.dataService.thumbnailData(assetId: assetId, width: width)
+        }
+        images.fullLoader = { [weak self] assetId in
+            guard let self else { throw CancellationError() }
+            return try await self.dataService.imageData(assetId: assetId)
+        }
         posts.app = self
         calendar.app = self
         approvals.app = self

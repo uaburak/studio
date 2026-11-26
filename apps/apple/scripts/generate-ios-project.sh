@@ -9,7 +9,8 @@
 # - Targets: the app (Studio.app), its unit tests, the share extension
 #   ("Studio'ya gönder", StudioShare.appex, N20) and the widget (StudioWidget.appex,
 #   N22); both extensions are embedded in the app.
-# - StudioKit is a local Swift package (../StudioKit) linked into the app and both extensions.
+# - StudioKit is a local Swift package (../StudioKit) linked into the app and both extensions;
+#   its UIKit library StudioUI (shared with the customer app) into the app only.
 # - Build settings live in StudioIOS/Config/*.xcconfig; entitlements (App Group and
 #   the shared Keychain group, see STUDIO_SHARING in Base.xcconfig) in
 #   StudioIOS/Config/Entitlements.
@@ -27,6 +28,8 @@ CONFIG_GROUP=6F0000000000000000000004
 PKG_REF=6F0000000000000000000005
 PKG_PRODUCT=6F0000000000000000000006
 PKG_BUILD_FILE=6F0000000000000000000007
+UI_PKG_PRODUCT=6F0000000000000000000070
+UI_PKG_BUILD_FILE=6F0000000000000000000071
 
 APP_TARGET=6F0000000000000000000010
 APP_PRODUCT=6F0000000000000000000011
@@ -112,6 +115,7 @@ cat > "$PROJ/project.pbxproj" <<EOF
 
 /* Begin PBXBuildFile section */
 		$PKG_BUILD_FILE /* StudioKit in Frameworks */ = {isa = PBXBuildFile; productRef = $PKG_PRODUCT /* StudioKit */; };
+		$UI_PKG_BUILD_FILE /* StudioUI in Frameworks */ = {isa = PBXBuildFile; productRef = $UI_PKG_PRODUCT /* StudioUI */; };
 		$SHARE_PKG_BUILD_FILE /* StudioKit in Frameworks */ = {isa = PBXBuildFile; productRef = $SHARE_PKG_PRODUCT /* StudioKit */; };
 		$WIDGET_PKG_BUILD_FILE /* StudioKit in Frameworks */ = {isa = PBXBuildFile; productRef = $WIDGET_PKG_PRODUCT /* StudioKit */; };
 		$SHARE_EMBED_FILE /* StudioShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = $SHARE_PRODUCT /* StudioShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -186,7 +190,7 @@ cat > "$PROJ/project.pbxproj" <<EOF
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		$APP_FRAMEWORKS /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ($PKG_BUILD_FILE /* StudioKit in Frameworks */,); runOnlyForDeploymentPostprocessing = 0; };
+		$APP_FRAMEWORKS /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ($PKG_BUILD_FILE /* StudioKit in Frameworks */, $UI_PKG_BUILD_FILE /* StudioUI in Frameworks */,); runOnlyForDeploymentPostprocessing = 0; };
 		$UNIT_FRAMEWORKS /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		$SHARE_FRAMEWORKS /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ($SHARE_PKG_BUILD_FILE /* StudioKit in Frameworks */,); runOnlyForDeploymentPostprocessing = 0; };
 		$WIDGET_FRAMEWORKS /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ($WIDGET_PKG_BUILD_FILE /* StudioKit in Frameworks */,); runOnlyForDeploymentPostprocessing = 0; };
@@ -269,6 +273,7 @@ cat > "$PROJ/project.pbxproj" <<EOF
 			name = StudioIOS;
 			packageProductDependencies = (
 				$PKG_PRODUCT /* StudioKit */,
+				$UI_PKG_PRODUCT /* StudioUI */,
 			);
 			productName = StudioIOS;
 			productReference = $APP_PRODUCT /* Studio.app */;
@@ -457,6 +462,10 @@ cat > "$PROJ/project.pbxproj" <<EOF
 		$PKG_PRODUCT /* StudioKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = StudioKit;
+		};
+		$UI_PKG_PRODUCT /* StudioUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = StudioUI;
 		};
 		$SHARE_PKG_PRODUCT /* StudioKit */ = {
 			isa = XCSwiftPackageProductDependency;

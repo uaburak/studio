@@ -1,0 +1,13 @@
+// StudioClient.app: the customer iPhone app (shown as "Studio").
+
+PRODUCT_NAME = StudioClient
+PRODUCT_MODULE_NAME = StudioClient
+PRODUCT_BUNDLE_IDENTIFIER = $(STUDIO_CLIENT_BUNDLE_ID)
+
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_FILE = Config/StudioClient-Info.plist
+INFOPLIST_KEY_CFBundleDisplayName = Studio
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait
+
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks

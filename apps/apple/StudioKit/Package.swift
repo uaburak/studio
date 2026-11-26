@@ -15,6 +15,8 @@ let package = Package(
     platforms: [.macOS(.v26), .iOS(.v26)],
     products: [
         .library(name: "StudioKit", targets: ["StudioKit"]),
+        // UIKit pieces both iPhone apps share (theme, image store, picture views); iOS only.
+        .library(name: "StudioUI", targets: ["StudioUI"]),
     ],
     targets: [
         .target(
@@ -22,6 +24,11 @@ let package = Package(
             path: "Sources/StudioKit",
             // The chat demo's script, shared with the Mac (features/chat-demo).
             resources: [.copy("Sample/ChatDemoScript.json")]
+        ),
+        .target(
+            name: "StudioUI",
+            dependencies: ["StudioKit"],
+            path: "Sources/StudioUI"
         ),
         .testTarget(
             name: "StudioKitTests",

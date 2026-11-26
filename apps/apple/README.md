@@ -115,6 +115,34 @@ dener (yerel ağ izni uygulamanınkidir; evin dışında tünel gerekir).
 - **Bildirimler**: biten işler, onay / soru bekleyen sohbetler, yayın sonuçları; arka planda yenileme
   önce yerel adresleri, sonra tünel adresini dener. Gerçek push yok (Apple Developer üyeliği bekliyor, S8).
 
+## Müşteri uygulaması (`StudioClient`)
+
+Ajansın müşterileri (`client` rolü) için ayrı iPhone uygulaması: paket kimliği `net.burakkoc.studio.client`,
+ekranda adı "Studio". Kendi projesi `StudioClient/StudioClient.xcodeproj` (`scripts/generate-client-project.sh`
+üretir); StudioKit'i ve onun UIKit kütüphanesi **StudioUI**'yi (tema, küçük fabrikalar, görsel deposu
+`StudioImageStore` ve `StudioAssetImageView`, `Toast`, `EmptyStateView`; sahibin uygulamasıyla ortak) kullanır.
+Yalnızca `/api/auth/*` ve `/api/client/*` (`ClientService`, `ClientBackend`) konuşur; sahip yetkisi taşıyan kod yolu yok.
+
+- Ekranlar: giriş / davet (kod ya da `studio-client://invite?token=sui_…` bağlantısı, parola belirleme), Onay
+  bekleyenler (tek dokunuşla onay / revize), Profil (ızgara, karttan postun sayfasına sistem zoom'u), post sayfası
+  (slaytlar, Reels videosu, açıklama, yayın zamanı, ajansın notu, not dizisi, slayta nokta bırakarak revize),
+  Takvim, Sonuçlar (7 / 30 / 90 gün), Malzeme gönder (fotoğraf, video, dosya + not), Hesap (parola, oturumlar,
+  çıkış, hesabı silme). Birden çok marka varsa başlıktan değişir.
+- İstek az: ekranlar diskteki son kopyayla açılır (`Application Support/StudioData`, medya `Caches/StudioMedia`),
+  sunucu ancak kopya 2 dakikadan eskiyse, aşağı çekince ve uygulama öne gelince sorulur. Push yok.
+- Çevrimdışı: son kopya görünür; işlemler bağlantı ister ve Türkçe hata verir.
+- Simülatörde yerel API: `xcrun simctl launch booted net.burakkoc.studio.client -StudioAPIBaseURL http://127.0.0.1:8790`
+  (ya da ortam değişkeni `StudioAPIBaseURL`); verilmezse bulut.
+- Yalnızca Debug derlemesinde (iki uygulamada da): `-StudioDebugServerURL <url> -StudioDebugSessionToken <sus_…>`
+  (ya da `STUDIO_DEBUG_SERVER_URL` / `STUDIO_DEBUG_SESSION_TOKEN`) uygulamayı o oturumla girmiş açar
+  (`GET /api/auth/me` ile); Release'te bu kod hiç derlenmez.
+
+```sh
+apps/apple/scripts/generate-client-project.sh
+xcodebuild -project apps/apple/StudioClient/StudioClient.xcodeproj -scheme StudioClient \
+  -destination 'platform=iOS Simulator,name=iPhone 17' test
+```
+
 ## Buluta bağlanma (birincil yol)
 
 API bulutta (`https://studio-api.burakkoc.net`, `STUDIO_MODE=cloud`). Hiçbir kayıt yoksa ilk ekran

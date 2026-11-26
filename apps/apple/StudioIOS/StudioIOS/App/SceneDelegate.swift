@@ -43,6 +43,20 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             model.openLink(url)
         }
 
+        #if DEBUG
+        // Simulator testing: start signed in with `-StudioDebugServerURL` + `-StudioDebugSessionToken`.
+        if !AppDelegate.isUnderTest, let debug = IOSAppModel.debugLaunchRequest {
+            Task { @MainActor in
+                do {
+                    try await model.applyDebugLaunch(debug)
+                } catch {
+                    NSLog("StudioDebugSessionToken refused: %@", String(describing: error))
+                }
+                await model.load()
+            }
+            return
+        }
+        #endif
         if !AppDelegate.isUnderTest {
             Task { @MainActor in await model.load() }
         }

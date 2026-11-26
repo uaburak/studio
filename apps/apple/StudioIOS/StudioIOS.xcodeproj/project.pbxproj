@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		6F0000000000000000000007 /* StudioKit in Frameworks */ = {isa = PBXBuildFile; productRef = 6F0000000000000000000006 /* StudioKit */; };
+		6F0000000000000000000071 /* StudioUI in Frameworks */ = {isa = PBXBuildFile; productRef = 6F0000000000000000000070 /* StudioUI */; };
 		6F000000000000000000003C /* StudioKit in Frameworks */ = {isa = PBXBuildFile; productRef = 6F000000000000000000003B /* StudioKit */; };
 		6F000000000000000000003D /* StudioShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 6F0000000000000000000031 /* StudioShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		6F000000000000000000006C /* StudioKit in Frameworks */ = {isa = PBXBuildFile; productRef = 6F000000000000000000006B /* StudioKit */; };
@@ -103,6 +104,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				6F0000000000000000000007 /* StudioKit in Frameworks */,
+				6F0000000000000000000071 /* StudioUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -208,6 +210,7 @@
 			name = StudioIOS;
 			packageProductDependencies = (
 				6F0000000000000000000006 /* StudioKit */,
+				6F0000000000000000000070 /* StudioUI */,
 			);
 			productName = StudioIOS;
 			productReference = 6F0000000000000000000011 /* Studio.app */;
@@ -544,6 +547,10 @@
 		6F0000000000000000000006 /* StudioKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = StudioKit;
+		};
+		6F0000000000000000000070 /* StudioUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = StudioUI;
 		};
 		6F000000000000000000003B /* StudioKit */ = {
 			isa = XCSwiftPackageProductDependency;
