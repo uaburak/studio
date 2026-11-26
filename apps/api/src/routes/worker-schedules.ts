@@ -15,7 +15,7 @@ import {
   WorkerSchedulePublishState,
   WorkerStaleSchedulesQuery,
 } from "@studio/contract";
-import { and, asc, eq, gte, isNull, lte, ne, or, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, gte, isNull, lte, ne, or, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { z } from "zod";
 import { createDb, type Db } from "../db/client.ts";
@@ -30,6 +30,7 @@ import {
   socialAccountTokens,
 } from "../db/schema.ts";
 import { type AuditActor, auditStatement, WORKER_ACTOR, workerActorOf } from "../lib/audit.ts";
+import { announceChange } from "../lib/changes.ts";
 import { ApiProblem, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { insightRowFor } from "../lib/insights.ts";
@@ -354,13 +355,36 @@ workerScheduleRoutes
         const notCloud = or(isNull(schedules.delivery), ne(schedules.delivery, "cloud"));
         if (notCloud) where.push(notCloud);
       }
-      const rows = await createDb(c.env.DB)
+      const db = createDb(c.env.DB);
+      const rows = await db
         .select()
         .from(schedules)
         .where(and(...where))
         .orderBy(asc(schedules.scheduledAt), asc(schedules.id))
         .limit(q.limit);
-      return c.json({ items: rows.map(toSchedule) }, 200);
+      // The due list: also when the next one comes due, so the worker can sleep until then.
+      let nextAt: string | null | undefined;
+      if (q.before) {
+        const later: SQL[] = [
+          eq(schedules.status, "pending"),
+          gt(schedules.scheduledAt, new Date(q.before)),
+        ];
+        if (q.mode === "local") {
+          const notCloud = or(isNull(schedules.delivery), ne(schedules.delivery, "cloud"));
+          if (notCloud) later.push(notCloud);
+        }
+        const [next] = await db
+          .select({ scheduledAt: schedules.scheduledAt })
+          .from(schedules)
+          .where(and(...later))
+          .orderBy(asc(schedules.scheduledAt))
+          .limit(1);
+        nextAt = next ? next.scheduledAt.toISOString() : null;
+      }
+      return c.json(
+        { items: rows.map(toSchedule), ...(nextAt !== undefined ? { nextAt } : {}) },
+        200,
+      );
     },
   )
   .openapi(
@@ -477,6 +501,8 @@ workerScheduleRoutes
             workerActorOf(c.get("principal")),
           )
         ) {
+          // The calendars refresh (published / failed / publishing); the worker wrote it itself.
+          await announceChange(c.env, { clients: ["schedules"], brandId: schedule.brandId });
           return c.json(toSchedule(await requireSchedule(db, id)), 200);
         }
       }
@@ -687,6 +713,7 @@ workerScheduleRoutes
             { delivery: "local", claimedAt: now, lastError: null },
           );
           if (!claimed) return refuse("in_progress");
+          await announceChange(c.env, { clients: ["schedules"], brandId: schedule.brandId });
           const row = await requireSchedule(db, id);
           return c.json(
             {

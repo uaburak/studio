@@ -22,6 +22,7 @@ import {
 import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { createDb } from "../db/client.ts";
 import { commentActions, postComments } from "../db/schema.ts";
+import { announceWrites } from "../lib/changes.ts";
 import { commentSummary, listThreads, requireComment, threadOf } from "../lib/comments.ts";
 import { badRequest, conflict } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
@@ -45,7 +46,12 @@ async function queueSend(env: Env, brandId: string): Promise<void> {
   }
 }
 
-export const commentRoutes = createRouter()
+const commentRouter = createRouter();
+// The apps refresh their comment counts and threads after a reply, a moderation or a read mark
+// (also one made on another device).
+commentRouter.use("/api/comments/*", announceWrites(["comments"]));
+
+export const commentRoutes = commentRouter
   .openapi(
     createRoute({
       method: "get",

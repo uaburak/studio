@@ -4,6 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { createDb } from "./db/client.ts";
 import { toJob } from "./db/mappers.ts";
 import { jobs } from "./db/schema.ts";
+import { nudgeOnSyncRequest } from "./lib/changes.ts";
 import { errorBody, handleError } from "./lib/errors.ts";
 import { hostComponents } from "./lib/health.ts";
 import { studioMode } from "./lib/mode.ts";
@@ -62,6 +63,8 @@ app.use("/api/*", meterRequests);
 app.use("/api/*", cloudCors);
 // Authentication seam: local Mac, worker token or paired device (middleware/access.ts).
 app.use("/api/*", accessControl);
+// A write that asked the worker for a cloud sync tells it at once (lib/changes.ts).
+app.use("/api/*", nudgeOnSyncRequest);
 
 // --- GET /api/health --------------------------------------------------------
 

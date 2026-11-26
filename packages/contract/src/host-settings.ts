@@ -204,8 +204,11 @@ export type HostSettingsChange = z.infer<typeof HostSettingsChange>;
 export const HostRoute = z.enum(["local", "lan", "tunnel"]).meta({ id: "HostRoute" });
 export type HostRoute = z.infer<typeof HostRoute>;
 
-/** The Mac counts as syncing when its last sync is this recent. */
-export const HOST_SETTINGS_FRESH_MS = 30_000;
+/**
+ * The Mac counts as syncing when its last sync is this recent. An idle Mac syncs every 30 s (and
+ * at once when its state changes or a phone queues a change), so two missed syncs plus slack.
+ */
+export const HOST_SETTINGS_FRESH_MS = 75_000;
 
 /** `GET /api/host/settings`. */
 export const HostSettingsView = z

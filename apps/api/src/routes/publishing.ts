@@ -15,6 +15,7 @@ import { createDb, type Db } from "../db/client.ts";
 import { toPublishLog, toSchedule } from "../db/mappers.ts";
 import { contents, publishLogs, schedules, socialAccounts } from "../db/schema.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
+import { announceChange } from "../lib/changes.ts";
 import { badRequest, conflict } from "../lib/errors.ts";
 import {
   CLOUD_TOKEN_SETTING,
@@ -86,6 +87,9 @@ async function workerConfig(row: PublishingSettingsRow | null, env: Env) {
 }
 
 const router = createRouter();
+
+/** The publishing settings changed: the worker reads its config again, the apps their status. */
+const PUBLISHING_CHANGED = { clients: ["publishing"], workers: ["publishing"] } as const;
 
 // Setting or forgetting the cloud publisher: only the Mac itself. The worker sends every social
 // account token to that URL, so a paired (or stolen) device token must not be able to redirect it
@@ -185,6 +189,7 @@ export const publishingRoutes = router
           detail: { url, previousUrl, forced: moved && force },
         }),
       ]);
+      await announceChange(c.env, PUBLISHING_CHANGED);
       return c.json(toPublishingStatus(await loadPublishingSettings(db), c.env), 200);
     },
   )
@@ -240,6 +245,7 @@ export const publishingRoutes = router
           detail: { previousUrl, forced: force },
         }),
       ]);
+      await announceChange(c.env, PUBLISHING_CHANGED);
       return c.json(toPublishingStatus(await loadPublishingSettings(db), c.env), 200);
     },
   )
@@ -265,6 +271,7 @@ export const publishingRoutes = router
       const db = createDb(c.env.DB);
       if (input.maxLatenessMinutes !== undefined) {
         await savePublishingSettings(db, { maxLatenessMinutes: input.maxLatenessMinutes });
+        await announceChange(c.env, PUBLISHING_CHANGED);
       }
       return c.json(toPublishingStatus(await loadPublishingSettings(db), c.env), 200);
     },
@@ -280,6 +287,8 @@ export const publishingRoutes = router
     async (c) => {
       const db = createDb(c.env.DB);
       await savePublishingSettings(db, { syncRequestedAt: new Date() });
+      // The worker runs a round now (it no longer reads the config every few seconds).
+      await announceChange(c.env, { workers: ["publishing"] });
       return c.json(toPublishingStatus(await loadPublishingSettings(db), c.env), 200);
     },
   )

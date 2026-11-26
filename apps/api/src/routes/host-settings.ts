@@ -17,6 +17,7 @@ import { and, desc, eq, inArray, lt, ne } from "drizzle-orm";
 import type { Context } from "hono";
 import { createDb, type Db } from "../db/client.ts";
 import { appMeta, type HostKeyChangeRow, hostSettingsChanges } from "../db/schema.ts";
+import { announceChange, announceWrites } from "../lib/changes.ts";
 import { conflict } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { type AppEnv, createRouter, errors, json, jsonBody } from "../lib/router.ts";
@@ -293,6 +294,8 @@ const router = createRouter();
 router.use("/api/host/settings", requireOwner);
 router.use("/api/host/settings/changes", requireOwner);
 router.use("/api/host/settings/sync", requireMacHost);
+// A phone queued a change: the Mac's settings bridge syncs at once instead of on its next poll.
+router.use("/api/host/settings/changes", announceWrites(["host-settings"]));
 
 export const hostSettingsRoutes = router
   .openapi(
@@ -387,6 +390,8 @@ export const hostSettingsRoutes = router
           .values({ key: STATE_KEY, value, updatedAt: now })
           .onConflictDoUpdate({ target: appMeta.key, set: { value, updatedAt: now } });
       }
+      // The phone waiting on its change ("Mac'e iletiliyor…") reads the view again now.
+      if (input.results.length > 0) await announceChange(c.env, { clients: ["host-settings"] });
       return c.json({ pending: await pendingForMac(db, c.env) }, 200);
     },
   );

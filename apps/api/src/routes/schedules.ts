@@ -30,6 +30,7 @@ import {
   socialAccountTokens,
 } from "../db/schema.ts";
 import { type AuditActor, type AuditFact, auditActor, auditStatement } from "../lib/audit.ts";
+import { announceChange, scheduleChange } from "../lib/changes.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { decodeTimeCursor, encodeTimeCursor, toPage } from "../lib/pagination.ts";
@@ -462,6 +463,7 @@ export const scheduleRoutes = createRouter()
       );
       // The post's place in the feed is known now (Faz S).
       await queueSeriesProfile(c.env, row.brandId, "schedule");
+      await announceChange(c.env, scheduleChange(row.brandId));
       return c.json(toSchedule(row), 201);
     },
   )
@@ -565,6 +567,7 @@ export const scheduleRoutes = createRouter()
           ),
         );
       }
+      await announceChange(c.env, scheduleChange(created[0]?.brandId));
       return c.json({ schedules: created, jobs }, 201);
     },
   )
@@ -645,6 +648,7 @@ export const scheduleRoutes = createRouter()
       if (row.status !== "pending" || row.scheduledAt.getTime() !== scheduledAt.getTime()) {
         throw invalidTransition("schedule is no longer pending");
       }
+      await announceChange(c.env, scheduleChange(row.brandId));
       return c.json(toSchedule(row), 200);
     },
   )
@@ -724,6 +728,7 @@ export const scheduleRoutes = createRouter()
         requestSyncStatement(db, now),
       ];
       await db.batch(stmts);
+      await announceChange(c.env, scheduleChange(schedule.brandId));
       return c.json(toSchedule(await requireSchedule(db, id)), 200);
     },
   )

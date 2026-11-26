@@ -29,6 +29,7 @@ import { conversationView, loadAliases, requireConversation } from "../chat/read
 import { createDb } from "../db/client.ts";
 import { toAgentRun, toConversation, toConversationAlias, toMessage } from "../db/mappers.ts";
 import { agentRuns, conversations, messages } from "../db/schema.ts";
+import { announceWrites } from "../lib/changes.ts";
 import { badRequest, conflict, zodIssues } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { decodeTimeCursor, encodeTimeCursor, toPage } from "../lib/pagination.ts";
@@ -41,6 +42,10 @@ const MessageParams = z.object({ id: EntityId, messageId: EntityId });
 const AliasParams = z.object({ id: EntityId, aliasId: EntityId });
 
 export const conversationRoutes = createRouter();
+
+// The apps' conversation lists refresh after a conversation is created, renamed, archived or
+// written to (also from another device); they no longer poll every 20 s.
+conversationRoutes.use("/api/conversations/*", announceWrites(["conversations"]));
 
 // --- GET /api/conversations/{id}/stream (WebSocket) ----------------------------------
 // Documented by hand: a WebSocket upgrade has no JSON response to validate.

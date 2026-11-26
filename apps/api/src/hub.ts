@@ -27,11 +27,14 @@ import {
   type JobStreamMessage,
   jobHoldsSlotWhileWaiting,
   jobLane,
+  KEEPALIVE_PING_FRAME,
+  KEEPALIVE_PONG_FRAME,
   laneHasRoom,
   PROTOCOL_VERSION,
   type ToolStatus,
   type ToolsControl,
   WAITING_MESSAGE_PREFIX,
+  WORKER_NOTIFY_TOPICS,
   type WorkerCommand,
   type WorkerPresence,
   type WorkerToHubMessage,
@@ -79,6 +82,8 @@ type WorkerAttachment = {
   workerTokenId?: string;
   draining?: boolean;
   persistedAt?: number;
+  /** `hello.notify`: the worker understands `hub.notify` (older workers never get it). */
+  notify?: boolean;
 };
 type ClientAttachment = { role: "client"; connectedAt: number };
 /** A client following one conversation; `lastSentSeq` is -1 until the snapshot/replay went out. */
@@ -126,6 +131,8 @@ const PURGE_KEY = "purge:lastAt";
 const PURGE_INTERVAL_MS = 60 * 60_000;
 /** When the alarm last swept (ms), to tell a suspended Hub from expired leases (C-10). */
 const SWEEP_AT_KEY = "sweep:lastAt";
+/** The sweep interval the last alarm was planned with (ms; `scheduleAlarm`). */
+const SWEEP_PLAN_KEY = "sweep:planMs";
 
 /**
  * Hub — the job dispatcher (one instance, "main").
@@ -154,6 +161,21 @@ export class Hub extends DurableObject<Env> {
   private readonly db = createDb(this.env.DB);
   private readonly store = new JobStore(this.db);
   private chain: Promise<unknown> = Promise.resolve();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // The worker's keepalive ping (contract KEEPALIVE_PING_FRAME) is answered by the runtime
+    // without waking the Hub: an idle worker costs no Hub work (no duration, no D1, no storage).
+    // Its time is read back with getWebSocketAutoResponseTimestamp (`seenAt`). Other pings
+    // (older workers, clients) still come to webSocketMessage and get their pong there.
+    try {
+      ctx.setWebSocketAutoResponse(
+        new WebSocketRequestResponsePair(KEEPALIVE_PING_FRAME, KEEPALIVE_PONG_FRAME),
+      );
+    } catch (error) {
+      console.warn("hub: WebSocket auto-response unavailable", error);
+    }
+  }
 
   // --- HTTP / WebSocket entry ------------------------------------------------
 
@@ -370,6 +392,52 @@ export class Hub extends DurableObject<Env> {
     if (targets.size === 0) return;
     const frame = encodeJobStreamMessage({ type: "approval.updated", approval });
     for (const ws of targets) trySend(ws, frame);
+  }
+
+  /**
+   * Something clients or workers poll for changed (lib/changes.ts `announceChange`): job-stream
+   * clients get `studio.changed` (those watching the brand or everything; every client socket
+   * when there is no brand), workers that announced `hello.notify` get `hub.notify` with the
+   * topics they know. Fire-and-forget: no D1, no storage, nothing waits on the sockets. Returns
+   * how many sockets were told.
+   */
+  async notifyChange(change: {
+    clients?: readonly string[];
+    workers?: readonly string[];
+    brandId?: string | null;
+  }): Promise<number> {
+    let sent = 0;
+    const clientTopics = [...new Set(change.clients ?? [])].slice(0, 16);
+    if (clientTopics.length > 0) {
+      const targets = change.brandId
+        ? new Set<WebSocket>([
+            ...this.ctx.getWebSockets(`brand:${change.brandId}`),
+            ...this.ctx.getWebSockets("all"),
+          ])
+        : new Set<WebSocket>(this.ctx.getWebSockets("client"));
+      if (targets.size > 0) {
+        const frame = encodeJobStreamMessage({
+          type: "studio.changed",
+          topics: clientTopics,
+          ...(change.brandId ? { brandId: change.brandId } : {}),
+        });
+        for (const ws of targets) {
+          trySend(ws, frame);
+          sent++;
+        }
+      }
+    }
+    const known = new Set<string>(WORKER_NOTIFY_TOPICS);
+    const workerTopics = [...new Set(change.workers ?? [])].filter((t) => known.has(t));
+    if (workerTopics.length > 0) {
+      const frame = encodeMessage({ type: "hub.notify", topics: workerTopics });
+      for (const { ws, att } of this.workerSockets()) {
+        if (!att.notify || att.draining) continue;
+        trySend(ws, frame);
+        sent++;
+      }
+    }
+    return sent;
   }
 
   /** The API inserted a queued job: tell watchers and try to dispatch it. */
@@ -737,6 +805,7 @@ export class Hub extends DurableObject<Env> {
       lightConcurrency: hello.lightConcurrency || undefined,
       preference: hello.preference,
       features: hello.features,
+      notify: hello.notify === true,
       draining: false,
       persistedAt: Date.now(),
       ...(hello.workerVersion ? { workerVersion: hello.workerVersion } : {}),
@@ -996,14 +1065,19 @@ export class Hub extends DurableObject<Env> {
 
   /** Lease expiry and stale sockets. */
   private async sweep(now: number): Promise<void> {
-    const lastSweep = await this.ctx.storage.get<number>(SWEEP_AT_KEY);
+    const [lastSweep, planned] = await Promise.all([
+      this.ctx.storage.get<number>(SWEEP_AT_KEY),
+      this.ctx.storage.get<number>(SWEEP_PLAN_KEY),
+    ]);
     await this.ctx.storage.put(SWEEP_AT_KEY, now);
     const workers = this.workerSockets();
-    if (
-      lastSweep !== undefined &&
-      workers.length > 0 &&
-      now - lastSweep > HUB_TIMING.suspendGapMs
-    ) {
+    // An idle Hub plans its sweeps further apart: only a gap beyond the planned one (plus the
+    // usual slack) means the Hub itself was suspended.
+    const suspendGap = Math.max(
+      HUB_TIMING.suspendGapMs,
+      (planned ?? 0) + HUB_TIMING.suspendGapMs - HUB_TIMING.sweepIntervalMs,
+    );
+    if (lastSweep !== undefined && workers.length > 0 && now - lastSweep > suspendGap) {
       // The Hub was suspended with the workers (the Mac slept): the leases and the silence ran
       // out while nobody could talk. Give everyone one more lease instead of requeueing jobs
       // that are still running (each requeue burns an attempt; the third sleep used to fail the
@@ -1019,9 +1093,10 @@ export class Hub extends DurableObject<Env> {
       return;
     }
     for (const { ws, att } of workers) {
-      if (now - att.lastSeenAt > HUB_TIMING.staleWorkerMs) {
+      const seen = this.seenAt(ws, att);
+      if (now - seen > HUB_TIMING.staleWorkerMs) {
         console.warn(`hub: worker ${att.workerId} silent for too long; closing`);
-        if (isMacAttachment(att)) await this.ctx.storage.put(LAST_SEEN_KEY, att.lastSeenAt);
+        if (isMacAttachment(att)) await this.ctx.storage.put(LAST_SEEN_KEY, seen);
         ws.serializeAttachment({ ...att, workerId: undefined });
         try {
           ws.close(CLOSE.stale, "no message within the stale timeout");
@@ -1118,11 +1193,19 @@ export class Hub extends DurableObject<Env> {
     if (next) await this.publish(next);
   }
 
+  /**
+   * The next sweep: the earliest lease deadline, and while a worker is connected at least every
+   * `sweepIntervalMs` when jobs run or wait, every `idleSweepIntervalMs` when there are none (an
+   * idle Hub sleeps; the engagement check, the purge and stale sockets have minutes to spare).
+   */
   private async scheduleAlarm(): Promise<void> {
     const now = Date.now();
     let next = await this.store.nextLeaseDeadline();
     if (this.workerSockets().length > 0) {
-      next = Math.min(next ?? Number.POSITIVE_INFINITY, now + HUB_TIMING.sweepIntervalMs);
+      const busy = next !== null || (await this.store.queueLength()) > 0;
+      const plan = busy ? HUB_TIMING.sweepIntervalMs : HUB_TIMING.idleSweepIntervalMs;
+      await this.ctx.storage.put(SWEEP_PLAN_KEY, plan);
+      next = Math.min(next ?? Number.POSITIVE_INFINITY, now + plan);
     }
     if (next === null) {
       await this.ctx.storage.deleteAlarm();
@@ -1142,7 +1225,7 @@ export class Hub extends DurableObject<Env> {
   private async onSocketGone(ws: WebSocket): Promise<void> {
     const att = attachmentOf(ws);
     if (att.role !== "worker" || !att.workerId) return;
-    if (isMacAttachment(att)) await this.ctx.storage.put(LAST_SEEN_KEY, att.lastSeenAt);
+    if (isMacAttachment(att)) await this.ctx.storage.put(LAST_SEEN_KEY, this.seenAt(ws, att));
     // Running jobs keep their lease: a quick reconnect (hello.activeJobIds)
     // keeps them; otherwise the alarm requeues them when the lease runs out.
     await this.serial(async () => {
@@ -1169,17 +1252,17 @@ export class Hub extends DurableObject<Env> {
         this.ctx.storage.get<AiProviderStatus[]>(PROVIDERS_KEY),
         this.ctx.storage.get<ToolStatus[]>(TOOLS_KEY),
       ]);
-    const lastSeen = Math.max(stored ?? 0, ...mac.map((w) => w.att.lastSeenAt));
+    const lastSeen = Math.max(stored ?? 0, ...mac.map((w) => this.seenAt(w.ws, w.att)));
     return {
       online: mac.some((w) => !w.att.draining),
       lastSeenAt: lastSeen > 0 ? new Date(lastSeen).toISOString() : null,
-      workers: workers.map(({ att }) => ({
+      workers: workers.map(({ ws, att }) => ({
         workerId: att.workerId,
         ...(att.workerVersion ? { workerVersion: att.workerVersion } : {}),
         capabilities: att.capabilities ?? [],
         concurrency: att.concurrency ?? 1,
         connectedAt: new Date(att.connectedAt).toISOString(),
-        lastSeenAt: new Date(att.lastSeenAt).toISOString(),
+        lastSeenAt: new Date(this.seenAt(ws, att)).toISOString(),
         draining: att.draining ?? false,
         ...(att.preference !== undefined ? { preference: att.preference } : {}),
         ...(att.features ? { features: att.features } : {}),
@@ -1347,6 +1430,20 @@ export class Hub extends DurableObject<Env> {
   private sendToWorker(workerId: string, message: HubToWorkerMessage): void {
     const target = this.workerSockets().find((w) => w.att.workerId === workerId);
     if (target) trySend(target.ws, encodeMessage(message));
+  }
+
+  /**
+   * When the worker last showed signs of life: its last message the Hub handled, or its last
+   * keepalive ping the runtime answered without waking the Hub (auto-response), whichever is later.
+   */
+  private seenAt(ws: WebSocket, att: WorkerAttachment): number {
+    let auto = 0;
+    try {
+      auto = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0;
+    } catch {
+      // closing, or a runtime without auto-response
+    }
+    return Math.max(att.lastSeenAt, auto);
   }
 
   /**

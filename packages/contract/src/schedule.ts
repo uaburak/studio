@@ -178,6 +178,12 @@ export type WorkerDueSchedulesQuery = z.input<typeof WorkerDueSchedulesQuery>;
 export const WorkerDueSchedules = z
   .object({
     items: z.array(Schedule),
+    /**
+     * With `before` (the due list): when the next pending schedule matching the same filter
+     * comes due, after `before` (null: none). The worker sleeps until then instead of polling.
+     * Absent from older APIs and from the other lists.
+     */
+    nextAt: Timestamp.nullable().optional(),
   })
   .meta({ id: "WorkerDueSchedules" });
 export type WorkerDueSchedules = z.infer<typeof WorkerDueSchedules>;

@@ -12,10 +12,22 @@ export const HUB_TIMING = {
   cancelGraceMs: 30_000,
   /** A worker socket silent for this long (pings included) is treated as gone and closed. */
   staleWorkerMs: 90_000,
-  /** While a worker is connected the Hub re-checks the queue at least this often (safety net). */
+  /**
+   * While a worker is connected and jobs run or wait, the Hub re-checks the queue at least this
+   * often (safety net).
+   */
   sweepIntervalMs: 60_000,
-  /** lastSeen is written to DO storage at most this often per socket. */
-  presencePersistMs: 30_000,
+  /**
+   * While a worker is connected but no job runs or waits: the sweep (stale sockets, the
+   * engagement check every 5 min, the hourly purge) runs this often. Every new job, result and
+   * (re)connect still dispatches at once; this is only the safety net.
+   */
+  idleSweepIntervalMs: 5 * 60_000,
+  /**
+   * lastSeen is written to DO storage at most this often per socket (it is also written when the
+   * socket closes or goes stale; the live value is in the socket's attachment).
+   */
+  presencePersistMs: 5 * 60_000,
   /**
    * While a worker is connected the sweep runs at least every `sweepIntervalMs`; a gap longer
    * than this since the last one means the Hub itself was suspended (the Mac slept, C-10). Then

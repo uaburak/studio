@@ -70,7 +70,40 @@ export const HelloMessage = z.object({
    * runner): the worker meets every requirement, as before. Older hubs ignore the field.
    */
   features: WorkerFeatureList.optional(),
+  /**
+   * The worker understands `hub.notify` (a change it would otherwise only see by polling the
+   * API). The hub sends it only to workers that set this; older hubs ignore the field.
+   */
+  notify: z.boolean().optional(),
 });
+
+/**
+ * Topics of `hub.notify`. A worker ignores topics it does not know (new ones may be added).
+ * - `publishing`: the publishing settings changed (cloud publisher set or cleared, maximum
+ *   lateness) or the app asked for a sync (`POST /api/publishing/sync`): read the config again
+ *   and run a schedule round.
+ * - `schedules`: a schedule was created, moved, cancelled or asked to publish now: run a round.
+ */
+export const WORKER_NOTIFY_TOPICS = ["publishing", "schedules"] as const;
+export type WorkerNotifyTopic = (typeof WORKER_NOTIFY_TOPICS)[number];
+
+/**
+ * The hub tells a worker that something it polls for changed, so it can look now instead of on
+ * its next safety-net poll. Sent only to workers whose `hello.notify` is true; never required
+ * for correctness (the worker still polls, rarely).
+ */
+export const HubNotifyMessage = z.object({
+  type: z.literal("hub.notify"),
+  topics: z.array(z.string().min(1).max(40)).min(1).max(16),
+});
+
+/**
+ * The keepalive ping a worker sends, byte for byte. The hub answers it without waking up
+ * (Durable Object WebSocket auto-response), so an idle worker costs no hub work at all; any other
+ * ping (another `ts`) is answered the normal way, so older workers and hubs are unaffected.
+ */
+export const KEEPALIVE_PING_FRAME = '{"type":"ping","ts":0}';
+export const KEEPALIVE_PONG_FRAME = '{"type":"pong","ts":0}';
 
 export const JobDispatchMessage = z.object({
   type: z.literal("job.dispatch"),
@@ -228,6 +261,7 @@ export const ProtocolMessage = z.discriminatedUnion("type", [
   JobCancelMessage,
   JobResultAckMessage,
   WorkerCommandMessage,
+  HubNotifyMessage,
   PingMessage,
   PongMessage,
 ]);
@@ -246,6 +280,7 @@ export type WorkerGeminiMessage = z.infer<typeof WorkerGeminiMessage>;
 export type WorkerProvidersMessage = z.infer<typeof WorkerProvidersMessage>;
 export type WorkerToolsMessage = z.infer<typeof WorkerToolsMessage>;
 export type WorkerCommandMessage = z.infer<typeof WorkerCommandMessage>;
+export type HubNotifyMessage = z.infer<typeof HubNotifyMessage>;
 export type JobCancelMessage = z.infer<typeof JobCancelMessage>;
 export type JobResultAckMessage = z.infer<typeof JobResultAckMessage>;
 export type PingMessage = z.infer<typeof PingMessage>;
@@ -277,7 +312,16 @@ export type WorkerToHubMessage = Extract<
 /** Messages the hub sends. */
 export type HubToWorkerMessage = Extract<
   ProtocolMessage,
-  { type: "job.dispatch" | "job.cancel" | "job.result.ack" | "worker.command" | "ping" | "pong" }
+  {
+    type:
+      | "job.dispatch"
+      | "job.cancel"
+      | "job.result.ack"
+      | "worker.command"
+      | "hub.notify"
+      | "ping"
+      | "pong";
+  }
 >;
 
 export type DecodeResult = { ok: true; message: ProtocolMessage } | { ok: false; error: string };
@@ -351,14 +395,44 @@ export const ApprovalUpdatedEvent = z.object({
   approval: ApprovalRequest,
 });
 
+/**
+ * Topics of `studio.changed`. A client ignores topics it does not know (new ones may be added).
+ * - `conversations`: a conversation was created, renamed, archived or had new activity;
+ * - `schedules`: a schedule was created, moved, cancelled or changed state (published, failed);
+ * - `comments`: comments were read, replied to, moderated or marked read;
+ * - `host-settings`: a paired phone queued a change for the Mac (the Mac's settings bridge);
+ * - `publishing`: the publishing settings or the cloud sync state changed.
+ */
+export const CHANGE_TOPICS = [
+  "conversations",
+  "schedules",
+  "comments",
+  "host-settings",
+  "publishing",
+] as const;
+export type ChangeTopic = (typeof CHANGE_TOPICS)[number];
+
+/**
+ * Something a client lists changed: refetch it now instead of on the next safety-net poll. Sent
+ * to sockets watching its brand or everything (all sockets when it has no brand). Carries no
+ * data; clients that do not know the type ignore it.
+ */
+export const StudioChangedEvent = z.object({
+  type: z.literal("studio.changed"),
+  topics: z.array(z.string().min(1).max(40)).min(1).max(16),
+  brandId: z.string().min(1).max(64).optional(),
+});
+
 export const JobStreamMessage = z.discriminatedUnion("type", [
   JobsSnapshotEvent,
   JobUpdatedEvent,
   PresenceEvent,
   PongMessage,
   ApprovalUpdatedEvent,
+  StudioChangedEvent,
 ]);
 
+export type StudioChangedEvent = z.infer<typeof StudioChangedEvent>;
 export type ApprovalUpdatedEvent = z.infer<typeof ApprovalUpdatedEvent>;
 export type JobsSnapshotEvent = z.infer<typeof JobsSnapshotEvent>;
 export type JobUpdatedEvent = z.infer<typeof JobUpdatedEvent>;
