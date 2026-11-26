@@ -61,6 +61,11 @@ class Proc implements RunningProcess {
   async terminate() {
     this.done(143);
   }
+  signals: NodeJS.Signals[] = [];
+  signalGroup(signal: NodeJS.Signals) {
+    this.signals.push(signal);
+    this.done(137);
+  }
 }
 
 class Launcher implements ProcessLauncher {
@@ -400,6 +405,20 @@ describe("LocalHost start", () => {
     expect(ctx.host.ownsChildren).toBe(false);
     expect(ctx.advertiser.isAdvertising).toBe(false);
     expect(existsSync(join(ctx.stateDir, "host.json"))).toBe(false);
+  });
+
+  it("killChildrenNow (a second Ctrl-C) kills every child's group at once, no relaunch", async () => {
+    const ctx = setup();
+    hosts.push(ctx.host);
+    await ctx.host.start();
+    const running = ctx.launcher.started.filter((p) => p.spec.name !== "migrate");
+    expect(running.length).toBeGreaterThan(0);
+    const launched = ctx.launcher.started.length;
+    ctx.host.killChildrenNow();
+    for (const p of running) expect(p.signals).toEqual(["SIGKILL"]);
+    expect(ctx.advertiser.isAdvertising).toBe(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ctx.launcher.started).toHaveLength(launched);
   });
 
   it("does not attach to a host that refuses this app's owner secret", async () => {

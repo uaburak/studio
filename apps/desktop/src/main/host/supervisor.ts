@@ -136,6 +136,16 @@ export class ServiceSupervisor {
   }
 
   /**
+   * The app is dying right now (a repeated Ctrl-C, the last moment of a quit): `signal` to the
+   * child's whole process group, synchronously, and no relaunch. `stop()` is the graceful way.
+   */
+  killNow(signal: NodeJS.Signals = "SIGKILL"): void {
+    this.stopping = true;
+    this.sleepAbort.abort();
+    this.current?.signalGroup?.(signal);
+  }
+
+  /**
    * End the running child (SIGTERM, SIGKILL after the grace period) and let the loop launch a
    * new one — for a child that runs but no longer answers. Not counted as a crash. Resolves once
    * the old child is gone; does nothing while no child runs.

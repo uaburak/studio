@@ -10,7 +10,7 @@ import type { OnboardingState } from "../../../shared/ipc.ts";
 import { Button, cn, Spinner } from "../../components/ui/controls.tsx";
 import { describeError, useApi } from "../../lib/api.ts";
 import { bridge, isElectron } from "../../lib/bridge.ts";
-import { isCloudMode } from "../../lib/cloud-mode.ts";
+import { cloudLoginNote, isCloudMode } from "../../lib/cloud-mode.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import {
   isHostUp,
@@ -61,6 +61,10 @@ export function describeLoginError(error: unknown): string {
   }
   if (error instanceof ApiError && error.code === "forbidden") {
     return "Giriş yalnızca bu Mac'ten başlatılabilir.";
+  }
+  // The cloud API has no Mac sign-in routes (cloud mode).
+  if (error instanceof ApiError && error.code === "not_found") {
+    return cloudLoginNote("claude auth login", "Durumu yenile");
   }
   return describeError(error);
 }

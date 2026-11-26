@@ -6,7 +6,11 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CloudBridge, CloudView } from "../../src/shared/cloud-ipc.ts";
+import {
+  type CloudBridge,
+  type CloudView,
+  DEV_RELAUNCH_MESSAGE,
+} from "../../src/shared/cloud-ipc.ts";
 import type { DesktopSettings, HostSnapshot } from "../../src/shared/ipc.ts";
 
 const state = vi.hoisted(() => ({
@@ -84,7 +88,7 @@ function fakeCloudBridge(view: Partial<CloudView> = {}): CloudBridge {
     })),
     login: vi.fn(async () => ({ ok: true as const, message: "Giriş yapıldı." })),
     logout: vi.fn(async () => ({ ok: true as const, message: "Çıkış yapıldı." })),
-    relaunch: vi.fn(async () => undefined),
+    relaunch: vi.fn(async () => ({ ok: true as const, message: "Yeniden başlatılıyor…" })),
     check: vi.fn(async () => undefined),
     sessionLost: vi.fn(),
     onReauthRequest: vi.fn(() => () => undefined),
@@ -331,6 +335,63 @@ describe("local-only parts are hidden in cloud mode", () => {
     expect(screen.queryByRole("button", { name: "Kaydet ve dene" })).toBeNull();
   });
 
+  it("Yapay zekâ: no CLI sign-in buttons in cloud mode (the cloud API has no such routes)", async () => {
+    state.settings = { ...state.settings, settingsSection: "ai" };
+    setBridge({ ...createFallbackBridge(), cloud: fakeCloudBridge() });
+    const at = new Date().toISOString();
+    const claudeLogin = vi.fn();
+    const codexLogin = vi.fn();
+    const workers = {
+      claude: async () => ({
+        online: true,
+        sent: 0,
+        account: {
+          status: "signed_out",
+          email: null,
+          plan: null,
+          cliVersion: null,
+          loginUrl: null,
+          detail: null,
+          checkedAt: at,
+        },
+      }),
+      providers: async () => ({
+        online: true,
+        sent: 0,
+        providers: (["codex", "antigravity"] as const).map((provider) => ({
+          provider,
+          state: "signed_out",
+          account: null,
+          cliVersion: null,
+          defaultModel: null,
+          models: [],
+          loginUrl: null,
+          tools: false,
+          detail: null,
+          checkedAt: at,
+        })),
+      }),
+      claudeLogin,
+      codexLogin,
+      antigravityLogin: codexLogin,
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    useAppStore.setState({ settingsOpen: true });
+    render(
+      <ApiContext.Provider value={{ ...api, workers } as unknown as ApiClient}>
+        <QueryClientProvider client={client}>
+          <SettingsSheet />
+        </QueryClientProvider>
+      </ApiContext.Provider>,
+    );
+    expect(await screen.findByText(/`claude auth login` ile yapılır/)).toBeInTheDocument();
+    expect(await screen.findByText(/`codex login` ile yapılır/)).toBeInTheDocument();
+    expect(screen.getByText(/`agy acp --login` ile yapılır/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Giriş yap" })).toBeNull();
+    expect(claudeLogin).not.toHaveBeenCalled();
+    expect(codexLogin).not.toHaveBeenCalled();
+  });
+
   it("the iPhone pane explains instead of offering a pairing code", () => {
     wrap(<PhonePane />);
     expect(screen.getByText(/iPhone bu Mac'le eşleştirilmez/)).toBeInTheDocument();
@@ -365,6 +426,23 @@ describe("local-only parts are hidden in cloud mode", () => {
     expect(
       await screen.findByText("Studio bulut kipinde yeniden başlasın mı?"),
     ).toBeInTheDocument();
+  });
+
+  it("Yeniden başlat under pnpm dev: the app stays and says to rerun pnpm dev", async () => {
+    state.host = { ...cloudHost(), apiPort: 8790 } as HostSnapshot;
+    delete (state.host as { cloud?: unknown }).cloud;
+    const cloud = fakeCloudBridge({ mode: "local", state: null });
+    cloud.relaunch = vi.fn(async () => ({ ok: false as const, message: DEV_RELAUNCH_MESSAGE }));
+    setBridge({ ...createFallbackBridge(), cloud });
+    useAppStore.setState({ settingsOpen: true });
+    wrap(<SettingsSheet />);
+    const dialog = screen.getByRole("dialog", { name: "Ayarlar" });
+    // The Bulut row's restart sits next to its "Çıkış yap" (the server row has its own).
+    const signOut = await within(dialog).findByRole("button", { name: "Çıkış yap" });
+    const footer = signOut.parentElement as HTMLElement;
+    await userEvent.click(within(footer).getByRole("button", { name: "Yeniden başlat" }));
+    expect(cloud.relaunch).toHaveBeenCalledTimes(1);
+    expect(await within(dialog).findByText(DEV_RELAUNCH_MESSAGE)).toBeInTheDocument();
   });
 
   it("cloudDetail says where the link stands", () => {

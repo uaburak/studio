@@ -25,7 +25,12 @@ class FakeProcess implements RunningProcess {
     this.resolveExit = r;
   });
   terminated = false;
+  signals: NodeJS.Signals[] = [];
   constructor(readonly pid: number) {}
+  signalGroup(signal: NodeJS.Signals) {
+    this.signals.push(signal);
+    this.resolveExit(137);
+  }
   waitForExit() {
     return this.exit;
   }
@@ -227,6 +232,18 @@ describe("ServiceSupervisor", () => {
     expect(launcher.launched[0]?.terminated).toBe(true);
     expect(launcher.launched).toHaveLength(1);
     expect(supervisor.phase).toEqual({ kind: "stopped" });
+  });
+
+  it("killNow signals the child's group at once and does not relaunch it", async () => {
+    const { launcher, supervisor } = make({ t: 0 }, []);
+    supervisor.start();
+    await tick();
+    supervisor.killNow();
+    expect(launcher.launched[0]?.signals).toEqual(["SIGKILL"]);
+    await tick();
+    expect(launcher.launched).toHaveLength(1);
+    expect(supervisor.phase).toEqual({ kind: "stopped" });
+    expect(supervisor.isActive).toBe(false);
   });
 
   it("a launch error fails at once", async () => {

@@ -27,6 +27,11 @@ export interface RunningProcess {
   waitForExit(): Promise<number>;
   /** SIGTERM to the process; SIGKILL to its whole group after `graceMs`. Resolves once exited. */
   terminate(graceMs: number): Promise<void>;
+  /**
+   * Sends `signal` to the child's whole process group at once, synchronously (the app is about
+   * to die and cannot wait). Nothing once the child has exited.
+   */
+  signalGroup?(signal: NodeJS.Signals): void;
 }
 
 export interface ProcessLauncher {
@@ -129,6 +134,12 @@ class SpawnedProcess implements RunningProcess {
     const killer = setTimeout(() => killGroup(this.pid, "SIGKILL"), graceMs);
     await this.exited;
     clearTimeout(killer);
+  }
+
+  signalGroup(signal: NodeJS.Signals): void {
+    // Once exited (and its group killed), the pid may belong to someone else.
+    if (this.status !== null) return;
+    killGroup(this.pid, signal);
   }
 }
 

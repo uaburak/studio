@@ -538,6 +538,18 @@ export class LocalHost {
     if (this.statusValue.kind !== "stopped") this.status = { kind: "stopped" };
   }
 
+  /**
+   * Last resort while the app dies (a repeated Ctrl-C, a quit whose graceful stop ran out of
+   * time): `signal` to every child's process group now, synchronously, without the two stages
+   * of `stop()`. No relaunch follows.
+   */
+  killChildrenNow(signal: NodeJS.Signals = "SIGKILL"): void {
+    // A start in progress (a D1 migration child) is cancelled: SIGTERM to it right away.
+    this.startAbort?.abort();
+    this.deps.advertiser.stop();
+    for (const supervisor of Object.values(this.supervisors)) supervisor?.killNow(signal);
+  }
+
   /** Removes host.json when it names this app (its children are gone or never started). */
   releaseHostFile(): void {
     try {
