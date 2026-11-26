@@ -125,6 +125,27 @@ struct StreamTests {
         #expect(titles == ["Kasım planı", "A", "B"])
     }
 
+    @Test func aClosedChatStreamResumesAfterItsLastSeq() async throws {
+        let first = FakeConnector([.frames([try snapshotFrame(seq: 30), try conversationFrame(seq: 31, title: "A")])])
+        let target: @Sendable (Int?) async throws -> (URL, [String: String]) = { after in
+            (URL(string: "ws://x.test/s?after=\(after.map(String.init) ?? "-")")!, [:])
+        }
+        let opened = await collect(ConversationStream(deps: deps(first, SleepRecorder()), target: target).events()) { event, _ in
+            if case .conversation(let state) = event { return state.conversation.title == "A" }
+            return false
+        }
+        let kept = try #require(opened.compactMap { if case .conversation(let s) = $0 { s } else { nil } }.last)
+        // Closed while off screen, opened again later: it asks only for what came after.
+        let second = FakeConnector([.framesThenHang([try conversationFrame(seq: 32, title: "B")])])
+        let resumed = await collect(ConversationStream(deps: deps(second, SleepRecorder()), target: target).events(startingFrom: kept)) { event, _ in
+            if case .conversation(let state) = event { return state.conversation.title == "B" }
+            return false
+        }
+        #expect(second.recordedURLs.map(\.absoluteString) == ["ws://x.test/s?after=31"])
+        let titles = resumed.compactMap { if case .conversation(let s) = $0 { s.conversation.title } else { nil } }
+        #expect(titles == ["B"])
+    }
+
     @Test func aSeqGapReconnectsWithFullSnapshotWithoutEmittingStale() async throws {
         let connector = FakeConnector([
             .frames([try snapshotFrame(seq: 30), try conversationFrame(seq: 33, title: "gap")]),

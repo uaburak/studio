@@ -152,7 +152,11 @@ final class IOSSettingsViewController: SettingsTableViewController {
             rows.append(SettingsRow(title: "Bağlantıyı kaldır", icon: "minus.circle", tint: .systemRed, kind: .action(destructive: true) { [weak self] in
                 guard let self else { return }
                 self.confirm("Bağlantı kaldırılsın mı?", message: "Bu iPhone Mac'i unutur. Yeniden bağlamak için Mac'teki QR kodu okutman yeter.", action: "Kaldır") {
-                    self.app.forgetMac()
+                    Task {
+                        if let notice = await self.app.forgetMac() {
+                            self.presentError(notice, title: "Bağlantı kaldırıldı")
+                        }
+                    }
                 }
             }))
         }

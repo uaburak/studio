@@ -94,23 +94,28 @@ final class ComposerSlideAnimator: NSObject, UIViewControllerAnimatedTransitioni
                 }
             }
         } completion: { _ in
-            let cancelled = context.transitionWasCancelled
-            from.transform = .identity
-            to.transform = .identity
-            shade.removeFromSuperview()
-            if cancelled { to.removeFromSuperview() }
-            let shown = cancelled ? fromField : toField
-            fromField.alpha = 1
-            toField.alpha = 1
-            // The stand-in fades into the real field (which already sits where it was).
-            if let window = shown.window {
-                standIn.frame = container.convert(standIn.frame, to: window)
-                window.addSubview(standIn)
-                UIView.animate(withDuration: 0.18, animations: { standIn.alpha = 0 }, completion: { _ in standIn.removeFromSuperview() })
-            } else {
-                standIn.removeFromSuperview()
+            // UIKit calls animation completions on the main thread.
+            MainActor.assumeIsolated {
+                let cancelled = context.transitionWasCancelled
+                from.transform = .identity
+                to.transform = .identity
+                shade.removeFromSuperview()
+                if cancelled { to.removeFromSuperview() }
+                let shown = cancelled ? fromField : toField
+                fromField.alpha = 1
+                toField.alpha = 1
+                // The stand-in fades into the real field (which already sits where it was).
+                if let window = shown.window {
+                    standIn.frame = container.convert(standIn.frame, to: window)
+                    window.addSubview(standIn)
+                    UIView.animate(withDuration: 0.18, animations: { standIn.alpha = 0 }, completion: { _ in
+                        MainActor.assumeIsolated { standIn.removeFromSuperview() }
+                    })
+                } else {
+                    standIn.removeFromSuperview()
+                }
+                context.completeTransition(!cancelled)
             }
-            context.completeTransition(!cancelled)
         }
     }
 }

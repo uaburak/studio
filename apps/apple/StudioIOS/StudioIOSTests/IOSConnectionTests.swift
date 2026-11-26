@@ -101,6 +101,19 @@ struct IOSConnectionTests {
         #expect(app.connection == .connected)
     }
 
+    @Test func aRemovedPhoneStaysRemovedUntilAskedToReconnect() async {
+        let (app, _) = makeRemoteApp(answering: ["192.168.1.20": "mac-1"])
+        await app.load()
+        app.linkLost(.notRecognized)
+        // Feed trouble, a network change or coming back from the background search on their own:
+        // none of them flips a removed phone back to "Mac'e bağlı".
+        await app.connectToMac()
+        await app.load()
+        #expect(app.linkPhase == .failed(.notRecognized))
+        await app.connectToMac(userInitiated: true)
+        #expect(app.connection == .connected)
+    }
+
     @Test func pairingLinksOpenTheScanner() {
         let (app, _) = makeRemoteApp(credential: nil)
         let invite = PairingInvite(macName: "Deniz's MacBook Pro", secret: String(repeating: "x", count: 43), expiresAt: .now.addingTimeInterval(600), tunnelURL: tunnel)

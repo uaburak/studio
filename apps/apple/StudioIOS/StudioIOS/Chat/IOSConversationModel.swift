@@ -420,9 +420,13 @@ final class IOSConversationModel {
         }
     }
 
+    /// Whether the live stream is open (the app closes it while the chat is off screen).
+    var isStreaming: Bool { streamTask != nil }
+
+    /// Open the live stream; after a `stop()` it resumes after the last event already applied.
     func start() {
         guard streamTask == nil, let id else { return }
-        let stream = service.observe(id)
+        let stream = service.observe(id, startingFrom: state)
         streamTask = Task { [weak self] in
             for await event in stream {
                 guard let self else { return }

@@ -62,11 +62,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         guard !AppDelegate.isUnderTest, let model else { return }
         model.sceneDidEnterBackground()
-        // Keep the live streams for the few seconds iOS allows, so a finishing job still notifies.
+        // Keep the live streams for the few seconds iOS allows, so a finishing job still notifies;
+        // then the chat streams close until the app is back.
         let holder = BackgroundTaskHolder()
-        holder.id = UIApplication.shared.beginBackgroundTask(withName: "studio.stream") { holder.end() }
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(25))
+        holder.id = UIApplication.shared.beginBackgroundTask(withName: "studio.stream") { [weak model] in
+            model?.backgroundGraceEnded(expired: true)
+            holder.end()
+        }
+        Task { @MainActor [weak model] in
+            try? await Task.sleep(for: .seconds(IOSAppModel.backgroundGrace))
+            model?.backgroundGraceEnded()
             holder.end()
         }
     }

@@ -132,4 +132,20 @@ public struct JobBoard: Sendable, Equatable {
     public func finished(since: Date) -> [Job] {
         jobs.filter { $0.status.isTerminal && ($0.finishedAt ?? $0.updatedAt) >= since }
     }
+
+    /// What a snapshot changed against the list before it, oldest first: jobs whose status moved,
+    /// and jobs not seen before that are newer than the oldest job the list held (an older job
+    /// coming into view is not news). Snapshots arrive after a reconnect and, while the socket
+    /// is down, every poll; each changed job is handled like a `jobs.updated` frame. An empty
+    /// earlier list (the first snapshot) changes nothing: it is the baseline.
+    public static func changes(from previous: [Job], to snapshot: [Job]) -> [Job] {
+        guard let oldest = previous.map(\.createdAt).min() else { return [] }
+        let before = Dictionary(previous.map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
+        return snapshot
+            .filter { job in
+                if let status = before[job.id] { return status != job.status }
+                return job.createdAt >= oldest
+            }
+            .sorted { $0.createdAt < $1.createdAt }
+    }
 }

@@ -295,6 +295,29 @@ public enum MacLinkState: Sendable, Equatable {
     }
 }
 
+/// When the phone looks for its Mac on its own, and what a search concludes.
+///
+/// A Mac that no longer knows this phone (`notRecognized`: removed there, or reinstalled) is not
+/// searched for again by itself: every search would reach the public health check, look
+/// connected for a moment and fail on the first real request. Only the owner's "Yeniden bağla" /
+/// "Tekrar dene" or a new pairing starts over.
+public enum MacLinkPolicy {
+    /// Whether a search may start without the owner asking (backoff, a struggling job feed,
+    /// a network change, coming back to the foreground).
+    public static func mayAutoSearch(phase: MacLinkPhase) -> Bool {
+        phase != .failed(.notRecognized)
+    }
+
+    /// The phase after `route` answered the (public) health check and an authenticated request
+    /// returned `accessError` (nil: it worked). A rejected key fails the search; a lost
+    /// connection means the Mac is gone again; any other refusal still counts as connected
+    /// (the Mac answered and took the key).
+    public static func phase(afterReaching route: MacRoute, accessError: StudioAPIError?) -> MacLinkPhase {
+        guard let accessError, let failure = MacLinkState.failure(for: accessError) else { return .connected(route) }
+        return .failed(failure)
+    }
+}
+
 /// The single button next to a connection state.
 public enum MacLinkAction: Sendable, Equatable {
     /// "Tekrar dene": search again now.
