@@ -7,6 +7,7 @@
  */
 import type { Brand, RunUsage, TurnContext } from "@studio/contract";
 import { reserveSinkBudget } from "../ai/usage-recorder.ts";
+import { toolImagesForModel } from "../chat/images.ts";
 import type { ChatImageNote } from "../chat/prompt.ts";
 import { buildConversationMetadataBlock, messageText } from "../chat/prompt.ts";
 import type { StudioToolExecutor, ToolJsonSchema } from "../chat/tools.ts";
@@ -392,6 +393,9 @@ async function runGeminiApiRounds(options: GeminiApiTurnOptions): Promise<Gemini
     contents.push({ role: "model", parts: roundParts });
 
     const responseParts: GeminiPart[] = [];
+    // The tools' pictures (view_post, canvas_screenshot…) follow the function responses as
+    // inline images in the same user turn, so the model sees what it comments on (U-12).
+    const imageParts: GeminiPart[] = [];
     for (const fc of functionCalls) {
       options.signal?.throwIfAborted();
       const out = await options.executor.execute(fc.name, fc.args ?? {}, fc.id);
@@ -402,8 +406,15 @@ async function runGeminiApiRounds(options: GeminiApiTurnOptions): Promise<Gemini
           response: out.data,
         },
       });
+      const images = toolImagesForModel(out.images);
+      if (images.length > 0) {
+        imageParts.push({ text: `[${fc.name} aracının görselleri: ${images.length}]` });
+        for (const image of images) {
+          imageParts.push({ inlineData: { mimeType: image.mediaType, data: image.data } });
+        }
+      }
     }
-    contents.push({ role: "user", parts: responseParts });
+    contents.push({ role: "user", parts: [...responseParts, ...imageParts] });
   }
 
   const finalModel = modelVersion ?? options.modelId;

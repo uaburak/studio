@@ -9,6 +9,7 @@
  * Answers are written when a round ends (no token streaming). Errors never carry the key.
  */
 import type { OpenAiUsageSample, RunUsage } from "@studio/contract";
+import { toolImagesForModel } from "../chat/images.ts";
 import type { StudioToolExecutor, ToolJsonSchema } from "../chat/tools.ts";
 import { abortableSleep } from "../claude/gate.ts";
 import type { Effort } from "../claude/models.ts";
@@ -391,6 +392,9 @@ async function runOpenAiRounds(options: OpenAiTurnOptions): Promise<OpenAiTurnRe
     if (!res.id) throw new ProviderError("openai", "api", "OpenAI yanıt kimliği döndürmedi.");
     previousId = res.id;
     const outputs: InputItem[] = [];
+    // The tools' pictures (view_post, canvas_screenshot…) go after the function outputs as one
+    // user message with `input_image`s, so the model sees what it comments on (U-12).
+    const imageContent: InputContent[] = [];
     for (const call of calls) {
       options.signal?.throwIfAborted();
       let args: unknown = {};
@@ -405,7 +409,21 @@ async function runOpenAiRounds(options: OpenAiTurnOptions): Promise<OpenAiTurnRe
         call_id: call.call_id as string,
         output: JSON.stringify(out.data),
       });
+      const images = toolImagesForModel(out.images);
+      if (images.length > 0) {
+        imageContent.push({
+          type: "input_text",
+          text: `[${call.name} aracının görselleri: ${images.length}]`,
+        });
+        for (const image of images) {
+          imageContent.push({
+            type: "input_image",
+            image_url: `data:${image.mediaType};base64,${image.data}`,
+          });
+        }
+      }
     }
+    if (imageContent.length > 0) outputs.push({ role: "user", content: imageContent });
     input = outputs;
   }
 

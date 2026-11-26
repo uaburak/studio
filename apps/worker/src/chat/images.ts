@@ -123,3 +123,31 @@ export async function loadTurnImages(
   }
   return { blocks, notes };
 }
+
+/** At most this many pictures of one tool result go to an API model (U-12). */
+export const TOOL_RESULT_MAX_IMAGES = 10;
+/** A picture larger than this (base64 characters, ~3.75 MB of bytes) is left out (U-12). */
+export const TOOL_RESULT_MAX_IMAGE_CHARS = 5_000_000;
+/** All pictures of one tool result together stay under this (base64 characters, U-12). */
+export const TOOL_RESULT_MAX_TOTAL_CHARS = 12_000_000;
+
+/**
+ * The pictures of a tool result (view_post, canvas_screenshot, view_alias…) that go to an API
+ * model (Gemini API / OpenAI Responses), within the count and size limits above; raster images
+ * only (no SVG). The tools already shrink them for the model (`prepareModelImage`).
+ */
+export function toolImagesForModel(
+  images: readonly { mediaType: string; data: string }[] | undefined,
+): { mediaType: string; data: string }[] {
+  const out: { mediaType: string; data: string }[] = [];
+  let total = 0;
+  for (const image of images ?? []) {
+    if (out.length >= TOOL_RESULT_MAX_IMAGES) break;
+    if (!isImage(image.mediaType) || !image.data) continue;
+    if (image.data.length > TOOL_RESULT_MAX_IMAGE_CHARS) continue;
+    if (total + image.data.length > TOOL_RESULT_MAX_TOTAL_CHARS) break;
+    total += image.data.length;
+    out.push({ mediaType: image.mediaType, data: image.data });
+  }
+  return out;
+}
