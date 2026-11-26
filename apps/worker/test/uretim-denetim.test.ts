@@ -100,7 +100,8 @@ describe("U-01 paylaşılan tasarım yönleri", () => {
       },
       second.signal,
     );
-    await new Promise((r) => setTimeout(r, 5));
+    // The waiter joins after one file read and exposes no signal; give it a wide margin.
+    await new Promise((r) => setTimeout(r, 100));
     first.abort(new Error("cancel"));
     await expect(a).rejects.toThrow("cancel");
     const got = await b;
@@ -111,18 +112,22 @@ describe("U-01 paylaşılan tasarım yönleri", () => {
   it("bekleyenin kendi sinyali iptalse hata ona da geçer", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "dirs-"));
     const both = new AbortController();
+    let started = false;
     const a = sharedDirections(
       dir,
       "group-y",
       () =>
-        new Promise<DirectionSet | null>((_r, reject) =>
-          both.signal.addEventListener("abort", () => reject(both.signal.reason)),
-        ),
+        new Promise<DirectionSet | null>((_r, reject) => {
+          started = true;
+          both.signal.addEventListener("abort", () => reject(both.signal.reason));
+        }),
       both.signal,
     );
-    await new Promise((r) => setTimeout(r, 5));
+    // Wait until the first call is really in flight (a fixed sleep loses the race under load).
+    await vi.waitFor(() => expect(started).toBe(true));
     const b = sharedDirections(dir, "group-y", async () => SET, both.signal);
-    await new Promise((r) => setTimeout(r, 5));
+    // The waiter joins after one file read and exposes no signal; give it a wide margin.
+    await new Promise((r) => setTimeout(r, 100));
     both.abort(new Error("shutdown"));
     await expect(a).rejects.toThrow("shutdown");
     await expect(b).rejects.toThrow("shutdown");
@@ -130,17 +135,22 @@ describe("U-01 paylaşılan tasarım yönleri", () => {
 
   it("iptal dışı hata (bütçe) paylaşılır", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "dirs-"));
-    let release: (e: Error) => void = () => {};
+    let release: ((e: Error) => void) | null = null;
     const a = sharedDirections(
       dir,
       "group-z",
-      () => new Promise<DirectionSet | null>((_r, reject) => (release = reject)),
+      () =>
+        new Promise<DirectionSet | null>((_r, reject) => {
+          release = reject;
+        }),
       new AbortController().signal,
     );
-    await new Promise((r) => setTimeout(r, 5));
+    // Wait until the first call is really in flight (a fixed sleep loses the race under load).
+    await vi.waitFor(() => expect(release).not.toBeNull());
     const b = sharedDirections(dir, "group-z", async () => SET, new AbortController().signal);
-    await new Promise((r) => setTimeout(r, 5));
-    release(new Error("budget"));
+    // The waiter joins after one file read and exposes no signal; give it a wide margin.
+    await new Promise((r) => setTimeout(r, 100));
+    (release as unknown as (e: Error) => void)(new Error("budget"));
     await expect(a).rejects.toThrow("budget");
     await expect(b).rejects.toThrow("budget");
   });
