@@ -39,6 +39,7 @@ import { readPublishDetails } from "../lib/publish-details.ts";
 import { loadPublishingSettings, publishingMode, requestSyncStatement } from "../lib/publishing.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { queueSeriesProfile } from "../lib/series-profile.ts";
+import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
 import {
   approvalMatchesCurrent,
   assertNotTrashed,
@@ -399,13 +400,17 @@ export const scheduleRoutes = createRouter()
     }),
     async (c) => {
       const q = c.req.valid("query");
+      const window = syncWindow(q.updatedSince);
+      const values = appliesValueFilters(window);
       const where: SQL[] = [];
       if (q.brandId) where.push(eq(schedules.brandId, q.brandId));
       if (q.contentId) where.push(eq(schedules.contentId, q.contentId));
       if (q.socialAccountId) where.push(eq(schedules.socialAccountId, q.socialAccountId));
-      if (q.status) where.push(eq(schedules.status, q.status));
-      if (q.from) where.push(gte(schedules.scheduledAt, new Date(q.from)));
-      if (q.to) where.push(lt(schedules.scheduledAt, new Date(q.to)));
+      // A delta sends every changed schedule (a cancelled or moved one too): the client filters.
+      if (q.status && values) where.push(eq(schedules.status, q.status));
+      if (q.from && values) where.push(gte(schedules.scheduledAt, new Date(q.from)));
+      if (q.to && values) where.push(lt(schedules.scheduledAt, new Date(q.to)));
+      if (window?.mode === "delta") where.push(gte(schedules.updatedAt, window.since));
       if (q.cursor) {
         const cur = decodeTimeCursor(q.cursor);
         if (!cur) throw badRequest("invalid cursor", [{ path: "cursor", message: "malformed" }]);
@@ -416,14 +421,23 @@ export const scheduleRoutes = createRouter()
         );
         if (after) where.push(after);
       }
-      const rows = await createDb(c.env.DB)
+      const db = createDb(c.env.DB);
+      const rows = await db
         .select()
         .from(schedules)
         .where(and(...where))
         .orderBy(asc(schedules.scheduledAt), asc(schedules.id))
         .limit(q.limit + 1);
       return c.json(
-        toPage(rows, q.limit, toSchedule, (r) => encodeTimeCursor(r.scheduledAt.getTime(), r.id)),
+        {
+          ...toPage(rows, q.limit, toSchedule, (r) =>
+            encodeTimeCursor(r.scheduledAt.getTime(), r.id),
+          ),
+          ...(await syncFields(db, "schedules", window, {
+            scopeId: q.brandId,
+            firstPage: !q.cursor,
+          })),
+        },
         200,
       );
     },

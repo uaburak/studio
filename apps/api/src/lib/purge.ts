@@ -12,6 +12,7 @@ import {
   conversationAliases,
 } from "../db/schema.ts";
 import { assetHeld } from "./asset-usage.ts";
+import { tombstoneStatements } from "./sync.ts";
 
 /*
  * The trash's end (P7). Posts and files stay in "Silinenler" for TRASH_RETENTION_DAYS; then the
@@ -71,7 +72,11 @@ export async function deleteAssetForGood(
   asset: AssetRow,
 ): Promise<number> {
   await db.delete(conversationAliases).where(eq(conversationAliases.assetId, asset.id));
-  await db.delete(assets).where(eq(assets.id, asset.id));
+  await db.batch([
+    db.delete(assets).where(eq(assets.id, asset.id)),
+    // Phones that keep the media list on disk learn it is gone (delta sync).
+    ...tombstoneStatements(db, "assets", [asset.id], asset.brandId),
+  ]);
   return removeAssetFiles(bucket, asset);
 }
 
@@ -110,7 +115,12 @@ export async function purgeContent(
     for (const d of documents) candidates.add(d.assetId);
   }
 
-  await db.batch([db.delete(contents).where(eq(contents.id, contentId)), ...extra]);
+  await db.batch([
+    db.delete(contents).where(eq(contents.id, contentId)),
+    // `extra` reads `changes()` of the delete: it must come right after it.
+    ...extra,
+    ...tombstoneStatements(db, "contents", [contentId], row.brandId),
+  ]);
 
   let removed = 0;
   let objects = 0;

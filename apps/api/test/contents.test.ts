@@ -120,7 +120,12 @@ describe("content versions", () => {
     expect(v2.contentHash).not.toBe(v1.contentHash);
 
     const after = await getContent(content.id);
-    expect(after.currentVersion).toEqual({ id: v2.id, version: 2, contentHash: v2.contentHash });
+    expect(after.currentVersion).toEqual({
+      id: v2.id,
+      version: 2,
+      contentHash: v2.contentHash,
+      updatedAt: v2.updatedAt,
+    });
 
     const list = ContentVersionList.parse(
       (await api("GET", `/api/contents/${content.id}/versions`)).body,

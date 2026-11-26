@@ -9,7 +9,7 @@ import {
   MentionCandidateList,
   slugify,
 } from "@studio/contract";
-import { and, desc, eq, lt, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, lt, type SQL } from "drizzle-orm";
 import { createDb, type Db } from "../db/client.ts";
 import { toBrand } from "../db/mappers.ts";
 import { brands } from "../db/schema.ts";
@@ -18,6 +18,7 @@ import { newId } from "../lib/ids.ts";
 import { mentionCandidates } from "../lib/mentions.ts";
 import { toPage } from "../lib/pagination.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
+import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
 
 const tags = ["Brands"];
 
@@ -43,18 +44,24 @@ export const brandRoutes = createRouter()
       responses: { 200: json(BrandList, "A page of brands."), 400: errors[400] },
     }),
     async (c) => {
-      const { limit, cursor, status } = c.req.valid("query");
+      const { limit, cursor, status, updatedSince } = c.req.valid("query");
+      const window = syncWindow(updatedSince);
       const where: SQL[] = [];
-      if (status) where.push(eq(brands.status, status));
+      if (status && appliesValueFilters(window)) where.push(eq(brands.status, status));
+      if (window?.mode === "delta") where.push(gte(brands.updatedAt, window.since));
       if (cursor) where.push(lt(brands.id, cursor));
-      const rows = await createDb(c.env.DB)
+      const db = createDb(c.env.DB);
+      const rows = await db
         .select()
         .from(brands)
         .where(and(...where))
         .orderBy(desc(brands.id))
         .limit(limit + 1);
       return c.json(
-        toPage(rows, limit, toBrand, (r) => r.id),
+        {
+          ...toPage(rows, limit, toBrand, (r) => r.id),
+          ...(await syncFields(db, "brands", window, { firstPage: !cursor })),
+        },
         200,
       );
     },

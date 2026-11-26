@@ -155,6 +155,52 @@ export interface Page<T> {
   nextCursor: string | null;
 }
 
+// --- Delta sync ("yalnızca değişen") ----------------------------------------------
+
+/**
+ * Optional on the lists a phone keeps on disk (contents, assets, schedules, plans, conversations,
+ * brands, products, approvals). `updatedSince` is the `syncToken` of an earlier answer (`0`: none
+ * yet, send everything and a token). With it the list returns only rows created or changed since
+ * then — trashed rows included, so the client sees them leave — plus `deleted` (ids removed for
+ * good since then) and a fresh `syncToken`. Without it the list behaves exactly as before.
+ *
+ * The token is the server's clock (never the client's); the window overlaps the previous one by a
+ * few seconds, so a row written in the same millisecond as the last answer comes again (clients
+ * upsert by id). `reset: true`: the token was too old or unreadable — the answer is the whole
+ * list and the client replaces what it kept.
+ */
+export const SyncQuery = z.object({
+  updatedSince: z.string().min(1).max(64).optional(),
+});
+export type SyncQuery = z.infer<typeof SyncQuery>;
+
+/** What a list adds when it was asked with `updatedSince` (absent otherwise). */
+export const SyncFields = {
+  /** Pass as `updatedSince` next time (keep the one from the first page of a paged answer). */
+  syncToken: z.string().optional(),
+  /** Ids removed for good since `updatedSince` (trashed rows come as items with `deletedAt`). */
+  deleted: z.array(z.string()).optional(),
+  /** The answer is the whole list: replace, do not merge. */
+  reset: z.boolean().optional(),
+};
+
+/** `pageOf` plus the optional delta-sync fields (`SyncFields`). */
+export function syncPageOf<T extends z.ZodType>(item: T, id: string) {
+  return z
+    .object({
+      items: z.array(item),
+      nextCursor: z.string().nullable(),
+      ...SyncFields,
+    })
+    .meta({ id });
+}
+
+export interface SyncPage<T> extends Page<T> {
+  syncToken?: string;
+  deleted?: string[];
+  reset?: boolean;
+}
+
 // --- Trash (soft delete) -------------------------------------------------------
 
 /**

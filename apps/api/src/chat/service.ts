@@ -938,7 +938,10 @@ function saveChangedMarks(
     const old = before.find((b) => b.id === row.id);
     if (!old || !marksChanged(old.similar, row.similar)) continue;
     change.add(
-      change.db.update(planItems).set({ similar: row.similar }).where(eq(planItems.id, row.id)),
+      change.db
+        .update(planItems)
+        .set({ similar: row.similar, updatedAt: change.now })
+        .where(eq(planItems.id, row.id)),
     );
   }
 }
@@ -2578,7 +2581,12 @@ async function removePlanItem(
   for (const i of rest) {
     const before = items.find((x) => x.id === i.id);
     if (before && before.position !== i.position) {
-      change.add(db.update(planItems).set({ position: i.position }).where(eq(planItems.id, i.id)));
+      change.add(
+        db
+          .update(planItems)
+          .set({ position: i.position, updatedAt: change.now })
+          .where(eq(planItems.id, i.id)),
+      );
     }
   }
   saveChangedMarks(change, items, rest);
@@ -2657,7 +2665,10 @@ export async function onJobChanged(db: Db, job: JobRow, effects: ChatEffects): P
     });
     if (!item || item.generationStatus === job.status) return;
     change.add(
-      db.update(planItems).set({ generationStatus: job.status }).where(eq(planItems.id, item.id)),
+      db
+        .update(planItems)
+        .set({ generationStatus: job.status, updatedAt: change.now })
+        .where(eq(planItems.id, item.id)),
     );
     const plan = await loadPlan(db, item.planId); // generation is read live from jobs
     change.emit(plan.conversationId, { type: "plan.updated", plan });

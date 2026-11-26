@@ -144,6 +144,18 @@
           },
           "nextCursor": {
             "type": ["string", "null"]
+          },
+          "syncToken": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reset": {
+            "type": "boolean"
           }
         },
         "required": ["items", "nextCursor"]
@@ -703,6 +715,18 @@
           },
           "nextCursor": {
             "type": ["string", "null"]
+          },
+          "syncToken": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reset": {
+            "type": "boolean"
           }
         },
         "required": ["items", "nextCursor"]
@@ -2004,6 +2028,18 @@
           },
           "nextCursor": {
             "type": ["string", "null"]
+          },
+          "syncToken": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reset": {
+            "type": "boolean"
           }
         },
         "required": ["items", "nextCursor"]
@@ -2265,6 +2301,18 @@
           },
           "nextCursor": {
             "type": ["string", "null"]
+          },
+          "syncToken": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reset": {
+            "type": "boolean"
           }
         },
         "required": ["items", "nextCursor"]
@@ -2375,6 +2423,10 @@
           "contentHash": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "required": ["id", "version", "contentHash"]
@@ -2546,6 +2598,212 @@
           }
         ]
       },
+      "ContentVersionBatch": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContentVersion"
+            }
+          }
+        },
+        "required": ["items"]
+      },
+      "ContentVersion": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "contentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ContentVersionOrigin"
+          },
+          "contentHash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "slideCount": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "note": {
+            "type": ["string", "null"]
+          },
+          "jobId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "design": {
+            "$ref": "#/components/schemas/VersionDesign"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "slides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Slide"
+            }
+          },
+          "editorDocument": {
+            "$ref": "#/components/schemas/EditorDocument"
+          }
+        },
+        "required": [
+          "id",
+          "contentId",
+          "version",
+          "origin",
+          "contentHash",
+          "slideCount",
+          "note",
+          "jobId",
+          "createdAt",
+          "updatedAt",
+          "slides"
+        ]
+      },
+      "ContentVersionOrigin": {
+        "type": "string",
+        "enum": ["generated", "manual_edit", "ai_edit"]
+      },
+      "VersionDesign": {
+        "type": ["object", "null"],
+        "properties": {
+          "direction": {
+            "type": ["string", "null"],
+            "maxLength": 120
+          },
+          "archetype": {
+            "type": ["string", "null"],
+            "maxLength": 40
+          },
+          "keyMove": {
+            "type": ["string", "null"],
+            "maxLength": 600
+          },
+          "category": {
+            "type": ["string", "null"],
+            "maxLength": 80
+          },
+          "categorySource": {
+            "type": ["string", "null"],
+            "enum": ["plan", "title", "song", "model", "keyword", null]
+          }
+        },
+        "required": ["direction", "archetype"]
+      },
+      "Slide": {
+        "type": "object",
+        "properties": {
+          "html": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "renderedAssetId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "layers": {
+            "$ref": "#/components/schemas/SlideLayout"
+          }
+        },
+        "required": ["html", "width", "height", "renderedAssetId"]
+      },
+      "SlideLayout": {
+        "type": ["array", "null"],
+        "items": {
+          "$ref": "#/components/schemas/SlideLayerBox"
+        },
+        "maxItems": 200
+      },
+      "SlideLayerBox": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "type": {
+            "type": "string",
+            "maxLength": 16
+          },
+          "role": {
+            "type": ["string", "null"],
+            "maxLength": 32
+          },
+          "parent": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "w": {
+            "type": "number",
+            "minimum": 0
+          },
+          "h": {
+            "type": "number",
+            "minimum": 0
+          },
+          "visible": {
+            "type": "boolean"
+          }
+        },
+        "required": ["id", "type", "role", "parent", "x", "y", "w", "h", "visible"]
+      },
+      "EditorDocument": {
+        "type": ["object", "null"],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/EditorDocumentKind"
+          },
+          "assetId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "format": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        },
+        "required": ["kind", "assetId", "format"]
+      },
+      "EditorDocumentKind": {
+        "type": "string",
+        "enum": ["wecra"]
+      },
       "ContentCreate": {
         "type": "object",
         "properties": {
@@ -2707,200 +2965,6 @@
           "createdAt",
           "updatedAt"
         ]
-      },
-      "ContentVersionOrigin": {
-        "type": "string",
-        "enum": ["generated", "manual_edit", "ai_edit"]
-      },
-      "VersionDesign": {
-        "type": ["object", "null"],
-        "properties": {
-          "direction": {
-            "type": ["string", "null"],
-            "maxLength": 120
-          },
-          "archetype": {
-            "type": ["string", "null"],
-            "maxLength": 40
-          },
-          "keyMove": {
-            "type": ["string", "null"],
-            "maxLength": 600
-          },
-          "category": {
-            "type": ["string", "null"],
-            "maxLength": 80
-          },
-          "categorySource": {
-            "type": ["string", "null"],
-            "enum": ["plan", "title", "song", "model", "keyword", null]
-          }
-        },
-        "required": ["direction", "archetype"]
-      },
-      "ContentVersion": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "contentId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "version": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "origin": {
-            "$ref": "#/components/schemas/ContentVersionOrigin"
-          },
-          "contentHash": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          },
-          "slideCount": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "note": {
-            "type": ["string", "null"]
-          },
-          "jobId": {
-            "type": ["string", "null"],
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "design": {
-            "$ref": "#/components/schemas/VersionDesign"
-          },
-          "createdAt": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updatedAt": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "slides": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Slide"
-            }
-          },
-          "editorDocument": {
-            "$ref": "#/components/schemas/EditorDocument"
-          }
-        },
-        "required": [
-          "id",
-          "contentId",
-          "version",
-          "origin",
-          "contentHash",
-          "slideCount",
-          "note",
-          "jobId",
-          "createdAt",
-          "updatedAt",
-          "slides"
-        ]
-      },
-      "Slide": {
-        "type": "object",
-        "properties": {
-          "html": {
-            "type": "string"
-          },
-          "width": {
-            "type": "integer"
-          },
-          "height": {
-            "type": "integer"
-          },
-          "renderedAssetId": {
-            "type": ["string", "null"],
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "layers": {
-            "$ref": "#/components/schemas/SlideLayout"
-          }
-        },
-        "required": ["html", "width", "height", "renderedAssetId"]
-      },
-      "SlideLayout": {
-        "type": ["array", "null"],
-        "items": {
-          "$ref": "#/components/schemas/SlideLayerBox"
-        },
-        "maxItems": 200
-      },
-      "SlideLayerBox": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "type": {
-            "type": "string",
-            "maxLength": 16
-          },
-          "role": {
-            "type": ["string", "null"],
-            "maxLength": 32
-          },
-          "parent": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
-          "x": {
-            "type": "number"
-          },
-          "y": {
-            "type": "number"
-          },
-          "w": {
-            "type": "number",
-            "minimum": 0
-          },
-          "h": {
-            "type": "number",
-            "minimum": 0
-          },
-          "visible": {
-            "type": "boolean"
-          }
-        },
-        "required": ["id", "type", "role", "parent", "x", "y", "w", "h", "visible"]
-      },
-      "EditorDocument": {
-        "type": ["object", "null"],
-        "properties": {
-          "kind": {
-            "$ref": "#/components/schemas/EditorDocumentKind"
-          },
-          "assetId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "format": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 1000
-          }
-        },
-        "required": ["kind", "assetId", "format"]
-      },
-      "EditorDocumentKind": {
-        "type": "string",
-        "enum": ["wecra"]
       },
       "ContentVersionCreate": {
         "type": "object",
@@ -4500,6 +4564,18 @@
           },
           "nextCursor": {
             "type": ["string", "null"]
+          },
+          "syncToken": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reset": {
+            "type": "boolean"
           }
         },
         "required": ["items", "nextCursor"]
@@ -6095,6 +6171,18 @@
           },
           "nextCursor": {
             "type": ["string", "null"]
+          },
+          "syncToken": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reset": {
+            "type": "boolean"
           }
         },
         "required": ["items", "nextCursor"]
@@ -8249,6 +8337,18 @@
           },
           "nextCursor": {
             "type": ["string", "null"]
+          },
+          "syncToken": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reset": {
+            "type": "boolean"
           }
         },
         "required": ["items", "nextCursor"]
@@ -9295,6 +9395,18 @@
           },
           "nextCursor": {
             "type": ["string", "null"]
+          },
+          "syncToken": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reset": {
+            "type": "boolean"
           }
         },
         "required": ["items", "nextCursor"]
@@ -13859,6 +13971,16 @@
           },
           {
             "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false,
+            "name": "updatedSince",
+            "in": "query"
+          },
+          {
+            "schema": {
               "$ref": "#/components/schemas/BrandStatus"
             },
             "required": false,
@@ -14584,6 +14706,16 @@
             },
             "required": false,
             "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false,
+            "name": "updatedSince",
             "in": "query"
           }
         ],
@@ -16484,7 +16616,7 @@
       "get": {
         "tags": ["Assets"],
         "summary": "List assets (newest first)",
-        "description": "Files in the trash are left out unless `deleted` is `only` or `include`. Each picture carries what Vision read in it (`analysis`, N12). `q` searches the file name, kind, Turkish tags (and Vision's English identifiers), the text on the picture, its colours and the AI caption; every word must match, Turkish-insensitive. `library=true` lists the brand's library: post renders, canvas documents and other generated outputs (exports, publish copies, rendered reels) are left out; uploads, ingested files and AI pictures stay.",
+        "description": "Files in the trash are left out unless `deleted` is `only` or `include`. Each picture carries what Vision read in it (`analysis`, N12). `q` searches the file name, kind, Turkish tags (and Vision's English identifiers), the text on the picture, its colours and the AI caption; every word must match, Turkish-insensitive. `library=true` lists the brand's library: post renders, canvas documents and other generated outputs (exports, publish copies, rendered reels) are left out; uploads, ingested files and AI pictures stay. `updatedSince` (delta sync): only files added, trashed, restored or analysed since the token, trashed ones included (`deleted` not applied); `deleted` lists files removed for good.",
         "parameters": [
           {
             "schema": {
@@ -16505,6 +16637,16 @@
             },
             "required": false,
             "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false,
+            "name": "updatedSince",
             "in": "query"
           },
           {
@@ -17120,7 +17262,7 @@
       "get": {
         "tags": ["Contents"],
         "summary": "List content items (newest first)",
-        "description": "Posts in the trash are left out unless `deleted` is `only` or `include`. `q` searches the title, brief and caption; every word must match, Turkish-insensitive.",
+        "description": "Posts in the trash are left out unless `deleted` is `only` or `include`. `q` searches the title, brief and caption; every word must match, Turkish-insensitive. `updatedSince` (delta sync): only posts created or changed since the token — their own fields, their pending approval requests or their current version's renders — trashed ones included, with `status` / `deleted` not applied; `deleted` lists posts removed for good and `syncToken` is the next token.",
         "parameters": [
           {
             "schema": {
@@ -17141,6 +17283,16 @@
             },
             "required": false,
             "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false,
+            "name": "updatedSince",
             "in": "query"
           },
           {
@@ -17276,6 +17428,47 @@
           },
           "409": {
             "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/content-versions": {
+      "get": {
+        "tags": ["Contents"],
+        "summary": "Get several versions with their slides",
+        "description": "Up to `MAX_VERSION_BATCH` version ids (comma separated) in one request, so a list of posts does not cost one request per post. Ids that do not exist are left out; the order follows `ids`.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 6500
+            },
+            "required": true,
+            "name": "ids",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The versions found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContentVersionBatch"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -19357,6 +19550,16 @@
             "schema": {
               "type": "string",
               "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false,
+            "name": "updatedSince",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
               "maxLength": 128
             },
             "required": false,
@@ -20856,7 +21059,7 @@
       "get": {
         "tags": ["Approvals"],
         "summary": "List approval requests (newest first; pending by default)",
-        "description": "Filter by `brandId`, `contentId` or `conversationId`; `status` defaults to `pending` (`all` lists every status).",
+        "description": "Filter by `brandId`, `contentId` or `conversationId`; `status` defaults to `pending` (`all` lists every status). With `updatedSince` (delta sync) every request changed since the token comes, whatever its status.",
         "parameters": [
           {
             "schema": {
@@ -20877,6 +21080,16 @@
             },
             "required": false,
             "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false,
+            "name": "updatedSince",
             "in": "query"
           },
           {
@@ -22881,6 +23094,16 @@
             "schema": {
               "type": "string",
               "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false,
+            "name": "updatedSince",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
               "maxLength": 128
             },
             "required": false,
@@ -23786,6 +24009,16 @@
             },
             "required": false,
             "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false,
+            "name": "updatedSince",
             "in": "query"
           },
           {

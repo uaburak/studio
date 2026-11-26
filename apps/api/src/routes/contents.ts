@@ -14,6 +14,8 @@ import {
   ContentTransition,
   ContentUpdate,
   ContentVersion,
+  ContentVersionBatch,
+  ContentVersionBatchQuery,
   ContentVersionCreate,
   ContentVersionList,
   ContentVersionListQuery,
@@ -37,7 +39,20 @@ import {
   WECRA_DOCUMENT_MIME,
 } from "@studio/contract";
 import { sanitizeSlideHtml } from "@studio/design-kit/sanitize";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { createDb, type Db } from "../db/client.ts";
 import {
@@ -48,6 +63,7 @@ import {
   toVersionSummary,
 } from "../db/mappers.ts";
 import {
+  approvalRequests,
   assets,
   contents,
   contentVersionDocuments,
@@ -67,6 +83,7 @@ import { requestSyncStatement } from "../lib/publishing.ts";
 import { purgeContent } from "../lib/purge.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { queueSeriesProfile } from "../lib/series-profile.ts";
+import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
 import { requireBrand } from "./brands.ts";
 import { createJob } from "./jobs.ts";
 
@@ -83,6 +100,7 @@ const currentVersionColumns = {
   id: contentVersions.id,
   version: contentVersions.version,
   contentHash: contentVersions.contentHash,
+  updatedAt: contentVersions.updatedAt,
 };
 
 export interface LoadedContent {
@@ -402,21 +420,51 @@ export const contentRoutes = createRouter()
       summary: "List content items (newest first)",
       description:
         "Posts in the trash are left out unless `deleted` is `only` or `include`. `q` searches " +
-        "the title, brief and caption; every word must match, Turkish-insensitive.",
+        "the title, brief and caption; every word must match, Turkish-insensitive. " +
+        "`updatedSince` (delta sync): only posts created or changed since the token — their own " +
+        "fields, their pending approval requests or their current version's renders — trashed " +
+        "ones included, with `status` / `deleted` not applied; `deleted` lists posts removed for " +
+        "good and `syncToken` is the next token.",
       request: { query: ContentListQuery },
       responses: { 200: json(ContentList, "A page of content items."), 400: errors[400] },
     }),
     async (c) => {
-      const { limit, cursor, brandId, status, type, deleted, sourceContentId, templateId, q } =
-        c.req.valid("query");
+      const {
+        limit,
+        cursor,
+        brandId,
+        status,
+        type,
+        deleted,
+        sourceContentId,
+        templateId,
+        q,
+        updatedSince,
+      } = c.req.valid("query");
+      const window = syncWindow(updatedSince);
+      const values = appliesValueFilters(window);
       const where: SQL[] = [];
       if (brandId) where.push(eq(contents.brandId, brandId));
       if (sourceContentId) where.push(eq(contents.sourceContentId, sourceContentId));
       if (templateId) where.push(eq(contents.templateId, templateId));
-      if (status) where.push(eq(contents.status, status));
+      if (status && values) where.push(eq(contents.status, status));
       if (type) where.push(eq(contents.type, type));
-      if (deleted === "only") where.push(isNotNull(contents.deletedAt));
-      else if (deleted !== "include") where.push(isNull(contents.deletedAt));
+      if (values) {
+        if (deleted === "only") where.push(isNotNull(contents.deletedAt));
+        else if (deleted !== "include") where.push(isNull(contents.deletedAt));
+      }
+      if (window?.mode === "delta") {
+        // What a list item shows changes with the row, its pending approvals (`pendingApprovals`)
+        // and its current version (`currentVersion.updatedAt`: renders arrive later).
+        const since = window.sinceMs;
+        where.push(
+          or(
+            gte(contents.updatedAt, window.since),
+            sql`${contents.id} in (select ${approvalRequests.contentId} from ${approvalRequests} where ${approvalRequests.updatedAt} >= ${since})`,
+            sql`${contents.currentVersionId} in (select ${contentVersions.id} from ${contentVersions} where ${contentVersions.updatedAt} >= ${since})`,
+          ) as SQL,
+        );
+      }
       if (cursor) where.push(lt(contents.id, cursor));
       const db = createDb(c.env.DB);
       if (q?.trim())
@@ -433,14 +481,67 @@ export const contentRoutes = createRouter()
         rows.map((r) => r.row.id),
       );
       return c.json(
-        toPage(
-          rows,
-          limit,
-          (r) => toContent(r.row, r.current, pending.get(r.row.id) ?? 0),
-          (r) => r.row.id,
-        ),
+        {
+          ...toPage(
+            rows,
+            limit,
+            (r) => toContent(r.row, r.current, pending.get(r.row.id) ?? 0),
+            (r) => r.row.id,
+          ),
+          ...(await syncFields(db, "contents", window, { scopeId: brandId, firstPage: !cursor })),
+        },
         200,
       );
+    },
+  )
+  .openapi(
+    createRoute({
+      method: "get",
+      path: "/api/content-versions",
+      tags,
+      summary: "Get several versions with their slides",
+      description:
+        "Up to `MAX_VERSION_BATCH` version ids (comma separated) in one request, so a list of " +
+        "posts does not cost one request per post. Ids that do not exist are left out; the " +
+        "order follows `ids`.",
+      request: { query: ContentVersionBatchQuery },
+      responses: {
+        200: json(ContentVersionBatch, "The versions found."),
+        400: errors[400],
+      },
+    }),
+    async (c) => {
+      const { ids } = c.req.valid("query");
+      const db = createDb(c.env.DB);
+      const rows = await db.select().from(contentVersions).where(inArray(contentVersions.id, ids));
+      const found = rows.map((r) => r.id);
+      const slides =
+        found.length > 0
+          ? await db
+              .select()
+              .from(contentVersionSlides)
+              .where(inArray(contentVersionSlides.versionId, found))
+          : [];
+      const documents =
+        found.length > 0
+          ? await db
+              .select()
+              .from(contentVersionDocuments)
+              .where(inArray(contentVersionDocuments.versionId, found))
+          : [];
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      const items = ids.flatMap((id) => {
+        const row = byId.get(id);
+        if (!row) return [];
+        return [
+          toVersion(
+            row,
+            slides.filter((s) => s.versionId === id),
+            documents.find((d) => d.versionId === id) ?? null,
+          ),
+        ];
+      });
+      return c.json({ items }, 200);
     },
   )
   .openapi(

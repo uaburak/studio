@@ -48,6 +48,7 @@ import { newId } from "../lib/ids.ts";
 import { toPage } from "../lib/pagination.ts";
 import { deleteAssetForGood } from "../lib/purge.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
+import { tombstoneStatements } from "../lib/sync.ts";
 import {
   existingProducts,
   findTemplate,
@@ -161,7 +162,10 @@ async function queueFor(
       priority: 0,
     });
   } catch (error) {
-    await db.delete(contents).where(eq(contents.id, contentId));
+    await db.batch([
+      db.delete(contents).where(eq(contents.id, contentId)),
+      ...tombstoneStatements(db, "contents", [contentId], brandId),
+    ]);
     throw error;
   }
 }

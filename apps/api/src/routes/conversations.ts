@@ -23,7 +23,7 @@ import {
   UserMessageCreate,
   UserMessageResult,
 } from "@studio/contract";
-import { and, desc, eq, inArray, lt, or, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt, or, type SQL, sql } from "drizzle-orm";
 import { runChat } from "../chat/command.ts";
 import { conversationView, loadAliases, requireConversation } from "../chat/read.ts";
 import { createDb } from "../db/client.ts";
@@ -34,6 +34,7 @@ import { badRequest, conflict, zodIssues } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { decodeTimeCursor, encodeTimeCursor, toPage } from "../lib/pagination.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
+import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
 import { requireBrand } from "./brands.ts";
 import { hubStub, tagStream } from "./jobs.ts";
 
@@ -97,10 +98,21 @@ conversationRoutes
       responses: { 200: json(ConversationList, "A page of conversations."), 400: errors[400] },
     }),
     async (c) => {
-      const { limit, cursor, brandId, status } = c.req.valid("query");
+      const { limit, cursor, brandId, status, updatedSince } = c.req.valid("query");
+      const window = syncWindow(updatedSince);
       const where: SQL[] = [];
       if (brandId) where.push(eq(conversations.brandId, brandId));
-      if (status) where.push(eq(conversations.status, status));
+      if (status && appliesValueFilters(window)) where.push(eq(conversations.status, status));
+      if (window?.mode === "delta") {
+        // The list shows the last activity and the running turn (`activeRunId`) too.
+        where.push(
+          or(
+            gte(conversations.updatedAt, window.since),
+            gte(conversations.lastActivityAt, window.since),
+            sql`${conversations.id} in (select ${agentRuns.conversationId} from ${agentRuns} where ${agentRuns.updatedAt} >= ${window.sinceMs})`,
+          ) as SQL,
+        );
+      }
       if (cursor) {
         const at = decodeTimeCursor(cursor);
         if (!at) throw badRequest("invalid cursor", [{ path: "cursor", message: "malformed" }]);
@@ -111,7 +123,8 @@ conversationRoutes
         );
         if (older) where.push(older);
       }
-      const rows = await createDb(c.env.DB)
+      const db = createDb(c.env.DB);
+      const rows = await db
         .select({ row: conversations, activeRunId: agentRuns.id })
         .from(conversations)
         .leftJoin(
@@ -125,12 +138,18 @@ conversationRoutes
         .orderBy(desc(conversations.lastActivityAt), desc(conversations.id))
         .limit(limit + 1);
       return c.json(
-        toPage(
-          rows,
-          limit,
-          (r) => toConversation(r.row, r.activeRunId),
-          (r) => encodeTimeCursor(r.row.lastActivityAt.getTime(), r.row.id),
-        ),
+        {
+          ...toPage(
+            rows,
+            limit,
+            (r) => toConversation(r.row, r.activeRunId),
+            (r) => encodeTimeCursor(r.row.lastActivityAt.getTime(), r.row.id),
+          ),
+          ...(await syncFields(db, "conversations", window, {
+            scopeId: brandId,
+            firstPage: !cursor,
+          })),
+        },
         200,
       );
     },

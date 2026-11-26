@@ -168,6 +168,8 @@ export interface CurrentVersionRef {
   id: string;
   version: number;
   contentHash: string;
+  /** When the version last changed (renders arrive later); clients cache versions by it. */
+  updatedAt?: Date | null;
 }
 
 /**
@@ -188,7 +190,14 @@ export function toContent(
     status: r.status,
     targetPlatforms: r.targetPlatforms,
     caption: r.caption,
-    currentVersion: current,
+    currentVersion: current
+      ? {
+          id: current.id,
+          version: current.version,
+          contentHash: current.contentHash,
+          ...(current.updatedAt ? { updatedAt: iso(current.updatedAt) } : {}),
+        }
+      : null,
     approval:
       r.approvedVersionId && r.approvedHash && r.approvedAt
         ? {

@@ -15,10 +15,10 @@ import {
   THUMBNAILABLE_MIME_TYPES,
   thumbnailWidth,
 } from "@studio/contract";
-import { and, desc, eq, isNotNull, isNull, lt, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import { createDb, type Db } from "../db/client.ts";
 import { toAsset } from "../db/mappers.ts";
-import { assets } from "../db/schema.ts";
+import { assetAnalyses, assets } from "../db/schema.ts";
 import {
   assetWithAnalysis,
   isAnalyzable,
@@ -33,6 +33,7 @@ import { newId } from "../lib/ids.ts";
 import { toPage } from "../lib/pagination.ts";
 import { thumbnailPrefix } from "../lib/purge.ts";
 import { createRouter, errors, IdParams, json } from "../lib/router.ts";
+import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
 import { requireBrand } from "./brands.ts";
 
 const tags = ["Assets"];
@@ -258,19 +259,34 @@ export const assetRoutes = router
         "and the AI caption; every word must match, Turkish-insensitive. `library=true` lists " +
         "the brand's library: post renders, canvas documents and other generated outputs " +
         "(exports, publish copies, rendered reels) are left out; uploads, ingested files and AI " +
-        "pictures stay.",
+        "pictures stay. `updatedSince` (delta sync): only files added, trashed, restored or " +
+        "analysed since the token, trashed ones included (`deleted` not applied); `deleted` " +
+        "lists files removed for good.",
       request: { query: AssetListQuery },
       responses: { 200: json(AssetList, "A page of assets."), 400: errors[400] },
     }),
     async (c) => {
-      const { limit, cursor, brandId, kind, source, deleted, q, library } = c.req.valid("query");
+      const { limit, cursor, brandId, kind, source, deleted, q, library, updatedSince } =
+        c.req.valid("query");
+      const window = q?.trim() ? null : syncWindow(updatedSince);
       const where: SQL[] = [];
       if (brandId) where.push(eq(assets.brandId, brandId));
       if (kind) where.push(eq(assets.kind, kind));
       if (source) where.push(eq(assets.source, source));
       if (library) where.push(libraryAssetCondition());
-      if (deleted === "only") where.push(isNotNull(assets.deletedAt));
-      else if (deleted !== "include") where.push(isNull(assets.deletedAt));
+      if (appliesValueFilters(window)) {
+        if (deleted === "only") where.push(isNotNull(assets.deletedAt));
+        else if (deleted !== "include") where.push(isNull(assets.deletedAt));
+      }
+      if (window?.mode === "delta") {
+        // The list shows Vision's reading too: a file analysed since then comes again.
+        where.push(
+          or(
+            gte(assets.updatedAt, window.since),
+            sql`${assets.id} in (select ${assetAnalyses.assetId} from ${assetAnalyses} where ${assetAnalyses.analyzedAt} >= ${window.sinceMs})`,
+          ) as SQL,
+        );
+      }
       const db = createDb(c.env.DB);
       if (q?.trim()) {
         return c.json(await searchAssets(db, { where, q, limit, cursor }), 200);
@@ -289,7 +305,11 @@ export const assetRoutes = router
         (r) => r.id,
       );
       return c.json(
-        { items: await withAnalyses(db, page.items), nextCursor: page.nextCursor },
+        {
+          items: await withAnalyses(db, page.items),
+          nextCursor: page.nextCursor,
+          ...(await syncFields(db, "assets", window, { scopeId: brandId, firstPage: !cursor })),
+        },
         200,
       );
     },

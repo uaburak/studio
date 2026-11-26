@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { BrandProduct } from "./brand-product.ts";
-import { EntityId, PageQuery, pageOf, Timestamp } from "./common.ts";
+import { EntityId, PageQuery, SyncQuery, syncPageOf, Timestamp } from "./common.ts";
 import { Content } from "./content.ts";
 import { ApprovalKind } from "./generation.ts";
 import { Job, JobType } from "./job.ts";
@@ -105,16 +105,17 @@ export const ApprovalStatusFilter = z
   .meta({ id: "ApprovalStatusFilter" });
 
 export const ApprovalListQuery = PageQuery.extend({
+  ...SyncQuery.shape,
   brandId: EntityId.optional(),
   contentId: EntityId.optional(),
   conversationId: EntityId.optional(),
-  /** Default `pending`. */
+  /** Default `pending`. With `updatedSince`, changed requests come whatever their status. */
   status: ApprovalStatusFilter.default("pending"),
 });
 export type ApprovalListQuery = z.input<typeof ApprovalListQuery>;
 
 /** Newest first. */
-export const ApprovalList = pageOf(ApprovalRequest, "ApprovalList");
+export const ApprovalList = syncPageOf(ApprovalRequest, "ApprovalList");
 export type ApprovalList = z.infer<typeof ApprovalList>;
 
 /** Worker: a finished generation asks for the owner's word. */

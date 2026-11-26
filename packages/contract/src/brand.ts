@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EntityId, nonEmptyUpdate, PageQuery, pageOf, Timestamp } from "./common.ts";
+import { EntityId, nonEmptyUpdate, PageQuery, SyncQuery, syncPageOf, Timestamp } from "./common.ts";
 import { GenerationEngine } from "./generation.ts";
 
 export const BrandStatus = z.enum(["active", "archived"]).meta({ id: "BrandStatus" });
@@ -86,10 +86,14 @@ export const BrandUpdate = z
   .meta({ id: "BrandUpdate" });
 export type BrandUpdate = z.input<typeof BrandUpdate>;
 
-export const BrandListQuery = PageQuery.extend({ status: BrandStatus.optional() });
+export const BrandListQuery = PageQuery.extend({
+  ...SyncQuery.shape,
+  /** With `updatedSince`, changed brands come whatever their status. */
+  status: BrandStatus.optional(),
+});
 export type BrandListQuery = z.input<typeof BrandListQuery>;
 
-export const BrandList = pageOf(Brand, "BrandList");
+export const BrandList = syncPageOf(Brand, "BrandList");
 export type BrandList = z.infer<typeof BrandList>;
 
 const TURKISH_FOLD: Record<string, string> = {

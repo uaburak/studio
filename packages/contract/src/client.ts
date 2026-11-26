@@ -166,6 +166,7 @@ import {
   type ContentTransition,
   type ContentUpdate,
   ContentVersion,
+  ContentVersionBatch,
   type ContentVersionCreate,
   ContentVersionList,
   type ContentVersionListQuery,
@@ -1037,6 +1038,12 @@ export function createApiClient(options: ApiClientOptions = {}) {
           }),
         get: (contentId: string, version: number, init?: RequestInit) =>
           call(ContentVersion, `/api/contents/${enc(contentId)}/versions/${version}`, { init }),
+        /** Several versions (with slides) in one request (`GET /api/content-versions`). */
+        batch: (ids: readonly string[], init?: RequestInit) =>
+          call(ContentVersionBatch, "/api/content-versions", {
+            query: { ids: ids.join(",") },
+            init,
+          }),
         create: (contentId: string, input: ContentVersionCreate, init?: RequestInit) =>
           call(ContentVersion, `/api/contents/${enc(contentId)}/versions`, {
             method: "POST",

@@ -145,6 +145,7 @@ export const brands = sqliteTable(
     uniqueIndex("brands_slug_unique").on(t.slug),
     index("brands_status_idx").on(t.status, t.id),
     index("brands_tenant_idx").on(t.tenantId, t.id),
+    index("brands_updated_idx").on(t.updatedAt),
     check("brands_status_check", oneOf(t.status, ENUMS.brandStatus)),
   ],
 );
@@ -253,7 +254,10 @@ export const brandProducts = sqliteTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [index("brand_products_brand_idx").on(t.brandId, t.id)],
+  (t) => [
+    index("brand_products_brand_idx").on(t.brandId, t.id),
+    index("brand_products_brand_updated_idx").on(t.brandId, t.updatedAt),
+  ],
 );
 
 // --- brand skills (Marka Kiti → Skill'ler) ---------------------------------------
@@ -331,9 +335,18 @@ export const assets = sqliteTable(
     createdAt: createdAt(),
     /** In the trash since (0019); purged TRASH_RETENTION_DAYS later. Null = not deleted. */
     deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
+    /**
+     * Last change of the row (0036): created, trashed or restored. Delta sync (`updatedSince`)
+     * reads it; set on every insert and update by drizzle itself, so no write can forget it.
+     */
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date())
+      .$onUpdateFn(() => new Date()),
   },
   (t) => [
     uniqueIndex("assets_object_key_unique").on(t.objectKey),
+    index("assets_brand_updated_idx").on(t.brandId, t.updatedAt),
     index("assets_brand_idx").on(t.brandId, t.id),
     index("assets_brand_kind_idx").on(t.brandId, t.kind, t.id),
     index("assets_sha256_idx").on(t.sha256),
@@ -382,6 +395,7 @@ export const assetAnalyses = sqliteTable(
   },
   (t) => [
     index("asset_analyses_status_idx").on(t.status, t.version),
+    index("asset_analyses_analyzed_idx").on(t.analyzedAt),
     check("asset_analyses_status_check", oneOf(t.status, ENUMS.assetAnalysisStatus)),
   ],
 );
@@ -499,6 +513,7 @@ export const contents = sqliteTable(
   },
   (t) => [
     index("contents_brand_idx").on(t.brandId, t.id),
+    index("contents_brand_updated_idx").on(t.brandId, t.updatedAt),
     index("contents_source_idx").on(t.sourceContentId),
     index("contents_template_idx").on(t.templateId),
     index("contents_brand_status_idx").on(t.brandId, t.status, t.id),
@@ -827,6 +842,7 @@ export const schedules = sqliteTable(
     // The scheduler's scan: due pending schedules in time order.
     index("schedules_status_time_idx").on(t.status, t.scheduledAt),
     index("schedules_brand_time_idx").on(t.brandId, t.scheduledAt),
+    index("schedules_brand_updated_idx").on(t.brandId, t.updatedAt),
     index("schedules_content_idx").on(t.contentId),
     index("schedules_account_idx").on(t.socialAccountId),
     index("schedules_published_idx").on(t.status, t.publishedAt),
@@ -910,6 +926,7 @@ export const conversations = sqliteTable(
   (t) => [
     index("conversations_activity_idx").on(t.lastActivityAt, t.id),
     index("conversations_brand_activity_idx").on(t.brandId, t.lastActivityAt, t.id),
+    index("conversations_updated_idx").on(t.updatedAt),
     check("conversations_status_check", oneOf(t.status, ENUMS.conversationStatus)),
     check("conversations_last_seq_check", sql`${t.lastSeq} >= 0`),
   ],
@@ -982,6 +999,7 @@ export const agentRuns = sqliteTable(
   (t) => [
     index("agent_runs_conversation_idx").on(t.conversationId, t.id),
     index("agent_runs_job_idx").on(t.jobId),
+    index("agent_runs_updated_idx").on(t.updatedAt),
     // At most one queued/running run per conversation.
     uniqueIndex("agent_runs_active_unique")
       .on(t.conversationId)
@@ -1137,6 +1155,7 @@ export const contentPlans = sqliteTable(
   (t) => [
     index("content_plans_conversation_idx").on(t.conversationId, t.id),
     index("content_plans_brand_idx").on(t.brandId, t.id),
+    index("content_plans_brand_updated_idx").on(t.brandId, t.updatedAt),
     index("content_plans_status_idx").on(t.status, t.id),
     check("content_plans_status_check", oneOf(t.status, ENUMS.planStatus)),
     check("content_plans_period_check", sql`${t.periodStart} <= ${t.periodEnd}`),
@@ -1192,6 +1211,7 @@ export const planItems = sqliteTable(
   },
   (t) => [
     index("plan_items_plan_idx").on(t.planId, t.position),
+    index("plan_items_updated_idx").on(t.updatedAt),
     index("plan_items_content_idx").on(t.contentId),
     index("plan_items_job_idx").on(t.generationJobId),
     check("plan_items_type_check", oneOf(t.contentType, ENUMS.contentType)),
@@ -1561,6 +1581,7 @@ export const approvalRequests = sqliteTable(
   },
   (t) => [
     index("approval_requests_brand_status_idx").on(t.brandId, t.status, t.id),
+    index("approval_requests_updated_idx").on(t.updatedAt),
     index("approval_requests_content_status_idx").on(t.contentId, t.status),
     index("approval_requests_conversation_idx").on(t.conversationId, t.id),
     index("approval_requests_status_idx").on(t.status, t.id),
@@ -1820,5 +1841,26 @@ export const workerTokens = sqliteTable(
   (t) => [
     uniqueIndex("worker_tokens_token_hash_unique").on(t.tokenHash),
     index("worker_tokens_tenant_idx").on(t.tenantId, t.createdAt),
+  ],
+);
+
+/**
+ * Rows removed for good (0036), so a phone that keeps lists on disk learns about them with its next
+ * `updatedSince` round (trashed rows need none: they come as changed rows with `deletedAt`). Kept
+ * `SYNC_TOMBSTONE_RETENTION_MS`; a client whose token is older gets the whole list (`reset`).
+ */
+export const syncTombstones = sqliteTable(
+  "sync_tombstones",
+  {
+    /** `contents`, `assets`, `brand_products`, … (`SyncCollection` in src/lib/sync.ts). */
+    collection: text("collection").notNull(),
+    rowId: text("row_id").notNull(),
+    /** The brand the row belonged to (null: none). */
+    scopeId: text("scope_id"),
+    deletedAt: integer("deleted_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.collection, t.rowId] }),
+    index("sync_tombstones_time_idx").on(t.collection, t.deletedAt),
   ],
 );

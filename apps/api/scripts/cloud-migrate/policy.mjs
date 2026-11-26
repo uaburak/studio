@@ -19,6 +19,8 @@ export const SKIPPED_TABLES = {
   rate_limits: "Hız sınırı sayaçları; geçici, bulutta kendiliğinden oluşur.",
   user_sessions: "Oturum token'ları (hash); bulutta yeniden giriş yapılır.",
   worker_tokens: "Worker token'ları; bulutta her worker için yeni swt_ token'ı alınır.",
+  sync_tombstones:
+    "Telefonların delta eşitlemesi için kalıcı silinen kimlikler; bulutta kendi günlüğü tutulur.",
 };
 
 /** Account tables: rebuilt in the cloud by bootstrap; migrated only with --include-users. */

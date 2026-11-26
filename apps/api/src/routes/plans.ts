@@ -14,14 +14,15 @@ import {
   PlanReject,
   PlanUpdate,
 } from "@studio/contract";
-import { and, desc, eq, lt, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, lt, or, type SQL, sql } from "drizzle-orm";
 import { runChat } from "../chat/command.ts";
 import { loadPlan, plansWithItems, requireRun } from "../chat/read.ts";
 import { createDb } from "../db/client.ts";
 import { toAgentRun } from "../db/mappers.ts";
-import { contentPlans } from "../db/schema.ts";
+import { contentPlans, planItems } from "../db/schema.ts";
 import { toPage } from "../lib/pagination.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
+import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
 
 // --- agent runs ---------------------------------------------------------------------
 
@@ -76,11 +77,22 @@ export const planRoutes = createRouter()
       responses: { 200: json(PlanList, "A page of plans."), 400: errors[400] },
     }),
     async (c) => {
-      const { limit, cursor, brandId, conversationId, status } = c.req.valid("query");
+      const { limit, cursor, brandId, conversationId, status, updatedSince } = c.req.valid("query");
+      const window = syncWindow(updatedSince);
       const where: SQL[] = [];
       if (brandId) where.push(eq(contentPlans.brandId, brandId));
       if (conversationId) where.push(eq(contentPlans.conversationId, conversationId));
-      if (status) where.push(eq(contentPlans.status, status));
+      if (status && appliesValueFilters(window)) where.push(eq(contentPlans.status, status));
+      if (window?.mode === "delta") {
+        // A plan comes with its items: one whose item changed comes again (removing an item
+        // touches the plan itself).
+        where.push(
+          or(
+            gte(contentPlans.updatedAt, window.since),
+            sql`${contentPlans.id} in (select ${planItems.planId} from ${planItems} where ${planItems.updatedAt} >= ${window.sinceMs})`,
+          ) as SQL,
+        );
+      }
       if (cursor) where.push(lt(contentPlans.id, cursor));
       const db = createDb(c.env.DB);
       const rows = await db
@@ -96,7 +108,11 @@ export const planRoutes = createRouter()
         (r) => r.id,
       );
       return c.json(
-        { items: await plansWithItems(db, page.items), nextCursor: page.nextCursor },
+        {
+          items: await plansWithItems(db, page.items),
+          nextCursor: page.nextCursor,
+          ...(await syncFields(db, "plans", window, { scopeId: brandId, firstPage: !cursor })),
+        },
         200,
       );
     },

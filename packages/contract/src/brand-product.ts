@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EntityId, nonEmptyUpdate, PageQuery, pageOf, Timestamp } from "./common.ts";
+import { EntityId, nonEmptyUpdate, PageQuery, SyncQuery, syncPageOf, Timestamp } from "./common.ts";
 
 /**
  * A brand's products ("Ürünler" on the brand profile): what the brand sells or makes, so posts
@@ -82,9 +82,9 @@ export const BrandProductUpdate = z
   .meta({ id: "BrandProductUpdate" });
 export type BrandProductUpdate = z.input<typeof BrandProductUpdate>;
 
-export const BrandProductListQuery = PageQuery;
+export const BrandProductListQuery = PageQuery.extend(SyncQuery.shape);
 export type BrandProductListQuery = z.input<typeof BrandProductListQuery>;
 
 /** Oldest first (the order they were added in). */
-export const BrandProductList = pageOf(BrandProduct, "BrandProductList");
+export const BrandProductList = syncPageOf(BrandProduct, "BrandProductList");
 export type BrandProductList = z.infer<typeof BrandProductList>;

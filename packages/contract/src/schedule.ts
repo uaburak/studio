@@ -1,5 +1,13 @@
 import { z } from "zod";
-import { EntityId, PageQuery, Platform, pageOf, Timestamp } from "./common.ts";
+import {
+  EntityId,
+  PageQuery,
+  Platform,
+  pageOf,
+  SyncQuery,
+  syncPageOf,
+  Timestamp,
+} from "./common.ts";
 import { Content, ContentHash, ContentVersion } from "./content.ts";
 import { SocialAccount } from "./social-account.ts";
 
@@ -93,6 +101,7 @@ export type ScheduleUpdate = z.input<typeof ScheduleUpdate>;
 
 /** Ordered by `scheduledAt` ascending (calendar order). */
 export const ScheduleListQuery = PageQuery.extend({
+  ...SyncQuery.shape,
   brandId: EntityId.optional(),
   contentId: EntityId.optional(),
   socialAccountId: EntityId.optional(),
@@ -104,7 +113,7 @@ export const ScheduleListQuery = PageQuery.extend({
 });
 export type ScheduleListQuery = z.input<typeof ScheduleListQuery>;
 
-export const ScheduleList = pageOf(Schedule, "ScheduleList");
+export const ScheduleList = syncPageOf(Schedule, "ScheduleList");
 export type ScheduleList = z.infer<typeof ScheduleList>;
 
 // --- Publish logs (written by the publishing engine, read-only here) ---------

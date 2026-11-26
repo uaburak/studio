@@ -21,6 +21,8 @@ import {
   nonEmptyUpdate,
   PageQuery,
   pageOf,
+  SyncQuery,
+  syncPageOf,
   Timestamp,
   utf8Length,
 } from "./common.ts";
@@ -123,13 +125,14 @@ export const ConversationUpdate = z
 export type ConversationUpdate = z.input<typeof ConversationUpdate>;
 
 export const ConversationListQuery = PageQuery.extend({
+  ...SyncQuery.shape,
   brandId: EntityId.optional(),
   status: ConversationStatus.optional(),
 });
 export type ConversationListQuery = z.input<typeof ConversationListQuery>;
 
 /** Most recently active first. */
-export const ConversationList = pageOf(Conversation, "ConversationList");
+export const ConversationList = syncPageOf(Conversation, "ConversationList");
 export type ConversationList = z.infer<typeof ConversationList>;
 
 // --- message parts ----------------------------------------------------------------------

@@ -9,7 +9,7 @@ import {
   ApprovalReject,
   ApprovalRequest,
 } from "@studio/contract";
-import { and, desc, eq, lt, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, lt, type SQL } from "drizzle-orm";
 import type { Context } from "hono";
 import { runChat } from "../chat/command.ts";
 import { createDb } from "../db/client.ts";
@@ -26,6 +26,7 @@ import {
 } from "../lib/approvals.ts";
 import { toPage } from "../lib/pagination.ts";
 import { type AppEnv, createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
+import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
 import { requireWorkerToken } from "../middleware/worker-auth.ts";
 import { loadContent } from "./contents.ts";
 import { createJob, hubStub } from "./jobs.ts";
@@ -75,26 +76,36 @@ approvalRoutes
       summary: "List approval requests (newest first; pending by default)",
       description:
         "Filter by `brandId`, `contentId` or `conversationId`; `status` defaults to `pending` " +
-        "(`all` lists every status).",
+        "(`all` lists every status). With `updatedSince` (delta sync) every request changed " +
+        "since the token comes, whatever its status.",
       request: { query: ApprovalListQuery },
       responses: { 200: json(ApprovalList, "A page of approval requests."), 400: errors[400] },
     }),
     async (c) => {
-      const { limit, cursor, brandId, contentId, conversationId, status } = c.req.valid("query");
+      const { limit, cursor, brandId, contentId, conversationId, status, updatedSince } =
+        c.req.valid("query");
+      const window = syncWindow(updatedSince);
       const where: SQL[] = [];
       if (brandId) where.push(eq(approvalRequests.brandId, brandId));
       if (contentId) where.push(eq(approvalRequests.contentId, contentId));
       if (conversationId) where.push(eq(approvalRequests.conversationId, conversationId));
-      if (status !== "all") where.push(eq(approvalRequests.status, status));
+      if (status !== "all" && appliesValueFilters(window)) {
+        where.push(eq(approvalRequests.status, status));
+      }
+      if (window?.mode === "delta") where.push(gte(approvalRequests.updatedAt, window.since));
       if (cursor) where.push(lt(approvalRequests.id, cursor));
-      const rows = await createDb(c.env.DB)
+      const db = createDb(c.env.DB);
+      const rows = await db
         .select()
         .from(approvalRequests)
         .where(and(...where))
         .orderBy(desc(approvalRequests.id))
         .limit(limit + 1);
       return c.json(
-        toPage(rows, limit, toApproval, (r) => r.id),
+        {
+          ...toPage(rows, limit, toApproval, (r) => r.id),
+          ...(await syncFields(db, "approvals", window, { scopeId: brandId, firstPage: !cursor })),
+        },
         200,
       );
     },

@@ -178,7 +178,10 @@ export async function createApproval(
         approvalId: row.id,
         text: input.chatMessage.text,
       });
-      await db.update(approvalRequests).set({ messageId }).where(eq(approvalRequests.id, row.id));
+      await db
+        .update(approvalRequests)
+        .set({ messageId, updatedAt: new Date() })
+        .where(eq(approvalRequests.id, row.id));
       row.messageId = messageId;
     } catch (error) {
       console.warn(`api: could not post approval ${row.id} in its chat`, error);

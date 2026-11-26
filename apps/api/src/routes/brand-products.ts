@@ -7,7 +7,7 @@ import {
   BrandProductUpdate,
   EntityId,
 } from "@studio/contract";
-import { and, asc, eq, gt, inArray, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, type SQL } from "drizzle-orm";
 import { createDb, type Db } from "../db/client.ts";
 import { type BrandProductRow, toBrandProduct } from "../db/mappers.ts";
 import { assets, brandProducts } from "../db/schema.ts";
@@ -16,6 +16,7 @@ import { newId } from "../lib/ids.ts";
 import { productSlugs } from "../lib/mentions.ts";
 import { toPage } from "../lib/pagination.ts";
 import { createRouter, errors, json, jsonBody } from "../lib/router.ts";
+import { syncFields, syncWindow, tombstoneStatements } from "../lib/sync.ts";
 import { requireBrand } from "./brands.ts";
 
 /**
@@ -78,10 +79,12 @@ export const brandProductRoutes = createRouter()
     }),
     async (c) => {
       const { brandId } = c.req.valid("param");
-      const { limit, cursor } = c.req.valid("query");
+      const { limit, cursor, updatedSince } = c.req.valid("query");
+      const window = syncWindow(updatedSince);
       const db = createDb(c.env.DB);
       await requireBrand(db, brandId);
       const where: SQL[] = [eq(brandProducts.brandId, brandId)];
+      if (window?.mode === "delta") where.push(gte(brandProducts.updatedAt, window.since));
       if (cursor) where.push(gt(brandProducts.id, cursor));
       const rows = await db
         .select()
@@ -91,12 +94,18 @@ export const brandProductRoutes = createRouter()
         .limit(limit + 1);
       const slugs = await productSlugs(db, brandId);
       return c.json(
-        toPage(
-          rows,
-          limit,
-          (r) => toBrandProduct(r, slugs.get(r.id)),
-          (r) => r.id,
-        ),
+        {
+          ...toPage(
+            rows,
+            limit,
+            (r) => toBrandProduct(r, slugs.get(r.id)),
+            (r) => r.id,
+          ),
+          ...(await syncFields(db, "brand_products", window, {
+            scopeId: brandId,
+            firstPage: !cursor,
+          })),
+        },
         200,
       );
     },
@@ -200,7 +209,10 @@ export const brandProductRoutes = createRouter()
       const { brandId, productId } = c.req.valid("param");
       const db = createDb(c.env.DB);
       const current = await requireProduct(db, brandId, productId);
-      await db.delete(brandProducts).where(eq(brandProducts.id, current.id));
+      await db.batch([
+        db.delete(brandProducts).where(eq(brandProducts.id, current.id)),
+        ...tombstoneStatements(db, "brand_products", [current.id], brandId),
+      ]);
       return c.body(null, 204);
     },
   );

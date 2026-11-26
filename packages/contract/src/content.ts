@@ -5,6 +5,8 @@ import {
   PageQuery,
   Platform,
   pageOf,
+  SyncQuery,
+  syncPageOf,
   Timestamp,
   TrashFilter,
   utf8Length,
@@ -394,6 +396,35 @@ export type ContentVersionListQuery = z.input<typeof ContentVersionListQuery>;
 export const ContentVersionList = pageOf(ContentVersionSummary, "ContentVersionList");
 export type ContentVersionList = z.infer<typeof ContentVersionList>;
 
+/** Most version ids one `GET /api/content-versions` takes. */
+export const MAX_VERSION_BATCH = 50;
+
+/**
+ * `GET /api/content-versions?ids=a,b,c`: several versions (with slides) in one answer, so a list
+ * of posts does not cost one request per post. Unknown ids are left out.
+ */
+export const ContentVersionBatchQuery = z.object({
+  ids: z
+    .string()
+    .min(1)
+    .max(MAX_VERSION_BATCH * 130)
+    .transform((raw) => [
+      ...new Set(
+        raw
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
+    ])
+    .pipe(z.array(EntityId).min(1).max(MAX_VERSION_BATCH)),
+});
+export type ContentVersionBatchQuery = z.input<typeof ContentVersionBatchQuery>;
+
+export const ContentVersionBatch = z
+  .object({ items: z.array(ContentVersion) })
+  .meta({ id: "ContentVersionBatch" });
+export type ContentVersionBatch = z.infer<typeof ContentVersionBatch>;
+
 // --- Content -----------------------------------------------------------------
 
 const Title = z.string().trim().min(1).max(200);
@@ -409,6 +440,12 @@ export const ContentVersionRef = z
     id: EntityId,
     version: z.number().int().min(1),
     contentHash: ContentHash,
+    /**
+     * When the version last changed (its renders and layer layouts arrive after it was created):
+     * a client that keeps versions on disk refetches one only when this moved. Absent from older
+     * servers.
+     */
+    updatedAt: Timestamp.optional(),
   })
   .meta({ id: "ContentVersionRef" });
 export type ContentVersionRef = z.infer<typeof ContentVersionRef>;
@@ -556,6 +593,7 @@ export const ContentVersionRestore = z
 export type ContentVersionRestore = z.input<typeof ContentVersionRestore>;
 
 export const ContentListQuery = PageQuery.extend({
+  ...SyncQuery.shape,
   brandId: EntityId.optional(),
   status: ContentStatus.optional(),
   type: ContentType.optional(),
@@ -577,5 +615,5 @@ export type ContentListQuery = z.input<typeof ContentListQuery>;
 export const ContentDeleteQuery = z.object({ permanent: z.stringbool().optional() });
 export type ContentDeleteQuery = z.input<typeof ContentDeleteQuery>;
 
-export const ContentList = pageOf(Content, "ContentList");
+export const ContentList = syncPageOf(Content, "ContentList");
 export type ContentList = z.infer<typeof ContentList>;

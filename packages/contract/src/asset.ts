@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AssetAnalysis } from "./asset-analysis.ts";
-import { EntityId, PageQuery, pageOf, Timestamp, TrashFilter } from "./common.ts";
+import { EntityId, PageQuery, SyncQuery, syncPageOf, Timestamp, TrashFilter } from "./common.ts";
 
 export const AssetKind = z
   .enum(["image", "video", "audio", "document", "font", "logo", "other"])
@@ -156,6 +156,7 @@ export const AssetUploadFields = z.object({
 export type AssetUploadFields = z.input<typeof AssetUploadFields>;
 
 export const AssetListQuery = PageQuery.extend({
+  ...SyncQuery.shape,
   brandId: EntityId.optional(),
   kind: AssetKind.optional(),
   source: AssetSource.optional(),
@@ -176,7 +177,7 @@ export const AssetListQuery = PageQuery.extend({
 });
 export type AssetListQuery = z.input<typeof AssetListQuery>;
 
-export const AssetList = pageOf(Asset, "AssetList");
+export const AssetList = syncPageOf(Asset, "AssetList");
 export type AssetList = z.infer<typeof AssetList>;
 
 // --- where a file is used (delete safety) ---------------------------------------------

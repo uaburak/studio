@@ -5,7 +5,8 @@ import {
   EntityId,
   PageQuery,
   Platform,
-  pageOf,
+  SyncQuery,
+  syncPageOf,
   Timestamp,
 } from "./common.ts";
 import { ContentType } from "./content.ts";
@@ -452,13 +453,14 @@ export const PlanItemRemoveResult = z
 export type PlanItemRemoveResult = z.infer<typeof PlanItemRemoveResult>;
 
 export const PlanListQuery = PageQuery.extend({
+  ...SyncQuery.shape,
   brandId: EntityId.optional(),
   conversationId: EntityId.optional(),
   status: PlanStatus.optional(),
 });
 export type PlanListQuery = z.input<typeof PlanListQuery>;
 
-export const PlanList = pageOf(Plan, "PlanList");
+export const PlanList = syncPageOf(Plan, "PlanList");
 export type PlanList = z.infer<typeof PlanList>;
 
 // --- content.generate payload ------------------------------------------------------
