@@ -1,0 +1,82 @@
+# syntax=docker/dockerfile:1.7
+#
+# Studio — BULUT WORKER'I (STUDIO_WORKER_PROFILE=cloud), Linux konteyneri.
+#
+# DOĞRULANMADI: bu dosya yazıldığı Mac'te Docker yoktu; imaj hiç derlenmedi ve denenmedi.
+# İlk derlemede paket adları (Debian bookworm), Playwright'ın Chromium kurulumu ve pnpm sürümü
+# kontrol edilmeli. Ayrıntılar: apps/worker/README.md "Bulut worker'ı".
+#
+# Derleme (deponun KÖKÜNDEN; bağlam tüm monorepo, .dockerignore küçültür):
+#   docker build -f apps/worker/Dockerfile.cloud -t studio-cloud-worker .
+# Çalıştırma:
+#   docker run --rm \
+#     -e STUDIO_API_URL=https://studio.example.com \
+#     -e STUDIO_WORKER_TOKEN=swt_... \
+#     -e STUDIO_WORKER_ID=cloud-1 \
+#     -v studio-worker-state:/data \
+#     studio-cloud-worker
+
+# Node sürümü .nvmrc ile aynı (24).
+ARG NODE_VERSION=24
+
+# --- 1. derleme: pnpm ile bağımlılıklar, esbuild ile tek dosya (dist/main.js) ----------------
+FROM node:${NODE_VERSION}-bookworm-slim AS build
+ENV CI=1
+WORKDIR /repo
+# packageManager alanındaki pnpm sürümü (corepack).
+RUN corepack enable
+COPY . .
+RUN pnpm install --frozen-lockfile --filter "@studio/worker..."
+RUN pnpm --filter @studio/worker run build
+
+# --- 2. çalışma imajı -------------------------------------------------------------------------
+FROM node:${NODE_VERSION}-bookworm-slim AS runtime
+
+# ffmpeg (Reels), marka dışı temel fontlar (Latin + Türkçe karakterler, emoji), sertifikalar,
+# tini (PID 1: SIGTERM'i worker'a iletir, worker işleri geri verip kapanır).
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    ffmpeg \
+    fonts-dejavu-core \
+    fonts-liberation2 \
+    fonts-noto-core \
+    fonts-noto-color-emoji \
+    fontconfig \
+    tini \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app/apps/worker
+
+# esbuild'in dışarıda bıraktığı paketler (package.json "build": --external:sharp
+# --external:playwright-core) ve dosyadan okunan gsap. Sürümler apps/worker/package.json ile aynı
+# tutulmalı.
+RUN npm init -y >/dev/null \
+  && npm install --omit=dev --no-audit --no-fund \
+    sharp@0.35.5 \
+    playwright-core@1.65.1 \
+    gsap@3.15.1
+
+# Playwright'ın kendi Chromium'u ve sistem kütüphaneleri (render, kontroller, Reels kareleri).
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN npx --no-install playwright-core install --with-deps chromium \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /repo/apps/worker/dist ./dist
+# Ajan becerileri ve tasarım referansları (chat/skills.ts ve generate/craft/references.ts
+# dist'ten yukarı doğru `agent/` klasörünü arar).
+COPY --from=build /repo/agent /app/agent
+
+ENV NODE_ENV=production \
+  STUDIO_WORKER_PROFILE=cloud \
+  STUDIO_STATE_DIR=/data \
+  STUDIO_FFMPEG_BIN=/usr/bin/ffmpeg \
+  STUDIO_LOG_LEVEL=info
+
+# Sonuç kutusu (outbox), medya önbelleği ve geçici iş klasörleri burada; kalıcı bir birim bağlayın.
+RUN mkdir -p /data && chown node:node /data
+VOLUME ["/data"]
+USER node
+
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["node", "dist/main.js"]

@@ -50,6 +50,69 @@ curl -s 127.0.0.1:8787/api/workers/presence -H "$O"          # worker bağlı m�
 Ayarların tamamı ve varsayılanlar: `.env.example`. Yalnızca `STUDIO_WORKER_TOKEN` zorunludur; yoksa worker
 başlamaz. Gerçek değerler hiçbir zaman depoya girmez.
 
+## Bulut worker'ı
+
+> **DOĞRULANMADI:** `Dockerfile.cloud` ve kök `.dockerignore` Docker olmayan bir Mac'te yazıldı;
+> imaj hiç derlenmedi, konteyner hiç çalıştırılmadı. Kod tarafı (profil, özellikler, uzak bağlantı)
+> birim testleriyle doğrulandı (`test/cloud-worker.test.ts`).
+
+API bulutta tek doğru kaynak olduğunda (`STUDIO_MODE=cloud`, [apps/api/README.md](../api/README.md)
+"Buluta dağıtım") işleri iki tür worker yapar:
+
+|                    | Mac worker'ı (`STUDIO_WORKER_PROFILE=mac`, varsayılan)                                                      | Bulut worker'ı (`cloud`)                                                                                                                                                                                                                                                                   |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Nerede             | Sahibin Mac'i, Mac uygulaması açıkken                                                                       | Linux konteyneri, her zaman açık                                                                                                                                                                                                                                                           |
+| `hello.preference` | 10 (işler Mac açıkken ona gider)                                                                            | 0                                                                                                                                                                                                                                                                                          |
+| `hello.features`   | `host:mac`, tüm motorlar, `canvas`, `ai:claude/codex/antigravity/gemini/openai`, `vision:apple`, `tts:free` | `engine:html`, `engine:svg`, `ai:gemini`, `ai:openai` (+ `ELEVENLABS_API_KEY` varsa `tts:paid`)                                                                                                                                                                                            |
+| Yapay zekâ         | Claude Code aboneliği, CLI'lar, API anahtarları                                                             | Yalnızca API anahtarı: sohbet Gemini API, yoksa OpenAI API; tasarım/analiz Gemini API                                                                                                                                                                                                      |
+| Yapmadıkları       | —                                                                                                           | Claude Code / Gemini CLI / Codex / Antigravity öz sınaması ve girişleri, araç kurucu (`tool.install`/`tool.uninstall` ilan edilmez), Apple Vision, `say`, `sandbox-exec` (Kod motoru), Wecra tuvali; `worker.claude/gemini/providers/tools/usage` raporu göndermez (Mac'in durumunu ezmez) |
+
+**İş gereksinimleri** (`packages/contract/src/worker-features.ts`): API her işi açarken yükten
+gereksinimini hesaplar (`jobs.requirements`); hub işi yalnızca özellikleri buna yeten worker'a verir.
+Wecra motoru (istek ya da marka seçtiyse), Kod motoru, tuval şablonu, Claude'a sabitlenmiş sohbet,
+etiket korumalı ürün görseli Mac'i bekler; bekleyen işin ilerleme mesajı
+`Bekliyor: Mac'teki Studio açılınca üretilecek (Wecra motoru)` olur. Kimsenin motor seçmediği post
+(`engineSource: "default"`) Mac bağlıyken Wecra, yalnızca bulut worker'ı bağlıyken HTML ile yapılır.
+`features` göndermeyen eski worker her gereksinimi karşılar sayılır (bugünkü tek-Mac kurulumu değişmez).
+
+### Gerekli ortam değişkenleri
+
+| Değişken                | Değer                                                                                                                                                                                                                                                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STUDIO_WORKER_PROFILE` | `cloud` (imajda hazır)                                                                                                                                                                                                                                                                                              |
+| `STUDIO_API_URL`        | Buluttaki API, ör. `https://studio.example.com`. Hub adresi buradan türetilir (`wss://…/api/hub`); ayrıca `STUDIO_HUB_URL` verilirse o geçer.                                                                                                                                                                       |
+| `STUDIO_WORKER_TOKEN`   | Sahibin ürettiği worker anahtarı (`swt_…`, `POST /api/workers/tokens`; bulut kipinde paylaşılan `WORKER_TOKEN` reddedilir). Hem hub soketinde hem her HTTP isteğinde `Authorization: Bearer`. İptal edilirse hub soketi 4004 ile kapatır; worker açık bir hata yazar ve en az `STUDIO_AUTH_RETRY_S` (60 sn) bekler. |
+| `STUDIO_WORKER_ID`      | Sabit bir ad, ör. `cloud-1` (yoksa konteynerin hostname'i, her yeniden başlatmada değişir).                                                                                                                                                                                                                         |
+| `STUDIO_STATE_DIR`      | `/data` (imajda hazır; kalıcı birim bağlayın: sonuç kutusu, medya önbelleği, geçici iş klasörleri).                                                                                                                                                                                                                 |
+
+İsteğe bağlı: `STUDIO_WORKER_PREFERENCE`, `STUDIO_PONG_TIMEOUT_S` (yarı açık bağlantı algılama,
+varsayılan 2 × ping + 10 sn), `STUDIO_AUTH_RETRY_S`, `STUDIO_CONCURRENCY`, `ELEVENLABS_API_KEY`
+(ücretli seslendirme; yoksa bulutta Reels seslendirmesiz kalır), `STUDIO_LOG_LEVEL`.
+
+**Yapay zekâ anahtarları konteynere konmaz:** worker Gemini ve OpenAI anahtarlarını API'nin
+şifreli kasasından okur (`GET /api/worker/ai/credentials`, worker anahtarıyla; açılışta, her 5 dakikada
+ve `ai.credentials` komutuyla). Sahip anahtarı Ayarlar → Yapay zekâ'dan girer. Kasada anahtar
+yoksa yapay zekâ iş türleri ilan edilmez; `GEMINI_API_KEY` ortam değişkeni yalnızca yedek.
+
+### Derleme ve çalıştırma
+
+```sh
+# deponun kökünden (bağlam tüm monorepo)
+docker build -f apps/worker/Dockerfile.cloud -t studio-cloud-worker .
+docker run -d --name studio-cloud-worker --restart unless-stopped \
+  -e STUDIO_API_URL=https://studio.example.com \
+  -e STUDIO_WORKER_TOKEN=swt_... \
+  -e STUDIO_WORKER_ID=cloud-1 \
+  -v studio-worker-state:/data \
+  studio-cloud-worker
+```
+
+İmaj: Node 24 (`.nvmrc`), ffmpeg, Playwright'ın Chromium'u, marka dışı temel fontlar (DejaVu,
+Liberation, Noto, Noto Color Emoji), esbuild ile tek dosya `dist/main.js`, `agent/` (beceriler,
+referanslar). Eksikler: marka fontları (API'deki marka kitinden gelir; sistemde yok), cihaz
+çerçeveleri (`apps/desktop/resources/device-frames` imaja girmiyor: `STUDIO_DEVICE_FRAMES_DIR`
+ile bağlanabilir; yokken çerçeve istenen tasarımın davranışı denenmedi), Kod motoru ve Wecra (bilerek yok).
+
 ## Gerçek üretim: başsız Claude (A4)
 
 Worker iki gerçek iş çalıştırır; ikisi de Mac'teki `claude` komut satırını **sahibin aboneliğiyle** çağırır:

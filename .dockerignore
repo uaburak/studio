@@ -1,0 +1,36 @@
+# Docker build context = the repo root (apps/worker/Dockerfile.cloud, the cloud worker).
+# DOĞRULANMADI: no image has been built with it yet (no Docker on the Mac it was written on).
+
+# Never into an image: secrets and local state.
+**/.env
+**/.env.*
+!**/.env.example
+**/.dev.vars
+**/.dev.vars.*
+**/.wrangler
+.claude
+
+# Installs and build output (the image installs and builds its own).
+**/node_modules
+**/dist
+**/coverage
+**/*.tsbuildinfo
+.git
+
+# Not part of the worker. The workspace packages' package.json files stay, so
+# `pnpm install --frozen-lockfile` still matches the lockfile's importers.
+apps/desktop/**
+!apps/desktop/package.json
+apps/cloud-publisher/**
+!apps/cloud-publisher/package.json
+apps/mcp/**
+!apps/mcp/package.json
+apps/api/**
+!apps/api/package.json
+apps/apple
+apps/vision-helper
+spikes
+docs
+apps/worker/docs
+apps/worker/test
+**/.DS_Store
