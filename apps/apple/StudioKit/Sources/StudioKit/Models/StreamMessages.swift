@@ -11,10 +11,12 @@ public enum JobStreamMessage: Sendable, Equatable {
     case pong(ts: Double)
     /// An approval request was created or decided (`approval.updated`).
     case approvalUpdated(ApprovalRequest)
+    /// Something a client lists changed (`studio.changed`): refetch it now instead of polling.
+    case studioChanged(StudioChange)
     /// A frame type this build does not know.
     case unknown(type: String)
 
-    private enum CodingKeys: String, CodingKey { case type, jobs, presence, job, ts, approval }
+    private enum CodingKeys: String, CodingKey { case type, jobs, presence, job, ts, approval, topics, brandId }
 
     public static func decode(_ text: String) throws -> JobStreamMessage {
         try StudioJSON.decoder().decode(Wire.self, from: Data(text.utf8)).message
@@ -33,13 +35,54 @@ public enum JobStreamMessage: Sendable, Equatable {
             case "presence": message = .presence(try c.decode(WorkerPresence.self, forKey: .presence))
             case "pong": message = .pong(ts: try c.decode(Double.self, forKey: .ts))
             case "approval.updated": message = .approvalUpdated(try c.decode(ApprovalRequest.self, forKey: .approval))
+            case "studio.changed":
+                // Topics this build does not know are kept (and ignored by the app); a frame that
+                // does not even carry a topic list counts as unknown instead of failing.
+                guard let topics = try? c.decode([String].self, forKey: .topics) else {
+                    message = .unknown(type: type)
+                    return
+                }
+                message = .studioChanged(StudioChange(topics: topics, brandId: try? c.decodeIfPresent(String.self, forKey: .brandId)))
             default: message = .unknown(type: type)
             }
         }
     }
 }
 
-/// `{"type":"ping","ts":<ms>}`: clients may send it on both streams.
+/// `studio.changed` (protocol.ts `StudioChangedEvent`): which lists changed, optionally for one
+/// brand. Carries no data; the app refetches what it shows.
+public struct StudioChange: Sendable, Equatable {
+    /// `CHANGE_TOPICS`; new ones may arrive (`rawTopics` keeps them, `topics` only the known).
+    public enum Topic: String, Sendable, CaseIterable {
+        case conversations, schedules, comments
+        case hostSettings = "host-settings"
+        case publishing
+    }
+
+    public var rawTopics: [String]
+    public var brandId: EntityID?
+
+    public init(topics: [String], brandId: EntityID? = nil) {
+        self.rawTopics = topics
+        self.brandId = brandId
+    }
+
+    public init(_ topics: [Topic], brandId: EntityID? = nil) {
+        self.init(topics: topics.map(\.rawValue), brandId: brandId)
+    }
+
+    public var topics: Set<Topic> { Set(rawTopics.compactMap(Topic.init(rawValue:))) }
+
+    public func contains(_ topic: Topic) -> Bool { rawTopics.contains(topic.rawValue) }
+}
+
+/// The keepalive clients send on both streams. Exactly this text (protocol.ts
+/// `KEEPALIVE_PING_FRAME`): the server's Durable Object answers it with `{"type":"pong","ts":0}`
+/// without waking up, so an idle open stream costs no server work.
+public let keepalivePingFrame = "{\"type\":\"ping\",\"ts\":0}"
+
+/// `{"type":"ping","ts":<ms>}`: a timestamped ping (the server answers it by waking up; the
+/// streams send `keepalivePingFrame` instead).
 public func pingFrame(at date: Date) -> String {
     "{\"type\":\"ping\",\"ts\":\(Int64(date.timeIntervalSince1970 * 1000))}"
 }

@@ -25,6 +25,8 @@ public final class APIClient: Sendable {
     public let auth: any AuthProvider
     /// How uploads are sent and retried (`useUploads`); nil transport = `session` in process.
     private let uploads = Mutex<(transport: (any UploadTransport)?, retry: UploadRetryPolicy)>((nil, UploadRetryPolicy()))
+    /// Cloud mode: what to do on `403 reauth_required` and `401` (nil: errors go to the caller).
+    private let sessionHooks = Mutex<AccountSessionHooks?>(nil)
 
     /// `http://127.0.0.1:8787`: `pnpm --filter @studio/api dev`.
     public static let localDefaultURL = URL(string: "http://127.0.0.1:8787")!
@@ -48,6 +50,13 @@ public final class APIClient: Sendable {
     /// does not stop them) and retry them by `retry`. nil transport = this client's session.
     public func useUploads(transport: (any UploadTransport)?, retry: UploadRetryPolicy = UploadRetryPolicy()) {
         uploads.withLock { $0 = (transport, retry) }
+    }
+
+    /// Cloud mode: handle the account session's refusals in one place for every request of this
+    /// client (`403 reauth_required` → password → reauth → the request once more; `401` → the
+    /// session is gone). nil: refusals go to the caller as they are.
+    public func setSessionHooks(_ hooks: AccountSessionHooks?) {
+        sessionHooks.withLock { $0 = hooks }
     }
 
     // MARK: - Core
@@ -108,8 +117,27 @@ public final class APIClient: Sendable {
         }
     }
 
-    /// Perform a request and return the raw 2xx body.
+    /// Perform a request and return the raw 2xx body. With session hooks (cloud mode) a
+    /// `403 reauth_required` asks for the password and sends the request once more, and a `401`
+    /// outside the password checks reports the session as gone.
     public func data(for request: URLRequest) async throws(StudioAPIError) -> Data {
+        do throws(StudioAPIError) {
+            return try await perform(request)
+        } catch {
+            guard let hooks = sessionHooks.withLock({ $0 }) else { throw error }
+            let path = request.url?.path ?? ""
+            if error.isReauthRequired, !AccountSessionHooks.isCredentialCheck(path) {
+                guard await hooks.reauthenticate(self) else { throw error }
+                return try await perform(request)
+            }
+            if error.isSessionRejected, !AccountSessionHooks.isCredentialCheck(path) {
+                await hooks.sessionRejected()
+            }
+            throw error
+        }
+    }
+
+    private func perform(_ request: URLRequest) async throws(StudioAPIError) -> Data {
         let data: Data
         let response: URLResponse
         do {

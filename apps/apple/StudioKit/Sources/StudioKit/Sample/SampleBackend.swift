@@ -1856,6 +1856,11 @@ public actor SampleBackend: ConversationService, StudioDataService {
         for continuation in jobObservers.values { continuation.yield(.message(.approvalUpdated(approval))) }
     }
 
+    /// `studio.changed` on the job feed, as the API sends it when a list changed (tests, previews).
+    public func announceChange(_ change: StudioChange) {
+        for continuation in jobObservers.values { continuation.yield(.message(.studioChanged(change))) }
+    }
+
     private func actionResult(_ approval: ApprovalRequest, job: Job?, product: BrandProduct? = nil) -> ApprovalActionResult {
         let content = approval.contentId.flatMap { id in data.contents.first { $0.id == id } }.map(withApprovals)
         return ApprovalActionResult(approval: approval, content: content, product: product, job: job)

@@ -111,6 +111,8 @@ public enum APIErrorCode: String, OpenEnum {
     case unsupportedMediaType = "unsupported_media_type"
     case unauthorized
     case forbidden
+    /// Cloud mode: a sensitive action needs the password checked again (`POST /api/auth/reauth`).
+    case reauthRequired = "reauth_required"
     case rateLimited = "rate_limited"
     case internalError = "internal_error"
     case unknown

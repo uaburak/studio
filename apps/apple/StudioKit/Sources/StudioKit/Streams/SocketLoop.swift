@@ -54,6 +54,9 @@ public struct StreamDependencies: Sendable {
     public var backoff: Backoff
     /// nil disables pings (tests). While open, a silent socket is dropped after two intervals.
     public var pingInterval: Duration?
+    /// While the job stream is down: how often it refreshes over HTTP instead (`JobStream`).
+    /// 10 s against the Mac; at least 30 s against the cloud, where every request is paid for.
+    public var jobPollInterval: Duration
     public var sleep: @Sendable (Duration) async throws -> Void
     public var random: @Sendable () -> Double
     public var now: @Sendable () -> Date
@@ -62,6 +65,7 @@ public struct StreamDependencies: Sendable {
         connector: any WebSocketConnecting = URLSessionWebSocketConnector(),
         backoff: Backoff = Backoff(),
         pingInterval: Duration? = .seconds(25),
+        jobPollInterval: Duration = .seconds(10),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         random: @escaping @Sendable () -> Double = { Double.random(in: 0...1) },
         now: @escaping @Sendable () -> Date = { .now }
@@ -69,9 +73,15 @@ public struct StreamDependencies: Sendable {
         self.connector = connector
         self.backoff = backoff
         self.pingInterval = pingInterval
+        self.jobPollInterval = jobPollInterval
         self.sleep = sleep
         self.random = random
         self.now = now
+    }
+
+    /// Against the cloud API: HTTP fallback polls at most every 30 s.
+    public static func cloud(connector: any WebSocketConnecting = URLSessionWebSocketConnector()) -> StreamDependencies {
+        StreamDependencies(connector: connector, jobPollInterval: .seconds(30))
     }
 }
 
@@ -141,7 +151,8 @@ enum SocketLoop {
                         connection.close()
                         return
                     }
-                    try? await connection.send(pingFrame(at: deps.now()))
+                    // The fixed keepalive: answered without waking the server's Durable Object.
+                    try? await connection.send(keepalivePingFrame)
                 }
             }
         }

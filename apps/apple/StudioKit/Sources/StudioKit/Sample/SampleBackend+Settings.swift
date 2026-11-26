@@ -18,6 +18,19 @@ struct SampleSettings: Sendable {
         PairedDevice(id: "dev-old", name: "Eski iPhone", platform: .ios, createdAt: Date(timeIntervalSince1970: 1_780_000_000), lastSeenAt: Date(timeIntervalSince1970: 1_785_000_000), revokedAt: nil),
     ]
     let currentDeviceId = "dev-this"
+    /// The sample cloud account and its sessions (Ayarlar → Hesap); never a real password.
+    var account = AccountUser(
+        id: "user-owner", tenantId: "00000000-0000-7000-8000-000000000001", email: "sahip@ornek.com", name: "Deniz",
+        role: .owner, createdAt: Date(timeIntervalSince1970: 1_790_000_000), updatedAt: Date(timeIntervalSince1970: 1_790_000_000))
+    var accountSessions: [AccountSessionInfo] = [
+        AccountSessionInfo(id: "sess-this", deviceName: "Bu iPhone", platform: .ios, createdAt: Date(timeIntervalSince1970: 1_790_000_000),
+                           lastSeenAt: Date(), expiresAt: Date().addingTimeInterval(30 * 86_400), current: true),
+        AccountSessionInfo(id: "sess-mac", deviceName: "Örnek Mac", platform: .macos, createdAt: Date(timeIntervalSince1970: 1_789_000_000),
+                           lastSeenAt: Date().addingTimeInterval(-3_600), expiresAt: Date().addingTimeInterval(29 * 86_400), current: false),
+    ]
+    var samplePassword = "ornek-parola"
+    /// The server cannot be told about a sign-out (tests of "Çıkış yap" without a connection).
+    var signOutFails = false
     var tools: [ToolStatus] = [
         ToolStatus(id: "claude", label: "Claude Code", purpose: "Sohbet ve içerik üretimi (Opus, Sonnet, Haiku).", source: "Anthropic (claude.ai)", sourceUrl: "https://claude.ai/download", sizeBytes: 60_000_000, state: .installed, version: "2.4.1", path: "/usr/local/bin/claude", location: .system, installable: true),
         ToolStatus(id: "chromium", label: "Chromium", purpose: "Post görsellerini çizer.", source: "Playwright (Microsoft)", sourceUrl: "https://playwright.dev", sizeBytes: 150_000_000, state: .outdated, version: "1200", targetVersion: "1208", location: .studio, installable: true, removable: true),
@@ -215,5 +228,49 @@ extension SampleBackend {
                 HealthComponent(id: "cloud", state: "warn", label: "Bulut yayıncı", detail: "Kurulmadı; yayını bu Mac yapar."),
             ],
             migrations: nil)
+    }
+}
+
+// MARK: - Cloud account (sample)
+
+extension SampleBackend {
+    public func accountMe() async throws -> AccountMe {
+        let current = settingsSample.accountSessions.first { $0.current } ?? settingsSample.accountSessions[0]
+        return AccountMe(user: settingsSample.account, session: current)
+    }
+
+    public func accountSessions() async throws -> [AccountSessionInfo] { settingsSample.accountSessions }
+
+    public func endAccountSession(_ id: EntityID) async throws {
+        guard settingsSample.accountSessions.contains(where: { $0.id == id }) else {
+            throw StudioAPIError.server(status: 404, code: .notFound, message: "session not found", issues: [])
+        }
+        settingsSample.accountSessions.removeAll { $0.id == id }
+    }
+
+    public func changePassword(current: String, new: String) async throws {
+        guard current == settingsSample.samplePassword else {
+            throw StudioAPIError.server(status: 401, code: .unauthorized, message: "Mevcut parola hatalı.", issues: [])
+        }
+        guard new.count >= AccountRules.passwordMin else {
+            throw StudioAPIError.server(status: 400, code: .validationError, message: "parola en az \(AccountRules.passwordMin) karakter olmalı", issues: [])
+        }
+        settingsSample.samplePassword = new
+        settingsSample.accountSessions.removeAll { !$0.current }
+    }
+
+    public func signOut() async throws {
+        if settingsSample.signOutFails { throw StudioAPIError.offline }
+    }
+
+    /// Make the next sign-outs fail as if the server were out of reach.
+    public func setSignOutFails(_ fails: Bool) { settingsSample.signOutFails = fails }
+
+    public func reauthenticate(password: String) async throws -> ReauthResult {
+        guard password == settingsSample.samplePassword else {
+            throw StudioAPIError.server(status: 401, code: .unauthorized, message: "Parola hatalı.", issues: [])
+        }
+        let now = Date()
+        return ReauthResult(reauthenticatedAt: now, validUntil: now.addingTimeInterval(AccountRules.reauthWindow))
     }
 }

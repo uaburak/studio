@@ -251,6 +251,20 @@ public protocol StudioDataService: Sendable {
     /// Queue `tool.install` (`update`: replace Studio's own copy).
     func installTool(_ id: String, update: Bool) async throws -> Job
     func uninstallTool(_ id: String) async throws -> Job
+
+    // Cloud account (Ayarlar → Hesap). Defaults in AccountServices.swift.
+    /// `GET /api/auth/me`.
+    func accountMe() async throws -> AccountMe
+    /// The account's live sessions, newest first.
+    func accountSessions() async throws -> [AccountSessionInfo]
+    /// End another session of the account.
+    func endAccountSession(_ id: EntityID) async throws
+    /// Every other session ends; this one stays.
+    func changePassword(current: String, new: String) async throws
+    /// End this session on the server (`POST /api/auth/logout`).
+    func signOut() async throws
+    /// Check the password again (step-up for sensitive actions).
+    func reauthenticate(password: String) async throws -> ReauthResult
 }
 
 /// Brand page defaults (skills, templates, checks, special days): other conformers keep

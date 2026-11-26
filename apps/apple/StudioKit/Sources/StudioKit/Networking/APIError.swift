@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The single error type every StudioKit network call throws.
 public enum StudioAPIError: Error, Sendable, Equatable, LocalizedError {
@@ -81,8 +82,30 @@ public enum StudioAPIError: Error, Sendable, Equatable, LocalizedError {
         }
     }
 
+    /// `403 reauth_required` (cloud mode): ask for the password, reauth, retry once.
+    public var isReauthRequired: Bool { code == .reauthRequired }
+
+    /// A 401: the key or session is not accepted (a dead account session in cloud mode, a
+    /// removed phone in Mac mode). Wrong passwords on the auth routes are 401 too; callers tell
+    /// them apart by path (`AccountSessionHooks.isCredentialCheck`).
+    public var isSessionRejected: Bool {
+        switch self {
+        case .server(401, _, _, _), .unauthorized(401): true
+        default: false
+        }
+    }
+
+    /// Who the messages talk about: the Mac (paired) or the cloud server (signed in). The app
+    /// sets it when the connection mode changes.
+    public static var wording: ConnectionMode {
+        get { wordingState.withLock { $0 } }
+        set { wordingState.withLock { $0 = newValue } }
+    }
+    private static let wordingState = Mutex<ConnectionMode>(.mac)
+
     /// Turkish message for the UI.
     public var errorDescription: String? {
+        let cloud = Self.wording == .cloud
         switch self {
         case .server(_, let code, let message, _):
             switch code {
@@ -93,17 +116,19 @@ public enum StudioAPIError: Error, Sendable, Equatable, LocalizedError {
             case .payloadTooLarge: return "Dosya çok büyük."
             case .unsupportedMediaType: return "Bu dosya türü desteklenmiyor."
             case .validationError: return "Geçersiz istek: \(message)"
-            case .unauthorized: return "Mac bu cihazı tanımıyor. Yeniden bağla."
-            case .forbidden: return "Bu işlem yalnızca Mac'te yapılabilir."
+            case .unauthorized: return cloud ? "Oturumun sona erdi. Yeniden giriş yap." : "Mac bu cihazı tanımıyor. Yeniden bağla."
+            case .forbidden: return cloud ? "Bu hesabın bu işleme izni yok." : "Bu işlem yalnızca Mac'te yapılabilir."
+            case .reauthRequired: return "Bu işlem için parolanı yeniden girmen gerekiyor."
             case .rateLimited: return "Çok fazla hatalı deneme. Birkaç dakika sonra yeniden dene."
-            case .internalError, .unknown: return "Mac'te bir hata oldu: \(message)"
+            case .internalError, .unknown: return cloud ? "Sunucuda bir hata oldu: \(message)" : "Mac'te bir hata oldu: \(message)"
             }
-        case .unauthorized: return "Erişim reddedildi. Ayarlar → Gelişmiş'teki erişim anahtarını kontrol et."
+        case .unauthorized:
+            return cloud ? "Oturumun sona erdi. Yeniden giriş yap." : "Erişim reddedildi. Ayarlar → Gelişmiş'teki erişim anahtarını kontrol et."
         case .http(let status): return "Beklenmeyen bir yanıt geldi (HTTP \(status))."
         case .unexpectedResponse: return "Beklenmeyen bir yanıt geldi."
         case .decoding: return "Gelen yanıt bu sürümün beklediği biçimde değil. Studio'yu güncelle."
-        case .offline: return "Mac'e ulaşılamıyor."
-        case .timedOut: return "Mac zamanında yanıt vermedi."
+        case .offline: return cloud ? "Sunucuya ulaşılamıyor. İnternet bağlantını kontrol et." : "Mac'e ulaşılamıyor."
+        case .timedOut: return cloud ? "Sunucu zamanında yanıt vermedi." : "Mac zamanında yanıt vermedi."
         case .transport(let message): return "Bağlantı hatası: \(message)"
         case .invalidConfiguration(let message): return message
         case .cancelled: return "İptal edildi."

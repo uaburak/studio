@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// What a job feed emits: connection state changes and stream frames.
 public enum JobFeedEvent: Sendable, Equatable {
@@ -23,16 +24,17 @@ public struct JobStream: Sendable {
     private let target: @Sendable () async throws -> (URL, [String: String])
     private let poll: Poll?
 
+    /// `pollInterval` nil: `deps.jobPollInterval` (10 s against the Mac, 30 s against the cloud).
     public init(
         deps: StreamDependencies = StreamDependencies(),
         pollAfterFailures: Int = 2,
-        pollInterval: Duration = .seconds(10),
+        pollInterval: Duration? = nil,
         target: @escaping @Sendable () async throws -> (URL, [String: String]),
         poll: Poll?
     ) {
         self.deps = deps
         self.pollAfterFailures = pollAfterFailures
-        self.pollInterval = pollInterval
+        self.pollInterval = pollInterval ?? deps.jobPollInterval
         self.target = target
         self.poll = poll
     }
@@ -68,6 +70,10 @@ public struct JobStream: Sendable {
         let poll = self.poll
         let threshold = pollAfterFailures
         let interval = pollInterval
+        // The last HTTP refresh: a new waiting period (another failed reconnect) does not poll
+        // again sooner than `interval`. Polling ends as soon as the socket is back (the loop
+        // only waits between failed connects).
+        let lastPoll = Mutex<Date?>(nil)
         await SocketLoop.run(
             deps: deps,
             target: target,
@@ -84,9 +90,14 @@ public struct JobStream: Sendable {
                 var remaining = delay
                 repeat {
                     if Task.isCancelled { return }
-                    if let result = try? await poll() {
-                        emit(.state(.polling))
-                        emit(.message(.snapshot(jobs: result.jobs, presence: result.presence)))
+                    let now = deps.now()
+                    let due = lastPoll.withLock { last in last.map { now.timeIntervalSince($0) >= interval.seconds - 0.001 } ?? true }
+                    if due {
+                        lastPoll.withLock { $0 = now }
+                        if let result = try? await poll() {
+                            emit(.state(.polling))
+                            emit(.message(.snapshot(jobs: result.jobs, presence: result.presence)))
+                        }
                     }
                     let step = remaining < interval ? remaining : interval
                     do { try await deps.sleep(step) } catch { return }
@@ -123,7 +134,7 @@ public struct JobBoard: Sendable, Equatable {
             }
         case .message(.presence(let presence)):
             self.presence = presence
-        case .message(.pong), .message(.unknown), .message(.approvalUpdated):
+        case .message(.pong), .message(.unknown), .message(.approvalUpdated), .message(.studioChanged):
             break
         }
     }

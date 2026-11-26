@@ -284,6 +284,40 @@ public enum MacLinkState: Sendable, Equatable {
         }
     }
 
+    // MARK: Cloud mode wording
+
+    /// The same four states for the cloud: "Buluta bağlı", "Buluta bağlanıyor…", "Bağlantı yok"
+    /// (internet or the server, with backoff), "Giriş yapılmadı" (sign in).
+    public static func make(isPaired: Bool, phase: MacLinkPhase, mode: ConnectionMode) -> MacLinkState {
+        guard mode == .cloud else { return make(isPaired: isPaired, phase: phase) }
+        guard isPaired else { return .notPaired }
+        switch phase {
+        case .idle, .searching: return .connecting
+        case .connected: return .connected
+        case .failed(.notFound):
+            return .unreachable(reason: "İnternete ya da sunucuya ulaşılamıyor.", action: .retry)
+        case .failed(.notRecognized):
+            return .unreachable(reason: "Oturum süresi doldu. Yeniden giriş yap.", action: .signIn)
+        case .failed(.other(let reason)):
+            return .unreachable(reason: reason, action: .retry)
+        }
+    }
+
+    public func title(in mode: ConnectionMode) -> String {
+        guard mode == .cloud else { return title }
+        switch self {
+        case .connected: return "Buluta bağlı"
+        case .connecting: return "Buluta bağlanıyor…"
+        case .unreachable(_, let action): return action == .signIn ? "Oturum süresi doldu" : "Bağlantı yok"
+        case .notPaired: return "Giriş yapılmadı"
+        }
+    }
+
+    public func action(in mode: ConnectionMode) -> MacLinkAction? {
+        guard mode == .cloud, self == .notPaired else { return action }
+        return .signIn
+    }
+
     /// The failure a request error means (nil: not a connection problem).
     public static func failure(for error: StudioAPIError) -> MacLinkFailure? {
         switch error {
@@ -326,12 +360,15 @@ public enum MacLinkAction: Sendable, Equatable {
     case repair
     /// "iPhone'u bağla": first pairing.
     case pair
+    /// "Giriş yap": sign in to the cloud account (cloud mode).
+    case signIn
 
     public var title: String {
         switch self {
         case .retry: "Tekrar dene"
         case .repair: "Yeniden bağla"
         case .pair: "iPhone'u bağla"
+        case .signIn: "Giriş yap"
         }
     }
 }

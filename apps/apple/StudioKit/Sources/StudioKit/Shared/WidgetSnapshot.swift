@@ -322,7 +322,7 @@ public enum PairedMac {
 
         public var message: String {
             switch self {
-            case .notPaired: "Studio'yu aç ve iPhone'u Mac'e bağla."
+            case .notPaired: "Studio'yu açıp giriş yap."
             case .notFound: "Mac'e ulaşılamıyor. Mac uykuda ya da başka bir ağda olabilir."
             case .unreachable(let reason): reason
             }
