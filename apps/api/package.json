@@ -7,7 +7,9 @@
     "dev": "X_LOCAL_OBSERVABILITY=false wrangler dev --port 8787 --ip 127.0.0.1",
     "build": "wrangler deploy --dry-run --outdir dist",
     "typecheck": "wrangler types --strict-vars=false --check && wrangler types -c wrangler.cloud.jsonc --strict-vars=false --include-runtime=false --check worker-configuration.cloud.d.ts && tsc -p tsconfig.json && tsc -p tsconfig.node.json",
-    "test": "vitest run",
+    "test": "vitest run && pnpm run test:migrate",
+    "test:migrate": "node --disable-warning=ExperimentalWarning --test \"scripts/cloud-migrate/test/*.test.mjs\"",
+    "migrate:cloud": "node --disable-warning=ExperimentalWarning scripts/cloud-migrate/cli.mjs",
     "cf-typegen": "wrangler types --strict-vars=false && wrangler types -c wrangler.cloud.jsonc --strict-vars=false --include-runtime=false worker-configuration.cloud.d.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "wrangler d1 migrations apply DB --local"
