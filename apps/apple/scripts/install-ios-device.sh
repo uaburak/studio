@@ -32,11 +32,29 @@ TEAM_ID="$TEAM"
 IDENTITY=$(security find-identity -v -p codesigning | grep "Apple Development" | head -1 | awk '{print $2}' || true)
 [ -n "$IDENTITY" ] || { echo "Bu Mac'te geçerli bir \"Apple Development\" sertifikası yok. Xcode → Ayarlar → Hesaplar → Sertifikaları yönet → + Apple Development ile oluştur." >&2; exit 1; }
 
+# The customer app: the phone refuses it re-signed by hand with the wildcard profile, but takes
+# Xcode's own automatic signing (the team signed in under Xcode → Settings → Accounts).
+if [ "$TARGET" = StudioClient ]; then
+  xcodebuild -project StudioClient.xcodeproj -scheme StudioClient -configuration Debug \
+    -destination 'generic/platform=iOS' -derivedDataPath build/SignedData -allowProvisioningUpdates \
+    DEVELOPMENT_TEAM="$TEAM" "CODE_SIGN_IDENTITY=Apple Development" CODE_SIGN_STYLE=Automatic \
+    ENABLE_DEBUG_DYLIB=NO build -quiet
+  APP=build/SignedData/Build/Products/Debug-iphoneos/StudioClient.app
+  BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+  xcrun devicectl device install app --device "$DEVICE" "$APP"
+  if [ "$LAUNCH" = 1 ]; then
+    xcrun devicectl device process launch --device "$DEVICE" --terminate-existing "$BUNDLE_ID" >/dev/null
+    echo "Kuruldu ve açıldı: $BUNDLE_ID → $DEVICE"
+  else
+    echo "Kuruldu (açılmadı): $BUNDLE_ID → $DEVICE"
+  fi
+  exit 0
+fi
+
 xcodebuild -project "$TARGET.xcodeproj" -scheme "$TARGET" -configuration Debug \
   -destination 'generic/platform=iOS' -derivedDataPath build/DeviceData CODE_SIGNING_ALLOWED=NO \
   ENABLE_DEBUG_DYLIB=NO build -quiet
-if [ "$TARGET" = StudioClient ]; then APP=build/DeviceData/Build/Products/Debug-iphoneos/StudioClient.app
-else APP=build/DeviceData/Build/Products/Debug-iphoneos/Studio.app; fi
+APP=build/DeviceData/Build/Products/Debug-iphoneos/Studio.app
 cp "$PROFILE" "$APP/embedded.mobileprovision"
 BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
 
