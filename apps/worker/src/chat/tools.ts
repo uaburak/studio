@@ -58,7 +58,7 @@ import {
 import { readCanvas } from "@studio/design-kit/canvas";
 import { detectDeviceFramesInSlide } from "@studio/design-kit/device-frames";
 import { z } from "zod";
-import type { StudioApi } from "../api.ts";
+import { isTransientApiError, type StudioApi } from "../api.ts";
 import { abortableSleep } from "../claude/gate.ts";
 import type { TurnWaits } from "../claude/turn-waits.ts";
 import { assessPhotoQuality, type PhotoQuality } from "../image/photo-quality.ts";
@@ -2346,9 +2346,8 @@ export class StudioToolExecutor {
         };
       }
       await this.sleep(Math.min(pollMs, remaining), this.options.signal);
-      const snapshot = await this.options.api.client.workerTurns.message(this.options.runId, {
-        signal: this.options.signal,
-      });
+      const snapshot = await this.pollTurnMessage();
+      if (!snapshot) continue;
       if (["cancelled", "failed", "completed"].includes(snapshot.run.status)) {
         throw new RunClosedError(`run ${this.options.runId} is ${snapshot.run.status}`);
       }
@@ -4516,6 +4515,25 @@ export class StudioToolExecutor {
     }
   }
 
+  /**
+   * One poll of the run's message for a consent / question card (C-18). A transient API error
+   * (network, 5xx, 429) is skipped (null: poll again on the next tick) so one hiccup does not
+   * drop the tool and leave the card "pending"; a lasting error throws as before.
+   */
+  private async pollTurnMessage() {
+    try {
+      return await this.options.api.client.workerTurns.message(this.options.runId, {
+        signal: this.options.signal,
+      });
+    } catch (error) {
+      if (this.options.signal.aborted || !isTransientApiError(error)) throw error;
+      this.logger.warn(
+        `run ${this.options.runId}: card poll failed, retrying: ${(error as Error).message}`,
+      );
+      return null;
+    }
+  }
+
   private async awaitConsent(input: {
     tool: string;
     title: string;
@@ -4587,9 +4605,8 @@ export class StudioToolExecutor {
 
       await this.sleep(Math.min(pollMs, remaining), this.options.signal);
 
-      const snapshot = await this.options.api.client.workerTurns.message(this.options.runId, {
-        signal: this.options.signal,
-      });
+      const snapshot = await this.pollTurnMessage();
+      if (!snapshot) continue;
       if (
         snapshot.run.status === "cancelled" ||
         snapshot.run.status === "failed" ||
