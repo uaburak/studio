@@ -281,8 +281,10 @@ final class IOSAppModel {
     private(set) var hasLoaded = false
     /// Set by notifications and cross-screen links; the root navigates and clears it.
     var pendingRoute: IOSRoute?
-    /// Conversation the user is looking at (no "reply ready" notice for it).
-    var visibleConversationId: EntityID?
+    /// Conversation the user is looking at (no "reply ready" notice for it; its stream stays open).
+    var visibleConversationId: EntityID? {
+        didSet { if visibleConversationId != oldValue { visibleConversationChanged() } }
+    }
     private(set) var isInForeground = true
 
     let images = IOSImageStore()
@@ -299,6 +301,20 @@ final class IOSAppModel {
     private(set) var conversationModels: [EntityID: IOSConversationModel] = [:]
     @ObservationIgnored private var feedTask: Task<Void, Never>?
     @ObservationIgnored private var noticeTracker = ActivityNoticeTracker()
+    /// When each opened chat was last used (`ConversationStreamPolicy` closes the oldest).
+    @ObservationIgnored private var conversationUse: [EntityID: Int] = [:]
+    @ObservationIgnored private var useClock = 0
+    @ObservationIgnored private var trimTask: Task<Void, Never>?
+    /// How long an off-screen chat keeps its stream before the trim (tests shorten it).
+    @ObservationIgnored var streamTrimDelay: Duration = .seconds(5)
+    /// The background grace period ended: no chat streams until the app is active again.
+    @ObservationIgnored private var streamsParked = false
+    @ObservationIgnored private var backgroundSince: Date?
+    /// How long `SceneDelegate` keeps the streams after the app leaves the screen.
+    static let backgroundGrace: TimeInterval = 25
+    /// The Mac refused this phone's key: the feed and the chat streams stay stopped until a
+    /// search succeeds again ("Yeniden bağla") or a new pairing.
+    @ObservationIgnored private var liveWorkStopped = false
 
     // Connection to the Mac (see `connectToMac`).
     /// The one client every remote service uses; its address follows the Mac.
@@ -470,6 +486,10 @@ final class IOSAppModel {
         dataService = RemoteStudioDataService(client: client)
         conversationModels.values.forEach { $0.stop() }
         conversationModels = [:]
+        conversationUse = [:]
+        trimTask?.cancel()
+        trimTask = nil
+        liveWorkStopped = false
         images.clear()
         jobBoard = JobBoard()
         brands = []
@@ -511,8 +531,11 @@ final class IOSAppModel {
     /// Find the paired Mac and connect: the Bonjour service, the last answering address, the
     /// LAN addresses, then the tunnel (`MacConnector`). On success the shared client moves to
     /// that address and data loads; on failure it tries again with backoff. One search at a time.
-    func connectToMac() async {
+    /// A Mac that no longer knows this phone is searched for again only when the owner asks
+    /// (`userInitiated`: "Tekrar dene") or after a new pairing (`reconnect()`).
+    func connectToMac(userInitiated: Bool = false) async {
         guard !isSample, let credential = settings.savedCredential else { return }
+        guard userInitiated || MacLinkPolicy.mayAutoSearch(phase: linkPhase) else { return }
         if let running = linkTask {
             await running.value
             return
@@ -542,14 +565,28 @@ final class IOSAppModel {
             linkLost(.notFound)
             return
         }
-        if client.baseURL != found.url {
-            client.updateBaseURL(found.url)
+        let moved = client.baseURL != found.url
+        if moved { client.updateBaseURL(found.url) }
+        // The health check is public: make sure the Mac still takes this phone's key before
+        // saying "Mac'e bağlı" (a removed phone would flip between the two states otherwise).
+        let accessError = await checkAccess()
+        if Task.isCancelled { return }
+        let phase = MacLinkPolicy.phase(afterReaching: found, accessError: accessError)
+        if case .failed(let failure) = phase {
+            linkLost(failure)
+            return
+        }
+        if moved {
             try? settings.pairingClient.updateServerURL(found.url)
             settings.credentialChanged()
-            // Live streams reconnect to the new address now instead of after their backoff.
-            if hasLoaded { conversationModels.values.forEach { $0.stop(); $0.start() } }
         }
-        linkPhase = .connected(found)
+        let wasStopped = liveWorkStopped
+        liveWorkStopped = false
+        if hasLoaded, moved || wasStopped {
+            // Live streams reconnect to the new address now instead of after their backoff.
+            restartConversationStreams()
+        }
+        linkPhase = phase
         linkFailures = 0
         await loadData()
         if case .connected = linkPhase, let routes = await fetchRoutes(client) {
@@ -569,7 +606,13 @@ final class IOSAppModel {
             return
         }
         linkPhase = .failed(failure)
-        guard failure != .notRecognized, autoRetry, isInForeground else { return }
+        if failure == .notRecognized {
+            // Nothing more to try with this key: stop the feed and the chats (their reconnects
+            // would only be refused again) until "Yeniden bağla" or a new pairing.
+            stopLiveWork()
+            return
+        }
+        guard autoRetry, isInForeground else { return }
         linkFailures += 1
         let delay = retryBackoff.delay(afterFailures: linkFailures, random: Double.random(in: 0...1))
         retryTask?.cancel()
@@ -583,12 +626,33 @@ final class IOSAppModel {
     /// "Tekrar dene": search now (resets the backoff).
     func retryConnection() {
         linkFailures = 0
-        Task { await connectToMac() }
+        Task { await connectToMac(userInitiated: true) }
+    }
+
+    /// An authenticated request against the address that answered (tests use the in-memory
+    /// services): nil when the Mac takes this phone's key.
+    private func checkAccess() async -> StudioAPIError? {
+        do {
+            _ = try await dataService.presence()
+            return nil
+        } catch {
+            return StudioAPIError.from(error)
+        }
+    }
+
+    /// The job feed, pending retries and every chat stream stop (the Mac refused the key).
+    private func stopLiveWork() {
+        feedTask?.cancel()
+        feedTask = nil
+        retryTask?.cancel()
+        retryTask = nil
+        conversationModels.values.forEach { $0.stop() }
+        liveWorkStopped = true
     }
 
     /// The job feed keeps failing: the Mac may have moved (new Wi-Fi address, left home).
     private func feedTrouble(_ state: LiveState) {
-        guard !isSample, linkTask == nil, isInForeground else { return }
+        guard !isSample, linkTask == nil, isInForeground, MacLinkPolicy.mayAutoSearch(phase: linkPhase) else { return }
         switch state {
         case .waiting(let failures, _) where failures >= 2: break
         case .polling: break
@@ -611,7 +675,8 @@ final class IOSAppModel {
     }
 
     private func networkChanged(satisfied: Bool) {
-        guard satisfied, isInForeground, settings.savedCredential != nil, hasLoaded else { return }
+        guard satisfied, isInForeground, settings.savedCredential != nil, hasLoaded,
+              MacLinkPolicy.mayAutoSearch(phase: linkPhase) else { return }
         linkFailures = 0
         Task {
             // Addresses settle a moment after the change.
@@ -792,23 +857,22 @@ final class IOSAppModel {
     }
 
     private func handle(_ event: JobFeedEvent) {
+        let previousJobs = jobBoard.jobs
         jobBoard.apply(event)
         for notice in noticeTracker.claudeLimitNotices(jobBoard.presence) { deliver(notice) }
         switch event {
         case .state(let state):
             feedTrouble(state)
         case .message(.snapshot(let jobs, _)):
-            if !noticeTracker.hasBaseline { noticeTracker.baseline(jobs) }
-        case .message(.jobUpdated(let job)):
-            posts.jobChanged(job)
-            if job.status.isTerminal {
-                if job.type == .schedulePublish || job.type == .contentGenerate { Task { await calendar.load() } }
-                if job.type == .brandAnalyze { Task { await self.load() } }
-                // New versions, publishes and failures change what the widget shows.
-                if [.schedulePublish, .contentGenerate, .contentRender].contains(job.type) { IOSWidgets.reload() }
+            if !noticeTracker.hasBaseline {
+                noticeTracker.baseline(jobs)
+            } else {
+                // A reconnect or a poll (the socket is down): what changed meanwhile counts
+                // like live updates (the tracker announces each finished job once).
+                jobsChanged(JobBoard.changes(from: previousJobs, to: jobs))
             }
-            let title = job.contentId.flatMap { posts.card($0)?.title }
-            for notice in noticeTracker.notices(for: job, contentTitle: title) { deliver(notice) }
+        case .message(.jobUpdated(let job)):
+            jobsChanged([job])
         case .message(.approvalUpdated(let approval)):
             approvals.apply(approval)
             let notices = noticeTracker.approvalNotices(for: approval, subject: approvals.subject(of: approval))
@@ -820,10 +884,39 @@ final class IOSAppModel {
         }
     }
 
+    /// Jobs that changed (a live update, or what a snapshot changed): the posts follow, finished
+    /// ones refresh the calendar, the brand list and the widget once per batch, and notify.
+    private func jobsChanged(_ jobs: [Job]) {
+        guard !jobs.isEmpty else { return }
+        var reloadCalendar = false
+        var reloadBrands = false
+        var reloadWidgets = false
+        for job in jobs {
+            posts.jobChanged(job)
+            if job.status.isTerminal {
+                if job.type == .schedulePublish || job.type == .contentGenerate { reloadCalendar = true }
+                if job.type == .brandAnalyze { reloadBrands = true }
+                // New versions, publishes and failures change what the widget shows.
+                if [.schedulePublish, .contentGenerate, .contentRender].contains(job.type) { reloadWidgets = true }
+            }
+            let title = job.contentId.flatMap { posts.card($0)?.title }
+            // Once across launches and the background check, which records the same keys.
+            for notice in noticeTracker.notices(for: job, contentTitle: title)
+            where Self.markAnnounced(notice.id, defaults: settings.defaults) {
+                deliver(notice)
+            }
+        }
+        if reloadCalendar { Task { await calendar.load() } }
+        if reloadBrands { Task { await self.load() } }
+        if reloadWidgets { IOSWidgets.reload() }
+    }
+
     /// A conversation model saw new state: announce pending consents / questions.
     func conversationStateChanged(_ state: ConversationState) {
         let notices = noticeTracker.waitingNotices(in: state)
         for notice in notices { deliver(notice) }
+        // A finished turn or an answered card may let an off-screen chat's stream close.
+        if state.conversation.id != visibleConversationId { scheduleStreamTrim() }
     }
 
     /// Approval requests the app listed: not news when the feed updates them later.
@@ -869,6 +962,11 @@ final class IOSAppModel {
         isInForeground = true
         notifier.clearDelivered()
         startNetworkMonitor()
+        if streamsParked {
+            // Back from the background: the kept chats resume after their last event.
+            streamsParked = false
+            trimConversationStreams()
+        }
         if wasBackground, hasLoaded {
             linkFailures = 0
             Task { await refreshAfterForeground() }
@@ -877,6 +975,7 @@ final class IOSAppModel {
 
     func sceneDidEnterBackground() {
         isInForeground = false
+        backgroundSince = Date()
         retryTask?.cancel()
         retryTask = nil
         settings.defaults.set(Date(), forKey: IOSAppSettings.lastBackgroundKey)
@@ -898,11 +997,18 @@ final class IOSAppModel {
     // MARK: Conversations
 
     func conversationModel(_ id: EntityID) -> IOSConversationModel {
-        if let existing = conversationModels[id] { return existing }
-        let created = IOSConversationModel(id: id, app: self)
-        conversationModels[id] = created
-        created.start()
-        return created
+        touchConversation(id)
+        let model: IOSConversationModel
+        if let existing = conversationModels[id] {
+            model = existing
+        } else {
+            model = IOSConversationModel(id: id, app: self)
+            conversationModels[id] = model
+        }
+        // Opened to be shown: (re)open its stream, resuming where it stopped.
+        if !liveWorkStopped { model.start() }
+        scheduleStreamTrim()
+        return model
     }
 
     /// A new chat that becomes a conversation with its first message.
@@ -912,6 +1018,66 @@ final class IOSAppModel {
 
     func register(_ model: IOSConversationModel, as id: EntityID) {
         conversationModels[id] = model
+        touchConversation(id)
+    }
+
+    private func touchConversation(_ id: EntityID) {
+        useClock += 1
+        conversationUse[id] = useClock
+    }
+
+    /// The chat on screen changed: open its stream now, close the others' a little later
+    /// (going back and forth between a chat and a post does not drop and reopen sockets).
+    private func visibleConversationChanged() {
+        if let id = visibleConversationId {
+            touchConversation(id)
+            if !liveWorkStopped, !streamsParked { conversationModels[id]?.start() }
+        }
+        scheduleStreamTrim()
+    }
+
+    /// Trim the open chat streams soon (once per `streamTrimDelay`, however often it is asked:
+    /// conversation updates ask on every frame).
+    private func scheduleStreamTrim() {
+        guard trimTask == nil else { return }
+        trimTask = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(for: self.streamTrimDelay)
+            self.trimTask = nil
+            self.trimConversationStreams()
+        }
+    }
+
+    /// Open the streams `ConversationStreamPolicy` keeps (the visible chat, running turns,
+    /// waiting cards; at most six) and close the rest.
+    func trimConversationStreams() {
+        let candidates = conversationModels.map { id, model in
+            ConversationStreamPolicy.Candidate(
+                id: id, lastUsed: conversationUse[id] ?? 0, isVisible: id == visibleConversationId,
+                hasRunningTurn: model.activeRun != nil, isWaitingOnUser: model.isWaitingOnUser)
+        }
+        let keep = ConversationStreamPolicy.keepOpen(candidates, streamsAllowed: !streamsParked && !liveWorkStopped)
+        for (id, model) in conversationModels {
+            if keep.contains(id) { model.start() } else { model.stop() }
+        }
+    }
+
+    /// Reopen the kept chat streams now (the Mac moved, or took the key again).
+    private func restartConversationStreams() {
+        conversationModels.values.forEach { $0.stop() }
+        trimConversationStreams()
+    }
+
+    /// The background grace period is over (`SceneDelegate`, ~25 s after leaving): every chat
+    /// stream closes until the app is back. `expired`: iOS ended the background time early.
+    func backgroundGraceEnded(expired: Bool = false) {
+        guard !isInForeground else { return }
+        // Left, came back and left again: the newer grace period decides.
+        if !expired, let since = backgroundSince, Date().timeIntervalSince(since) < Self.backgroundGrace - 1 { return }
+        streamsParked = true
+        trimTask?.cancel()
+        trimTask = nil
+        conversationModels.values.forEach { $0.stop() }
     }
 
     func conversationUpdated(_ conv: Conversation) {
@@ -944,6 +1110,7 @@ final class IOSAppModel {
         conversations.removeAll { $0.id == id }
         conversationModels[id]?.stop()
         conversationModels[id] = nil
+        conversationUse[id] = nil
     }
 
     /// Conversations of the current brand (and the brandless ones), newest first.

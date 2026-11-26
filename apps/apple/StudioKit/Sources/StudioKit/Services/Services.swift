@@ -23,6 +23,9 @@ public protocol ConversationService: PostChatSender {
     func archiveConversation(_ id: EntityID) async throws -> Conversation
     /// Live state of one conversation: connection state and reduced conversation state.
     func observe(_ id: EntityID) -> AsyncStream<ConversationFeedEvent>
+    /// The same, resuming after the last event `state` holds (`?after=<seq>`): a chat whose
+    /// stream was closed while off screen picks up where it stopped.
+    func observe(_ id: EntityID, startingFrom state: ConversationState?) -> AsyncStream<ConversationFeedEvent>
     /// Send a user message; the server starts an agent run (a `chat.turn` job).
     func send(_ message: OutgoingMessage, to conversationId: EntityID) async throws -> UserMessageResult
     func answer(conversationId: EntityID, messageId: EntityID, _ answer: QuestionAnswerCreate) async throws -> QuestionAnswerResult
@@ -400,6 +403,11 @@ extension StudioDataService {
 }
 
 extension ConversationService {
+    /// Default for in-memory conformers: they always start with the whole state.
+    public func observe(_ id: EntityID, startingFrom state: ConversationState?) -> AsyncStream<ConversationFeedEvent> {
+        observe(id)
+    }
+
     /// Accept and generate with the worker's default model and effort.
     public func acceptAndGenerate(_ plan: Plan) async throws -> Plan {
         try await acceptAndGenerate(plan, model: nil, effort: nil)
@@ -490,6 +498,10 @@ public struct RemoteConversationService: ConversationService {
 
     public func observe(_ id: EntityID) -> AsyncStream<ConversationFeedEvent> {
         ConversationStream(client: client, conversationId: id, deps: streamDependencies).events()
+    }
+
+    public func observe(_ id: EntityID, startingFrom state: ConversationState?) -> AsyncStream<ConversationFeedEvent> {
+        ConversationStream(client: client, conversationId: id, deps: streamDependencies).events(startingFrom: state)
     }
 
     public func send(_ message: OutgoingMessage, to conversationId: EntityID) async throws -> UserMessageResult {

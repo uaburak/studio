@@ -72,3 +72,43 @@ public struct ConversationStream: Sendable {
             })
     }
 }
+
+/// Which opened conversations keep their live stream (one socket each).
+///
+/// The chat on screen always does; off screen, only chats with a running turn or a card waiting
+/// on the owner (a question, a permission) stay open, at most `limit` in all (the most recently
+/// used win). When streams are not allowed (the app has been in the background past its grace
+/// period) none stay open. A closed chat resumes from its last seq when it opens again.
+public enum ConversationStreamPolicy {
+    public static let defaultLimit = 6
+
+    public struct Candidate: Sendable, Equatable {
+        public var id: EntityID
+        /// Larger is more recent.
+        public var lastUsed: Int
+        public var isVisible: Bool
+        public var hasRunningTurn: Bool
+        public var isWaitingOnUser: Bool
+
+        public init(id: EntityID, lastUsed: Int, isVisible: Bool, hasRunningTurn: Bool, isWaitingOnUser: Bool) {
+            self.id = id
+            self.lastUsed = lastUsed
+            self.isVisible = isVisible
+            self.hasRunningTurn = hasRunningTurn
+            self.isWaitingOnUser = isWaitingOnUser
+        }
+    }
+
+    /// The ids whose streams stay open; every other opened chat's stream closes.
+    public static func keepOpen(_ candidates: [Candidate], limit: Int = defaultLimit, streamsAllowed: Bool) -> Set<EntityID> {
+        guard streamsAllowed else { return [] }
+        let visible = candidates.filter(\.isVisible).map(\.id)
+        let room = max(0, limit - visible.count)
+        let others = candidates
+            .filter { !$0.isVisible && ($0.hasRunningTurn || $0.isWaitingOnUser) }
+            .sorted { $0.lastUsed > $1.lastUsed }
+            .prefix(room)
+            .map(\.id)
+        return Set(visible).union(others)
+    }
+}

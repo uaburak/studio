@@ -171,7 +171,9 @@ enum BackgroundJobCheck {
         }
         do {
             let jobs = try await client.jobs(limit: 50)
+            // Finished jobs the app already announced (live or from a snapshot) stay quiet.
             var notices = ActivityNoticeTracker.notices(for: jobs, finishedAfter: since)
+                .filter { IOSAppModel.markAnnounced($0.id, defaults: defaults) }
             // Waiting on the user: never announced twice (the app shares the same list).
             var waiting = await waitingNotices(client)
             // New approval requests ("Onay bekleyen görsel") since the last check.
