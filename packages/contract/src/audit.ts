@@ -39,6 +39,8 @@ export const AUDIT_ACTIONS = [
   "user.enable",
   "user.delete",
   "user.invite",
+  "user.invite_accept",
+  "user.self_delete",
   "device.pair",
   "device.revoke",
   "publishing.cloud_set",
@@ -48,6 +50,14 @@ export const AUDIT_ACTIONS = [
   "ai.budget",
   "worker_token.create",
   "worker_token.revoke",
+  // The customer surface (Aşama 5).
+  "client.share",
+  "client.unshare",
+  "client.approve",
+  "client.request_changes",
+  "client.comment",
+  "client.reply",
+  "client.upload",
 ] as const;
 
 export const AuditAction = z.enum(AUDIT_ACTIONS).meta({ id: "AuditAction" });
@@ -64,6 +74,7 @@ export const AuditEntityType = z
     "ai_key",
     "ai",
     "worker_token",
+    "asset",
   ])
   .meta({ id: "AuditEntityType" });
 export type AuditEntityType = z.infer<typeof AuditEntityType>;

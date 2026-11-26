@@ -69,10 +69,11 @@ import { authenticateWorkerRequest, isWorkerTokenShape } from "../lib/worker-tok
  * other tenant (owner included) must not read data at all: it gets /api/auth/* and /api/health
  * only, like the other roles (`isOwnerSession`).
  *
- * DEFAULT DENY FOR THE OTHER ROLES: a `member` or `client` session reaches only /api/auth/* and
- * /api/health (`userMayReach`). Every other route answers 403 for it, here, in one place: no route
- * checks brand scope yet (paket 1.2), so letting a session through would let a `client` read
- * every brand. Routes are opened to those roles only together with that scoping.
+ * DEFAULT DENY FOR THE OTHER ROLES: a `member` session reaches only /api/auth/* and /api/health; a
+ * `client` session additionally the explicit allow-list `CLIENT_ROUTES` (/api/client/*, Aşama 5),
+ * whose handlers scope every query to the session's brands (src/lib/client-scope.ts). Every other
+ * route answers 403 for them, here, in one place (`userMayReach`). Routes are opened to those roles
+ * only together with brand scoping.
  */
 
 /*
@@ -158,9 +159,60 @@ const NOT_IN_CLOUD = "Bu uç bulut kipinde yok; yalnızca Mac'te çalışan Stud
 
 export type UserPrincipal = Extract<Principal, { kind: "user" }>;
 
-/** The only paths a `member` / `client` session may reach until brand scoping (paket 1.2). */
+/** The paths every account session may reach: its own account (/api/auth/*) and /api/health. */
 export function accountPathOnly(path: string): boolean {
   return path === "/api/health" || path.startsWith("/api/auth/");
+}
+
+/*
+ * CLIENT POLICY (Aşama 5): the routes a `client` session (the agency's customer) may reach besides
+ * /api/auth/*, as an explicit (method, path) allow-list. Everything else — every owner data route,
+ * the generic media routes (/api/assets/*), delta sync, the job / conversation streams and their
+ * change nudges, the hub — answers 403 here, before any handler runs. Each listed handler then
+ * limits its queries to the session's brands with src/lib/client-scope.ts (in SQL, never after the
+ * fetch) and answers 404 for anything outside them. Only sessions of the default tenant (the only
+ * tenant the data tables know; see TENANT RULE).
+ */
+export interface RoutePermit {
+  method: "GET" | "POST";
+  /** A route path with `{param}` segments, as in the route definitions. */
+  path: string;
+}
+
+export const CLIENT_ROUTES: readonly RoutePermit[] = [
+  { method: "GET", path: "/api/client/brands" },
+  { method: "GET", path: "/api/client/contents" },
+  { method: "GET", path: "/api/client/contents/{id}" },
+  { method: "GET", path: "/api/client/contents/{id}/feedback" },
+  { method: "POST", path: "/api/client/contents/{id}/approve" },
+  { method: "POST", path: "/api/client/contents/{id}/request-changes" },
+  { method: "POST", path: "/api/client/contents/{id}/comments" },
+  { method: "GET", path: "/api/client/calendar" },
+  { method: "GET", path: "/api/client/performance" },
+  { method: "GET", path: "/api/client/uploads" },
+  { method: "POST", path: "/api/client/uploads" },
+  { method: "GET", path: "/api/client/media/{id}" },
+  { method: "GET", path: "/api/client/media/{id}/thumbnail" },
+];
+
+const compiledClientRoutes = CLIENT_ROUTES.map((r) => ({
+  method: r.method,
+  re: new RegExp(`^${r.path.replace(/\{[^}]+\}/g, "[^/]+")}$`),
+}));
+
+/** Whether `method path` is on the client allow-list (HEAD counts as GET). */
+export function clientMayReach(method: string, path: string): boolean {
+  const m = method.toUpperCase() === "HEAD" ? "GET" : method.toUpperCase();
+  return compiledClientRoutes.some((r) => r.method === m && r.re.test(path));
+}
+
+/** A `client` session of the default tenant. */
+export function isClientSession(principal: Principal | undefined): principal is UserPrincipal {
+  return (
+    principal?.kind === "user" &&
+    principal.role === "client" &&
+    principal.tenantId === DEFAULT_TENANT_ID
+  );
 }
 
 /**
@@ -175,9 +227,13 @@ export function isOwnerSession(principal: Principal | undefined): principal is U
   );
 }
 
-/** Whether an account session may reach `path` (see above). */
-export function userMayReach(principal: UserPrincipal, path: string): boolean {
-  return accountPathOnly(path) || isOwnerSession(principal);
+/**
+ * Whether an account session may reach `method path` (see above): its account, everything for an
+ * owner, the allow-list for a client, nothing else for a member.
+ */
+export function userMayReach(principal: UserPrincipal, path: string, method = "GET"): boolean {
+  if (accountPathOnly(path) || isOwnerSession(principal)) return true;
+  return isClientSession(principal) && clientMayReach(method, path);
 }
 
 /** Hostnames (as `URL.hostname` spells them) that can only mean this Mac. */
@@ -291,7 +347,7 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
       { "WWW-Authenticate": "Bearer" },
     );
   }
-  if (principal.kind === "user" && !userMayReach(principal, c.req.path)) {
+  if (principal.kind === "user" && !userMayReach(principal, c.req.path, c.req.method)) {
     return c.json(
       errorBody(
         "forbidden",

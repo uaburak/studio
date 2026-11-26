@@ -101,6 +101,13 @@ export type User = z.infer<typeof User>;
 export const UserList = z.object({ items: z.array(User) }).meta({ id: "UserList" });
 export type UserList = z.infer<typeof UserList>;
 
+/** `GET /api/users?role&brandId`: e.g. the customer accounts of one brand. */
+export const UserListQuery = z.object({
+  role: UserRole.optional(),
+  brandId: EntityId.optional(),
+});
+export type UserListQuery = z.input<typeof UserListQuery>;
+
 export const UserCreate = z
   .object({
     name: z.string().trim().min(1).max(120),

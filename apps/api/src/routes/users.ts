@@ -5,11 +5,12 @@ import {
   User,
   UserCreate,
   UserList,
+  UserListQuery,
   type UserRole,
   UserUpdate,
   UserWithInvite,
 } from "@studio/contract";
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Context } from "hono";
 import { createDb, type Db } from "../db/client.ts";
 import { brands, userBrands, users } from "../db/schema.ts";
@@ -64,6 +65,26 @@ function ownerAccountRefused(c: Context<AppEnv>, ...roles: (UserRole | undefined
   return c.json(errorBody(gate.code, gate.message), 403);
 }
 
+/**
+ * Cloud mode: re-inviting an account (a password reset: whoever holds the new invite takes the
+ * account over) and deleting one need an owner session with a recent password check, whatever the
+ * role (`sensitiveGate`, 403 `reauth_required`). Local mode: unchanged (the owner's devices).
+ */
+function cloudStepUpRefused(c: Context<AppEnv>) {
+  if (!isCloud(c.env)) return null;
+  const gate = sensitiveGate(c.env, c.get("principal"));
+  return gate.ok ? null : c.json(errorBody(gate.code, gate.message), 403);
+}
+
+/** A customer account belongs to at least one brand (its whole surface is brand-scoped). */
+function assertClientBrands(role: UserRole, brandIds: string[] | undefined) {
+  if (role === "client" && brandIds !== undefined && brandIds.length === 0) {
+    throw badRequest("Müşteri hesabı en az bir markaya bağlı olmalı.", [
+      { path: "brandIds", message: "a client account needs at least one brand" },
+    ]);
+  }
+}
+
 async function requireUserRow(db: Db, id: string): Promise<UserRow> {
   const row = await db.query.users.findFirst({ where: eq(users.id, id) });
   if (!row) throw notFound("user", id);
@@ -107,11 +128,31 @@ userRoutes.openapi(
     path: "/api/users",
     tags,
     summary: "List accounts (owner)",
-    responses: { 200: json(UserList, "Oldest first."), 403: forbidden },
+    description: "`role` and `brandId` narrow the list (e.g. a brand's customer accounts).",
+    request: { query: UserListQuery },
+    responses: { 200: json(UserList, "Oldest first."), 400: errors[400], 403: forbidden },
   }),
   async (c) => {
+    const { role, brandId } = c.req.valid("query");
     const db = createDb(c.env.DB);
-    const rows = await db.select().from(users).orderBy(asc(users.createdAt), asc(users.id));
+    const rows = await db
+      .select()
+      .from(users)
+      .where(
+        and(
+          role ? eq(users.role, role) : undefined,
+          brandId
+            ? inArray(
+                users.id,
+                db
+                  .select({ id: userBrands.userId })
+                  .from(userBrands)
+                  .where(eq(userBrands.brandId, brandId)),
+              )
+            : undefined,
+        ),
+      )
+      .orderBy(asc(users.createdAt), asc(users.id));
     return c.json(UserList.parse({ items: await withBrands(db, rows) }), 200);
   },
 );
@@ -140,6 +181,7 @@ userRoutes.openapi(
     const now = Date.now();
     const taken = await db.query.users.findFirst({ where: eq(users.email, input.email) });
     if (taken) throw conflict("Bu e-posta ile bir hesap zaten var.");
+    assertClientBrands(input.role, input.brandIds);
     const brandIds = input.role === "owner" ? [] : await assertBrands(db, input.brandIds);
     const id = newId();
     const invite = await newInvite(db, id, null, now);
@@ -203,6 +245,12 @@ userRoutes.openapi(
     if (refused) return refused;
     const now = Date.now();
     const role = input.role ?? current.role;
+    if (role === "client") {
+      // Becoming a client, or a client's new brand set: never without a brand.
+      const next =
+        input.brandIds ?? (current.role === "client" ? undefined : await brandIdsOf(db, id));
+      assertClientBrands(role, next);
+    }
     const brandIds =
       role === "owner"
         ? []
@@ -286,7 +334,7 @@ userRoutes.openapi(
     const { id } = c.req.valid("param");
     const db = createDb(c.env.DB);
     const current = await requireUserRow(db, id);
-    const refused = ownerAccountRefused(c, current.role);
+    const refused = ownerAccountRefused(c, current.role) ?? cloudStepUpRefused(c);
     if (refused) return refused;
     if (current.disabledAt) throw conflict("Hesap devre dışı; önce etkinleştirin.");
     const invite = await newInvite(db, id, null);
@@ -326,7 +374,7 @@ userRoutes.openapi(
     const { id } = c.req.valid("param");
     const db = createDb(c.env.DB);
     const current = await requireUserRow(db, id);
-    const refused = ownerAccountRefused(c, current.role);
+    const refused = ownerAccountRefused(c, current.role) ?? cloudStepUpRefused(c);
     if (refused) return refused;
     const actor = await auditActor(db, c.get("principal"));
     await db.batch([

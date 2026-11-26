@@ -17,6 +17,7 @@ export * from "./chat.ts";
 export * from "./chat-alias.ts";
 export * from "./chat-stream.ts";
 export * from "./client.ts";
+export * from "./client-portal.ts";
 export * from "./cloud-publisher.ts";
 export * from "./comments.ts";
 export * from "./common.ts";
