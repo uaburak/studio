@@ -168,6 +168,24 @@ export function providerStateText(row: AiProviderStatus): string {
   }
 }
 
+/**
+ * Whether a provider is usable, so the details panel lists it: a provider that is signed out,
+ * not installed or has no key is not shown at all (the owner sees only what can work).
+ */
+export function claudeUsable(presence: WorkerPresence | null | undefined): boolean {
+  if (usageMeters(presence?.usage).length > 0) return true;
+  const status = presence?.claude?.status;
+  return status === "signed_in" || status === "signing_in";
+}
+
+export function geminiUsable(presence: WorkerPresence | null | undefined): boolean {
+  return presence?.gemini?.status === "ready";
+}
+
+export function providerUsable(row: AiProviderStatus): boolean {
+  return row.state === "ready" || row.state === "signing_in";
+}
+
 /** The CLI providers the details panel lists (only the ones the Mac reported). */
 export const DETAIL_PROVIDERS = [
   { id: "codex", label: "Codex" },

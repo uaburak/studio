@@ -267,6 +267,34 @@ describe("Ayrıntılar: Kullanım and Ortam", () => {
     expect(section).not.toHaveTextContent("5 saatlik limit");
   });
 
+  it("does not list providers that cannot work (signed out, no key, not installed)", async () => {
+    studioMock.presence = {
+      ...presence,
+      usage: undefined,
+      claude: { ...presence.claude, status: "signed_out" },
+      providers: [
+        {
+          provider: "codex",
+          state: "signed_out",
+          account: null,
+          cliVersion: null,
+          defaultModel: null,
+          models: [],
+          loginUrl: null,
+          tools: true,
+          detail: null,
+          checkedAt: T,
+        },
+      ],
+    } as typeof presence;
+    wrap(<RightPanel width={357} />);
+    await waitFor(() =>
+      expect(document.querySelector("[data-usage-line='Gemini API']")).not.toBeNull(),
+    );
+    expect(document.querySelector("[data-usage-line='Claude']")).toBeNull();
+    expect(document.querySelector("[data-usage-line='Codex']")).toBeNull();
+  });
+
   it("says where production runs and the brand's next post", async () => {
     wrap(<RightPanel width={357} />);
     expect(screen.getByText("Üretim")).toBeInTheDocument();

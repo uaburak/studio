@@ -33,14 +33,17 @@ import { effortLabel, modelLabel } from "../../lib/models.ts";
 import { budgetLine, geminiSpendLine, useAiSpend, useSpendAvailable } from "../../lib/spend.ts";
 import {
   claudeLine,
+  claudeUsable,
   claudeUsageText,
   DETAIL_PROVIDERS,
   geminiLine,
   geminiStatusText,
+  geminiUsable,
   jobsBoard,
   jobTitle,
   productionLine,
   providerStateText,
+  providerUsable,
   ringMeter,
   usageMeters,
 } from "../../lib/usage.ts";
@@ -445,37 +448,45 @@ function UsageSection() {
     .filter((m) => m.resetText)
     .map((m) => `${m.title}: ${m.resetText}`)
     .join("\n");
+  const showClaude = claudeUsable(presence);
+  // Gemini: its spend when the summary has any, else only when the key is ready.
+  const showGemini = spendAvailable || geminiUsable(presence);
+  const cli = DETAIL_PROVIDERS.flatMap((p) => {
+    const row = presence?.providers?.find((r) => r.provider === p.id);
+    return row && providerUsable(row) ? [{ ...p, row }] : [];
+  });
+  // Only providers that can work are listed; with none, the section is not shown.
+  if (!showClaude && !showGemini && cli.length === 0) return null;
   return (
     <PanelSection title="Kullanım">
       <div className="flex flex-col">
-        <UsageLine
-          label="Claude"
-          value={claudeUsageText(presence)}
-          percent={busiest?.percent}
-          warning={busiest?.warning}
-          title={resets || claudeLine(presence)}
-        />
-        {spendAvailable ? (
-          <GeminiUsageLine presence={presence} />
-        ) : (
+        {showClaude && (
           <UsageLine
-            label="Gemini API"
-            value={geminiStatusText(presence)}
-            title={geminiLine(presence)}
+            label="Claude"
+            value={claudeUsageText(presence)}
+            percent={busiest?.percent}
+            warning={busiest?.warning}
+            title={resets || claudeLine(presence)}
           />
         )}
-        {DETAIL_PROVIDERS.map((p) => {
-          const row = presence?.providers?.find((r) => r.provider === p.id);
-          if (!row) return null;
-          return (
+        {showGemini &&
+          (spendAvailable ? (
+            <GeminiUsageLine presence={presence} />
+          ) : (
             <UsageLine
-              key={p.id}
-              label={p.label}
-              value={providerStateText(row)}
-              title={row.detail ?? undefined}
+              label="Gemini API"
+              value={geminiStatusText(presence)}
+              title={geminiLine(presence)}
             />
-          );
-        })}
+          ))}
+        {cli.map(({ id, label, row }) => (
+          <UsageLine
+            key={id}
+            label={label}
+            value={providerStateText(row)}
+            title={row.detail ?? undefined}
+          />
+        ))}
       </div>
     </PanelSection>
   );
