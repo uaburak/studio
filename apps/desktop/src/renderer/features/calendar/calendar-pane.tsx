@@ -1,7 +1,8 @@
 // Takvim pane of the right panel (Wecra "Panel – Takvim"): the month with a dot per kind of post
-// (problems first), the selected day's agenda (time, platform, title, status), drag a pending
-// schedule onto another day to move it or cancel it from its row, "Takvimi aç →" opens the
-// full calendar.
+// (problems first), the selected day (its only post as a card with the picture and caption, or
+// the agenda list whose rows open that card — day-post.tsx), drag a pending schedule onto
+// another day to move it or cancel it, "Takvimi aç →" opens the full calendar. It fills the
+// panel's height and never scrolls.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconCalendar } from "../../components/ui/icons.tsx";
 import { describeError } from "../../lib/api.ts";
@@ -14,7 +15,6 @@ import {
   addMonths,
   dayKey,
   daySummaries,
-  dayTitle,
   defaultDay,
   entriesOn,
   type MonthKey,
@@ -22,13 +22,8 @@ import {
   nearestActiveMonth,
   sameMonth,
 } from "./calendar-model.ts";
-import {
-  AgendaRow,
-  CancelEntryButton,
-  MiniMonth,
-  MonthHeader,
-  useCancelEntry,
-} from "./calendar-views.tsx";
+import { MiniMonth, MonthHeader, useCancelEntry } from "./calendar-views.tsx";
+import { DayAgenda, usePublishEntryNow } from "./day-post.tsx";
 
 export function CalendarPane() {
   const brandId = usePanelBrandId();
@@ -48,6 +43,7 @@ function CalendarPaneBody({ brandId }: { brandId: string }) {
   const data = useCalendarData(brandId);
   const reschedule = useReschedule(brandId);
   const cancel = useCancelEntry();
+  const publishNow = usePublishEntryNow();
   const today = dayKey(new Date());
   const [month, setMonth] = useState<MonthKey>(() => monthOf(today));
   const [selected, setSelected] = useState<string | null>(today);
@@ -75,7 +71,8 @@ function CalendarPaneBody({ brandId }: { brandId: string }) {
   const agenda = shownDay ? entriesOn(data.entries, shownDay) : [];
 
   return (
-    <div className="flex flex-col gap-2.5">
+    // Fills the panel's height without scrolling: the month keeps its size, the day takes the rest.
+    <div className="flex h-full min-h-0 flex-col gap-2.5">
       <MonthHeader month={month} onPrev={() => go(-1)} onNext={() => go(1)} />
       <MiniMonth
         month={month}
@@ -92,45 +89,34 @@ function CalendarPaneBody({ brandId }: { brandId: string }) {
           void reschedule(entry, day).then((ok) => ok && setSelected(day));
         }}
       />
-      <div className="h-px bg-hairline" />
+      <div className="h-px shrink-0 bg-hairline" />
       {data.error ? (
         <p className="text-footnote text-danger">{describeError(data.error)}</p>
       ) : data.loading ? (
         <p className="text-footnote text-fg-3">Yükleniyor…</p>
-      ) : (
-        <>
-          {shownDay && <h3 className="text-body font-medium text-fg">{dayTitle(shownDay)}</h3>}
-          {shownDay && agenda.length === 0 && (
-            <p className="text-footnote text-fg-3">Bu gün için paylaşım yok.</p>
-          )}
-          {agenda.length > 0 && (
-            <div className="flex flex-col">
-              {agenda.map((entry) => (
-                <div key={entry.id} className="flex items-center gap-1">
-                  <div className="min-w-0 flex-1">
-                    <AgendaRow
-                      entry={entry}
-                      onOpen={(e, rect) =>
-                        openPost(e.contentId, {
-                          x: rect.left,
-                          y: rect.top,
-                          width: rect.width,
-                          height: rect.height,
-                        })
-                      }
-                    />
-                  </div>
-                  <CancelEntryButton entry={entry} onCancel={cancel.ask} />
-                </div>
-              ))}
-            </div>
-          )}
-        </>
-      )}
-      <div className="pt-1">
+      ) : shownDay ? (
+        <DayAgenda
+          key={shownDay}
+          day={shownDay}
+          entries={agenda}
+          contentById={data.contentById}
+          onOpen={(e, rect) =>
+            openPost(e.contentId, {
+              x: rect.left,
+              y: rect.top,
+              width: rect.width,
+              height: rect.height,
+            })
+          }
+          onCancel={cancel.ask}
+          onPublishNow={publishNow.ask}
+        />
+      ) : null}
+      <div className="shrink-0 pt-1">
         <TextLink onClick={() => navigate({ kind: "calendar" })}>Takvimi aç →</TextLink>
       </div>
       {cancel.dialog}
+      {publishNow.dialog}
     </div>
   );
 }

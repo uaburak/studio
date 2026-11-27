@@ -249,6 +249,8 @@ export interface CalendarEntry {
   detail: string | null;
   contentId: string;
   scheduleId: string | null;
+  /** The schedule's account ("Şimdi paylaş" publishes on it), null for a dated post. */
+  socialAccountId: string | null;
   /** The schedule's time (ms), null for a dated post. */
   scheduledAt: number | null;
   /** A pending schedule: it can be dragged onto another day. */
@@ -377,6 +379,7 @@ export function buildEntries(input: EntriesInput): CalendarEntry[] {
       detail: scheduleDetail(state),
       contentId: schedule.contentId,
       scheduleId: schedule.id,
+      socialAccountId: schedule.socialAccountId,
       scheduledAt: at,
       canMove: canMove(state),
       canCancel: canCancel(state),
@@ -416,6 +419,7 @@ export function buildEntries(input: EntriesInput): CalendarEntry[] {
       detail: null,
       contentId,
       scheduleId: null,
+      socialAccountId: null,
       scheduledAt: null,
       canMove: false,
       canCancel: false,

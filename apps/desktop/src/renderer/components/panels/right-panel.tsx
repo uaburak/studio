@@ -81,7 +81,11 @@ export function RightPanel({ width }: { width: number }) {
       className="scroll-area h-full shrink-0 border-l border-hairline bg-page"
       style={{ width }}
     >
-      <div key={pane} className="animate-fade-in px-4 pt-3.5 pb-8">
+      {/* Takvim fills the height and fits without scrolling (its post card sizes to the room). */}
+      <div
+        key={pane}
+        className={cn("animate-fade-in px-4 pt-3.5", pane === "calendar" ? "h-full pb-4" : "pb-8")}
+      >
         <PaneContent pane={pane} />
       </div>
     </aside>

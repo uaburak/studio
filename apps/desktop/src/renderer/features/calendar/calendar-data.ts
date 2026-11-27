@@ -121,8 +121,15 @@ export function useCalendarData(brandId: string | null) {
     [schedules.data, contents.data, plans.data, accounts.data, brandId, brandName, publishing.data],
   );
 
+  // The posts by id: the Takvim pane's post card shows their caption and current version.
+  const contentById = useMemo(
+    () => new Map((contents.data ?? []).map((c) => [c.id, c])),
+    [contents.data],
+  );
+
   return {
     entries,
+    contentById,
     loaded: schedules.isSuccess && contents.isSuccess,
     loading: enabled && (schedules.isLoading || contents.isLoading),
     error: schedules.error ?? contents.error ?? null,

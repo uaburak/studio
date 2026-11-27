@@ -72,6 +72,7 @@ function entry(over: Partial<CalendarEntry> = {}): CalendarEntry {
     detail: null,
     contentId: "p1",
     scheduleId: "s1",
+    socialAccountId: "acc1",
     scheduledAt: 0,
     canMove: true,
     canCancel: true,
