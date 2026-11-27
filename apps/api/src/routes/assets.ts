@@ -20,6 +20,7 @@ import type { Context } from "hono";
 import { createDb, type Db } from "../db/client.ts";
 import { type AssetRow, toAsset } from "../db/mappers.ts";
 import { assetAnalyses, assets } from "../db/schema.ts";
+import { assertBrandInScope, brandScopeOf, pushScope } from "../lib/admin-scope.ts";
 import {
   assetWithAnalysis,
   isAnalyzable,
@@ -298,6 +299,8 @@ router.post("/api/assets", async (c) => {
       `${mimeType} files are limited to ${rule.maxBytes} bytes (got ${file.size})`,
     );
   }
+  // An Admin uploads to its own brands only (multipart: not read by lib/admin-scope.ts).
+  assertBrandInScope(c, input.brandId);
   const db = createDb(c.env.DB);
   await requireBrand(db, input.brandId);
   const row = await storeAsset(c.env, db, { file, ...input });
@@ -441,6 +444,8 @@ export const assetRoutes = router
       const window = q?.trim() ? null : syncWindow(updatedSince);
       const where: SQL[] = [];
       if (brandId) where.push(eq(assets.brandId, brandId));
+      // An Admin: its brands' files only, in the SQL (search too: `searchAssets` gets `where`).
+      pushScope(c, where, assets.brandId);
       if (kind) where.push(eq(assets.kind, kind));
       if (source) where.push(eq(assets.source, source));
       if (library) where.push(libraryAssetCondition());
@@ -478,7 +483,11 @@ export const assetRoutes = router
         {
           items: await withAnalyses(db, page.items),
           nextCursor: page.nextCursor,
-          ...(await syncFields(db, "assets", window, { scopeId: brandId, firstPage: !cursor })),
+          ...(await syncFields(db, "assets", window, {
+            scopeId: brandId,
+            firstPage: !cursor,
+            brandScope: brandScopeOf(c),
+          })),
         },
         200,
       );

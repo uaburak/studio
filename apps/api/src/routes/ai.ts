@@ -48,6 +48,7 @@ import {
   toTotals,
 } from "../lib/ai-keys.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
+import { usageBrands, workerBrandBudgets } from "../lib/brand-budget.ts";
 import { badRequest, conflict, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { type AppEnv, createRouter, errors, json, jsonBody } from "../lib/router.ts";
@@ -475,9 +476,10 @@ export const aiRoutes = router
       const db = createDb(c.env.DB);
       const nowMs = Date.now();
       const monthStart = periodStarts(nowMs, tzOffset).month;
-      const [settings, spentUsd] = await Promise.all([
+      const [settings, spentUsd, brandBudgets] = await Promise.all([
         loadSettings(db),
         spentSince(db, monthStart),
+        workerBrandBudgets(db, monthStart),
       ]);
       const prefs = toPreferences(settings, nowMs);
       const out: WorkerAiSettings = {
@@ -490,6 +492,7 @@ export const aiRoutes = router
           monthStart: new Date(monthStart).toISOString(),
         },
         mediaCaptions: prefs.mediaCaptions ?? false,
+        brandBudgets,
       };
       return c.json(out, 200);
     },
@@ -535,8 +538,14 @@ export const aiRoutes = router
       const { records } = c.req.valid("json");
       const db = createDb(c.env.DB);
       const now = new Date();
+      // The brand each record's spend belongs to, from its job / run (lib/brand-budget.ts).
+      const { byJob, byRun } = await usageBrands(db, records);
       const rows = records.map((r) => ({
         id: newId(),
+        brandId:
+          (r.jobId ? byJob.get(r.jobId) : undefined) ??
+          (r.runId ? byRun.get(r.runId) : undefined) ??
+          null,
         provider: r.provider,
         model: r.model,
         kind: r.kind,

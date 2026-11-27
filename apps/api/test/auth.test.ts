@@ -718,8 +718,29 @@ describe("default deny for account sessions", () => {
     ["GET", "/api/brands/x/kit"],
   ];
 
-  // `owner` sessions of the default tenant reach data since paket 1.3 (test/owner-session.test.ts).
-  for (const role of ["member", "client"] as const) {
+  // `owner` sessions of the default tenant reach data since paket 1.3 (test/owner-session.test.ts);
+  // `member` (Admin) sessions their own brands since 2026-11-27 (test/admin-scope.test.ts).
+  it("gives a member (Admin) session the owner's settings never, other brands as 404", async () => {
+    const own = await createBrand();
+    const other = await createBrand();
+    const { token } = await signedIn({ role: "member", brandIds: [own.id] });
+    const headers = { ...lan(), ...bearer(token) };
+    for (const [method, path] of [
+      ["POST", "/api/brands"],
+      ["GET", "/api/devices"],
+      ["GET", "/api/users"],
+      ["GET", "/api/ai/keys"],
+      ["GET", "/api/openapi.json"],
+    ] as [string, string][]) {
+      const res = await call(method, path, headers, method === "POST" ? { name: "x" } : undefined);
+      expectCode(res, 403, "forbidden");
+    }
+    expectCode(await call("GET", `/api/brands/${other.id}`, headers), 404, "not_found");
+    expect((await call("GET", `/api/brands/${own.id}`, headers)).status).toBe(200);
+    expect((await call("GET", "/api/auth/me", headers)).status).toBe(200);
+  });
+
+  for (const role of ["client"] as const) {
     it(`gives a ${role} session only /api/auth/* and /api/health`, async () => {
       const brand = await createBrand();
       const { token } = await signedIn({ role, brandIds: [brand.id] });

@@ -72,6 +72,7 @@ import {
   jobs,
   schedules,
 } from "../db/schema.ts";
+import { brandScopeOf, pushScope, scopeCondition } from "../lib/admin-scope.ts";
 import { assertChecksAllowApproval } from "../lib/approval-checks.ts";
 import { pendingCounts } from "../lib/approvals.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
@@ -466,6 +467,8 @@ export const contentRoutes = createRouter()
         );
       }
       if (cursor) where.push(lt(contents.id, cursor));
+      // An Admin: its brands only, in the SQL (search too: `matchingContentIds` gets `where`).
+      pushScope(c, where, contents.brandId);
       const db = createDb(c.env.DB);
       if (q?.trim())
         where.push(contentIdsFilter(await matchingContentIds(db, where, q, limit + 1)));
@@ -488,7 +491,11 @@ export const contentRoutes = createRouter()
             (r) => toContent(r.row, r.current, pending.get(r.row.id) ?? 0),
             (r) => r.row.id,
           ),
-          ...(await syncFields(db, "contents", window, { scopeId: brandId, firstPage: !cursor })),
+          ...(await syncFields(db, "contents", window, {
+            scopeId: brandId,
+            firstPage: !cursor,
+            brandScope: brandScopeOf(c),
+          })),
         },
         200,
       );
@@ -513,7 +520,16 @@ export const contentRoutes = createRouter()
     async (c) => {
       const { ids } = c.req.valid("query");
       const db = createDb(c.env.DB);
-      const rows = await db.select().from(contentVersions).where(inArray(contentVersions.id, ids));
+      const scoped = scopeCondition(c, contents.brandId);
+      const rows = scoped
+        ? (
+            await db
+              .select({ v: contentVersions })
+              .from(contentVersions)
+              .innerJoin(contents, eq(contents.id, contentVersions.contentId))
+              .where(and(inArray(contentVersions.id, ids), scoped))
+          ).map((r) => r.v)
+        : await db.select().from(contentVersions).where(inArray(contentVersions.id, ids));
       const found = rows.map((r) => r.id);
       const slides =
         found.length > 0

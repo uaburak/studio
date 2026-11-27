@@ -268,6 +268,52 @@ export const AiBudgetPut = z
   .meta({ id: "AiBudgetPut" });
 export type AiBudgetPut = z.input<typeof AiBudgetPut>;
 
+/*
+ * BRAND CAP (2026-11-27): an optional monthly AI spend cap per brand, set by the owner. Spend is
+ * attributed to a brand by the API from the job / agent run that recorded it (`ai_usage.brand_id`).
+ * Once the month's spend of a brand reached its cap, the brand's new paid jobs are refused
+ * (`409 brand_budget_exhausted`, Turkish message) and the worker refuses paid calls of that brand
+ * (`WorkerAiSettings.brandBudgets`). The overall budget still applies.
+ */
+
+/** `PUT /api/brands/{id}/ai-cap` (owner only): null removes the cap. */
+export const BrandAiCapPut = z
+  .object({ monthlyUsd: z.number().min(0).max(1_000_000).nullable() })
+  .meta({ id: "BrandAiCapPut" });
+export type BrandAiCapPut = z.input<typeof BrandAiCapPut>;
+
+/** `GET /api/brands/{id}/ai-spend?tzOffset`: the brand's spend this month and its cap. */
+export const BrandAiSpend = z
+  .object({
+    brandId: EntityId,
+    currency: z.literal("USD"),
+    today: AiSpendTotals,
+    month: AiSpendTotals,
+    /** null: no cap. */
+    monthlyCapUsd: z.number().min(0).nullable(),
+    remainingUsd: z.number().nullable(),
+    usedPercent: z.number().nullable(),
+    /** From 80 % of the cap on. */
+    warning: z.boolean(),
+    /** The cap is reached: new paid work of the brand is refused. */
+    exhausted: z.boolean(),
+    dayStart: Timestamp,
+    monthStart: Timestamp,
+  })
+  .meta({ id: "BrandAiSpend" });
+export type BrandAiSpend = z.infer<typeof BrandAiSpend>;
+
+/** A brand cap as the worker sees it (`WorkerAiSettings.brandBudgets`). */
+export const WorkerBrandBudget = z
+  .object({
+    brandId: EntityId,
+    monthlyUsd: z.number().min(0),
+    /** Recorded spend of the brand this month when read. */
+    spentUsd: z.number().min(0),
+  })
+  .meta({ id: "WorkerBrandBudget" });
+export type WorkerBrandBudget = z.infer<typeof WorkerBrandBudget>;
+
 // --- preferences (S7) ---------------------------------------------------------------------------
 
 /**
@@ -359,6 +405,8 @@ export const WorkerAiSettings = z
     }),
     /** N12: describe new pictures with the AI (see `AiPreferences.mediaCaptions`; absent = off). */
     mediaCaptions: z.boolean().optional(),
+    /** Brands with a monthly cap (BRAND CAP above); absent from older APIs = none. */
+    brandBudgets: z.array(WorkerBrandBudget).optional(),
   })
   .meta({ id: "WorkerAiSettings" });
 export type WorkerAiSettings = z.infer<typeof WorkerAiSettings>;

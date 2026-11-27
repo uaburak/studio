@@ -21,6 +21,7 @@ import { and, count, desc, eq, inArray, lt, type SQL } from "drizzle-orm";
 import { createDb, type Db } from "../db/client.ts";
 import { toSocialAccount } from "../db/mappers.ts";
 import { schedules, socialAccounts, socialAccountTokens } from "../db/schema.ts";
+import { pushScope } from "../lib/admin-scope.ts";
 import {
   type AuditActor,
   type AuditFact,
@@ -61,7 +62,7 @@ import {
   type VaultEnv,
   vaultReady,
 } from "../lib/token-vault.ts";
-import { requireLocal, requireOwner } from "../middleware/access.ts";
+import { requireLocal, requireOwnerOrAdmin } from "../middleware/access.ts";
 import { requireBrand } from "./brands.ts";
 
 const tags = ["Social accounts"];
@@ -309,8 +310,8 @@ router.use("/api/social-accounts/linkedin/connect", requireLocal);
 router.use("/api/social-accounts/linkedin/oauth", requireLocal);
 router.use("/api/social-accounts/:id/token", requireLocal);
 // The owner may check expiry and disconnect from the phone too (iOS Ayarlar → Hesaplar).
-router.use("/api/social-accounts/:id/check", requireOwner);
-router.use("/api/social-accounts/:id/disconnect", requireOwner);
+router.use("/api/social-accounts/:id/check", requireOwnerOrAdmin);
+router.use("/api/social-accounts/:id/disconnect", requireOwnerOrAdmin);
 
 export const socialAccountRoutes = router
   .openapi(
@@ -326,6 +327,8 @@ export const socialAccountRoutes = router
       const { limit, cursor, brandId, platform, status } = c.req.valid("query");
       const where: SQL[] = [];
       if (brandId) where.push(eq(socialAccounts.brandId, brandId));
+      // An Admin: its brands' accounts only, in the SQL (lib/admin-scope.ts).
+      pushScope(c, where, socialAccounts.brandId);
       if (platform) where.push(eq(socialAccounts.platform, platform));
       if (status) where.push(eq(socialAccounts.status, status));
       if (cursor) where.push(lt(socialAccounts.id, cursor));

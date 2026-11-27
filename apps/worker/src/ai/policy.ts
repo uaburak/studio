@@ -32,6 +32,28 @@ export class BudgetExceededError extends Error {
   }
 }
 
+/**
+ * A paid call refused because its brand's monthly cap is reached (contract ai.ts BRAND CAP; the
+ * owner sets it per brand). A `BudgetExceededError`, so callers treat it like the overall budget.
+ */
+export class BrandBudgetExceededError extends BudgetExceededError {
+  override name = "BrandBudgetExceededError";
+  constructor(
+    readonly brandId: string,
+    spentUsd: number,
+    budgetUsd: number,
+  ) {
+    super(spentUsd, budgetUsd);
+    this.message = `Bu markanın aylık yapay zekâ harcama tavanı doldu (${formatUsd(spentUsd)} / ${formatUsd(budgetUsd)}); ücretli çağrı yapılmadı. Tavanı süper admin (sahip) yükseltebilir ya da ay başında yeniden açılır.`;
+  }
+}
+
+/** Which job or agent run a paid call belongs to (its brand's cap applies). */
+export interface SpendContext {
+  jobId?: string | null | undefined;
+  runId?: string | null | undefined;
+}
+
 export function isBudgetExceeded(error: unknown): error is BudgetExceededError {
   return error instanceof BudgetExceededError;
 }
@@ -59,6 +81,14 @@ export class AiPolicy {
   private localSpentUsd = 0;
   /** Estimated spend reserved by in-flight paid calls so parallel jobs cannot overshoot budget. */
   private reservedUsd = 0;
+  /** BRAND CAP: brand → cap and the API's spend figure at the last read. */
+  private brandCaps = new Map<string, { monthlyUsd: number; baseSpentUsd: number }>();
+  /** Recorded here per brand since the last read, and reserved by in-flight calls. */
+  private brandLocal = new Map<string, number>();
+  private brandReserved = new Map<string, number>();
+  /** Brand of running jobs / agent runs (`trackJob`, `trackRun`). */
+  private jobBrands = new Map<string, string>();
+  private runBrands = new Map<string, string>();
   private readonly listeners = new Set<() => void>();
   private readonly logger: Logger;
   private readonly now: () => Date;
@@ -95,6 +125,15 @@ export class AiPolicy {
     this.baseSpentUsd = settings.budget.spentUsd;
     this.monthStart = new Date(settings.budget.monthStart).getTime();
     this.localSpentUsd = pendingUsd;
+    this.brandCaps = new Map(
+      (settings.brandBudgets ?? []).map((b) => [
+        b.brandId,
+        { monthlyUsd: b.monthlyUsd, baseSpentUsd: b.spentUsd },
+      ]),
+    );
+    // The API's figure now includes what was reported; spend not reported yet is in `pendingUsd`
+    // as a total only, so the brand's local figure restarts (the next report adds it again).
+    this.brandLocal.clear();
     this.loaded = true;
     if (JSON.stringify(this.snapshot()) !== before) {
       this.logger.info(
@@ -135,10 +174,56 @@ export class AiPolicy {
   }
 
   /** A paid call this worker recorded (cost from the pricing tables). */
-  addSpend(usd: number | null | undefined): void {
+  addSpend(usd: number | null | undefined, context?: SpendContext): void {
     if (!usd || !Number.isFinite(usd) || usd <= 0) return;
     this.rollMonth();
     this.localSpentUsd += usd;
+    const brand = this.brandOf(context);
+    if (brand) this.brandLocal.set(brand, (this.brandLocal.get(brand) ?? 0) + usd);
+  }
+
+  /** A job started / ended: its paid calls count against its brand's cap. */
+  trackJob(jobId: string, brandId: string | null | undefined): void {
+    if (brandId) this.jobBrands.set(jobId, brandId);
+  }
+
+  untrackJob(jobId: string): void {
+    this.jobBrands.delete(jobId);
+  }
+
+  /** An agent run of a brand's conversation (usage reported with `runId`). */
+  trackRun(runId: string, brandId: string | null | undefined): void {
+    if (brandId) this.runBrands.set(runId, brandId);
+  }
+
+  untrackRun(runId: string): void {
+    this.runBrands.delete(runId);
+  }
+
+  private brandOf(context: SpendContext | undefined): string | undefined {
+    if (!context) return undefined;
+    return (
+      (context.jobId ? this.jobBrands.get(context.jobId) : undefined) ??
+      (context.runId ? this.runBrands.get(context.runId) : undefined)
+    );
+  }
+
+  /** The brand's spend this month as far as the worker knows (0 without a cap). */
+  brandSpentUsd(brandId: string): number {
+    this.rollMonth();
+    const cap = this.brandCaps.get(brandId);
+    return (cap?.baseSpentUsd ?? 0) + (this.brandLocal.get(brandId) ?? 0);
+  }
+
+  /** Throws `BrandBudgetExceededError` when the call's brand is at its cap (+ `amount`). */
+  private assertBrandCap(brand: string | undefined, amount: number): void {
+    if (!brand) return;
+    const cap = this.brandCaps.get(brand);
+    if (!cap) return;
+    const spent = this.brandSpentUsd(brand) + (this.brandReserved.get(brand) ?? 0);
+    if (spent >= cap.monthlyUsd || (amount > 0 && spent + amount > cap.monthlyUsd)) {
+      throw new BrandBudgetExceededError(brand, spent + amount, cap.monthlyUsd);
+    }
   }
 
   budget(): { monthlyUsd: number | null; stopAtBudget: boolean; spentUsd: number } {
@@ -149,8 +234,9 @@ export class AiPolicy {
     };
   }
 
-  /** Throws `BudgetExceededError` before a paid call when the budget stops it. */
-  assertBudget(): void {
+  /** Throws `BudgetExceededError` before a paid call when the budget (or its brand's cap) stops it. */
+  assertBudget(context?: SpendContext): void {
+    this.assertBrandCap(this.brandOf(context), 0);
     if (!this.stopAtBudget || this.monthlyUsd === null) return;
     const spent = this.spentUsd() + this.reservedUsd;
     if (spent >= this.monthlyUsd) throw new BudgetExceededError(spent, this.monthlyUsd);
@@ -160,7 +246,7 @@ export class AiPolicy {
    * Reserve `estimatedUsd` for an in-flight paid call so parallel variants cannot overshoot
    * remaining budget. Returns an idempotent `release()` function to call in `finally`.
    */
-  reserveBudget(estimatedUsd = 0): () => void {
+  reserveBudget(estimatedUsd = 0, context?: SpendContext): () => void {
     const amount = Number.isFinite(estimatedUsd) && estimatedUsd > 0 ? estimatedUsd : 0;
     if (this.stopAtBudget && this.monthlyUsd !== null) {
       const spent = this.spentUsd() + this.reservedUsd;
@@ -168,12 +254,19 @@ export class AiPolicy {
         throw new BudgetExceededError(spent + amount, this.monthlyUsd);
       }
     }
+    // BRAND CAP: a hard stop (no "stop at budget" switch), on top of the overall budget.
+    const brand = this.brandOf(context);
+    this.assertBrandCap(brand, amount);
     this.reservedUsd += amount;
+    if (brand) this.brandReserved.set(brand, (this.brandReserved.get(brand) ?? 0) + amount);
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.reservedUsd = Math.max(0, this.reservedUsd - amount);
+      if (brand) {
+        this.brandReserved.set(brand, Math.max(0, (this.brandReserved.get(brand) ?? 0) - amount));
+      }
     };
   }
 
@@ -208,6 +301,8 @@ export class AiPolicy {
       this.monthStart = start;
       this.baseSpentUsd = 0;
       this.localSpentUsd = 0;
+      for (const cap of this.brandCaps.values()) cap.baseSpentUsd = 0;
+      this.brandLocal.clear();
     }
   }
 }

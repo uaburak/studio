@@ -46,6 +46,13 @@ import { conversationView, loadAliases, requireConversation } from "../chat/read
 import { createDb } from "../db/client.ts";
 import { toAgentRun, toConversation, toConversationAlias, toMessage } from "../db/mappers.ts";
 import { agentRuns, conversations, messages } from "../db/schema.ts";
+import {
+  brandScopeOf,
+  isAdminSession,
+  pushScope,
+  scopeCondition,
+  scopeUserIdOf,
+} from "../lib/admin-scope.ts";
 import { announceWrites } from "../lib/changes.ts";
 import { ApiProblem, badRequest, conflict, zodIssues } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
@@ -111,7 +118,8 @@ conversationRoutes.get("/api/conversations/:id/stream", async (c) => {
 const ownerOnly = json(ApiErrorBody, "Only the owner (`forbidden`).");
 
 function assertOwner(principal: Principal | undefined): void {
-  if (!isOwner(principal)) {
+  // An Admin answers the customers of its brands (the brand is checked by lib/admin-scope.ts).
+  if (!isOwner(principal) && !isAdminSession(principal)) {
     throw new ApiProblem("forbidden", "Bu işlemi yalnızca ajans (sahip) yapabilir.");
   }
 }
@@ -137,6 +145,7 @@ conversationRoutes.openapi(
     const waitingWhere = and(
       eq(conversations.audience, "client"),
       isNotNull(conversations.clientWaitingAt),
+      scopeCondition(c, conversations.brandId),
     );
     const [counted] = await db.select({ n: count() }).from(conversations).where(waitingWhere);
     const rows = await db
@@ -236,6 +245,8 @@ conversationRoutes
       // Default: the owner's own chats only, as before customer conversations existed.
       if (audience !== "all") where.push(eq(conversations.audience, audience ?? "owner"));
       if (brandId) where.push(eq(conversations.brandId, brandId));
+      // An Admin: its brands only (brandless chats are the owner's), in the SQL.
+      pushScope(c, where, conversations.brandId);
       if (status && appliesValueFilters(window)) where.push(eq(conversations.status, status));
       if (window?.mode === "delta") {
         // The list shows the last activity and the running turn (`activeRunId`) too.
@@ -282,6 +293,7 @@ conversationRoutes
           ...(await syncFields(db, "conversations", window, {
             scopeId: brandId,
             firstPage: !cursor,
+            brandScope: brandScopeOf(c),
           })),
         },
         200,
@@ -427,6 +439,7 @@ conversationRoutes
       const result = UserMessageResult.parse(
         await runChat(c.env, {
           kind: "sendUserMessage",
+          scopeUserId: scopeUserIdOf(c),
           conversationId: c.req.valid("param").id,
           input: c.req.valid("json"),
         }),
@@ -456,6 +469,7 @@ conversationRoutes
       const { id, messageId } = c.req.valid("param");
       const result = await runChat(c.env, {
         kind: "answerQuestion",
+        scopeUserId: scopeUserIdOf(c),
         conversationId: id,
         messageId,
         input: c.req.valid("json"),
@@ -487,6 +501,7 @@ conversationRoutes
       const { id, messageId } = c.req.valid("param");
       const result = await runChat(c.env, {
         kind: "answerQuestions",
+        scopeUserId: scopeUserIdOf(c),
         conversationId: id,
         messageId,
         input: c.req.valid("json"),
@@ -517,6 +532,7 @@ conversationRoutes
       const { id, messageId } = c.req.valid("param");
       const result = await runChat(c.env, {
         kind: "decideConsent",
+        scopeUserId: scopeUserIdOf(c),
         conversationId: id,
         messageId,
         input: c.req.valid("json"),

@@ -26,6 +26,7 @@ import {
   conversations,
   jobs,
 } from "../db/schema.ts";
+import { brandScopeOf, scopeUserIdOf } from "../lib/admin-scope.ts";
 import { loadBudget, periodStarts, roundUsd } from "../lib/ai-keys.ts";
 import { badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
@@ -71,7 +72,12 @@ export function canvasReviseMessage(
   return lines.join("\n");
 }
 
-async function revise(env: Env, input: z.output<typeof ContentReviseRequest>) {
+async function revise(
+  env: Env,
+  input: z.output<typeof ContentReviseRequest>,
+  /** The Admin asking (the canvas turn is scoped to its brands); null = the owner. */
+  scopeUserId: string | null = null,
+) {
   const db = createDb(env.DB);
   const ids = input.contentIds;
   const rows = await db
@@ -208,6 +214,7 @@ async function revise(env: Env, input: z.output<typeof ContentReviseRequest>) {
     );
     await runChat(env, {
       kind: "sendUserMessage",
+      scopeUserId,
       conversationId,
       input: UserMessageCreate.parse({
         text,
@@ -288,6 +295,8 @@ export function defaultReelGeminiUsd(at: Date): number {
 async function measured(
   db: Db,
   reels: boolean,
+  /** An Admin: measured on its brands' generations only (lib/admin-scope.ts). */
+  brandScope: readonly string[] | null = null,
 ): Promise<{ samples: number; perItemMs: number; perItemUsd: number }> {
   const recent = await db
     .select({ id: jobs.id, startedAt: jobs.startedAt, finishedAt: jobs.finishedAt })
@@ -302,6 +311,11 @@ async function measured(
         reels
           ? eq(contents.type, "reel")
           : sql`(${contents.type} is null or ${contents.type} <> 'reel')`,
+        brandScope
+          ? brandScope.length > 0
+            ? inArray(jobs.brandId, [...brandScope])
+            : sql`0 = 1`
+          : undefined,
       ),
     )
     .orderBy(desc(jobs.finishedAt))
@@ -347,15 +361,17 @@ export async function generationEstimate(
   db: Db,
   query: z.output<typeof GenerationEstimateQuery>,
   now: Date = new Date(),
+  brandScope: readonly string[] | null = null,
 ): Promise<z.output<typeof GenerationEstimate>> {
-  const posts = await measured(db, false);
+  const posts = await measured(db, false, brandScope);
   const basis = posts.samples > 0 && posts.perItemMs > 0 ? "history" : "default";
   const perItemSeconds =
     basis === "history" ? Math.round(posts.perItemMs / 1000) : DEFAULT_SECONDS_PER_POST;
   const perItemUsd = posts.perItemUsd;
 
   const reels = Math.min(query.reels ?? 0, query.count);
-  const reel = reels > 0 ? await measured(db, true) : { samples: 0, perItemMs: 0, perItemUsd: 0 };
+  const reel =
+    reels > 0 ? await measured(db, true, brandScope) : { samples: 0, perItemMs: 0, perItemUsd: 0 };
   const perReelSeconds =
     reel.samples > 0 && reel.perItemMs > 0
       ? Math.round(reel.perItemMs / 1000)
@@ -435,7 +451,7 @@ export const bulkRoutes = createRouter()
       },
     }),
     async (c) => {
-      const result = await revise(c.env, c.req.valid("json"));
+      const result = await revise(c.env, c.req.valid("json"), scopeUserIdOf(c));
       return c.json(ContentReviseResult.parse(result), 200);
     },
   )
@@ -523,7 +539,12 @@ export const bulkRoutes = createRouter()
       responses: { 200: json(GenerationEstimate, "The estimate."), 400: errors[400] },
     }),
     async (c) => {
-      const estimate = await generationEstimate(createDb(c.env.DB), c.req.valid("query"));
+      const estimate = await generationEstimate(
+        createDb(c.env.DB),
+        c.req.valid("query"),
+        new Date(),
+        brandScopeOf(c),
+      );
       return c.json(GenerationEstimate.parse(estimate), 200);
     },
   )

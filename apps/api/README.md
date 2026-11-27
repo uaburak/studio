@@ -545,7 +545,9 @@ hesap, marka ya da posttan uzun yaşar).
 `0033_session_reauth` `user_sessions.reauthed_at`'i ekler (parolanın o oturumda en son ne zaman doğrulandığı;
 bulut kipinin step-up kuralı okur; eski oturumlarda boş). `0034_worker_tokens` yalnızca `worker_tokens` tablosunu
 ekler; tablo yalnızca `swt_` önekli isteklerde okunur, yani yerel kipte paylaşılan `WORKER_TOKEN` bu göçten önceki
-bir veritabanında da çalışır.
+bir veritabanında da çalışır. `0039_admin_scope` yalnızca sütun ekler: `brands.ai_monthly_cap_usd` (marka tavanı),
+`ai_usage.brand_id` + indeksi (harcamanın markası), `agent_runs.scope_user_id` (turu başlatan Admin; yabancı anahtar
+bilerek yok: silinen hesap turu kapsamsız yapmasın).
 
 ```sh
 pnpm --filter @studio/api db:generate --name <kisa_ad>      # şema değişince yeni migration üretir (çevrimdışı)
@@ -642,6 +644,47 @@ Müşteri, markasıyla ilgili ajansın ajanıyla sohbet eder; ajans (sahip) ayn�
   (cevap bekleyen müşteri sohbetleri ve sayısı), `POST /api/conversations/{id}/agency-reply` (ajansın kendi cevabı,
   tur başlatmaz, bekleme işaretini kaldırır), `POST /api/conversations/{id}/client-read`. Sahip müşteri sohbetinde
   ajanla konuşamaz (`POST …/messages` `409`).
+
+## Roller ve Admin (`member` rolü, 2026-11-27)
+
+| Rol (veritabanı) | Görünen ad  | Ne yapar                                                                                |
+| ---------------- | ----------- | --------------------------------------------------------------------------------------- |
+| `owner`          | Süper admin | Her şey: tüm markalar, hesaplar, AI anahtarları, bütçe, worker / cihaz, bulut ayarları. |
+| `member`         | Admin       | Sahibin yüzeyi (`/api/*`), yalnızca kendisine atanmış markalar için.                    |
+| `client`         | Müşteri     | Müşteri yüzeyi (`/api/client/*`, yukarıda); değişmedi.                                  |
+
+Kimse kendi kendine kayıt olamaz: hesapları süper admin açar (`/api/users` ya da marka → Kullanıcılar); Admin yalnızca
+kendi markasına müşteri ekler. Veritabanındaki değer `member` kaldı (0031'deki `users.role` CHECK'i yalnızca tablo
+yeniden kurularak değişebilirdi; göçler yalnızca ekler), uygulamalar `USER_ROLE_LABELS` ile "Admin" gösterir.
+
+- **Kapsam (`src/lib/admin-scope.ts`):** her sahip rotası `ADMIN_ROUTES` tablosunda açıkça sınıflanır: `forbidden`
+  (sahibin işi: AI anahtarları / genel bütçe / tercihler, hesaplar, denetim kaydı, worker'lar ve token'ları, cihazlar,
+  eşleştirme, Mac ayar köprüsü, bulut yayıncı ve yayın ayarları, bakım, araç kurulumu, yeni marka, hesap bağlama
+  OAuth'u ve token yazma), `scoped` (yol parametresinin markası veritabanından okunur: içerik, sürüm, asset, plan, plan
+  kalemi, iş, zamanlama, sohbet, mesaj, tur, takma ad, sosyal hesap, şablon, ürün, beceri, yorum, onay…), `list`
+  (işleyici kapsamı SQL'e koyar; `brandId` verilmezse yalnızca Admin'in markaları) ya da `handler`. Tabloda olmayan
+  rota `403` (varsayılan RED). Başka markanın kaynağı her zaman `404` (varlığı bile öğrenilmez). Ayrıca sorgu ve JSON
+  gövdesindeki kimliğe benzeyen her değer marka tablolarında aranır; başka markanınki (ya da markasızsa) `404`.
+  Arama (`q`), delta eşitleme (`updatedSince`; tombstone'lar markaya süzülür), `/api/jobs/stream` (Admin için `brandId`
+  ya da `jobId` zorunlu), sohbet akışları (presence yalnızca `online` / `lastSeenAt`), medya / küçük resim ve
+  müşteri notu kutusu aynı kapsamla çalışır. `requireOwner` / `requireLocal` sahibe özel kaldı.
+- **Ajan:** Admin'in mesajıyla başlayan tur `agent_runs.scope_user_id` taşır. Worker turun her çağrısında
+  `X-Studio-Run` gönderir; `runScopeGuard` o çağrılara Admin'in markalarından yalnızca sohbetin markasını kapsam verir ve
+  aynı tabloyu uygular (artı turun kendi `/api/worker/runs/{runId}/…` uçları; diğer worker uçları `403`). Kapsamlı turun
+  kendi uçları başlıksız çağrılırsa `403` (eski worker Admin turu yürütemez). Admin markayı kaybederse tur hiçbir şeye
+  erişemez. Sahibin turları ve Hub'ın iş yönlendirmesi (önce Mac, sonra bulut) değişmedi.
+- **Marka tavanı:** `PUT /api/brands/{id}/ai-cap` `{ monthlyUsd | null }` (yalnızca sahip),
+  `GET /api/brands/{id}/ai-spend?tzOffset` (sahip ve markanın Admin'i). Harcama, worker raporlarken işin / turun
+  markasına yazılır (`ai_usage.brand_id`). Tavan dolunca markanın yeni ücretli işleri `409 brand_budget_exhausted`
+  (Türkçe mesaj) ile reddedilir (`createJob`, plan üretimi); worker da ücretli çağrıyı marka tavanına göre rezerve eder
+  (`WorkerAiSettings.brandBudgets`). Genel bütçe ayrıca geçerli. Sunucu ayı İstanbul saatine göre sayar.
+- **Kullanıcı uçları:** `GET /api/brands/{id}/users`, `POST …/users` `{ name, email, role: member|client }` → tek
+  kullanımlık davet (`sui_…`), `PATCH …/users/{userId}` `{ role }` (yalnızca sahip), `DELETE …/users/{userId}`
+  (markadan çıkarır; markasız kalan hesap devre dışı), `POST …/users/{userId}/invite` (yeniden davet = parola
+  sıfırlama). Admin yalnızca müşteri ekler / çıkarır / yeniden davet eder; başka markalara da bağlı müşteriyi yeniden
+  davet edemez; listede başka markaların kimliklerini görmez. Admin için yeniden davet ve çıkarma son
+  `AUTH_REAUTH_WINDOW_MS` içinde parola ister (`403 reauth_required`); sahip için mevcut kurallar.
+- **`GET /api/auth/me`:** `access: { role, roleLabel, allBrands, brands: [{id, name}], capabilities }`.
 
 ## Buluta dağıtım (sahibi yapar)
 

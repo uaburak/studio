@@ -228,7 +228,12 @@ describe("owner sessions", () => {
     for (const role of ["member", "client"] as const) {
       const { token } = await signedIn(role, [brand.body.id]);
       const headers = { ...lan(), ...bearer(token) };
-      for (const path of ["/api/brands", "/api/audit-log", "/api/devices", "/api/jobs"]) {
+      // Admins (`member`) reach their brands' data since 2026-11-27 (test/admin-scope.test.ts).
+      const paths =
+        role === "member"
+          ? ["/api/audit-log", "/api/devices"]
+          : ["/api/brands", "/api/audit-log", "/api/devices", "/api/jobs"];
+      for (const path of paths) {
         expect((await call("GET", path, headers)).status, `${role} ${path}`).toBe(403);
       }
       expect((await call("GET", "/api/auth/me", headers)).status).toBe(200);
@@ -334,8 +339,15 @@ describe("owner session streams", () => {
       (await call("PATCH", `/api/users/${owner.user.id}`, LOCAL, { role: "member" })).status,
     ).toBe(200);
     expect(await Promise.race([stream.closed, timeout(2000)])).toBe(4004);
-    expect((await call("GET", "/api/brands", { ...lan(), ...bearer(owner.token) })).status).toBe(
+    // Now an Admin without brands: the owner's settings are closed, the brand list is empty.
+    expect((await call("GET", "/api/audit-log", { ...lan(), ...bearer(owner.token) })).status).toBe(
       403,
     );
+    const list = await call<{ items: unknown[] }>("GET", "/api/brands", {
+      ...lan(),
+      ...bearer(owner.token),
+    });
+    expect(list.status).toBe(200);
+    expect(list.body.items).toEqual([]);
   });
 });

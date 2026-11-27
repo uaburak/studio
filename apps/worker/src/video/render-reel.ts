@@ -483,7 +483,9 @@ async function ensureVoice(
   // ElevenLabs is paid: the monthly budget applies ("bütçe dolunca dur", S7).
   const releaseBudget =
     tts.name === "elevenlabs" && ctx.deps.aiUsage
-      ? await ctx.deps.aiUsage.reserveBudget(Math.max(0.001, (script.length / 1000) * 0.3))
+      ? await ctx.deps.aiUsage.reserveBudget(Math.max(0.001, (script.length / 1000) * 0.3), {
+          jobId: ctx.jobId,
+        })
       : undefined;
   let res: Awaited<ReturnType<TtsProvider["synthesize"]>>;
   try {

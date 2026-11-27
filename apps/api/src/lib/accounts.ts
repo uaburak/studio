@@ -1,18 +1,22 @@
 import {
+  type AccessCapability,
+  type AccessInfo,
   AUTH_INVITE_TTL_MS,
   AUTH_SESSION_SLIDE_MS,
   AUTH_SESSION_TTL_MS,
   type AuthSession,
+  DEFAULT_TENANT_ID,
   INVITE_TOKEN_PREFIX,
   SESSION_TOKEN_PREFIX,
   SESSION_TOKEN_RE,
   type SessionPlatform,
+  USER_ROLE_LABELS,
   type User,
   type UserRole,
 } from "@studio/contract";
-import { and, eq, gt, inArray, isNull, lt, ne, or } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, ne, or } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
-import { userBrands, userInvites, userSessions, users } from "../db/schema.ts";
+import { brands, userBrands, userInvites, userSessions, users } from "../db/schema.ts";
 import { randomToken, sha256Hex } from "./crypto.ts";
 import { newId } from "./ids.ts";
 
@@ -86,6 +90,48 @@ export async function withBrands(db: Db, rows: UserRow[]): Promise<User[]> {
     byUser.set(link.userId, list);
   }
   return rows.map((r) => toUser(r, byUser.get(r.id) ?? []));
+}
+
+// --- what the account may do (`AuthMe.access`) --------------------------------------------------
+
+const ROLE_CAPABILITIES: Record<UserRole, AccessCapability[]> = {
+  owner: [
+    "owner.settings",
+    "brands.create",
+    "studio",
+    "users.manage",
+    "brand.clients.manage",
+    "brand.admins.manage",
+    "brand.spend.read",
+    "brand.spend.cap",
+  ],
+  member: ["studio", "brand.clients.manage", "brand.spend.read"],
+  client: ["client"],
+};
+
+/**
+ * The account's role, label, brands (with names) and capabilities, for the apps to shape their
+ * UI. Only accounts of the default tenant get the owner's or an admin's capabilities (the others
+ * reach /api/auth/* only: access.ts TENANT RULE).
+ */
+export async function accessInfo(db: Db, row: UserRow, brandIds: string[]): Promise<AccessInfo> {
+  const defaultTenant = row.tenantId === DEFAULT_TENANT_ID;
+  const owner = row.role === "owner";
+  const named =
+    owner || brandIds.length === 0
+      ? []
+      : await db
+          .select({ id: brands.id, name: brands.name })
+          .from(brands)
+          .where(and(inArray(brands.id, brandIds), eq(brands.tenantId, row.tenantId)))
+          .orderBy(asc(brands.createdAt), asc(brands.id));
+  return {
+    role: row.role,
+    roleLabel: USER_ROLE_LABELS[row.role],
+    allBrands: owner && defaultTenant,
+    brands: named,
+    capabilities: defaultTenant ? [...ROLE_CAPABILITIES[row.role]] : [],
+  };
 }
 
 // --- sessions -----------------------------------------------------------------------------------

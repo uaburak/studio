@@ -94,7 +94,11 @@ type WorkerAttachment = {
   /** `hello.notify`: the worker understands `hub.notify` (older workers never get it). */
   notify?: boolean;
 };
-type ClientAttachment = { role: "client"; connectedAt: number };
+/**
+ * `scoped`: an Admin opened the socket (lib/admin-scope.ts): presence goes out without the
+ * owner's workers, running jobs of every brand, accounts and tools (`scopedPresence`).
+ */
+type ClientAttachment = { role: "client"; connectedAt: number; scoped?: boolean };
 /** A client following one conversation; `lastSentSeq` is -1 until the snapshot/replay went out. */
 type ConversationAttachment = {
   role: "conversation";
@@ -103,6 +107,8 @@ type ConversationAttachment = {
   lastSentSeq: number;
   /** A customer follows it (client-chat.ts): every frame goes out in the reduced shape. */
   client?: boolean;
+  /** An Admin follows it: presence without the owner's infrastructure (`scopedPresence`). */
+  scoped?: boolean;
 };
 type Attachment = WorkerAttachment | ClientAttachment | ConversationAttachment;
 
@@ -225,7 +231,11 @@ export class Hub extends DurableObject<Env> {
         // Inside the serial queue: no update can slip in between the
         // snapshot query and the socket joining the broadcast set.
         this.ctx.acceptWebSocket(server, ["client", tag, ...device]);
-        server.serializeAttachment({ role: "client", connectedAt: now } satisfies ClientAttachment);
+        server.serializeAttachment({
+          role: "client",
+          connectedAt: now,
+          ...(url.searchParams.get("scoped") === "1" ? { scoped: true } : {}),
+        } satisfies ClientAttachment);
         try {
           await this.openClient(server, jobId, brandId);
         } catch (error) {
@@ -257,6 +267,7 @@ export class Hub extends DurableObject<Env> {
         conversationId,
         lastSentSeq: -1,
         ...(url.searchParams.get("audience") === "client" ? { client: true } : {}),
+        ...(url.searchParams.get("scoped") === "1" ? { scoped: true } : {}),
       } satisfies ConversationAttachment);
       await this.serial(async () => {
         try {
@@ -1462,10 +1473,25 @@ export class Hub extends DurableObject<Env> {
       if (frame) trySend(ws, encodeClientConversationStreamMessage(frame));
       return;
     }
+    if (att.role === "conversation" && att.scoped && "presence" in message) {
+      trySend(
+        ws,
+        encodeConversationStreamMessage({ ...message, presence: scopedPresence(message.presence) }),
+      );
+      return;
+    }
     trySend(ws, encodeConversationStreamMessage(message));
   }
 
   private sendClient(ws: WebSocket, message: JobStreamMessage): void {
+    const att = attachmentOf(ws);
+    if (att.role === "client" && att.scoped && "presence" in message) {
+      trySend(
+        ws,
+        encodeJobStreamMessage({ ...message, presence: scopedPresence(message.presence) }),
+      );
+      return;
+    }
     trySend(ws, encodeJobStreamMessage(message));
   }
 
@@ -1545,6 +1571,20 @@ function isMacAttachment(att: WorkerAttachment): boolean {
 /** The worker's capabilities in one lane (unknown types are heavy, as `jobLane` says). */
 function laneTypes(capabilities: readonly string[], lane: JobLane): string[] {
   return capabilities.filter((type) => jobLane(type) === lane);
+}
+
+/**
+ * Presence as an Admin sees it: whether a worker is online and when it was last seen, nothing
+ * else (no worker names, no running jobs of other brands, no accounts, limits or tools).
+ */
+export function scopedPresence(presence: WorkerPresence): WorkerPresence {
+  return {
+    online: presence.online,
+    lastSeenAt: presence.lastSeenAt,
+    workers: [],
+    currentJobs: [],
+    queueLength: 0,
+  };
 }
 
 function attachmentOf(ws: WebSocket): Attachment {

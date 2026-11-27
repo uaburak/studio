@@ -20,6 +20,7 @@ import { loadPlan, plansWithItems, requireRun } from "../chat/read.ts";
 import { createDb } from "../db/client.ts";
 import { toAgentRun } from "../db/mappers.ts";
 import { contentPlans, planItems } from "../db/schema.ts";
+import { brandScopeOf, pushScope } from "../lib/admin-scope.ts";
 import { toPage } from "../lib/pagination.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
@@ -81,6 +82,8 @@ export const planRoutes = createRouter()
       const window = syncWindow(updatedSince);
       const where: SQL[] = [];
       if (brandId) where.push(eq(contentPlans.brandId, brandId));
+      // An Admin: its brands' plans only, in the SQL (lib/admin-scope.ts).
+      pushScope(c, where, contentPlans.brandId);
       if (conversationId) where.push(eq(contentPlans.conversationId, conversationId));
       if (status && appliesValueFilters(window)) where.push(eq(contentPlans.status, status));
       if (window?.mode === "delta") {
@@ -111,7 +114,11 @@ export const planRoutes = createRouter()
         {
           items: await plansWithItems(db, page.items),
           nextCursor: page.nextCursor,
-          ...(await syncFields(db, "plans", window, { scopeId: brandId, firstPage: !cursor })),
+          ...(await syncFields(db, "plans", window, {
+            scopeId: brandId,
+            firstPage: !cursor,
+            brandScope: brandScopeOf(c),
+          })),
         },
         200,
       );

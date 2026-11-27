@@ -213,8 +213,105 @@ export const AuthSessionList = z
   .meta({ id: "AuthSessionList", description: "The caller's live sessions, newest first." });
 export type AuthSessionList = z.infer<typeof AuthSessionList>;
 
-export const AuthMe = z.object({ user: User, session: AuthSession }).meta({ id: "AuthMe" });
+/*
+ * ROLES (2026-11-27). Stored values stay `owner | member | client` (the `users.role` CHECK of
+ * migration 0031); what people see:
+ *   - `owner`  = "Süper admin": everything.
+ *   - `member` = "Admin": the owner's surface, limited to the brands given to the account
+ *                (apps/api src/lib/admin-scope.ts); may add / remove / re-invite customers of
+ *                those brands only.
+ *   - `client` = "Müşteri": the customer surface (/api/client/*).
+ */
+export const USER_ROLE_LABELS = {
+  owner: "Süper admin",
+  member: "Admin",
+  client: "Müşteri",
+} as const satisfies Record<UserRole, string>;
+
+/**
+ * What the signed-in account may do (`AuthMe.access.capabilities`), for the apps to show or hide
+ * whole sections. The server enforces every one of them on its own; this is only a hint.
+ */
+export const AccessCapability = z
+  .enum([
+    /** Every brand, the owner's settings, accounts, worker tokens, devices, audit log. */
+    "owner.settings",
+    /** Open new brands. */
+    "brands.create",
+    /** The owner's surface (contents, chat, plans, media, publishing…) for `access.brands`. */
+    "studio",
+    /** Accounts of every role, every brand (`/api/users`). */
+    "users.manage",
+    /** Customer accounts of `access.brands` (`/api/brands/{id}/users`). */
+    "brand.clients.manage",
+    /** Admin accounts of a brand (`/api/brands/{id}/users` with role `member`). */
+    "brand.admins.manage",
+    /** Read a brand's AI spend and cap (`/api/brands/{id}/ai-spend`). */
+    "brand.spend.read",
+    /** Set a brand's monthly AI cap (`PUT /api/brands/{id}/ai-cap`). */
+    "brand.spend.cap",
+    /** The customer surface (/api/client/*). */
+    "client",
+  ])
+  .meta({ id: "AccessCapability" });
+export type AccessCapability = z.infer<typeof AccessCapability>;
+
+export const AccessBrand = z.object({ id: EntityId, name: z.string() }).meta({ id: "AccessBrand" });
+export type AccessBrand = z.infer<typeof AccessBrand>;
+
+export const AccessInfo = z
+  .object({
+    role: UserRole,
+    /** "Süper admin" | "Admin" | "Müşteri" (USER_ROLE_LABELS). */
+    roleLabel: z.string(),
+    /** True for `owner`: every brand (then `brands` is empty; list them with GET /api/brands). */
+    allBrands: z.boolean(),
+    /** The brands the account is limited to (name included), oldest first. */
+    brands: z.array(AccessBrand),
+    capabilities: z.array(AccessCapability),
+  })
+  .meta({ id: "AccessInfo" });
+export type AccessInfo = z.infer<typeof AccessInfo>;
+
+export const AuthMe = z
+  .object({ user: User, session: AuthSession, access: AccessInfo })
+  .meta({ id: "AuthMe" });
 export type AuthMe = z.infer<typeof AuthMe>;
+
+// --- brand users (marka ayrıntısı → "Kullanıcılar") ---------------------------------------------
+
+/** Roles a brand's users tab can add: "Admin" (`member`, owner only) or "Müşteri" (`client`). */
+export const BrandUserRole = z.enum(["member", "client"]).meta({ id: "BrandUserRole" });
+export type BrandUserRole = z.infer<typeof BrandUserRole>;
+
+export const BrandUser = User.extend({
+  /** USER_ROLE_LABELS[role]. */
+  roleLabel: z.string(),
+}).meta({ id: "BrandUser" });
+export type BrandUser = z.infer<typeof BrandUser>;
+
+export const BrandUserList = z.object({ items: z.array(BrandUser) }).meta({
+  id: "BrandUserList",
+  description: "The brand's admin and customer accounts, oldest first.",
+});
+export type BrandUserList = z.infer<typeof BrandUserList>;
+
+export const BrandUserCreate = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    email: Email,
+    role: BrandUserRole,
+  })
+  .meta({ id: "BrandUserCreate" });
+export type BrandUserCreate = z.input<typeof BrandUserCreate>;
+
+export const BrandUserUpdate = z.object({ role: BrandUserRole }).meta({ id: "BrandUserUpdate" });
+export type BrandUserUpdate = z.input<typeof BrandUserUpdate>;
+
+export const BrandUserWithInvite = z
+  .object({ user: BrandUser, invite: InviteIssued })
+  .meta({ id: "BrandUserWithInvite" });
+export type BrandUserWithInvite = z.infer<typeof BrandUserWithInvite>;
 
 export const PasswordChange = z
   .object({

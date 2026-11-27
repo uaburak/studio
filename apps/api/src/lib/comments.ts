@@ -203,9 +203,12 @@ const unreadSql = and(
 export async function listThreads(
   db: Db,
   q: z.output<typeof CommentListQuery>,
+  /** An Admin's brands (lib/admin-scope.ts); null = every brand. */
+  brandScope: readonly string[] | null = null,
 ): Promise<{ items: CommentThread[]; nextCursor: string | null }> {
   const filters: (SQL | undefined)[] = [isNull(postComments.parentId)];
   if (q.brandId) filters.push(eq(postComments.brandId, q.brandId));
+  if (brandScope) filters.push(inBrands(postComments.brandId, brandScope));
   if (q.contentId) filters.push(eq(postComments.contentId, q.contentId));
   if (q.socialAccountId) filters.push(eq(postComments.socialAccountId, q.socialAccountId));
   if (!q.includeDeleted) filters.push(isNull(postComments.deletedAt));
@@ -271,8 +274,21 @@ export async function requireComment(db: Db, id: string): Promise<CommentRow> {
   return row;
 }
 
-export async function commentSummary(db: Db, brandId: string | undefined): Promise<CommentSummary> {
-  const brandFilter = brandId ? eq(postComments.brandId, brandId) : undefined;
+/** `column in brands` (an empty scope matches nothing). */
+function inBrands(column: typeof postComments.brandId, brandScope: readonly string[]): SQL {
+  return brandScope.length > 0 ? inArray(column, [...brandScope]) : sql`0 = 1`;
+}
+
+export async function commentSummary(
+  db: Db,
+  brandId: string | undefined,
+  /** An Admin's brands (lib/admin-scope.ts); null = every brand. */
+  brandScope: readonly string[] | null = null,
+): Promise<CommentSummary> {
+  const brandFilter = and(
+    brandId ? eq(postComments.brandId, brandId) : undefined,
+    brandScope ? inBrands(postComments.brandId, brandScope) : undefined,
+  );
   const unreadRows = await db
     .select({ brandId: postComments.brandId, contentId: postComments.contentId, n: count() })
     .from(postComments)
@@ -312,7 +328,16 @@ export async function commentSummary(db: Db, brandId: string | undefined): Promi
     .select({ s: engagementSync, a: socialAccounts })
     .from(engagementSync)
     .innerJoin(socialAccounts, eq(socialAccounts.id, engagementSync.socialAccountId))
-    .where(brandId ? eq(socialAccounts.brandId, brandId) : undefined);
+    .where(
+      and(
+        brandId ? eq(socialAccounts.brandId, brandId) : undefined,
+        brandScope
+          ? brandScope.length > 0
+            ? inArray(socialAccounts.brandId, [...brandScope])
+            : sql`0 = 1`
+          : undefined,
+      ),
+    );
   const last = syncRows
     .map((r) => r.s.commentsSyncedAt?.getTime() ?? 0)
     .reduce((a, b) => Math.max(a, b), 0);

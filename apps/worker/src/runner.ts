@@ -84,6 +84,9 @@ export interface JobRunnerOptions {
   maxRuntime?: { defaultMs?: number; byType?: Readonly<Record<string, number>> };
   /** While true the run-time clock stands still (Claude parked at a usage limit). */
   paused?: () => boolean;
+  /** A job started / finished here (the AI policy counts its paid calls against its brand). */
+  onJobStart?: (job: Job) => void;
+  onJobEnd?: (job: Job) => void;
   /** Clock (tests). */
   now?: () => number;
   logger?: Logger;
@@ -306,6 +309,7 @@ export class JobRunner {
 
     this.logger.info(`job ${job.id} (${job.type}) started${attempt ? `, attempt ${attempt}` : ""}`);
     this.active.set(job.id, entry);
+    this.options.onJobStart?.(job);
 
     entry.done = (async () => {
       let result: JobResultMessage;
@@ -365,7 +369,7 @@ export class JobRunner {
       }
       this.active.delete(job.id);
       this.sendResult(final);
-    })();
+    })().finally(() => this.options.onJobEnd?.(job));
   }
 
   private sendResult(result: JobResultMessage): void {

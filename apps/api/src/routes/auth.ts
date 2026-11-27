@@ -25,6 +25,7 @@ import { createDb, type Db } from "../db/client.ts";
 import { userInvites, userSessions, users } from "../db/schema.ts";
 import { tokensMatch } from "../hub/auth.ts";
 import {
+  accessInfo,
   brandIdsOf,
   findLiveInvite,
   newSession,
@@ -300,10 +301,12 @@ authRoutes.openapi(
       db.query.userSessions.findFirst({ where: eq(userSessions.id, principal.sessionId) }),
     ]);
     if (!user || !session) throw notFound("session", principal.sessionId);
+    const brandIds = await brandIdsOf(db, user.id);
     return c.json(
       AuthMe.parse({
-        user: toUser(user, await brandIdsOf(db, user.id)),
+        user: toUser(user, brandIds),
         session: toAuthSession(session, principal.sessionId),
+        access: await accessInfo(db, user, brandIds),
       }),
       200,
     );

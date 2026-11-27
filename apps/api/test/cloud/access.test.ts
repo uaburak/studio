@@ -108,9 +108,12 @@ describe("cloud mode: no Mac", () => {
     });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     expect((await call("GET", "/api/brands", bearer(owner.token))).status).toBe(200);
-    // A member session still reaches /api/auth only (default deny is unchanged).
+    // A member (Admin) session without brands: the owner's settings are closed, lists are empty.
     const member = await signedIn("member");
-    expectCode(await call("GET", "/api/brands", bearer(member.token)), 403, "forbidden");
+    expectCode(await call("GET", "/api/audit-log", bearer(member.token)), 403, "forbidden");
+    const list = await call("GET", "/api/brands", bearer(member.token));
+    expect(list.status).toBe(200);
+    expect((list.body as { items: unknown[] }).items).toEqual([]);
     expect((await call("GET", "/api/auth/me", bearer(member.token))).status).toBe(200);
   });
 });

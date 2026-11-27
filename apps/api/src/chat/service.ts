@@ -104,6 +104,7 @@ import {
   messages,
   planItems,
 } from "../db/schema.ts";
+import { assertBrandBudget } from "../lib/brand-budget.ts";
 import { clientChatForbidden, isClientConversation } from "../lib/client-chat.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
@@ -137,7 +138,7 @@ import {
 export const CHAT_TURN_PRIORITY = 10;
 export const CHAT_TURN_MAX_ATTEMPTS = 2;
 
-export type ChatCommand =
+type ChatCommandBody =
   | { kind: "updateConversation"; id: string; input: z.output<typeof ConversationUpdate> }
   | { kind: "sendUserMessage"; conversationId: string; input: z.output<typeof UserMessageCreate> }
   | {
@@ -192,6 +193,13 @@ export type ChatCommand =
     }
   | { kind: "sendAgencyReply"; conversationId: string; input: z.output<typeof AgencyReplyCreate> }
   | { kind: "markClientRead"; conversationId: string };
+
+/**
+ * A chat command; `scopeUserId` names the Admin (`member`) account it is done for: a turn it
+ * starts is limited to that account's brands (`agent_runs.scope_user_id`, lib/admin-scope.ts).
+ * Absent / null: the owner (unscoped).
+ */
+export type ChatCommand = ChatCommandBody & { scopeUserId?: string | null | undefined };
 
 export interface ClientSendResult {
   message: Message;
@@ -259,6 +267,8 @@ class Change {
     readonly db: Db,
     readonly now: Date,
     private readonly effects: ChatEffects,
+    /** The Admin the change is done for (turns it starts are scoped); null = the owner. */
+    readonly scopeUserId: string | null = null,
   ) {}
 
   add(stmt: BatchItem<"sqlite">): void {
@@ -719,6 +729,7 @@ function startTurn(
     updatedAt: now,
     startedAt: null,
     finishedAt: null,
+    scopeUserId: change.scopeUserId,
   };
   change.add(db.insert(agentRuns).values(run));
   change.jobCreated(jobId);
@@ -1048,7 +1059,7 @@ export async function executeChat(
   command: ChatCommand,
   effects: ChatEffects,
 ): Promise<ChatResults[ChatCommand["kind"]]> {
-  const change = new Change(db, new Date(), effects);
+  const change = new Change(db, new Date(), effects, command.scopeUserId ?? null);
   switch (command.kind) {
     case "updateConversation":
       return updateConversation(change, command.id, command.input);
@@ -2385,6 +2396,8 @@ async function generatePlan(
       { path: "force", message: "name the items to regenerate in itemIds" },
     ]);
   }
+  // The brand's monthly AI cap (lib/brand-budget.ts): no new paid generations once it is reached.
+  await assertBrandBudget(db, plan.brandId, "content.generate", now.getTime());
   const jobsById = await generationJobs(db, items);
   const posts = await itemPosts(
     db,

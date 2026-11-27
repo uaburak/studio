@@ -3,7 +3,19 @@ import { ApiErrorBody, EntityId } from "@studio/contract";
 import type { Principal } from "../middleware/access.ts";
 import { errorBody, zodIssues } from "./errors.ts";
 
-export type AppEnv = { Bindings: Env; Variables: { principal?: Principal } };
+export type AppEnv = {
+  Bindings: Env;
+  Variables: {
+    principal?: Principal;
+    /**
+     * The brands this request is limited to (lib/admin-scope.ts): an Admin session or an agent run
+     * an admin started. Absent: unrestricted (owner, Mac, paired device, worker).
+     */
+    brandScope?: string[];
+    /** The Admin account behind a scoped request (its session, or the run it started). */
+    scopeUserId?: string;
+  };
+};
 
 /**
  * Every router shares one validation hook, so a bad body, query or path

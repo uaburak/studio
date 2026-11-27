@@ -4,6 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { createDb } from "./db/client.ts";
 import { toJob } from "./db/mappers.ts";
 import { jobs } from "./db/schema.ts";
+import { runScopeGuard } from "./lib/admin-scope.ts";
 import { nudgeOnSyncRequest } from "./lib/changes.ts";
 import { clientRunGuard } from "./lib/client-chat.ts";
 import { errorBody, handleError } from "./lib/errors.ts";
@@ -23,6 +24,7 @@ import { brandKitRoutes } from "./routes/brand-kits.ts";
 import { brandProductRoutes } from "./routes/brand-products.ts";
 import { brandProfileRoutes } from "./routes/brand-profiles.ts";
 import { brandSkillRoutes } from "./routes/brand-skills.ts";
+import { brandUserRoutes } from "./routes/brand-users.ts";
 import { brandRoutes } from "./routes/brands.ts";
 import { bulkRoutes } from "./routes/bulk.ts";
 import { clientRoutes } from "./routes/client.ts";
@@ -69,6 +71,8 @@ app.use("/api/*", cloudCors);
 app.use("/api/*", accessControl);
 // The agent in a customer conversation reaches only its own run's turn API (lib/client-chat.ts).
 app.use("/api/*", clientRunGuard);
+// The agent of a run an admin started reaches only that brand (lib/admin-scope.ts).
+app.use("/api/*", runScopeGuard);
 // A write that asked the worker for a cloud sync tells it at once (lib/changes.ts).
 app.use("/api/*", nudgeOnSyncRequest);
 
@@ -178,6 +182,7 @@ app.route("/", deviceRoutes);
 
 app.route("/", authRoutes); // /api/auth/* (public sign-in and invites; account sessions)
 app.route("/", userRoutes); // /api/users/* (owner)
+app.route("/", brandUserRoutes); // /api/brands/{id}/users*, ai-spend, ai-cap (owner; Admin scoped)
 app.route("/", auditLogRoutes); // /api/audit-log (owner; paket 1.3)
 
 // --- The customer surface (Aşama 5): client sessions on an allow-list, brand-scoped ------------

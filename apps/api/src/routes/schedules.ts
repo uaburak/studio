@@ -29,6 +29,7 @@ import {
   socialAccounts,
   socialAccountTokens,
 } from "../db/schema.ts";
+import { brandScopeOf, pushScope } from "../lib/admin-scope.ts";
 import { type AuditActor, type AuditFact, auditActor, auditStatement } from "../lib/audit.ts";
 import { announceChange, scheduleChange } from "../lib/changes.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
@@ -404,6 +405,8 @@ export const scheduleRoutes = createRouter()
       const values = appliesValueFilters(window);
       const where: SQL[] = [];
       if (q.brandId) where.push(eq(schedules.brandId, q.brandId));
+      // An Admin: its brands' schedules only, in the SQL (lib/admin-scope.ts).
+      pushScope(c, where, schedules.brandId);
       if (q.contentId) where.push(eq(schedules.contentId, q.contentId));
       if (q.socialAccountId) where.push(eq(schedules.socialAccountId, q.socialAccountId));
       // A delta sends every changed schedule (a cancelled or moved one too): the client filters.
@@ -436,6 +439,7 @@ export const scheduleRoutes = createRouter()
           ...(await syncFields(db, "schedules", window, {
             scopeId: q.brandId,
             firstPage: !q.cursor,
+            brandScope: brandScopeOf(c),
           })),
         },
         200,

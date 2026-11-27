@@ -12,12 +12,13 @@ import {
 import { and, asc, desc, eq, lt, type SQL } from "drizzle-orm";
 import { createDb } from "../db/client.ts";
 import { clientFeedback, clientShares } from "../db/schema.ts";
+import { pushScope } from "../lib/admin-scope.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
 import { shareVersion, toClientFeedback, toShareStatus } from "../lib/client-portal.ts";
 import { badRequest, conflict, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { createRouter, errors, json, jsonBody } from "../lib/router.ts";
-import { requireOwner } from "../middleware/access.ts";
+import { requireOwnerOrAdmin } from "../middleware/access.ts";
 import { assertNotTrashed, loadContent } from "./contents.ts";
 
 /*
@@ -37,7 +38,7 @@ for (const path of [
   "/api/contents/:id/client-feedback",
   "/api/client-feedback",
 ]) {
-  clientShareRoutes.use(path, requireOwner);
+  clientShareRoutes.use(path, requireOwnerOrAdmin);
 }
 
 /** The display name of an agency note: the owner account's name, else "Ajans" (no device names). */
@@ -263,6 +264,8 @@ clientShareRoutes.openapi(
     const db = createDb(c.env.DB);
     const where: SQL[] = [];
     if (q.brandId) where.push(eq(clientFeedback.brandId, q.brandId));
+    // An Admin: its brands' notes only, in the SQL (lib/admin-scope.ts).
+    pushScope(c, where, clientFeedback.brandId);
     if (q.contentId) where.push(eq(clientFeedback.contentId, q.contentId));
     if (q.cursor) where.push(lt(clientFeedback.id, q.cursor));
     const rows = await db

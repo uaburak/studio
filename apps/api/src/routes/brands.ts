@@ -13,6 +13,7 @@ import { and, desc, eq, gte, lt, type SQL } from "drizzle-orm";
 import { createDb, type Db } from "../db/client.ts";
 import { toBrand } from "../db/mappers.ts";
 import { brands } from "../db/schema.ts";
+import { brandScopeOf, pushScope } from "../lib/admin-scope.ts";
 import { badRequest, conflict, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { mentionCandidates } from "../lib/mentions.ts";
@@ -50,6 +51,8 @@ export const brandRoutes = createRouter()
       if (status && appliesValueFilters(window)) where.push(eq(brands.status, status));
       if (window?.mode === "delta") where.push(gte(brands.updatedAt, window.since));
       if (cursor) where.push(lt(brands.id, cursor));
+      // An Admin (or an admin's agent run): its brands only, in the SQL (lib/admin-scope.ts).
+      pushScope(c, where, brands.id);
       const db = createDb(c.env.DB);
       const rows = await db
         .select()
@@ -60,7 +63,10 @@ export const brandRoutes = createRouter()
       return c.json(
         {
           ...toPage(rows, limit, toBrand, (r) => r.id),
-          ...(await syncFields(db, "brands", window, { firstPage: !cursor })),
+          ...(await syncFields(db, "brands", window, {
+            firstPage: !cursor,
+            brandScope: brandScopeOf(c),
+          })),
         },
         200,
       );

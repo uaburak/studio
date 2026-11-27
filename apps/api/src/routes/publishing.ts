@@ -14,6 +14,7 @@ import { z } from "zod";
 import { createDb, type Db } from "../db/client.ts";
 import { toPublishLog, toSchedule } from "../db/mappers.ts";
 import { contents, publishLogs, schedules, socialAccounts } from "../db/schema.ts";
+import { pushScope } from "../lib/admin-scope.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
 import { announceChange } from "../lib/changes.ts";
 import { badRequest, conflict } from "../lib/errors.ts";
@@ -309,6 +310,8 @@ export const publishingRoutes = router
       const db = createDb(c.env.DB);
       const where: SQL[] = [];
       if (q.brandId) where.push(eq(schedules.brandId, q.brandId));
+      // An Admin: its brands' publish attempts only, in the SQL (lib/admin-scope.ts).
+      pushScope(c, where, schedules.brandId);
       if (q.finishedAfter) {
         where.push(isNotNull(publishLogs.finishedAt));
         where.push(gt(publishLogs.finishedAt, new Date(q.finishedAfter)));

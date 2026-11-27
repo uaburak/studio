@@ -22,7 +22,7 @@ import {
   workerImportContext,
 } from "../lib/instagram-import.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
-import { requireOwner } from "../middleware/access.ts";
+import { requireOwnerOrAdmin } from "../middleware/access.ts";
 import { requireWorkerToken } from "../middleware/worker-auth.ts";
 
 const tags = ["Social accounts"];
@@ -31,7 +31,7 @@ const security = [{ workerToken: [] }];
 const unauthorized = { description: "Missing or wrong worker token (plain text)." };
 
 const router = createRouter();
-router.use("/api/social-accounts/:id/instagram-import", requireOwner);
+router.use("/api/social-accounts/:id/instagram-import", requireOwnerOrAdmin);
 router.use("/api/worker/instagram-import/*", requireWorkerToken);
 
 export const instagramImportRoutes = router

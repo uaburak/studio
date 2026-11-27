@@ -149,6 +149,11 @@ export const brands = sqliteTable(
      * tables reference) is not worth it; the API only ever writes known tenant ids.
      */
     tenantId: text("tenant_id").notNull().default(DEFAULT_TENANT_ID),
+    /**
+     * Monthly AI spend cap of the brand in USD (0039; null = none). Set by the owner only; once
+     * the month's spend reached it the brand's new paid jobs are refused (contract ai.ts BRAND CAP).
+     */
+    aiMonthlyCapUsd: real("ai_monthly_cap_usd"),
   },
   (t) => [
     uniqueIndex("brands_slug_unique").on(t.slug),
@@ -1022,6 +1027,14 @@ export const agentRuns = sqliteTable(
     updatedAt: updatedAt(),
     startedAt: integer("started_at", { mode: "timestamp_ms" }),
     finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+    /**
+     * The `member` ("Admin") account whose message started the run (0039; null = the owner, the
+     * Mac or a paired device). The run is then limited to that account's brands that include the
+     * conversation's brand (src/lib/admin-scope.ts `runScopeGuard`). No foreign key on purpose: a
+     * deleted account must not turn its runs into unscoped ones (`set null`); an unknown or
+     * disabled account scopes the run to nothing.
+     */
+    scopeUserId: text("scope_user_id"),
   },
   (t) => [
     index("agent_runs_conversation_idx").on(t.conversationId, t.id),
@@ -1356,10 +1369,16 @@ export const aiUsage = sqliteTable(
     pricingVersion: text("pricing_version"),
     occurredAt: integer("occurred_at", { mode: "timestamp_ms" }).notNull(),
     createdAt: createdAt(),
+    /**
+     * The brand the spend belongs to (0039), derived by the API from `job_id` / `run_id` when the
+     * worker reports it (never taken from the worker); null = none (brandless work, older rows).
+     */
+    brandId: text("brand_id"),
   },
   (t) => [
     index("ai_usage_provider_time_idx").on(t.provider, t.occurredAt),
     index("ai_usage_job_idx").on(t.jobId),
+    index("ai_usage_brand_time_idx").on(t.brandId, t.occurredAt),
   ],
 );
 

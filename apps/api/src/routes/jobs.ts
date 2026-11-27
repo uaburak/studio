@@ -14,8 +14,17 @@ import { and, desc, eq, inArray, lt, type SQL } from "drizzle-orm";
 import { createDb } from "../db/client.ts";
 import { toJob } from "../db/mappers.ts";
 import { conversations, jobs, schedules } from "../db/schema.ts";
+import { brandScopeOf, isAdminSession, pushScope } from "../lib/admin-scope.ts";
+import { assertBrandBudget } from "../lib/brand-budget.ts";
 import { clientChatForbidden, isClientConversation } from "../lib/client-chat.ts";
-import { badRequest, conflict, invalidTransition, notFound, zodIssues } from "../lib/errors.ts";
+import {
+  ApiProblem,
+  badRequest,
+  conflict,
+  invalidTransition,
+  notFound,
+  zodIssues,
+} from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { computeRequirements } from "../lib/job-requirements.ts";
 import { toPage } from "../lib/pagination.ts";
@@ -39,6 +48,8 @@ export function tagStream(target: URL, principal: Principal | undefined): void {
     target.searchParams.set("session", principal.sessionId);
     target.searchParams.set("user", principal.userId);
   }
+  // An Admin: presence without the owner's infrastructure (hub.ts `scopedPresence`).
+  if (isAdminSession(principal)) target.searchParams.set("scoped", "1");
 }
 
 /** Close the streams of ended account sessions or of a whole account (best effort). */
@@ -111,6 +122,8 @@ export async function createJob(
       { path: "brandId", message: "required for this job type" },
     ]);
   }
+  // The brand's monthly AI cap (lib/brand-budget.ts): no new paid work once it is reached.
+  await assertBrandBudget(db, brandId, input.type);
 
   const payloadSchema = JOB_PAYLOAD_SCHEMAS[input.type];
   if (payloadSchema) {
@@ -232,6 +245,11 @@ jobRoutes.get("/api/jobs/stream", async (c) => {
     if (!row) throw notFound("job", query.jobId);
   }
   if (query.brandId) await requireBrand(db, query.brandId);
+  // An Admin follows one brand of its own or one job of it (the ids were checked against its
+  // brands by lib/admin-scope.ts); "every job" would include other brands.
+  if (brandScopeOf(c) !== null && !query.jobId && !query.brandId) {
+    throw new ApiProblem("forbidden", "Canlı iş akışı için kendi markanızı seçin (brandId).");
+  }
   return openStream(c.env, c.req.raw, query, c.get("principal"));
 });
 
@@ -253,6 +271,8 @@ jobRoutes
       if (status) where.push(eq(jobs.status, status));
       if (type) where.push(eq(jobs.type, type));
       if (cursor) where.push(lt(jobs.id, cursor));
+      // An Admin: its brands' jobs only (brandless jobs are the owner's), in the SQL.
+      pushScope(c, where, jobs.brandId);
       const rows = await createDb(c.env.DB)
         .select()
         .from(jobs)
@@ -283,7 +303,16 @@ jobRoutes
       },
     }),
     async (c) => {
-      const job = await createJob(c.env, c.req.valid("json"));
+      const input = c.req.valid("json");
+      // An Admin (or an admin's agent run): brand work only; brandless job types (syncs of every
+      // account, demo, media backfill) are the owner's.
+      if (brandScopeOf(c) !== null && !JOB_TYPE_REQUIREMENTS[input.type].brand) {
+        throw new ApiProblem(
+          "forbidden",
+          "Bu iş türünü yalnızca süper admin (sahip) başlatabilir.",
+        );
+      }
+      const job = await createJob(c.env, input);
       return c.json(job, 201);
     },
   )

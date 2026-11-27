@@ -10,6 +10,7 @@ import { createDb } from "../db/client.ts";
 import { devices } from "../db/schema.ts";
 import { bearerToken, tokensMatch } from "../hub/auth.ts";
 import { resolveSession } from "../lib/accounts.ts";
+import { adminGate, isAdminSession } from "../lib/admin-scope.ts";
 import { sha256Hex } from "../lib/crypto.ts";
 import { errorBody } from "../lib/errors.ts";
 import { isCloud } from "../lib/mode.ts";
@@ -69,7 +70,13 @@ import { authenticateWorkerRequest, isWorkerTokenShape } from "../lib/worker-tok
  * other tenant (owner included) must not read data at all: it gets /api/auth/* and /api/health
  * only, like the other roles (`isOwnerSession`).
  *
- * DEFAULT DENY FOR THE OTHER ROLES: a `member` session reaches only /api/auth/* and /api/health; a
+ * ADMIN (`member`, shown as "Admin"; 2026-11-27): reaches the owner's routes, but only through the
+ * explicit table `ADMIN_ROUTES` (src/lib/admin-scope.ts) with its brands as the scope: every route
+ * is `forbidden`, `scoped` (the resource's brand looked up in the database), `list` (scope in
+ * the handler's SQL) or `handler`; a route missing from the table is 403 (default deny). Never
+ * `requireOwner` / `requireLocal` (those check the `owner` role).
+ *
+ * DEFAULT DENY FOR THE OTHER ROLES: a
  * `client` session additionally the explicit allow-list `CLIENT_ROUTES` (/api/client/*, Aşama 5),
  * whose handlers scope every query to the session's brands (src/lib/client-scope.ts). Every other
  * route answers 403 for them, here, in one place (`userMayReach`). Routes are opened to those roles
@@ -241,6 +248,8 @@ export function isOwnerSession(principal: Principal | undefined): principal is U
  */
 export function userMayReach(principal: UserPrincipal, path: string, method = "GET"): boolean {
   if (accountPathOnly(path) || isOwnerSession(principal)) return true;
+  // Admins: further checked against ADMIN_ROUTES with their brands (`adminGate`).
+  if (isAdminSession(principal)) return true;
   return isClientSession(principal) && clientMayReach(method, path);
 }
 
@@ -375,6 +384,11 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
       );
     }
   }
+  // Admins: the ADMIN_ROUTES table with the session's brands (lib/admin-scope.ts).
+  if (isAdminSession(principal) && !accountPathOnly(c.req.path)) {
+    const refused = await adminGate(c, principal);
+    if (refused) return refused;
+  }
   await next();
 };
 
@@ -482,6 +496,23 @@ export const requireOwner: MiddlewareHandler<AppEnv> = async (c, next) => {
     );
   }
   await next();
+};
+
+/**
+ * The owner, or an Admin whose request lib/admin-scope.ts already scoped to its brands (the
+ * route is `scoped` in ADMIN_ROUTES): brand work the owner did alone before Admins existed (customer
+ * shares, an account's check / disconnect, the Instagram import). Never the worker or a customer.
+ */
+export const requireOwnerOrAdmin: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const principal = c.get("principal");
+  if (isOwner(principal) || (isAdminSession(principal) && c.get("brandScope") !== undefined)) {
+    await next();
+    return;
+  }
+  return c.json(
+    errorBody("forbidden", "only the owner (the Mac or a paired phone) can do this"),
+    403,
+  );
 };
 
 /** Private and link-local IPv4 / IPv6 ranges (a phone on the LAN), CGNAT (VPN overlays) too. */

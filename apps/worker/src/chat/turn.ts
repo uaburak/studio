@@ -592,7 +592,11 @@ async function runChatTurn(
   ctx: JobContext,
   deps: AgentDeps,
 ): Promise<ChatTurnOutputSummary> {
-  const { api, gate, settings, logger } = deps;
+  const { gate, settings, logger } = deps;
+  // Every call of a turn names its run (`X-Studio-Run`): the API then limits a run an Admin
+  // started to that brand, and a customer conversation's run to its own turn API (apps/api
+  // lib/admin-scope.ts, lib/client-chat.ts). The owner's runs are unaffected.
+  const api = deps.api.forRun?.(payload.runId) ?? deps.api;
   const now = deps.now ?? (() => new Date());
   const attempt = ctx.attempt ?? 1;
   const signal = ctx.signal;
@@ -747,7 +751,7 @@ async function runChatTurn(
 
     const executor = new StudioToolExecutor({
       // Customer mode names the run on every call: the API then keeps it to its own turn API.
-      api: clientMode ? (api.forRun?.(payload.runId) ?? api) : api,
+      api,
       ...(clientMode ? { audience: "client" as const } : {}),
       writer,
       skills,
@@ -854,7 +858,8 @@ async function runChatTurn(
         timeoutMs: settings.claudeTimeoutMs,
         waits,
         logger,
-        beforeRequest: () => deps.aiUsage?.reserveBudget(0.005),
+        beforeRequest: () =>
+          deps.aiUsage?.reserveBudget(0.005, { jobId: ctx.jobId, runId: payload.runId }),
         onUsage: (sample) =>
           deps.aiUsage?.openai(sample, { kind: "chat", jobId: ctx.jobId, runId: payload.runId }),
         ...(deps.openaiFetch ? { fetch: deps.openaiFetch } : {}),
@@ -963,7 +968,7 @@ async function runChatTurn(
         // With an API key the CLI's calls are billed like the API's: the budget applies (S7).
         const releaseCliBudget =
           getGeminiApiKey(settings) && deps.aiUsage
-            ? await deps.aiUsage.reserveBudget(0.005)
+            ? await deps.aiUsage.reserveBudget(0.005, { jobId: ctx.jobId, runId: payload.runId })
             : undefined;
         const bridge = await startMcpBridge(executor, {
           workRoot: path.join(deps.stateDir, "mcp-work"),

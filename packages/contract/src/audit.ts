@@ -41,6 +41,8 @@ export const AUDIT_ACTIONS = [
   "user.invite",
   "user.invite_accept",
   "user.self_delete",
+  /** An account taken off one brand (marka → Kullanıcılar → Kaldır). */
+  "user.brand_remove",
   "device.pair",
   "device.revoke",
   "publishing.cloud_set",
@@ -48,6 +50,8 @@ export const AUDIT_ACTIONS = [
   "ai_key.save",
   "ai_key.delete",
   "ai.budget",
+  /** A brand's monthly AI cap set or removed (owner). */
+  "brand.ai_cap",
   "worker_token.create",
   "worker_token.revoke",
   // The customer surface (Aşama 5).
@@ -75,6 +79,7 @@ export const AuditEntityType = z
     "ai",
     "worker_token",
     "asset",
+    "brand",
   ])
   .meta({ id: "AuditEntityType" });
 export type AuditEntityType = z.infer<typeof AuditEntityType>;

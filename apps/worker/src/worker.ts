@@ -240,6 +240,9 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
       const status = agent?.gate.status();
       return !!status && (status.parked > 0 || status.parkedUntil !== null);
     },
+    // BRAND CAP: a job's paid calls count against its brand (ai/policy.ts).
+    onJobStart: (job) => agent?.aiPolicy.trackJob(job.id, job.brandId),
+    onJobEnd: (job) => agent?.aiPolicy.untrackJob(job.id),
     logger,
     send: (message) => {
       if (connection?.send(message)) return true;

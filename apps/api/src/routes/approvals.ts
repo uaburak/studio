@@ -15,6 +15,7 @@ import { runChat } from "../chat/command.ts";
 import { createDb } from "../db/client.ts";
 import { toApproval, toContent } from "../db/mappers.ts";
 import { approvalRequests } from "../db/schema.ts";
+import { brandScopeOf, pushScope } from "../lib/admin-scope.ts";
 import {
   type ApprovalEnv,
   approveRequest,
@@ -87,6 +88,8 @@ approvalRoutes
       const window = syncWindow(updatedSince);
       const where: SQL[] = [];
       if (brandId) where.push(eq(approvalRequests.brandId, brandId));
+      // An Admin: its brands' requests only, in the SQL (lib/admin-scope.ts).
+      pushScope(c, where, approvalRequests.brandId);
       if (contentId) where.push(eq(approvalRequests.contentId, contentId));
       if (conversationId) where.push(eq(approvalRequests.conversationId, conversationId));
       if (status !== "all" && appliesValueFilters(window)) {
@@ -104,7 +107,11 @@ approvalRoutes
       return c.json(
         {
           ...toPage(rows, limit, toApproval, (r) => r.id),
-          ...(await syncFields(db, "approvals", window, { scopeId: brandId, firstPage: !cursor })),
+          ...(await syncFields(db, "approvals", window, {
+            scopeId: brandId,
+            firstPage: !cursor,
+            brandScope: brandScopeOf(c),
+          })),
         },
         200,
       );

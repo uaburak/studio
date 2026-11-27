@@ -22,6 +22,7 @@ import {
 import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { createDb } from "../db/client.ts";
 import { commentActions, postComments } from "../db/schema.ts";
+import { brandScopeOf, scopeCondition } from "../lib/admin-scope.ts";
 import { announceWrites } from "../lib/changes.ts";
 import { commentSummary, listThreads, requireComment, threadOf } from "../lib/comments.ts";
 import { badRequest, conflict } from "../lib/errors.ts";
@@ -63,7 +64,7 @@ export const commentRoutes = commentRouter
     }),
     async (c) => {
       const q = c.req.valid("query");
-      return c.json(await listThreads(createDb(c.env.DB), q), 200);
+      return c.json(await listThreads(createDb(c.env.DB), q, brandScopeOf(c)), 200);
     },
   )
   .openapi(
@@ -77,7 +78,7 @@ export const commentRoutes = commentRouter
     }),
     async (c) => {
       const q = c.req.valid("query");
-      return c.json(await commentSummary(createDb(c.env.DB), q.brandId), 200);
+      return c.json(await commentSummary(createDb(c.env.DB), q.brandId, brandScopeOf(c)), 200);
     },
   )
   .openapi(
@@ -105,6 +106,8 @@ export const commentRoutes = commentRouter
         .where(
           and(
             scope,
+            // An Admin: its brands' comments only (lib/admin-scope.ts).
+            scopeCondition(c, postComments.brandId),
             eq(postComments.own, false),
             input.unread ? undefined : isNull(postComments.readAt),
           ),

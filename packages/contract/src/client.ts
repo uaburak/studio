@@ -11,6 +11,8 @@ import {
   AiProvidersControl,
   type AiSpendQuery,
   AiSpendSummary,
+  type BrandAiCapPut,
+  BrandAiSpend,
   type ClaudeLimitDecisionCreate,
   WorkerAiCredentials,
   WorkerAiSettings,
@@ -50,6 +52,11 @@ import {
   AuthMe,
   AuthSessionList,
   type BootstrapRequest,
+  BrandUser,
+  type BrandUserCreate,
+  BrandUserList,
+  type BrandUserUpdate,
+  BrandUserWithInvite,
   type InviteAcceptRequest,
   InviteInspection,
   type InviteInspectRequest,
@@ -1420,6 +1427,45 @@ export function createApiClient(options: ApiClientOptions = {}) {
       delete: async (id: string, init?: RequestInit): Promise<void> => {
         await send(`/api/users/${enc(id)}`, { method: "DELETE", init });
       },
+    },
+
+    /**
+     * A brand's users (marka → "Kullanıcılar") and AI cap: the owner, or an Admin of the brand
+     * (customers only; never roles or the cap). Invite tokens are returned only in the answers.
+     */
+    brandUsers: {
+      list: (brandId: string, init?: RequestInit) =>
+        call(BrandUserList, `/api/brands/${enc(brandId)}/users`, { init }),
+      create: (brandId: string, input: BrandUserCreate, init?: RequestInit) =>
+        call(BrandUserWithInvite, `/api/brands/${enc(brandId)}/users`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      /** Owner only. */
+      update: (brandId: string, userId: string, input: BrandUserUpdate, init?: RequestInit) =>
+        call(BrandUser, `/api/brands/${enc(brandId)}/users/${enc(userId)}`, {
+          method: "PATCH",
+          json: input,
+          init,
+        }),
+      invite: (brandId: string, userId: string, init?: RequestInit) =>
+        call(BrandUserWithInvite, `/api/brands/${enc(brandId)}/users/${enc(userId)}/invite`, {
+          method: "POST",
+          init,
+        }),
+      remove: async (brandId: string, userId: string, init?: RequestInit): Promise<void> => {
+        await send(`/api/brands/${enc(brandId)}/users/${enc(userId)}`, { method: "DELETE", init });
+      },
+      aiSpend: (brandId: string, query?: AiSpendQuery, init?: RequestInit) =>
+        call(BrandAiSpend, `/api/brands/${enc(brandId)}/ai-spend`, { query: q(query), init }),
+      /** Owner only; null removes the cap. */
+      setAiCap: (brandId: string, input: BrandAiCapPut, init?: RequestInit) =>
+        call(BrandAiSpend, `/api/brands/${enc(brandId)}/ai-cap`, {
+          method: "PUT",
+          json: input,
+          init,
+        }),
     },
 
     schedules: {

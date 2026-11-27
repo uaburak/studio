@@ -1,4 +1,4 @@
-import { and, eq, gte, lt, type SQL } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, type SQL, sql } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
 import { syncTombstones } from "../db/schema.ts";
 
@@ -65,12 +65,17 @@ export function appliesValueFilters(window: SyncWindow | null): boolean {
   return window?.mode !== "delta";
 }
 
-/** Ids of `collection` removed for good since the window (optionally within one brand). */
+/**
+ * Ids of `collection` removed for good since the window (optionally within one brand). With
+ * `brandScope` (an Admin, lib/admin-scope.ts) only removals of those brands: another brand's ids
+ * never reach the answer (`brands` are matched by their own id, the others by their brand).
+ */
 export async function deletedSince(
   db: Db,
   collection: SyncCollection,
   window: SyncWindow,
   scopeId?: string,
+  brandScope?: readonly string[] | null,
 ): Promise<string[]> {
   if (window.mode !== "delta") return [];
   const where: SQL[] = [
@@ -78,6 +83,10 @@ export async function deletedSince(
     gte(syncTombstones.deletedAt, window.since),
   ];
   if (scopeId) where.push(eq(syncTombstones.scopeId, scopeId));
+  if (brandScope) {
+    const column = collection === "brands" ? syncTombstones.rowId : syncTombstones.scopeId;
+    where.push(brandScope.length > 0 ? inArray(column, [...brandScope]) : sql`0 = 1`);
+  }
   const rows = await db
     .select({ id: syncTombstones.rowId })
     .from(syncTombstones)
@@ -93,11 +102,11 @@ export async function syncFields(
   db: Db,
   collection: SyncCollection,
   window: SyncWindow | null,
-  options: { scopeId?: string; firstPage: boolean },
+  options: { scopeId?: string; firstPage: boolean; brandScope?: readonly string[] | null },
 ): Promise<{ syncToken?: string; deleted?: string[]; reset?: boolean }> {
   if (!window) return {};
   const deleted = options.firstPage
-    ? await deletedSince(db, collection, window, options.scopeId)
+    ? await deletedSince(db, collection, window, options.scopeId, options.brandScope)
     : [];
   return {
     syncToken: syncToken(window.now),

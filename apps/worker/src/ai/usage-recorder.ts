@@ -19,7 +19,7 @@ import {
 import type { StudioApi } from "../api.ts";
 import { type GeminiUsageSample, geminiCostUsd, PRICING_CHECKED_AT } from "../gemini/pricing.ts";
 import type { Logger } from "../log.ts";
-import type { AiPolicy } from "./policy.ts";
+import type { AiPolicy, SpendContext } from "./policy.ts";
 
 export interface AiUsageContext {
   /** chat | generate | brand | image | transcribe | reel | other */
@@ -110,9 +110,21 @@ export class AiUsageRecorder {
     });
   }
 
-  /** Throws `BudgetExceededError` when "bütçe dolunca dur" stops paid calls (S7). */
-  assertBudget(): void {
-    this.options.policy?.assertBudget();
+  /**
+   * Throws `BudgetExceededError` when "bütçe dolunca dur" stops paid calls (S7), or when the
+   * call's brand (`context`: its job / run) reached its monthly cap.
+   */
+  assertBudget(context?: SpendContext): void {
+    this.options.policy?.assertBudget(context);
+  }
+
+  /** An agent run of a brand's conversation: its paid calls count against the brand's cap. */
+  trackRun(runId: string, brandId: string | null | undefined): void {
+    this.options.policy?.trackRun(runId, brandId);
+  }
+
+  untrackRun(runId: string): void {
+    this.options.policy?.untrackRun(runId);
   }
 
   /** Ensure AI settings/budget have been loaded at least once before a paid call. */
@@ -130,9 +142,11 @@ export class AiUsageRecorder {
   }
 
   /** Ensure policy is loaded, check + reserve `estimatedUsd`, and return an idempotent `release()`. */
-  async reserveBudget(estimatedUsd = 0): Promise<() => void> {
+  async reserveBudget(estimatedUsd = 0, context?: SpendContext): Promise<() => void> {
     await this.ensurePolicyLoaded();
-    return this.options.policy ? this.options.policy.reserveBudget(estimatedUsd) : () => {};
+    return this.options.policy
+      ? this.options.policy.reserveBudget(estimatedUsd, context)
+      : () => {};
   }
 
   /** Serialize settings reads with `flush()` so `spentUsd + pendingCostUsd()` never double-counts. */
@@ -165,7 +179,7 @@ export class AiUsageRecorder {
   }
 
   record(entry: AiUsageRecordInput): void {
-    this.options.policy?.addSpend(entry.costUsd);
+    this.options.policy?.addSpend(entry.costUsd, { jobId: entry.jobId, runId: entry.runId });
     this.queue.push(entry);
     const max = this.options.maxQueue ?? 1_000;
     if (this.inFlight.length + this.queue.length > max && this.queue.length > 0) {
@@ -249,8 +263,8 @@ export function geminiUsageSink(
 ): GeminiUsageSink | undefined {
   if (!recorder) return undefined;
   const sink: GeminiUsageSink = (sample) => recorder.gemini(sample, context);
-  sink.assertBudget = () => recorder.assertBudget();
-  sink.reserveBudget = (estimatedUsd) => recorder.reserveBudget(estimatedUsd);
+  sink.assertBudget = () => recorder.assertBudget(context);
+  sink.reserveBudget = (estimatedUsd) => recorder.reserveBudget(estimatedUsd, context);
   return sink;
 }
 
