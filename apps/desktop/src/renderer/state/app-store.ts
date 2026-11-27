@@ -3,7 +3,7 @@
 // The session part is saved through the preload bridge.
 import { create } from "zustand";
 import type { SessionState, WindowState } from "../../shared/ipc.ts";
-import type { ChatImage } from "../lib/transcript.ts";
+import type { LightboxCommand, LightboxImage } from "../lib/lightbox.ts";
 
 /** Sections of a brand's profile page (each one is a step of the history). */
 export type BrandTab =
@@ -160,8 +160,10 @@ const sameLocation = (a: Location, b: Location) =>
   routeKey(a.route) === routeKey(b.route) && a.post === b.post;
 
 export interface LightboxRequest {
-  images: ChatImage[];
+  images: LightboxImage[];
   index: number;
+  /** The viewer's own button ("Düzenle" on the Profil): opens what the shown image belongs to. */
+  command?: LightboxCommand | undefined;
   /** The thumbnail (its `<img>` or tile) of an image: the picture zooms out of it and back into
    *  it. None, gone or scrolled away: the viewer fades. */
   sourceOf?: ((index: number) => Element | null) | undefined;

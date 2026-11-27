@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Lightbox } from "../../src/renderer/components/chat/lightbox.tsx";
 import { type EditorApi, PostEditor } from "../../src/renderer/features/post-detail/editor.ts";
 import { EditorView } from "../../src/renderer/features/post-detail/post-detail.tsx";
 import { usePostActions } from "../../src/renderer/features/posts/actions.ts";
@@ -279,7 +280,10 @@ describe("posts board", () => {
       await userEvent.click(await screen.findByRole("menuitem", { name: item }));
     };
     await menu(/^Hızlı bakış/);
-    expect(useAppStore.getState().lightbox?.images.map((i) => i.assetId)).toEqual(["r1"]);
+    // The viewer over the visible posts (p2, p1; p3 has no picture), opened on p1.
+    expect(useAppStore.getState().lightbox?.images.map((i) => i.assetId)).toEqual(["r1", "r1"]);
+    expect(useAppStore.getState().lightbox?.index).toBe(1);
+    act(() => useAppStore.getState().closeLightbox());
     await menu("Açıklamayı kopyala");
     expect(writeText).toHaveBeenCalledWith("Hasat bitti ama iş bitmedi.\n\n#hasat #toprak");
     await menu(/^Çoğalt/);
@@ -322,6 +326,18 @@ describe("posts board", () => {
     const blocked = await screen.findByRole("menuitem", { name: /Onayı geri al/ });
     expect(blocked).toHaveAttribute("aria-disabled", "true");
     expect(blocked).toHaveTextContent("Önce zamanlamayı iptal et");
+    // The reason is a short second line (and the tooltip), not inline: the menu stays narrow.
+    expect(blocked.querySelector("[data-menu-detail]")).toHaveTextContent(
+      "Önce zamanlamayı iptal et",
+    );
+    expect(blocked.getAttribute("title")).toMatch(/Önce zamanlamayı iptal et/);
+    const menu = screen.getByRole("menu");
+    expect(menu.style.maxWidth).toBe("280px");
+    expect(menu.style.minWidth).toBe("220px");
+    const remove = screen.getByRole("menuitem", { name: /^Sil/ });
+    expect(remove.querySelector("[data-menu-detail]")).toHaveTextContent(
+      /Zamanlanmış post silinemez/,
+    );
     await userEvent.keyboard("{Escape}");
     fireEvent.contextMenu(tile("a1"));
     await userEvent.click(await screen.findByRole("menuitem", { name: /Onayı geri al/ }));
@@ -335,6 +351,176 @@ describe("posts board", () => {
     expect(screen.getByText("Aralık 2026 için post yok")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "‹ Kasım" }));
     expect(usePostsStore.getState().month).toBe("2026-11");
+  });
+});
+
+describe("profile tiles: viewer, Düzenle, state label, narrow filters", () => {
+  const carousel = version("p1", 1, [
+    slide({ renderedAssetId: "a1" }),
+    slide({ renderedAssetId: "a2" }),
+  ]);
+  const single = version("p2", 1, [slide({ renderedAssetId: "b1" })]);
+  const reel = version("p3", 1, [slide({ renderedAssetId: "cv", width: 1080, height: 1920 })]);
+  const cards = buildBoard({
+    contents: [
+      contentFor(carousel, { title: "Karusel", type: "carousel" }),
+      contentFor(single, { id: "p2", title: "Tekli", status: "approved" }),
+      contentFor(reel, { id: "p3", title: "Kısa video", type: "reel" }),
+    ],
+    versions: new Map([
+      ["p1", carousel],
+      ["p2", single],
+      ["p3", reel],
+    ]),
+    schedules: [],
+    jobs: [],
+  });
+  const tile = (title: string) =>
+    screen.getByRole("button", { name: `Postu önizle: ${title}` }).closest("li") as HTMLElement;
+
+  function renderProfile() {
+    return providers(
+      <>
+        <Board
+          cards={cards}
+          loading={false}
+          error={null}
+          onRetry={() => undefined}
+          brands={brands}
+          brandName={(id) => brands.find((b) => b.id === id)?.name}
+          grouped={false}
+          brandId="b1"
+          now={NOW}
+        />
+        <Lightbox />
+      </>,
+    );
+  }
+
+  const realObserver = globalThis.ResizeObserver;
+  afterEach(() => {
+    globalThis.ResizeObserver = realObserver;
+  });
+  /** The filter row is `width` px wide (its ResizeObserver reports it). */
+  function rowWidth(width: number) {
+    globalThis.ResizeObserver = class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback(
+          [{ target, contentRect: { width } } as unknown as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+  }
+
+  it("a click opens the image viewer (not the editor); its Düzenle opens the post", async () => {
+    renderProfile();
+    await userEvent.click(screen.getByRole("button", { name: "Postu önizle: Karusel" }));
+    expect(usePostsStore.getState().opened).toBeNull();
+    const request = useAppStore.getState().lightbox;
+    expect(request).not.toBeNull();
+    const ids = request?.images.map((i) => i.assetId) ?? [];
+    // Every visible post, a carousel's slides in a row; opened on the clicked post.
+    expect([...ids].sort()).toEqual(["a1", "a2", "b1"]);
+    expect(ids.indexOf("a2")).toBe(ids.indexOf("a1") + 1);
+    expect(request?.images[request.index]?.assetId).toBe("a1");
+    const first = request?.images[request.index];
+    expect(first?.group).toEqual({ id: "p1", index: 0, count: 2 });
+    // The grid's own thumbnail stands in until the full picture arrives.
+    expect(first?.preview).toBe("/api/assets/a1/thumbnail?w=320");
+    const dialog = screen.getByRole("dialog", { name: "Görsel" });
+    expect(within(dialog).getByText("Karusel · 1 / 2")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Düzenle" }));
+    expect(usePostsStore.getState().opened?.contentId).toBe("p1");
+    expect(useAppStore.getState().lightbox).toBeNull();
+  });
+
+  it("shows a reel's cover with a play button that opens the reel", async () => {
+    renderProfile();
+    await userEvent.click(screen.getByRole("tab", { name: "Reels" }));
+    await userEvent.click(screen.getByRole("button", { name: "Postu önizle: Kısa video" }));
+    const request = useAppStore.getState().lightbox;
+    expect(request?.images.map((i) => [i.assetId, i.playable])).toEqual([["cv", true]]);
+    await userEvent.click(screen.getByRole("button", { name: "Oynat: Düzenle" }));
+    expect(usePostsStore.getState().opened?.contentId).toBe("p3");
+    act(() => usePostsStore.getState().setProfileTab("grid"));
+  });
+
+  it("Düzenle on the tile opens the editor directly", async () => {
+    renderProfile();
+    const tools = within(tile("Tekli")).getByRole("toolbar", { name: "Post işlemleri" });
+    await userEvent.click(within(tools).getByRole("button", { name: "Düzenle" }));
+    expect(usePostsStore.getState().opened?.contentId).toBe("p2");
+    expect(useAppStore.getState().lightbox).toBeNull();
+  });
+
+  it("shows the state as a text label at the top left, with no coloured dot", () => {
+    renderProfile();
+    const label = tile("Tekli").querySelector("[data-state-label]");
+    expect(label).toHaveAttribute("data-state-label", "approved");
+    expect(label).toHaveTextContent("Onaylandı");
+    expect(tile("Karusel").querySelector("[data-state-label]")).toHaveTextContent("Onay bekliyor");
+    for (const title of ["Karusel", "Tekli"]) {
+      expect(tile(title).querySelector('[style*="--status"], [style*="--accent"]')).toBeNull();
+    }
+  });
+
+  it("keeps the full status control while it fits, hiding empty states", () => {
+    rowWidth(900);
+    renderProfile();
+    const filters = screen.getByRole("radiogroup", { name: "Durum" });
+    expect(
+      within(filters)
+        .getAllByRole("radio")
+        .map((r) => r.textContent),
+    ).toEqual(["Tümü2", "Onay bekliyor1", "Onaylandı1"]);
+    expect(screen.getByRole("button", { name: "Tümünü seç" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Silinenler/ })).toBeInTheDocument();
+  });
+
+  it("folds the status filter into a menu when the row narrows", async () => {
+    rowWidth(450);
+    renderProfile();
+    expect(screen.queryByRole("radiogroup", { name: "Durum" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Tümünü seç" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Durum: Tümü" }));
+    const items = screen.getAllByRole("menuitem");
+    expect(items.map((i) => i.textContent)).toEqual([
+      "Tümü2",
+      "Taslak0",
+      "Onay bekliyor1",
+      "Onaylandı1",
+      "Zamanlandı0",
+      "Yayınlandı0",
+      "Hata0",
+    ]);
+    // Empty states are muted.
+    expect(screen.getByRole("menuitem", { name: /^Hata/ })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await userEvent.click(screen.getByRole("menuitem", { name: /^Onaylandı/ }));
+    expect(usePostsStore.getState().filter).toBe("approved");
+    expect(screen.getAllByRole("listitem").map((li) => li.dataset.cardId)).toEqual(["p2"]);
+  });
+
+  it("moves Tümünü seç and Silinenler into “…” when the row is narrowest", async () => {
+    rowWidth(300);
+    renderProfile();
+    expect(screen.queryByRole("radiogroup", { name: "Durum" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Durum: Tümü" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tümünü seç" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Diğer" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Tümünü seç" }));
+    expect(usePostsStore.getState().picked).toHaveLength(2);
+    act(() => usePostsStore.getState().clearPicked());
+    await userEvent.click(screen.getByRole("button", { name: "Diğer" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /^Silinenler/ }));
+    expect(usePostsStore.getState().trash).toBe(true);
+    act(() => usePostsStore.getState().setTrash(false));
   });
 });
 

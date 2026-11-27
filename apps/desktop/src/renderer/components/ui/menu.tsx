@@ -25,13 +25,18 @@ export type { MenuEntry, MenuItemEntry } from "../../lib/menu-nav.ts";
 
 type CloseReason = "select" | "escape" | "outside" | "back";
 
+/** A macOS menu's width cap: long labels truncate and a disabled item's reason ("detail") goes
+ *  on a short second line (and the tooltip) instead of stretching the whole menu. */
+export const MENU_MAX_WIDTH = 280;
+
 export interface MenuProps {
   anchor: Element | VirtualElement | null;
   open: boolean;
   entries: MenuEntry[];
   onClose(reason: CloseReason): void;
   placement?: Placement;
-  /** Minimum width in px (default 220). */
+  /** Minimum width in px (default 220). The menu grows with its labels up to
+   *  `MENU_MAX_WIDTH` (or `width`, if larger); longer labels truncate, details wrap below. */
   width?: number;
   label?: string;
   nested?: boolean;
@@ -171,6 +176,7 @@ export function Menu({
           : {
               ...floatingStyles,
               minWidth: width,
+              maxWidth: Math.max(width, MENU_MAX_WIDTH),
               ["--pop-from" as string]: finalPlacement.startsWith("top") ? "4px" : "-4px",
             }
       }
@@ -224,26 +230,44 @@ export function Menu({
             }}
             onMouseLeave={() => clearTimeout(hoverTimer.current)}
             onClick={() => activate(index)}
+            title={entry.detail ? `${entry.label} · ${entry.detail}` : undefined}
             className={cn(
-              "flex h-7 items-center gap-2 rounded-[8px] px-2.5 whitespace-nowrap",
+              "flex items-center gap-2 rounded-[8px] px-2.5",
+              entry.detail ? "min-h-7 py-1" : "h-7",
               entry.disabled ? "text-fg-3" : entry.danger ? "text-danger" : "text-fg",
               isActive && !entry.disabled && "bg-control",
             )}
           >
             {entry.icon && (
-              <span className="flex size-4 shrink-0 items-center justify-center text-icon">
+              <span
+                className={cn(
+                  "flex size-4 shrink-0 items-center justify-center text-icon",
+                  entry.detail && "mt-0.5 self-start",
+                )}
+              >
                 {entry.icon}
               </span>
             )}
-            <span className="min-w-0 flex-1 truncate">
-              {entry.label}
-              {entry.detail && <span className="text-fg-2"> · {entry.detail}</span>}
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate whitespace-nowrap">{entry.label}</span>
+              {entry.detail && <span className="sr-only"> · </span>}
+              {entry.detail && (
+                <span
+                  data-menu-detail=""
+                  className="line-clamp-2 text-caption leading-[15px] whitespace-normal text-fg-3 [overflow-wrap:anywhere]"
+                >
+                  {entry.detail}
+                </span>
+              )}
             </span>
+            {entry.count !== undefined && (
+              <span className="shrink-0 text-caption text-fg-3 tabular-nums">{entry.count}</span>
+            )}
             {entry.checked && (
               <IconCheck size={14} strokeWidth={1.75} className="shrink-0 text-fg-2" />
             )}
             {entry.shortcut && (
-              <span className="w-3 shrink-0 text-right text-caption text-fg-3">
+              <span className="ml-1 min-w-3 shrink-0 text-right text-caption whitespace-nowrap text-fg-3">
                 {entry.shortcut}
               </span>
             )}

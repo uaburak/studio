@@ -165,7 +165,8 @@ describe("multi-select and the bulk bar (N1)", () => {
     return { approve, remove, restore };
   }
 
-  const cardButton = (title: string) => screen.getByRole("button", { name: `Postu aç: ${title}` });
+  const cardButton = (title: string) =>
+    screen.getByRole("button", { name: `Postu önizle: ${title}` });
 
   it("picks with ⌘-click and ⇧-click, selects the month and clears with Esc", async () => {
     await setup();

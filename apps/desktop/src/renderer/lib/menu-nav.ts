@@ -10,6 +10,8 @@ export interface MenuItemEntry {
   detail?: string;
   /** Letter / digit shown at the right; pressing it picks the item. */
   shortcut?: string;
+  /** A count shown at the right in the tertiary colour (filter menus); not a shortcut. */
+  count?: number;
   checked?: boolean;
   danger?: boolean;
   disabled?: boolean;
