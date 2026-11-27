@@ -10,10 +10,7 @@
 import { forwardRef, memo } from "react";
 import { cn, IconButton, Spinner } from "../../components/ui/controls.tsx";
 import { IconCheck, IconPencil, IconRetry } from "../../components/ui/icons.tsx";
-import {
-  InstaCarousel,
-  InstaReels,
-} from "../../components/ui/insta-icons.tsx";
+import { InstaCarousel, InstaReels } from "../../components/ui/insta-icons.tsx";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import {
   cardMetaText,
@@ -63,6 +60,9 @@ const STATE_PILL: Record<PostState, string> = {
   published: "bg-info/90 text-white",
   failed: "bg-danger/90 text-white",
 };
+
+/** States whose label shows without hovering: what is still running or went wrong. */
+const ALWAYS_SHOWN: ReadonlySet<PostState> = new Set(["generating", "failed", "generationFailed"]);
 
 /** The tile's state as a small caption on a pill in the state's colour (top left). */
 export function StateLabel({ state, spin = false }: { state: PostState; spin?: boolean }) {
@@ -186,7 +186,16 @@ const PostCardBody = forwardRef<
                 <IconCheck size={12} strokeWidth={2.5} />
               </span>
             )}
-            <StateLabel state={state} spin={state === "generating"} />
+            {/* On hover (like Düzenle); work in progress and failures stay visible. */}
+            <span
+              className={cn(
+                "flex min-w-0 transition-opacity duration-150",
+                !ALWAYS_SHOWN.has(state) &&
+                  "opacity-0 group-hover:opacity-100 group-data-[selected]:opacity-100 group-focus-within:opacity-100",
+              )}
+            >
+              <StateLabel state={state} spin={state === "generating"} />
+            </span>
           </span>
           {(isReel || carousel) && (
             <span className="absolute top-2 right-2 text-white drop-shadow-[0_0_3px_rgb(0_0_0/0.45)] transition-opacity duration-150 group-hover:opacity-0 group-data-[selected]:opacity-0">
