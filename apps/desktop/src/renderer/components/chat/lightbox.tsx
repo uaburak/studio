@@ -31,7 +31,7 @@ import {
   type ValueAnimationTransition,
 } from "motion/react";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { imageUrl } from "../../lib/api.ts";
+import { assetUrl, imageUrl } from "../../lib/api.ts";
 import {
   bakeTransform,
   canGoNext,
@@ -46,7 +46,7 @@ import {
   type LightboxState,
   lightboxKey,
   neighbourIndices,
-  PEEK_DIM,
+  PEEK_HOVER_OPACITY,
   PEEK_OPACITY,
   peekRect,
   reduceLightbox,
@@ -90,7 +90,7 @@ const OPEN: ValueAnimationTransition<number> = {
  *  the sides (this far further out) into their peeks. */
 const PEEK_ENTER_FROM = 140;
 const PEEK_ENTER = { type: "spring", visualDuration: 0.42, bounce: 0, delay: 0.12 } as const;
-/** Hover lifting a peek's dim, and peeks fading while dragging. */
+/** A peek under the pointer brightening, and peeks fading while dragging. */
 const PEEK_FADE = { type: "spring", visualDuration: 0.22, bounce: 0 } as const;
 const CLOSE: ValueAnimationTransition<number> = {
   type: "spring",
@@ -109,7 +109,7 @@ const FADE: ValueAnimationTransition<number> = { type: "spring", visualDuration:
 const REFIT: ValueAnimationTransition<number> = { type: "spring", visualDuration: 0.22, bounce: 0 };
 /** Paging: Apple's paging feel — the strip leaves at once and glides into place (an expo
  *  ease-out curve: no slow start like a spring from rest, a long soft landing, no overshoot).
- *  The dim and opacity ride the same curve so they stay in step. */
+ *  The opacity rides the same curve so it stays in step. */
 const SLIDE: ValueAnimationTransition<number> = {
   duration: SLIDE_DURATION_S,
   ease: [0.16, 1, 0.3, 1],
@@ -128,6 +128,9 @@ export function Lightbox() {
     </AnimatePresence>
   );
 }
+
+/** Viewers on screen (a closing one may overlap the next): the page's blurs come back at 0. */
+let openViewers = 0;
 
 // A fresh viewer per request (a closing one may still be flying home while the next opens).
 const keys = new WeakMap<LightboxRequest, number>();
@@ -187,6 +190,11 @@ function aspectOfThumbnail(el: HTMLElement | null): number | null {
   return size ? size.width / size.height : null;
 }
 
+/** The original file of a picture (download / copy), not the display-sized one the viewer shows. */
+function originalUrl(image: LightboxImage): string {
+  return image.assetId ? assetUrl(image.assetId) : imageUrl(image);
+}
+
 /** The `src` of a thumbnail on screen (the grid tile's picture): the viewer's stand-in. */
 function srcOf(el: HTMLElement | null): string | undefined {
   if (!(el instanceof HTMLImageElement)) return undefined;
@@ -222,6 +230,10 @@ function Viewer({ request }: { request: LightboxRequest }) {
   const [aspects, setAspects] = useState<Record<string, number>>({});
   /** The frame's last move (tests read it): the opening flight, a slide, or an in-place refit. */
   const [motionKind, setMotionKind] = useState<"open" | "slide" | "refit">("open");
+  /** Opening or closing flight: the frame's box changes every frame, so it shows the small
+   *  thumbnail the grid already decoded — the GPU resampling the full picture at each size made
+   *  opening and closing stutter. The sharp picture takes over once it has landed. */
+  const [flying, setFlying] = useState(!still);
   /** Full pictures (by URL) that have loaded: their stand-in thumbnail can go. */
   const [loaded, setLoaded] = useState<Record<string, true>>({});
   const markLoaded = useCallback((url: string) => {
@@ -270,8 +282,6 @@ function Viewer({ request }: { request: LightboxRequest }) {
     return {
       frame: frameValues(from ?? bakeTransform(viewerFrame(fit), NO_SOURCE)),
       opacity: motionValue(from ? 1 : 0),
-      /** The dark layer over the frame: the peek's dim, lifting as a neighbour slides in. */
-      dim: motionValue(0),
       scrim: motionValue(0),
       x: motionValue(0),
       y: motionValue(0),
@@ -320,7 +330,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
       void animateFrame(v.frame, to, still ? FADE : REFIT);
       setMotionKind("refit");
     } else if (shownIndex.current === null || shownIndex.current === state.index) {
-      void animateFrame(v.frame, to, still ? FADE : OPEN);
+      void animateFrame(v.frame, to, still ? FADE : OPEN).then(() => setFlying(false));
     } else {
       pagedTo.current = state.index;
       setMotionKind("slide");
@@ -338,8 +348,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
         v.x.jump(out.dir * distance);
         v.opacity.jump(PEEK_OPACITY);
         void animate(v.opacity, 1, SLIDE);
-        v.dim.jump(PEEK_DIM);
-        void animate(v.dim, 0, SLIDE);
+
         void animate(v.x, 0, SLIDE).finished.then(() => {
           if (slideRun.current !== run) return;
           setSlideDir(null);
@@ -351,6 +360,19 @@ function Viewer({ request }: { request: LightboxRequest }) {
     }
     shownIndex.current = state.index;
   }, [isPresent, still, v, fitX, fitY, fitWidth, fitHeight, state.index]);
+
+  // While the viewer is up — its closing flight included, until it is gone — the page behind
+  // drops its live backdrop blurs (styles/app.css): re-blurring them under the fading scrim made
+  // the close stutter. A closing viewer and the next one may overlap: counted.
+  useEffect(() => {
+    const root = document.documentElement;
+    openViewers += 1;
+    root.setAttribute("data-lightbox-open", "");
+    return () => {
+      openViewers -= 1;
+      if (openViewers === 0) root.removeAttribute("data-lightbox-open");
+    };
+  }, []);
 
   // The page follows the paging (the chat scrolls the post into view).
   const onIndexChange = request.onIndexChange;
@@ -385,6 +407,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
     setSlideDir(null);
     if (!home) showThumbnail();
     animate(v.scrim, 0, home ? CLOSE : FADE);
+    setFlying(true);
     const flight = home
       ? animateFrame(v.frame, home, CLOSE)
       : Promise.all([
@@ -419,9 +442,8 @@ function Viewer({ request }: { request: LightboxRequest }) {
       const current = images[state.index];
       if (dir !== 0 && current && !still && isPresent) {
         // The slide starts from the old picture's resting box (its peek takes over from there).
-        for (const m of [v.x, v.y, v.scale, v.opacity, v.dim]) m.stop();
+        for (const m of [v.x, v.y, v.scale, v.opacity]) m.stop();
         v.opacity.jump(1);
-        v.dim.jump(0);
         leaving.current = { dir, frame: frameOf(v.frame) };
         setSlideDir(dir);
         setEnteringPeek(current.assetId);
@@ -541,6 +563,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
       role="dialog"
       aria-modal="true"
       aria-label="Görsel"
+      data-lightbox-root=""
       className={cn("fixed inset-0 z-[100]", !isPresent && "pointer-events-none")}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) close();
@@ -559,18 +582,22 @@ function Viewer({ request }: { request: LightboxRequest }) {
           data-testid={peek.dir > 0 ? "lightbox-peek-next" : "lightbox-peek-prev"}
           className="absolute cursor-pointer overflow-hidden select-none will-change-transform"
           initial={
-            enteringPeek === peek.image.assetId || openedRef.current
-              ? { opacity: PEEK_OPACITY, marginLeft: 0 }
-              : // First open: from further out, after the picture has grown.
-                { opacity: 0, marginLeft: peek.dir * PEEK_ENTER_FROM }
+            enteringPeek === peek.image.assetId
+              ? { opacity: 1, marginLeft: 0 }
+              : openedRef.current
+                ? { opacity: PEEK_OPACITY, marginLeft: 0 }
+                : // First open: from further out, after the picture has grown.
+                  { opacity: 0, marginLeft: peek.dir * PEEK_ENTER_FROM }
           }
           animate="rest"
           whileHover={peekOpacity > 0 ? "hover" : undefined}
           variants={{
             rest: { opacity: peekOpacity, marginLeft: 0 },
-            hover: { opacity: peekOpacity, marginLeft: 0 },
+            hover: { opacity: peekOpacity > 0 ? PEEK_HOVER_OPACITY : 0, marginLeft: 0 },
           }}
-          transition={openedRef.current ? PEEK_FADE : PEEK_ENTER}
+          transition={
+            enteringPeek === peek.image.assetId ? SLIDE : openedRef.current ? PEEK_FADE : PEEK_ENTER
+          }
           style={{
             left: peek.rect.x,
             top: peek.rect.y,
@@ -587,16 +614,6 @@ function Viewer({ request }: { request: LightboxRequest }) {
             preview={previewOf(peek.index)}
             isLoaded={!!loaded[imageUrl(peek.image)]}
             onLoaded={markLoaded}
-          />
-          {/* The dim: the picture that just left the middle darkens as it slides aside; hover
-              lifts it. */}
-          <motion.span
-            aria-hidden="true"
-            data-peek-dim=""
-            className="pointer-events-none absolute inset-0 bg-black"
-            initial={{ opacity: enteringPeek === peek.image.assetId ? 0 : PEEK_DIM }}
-            variants={{ rest: { opacity: PEEK_DIM }, hover: { opacity: 0 } }}
-            transition={enteringPeek === peek.image.assetId ? SLIDE : PEEK_FADE}
           />
         </motion.button>
       ))}
@@ -664,14 +681,10 @@ function Viewer({ request }: { request: LightboxRequest }) {
         <Picture
           image={image}
           preview={preview}
-          isLoaded={!!loaded[imageUrl(image)]}
+          isLoaded={!flying && !!loaded[imageUrl(image)]}
           onLoaded={onFrameLoaded}
         />
-        <motion.span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-black"
-          style={{ opacity: v.dim }}
-        />
+
         {image.playable && command && (
           <button
             type="button"
@@ -767,7 +780,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
             </button>
           )}
           <a
-            href={imageUrl(image)}
+            href={originalUrl(image)}
             download
             aria-label="İndir"
             className="no-drag flex size-7 items-center justify-center rounded-full text-white hover:bg-white/10"
@@ -778,7 +791,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
             icon={<IconCopy size={15} strokeWidth={1.75} />}
             label="Görseli kopyala"
             className="text-white hover:bg-white/10"
-            onClick={() => void copyImage(imageUrl(image))}
+            onClick={() => void copyImage(originalUrl(image))}
           />
         </div>
       </motion.div>

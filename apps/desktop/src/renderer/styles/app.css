@@ -252,3 +252,11 @@
     transition-duration: 1ms;
   }
 }
+
+/* The image viewer open: nothing behind it keeps a live backdrop blur. Under the 85 % scrim it is
+   invisible, but the GPU re-blurred every glass pill and toolbar on each frame of the viewer's
+   motion (the Profil's tiles: ~25 ms frames instead of 8). */
+html[data-lightbox-open] :is(.glass, [class*="backdrop-blur"]):not([data-lightbox-root] *) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}

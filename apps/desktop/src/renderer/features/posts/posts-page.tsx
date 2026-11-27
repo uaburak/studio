@@ -323,7 +323,9 @@ export function Board({
         edit(card, tileMedia(card.id)?.getBoundingClientRect() ?? null);
         return;
       }
-      store().select(card.id);
+      // The tile is selected once the viewer has landed: selecting re-renders the grid and the
+      // panel behind it, which made the opening flight stutter.
+      setTimeout(() => store().select(card.id), 450);
       useAppStore.getState().openLightbox({
         images: box.images,
         index: box.index,

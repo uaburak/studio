@@ -10,6 +10,14 @@ import { coverAssetId } from "./post-media.tsx";
 
 /** CSS width a profile tile is about (three columns of the ~960 px profile). */
 export const TILE_WIDTH = 320;
+/** CSS width the viewer shows a post at: its 1280 px thumbnail (WebP) on a 2x screen. The full
+ *  render (a large PNG) took 80–150 ms to decode per picture and choked the slide. */
+export const VIEWER_WIDTH = 640;
+
+/** The picture the viewer shows for `assetId`: its display-sized thumbnail, not the original. */
+export function viewerUrl(assetId: string): string {
+  return thumbUrl(assetId, VIEWER_WIDTH);
+}
 
 export interface PostLightbox {
   images: LightboxImage[];
@@ -34,6 +42,7 @@ export function postImages(card: PostCard): LightboxImage[] {
             width: first?.width ?? null,
             height: first?.height ?? null,
             caption: title,
+            url: viewerUrl(cover),
             preview: thumbUrl(cover, TILE_WIDTH),
             playable: true,
           },
@@ -46,6 +55,7 @@ export function postImages(card: PostCard): LightboxImage[] {
   return rendered.map((r, index) => ({
     ...r,
     caption: title,
+    url: viewerUrl(r.assetId),
     preview: thumbUrl(r.assetId, TILE_WIDTH),
     group: { id: card.id, index, count: rendered.length },
   }));

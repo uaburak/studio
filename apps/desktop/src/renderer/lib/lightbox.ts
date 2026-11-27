@@ -222,11 +222,11 @@ export function slideDirection(from: number, to: number): 1 | -1 | 0 {
 
 // --- the side peeks ---------------------------------------------------------------------------
 
-/** The previous / next picture at the window's edges is fully opaque (a carousel's peek)… */
-export const PEEK_OPACITY = 1;
-/** …and dimmed by a dark layer this strong (0.75 = 75 % darker), lifted on hover. One constant
- *  so it can be tuned. */
-export const PEEK_DIM = 0.75;
+/** How visible the previous / next picture is at the window's edges (a carousel's peek). One
+ *  constant so it can be tuned: 0.12 = a faint hint of the neighbours; hover brings it up. */
+export const PEEK_OPACITY = 0.12;
+/** A peek under the pointer. */
+export const PEEK_HOVER_OPACITY = 0.3;
 /** A peek narrower than this on screen is left out (a wide picture leaves no room). */
 export const PEEK_MIN_VISIBLE = 24;
 

@@ -9,6 +9,7 @@ import type { LightboxImage } from "../../lib/lightbox.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import type { TranscriptItem } from "../../lib/transcript.ts";
 import { postKeys } from "./data.ts";
+import { viewerUrl } from "./post-lightbox.ts";
 import { coverAssetId } from "./post-media.tsx";
 
 /** A post card in the transcript: its unique key (message + block) and its post. */
@@ -67,6 +68,7 @@ function imagesOf(post: ChatPostData): { image: LightboxImage; slide: number }[]
               width: first?.width ?? null,
               height: first?.height ?? null,
               caption: title,
+              url: viewerUrl(cover),
               preview: thumbUrl(cover, CHAT_THUMB_WIDTH),
               playable: true,
             },
@@ -86,6 +88,7 @@ function imagesOf(post: ChatPostData): { image: LightboxImage; slide: number }[]
       width: r.width,
       height: r.height,
       caption: title,
+      url: viewerUrl(r.assetId),
       preview: thumbUrl(r.assetId, CHAT_THUMB_WIDTH),
       group: { id: post.content.id, index, count: rendered.length },
     },

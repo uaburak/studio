@@ -1,5 +1,5 @@
 import type { ApiClient } from "@studio/contract";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -555,7 +555,7 @@ describe("lightbox", () => {
     expect(Number.parseFloat(frame.style.height)).toBeGreaterThan(100);
   });
 
-  it("slides between pictures, fetches the neighbours ahead and shows the thumbnail until the full one loads", () => {
+  it("slides between pictures, fetches the neighbours ahead and shows the thumbnail until the full one loads", async () => {
     useAppStore.getState().openLightbox({
       images: [
         { assetId: "a", url: "data:,a", preview: "data:,a-small" },
@@ -577,7 +577,9 @@ describe("lightbox", () => {
     expect(full().style.opacity).toBe("0");
     expect(preloaded()).toEqual(["data:,b-small", "data:,b"]);
     fireEvent.load(full());
-    expect(stand()).toBeNull();
+    // The sharp picture takes over once the opening flight has landed (the flight itself shows
+    // the already-decoded thumbnail, so the GPU does not resample the full one at every size).
+    await waitFor(() => expect(stand()).toBeNull());
     expect(full().style.opacity).toBe("");
     // Paging slides: the old picture goes out while the new one comes in.
     expect(frame).not.toHaveAttribute("data-slide");
