@@ -10,7 +10,10 @@
 // an instant swap). The neighbours are fetched ahead, and while a full picture is still loading
 // its already-loaded thumbnail (`preview`, or the grid tile's own `<img>`) fills the frame, scaled,
 // and is swapped for the sharp one in place. A request may bring its own command ("Düzenle" on the
-// Profil) and Reels covers carry a play button that runs it.
+// Profil) and Reels covers carry a play button that runs it. The previous and next pictures peek
+// in at the window's edges, faded (`PEEK_OPACITY`), where a slide brings them in from; a click on
+// one slides to it. A request may follow the paging (`onIndexChange`): the chat scrolls the
+// shown picture's thumbnail into view, so closing zooms back into it.
 //
 // The frame animates its real box (left/top/width/height + corner radii) and the picture always
 // covers it, so the crop morphs from the thumbnail's to the whole picture without stretching.
@@ -42,12 +45,15 @@ import {
   type LightboxState,
   lightboxKey,
   neighbourIndices,
+  PEEK_OPACITY,
+  peekRect,
   reduceLightbox,
   SLIDE_DURATION_S,
   shouldDismiss,
   slideDirection,
   slideDistance,
   swipeDirection,
+  VIEWER_RADIUS,
   viewerFrame,
 } from "../../lib/lightbox.ts";
 import {
@@ -88,6 +94,9 @@ const SETTLE: ValueAnimationTransition<number> = {
   bounce: 0.2,
 };
 const FADE: ValueAnimationTransition<number> = { duration: 0.16, ease: [0.32, 0.72, 0, 1] };
+/** A paged-to picture whose size became known later: the frame eases to it in place (never the
+ *  opening spring, which read as the picture opening again). */
+const REFIT: ValueAnimationTransition<number> = { duration: 0.18, ease: [0.22, 1, 0.36, 1] };
 /** Paging: the old and the new picture slide side by side (ease-out). */
 const SLIDE: ValueAnimationTransition<number> = {
   duration: SLIDE_DURATION_S,
@@ -140,14 +149,22 @@ function animateFrame(v: FrameValues, f: Frame, transition: ValueAnimationTransi
   );
 }
 
-function sizeOf(image: LightboxImage | undefined, natural: Record<string, Size>): Size {
+/** A picture's size for fitting: its known size (the asset's metadata) first, so the frame never
+ *  re-fits when the full picture arrives; else the full picture's own size once loaded; else the
+ *  thumbnail's shape (only its aspect: a small thumbnail's pixels would cap the fit at 2x); else
+ *  a 4:5 placeholder. */
+function sizeOf(
+  image: LightboxImage | undefined,
+  natural: Record<string, Size>,
+  aspects: Record<string, number> = {},
+): Size {
   if (!image) return { width: 1, height: 1 };
-  return (
-    natural[image.assetId] ??
-    (image.width && image.height
-      ? { width: image.width, height: image.height }
-      : { width: 4, height: 5 })
-  );
+  if (image.width && image.height) return { width: image.width, height: image.height };
+  const full = natural[image.assetId];
+  if (full) return full;
+  const aspect = aspects[image.assetId];
+  if (aspect) return { width: 2000 * aspect, height: 2000 };
+  return { width: 4, height: 5 };
 }
 
 /** The `src` of a thumbnail on screen (the grid tile's picture): the viewer's stand-in. */
@@ -190,6 +207,10 @@ function Viewer({ request }: { request: LightboxRequest }) {
   const [dragging, setDragging] = useState(false);
   const viewport = useViewport();
   const [natural, setNatural] = useState<Record<string, Size>>({});
+  /** Thumbnails' shapes (width / height) for pictures with no known size. */
+  const [aspects, setAspects] = useState<Record<string, number>>({});
+  /** The frame's last move (tests read it): the opening flight, a slide, or an in-place refit. */
+  const [motionKind, setMotionKind] = useState<"open" | "slide" | "refit">("open");
   /** Full pictures (by URL) that have loaded: their stand-in thumbnail can go. */
   const [loaded, setLoaded] = useState<Record<string, true>>({});
   const markLoaded = useCallback((url: string) => {
@@ -199,7 +220,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
   const pendingSlide = useRef<Slide | null>(null);
   const slideIds = useRef(0);
   const image = images[state.index];
-  const fit = fitRect(sizeOf(image, natural), viewport);
+  const fit = fitRect(sizeOf(image, natural, aspects), viewport);
   const { x: fitX, y: fitY, width: fitWidth, height: fitHeight } = fit;
   const thumbnail = useCallback(
     (index: number) => sourceImage(sourceOf?.(index) ?? null),
@@ -232,7 +253,11 @@ function Viewer({ request }: { request: LightboxRequest }) {
     const el = thumbnail(state.index);
     const id = images[state.index]?.assetId;
     const size = naturalSizeOf(el);
-    if (id && size) setNatural((n) => (n[id] ? n : { ...n, [id]: size }));
+    // The thumbnail gives the shape only (its pixels are not the picture's).
+    if (id && size) {
+      const aspect = size.width / size.height;
+      setAspects((a) => (a[id] ? a : { ...a, [id]: aspect }));
+    }
     if (still || el === hidden.current) return;
     showThumbnail();
     concealSource(el);
@@ -243,12 +268,21 @@ function Viewer({ request }: { request: LightboxRequest }) {
   // Open: fly to the fitted frame. Later: follow it (the picture's real size arrived, the window
   // resized) — or jump to it when paging.
   const shownIndex = useRef<number | null>(null);
+  /** The index the viewer paged to (null: still the one it opened on). */
+  const pagedTo = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (!isPresent) return;
     const to = viewerFrame({ x: fitX, y: fitY, width: fitWidth, height: fitHeight });
-    if (shownIndex.current === null || shownIndex.current === state.index) {
+    if (shownIndex.current === state.index && pagedTo.current === state.index) {
+      // A paged-to picture's size changed (its full picture arrived): ease the frame to it in
+      // place, leaving the slide (`x`) alone.
+      void animateFrame(v.frame, to, still ? FADE : REFIT);
+      setMotionKind("refit");
+    } else if (shownIndex.current === null || shownIndex.current === state.index) {
       void animateFrame(v.frame, to, still ? FADE : OPEN);
     } else {
+      pagedTo.current = state.index;
+      setMotionKind("slide");
       // Paging: the new picture takes the fitted frame and slides in beside the old one.
       jumpFrame(v.frame, to);
       v.y.jump(0);
@@ -268,6 +302,15 @@ function Viewer({ request }: { request: LightboxRequest }) {
     }
     shownIndex.current = state.index;
   }, [isPresent, still, v, fitX, fitY, fitWidth, fitHeight, state.index]);
+
+  // The page follows the paging (the chat scrolls the post into view).
+  const onIndexChange = request.onIndexChange;
+  const reported = useRef(state.index);
+  useEffect(() => {
+    if (reported.current === state.index) return;
+    reported.current = state.index;
+    onIndexChange?.(state.index);
+  }, [state.index, onIndexChange]);
 
   useEffect(() => {
     animate(v.scrim, 1, { duration: 0.2, ease: "easeOut" });
@@ -436,6 +479,17 @@ function Viewer({ request }: { request: LightboxRequest }) {
     return small && small !== full ? [small, full] : [full];
   });
 
+  const peeks =
+    chrome && !slide && !state.zoomed
+      ? ([-1, 1] as const).flatMap((dir) => {
+          const index = state.index + dir;
+          const neighbour = images[index];
+          if (!neighbour) return [];
+          const rect = peekRect(fit, sizeOf(neighbour, natural, aspects), viewport, dir);
+          return rect ? [{ dir, index, image: neighbour, rect }] : [];
+        })
+      : [];
+
   return (
     <div
       role="dialog"
@@ -451,6 +505,35 @@ function Viewer({ request }: { request: LightboxRequest }) {
         className="pointer-events-none absolute inset-0 bg-scrim"
         style={{ opacity: v.scrim }}
       />
+      {peeks.map((peek) => (
+        <motion.button
+          key={`${peek.index}-${peek.image.assetId}`}
+          type="button"
+          aria-label={peek.dir > 0 ? "Sonraki görsel" : "Önceki görsel"}
+          data-testid={peek.dir > 0 ? "lightbox-peek-next" : "lightbox-peek-prev"}
+          className="absolute cursor-pointer overflow-hidden select-none"
+          initial={{ opacity: still ? PEEK_OPACITY : 0 }}
+          animate={{ opacity: PEEK_OPACITY }}
+          whileHover={still ? {} : { opacity: Math.min(1, PEEK_OPACITY + 0.1) }}
+          transition={{ duration: still ? 0 : 0.2, ease: "easeOut" }}
+          style={{
+            left: peek.rect.x,
+            top: peek.rect.y,
+            width: peek.rect.width,
+            height: peek.rect.height,
+            borderRadius: VIEWER_RADIUS,
+            background: peek.image.background,
+          }}
+          onClick={() => dispatch({ kind: peek.dir > 0 ? "next" : "prev" })}
+        >
+          <Picture
+            image={peek.image}
+            preview={previewOf(peek.index)}
+            loaded={loaded}
+            onLoaded={markLoaded}
+          />
+        </motion.button>
+      ))}
       {slide && (
         <motion.div
           aria-hidden="true"
@@ -480,6 +563,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
       <motion.div
         data-testid="lightbox-frame"
         data-slide={slide ? (slide.dir > 0 ? "next" : "prev") : undefined}
+        data-motion={motionKind}
         className={cn(
           "absolute touch-none overflow-hidden select-none",
           state.zoomed ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in",

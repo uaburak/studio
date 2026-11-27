@@ -7,8 +7,10 @@ import type {
   Plan,
   ProgressPart,
   ToolStepPart,
+  WorkerPresence,
 } from "@studio/contract";
-import { useEffect, useState } from "react";
+import { isTerminalJobStatus } from "@studio/contract";
+import { useState } from "react";
 import { SimilarMark } from "../../features/calendar/special-day-views.tsx";
 import { CONTENT_TYPE_LABEL } from "../../features/posts/board.ts";
 import { EstimateDialog, needsEstimate } from "../../features/posts/estimate.tsx";
@@ -20,8 +22,17 @@ import {
 } from "../../features/posts/plan-model.ts";
 import { openPlanPage } from "../../features/posts/store.ts";
 import { formatDuration, shortDate } from "../../lib/format.ts";
-import { type StepGroup, type WorkingItem, workingLabel } from "../../lib/transcript.ts";
+import { followState, followSummary } from "../../lib/job-follow.ts";
+import {
+  type ConsentFollow,
+  type StepGroup,
+  stepLabel,
+  type WorkingItem,
+  workingLabel,
+} from "../../lib/transcript.ts";
+import { jobTitle } from "../../lib/usage.ts";
 import type { ConversationController } from "../../state/conversation.ts";
+import { useJobsSnapshot } from "../../state/studio.tsx";
 
 /** What the cards need from a conversation (the gallery passes a stub). */
 export type CardActions = Pick<
@@ -41,36 +52,66 @@ import {
   IconCircleX,
   PlatformIcon,
 } from "../ui/icons.tsx";
+import { useNow } from "./blocks-clock.ts";
 import { StepThumbnails } from "./images.tsx";
+import { FollowLine, PostJobDetails, usePostJob } from "./job-follow.tsx";
 
-/** A ticking clock for elapsed labels (one timer per mounted line). */
-export function useNow(intervalMs = 1_000, active = true): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(timer);
-  }, [intervalMs, active]);
-  return now;
+export { useNow } from "./blocks-clock.ts";
+
+/** A step's state mark: live spinner, check, or red cross. */
+function StepIcon({ state }: { state: ToolStepPart["state"] }) {
+  return (
+    <span className="flex size-3.5 shrink-0 items-center justify-center">
+      {state === "running" ? (
+        <Spinner size={12} />
+      ) : state === "error" ? (
+        <IconCircleX size={13} className="text-danger" />
+      ) : (
+        <IconCheck size={13} strokeWidth={2} className="text-fg-3" />
+      )}
+    </span>
+  );
 }
 
-/** "2 görsel üretti, 1 post oluşturdu ›" — click expands the steps. */
+/**
+ * Consecutive steps of a reply (Claude Code's tool rows): one step is one compact row — mark,
+ * verb phrase, short target ("Marka profili okundu · Gituar"), chevron — collapsed by default;
+ * several are one summary row ("2 görsel üretti, 1 post oluşturdu ›") that opens into their rows.
+ * A row opens into its details: the full result or error, the tool, the elapsed time while it
+ * runs, and the jobs of the posts it queued (engine, where it runs, timeline, retry).
+ */
 export function StepLine({ group, onToggle }: { group: StepGroup; onToggle(): void }) {
+  const first = group.steps[0];
+  if (group.steps.length === 1 && first) {
+    return (
+      <div className="my-1.5">
+        <StepRow
+          step={first}
+          group={group}
+          expanded={group.isExpanded}
+          onToggle={onToggle}
+          thumbnails
+        />
+      </div>
+    );
+  }
+  const running = group.steps.some((s) => s.state === "running");
   return (
-    <div className="my-3.5">
+    <div className="my-1.5">
       <div className="flex w-full items-center">
         <button
           type="button"
           aria-expanded={group.isExpanded}
           onClick={onToggle}
-          className="flex min-w-0 items-center gap-1.5 text-left text-body-lg text-fg-2 hover:text-fg"
+          className="group/step flex min-w-0 items-center gap-2 rounded-[6px] py-0.5 text-left text-body text-fg-2 hover:text-fg"
         >
-          <span className="truncate">{group.summary}</span>
+          <StepIcon state={running ? "running" : group.hasErrors ? "error" : "done"} />
+          <span className={cn("truncate", group.hasErrors && "text-danger")}>{group.summary}</span>
           <IconChevronRight
-            size={14}
+            size={13}
             strokeWidth={1.75}
             className={cn(
-              "shrink-0 transition-transform duration-200 ease-snap",
+              "shrink-0 text-fg-3 transition-transform duration-200 ease-snap",
               group.isExpanded && "rotate-90",
             )}
           />
@@ -78,9 +119,11 @@ export function StepLine({ group, onToggle }: { group: StepGroup; onToggle(): vo
         <StepThumbnails images={group.thumbnails} />
       </div>
       {group.isExpanded && (
-        <ul className="mt-2 flex animate-fade-in flex-col gap-1.5 border-l border-hairline pl-3.5">
+        <ul className="mt-1 ml-[6px] flex animate-fade-in flex-col gap-0.5 border-l border-hairline pl-3">
           {group.steps.map((step) => (
-            <StepRow key={step.id} step={step} />
+            <li key={step.id}>
+              <StepItem step={step} group={group} />
+            </li>
           ))}
         </ul>
       )}
@@ -88,23 +131,107 @@ export function StepLine({ group, onToggle }: { group: StepGroup; onToggle(): vo
   );
 }
 
-function StepRow({ step }: { step: ToolStepPart }) {
+/** A step inside an opened group: its own row, opened on its own. */
+function StepItem({ step, group }: { step: ToolStepPart; group: StepGroup }) {
+  const [expanded, setExpanded] = useState(false);
   return (
-    <li className="flex items-start gap-2 text-body text-fg-2">
-      <span className="mt-[2px] flex size-3.5 shrink-0 items-center justify-center">
-        {step.state === "running" ? (
-          <Spinner size={12} />
-        ) : step.state === "error" ? (
-          <IconCircleX size={13} className="text-danger" />
-        ) : (
-          <IconCheck size={13} strokeWidth={2} />
-        )}
-      </span>
-      <span className="min-w-0">
-        <span className={step.state === "error" ? "text-danger" : "text-fg"}>{step.label}</span>
-        {step.summary && <span className="block text-footnote text-fg-3">{step.summary}</span>}
-      </span>
-    </li>
+    <StepRow
+      step={step}
+      group={group}
+      expanded={expanded}
+      onToggle={() => setExpanded((e) => !e)}
+    />
+  );
+}
+
+/** "Post üretimi kuyruğa alındı · Kapo Kullanım Rehberi · 1 iş": label without the trailing
+ *  ellipsis, then the short target. */
+function StepRow({
+  step,
+  group,
+  expanded,
+  onToggle,
+  thumbnails = false,
+}: {
+  step: ToolStepPart;
+  group: StepGroup;
+  expanded: boolean;
+  onToggle(): void;
+  thumbnails?: boolean;
+}) {
+  const since = group.starts?.[step.id] ?? null;
+  const now = useNow(1_000, step.state === "running" && since !== null);
+  const error = step.state === "error";
+  return (
+    <div data-step={step.id} data-state={step.state}>
+      <div className="flex w-full items-center">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={onToggle}
+          className="group/step flex min-w-0 items-center gap-2 rounded-[6px] py-0.5 text-left text-body hover:text-fg"
+        >
+          <StepIcon state={step.state} />
+          <span
+            className={cn("shrink-0", error ? "text-danger" : "text-fg-2 group-hover/step:text-fg")}
+          >
+            {stepLabel(step.label)}
+          </span>
+          {step.summary && !error && (
+            <span className="min-w-0 truncate text-fg-3">· {step.summary}</span>
+          )}
+          {error && step.summary && (
+            <span className="min-w-0 truncate text-danger/80">· {step.summary}</span>
+          )}
+          {step.state === "running" && since !== null && (
+            <span className="shrink-0 text-fg-3 tabular-nums">{formatDuration(now - since)}</span>
+          )}
+          <IconChevronRight
+            size={13}
+            strokeWidth={1.75}
+            className={cn(
+              "shrink-0 text-fg-3 transition-transform duration-200 ease-snap",
+              expanded && "rotate-90",
+            )}
+          />
+        </button>
+        {thumbnails && <StepThumbnails images={group.thumbnails} />}
+      </div>
+      {expanded && <StepDetails step={step} refs={group.refs?.[step.id] ?? []} />}
+    </div>
+  );
+}
+
+const STATE_TEXT: Record<ToolStepPart["state"], string> = {
+  running: "Sürüyor",
+  done: "Tamamlandı",
+  error: "Başarısız",
+};
+
+/** What a step did: result / error in full, the tool, and the jobs of the posts it queued. */
+function StepDetails({ step, refs }: { step: ToolStepPart; refs: readonly string[] }) {
+  return (
+    <div
+      data-testid="step-details"
+      className="mt-0.5 mb-1.5 ml-[6px] flex animate-fade-in flex-col gap-1.5 border-l border-hairline pl-3.5"
+    >
+      {step.summary && (
+        <p
+          className={cn(
+            "selectable text-footnote whitespace-pre-wrap",
+            step.state === "error" ? "text-danger" : "text-fg-2",
+          )}
+        >
+          {step.state === "error" ? `Hata: ${step.summary}` : step.summary}
+        </p>
+      )}
+      <p className="text-footnote text-fg-3">
+        {STATE_TEXT[step.state]} · araç <code className="font-mono">{step.name}</code>
+      </p>
+      {refs.map((contentId) => (
+        <PostJobDetails key={contentId} contentId={contentId} />
+      ))}
+    </div>
   );
 }
 
@@ -382,9 +509,7 @@ export function PlanProposalCard({
           ) : busy ? (
             <span className="px-1 text-footnote text-fg-2">Üretime gönderiliyor…</span>
           ) : (
-            <span className="px-1 text-footnote text-fg-2">
-              Postlar üretime alındı; ilerleme Arka plan işleri’nde.
-            </span>
+            <PlanFollow plan={plan} onRetry={() => void controller.generatePlan(plan)} />
           )}
         </div>
       )}
@@ -412,17 +537,85 @@ export function PlanProposalCard({
   );
 }
 
+/**
+ * An accepted plan's generation, live: how many of its posts are going on, waiting, stuck or
+ * done; stuck ones (failed generation) are generated again with the plan's own retry.
+ */
+export function PlanFollow({ plan, onRetry }: { plan: Plan; onRetry(): void }) {
+  const { jobs, presence } = useJobsSnapshot();
+  const items = designedItems(plan.items.filter((i) => i.status === "accepted"));
+  const live = items.some((i) => i.generation && !isTerminalJobStatus(i.generation.status));
+  const now = useNow(5_000, live);
+  const states = items.flatMap((item) => {
+    const generation = item.generation;
+    if (!generation) return [];
+    const job = jobs.find((j) => j.id === generation.jobId);
+    if (job) return [followState(job, presence, now)];
+    // Not in the live feed (older): the plan's own record of it.
+    return [
+      followState(
+        {
+          id: generation.jobId,
+          type: "content.generate",
+          status: generation.status,
+          payload: {},
+          createdAt: plan.updatedAt,
+          // Its freshness is unknown here: never read as stalled.
+          updatedAt: new Date(now).toISOString(),
+          ...(generation.error ? { error: generation.error } : {}),
+        },
+        presence,
+        now,
+      ),
+    ];
+  });
+  const stuck = states.filter((s) => s.kind === "stuck");
+  const waiting = states.find((s) => s.kind === "queued");
+  const summary = followSummary(states);
+  return (
+    <span
+      data-testid="plan-follow"
+      className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 px-1 text-footnote text-fg-2"
+    >
+      <span className="flex items-center gap-1.5">
+        {states.some((s) => s.kind === "running") && <Spinner size={11} />}
+        {summary ? `Postlar üretimde: ${summary}` : "Postlar üretime alındı."}
+      </span>
+      {waiting && waiting.kind === "queued" && (
+        <span className="text-fg-3">· {waiting.detail}</span>
+      )}
+      {stuck.length > 0 && (
+        <>
+          <span className="min-w-0 truncate text-danger">
+            · {stuck[0]?.kind === "stuck" ? stuck[0].detail : ""}
+          </span>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="font-medium text-accent-text hover:underline"
+          >
+            Yeniden dene
+          </button>
+        </>
+      )}
+    </span>
+  );
+}
+
 /** "May I do this?" — Allow once / Deny. */
 export function ConsentCard({
   message,
   consent,
   busy,
   controller,
+  follow,
 }: {
   message: Message;
   consent: ConsentPart;
   busy: boolean;
   controller: CardActions;
+  /** What the asking step does after the owner allowed it (live). */
+  follow?: ConsentFollow | undefined;
 }) {
   const decided = consent.state !== "pending";
   const result = {
@@ -467,8 +660,76 @@ export function ConsentCard({
           </Button>
         </div>
       )}
+      {consent.state === "allowed" && follow && <ConsentFollowLine follow={follow} />}
     </div>
   );
+}
+
+/**
+ * After "Bir kez izin ver": is the work going on, waiting, or stuck? The jobs of the posts the
+ * asking step queued when there are any, else the step itself (running while the reply is on;
+ * still "running" after the reply ended means it was cut off).
+ */
+export function ConsentFollowLine({ follow }: { follow: ConsentFollow }) {
+  const { presence } = useJobsSnapshot();
+  if (follow.refs.length > 0) {
+    return (
+      <div data-testid="consent-follow" className="mt-2.5 flex flex-col gap-1">
+        {follow.refs.map((id) => (
+          <RefFollow key={id} contentId={id} presence={presence} />
+        ))}
+      </div>
+    );
+  }
+  const step = follow.step;
+  let line: { kind: "running" | "stuck" | "done"; text: string } | null = null;
+  if (!step) {
+    line = follow.replyActive ? { kind: "running", text: "Devam ediyor" } : null;
+  } else if (step.state === "running") {
+    line = follow.replyActive
+      ? { kind: "running", text: `Devam ediyor · ${stepLabel(step.label)}` }
+      : {
+          kind: "stuck",
+          text: "Takıldı · yanıt yarıda kaldı; sürdürmek için “devam et” yaz",
+        };
+  } else if (step.state === "error") {
+    line = { kind: "stuck", text: `Takıldı · ${step.summary ?? stepLabel(step.label)}` };
+  } else {
+    line = { kind: "done", text: [step.label, step.summary].filter(Boolean).join(" · ") };
+  }
+  if (!line) return null;
+  return (
+    <div
+      data-testid="consent-follow"
+      data-follow={line.kind}
+      className={cn(
+        "mt-2.5 flex items-center gap-1.5 text-footnote",
+        line.kind === "stuck" ? "text-danger" : "text-fg-2",
+      )}
+    >
+      {line.kind === "running" ? (
+        <Spinner size={11} />
+      ) : line.kind === "stuck" ? (
+        <IconCircleX size={12} className="text-danger" />
+      ) : (
+        <IconCheck size={12} strokeWidth={2} className="text-success" />
+      )}
+      <span className="min-w-0 truncate">{line.text}</span>
+    </div>
+  );
+}
+
+/** One queued post's job, live (nothing until the job is known). */
+function RefFollow({
+  contentId,
+  presence,
+}: {
+  contentId: string;
+  presence: WorkerPresence | null;
+}) {
+  const job = usePostJob(contentId, false);
+  if (!job) return null;
+  return <FollowLine job={job} presence={presence} prefix={jobTitle(job)} />;
 }
 
 /** The agent's error; on the last reply "Yeniden dene" sends the last user message again. */

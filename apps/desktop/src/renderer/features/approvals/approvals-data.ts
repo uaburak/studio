@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { describeError, useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { focusMessage } from "../../state/focus-requests.ts";
-import { isHostUp, useHost, useJobs } from "../../state/studio.tsx";
+import { isHostUp, useHost, useJobs, useJobsController } from "../../state/studio.tsx";
 import { productKeys } from "../brand/products-data.ts";
 import { mentionKeys } from "../mentions/mentions-data.ts";
 import { flushWorkspace } from "../post-editor/slots.tsx";
@@ -152,6 +152,7 @@ export function useApprovalActions(approval: ApprovalRequest | undefined) {
   const api = useApi();
   const queryClient = useQueryClient();
   const showToast = useAppStore((s) => s.showToast);
+  const jobs = useJobsController();
   const [busy, setBusy] = useState<ApprovalAction | null>(null);
   const inFlight = useRef(false);
   const run = async (
@@ -170,7 +171,11 @@ export function useApprovalActions(approval: ApprovalRequest | undefined) {
       ) {
         return false;
       }
-      storeResult(queryClient, await call(approval.id));
+      const result = await call(approval.id);
+      storeResult(queryClient, result);
+      // The job the decision queued (the picture being placed, a new round) shows at once on
+      // the card's follow-up line, without waiting for the stream.
+      if (result.job) jobs?.remember(result.job);
       showToast({ message: done });
       return true;
     } catch (error) {

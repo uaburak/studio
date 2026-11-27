@@ -1,11 +1,18 @@
 // A post the agent referred to in a reply (`content_ref`): title, status and the note on one
-// row, the rendered slides under it. Any of them opens the post over the centre.
-
+// row, the rendered slides under it, and — while its design job waits, runs or is stuck — that
+// job's live state ("Devam ediyor" / "Sırada bekliyor" / "Takıldı" with "Yeniden dene"). The
+// title opens the post; a slide opens the chat's image viewer over every post image of the
+// conversation (features/posts/chat-post-lightbox.ts), else the post.
+import { isTerminalJobStatus } from "@studio/contract";
+import { useContext } from "react";
+import { FollowLine, usePostJob } from "../../components/chat/job-follow.tsx";
 import { Spinner, TagPill } from "../../components/ui/controls.tsx";
 import { IconChevronRight, IconGrid, IconWarning } from "../../components/ui/icons.tsx";
 import { Card } from "../../components/ui/popover.tsx";
 import { thumbUrl } from "../../lib/thumbnail.ts";
+import { useJobsSnapshot } from "../../state/studio.tsx";
 import { cardState, type PostCard, STATE_LABEL, STATE_TONE } from "./board.ts";
+import { ChatPostLightboxContext, postThumbId } from "./chat-post-lightbox.ts";
 import { useContent, useVersion } from "./data.ts";
 import { coverAssetId, PostMedia, pictureLoading } from "./post-media.tsx";
 import { openPostDetail } from "./store.ts";
@@ -16,13 +23,19 @@ export function ChatPostCard({
   contentId,
   version: refVersion,
   note,
+  cardKey,
 }: {
   contentId: string;
   /** Version the reply referred to (named; the card shows the current version). */
   version?: number | null;
   note: string | null;
+  /** The card's unique key in the transcript (message + block): the viewer finds its slides. */
+  cardKey?: string;
 }) {
   const content = useContent(contentId);
+  const job = usePostJob(contentId, false);
+  const { presence } = useJobsSnapshot();
+  const openImages = useContext(ChatPostLightboxContext);
   // The slides of the current version (like the Mac): an edit after the reply shows up here.
   const version = useVersion(contentId, content.data?.currentVersion?.version);
 
@@ -57,16 +70,28 @@ export function ChatPostCard({
     version: v,
     planItem: null,
     schedule: null,
-    job: null,
+    job,
   };
   const state = cardState(card);
   const isReel = c.type === "reel";
   const slides = (v?.slides ?? []).slice(0, CHAT_MAX_SLIDES);
   const extra = (v?.slides.length ?? 0) - slides.length;
   const open = () => openPostDetail(c.id);
+  const openSlide = (slide: number, el: Element) => {
+    if (!cardKey || !openImages?.(cardKey, slide, el)) open();
+  };
+  // The reply's note was written when the post was queued ("Üretiliyor"): once the job is known
+  // (or the post has its design) its live state says it instead.
+  const staleNote = note === "Üretiliyor" && (job !== null || c.currentVersion !== null);
+  const shownNote = staleNote ? null : note;
+  // The job's line while it waits / runs / is stuck (a finished one: the state pill says it).
+  const follow = job && (!isTerminalJobStatus(job.status) || job.status === "failed") ? job : null;
 
   return (
-    <Card className="my-3.5 flex w-fit max-w-full min-w-[280px] flex-col gap-2.5 p-3">
+    <Card
+      data-post-content={c.id}
+      className="my-3.5 flex w-fit max-w-full min-w-[280px] flex-col gap-2.5 p-3"
+    >
       <button
         type="button"
         onClick={open}
@@ -80,9 +105,9 @@ export function ChatPostCard({
         <IconChevronRight size={12} strokeWidth={1.75} className="shrink-0 text-fg-3" />
         <TagPill tone={STATE_TONE[state]}>{STATE_LABEL[state]}</TagPill>
         {(c.pendingApprovals ?? 0) > 0 && <TagPill tone="warning">Onay bekliyor</TagPill>}
-        {(note || refVersion) && (
+        {(shownNote || refVersion) && (
           <span className="min-w-0 truncate text-footnote text-fg-2">
-            {[refVersion ? `v${refVersion}` : null, note].filter(Boolean).join(" · ")}
+            {[refVersion ? `v${refVersion}` : null, shownNote].filter(Boolean).join(" · ")}
           </span>
         )}
       </button>
@@ -90,8 +115,9 @@ export function ChatPostCard({
         {isReel || slides.length === 0 ? (
           <button
             type="button"
-            onClick={open}
+            onClick={(event) => openSlide(0, event.currentTarget)}
             aria-label="Postu aç"
+            data-post-thumb={cardKey ? postThumbId(cardKey, 0) : undefined}
             className="overflow-hidden rounded-[8px]"
           >
             <PostMedia
@@ -109,8 +135,9 @@ export function ChatPostCard({
             <button
               key={`${index}-${slide.renderedAssetId ?? ""}`}
               type="button"
-              onClick={open}
+              onClick={(event) => openSlide(index, event.currentTarget)}
               aria-label={`Slayt ${index + 1}`}
+              data-post-thumb={cardKey ? postThumbId(cardKey, index) : undefined}
               className="relative h-[120px] w-[96px] overflow-hidden rounded-[8px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
             >
               {slide.renderedAssetId ? (
@@ -135,7 +162,8 @@ export function ChatPostCard({
           ))
         )}
       </div>
-      {coverAssetId(v, isReel) === null && slides.length === 0 && !isReel && (
+      {follow && <FollowLine job={follow} presence={presence} />}
+      {coverAssetId(v, isReel) === null && slides.length === 0 && !isReel && !follow && (
         <span className="text-footnote text-fg-3">Tasarım henüz hazır değil.</span>
       )}
     </Card>

@@ -487,7 +487,7 @@ function ProductPhotos({ product }: { product: BrandProduct }) {
             aria-label={
               ids.length > 1 ? `Fotoğrafı aç (${index + 1} / ${ids.length})` : "Fotoğrafı aç"
             }
-            onClick={() => zoom.open(index)}
+            onClick={(event) => zoom.open(index, event.currentTarget)}
             className="size-full shrink-0 snap-center cursor-zoom-in"
           >
             <img

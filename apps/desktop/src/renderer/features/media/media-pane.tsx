@@ -79,7 +79,7 @@ function MediaPaneBody({ brandId, brandName }: { brandId: string; brandName: str
               key={asset.id}
               asset={asset}
               tileRef={lightbox.register(asset.id)}
-              onOpen={() => lightbox.open(asset)}
+              onOpen={(tile) => lightbox.open(asset, tile)}
               onContextMenu={(event) =>
                 menu.open(
                   event,

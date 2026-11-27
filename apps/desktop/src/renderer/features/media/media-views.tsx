@@ -53,9 +53,10 @@ export function useMediaLightbox(assets: readonly Asset[]) {
   const images = lightboxImages(assets);
   const zoom = useImageZoom(images);
   const indexOf = new Map(images.map((image, index) => [image.assetId, index]));
-  const open = (asset: Asset) => {
+  /** `clicked`: the tile that was clicked (the zoom starts and ends there, in its own list). */
+  const open = (asset: Asset, clicked?: Element | null) => {
     const index = indexOf.get(asset.id);
-    if (index !== undefined) zoom.open(index);
+    if (index !== undefined) zoom.open(index, clicked);
   };
   const register = (id: string) => {
     const index = indexOf.get(id);
@@ -206,7 +207,8 @@ export function MediaTile({
 }: {
   asset: Asset;
   tileRef?: (el: HTMLElement | null) => void;
-  onOpen(): void;
+  /** `tile`: the clicked tile (the viewer zooms out of it). */
+  onOpen(tile?: HTMLElement): void;
   onContextMenu(event: React.MouseEvent): void;
   radius?: number;
   className?: string;
@@ -223,7 +225,7 @@ export function MediaTile({
         if (!image) return;
         writeAssetDrag(event.dataTransfer, [assetDragPayload(asset)]);
       }}
-      onClick={onOpen}
+      onClick={(event) => onOpen(event.currentTarget)}
       onContextMenu={onContextMenu}
       title={[name, analysisTooltip(asset)].filter(Boolean).join("\n") || undefined}
       aria-label={image ? `Görseli aç${name ? `: ${name}` : ""}` : name || "Dosya"}

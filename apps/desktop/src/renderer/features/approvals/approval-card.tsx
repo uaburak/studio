@@ -6,6 +6,7 @@
 // a regenerated one links to the card that replaced it. `approval.updated` keeps it live.
 import type { ApprovalRequest } from "@studio/contract";
 import { useState } from "react";
+import { FollowLine } from "../../components/chat/job-follow.tsx";
 import {
   Button,
   Checkbox,
@@ -25,8 +26,9 @@ import {
 import { Card } from "../../components/ui/popover.tsx";
 import { useImageZoom } from "../../components/ui/zoomable-image.tsx";
 import { assetUrl } from "../../lib/api.ts";
+import { approvalFollowJob } from "../../lib/job-follow.ts";
 import type { ChatImage } from "../../lib/transcript.ts";
-import { useJobList } from "../../state/studio.tsx";
+import { useJobList, useJobsSnapshot } from "../../state/studio.tsx";
 import { useContent } from "../posts/data.ts";
 import { openPostDetail } from "../posts/store.ts";
 import {
@@ -151,7 +153,7 @@ function Candidates({
             <button
               type="button"
               aria-label={`Görseli aç: ${image.caption}`}
-              onClick={() => zoom.open(index)}
+              onClick={(event) => zoom.open(index, event.currentTarget)}
               className="absolute inset-0"
             >
               <img
@@ -256,6 +258,8 @@ function Outcome({ approval }: { approval: ApprovalRequest }) {
   const job = approval.regenerateJobId
     ? jobs.find((j) => j.id === approval.regenerateJobId)
     : undefined;
+  const placing = approvalFollowJob(jobs, approval);
+  const { presence } = useJobsSnapshot();
   const making =
     superseded && !successor && (job?.status === "queued" || job?.status === "running");
   const failed =
@@ -269,6 +273,14 @@ function Outcome({ approval }: { approval: ApprovalRequest }) {
         </span>
       )}
       {failed && <span className="text-danger">Yeniden üretim başarısız oldu.</span>}
+      {placing && (
+        <FollowLine
+          job={placing}
+          presence={presence}
+          prefix="Görsel posta yerleştiriliyor"
+          className="w-full"
+        />
+      )}
       {successor && (
         <button
           type="button"
