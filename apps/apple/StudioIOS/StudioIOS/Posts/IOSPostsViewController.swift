@@ -1065,10 +1065,13 @@ final class PostGridCell: UICollectionViewCell {
             artworkAspect = aspect
             setNeedsLayout()
         }
+        // The post has a design but its version has not arrived yet: a quiet tile, never the
+        // title placeholder (it flashed before the real picture).
+        let designLoading = card.content.currentVersion != nil && card.version == nil
         if imageView.isHidden == showImage { setNeedsLayout() }
         imageView.isHidden = !showImage
-        placeholder.isHidden = showImage
-        switch card.placeholderTone {
+        placeholder.isHidden = showImage || designLoading
+        switch designLoading ? .muted : card.placeholderTone {
         case .light: contentView.backgroundColor = IOSTheme.postLight
         case .dark: contentView.backgroundColor = IOSTheme.postDark
         case .muted: contentView.backgroundColor = IOSTheme.postMuted
