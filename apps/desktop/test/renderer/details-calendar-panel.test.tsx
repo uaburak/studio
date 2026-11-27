@@ -14,7 +14,7 @@ import {
   RightPanel,
   whenText,
 } from "../../src/renderer/components/panels/right-panel.tsx";
-import { PanelTools } from "../../src/renderer/components/shell/top-bar.tsx";
+import { PanelHeader, PanelTools } from "../../src/renderer/components/shell/top-bar.tsx";
 import { dayKey, dayTitle } from "../../src/renderer/features/calendar/calendar-model.ts";
 import CalendarPage from "../../src/renderer/features/calendar/calendar-page.tsx";
 import { useCalendarSelection } from "../../src/renderer/features/calendar/calendar-selection.ts";
@@ -210,11 +210,15 @@ describe("Ayrıntılar is the panel's default", () => {
     expect(useAppStore.getState()).toMatchObject({ panelPresented: true, panelPane: "details" });
   });
 
-  it("the panel toggle opens a closed panel on Ayrıntılar and closes an open one", async () => {
+  it("a closed panel opens on Ayrıntılar from its top-bar icon, which is gone while open", async () => {
     useAppStore.setState({ panelPresented: false, panelPane: "calendar" });
-    render(<PanelTools />);
+    const { unmount } = render(<PanelTools />);
     await userEvent.click(screen.getByRole("button", { name: /Paneli aç/ }));
     expect(useAppStore.getState()).toMatchObject({ panelPresented: true, panelPane: "details" });
+    expect(screen.queryByRole("button", { name: /Paneli aç/ })).toBeNull();
+    unmount();
+    // Open: the header's panel icon (where the × was) closes it.
+    render(<PanelHeader />);
     await userEvent.click(screen.getByRole("button", { name: /Paneli kapat/ }));
     expect(useAppStore.getState().panelPresented).toBe(false);
   });
