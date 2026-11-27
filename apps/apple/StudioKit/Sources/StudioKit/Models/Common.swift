@@ -114,7 +114,10 @@ public enum APIErrorCode: String, OpenEnum {
     /// Cloud mode: a sensitive action needs the password checked again (`POST /api/auth/reauth`).
     case reauthRequired = "reauth_required"
     case rateLimited = "rate_limited"
+    /// The brand's monthly AI cap is reached: its new paid work is refused (409).
+    case brandBudgetExhausted = "brand_budget_exhausted"
     case internalError = "internal_error"
+    /// A code this build does not know yet (a newer server): its message is shown as it came.
     case unknown
 }
 

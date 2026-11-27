@@ -33,7 +33,7 @@ public struct SyncSpec<Item: Codable & Sendable & Identifiable>: Sendable where 
 /// copy still opens screens at once). Versions are kept by id and fetched again only when their
 /// `updatedAt` moved (renders arrive later), many at a time.
 public actor StudioSync {
-    public let store: LocalStore
+    public nonisolated let store: LocalStore
     public let client: APIClient
     private var running: [String: Task<[any Sendable], any Error>] = [:]
     /// The batch version endpoint answered 404 (an older server): one request per version.

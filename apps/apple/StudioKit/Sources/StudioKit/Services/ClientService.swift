@@ -42,6 +42,27 @@ public protocol ClientBackend: Sendable {
 
     /// Forget everything kept on disk for this account (sign out, account deleted).
     func clearLocalData() async
+
+    // Conversations with the agency (client-chat.ts)
+    func conversations(brandId: EntityID?) async throws -> [ClientConversation]
+    func createConversation(brandId: EntityID) async throws -> ClientConversation
+    func send(conversationId: EntityID, text: String, attachmentAssetIds: [EntityID]) async throws -> ClientMessageResult
+    /// The live conversation (snapshot, then every event; reconnects and resumes on its own).
+    func chatEvents(conversationId: EntityID, from state: ClientChatState?) -> AsyncStream<ClientChatFeedEvent>
+}
+
+extension ClientBackend {
+    // Stand-ins without the chat (tests of other screens) answer nothing.
+    public func conversations(brandId: EntityID?) async throws -> [ClientConversation] { [] }
+    public func createConversation(brandId: EntityID) async throws -> ClientConversation {
+        throw StudioAPIError.invalidConfiguration("Sohbet bu sürümde açılamıyor.")
+    }
+    public func send(conversationId: EntityID, text: String, attachmentAssetIds: [EntityID]) async throws -> ClientMessageResult {
+        throw StudioAPIError.invalidConfiguration("Sohbet bu sürümde açılamıyor.")
+    }
+    public func chatEvents(conversationId: EntityID, from state: ClientChatState?) -> AsyncStream<ClientChatFeedEvent> {
+        AsyncStream { $0.finish() }
+    }
 }
 
 /// The real `ClientBackend`: the API, the disk media cache (`Caches/StudioMedia`, LRU) and the
@@ -245,6 +266,24 @@ public final class ClientService: ClientBackend {
     public func clearLocalData() async {
         await media?.removeAll()
         await store?.removeAll()
+    }
+
+    // MARK: Conversations
+
+    public func conversations(brandId: EntityID?) async throws -> [ClientConversation] {
+        try await client.clientConversations(brandId: brandId)
+    }
+
+    public func createConversation(brandId: EntityID) async throws -> ClientConversation {
+        try await client.createClientConversation(ClientConversationCreate(brandId: brandId))
+    }
+
+    public func send(conversationId: EntityID, text: String, attachmentAssetIds: [EntityID]) async throws -> ClientMessageResult {
+        try await client.sendClientMessage(conversationId: conversationId, ClientMessageCreate(text: text, attachmentAssetIds: attachmentAssetIds))
+    }
+
+    public func chatEvents(conversationId: EntityID, from state: ClientChatState?) -> AsyncStream<ClientChatFeedEvent> {
+        ClientConversationStream(client: client, conversationId: conversationId).events(startingFrom: state)
     }
 }
 

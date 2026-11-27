@@ -22,6 +22,8 @@ struct SampleSettings: Sendable {
     var account = AccountUser(
         id: "user-owner", tenantId: "00000000-0000-7000-8000-000000000001", email: "sahip@ornek.com", name: "Deniz",
         role: .owner, createdAt: Date(timeIntervalSince1970: 1_790_000_000), updatedAt: Date(timeIntervalSince1970: 1_790_000_000))
+    /// `AuthMe.access` (nil: an older server's answer).
+    var access: AccessInfo?
     var accountSessions: [AccountSessionInfo] = [
         AccountSessionInfo(id: "sess-this", deviceName: "Bu iPhone", platform: .ios, createdAt: Date(timeIntervalSince1970: 1_790_000_000),
                            lastSeenAt: Date(), expiresAt: Date().addingTimeInterval(30 * 86_400), current: true),
@@ -236,7 +238,13 @@ extension SampleBackend {
 extension SampleBackend {
     public func accountMe() async throws -> AccountMe {
         let current = settingsSample.accountSessions.first { $0.current } ?? settingsSample.accountSessions[0]
-        return AccountMe(user: settingsSample.account, session: current)
+        return AccountMe(user: settingsSample.account, session: current, access: settingsSample.access)
+    }
+
+    /// Who `accountMe` says is signed in (tests of the Admin and customer surfaces, role changes).
+    public func setSampleAccount(_ user: AccountUser, access: AccessInfo?) {
+        settingsSample.account = user
+        settingsSample.access = access
     }
 
     public func accountSessions() async throws -> [AccountSessionInfo] { settingsSample.accountSessions }

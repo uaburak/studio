@@ -28,6 +28,8 @@ final class IOSSettingsViewController: SettingsTableViewController {
 
     override func refresh() async {
         guard app.settings.isConnectedSetup else { return }
+        // An Admin has no overall spend or publishing settings (the owner's; 403 there).
+        guard app.surface.isOwner else { return }
         if app.isCloud {
             // No Mac settings bridge and no paired devices in the cloud (404 there).
             async let spend: Void = app.loadAISpend()
@@ -46,6 +48,9 @@ final class IOSSettingsViewController: SettingsTableViewController {
         var sections = app.isCloud ? accountSections() : [macSection()]
         guard app.settings.isConnectedSetup else { return sections }
         let cloud = app.isCloud
+        // An Admin's Ayarlar: its account, the look, notifications, its brands and their
+        // accounts, storage. The owner's settings (AI, spend, publishing, Mac) are not offered.
+        if !app.surface.isOwner { return sections + limitedSections() }
         let presence = app.presence
         let values = store.hostValues
         let offline = !store.canChange
@@ -119,6 +124,53 @@ final class IOSSettingsViewController: SettingsTableViewController {
             },
         ])) }
 
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        sections.append(SettingsSection(rows: [
+            .navigate("Depolama", value: app.cacheSizes.map { SettingsStorageViewController.format($0.media + $0.data) }, icon: "internaldrive") { [weak self] in
+                guard let self else { return }
+                self.push(SettingsStorageViewController(app: self.app))
+            },
+            .navigate("Hakkında", value: "Sürüm \(version)", icon: "info.circle") { [weak self] in
+                guard let self else { return }
+                self.push(SettingsAboutViewController(app: self.app))
+            },
+        ]))
+        return sections
+    }
+
+    /// The rows an Admin gets (`RoleSurface.settingsAreas`): the look, notifications, its brands
+    /// and their social accounts (connecting one is the owner's), storage and about.
+    private func limitedSections() -> [SettingsSection] {
+        let areas = app.surface.settingsAreas(cloud: app.isCloud)
+        var sections: [SettingsSection] = []
+        var general: [SettingsRow] = []
+        if areas.contains(.appearance) {
+            general.append(.navigate("Görünüm", value: app.settings.appearance.label, icon: "circle.lefthalf.filled") { [weak self] in
+                guard let self else { return }
+                self.push(SettingsAppearanceViewController(app: self.app))
+            })
+        }
+        if areas.contains(.notifications) {
+            general.append(.navigate("Bildirimler", icon: "bell") { [weak self] in
+                guard let self else { return }
+                self.push(SettingsNotificationsViewController(app: self.app))
+            })
+        }
+        if !general.isEmpty { sections.append(SettingsSection(rows: general)) }
+        var work: [SettingsRow] = []
+        if areas.contains(.brands) {
+            work.append(.navigate("Markalarım", value: "\(app.brands.count) marka", icon: "building.2") { [weak self] in
+                guard let self else { return }
+                self.push(BrandsViewController(app: self.app))
+            })
+        }
+        if areas.contains(.socialAccounts) {
+            work.append(.navigate("Hesaplar", value: "\(app.accounts.count) hesap", icon: "person.2") { [weak self] in
+                guard let self else { return }
+                self.push(SettingsAccountsViewController(app: self.app))
+            })
+        }
+        if !work.isEmpty { sections.append(SettingsSection(footer: "Sosyal hesap bağlamak şimdilik süper adminin işi.", rows: work)) }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         sections.append(SettingsSection(rows: [
             .navigate("Depolama", value: app.cacheSizes.map { SettingsStorageViewController.format($0.media + $0.data) }, icon: "internaldrive") { [weak self] in
@@ -211,7 +263,11 @@ final class IOSSettingsViewController: SettingsTableViewController {
             }))
         }
         rows.append(.info("Sunucu", value: CloudServer.display(account.serverURL), icon: "cloud"))
-        rows.append(.info("Rol", value: account.role.label, icon: "person.badge.key"))
+        rows.append(.info("Rol", value: app.surface.roleLabel, icon: "person.badge.key"))
+        if !app.surface.isOwner {
+            let names = account.effectiveAccess.brands.map(\.name).filter { !$0.isEmpty }
+            if !names.isEmpty { rows.append(.info("Markalar", value: names.joined(separator: ", "), icon: "building.2")) }
+        }
         rows.append(.navigate("Parolayı değiştir", icon: "key") { [weak self] in
             guard let self else { return }
             self.presentSheet(SettingsPasswordChangeViewController(app: self.app), detents: [.large()])
@@ -234,6 +290,8 @@ final class IOSSettingsViewController: SettingsTableViewController {
             "Hesap",
             footer: "Hesabını silmek için Studio'nun sahibine (yöneticisine) yaz; hesap silme şimdilik uygulamadan yapılamıyor.",
             rows: rows)
+        // The Mac's worker is the owner's infrastructure.
+        guard app.surface.isOwner else { return [accountSection] }
         let mac = SettingsSection("Mac", footer: "Mac kapalıyken bulut işleri sürer; Wecra ve Claude isteyen işler Mac açılınca üretilir.", rows: [
             .navigate("Mac durumu ve işler", detail: [app.macWorkerLine, jobsSummary()].compactMap { $0 }.joined(separator: " · "), icon: "laptopcomputer",
                       tint: app.presence?.online == true ? IOSTheme.accent : nil) { [weak self] in

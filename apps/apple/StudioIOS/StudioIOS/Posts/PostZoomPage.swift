@@ -401,11 +401,74 @@ struct PostActions {
         !card.content.status.isLocked && (card.content.status.isSchedulable || card.approvableHash != nil)
     }
 
+    /// What these cards allow (the owner and Admins: everything; the customer: its decision).
+    var permissions: PostGalleryPermissions { app.posts.permissions }
+
     func edit(_ card: PostCard) {
+        // The customer's "edit" is its post page: notes, "Revize iste", "Onayla".
+        guard permissions.contains(.edit) else { return openClientPage(card) }
         host?.navigationController?.pushViewController(IOSPostDetailViewController(app: app, card: card), animated: true)
     }
 
+    // MARK: The customer's decision (`PostGalleryPermissions.clientDecision`)
+
+    /// The list row the customer's screens work with.
+    private func clientSummary(_ card: PostCard) -> ClientContentSummary? { app.clientModel?.post(card.id) }
+
+    /// The post's page as the customer sees it (slides, the agency's note, the note thread and
+    /// the decision buttons).
+    func openClientPage(_ card: PostCard) {
+        guard let client = app.clientModel, let host else { return }
+        host.navigationController?.pushViewController(ClientPostPageViewController(app: client, contentId: card.id, summary: clientSummary(card)), animated: true)
+    }
+
+    func clientApprove(_ card: PostCard) {
+        guard let client = app.clientModel, let host, let summary = clientSummary(card) else { return }
+        guard card.client?.canDecide == true else {
+            Toast.show(card.client?.state == .approved ? "Bu postu onayladın. Fikrini değiştirdiysen revize iste." : "Bu post şu an onayını beklemiyor.", in: host.view)
+            return
+        }
+        DecisionFlow.approve(summary, app: client, from: host)
+    }
+
+    func clientRequestChanges(_ card: PostCard, startSlide: Int = 0) {
+        guard let client = app.clientModel, let host, let summary = clientSummary(card) else { return }
+        DecisionFlow.requestChanges(summary, app: client, from: host, startSlide: startSlide)
+    }
+
+    func clientNote(_ card: PostCard, startSlide: Int = 0) {
+        guard let client = app.clientModel, let host, let summary = clientSummary(card) else { return }
+        DecisionFlow.writeNote(summary, app: client, from: host, startSlide: startSlide)
+    }
+
+    /// The customer's "…" menu: no edit, schedule, duplicate or delete.
+    private func clientMenu(for card: PostCard, source: UIView?) -> UIMenu {
+        var decision: [UIMenuElement] = []
+        if card.client?.canDecide == true {
+            decision.append(UIAction(title: "Onayla", image: UIImage(systemName: "checkmark.circle")) { _ in clientApprove(card) })
+        }
+        if card.client?.canRequestChanges == true {
+            decision.append(UIAction(title: "Revize iste…", image: UIImage(systemName: "pencil.tip.crop.circle")) { _ in clientRequestChanges(card) })
+        }
+        decision.append(UIAction(title: "Not bırak…", image: UIImage(systemName: "text.bubble")) { _ in clientNote(card) })
+        decision.append(UIAction(title: "Notlar ve ayrıntılar", image: UIImage(systemName: "list.bullet.rectangle")) { _ in openClientPage(card) })
+        let share: [UIMenuElement] = [
+            UIAction(title: "Açıklamayı kopyala", image: UIImage(systemName: "doc.on.doc")) { [weak host] _ in
+                UIPasteboard.general.string = card.content.caption
+                Toast.show("Açıklama kopyalandı", in: host?.view)
+            },
+            UIAction(title: "Paylaş", image: UIImage(systemName: "square.and.arrow.up"), attributes: card.renderedAssetIds.isEmpty ? .disabled : []) { _ in
+                self.share(card, source: source)
+            },
+        ]
+        return UIMenu(children: [
+            UIMenu(options: .displayInline, children: decision),
+            UIMenu(options: .displayInline, children: share),
+        ])
+    }
+
     func approve(_ card: PostCard) {
+        if card.client != nil { return clientApprove(card) }
         guard let host else { return }
         let model = model
         Task {
@@ -429,6 +492,8 @@ struct PostActions {
     /// approved, takes the approval back at once, as unliking does. A scheduled post keeps its
     /// approval until its schedule is cancelled.
     func toggleApproval(_ card: PostCard) {
+        // The customer's approval is not taken back from here ("Revize iste" instead).
+        if card.client != nil { return clientApprove(card) }
         guard card.content.status.hasApproval else { return approve(card) }
         guard let host else { return }
         guard card.content.status == .approved else {
@@ -470,7 +535,7 @@ struct PostActions {
     /// The schedule sheet; a post not approved yet is approved there, so its checks are asked
     /// about first.
     func schedule(_ card: PostCard) {
-        guard let host, Self.canSchedule(card) else { return }
+        guard let host, permissions.contains(.schedule), Self.canSchedule(card) else { return }
         // The same session the editor uses (it approves before scheduling, as there).
         let session = app.posts.session(for: card)
         let open = { [app] in
@@ -503,6 +568,7 @@ struct PostActions {
 
     /// A copy of the post (Instagram's repost button).
     func duplicate(_ card: PostCard) {
+        guard permissions.contains(.duplicate) else { return }
         let model = model
         Task { [weak host] in
             if let copy = await model.duplicate(card) { Toast.show("“\(copy.title)” oluşturuldu", in: host?.view) } else if let error = model.error { host?.presentError(error) }
@@ -511,6 +577,7 @@ struct PostActions {
 
     /// The "…" menu: everything, grouped like the grid's tile menu.
     func menu(for card: PostCard, source: UIView?) -> UIMenu {
+        if !permissions.contains(.edit) { return clientMenu(for: card, source: source) }
         var primary: [UIMenuElement] = [UIAction(title: "Düzenle", image: UIImage(systemName: "pencil")) { _ in edit(card) }]
         if Self.canApprove(card) {
             primary.append(UIAction(title: "Onayla", image: UIImage(systemName: "checkmark.circle")) { _ in approve(card) })
@@ -559,8 +626,7 @@ enum PostPresentation {
     /// "Onay bekliyor · 4 gün önce": where the post stands and when it last changed (or, when it
     /// is scheduled, when it goes out).
     static func statusLine(_ card: PostCard, now: Date = Date()) -> String {
-        let state = card.state == .ready ? "Onay bekliyor" : card.state.label
-        return "\(state) · \(relative(card, now: now))"
+        "\(card.statusLabel) · \(relative(card, now: now))"
     }
 
     static func relative(_ card: PostCard, now: Date = Date()) -> String {

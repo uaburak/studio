@@ -20,6 +20,10 @@ public struct Conversation: Codable, Sendable, Hashable, Identifiable {
     public var lastSeq: Int
     /// Claude Code session of the last completed agent turn.
     public var agentSession: AgentSession?
+    /// `owner` (the agency's own chat) or `client` (a customer's); absent from older servers.
+    public var audience: ConversationAudience?
+    /// Customer conversations: since when a customer message waits for the agency (nil: none).
+    public var clientWaitingSince: Date?
     public var lastActivityAt: Date
     public var createdAt: Date
     public var updatedAt: Date
@@ -27,8 +31,11 @@ public struct Conversation: Codable, Sendable, Hashable, Identifiable {
     public init(
         id: EntityID, brandId: EntityID?, title: String, status: ConversationStatus = .active,
         activeRunId: EntityID? = nil, lastSeq: Int = 0, agentSession: AgentSession? = nil,
+        audience: ConversationAudience? = nil, clientWaitingSince: Date? = nil,
         lastActivityAt: Date, createdAt: Date, updatedAt: Date
     ) {
+        self.audience = audience
+        self.clientWaitingSince = clientWaitingSince
         self.id = id
         self.brandId = brandId
         self.title = title
@@ -42,7 +49,34 @@ public struct Conversation: Codable, Sendable, Hashable, Identifiable {
     }
 
     /// Title for lists; untitled conversations get a neutral label.
-    public var displayTitle: String { title.isEmpty ? "Yeni sohbet" : title }
+    public var displayTitle: String { title.isEmpty ? (isClientConversation ? "Müşteri sohbeti" : "Yeni sohbet") : title }
+
+    /// A customer's conversation (the agency answers it with `agency-reply`).
+    public var isClientConversation: Bool { audience == .client }
+
+    /// A customer message waits for the agency's answer.
+    public var isWaitingForAgency: Bool { isClientConversation && clientWaitingSince != nil }
+}
+
+/// `ConversationAudience`: whose conversation it is.
+public enum ConversationAudience: String, OpenEnum {
+    case owner, client
+    case unknown
+}
+
+/// `MessageAuthorKind`: who wrote a user message of a customer conversation.
+public enum MessageAuthorKind: String, OpenEnum {
+    case client, agency
+    case unknown
+
+    /// "Müşteri" / "Ajans".
+    public var label: String {
+        switch self {
+        case .client: "Müşteri"
+        case .agency: "Ajans"
+        case .unknown: "Kullanıcı"
+        }
+    }
 }
 
 public struct ConversationCreate: Encodable, Sendable, Equatable {
@@ -319,15 +353,19 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
     public var mentions: [MessageMention]?
     /// `@product` / `@post` references the server resolved in a user message (text order).
     public var entityMentions: [MessageEntityMention]?
+    /// User messages of a customer conversation: the customer (`client`) or the agency's own
+    /// reply (`agency`); nil everywhere else (the owner's own chats).
+    public var authorKind: MessageAuthorKind?
     public var createdAt: Date
     public var updatedAt: Date
 
     public init(
         id: EntityID, conversationId: EntityID, role: MessageRole, status: MessageStatus = .complete,
         runId: EntityID? = nil, parts: [MessagePart], mentions: [MessageMention]? = nil,
-        entityMentions: [MessageEntityMention]? = nil, createdAt: Date, updatedAt: Date
+        entityMentions: [MessageEntityMention]? = nil, authorKind: MessageAuthorKind? = nil, createdAt: Date, updatedAt: Date
     ) {
         self.entityMentions = entityMentions
+        self.authorKind = authorKind
         self.id = id
         self.conversationId = conversationId
         self.role = role
@@ -349,7 +387,7 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
         parts.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n")
     }
 
-    private enum CodingKeys: String, CodingKey { case id, conversationId, role, status, runId, parts, mentions, entityMentions, createdAt, updatedAt }
+    private enum CodingKeys: String, CodingKey { case id, conversationId, role, status, runId, parts, mentions, entityMentions, authorKind, createdAt, updatedAt }
 
     /// A part that does not decode (a newer server, a bug) becomes `MessagePart.unreadable`
     /// in place, so the message, its part indexes and the rest of the conversation still read.
@@ -363,6 +401,7 @@ public struct Message: Codable, Sendable, Hashable, Identifiable {
         parts = try c.decode([LossyPart].self, forKey: .parts).map(\.part)
         mentions = try? c.decodeIfPresent([MessageMention].self, forKey: .mentions)
         entityMentions = try? c.decodeIfPresent([MessageEntityMention].self, forKey: .entityMentions)
+        authorKind = try? c.decodeIfPresent(MessageAuthorKind.self, forKey: .authorKind)
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
     }

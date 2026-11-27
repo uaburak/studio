@@ -94,9 +94,12 @@ final class BrandsViewController: UIViewController, UITableViewDataSource, UITab
         segmented.selectedSegmentIndex = 0
         segmented.addAction(UIAction { [weak self] _ in self?.render() }, for: .valueChanged)
         navigationItem.titleView = segmented
-        let add = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in self?.createBrand() })
-        add.accessibilityLabel = "Yeni marka"
-        navigationItem.rightBarButtonItem = add
+        // New brands are the owner's (an Admin sees only the brands given to it).
+        if app.surface.canCreateBrand {
+            let add = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in self?.createBrand() })
+            add.accessibilityLabel = "Yeni marka"
+            navigationItem.rightBarButtonItem = add
+        }
         search.searchResultsUpdater = self
         search.obscuresBackgroundDuringPresentation = false
         search.searchBar.placeholder = "Markalarda ara"
@@ -157,9 +160,10 @@ final class BrandsViewController: UIViewController, UITableViewDataSource, UITab
 
         let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
         if all.isEmpty, model.hasLoaded {
+            let canCreate = app.surface.canCreateBrand
             emptyView.configure(icon: "building.2", title: model.error == nil ? "Henüz marka yok" : "Markalar yüklenemedi",
-                                message: model.error ?? "Yeni bir marka oluştur; kitini doldurup AI ile profilini çıkarabilirsin.",
-                                actions: [UIButton.studioPill(title: "Yeni marka", kind: .primary, image: "plus") { [weak self] in self?.createBrand() }])
+                                message: model.error ?? (canCreate ? "Yeni bir marka oluştur; kitini doldurup AI ile profilini çıkarabilirsin." : "Sana henüz marka atanmadı. Süper admin seni bir markaya eklediğinde burada görünür."),
+                                actions: canCreate ? [UIButton.studioPill(title: "Yeni marka", kind: .primary, image: "plus") { [weak self] in self?.createBrand() }] : [])
             emptyView.isHidden = false
         } else if shown.isEmpty, model.hasLoaded || !all.isEmpty {
             emptyView.configure(icon: searching ? "magnifyingglass" : "archivebox", title: searching ? "“\(query.trimmingCharacters(in: .whitespaces))” için marka yok" : (showsArchive ? "Arşivde marka yok" : "Etkin marka yok"), message: nil)

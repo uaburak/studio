@@ -4,18 +4,18 @@ import UIKit
 
 /// "Hesap": who is signed in, password change, open sessions, sending material, sign out and
 /// deleting the account (App Store / KVKK).
-final class AccountViewController: UITableViewController {
+final class ClientAccountViewController: UITableViewController {
     enum Row {
         case name, email, server, brands
         case uploads, password, sessions
         case signOut, delete
     }
 
-    let app: ClientAppModel
+    let app: IOSClientModel
     private var observation: StudioObservationToken?
     private(set) var sections: [(title: String?, footer: String?, rows: [Row])] = []
 
-    init(app: ClientAppModel) {
+    init(app: IOSClientModel) {
         self.app = app
         super.init(style: .insetGrouped)
         title = "Hesap"
@@ -34,7 +34,7 @@ final class AccountViewController: UITableViewController {
         _ = app.brands
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         sections = [
-            ("Hesap", nil, [.name, .email, .brands] + (app.serverIsOverride ? [.server] : [])),
+            ("Hesap", nil, [.name, .email, .brands]),
             ("Ajansla", nil, [.uploads]),
             ("Güvenlik", "Parolanı değiştirdiğinde bu telefon dışındaki bütün oturumların kapanır.", [.password, .sessions]),
             (nil, nil, [.signOut]),
@@ -64,7 +64,7 @@ final class AccountViewController: UITableViewController {
             cell.selectionStyle = .none
         case .server:
             content.text = "Sunucu"
-            content.secondaryText = CloudServer.display(app.server)
+            content.secondaryText = app.session.map { CloudServer.display($0.serverURL) }
             cell.selectionStyle = .none
         case .brands:
             content.text = app.brands.count > 1 ? "Markalar" : "Marka"
@@ -99,9 +99,9 @@ final class AccountViewController: UITableViewController {
         tableView.deselectRow(at: indexPath, animated: true)
         let source = tableView.cellForRow(at: indexPath)
         switch sections[indexPath.section].rows[indexPath.row] {
-        case .uploads: navigationController?.pushViewController(UploadsViewController(app: app), animated: true)
-        case .password: navigationController?.pushViewController(PasswordChangeViewController(app: app), animated: true)
-        case .sessions: navigationController?.pushViewController(SessionsViewController(app: app), animated: true)
+        case .uploads: navigationController?.pushViewController(ClientUploadsViewController(app: app), animated: true)
+        case .password: navigationController?.pushViewController(ClientPasswordChangeViewController(app: app), animated: true)
+        case .sessions: navigationController?.pushViewController(ClientSessionsViewController(app: app), animated: true)
         case .signOut:
             confirm("Çıkış yapılsın mı?", message: "Bu telefondaki oturum kapanır ve kaydedilen veriler silinir.", action: "Çıkış yap", source: source) { [weak self] in
                 guard let self else { return }
@@ -138,14 +138,14 @@ final class AccountViewController: UITableViewController {
 }
 
 /// "Parolayı değiştir": the current one, the new one twice.
-final class PasswordChangeViewController: UIViewController {
-    let app: ClientAppModel
-    let current = WelcomeViewController.field("Şu anki parola", content: .password, secure: true)
-    let new = WelcomeViewController.field("Yeni parola (en az 10 karakter)", content: .newPassword, secure: true)
-    let again = WelcomeViewController.field("Yeni parolayı tekrar yaz", content: .newPassword, secure: true)
+final class ClientPasswordChangeViewController: UIViewController {
+    let app: IOSClientModel
+    let current = ClientFields.field("Şu anki parola", content: .password, secure: true)
+    let new = ClientFields.field("Yeni parola (en az 10 karakter)", content: .newPassword, secure: true)
+    let again = ClientFields.field("Yeni parolayı tekrar yaz", content: .newPassword, secure: true)
     private lazy var save = UIButton.studioPill(title: "Parolayı değiştir", kind: .primary) { [weak self] in self?.submit() }
 
-    init(app: ClientAppModel) {
+    init(app: IOSClientModel) {
         self.app = app
         super.init(nibName: nil, bundle: nil)
         title = "Parolayı değiştir"
@@ -171,7 +171,7 @@ final class PasswordChangeViewController: UIViewController {
         let newPassword = new.text ?? ""
         guard newPassword.count >= AccountRules.passwordMin else { return presentError("Yeni parola en az \(AccountRules.passwordMin) karakter olmalı.") }
         guard newPassword == again.text else { return presentError("İki yeni parola aynı değil.") }
-        guard let backend = app.backend else { return }
+        let backend = app.backend
         save.setPill(title: "Değiştiriliyor…", kind: .primary, busy: true)
         Task {
             defer { save.setPill(title: "Parolayı değiştir", kind: .primary) }
@@ -190,11 +190,11 @@ final class PasswordChangeViewController: UIViewController {
 }
 
 /// "Açık oturumlar": every device signed in to this account; another one can be closed.
-final class SessionsViewController: UITableViewController {
-    let app: ClientAppModel
+final class ClientSessionsViewController: UITableViewController {
+    let app: IOSClientModel
     private(set) var sessions: [AccountSessionInfo] = []
 
-    init(app: ClientAppModel) {
+    init(app: IOSClientModel) {
         self.app = app
         super.init(style: .insetGrouped)
         title = "Açık oturumlar"
@@ -213,7 +213,7 @@ final class SessionsViewController: UITableViewController {
 
     func load() async {
         defer { refreshControl?.endRefreshing() }
-        guard let backend = app.backend else { return }
+        let backend = app.backend
         do {
             sessions = try await backend.sessions()
             tableView.reloadData()
@@ -247,7 +247,8 @@ final class SessionsViewController: UITableViewController {
         let session = sessions[indexPath.row]
         guard !session.current else { return nil }
         let end = UIContextualAction(style: .destructive, title: "Kapat") { [weak self] _, _, done in
-            guard let self, let backend = self.app.backend else { return done(false) }
+            guard let self else { return done(false) }
+            let backend = self.app.backend
             Task {
                 do {
                     try await backend.endSession(session.id)

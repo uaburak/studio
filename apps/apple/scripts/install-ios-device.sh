@@ -5,16 +5,14 @@
 # imzasız derler, sonra bu Mac'teki "Apple Development" sertifikası ve telefonu
 # kapsayan joker ("*") geliştirme profiliyle elle imzalar.
 #
-# Kullanım: apps/apple/scripts/install-ios-device.sh [--client] [--launch] [cihaz-udid]
-#   --client: sahip uygulaması (StudioIOS) yerine müşteri uygulamasını (StudioClient) kurar.
-#   (udid verilmezse bağlı ilk iPhone kullanılır)
+# Kullanım: apps/apple/scripts/install-ios-device.sh [--launch] [cihaz-udid]
+#   (udid verilmezse bağlı ilk iPhone kullanılır; müşteri ve Admin de aynı uygulamayı kullanır)
 #   Varsayılan: yalnızca kurar, uygulamayı AÇMAZ (telefon kullanılırken araya girmesin).
 #   --launch yalnızca telefonun sahibi açıkça istediğinde kullanılır.
 #   Paket kimliği derlenen uygulamadan okunur (StudioIOS/Config: STUDIO_BUNDLE_ID).
 set -euo pipefail
 LAUNCH=0
 TARGET=StudioIOS
-if [ "${1:-}" = "--client" ]; then TARGET=StudioClient; shift; fi
 if [ "${1:-}" = "--launch" ]; then LAUNCH=1; shift; fi
 cd "$(dirname "$0")/../$TARGET"
 
@@ -31,25 +29,6 @@ TEAM=$(security cms -D -i "$PROFILE" | plutil -extract TeamIdentifier.0 raw -)
 TEAM_ID="$TEAM"
 IDENTITY=$(security find-identity -v -p codesigning | grep "Apple Development" | head -1 | awk '{print $2}' || true)
 [ -n "$IDENTITY" ] || { echo "Bu Mac'te geçerli bir \"Apple Development\" sertifikası yok. Xcode → Ayarlar → Hesaplar → Sertifikaları yönet → + Apple Development ile oluştur." >&2; exit 1; }
-
-# The customer app: the phone refuses it re-signed by hand with the wildcard profile, but takes
-# Xcode's own automatic signing (the team signed in under Xcode → Settings → Accounts).
-if [ "$TARGET" = StudioClient ]; then
-  xcodebuild -project StudioClient.xcodeproj -scheme StudioClient -configuration Debug \
-    -destination 'generic/platform=iOS' -derivedDataPath build/SignedData -allowProvisioningUpdates \
-    DEVELOPMENT_TEAM="$TEAM" "CODE_SIGN_IDENTITY=Apple Development" CODE_SIGN_STYLE=Automatic \
-    ENABLE_DEBUG_DYLIB=NO build -quiet
-  APP=build/SignedData/Build/Products/Debug-iphoneos/StudioClient.app
-  BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
-  xcrun devicectl device install app --device "$DEVICE" "$APP"
-  if [ "$LAUNCH" = 1 ]; then
-    xcrun devicectl device process launch --device "$DEVICE" --terminate-existing "$BUNDLE_ID" >/dev/null
-    echo "Kuruldu ve açıldı: $BUNDLE_ID → $DEVICE"
-  else
-    echo "Kuruldu (açılmadı): $BUNDLE_ID → $DEVICE"
-  fi
-  exit 0
-fi
 
 xcodebuild -project "$TARGET.xcodeproj" -scheme "$TARGET" -configuration Debug \
   -destination 'generic/platform=iOS' -derivedDataPath build/DeviceData CODE_SIGNING_ALLOWED=NO \

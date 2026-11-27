@@ -52,9 +52,10 @@ public enum DebugSessionLaunch {
             expiresAt: Date().addingTimeInterval(86_400))
         let client = APIClient(baseURL: request.server, auth: AccountSessionAuth(store: InMemoryAccountSessionStore(probe)), session: urlSession)
         let me = try await client.accountMe()
-        return AccountSession(
-            token: request.token, serverURL: request.server, userId: me.user.id, email: me.user.email, name: me.user.name,
-            role: me.user.role, expiresAt: me.session.expiresAt)
+        // Owner, Admin and customer sessions alike: the role and brands come from `access`.
+        var session = probe
+        session.userId = me.user.id
+        return session.updated(with: me)
     }
 }
 #endif

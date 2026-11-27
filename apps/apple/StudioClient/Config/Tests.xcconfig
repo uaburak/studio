@@ -1,8 +1,0 @@
-// StudioClientTests: unit tests hosted in StudioClient.app (iOS Simulator).
-
-PRODUCT_NAME = $(TARGET_NAME)
-PRODUCT_BUNDLE_IDENTIFIER = $(STUDIO_CLIENT_BUNDLE_ID).tests
-GENERATE_INFOPLIST_FILE = YES
-TEST_HOST = $(BUILT_PRODUCTS_DIR)/StudioClient.app/StudioClient
-BUNDLE_LOADER = $(TEST_HOST)
-LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks @loader_path/Frameworks

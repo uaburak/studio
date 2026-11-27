@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 
 /// "Malzeme gönder": photos, videos and files the customer sends the agency for the brand (with a
 /// note), and the list of what the brand's customers sent so far.
-final class UploadsViewController: UIViewController, UICollectionViewDelegate, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
-    let app: ClientAppModel
+final class ClientUploadsViewController: UIViewController, UICollectionViewDelegate, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
+    let app: IOSClientModel
     private(set) var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, EntityID>!
     private(set) var uploads: [ClientUpload] = []
@@ -21,7 +21,7 @@ final class UploadsViewController: UIViewController, UICollectionViewDelegate, P
         didSet { progressCard.isHidden = !isUploading }
     }
 
-    init(app: ClientAppModel) {
+    init(app: IOSClientModel) {
         self.app = app
         super.init(nibName: nil, bundle: nil)
         title = "Malzeme gönder"
@@ -103,7 +103,8 @@ final class UploadsViewController: UIViewController, UICollectionViewDelegate, P
     }
 
     func load(force: Bool) async {
-        guard let backend = app.backend, let brandId = app.currentBrand?.id else { return }
+        let backend = app.backend
+        guard let brandId = app.currentBrand?.id else { return }
         if uploads.isEmpty, let cached = await backend.cachedUploads(brandId: brandId) { show(cached) }
         let key = "uploads-\(brandId)"
         guard force || !app.isFresh(key), !inFlight.contains(key) else { return }
@@ -236,7 +237,8 @@ final class UploadsViewController: UIViewController, UICollectionViewDelegate, P
     }
 
     private func send(_ files: [UploadFile], note: String) {
-        guard let backend = app.backend, let brandId = app.currentBrand?.id else { return }
+        let backend = app.backend
+        guard let brandId = app.currentBrand?.id else { return }
         isUploading = true
         Task {
             var sent = 0

@@ -158,7 +158,7 @@ final class BrandAvatarView: UIView {
 /// The brand's name in the middle of a bar; with more than one brand it opens a menu to switch.
 @MainActor
 enum BrandTitle {
-    static func make(app: ClientAppModel) -> UIButton {
+    static func make(app: IOSClientModel) -> UIButton {
         let button = UIButton(type: .system)
         var config = UIButton.Configuration.plain()
         config.imagePlacement = .trailing
@@ -176,7 +176,7 @@ enum BrandTitle {
         return button
     }
 
-    static func update(_ button: UIButton, app: ClientAppModel) {
+    static func update(_ button: UIButton, app: IOSClientModel) {
         let name = app.currentBrand?.name ?? (app.brands.isEmpty ? "Studio" : "Marka seç")
         var config = button.configuration
         config?.title = name.count > 22 ? String(name.prefix(21)) + "…" : name
@@ -213,61 +213,30 @@ final class OfflineBanner: UIView {
     required init?(coder: NSCoder) { fatalError("not used") }
 }
 
-// MARK: - Cover tile
+// MARK: - Text fields
 
-/// A post's cover in a grid: the whole design inside the 3:4 tile (a 4:5 post or a 9:16 Reels
-/// cover is never cut, the customer approves what they see), a mark for carousels and Reels,
-/// an orange dot while it waits for the customer.
-final class PostTileCell: UICollectionViewCell {
-    static let displayWidth: CGFloat = 140
-    let imageView = StudioAssetImageView(store: nil, cornerRadius: 0, contentMode: .scaleAspectFit, displayWidth: PostTileCell.displayWidth)
-    private let kindMark = UIImageView()
-    private let dot = StudioStatusDotView(size: 9)
-    private let placeholder = UILabel.studio("", size: 11, weight: .heavy, color: StudioTheme.textSecondary, lines: 4, style: .caption1)
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        contentView.clipsToBounds = true
-        contentView.backgroundColor = StudioTheme.postMuted
-        contentView.addSubview(placeholder)
-        placeholder.pin(to: contentView, insets: UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8))
-        contentView.addSubview(imageView)
-        imageView.pin(to: contentView)
-        kindMark.translatesAutoresizingMaskIntoConstraints = false
-        kindMark.tintColor = .white
-        kindMark.layer.shadowColor = UIColor.black.cgColor
-        kindMark.layer.shadowOpacity = 0.35
-        kindMark.layer.shadowRadius = 3
-        kindMark.layer.shadowOffset = .zero
-        kindMark.layer.shouldRasterize = true
-        kindMark.layer.rasterizationScale = 3
-        contentView.addSubview(kindMark)
-        dot.layer.borderColor = UIColor.white.cgColor
-        dot.layer.borderWidth = 1.5
-        contentView.addSubview(dot)
-        NSLayoutConstraint.activate([
-            kindMark.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 7),
-            kindMark.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -7),
-            dot.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
-            dot.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
-        ])
-        isAccessibilityElement = true
-        accessibilityTraits = .button
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    func configure(_ post: ClientContentSummary, images: StudioImageStore) {
-        imageView.store = images
-        imageView.assetId = post.coverAssetId
-        imageView.isHidden = post.coverAssetId == nil
-        placeholder.text = TurkishFormat.upper(post.displayTitle)
-        let symbol = ClientFormat.kindSymbol(post.type, slideCount: post.slideCount)
-        kindMark.image = symbol.map { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)) } ?? nil
-        kindMark.isHidden = symbol == nil
-        dot.isHidden = !post.state.needsDecision
-        accessibilityLabel = "\(post.displayTitle), \(post.state.label)"
-        accessibilityHint = "Postu açar"
+@MainActor
+enum ClientFields {
+    /// A rounded field of the customer's forms (password change).
+    static func field(_ placeholder: String, content: UITextContentType, keyboard: UIKeyboardType = .default, secure: Bool = false) -> UITextField {
+        let field = UITextField()
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.placeholder = placeholder
+        field.textContentType = content
+        field.keyboardType = keyboard
+        field.isSecureTextEntry = secure
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.font = StudioTheme.font(16, style: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.backgroundColor = StudioTheme.fill
+        field.layer.cornerRadius = 14
+        field.layer.cornerCurve = .continuous
+        field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+        field.leftViewMode = .always
+        field.clearButtonMode = .whileEditing
+        field.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
+        return field
     }
 }
 
@@ -276,11 +245,11 @@ final class PostTileCell: UICollectionViewCell {
 @MainActor
 enum PostOpening {
     /// Pushes the post's page with the system zoom out of `source` (the tile or the card picture).
-    static func open(_ post: ClientContentSummary, app: ClientAppModel, from host: UIViewController, source: @escaping () -> UIView?) {
-        let detail = PostDetailViewController(app: app, contentId: post.id, summary: post)
+    static func open(_ post: ClientContentSummary, app: IOSClientModel, from host: UIViewController, source: @escaping () -> UIView?) {
+        let detail = ClientPostPageViewController(app: app, contentId: post.id, summary: post)
         let options = UIViewController.Transition.ZoomOptions()
         options.alignmentRectProvider = { context in
-            guard let page = context.zoomedViewController as? PostDetailViewController else { return .zero }
+            guard let page = context.zoomedViewController as? ClientPostPageViewController else { return .zero }
             return page.pictureRect(in: page.view)
         }
         detail.preferredTransition = .zoom(options: options) { _ in source() }

@@ -65,7 +65,7 @@ extension BrandProfileViewController {
                 },
             BrandRowView(title: "Seçili marka", detail: "Sohbet, Profil ve Takvim seçili markayla çalışır.", value: model.isCurrent ? "Bu marka" : "Başka marka", chevron: !model.isCurrent,
                          onTap: model.isCurrent || model.isArchived ? nil : { [weak self] in self?.selectBrand() }),
-        ])
+        ] + [spendRow()].compactMap { $0 })
         addHairline()
 
         // The brand card's summary: what the posts are made with.
@@ -706,8 +706,12 @@ extension BrandProfileViewController {
             return row
         })
         addHairline()
+        // Connecting (Meta / LinkedIn OAuth) is the owner's for now: an Admin is told so.
+        let ownerConnects = pageApp?.surface.canConnectSocialAccounts ?? true
         addBlock([
-            BrandUI.footnote("Hesap bağlamak ve yeniden bağlamak Mac'te Ayarlar → Hesaplar'dan yapılır: Meta ve LinkedIn girişi orada açılır. Buradan bağlantıyı denetleyebilir ya da kesebilirsin."),
+            BrandUI.footnote(ownerConnects
+                ? "Hesap bağlamak ve yeniden bağlamak Mac'te Ayarlar → Hesaplar'dan yapılır: Meta ve LinkedIn girişi orada açılır. Buradan bağlantıyı denetleyebilir ya da kesebilirsin."
+                : "\(RoleSurface.socialAccountOwnerNote) Buradan bağlantıyı denetleyebilir ya da kesebilirsin."),
         ])
     }
 

@@ -11,8 +11,8 @@ public enum UserRole: String, OpenEnum {
 
     public var label: String {
         switch self {
-        case .owner: "Sahip"
-        case .member: "Ekip üyesi"
+        case .owner: "Süper admin"
+        case .member: "Admin"
         case .client: "Müşteri"
         case .unknown: "Hesap"
         }
@@ -115,13 +115,90 @@ public struct AccountSessionList: Codable, Sendable, Equatable {
 }
 
 /// `AuthMe`.
+/// `access` is absent from servers older than the role model (2026-11-27); the role decides then.
 public struct AccountMe: Codable, Sendable, Equatable {
     public var user: AccountUser
     public var session: AccountSessionInfo
+    public var access: AccessInfo?
 
-    public init(user: AccountUser, session: AccountSessionInfo) {
+    public init(user: AccountUser, session: AccountSessionInfo, access: AccessInfo? = nil) {
         self.user = user
         self.session = session
+        self.access = access
+    }
+
+    /// What the account may do: the server's answer, else what its role allows.
+    public var effectiveAccess: AccessInfo { access ?? .fallback(role: user.role) }
+}
+
+/// `AccessCapability`: what the signed-in account may do, for showing or hiding whole sections.
+/// The server enforces every one of them on its own; this is only a hint.
+public enum AccessCapability: String, OpenEnum {
+    /// Every brand, the owner's settings, accounts, worker tokens, devices, audit log.
+    case ownerSettings = "owner.settings"
+    case brandsCreate = "brands.create"
+    /// The owner's surface (contents, chat, plans, media, publishing…) for `access.brands`.
+    case studio
+    case usersManage = "users.manage"
+    case brandClientsManage = "brand.clients.manage"
+    case brandAdminsManage = "brand.admins.manage"
+    case brandSpendRead = "brand.spend.read"
+    case brandSpendCap = "brand.spend.cap"
+    /// The customer surface (`/api/client/*`).
+    case client
+    case unknown
+}
+
+/// `AccessBrand`.
+public struct AccessBrand: Codable, Sendable, Hashable, Identifiable {
+    public var id: EntityID
+    public var name: String
+
+    public init(id: EntityID, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+/// `AccessInfo` (`GET /api/auth/me` → `access`).
+public struct AccessInfo: Codable, Sendable, Hashable {
+    public var role: UserRole
+    /// "Süper admin" | "Admin" | "Müşteri".
+    public var roleLabel: String
+    /// True for `owner`: every brand (then `brands` is empty).
+    public var allBrands: Bool
+    /// The brands the account is limited to, oldest first.
+    public var brands: [AccessBrand]
+    public var capabilities: [AccessCapability]
+
+    public init(role: UserRole, roleLabel: String? = nil, allBrands: Bool, brands: [AccessBrand] = [], capabilities: [AccessCapability]) {
+        self.role = role
+        self.roleLabel = roleLabel ?? role.label
+        self.allBrands = allBrands
+        self.brands = brands
+        self.capabilities = capabilities
+    }
+
+    public func has(_ capability: AccessCapability) -> Bool { capabilities.contains(capability) }
+
+    /// The brand ids the account is limited to (nil: every brand).
+    public var brandIds: Set<EntityID>? { allBrands ? nil : Set(brands.map(\.id)) }
+
+    /// What a role may do when the server does not say (older servers).
+    public static func fallback(role: UserRole, brands: [AccessBrand] = []) -> AccessInfo {
+        switch role {
+        case .owner:
+            AccessInfo(role: .owner, allBrands: true, capabilities: [
+                .ownerSettings, .brandsCreate, .studio, .usersManage, .brandClientsManage, .brandAdminsManage,
+                .brandSpendRead, .brandSpendCap,
+            ])
+        case .member:
+            AccessInfo(role: .member, allBrands: false, brands: brands, capabilities: [.studio, .brandClientsManage, .brandSpendRead])
+        case .client:
+            AccessInfo(role: .client, allBrands: false, brands: brands, capabilities: [.client])
+        case .unknown:
+            AccessInfo(role: .unknown, allBrands: false, brands: brands, capabilities: [])
+        }
     }
 }
 

@@ -5,7 +5,7 @@ import UIKit
 /// "Takvim": when what goes out. The brand's scheduled and published posts from 30 days back to
 /// 60 days ahead, by day; today's day is scrolled to. Read-only (no moving, no cancelling).
 final class ClientCalendarViewController: UIViewController, UICollectionViewDelegate {
-    let app: ClientAppModel
+    let app: IOSClientModel
     private(set) var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Date, String>!
     private let emptyView = EmptyStateView()
@@ -18,7 +18,7 @@ final class ClientCalendarViewController: UIViewController, UICollectionViewDele
     private var didScrollToToday = false
     private var inFlight: Set<String> = []
 
-    init(app: ClientAppModel) {
+    init(app: IOSClientModel) {
         self.app = app
         brandButton = BrandTitle.make(app: app)
         super.init(nibName: nil, bundle: nil)
@@ -104,7 +104,8 @@ final class ClientCalendarViewController: UIViewController, UICollectionViewDele
     }
 
     func load(force: Bool) async {
-        guard let backend = app.backend, let brandId = app.currentBrand?.id else { return }
+        let backend = app.backend
+        guard let brandId = app.currentBrand?.id else { return }
         if brandId != loadedBrandId {
             loadedBrandId = brandId
             calendar = nil
@@ -167,7 +168,7 @@ final class ClientCalendarViewController: UIViewController, UICollectionViewDele
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
         guard let key = dataSource.itemIdentifier(for: indexPath), let item = itemsByKey[key] else { return }
-        let detail = PostDetailViewController(app: app, contentId: item.contentId, summary: app.post(item.contentId))
+        let detail = ClientPostPageViewController(app: app, contentId: item.contentId, summary: app.post(item.contentId))
         navigationController?.pushViewController(detail, animated: true)
     }
 }

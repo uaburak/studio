@@ -4,12 +4,12 @@ import UIKit
 
 /// "Sonuçlar": the brand's published posts over 7 / 30 / 90 days, their totals (reach, views,
 /// likes, comments, saves, shares) and the best posts the agency sent.
-final class PerformanceViewController: UIViewController {
+final class ClientResultsViewController: UIViewController {
     static let periods = [7, 30, 90]
 
-    let app: ClientAppModel
+    let app: IOSClientModel
     private let scroll = UIScrollView()
-    private let periodControl = UISegmentedControl(items: PerformanceViewController.periods.map { "\($0) gün" })
+    private let periodControl = UISegmentedControl(items: ClientResultsViewController.periods.map { "\($0) gün" })
     private let rangeLabel = UILabel.studio("", size: 13, color: StudioTheme.textSecondary, style: .footnote)
     private let tiles = UIStackView.v([], spacing: 10)
     private let topTitle = UILabel.studio("En iyi postlar", size: 17, weight: .semibold, style: .headline)
@@ -24,7 +24,7 @@ final class PerformanceViewController: UIViewController {
     /// A request already on its way (the observer, the appearance and a pull do not ask twice).
     private var inFlight: Set<String> = []
 
-    init(app: ClientAppModel) {
+    init(app: IOSClientModel) {
         self.app = app
         brandButton = BrandTitle.make(app: app)
         super.init(nibName: nil, bundle: nil)
@@ -85,7 +85,8 @@ final class PerformanceViewController: UIViewController {
     }
 
     func load(force: Bool) async {
-        guard let backend = app.backend, let brandId = app.currentBrand?.id else { return }
+        let backend = app.backend
+        guard let brandId = app.currentBrand?.id else { return }
         let days = days
         let key = "\(brandId)-\(days)"
         if key != loadedKey {
@@ -141,7 +142,7 @@ final class PerformanceViewController: UIViewController {
         for (rank, post) in performance.top.enumerated() {
             topStack.addArrangedSubview(TopPostRow(rank: rank + 1, post: post, images: app.images) { [weak self] in
                 guard let self else { return }
-                let detail = PostDetailViewController(app: self.app, contentId: post.contentId, summary: self.app.post(post.contentId))
+                let detail = ClientPostPageViewController(app: self.app, contentId: post.contentId, summary: self.app.post(post.contentId))
                 self.navigationController?.pushViewController(detail, animated: true)
             })
         }

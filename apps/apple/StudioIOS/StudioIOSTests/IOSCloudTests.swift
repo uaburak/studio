@@ -315,7 +315,7 @@ struct IOSCloudTests {
             guard request.url?.path == "/api/auth/login" else { return (404, apiError("not_found", "x")) }
             return (200, #"{"token":"\#(cloudToken)","expiresAt":"2026-12-26T10:00:00.000Z","user":\#(user)}"#)
         }
-        let screen = CloudSignInViewController(app: app)
+        let screen = SignInViewController(app: app)
         screen.urlSession = stub
         screen.loadViewIfNeeded()
         #expect(screen.serverField.text == CloudServer.defaultURL.absoluteString, "the cloud is the default")
@@ -350,7 +350,7 @@ struct IOSCloudTests {
         let (app, accounts, _, _) = makeCloudApp(session: nil)
         let host = "wrong-\(UUID().uuidString.lowercased()).test"
         let stub = CloudStub.session(host: host) { _ in (401, apiError("unauthorized", "E-posta ya da parola hatalı.")) }
-        let screen = CloudSignInViewController(app: app)
+        let screen = SignInViewController(app: app)
         screen.urlSession = stub
         screen.loadViewIfNeeded()
         screen.serverField.text = host

@@ -162,6 +162,8 @@ public protocol StudioDataService: Sendable {
     func job(_ id: EntityID) async throws -> Job
     /// Live jobs + presence (all brands).
     func jobFeed() -> AsyncStream<JobFeedEvent>
+    /// One brand's live jobs (an Admin may open the stream only for one of its brands).
+    func jobFeed(brandId: EntityID?) -> AsyncStream<JobFeedEvent>
     func cancelJob(_ id: EntityID) async throws -> Job
     /// Queue a failed or cancelled job again ("Yeniden dene"); returns the new job.
     func retryJob(_ id: EntityID) async throws -> Job
@@ -273,6 +275,11 @@ public protocol StudioDataService: Sendable {
     func signOut() async throws
     /// Check the password again (step-up for sensitive actions).
     func reauthenticate(password: String) async throws -> ReauthResult
+}
+
+/// Sample data and stand-ins have one feed for every brand.
+extension StudioDataService {
+    public func jobFeed(brandId: EntityID?) -> AsyncStream<JobFeedEvent> { jobFeed() }
 }
 
 /// Versions one by one (sample data, tests); the real service overrides it with its disk copy
@@ -934,6 +941,10 @@ public struct RemoteStudioDataService: StudioDataService {
 
     public func jobFeed() -> AsyncStream<JobFeedEvent> {
         JobStream(client: client, deps: streamDependencies).events()
+    }
+
+    public func jobFeed(brandId: EntityID?) -> AsyncStream<JobFeedEvent> {
+        JobStream(client: client, brandId: brandId, deps: streamDependencies).events()
     }
 
     public func cancelJob(_ id: EntityID) async throws -> Job { try await client.cancelJob(id) }

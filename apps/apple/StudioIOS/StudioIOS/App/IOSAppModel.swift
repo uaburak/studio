@@ -183,9 +183,13 @@ final class IOSAppSettings {
         credentialChanged()
     }
 
-    /// Sign out on this phone (the Keychain item goes).
+    /// Sign out on this phone (the Keychain item goes, and with it the widget's last snapshot and
+    /// the share sheet's brand list: nothing another account saw stays behind).
     func forgetAccountSession() {
         try? accountStore.delete()
+        lastBrandId = nil
+        SharedBrand.save([], to: sharedDefaults)
+        if !useSampleData { WidgetSnapshotCache.standard().clear() }
         credentialChanged()
     }
 
@@ -200,7 +204,9 @@ final class IOSAppSettings {
     /// nothing to keep (signed out, sample data).
     var cacheScope: String? {
         if useSampleData { return nil }
-        if let account = accountSession { return StudioCacheScope.name(server: account.serverURL, account: account.userId) }
+        // The account, its role and (Admin, customer) its brands: another role or brand set
+        // starts from an empty folder and the old one is deleted (`makeCaches`).
+        if let account = accountSession { return StudioCacheScope.name(server: account.serverURL, account: account.cacheAccount) }
         if let credential = savedCredential {
             return StudioCacheScope.name(server: URL(string: "studio-mac://local")!, account: credential.macId ?? "mac")
         }
@@ -300,14 +306,39 @@ enum IOSRoute: Equatable {
     case approvals(contentId: EntityID?)
     /// A conversation scrolled to one of its messages (an approval request's card).
     case conversationMessage(EntityID, messageId: EntityID)
+    /// A customer's conversation with the agency (nil: a new one).
+    case clientConversation(EntityID?)
+    /// The customer's pages.
+    case clientApprovals, clientResults, clientUploads
 }
 
 /// Full pages pushed over the chat from the drawer (each former tab and more).
 enum IOSDestination: String, CaseIterable {
     case posts, calendar, media, products, brands, jobs, settings
+    /// The customer's "Onay bekleyenler", "Sonuçlar" and "Malzeme gönder".
+    case clientApprovals, clientResults, clientUploads
 
-    /// Rows of the drawer's top list (Ayarlar is the avatar at the bottom).
-    static let drawerRows: [IOSDestination] = [.posts, .calendar, .media, .products, .brands, .jobs]
+    /// Rows of the drawer's top list for the owner (Ayarlar is the avatar at the bottom).
+    static let drawerRows: [IOSDestination] = drawerRows(for: .owner)
+
+    /// Rows of the drawer's top list for the signed-in account's role.
+    static func drawerRows(for surface: RoleSurface) -> [IOSDestination] {
+        surface.drawerSections.map(IOSDestination.init(section:))
+    }
+
+    init(section: SurfaceSection) {
+        switch section {
+        case .profile: self = .posts
+        case .calendar: self = .calendar
+        case .media: self = .media
+        case .products: self = .products
+        case .brands: self = .brands
+        case .macStatus: self = .jobs
+        case .approvals: self = .clientApprovals
+        case .results: self = .clientResults
+        case .uploads: self = .clientUploads
+        }
+    }
 
     var title: String {
         switch self {
@@ -318,6 +349,9 @@ enum IOSDestination: String, CaseIterable {
         case .brands: "Markalar"
         case .jobs: "Mac durumu"
         case .settings: "Ayarlar"
+        case .clientApprovals: "Onay bekleyenler"
+        case .clientResults: "Sonuçlar"
+        case .clientUploads: "Malzeme gönder"
         }
     }
 
@@ -330,6 +364,9 @@ enum IOSDestination: String, CaseIterable {
         case .brands: "building.2"
         case .jobs: "laptopcomputer"
         case .settings: "gearshape"
+        case .clientApprovals: "checkmark.seal"
+        case .clientResults: "chart.bar"
+        case .clientUploads: "tray.and.arrow.up"
         }
     }
 
@@ -342,19 +379,40 @@ enum IOSDestination: String, CaseIterable {
         case .brands: .brands
         case .jobs: .jobs
         case .settings: .settings
+        case .clientApprovals: .clientApprovals
+        case .clientResults: .clientResults
+        case .clientUploads: .clientUploads
         }
     }
 
+    /// The page for the account's role: a customer's Takvim and Hesap are its own (its data is
+    /// `/api/client/*`); Profil is the same screen for everyone.
     @MainActor
     func makeController(_ app: IOSAppModel) -> UIViewController {
+        if let client = app.clientModel {
+            switch self {
+            case .calendar: return ClientCalendarViewController(app: client)
+            case .settings: return ClientAccountViewController(app: client)
+            case .clientApprovals: return ClientInboxViewController(app: client)
+            case .clientResults: return ClientResultsViewController(app: client)
+            case .clientUploads: return ClientUploadsViewController(app: client)
+            case .posts: return IOSPostsViewController(app: app)
+            case .media, .products, .brands, .jobs:
+                // Not offered to a customer (the drawer does not list them).
+                return IOSPostsViewController(app: app)
+            }
+        }
         switch self {
-        case .posts: IOSPostsViewController(app: app)
-        case .calendar: IOSCalendarViewController(app: app)
-        case .media: IOSMediaViewController(app: app)
-        case .products: IOSProductsViewController(app: app)
-        case .brands: BrandsViewController(app: app)
-        case .jobs: JobsViewController(app: app)
-        case .settings: IOSSettingsViewController(app: app)
+        case .posts: return IOSPostsViewController(app: app)
+        case .calendar: return IOSCalendarViewController(app: app)
+        case .media: return IOSMediaViewController(app: app)
+        case .products: return IOSProductsViewController(app: app)
+        case .brands: return BrandsViewController(app: app)
+        case .jobs: return JobsViewController(app: app)
+        case .settings: return IOSSettingsViewController(app: app)
+        case .clientApprovals, .clientResults, .clientUploads:
+            // Customer pages without a customer session: the profile.
+            return IOSPostsViewController(app: app)
         }
     }
 
@@ -362,12 +420,15 @@ enum IOSDestination: String, CaseIterable {
     func isShown(by controller: UIViewController) -> Bool {
         switch self {
         case .posts: controller is IOSPostsViewController
-        case .calendar: controller is IOSCalendarViewController
+        case .calendar: controller is IOSCalendarViewController || controller is ClientCalendarViewController
         case .media: controller is IOSMediaViewController
         case .products: controller is IOSProductsViewController
         case .brands: controller is BrandsViewController
         case .jobs: controller is JobsViewController
-        case .settings: controller is IOSSettingsViewController
+        case .settings: controller is IOSSettingsViewController || controller is ClientAccountViewController
+        case .clientApprovals: controller is ClientInboxViewController
+        case .clientResults: controller is ClientResultsViewController
+        case .clientUploads: controller is ClientUploadsViewController
         }
     }
 }
@@ -406,6 +467,24 @@ final class IOSAppModel {
     let approvals = IOSApprovalsModel()
     /// What the Ayarlar screens read and change (cached between visits).
     let settingsStore = IOSSettingsStore()
+    /// The customer's data while a `client` account is signed in (nil for the owner and Admins).
+    private(set) var clientModel: IOSClientModel?
+    /// Test seam: the customer backend to use instead of the API.
+    @ObservationIgnored private let injectedClientBackend: (any ClientBackend)?
+    /// The agency's side of customer conversations (cloud owner and Admin; nil otherwise).
+    @ObservationIgnored var agencyChat: (any AgencyClientChatService)?
+    /// Customer conversations (the drawer's own group for the owner and Admins), newest first.
+    private(set) var clientConversations: [Conversation] = []
+    /// Customer conversations waiting for the agency's answer (the badge).
+    private(set) var clientSummary: ClientConversationSummary = .empty
+    /// Bumped whenever the connection or the signed-in account's role / brands change: the root
+    /// rebuilds its home and drawer for the new surface.
+    private(set) var surfaceRevision = 0
+    /// An invite code opened from a link (`studio://invite`, `studio-client://invite`), waiting
+    /// for the sign-in screen's "Davet kodum var".
+    var pendingInviteToken: String?
+    /// A short note for the screen on top (an invite link opened while signed in).
+    var linkNotice: String?
     /// The current brand's products and posts the composer offers after `@`.
     private(set) var mentionCandidates: [EntityMentionCandidate] = []
     @ObservationIgnored private var mentionCandidatesBrandId: EntityID?
@@ -487,9 +566,11 @@ final class IOSAppModel {
         conversationService: (any ConversationService)? = nil,
         dataService: (any StudioDataService)? = nil,
         notifier: IOSNotifier? = nil,
-        treatAsRemote: Bool = false
+        treatAsRemote: Bool = false,
+        clientBackend: (any ClientBackend)? = nil
     ) {
         self.settings = settings
+        self.injectedClientBackend = clientBackend
         self.notifier = notifier ?? IOSNotifier(delivering: settings.useSampleData ? .silent : .system)
         let client = settings.makeClient()
         self.client = client
@@ -514,19 +595,109 @@ final class IOSAppModel {
         }
         currentBrandId = settings.lastBrandId
         images.owner = self
+        // A customer's pictures come from `/api/client/media`, everyone else's from the assets.
         images.thumbnailLoader = { [weak self] assetId, width in
             guard let self else { throw CancellationError() }
+            if let client = self.clientModel { return try await client.backend.thumbnailData(assetId: assetId, width: width) }
             return try await self.dataService.thumbnailData(assetId: assetId, width: width)
         }
         images.fullLoader = { [weak self] assetId in
             guard let self else { throw CancellationError() }
+            if let client = self.clientModel { return try await client.backend.mediaData(assetId: assetId) }
             return try await self.dataService.imageData(assetId: assetId)
         }
         posts.app = self
         calendar.app = self
         approvals.app = self
         settingsStore.app = self
+        configureSurface()
         configureAccountHooks()
+    }
+
+    // MARK: Role (Süper admin, Admin, Müşteri)
+
+    /// What the signed-in account's interface shows (`AuthMe.access`). The Mac pairing and sample
+    /// data are the owner's.
+    var surface: RoleSurface {
+        guard !isSample, settings.connectionMode == .cloud, let session = settings.accountSession else { return .owner }
+        return RoleSurface(access: session.effectiveAccess)
+    }
+
+    /// A customer is signed in: the customer surface (`/api/client/*`).
+    var isClientSurface: Bool { clientModel != nil }
+
+    /// Test seam for the brand users tab and the brand cap.
+    @ObservationIgnored var brandUsersOverride: (any BrandUsersService)?
+
+    /// Brand users and the brand cap (`/api/brands/{id}/users`, `/ai-spend`): cloud accounts
+    /// of the owner and Admins only.
+    var brandUsersService: (any BrandUsersService)? {
+        if let brandUsersOverride { return brandUsersOverride }
+        guard !isSample, isCloud, !surface.isClient, dataService is RemoteStudioDataService else { return nil }
+        return client
+    }
+
+    /// Where a video streams from: the customer's media route, else the asset's content.
+    func mediaContentURL(_ assetId: EntityID) throws(StudioAPIError) -> URL {
+        clientModel != nil ? try client.clientMediaURL(assetId) : try client.assetContentURL(assetId)
+    }
+
+    /// The customer model for a `client` session, the agency's chat service for the owner and
+    /// Admins in the cloud; nothing for the Mac pairing and sample data.
+    private func configureSurface() {
+        clientConversations = []
+        clientSummary = .empty
+        if let injectedClientBackend, surface.isClient {
+            clientModel = IOSClientModel(app: self, backend: injectedClientBackend)
+            agencyChat = nil
+            return
+        }
+        // Only against the API itself (tests over in-memory services inject their stand-ins).
+        guard !isSample, isCloud, dataService is RemoteStudioDataService else {
+            clientModel = nil
+            agencyChat = nil
+            return
+        }
+        if surface.isClient {
+            clientModel = IOSClientModel(app: self, backend: ClientService(client: client, media: mediaCache, store: localSync?.store))
+            agencyChat = nil
+        } else {
+            clientModel = nil
+            agencyChat = client
+        }
+    }
+
+    /// `GET /api/auth/me` changed what the account is (another role, other brands or
+    /// capabilities): keep it, and start over on a clean scope when the surface changed.
+    /// Returns true when it started over.
+    @discardableResult
+    func applyMe(_ me: AccountMe, from session: AccountSession) -> Bool {
+        guard settings.accountSession?.token == session.token else { return false }
+        let updated = session.updated(with: me)
+        if updated != session {
+            try? settings.accountStore.save(updated)
+            settings.credentialChanged()
+        }
+        guard updated.changesSurface(comparedTo: session) else { return false }
+        surfaceChanged()
+        return true
+    }
+
+    /// The role or the brands changed under a running app: what was kept for the old scope is
+    /// deleted (disk lists, media, the widget's snapshot) and the app connects again, showing
+    /// the new surface.
+    func surfaceChanged() {
+        let oldMedia = mediaCache
+        let oldSync = localSync
+        let oldClient = clientModel
+        Task {
+            await oldMedia?.removeAll()
+            await oldSync?.clear()
+            await oldClient?.clearLocalData()
+        }
+        if !settings.useSampleData { WidgetSnapshotCache.standard().clear() }
+        if let current = currentBrandId, !surface.allows(brandId: current) { currentBrandId = nil }
+        reconnect()
     }
 
     var presence: WorkerPresence? { jobBoard.presence }
@@ -636,6 +807,16 @@ final class IOSAppModel {
     func selectBrand(_ brandId: EntityID) {
         guard currentBrandId != brandId else { return }
         currentBrandId = brandId
+        if let clientModel {
+            // The customer's posts of that brand (disk first, then the server when stale).
+            Task {
+                await clientModel.refreshContents(force: false)
+                await posts.load()
+            }
+            return
+        }
+        // An Admin's job stream is opened for one brand at a time.
+        if surface.isAdmin, feedTask != nil { startJobFeed() }
         Task {
             await posts.load()
             await calendar.load()
@@ -672,7 +853,10 @@ final class IOSAppModel {
         mediaCache = caches.media
         conversationService = RemoteConversationService(client: client, streamDependencies: settings.streamDependencies, sync: caches.sync)
         dataService = RemoteStudioDataService(client: client, streamDependencies: settings.streamDependencies, sync: caches.sync, media: caches.media)
+        configureSurface()
         configureAccountHooks()
+        // The root rebuilds its home and drawer for the (maybe new) role.
+        surfaceRevision += 1
         feedTask?.cancel()
         feedTask = nil
         feedParked = false
@@ -753,7 +937,7 @@ final class IOSAppModel {
     private func checkCloud(_ session: AccountSession) async {
         lastSearchAt = Date()
         if client.baseURL != session.serverURL { client.updateBaseURL(session.serverURL) }
-        let accessError = await checkAccess()
+        let accessError = await checkCloudAccess()
         if Task.isCancelled { return }
         if let accessError {
             // A 401 went through the session hooks already (signed out, sign-in shown).
@@ -764,22 +948,36 @@ final class IOSAppModel {
             }
             // Any other refusal (a role without access to this route…): the server answered.
         }
+        // The account as the server sees it now: another role or other brands start over.
+        if let me = cloudMe, applyMe(me, from: session) { return }
         let wasStopped = liveWorkStopped
         liveWorkStopped = false
         if hasLoaded, wasStopped { restartConversationStreams() }
         linkPhase = .connected(MacRoute(.manual, session.serverURL))
         linkFailures = 0
         await loadData()
-        await refreshAccount()
     }
 
-    /// The account's current name, e-mail and role (`GET /api/auth/me`), kept with the session.
+    /// `GET /api/auth/me` answered by the last cloud check (who, role, brands).
+    @ObservationIgnored private var cloudMe: AccountMe?
+
+    /// The cloud's access check: `GET /api/auth/me` works for every role (presence is the
+    /// owner's infrastructure, refused to Admins and customers). nil when it worked.
+    private func checkCloudAccess() async -> StudioAPIError? {
+        do {
+            cloudMe = try await dataService.accountMe()
+            return nil
+        } catch {
+            cloudMe = nil
+            return StudioAPIError.from(error)
+        }
+    }
+
+    /// The account's current name, e-mail, role and brands (`GET /api/auth/me`), kept with the
+    /// session; a changed role or brand set starts the app over on the new surface.
     func refreshAccount() async {
         guard isCloud, let session = settings.accountSession, let me = try? await dataService.accountMe() else { return }
-        let updated = session.updated(with: me.user, expiresAt: me.session.expiresAt)
-        guard updated != session, settings.accountSession?.token == session.token else { return }
-        try? settings.accountStore.save(updated)
-        settings.credentialChanged()
+        applyMe(me, from: session)
     }
 
     /// Find the paired Mac and connect: the Bonjour service, the last answering address, the
@@ -953,8 +1151,25 @@ final class IOSAppModel {
         linkLost(failure)
     }
 
+    /// A customer: brands, the posts sent to it and its conversations (`/api/client/*`).
+    private func loadClientData(_ clientModel: IOSClientModel) async {
+        isLoading = true
+        defer {
+            isLoading = false
+            hasLoaded = true
+        }
+        await clientModel.start()
+        loadError = clientModel.refreshError
+        await posts.load()
+        await clientModel.loadConversations()
+    }
+
     /// Brands, accounts and conversations, then the live job feed and the posts.
     private func loadData() async {
+        if let clientModel {
+            await loadClientData(clientModel)
+            return
+        }
         isLoading = true
         defer {
             isLoading = false
@@ -982,12 +1197,18 @@ final class IOSAppModel {
         await posts.load()
         await approvals.load()
         await loadMentionCandidates(force: true)
+        await refreshClientConversations()
         // Shares the share sheet left for the app (their uploads ended after it closed).
         if !isSample { await IOSShareInbox.deliverReady(app: self) }
     }
 
     /// The last brands, chats and posts from disk, before any request (first launch: nothing).
     func fillFromDisk() async {
+        if let clientModel {
+            await clientModel.fillFromDisk()
+            await posts.fillFromDisk()
+            return
+        }
         guard brands.isEmpty, let sync = localSync else { return }
         if let kept = await sync.cached(SyncSpecs.brands()), !kept.isEmpty {
             brands = kept
@@ -1033,6 +1254,15 @@ final class IOSAppModel {
     /// `studio://open/...` link (the widget, a finished share): go there.
     @discardableResult
     func openLink(_ url: URL) -> Bool {
+        if let token = Self.inviteToken(in: url) {
+            pendingInviteToken = token
+            if settings.accountSession != nil || isSample {
+                linkNotice = "Davet bağlantısı açıldı. Başka bir hesapla girmek için önce çıkış yap."
+            } else {
+                open(.signIn)
+            }
+            return true
+        }
         if let link = StudioLink(url: url) {
             follow(link)
             return true
@@ -1041,6 +1271,68 @@ final class IOSAppModel {
         pendingInvite = try? PairingInvite.parse(url)
         open(.pair)
         return true
+    }
+
+    /// The invite code in `studio://invite?token=sui_…` or `studio-client://invite?token=…` (the
+    /// agency's link); nil for any other link.
+    nonisolated static func inviteToken(in url: URL) -> String? {
+        let scheme = url.scheme?.lowercased()
+        guard scheme == "studio-client" || (scheme == "studio" && url.host()?.lowercased() == "invite") else { return nil }
+        return ClientInvite.token(from: url.absoluteString.removingPercentEncoding ?? url.absoluteString)
+    }
+
+    // MARK: Customer conversations (the agency's side)
+
+    /// The customer group of the drawer and its badge (`client-summary`), refreshed with the
+    /// data and on `studio.changed` (`conversations`): no polling of its own.
+    func refreshClientConversations() async {
+        guard let agencyChat else { return }
+        async let list = agencyChat.clientConversationList()
+        async let summary = agencyChat.clientConversationSummary()
+        if let loaded = try? await list {
+            clientConversations = loaded.filter { $0.status != .archived }.sorted { $0.lastActivityAt > $1.lastActivityAt }
+        }
+        if let loaded = try? await summary { clientSummary = loaded }
+    }
+
+    /// Customer conversations waiting for the agency (the badge's number).
+    var waitingClientCount: Int { clientSummary.waitingCount }
+
+    func isClientWaiting(_ conversationId: EntityID) -> Bool {
+        clientSummary.isWaiting(conversationId) || clientConversation(conversationId)?.isWaitingForAgency == true
+    }
+
+    func clientConversation(_ id: EntityID) -> Conversation? { clientConversations.first { $0.id == id } }
+
+    /// Whether `id` is a customer's conversation (the composer answers as the agency then).
+    func isClientConversation(_ id: EntityID?) -> Bool {
+        guard let id else { return false }
+        return clientConversation(id) != nil || conversations.first { $0.id == id }?.isClientConversation == true
+    }
+
+    /// "Müşteriye cevap": the agency's own answer (no agent run); the waiting mark goes.
+    func agencyReply(conversationId: EntityID, text: String) async throws -> Message {
+        guard let agencyChat else { throw StudioAPIError.invalidConfiguration("Müşteriye cevap bu bağlantıda yazılamıyor.") }
+        let message = try await agencyChat.agencyReply(conversationId: conversationId, text: text)
+        settleClientWaiting(conversationId)
+        return message
+    }
+
+    /// Opened by the agency: marked read on the server (once, only while it waits).
+    func markClientConversationRead(_ conversationId: EntityID) async {
+        guard let agencyChat, isClientWaiting(conversationId) else { return }
+        if let updated = try? await agencyChat.markClientConversationRead(conversationId) {
+            if let index = clientConversations.firstIndex(where: { $0.id == updated.id }) { clientConversations[index] = updated }
+        }
+        settleClientWaiting(conversationId)
+    }
+
+    private func settleClientWaiting(_ conversationId: EntityID) {
+        if let index = clientConversations.firstIndex(where: { $0.id == conversationId }) { clientConversations[index].clientWaitingSince = nil }
+        var summary = clientSummary
+        summary.waiting.removeAll { $0.conversationId == conversationId }
+        summary.waitingCount = summary.waiting.count
+        clientSummary = summary
     }
 
     /// The widget's links (N22): the brand it names, then the screen.
@@ -1167,11 +1459,30 @@ final class IOSAppModel {
     }
 
     /// Sign in to the cloud (the sign-in screen). The password goes into this one request; only
-    /// the session token is kept. Then the app connects and loads as usual.
+    /// the session token is kept. Then the app connects and loads as usual, with the interface of
+    /// the account's role.
     func signIn(server: String, email: String, password: String, session: URLSession = .shared) async throws(StudioAPIError) {
         let url = try CloudServer.normalize(server)
         let account = try await AccountSignIn.signIn(
             server: url, email: email, password: password, deviceName: UIDevice.current.name, platform: .ios, session: session)
+        try adoptSignedIn(account)
+    }
+
+    /// "Davet kodum var": who the invite is for (the name and a masked e-mail).
+    func inspectInvite(server: String, token: String, session: URLSession = .shared) async throws(StudioAPIError) -> InviteInspection {
+        let url = try CloudServer.normalize(server)
+        return try await ClientSignIn.inspect(server: url, token: token, session: session)
+    }
+
+    /// The invite with a new password (at least 10 characters): the account's session.
+    func acceptInvite(server: String, token: String, password: String, session: URLSession = .shared) async throws(StudioAPIError) {
+        let url = try CloudServer.normalize(server)
+        let account = try await ClientSignIn.accept(server: url, token: token, password: password, deviceName: UIDevice.current.name, session: session)
+        pendingInviteToken = nil
+        try adoptSignedIn(account)
+    }
+
+    private func adoptSignedIn(_ account: AccountSession) throws(StudioAPIError) {
         do {
             try settings.saveAccountSession(account)
         } catch {
@@ -1179,6 +1490,18 @@ final class IOSAppModel {
         }
         sessionNotice = nil
         reconnect()
+    }
+
+    /// The account was deleted ("Hesabımı sil"): everything kept for it goes, the sign-in shows.
+    func accountDeleted() async {
+        client.setSessionHooks(nil)
+        await mediaCache?.removeAll()
+        await localSync?.clear()
+        await clientModel?.clearLocalData()
+        settings.forgetAccountSession()
+        sessionNotice = nil
+        reconnect()
+        open(.signIn)
     }
 
     /// "Çıkış yap": end the session on the server (`POST /api/auth/logout`), then forget it here
@@ -1210,6 +1533,7 @@ final class IOSAppModel {
         // This account's copies leave the phone with it.
         await mediaCache?.removeAll()
         await localSync?.clear()
+        await clientModel?.clearLocalData()
         settings.forgetAccountSession()
         sessionNotice = nil
         reconnect()
@@ -1224,6 +1548,7 @@ final class IOSAppModel {
         guard !isSample, isCloud, settings.accountSession != nil else { return }
         await mediaCache?.removeAll()
         await localSync?.clear()
+        await clientModel?.clearLocalData()
         settings.forgetAccountSession()
         sessionNotice = "Oturumun sona erdi. Yeniden giriş yap."
         reconnect()
@@ -1265,7 +1590,17 @@ final class IOSAppModel {
     private func startJobFeed() {
         feedParked = false
         feedTask?.cancel()
-        let stream = dataService.jobFeed()
+        // An Admin may open the job stream only for one of its brands (the current one).
+        let stream: AsyncStream<JobFeedEvent>
+        if surface.isAdmin {
+            guard let brandId = currentBrandId else {
+                feedTask = nil
+                return
+            }
+            stream = dataService.jobFeed(brandId: brandId)
+        } else {
+            stream = dataService.jobFeed()
+        }
         feedTask = Task { [weak self] in
             for await event in stream {
                 guard let self else { return }
@@ -1334,6 +1669,8 @@ final class IOSAppModel {
             switch topic {
             case .conversations:
                 if let list = try? await conversationService.conversations() { conversations = list }
+                // A customer wrote: the customer group and its badge follow (no polling).
+                await refreshClientConversations()
             case .schedules:
                 if !isSample { IOSWidgets.reload() }
                 if concernsCurrent {
@@ -1452,7 +1789,8 @@ final class IOSAppModel {
 
     private func refreshAfterForeground() async {
         await load()
-        await calendar.load()
+        // The customer's calendar is its own screen's (`/api/client/calendar`).
+        if clientModel == nil { await calendar.load() }
     }
 
     /// Open a screen (notification tap, content link in chat, empty-state buttons).
@@ -1560,6 +1898,16 @@ final class IOSAppModel {
     var isFeedParked: Bool { feedParked }
 
     func conversationUpdated(_ conv: Conversation) {
+        // A customer's conversation stays in its own group (never in the agency's history).
+        if conv.isClientConversation {
+            if let index = clientConversations.firstIndex(where: { $0.id == conv.id }) {
+                clientConversations[index] = conv
+            } else if conv.status != .archived {
+                clientConversations.insert(conv, at: 0)
+            }
+            clientConversations.sort { $0.lastActivityAt > $1.lastActivityAt }
+            return
+        }
         if conv.status == .archived {
             conversations.removeAll { $0.id == conv.id }
             return

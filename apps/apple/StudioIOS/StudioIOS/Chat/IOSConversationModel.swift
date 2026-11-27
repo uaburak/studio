@@ -367,13 +367,13 @@ final class IOSConversationModel {
     var isNew: Bool { id == nil }
 
     var brandId: EntityID? {
-        if let id { return state?.conversation.brandId ?? app.conversations.first { $0.id == id }?.brandId }
+        if let id { return state?.conversation.brandId ?? (app.conversations.first { $0.id == id } ?? app.clientConversation(id))?.brandId }
         return app.currentBrandId
     }
 
     var title: String {
         if let state { return state.conversation.displayTitle }
-        if let id, let conv = app.conversations.first(where: { $0.id == id }) { return conv.displayTitle }
+        if let id, let conv = app.conversations.first(where: { $0.id == id }) ?? app.clientConversation(id) { return conv.displayTitle }
         return "Yeni sohbet"
     }
 
@@ -387,7 +387,16 @@ final class IOSConversationModel {
         return !(presence?.canRun(.chatTurn) ?? false)
     }
 
-    var canSend: Bool { composer.canSend && !isSending && activeRun == nil }
+    var canSend: Bool { composer.canSend && !isSending && (activeRun == nil || isClientConversation) }
+
+    /// A customer's conversation: the agency answers the customer itself ("Müşteriye cevap",
+    /// `agency-reply`); the agent cannot be asked here (the server refuses with 409).
+    var isClientConversation: Bool {
+        if let conversation = state?.conversation { return conversation.isClientConversation }
+        return app.isClientConversation(id)
+    }
+
+    static let agencyReplyPlaceholder = "Müşteriye cevap"
 
     /// A pending consent card, or a question the agent is still waiting on (same rule as
     /// the "waiting on you" notices).
@@ -406,6 +415,13 @@ final class IOSConversationModel {
     /// Attachments need a brand; a new chat's placeholder names the current brand.
     /// Writes only what changed, so screens can call it while rendering.
     func refreshComposerState() {
+        if isClientConversation {
+            let reason = "Müşteriye cevaba dosya eklenemez."
+            if composer.attachDisabledReason != reason { composer.attachDisabledReason = reason }
+            if !composer.entityCandidates.isEmpty { composer.entityCandidates = [] }
+            if composer.placeholder != Self.agencyReplyPlaceholder { composer.placeholder = Self.agencyReplyPlaceholder }
+            return
+        }
         let reason: String? = brandId == nil ? "Markasız sohbete görsel eklenemez; önce bir marka seç." : nil
         if composer.attachDisabledReason != reason { composer.attachDisabledReason = reason }
         // `@` offers the brand's products and posts (loaded for the current brand).
@@ -428,6 +444,8 @@ final class IOSConversationModel {
     /// only what changed since comes from the server.
     func start() {
         guard streamTask == nil, let id else { return }
+        // A customer's conversation opened by the agency: read (its waiting mark goes).
+        if !isDemo, app.isClientConversation(id) { Task { await app.markClientConversationRead(id) } }
         streamTask = Task { [weak self] in
             await self?.fillFromDisk(id)
             guard !Task.isCancelled, let stream = self?.service.observe(id, startingFrom: self?.state) else { return }
@@ -466,6 +484,10 @@ final class IOSConversationModel {
 
     func send() async {
         guard composer.canSend, !isSending else { return }
+        if let id, isClientConversation {
+            await sendAgencyReply(id)
+            return
+        }
         // "/demo" or "/test" in a new chat: the local test conversation instead (nothing is sent).
         if id == nil, composer.drafts.isEmpty, ChatDemoScript.isCommand(composer.text) {
             startDemo()
@@ -496,6 +518,24 @@ final class IOSConversationModel {
             guard let id else { return }
             _ = try await service.send(message, to: id)
             if !isDemo { app.saveSelection(selection, for: id) }
+            composer.reset()
+            error = nil
+            Haptics.tap()
+        } catch {
+            self.error = IOSAppModel.describe(error)
+            Haptics.error()
+        }
+    }
+
+    /// "Müşteriye cevap": the agency's own answer in a customer conversation (no agent run). The
+    /// stream brings the message like any other.
+    private func sendAgencyReply(_ id: EntityID) async {
+        let text = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        isSending = true
+        defer { isSending = false }
+        do {
+            _ = try await app.agencyReply(conversationId: id, text: text)
             composer.reset()
             error = nil
             Haptics.tap()

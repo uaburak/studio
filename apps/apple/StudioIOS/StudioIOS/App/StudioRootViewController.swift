@@ -38,6 +38,8 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
     private var routeObservation: IOSObservationToken?
     private var staleObservation: IOSObservationToken?
     private var signInObservation: IOSObservationToken?
+    private var surfaceObservation: IOSObservationToken?
+    private var noticeObservation: IOSObservationToken?
     private(set) var isDrawerOpen = false
     /// 0 closed … 1 open (follows the finger while dragging).
     private(set) var drawerProgress: CGFloat = 0
@@ -46,10 +48,37 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
     init(app: IOSAppModel) {
         self.app = app
         self.drawer = DrawerViewController(app: app)
-        let chat = IOSChatViewController(model: app.newConversationModel())
-        self.mainNav = UINavigationController(rootViewController: chat)
+        self.mainNav = UINavigationController()
         super.init(nibName: nil, bundle: nil)
+        mainNav.setViewControllers([makeHome()], animated: false)
+        shownScope = app.settings.cacheScope
+    }
+
+    /// The account the screens were built for (server, user, role, brands): another one starts
+    /// the navigation over at its home.
+    private var shownScope: String?
+
+    /// The home for the signed-in account's role: the agent chat (the owner and Admins), the
+    /// profile (a customer: it has no agent chat, only its conversations with the agency).
+    private func makeHome() -> UIViewController {
+        if app.clientModel != nil { return sectionRoot(IOSPostsViewController(app: app)) }
+        let chat = IOSChatViewController(model: app.newConversationModel())
         chat.onOpenDrawer = { [weak self] in self?.setDrawer(open: true, animated: true) }
+        return chat
+    }
+
+    /// The signed-in account, its role or its brands changed (sign-in, sign-out, a new role from
+    /// `/api/auth/me`): nothing of the old surface stays on screen.
+    private func surfaceChanged() {
+        let scope = app.settings.cacheScope
+        guard scope != shownScope else { return }
+        shownScope = scope
+        setDrawer(open: false, animated: false)
+        if let presented = presentedViewController, !((presented as? UINavigationController)?.viewControllers.first is SignInViewController) {
+            presented.dismiss(animated: false)
+        }
+        mainNav.setViewControllers([makeHome()], animated: false)
+        drawer.reload()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -74,8 +103,12 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
         drawer.didMove(toParent: self)
         drawer.onDestination = { [weak self] destination in self?.follow(destination.route) }
         drawer.onConversation = { [weak self] id in self?.follow(.conversation(id)) }
-        drawer.onNewChat = { [weak self] in self?.follow(.newConversation) }
-        drawer.currentConversationId = { [weak self] in self?.chat?.model.id }
+        drawer.onNewChat = { [weak self] in
+            guard let self else { return }
+            self.follow(self.app.clientModel != nil ? .clientConversation(nil) : .newConversation)
+        }
+        drawer.onClientConversation = { [weak self] id in self?.follow(.clientConversation(id)) }
+        drawer.currentConversationId = { [weak self] in self?.chat?.model.id ?? self?.clientChatId }
         drawer.currentDestination = { [weak self] in self?.currentDestination }
 
         mainContainer.backgroundColor = IOSTheme.canvas
@@ -120,7 +153,7 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
         // models: give the chat on screen a live one again, without leaving the page on top.
         staleObservation = observeIOS { [weak self] in
             guard let self, let chat = self.chat, let id = chat.model.id else { return }
-            let known = self.app.conversations.contains { $0.id == id }
+            let known = self.app.conversations.contains { $0.id == id } || self.app.clientConversation(id) != nil
             if known, self.app.conversationModels[id] !== chat.model {
                 Task { @MainActor in self.refreshRootChat(id) }
             }
@@ -134,6 +167,19 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
                 Task { @MainActor in self.presentSignInIfNeeded() }
             } else {
                 Task { @MainActor in self.dismissSignInIfShown() }
+            }
+        }
+        // Another account, role or brand set: the home and the drawer of the new surface.
+        surfaceObservation = observeIOS { [weak self] in
+            guard let self else { return }
+            _ = self.app.surfaceRevision
+            Task { @MainActor in self.surfaceChanged() }
+        }
+        noticeObservation = observeIOS { [weak self] in
+            guard let self, let notice = self.app.linkNotice else { return }
+            Task { @MainActor in
+                self.app.linkNotice = nil
+                Toast.show(notice, in: self.view)
             }
         }
         applyDrawer(progress: 0)
@@ -154,19 +200,19 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
 
     private func dismissSignInIfShown() {
         guard let nav = presentedViewController as? UINavigationController,
-              nav.viewControllers.first is CloudSignInViewController, !nav.isBeingDismissed else { return }
+              nav.viewControllers.first is SignInViewController, !nav.isBeingDismissed else { return }
         dismiss(animated: isOnScreen)
     }
 
     /// The cloud sign-in, full screen ("Giriş yap", a session that ended, the first launch).
     private func presentSignIn() {
-        if let nav = presentedViewController as? UINavigationController, nav.viewControllers.first is CloudSignInViewController { return }
+        if let nav = presentedViewController as? UINavigationController, nav.viewControllers.first is SignInViewController { return }
         let show = { [weak self] in
             guard let self else { return }
             self.setDrawer(open: false, animated: false)
-            let signIn = CloudSignInViewController(app: self.app)
+            let signIn = SignInViewController(app: self.app)
             let nav = UINavigationController(rootViewController: signIn)
-            nav.navigationBar.prefersLargeTitles = true
+            nav.setNavigationBarHidden(true, animated: false)
             nav.modalPresentationStyle = .fullScreen
             self.present(nav, animated: self.isOnScreen)
         }
@@ -493,7 +539,7 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
             presentSignIn()
             return
         }
-        if route == .usage {
+        if route == .usage, app.clientModel == nil {
             setDrawer(open: false, animated: true)
             let present = { [weak self] in
                 guard let self else { return }
@@ -504,11 +550,20 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
         }
         if presentedViewController != nil { dismiss(animated: isOnScreen) }
         setDrawer(open: false, animated: true)
+        if let client = app.clientModel {
+            followClient(route, client: client)
+            return
+        }
         switch route {
         case .conversation(let id):
             showConversation(id)
         case .newConversation:
             showNewConversation()
+        case .clientConversation(let id):
+            // The agency opens a customer's conversation in its own chat screen.
+            if let id { showConversation(id) }
+        case .clientApprovals, .clientResults, .clientUploads:
+            break
         case .post(let id):
             showPost(id)
         case .posts:
@@ -541,6 +596,38 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
             replaceRoot(with: [sectionRoot(BrandsViewController(app: app)), BrandProfileViewController(app: app, brandId: id)])
         }
     }
+
+    /// A customer's routes: its pages, its conversations with the agency, a post's page. The
+    /// owner's pages (media, products, brands, the agent chat, Mac status) do not open for it.
+    private func followClient(_ route: IOSRoute, client: IOSClientModel) {
+        switch route {
+        case .posts, .postsFiltered, .newConversation:
+            show(.posts)
+        case .calendar: show(.calendar)
+        case .settings: show(.settings)
+        case .clientApprovals, .approvals: show(.clientApprovals)
+        case .clientResults: show(.clientResults)
+        case .clientUploads: show(.clientUploads)
+        case .clientConversation(let id):
+            showClientChat(id, client: client)
+        case .post(let id):
+            if let top = mainNav.topViewController as? ClientPostPageViewController, top.contentId == id { return }
+            if !(mainNav.viewControllers.first is IOSPostsViewController) { show(.posts) }
+            mainNav.pushViewController(ClientPostPageViewController(app: client, contentId: id, summary: client.post(id)), animated: isOnScreen)
+        case .conversation, .conversationMessage, .media, .products, .brands, .brand, .jobs, .pair, .usage, .signIn:
+            break
+        }
+    }
+
+    /// The customer's conversation as a section of its own (the drawer button at the left).
+    private func showClientChat(_ id: EntityID?, client: IOSClientModel) {
+        if let current = mainNav.viewControllers.first as? ClientChatViewController, mainNav.viewControllers.count == 1,
+           current.conversationId == id, id != nil { return }
+        replaceRoot(with: [sectionRoot(ClientChatViewController(app: app, client: client, conversationId: id))])
+    }
+
+    /// The customer conversation on screen (the drawer highlights it).
+    var clientChatId: EntityID? { (mainNav.viewControllers.first as? ClientChatViewController)?.conversationId }
 
     /// The QR scanner ("iPhone'u bağla", "Yeniden bağla", or an opened `studio://pair` link).
     private func presentPairing() {

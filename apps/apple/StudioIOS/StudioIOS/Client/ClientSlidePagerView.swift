@@ -7,8 +7,8 @@ import UIKit
 /// ratio. A reel's video plays on its page (muted until tapped, looping); it is downloaded once
 /// into the disk cache and plays from there. Notes pinned on a slide show as numbered dots, and
 /// with `onTapPoint` set a tap reports where on the slide it landed (0–1 fractions).
-final class SlidePagerView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
-    private let app: ClientAppModel
+final class ClientSlidePagerView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    private let app: IOSClientModel
     private(set) var collectionView: UICollectionView!
     private let pageControl = UIPageControl()
     private var heightConstraint: NSLayoutConstraint!
@@ -25,7 +25,7 @@ final class SlidePagerView: UIView, UICollectionViewDataSource, UICollectionView
     /// The tallest a page may be (a 9:16 reel on a short screen).
     var maxHeight: CGFloat = 640 { didSet { setNeedsLayout() } }
 
-    init(app: ClientAppModel) {
+    init(app: IOSClientModel) {
         self.app = app
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -40,7 +40,7 @@ final class SlidePagerView: UIView, UICollectionViewDataSource, UICollectionView
         collectionView.backgroundColor = StudioTheme.postMuted
         collectionView.dataSource = self
         collectionView.delegate = self
-        collectionView.register(SlideCell.self, forCellWithReuseIdentifier: "slide")
+        collectionView.register(ClientSlideCell.self, forCellWithReuseIdentifier: "slide")
         addSubview(collectionView)
         pageControl.translatesAutoresizingMaskIntoConstraints = false
         pageControl.currentPageIndicatorTintColor = StudioTheme.ink
@@ -106,7 +106,7 @@ final class SlidePagerView: UIView, UICollectionViewDataSource, UICollectionView
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { slides.count }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "slide", for: indexPath) as! SlideCell
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "slide", for: indexPath) as! ClientSlideCell
         let slide = slides[indexPath.item]
         cell.configure(slide, app: app)
         cell.onTap = { [weak self, weak cell] point in
@@ -119,7 +119,7 @@ final class SlidePagerView: UIView, UICollectionViewDataSource, UICollectionView
     }
 
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        (cell as? SlideCell)?.stopVideo()
+        (cell as? ClientSlideCell)?.stopVideo()
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
@@ -133,7 +133,7 @@ final class SlidePagerView: UIView, UICollectionViewDataSource, UICollectionView
         currentIndex = clamped
         pageControl.currentPage = clamped
         for cell in collectionView.visibleCells {
-            guard let slideCell = cell as? SlideCell, let path = collectionView.indexPath(for: cell) else { continue }
+            guard let slideCell = cell as? ClientSlideCell, let path = collectionView.indexPath(for: cell) else { continue }
             if path.item == clamped { slideCell.startVideo() } else { slideCell.stopVideo() }
         }
         if changed { onPageChange?(clamped) }
@@ -142,7 +142,7 @@ final class SlidePagerView: UIView, UICollectionViewDataSource, UICollectionView
     /// Plays the shown page's video (the page appeared) or stops every video (it left).
     func setPlaying(_ playing: Bool) {
         for cell in collectionView.visibleCells {
-            guard let slideCell = cell as? SlideCell, let path = collectionView.indexPath(for: cell) else { continue }
+            guard let slideCell = cell as? ClientSlideCell, let path = collectionView.indexPath(for: cell) else { continue }
             if playing, path.item == currentIndex { slideCell.startVideo() } else { slideCell.stopVideo() }
         }
     }
@@ -153,7 +153,7 @@ final class SlidePagerView: UIView, UICollectionViewDataSource, UICollectionView
 
     private func refreshVisiblePins() {
         for cell in collectionView.visibleCells {
-            guard let slideCell = cell as? SlideCell, let path = collectionView.indexPath(for: cell), slides.indices.contains(path.item) else { continue }
+            guard let slideCell = cell as? ClientSlideCell, let path = collectionView.indexPath(for: cell), slides.indices.contains(path.item) else { continue }
             let index = slides[path.item].index
             slideCell.showPins(pinsFor(index), draft: draftPin?.slideIndex == index ? draftPin : nil)
         }
@@ -161,18 +161,18 @@ final class SlidePagerView: UIView, UICollectionViewDataSource, UICollectionView
 
     /// Briefly enlarges the dot of note `number` (a note was tapped in the thread).
     func pulse(number: Int) {
-        for cell in collectionView.visibleCells { (cell as? SlideCell)?.pulse(number: number) }
+        for cell in collectionView.visibleCells { (cell as? ClientSlideCell)?.pulse(number: number) }
     }
 }
 
 /// One slide: the picture fitted whole, a video above it when it has one, the pins on top.
-final class SlideCell: UICollectionViewCell {
+final class ClientSlideCell: UICollectionViewCell {
     private var image: StudioAssetImageView?
     private let video = VideoSlideView()
     private let pinLayer = UIView()
     private let missing = UILabel.studio("Görsel hazırlanıyor", size: 13, weight: .medium, color: StudioTheme.textSecondary, lines: 2, style: .footnote)
     private var slide: ClientSlide?
-    private weak var app: ClientAppModel?
+    private weak var app: IOSClientModel?
     var onTap: ((CGPoint) -> Void)?
 
     override init(frame: CGRect) {
@@ -199,7 +199,7 @@ final class SlideCell: UICollectionViewCell {
         video.reset()
     }
 
-    func configure(_ slide: ClientSlide, app: ClientAppModel) {
+    func configure(_ slide: ClientSlide, app: IOSClientModel) {
         self.slide = slide
         self.app = app
         if image == nil {

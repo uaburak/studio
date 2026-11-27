@@ -42,6 +42,13 @@ final class SettingsAccountsViewController: SettingsTableViewController {
         if sections.isEmpty {
             sections.append(SettingsSection(rows: [.info("Bağlı hesap yok", detail: "Instagram, Facebook ve LinkedIn hesapları Mac'te Ayarlar → Hesaplar'dan bağlanır.")]))
         }
+        // Connecting an account (OAuth, app credentials, tokens) is the owner's, for now.
+        guard app.surface.canConnectSocialAccounts else {
+            sections.append(SettingsSection(footer: RoleSurface.socialAccountOwnerNote, rows: [
+                .info("Yeni hesap bağlama", detail: RoleSurface.socialAccountOwnerNote, icon: "lock"),
+            ]))
+            return sections
+        }
 
         let values = store.hostValues
         let state = store.host?.state

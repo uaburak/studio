@@ -115,33 +115,46 @@ dener (yerel ağ izni uygulamanınkidir; evin dışında tünel gerekir).
 - **Bildirimler**: biten işler, onay / soru bekleyen sohbetler, yayın sonuçları; arka planda yenileme
   önce yerel adresleri, sonra tünel adresini dener. Gerçek push yok (Apple Developer üyeliği bekliyor, S8).
 
-## Müşteri uygulaması (`StudioClient`)
+## Roller: tek uygulama (Süper admin, Admin, Müşteri)
 
-Ajansın müşterileri (`client` rolü) için ayrı iPhone uygulaması: paket kimliği `net.burakkoc.studio.client`,
-ekranda adı "Studio Müşteri". Kendi projesi `StudioClient/StudioClient.xcodeproj` (`scripts/generate-client-project.sh`
-üretir); StudioKit'i ve onun UIKit kütüphanesi **StudioUI**'yi (tema, küçük fabrikalar, görsel deposu
-`StudioImageStore` ve `StudioAssetImageView`, `Toast`, `EmptyStateView`; sahibin uygulamasıyla ortak) kullanır.
-Yalnızca `/api/auth/*` ve `/api/client/*` (`ClientService`, `ClientBackend`) konuşur; sahip yetkisi taşıyan kod yolu yok.
+Ayrı müşteri uygulaması yok (eski `StudioClient` kaldırıldı). StudioIOS, giren hesabın rolüne göre
+arayüzünü kurar (`GET /api/auth/me` → `access`; StudioKit `RoleSurface`, `AccountSession.access`):
 
-- Ekranlar: giriş / davet (kod ya da `studio-client://invite?token=sui_…` bağlantısı, parola belirleme), Onay
-  bekleyenler (tek dokunuşla onay / revize), Profil (ızgara, karttan postun sayfasına sistem zoom'u), post sayfası
-  (slaytlar, Reels videosu, açıklama, yayın zamanı, ajansın notu, not dizisi, slayta nokta bırakarak revize),
-  Takvim, Sonuçlar (7 / 30 / 90 gün), Malzeme gönder (fotoğraf, video, dosya + not), Hesap (parola, oturumlar,
-  çıkış, hesabı silme). Birden çok marka varsa başlıktan değişir.
-- İstek az: ekranlar diskteki son kopyayla açılır (`Application Support/StudioData`, medya `Caches/StudioMedia`),
-  sunucu ancak kopya 2 dakikadan eskiyse, aşağı çekince ve uygulama öne gelince sorulur. Push yok.
-- Çevrimdışı: son kopya görünür; işlemler bağlantı ister ve Türkçe hata verir.
-- Simülatörde yerel API: `xcrun simctl launch booted net.burakkoc.studio.client -StudioAPIBaseURL http://127.0.0.1:8790`
-  (ya da ortam değişkeni `StudioAPIBaseURL`); verilmezse bulut.
-- Yalnızca Debug derlemesinde (iki uygulamada da): `-StudioDebugServerURL <url> -StudioDebugSessionToken <sus_…>`
-  (ya da `STUDIO_DEBUG_SERVER_URL` / `STUDIO_DEBUG_SESSION_TOKEN`) uygulamayı o oturumla girmiş açar
-  (`GET /api/auth/me` ile); Release'te bu kod hiç derlenmez.
+- **Süper admin** (`owner`): bugünkü uygulama, her şey.
+- **Admin** (`member`): yalnızca atanmış markaları (marka seçici, Markalar listesi sunucudan süzülü); ajan ve
+  üretim tam. Gizli olanlar: Mac durumu, eşleştirme / uzak erişim / cihazlar / araçlar, genel yapay zekâ ve
+  bütçe, yayın ayarları, yeni marka, Admin ekleme. Sosyal hesap bağlama yerine "Bu bağlantıyı sahibin yapması
+  gerekiyor." notu. İş akışı (`/api/jobs/stream`) seçili marka için açılır.
+- **Müşteri** (`client`): sade çekmece: Profil, Onay bekleyenler, Takvim, Sonuçlar, Malzeme gönder; altta
+  ajansla sohbetleri (`/api/client/conversations…` + WebSocket akışı) ve "Yeni sohbet"; avatar → Hesap
+  (parola, oturumlar, çıkış, hesabı silme). Ana ekran Profil; ajan sohbeti yok. Veriler yalnızca
+  `/api/client/*` uçlarından (`ClientService`, `IOSClientModel`).
+- **Profil herkes için aynı ekran**: aynı ızgara hücreleri (`PostGridCell`), durum etiketleri, akış / Reels /
+  hikâye sayfaları ve zoom geçişi. Kartları besleyen veri kaynağı StudioKit'te bir protokol
+  (`PostGallerySource`): sahip ve Admin `StudioPostGallery` / `IOSPostsModel`, müşteri `ClientPostGallery`
+  (`ClientContent` → `PostCard`). Sayfaların neyi sunduğu `PostGalleryPermissions`'tan: müşteride düzenleme,
+  silme, zamanlama, çoğaltma yok; "Onayla" (hash ile), "Revize iste" (slayta iğneli not), "Not bırak".
+- **Marka → Kullanıcılar**: liste, ekle (Admin / Müşteri; Admin yalnızca Müşteri), davet kodu (kopyala,
+  paylaş, karekod), yeniden davet, rol değiştir (yalnızca süper admin), markadan çıkar. Genel sekmesinde
+  "Yapay zekâ harcaması" (tavanı süper admin ayarlar, Admin görür). `reauth_required` olursa uygulama
+  parolayı yeniden sorar.
+- **Müşteri sohbetleri (ajans tarafı)**: çekmecede ayrı "Müşteri sohbetleri" grubu, bekleyen sayısı
+  (`client-summary`, değişiklik bildirimleriyle yenilenir; ayrı yoklama yok). Müşteri sohbetinde yazma alanı
+  "Müşteriye cevap" (`agency-reply`), açınca `client-read`; müşteri ve ajans mesajları ayrı görünür.
+- **Oturum / rol değişimi**: oturum düşerse giriş ekranı; rol ya da markalar değişirse uygulama yeni kapsamla
+  baştan kurulur. Disk önbelleği (`Application Support/StudioData`, `Caches/StudioMedia`) sunucu + hesap +
+  rol (+ Admin / Müşteri için marka kümesi) başına ayrı klasördür; başka kapsamın klasörü silinir, widget
+  özeti çıkışta ve rol değişiminde temizlenir.
 
-```sh
-apps/apple/scripts/generate-client-project.sh
-xcodebuild -project apps/apple/StudioClient/StudioClient.xcodeproj -scheme StudioClient \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test
-```
+**Giriş ekranı** (`SignInViewController`, UIKit; Gituar'ın giriş ekranıyla aynı düzen): logo, "Studio",
+"Giriş Yap / Davet kodum var", cam kapsül alanlar, turuncu kapsül düğme, "Şifremi unuttum" (ajanstan yeni
+davet), altta "Sunucu" bağlantısı. Davet: kod ya da `studio://invite?token=sui_…` /
+`studio-client://invite?token=…` bağlantısı (yapıştırma ya da URL şemasıyla açılış) →
+`/api/auth/invites/inspect` → yeni şifre (en az 10) → `/api/auth/invites/accept`.
+
+Yalnızca Debug derlemesinde: `-StudioDebugServerURL <url> -StudioDebugSessionToken <sus_…>` (ya da
+`STUDIO_DEBUG_SERVER_URL` / `STUDIO_DEBUG_SESSION_TOKEN`) uygulamayı o oturumla (sahip, Admin ya da müşteri)
+girmiş açar (`GET /api/auth/me` ile); Release'te bu kod hiç derlenmez.
 
 ## Buluta bağlanma (birincil yol)
 

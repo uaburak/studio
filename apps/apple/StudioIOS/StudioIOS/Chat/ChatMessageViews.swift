@@ -268,7 +268,16 @@ final class ChatMessageCell: UITableViewCell {
 enum ChatViews {
     /// The user's message: attachments, then a right-aligned rounded grey bubble.
     static func userMessage(_ message: Message, context: ChatCellContext) -> UIView {
-        let column = UIStackView.v([], spacing: 6, alignment: .trailing)
+        // A customer conversation: the customer's messages sit on the left in the accent's
+        // tint with "Müşteri" above, the agency's own answers on the right with "Ajans".
+        let author = message.authorKind
+        let isCustomer = author == .client
+        let column = UIStackView.v([], spacing: 6, alignment: isCustomer ? .leading : .trailing)
+        if let author {
+            let label = UILabel.studio(author.label, size: 12, weight: .semibold, color: isCustomer ? IOSTheme.accent : IOSTheme.textSecondary, style: .caption1)
+            label.accessibilityElementsHidden = true
+            column.addArrangedSubview(label)
+        }
         let attachments = message.parts.compactMap { if case .attachment(let a) = $0 { a } else { nil } }
         if !attachments.isEmpty {
             let row = UIStackView.h(attachments.map { attachmentThumb($0, size: 76, context: context) }, spacing: 6, alignment: .bottom)
@@ -286,12 +295,12 @@ enum ChatViews {
             ])
             column.addArrangedSubview(scroller)
         }
-        let wrapper = UIStackView.h([UIView.spacer(), column], spacing: 0, alignment: .top)
+        let wrapper = UIStackView.h(isCustomer ? [column, UIView.spacer()] : [UIView.spacer(), column], spacing: 0, alignment: .top)
         let text = message.plainText
         if !text.isEmpty {
             let bubble = UIView()
             bubble.translatesAutoresizingMaskIntoConstraints = false
-            bubble.backgroundColor = IOSTheme.fill
+            bubble.backgroundColor = isCustomer ? IOSTheme.accent.withAlphaComponent(0.14) : IOSTheme.fill
             bubble.layer.cornerRadius = 22
             bubble.layer.cornerCurve = .continuous
             let textView = ChatTextView()
@@ -306,7 +315,7 @@ enum ChatViews {
             column.addArrangedSubview(bubble)
             // At most ~4/5 of the line, like a chat bubble; long messages wrap inside.
             bubble.widthAnchor.constraint(lessThanOrEqualTo: wrapper.widthAnchor, multiplier: 0.82).isActive = true
-            bubble.accessibilityLabel = "Sen: \(text)"
+            bubble.accessibilityLabel = "\(author?.label ?? "Sen"): \(text)"
         }
         if message.parts.contains(where: \.isUnreadable) {
             column.addArrangedSubview(unreadableLabel())

@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 import StudioKit
 import UIKit
-@testable import StudioClient
+@testable import StudioIOS
 
 /// An in-memory `ClientBackend`: canned data, counted requests, a switch to act offline.
 final class FakeClientBackend: ClientBackend, @unchecked Sendable {
@@ -127,6 +127,37 @@ final class FakeClientBackend: ClientBackend, @unchecked Sendable {
     func mediaFile(assetId: EntityID) async -> URL? { nil }
     func clearLocalData() async { cleared = true }
 
+    // Conversations with the agency.
+    var chats: [ClientConversation] = [ClientConversation(id: "cc1", brandId: "b1", title: "Kasım postları", lastSeq: 1, lastActivityAt: Date(), createdAt: Date())]
+    private(set) var sent: [(conversation: EntityID, text: String)] = []
+
+    func conversations(brandId: EntityID?) async throws -> [ClientConversation] { try hit("conversations"); return chats }
+    func createConversation(brandId: EntityID) async throws -> ClientConversation {
+        try hit("createConversation")
+        let made = ClientConversation(id: "cc-new", brandId: brandId, lastActivityAt: Date(), createdAt: Date())
+        chats.insert(made, at: 0)
+        return made
+    }
+    func send(conversationId: EntityID, text: String, attachmentAssetIds: [EntityID]) async throws -> ClientMessageResult {
+        try hit("send")
+        lock.withLock { sent.append((conversationId, text)) }
+        let message = ClientMessage(id: "m-\(UUID().uuidString)", conversationId: conversationId, author: .client, parts: [.text(text)], createdAt: Date())
+        return ClientMessageResult(message: message, agentReplying: true)
+    }
+    func chatEvents(conversationId: EntityID, from state: ClientChatState?) -> AsyncStream<ClientChatFeedEvent> {
+        let conversation = chats.first { $0.id == conversationId } ?? ClientConversation(id: conversationId, brandId: "b1", lastActivityAt: Date(), createdAt: Date())
+        let messages = [
+            ClientMessage(id: "m1", conversationId: conversationId, author: .client, parts: [.text("Logo büyük mü?")], createdAt: Date().addingTimeInterval(-120)),
+            ClientMessage(id: "m2", conversationId: conversationId, author: .agency, parts: [.text("Küçülttük.")], createdAt: Date().addingTimeInterval(-60)),
+            ClientMessage(id: "m3", conversationId: conversationId, author: .assistant, parts: [.hidden, .text("Postu ajansa ilettim."), .status(label: "Ajansa iletildi", state: "done", detail: nil)], createdAt: Date()),
+        ]
+        let snapshot = ClientChatState(conversation: conversation, messages: messages, seq: 3, online: true)
+        return AsyncStream { continuation in
+            continuation.yield(.state(.live))
+            continuation.yield(.chat(snapshot))
+        }
+    }
+
     static let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")!
 }
 
@@ -134,9 +165,21 @@ final class FakeClientBackend: ClientBackend, @unchecked Sendable {
 enum ClientTestKit {
     static let server = URL(string: "https://studio-api.example.com")!
 
-    static func account(role: UserRole = .client, server: URL = ClientTestKit.server) -> AccountSession {
-        AccountSession(token: "sus_" + String(repeating: "t", count: 43), serverURL: server, userId: "u1", email: "ayse@musteri.com",
-                       name: "Ayşe", role: role, expiresAt: Date().addingTimeInterval(86_400))
+    /// The customer's access: two brands, the customer surface.
+    static let clientAccess = AccessInfo(
+        role: .client, roleLabel: "Müşteri", allBrands: false,
+        brands: [AccessBrand(id: "b1", name: "Gituar"), AccessBrand(id: "b2", name: "Kahve Evi")], capabilities: [.client])
+    static let adminAccess = AccessInfo(
+        role: .member, roleLabel: "Admin", allBrands: false, brands: [AccessBrand(id: "b1", name: "Gituar")],
+        capabilities: [.studio, .brandClientsManage, .brandSpendRead])
+
+    static func account(role: UserRole = .client, access: AccessInfo? = ClientTestKit.clientAccess, server: URL = ClientTestKit.server, userId: EntityID = "u1") -> AccountSession {
+        AccountSession(token: "sus_" + String(repeating: "t", count: 43), serverURL: server, userId: userId, email: "ayse@musteri.com",
+                       name: "Ayşe", role: role, expiresAt: Date().addingTimeInterval(86_400), access: access)
+    }
+
+    static func user(role: UserRole, id: EntityID = "u1", brands: [EntityID] = ["b1", "b2"]) -> AccountUser {
+        AccountUser(id: id, tenantId: "t", email: "ayse@musteri.com", name: "Ayşe", role: role, brandIds: brands, createdAt: Date(), updatedAt: Date())
     }
 
     static func defaults() -> UserDefaults {
@@ -146,12 +189,34 @@ enum ClientTestKit {
         return defaults
     }
 
-    /// A signed-in model on the fake backend, loaded.
-    static func model(_ backend: FakeClientBackend = FakeClientBackend(), signedIn: Bool = true) async -> ClientAppModel {
-        let store = InMemoryAccountSessionStore(signedIn ? account() : nil)
-        let model = ClientAppModel(server: server, sessionStore: store, defaults: defaults()) { _, _ in backend }
-        if signedIn { await model.start() }
-        return model
+    /// Apps the tests use stay alive while the test runs (screens hold them weakly).
+    static var retained: [IOSAppModel] = []
+
+    /// One Studio app signed in with `session` (a customer by default) over in-memory services:
+    /// the studio surface from the sample backend (whose `/api/auth/me` answers `me`), the
+    /// customer surface from `backend`.
+    static func app(
+        _ backend: FakeClientBackend = FakeClientBackend(), session: AccountSession? = ClientTestKit.account(),
+        me: (AccountUser, AccessInfo?)? = (ClientTestKit.user(role: .client), ClientTestKit.clientAccess),
+        accounts: InMemoryAccountSessionStore? = nil
+    ) async -> (IOSAppModel, SampleBackend, InMemoryAccountSessionStore) {
+        let sample = SampleBackend(data: SampleData(now: .now), uploadDelay: .zero)
+        if let me { await sample.setSampleAccount(me.0, access: me.1) }
+        let store = accounts ?? InMemoryAccountSessionStore(session)
+        let settings = IOSAppSettings(defaults: defaults(), tokenStore: InMemoryDeviceTokenStore(nil), accountStore: store, useSampleData: false)
+        let app = IOSAppModel(settings: settings, conversationService: sample, dataService: sample,
+                              notifier: IOSNotifier(delivering: .silent), treatAsRemote: true, clientBackend: backend)
+        app.autoRetry = false
+        app.updatesErrorWording = false
+        retained.append(app)
+        return (app, sample, store)
+    }
+
+    /// A signed-in customer on the fake backend, loaded; its customer model.
+    static func model(_ backend: FakeClientBackend = FakeClientBackend()) async -> IOSClientModel {
+        let (app, _, _) = await app(backend)
+        await app.load()
+        return app.clientModel!
     }
 
     /// Puts a controller in a window and lays it out (screens build their views then).
