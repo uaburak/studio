@@ -7,7 +7,7 @@ import { usePostActions } from "./actions.ts";
 import { platformText } from "./board.ts";
 import { useCurrentVersions, useTrash } from "./data.ts";
 import { shortDay } from "./dates.ts";
-import { PostMedia } from "./post-media.tsx";
+import { PostMedia, pictureLoading } from "./post-media.tsx";
 
 export function TrashView({
   brandId,
@@ -61,6 +61,7 @@ export function TrashView({
                 brandName={brandName(content.brandId)}
                 version={versions.get(content.id) ?? null}
                 isReel={content.type === "reel"}
+                loading={pictureLoading(content.currentVersion, versions.get(content.id))}
                 className="absolute inset-0"
               />
             </span>

@@ -25,7 +25,7 @@ import {
   STATE_LABEL,
 } from "./board.ts";
 import { failureText } from "./failure.ts";
-import { coverAssetId, PLACEHOLDER_GRADIENTS, stableIndex } from "./post-media.tsx";
+import { coverAssetId, PLACEHOLDER_GRADIENTS, pictureLoading, stableIndex } from "./post-media.tsx";
 
 export interface PostCardActions {
   /** A plain click. `event` carries ⌘ / ⇧ (picking for the bulk bar) when there is one. */
@@ -109,6 +109,9 @@ const PostCardBody = forwardRef<
               loading="lazy"
               className="absolute inset-0 size-full object-cover"
             />
+          ) : pictureLoading(card.content.currentVersion, card.version) ? (
+            // The design is on the way: the tile's own surface until the picture arrives.
+            <span className="absolute inset-0" />
           ) : (
             <span
               className="absolute inset-0 flex flex-col p-3 pt-7"

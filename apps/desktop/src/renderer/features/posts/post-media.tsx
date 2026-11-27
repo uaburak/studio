@@ -39,6 +39,18 @@ export function coverAssetId(version: ContentVersion | null, isReel: boolean): s
   return first.renderedAssetId ?? null;
 }
 
+/**
+ * The post has a design but its version is still on the way: show a quiet surface, never the
+ * coloured placeholder with the title (that flashed before the real picture). The placeholder is
+ * only for posts with no design yet (no current version) or a version without a render.
+ */
+export function pictureLoading(
+  currentVersion: unknown | null | undefined,
+  version: ContentVersion | null | undefined,
+): boolean {
+  return currentVersion != null && !version;
+}
+
 /** "0:12" */
 export function durationText(ms: number | null | undefined): string | null {
   if (ms == null || !Number.isFinite(ms)) return null;
@@ -53,6 +65,7 @@ export function PostMedia({
   version,
   isReel,
   size = "card",
+  loading = false,
   className,
 }: {
   contentId: string;
@@ -61,6 +74,8 @@ export function PostMedia({
   version: ContentVersion | null;
   isReel: boolean;
   size?: "card" | "large" | "thumb";
+  /** The version is still loading (see `pictureLoading`): a plain surface, no placeholder. */
+  loading?: boolean;
   /** Positions it (`absolute inset-0` in a sized box, or `relative` with a size). */
   className?: string;
 }) {
@@ -71,7 +86,7 @@ export function PostMedia({
     <div
       className={cn("overflow-hidden bg-control", className)}
       style={
-        assetId
+        assetId || loading
           ? undefined
           : {
               background:
@@ -92,6 +107,7 @@ export function PostMedia({
           className="absolute inset-0 size-full object-cover"
         />
       ) : (
+        !loading &&
         size !== "thumb" && (
           <>
             {brandName && (

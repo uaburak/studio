@@ -35,7 +35,7 @@ import { splitCaption } from "../post-detail/caption.ts";
 import { publishNowConfirmation, submitPublishNow } from "../post-detail/schedule.ts";
 import { usePostActions } from "../posts/actions.ts";
 import { invalidatePosts, storeContent, useVersion } from "../posts/data.ts";
-import { coverAssetId, durationText, PostMedia } from "../posts/post-media.tsx";
+import { coverAssetId, durationText, PostMedia, pictureLoading } from "../posts/post-media.tsx";
 import { type CalendarEntry, type DayKey, dayTitle, PLATFORM_LABEL } from "./calendar-model.ts";
 import { AgendaRow, CancelEntryButton, EntryIcon, StatusTag } from "./calendar-views.tsx";
 
@@ -535,6 +535,8 @@ function PostPicture({
           title={content?.title ?? entry.title}
           version={version}
           isReel={isReel}
+          // A scheduled post always has a design: while its version loads, no placeholder.
+          loading={pictureLoading(content ? content.currentVersion : true, version)}
           className="absolute inset-0"
         />
       </div>

@@ -7,7 +7,7 @@ import { Card } from "../../components/ui/popover.tsx";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { cardState, type PostCard, STATE_LABEL, STATE_TONE } from "./board.ts";
 import { useContent, useVersion } from "./data.ts";
-import { coverAssetId, PostMedia } from "./post-media.tsx";
+import { coverAssetId, PostMedia, pictureLoading } from "./post-media.tsx";
 import { openPostDetail } from "./store.ts";
 
 export const CHAT_MAX_SLIDES = 6;
@@ -99,6 +99,7 @@ export function ChatPostCard({
               title={c.title}
               version={v}
               isReel={isReel}
+              loading={pictureLoading(c.currentVersion, v)}
               size="thumb"
               className="relative h-[120px] w-[96px]"
             />
