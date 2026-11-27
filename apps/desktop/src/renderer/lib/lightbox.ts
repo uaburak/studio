@@ -203,8 +203,8 @@ export function shouldDismiss(dy: number, velocityY: number): boolean {
 
 // --- paging: the slide --------------------------------------------------------------------------
 
-/** Gap between the old and the new picture while they slide side by side. */
-export const SLIDE_GAP = 48;
+/** Gap between the shown picture and its neighbours (the peeks, and while they slide). */
+export const SLIDE_GAP = 120;
 /** The slide's length (ease-out); prefers-reduced-motion swaps instantly instead. */
 export const SLIDE_DURATION_S = 0.3;
 
@@ -221,9 +221,11 @@ export function slideDirection(from: number, to: number): 1 | -1 | 0 {
 
 // --- the side peeks ---------------------------------------------------------------------------
 
-/** How visible the previous / next picture is at the window's edges (a carousel's peek). One
- *  constant so it can be tuned: 0.75 = 25 % fainter than the shown picture. */
-export const PEEK_OPACITY = 0.75;
+/** The previous / next picture at the window's edges is fully opaque (a carousel's peek)… */
+export const PEEK_OPACITY = 1;
+/** …and dimmed by a dark layer this strong (0.75 = 75 % darker), lifted on hover. One constant
+ *  so it can be tuned. */
+export const PEEK_DIM = 0.75;
 /** A peek narrower than this on screen is left out (a wide picture leaves no room). */
 export const PEEK_MIN_VISIBLE = 24;
 

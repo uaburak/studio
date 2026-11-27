@@ -46,6 +46,7 @@ import {
   type LightboxState,
   lightboxKey,
   neighbourIndices,
+  PEEK_DIM,
   PEEK_OPACITY,
   peekRect,
   reduceLightbox,
@@ -80,9 +81,13 @@ type Size = { width: number; height: number };
 
 const OPEN: ValueAnimationTransition<number> = {
   type: "spring",
-  visualDuration: 0.28,
-  bounce: 0.08,
+  visualDuration: 0.2,
+  bounce: 0.06,
 };
+/** First open: once the picture has grown out of its thumbnail, the neighbours slide in from
+ *  the sides (this far further out) into their peeks. */
+const PEEK_ENTER_FROM = 140;
+const PEEK_ENTER = { delay: 0.14, duration: 0.32, ease: [0.22, 1, 0.36, 1] as const };
 const CLOSE: ValueAnimationTransition<number> = {
   type: "spring",
   visualDuration: 0.24,
@@ -248,6 +253,8 @@ function Viewer({ request }: { request: LightboxRequest }) {
     return {
       frame: frameValues(from ?? bakeTransform(viewerFrame(fit), NO_SOURCE)),
       opacity: motionValue(from ? 1 : 0),
+      /** The dark layer over the frame: the peek's dim, lifting as a neighbour slides in. */
+      dim: motionValue(0),
       scrim: motionValue(0),
       x: motionValue(0),
       y: motionValue(0),
@@ -314,6 +321,8 @@ function Viewer({ request }: { request: LightboxRequest }) {
         v.x.jump(out.dir * distance);
         v.opacity.jump(PEEK_OPACITY);
         void animate(v.opacity, 1, SLIDE);
+        v.dim.jump(PEEK_DIM);
+        void animate(v.dim, 0, SLIDE);
         void animate(v.x, 0, SLIDE).finished.then(() => {
           if (slideRun.current !== run) return;
           setSlideDir(null);
@@ -393,8 +402,9 @@ function Viewer({ request }: { request: LightboxRequest }) {
       const current = images[state.index];
       if (dir !== 0 && current && !still && isPresent) {
         // The slide starts from the old picture's resting box (its peek takes over from there).
-        for (const m of [v.x, v.y, v.scale, v.opacity]) m.stop();
+        for (const m of [v.x, v.y, v.scale, v.opacity, v.dim]) m.stop();
         v.opacity.jump(1);
+        v.dim.jump(0);
         leaving.current = { dir, frame: frameOf(v.frame) };
         setSlideDir(dir);
         setEnteringPeek(current.assetId);
@@ -531,15 +541,19 @@ function Viewer({ request }: { request: LightboxRequest }) {
           aria-label={peek.dir > 0 ? "Sonraki görsel" : "Önceki görsel"}
           data-testid={peek.dir > 0 ? "lightbox-peek-next" : "lightbox-peek-prev"}
           className="absolute cursor-pointer overflow-hidden select-none"
-          initial={{
-            opacity: enteringPeek === peek.image.assetId ? 1 : openedRef.current ? PEEK_OPACITY : 0,
+          initial={
+            enteringPeek === peek.image.assetId || openedRef.current
+              ? { opacity: PEEK_OPACITY, marginLeft: 0 }
+              : // First open: from further out, after the picture has grown.
+                { opacity: 0, marginLeft: peek.dir * PEEK_ENTER_FROM }
+          }
+          animate="rest"
+          whileHover={peekOpacity > 0 ? "hover" : undefined}
+          variants={{
+            rest: { opacity: peekOpacity, marginLeft: 0 },
+            hover: { opacity: peekOpacity, marginLeft: 0 },
           }}
-          animate={{ opacity: peekOpacity }}
-          whileHover={peekOpacity > 0 ? { opacity: Math.min(1, PEEK_OPACITY + 0.1) } : {}}
-          transition={{
-            duration: enteringPeek === peek.image.assetId ? SLIDE_DURATION_S : 0.2,
-            ease: "easeOut",
-          }}
+          transition={openedRef.current ? { duration: 0.2, ease: "easeOut" } : PEEK_ENTER}
           style={{
             left: peek.rect.x,
             top: peek.rect.y,
@@ -556,6 +570,20 @@ function Viewer({ request }: { request: LightboxRequest }) {
             preview={previewOf(peek.index)}
             loaded={loaded}
             onLoaded={markLoaded}
+          />
+          {/* The dim: the picture that just left the middle darkens as it slides aside; hover
+              lifts it. */}
+          <motion.span
+            aria-hidden="true"
+            data-peek-dim=""
+            className="pointer-events-none absolute inset-0 bg-black"
+            initial={{ opacity: enteringPeek === peek.image.assetId ? 0 : PEEK_DIM }}
+            variants={{ rest: { opacity: PEEK_DIM }, hover: { opacity: 0 } }}
+            transition={
+              enteringPeek === peek.image.assetId
+                ? { duration: SLIDE_DURATION_S, ease: "easeOut" }
+                : { duration: 0.2, ease: "easeOut" }
+            }
           />
         </motion.button>
       ))}
@@ -629,6 +657,11 @@ function Viewer({ request }: { request: LightboxRequest }) {
             const size = naturalSizeOf(el);
             if (size) setNatural((n) => (n[image.assetId] ? n : { ...n, [image.assetId]: size }));
           }}
+        />
+        <motion.span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-black"
+          style={{ opacity: v.dim }}
         />
         {image.playable && command && (
           <button
