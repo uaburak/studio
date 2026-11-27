@@ -28,6 +28,7 @@ import {
   IconImage,
   IconMaximize,
   IconMinimize,
+  IconPanelRight,
   IconPhone,
   IconSliders,
   IconTag,
@@ -58,6 +59,8 @@ export function PanelTools() {
   const panelPane = useAppStore((s) => s.panelPane);
   const postOpen = useWorkspaceStore((s) => s.active !== null);
   const togglePanel = useAppStore((s) => s.togglePanel);
+  const showPanel = useAppStore((s) => s.showPanel);
+  const closePanel = useAppStore((s) => s.closePanel);
   const setSearchOpen = useAppStore((s) => s.setSearchOpen);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const more: MenuEntry[] = [
@@ -90,6 +93,15 @@ export function PanelTools() {
           />
         )}
       </MenuButton>
+      {/* The panel itself, like the sidebar's toggle on the left: closed → opens on Ayrıntılar
+          (it has no icon of its own), open → closes. */}
+      <IconButton
+        icon={<IconPanelRight size={16} strokeWidth={1.5} />}
+        label={panelPresented ? "Paneli kapat" : "Paneli aç"}
+        shortcut="⌥⌘I"
+        selected={panelPresented}
+        onClick={() => (panelPresented ? closePanel() : showPanel())}
+      />
     </div>
   );
 }

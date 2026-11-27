@@ -210,6 +210,15 @@ describe("Ayrıntılar is the panel's default", () => {
     expect(useAppStore.getState()).toMatchObject({ panelPresented: true, panelPane: "details" });
   });
 
+  it("the panel toggle opens a closed panel on Ayrıntılar and closes an open one", async () => {
+    useAppStore.setState({ panelPresented: false, panelPane: "calendar" });
+    render(<PanelTools />);
+    await userEvent.click(screen.getByRole("button", { name: /Paneli aç/ }));
+    expect(useAppStore.getState()).toMatchObject({ panelPresented: true, panelPane: "details" });
+    await userEvent.click(screen.getByRole("button", { name: /Paneli kapat/ }));
+    expect(useAppStore.getState().panelPresented).toBe(false);
+  });
+
   it("is what the store starts on", () => {
     expect(DEFAULT_PANE).toBe("details");
   });

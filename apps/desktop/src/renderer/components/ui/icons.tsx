@@ -48,6 +48,7 @@ export {
   Package as IconPackage,
   Palette as IconPalette,
   PanelLeft as IconSidebar,
+  PanelRight as IconPanelRight,
   Pencil as IconPencil,
   Play as IconPlay,
   Plus as IconPlus,
