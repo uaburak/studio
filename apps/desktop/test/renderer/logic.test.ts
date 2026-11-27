@@ -41,7 +41,12 @@ import {
 import { choiceFor, lastChoice, saveChoicePatch } from "../../src/renderer/lib/models.ts";
 import { ScrollFollower, showJumpToLatest } from "../../src/renderer/lib/scroll-follow.ts";
 import { jobsBoard, ringMeter, usageMeters } from "../../src/renderer/lib/usage.ts";
-import { parseRoute, routeKey, useAppStore } from "../../src/renderer/state/app-store.ts";
+import {
+  parseRoute,
+  routeKey,
+  sessionOf,
+  useAppStore,
+} from "../../src/renderer/state/app-store.ts";
 import { useFocusRequests } from "../../src/renderer/state/focus-requests.ts";
 import { renderTokensCss, type TokenDoc } from "../../src/shared/tokens.ts";
 import { conversation, T } from "./fixtures.ts";
@@ -301,15 +306,39 @@ describe("window state", () => {
     expect(parseRoute("garbage")).toEqual({ kind: "new" });
   });
 
-  it("panel icons switch the pane; the selected icon closes the panel", () => {
+  it("panel icons switch the pane; the selected icon goes back to Ayrıntılar (the default)", () => {
     const s = useAppStore.getState();
     s.closePanel();
     s.togglePanel("jobs");
     expect(useAppStore.getState()).toMatchObject({ panelPresented: true, panelPane: "jobs" });
-    useAppStore.getState().togglePanel("details");
+    useAppStore.getState().togglePanel("calendar");
+    expect(useAppStore.getState()).toMatchObject({ panelPresented: true, panelPane: "calendar" });
+    // The selected icon deselects itself: the panel stays open on Ayrıntılar.
+    useAppStore.getState().togglePanel("calendar");
     expect(useAppStore.getState()).toMatchObject({ panelPresented: true, panelPane: "details" });
+    // Ayrıntılar itself (⌥⌘I's pane) and the panel's own close button still close it.
     useAppStore.getState().togglePanel("details");
     expect(useAppStore.getState().panelPresented).toBe(false);
+    useAppStore.getState().togglePanel("media");
+    useAppStore.getState().closePanel();
+    expect(useAppStore.getState().panelPresented).toBe(false);
+    // showPanel opens without toggling (status line "Tümünü gör", approval notices).
+    useAppStore.getState().showPanel();
+    expect(useAppStore.getState()).toMatchObject({ panelPresented: true, panelPane: "details" });
+    useAppStore.getState().showPanel();
+    expect(useAppStore.getState()).toMatchObject({ panelPresented: true, panelPane: "details" });
+  });
+
+  it("restores a saved pane, and falls back to Ayrıntılar for none or an unknown one", () => {
+    const session = sessionOf(useAppStore.getState());
+    useAppStore.getState().restore({ ...session, panelPane: "calendar" });
+    expect(useAppStore.getState().panelPane).toBe("calendar");
+    useAppStore.getState().restore({ ...session, panelPane: "" });
+    expect(useAppStore.getState().panelPane).toBe("details");
+    useAppStore.getState().restore({ ...session, panelPane: "post" });
+    expect(useAppStore.getState().panelPane).toBe("details");
+    useAppStore.getState().restore({ ...session, panelPane: "details" });
+    expect(useAppStore.getState().panelPane).toBe("details");
   });
 
   it("maps Claude Code's shortcuts", () => {

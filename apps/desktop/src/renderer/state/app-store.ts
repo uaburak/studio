@@ -78,7 +78,13 @@ export function clampWidth(width: number, min: number, max: number): number {
  */
 export type PanelPane = "details" | "jobs" | "calendar" | "media" | "brand" | "phone" | "post";
 
-/** The panes the top bar's tool icons switch to (the post pane comes with the open post). */
+/**
+ * Ayrıntılar is the panel's default pane: what it shows when no tool icon is selected (it has no
+ * icon of its own; the selected icon clicked again comes back to it).
+ */
+export const DEFAULT_PANE = "details" as const;
+
+/** The panel's panes but the open post's (Ayrıntılar first, then the top bar's tool icons). */
 export const PANEL_PANES: { id: Exclude<PanelPane, "post">; title: string }[] = [
   { id: "details", title: "Ayrıntılar" },
   { id: "jobs", title: "Arka plan işleri" },
@@ -212,7 +218,10 @@ interface AppState {
   toggleSidebar(): void;
   setSidebarWidth(width: number): void;
   setPanelWidth(width: number): void;
+  /** A tool icon: opens the panel on `pane`; the selected icon goes back to Ayrıntılar. */
   togglePanel(pane?: PanelPane): void;
+  /** Opens the panel on `pane` (Ayrıntılar by default) without toggling anything. */
+  showPanel(pane?: PanelPane): void;
   closePanel(): void;
   togglePanelExpanded(): void;
   /** The open post takes the panel over (its Düzenle / Sohbet panel), remembering what it showed. */
@@ -243,7 +252,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sidebarPresented: true,
   sidebarWidth: SIDEBAR_WIDTH,
   panelPresented: false,
-  panelPane: "details",
+  panelPane: DEFAULT_PANE,
   panelExpanded: false,
   panelWidth: PANEL_WIDTH,
   panelReturn: null,
@@ -360,9 +369,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ panelPresented: !panelPresented });
       return;
     }
-    // The selected icon closes the panel; another icon switches it (never the centre).
-    if (panelPresented && panelPane === pane) set({ panelPresented: false });
-    else set({ panelPresented: true, panelPane: pane });
+    // Another icon switches the panel (never the centre); the selected icon deselects itself and
+    // the panel shows Ayrıntılar again. Ayrıntılar itself (⌥⌘I) closes as before.
+    if (panelPresented && panelPane === pane) {
+      if (pane === DEFAULT_PANE) set({ panelPresented: false });
+      else set({ panelPane: DEFAULT_PANE });
+    } else set({ panelPresented: true, panelPane: pane });
+  },
+  showPanel(pane = DEFAULT_PANE) {
+    const { panelPresented, panelPane } = get();
+    if (panelPresented && panelPane === pane) return;
+    set({ panelPresented: true, panelPane: pane });
   },
   closePanel() {
     set({ panelPresented: false, panelExpanded: false });
@@ -385,7 +402,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       panelReturn: s.panelReturn ?? {
         presented: s.panelPresented,
-        pane: s.panelPane === "post" ? "details" : s.panelPane,
+        pane: s.panelPane === "post" ? DEFAULT_PANE : s.panelPane,
       },
       panelPresented: true,
       panelPane: "post",
@@ -401,7 +418,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       panelReturn: null,
       panelPresented: back?.presented ?? false,
-      panelPane: back?.pane ?? "details",
+      panelPane: back?.pane ?? DEFAULT_PANE,
     });
   },
   setCurrentBrand(id) {
@@ -443,9 +460,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ focusComposer: get().focusComposer + 1 });
   },
   restore(session) {
+    // A saved pane that is not a panel pane any more (or none at all) opens on Ayrıntılar.
     const pane = PANEL_PANES.some((p) => p.id === session.panelPane)
       ? (session.panelPane as PanelPane)
-      : "details";
+      : DEFAULT_PANE;
     set({
       route: get().route.kind === "gallery" ? get().route : parseRoute(session.route),
       sidebarPresented: session.sidebarPresented,
@@ -472,7 +490,7 @@ export function sessionOf(state: AppState): SessionState {
     sidebarPresented: state.sidebarPresented,
     sidebarWidth: state.sidebarWidth,
     panelPresented: post ? (state.panelReturn?.presented ?? false) : state.panelPresented,
-    panelPane: post ? (state.panelReturn?.pane ?? "details") : state.panelPane,
+    panelPane: post ? (state.panelReturn?.pane ?? DEFAULT_PANE) : state.panelPane,
     panelExpanded: state.panelExpanded,
     panelWidth: state.panelWidth,
     route: state.route.kind === "gallery" ? "new" : routeKey(state.route),

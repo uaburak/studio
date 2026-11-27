@@ -127,7 +127,32 @@ export function parseBudgetInput(raw: string): BudgetInput {
 
 // --- query --------------------------------------------------------------------------------------
 
-export function useAiSpend(enabled = true) {
+/**
+ * The Gemini API's month for the details panel: "$1.27 bu ay · 18 çağrı" ("harcama yok" before
+ * the first call); `percent` is the monthly budget's use (it covers every paid service).
+ */
+export function geminiSpendLine(spend: AiSpendSummary): {
+  text: string;
+  percent: number | null;
+  warning: boolean;
+} {
+  const gemini = serviceTotals(spend).find((t) => t.provider === "gemini");
+  const text =
+    gemini && gemini.calls > 0
+      ? `${formatUsd(gemini.costUsd)} bu ay · ${gemini.calls} çağrı`
+      : "Bu ay harcama yok";
+  return {
+    text,
+    percent: spend.budget.monthlyUsd !== null ? Math.min(100, spend.budget.usedPercent ?? 0) : null,
+    warning: spend.budget.warning || spend.budget.exhausted === true,
+  };
+}
+
+/**
+ * `poll: false` (the details panel): no timer of its own, the cached summary is refetched when it
+ * is stale on mount or when the window comes back.
+ */
+export function useAiSpend(enabled = true, options: { poll?: boolean } = {}) {
   const api = useApi();
   const up = isHostUp(useHost());
   return useQuery({
@@ -135,7 +160,7 @@ export function useAiSpend(enabled = true) {
     queryFn: () => api.ai.spend({ tzOffset: new Date().getTimezoneOffset() }),
     enabled: up && enabled,
     staleTime: 30_000,
-    refetchInterval: 60_000,
+    refetchInterval: options.poll === false ? false : 60_000,
   });
 }
 

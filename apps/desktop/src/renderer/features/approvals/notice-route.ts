@@ -18,8 +18,7 @@ export function openApprovalNoticeRoute(route: string): boolean {
     store.setCurrentBrand(brandId);
     // The details panel lists the open conversation's brand: leave it for a new chat.
     if (store.route.kind === "conversation") store.navigate({ kind: "new" });
-    const { panelPresented, panelPane } = useAppStore.getState();
-    if (!panelPresented || panelPane !== "details") useAppStore.getState().togglePanel("details");
+    useAppStore.getState().showPanel("details");
     return true;
   }
   return false;

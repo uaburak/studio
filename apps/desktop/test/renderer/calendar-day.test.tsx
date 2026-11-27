@@ -1,6 +1,6 @@
-// The Takvim pane's selected day: one post shows as a card (picture, caption with hashtags,
-// "Şimdi paylaş"); several show the list, a row opens the card in place and "‹ day" / Escape
-// returns; nothing in the day scrolls; the caption fit and "Şimdi paylaş" (publish-now).
+// The Takvim pane's selected day: one post shows as a card (picture, one-line caption without
+// hashtags, "Şimdi paylaş"); several show the list, a row opens the card in place and "‹ day" /
+// Escape returns; the picture keeps its proportions; "Şimdi paylaş" (publish-now).
 import type { ApiClient, Content } from "@studio/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -12,10 +12,9 @@ import {
   type CalendarEntry,
 } from "../../src/renderer/features/calendar/calendar-model.ts";
 import {
-  CAPTION_LINE,
-  captionFit,
+  captionLine,
   DayAgenda,
-  MEDIA_MIN,
+  pictureWidth,
   usePublishEntryNow,
 } from "../../src/renderer/features/calendar/day-post.tsx";
 import { postKeys } from "../../src/renderer/features/posts/data.ts";
@@ -90,15 +89,19 @@ function setup(contents: Content[], api: Partial<ApiClient> = {}) {
 const daySection = () => screen.getByRole("region", { name: "18 Kasım Çarşamba" });
 
 describe("Takvim pane: the selected day", () => {
-  it("shows a day's only post as a card: picture, caption with hashtags, share", async () => {
+  it("shows a day's only post as a card: picture, one-line caption without hashtags, share", async () => {
     const { props, entries } = setup([p1]);
     const section = daySection();
     const img = within(section).getByRole("img", { name: "İlham" });
     expect(img.getAttribute("src")).toContain("r1");
     expect(img.className).toContain("object-contain");
-    expect(section).toHaveTextContent("Hasat bitti ama iş bitmedi.");
-    const tags = section.querySelectorAll("[data-hashtag]");
-    expect([...tags].map((t) => t.textContent)).toEqual(["#hasat #toprak"]);
+    // One line, cut with an ellipsis, the hashtags left out.
+    const caption = section.querySelector<HTMLElement>("[data-caption-line]");
+    expect(caption?.textContent).toBe("Hasat bitti ama iş bitmedi.");
+    expect(caption?.className).toMatch(/\btruncate\b/);
+    expect(caption?.className).toMatch(/\bwhitespace-nowrap\b/);
+    expect(section).not.toHaveTextContent("#hasat");
+    expect(section.querySelector("[data-hashtag]")).toBeNull();
     expect(within(section).getByText("10:00")).toBeInTheDocument();
     expect(within(section).getByText("Zamanlandı")).toBeInTheDocument();
     // No back control for a day's only post.
@@ -170,20 +173,51 @@ describe("Takvim pane: the selected day", () => {
     expect(section.querySelector("[data-post-card]")).toBeNull();
   });
 
-  it("never scrolls inside the day: no scroll container, the picture fits the room", () => {
+  it("the picture is as wide as the panel in its own proportions (never cropped); no fitting", () => {
     setup([p1]);
     const section = daySection();
-    for (const el of [section, ...section.querySelectorAll<HTMLElement>("*")]) {
-      expect(el.getAttribute("class") ?? "").not.toMatch(/overflow-(y-)?(auto|scroll)|scroll-area/);
-    }
-    // The card fills the room under the month (flex, min-height 0) and the picture is sized to it.
-    expect(section.className).toMatch(/\bflex-1\b/);
-    expect(section.className).toMatch(/\bmin-h-0\b/);
-    const card = section.querySelector<HTMLElement>("[data-post-card]");
-    expect(card?.className).toMatch(/\bmin-h-0\b.*\bflex-1\b|\bflex-1\b.*\bmin-h-0\b/);
     const img = within(section).getByRole("img", { name: "İlham" });
-    expect(img.className).toMatch(/max-h-full/);
-    expect(img.className).toMatch(/max-w-full/);
+    expect(img.className).toMatch(/\bw-full\b/);
+    expect(img.className).toMatch(/\bh-auto\b/);
+    expect(img.className).not.toMatch(/max-h-full|object-cover/);
+    // Its width / height attributes keep the proportions before the picture loads.
+    expect(img.getAttribute("width")).toBeTruthy();
+    expect(img.getAttribute("height")).toBeTruthy();
+    // The old no-scroll fitting is gone: the panel scrolls instead.
+    expect(section.querySelector("[data-fit-room]")).toBeNull();
+    expect(within(section).queryByRole("button", { name: "devamı" })).toBeNull();
+  });
+
+  it("shows the day's special days under its title and can start on a picked post", () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(postKeys.version("p1", 1), v1);
+    queryClient.setQueryData(postKeys.version("p2", 1), v2);
+    const entries = entriesFor([p1, p2]);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ApiContext.Provider value={{} as ApiClient}>
+          <DayAgenda
+            day={DAY}
+            entries={entries}
+            labels={[
+              { key: "k1", text: "Dünya Toprak Günü", title: "Dünya Toprak Günü", tone: "other" },
+            ]}
+            initialOpenId={entries[1]?.id ?? null}
+            contentById={new Map([p1, p2].map((c) => [c.id, c]))}
+            onOpen={vi.fn()}
+            onCancel={vi.fn()}
+            onPublishNow={vi.fn()}
+          />
+        </ApiContext.Provider>
+      </QueryClientProvider>,
+    );
+    const section = daySection();
+    expect(section).toHaveTextContent("Dünya Toprak Günü");
+    // The picked post's card, with the way back to the day's list.
+    expect(within(section).getByRole("img", { name: "Toprak rehberi" })).toBeInTheDocument();
+    expect(
+      within(section).getByRole("button", { name: "18 Kasım Çarşamba listesine dön" }),
+    ).toBeInTheDocument();
   });
 
   it("an empty day says so", () => {
@@ -192,18 +226,22 @@ describe("Takvim pane: the selected day", () => {
   });
 });
 
-describe("caption fit", () => {
-  it("shrinks the picture first, then clamps the caption with room for “devamı”", () => {
-    // Not laid out yet (tests, first paint): nothing is clamped.
-    expect(captionFit(0, 10, false)).toEqual({ maxLines: null, clipped: false });
-    // 400 px: the picture can give up to 400 − 160 − 10 = 230 px = 12 lines.
-    expect(captionFit(400, 12, false)).toEqual({ maxLines: null, clipped: false });
-    expect(captionFit(400, 13, false)).toEqual({ maxLines: 11, clipped: true });
-    // Unfolded: the picture shrinks to 72 px and "daha az" keeps a line.
-    expect(captionFit(400, 13, true)).toEqual({ maxLines: null, clipped: false });
-    expect(captionFit(400, 40, true)).toEqual({ maxLines: 16, clipped: true });
-    // A tiny room still shows two lines.
-    expect(captionFit(MEDIA_MIN + CAPTION_LINE, 5, false)).toEqual({ maxLines: 2, clipped: true });
+describe("caption line", () => {
+  it("is one line without hashtags", () => {
+    expect(captionLine("Hasat bitti ama iş bitmedi.\n\n#hasat #toprak")).toBe(
+      "Hasat bitti ama iş bitmedi.",
+    );
+    expect(captionLine("Bu #hasat zamanı\nyeni sezon #tarım #2026")).toBe(
+      "Bu hasat zamanı yeni sezon",
+    );
+    expect(captionLine("#yalnız #etiket")).toBe("");
+    expect(captionLine("  Satır  bir\n\nSatır iki  ")).toBe("Satır bir Satır iki");
+  });
+
+  it("asks for a bigger thumbnail on a wider panel", () => {
+    expect(pictureWidth(357)).toBe(320);
+    expect(pictureWidth(520)).toBe(520);
+    expect(pictureWidth(720)).toBe(720);
   });
 });
 

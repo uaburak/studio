@@ -97,7 +97,7 @@ function GeminiSpendLine() {
 }
 
 export function UsageCard({ presence }: { presence: WorkerPresence | null }) {
-  const togglePanel = useAppStore((s) => s.togglePanel);
+  const showPanel = useAppStore((s) => s.showPanel);
   const spendAvailable = useSpendAvailable();
   const meters = usageMeters(presence?.usage);
   const plan = presence?.claude?.plan;
@@ -109,7 +109,7 @@ export function UsageCard({ presence }: { presence: WorkerPresence | null }) {
         </span>
         <button
           type="button"
-          onClick={() => togglePanel("details")}
+          onClick={() => showPanel("details")}
           className="flex items-center gap-1 text-footnote text-accent-text hover:underline"
         >
           Tümünü gör <IconArrowRight size={12} />

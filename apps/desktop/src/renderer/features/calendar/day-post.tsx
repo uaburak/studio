@@ -1,8 +1,8 @@
 // The selected day of the Takvim pane: one post → its card (the rendered picture, time, platform,
-// status, the caption with its hashtags, "Şimdi paylaş" / "Postu aç"); several → the agenda list,
-// a row opens the same card in place ("‹ 28 Kasım" or Escape goes back). Nothing here scrolls:
-// the picture takes the room the caption leaves (never cropped, at least MEDIA_MIN tall) and the
-// caption is clamped to the lines that fit, with "devamı" only when it truly does not.
+// status, the caption on one line without its hashtags, "Şimdi paylaş" / "Postu aç"); several →
+// the agenda list, a row opens the same card in place ("‹ 28 Kasım" or Escape goes back). The
+// picture is as wide as the panel in its own proportions (never cropped); the panel scrolls when
+// the card does not fit.
 import {
   type Content,
   type ContentVersion,
@@ -10,15 +10,7 @@ import {
   type SocialAccount,
 } from "@studio/contract";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  type KeyboardEvent,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button, cn, IconButton } from "../../components/ui/controls.tsx";
 import { ConfirmDialog } from "../../components/ui/dialog.tsx";
 import {
@@ -29,48 +21,30 @@ import {
 } from "../../components/ui/icons.tsx";
 import { describeError, useApi } from "../../lib/api.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
-import { useAppStore } from "../../state/app-store.ts";
+import { panelWidthOf, useAppStore } from "../../state/app-store.ts";
 import { useAccounts } from "../../state/studio.tsx";
-import { splitCaption } from "../post-detail/caption.ts";
 import { publishNowConfirmation, submitPublishNow } from "../post-detail/schedule.ts";
 import { usePostActions } from "../posts/actions.ts";
 import { invalidatePosts, storeContent, useVersion } from "../posts/data.ts";
 import { coverAssetId, durationText, PostMedia, pictureLoading } from "../posts/post-media.tsx";
 import { type CalendarEntry, type DayKey, dayTitle, PLATFORM_LABEL } from "./calendar-model.ts";
 import { AgendaRow, CancelEntryButton, EntryIcon, StatusTag } from "./calendar-views.tsx";
+import { DayLabels } from "./special-day-views.tsx";
+import type { DayLabel } from "./special-days-model.ts";
 
-// --- fitting the caption (plain values, tested without layout) ----------------------------------
-
-/** The caption's line height (text-body: 13 / 18 px). */
-export const CAPTION_LINE = 18;
-/** The picture never gets smaller than this while the caption is folded… */
-export const MEDIA_MIN = 160;
-/** …and this when the caption is unfolded ("devamı"). */
-export const MEDIA_MIN_EXPANDED = 72;
-/** Gap between the picture block and the caption. */
-const FIT_GAP = 10;
-
-export interface CaptionFit {
-  /** Lines the caption is clamped to (null: all of it fits). */
-  maxLines: number | null;
-  /** Lines are cut: "devamı" / "daha az" is shown (one line is kept for it). */
-  clipped: boolean;
-}
+// --- the caption line (plain values, tested without layout) -------------------------------------
 
 /**
- * How much of a `lines`-line caption shows in a `height` px room shared with the picture: the
- * picture shrinks first (down to its minimum), then the caption is clamped, keeping at least two
- * lines of text and one line for the toggle ("devamı" when folded; unfolded, "daha az" is
- * always there).
+ * The caption as the card's single line, without hashtags: the tags at the end are dropped, a tag
+ * inside a sentence keeps its word ("bu #hasat zamanı" → "bu hasat zamanı"), line breaks and runs
+ * of spaces fold into one space. The line itself is cut with "…" on screen.
  */
-export function captionFit(height: number, lines: number, expanded: boolean): CaptionFit {
-  if (height <= 0 || lines <= 0) return { maxLines: null, clipped: false };
-  const room = Math.floor(
-    (height - (expanded ? MEDIA_MIN_EXPANDED : MEDIA_MIN) - FIT_GAP) / CAPTION_LINE,
-  );
-  const textRoom = expanded ? room - 1 : room;
-  if (lines <= textRoom) return { maxLines: null, clipped: false };
-  return { maxLines: Math.max(2, room - 1), clipped: true };
+export function captionLine(caption: string): string {
+  return caption
+    .replace(/\s+/g, " ")
+    .replace(/(?:^|\s)(?:#[\p{L}\p{N}_]+[\s.,;!·-]*)+$/u, "")
+    .replace(/(^|[\s(])#([\p{L}\p{N}_]+)/gu, "$1$2")
+    .trim();
 }
 
 /** The slides' pictures (a reel: its cover), null where a slide has no render yet. */
@@ -157,21 +131,39 @@ export interface DayAgendaProps {
   day: DayKey;
   entries: CalendarEntry[];
   contentById: ReadonlyMap<string, Content>;
+  /** The day's special days, under its title (the Takvim page's panel). */
+  labels?: readonly DayLabel[] | undefined;
+  /** A post of the day to start on (a chip picked on the Takvim page). */
+  initialOpenId?: string | null | undefined;
   onOpen(entry: CalendarEntry, origin: DOMRect): void;
   onCancel(entry: CalendarEntry): void;
   onPublishNow(entry: CalendarEntry, content: Content): void;
 }
+
+/** "18 Kasım Çarşamba" and the day's special days under it. */
+function DayHeading({ day, labels }: { day: DayKey; labels: readonly DayLabel[] }) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <h3 className="text-body font-medium text-fg">{dayTitle(day)}</h3>
+      <DayLabels labels={labels} max={3} />
+    </div>
+  );
+}
+
+const NO_LABELS: readonly DayLabel[] = [];
 
 /** Give it `key={day}`: another day starts from its list (or its only post). */
 export function DayAgenda({
   day,
   entries,
   contentById,
+  labels = NO_LABELS,
+  initialOpenId = null,
   onOpen,
   onCancel,
   onPublishNow,
 }: DayAgendaProps) {
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(initialOpenId);
   const backTo = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const single = entries.length === 1 ? entries[0] : undefined;
@@ -195,21 +187,17 @@ export function DayAgenda({
       };
 
   return (
-    <section
-      aria-label={dayTitle(day)}
-      data-day-section=""
-      // The card fills the room left under the month; the list stays as tall as its rows.
-      className={cn("flex min-h-0 flex-col", opened && "flex-1")}
-    >
+    <section aria-label={dayTitle(day)} data-day-section="" className="flex flex-col">
       {entries.length === 0 ? (
         <>
-          <h3 className="text-body font-medium text-fg">{dayTitle(day)}</h3>
+          <DayHeading day={day} labels={labels} />
           <p className="mt-2.5 text-footnote text-fg-3">Bu gün için paylaşım yok.</p>
         </>
       ) : opened ? (
         <DayPostCard
           key={opened.id}
           day={day}
+          labels={labels}
           entry={opened}
           content={contentById.get(opened.contentId)}
           onBack={back}
@@ -219,7 +207,7 @@ export function DayAgenda({
         />
       ) : (
         <div className="animate-fade-in flex flex-col gap-2.5">
-          <h3 className="text-body font-medium text-fg">{dayTitle(day)}</h3>
+          <DayHeading day={day} labels={labels} />
           <div ref={listRef} className="flex flex-col">
             {entries.map((entry) => (
               <div key={entry.id} className="flex items-center gap-1">
@@ -248,6 +236,7 @@ function DayPostCard(props: Omit<DayPostCardViewProps, "version">) {
 
 export interface DayPostCardViewProps {
   day: DayKey;
+  labels?: readonly DayLabel[] | undefined;
   entry: CalendarEntry;
   content: Content | undefined;
   version: ContentVersion | null;
@@ -260,6 +249,7 @@ export interface DayPostCardViewProps {
 
 export function DayPostCardView({
   day,
+  labels = NO_LABELS,
   entry,
   content,
   version,
@@ -273,6 +263,7 @@ export function DayPostCardView({
   const cardRef = useRef<HTMLDivElement>(null);
   const isReel = (content?.type ?? entry.contentType) === "reel";
   const caption = content?.caption.trim() ?? "";
+  const line = captionLine(caption);
   const canShare = entry.canMove && entry.socialAccountId !== null && content !== undefined;
 
   // Opened from the list: the focus moves to "‹ 28 Kasım", so Escape works at once.
@@ -299,21 +290,24 @@ export function DayPostCardView({
       ref={cardRef}
       onKeyDown={onKeyDown}
       data-post-card={entry.id}
-      className="animate-fade-in flex min-h-0 flex-1 flex-col gap-2.5"
+      className="animate-fade-in flex flex-col gap-2.5"
     >
       {onBack ? (
-        <button
-          ref={backRef}
-          type="button"
-          onClick={onBack}
-          aria-label={`${dayTitle(day)} listesine dön`}
-          className="-ml-1 flex h-[18px] w-fit items-center gap-0.5 rounded-full pr-1.5 text-body font-medium text-fg-2 transition-colors duration-150 hover:text-fg"
-        >
-          <IconChevronLeft size={14} strokeWidth={1.75} />
-          {dayTitle(day)}
-        </button>
+        <div className="flex flex-col gap-0.5">
+          <button
+            ref={backRef}
+            type="button"
+            onClick={onBack}
+            aria-label={`${dayTitle(day)} listesine dön`}
+            className="-ml-1 flex h-[18px] w-fit items-center gap-0.5 rounded-full pr-1.5 text-body font-medium text-fg-2 transition-colors duration-150 hover:text-fg"
+          >
+            <IconChevronLeft size={14} strokeWidth={1.75} />
+            {dayTitle(day)}
+          </button>
+          <DayLabels labels={labels} max={3} />
+        </div>
       ) : (
-        <h3 className="text-body font-medium text-fg">{dayTitle(day)}</h3>
+        <DayHeading day={day} labels={labels} />
       )}
 
       <div className="flex h-6 shrink-0 items-center gap-2" title={entry.detail ?? undefined}>
@@ -328,17 +322,28 @@ export function DayPostCardView({
         <CancelEntryButton entry={entry} onCancel={onCancel} />
       </div>
 
-      <MediaAndCaption
+      <PostPicture
         entry={entry}
         content={content}
         version={version}
         isReel={isReel}
-        caption={caption}
-        onOpenPicture={(index, source) => {
+        onOpen={(index, source) => {
           if (isReel || !content) open();
           else actions.quickLook(content, version, { source, slideIndex: index });
         }}
       />
+
+      {line ? (
+        <p
+          data-caption-line=""
+          title={caption}
+          className="selectable truncate text-body whitespace-nowrap text-fg"
+        >
+          {line}
+        </p>
+      ) : (
+        content && <p className="text-footnote text-fg-3">Açıklama yok.</p>
+      )}
 
       <div className="flex h-7 shrink-0 items-center gap-1.5">
         {canShare ? (
@@ -366,121 +371,9 @@ export function DayPostCardView({
   );
 }
 
-function MediaAndCaption({
-  entry,
-  content,
-  version,
-  isReel,
-  caption,
-  onOpenPicture,
-}: {
-  entry: CalendarEntry;
-  content: Content | undefined;
-  version: ContentVersion | null;
-  isReel: boolean;
-  caption: string;
-  onOpenPicture(index: number, source: Element | null): void;
-}) {
-  const roomRef = useRef<HTMLDivElement>(null);
-  const textRef = useRef<HTMLParagraphElement>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [fit, setFit] = useState<CaptionFit>({ maxLines: null, clipped: false });
-
-  const measure = useCallback(() => {
-    const room = roomRef.current;
-    const text = textRef.current;
-    if (!room || !text) return;
-    // scrollHeight is the whole caption even while it is clamped.
-    const lines = Math.round(text.scrollHeight / CAPTION_LINE);
-    const next = captionFit(room.clientHeight, lines, expanded);
-    setFit((f) => (f.maxLines === next.maxLines && f.clipped === next.clipped ? f : next));
-  }, [expanded]);
-
-  useLayoutEffect(() => {
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => measure());
-    if (roomRef.current) observer.observe(roomRef.current);
-    if (textRef.current) observer.observe(textRef.current);
-    return () => observer.disconnect();
-  }, [measure]);
-
-  // A new caption (an edit elsewhere) starts folded.
-  useEffect(() => setExpanded(false), [caption]);
-
-  return (
-    <div ref={roomRef} data-fit-room="" className="flex flex-1 flex-col gap-2.5">
-      <PostPicture
-        entry={entry}
-        content={content}
-        version={version}
-        isReel={isReel}
-        minHeight={expanded ? MEDIA_MIN_EXPANDED : MEDIA_MIN}
-        onOpen={onOpenPicture}
-      />
-      {caption ? (
-        <div className="flex shrink-0 flex-col items-start">
-          <p
-            ref={textRef}
-            className="selectable w-full overflow-hidden text-body break-words whitespace-pre-line text-fg"
-            style={
-              fit.maxLines !== null
-                ? {
-                    display: "-webkit-box",
-                    WebkitBoxOrient: "vertical",
-                    WebkitLineClamp: fit.maxLines,
-                  }
-                : undefined
-            }
-          >
-            <CaptionText caption={caption} />
-          </p>
-          {(fit.clipped || expanded) && (
-            <button
-              type="button"
-              aria-expanded={expanded}
-              onClick={() => setExpanded((e) => !e)}
-              className="h-[18px] text-footnote font-medium text-accent-text hover:underline"
-            >
-              {expanded ? "daha az" : "devamı"}
-            </button>
-          )}
-        </div>
-      ) : (
-        <p ref={textRef} className="shrink-0 text-footnote text-fg-3">
-          {content ? "Açıklama yok." : ""}
-        </p>
-      )}
-    </div>
-  );
-}
-
-const TAG = /(#[\p{L}\p{N}_]+)/u;
-
-/** The caption: its body, then the trailing hashtag block; tags in a quieter colour. */
-export function CaptionText({ caption }: { caption: string }) {
-  const { body, hashtags } = splitCaption(caption);
-  const words = (text: string) =>
-    text.split(TAG).map((part, i) =>
-      TAG.test(part) ? (
-        <span key={i} data-hashtag="" className="text-fg-3">
-          {part}
-        </span>
-      ) : (
-        part
-      ),
-    );
-  return (
-    <>
-      {words(body)}
-      {body && hashtags.length > 0 ? "\n\n" : null}
-      {hashtags.length > 0 && (
-        <span data-hashtag="" className="text-fg-3">
-          {hashtags.join(" ")}
-        </span>
-      )}
-    </>
-  );
+/** The thumbnail width for the panel's width (a few sizes, so the API's resize cache is reused). */
+export function pictureWidth(panelWidth: number): number {
+  return panelWidth > 560 ? 720 : panelWidth > 400 ? 520 : 320;
 }
 
 function PostPicture({
@@ -488,17 +381,15 @@ function PostPicture({
   content,
   version,
   isReel,
-  minHeight,
   onOpen,
 }: {
   entry: CalendarEntry;
   content: Content | undefined;
   version: ContentVersion | null;
   isReel: boolean;
-  minHeight: number;
   onOpen(index: number, source: Element | null): void;
 }) {
-  const panelWidth = useAppStore((s) => s.panelWidth);
+  const panelWidth = useAppStore((s) => panelWidthOf(s));
   const pictures = slidePictures(version, isReel);
   const [index, setIndex] = useState(0);
   const shown = pictures[Math.min(index, Math.max(0, pictures.length - 1))];
@@ -514,12 +405,13 @@ function PostPicture({
     picture = (
       <img
         ref={imgRef}
-        src={thumbUrl(shown.assetId, panelWidth > 400 ? 520 : 320)}
+        src={thumbUrl(shown.assetId, pictureWidth(panelWidth))}
         alt={content?.title ?? entry.title}
         width={shown.width}
         height={shown.height}
         draggable={false}
-        className="block h-auto max-h-full w-auto max-w-full rounded-[10px] object-contain"
+        // As wide as the panel, its height from its own proportions: never cropped.
+        className="block h-auto w-full rounded-[10px] object-contain"
       />
     );
   } else {
@@ -527,7 +419,7 @@ function PostPicture({
     const ratio = shown ? shown.width / shown.height : 4 / 5;
     picture = (
       <div
-        className="relative h-full max-w-full overflow-hidden rounded-[10px]"
+        className="relative w-full overflow-hidden rounded-[10px]"
         style={{ aspectRatio: String(ratio) }}
       >
         <PostMedia
@@ -544,11 +436,8 @@ function PostPicture({
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-1.5" style={{ minHeight }}>
-      <div
-        className="group relative flex-1 transition-[min-height] duration-200 ease-out"
-        style={{ minHeight: many ? minHeight - 12 : minHeight }}
-      >
+    <div className="flex flex-col gap-1.5">
+      <div className="group relative">
         <button
           type="button"
           aria-label={isReel ? "Postu aç" : "Görseli büyüt"}
@@ -559,7 +448,7 @@ function PostPicture({
             else if (event.key === "ArrowLeft") go(-1);
           }}
           data-post-picture=""
-          className="absolute inset-0 flex items-center justify-center rounded-[10px] outline-offset-2"
+          className="block w-full rounded-[10px] outline-offset-2"
         >
           {picture}
         </button>

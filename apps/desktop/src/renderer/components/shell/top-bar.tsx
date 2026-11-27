@@ -6,12 +6,7 @@
 import type { ConversationList } from "@studio/contract";
 import { type InfiniteData, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import {
-  CountBadge,
-  usePendingApprovalCount,
-} from "../../features/approvals/approvals-section.tsx";
 import { isPageRoute, PageTitle } from "../../features/page-title.tsx";
-import { usePanelBrandId } from "../../features/panel-brand.ts";
 import { WorkspaceSlot } from "../../features/post-editor/slots.tsx";
 import { useWorkspaceStore } from "../../features/post-editor/workspace-store.ts";
 import { PostsTitleButton } from "../../features/posts/posts-title.tsx";
@@ -31,7 +26,6 @@ import {
   IconClose,
   IconEllipsis,
   IconImage,
-  IconList,
   IconMaximize,
   IconMinimize,
   IconPhone,
@@ -44,8 +38,11 @@ import { WindowControls } from "./sidebar.tsx";
 
 export const TOP_BAR_HEIGHT = 44;
 
-const TOOLS: { pane: PanelPane; icon: React.ReactNode; shortcut?: string }[] = [
-  { pane: "details", icon: <IconList size={16} strokeWidth={1.5} />, shortcut: "⌥⌘I" },
+/**
+ * The tool icons. Ayrıntılar has none: it is the panel's default pane, shown while no icon is
+ * selected (the selected icon clicked again brings it back).
+ */
+const TOOLS: { pane: Exclude<PanelPane, "details">; icon: React.ReactNode }[] = [
   { pane: "jobs", icon: <IconClock size={16} strokeWidth={1.5} /> },
   { pane: "calendar", icon: <IconCalendar size={16} strokeWidth={1.5} /> },
   { pane: "media", icon: <IconImage size={16} strokeWidth={1.5} /> },
@@ -63,7 +60,6 @@ export function PanelTools() {
   const togglePanel = useAppStore((s) => s.togglePanel);
   const setSearchOpen = useAppStore((s) => s.setSearchOpen);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
-  const pending = usePendingApprovalCount(usePanelBrandId());
   const more: MenuEntry[] = [
     { id: "reload", label: "Yenile", shortcut: "Y", onSelect: () => window.location.reload() },
     { id: "search", label: "Ara", shortcut: "K", onSelect: () => setSearchOpen(true) },
@@ -72,34 +68,15 @@ export function PanelTools() {
   ];
   return (
     <div className="flex items-center gap-1" role="toolbar" aria-label="Sağ panel">
-      {(postOpen ? [POST_TOOL, ...TOOLS] : TOOLS).map((tool) => {
-        const button = (
-          <IconButton
-            key={tool.pane}
-            icon={tool.icon}
-            label={
-              tool.pane === "details" && pending > 0
-                ? `${panelTitle(tool.pane)} · ${pending} onay bekliyor`
-                : panelTitle(tool.pane)
-            }
-            shortcut={"shortcut" in tool ? tool.shortcut : undefined}
-            selected={panelPresented && panelPane === tool.pane}
-            onClick={() => togglePanel(tool.pane)}
-          />
-        );
-        if (tool.pane !== "details" || pending === 0) return button;
-        // Ayrıntılar holds "Onay bekleyenler": its count rides on the icon.
-        return (
-          <span key={tool.pane} className="relative inline-flex">
-            {button}
-            <CountBadge
-              count={pending}
-              label="onay bekliyor"
-              className="pointer-events-none absolute -top-0.5 -right-0.5"
-            />
-          </span>
-        );
-      })}
+      {(postOpen ? [POST_TOOL, ...TOOLS] : TOOLS).map((tool) => (
+        <IconButton
+          key={tool.pane}
+          icon={tool.icon}
+          label={panelTitle(tool.pane)}
+          selected={panelPresented && panelPane === tool.pane}
+          onClick={() => togglePanel(tool.pane)}
+        />
+      ))}
       <MenuButton entries={more} placement="bottom-end" label="Diğer">
         {({ ref, onClick, onKeyDown, open, ...aria }) => (
           <IconButton

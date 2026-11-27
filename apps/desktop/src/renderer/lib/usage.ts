@@ -1,6 +1,12 @@
 // Subscription usage (presence.usage) and the Mac status lines, in Turkish (same wording as
 // StudioKit's AssistantStatus).
-import type { Job, UsageWindow, WorkerPresence, WorkerUsage } from "@studio/contract";
+import type {
+  AiProviderStatus,
+  Job,
+  UsageWindow,
+  WorkerPresence,
+  WorkerUsage,
+} from "@studio/contract";
 import { formatReset, percentText } from "./format.ts";
 
 /** From here on the usage ring turns orange ("near the limit"). */
@@ -103,6 +109,94 @@ export function geminiLine(presence: WorkerPresence | null | undefined): string 
   if (gemini.status === "not_configured")
     return "Yapılandırılmadı (Mac'te GEMINI_API_KEY ya da CLI gerekli)";
   return gemini.detail ?? "Durum okunamadı";
+}
+
+// --- the details panel's compact lines ------------------------------------------------------------
+
+const WINDOW_SHORT: Record<UsageWindow["kind"], string> = {
+  five_hour: "5 sa",
+  weekly: "Hafta",
+  other: "Diğer",
+};
+
+/** Claude in one short value: "5 sa %45 · Hafta %12", else its sign-in in a word or two. */
+export function claudeUsageText(presence: WorkerPresence | null | undefined): string {
+  const meters = usageMeters(presence?.usage);
+  if (meters.length > 0) {
+    return meters.map((m) => `${WINDOW_SHORT[m.kind]} ${m.percentText}`).join(" · ");
+  }
+  const claude = presence?.claude;
+  if (!claude) return presence?.online ? "Bildirilmedi" : "Mac çevrimdışı";
+  switch (claude.status) {
+    case "signed_in":
+      return claude.plan ? `Giriş yapıldı · ${claude.plan}` : "Giriş yapıldı";
+    case "signed_out":
+      return "Giriş yapılmadı";
+    case "signing_in":
+      return "Giriş sürüyor";
+    case "not_installed":
+      return "Kurulu değil";
+    default:
+      return "Durum okunamadı";
+  }
+}
+
+/** Gemini's readiness in a word or two (when the spend summary is not there). */
+export function geminiStatusText(presence: WorkerPresence | null | undefined): string {
+  const gemini = presence?.gemini;
+  if (!gemini) return presence?.online ? "Bildirilmedi" : "Mac çevrimdışı";
+  if (gemini.status === "ready") return "Hazır";
+  if (gemini.status === "not_configured") return "Anahtar yok";
+  return "Durum okunamadı";
+}
+
+/** A CLI provider (Codex, Antigravity) as one short value. */
+export function providerStateText(row: AiProviderStatus): string {
+  switch (row.state) {
+    case "ready":
+      return row.account ? `Hazır · ${row.account}` : "Hazır";
+    case "not_installed":
+      return "Kurulu değil";
+    case "signed_out":
+      return "Giriş yapılmadı";
+    case "signing_in":
+      return "Giriş sürüyor";
+    case "not_configured":
+      return "Anahtar yok";
+    default:
+      return "Hata";
+  }
+}
+
+/** The CLI providers the details panel lists (only the ones the Mac reported). */
+export const DETAIL_PROVIDERS = [
+  { id: "codex", label: "Codex" },
+  { id: "antigravity", label: "Antigravity" },
+] as const satisfies readonly { id: AiProviderStatus["provider"]; label: string }[];
+
+/**
+ * Where production (designs, renders, chat turns) runs right now: the Mac worker when it is
+ * connected, else the jobs wait for it.
+ */
+export function productionLine(presence: WorkerPresence | null | undefined): {
+  text: string;
+  online: boolean;
+} {
+  if (!presence) return { text: "Bağlanılıyor", online: false };
+  if (presence.online) {
+    const busy = presence.currentJobs.length;
+    return {
+      text: busy > 0 ? `Mac açık · ${busy} iş çalışıyor` : "Mac açık · üretim Mac'te",
+      online: true,
+    };
+  }
+  return {
+    text:
+      presence.queueLength > 0
+        ? `Mac kapalı · ${presence.queueLength} iş bekliyor`
+        : "Mac kapalı · üretim bekler",
+    online: false,
+  };
 }
 
 /** A connected worker can run chat turns. */

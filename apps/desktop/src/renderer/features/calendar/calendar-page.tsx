@@ -1,6 +1,7 @@
 // The full calendar ("Takvimi aç"): month grid with the posts in each day, or a week with hour
-// rows; problems listed on top; drag a pending schedule onto another day (or hour) to move it,
-// or cancel it from its row; a click on a post opens it.
+// rows; problems listed on top; drag a pending schedule onto another day (or hour) to move it.
+// The selected day's post(s) show in the right panel's Takvim (calendar-selection.ts): a click
+// on a day or a post chip shows it there, a double-click on a chip opens the post.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, cn, IconButton, SegmentedControl } from "../../components/ui/controls.tsx";
 import {
@@ -10,6 +11,7 @@ import {
   IconChevronRight,
 } from "../../components/ui/icons.tsx";
 import { describeError } from "../../lib/api.ts";
+import { useAppStore } from "../../state/app-store.ts";
 import { openPost } from "../../state/post-opener.ts";
 import { PageHeader, PaneMessage } from "../pane-ui.tsx";
 import { usePanelBrand } from "../panel-brand.ts";
@@ -20,9 +22,7 @@ import {
   type CalendarEntry,
   type DayKey,
   dayKey,
-  dayTitle,
   defaultDay,
-  entriesOn,
   type MonthKey,
   monthGrid,
   monthOf,
@@ -37,8 +37,8 @@ import {
   weekDays,
   weekRowHour,
 } from "./calendar-model.ts";
+import { useCalendarSelection } from "./calendar-selection.ts";
 import {
-  AgendaRow,
   CancelEntryButton,
   DOT_COLOR,
   EntryIcon,
@@ -84,7 +84,9 @@ function CalendarPageBody({ brandId, brandName }: { brandId: string; brandName: 
   const [view, setView] = useState<View>("month");
   const [month, setMonth] = useState<MonthKey>(() => monthOf(today));
   const [selected, setSelected] = useState<DayKey>(today);
-  const [scope, setScope] = useState<"day" | "month">("day");
+  const showPanel = useAppStore((s) => s.showPanel);
+  const setSharedDay = useCalendarSelection((s) => s.setDay);
+  const pickShared = useCalendarSelection((s) => s.pickEntry);
 
   const jumped = useRef(false);
   useEffect(() => {
@@ -102,6 +104,13 @@ function CalendarPageBody({ brandId, brandName }: { brandId: string; brandName: 
   const range = view === "week" ? weekRange(week) : gridRange(month);
   const special = useSpecialDays(brandId, range.from, range.to);
   const labels = useMemo(() => labelsByDay(special.days), [special.days]);
+  const selectedLabels = labels.get(selected);
+
+  // The right panel shows the selected day's post(s): the page drives its day.
+  useEffect(() => {
+    setSharedDay(brandId, selected, selectedLabels ?? []);
+  }, [brandId, selected, selectedLabels, setSharedDay]);
+
   const title =
     view === "week"
       ? `${shortDay(week[0] as DayKey)} – ${shortDay(week[6] as DayKey)} ${parseDay(week[6] as DayKey).year}`
@@ -124,6 +133,19 @@ function CalendarPageBody({ brandId, brandName }: { brandId: string; brandName: 
     if (!sameMonth(monthOf(day), month)) setMonth(monthOf(day));
   };
 
+  /** A day picked by hand: its post(s) show in the right panel. */
+  const selectDay = (day: DayKey) => {
+    select(day);
+    showPanel("calendar");
+  };
+
+  /** A post chip: its day is selected and the panel opens the post's card. */
+  const pick = (entry: CalendarEntry) => {
+    select(entry.day);
+    pickShared(brandId, entry.day, entry.id, labels.get(entry.day) ?? []);
+    showPanel("calendar");
+  };
+
   const move = (scheduleId: string, target: string) => {
     const entry = data.entries.find((e) => e.scheduleId === scheduleId);
     if (!entry) return;
@@ -135,10 +157,6 @@ function CalendarPageBody({ brandId, brandName }: { brandId: string; brandName: 
 
   const open = (entry: CalendarEntry, el: Element) => openPost(entry.contentId, rectOf(el));
   const attention = needsAttention(data.entries);
-  const listed =
-    scope === "day"
-      ? entriesOn(data.entries, selected)
-      : data.entries.filter((e) => sameMonth(monthOf(e.day), month));
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -230,7 +248,8 @@ function CalendarPageBody({ brandId, brandName }: { brandId: string; brandName: 
             selected={selected}
             entries={data.entries}
             labels={labels}
-            onSelect={select}
+            onSelect={selectDay}
+            onPick={pick}
             onOpen={open}
             onMove={move}
           />
@@ -240,79 +259,27 @@ function CalendarPageBody({ brandId, brandName }: { brandId: string; brandName: 
             today={today}
             entries={data.entries}
             labels={labels}
-            onSelect={select}
+            onSelect={selectDay}
+            onPick={pick}
             onOpen={open}
             onMove={move}
           />
         )}
-        <section className="mt-6 max-w-[720px]">
-          <div className="mb-2 flex items-center gap-3">
-            <div className="min-w-0 flex-1">
-              <h2 className="text-heading font-semibold text-fg">
-                {scope === "day" ? dayTitle(selected) : monthTitle(month)}
-              </h2>
-              {scope === "day" && <DayLabels labels={labels.get(selected) ?? []} max={4} />}
-            </div>
-            <SegmentedControl<"day" | "month">
-              label="Liste"
-              value={scope}
-              onChange={setScope}
-              options={[
-                { value: "day", label: "Seçili gün" },
-                { value: "month", label: "Tüm ay" },
-              ]}
-            />
-          </div>
-          {data.loading && <p className="text-body text-fg-3">Yükleniyor…</p>}
-          {!data.loading && listed.length === 0 && (
-            <p className="text-body text-fg-3">
-              {scope === "day" ? "Bu gün için paylaşım yok." : "Bu ay paylaşım yok."}
-            </p>
-          )}
-          <div className="flex flex-col">
-            {listed.map((entry) => (
-              <div key={entry.id} className="flex items-center gap-3">
-                {scope === "month" && (
-                  <span className="w-12 shrink-0 text-footnote text-fg-3">
-                    {shortDay(entry.day)}
-                  </span>
-                )}
-                <div className="min-w-0 flex-1">
-                  <AgendaRow
-                    entry={entry}
-                    onOpen={(e, rect) =>
-                      openPost(e.contentId, {
-                        x: rect.left,
-                        y: rect.top,
-                        width: rect.width,
-                        height: rect.height,
-                      })
-                    }
-                  />
-                </div>
-                {entry.detail && (
-                  <span className="hidden w-[260px] shrink-0 truncate text-footnote text-fg-3 xl:block">
-                    {entry.detail}
-                  </span>
-                )}
-                <span className="flex w-6 shrink-0 justify-center">
-                  <CancelEntryButton entry={entry} onCancel={cancel.ask} />
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
+        {/* The selected day's post(s) show in the right panel (Takvim), not here. */}
       </div>
       {cancel.dialog}
     </div>
   );
 }
 
+/** A click shows the post in the right panel; a double-click opens it. */
 function EntryChip({
   entry,
+  onPick,
   onOpen,
 }: {
   entry: CalendarEntry;
+  onPick(entry: CalendarEntry): void;
   onOpen(entry: CalendarEntry, el: Element): void;
 }) {
   return (
@@ -324,10 +291,14 @@ function EntryChip({
       onDragStart={(event) => startScheduleDrag(event, entry)}
       onClick={(event) => {
         event.stopPropagation();
+        onPick(entry);
+      }}
+      onDoubleClick={(event) => {
+        event.stopPropagation();
         onOpen(entry, event.currentTarget);
       }}
       onKeyDown={(event) => {
-        if (event.key === "Enter") onOpen(entry, event.currentTarget);
+        if (event.key === "Enter") onPick(entry);
       }}
       title={`${entry.time} · ${entry.title} · ${entry.status}${entry.detail ? ` — ${entry.detail}` : ""}`}
       data-entry={entry.id}
@@ -347,6 +318,7 @@ function MonthGrid({
   entries,
   labels,
   onSelect,
+  onPick,
   onOpen,
   onMove,
 }: {
@@ -356,6 +328,7 @@ function MonthGrid({
   entries: CalendarEntry[];
   labels: ReadonlyMap<DayKey, DayLabel[]>;
   onSelect(day: DayKey): void;
+  onPick(entry: CalendarEntry): void;
   onOpen(entry: CalendarEntry, el: Element): void;
   onMove(scheduleId: string, target: string): void;
 }) {
@@ -419,7 +392,7 @@ function MonthGrid({
               </div>
               <DayLabels labels={labels.get(cell.day) ?? []} max={2} className="px-1.5" />
               {list.slice(0, 3).map((entry) => (
-                <EntryChip key={entry.id} entry={entry} onOpen={onOpen} />
+                <EntryChip key={entry.id} entry={entry} onPick={onPick} onOpen={onOpen} />
               ))}
               {list.length > 3 && (
                 <span className="px-1.5 text-caption text-fg-3">+{list.length - 3} daha</span>
@@ -438,6 +411,7 @@ function WeekGrid({
   entries,
   labels,
   onSelect,
+  onPick,
   onOpen,
   onMove,
 }: {
@@ -446,6 +420,7 @@ function WeekGrid({
   entries: CalendarEntry[];
   labels: ReadonlyMap<DayKey, DayLabel[]>;
   onSelect(day: DayKey): void;
+  onPick(entry: CalendarEntry): void;
   onOpen(entry: CalendarEntry, el: Element): void;
   onMove(scheduleId: string, target: string): void;
 }) {
@@ -483,7 +458,7 @@ function WeekGrid({
             {entries
               .filter((e) => e.day === day && e.scheduledAt === null)
               .map((entry) => (
-                <EntryChip key={entry.id} entry={entry} onOpen={onOpen} />
+                <EntryChip key={entry.id} entry={entry} onPick={onPick} onOpen={onOpen} />
               ))}
           </div>
         ))}
@@ -516,9 +491,10 @@ function WeekGrid({
                     tabIndex={0}
                     draggable={entry.canMove}
                     onDragStart={(event) => startScheduleDrag(event, entry)}
-                    onClick={(event) => onOpen(entry, event.currentTarget)}
+                    onClick={() => onPick(entry)}
+                    onDoubleClick={(event) => onOpen(entry, event.currentTarget)}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter") onOpen(entry, event.currentTarget);
+                      if (event.key === "Enter") onPick(entry);
                     }}
                     title={`${entry.title} · ${entry.status}`}
                     className="mb-0.5 flex min-w-0 items-center gap-1.5 rounded-[6px] bg-field px-1.5 py-1 text-footnote text-fg hover:bg-control"

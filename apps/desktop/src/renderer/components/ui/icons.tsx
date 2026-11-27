@@ -19,6 +19,7 @@ export {
   CircleEllipsis as IconCircleEllipsis,
   CircleX as IconCircleX,
   Clock as IconClock,
+  Cloud as IconCloud,
   Copy as IconCopy,
   CopyPlus as IconDuplicate,
   Download as IconDownload,

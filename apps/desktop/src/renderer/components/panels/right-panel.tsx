@@ -1,31 +1,47 @@
 // The right panel (Wecra "Right panel"): the top bar's tool icons switch its pane; the centre
 // never changes. Ayrıntılar (Ortam / Kullanım / Bağlam / Hesaplar) and Arka plan işleri live
 // here; Takvim, Medya, Marka and iPhone come from features/ (wave 2B).
-import type { AgentRun, Job, Platform, SocialAccount } from "@studio/contract";
+import type {
+  AgentRun,
+  Job,
+  Platform,
+  Schedule,
+  SocialAccount,
+  WorkerPresence,
+} from "@studio/contract";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
+import type { CloudStatus } from "../../../shared/cloud-ipc.ts";
 import {
   CountBadge,
   PendingApprovals,
   usePendingApprovalCount,
 } from "../../features/approvals/approvals-section.tsx";
 import { BrandPane } from "../../features/brand/brand-pane.tsx";
+import { addDays, dayKey, shortDay } from "../../features/calendar/calendar-model.ts";
 import { CalendarPane } from "../../features/calendar/calendar-pane.tsx";
 import { PhonePane } from "../../features/devices/phone-pane.tsx";
 import { MediaPane } from "../../features/media/media-pane.tsx";
 import { usePanelBrandId } from "../../features/panel-brand.ts";
 import { WorkspaceSlot } from "../../features/post-editor/slots.tsx";
+import { useContent, useSchedules } from "../../features/posts/data.ts";
 import { openSettings } from "../../features/settings/store.ts";
 import { useApi } from "../../lib/api.ts";
 import { bridge } from "../../lib/bridge.ts";
 import { compactNumber, formatDuration, percentText } from "../../lib/format.ts";
 import { effortLabel, modelLabel } from "../../lib/models.ts";
+import { budgetLine, geminiSpendLine, useAiSpend, useSpendAvailable } from "../../lib/spend.ts";
 import {
   claudeLine,
+  claudeUsageText,
+  DETAIL_PROVIDERS,
   geminiLine,
+  geminiStatusText,
   jobsBoard,
   jobTitle,
-  macLine,
+  productionLine,
+  providerStateText,
+  ringMeter,
   usageMeters,
 } from "../../lib/usage.ts";
 import {
@@ -35,6 +51,7 @@ import {
   panelTitle,
   useAppStore,
 } from "../../state/app-store.ts";
+import { openPost } from "../../state/post-opener.ts";
 import {
   isHostUp,
   useAccounts,
@@ -48,9 +65,11 @@ import {
 import { useNow } from "../chat/blocks.tsx";
 import { cn, Meter, Switch } from "../ui/controls.tsx";
 import {
+  IconCalendar,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
+  IconCloud,
   IconFolder,
   IconLaptop,
   IconLink,
@@ -81,11 +100,7 @@ export function RightPanel({ width }: { width: number }) {
       className="scroll-area h-full shrink-0 border-l border-hairline bg-page"
       style={{ width }}
     >
-      {/* Takvim fills the height and fits without scrolling (its post card sizes to the room). */}
-      <div
-        key={pane}
-        className={cn("animate-fade-in px-4 pt-3.5", pane === "calendar" ? "h-full pb-4" : "pb-8")}
-      >
+      <div key={pane} className="animate-fade-in px-4 pt-3.5 pb-8">
         <PaneContent pane={pane} />
       </div>
     </aside>
@@ -214,10 +229,57 @@ function ApprovalsSection({ brandId }: { brandId: string }) {
   );
 }
 
+/** Cloud mode's link in a few words: "Bağlı · studio.example.com". */
+export function cloudLine(cloud: CloudStatus): {
+  text: string;
+  tone: "success" | "muted" | "danger";
+} {
+  let host = cloud.url;
+  try {
+    host = new URL(cloud.url).host || cloud.url;
+  } catch {
+    // Not a URL: shown as saved.
+  }
+  switch (cloud.state) {
+    case "connected":
+      return { text: `Bağlı · ${host}`, tone: "success" };
+    case "connecting":
+      return { text: "Bağlanıyor…", tone: "muted" };
+    case "unreachable":
+      return { text: "Ulaşılamıyor", tone: "danger" };
+    default:
+      return { text: "Giriş gerekli", tone: "danger" };
+  }
+}
+
+/** The brand's next pending schedule (earliest still ahead of `now`). */
+export function nextSchedule(schedules: readonly Schedule[], now: number): Schedule | null {
+  let next: Schedule | null = null;
+  for (const s of schedules) {
+    if (s.status !== "pending") continue;
+    const at = Date.parse(s.scheduledAt);
+    if (!(at > now)) continue;
+    if (!next || at < Date.parse(next.scheduledAt)) next = s;
+  }
+  return next;
+}
+
+/** "Bugün 10:00", "Yarın 09:30", "3 Ara 18:00". */
+export function whenText(iso: string, now: Date = new Date()): string {
+  const at = new Date(iso);
+  const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  const day = dayKey(at);
+  const today = dayKey(now);
+  if (day === today) return `Bugün ${time}`;
+  if (day === addDays(today, 1)) return `Yarın ${time}`;
+  return `${shortDay(day)} ${time}`;
+}
+
 function EnvironmentSection() {
   const host = useHost();
   const { settings, update } = useSettings();
   const { presence } = useJobs();
+  const brandId = usePanelBrandId();
   const showToast = useAppStore((s) => s.showToast);
   const status = host?.status;
   const statusText =
@@ -230,14 +292,29 @@ function EnvironmentSection() {
           : status?.kind === "error"
             ? "Sorun var"
             : "Kapalı";
+  const cloud = host?.cloud ? cloudLine(host.cloud) : null;
+  const production = productionLine(presence);
   return (
     <PanelSection title="Ortam">
-      <PanelRow
-        icon={<IconLaptop size={16} strokeWidth={1.5} />}
-        label="Bu Mac"
-        value={statusText}
-        tone={status?.kind === "error" ? "danger" : "muted"}
-      />
+      {cloud ? (
+        // Cloud mode: the cloud API is the source of truth; this Mac only runs the worker.
+        <PanelRow
+          icon={<IconCloud size={16} strokeWidth={1.5} />}
+          label="Bulut"
+          value={cloud.text}
+          tone={cloud.tone}
+        />
+      ) : (
+        <PanelRow
+          icon={<IconLaptop size={16} strokeWidth={1.5} />}
+          label="Bu Mac"
+          value={statusText}
+          tone={status?.kind === "error" ? "danger" : "muted"}
+        />
+      )}
+      {cloud && host?.cloud?.detail && host.cloud.state !== "connected" && (
+        <p className="mb-1 pl-[26px] text-footnote text-fg-3">{host.cloud.detail}</p>
+      )}
       {status?.kind === "starting" && (
         <p className="mb-1 pl-[26px] text-footnote text-fg-3">{status.message}</p>
       )}
@@ -255,9 +332,11 @@ function EnvironmentSection() {
       )}
       <PanelRow
         icon={<IconFolder size={16} strokeWidth={1.5} />}
-        label="Worker"
-        value={macLine(presence)}
+        label="Üretim"
+        value={production.text}
+        tone={production.online ? "normal" : "muted"}
       />
+      {brandId && <NextPostRow brandId={brandId} />}
       <PanelRow
         icon={<IconLink size={16} strokeWidth={1.5} />}
         label="Uzaktan erişim"
@@ -294,34 +373,136 @@ function EnvironmentSection() {
   );
 }
 
+/** The brand's next pending post: "Yarın 10:00 · Kasım kampanyası" (a click opens it). */
+function NextPostRow({ brandId }: { brandId: string }) {
+  // The posts board's schedule list (shared cache, refreshed by the `schedules` change nudge).
+  const schedules = useSchedules(brandId);
+  const next = nextSchedule(schedules.data ?? [], Date.now());
+  const content = useContent(next?.contentId ?? null);
+  if (!next) {
+    return (
+      <PanelRow
+        icon={<IconCalendar size={16} strokeWidth={1.5} />}
+        label="Sıradaki paylaşım"
+        value={schedules.isLoading ? "…" : "Yok"}
+      />
+    );
+  }
+  const title = content.data?.title.trim();
+  return (
+    <PanelRow
+      icon={<PlatformIcon platform={next.platform} size={16} />}
+      label="Sıradaki paylaşım"
+      value={`${whenText(next.scheduledAt)}${title ? ` · ${title}` : ""}`}
+      tone="normal"
+      onClick={() => openPost(next.contentId)}
+    />
+  );
+}
+
+/** One provider on one line: its value on the right, a thin bar under it when there is a limit. */
+function UsageLine({
+  label,
+  value,
+  percent,
+  warning,
+  title,
+}: {
+  label: string;
+  value: string;
+  percent?: number | null | undefined;
+  warning?: boolean;
+  title?: string | undefined;
+}) {
+  return (
+    <div className="py-1" title={title} data-usage-line={label}>
+      <div className="flex h-5 items-center gap-2 text-body">
+        <span className="shrink-0 text-fg">{label}</span>
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-right tabular-nums",
+            warning ? "text-accent-text" : "text-fg-3",
+          )}
+        >
+          {value}
+        </span>
+      </div>
+      {percent !== undefined && percent !== null && (
+        <div className="mt-1">
+          <Meter percent={percent} tone={warning ? "danger" : "info"} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Kullanım: one compact line per AI provider (Claude limits, Gemini API spend, the CLIs). */
 function UsageSection() {
   const { presence } = useJobs();
-  const meters = usageMeters(presence?.usage);
+  const spendAvailable = useSpendAvailable();
+  const busiest = ringMeter(presence?.usage);
+  const resets = usageMeters(presence?.usage)
+    .filter((m) => m.resetText)
+    .map((m) => `${m.title}: ${m.resetText}`)
+    .join("\n");
   return (
     <PanelSection title="Kullanım">
-      {meters.length === 0 && (
-        <p className="text-footnote text-fg-3">Kullanım henüz bildirilmedi.</p>
-      )}
-      <div className="flex flex-col gap-3">
-        {meters.map((m) => (
-          <div key={m.kind}>
-            <div className="mb-1.5 flex items-baseline justify-between text-body-lg">
-              <span className="text-fg">{m.title}</span>
-              <span className="text-body text-fg-3">{m.percentText}</span>
-            </div>
-            <Meter
-              percent={m.percent}
-              tone={m.kind === "weekly" ? "warning" : m.warning ? "danger" : "info"}
+      <div className="flex flex-col">
+        <UsageLine
+          label="Claude"
+          value={claudeUsageText(presence)}
+          percent={busiest?.percent}
+          warning={busiest?.warning}
+          title={resets || claudeLine(presence)}
+        />
+        {spendAvailable ? (
+          <GeminiUsageLine presence={presence} />
+        ) : (
+          <UsageLine
+            label="Gemini API"
+            value={geminiStatusText(presence)}
+            title={geminiLine(presence)}
+          />
+        )}
+        {DETAIL_PROVIDERS.map((p) => {
+          const row = presence?.providers?.find((r) => r.provider === p.id);
+          if (!row) return null;
+          return (
+            <UsageLine
+              key={p.id}
+              label={p.label}
+              value={providerStateText(row)}
+              title={row.detail ?? undefined}
             />
-            {m.resetText && <div className="mt-1 text-caption text-fg-3">{m.resetText}</div>}
-          </div>
-        ))}
-      </div>
-      <div className="mt-2.5">
-        <PanelRow label="Claude" value={claudeLine(presence)} />
-        <PanelRow label="Gemini" value={geminiLine(presence)} />
+          );
+        })}
       </div>
     </PanelSection>
+  );
+}
+
+/** Gemini API: this month's spend (no timer of its own: the cached summary, refetched when stale). */
+function GeminiUsageLine({ presence }: { presence: WorkerPresence | null }) {
+  const spend = useAiSpend(true, { poll: false });
+  if (!spend.data) {
+    return (
+      <UsageLine
+        label="Gemini API"
+        value={geminiStatusText(presence)}
+        title={geminiLine(presence)}
+      />
+    );
+  }
+  const line = geminiSpendLine(spend.data);
+  const budget = budgetLine(spend.data);
+  return (
+    <UsageLine
+      label="Gemini API"
+      value={line.text}
+      percent={line.percent}
+      warning={line.warning}
+      title={budget ? `${budget} (tüm ücretli servisler)` : geminiLine(presence)}
+    />
   );
 }
 
