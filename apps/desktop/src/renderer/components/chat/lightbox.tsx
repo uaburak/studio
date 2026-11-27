@@ -27,6 +27,7 @@ import {
   motionValue,
   usePresence,
   useReducedMotion,
+  useTransform,
   type ValueAnimationTransition,
 } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -157,14 +158,22 @@ function sizeOf(
   image: LightboxImage | undefined,
   natural: Record<string, Size>,
   aspects: Record<string, number> = {},
+  thumbnailAspect?: number | null,
 ): Size {
   if (!image) return { width: 1, height: 1 };
   if (image.width && image.height) return { width: image.width, height: image.height };
   const full = natural[image.assetId];
   if (full) return full;
-  const aspect = aspects[image.assetId];
-  if (aspect) return { width: 2000 * aspect, height: 2000 };
-  return { width: 4, height: 5 };
+  const aspect = aspects[image.assetId] ?? thumbnailAspect ?? 4 / 5;
+  // Never a few pixels (a 4×5 placeholder capped at 2x was an 8×10 box that then grew): the
+  // shape at a large size, so the frame fits the window at once.
+  return { width: 2000 * aspect, height: 2000 };
+}
+
+/** The shape of a picture from its loaded thumbnail on screen, if any. */
+function aspectOfThumbnail(el: HTMLElement | null): number | null {
+  const size = naturalSizeOf(el);
+  return size ? size.width / size.height : null;
 }
 
 /** The `src` of a thumbnail on screen (the grid tile's picture): the viewer's stand-in. */
@@ -172,15 +181,6 @@ function srcOf(el: HTMLElement | null): string | undefined {
   if (!(el instanceof HTMLImageElement)) return undefined;
   return el.currentSrc || el.getAttribute("src") || undefined;
 }
-
-/** The outgoing picture while paging: where it was, sliding out by `x`. */
-type Slide = {
-  id: number;
-  image: LightboxImage;
-  frame: Frame;
-  dir: 1 | -1;
-  x: MotionValue<number>;
-};
 
 function useViewport(): Size {
   const [size, setSize] = useState(() => ({
@@ -216,17 +216,30 @@ function Viewer({ request }: { request: LightboxRequest }) {
   const markLoaded = useCallback((url: string) => {
     setLoaded((l) => (l[url] ? l : { ...l, [url]: true }));
   }, []);
-  const [slide, setSlide] = useState<Slide | null>(null);
-  const pendingSlide = useRef<Slide | null>(null);
-  const slideIds = useRef(0);
+  /** Paging in flight: its direction (tests and styling read it), cleared when it lands. */
+  const [slideDir, setSlideDir] = useState<1 | -1 | null>(null);
+  /** The page being left: where its picture was (the slide starts from there). */
+  const leaving = useRef<{ dir: 1 | -1; frame: Frame } | null>(null);
+  /** The picture that just left the middle: its peek starts fully visible and fades to the
+   *  peek's opacity (it is the same picture moving to the side, not a new one). */
+  const [enteringPeek, setEnteringPeek] = useState<string | null>(null);
+  const slideRun = useRef(0);
+  /** After the opening: a peek that mounts later (a new neighbour) shows at once, no fade-in. */
+  const openedRef = useRef(false);
+  useEffect(() => {
+    openedRef.current = true;
+  }, []);
   const image = images[state.index];
-  const fit = fitRect(sizeOf(image, natural, aspects), viewport);
-  const { x: fitX, y: fitY, width: fitWidth, height: fitHeight } = fit;
   const thumbnail = useCallback(
     (index: number) => sourceImage(sourceOf?.(index) ?? null),
     [sourceOf],
   );
   const previewOf = (index: number) => images[index]?.preview ?? srcOf(thumbnail(index));
+  /** A picture's size for fitting, its thumbnail's shape read at once when nothing better. */
+  const sizeAt = (index: number) =>
+    sizeOf(images[index], natural, aspects, aspectOfThumbnail(thumbnail(index)));
+  const fit = fitRect(sizeAt(state.index), viewport);
+  const { x: fitX, y: fitY, width: fitWidth, height: fitHeight } = fit;
 
   // The moving picture: its frame (from the thumbnail at first), opacity (fades without one),
   // the scrim, and the drag / zoom transform.
@@ -241,6 +254,10 @@ function Viewer({ request }: { request: LightboxRequest }) {
       scale: motionValue(1),
     };
   });
+
+  /** The peeks ride the slide: the frame's offset, through its own value (a motion value
+   *  bound to several elements only drives one of them). */
+  const peekX = useTransform(v.x, (x) => x);
 
   // The shown picture's thumbnail stays empty while the viewer has it.
   const hidden = useRef<HTMLElement | null>(null);
@@ -283,19 +300,25 @@ function Viewer({ request }: { request: LightboxRequest }) {
     } else {
       pagedTo.current = state.index;
       setMotionKind("slide");
-      // Paging: the new picture takes the fitted frame and slides in beside the old one.
+      // Paging: the new picture takes the fitted frame and slides in from where its peek was;
+      // the peeks ride the same offset (`v.x`), so the old picture slides out as the other
+      // side's peek — one strip moving, nothing removed and added again.
       jumpFrame(v.frame, to);
       v.y.jump(0);
       v.scale.jump(1);
-      const out = pendingSlide.current;
-      pendingSlide.current = null;
+      const out = leaving.current;
+      leaving.current = null;
       if (out) {
+        const run = ++slideRun.current;
         const distance = slideDistance(out.frame, to);
         v.x.jump(out.dir * distance);
-        void animate(v.x, 0, SLIDE);
-        void animate(out.x, -out.dir * distance, SLIDE).finished.then(() =>
-          setSlide((current) => (current?.id === out.id ? null : current)),
-        );
+        v.opacity.jump(PEEK_OPACITY);
+        void animate(v.opacity, 1, SLIDE);
+        void animate(v.x, 0, SLIDE).finished.then(() => {
+          if (slideRun.current !== run) return;
+          setSlideDir(null);
+          setEnteringPeek(null);
+        });
       } else {
         v.x.jump(0);
       }
@@ -332,8 +355,8 @@ function Viewer({ request }: { request: LightboxRequest }) {
     v.y.jump(0);
     v.scale.jump(1);
     jumpFrame(v.frame, from);
-    pendingSlide.current = null;
-    setSlide(null);
+    leaving.current = null;
+    setSlideDir(null);
     if (!home) showThumbnail();
     animate(v.scrim, 0, home ? CLOSE : FADE);
     const flight = home
@@ -369,22 +392,12 @@ function Viewer({ request }: { request: LightboxRequest }) {
       const dir = slideDirection(state.index, next.index);
       const current = images[state.index];
       if (dir !== 0 && current && !still && isPresent) {
-        // The old picture stays where it is (dragged, mid-slide) and slides out from there.
-        const frame = bakeTransform(frameOf(v.frame), {
-          x: v.x.get(),
-          y: v.y.get(),
-          scale: v.scale.get(),
-        });
-        for (const m of [v.x, v.y, v.scale]) m.stop();
-        const out: Slide = {
-          id: ++slideIds.current,
-          image: current,
-          frame,
-          dir,
-          x: motionValue(0),
-        };
-        pendingSlide.current = out;
-        setSlide(out);
+        // The slide starts from the old picture's resting box (its peek takes over from there).
+        for (const m of [v.x, v.y, v.scale, v.opacity]) m.stop();
+        v.opacity.jump(1);
+        leaving.current = { dir, frame: frameOf(v.frame) };
+        setSlideDir(dir);
+        setEnteringPeek(current.assetId);
       }
       if (next.zoomed !== state.zoomed && dir === 0) {
         animate(v.scale, next.zoomed ? 2 : 1, SETTLE);
@@ -476,19 +489,25 @@ function Viewer({ request }: { request: LightboxRequest }) {
     if (!neighbour) return [];
     const full = imageUrl(neighbour);
     const small = loaded[full] ? undefined : previewOf(i);
-    return small && small !== full ? [small, full] : [full];
+    const items = [{ url: full, assetId: neighbour.assetId, full: true }];
+    return small && small !== full
+      ? [{ url: small, assetId: neighbour.assetId, full: false }, ...items]
+      : items;
   });
 
+  // The neighbours peek in beside the shown picture; they stay mounted (keyed by picture) while
+  // paging and ride the slide with it, and only fade while dragging or zoomed.
   const peeks =
-    chrome && !slide && !state.zoomed
+    isPresent && !still
       ? ([-1, 1] as const).flatMap((dir) => {
           const index = state.index + dir;
           const neighbour = images[index];
           if (!neighbour) return [];
-          const rect = peekRect(fit, sizeOf(neighbour, natural, aspects), viewport, dir);
+          const rect = peekRect(fit, sizeAt(index), viewport, dir);
           return rect ? [{ dir, index, image: neighbour, rect }] : [];
         })
       : [];
+  const peekOpacity = chrome && !state.zoomed ? PEEK_OPACITY : 0;
 
   return (
     <div
@@ -507,15 +526,20 @@ function Viewer({ request }: { request: LightboxRequest }) {
       />
       {peeks.map((peek) => (
         <motion.button
-          key={`${peek.index}-${peek.image.assetId}`}
+          key={peek.image.assetId}
           type="button"
           aria-label={peek.dir > 0 ? "Sonraki görsel" : "Önceki görsel"}
           data-testid={peek.dir > 0 ? "lightbox-peek-next" : "lightbox-peek-prev"}
           className="absolute cursor-pointer overflow-hidden select-none"
-          initial={{ opacity: still ? PEEK_OPACITY : 0 }}
-          animate={{ opacity: PEEK_OPACITY }}
-          whileHover={still ? {} : { opacity: Math.min(1, PEEK_OPACITY + 0.1) }}
-          transition={{ duration: still ? 0 : 0.2, ease: "easeOut" }}
+          initial={{
+            opacity: enteringPeek === peek.image.assetId ? 1 : openedRef.current ? PEEK_OPACITY : 0,
+          }}
+          animate={{ opacity: peekOpacity }}
+          whileHover={peekOpacity > 0 ? { opacity: Math.min(1, PEEK_OPACITY + 0.1) } : {}}
+          transition={{
+            duration: enteringPeek === peek.image.assetId ? SLIDE_DURATION_S : 0.2,
+            ease: "easeOut",
+          }}
           style={{
             left: peek.rect.x,
             top: peek.rect.y,
@@ -523,6 +547,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
             height: peek.rect.height,
             borderRadius: VIEWER_RADIUS,
             background: peek.image.background,
+            x: peekX,
           }}
           onClick={() => dispatch({ kind: peek.dir > 0 ? "next" : "prev" })}
         >
@@ -534,35 +559,9 @@ function Viewer({ request }: { request: LightboxRequest }) {
           />
         </motion.button>
       ))}
-      {slide && (
-        <motion.div
-          aria-hidden="true"
-          data-testid="lightbox-slide-out"
-          className="pointer-events-none absolute overflow-hidden"
-          style={{
-            left: slide.frame.x,
-            top: slide.frame.y,
-            width: slide.frame.width,
-            height: slide.frame.height,
-            borderTopLeftRadius: slide.frame.radius[0],
-            borderTopRightRadius: slide.frame.radius[1],
-            borderBottomRightRadius: slide.frame.radius[2],
-            borderBottomLeftRadius: slide.frame.radius[3],
-            x: slide.x,
-            background: slide.image.background,
-          }}
-        >
-          <Picture
-            image={slide.image}
-            preview={slide.image.preview}
-            loaded={loaded}
-            onLoaded={markLoaded}
-          />
-        </motion.div>
-      )}
       <motion.div
         data-testid="lightbox-frame"
-        data-slide={slide ? (slide.dir > 0 ? "next" : "prev") : undefined}
+        data-slide={slideDir ? (slideDir > 0 ? "next" : "prev") : undefined}
         data-motion={motionKind}
         className={cn(
           "absolute touch-none overflow-hidden select-none",
@@ -651,8 +650,19 @@ function Viewer({ request }: { request: LightboxRequest }) {
         data-testid="lightbox-preload"
         className="pointer-events-none absolute size-px overflow-hidden opacity-0"
       >
-        {preload.map((url) => (
-          <img key={url} src={url} alt="" decoding="async" onLoad={() => markLoaded(url)} />
+        {preload.map((item) => (
+          <img
+            key={item.url}
+            src={item.url}
+            alt=""
+            decoding="async"
+            onLoad={(event) => {
+              markLoaded(item.url);
+              // A neighbour's real size, known before it is paged to: no refit after the slide.
+              const size = item.full ? naturalSizeOf(event.currentTarget) : null;
+              if (size) setNatural((n) => (n[item.assetId] ? n : { ...n, [item.assetId]: size }));
+            }}
+          />
         ))}
       </div>
       <motion.div

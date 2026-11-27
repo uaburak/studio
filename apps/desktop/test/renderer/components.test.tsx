@@ -538,6 +538,23 @@ describe("lightbox", () => {
     vi.useRealTimers();
   });
 
+  it("fits a picture of unknown size at once (never a few-pixel box that then grows)", () => {
+    // Media library pictures often carry no width/height: paging to one used to start an 8×10
+    // box (a 4×5 placeholder capped at 2x) that grew when the picture arrived.
+    useAppStore.getState().openLightbox({
+      images: [
+        { assetId: "a", url: "data:,a" },
+        { assetId: "b", url: "data:,b" },
+      ],
+      index: 0,
+    });
+    render(<Lightbox />);
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    const frame = screen.getByTestId("lightbox-frame");
+    expect(Number.parseFloat(frame.style.width)).toBeGreaterThan(100);
+    expect(Number.parseFloat(frame.style.height)).toBeGreaterThan(100);
+  });
+
   it("slides between pictures, fetches the neighbours ahead and shows the thumbnail until the full one loads", () => {
     useAppStore.getState().openLightbox({
       images: [
@@ -567,7 +584,9 @@ describe("lightbox", () => {
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(screen.getByText("2 / 3")).toBeInTheDocument();
     expect(frame).toHaveAttribute("data-slide", "next");
-    expect(screen.getByTestId("lightbox-slide-out")).toBeInTheDocument();
+    // The old picture leaves as the other side's peek (one strip: nothing removed and re-added).
+    expect(screen.queryByTestId("lightbox-slide-out")).toBeNull();
+    expect(screen.getByTestId("lightbox-peek-prev")).toBeInTheDocument();
     expect(stand()).toHaveAttribute("src", "data:,b-small");
     expect(preloaded()).toEqual(["data:,a", "data:,c-small", "data:,c"]);
     fireEvent.keyDown(window, { key: "ArrowLeft" });
