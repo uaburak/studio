@@ -25,6 +25,8 @@ import { IconCheck, IconEllipsis, IconPlus, PlatformIcon } from "../../component
 import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
 import { useApi } from "../../lib/api.ts";
 import { useAccounts, useBrands } from "../../state/studio.tsx";
+import { can, OWNER_CONNECT_NOTE } from "../access/access.ts";
+import { useAccess } from "../access/use-access.tsx";
 import { ITEMS } from "../settings/catalog.ts";
 import {
   FormFooter,
@@ -61,6 +63,9 @@ export function AccountsSection() {
   const apps = usePublishingApps();
   const flow = useAccountsFlow();
   const busy = flowBusy(flow.phase);
+  // Connecting an account (OAuth) and the publishing apps are the owner's for now; an Admin
+  // sees the accounts of their brands, checks them, and a note instead of the connect buttons.
+  const ownerConnect = can(useAccess(), "owner.settings");
   const activeBrands = (brands.data ?? []).filter((b) => b.status === "active");
   const rows = useMemo(
     () =>
@@ -88,15 +93,17 @@ export function AccountsSection() {
             onSearch={filter.searching || tab !== "accounts" ? undefined : setQuery}
             placeholder="Hesaplarda ara"
             trailing={
-              <ConnectMenu
-                brands={activeBrands}
-                apps={apps.data}
-                disabled={busy}
-                onApps={() => setTab("apps")}
-              />
+              ownerConnect ? (
+                <ConnectMenu
+                  brands={activeBrands}
+                  apps={apps.data}
+                  disabled={busy}
+                  onApps={() => setTab("apps")}
+                />
+              ) : undefined
             }
           >
-            {!filter.searching && (
+            {!filter.searching && ownerConnect && (
               <SegmentedControl<Tab>
                 label="Hesaplar sekmeleri"
                 value={tab}
@@ -110,6 +117,11 @@ export function AccountsSection() {
           </Toolbar>
         </div>
       )}
+      {!ownerConnect && (
+        <p data-owner-connect-note="" className="py-2 text-body text-fg-2">
+          {`Yeni hesap bağlamak ya da yeniden bağlamak: ${OWNER_CONNECT_NOTE}`}
+        </p>
+      )}
       <FlowCard phase={flow.phase} brands={activeBrands} />
       {showAccounts && (
         <Table
@@ -121,7 +133,7 @@ export function AccountsSection() {
             { title: "Durum", width: 150 },
             { title: "", width: 136 },
           ]}
-          rows={rows.map((row) => tableRow(row, busy))}
+          rows={rows.map((row) => tableRow(row, busy, ownerConnect))}
           localQuery={filter.searching ? "" : query}
           empty={
             activeBrands.length === 0
@@ -132,7 +144,7 @@ export function AccountsSection() {
           }
         />
       )}
-      {showApps && <AppsRows apps={apps.data} />}
+      {showApps && ownerConnect && <AppsRows apps={apps.data} />}
     </Pane>
   );
 }
@@ -144,7 +156,7 @@ function connect(platform: Platform | string, brandId: string) {
   void (platform === "linkedin" ? b.connectLinkedIn(brandId) : b.connectMeta(brandId));
 }
 
-function tableRow(row: AccountsTableRow, flowRunning: boolean): TableRow {
+function tableRow(row: AccountsTableRow, flowRunning: boolean, ownerConnect = true): TableRow {
   const icon = <PlatformIcon platform={row.platform} size={16} />;
   if (row.kind === "missing") {
     return {
@@ -162,21 +174,27 @@ function tableRow(row: AccountsTableRow, flowRunning: boolean): TableRow {
           {row.status}
         </span>,
         <div key="a" className="flex justify-end">
-          <Button
-            size="sm"
-            disabled={!row.configured || flowRunning}
-            title={
-              row.configured
-                ? row.platform === "linkedin"
-                  ? ITEMS.connectLinkedIn.detail
-                  : ITEMS.connectMeta.detail
-                : `Önce Uygulamalar sekmesinde ${row.platform === "linkedin" ? "LinkedIn" : "Meta"} uygulamasını kaydet.`
-            }
-            aria-label={`${row.title} · ${row.brandName}: bağla`}
-            onClick={() => connect(row.platform, row.brandId)}
-          >
-            Bağla
-          </Button>
+          {!ownerConnect ? (
+            <span className="truncate text-footnote text-fg-3" title={OWNER_CONNECT_NOTE}>
+              Sahip bağlar
+            </span>
+          ) : (
+            <Button
+              size="sm"
+              disabled={!row.configured || flowRunning}
+              title={
+                row.configured
+                  ? row.platform === "linkedin"
+                    ? ITEMS.connectLinkedIn.detail
+                    : ITEMS.connectMeta.detail
+                  : `Önce Uygulamalar sekmesinde ${row.platform === "linkedin" ? "LinkedIn" : "Meta"} uygulamasını kaydet.`
+              }
+              aria-label={`${row.title} · ${row.brandName}: bağla`}
+              onClick={() => connect(row.platform, row.brandId)}
+            >
+              Bağla
+            </Button>
+          )}
         </div>,
       ],
     };
@@ -214,7 +232,7 @@ function tableRow(row: AccountsTableRow, flowRunning: boolean): TableRow {
         )}
         {row.platform === "instagram" && <InstagramImportLine accountId={row.account.id} />}
       </span>,
-      <AccountActions key="a" row={row} flowRunning={flowRunning} />,
+      <AccountActions key="a" row={row} flowRunning={flowRunning} ownerConnect={ownerConnect} />,
     ],
   };
 }
@@ -222,9 +240,12 @@ function tableRow(row: AccountsTableRow, flowRunning: boolean): TableRow {
 function AccountActions({
   row,
   flowRunning,
+  ownerConnect = true,
 }: {
   row: Extract<AccountsTableRow, { kind: "account" }>;
   flowRunning: boolean;
+  /** False for an Admin: no (re)connecting, a note instead. */
+  ownerConnect?: boolean;
 }) {
   const confirm = useConfirm();
   const api = useApi();
@@ -255,12 +276,16 @@ function AccountActions({
           },
         ]
       : []),
-    {
-      id: "reconnect",
-      label: disabled ? "Bağla" : "Yeniden bağla",
-      disabled: !canConnect,
-      onSelect: () => connect(account.platform, account.brandId),
-    },
+    ...(ownerConnect
+      ? [
+          {
+            id: "reconnect",
+            label: disabled ? "Bağla" : "Yeniden bağla",
+            disabled: !canConnect,
+            onSelect: () => connect(account.platform, account.brandId),
+          },
+        ]
+      : []),
     ...(!disabled
       ? ([
           { type: "separator", id: "sep" },
@@ -287,6 +312,10 @@ function AccountActions({
       {row.busy ? (
         <span className="flex size-6 items-center justify-center text-fg-2">
           <Spinner size={14} />
+        </span>
+      ) : row.action !== "none" && !ownerConnect ? (
+        <span className="truncate text-footnote text-accent-text" title={OWNER_CONNECT_NOTE}>
+          Sahip bağlamalı
         </span>
       ) : row.action !== "none" ? (
         <Button

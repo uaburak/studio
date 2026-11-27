@@ -45,6 +45,7 @@ vi.mock("../../src/renderer/state/studio.tsx", () => {
   };
 });
 
+import { hiddenSections, LOCAL_ACCESS } from "../../src/renderer/features/access/access.ts";
 import {
   AccountsSection,
   MetaPicker,
@@ -189,6 +190,13 @@ afterEach(() => {
 describe("settings catalog", () => {
   it("groups sections like the AppKit sidebar", () => {
     expect(sectionGroups().map((g) => g.map((s) => s.title))).toEqual([
+      ["Yapay zekâ", "Kullanım"],
+      ["Görünüm", "Bildirimler"],
+      ["Markalar", "Hesaplar", "Yayın"],
+      ["Cihazlar", "Gelişmiş", "Hesap", "Hakkında"],
+    ]);
+    // The owner (and the Mac itself) has no "Hesap": Gelişmiş holds the cloud account.
+    expect(sectionGroups(hiddenSections(LOCAL_ACCESS)).map((g) => g.map((s) => s.title))).toEqual([
       ["Yapay zekâ", "Kullanım"],
       ["Görünüm", "Bildirimler"],
       ["Markalar", "Hesaplar", "Yayın"],

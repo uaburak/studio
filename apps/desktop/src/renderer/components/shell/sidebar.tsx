@@ -4,6 +4,11 @@
 // the user's (dragged by the inner edge, see app-shell).
 import type { Brand, Conversation } from "@studio/contract";
 import { type ReactNode, useMemo } from "react";
+import {
+  useClientConversations,
+  useClientSummary,
+  waitingIds,
+} from "../../features/client-chat/owner-client-chats.ts";
 import { useUnreadComments } from "../../features/comments/comments-data.ts";
 import { UnreadBadge } from "../../features/comments/unread-badge.tsx";
 import { WorkspaceSlot } from "../../features/post-editor/slots.tsx";
@@ -136,14 +141,30 @@ export function SidebarRow({
   );
 }
 
+/** The count of customer conversations waiting for the agency ("Müşteriler 2"). */
+export function WaitingBadge({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <span
+      role="status"
+      aria-label={`${count} müşteri mesajı cevap bekliyor`}
+      className="flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-on-accent tabular-nums"
+    >
+      {count > 99 ? "99+" : count}
+    </span>
+  );
+}
+
 export function GroupHeader({
   label,
   expanded,
   onToggle,
+  badge,
 }: {
   label: string;
   expanded: boolean;
   onToggle(): void;
+  badge?: ReactNode;
 }) {
   return (
     <button
@@ -153,6 +174,7 @@ export function GroupHeader({
       className="no-drag mx-2 mt-2.5 flex h-7 items-center gap-1 rounded-full px-2.5 text-footnote text-fg-3 transition-colors hover:text-fg-2"
     >
       <span className="truncate">{label}</span>
+      {badge}
       {expanded ? (
         <IconChevronDown size={12} strokeWidth={1.75} />
       ) : (
@@ -168,12 +190,15 @@ export function ConversationRow({
   running,
   onOpen,
   menu,
+  waiting = false,
 }: {
   conversation: Conversation;
   selected: boolean;
   running: boolean;
   onOpen(): void;
   menu: MenuEntry[];
+  /** A customer conversation whose last customer message waits for the agency. */
+  waiting?: boolean;
 }) {
   const context = useContextMenu();
   return (
@@ -185,6 +210,15 @@ export function ConversationRow({
         onContextMenu={(event) => context.open(event, menu)}
         trailing={
           <span className="flex shrink-0 items-center">
+            {waiting && (
+              <span
+                data-waiting=""
+                title="Müşteri cevap bekliyor"
+                role="img"
+                aria-label="Müşteri cevap bekliyor"
+                className="mr-1 size-2 rounded-full bg-accent group-hover:hidden"
+              />
+            )}
             {running && (
               <span className="group-hover:hidden group-data-[selected]:hidden" title="Çalışıyor">
                 <WorkingDots size={14} />
@@ -271,6 +305,11 @@ export function Sidebar({ width = SIDEBAR_WIDTH }: { width?: number }) {
   const conversations = useConversations();
   const actions = useConversationActions();
   const unreadComments = useUnreadComments(currentBrandId);
+  // Customer conversations (features/client-chat): their own group, with the waiting count.
+  const clientConversations = useClientConversations();
+  const clientSummary = useClientSummary();
+  const waiting = useMemo(() => waitingIds(clientSummary.data), [clientSummary.data]);
+  const customers = clientConversations.data ?? [];
   const groups = useMemo(
     () =>
       groupConversations(
@@ -371,6 +410,28 @@ export function Sidebar({ width = SIDEBAR_WIDTH }: { width?: number }) {
               </section>
             );
           })}
+          {customers.length > 0 && (
+            <section aria-label="Müşteriler" className="flex flex-col" data-client-group="">
+              <GroupHeader
+                label="Müşteriler"
+                expanded={!collapsed.includes("clients")}
+                onToggle={() => toggleGroup("clients")}
+                badge={<WaitingBadge count={clientSummary.data?.waitingCount ?? 0} />}
+              />
+              {!collapsed.includes("clients") &&
+                customers.map((c) => (
+                  <ConversationRow
+                    key={c.id}
+                    conversation={c}
+                    selected={route.kind === "conversation" && route.id === c.id}
+                    running={c.activeRunId !== null}
+                    waiting={waiting.has(c.id) || c.clientWaitingSince != null}
+                    onOpen={() => navigate({ kind: "conversation", id: c.id })}
+                    menu={actions.menu(c)}
+                  />
+                ))}
+            </section>
+          )}
           <SidebarRow
             icon={<IconArchive size={14} strokeWidth={1.5} />}
             label="Arşivlenen sohbetler"

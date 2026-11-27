@@ -1,0 +1,83 @@
+// What the window shows for who is signed in (features/access):
+// - cloud mode's session ended → the sign-in screen, full window (nothing of the last account);
+// - a customer (`client`) → the customer's own simple app (features/client);
+// - the owner and an Admin → the app (the Admin's sections trimmed inside it);
+// - an account whose Mac needs another start (the owner runs the worker here, others do not) →
+//   one line and a restart button.
+// Ayarlar → Bulut can open the sign-in screen over the app too (local mode's setup).
+import { lazy, Suspense } from "react";
+import { AccessWatcher, useAccess } from "../../features/access/use-access.tsx";
+import { AuthScreen } from "../../features/cloud/auth-screen.tsx";
+import { closeCloudLogin, useCloudPrompts } from "../../features/cloud/store.ts";
+import { bridge } from "../../lib/bridge.ts";
+import { useHost } from "../../state/studio.tsx";
+import { Button, Spinner } from "../ui/controls.tsx";
+import { AppShell } from "./app-shell.tsx";
+
+const ClientApp = lazy(() => import("../../features/client/client-app.tsx"));
+
+function Centered({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex h-full w-full flex-col bg-page">
+      <div className="drag h-11 shrink-0" />
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function AppRoot() {
+  const host = useHost();
+  const access = useAccess();
+  const loginOpen = useCloudPrompts((s) => s.loginOpen);
+  const cloud = host?.cloud;
+
+  let body: React.ReactNode;
+  if (cloud?.state === "auth_required") {
+    body = <AuthScreen mode="relogin" url={cloud.url} email={cloud.email} />;
+  } else if (
+    cloud &&
+    access.ready &&
+    (access.role === "owner") !== ((cloud.role ?? "owner") === "owner")
+  ) {
+    body = (
+      <Centered>
+        <p className="max-w-[420px] text-body text-fg-2">
+          {`Bu hesap (${access.roleLabel}) için Studio yeniden başlamalı.`}
+        </p>
+        <Button variant="primary" onClick={() => void bridge().cloud?.relaunch()}>
+          Yeniden başlat
+        </Button>
+      </Centered>
+    );
+  } else if (cloud && access.role === "client") {
+    body = (
+      <Suspense
+        fallback={
+          <Centered>
+            <Spinner />
+          </Centered>
+        }
+      >
+        <ClientApp />
+      </Suspense>
+    );
+  } else {
+    body = <AppShell />;
+  }
+
+  return (
+    <>
+      <AccessWatcher />
+      {body}
+      {loginOpen && cloud?.state !== "auth_required" && (
+        <AuthScreen
+          mode={cloud ? "relogin" : "setup"}
+          {...(cloud ? { url: cloud.url, email: cloud.email } : {})}
+          onClose={closeCloudLogin}
+        />
+      )}
+    </>
+  );
+}

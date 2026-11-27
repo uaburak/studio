@@ -31,13 +31,14 @@ export function LivePairingCard({ onPaired }: { onPaired?: () => void }) {
 
 export const devicesKey = ["devices"] as const;
 
-export function useDevices() {
+/** `allowed`: false where the account may not list devices (an Admin: the API answers 403). */
+export function useDevices(allowed = true) {
   const api = useApi();
   const up = isHostUp(useHost());
   return useQuery({
     queryKey: devicesKey,
     queryFn: async () => (await api.devices.list()).items,
-    enabled: up,
+    enabled: up && allowed,
     staleTime: 15_000,
   });
 }

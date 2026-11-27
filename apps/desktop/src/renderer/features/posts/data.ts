@@ -28,6 +28,9 @@ import { useEffect, useMemo, useRef } from "react";
 import { useApi } from "../../lib/api.ts";
 import { fetchAllPages, truncatedKey, useListTruncated } from "../../lib/paging.ts";
 import { isHostUp, useHost, useJobs, useJobsSnapshot } from "../../state/studio.tsx";
+import { isOwner } from "../access/access.ts";
+import { useAccess } from "../access/use-access.tsx";
+
 import { boardMonths, buildBoard, cardMonth, nearestMonth, type PostCard } from "./board.ts";
 import { addMonths, type MonthKey, monthKeyOf } from "./dates.ts";
 
@@ -422,10 +425,12 @@ export function usePublishLogs(scheduleId: string | null) {
 export function usePublishingStatus() {
   const api = useApi();
   const up = useUp();
+  const owner = isOwner(useAccess());
   return useQuery({
     queryKey: postKeys.publishing,
     queryFn: (): Promise<PublishingStatus> => api.publishing.status(),
-    enabled: up,
+    // The publishing settings are the owner's (an Admin's API answers 403).
+    enabled: up && owner,
     staleTime: 60_000,
   });
 }

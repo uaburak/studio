@@ -12,6 +12,7 @@ export type BrandTab =
   | "profile"
   | "series"
   | "accounts"
+  | "users"
   | "products"
   | "templates";
 
@@ -21,6 +22,7 @@ export const BRAND_TABS: readonly BrandTab[] = [
   "profile",
   "series",
   "accounts",
+  "users",
   "products",
   "templates",
 ];

@@ -22,6 +22,8 @@ import {
 } from "../../components/ui/icons.tsx";
 import { describeError } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
+import { isOwner } from "../access/access.ts";
+import { useAccess } from "../access/use-access.tsx";
 import { PageHeader, PaneMessage } from "../pane-ui.tsx";
 import { usePanelBrand } from "../panel-brand.ts";
 import {
@@ -143,6 +145,7 @@ export function CommentsBody({ brandId, brandName }: { brandId: string; brandNam
     setRetainedUnread((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
   }, []);
 
+  const owner = isOwner(useAccess());
   const actions = useMemo<Actions>(
     () => ({
       ...rawActions,
@@ -216,12 +219,15 @@ export function CommentsBody({ brandId, brandName }: { brandId: string; brandNam
             >
               Tümünü okundu say
             </Button>
-            <Button
-              icon={<IconRefresh size={14} strokeWidth={1.75} />}
-              onClick={() => void actions.sync()}
-            >
-              Şimdi yenile
-            </Button>
+            {/* Syncing reads every account: the owner's (an Admin sees the last read). */}
+            {owner && (
+              <Button
+                icon={<IconRefresh size={14} strokeWidth={1.75} />}
+                onClick={() => void actions.sync()}
+              >
+                Şimdi yenile
+              </Button>
+            )}
           </>
         }
       >

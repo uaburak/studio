@@ -39,6 +39,8 @@ import { describeError } from "../../lib/api.ts";
 import { percentText } from "../../lib/format.ts";
 import { type BrandTab, useAppStore } from "../../state/app-store.ts";
 import { useAccounts, useBrands } from "../../state/studio.tsx";
+import type { Access } from "../access/access.ts";
+import { useAccess } from "../access/use-access.tsx";
 import { ChecksSettingsSection } from "../checks/checks-settings.tsx";
 import { useBrandAssets } from "../media/media-data.ts";
 import { FieldLabel, PageHeader, TextLink } from "../pane-ui.tsx";
@@ -75,6 +77,8 @@ import { SeriesTab } from "./series-tab.tsx";
 import { SkillsSection } from "./skills-section.tsx";
 import { SpecialDaysSection } from "./special-days-section.tsx";
 import { TemplatesTab } from "./templates-tab.tsx";
+import { canSeeUsersTab } from "./users-data.ts";
+import { BrandCapSection, UsersTab } from "./users-tab.tsx";
 
 export const BRAND_TAB_OPTIONS: { value: BrandTab; label: string }[] = [
   { value: "general", label: "Genel" },
@@ -82,9 +86,15 @@ export const BRAND_TAB_OPTIONS: { value: BrandTab; label: string }[] = [
   { value: "profile", label: "Profil" },
   { value: "series", label: "Seri" },
   { value: "accounts", label: "Hesaplar" },
+  { value: "users", label: "Kullanıcılar" },
   { value: "products", label: "Ürünler" },
   { value: "templates", label: "Şablonlar" },
 ];
+
+/** The sections this account sees (Kullanıcılar: `users.manage` or `brand.clients.manage`). */
+export function brandTabOptions(access: Access): { value: BrandTab; label: string }[] {
+  return BRAND_TAB_OPTIONS.filter((o) => o.value !== "users" || canSeeUsersTab(access));
+}
 
 /** Text areas and long text keep a reading width; everything else uses the full width. */
 const READING_WIDTH = "max-w-[960px]";
@@ -117,8 +127,12 @@ export default function BrandPage({ brandId, tab }: { brandId: string; tab: Bran
   return <BrandPageBody key={brand.id} brand={brand} tab={tab} />;
 }
 
-function BrandPageBody({ brand, tab }: { brand: Brand; tab: BrandTab }) {
+function BrandPageBody({ brand, tab: asked }: { brand: Brand; tab: BrandTab }) {
   const navigate = useAppStore((s) => s.navigate);
+  const access = useAccess();
+  const options = brandTabOptions(access);
+  // A section this account does not see (an old route): the brand kit instead.
+  const tab: BrandTab = options.some((o) => o.value === asked) ? asked : "kit";
   const setTab = (next: BrandTab) => navigate({ kind: "brand", id: brand.id, tab: next });
   const kit = useBrandKit(brand.id);
   const profiles = useBrandProfiles(brand.id);
@@ -158,7 +172,7 @@ function BrandPageBody({ brand, tab }: { brand: Brand; tab: BrandTab }) {
             label="Bölüm"
             value={tab}
             onChange={setTab}
-            options={BRAND_TAB_OPTIONS}
+            options={options}
           />
         </div>
       </PageHeader>
@@ -169,6 +183,7 @@ function BrandPageBody({ brand, tab }: { brand: Brand; tab: BrandTab }) {
           {tab === "profile" && <ProfileTab brand={brand} profiles={profiles.data ?? []} />}
           {tab === "series" && <SeriesTab brand={brand} />}
           {tab === "accounts" && <AccountsTab lines={card.platforms} />}
+          {tab === "users" && <UsersTab brand={brand} />}
           {tab === "products" && <ProductsTab brand={brand} />}
           {tab === "templates" && <TemplatesTab brand={brand} />}
         </div>
@@ -326,6 +341,7 @@ function GeneralTab({ brand }: { brand: Brand }) {
           <option value="loose">Esnek</option>
         </select>
       </Row>
+      <BrandCapSection brandId={brand.id} />
       <div className="flex items-center gap-3 pt-4">
         <Button
           variant="primary"

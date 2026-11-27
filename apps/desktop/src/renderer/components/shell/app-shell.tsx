@@ -6,6 +6,8 @@
 // The sidebar's and the panel's inner edges resize them.
 import { lazy, Suspense, useEffect } from "react";
 import type { MenuCommand } from "../../../shared/ipc.ts";
+import { isOwner } from "../../features/access/access.ts";
+import { useAccess } from "../../features/access/use-access.tsx";
 import { useApprovalStream } from "../../features/approvals/approvals-data.ts";
 import { openApprovalNoticeRoute } from "../../features/approvals/notice-route.ts";
 import { requestNewBrand } from "../../features/brand/new-brand-request.ts";
@@ -279,6 +281,8 @@ function useCommands() {
 export function AppShell() {
   useCommands();
   useApprovalStream();
+  // The setup guide (Claude sign-in, the first brand) is the owner's; an Admin has neither.
+  const owner = isOwner(useAccess());
   const route = useAppStore((s) => s.route);
   const sidebarPresented = useAppStore((s) => s.sidebarPresented);
   const sidebarWidth = useAppStore((s) => s.sidebarWidth);
@@ -373,7 +377,7 @@ export function AppShell() {
       </main>
       <SearchPalette />
       <SettingsSheet />
-      <OnboardingSheet />
+      {owner && <OnboardingSheet />}
       <Lightbox />
       <ToastHost />
     </div>

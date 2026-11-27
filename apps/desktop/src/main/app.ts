@@ -19,9 +19,13 @@ import { ACCOUNTS_IPC } from "../shared/accounts-ipc.ts";
 import { CANVAS_RUNNER_PAGE } from "../shared/canvas-runner.ts";
 import {
   CLOUD_IPC,
+  type CloudInviteAcceptInput,
+  type CloudInviteInput,
   type CloudLoginInput,
   type CloudResult,
+  type CloudRole,
   type CloudView,
+  DEFAULT_CLOUD_URL,
   DEV_RELAUNCH_MESSAGE,
 } from "../shared/cloud-ipc.ts";
 import { DRAFTS_IPC } from "../shared/drafts.ts";
@@ -121,6 +125,12 @@ export function startApp(): void {
     log: (message) => mainLog.write("info", message),
   });
   const cloudUrl: string | null = cloudAccount.active() ? cloudAccount.url() : null;
+  /**
+   * The role this start runs with: the owner's Mac runs the worker, the canvas runner and the
+   * activity notices; an Admin's or a customer's Mac only shows the cloud (fixed until restart).
+   */
+  const cloudRole: CloudRole = cloudUrl ? (cloudAccount.role() ?? "owner") : "owner";
+  const cloudOwner = cloudRole === "owner";
   writeCloudMarker(stateDir, cloudUrl);
   if (cloudUrl) mainLog.write("info", `bulut kipi: ${cloudUrl}`);
   /** The owner's session, read (async safeStorage) before anything uses it; null: none. */
@@ -150,7 +160,7 @@ export function startApp(): void {
       remoteHostname: s.remoteHostname,
       preferredAPIPort: 8790,
       preferredLANPort: 8791,
-      cloud: cloudUrl ? { apiUrl: cloudUrl } : null,
+      cloud: cloudUrl ? { apiUrl: cloudUrl, worker: cloudOwner } : null,
     };
   }
 
@@ -195,7 +205,9 @@ export function startApp(): void {
   const host = created.host;
   /** What the page sees: the host, and in cloud mode the cloud link. */
   const hostSnapshot = () =>
-    cloudLink ? { ...host.snapshot(), cloud: cloudLink.status() } : host.snapshot();
+    cloudLink
+      ? { ...host.snapshot(), cloud: { ...cloudLink.status(), role: cloudRole } }
+      : host.snapshot();
 
   let mainWindow: BrowserWindow | null = null;
 
@@ -269,7 +281,8 @@ export function startApp(): void {
   // Job, publish and consent notices come from here, also while the window is closed (A8).
   const activity = new ActivityNotices({
     target: (): ApiTarget | null => {
-      if (cloudUrl) return cloudTarget();
+      // An Admin's or a customer's Mac gets no job / publish notices (the owner's Mac does).
+      if (cloudUrl) return cloudOwner ? cloudTarget() : null;
       const snapshot = host.snapshot();
       const up = snapshot.status.kind === "running" || snapshot.status.kind === "attached";
       return up && snapshot.apiPort !== null
@@ -788,8 +801,47 @@ export function startApp(): void {
       signedIn: secrets.hasSync("cloud-session"),
       state: cloudLink?.state ?? null,
       detail: cloudLink?.status().detail ?? null,
+      role: config ? config.role : null,
     };
   }
+
+  /**
+   * After a sign-in or an accepted invite. Cloud mode: the new session is used at once, unless
+   * the account needs another start (the owner's Mac runs the worker, an Admin's or a
+   * customer's does not): then the page restarts the app. Local mode: cloud mode on the next start.
+   */
+  async function afterSignIn(result: CloudResult): Promise<CloudResult> {
+    if (!result.ok) return result;
+    if (cloudUrl) {
+      const role = result.role ?? cloudAccount.role() ?? "owner";
+      if ((role === "owner") !== cloudOwner) {
+        cloudSession = null;
+        cloudCanvasToken = null;
+        activity.refresh();
+        canvasExecutor?.refresh();
+        return {
+          ok: true,
+          role,
+          relaunch: true,
+          message: "Giriş yapıldı. Bu hesap için Studio yeniden başlamalı.",
+        };
+      }
+      cloudSession = await cloudAccount.session();
+      cloudCanvasToken = await cloudAccount.canvasToken();
+      cloudLink?.reset();
+      activity.refresh();
+      canvasExecutor?.refresh();
+      return { ok: true, role, message: "Yeniden giriş yapıldı." };
+    }
+    return {
+      ok: true,
+      ...(result.role ? { role: result.role } : {}),
+      message: "Giriş yapıldı. Studio yeniden başlayınca bulut kipinde açılır.",
+    };
+  }
+
+  /** The server a sign-in goes to: the running cloud, else the typed address (or the default). */
+  const signInUrl = (typed: string) => cloudUrl ?? (typed.trim() || DEFAULT_CLOUD_URL);
 
   /** Ayarlar → Gelişmiş → Bulut and the status band (shared/cloud-ipc.ts). */
   function registerCloudIpc(): void {
@@ -807,21 +859,38 @@ export function startApp(): void {
         return { ok: false, message: "E-posta, parola ve adres gerekli." };
       }
       // Cloud mode signs in again only to the cloud it runs against.
-      const url = cloudUrl ?? input.url;
-      const result = await cloudAccount.login({ ...input, url } as CloudLoginInput);
-      if (!result.ok) return result;
-      if (cloudUrl) {
-        cloudSession = await cloudAccount.session();
-        cloudCanvasToken = await cloudAccount.canvasToken();
-        cloudLink?.reset();
-        activity.refresh();
-        canvasExecutor?.refresh();
-        return { ok: true, message: "Yeniden giriş yapıldı." };
+      const url = signInUrl(input.url);
+      return afterSignIn(await cloudAccount.login({ ...input, url } as CloudLoginInput));
+    });
+    ipcMain.handle(CLOUD_IPC.inviteInspect, async (_event, raw: unknown) => {
+      const input = (raw ?? {}) as Partial<CloudInviteInput>;
+      if (typeof input.url !== "string" || typeof input.code !== "string") {
+        return { ok: false, message: "Davet kodu gerekli." };
       }
-      return {
-        ok: true,
-        message: "Giriş yapıldı. Studio yeniden başlayınca bulut kipinde açılır.",
-      };
+      if (input.url.length > 512 || input.code.length > 2048) {
+        return { ok: false, message: "Davet kodu tanınmadı." };
+      }
+      return cloudAccount.inspectInvite({ url: signInUrl(input.url), code: input.code });
+    });
+    ipcMain.handle(CLOUD_IPC.inviteAccept, async (_event, raw: unknown) => {
+      const input = (raw ?? {}) as Partial<CloudInviteAcceptInput>;
+      if (
+        typeof input.url !== "string" ||
+        typeof input.code !== "string" ||
+        typeof input.password !== "string" ||
+        input.url.length > 512 ||
+        input.code.length > 2048 ||
+        input.password.length > 128
+      ) {
+        return { ok: false, message: "Davet kodu ve şifre gerekli." };
+      }
+      return afterSignIn(
+        await cloudAccount.acceptInvite({
+          url: signInUrl(input.url),
+          code: input.code,
+          password: input.password,
+        }),
+      );
     });
     ipcMain.handle(CLOUD_IPC.logout, async () => {
       const result = await cloudAccount.logout();

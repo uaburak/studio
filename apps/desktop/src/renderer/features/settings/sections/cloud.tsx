@@ -8,6 +8,7 @@ import type { CloudView } from "../../../../shared/cloud-ipc.ts";
 import { Button, Spinner, TextField } from "../../../components/ui/controls.tsx";
 import { bridge } from "../../../lib/bridge.ts";
 import { useHost } from "../../../state/studio.tsx";
+import { openCloudLogin } from "../../cloud/store.ts";
 import { ITEMS } from "../catalog.ts";
 import { FormFooter, Row, Subheader, useConfirm } from "../parts.tsx";
 
@@ -183,13 +184,19 @@ export function CloudRows() {
                 </>
               }
               buttons={
-                <Button
-                  disabled={busy || !url.trim() || !email.trim()}
-                  icon={busy ? <Spinner size={12} /> : undefined}
-                  onClick={() => void login()}
-                >
-                  Giriş yap
-                </Button>
+                <>
+                  <Button
+                    disabled={busy || !url.trim() || !email.trim()}
+                    icon={busy ? <Spinner size={12} /> : undefined}
+                    onClick={() => void login()}
+                  >
+                    Giriş yap
+                  </Button>
+                  {/* The full sign-in screen: also "Davet kodum var" (an invited account). */}
+                  <Button variant="ghost" disabled={busy} onClick={openCloudLogin}>
+                    Davet kodum var
+                  </Button>
+                </>
               }
               message={message?.text ?? null}
               messageTone={message?.error ? "danger" : "default"}

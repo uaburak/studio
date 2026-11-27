@@ -5,6 +5,8 @@
 import type { AiSpendModel, AiSpendProviderTotals, AiSpendSummary } from "@studio/contract";
 import { QueryClientContext, useQuery } from "@tanstack/react-query";
 import { useContext } from "react";
+import { isOwner } from "../features/access/access.ts";
+import { useAccess } from "../features/access/use-access.tsx";
 import { isHostUp, useHost } from "../state/studio.tsx";
 import { ApiContext, useApi } from "./api.ts";
 
@@ -155,10 +157,12 @@ export function geminiSpendLine(spend: AiSpendSummary): {
 export function useAiSpend(enabled = true, options: { poll?: boolean } = {}) {
   const api = useApi();
   const up = isHostUp(useHost());
+  const owner = isOwner(useAccess());
   return useQuery({
     queryKey: spendKey,
     queryFn: () => api.ai.spend({ tzOffset: new Date().getTimezoneOffset() }),
-    enabled: up && enabled,
+    // The global spend is the owner's (an Admin reads their brand's: Marka → Genel).
+    enabled: up && enabled && owner,
     staleTime: 30_000,
     refetchInterval: options.poll === false ? false : 60_000,
   });

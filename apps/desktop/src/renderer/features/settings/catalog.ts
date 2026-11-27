@@ -13,6 +13,7 @@ export type SectionId =
   | "publishing"
   | "devices"
   | "advanced"
+  | "account"
   | "about";
 
 export interface SectionInfo {
@@ -48,6 +49,12 @@ export const SECTIONS: SectionInfo[] = [
     title: "Gelişmiş",
     group: 3,
     keywords: "mac sunucusu sunucu api worker ağ tünel adres port",
+  },
+  {
+    id: "account",
+    title: "Hesap",
+    group: 3,
+    keywords: "çıkış oturum parola şifre rol admin kullanıcı",
   },
   { id: "about", title: "Hakkında", group: 3, keywords: "sürüm versiyon" },
 ];
@@ -110,6 +117,22 @@ function item(
 /** Every fixed row of the sheet (the panes build their rows from these). */
 export const ITEMS = {
   // Markalar
+  // Hesap (an Admin's own account; the owner's is in Gelişmiş → Bulut)
+  accountWho: item("account.who", "account", "Hesap", "", "ad e-posta rol"),
+  accountPassword: item(
+    "account.password",
+    "account",
+    "Şifre",
+    "Şifreni değiştir; diğer oturumların kapanır.",
+    "parola değiştir",
+  ),
+  accountSignOut: item(
+    "account.signOut",
+    "account",
+    "Çıkış yap",
+    "Bu Mac'teki oturumu kapatır; Studio yerel kipte yeniden başlar.",
+    "oturum kapat",
+  ),
   newBrand: item(
     "brands.new",
     "brands",

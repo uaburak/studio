@@ -65,7 +65,16 @@ const STATE_PILL: Record<PostState, string> = {
 const ALWAYS_SHOWN: ReadonlySet<PostState> = new Set(["generating", "failed", "generationFailed"]);
 
 /** The tile's state as a small caption on a pill in the state's colour (top left). */
-export function StateLabel({ state, spin = false }: { state: PostState; spin?: boolean }) {
+export function StateLabel({
+  state,
+  spin = false,
+  text,
+}: {
+  state: PostState;
+  spin?: boolean;
+  /** Other words for the state (the customer app's labels). */
+  text?: string | undefined;
+}) {
   return (
     <span
       data-state-label={state}
@@ -75,10 +84,17 @@ export function StateLabel({ state, spin = false }: { state: PostState; spin?: b
       )}
     >
       {spin && <Spinner size={9} />}
-      <span className="truncate">{STATE_LABEL[state]}</span>
+      <span className="truncate">{text ?? STATE_LABEL[state]}</span>
     </span>
   );
 }
+
+/**
+ * What a tile itself needs: a click (`open`); "Düzenle", the menu and "Yeniden dene" only where
+ * the viewer may edit (the customer app's tiles have none).
+ */
+export type PostCardViewActions = Pick<PostCardActions, "open"> &
+  Partial<Pick<PostCardActions, "edit" | "retry" | "contextMenu">>;
 
 const PostCardBody = forwardRef<
   HTMLLIElement,
@@ -90,7 +106,7 @@ const PostCardBody = forwardRef<
     picked?: boolean;
     /** CSS aspect ratio of the tile ("3 / 4" posts, "9 / 16" Reels and stories). */
     aspect?: string;
-    actions: PostCardActions;
+    actions: PostCardViewActions;
   }
 >(function PostCardView(
   { card, brandName, selected = false, picked = false, aspect = "3 / 4", actions },
@@ -129,7 +145,7 @@ const PostCardBody = forwardRef<
         type="button"
         tabIndex={-1}
         aria-label={`Postu önizle: ${card.content.title}`}
-        title={`${card.content.title}\n${meta} · ${STATE_LABEL[state]}${awaiting ? " · Onay bekliyor" : ""}`}
+        title={`${card.content.title}\n${meta} · ${card.stateText ?? STATE_LABEL[state]}${awaiting ? " · Onay bekliyor" : ""}`}
         onClick={(event) => actions.open(card, mediaRect(event.currentTarget), event)}
         className="block w-full text-left"
       >
@@ -194,7 +210,7 @@ const PostCardBody = forwardRef<
                   "opacity-0 group-hover:opacity-100 group-data-[selected]:opacity-100 group-focus-within:opacity-100",
               )}
             >
-              <StateLabel state={state} spin={state === "generating"} />
+              <StateLabel state={state} spin={state === "generating"} text={card.stateText} />
             </span>
           </span>
           {(isReel || carousel) && (
@@ -237,22 +253,24 @@ const PostCardBody = forwardRef<
           Yeniden dene
         </button>
       )}
-      <div
-        role="toolbar"
-        aria-label="Post işlemleri"
-        // Only "Düzenle" here: download and the rest live in the right-click menu.
-        className={cn(
-          "glass absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-full p-0.5",
-          "opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-data-[selected]:opacity-100 focus-within:opacity-100",
-        )}
-      >
-        <IconButton
-          icon={<IconPencil size={13} strokeWidth={1.75} />}
-          label="Düzenle"
-          size={24}
-          onClick={(event) => actions.edit(card, mediaRect(event.currentTarget))}
-        />
-      </div>
+      {actions.edit && (
+        <div
+          role="toolbar"
+          aria-label="Post işlemleri"
+          // Only "Düzenle" here: download and the rest live in the right-click menu.
+          className={cn(
+            "glass absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-full p-0.5",
+            "opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-data-[selected]:opacity-100 focus-within:opacity-100",
+          )}
+        >
+          <IconButton
+            icon={<IconPencil size={13} strokeWidth={1.75} />}
+            label="Düzenle"
+            size={24}
+            onClick={(event) => actions.edit?.(card, mediaRect(event.currentTarget))}
+          />
+        </div>
+      )}
     </li>
   );
 });

@@ -1,0 +1,35 @@
+// The customer app's shared state: its API (features/client/portal-api.ts), the brands it sees
+// and the one it looks at. The pages read it through `useClient()`.
+import type { ClientBrand } from "@studio/contract";
+import { createContext, useContext } from "react";
+import type { ClientPortalApi } from "./portal-api.ts";
+
+export type ClientPage = "profile" | "approvals" | "calendar" | "chat" | "account";
+
+export interface ClientValue {
+  api: ClientPortalApi;
+  brands: readonly ClientBrand[];
+  /** The brand on screen (null while the brands load or when there is none). */
+  brandId: string | null;
+  setBrand(id: string): void;
+  page: ClientPage;
+  setPage(page: ClientPage): void;
+}
+
+export const ClientContext = createContext<ClientValue | null>(null);
+
+export function useClient(): ClientValue {
+  const value = useContext(ClientContext);
+  if (!value) throw new Error("ClientContext missing");
+  return value;
+}
+
+export const clientKeys = {
+  all: ["client"] as const,
+  brands: ["client", "brands"] as const,
+  contents: (brandId: string | null) => ["client", "contents", brandId] as const,
+  content: (id: string) => ["client", "content", id] as const,
+  feedback: (id: string) => ["client", "feedback", id] as const,
+  calendar: (brandId: string | null) => ["client", "calendar", brandId] as const,
+  conversations: (brandId: string | null) => ["client", "conversations", brandId] as const,
+};

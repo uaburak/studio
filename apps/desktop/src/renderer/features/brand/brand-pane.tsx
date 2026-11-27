@@ -10,6 +10,8 @@ import { describeError } from "../../lib/api.ts";
 import { percentText } from "../../lib/format.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { useAccounts, useBrands, useConversations } from "../../state/studio.tsx";
+import { can } from "../access/access.ts";
+import { useAccess } from "../access/use-access.tsx";
 import { FieldLabel, PaneMessage } from "../pane-ui.tsx";
 import { usePanelBrand } from "../panel-brand.ts";
 import {
@@ -27,6 +29,7 @@ export function BrandPane() {
   const { brandId, brand } = usePanelBrand();
   const brands = useBrands();
   const [creating, setCreating] = useState(false);
+  const canCreate = can(useAccess(), "brands.create");
   if (!brandId || !brand) {
     const loading = brands.isLoading;
     return (
@@ -41,7 +44,7 @@ export function BrandPane() {
                 : "Başlıktaki menüden bir marka seç."
           }
           action={
-            loading ? undefined : (
+            loading || !canCreate ? undefined : (
               <Button
                 size="sm"
                 icon={<IconPlus size={12} strokeWidth={2} />}
@@ -75,6 +78,7 @@ function BrandCardView({ brandId }: { brandId: string }) {
   const conversations = useConversations();
   const [creating, setCreating] = useState(false);
   const [starting, setStarting] = useState(false);
+  const canCreate = can(useAccess(), "brands.create");
   if (!brand) return null;
 
   const card = brandCard({
@@ -103,13 +107,17 @@ function BrandCardView({ brandId }: { brandId: string }) {
               onSelect: () => setCurrentBrand(b.id),
             })),
         ]),
-    { type: "separator" },
-    {
-      id: "new",
-      label: "Yeni marka…",
-      icon: <IconPlus size={14} strokeWidth={1.5} />,
-      onSelect: () => setCreating(true),
-    },
+    ...(canCreate
+      ? [
+          { type: "separator" as const },
+          {
+            id: "new",
+            label: "Yeni marka…",
+            icon: <IconPlus size={14} strokeWidth={1.5} />,
+            onSelect: () => setCreating(true),
+          },
+        ]
+      : []),
   ];
 
   const analyze = async () => {

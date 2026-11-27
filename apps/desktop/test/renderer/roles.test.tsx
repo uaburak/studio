@@ -1,0 +1,891 @@
+// Roles of 2026-11-27 in the Mac app: the access model, Marka → Kullanıcılar (owner / Admin,
+// the one-time invite code, removing with a question, the step-up dialog), the brand's monthly
+// AI cap, what an Admin does not see, the customer app (the owner's Profil tiles fed by the
+// adapter, nothing to edit), the sign-in screen (two tabs, the invite flow) and customer
+// conversations on the agency's side (the reply composer, the waiting badge).
+import type {
+  ApiClient,
+  AuthMe,
+  BrandAiSpend,
+  BrandUser,
+  ClientContent,
+  ClientContentSummary,
+  ClientMessage,
+  Conversation,
+} from "@studio/contract";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CloudBridge } from "../../src/shared/cloud-ipc.ts";
+import type { DesktopSettings, HostSnapshot } from "../../src/shared/ipc.ts";
+
+const state = vi.hoisted(() => ({
+  settings: null as unknown as DesktopSettings,
+  host: null as unknown as HostSnapshot,
+  brands: [] as unknown[],
+}));
+
+vi.mock("../../src/renderer/state/studio.tsx", () => ({
+  queryKeys: { brands: ["brands"], conversations: ["conversations"], accounts: ["accounts"] },
+  isHostUp: () => true,
+  useHost: () => state.host,
+  useSettings: () => ({ settings: state.settings, update: vi.fn() }),
+  useOptionalSettings: () => ({ settings: state.settings, update: vi.fn() }),
+  useJobs: () => ({ jobs: [], presence: null, status: "open" }),
+  useJobsSnapshot: () => ({ jobs: [], presence: null, status: "open" }),
+  useJobList: () => [],
+  useBrands: () => ({ data: state.brands, isSuccess: true, isLoading: false, isPending: false }),
+  useAccounts: () => ({ data: [], isSuccess: true, isError: false }),
+  useConversations: () => ({ data: [], isLoading: false }),
+  useConversationCache: () => null,
+  useJobsController: () => null,
+}));
+
+import { UserBubble } from "../../src/renderer/components/chat/messages.tsx";
+import { WaitingBadge } from "../../src/renderer/components/shell/sidebar.tsx";
+import {
+  type Access,
+  accessOf,
+  hiddenSections,
+  LOCAL_ACCESS,
+  scopeKey,
+} from "../../src/renderer/features/access/access.ts";
+import { AccessProvider, jobsScopeFor } from "../../src/renderer/features/access/use-access.tsx";
+import { AccountsSection } from "../../src/renderer/features/accounts/accounts-section.tsx";
+import BrandsPage from "../../src/renderer/features/brand/brands-page.tsx";
+import { parseCap, spendLine } from "../../src/renderer/features/brand/users-data.ts";
+import { BrandCapSection, UsersTab } from "../../src/renderer/features/brand/users-tab.tsx";
+import { clientCard } from "../../src/renderer/features/client/adapter.ts";
+import { ClientShell } from "../../src/renderer/features/client/client-app.tsx";
+import {
+  applyClientStream,
+  EMPTY_CLIENT_CHAT,
+} from "../../src/renderer/features/client/client-chat-model.ts";
+import type { ClientPortalApi } from "../../src/renderer/features/client/portal-api.ts";
+import { AgencyReplyComposer } from "../../src/renderer/features/client-chat/agency-reply.tsx";
+import { waitingIds } from "../../src/renderer/features/client-chat/owner-client-chats.ts";
+import { AuthScreen } from "../../src/renderer/features/cloud/auth-screen.tsx";
+import { ReauthDialog } from "../../src/renderer/features/cloud/prompts.tsx";
+import { requestReauth, useCloudPrompts } from "../../src/renderer/features/cloud/store.ts";
+import { SettingsSheet } from "../../src/renderer/features/settings/settings-sheet.tsx";
+import { ApiContext, createStudioClient, setAssetSource } from "../../src/renderer/lib/api.ts";
+import {
+  createFallbackBridge,
+  fallbackSettings,
+  setBridge,
+} from "../../src/renderer/lib/bridge.ts";
+import { thumbUrl } from "../../src/renderer/lib/thumbnail.ts";
+import { buildTranscript } from "../../src/renderer/lib/transcript.ts";
+import { useAppStore } from "../../src/renderer/state/app-store.ts";
+import {
+  CLIENT_CONVERSATION_KEY,
+  LIVE_REFRESH,
+  LiveRefresh,
+} from "../../src/renderer/state/live-refresh.ts";
+import { conversation, message, text } from "./fixtures.ts";
+
+const CLOUD = "https://studio.example.com";
+const T = "2026-11-27T10:00:00.000Z";
+const HASH = "a".repeat(64);
+const TOKEN = `sui_${"k".repeat(43)}`;
+
+function cloudHost(role: "owner" | "member" | "client" = "owner"): HostSnapshot {
+  return {
+    status: { kind: "running" },
+    apiPort: null,
+    lanPort: null,
+    instance: null,
+    lanUrls: [],
+    tunnelUrl: null,
+    tunnelNote: null,
+    services: {},
+    ownsChildren: true,
+    cloud: { url: CLOUD, state: "connected", email: "a@example.com", detail: null, role },
+  };
+}
+
+function me(role: "owner" | "member" | "client", capabilities: string[]): AuthMe {
+  return {
+    user: {
+      id: `u-${role}`,
+      tenantId: "00000000-0000-7000-8000-000000000001",
+      email: `${role}@example.com`,
+      name: role === "member" ? "Ece Admin" : role === "client" ? "Cem Müşteri" : "Sahip",
+      role,
+      status: "active",
+      brandIds: role === "owner" ? [] : ["b1"],
+      createdAt: T,
+      updatedAt: T,
+    },
+    session: {
+      id: "s1",
+      deviceName: "Mac",
+      platform: "macos",
+      createdAt: T,
+      lastSeenAt: T,
+      expiresAt: T,
+      current: true,
+    },
+    access: {
+      role,
+      roleLabel: { owner: "Süper admin", member: "Admin", client: "Müşteri" }[role],
+      allBrands: role === "owner",
+      brands: role === "owner" ? [] : [{ id: "b1", name: "MTM Agro" }],
+      capabilities: capabilities as AuthMe["access"]["capabilities"],
+    },
+  };
+}
+
+const OWNER: Access = accessOf(
+  me("owner", [
+    "owner.settings",
+    "brands.create",
+    "studio",
+    "users.manage",
+    "brand.clients.manage",
+    "brand.admins.manage",
+    "brand.spend.read",
+    "brand.spend.cap",
+  ]),
+  "owner",
+);
+const ADMIN: Access = accessOf(
+  me("member", ["studio", "brand.clients.manage", "brand.spend.read"]),
+  "member",
+);
+
+const brand = {
+  id: "b1",
+  name: "MTM Agro",
+  slug: "mtm-agro",
+  status: "active",
+  defaultLanguage: "tr",
+  createdAt: T,
+  updatedAt: T,
+};
+
+function brandUser(over: Partial<BrandUser> = {}): BrandUser {
+  return {
+    id: "u2",
+    tenantId: "00000000-0000-7000-8000-000000000001",
+    email: "cem@example.com",
+    name: "Cem",
+    role: "client",
+    status: "invited",
+    brandIds: ["b1"],
+    createdAt: T,
+    updatedAt: T,
+    roleLabel: "Müşteri",
+    ...over,
+  };
+}
+
+function wrap(ui: ReactNode, api: unknown, access: Access = OWNER) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <ApiContext.Provider value={api as ApiClient}>
+      <QueryClientProvider client={client}>
+        <AccessProvider value={access}>{ui}</AccessProvider>
+      </QueryClientProvider>
+    </ApiContext.Provider>,
+  );
+}
+
+beforeEach(() => {
+  state.settings = { ...fallbackSettings(), settingsSection: "brands" };
+  state.host = cloudHost();
+  state.brands = [brand];
+  useCloudPrompts.setState({ reauthOpen: false, loginOpen: false, waiting: [] });
+  useAppStore.setState({ settingsOpen: false, toasts: [] });
+});
+
+afterEach(() => {
+  setBridge(undefined);
+  setAssetSource("owner");
+  vi.unstubAllGlobals();
+});
+
+// --- the access model ---------------------------------------------------------------------------
+
+describe("access", () => {
+  it("local mode is the owner; cloud mode follows /me, the start role until it answers", () => {
+    expect(LOCAL_ACCESS.role).toBe("owner");
+    expect(scopeKey(LOCAL_ACCESS)).toBe("local");
+    const early = accessOf(null, "member");
+    expect(early).toMatchObject({ ready: false, role: "member", roleLabel: "Admin" });
+    expect(scopeKey(early)).toBeNull();
+    expect(ADMIN).toMatchObject({ ready: true, role: "member", brandIds: ["b1"] });
+    expect(scopeKey(ADMIN)).toBe("u-member|member|b1");
+    expect(scopeKey(OWNER)).toBe("u-owner|owner|*");
+  });
+
+  it("an Admin's settings: no AI, usage, publishing, devices or Gelişmiş; Hesap instead", () => {
+    expect([...hiddenSections(ADMIN)].sort()).toEqual(
+      ["advanced", "ai", "devices", "publishing", "usage"].sort(),
+    );
+    expect([...hiddenSections(OWNER)]).toEqual(["account"]);
+  });
+
+  it("the job stream: every job (owner), the current brand (Admin), none (customer)", () => {
+    expect(jobsScopeFor(OWNER, null)).toEqual({ kind: "all" });
+    expect(jobsScopeFor(ADMIN, null)).toEqual({ kind: "brand", brandId: "b1" });
+    expect(jobsScopeFor(ADMIN, "b-other")).toEqual({ kind: "brand", brandId: "b1" });
+    expect(jobsScopeFor(accessOf(me("client", ["client"]), "client"), "b1")).toEqual({
+      kind: "none",
+    });
+  });
+});
+
+// --- Marka → Kullanıcılar -----------------------------------------------------------------------
+
+describe("the brand's users tab", () => {
+  function usersApi(over: Record<string, unknown> = {}) {
+    return {
+      brandUsers: {
+        list: vi.fn(async () => ({
+          items: [
+            brandUser(),
+            brandUser({
+              id: "u3",
+              name: "Ece",
+              email: "ece@example.com",
+              role: "member",
+              status: "active",
+              roleLabel: "Admin",
+            }),
+          ],
+        })),
+        create: vi.fn(async (_b: string, input: { name: string; email: string; role: string }) => ({
+          user: brandUser({ id: "u9", name: input.name, email: input.email }),
+          invite: { token: TOKEN, expiresAt: "2026-11-30T07:00:00.000Z" },
+        })),
+        invite: vi.fn(async () => ({
+          user: brandUser(),
+          invite: { token: TOKEN, expiresAt: "2026-11-30T07:00:00.000Z" },
+        })),
+        update: vi.fn(async () => brandUser({ role: "member", roleLabel: "Admin" })),
+        remove: vi.fn(async () => undefined),
+        ...over,
+      },
+    };
+  }
+
+  it("lists name, e-mail, role and state; the owner changes roles and adds Admins", async () => {
+    const api = usersApi();
+    wrap(<UsersTab brand={brand as never} />, api, OWNER);
+    const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
+    const cem = within(list).getByText("Cem").closest("li") as HTMLElement;
+    expect(within(cem).getByText("cem@example.com")).toBeInTheDocument();
+    expect(within(cem).getByText("Davet bekliyor")).toBeInTheDocument();
+    await userEvent.selectOptions(within(cem).getByLabelText("Cem rolü"), "member");
+    expect(api.brandUsers.update).toHaveBeenCalledWith("b1", "u2", { role: "member" });
+    await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
+    const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
+    expect(within(dialog).getByRole("radio", { name: "Admin" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("radio", { name: "Müşteri" })).toBeInTheDocument();
+  });
+
+  it("an Admin adds customers only, changes no roles and manages no Admins", async () => {
+    const api = usersApi();
+    wrap(<UsersTab brand={brand as never} />, api, ADMIN);
+    const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
+    expect(within(list).queryByLabelText("Cem rolü")).toBeNull();
+    const ece = within(list).getByText("Ece").closest("li") as HTMLElement;
+    expect(within(ece).queryByRole("button", { name: "Markadan çıkar" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
+    const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
+    expect(within(dialog).queryByRole("radio", { name: "Admin" })).toBeNull();
+    expect(within(dialog).getByText("Rol: Müşteri")).toBeInTheDocument();
+  });
+
+  it("adding shows the one-time code with copy, a QR code and its expiry", async () => {
+    const api = usersApi();
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    wrap(<UsersTab brand={brand as never} />, api, ADMIN);
+    await screen.findByRole("list", { name: "Marka kullanıcıları" });
+    await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
+    const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
+    await userEvent.type(within(dialog).getByLabelText("Ad"), "Deniz");
+    await userEvent.type(within(dialog).getByLabelText("E-posta"), "deniz@example.com");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ekle ve davet et" }));
+    expect(api.brandUsers.create).toHaveBeenCalledWith("b1", {
+      name: "Deniz",
+      email: "deniz@example.com",
+      role: "client",
+    });
+    const invite = await screen.findByRole("dialog", { name: "Davet kodu" });
+    expect(invite.querySelector("[data-invite-code]")?.textContent).toBe(TOKEN);
+    expect(within(invite).getByRole("img", { name: "Davet karekodu" })).toBeInTheDocument();
+    expect(within(invite).getByText(/Son geçerlilik: 30 Kas/)).toBeInTheDocument();
+    await userEvent.click(within(invite).getByRole("button", { name: "Kopyala" }));
+    expect(writeText).toHaveBeenCalledWith(TOKEN);
+  });
+
+  it("removing from the brand asks first", async () => {
+    const api = usersApi();
+    wrap(<UsersTab brand={brand as never} />, api, OWNER);
+    const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
+    const cem = within(list).getByText("Cem").closest("li") as HTMLElement;
+    await userEvent.click(within(cem).getByRole("button", { name: "Markadan çıkar" }));
+    expect(api.brandUsers.remove).not.toHaveBeenCalled();
+    const ask = screen.getByRole("dialog", { name: "Markadan çıkarılsın mı?" });
+    expect(ask).toHaveTextContent("Cem artık MTM Agro markasını göremez");
+    await userEvent.click(within(ask).getByRole("button", { name: "Markadan çıkar" }));
+    await waitFor(() => expect(api.brandUsers.remove).toHaveBeenCalledWith("b1", "u2"));
+  });
+
+  it("a reauth_required new invite asks the password, then goes again and shows the code", async () => {
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    const calls: string[] = [];
+    let invites = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(String(input), "http://x").pathname;
+        calls.push(`${init?.method ?? "GET"} ${path}`);
+        if (path === "/api/brands/b1/users") return json(200, { items: [brandUser()] });
+        if (path === "/api/brands/b1/users/u2/invite") {
+          invites += 1;
+          return invites === 1
+            ? json(403, { error: { code: "reauth_required", message: "Parolanı yeniden gir." } })
+            : json(200, {
+                user: brandUser(),
+                invite: { token: TOKEN, expiresAt: "2026-11-30T07:00:00.000Z" },
+              });
+        }
+        if (path === "/api/auth/reauth") {
+          return json(200, { reauthenticatedAt: T, validUntil: T });
+        }
+        return json(404, { error: { code: "not_found", message: "yok" } });
+      }),
+    );
+    const api = createStudioClient(() => null, {
+      cloudUrl: () => CLOUD,
+      reauth: requestReauth,
+    });
+    wrap(
+      <>
+        <UsersTab brand={brand as never} />
+        <ReauthDialog />
+      </>,
+      api,
+      ADMIN,
+    );
+    const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
+    await userEvent.click(within(list).getByRole("button", { name: "Yeniden davet" }));
+    const ask = await screen.findByRole("dialog", { name: "Parolanı tekrar gir" });
+    await userEvent.type(within(ask).getByLabelText("Parola"), "parola-uzun-1");
+    await userEvent.click(within(ask).getByRole("button", { name: "Onayla" }));
+    const invite = await screen.findByRole("dialog", { name: "Davet kodu" });
+    expect(invite.querySelector("[data-invite-code]")?.textContent).toBe(TOKEN);
+    expect(calls).toEqual([
+      "GET /api/brands/b1/users",
+      "POST /api/brands/b1/users/u2/invite",
+      "POST /api/auth/reauth",
+      "POST /api/brands/b1/users/u2/invite",
+      "GET /api/brands/b1/users",
+    ]);
+  });
+});
+
+// --- the brand's monthly AI cap -----------------------------------------------------------------
+
+describe("the brand's monthly AI cap", () => {
+  const totals = (costUsd: number) => ({
+    costUsd,
+    calls: 3,
+    unpricedCalls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    thoughtsTokens: 0,
+  });
+  function spend(over: Partial<BrandAiSpend> = {}): BrandAiSpend {
+    return {
+      brandId: "b1",
+      currency: "USD",
+      today: totals(1),
+      month: totals(42),
+      monthlyCapUsd: 50,
+      remainingUsd: 8,
+      usedPercent: 84,
+      warning: true,
+      exhausted: false,
+      dayStart: T,
+      monthStart: T,
+      ...over,
+    };
+  }
+
+  it("reads and parses the cap", () => {
+    expect(spendLine(spend())).toBe("Bu ay $42,00 / $50,00 · %84");
+    expect(spendLine(spend({ monthlyCapUsd: null, usedPercent: null }))).toBe(
+      "Bu ay $42,00 · tavan yok",
+    );
+    expect(parseCap("$75,5")).toBe(75.5);
+    expect(parseCap("")).toBeNull();
+    expect(parseCap("abc")).toBeUndefined();
+  });
+
+  it("the owner sets and removes it", async () => {
+    const setAiCap = vi.fn(async (_id: string, input: { monthlyUsd: number | null }) =>
+      spend({ monthlyCapUsd: input.monthlyUsd }),
+    );
+    const api = { brandUsers: { aiSpend: vi.fn(async () => spend()), setAiCap } };
+    wrap(<BrandCapSection brandId="b1" />, api, OWNER);
+    expect(await screen.findByText("Bu ay $42,00 / $50,00 · %84")).toBeInTheDocument();
+    expect(screen.getByText("Tavanın %80'i aşıldı.")).toBeInTheDocument();
+    const field = screen.getByLabelText("Aylık tavan (USD)");
+    await userEvent.clear(field);
+    await userEvent.type(field, "75");
+    await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+    expect(setAiCap).toHaveBeenCalledWith("b1", { monthlyUsd: 75 });
+    await userEvent.click(await screen.findByRole("button", { name: "Kaldır" }));
+    expect(setAiCap).toHaveBeenLastCalledWith("b1", { monthlyUsd: null });
+  });
+
+  it("an Admin sees this month's spend and the cap, nothing to change", async () => {
+    const api = {
+      brandUsers: { aiSpend: vi.fn(async () => spend({ exhausted: true })), setAiCap: vi.fn() },
+    };
+    wrap(<BrandCapSection brandId="b1" />, api, ADMIN);
+    expect(await screen.findByText("Bu ay $42,00 / $50,00 · %84")).toBeInTheDocument();
+    expect(screen.getByText(/Tavan doldu/)).toBeInTheDocument();
+    expect(screen.getByText("Tavanı Süper admin belirler.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Aylık tavan (USD)")).toBeNull();
+  });
+});
+
+// --- what an Admin does not see -----------------------------------------------------------------
+
+describe("an Admin's app", () => {
+  it("Ayarlar: no owner sections; Hesap with the role and brands", async () => {
+    state.host = cloudHost("member");
+    setBridge({ ...createFallbackBridge() });
+    useAppStore.setState({ settingsOpen: true });
+    const api = { devices: { list: vi.fn() } };
+    wrap(<SettingsSheet />, api, ADMIN);
+    const nav = screen.getByRole("navigation", { name: "Ayarlar bölümleri" });
+    for (const gone of ["Yapay zekâ", "Kullanım", "Yayın", "Cihazlar", "Gelişmiş"]) {
+      expect(within(nav).queryByRole("button", { name: gone })).toBeNull();
+    }
+    await userEvent.click(within(nav).getByRole("button", { name: "Hesap" }));
+    const content = screen.getByTestId("settings-content");
+    expect(within(content).getByText("Ece Admin")).toBeInTheDocument();
+    expect(within(content).getByText("Admin")).toBeInTheDocument();
+    expect(within(content).getByText(/Markalar: MTM Agro/)).toBeInTheDocument();
+    expect(api.devices.list).not.toHaveBeenCalled();
+  });
+
+  it("no Yeni marka on the brands page", () => {
+    wrap(<BrandsPage />, {}, ADMIN);
+    expect(screen.queryByRole("button", { name: "Yeni marka" })).toBeNull();
+    wrap(<BrandsPage />, {}, OWNER);
+    expect(screen.getByRole("button", { name: "Yeni marka" })).toBeInTheDocument();
+  });
+
+  it("accounts: a note instead of the OAuth connect buttons", () => {
+    setBridge({ ...createFallbackBridge() });
+    wrap(<AccountsSection />, {}, ADMIN);
+    expect(screen.queryByRole("button", { name: "Hesap ekle" })).toBeNull();
+    expect(screen.getByText(/Bu bağlantıyı sahibin yapması gerekiyor/)).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "Uygulamalar" })).toBeNull();
+  });
+});
+
+// --- the customer app ---------------------------------------------------------------------------
+
+function summary(over: Partial<ClientContentSummary> = {}): ClientContentSummary {
+  return {
+    id: "p1",
+    brandId: "b1",
+    type: "carousel",
+    title: "Hasat kampanyası",
+    caption: "Bereketli bir sezon",
+    state: "awaiting_approval",
+    mode: "approval",
+    version: 2,
+    contentHash: HASH,
+    slideCount: 2,
+    coverAssetId: "a1",
+    sharedAt: T,
+    decidedAt: null,
+    scheduledAt: null,
+    publishedAt: null,
+    ...over,
+  };
+}
+
+function detail(over: Partial<ClientContent> = {}): ClientContent {
+  return {
+    ...summary(),
+    message: "Bakıp onaylar mısın?",
+    slides: [
+      { index: 0, width: 1080, height: 1350, imageAssetId: "a1", videoAssetId: null },
+      { index: 1, width: 1080, height: 1350, imageAssetId: "a2", videoAssetId: null },
+    ],
+    schedules: [],
+    ...over,
+  };
+}
+
+function portal(over: Partial<ClientPortalApi> = {}): ClientPortalApi {
+  return {
+    me: vi.fn(async () => me("client", ["client"])),
+    brands: vi.fn(async () => ({ items: [{ id: "b1", name: "MTM Agro", logoAssetId: null }] })),
+    contents: vi.fn(async () => ({
+      items: [
+        summary(),
+        summary({ id: "p2", title: "Yayında olan", state: "published", mode: "info" }),
+      ],
+      nextCursor: null,
+    })),
+    content: vi.fn(async (id: string) => detail({ id })),
+    feedback: vi.fn(async () => ({ items: [] })),
+    approve: vi.fn(async () => detail({ state: "approved" })),
+    requestChanges: vi.fn(async () => detail({ state: "changes_requested" })),
+    comment: vi.fn(async () => ({ items: [] })),
+    calendar: vi.fn(async () => ({ from: T, to: T, items: [] })),
+    conversations: {
+      list: vi.fn(async () => ({ items: [], nextCursor: null })),
+      create: vi.fn(),
+      get: vi.fn(),
+      messages: vi.fn(),
+      send: vi.fn(),
+      streamPath: (id: string) => `/api/client/conversations/${id}/stream`,
+    },
+    changePassword: vi.fn(async () => undefined),
+    ...over,
+  } as ClientPortalApi;
+}
+
+describe("the customer app", () => {
+  const CUSTOMER = accessOf(me("client", ["client"]), "client");
+
+  it("the adapter: the customer's post as the owner's card, pictures from the customer routes", () => {
+    const card = clientCard(summary({ state: "changes_requested" }));
+    expect(card.stateText).toBe("Revize istendi");
+    expect(card.content.title).toBe("Hasat kampanyası");
+    expect(card.version?.slides[0]?.renderedAssetId).toBe("a1");
+    expect(card.version?.slides).toHaveLength(2);
+    expect(clientCard(detail()).version?.slides.map((s) => s.renderedAssetId)).toEqual([
+      "a1",
+      "a2",
+    ]);
+    setAssetSource("client");
+    expect(thumbUrl("a1", 320)).toMatch(/^\/api\/client\/media\/a1\/thumbnail\?w=\d+$/);
+    setAssetSource("owner");
+    expect(thumbUrl("a1", 320)).toMatch(/^\/api\/assets\/a1\/thumbnail/);
+  });
+
+  it("Profil: the owner's tiles with the customer's state labels, nothing to edit", async () => {
+    state.host = cloudHost("client");
+    const api = portal();
+    wrap(<ClientShell api={api} />, {}, CUSTOMER);
+    const grid = await screen.findByRole("list", { name: "Postlar" });
+    const tiles = grid.querySelectorAll("li[data-card-id]");
+    expect(tiles).toHaveLength(2);
+    expect(grid.querySelector('[data-state-label="ready"]')).toHaveTextContent("Onay bekliyor");
+    expect(grid.querySelector('[data-state-label="published"]')).toHaveTextContent("Yayında");
+    // The same tile component (the owner's "Post işlemleri" toolbar) without its edit tool.
+    expect(within(grid).queryByRole("toolbar", { name: "Post işlemleri" })).toBeNull();
+    expect(within(grid).queryByRole("button", { name: "Düzenle" })).toBeNull();
+    // The sidebar counts what waits for the customer.
+    expect(screen.getByRole("status", { name: "1 post onay bekliyor" })).toBeInTheDocument();
+  });
+
+  it("a post opens the viewer; Ayrıntı: Onayla (with the hash), Revize iste, a note", async () => {
+    state.host = cloudHost("client");
+    const api = portal();
+    wrap(<ClientShell api={api} />, {}, CUSTOMER);
+    const grid = await screen.findByRole("list", { name: "Postlar" });
+    await userEvent.click(within(grid).getByRole("button", { name: /Postu önizle: Hasat/ }));
+    await waitFor(() => expect(useAppStore.getState().lightbox).not.toBeNull());
+    const box = useAppStore.getState().lightbox;
+    // Every slide of the clicked carousel (the detail was read), then the next post, all from
+    // the customer's routes (like the owner's viewer over the visible posts).
+    expect(box?.index).toBe(0);
+    expect(box?.images.map((i) => i.group?.count ?? 1)).toEqual([2, 2, 1]);
+    expect(box?.images[1]?.url).toMatch(/^\/api\/client\/media\/a2\/thumbnail/);
+    expect(box?.command?.label).toBe("Ayrıntı");
+    act(() => box?.command?.run(0));
+    act(() => useAppStore.getState().closeLightbox());
+    const sheet = await screen.findByRole("dialog", { name: "Hasat kampanyası" });
+    expect(await within(sheet).findByText("Bakıp onaylar mısın?")).toBeInTheDocument();
+    expect(within(sheet).queryByRole("button", { name: /Sil|Zamanla|Düzenle/ })).toBeNull();
+    await userEvent.click(within(sheet).getByRole("button", { name: "Revize iste" }));
+    expect(within(sheet).getByRole("alert")).toHaveTextContent("Neyin değişmesini");
+    expect(api.requestChanges).not.toHaveBeenCalled();
+    await userEvent.click(within(sheet).getByRole("button", { name: "Onayla" }));
+    await waitFor(() => expect(api.approve).toHaveBeenCalledWith("p1", { contentHash: HASH }));
+  });
+
+  it("Onay bekleyenler lists only what waits", async () => {
+    state.host = cloudHost("client");
+    wrap(<ClientShell api={portal()} />, {}, CUSTOMER);
+    await screen.findByRole("list", { name: "Postlar" });
+    await userEvent.click(screen.getByRole("button", { name: /Onay bekleyenler/ }));
+    const grid = await screen.findByRole("list", { name: "Postlar" });
+    expect(grid.querySelectorAll("li[data-card-id]")).toHaveLength(1);
+  });
+
+  it("the conversation stream: snapshot, deltas and hidden events keep the seq", () => {
+    const msg: ClientMessage = {
+      id: "m1",
+      conversationId: "c1",
+      author: "assistant",
+      status: "streaming",
+      parts: [{ type: "text", text: "Mer" }],
+      createdAt: T,
+    };
+    let s = applyClientStream(EMPTY_CLIENT_CHAT, {
+      type: "conversation.snapshot",
+      seq: 3,
+      conversation: {
+        id: "c1",
+        brandId: "b1",
+        title: "",
+        status: "active",
+        agentBusy: true,
+        lastSeq: 3,
+        lastActivityAt: T,
+        createdAt: T,
+      },
+      messages: [msg],
+      hasMoreMessages: false,
+      online: true,
+    });
+    s = applyClientStream(s, {
+      type: "text.delta",
+      seq: 4,
+      messageId: "m1",
+      index: 0,
+      text: "haba",
+    });
+    s = applyClientStream(s, { type: "event.hidden", seq: 5 });
+    expect(s.messages[0]?.parts[0]).toEqual({ type: "text", text: "Merhaba" });
+    expect(s.lastSeq).toBe(5);
+  });
+});
+
+// --- the sign-in screen -------------------------------------------------------------------------
+
+describe("the sign-in screen", () => {
+  function cloudBridge(over: Partial<CloudBridge> = {}): CloudBridge {
+    return {
+      view: vi.fn(),
+      login: vi.fn(async () => ({
+        ok: true as const,
+        message: "Giriş yapıldı.",
+        role: "owner" as const,
+      })),
+      logout: vi.fn(async () => ({ ok: true as const, message: "" })),
+      relaunch: vi.fn(async () => ({ ok: true as const, message: "" })),
+      check: vi.fn(async () => undefined),
+      sessionLost: vi.fn(),
+      onReauthRequest: vi.fn(() => () => undefined),
+      reauthDone: vi.fn(),
+      inspectInvite: vi.fn(async () => ({
+        ok: true as const,
+        name: "Deniz",
+        email: "d***@example.com",
+        expiresAt: T,
+      })),
+      acceptInvite: vi.fn(async () => ({
+        ok: true as const,
+        message: "Giriş yapıldı.",
+        role: "client" as const,
+      })),
+      ...over,
+    } as CloudBridge;
+  }
+
+  it("Giriş Yap: logo, two tabs, glass fields, the capsule; no Apple, Google or guest", async () => {
+    const cloud = cloudBridge();
+    setBridge({ ...createFallbackBridge(), cloud });
+    render(<AuthScreen mode="setup" onClose={vi.fn()} />);
+    expect(screen.getByRole("heading", { name: "Studio" })).toBeInTheDocument();
+    const tabs = screen.getByRole("radiogroup", { name: "Giriş türü" });
+    expect(
+      within(tabs)
+        .getAllByRole("radio")
+        .map((r) => r.textContent),
+    ).toEqual(["Giriş Yap", "Davet kodum var"]);
+    for (const gone of [/Apple/, /Google/, /Misafir/, /Hesap Oluştur/]) {
+      expect(screen.queryByRole("button", { name: gone })).toBeNull();
+    }
+    await userEvent.type(screen.getByLabelText("E-posta"), "ece@example.com");
+    await userEvent.type(screen.getByLabelText("Şifre"), "parola-uzun-1");
+    await userEvent.click(screen.getByRole("button", { name: "Giriş Yap" }));
+    expect(cloud.login).toHaveBeenCalledWith({
+      url: "https://studio-api.burakkoc.net",
+      email: "ece@example.com",
+      password: "parola-uzun-1",
+    });
+    // Local mode: a restart into cloud mode follows.
+    expect(
+      await screen.findByRole("button", { name: "Studio'yu yeniden başlat" }),
+    ).toBeInTheDocument();
+  });
+
+  it("Şifremi unuttum explains the new invite; Sunucu reveals the address", async () => {
+    setBridge({ ...createFallbackBridge(), cloud: cloudBridge() });
+    render(<AuthScreen mode="setup" onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Şifremi unuttum" }));
+    expect(screen.getByText(/Ajansından yeni bir davet iste/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Sunucu adresi")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Sunucu" }));
+    expect(screen.getByLabelText("Sunucu adresi")).toHaveValue("https://studio-api.burakkoc.net");
+  });
+
+  it("Davet kodum var: the code, the name it is for, a new password (10+), then signed in", async () => {
+    const cloud = cloudBridge();
+    setBridge({ ...createFallbackBridge(), cloud });
+    render(<AuthScreen mode="relogin" url={CLOUD} />);
+    await userEvent.click(screen.getByRole("radio", { name: "Davet kodum var" }));
+    await userEvent.type(
+      screen.getByLabelText("Davet kodu ya da bağlantısı"),
+      `https://social.example.com/davet#${TOKEN}`,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Devam" }));
+    expect(cloud.inspectInvite).toHaveBeenCalledWith({
+      url: CLOUD,
+      code: `https://social.example.com/davet#${TOKEN}`,
+    });
+    expect(await screen.findByText("Deniz")).toBeInTheDocument();
+    expect(screen.getByText("d***@example.com")).toBeInTheDocument();
+    const activate = screen.getByRole("button", { name: "Hesabı etkinleştir" });
+    await userEvent.type(screen.getByLabelText(/Yeni şifre \(en az 10/), "kisa");
+    await userEvent.type(screen.getByLabelText("Yeni şifre (tekrar)"), "kisa");
+    expect(activate).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/Yeni şifre \(en az 10/), "-ama-uzun");
+    await userEvent.type(screen.getByLabelText("Yeni şifre (tekrar)"), "-ama-uzun");
+    await userEvent.click(activate);
+    expect(cloud.acceptInvite).toHaveBeenCalledWith({
+      url: CLOUD,
+      code: `https://social.example.com/davet#${TOKEN}`,
+      password: "kisa-ama-uzun",
+    });
+  });
+
+  it("a wrong password shows the main process's message", async () => {
+    const cloud = cloudBridge({
+      login: vi.fn(async () => ({ ok: false as const, message: "E-posta ya da parola hatalı." })),
+    });
+    setBridge({ ...createFallbackBridge(), cloud });
+    render(<AuthScreen mode="relogin" url={CLOUD} email="ece@example.com" />);
+    await userEvent.type(screen.getByLabelText("Şifre"), "yanlış");
+    await userEvent.click(screen.getByRole("button", { name: "Giriş Yap" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("E-posta ya da parola hatalı.");
+  });
+});
+
+// --- customer conversations, the agency's side --------------------------------------------------
+
+describe("customer conversations (the agency)", () => {
+  const customerChat = (over: Partial<Conversation> = {}) =>
+    conversation({ audience: "client", clientWaitingSince: T, ...over });
+
+  it("the composer is “Müşteriye cevap”: agency-reply, never the agent; opening marks it read", async () => {
+    const agencyReply = vi.fn(async () => message("m9", "user", [text("Yarın göndeririz.")]));
+    const clientRead = vi.fn(async () => customerChat({ clientWaitingSince: null }));
+    const api = { conversations: { agencyReply, clientRead, messages: { send: vi.fn() } } };
+    wrap(<AgencyReplyComposer conversation={customerChat()} />, api, OWNER);
+    await waitFor(() => expect(clientRead).toHaveBeenCalledWith("c1"));
+    const field = screen.getByLabelText("Müşteriye cevap");
+    await userEvent.type(field, "Yarın göndeririz.{Enter}");
+    expect(agencyReply).toHaveBeenCalledWith("c1", {
+      text: "Yarın göndeririz.",
+      clientMessageId: expect.stringMatching(/^agency-/),
+    });
+    expect(api.conversations.messages.send).not.toHaveBeenCalled();
+    await waitFor(() => expect(field).toHaveValue(""));
+  });
+
+  it("customer, agency and agent messages look different", () => {
+    const items = buildTranscript({
+      hasState: true,
+      connectionTrouble: false,
+      messages: [
+        message("m1", "user", [text("Logo büyük olsun")], { authorKind: "client" }),
+        message("m2", "user", [text("Tamam, düzeltiyoruz")], { authorKind: "agency" }),
+      ],
+      plans: [],
+      aliases: [],
+      activeRun: null,
+      runWaitingForMac: false,
+      isOnline: true,
+      expandedSteps: new Set(),
+      busyPlans: new Set(),
+      busyQuestions: new Set(),
+      busyConsents: new Set(),
+      planErrors: {},
+      queue: [],
+      stepStarts: {},
+    } as never);
+    const users = items.filter((i) => i.kind === "user");
+    expect(users.map((u) => (u as { authorKind?: string }).authorKind)).toEqual([
+      "client",
+      "agency",
+    ]);
+    const { container } = render(
+      <>
+        <UserBubble
+          text="Logo büyük olsun"
+          mentions={[]}
+          images={[]}
+          aliases={[]}
+          onMention={() => undefined}
+          author="client"
+        />
+        <UserBubble
+          text="Tamam"
+          mentions={[]}
+          images={[]}
+          aliases={[]}
+          onMention={() => undefined}
+          author="agency"
+        />
+      </>,
+    );
+    expect(container.querySelector('[data-author="client"]')).toHaveTextContent("Müşteri");
+    expect(container.querySelector('[data-author="client"]')).toHaveClass("items-start");
+    expect(container.querySelector('[data-author="agency"]')).toHaveTextContent("Ajans (sen)");
+  });
+
+  it("the waiting badge counts client-summary; a conversations nudge refreshes it", async () => {
+    expect([
+      ...waitingIds({
+        waitingCount: 1,
+        waiting: [{ conversationId: "c1", brandId: "b1", title: "", since: T }],
+      }),
+    ]).toEqual(["c1"]);
+    render(<WaitingBadge count={2} />);
+    expect(
+      screen.getByRole("status", { name: "2 müşteri mesajı cevap bekliyor" }),
+    ).toHaveTextContent("2");
+    vi.useFakeTimers();
+    try {
+      const queryClient = new QueryClient();
+      const spy = vi.spyOn(queryClient, "invalidateQueries");
+      const refresh = new LiveRefresh({
+        queryClient,
+        conversationsKey: ["conversations"],
+        firstConversationPage: vi.fn(),
+      });
+      refresh.changed(["conversations"]);
+      await vi.advanceTimersByTimeAsync(LIVE_REFRESH.debounceMs + 10);
+      expect(spy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey))).toContain(
+        JSON.stringify(CLIENT_CONVERSATION_KEY),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

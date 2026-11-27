@@ -13,6 +13,8 @@ import {
 import { IconChevronRight, IconPlus, IconTag } from "../../components/ui/icons.tsx";
 import { useAppStore } from "../../state/app-store.ts";
 import { useAccounts, useBrands } from "../../state/studio.tsx";
+import { can } from "../access/access.ts";
+import { useAccess } from "../access/use-access.tsx";
 import { PageHeader } from "../pane-ui.tsx";
 import { cardProfile, useBrandKit, useBrandProfiles } from "./brand-data.ts";
 import { brandCard, languageLabel, platformsSummary } from "./brand-model.ts";
@@ -44,11 +46,13 @@ export default function BrandsPage() {
   const [creating, setCreating] = useState(false);
   // Git → Yeni marka… (⇧⌘N).
   const newBrandRequested = useNewBrandRequest((s) => s.pending);
+  // An Admin opens no new brands (`brands.create`): no button, the menu command does nothing.
+  const canCreate = can(useAccess(), "brands.create");
   useEffect(() => {
     if (!newBrandRequested) return;
-    setCreating(true);
+    if (canCreate) setCreating(true);
     useNewBrandRequest.setState({ pending: false });
-  }, [newBrandRequested]);
+  }, [newBrandRequested, canCreate]);
   const all = brands.data ?? [];
   const shown = useMemo(() => brandsShown(all, filter, query), [all, filter, query]);
   const count = (status: Filter) => all.filter((b) => b.status === status).length;
@@ -64,13 +68,15 @@ export default function BrandsPage() {
             : `${count("active")} etkin marka${count("archived") ? ` · ${count("archived")} arşivde` : ""}`
         }
         actions={
-          <Button
-            variant="primary"
-            icon={<IconPlus size={14} strokeWidth={2} />}
-            onClick={() => setCreating(true)}
-          >
-            Yeni marka
-          </Button>
+          canCreate ? (
+            <Button
+              variant="primary"
+              icon={<IconPlus size={14} strokeWidth={2} />}
+              onClick={() => setCreating(true)}
+            >
+              Yeni marka
+            </Button>
+          ) : undefined
         }
       >
         <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -102,14 +108,16 @@ export default function BrandsPage() {
             <span className="text-icon">
               <IconTag size={18} />
             </span>
-            <p>Henüz marka yok.</p>
-            <Button
-              size="sm"
-              icon={<IconPlus size={12} strokeWidth={2} />}
-              onClick={() => setCreating(true)}
-            >
-              Yeni marka
-            </Button>
+            <p>{canCreate ? "Henüz marka yok." : "Sana henüz bir marka atanmadı."}</p>
+            {canCreate && (
+              <Button
+                size="sm"
+                icon={<IconPlus size={12} strokeWidth={2} />}
+                onClick={() => setCreating(true)}
+              >
+                Yeni marka
+              </Button>
+            )}
           </div>
         ) : (
           <table aria-label="Markalar" className="w-full table-fixed border-collapse text-body">

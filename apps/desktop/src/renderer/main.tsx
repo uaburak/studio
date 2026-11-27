@@ -1,7 +1,8 @@
 import "./styles/app.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { AppShell } from "./components/shell/app-shell.tsx";
+import { AppRoot } from "./components/shell/app-root.tsx";
+import { LiveAccessProvider } from "./features/access/use-access.tsx";
 import { isElectron } from "./lib/bridge.ts";
 import { useAppStore } from "./state/app-store.ts";
 import { StudioProvider } from "./state/studio.tsx";
@@ -35,7 +36,9 @@ if (import.meta.env.DEV && container && params.get("demo") === "post-editor") {
   createRoot(container).render(
     <StrictMode>
       <StudioProvider>
-        <AppShell />
+        <LiveAccessProvider>
+          <AppRoot />
+        </LiveAccessProvider>
       </StudioProvider>
     </StrictMode>,
   );

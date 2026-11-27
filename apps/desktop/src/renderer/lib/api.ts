@@ -47,6 +47,11 @@ export interface CloudFetchOptions {
   reauth(): Promise<boolean>;
   /** The session is no longer accepted (the main process checks and asks for a sign-in). */
   unauthorized(): void;
+  /**
+   * A plain 403 (not a step-up): the account's role or brands may have changed; the page reads
+   * `GET /api/auth/me` again (features/access).
+   */
+  forbidden?(): void;
 }
 
 /** Answers that are about the password itself, not about the session. */
@@ -83,8 +88,10 @@ export function cloudAwareFetch(
         .clone()
         .json()
         .catch(() => null)) as { error?: { code?: unknown } } | null;
-      if (body?.error?.code === "reauth_required" && (await options.reauth())) {
-        return base(input, init);
+      if (body?.error?.code === "reauth_required") {
+        if (await options.reauth()) return base(input, init);
+      } else if (path !== "/api/auth/me") {
+        options.forbidden?.();
       }
     }
     return res;
@@ -96,6 +103,7 @@ export interface StudioClientOptions {
   cloudUrl?: () => string | null;
   reauth?: () => Promise<boolean>;
   unauthorized?: () => void;
+  forbidden?: () => void;
 }
 
 export function createStudioClient(
@@ -110,6 +118,7 @@ export function createStudioClient(
       active: () => cloudUrl() !== null,
       reauth: options.reauth ?? (async () => false),
       unauthorized: options.unauthorized ?? (() => undefined),
+      ...(options.forbidden ? { forbidden: options.forbidden } : {}),
     }),
   });
 }
@@ -140,9 +149,29 @@ export function localAssetUrl(assetId: string): string | undefined {
   return localAssetUrls.get(assetId);
 }
 
+/**
+ * Where pictures are read from: the owner's media routes (`/api/assets/*`) or, in the customer
+ * app (features/client), the customer's own (`/api/client/media/*`: only what was sent to them).
+ * The same views (the Profil's tiles, the image viewer) then show either.
+ */
+export type AssetSource = "owner" | "client";
+let assetSource: AssetSource = "owner";
+
+export function setAssetSource(source: AssetSource): void {
+  assetSource = source;
+}
+
+export function currentAssetSource(): AssetSource {
+  return assetSource;
+}
+
 /** `<img src>` of an asset's bytes (same origin). */
 export function assetUrl(assetId: string): string {
-  return localAssetUrls.get(assetId) ?? `/api/assets/${encodeURIComponent(assetId)}/content`;
+  const local = localAssetUrls.get(assetId);
+  if (local) return local;
+  return assetSource === "client"
+    ? `/api/client/media/${encodeURIComponent(assetId)}`
+    : `/api/assets/${encodeURIComponent(assetId)}/content`;
 }
 
 export function imageUrl(image: { assetId: string; url?: string | undefined }): string {
@@ -165,6 +194,9 @@ const CODE_MESSAGES: Record<string, string> = {
   forbidden: "Bu işlem bu cihazdan yapılamaz.",
   rate_limited: "Çok sık istek gönderildi; biraz bekleyip tekrar dene.",
   internal_error: "Sunucuda beklenmeyen bir hata oldu; biraz sonra tekrar dene.",
+  brand_budget_exhausted:
+    "Bu markanın aylık yapay zekâ tavanı doldu; yeni ücretli üretim ay sonuna kadar yapılamaz. Tavanı Süper admin yükseltebilir.",
+  reauth_required: "Bu işlem için parolanı yeniden girmen gerekiyor.",
   unavailable: "Studio sunucusu hazır değil; biraz bekleyip tekrar dene.",
 };
 
@@ -203,9 +235,13 @@ export function explainError(error: unknown): ErrorDescription {
   if (/Failed to fetch|NetworkError|Load failed|ECONNREFUSED|fetch failed/i.test(raw)) {
     return { message: UNREACHABLE, detail: null };
   }
+  const code = codeOf(error);
+  // The brand's monthly AI cap: always the same plain sentence (work start, plan, chat).
+  if (code === "brand_budget_exhausted") {
+    return { message: CODE_MESSAGES.brand_budget_exhausted as string, detail };
+  }
   // A message written in Turkish (ours, or the API's own) is shown as it is.
   if (detail && TURKISH.test(detail)) return { message: detail, detail: null };
-  const code = codeOf(error);
   if (code && CODE_MESSAGES[code]) return { message: CODE_MESSAGES[code], detail };
   const status = statusOf(error);
   if (status === 503 || status === 502)

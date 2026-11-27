@@ -51,8 +51,11 @@ export interface HostConfiguration {
   remoteHostname: string;
   preferredAPIPort: number;
   preferredLANPort: number;
-  /** Cloud mode: only the worker runs here, against this API (null / absent: local mode). */
-  cloud?: { apiUrl: string } | null;
+  /**
+   * Cloud mode: only the worker runs here, against this API (null / absent: local mode).
+   * `worker: false`: an Admin's or a customer's Mac (no worker key): nothing runs here at all.
+   */
+  cloud?: { apiUrl: string; worker?: boolean } | null;
 }
 
 export interface HealthInfo {
@@ -844,6 +847,11 @@ export class LocalHost {
     this.apiPort = null;
     this.lanPort = null;
     this.macName = await deps.computerName();
+    // An Admin's or a customer's account: the app only shows the cloud; no worker, no lock.
+    if (config.cloud?.worker === false) {
+      this.status = { kind: "running" };
+      return;
+    }
     const layout = deps.layout ? deps.layout(config) : devLayout(env.expandTilde(config.repoPath));
     if (!layout) {
       return this.fail(

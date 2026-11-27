@@ -124,6 +124,13 @@ export interface PostCard {
   schedule: Schedule | null;
   /** Latest generation / render job of the post. */
   job: Job | null;
+  /**
+   * Where the post stands when another source decides it (the customer app's adapter,
+   * features/client): wins over the derived state.
+   */
+  stateOverride?: PostState;
+  /** The state label's own words (the customer's "Revize istendi"); else STATE_LABEL. */
+  stateText?: string;
 }
 
 export function isActiveJob(job: Job | null | undefined): boolean {
@@ -140,6 +147,7 @@ export function needsImage(card: Pick<PostCard, "version" | "planItem">): boolea
 }
 
 export function cardState(card: PostCard): PostState {
+  if (card.stateOverride) return card.stateOverride;
   switch (card.content.status) {
     case "approved":
       return "approved";

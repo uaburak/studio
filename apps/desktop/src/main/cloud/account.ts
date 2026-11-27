@@ -1,24 +1,29 @@
-// Cloud mode's account on this Mac (main process only): the cloud API's address, the owner's
-// session (`sus_…`) and this Mac's two worker keys (`swt_…`: one for the worker child, one for
-// the hidden canvas runner, so each shows its own `connected` and can be revoked alone).
+// Cloud mode's account on this Mac (main process only): the cloud API's address, the signed-in
+// account's session (`sus_…`) and, for the owner, this Mac's two worker keys (`swt_…`: one for
+// the worker child, one for the hidden canvas runner, so each shows its own `connected` and can
+// be revoked alone).
 //
 // Secrets are sealed with safeStorage in `desktop-secrets.json` (accounts/secrets.ts); the
-// address, the e-mail and the keys' ids (nothing secret) are in `cloud-account.json`. The page
-// never sees any token: the main process adds the bearer to its requests (app.ts, protocol.ts).
+// address, the e-mail, the role and the keys' ids (nothing secret) are in `cloud-account.json`.
+// The page never sees any token: the main process adds the bearer to its requests (app.ts,
+// protocol.ts).
 //
-// The app runs in cloud mode only when all three are stored: an address, a session and the
-// worker key (`active()`, read synchronously at start-up). Signing in from local mode stores
-// them and the next start (a relaunch the owner confirms) is in cloud mode; signing out revokes
-// the keys, ends the session and forgets it here, and the next start is local again.
+// The app runs in cloud mode when an address and a session are stored, and for the owner also
+// the worker key (`active()`, read synchronously at start-up). An Admin (`member`) or a customer
+// (`client`) signs in too (roles of 2026-11-27): their Mac runs no worker, so it gets no worker
+// key; the page adapts itself to `GET /api/auth/me`. Signing in from local mode stores them and
+// the next start (a relaunch the owner confirms) is in cloud mode; signing out revokes the keys,
+// ends the session and forgets it here, and the next start is local again.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type {
+  InviteInspection,
   ReauthResult,
   SessionIssued,
   WorkerTokenIssued,
   WorkerTokenList,
 } from "@studio/contract";
-import type { CloudResult } from "../../shared/cloud-ipc.ts";
+import type { CloudInviteInspectResult, CloudResult, CloudRole } from "../../shared/cloud-ipc.ts";
 import type { SecretStore } from "../accounts/secrets.ts";
 import { normalizeCloudUrl } from "./url.ts";
 
@@ -26,10 +31,17 @@ import { normalizeCloudUrl } from "./url.ts";
 const DEFAULT_TENANT_ID = "00000000-0000-7000-8000-000000000001";
 const SESSION_RE = /^sus_[A-Za-z0-9_-]{43}$/;
 const WORKER_RE = /^swt_[A-Za-z0-9_-]{43}$/;
+const ROLES: readonly CloudRole[] = ["owner", "member", "client"];
+/** packages/contract AUTH_PASSWORD_MIN. */
+const PASSWORD_MIN = 10;
 
 export interface CloudAccountConfig {
   url: string;
   email: string;
+  /** The signed-in account's role ("owner" for files written before roles existed). */
+  role: CloudRole;
+  /** The signed-in account (null: unknown, an older file). */
+  userId: string | null;
   workerTokenId: string | null;
   canvasTokenId: string | null;
 }
@@ -61,6 +73,16 @@ class HttpFailure extends Error {
 
 export const CLOUD_ACCOUNT_FILE = "cloud-account.json";
 
+const INVITE_INVALID =
+  "Bu davet geçersiz, kullanılmış ya da süresi dolmuş. Ajansından yeni bir davet iste.";
+const TOO_MANY = "Çok fazla deneme yapıldı; biraz bekleyip tekrar dene.";
+
+/** "sui_…" inside a pasted code or link (`https://…/davet#sui_…`, `studio://invite?token=…`). */
+export function inviteTokenFrom(text: string): string | null {
+  const match = /sui_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/.exec(text);
+  return match ? match[0] : null;
+}
+
 export class CloudAccount {
   private readonly file: string;
   private readonly doFetch: typeof fetch;
@@ -81,6 +103,8 @@ export class CloudAccount {
       return {
         url,
         email: typeof raw.email === "string" ? raw.email : "",
+        role: ROLES.includes(raw.role as CloudRole) ? (raw.role as CloudRole) : "owner",
+        userId: typeof raw.userId === "string" ? raw.userId : null,
         workerTokenId: typeof raw.workerTokenId === "string" ? raw.workerTokenId : null,
         canvasTokenId: typeof raw.canvasTokenId === "string" ? raw.canvasTokenId : null,
       };
@@ -101,13 +125,19 @@ export class CloudAccount {
     return this.config()?.url ?? null;
   }
 
-  /** An address, a session and the worker key are stored: this start runs in cloud mode. */
+  /** The stored account's role (null: none stored). */
+  role(): CloudRole | null {
+    return this.config()?.role ?? null;
+  }
+
+  /**
+   * An address and a session are stored (and for the owner the worker key): this start runs in
+   * cloud mode.
+   */
   active(): boolean {
-    return (
-      this.config() !== null &&
-      this.deps.secrets.hasSync("cloud-session") &&
-      this.deps.secrets.hasSync("cloud-worker-token")
-    );
+    const config = this.config();
+    if (!config || !this.deps.secrets.hasSync("cloud-session")) return false;
+    return config.role !== "owner" || this.deps.secrets.hasSync("cloud-worker-token");
   }
 
   private load(name: "cloud-session" | "cloud-worker-token" | "cloud-canvas-token") {
@@ -162,15 +192,15 @@ export class CloudAccount {
     return json as T;
   }
 
-  // --- sign in / out -------------------------------------------------------------------------
+  private async deviceName(): Promise<string> {
+    return ((await this.deps.computerName()) || "Mac").slice(0, 80);
+  }
 
-  /**
-   * Sign in as the owner and store what cloud mode needs. Minting the worker keys is a sensitive
-   * action (step-up); the password was just checked at sign-in, so it normally passes at once,
-   * and a `reauth_required` is answered with the same password once.
-   */
-  async login(input: { url: string; email: string; password: string }): Promise<CloudResult> {
-    const url = normalizeCloudUrl(input.url);
+  /** The address is valid and a Studio API in cloud mode answers there. */
+  private async checkServer(
+    raw: string,
+  ): Promise<{ ok: true; url: string } | { ok: false; message: string }> {
+    const url = normalizeCloudUrl(raw);
     if (!url) {
       return {
         ok: false,
@@ -178,9 +208,6 @@ export class CloudAccount {
           "Adres geçersiz: https:// ile başlayan bir adres yaz (ör. https://studio.ornek.com).",
       };
     }
-    const email = input.email.trim();
-    if (!email || !input.password) return { ok: false, message: "E-posta ve parola gerekli." };
-
     // A Studio API in cloud mode answers its public health with `mode: "cloud"`.
     let health: { mode?: unknown } | null;
     try {
@@ -194,39 +221,154 @@ export class CloudAccount {
         message: "Bu adres bir Studio bulut sunucusu değil (sunucu bulut kipinde çalışmıyor).",
       };
     }
+    return { ok: true, url };
+  }
 
-    const name = (await this.deps.computerName()) || "Mac";
+  // --- sign in / out -------------------------------------------------------------------------
+
+  /** Sign in with e-mail and password and store what cloud mode needs (`adopt`). */
+  async login(input: { url: string; email: string; password: string }): Promise<CloudResult> {
+    const email = input.email.trim();
+    if (!email || !input.password) return { ok: false, message: "E-posta ve parola gerekli." };
+    const checked = await this.checkServer(input.url);
+    if (!checked.ok) return checked;
     let issued: SessionIssued;
     try {
-      issued = await this.request<SessionIssued>(url, "POST", "/api/auth/login", {
-        body: { email, password: input.password, deviceName: name.slice(0, 80), platform: "macos" },
+      issued = await this.request<SessionIssued>(checked.url, "POST", "/api/auth/login", {
+        body: {
+          email,
+          password: input.password,
+          deviceName: await this.deviceName(),
+          platform: "macos",
+        },
       });
     } catch (error) {
       const failure = error as HttpFailure;
       if (failure.status === 401) return { ok: false, message: "E-posta ya da parola hatalı." };
-      if (failure.status === 429)
-        return { ok: false, message: "Çok fazla deneme yapıldı; biraz bekleyip tekrar dene." };
+      if (failure.status === 429) return { ok: false, message: TOO_MANY };
       return { ok: false, message: failure.message };
     }
+    return this.adopt(checked.url, issued, input.password, email);
+  }
+
+  /** `POST /api/auth/invites/inspect`: who an invite code is for (name, masked e-mail). */
+  async inspectInvite(input: { url: string; code: string }): Promise<CloudInviteInspectResult> {
+    const token = inviteTokenFrom(input.code);
+    if (!token) {
+      return {
+        ok: false,
+        message:
+          "Davet kodu tanınmadı: ajansından gelen kodu ya da bağlantıyı olduğu gibi yapıştır.",
+      };
+    }
+    const checked = await this.checkServer(input.url);
+    if (!checked.ok) return checked;
+    try {
+      const result = await this.request<InviteInspection>(
+        checked.url,
+        "POST",
+        "/api/auth/invites/inspect",
+        { body: { token } },
+      );
+      if (!result?.valid) return { ok: false, message: INVITE_INVALID };
+      return {
+        ok: true,
+        name: result.name ?? "",
+        email: result.email ?? "",
+        expiresAt: result.expiresAt ?? null,
+      };
+    } catch (error) {
+      const failure = error as HttpFailure;
+      if (failure.status === 429) return { ok: false, message: TOO_MANY };
+      return { ok: false, message: failure.message };
+    }
+  }
+
+  /** `POST /api/auth/invites/accept`: the invited account sets its password and signs in. */
+  async acceptInvite(input: { url: string; code: string; password: string }): Promise<CloudResult> {
+    const token = inviteTokenFrom(input.code);
+    if (!token) return { ok: false, message: "Davet kodu tanınmadı." };
+    if (input.password.length < PASSWORD_MIN) {
+      return { ok: false, message: `Şifre en az ${PASSWORD_MIN} karakter olmalı.` };
+    }
+    const checked = await this.checkServer(input.url);
+    if (!checked.ok) return checked;
+    let issued: SessionIssued;
+    try {
+      issued = await this.request<SessionIssued>(checked.url, "POST", "/api/auth/invites/accept", {
+        body: {
+          token,
+          password: input.password,
+          deviceName: await this.deviceName(),
+          platform: "macos",
+        },
+      });
+    } catch (error) {
+      const failure = error as HttpFailure;
+      if (failure.status === 429) return { ok: false, message: TOO_MANY };
+      if (failure.status === 401 || failure.status === 404 || failure.status === 410) {
+        return { ok: false, message: INVITE_INVALID };
+      }
+      return { ok: false, message: failure.message };
+    }
+    return this.adopt(checked.url, issued, input.password, issued?.user?.email ?? "");
+  }
+
+  /**
+   * Store a fresh session (a sign-in or an accepted invite). The owner's Mac also gets its two
+   * worker keys (minting is a step-up: the password was just checked, so it normally passes at
+   * once, and a `reauth_required` is answered with the same password once). An Admin's or a
+   * customer's Mac gets none (it runs no worker); keys another account left here are forgotten.
+   */
+  private async adopt(
+    url: string,
+    issued: SessionIssued,
+    password: string,
+    email: string,
+  ): Promise<CloudResult> {
     const session = issued?.token;
     if (typeof session !== "string" || !SESSION_RE.test(session)) {
       return { ok: false, message: "Sunucunun yanıtı beklenen biçimde değil." };
     }
     const endSession = () =>
       this.request(url, "POST", "/api/auth/logout", { bearer: session }).catch(() => undefined);
-    if (issued.user?.role !== "owner" || issued.user?.tenantId !== DEFAULT_TENANT_ID) {
+    const role = issued.user?.role as CloudRole | undefined;
+    if (!role || !ROLES.includes(role) || issued.user?.tenantId !== DEFAULT_TENANT_ID) {
       await endSession();
-      return {
-        ok: false,
-        message:
-          "Bu hesap Studio'nun sahibi değil: Mac uygulaması buluta yalnızca sahip hesabıyla bağlanır.",
-      };
+      return { ok: false, message: "Bu hesapla Studio'ya girilemez." };
+    }
+    const previous = this.config();
+
+    if (role !== "owner") {
+      try {
+        await this.deps.secrets.save("cloud-session", session);
+        // Keys of another account (the owner's) never stay next to this one's session.
+        for (const name of ["cloud-worker-token", "cloud-canvas-token"] as const) {
+          await this.deps.secrets.delete(name).catch(() => undefined);
+        }
+        this.writeConfig({
+          url,
+          email: issued.user.email ?? email,
+          role,
+          userId: issued.user.id ?? null,
+          workerTokenId: null,
+          canvasTokenId: null,
+        });
+      } catch (error) {
+        await endSession();
+        await this.deps.secrets.delete("cloud-session").catch(() => undefined);
+        return { ok: false, message: `Oturum bu Mac'te saklanamadı: ${(error as Error).message}` };
+      } finally {
+        this.cache.clear();
+      }
+      return { ok: true, message: "Giriş yapıldı.", role };
     }
 
+    const name = await this.deviceName();
     // Signing in again on the same server (the session expired) keeps this Mac's worker keys.
-    const previous = this.config();
     const keep =
       previous?.url === url &&
+      previous.role === "owner" &&
       previous.workerTokenId !== null &&
       (await this.deps.secrets.has("cloud-worker-token"));
     let worker: { id: string; token: string } | null = null;
@@ -245,7 +387,7 @@ export class CloudAccount {
           if ((error as HttpFailure).code !== "reauth_required") throw error;
           await this.request<ReauthResult>(url, "POST", "/api/auth/reauth", {
             bearer: session,
-            body: { password: input.password },
+            body: { password },
           });
           result = await call();
         }
@@ -276,6 +418,8 @@ export class CloudAccount {
       this.writeConfig({
         url,
         email: issued.user.email ?? email,
+        role: "owner",
+        userId: issued.user.id ?? null,
         workerTokenId: worker?.id ?? previous?.workerTokenId ?? null,
         canvasTokenId: canvas?.id ?? previous?.canvasTokenId ?? null,
       });
@@ -287,7 +431,7 @@ export class CloudAccount {
     } finally {
       this.cache.clear();
     }
-    return { ok: true, message: "Giriş yapıldı." };
+    return { ok: true, message: "Giriş yapıldı.", role: "owner" };
   }
 
   private async revoke(url: string, session: string, ids: (string | null)[]): Promise<boolean> {
@@ -307,18 +451,18 @@ export class CloudAccount {
   }
 
   /**
-   * Revoke this Mac's worker keys, end the session, and forget both here (also when the cloud is
-   * unreachable: the message then says the keys must be revoked from another device).
+   * Revoke this Mac's worker keys (the owner's), end the session, and forget both here (also when
+   * the cloud is unreachable: the message then says the keys must be revoked from another device).
    */
   async logout(): Promise<CloudResult> {
     const config = this.config();
     const session = await this.session();
+    const owner = (config?.role ?? "owner") === "owner";
     let remote = false;
     if (config && session) {
-      const revoked = await this.revoke(config.url, session, [
-        config.workerTokenId,
-        config.canvasTokenId,
-      ]);
+      const revoked = owner
+        ? await this.revoke(config.url, session, [config.workerTokenId, config.canvasTokenId])
+        : true;
       let ended = true;
       try {
         await this.request(config.url, "POST", "/api/auth/logout", { bearer: session });
@@ -334,6 +478,15 @@ export class CloudAccount {
     if (config) {
       this.writeConfig({ ...config, workerTokenId: null, canvasTokenId: null });
     }
+    if (!owner) {
+      return remote
+        ? { ok: true, message: "Çıkış yapıldı." }
+        : {
+            ok: true,
+            message:
+              "Bu Mac'ten çıkış yapıldı; buluta ulaşılamadığı için oturum sunucuda açık kalabilir.",
+          };
+    }
     return remote
       ? { ok: true, message: "Çıkış yapıldı; bu Mac'in worker anahtarları iptal edildi." }
       : {
@@ -346,8 +499,9 @@ export class CloudAccount {
   // --- the link ------------------------------------------------------------------------------
 
   /**
-   * One cheap look at the cloud as the owner: `GET /api/workers/tokens` answers whether the
-   * session still works and whether this Mac's worker key has a hub socket open.
+   * One cheap look at the cloud: for the owner `GET /api/workers/tokens` answers whether the
+   * session still works and whether this Mac's worker key has a hub socket open; an Admin or a
+   * customer (no worker key, no access to that list) asks `GET /api/auth/me`.
    */
   async probe(): Promise<CloudProbe> {
     const config = this.config();
@@ -355,6 +509,10 @@ export class CloudAccount {
     if (!config) return { kind: "unreachable", detail: "Bulut adresi kayıtlı değil." };
     if (!session) return { kind: "auth_required" };
     try {
+      if (config.role !== "owner") {
+        await this.request(config.url, "GET", "/api/auth/me", { bearer: session });
+        return { kind: "connected", workerConnected: null };
+      }
       const list = await this.request<WorkerTokenList>(config.url, "GET", "/api/workers/tokens", {
         bearer: session,
       });

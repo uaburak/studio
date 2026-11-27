@@ -10,6 +10,9 @@ import { Button, Spinner } from "../../components/ui/controls.tsx";
 import { ConfirmDialog } from "../../components/ui/dialog.tsx";
 import { ApiContext, describeError } from "../../lib/api.ts";
 import { isHostUp, useHost, useJobsSnapshot } from "../../state/studio.tsx";
+import { isOwner } from "../access/access.ts";
+import { useAccess } from "../access/use-access.tsx";
+
 import { failureText } from "../posts/failure.ts";
 import { type ConfirmRequest, NO_CONFIRM, useConfirm } from "../settings/parts.tsx";
 
@@ -30,10 +33,12 @@ export function useTools(): ToolsView {
   const api = useContext(ApiContext);
   const up = isHostUp(useHost());
   const { presence } = useJobsSnapshot();
+  const owner = isOwner(useAccess());
   const fetched = useQuery({
     queryKey: ["tools"],
     queryFn: () => (api ? api.tools.list() : Promise.resolve(null)),
-    enabled: api !== null && up,
+    // The Mac's tools are the owner's (an Admin's API answers 403).
+    enabled: api !== null && up && owner,
     // Presence carries the live list; the query is the first paint and the fallback.
     staleTime: 30_000,
   });

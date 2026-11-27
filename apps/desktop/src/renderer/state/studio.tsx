@@ -27,6 +27,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { DesktopSettings, HostSnapshot, SettingsPatch } from "../../shared/ipc.ts";
+import { ME_QUERY_KEY } from "../features/access/access.ts";
 import { requestReauth } from "../features/cloud/store.ts";
 import { mentionKeys } from "../features/mentions/mentions-data.ts";
 import { invalidatePosts } from "../features/posts/data.ts";
@@ -334,15 +335,6 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   portRef.current = host?.apiPort ?? null;
   const cloudRef = useRef<string | null>(null);
   cloudRef.current = host?.cloud?.url ?? null;
-  const client = useMemo<ApiClient>(
-    () =>
-      createStudioClient(() => portRef.current, {
-        cloudUrl: () => cloudRef.current,
-        reauth: requestReauth,
-        unauthorized: () => bridge().cloud?.sessionLost(),
-      }),
-    [],
-  );
   const queryClient = useMemo(
     () =>
       new QueryClient({
@@ -350,6 +342,22 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       }),
     [],
   );
+  const client = useMemo<ApiClient>(() => {
+    // A plain 403: the account's role or brands may have changed; `/me` is read again (once a
+    // second at most), and features/access adapts the app (or clears it for another scope).
+    let lastForbidden = 0;
+    return createStudioClient(() => portRef.current, {
+      cloudUrl: () => cloudRef.current,
+      reauth: requestReauth,
+      unauthorized: () => bridge().cloud?.sessionLost(),
+      forbidden: () => {
+        const now = Date.now();
+        if (now - lastForbidden < 1_000) return;
+        lastForbidden = now;
+        void queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY });
+      },
+    });
+  }, [queryClient]);
   const settingsRef = useRef<DesktopSettings>(settings ?? fallbackSettings());
   if (settings) settingsRef.current = settings;
   const live = useMemo<LiveValue>(() => {
@@ -400,6 +408,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }, [client, queryClient]);
 
   const up = isHostUp(host);
+  // An Admin's job stream needs a brand and a customer has none: nothing until features/access
+  // knows the account (declared before the start below, so it runs first).
+  const startRole = host?.cloud?.role;
+  useEffect(() => {
+    if (startRole && startRole !== "owner") live.jobs.setScope({ kind: "none" });
+  }, [startRole, live]);
   useEffect(() => {
     if (!up) return;
     live.jobs.start();

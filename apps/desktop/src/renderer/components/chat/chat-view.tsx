@@ -6,6 +6,7 @@ import { useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DemoChat } from "../../features/chat-demo/demo-chat.tsx";
 import { isDemoCommand } from "../../features/chat-demo/script.ts";
+import { AgencyReplyComposer } from "../../features/client-chat/agency-reply.tsx";
 import { openEntityMention, useMentionCandidates } from "../../features/mentions/mentions-data.ts";
 import {
   ChatPostLightboxContext,
@@ -239,6 +240,8 @@ export function ChatView({ id }: { id: string }) {
   };
 
   const working = conversation.isReplyActive;
+  /** A customer conversation: the agency answers the customer; no talking to the agent here. */
+  const clientChat = state?.conversation.audience === "client";
   if (demo) return <DemoChat onExit={() => setDemo(false)} />;
   return (
     <div className="relative min-h-0 flex-1">
@@ -270,6 +273,7 @@ export function ChatView({ id }: { id: string }) {
                 composer.current?.focus();
               }}
               onEditQueued={(text) => composer.current?.setText(text)}
+              audience={clientChat ? "client" : "owner"}
             />
           </ChatPostLightboxContext.Provider>
         </div>
@@ -302,6 +306,8 @@ export function ChatView({ id }: { id: string }) {
             )}
             {state?.conversation.status === "archived" ? (
               <ArchivedBar conversation={state.conversation} />
+            ) : clientChat && state ? (
+              <AgencyReplyComposer conversation={state.conversation} />
             ) : (
               <Composer
                 ref={composer}
@@ -330,9 +336,11 @@ export function ChatView({ id }: { id: string }) {
                 onStop={() => void controller.cancelRun()}
               />
             )}
-            <div className="mt-1.5">
-              <StatusLine choice={choice} onChoice={setChoice} presence={presence} />
-            </div>
+            {!clientChat && (
+              <div className="mt-1.5">
+                <StatusLine choice={choice} onChoice={setChoice} presence={presence} />
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -570,7 +578,10 @@ export function TranscriptItems({
   onMention,
   onEditPlan,
   onEditQueued,
+  audience = "owner",
 }: {
+  /** A customer conversation: who wrote each message is shown (customer / agency / agent). */
+  audience?: "owner" | "client";
   items: TranscriptItem[];
   aliases: ConversationAlias[];
   controller: ConversationController;
@@ -634,6 +645,13 @@ export function TranscriptItems({
                   aliases={aliases}
                   onMention={onMention}
                   onEntity={(mention) => openEntityMention(mention, brandId)}
+                  author={
+                    audience === "client"
+                      ? item.authorKind === "agency"
+                        ? "agency"
+                        : "client"
+                      : null
+                  }
                 />
               </MessageAnchor>
             );
@@ -644,6 +662,11 @@ export function TranscriptItems({
                 id={item.message.id}
                 highlighted={highlight === item.message.id}
               >
+                {audience === "client" && (
+                  <div data-author="assistant" className="mb-1 text-footnote font-medium text-fg-3">
+                    Ajan · müşteriye cevap
+                  </div>
+                )}
                 <AssistantMessage
                   item={item}
                   aliases={aliases}
@@ -651,7 +674,7 @@ export function TranscriptItems({
                   onMention={onMention}
                   onEditPlan={onEditPlan}
                   onRetry={
-                    index === lastAssistant && !busy && !item.isStreaming
+                    audience !== "client" && index === lastAssistant && !busy && !item.isStreaming
                       ? () => controller.retryLast()
                       : undefined
                   }

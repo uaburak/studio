@@ -11,6 +11,8 @@ import { MenuButton, type MenuEntry } from "../../../components/ui/menu.tsx";
 import { describeError, useApi } from "../../../lib/api.ts";
 import { useAppStore } from "../../../state/app-store.ts";
 import { queryKeys, useAccounts, useBrands } from "../../../state/studio.tsx";
+import { can } from "../../access/access.ts";
+import { useAccess } from "../../access/use-access.tsx";
 import { PLATFORMS } from "../../accounts/model.ts";
 import { BrandForm, createBrandFromDraft, useBrandDraft } from "../../onboarding/brand-form.tsx";
 import { languageLabel } from "../../onboarding/model.ts";
@@ -54,6 +56,8 @@ export function BrandsSection() {
   const [tab, setTab] = useState<Tab>("active");
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
+  // An Admin opens no new brands (`brands.create`).
+  const canCreate = can(useAccess(), "brands.create");
   const [restoring, setRestoring] = useState<string | null>(null);
   const [importing, setImporting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -96,14 +100,16 @@ export function BrandsSection() {
             onSearch={filter.searching ? undefined : setQuery}
             placeholder="Markalarda ara"
             trailing={
-              <Button
-                variant="primary"
-                icon={<IconPlus size={14} strokeWidth={2} />}
-                title={ITEMS.newBrand.detail}
-                onClick={() => setCreating((c) => !c)}
-              >
-                Yeni marka
-              </Button>
+              canCreate ? (
+                <Button
+                  variant="primary"
+                  icon={<IconPlus size={14} strokeWidth={2} />}
+                  title={ITEMS.newBrand.detail}
+                  onClick={() => setCreating((c) => !c)}
+                >
+                  Yeni marka
+                </Button>
+              ) : undefined
             }
           >
             {!filter.searching && (

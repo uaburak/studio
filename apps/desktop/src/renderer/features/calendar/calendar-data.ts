@@ -9,6 +9,9 @@ import { fetchAllPages, truncatedKey, useListTruncated } from "../../lib/paging.
 import { useAppStore } from "../../state/app-store.ts";
 import { LIVE_REFRESH } from "../../state/live-refresh.ts";
 import { isHostUp, useAccounts, useBrands, useHost } from "../../state/studio.tsx";
+import { isOwner } from "../access/access.ts";
+import { useAccess } from "../access/use-access.tsx";
+
 import { useRefreshOnJobs } from "../job-refresh.ts";
 import { invalidatePosts } from "../posts/data.ts";
 import {
@@ -80,10 +83,12 @@ export function useCalendarData(brandId: string | null) {
     enabled,
     staleTime: 30_000,
   });
+  const owner = isOwner(useAccess());
   const publishing = useQuery({
     queryKey: calendarKeys.publishing,
     queryFn: async (): Promise<PublishingMode> => (await api.publishing.status()).mode,
-    enabled: up,
+    // The owner's setting (an Admin's API answers 403): unknown for them.
+    enabled: up && owner,
     staleTime: 60_000,
   });
   const truncated = [

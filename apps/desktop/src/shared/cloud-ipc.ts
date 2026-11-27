@@ -15,15 +15,26 @@ export type AppMode = "local" | "cloud";
  */
 export type CloudLinkState = "connecting" | "connected" | "unreachable" | "auth_required";
 
+/**
+ * The signed-in account's role (packages/contract `UserRole`): `owner` "Süper admin" (this Mac
+ * runs the worker), `member` "Admin" and `client` "Müşteri" (no worker on their Mac).
+ */
+export type CloudRole = "owner" | "member" | "client";
+
+/** The cloud API's address when the owner types none (the Apple apps' `CloudServer.defaultURL`). */
+export const DEFAULT_CLOUD_URL = "https://studio-api.burakkoc.net";
+
 /** In `HostSnapshot.cloud` while the app runs in cloud mode (absent in local mode). */
 export interface CloudStatus {
   /** `https://studio.example.com` (origin only). */
   url: string;
   state: CloudLinkState;
-  /** The signed-in owner's e-mail ("" when unknown). */
+  /** The signed-in account's e-mail ("" when unknown). */
   email: string;
   /** Last error, short and Turkish (shown under the state). */
   detail: string | null;
+  /** The role this start runs with (absent from an older main process: the owner). */
+  role?: CloudRole;
 }
 
 /** Ayarlar → Gelişmiş → Bulut (also in local mode: the saved address, nothing secret). */
@@ -37,6 +48,8 @@ export interface CloudView {
   /** Cloud mode only. */
   state: CloudLinkState | null;
   detail: string | null;
+  /** The stored account's role (null: none stored). */
+  role?: CloudRole | null;
 }
 
 export interface CloudLoginInput {
@@ -45,7 +58,34 @@ export interface CloudLoginInput {
   password: string;
 }
 
-export type CloudResult = { ok: true; message: string } | { ok: false; message: string };
+export type CloudResult =
+  | {
+      ok: true;
+      message: string;
+      /** The signed-in account's role (sign-in, accepted invite). */
+      role?: CloudRole;
+      /**
+       * Cloud mode signed in again as an account that needs another start (the owner runs this
+       * Mac's worker, an Admin or a customer does not): restart before going on.
+       */
+      relaunch?: boolean;
+    }
+  | { ok: false; message: string };
+
+/** "Davet kodum var": the code (or a link with it) and the server to ask. */
+export interface CloudInviteInput {
+  url: string;
+  code: string;
+}
+
+export interface CloudInviteAcceptInput extends CloudInviteInput {
+  password: string;
+}
+
+/** Who an invite is for (`POST /api/auth/invites/inspect`), to check the name before accepting. */
+export type CloudInviteInspectResult =
+  | { ok: true; name: string; email: string; expiresAt: string | null }
+  | { ok: false; message: string };
 
 /** `relaunch()` under `electron-vite dev`: the app cannot restart its own dev server. */
 export const DEV_RELAUNCH_MESSAGE =
@@ -63,6 +103,8 @@ export const CLOUD_IPC = {
   reauthRequest: "cloud:reauth-request",
   /** Page → main: that password dialog finished (true: `POST /api/auth/reauth` succeeded). */
   reauthDone: "cloud:reauth-done",
+  inviteInspect: "cloud:invite-inspect",
+  inviteAccept: "cloud:invite-accept",
 } as const;
 
 /** `window.studio.cloud` (absent outside Electron and in an older app). */
@@ -85,4 +127,8 @@ export interface CloudBridge {
   sessionLost(): void;
   onReauthRequest(listener: (id: number) => void): () => void;
   reauthDone(id: number, ok: boolean): void;
+  /** "Davet kodum var": who the code is for (absent in an older app). */
+  inspectInvite?(input: CloudInviteInput): Promise<CloudInviteInspectResult>;
+  /** Set the password of an invited account and sign in with it (like `login`). */
+  acceptInvite?(input: CloudInviteAcceptInput): Promise<CloudResult>;
 }

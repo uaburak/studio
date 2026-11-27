@@ -11,6 +11,8 @@ import type {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApi } from "../../lib/api.ts";
 import { isHostUp, useHost } from "../../state/studio.tsx";
+import { isOwner } from "../access/access.ts";
+import { useAccess } from "../access/use-access.tsx";
 
 export const specialDayKeys = {
   all: ["special-days"] as const,
@@ -61,10 +63,12 @@ export function usePlanningSettingsActions(brandId: string) {
 export function useSpecialDayOverrides() {
   const api = useApi();
   const up = isHostUp(useHost());
+  const owner = isOwner(useAccess());
   return useQuery({
     queryKey: specialDayKeys.overrides,
     queryFn: (): Promise<SpecialDayOverrides> => api.planning.overrides(),
-    enabled: up,
+    // The owner's own list (an Admin's API answers 403).
+    enabled: up && owner,
     staleTime: 60_000,
   });
 }

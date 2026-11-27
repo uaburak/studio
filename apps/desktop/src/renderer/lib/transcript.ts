@@ -138,6 +138,11 @@ export type TranscriptItem =
       /** `@product` / `@post` references the server resolved. */
       entityMentions: MessageEntityMention[];
       images: ChatImage[];
+      /**
+       * A customer conversation's user message: the customer (`client`) or the agency's own
+       * reply (`agency`); null in the owner's own chats.
+       */
+      authorKind?: "client" | "agency" | null;
     }
   | {
       kind: "assistant";
@@ -259,6 +264,7 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
         images: message.parts.flatMap((p) =>
           p.type === "attachment" ? [chatImage(p, aliases)] : [],
         ),
+        authorKind: message.authorKind ?? null,
       });
     } else if (message.role === "system") {
       const text = plainText(message).trim();

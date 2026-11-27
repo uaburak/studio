@@ -27,6 +27,14 @@ export interface JobsSnapshot {
 /** Progress lines kept per job. */
 export const JOB_LOG_LIMIT = 40;
 
+/** What the job stream follows (`JobsController.setScope`). */
+export type JobsScope = { kind: "all" } | { kind: "brand"; brandId: string } | { kind: "none" };
+
+function sameScope(a: JobsScope, b: JobsScope): boolean {
+  if (a.kind !== b.kind) return false;
+  return a.kind !== "brand" || a.brandId === (b as { brandId: string }).brandId;
+}
+
 function logEntry(job: Job): JobLogEntry {
   const at = Date.parse(job.updatedAt);
   return {
@@ -100,10 +108,34 @@ export class JobsController {
     for (const l of this.listeners) l();
   }
 
+  /**
+   * What the stream follows: every job (the owner), one brand's (an Admin: the API asks for a
+   * `brandId`) or nothing (a customer, or an account not known yet).
+   */
+  private scope: JobsScope = { kind: "all" };
+  /** `start()` was asked (the host is up): a new scope reconnects at once. */
+  private wanted = false;
+
+  /** Follow another scope; reconnects when the stream runs. */
+  setScope(scope: JobsScope): void {
+    if (sameScope(scope, this.scope)) return;
+    this.scope = scope;
+    const running = this.wanted;
+    this.closeWatch();
+    // Another account's jobs never stay on screen.
+    this.set({ jobs: [], presence: null, logs: {} });
+    if (running) this.start();
+  }
+
   start(): void {
+    this.wanted = true;
     if (this.watch) return;
+    if (this.scope.kind === "none") {
+      this.set({ status: "closed" });
+      return;
+    }
     this.watch = this.client.jobs.watch(
-      {},
+      this.scope.kind === "brand" ? { brandId: this.scope.brandId } : {},
       {
         onMessage: (message) => this.apply(message),
         onStatus: (status) => this.set({ status }),
@@ -112,6 +144,11 @@ export class JobsController {
   }
 
   stop(): void {
+    this.wanted = false;
+    this.closeWatch();
+  }
+
+  private closeWatch(): void {
     this.watch?.close();
     this.watch = undefined;
   }

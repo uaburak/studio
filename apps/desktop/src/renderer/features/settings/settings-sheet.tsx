@@ -15,6 +15,7 @@ import {
   Smartphone,
   Sparkles,
   Tag,
+  UserRound,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn, IconButton, SearchField } from "../../components/ui/controls.tsx";
@@ -24,6 +25,8 @@ import { isCloudMode } from "../../lib/cloud-mode.ts";
 import { usageMeters } from "../../lib/usage.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { useAccounts, useBrands, useHost, useJobs, useSettings } from "../../state/studio.tsx";
+import { hiddenSections, isOwner } from "../access/access.ts";
+import { useAccess } from "../access/use-access.tsx";
 import { AccountsSection } from "../accounts/accounts-section.tsx";
 import { accountRows, flowBusy } from "../accounts/model.ts";
 import { accountsBridge, usePublishingApps } from "../accounts/use-accounts.ts";
@@ -46,6 +49,7 @@ import {
   SettingsFilterContext,
   useHasRows,
 } from "./parts.tsx";
+import { AccountSection } from "./sections/account.tsx";
 import { AdvancedSection } from "./sections/advanced.tsx";
 import { AiSection, UsageSection } from "./sections/ai.tsx";
 import { BrandsSection, brandSearchText } from "./sections/brands.tsx";
@@ -64,6 +68,7 @@ export const SECTION_ICONS: Record<SectionId, LucideIcon> = {
   publishing: CalendarClock,
   devices: Smartphone,
   advanced: Settings2,
+  account: UserRound,
   about: Info,
 };
 
@@ -89,6 +94,8 @@ function SectionView({ id }: { id: SectionId }): ReactNode {
       return <DevicesSection />;
     case "advanced":
       return <AdvancedSection />;
+    case "account":
+      return <AccountSection />;
     case "about":
       return <AboutSection />;
   }
@@ -99,7 +106,7 @@ function useDynamicRows(): SearchRow[] {
   const brands = useBrands();
   const accounts = useAccounts();
   const apps = usePublishingApps();
-  const devices = useDevices();
+  const devices = useDevices(isOwner(useAccess()));
   const { presence } = useJobs();
   return useMemo(() => {
     const rows: SearchRow[] = [];
@@ -144,12 +151,26 @@ function SettingsPanel() {
   const setOpen = useAppStore((s) => s.setSettingsOpen);
   const { settings, update } = useSettings();
   const requestId = useSettingsSheet((s) => s.requestId);
-  // Cloud mode leaves this Mac's pairing out (catalog.ts CLOUD_HIDDEN_SECTIONS).
-  const hidden = isCloudMode(useHost()) ? CLOUD_HIDDEN_SECTIONS : NO_HIDDEN;
+  // Cloud mode leaves this Mac's pairing out (catalog.ts CLOUD_HIDDEN_SECTIONS); an Admin sees
+  // no owner settings (features/access), the owner no "Hesap" (Gelişmiş holds the account).
+  const cloudMode = isCloudMode(useHost());
+  const access = useAccess();
+  const hidden = useMemo(
+    () =>
+      new Set<SectionId>([
+        ...(cloudMode ? CLOUD_HIDDEN_SECTIONS : NO_HIDDEN),
+        ...hiddenSections(access),
+      ]),
+    [cloudMode, access],
+  );
   const [chosen, setSection] = useState<SectionId>(() =>
     initialSection(useSettingsSheet.getState().requested, settings.settingsSection),
   );
-  const section: SectionId = hidden.has(chosen) ? "advanced" : chosen;
+  const section: SectionId = hidden.has(chosen)
+    ? hidden.has("advanced")
+      ? "brands"
+      : "advanced"
+    : chosen;
   const [query, setQuery] = useState("");
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);

@@ -35,6 +35,13 @@ export const TOPIC_QUERY_KEYS: Partial<Record<ChangeTopic, readonly (readonly un
   ],
 };
 
+/**
+ * Customer conversations (features/client-chat): their list and the waiting summary. A customer's
+ * message reaches the owner's apps as `studio.changed` (`conversations`) only, so the same nudge
+ * refreshes them (no polling of their own).
+ */
+export const CLIENT_CONVERSATION_KEY = ["client-conversations"] as const;
+
 function olderThan(c: Conversation, last: Conversation): boolean {
   if (c.lastActivityAt !== last.lastActivityAt) return c.lastActivityAt < last.lastActivityAt;
   return c.id < last.id;
@@ -99,6 +106,7 @@ export class LiveRefresh {
   resync(): void {
     const { queryClient, conversationsKey } = this.deps;
     void queryClient.invalidateQueries({ queryKey: conversationsKey });
+    void queryClient.invalidateQueries({ queryKey: CLIENT_CONVERSATION_KEY });
     for (const keys of Object.values(TOPIC_QUERY_KEYS)) {
       for (const queryKey of keys ?? []) void queryClient.invalidateQueries({ queryKey });
     }
@@ -112,6 +120,7 @@ export class LiveRefresh {
   private async refresh(topic: string): Promise<void> {
     const { queryClient, conversationsKey } = this.deps;
     if (topic === "conversations") {
+      void queryClient.invalidateQueries({ queryKey: CLIENT_CONVERSATION_KEY });
       // Nothing cached yet (the sidebar never asked): nothing to merge into.
       if (queryClient.getQueryData(conversationsKey) === undefined) return;
       try {

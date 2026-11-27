@@ -145,6 +145,7 @@ export function UserBubble({
   onMention,
   onEntity,
   muted = false,
+  author = null,
 }: {
   text: string;
   mentions: MessageMention[];
@@ -154,14 +155,35 @@ export function UserBubble({
   onMention(aliasId: string): void;
   onEntity?: ((mention: MessageEntityMention) => void) | undefined;
   muted?: boolean;
+  /**
+   * A customer conversation: the customer's message sits on the left in an outlined bubble
+   * ("Müşteri"), the agency's own reply on the right in the accent tint ("Ajans").
+   */
+  author?: "client" | "agency" | null;
 }) {
+  const customer = author === "client";
   return (
-    <div className="flex flex-col items-end gap-1.5">
-      {images.length > 0 && <ImageGrid images={images} className="justify-end" />}
+    <div
+      data-author={author ?? undefined}
+      className={cn("flex flex-col gap-1.5", customer ? "items-start" : "items-end")}
+    >
+      {author && (
+        <span className="px-1 text-footnote font-medium text-fg-3">
+          {customer ? "Müşteri" : "Ajans (sen)"}
+        </span>
+      )}
+      {images.length > 0 && (
+        <ImageGrid images={images} className={customer ? "justify-start" : "justify-end"} />
+      )}
       {text && (
         <div
           className={cn(
-            "selectable max-w-[78%] rounded-[14px] bg-bubble px-3.5 py-2.5 text-prose whitespace-pre-wrap [overflow-wrap:anywhere]",
+            "selectable max-w-[78%] rounded-[14px] px-3.5 py-2.5 text-prose whitespace-pre-wrap [overflow-wrap:anywhere]",
+            customer
+              ? "bg-transparent shadow-[inset_0_0_0_1px_var(--border-hairline)]"
+              : author === "agency"
+                ? "bg-accent-subtle"
+                : "bg-bubble",
             muted ? "text-fg-2" : "text-fg",
           )}
         >

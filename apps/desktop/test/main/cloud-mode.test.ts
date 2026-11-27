@@ -11,7 +11,7 @@ vi.mock("electron", () => ({ net: { fetch: vi.fn() }, protocol: { handle: vi.fn(
 const { createAccountsApi } = await import("../../src/main/accounts/api.ts");
 const { MemorySecretStore } = await import("../../src/main/accounts/secrets.ts");
 const { ActivityNotices } = await import("../../src/main/activity-notices.ts");
-const { CloudAccount } = await import("../../src/main/cloud/account.ts");
+const { CloudAccount, inviteTokenFrom } = await import("../../src/main/cloud/account.ts");
 const { CloudLink } = await import("../../src/main/cloud/link.ts");
 const { writeCloudMarker } = await import("../../src/main/cloud/marker.ts");
 const { ReauthBroker, withReauth } = await import("../../src/main/cloud/reauth.ts");
@@ -204,6 +204,8 @@ describe("CloudAccount sign-in", () => {
     expect(JSON.parse(file)).toEqual({
       url: CLOUD,
       email: "sahip@example.com",
+      role: "owner",
+      userId: "u1",
       workerTokenId: "wt1",
       canvasTokenId: "wt2",
     });
@@ -238,7 +240,7 @@ describe("CloudAccount sign-in", () => {
     expect(reauth?.auth).toBe(`Bearer ${SESSION}`);
   });
 
-  it("refuses a server that is not in cloud mode, wrong passwords and non-owner accounts", async () => {
+  it("refuses a server that is not in cloud mode, wrong passwords and other tenants", async () => {
     const local = fakeCloud(
       standardRoutes({ "GET /api/health": () => json(200, { status: "ok", mode: "local" }) }),
     );
@@ -260,19 +262,118 @@ describe("CloudAccount sign-in", () => {
     });
     expect(r2).toEqual({ ok: false, message: "E-posta ya da parola hatalı." });
 
-    const member = fakeCloud(
+    const other = fakeCloud(
       standardRoutes({
         "POST /api/auth/login": () =>
-          json(200, { token: SESSION, expiresAt: "x", user: { ...owner, role: "member" } }),
+          json(200, {
+            token: SESSION,
+            expiresAt: "x",
+            user: { ...owner, tenantId: "00000000-0000-7000-8000-000000000002" },
+          }),
       }),
     );
-    const m = account(member.fetch);
-    const r3 = await m.account.login({ url: CLOUD, email: "a@b.co", password: "x" });
+    const o = account(other.fetch);
+    const r3 = await o.account.login({ url: CLOUD, email: "a@b.co", password: "x" });
     expect(r3.ok).toBe(false);
-    // The member's session is ended at once and nothing is kept.
-    expect(member.calls.some((c) => c.url.endsWith("/api/auth/logout"))).toBe(true);
-    expect(await m.secrets.has("cloud-session")).toBe(false);
-    expect(m.account.active()).toBe(false);
+    // The session of another tenant is ended at once and nothing is kept.
+    expect(other.calls.some((c) => c.url.endsWith("/api/auth/logout"))).toBe(true);
+    expect(await o.secrets.has("cloud-session")).toBe(false);
+    expect(o.account.active()).toBe(false);
+  });
+
+  it("an Admin or a customer signs in without worker keys; their Mac runs no worker", async () => {
+    for (const role of ["member", "client"] as const) {
+      const cloud = fakeCloud(
+        standardRoutes({
+          "POST /api/auth/login": () =>
+            json(200, {
+              token: SESSION,
+              expiresAt: "x",
+              user: { ...owner, id: `u-${role}`, role, brandIds: ["b1"] },
+            }),
+          "GET /api/auth/me": () => json(200, { ok: true }),
+        }),
+      );
+      const ctx = account(cloud.fetch);
+      // Keys another account left here are forgotten.
+      await ctx.secrets.save("cloud-worker-token", WORKER);
+      const result = await ctx.account.login({ url: CLOUD, email: "a@b.co", password: "x" });
+      expect(result).toMatchObject({ ok: true, role });
+      expect(cloud.calls.some((c) => c.url.endsWith("/api/workers/tokens"))).toBe(false);
+      expect(await ctx.secrets.load("cloud-session")).toBe(SESSION);
+      expect(await ctx.secrets.has("cloud-worker-token")).toBe(false);
+      expect(ctx.account.role()).toBe(role);
+      expect(ctx.account.config()).toMatchObject({
+        role,
+        userId: `u-${role}`,
+        workerTokenId: null,
+      });
+      // Cloud mode without a worker key: only the owner needs one.
+      expect(ctx.account.active()).toBe(true);
+      // Their look at the cloud is `/me` (the worker keys' list is the owner's).
+      expect(await ctx.account.probe()).toEqual({ kind: "connected", workerConnected: null });
+      expect(cloud.calls.at(-1)?.url).toBe(`${CLOUD}/api/auth/me`);
+    }
+  });
+
+  it("an invite code: who it is for, then the password and the session", async () => {
+    const TOKEN = `sui_${"i".repeat(43)}`;
+    const cloud = fakeCloud(
+      standardRoutes({
+        "POST /api/auth/invites/inspect": (call) =>
+          (call.body as { token: string }).token === TOKEN
+            ? json(200, {
+                valid: true,
+                name: "Deniz",
+                email: "d***@example.com",
+                expiresAt: "2026-11-30T00:00:00.000Z",
+              })
+            : json(200, { valid: false, name: null, email: null, expiresAt: null }),
+        "POST /api/auth/invites/accept": () =>
+          json(200, {
+            token: SESSION,
+            expiresAt: "x",
+            user: { ...owner, id: "u2", role: "client", brandIds: ["b1"] },
+          }),
+      }),
+    );
+    const ctx = account(cloud.fetch);
+    expect(inviteTokenFrom(`https://social.example.com/davet#${TOKEN}`)).toBe(TOKEN);
+    expect(inviteTokenFrom(`studio://invite?token=${TOKEN}`)).toBe(TOKEN);
+    expect(inviteTokenFrom("sui_kisa")).toBeNull();
+    expect(await ctx.account.inspectInvite({ url: CLOUD, code: "yanlış" })).toMatchObject({
+      ok: false,
+    });
+    expect(
+      await ctx.account.inspectInvite({ url: CLOUD, code: `Davet: ${TOKEN} (72 saat)` }),
+    ).toEqual({
+      ok: true,
+      name: "Deniz",
+      email: "d***@example.com",
+      expiresAt: "2026-11-30T00:00:00.000Z",
+    });
+    expect(
+      await ctx.account.inspectInvite({ url: CLOUD, code: `sui_${"x".repeat(43)}` }),
+    ).toMatchObject({ ok: false, message: expect.stringContaining("yeni bir davet") });
+    // Too short a password never leaves the Mac.
+    expect(
+      await ctx.account.acceptInvite({ url: CLOUD, code: TOKEN, password: "kisa" }),
+    ).toMatchObject({ ok: false });
+    expect(cloud.calls.some((c) => c.url.endsWith("/invites/accept"))).toBe(false);
+    const accepted = await ctx.account.acceptInvite({
+      url: CLOUD,
+      code: TOKEN,
+      password: "uzun-parola-1",
+    });
+    expect(accepted).toMatchObject({ ok: true, role: "client" });
+    const accept = cloud.calls.find((c) => c.url.endsWith("/invites/accept"));
+    expect(accept?.body).toMatchObject({
+      token: TOKEN,
+      password: "uzun-parola-1",
+      platform: "macos",
+    });
+    expect(await ctx.secrets.load("cloud-session")).toBe(SESSION);
+    expect(ctx.account.active()).toBe(true);
   });
 
   it("signing in again on the same cloud keeps this Mac's worker keys", async () => {
@@ -661,7 +762,7 @@ afterEach(async () => {
   for (const h of hosts.splice(0)) await h.stop();
 });
 
-function cloudHost(overrides: Partial<HostDeps> = {}) {
+function cloudHost(overrides: Partial<HostDeps> = {}, worker = true) {
   const stateDir = tempDir();
   const launcher = new Launcher();
   const advertiser = { isAdvertising: false, start: vi.fn(), stop: vi.fn() };
@@ -704,7 +805,7 @@ function cloudHost(overrides: Partial<HostDeps> = {}) {
     remoteHostname: "studio.example.net",
     preferredAPIPort: 8790,
     preferredLANPort: 8791,
-    cloud: { apiUrl: CLOUD },
+    cloud: worker ? { apiUrl: CLOUD } : { apiUrl: CLOUD, worker: false },
   };
   const host = new LocalHost(deps, () => configuration);
   hosts.push(host);
@@ -734,6 +835,15 @@ describe("the host in cloud mode", () => {
     });
     // Secrets never reach the command line.
     expect(launcher.started[0]?.spec.args.join(" ")).not.toContain("swt_");
+  });
+
+  it("an Admin's or a customer's Mac (no worker key) starts nothing and is not an error", async () => {
+    const cloudWorkerToken = vi.fn(async () => null);
+    const { host, launcher } = cloudHost({ cloudWorkerToken }, false);
+    await host.start();
+    expect(host.status.kind).toBe("running");
+    expect(launcher.started).toHaveLength(0);
+    expect(cloudWorkerToken).not.toHaveBeenCalled();
   });
 
   it("fails clearly when this Mac's worker key cannot be read", async () => {

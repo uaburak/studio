@@ -120,6 +120,8 @@ const bridge: StudioBridge = {
     sessionLost: () => ipcRenderer.send(CLOUD_IPC.sessionLost),
     onReauthRequest: (listener) => subscribe<number>(CLOUD_IPC.reauthRequest, listener),
     reauthDone: (id, ok) => ipcRenderer.send(CLOUD_IPC.reauthDone, id, ok),
+    inspectInvite: (input) => ipcRenderer.invoke(CLOUD_IPC.inviteInspect, input),
+    acceptInvite: (input) => ipcRenderer.invoke(CLOUD_IPC.inviteAccept, input),
   },
 };
 
