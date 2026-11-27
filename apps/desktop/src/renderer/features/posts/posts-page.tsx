@@ -4,8 +4,11 @@
 // then the board's controls (Pano / Planlar, the month with ‹ ›, search, the status filters with
 // counts, "Tümünü seç", Silinenler), the Gönderiler / Reels / Hikâyeler tabs (they scroll away
 // with the header) and an edge-to-edge three-column grid: 3:4 tiles for posts, 9:16 for Reels and
-// stories — the current brand's, or every brand's grouped by brand.
-// Keys: arrows move the selection, ↩ opens, Space quick look, ⌫ moves to the trash (with "Geri
+// stories — the current brand's, or every brand's grouped by brand. A click on a tile opens the
+// image viewer on it (paging through the visible posts and a carousel's slides); "Düzenle" on the
+// tile (hover) or in the viewer opens the post's editor. The status filter folds into a menu when
+// the row is narrow (status-filter.tsx).
+// Keys: arrows move the selection, ↩ opens the editor, Space the image viewer, ⌫ moves to the trash (with "Geri
 // al"), ⌘D duplicates, ⌘F searches, ⌘A picks the month's tiles, Esc clears the picked tiles,
 // then the selection. ⌘-click / ⇧-click pick tiles for the bulk bar (N1). "Planlar" shows the
 // month plans (N2); "Silinenler" the trash (7).
@@ -19,12 +22,7 @@ import {
   SegmentedControl,
   Spinner,
 } from "../../components/ui/controls.tsx";
-import {
-  IconCalendar,
-  IconChevronLeft,
-  IconChevronRight,
-  IconTrash,
-} from "../../components/ui/icons.tsx";
+import { IconCalendar, IconChevronLeft, IconChevronRight } from "../../components/ui/icons.tsx";
 import { InstaGrid, InstaReels, InstaStories } from "../../components/ui/insta-icons.tsx";
 import { type MenuEntry, useContextMenu } from "../../components/ui/menu.tsx";
 import { describeError } from "../../lib/api.ts";
@@ -43,7 +41,6 @@ import {
   nearestMonth,
   POST_FILTERS,
   type PostCard,
-  type PostFilter,
   PROFILE_TABS,
   type ProfileTab,
   rangeSelection,
@@ -65,6 +62,8 @@ import { NewPostMenu } from "./new-post-menu.tsx";
 import { PlansView } from "./plans-view.tsx";
 import type { PostCardActions } from "./post-card.tsx";
 import { PostCardView } from "./post-card.tsx";
+import { postLightbox } from "./post-lightbox.ts";
+import { StatusFilterRow } from "./status-filter.tsx";
 import { type PostsView, usePostsStore } from "./store.ts";
 import { TrashView } from "./trash-view.tsx";
 
@@ -300,10 +299,48 @@ export function Board({
   const mediaRect = (id: string) => media(id)?.getBoundingClientRect() ?? null;
 
   // The tiles' actions keep their identity (memoized tiles); they read the latest values here.
-  const latest = useRef({ orderedIds, actions, context, exporter });
-  latest.current = { orderedIds, actions, context, exporter };
+  const latest = useRef({ ordered, orderedIds, actions, context, exporter });
+  latest.current = { ordered, orderedIds, actions, context, exporter };
   const cardActions = useMemo<PostCardActions>(() => {
-    const open: PostCardActions["open"] = (card, origin, event) => {
+    const tileMedia = (id: string) =>
+      itemRefs.current.get(id)?.querySelector("[data-media]") ?? null;
+    /** "Düzenle": the post's editor, growing out of the tile. */
+    const edit: PostCardActions["edit"] = (card, origin) => {
+      const s = store();
+      if (s.picked.length > 0) s.clearPicked();
+      s.select(card.id);
+      s.open(card.id, {
+        origin: origin
+          ? { x: origin.left, y: origin.top, width: origin.width, height: origin.height }
+          : null,
+      });
+    };
+    /** The image viewer on the post among the visible posts (its slides, then the next post's);
+     *  "Düzenle" in it opens the shown post. A post with no picture yet opens its editor. */
+    const preview = (card: PostCard) => {
+      const box = postLightbox(latest.current.ordered, card.id);
+      if (!box) {
+        edit(card, tileMedia(card.id)?.getBoundingClientRect() ?? null);
+        return;
+      }
+      store().select(card.id);
+      useAppStore.getState().openLightbox({
+        images: box.images,
+        index: box.index,
+        sourceOf: (i) => {
+          const id = box.owners[i];
+          return id ? tileMedia(id) : null;
+        },
+        command: {
+          label: "Düzenle",
+          run: (i) => {
+            const target = latest.current.ordered.find((c) => c.id === box.owners[i]);
+            if (target) edit(target, tileMedia(target.id)?.getBoundingClientRect() ?? null);
+          },
+        },
+      });
+    };
+    const open: PostCardActions["open"] = (card, _origin, event) => {
       const s = store();
       if (event && (event.metaKey || event.ctrlKey)) {
         s.setPicked(toggleSelection(s.picked, card.id), card.id);
@@ -318,17 +355,12 @@ export function Board({
         return;
       }
       if (s.picked.length > 0) s.clearPicked();
-      s.select(card.id);
-      s.open(card.id, {
-        origin: origin
-          ? { x: origin.left, y: origin.top, width: origin.width, height: origin.height }
-          : null,
-      });
+      preview(card);
     };
     return {
       open,
-      quickLook: (card, source) =>
-        latest.current.actions.quickLook(card.content, card.version, { source }),
+      edit,
+      quickLook: (card) => preview(card),
       copyCaption: (card) => void latest.current.actions.copyCaption(card.content),
       duplicate: (card) => void latest.current.actions.duplicate(card.content),
       remove: (card) => latest.current.actions.askDelete(card.content),
@@ -348,7 +380,7 @@ export function Board({
     const failure = generationFailure(card);
     const revoke = revokeEntries(card.content, () => actions.askRevoke(card.content));
     return [
-      { id: "open", label: "Aç", onSelect: () => cardActions.open(card, mediaRect(card.id)) },
+      { id: "open", label: "Düzenle", onSelect: () => cardActions.edit(card, mediaRect(card.id)) },
       {
         id: "quicklook",
         label: "Hızlı bakış",
@@ -424,7 +456,7 @@ export function Board({
         case "Enter":
           if (selected) {
             event.preventDefault();
-            cardActions.open(selected, mediaRect(selected.id));
+            cardActions.edit(selected, mediaRect(selected.id));
           }
           return;
         case " ":
@@ -679,39 +711,16 @@ export function Board({
                   onSelectAll={selectAll}
                 />
               ) : (
-                <>
-                  {!trashOpen && (
-                    <SegmentedControl<PostFilter>
-                      label="Durum"
-                      value={filter}
-                      onChange={(f) => store().setFilter(f)}
-                      options={POST_FILTERS.map((f) => ({
-                        value: f.id,
-                        label: f.label,
-                        count: view.counts[f.id],
-                      }))}
-                    />
-                  )}
-                  {!trashOpen && ordered.length > 1 && (
-                    <Button variant="ghost" onClick={selectAll}>
-                      Tümünü seç
-                    </Button>
-                  )}
-                  <div className="flex-1" />
-                  <button
-                    type="button"
-                    aria-pressed={trashOpen}
-                    onClick={() => store().setTrash(!trashOpen)}
-                    className={cn(
-                      "flex h-7 items-center gap-1.5 rounded-full px-2.5 text-body",
-                      trashOpen ? "bg-control text-fg" : "text-fg-2 hover:bg-control hover:text-fg",
-                    )}
-                  >
-                    <IconTrash size={13} strokeWidth={1.75} />
-                    Silinenler
-                    {trashCount > 0 && <span className="text-fg-3 tabular-nums">{trashCount}</span>}
-                  </button>
-                </>
+                <StatusFilterRow
+                  filter={filter}
+                  counts={view.counts}
+                  onFilter={(f) => store().setFilter(f)}
+                  canSelectAll={ordered.length > 1}
+                  onSelectAll={selectAll}
+                  trashOpen={trashOpen}
+                  trashCount={trashCount}
+                  onToggleTrash={() => store().setTrash(!trashOpen)}
+                />
               )}
             </div>
           </div>

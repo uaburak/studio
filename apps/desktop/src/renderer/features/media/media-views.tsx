@@ -23,7 +23,13 @@ import { assetDragPayload, requestComposerAttach, writeAssetDrag } from "../../l
 import { tileUrl } from "../../lib/thumbnail.ts";
 import { formatClipDuration, useVideoCover } from "../../lib/video-cover.ts";
 import { useAppStore } from "../../state/app-store.ts";
-import { analysisTooltip, downloadName, isImageAsset, lightboxImages } from "./media-model.ts";
+import {
+  analysisTooltip,
+  downloadName,
+  isImageAsset,
+  lightboxImages,
+  MEDIA_TILE_WIDTH,
+} from "./media-model.ts";
 
 /** Save an asset's bytes through the browser download (Electron asks where). */
 export function saveAsset(asset: Asset): void {
@@ -231,7 +237,7 @@ export function MediaTile({
     >
       {image ? (
         <img
-          src={tileUrl(asset, 200)}
+          src={tileUrl(asset, MEDIA_TILE_WIDTH)}
           alt=""
           loading="lazy"
           draggable={false}

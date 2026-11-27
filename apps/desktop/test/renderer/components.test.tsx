@@ -537,4 +537,58 @@ describe("lightbox", () => {
     expect(useAppStore.getState().lightbox).toBeNull();
     vi.useRealTimers();
   });
+
+  it("slides between pictures, fetches the neighbours ahead and shows the thumbnail until the full one loads", () => {
+    useAppStore.getState().openLightbox({
+      images: [
+        { assetId: "a", url: "data:,a", preview: "data:,a-small" },
+        { assetId: "b", url: "data:,b", preview: "data:,b-small" },
+        { assetId: "c", url: "data:,c", preview: "data:,c-small" },
+      ],
+      index: 0,
+    });
+    render(<Lightbox />);
+    const frame = screen.getByTestId("lightbox-frame");
+    const full = () => frame.querySelector("img:not([data-lightbox-preview])") as HTMLImageElement;
+    const stand = () => frame.querySelector("img[data-lightbox-preview]");
+    const preloaded = () =>
+      Array.from(screen.getByTestId("lightbox-preload").querySelectorAll("img")).map((i) =>
+        i.getAttribute("src"),
+      );
+    // The thumbnail fills the frame (never blank) while the full picture loads, hidden.
+    expect(stand()).toHaveAttribute("src", "data:,a-small");
+    expect(full().style.opacity).toBe("0");
+    expect(preloaded()).toEqual(["data:,b-small", "data:,b"]);
+    fireEvent.load(full());
+    expect(stand()).toBeNull();
+    expect(full().style.opacity).toBe("");
+    // Paging slides: the old picture goes out while the new one comes in.
+    expect(frame).not.toHaveAttribute("data-slide");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByText("2 / 3")).toBeInTheDocument();
+    expect(frame).toHaveAttribute("data-slide", "next");
+    expect(screen.getByTestId("lightbox-slide-out")).toBeInTheDocument();
+    expect(stand()).toHaveAttribute("src", "data:,b-small");
+    expect(preloaded()).toEqual(["data:,a", "data:,c-small", "data:,c"]);
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(frame).toHaveAttribute("data-slide", "prev");
+    // The first picture loaded before: sharp at once.
+    expect(stand()).toBeNull();
+  });
+
+  it("runs the request's command (Düzenle) and closes", () => {
+    const run = vi.fn();
+    useAppStore.getState().openLightbox({
+      images: [
+        { assetId: "a", url: "data:,a" },
+        { assetId: "v", url: "data:,v", playable: true, caption: "Reels" },
+      ],
+      index: 1,
+      command: { label: "Düzenle", run },
+    });
+    render(<Lightbox />);
+    fireEvent.click(screen.getByRole("button", { name: "Oynat: Düzenle" }));
+    expect(run).toHaveBeenCalledWith(1);
+    expect(useAppStore.getState().lightbox).toBeNull();
+  });
 });

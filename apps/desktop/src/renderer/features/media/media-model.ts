@@ -10,7 +10,8 @@ import {
   type ImageGeneratePayloadInput,
   type ProductPosition,
 } from "@studio/contract";
-import type { ChatImage } from "../../lib/transcript.ts";
+import type { LightboxImage } from "../../lib/lightbox.ts";
+import { tileUrl } from "../../lib/thumbnail.ts";
 
 export type MediaFilter = "all" | "images" | "videos" | "documents";
 
@@ -136,13 +137,18 @@ export function mediaSummary(brandName: string | null | undefined, imageCount: n
   return brandName ? `${brandName} · ${count}` : count;
 }
 
-/** Lightbox images of image assets (caption: the file name). */
-export function lightboxImages(assets: readonly Asset[]): ChatImage[] {
+/** CSS width of the library's tiles (their thumbnails are the viewer's stand-ins). */
+export const MEDIA_TILE_WIDTH = 200;
+
+/** Lightbox images of image assets (caption: the file name; preview: the tile's thumbnail, so a
+ *  picture paged to shows at once, scaled, until the full one has loaded). */
+export function lightboxImages(assets: readonly Asset[]): LightboxImage[] {
   return assets.filter(isImageAsset).map((a) => ({
     assetId: a.id,
     width: a.width,
     height: a.height,
     caption: a.originalFilename,
+    preview: tileUrl(a, MEDIA_TILE_WIDTH),
   }));
 }
 

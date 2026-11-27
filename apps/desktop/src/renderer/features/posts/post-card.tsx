@@ -1,13 +1,15 @@
 // One tile of the profile grid (like an Instagram profile and the iPhone's Profil): the rendered
-// picture edge to edge (or the post's title on its tone while it has none), a status dot at the
-// top left, a carousel / Reels mark at the top right and the badges ("+ Görsel", "Üretiliyor",
-// "Üretilemedi"). Hover (or selection) shows İndir and "…" (the tile's menu, also on a right
-// click). ⌘-click / ⇧-click pick tiles for the bulk bar (N1); a failed generation offers
-// "Yeniden dene" (A3). Memoized: a tile draws again only when its own data (or its picked /
-// selected state) changes.
+// picture edge to edge (or the post's title on its tone while it has none), its state as a small
+// label at the top left ("Taslak", "Zamanlandı" … on a dark pill, legible on any picture), a
+// carousel / Reels mark at the top right and the badges ("+ Görsel", "Render ediliyor",
+// "Üretilemedi"). A click opens the image viewer (the post's slides among the visible posts);
+// hover (or selection, or focus) shows Düzenle (opens the post's editor), İndir and "…" (the
+// tile's menu, also on a right click). ⌘-click / ⇧-click pick tiles for the bulk bar (N1); a
+// failed generation offers "Yeniden dene" (A3). Memoized: a tile draws again only when its own
+// data (or its picked / selected state) changes.
 import { forwardRef, memo } from "react";
 import { cn, IconButton, Spinner } from "../../components/ui/controls.tsx";
-import { IconCheck, IconRetry } from "../../components/ui/icons.tsx";
+import { IconCheck, IconPencil, IconRetry } from "../../components/ui/icons.tsx";
 import {
   InstaCarousel,
   InstaDownload,
@@ -21,15 +23,18 @@ import {
   generationFailure,
   isActiveJob,
   type PostCard,
-  STATE_DOT,
+  type PostState,
   STATE_LABEL,
 } from "./board.ts";
 import { failureText } from "./failure.ts";
+import { TILE_WIDTH } from "./post-lightbox.ts";
 import { coverAssetId, PLACEHOLDER_GRADIENTS, pictureLoading, stableIndex } from "./post-media.tsx";
 
 export interface PostCardActions {
-  /** A plain click. `event` carries ⌘ / ⇧ (picking for the bulk bar) when there is one. */
+  /** A plain click: the image viewer. `event` carries ⌘ / ⇧ (picking for the bulk bar). */
   open(card: PostCard, origin: DOMRect | null, event?: React.MouseEvent): void;
+  /** "Düzenle": the post's editor (the opened post), growing out of the tile. */
+  edit(card: PostCard, origin: DOMRect | null): void;
   /** `source`: the tile's picture (the viewer zooms out of it). */
   quickLook(card: PostCard, source: Element | null): void;
   copyCaption(card: PostCard): void;
@@ -43,8 +48,24 @@ export interface PostCardActions {
   contextMenu?(card: PostCard, event: React.MouseEvent): void;
 }
 
-/** CSS width a tile is about (three columns of the ~960 px profile): thumbnails are asked at it. */
-const TILE_WIDTH = 320;
+/** States whose label pill is tinted (danger); the rest sit on the neutral dark pill. */
+const DANGER_STATES: ReadonlySet<PostState> = new Set(["failed", "generationFailed"]);
+
+/** The tile's state as a small caption on a dark translucent pill (top left). */
+export function StateLabel({ state, spin = false }: { state: PostState; spin?: boolean }) {
+  return (
+    <span
+      data-state-label={state}
+      className={cn(
+        "flex h-5 max-w-full min-w-0 items-center gap-1 rounded-full px-2 text-[11px] leading-none font-semibold whitespace-nowrap text-white shadow-[0_1px_2px_rgb(0_0_0/0.25)] backdrop-blur-sm",
+        DANGER_STATES.has(state) ? "bg-danger/85" : "bg-black/55",
+      )}
+    >
+      {spin && <Spinner size={9} />}
+      <span className="truncate">{STATE_LABEL[state]}</span>
+    </span>
+  );
+}
 
 const PostCardBody = forwardRef<
   HTMLLIElement,
@@ -70,18 +91,17 @@ const PostCardBody = forwardRef<
   const isReel = card.content.type === "reel";
   const carousel = !isReel && (card.content.type === "carousel" || slides > 1);
   const picture = coverAssetId(card.version, isReel);
-  const dot = STATE_DOT[state];
   const meta = cardMetaText(card);
   /** A generated picture of the post waits for the owner's word (docs/URETIM-RESIM.md §12). */
   const awaiting = (card.content.pendingApprovals ?? 0) > 0;
   const media = (el: Element | null) => el?.closest("li")?.querySelector("[data-media]") ?? null;
   const mediaRect = (el: Element | null) => media(el)?.getBoundingClientRect() ?? null;
-  const badge =
-    busy || state === "generating"
-      ? { spin: true, text: state === "generating" ? "Üretiliyor" : "Render ediliyor" }
-      : state === "imageNeeded"
-        ? { spin: false, text: "+ Görsel" }
-        : null;
+  // "Üretiliyor" is the state label itself (with its spinner, top left).
+  const badge = busy
+    ? { spin: true, text: "Render ediliyor" }
+    : state === "imageNeeded"
+      ? { spin: false, text: "+ Görsel" }
+      : null;
   return (
     <li
       ref={ref}
@@ -95,7 +115,7 @@ const PostCardBody = forwardRef<
       <button
         type="button"
         tabIndex={-1}
-        aria-label={`Postu aç: ${card.content.title}`}
+        aria-label={`Postu önizle: ${card.content.title}`}
         title={`${card.content.title}\n${meta} · ${STATE_LABEL[state]}${awaiting ? " · Onay bekliyor" : ""}`}
         onClick={(event) => actions.open(card, mediaRect(event.currentTarget), event)}
         className="block w-full text-left"
@@ -140,19 +160,21 @@ const PostCardBody = forwardRef<
               picked && "shadow-[inset_0_0_0_3px_var(--accent-default)]",
             )}
           />
-          {picked ? (
-            <span className="absolute top-2 left-2 flex size-5 items-center justify-center rounded-full bg-accent text-on-accent">
-              <IconCheck size={12} strokeWidth={2.5} />
-            </span>
-          ) : (
-            dot && (
-              <span
-                aria-hidden="true"
-                className="absolute top-2.5 left-2.5 size-2.5 rounded-full shadow-[0_0_0_1.5px_white,0_1px_3px_rgb(0_0_0/0.35)]"
-                style={{ background: dot }}
-              />
-            )
-          )}
+          {/* Top left: the picked mark, then the state label (clear of the top-right mark and
+              the hover toolbar). */}
+          <span
+            className="absolute top-2 left-2 flex max-w-[calc(100%-40px)] min-w-0 items-center gap-1 group-hover:max-w-[calc(100%-100px)] group-data-[selected]:max-w-[calc(100%-100px)]"
+            title={
+              state === "generationFailed" && reason ? (reason.detail ?? reason.text) : undefined
+            }
+          >
+            {picked && (
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent">
+                <IconCheck size={12} strokeWidth={2.5} />
+              </span>
+            )}
+            <StateLabel state={state} spin={state === "generating"} />
+          </span>
           {(isReel || carousel) && (
             <span className="absolute top-2 right-2 text-white drop-shadow-[0_0_3px_rgb(0_0_0/0.45)] transition-opacity duration-150 group-hover:opacity-0 group-data-[selected]:opacity-0">
               {isReel ? <InstaReels size={18} /> : <InstaCarousel size={18} />}
@@ -170,18 +192,16 @@ const PostCardBody = forwardRef<
               Onay bekliyor
             </span>
           )}
-          {failure && reason && (
+          {/* "Üretilemedi" is the state label (top left); an older version still shows. */}
+          {failure && reason && state !== "generationFailed" && (
             <span
-              className="absolute bottom-2 left-2 flex h-6 max-w-[calc(100%-16px)] items-center rounded-full bg-danger px-2 text-caption font-semibold text-white"
+              className="absolute bottom-2 left-2 flex h-6 max-w-[calc(100%-112px)] items-center rounded-full bg-danger px-2 text-caption font-semibold text-white"
               title={reason.detail ?? reason.text}
             >
-              <span className="truncate">
-                {state === "generationFailed" ? "Üretilemedi" : "Son üretim başarısız"}
-              </span>
+              <span className="truncate">Son üretim başarısız</span>
             </span>
           )}
           <span className="sr-only">{meta}</span>
-          {state !== "generationFailed" && <span className="sr-only">{STATE_LABEL[state]}</span>}
           {reason && <span className="sr-only">{reason.text}</span>}
         </span>
       </button>
@@ -203,6 +223,12 @@ const PostCardBody = forwardRef<
           "opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-data-[selected]:opacity-100 focus-within:opacity-100",
         )}
       >
+        <IconButton
+          icon={<IconPencil size={13} strokeWidth={1.75} />}
+          label="Düzenle"
+          size={24}
+          onClick={(event) => actions.edit(card, mediaRect(event.currentTarget))}
+        />
         {actions.download && (
           <IconButton
             icon={<InstaDownload size={15} />}

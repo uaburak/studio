@@ -5,6 +5,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { useRef } from "react";
 import { imageUrl } from "../../lib/api.ts";
+import type { LightboxImage } from "../../lib/lightbox.ts";
 import type { ChatImage } from "../../lib/transcript.ts";
 import { useAppStore } from "../../state/app-store.ts";
 
@@ -15,7 +16,7 @@ export interface ImageZoom {
   open(index: number): void;
 }
 
-export function useImageZoom(images: readonly ChatImage[]): ImageZoom {
+export function useImageZoom(images: readonly LightboxImage[]): ImageZoom {
   const sources = useRef(new Map<number, Element>()).current;
   return {
     ref: (index) => (el) => {

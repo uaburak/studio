@@ -600,20 +600,6 @@ export function waitingText(count: number): string | null {
   return count > 0 ? `${count} post seni bekliyor (onay ya da görsel)` : null;
 }
 
-/** A tile's status dot colour (published posts carry none: they are simply on the profile). */
-export const STATE_DOT: Record<PostState, string | null> = {
-  generating: "var(--accent-default)",
-  draft: "var(--text-tertiary)",
-  generationFailed: "var(--status-danger)",
-  imageNeeded: "var(--accent-default)",
-  ready: "var(--status-warning)",
-  approved: "var(--status-success)",
-  scheduled: "var(--status-info)",
-  publishing: "var(--status-info)",
-  published: null,
-  failed: "var(--status-danger)",
-};
-
 // --- taking an approval back --------------------------------------------------------------------
 
 /** Why an approved-and-scheduled post's approval cannot be taken back. */

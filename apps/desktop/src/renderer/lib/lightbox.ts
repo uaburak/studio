@@ -1,6 +1,25 @@
 // Lightbox paging, zoom and the zoom transition's geometry (pure). ‹ › and ←/→ move between the
 // images of one group, Space toggles zoom, Esc closes (zoomed: un-zoom first); the picture flies
-// between its thumbnail's frame and the fitted frame, and a drag down dismisses it.
+// between its thumbnail's frame and the fitted frame, and a drag down dismisses it. Paging slides
+// the pictures sideways (the old one out, the new one in, side by side like a carousel).
+import type { ChatImage } from "./transcript.ts";
+
+/** An image of the viewer: a chat image plus what the viewer can show of it before and around it. */
+export interface LightboxImage extends ChatImage {
+  /** A small copy that is (likely) loaded already — the grid's thumbnail: shown scaled while
+   *  the full picture loads, then swapped for the sharp one in place. */
+  preview?: string | undefined;
+  /** A video's cover (a Reels post): a play button over it runs the viewer's action. */
+  playable?: boolean | undefined;
+  /** Its place among the slides of one post (carousels): "2 / 5" next to the caption. */
+  group?: { id: string; index: number; count: number } | undefined;
+}
+
+/** The viewer's own command ("Düzenle"): opens what the shown image belongs to. */
+export interface LightboxCommand {
+  label: string;
+  run(index: number): void;
+}
 
 export interface LightboxState {
   index: number;
@@ -180,4 +199,43 @@ export const DISMISS_VELOCITY = 600;
 export function shouldDismiss(dy: number, velocityY: number): boolean {
   if (velocityY < -200) return false;
   return dy > DISMISS_DISTANCE || (dy > 16 && velocityY > DISMISS_VELOCITY);
+}
+
+// --- paging: the slide --------------------------------------------------------------------------
+
+/** Gap between the old and the new picture while they slide side by side. */
+export const SLIDE_GAP = 48;
+/** The slide's length (ease-out); prefers-reduced-motion swaps instantly instead. */
+export const SLIDE_DURATION_S = 0.3;
+
+/** How far the pictures travel when paging: centre to centre of two frames laid side by side
+ *  (the new one starts there, the old one ends there on the other side). */
+export function slideDistance(from: Rect, to: Rect, gap = SLIDE_GAP): number {
+  return from.width / 2 + gap + to.width / 2;
+}
+
+/** Paging direction: 1 forward (the new picture comes in from the right), -1 back, 0 none. */
+export function slideDirection(from: number, to: number): 1 | -1 | 0 {
+  return to > from ? 1 : to < from ? -1 : 0;
+}
+
+/** The indices whose pictures are fetched ahead (the neighbours of `index`). */
+export function neighbourIndices(index: number, count: number): number[] {
+  return [index - 1, index + 1].filter((i) => i >= 0 && i < count);
+}
+
+/** A sideways drag (or a two-finger swipe) far enough to page: its direction, else 0. */
+export const SWIPE_DISTANCE = 80;
+export function swipeDirection(dx: number, dy: number, threshold = SWIPE_DISTANCE): 1 | -1 | 0 {
+  if (Math.abs(dx) < threshold || Math.abs(dx) < Math.abs(dy) * 1.2) return 0;
+  return dx < 0 ? 1 : -1;
+}
+
+/** The caption with the slide's place in its post ("Başlık · 2 / 5"). */
+export function captionText(image: LightboxImage | undefined): string {
+  if (!image) return "";
+  const caption = image.caption ?? "";
+  if (!image.group || image.group.count < 2) return caption;
+  const place = `${image.group.index + 1} / ${image.group.count}`;
+  return caption ? `${caption} · ${place}` : place;
 }

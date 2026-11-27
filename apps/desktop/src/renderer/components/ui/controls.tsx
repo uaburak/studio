@@ -182,7 +182,7 @@ export function SegmentedControl<T extends string>({
               }
             }}
             className={cn(
-              "relative z-10 h-6 rounded-full px-2.5 text-body transition-colors duration-150",
+              "relative z-10 h-6 rounded-full px-2.5 text-body whitespace-nowrap transition-colors duration-150",
               selected ? "text-fg" : "text-fg-2 hover:text-fg",
             )}
           >

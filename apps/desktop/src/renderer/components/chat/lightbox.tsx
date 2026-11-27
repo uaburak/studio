@@ -5,6 +5,12 @@
 // clears; let go far enough (or flick) and it closes, else it springs back. "‹ 2 / 5 ›" at the
 // bottom with the caption on the left and download / copy on the right, ✕ top right; ←/→ page,
 // Space or double-click zooms (drag pans), Esc, ✕ or a click outside closes.
+// Paging (‹ ›, ←/→, a sideways drag or a two-finger swipe) slides: the old picture goes out to one
+// side while the new one comes in from the other, side by side (~300 ms ease-out; reduced motion:
+// an instant swap). The neighbours are fetched ahead, and while a full picture is still loading
+// its already-loaded thumbnail (`preview`, or the grid tile's own `<img>`) fills the frame, scaled,
+// and is swapped for the sharp one in place. A request may bring its own command ("Düzenle" on the
+// Profil) and Reels covers carry a play button that runs it.
 //
 // The frame animates its real box (left/top/width/height + corner radii) and the picture always
 // covers it, so the crop morphs from the thumbnail's to the whole picture without stretching.
@@ -26,18 +32,24 @@ import {
   bakeTransform,
   canGoNext,
   canGoPrev,
+  captionText,
   counterText,
   dismissDrag,
   type Frame,
   fitRect,
   type LightboxAction,
+  type LightboxImage,
   type LightboxState,
   lightboxKey,
+  neighbourIndices,
   reduceLightbox,
+  SLIDE_DURATION_S,
   shouldDismiss,
+  slideDirection,
+  slideDistance,
+  swipeDirection,
   viewerFrame,
 } from "../../lib/lightbox.ts";
-import type { ChatImage } from "../../lib/transcript.ts";
 import {
   concealSource,
   measureSource,
@@ -53,6 +65,8 @@ import {
   IconClose,
   IconCopy,
   IconDownload,
+  IconPencil,
+  IconPlay,
 } from "../ui/icons.tsx";
 
 type Size = { width: number; height: number };
@@ -74,6 +88,13 @@ const SETTLE: ValueAnimationTransition<number> = {
   bounce: 0.2,
 };
 const FADE: ValueAnimationTransition<number> = { duration: 0.16, ease: [0.32, 0.72, 0, 1] };
+/** Paging: the old and the new picture slide side by side (ease-out). */
+const SLIDE: ValueAnimationTransition<number> = {
+  duration: SLIDE_DURATION_S,
+  ease: [0.22, 1, 0.36, 1],
+};
+/** A two-finger swipe pages once it has gone this far sideways (then waits for a pause). */
+const WHEEL_PAGE = 60;
 /** Where the picture starts (and ends) with no thumbnail: slightly smaller, faded. */
 const NO_SOURCE = { x: 0, y: 0, scale: 0.92 };
 const CLOSE_TIMEOUT_MS = 900;
@@ -119,7 +140,7 @@ function animateFrame(v: FrameValues, f: Frame, transition: ValueAnimationTransi
   );
 }
 
-function sizeOf(image: ChatImage | undefined, natural: Record<string, Size>): Size {
+function sizeOf(image: LightboxImage | undefined, natural: Record<string, Size>): Size {
   if (!image) return { width: 1, height: 1 };
   return (
     natural[image.assetId] ??
@@ -128,6 +149,21 @@ function sizeOf(image: ChatImage | undefined, natural: Record<string, Size>): Si
       : { width: 4, height: 5 })
   );
 }
+
+/** The `src` of a thumbnail on screen (the grid tile's picture): the viewer's stand-in. */
+function srcOf(el: HTMLElement | null): string | undefined {
+  if (!(el instanceof HTMLImageElement)) return undefined;
+  return el.currentSrc || el.getAttribute("src") || undefined;
+}
+
+/** The outgoing picture while paging: where it was, sliding out by `x`. */
+type Slide = {
+  id: number;
+  image: LightboxImage;
+  frame: Frame;
+  dir: 1 | -1;
+  x: MotionValue<number>;
+};
 
 function useViewport(): Size {
   const [size, setSize] = useState(() => ({
@@ -154,6 +190,14 @@ function Viewer({ request }: { request: LightboxRequest }) {
   const [dragging, setDragging] = useState(false);
   const viewport = useViewport();
   const [natural, setNatural] = useState<Record<string, Size>>({});
+  /** Full pictures (by URL) that have loaded: their stand-in thumbnail can go. */
+  const [loaded, setLoaded] = useState<Record<string, true>>({});
+  const markLoaded = useCallback((url: string) => {
+    setLoaded((l) => (l[url] ? l : { ...l, [url]: true }));
+  }, []);
+  const [slide, setSlide] = useState<Slide | null>(null);
+  const pendingSlide = useRef<Slide | null>(null);
+  const slideIds = useRef(0);
   const image = images[state.index];
   const fit = fitRect(sizeOf(image, natural), viewport);
   const { x: fitX, y: fitY, width: fitWidth, height: fitHeight } = fit;
@@ -161,6 +205,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
     (index: number) => sourceImage(sourceOf?.(index) ?? null),
     [sourceOf],
   );
+  const previewOf = (index: number) => images[index]?.preview ?? srcOf(thumbnail(index));
 
   // The moving picture: its frame (from the thumbnail at first), opacity (fades without one),
   // the scrim, and the drag / zoom transform.
@@ -204,10 +249,22 @@ function Viewer({ request }: { request: LightboxRequest }) {
     if (shownIndex.current === null || shownIndex.current === state.index) {
       void animateFrame(v.frame, to, still ? FADE : OPEN);
     } else {
+      // Paging: the new picture takes the fitted frame and slides in beside the old one.
       jumpFrame(v.frame, to);
-      v.x.jump(0);
       v.y.jump(0);
       v.scale.jump(1);
+      const out = pendingSlide.current;
+      pendingSlide.current = null;
+      if (out) {
+        const distance = slideDistance(out.frame, to);
+        v.x.jump(out.dir * distance);
+        void animate(v.x, 0, SLIDE);
+        void animate(out.x, -out.dir * distance, SLIDE).finished.then(() =>
+          setSlide((current) => (current?.id === out.id ? null : current)),
+        );
+      } else {
+        v.x.jump(0);
+      }
     }
     shownIndex.current = state.index;
   }, [isPresent, still, v, fitX, fitY, fitWidth, fitHeight, state.index]);
@@ -232,6 +289,8 @@ function Viewer({ request }: { request: LightboxRequest }) {
     v.y.jump(0);
     v.scale.jump(1);
     jumpFrame(v.frame, from);
+    pendingSlide.current = null;
+    setSlide(null);
     if (!home) showThumbnail();
     animate(v.scrim, 0, home ? CLOSE : FADE);
     const flight = home
@@ -264,7 +323,27 @@ function Viewer({ request }: { request: LightboxRequest }) {
         close();
         return;
       }
-      if (next.zoomed !== state.zoomed) {
+      const dir = slideDirection(state.index, next.index);
+      const current = images[state.index];
+      if (dir !== 0 && current && !still && isPresent) {
+        // The old picture stays where it is (dragged, mid-slide) and slides out from there.
+        const frame = bakeTransform(frameOf(v.frame), {
+          x: v.x.get(),
+          y: v.y.get(),
+          scale: v.scale.get(),
+        });
+        for (const m of [v.x, v.y, v.scale]) m.stop();
+        const out: Slide = {
+          id: ++slideIds.current,
+          image: current,
+          frame,
+          dir,
+          x: motionValue(0),
+        };
+        pendingSlide.current = out;
+        setSlide(out);
+      }
+      if (next.zoomed !== state.zoomed && dir === 0) {
         animate(v.scale, next.zoomed ? 2 : 1, SETTLE);
         if (!next.zoomed) {
           animate(v.x, 0, SETTLE);
@@ -273,8 +352,37 @@ function Viewer({ request }: { request: LightboxRequest }) {
       }
       setState(next);
     },
-    [state, close, v],
+    [state, close, v, images, still, isPresent],
   );
+
+  const command = request.command;
+  const runCommand = useCallback(() => {
+    if (!command) return;
+    const index = state.index;
+    close();
+    command.run(index);
+  }, [command, state.index, close]);
+
+  // A two-finger sideways swipe pages once per gesture.
+  const wheel = useRef<{ sum: number; locked: boolean; timer?: ReturnType<typeof setTimeout> }>({
+    sum: 0,
+    locked: false,
+  });
+  useEffect(() => () => clearTimeout(wheel.current.timer), []);
+  const onWheel = (event: React.WheelEvent) => {
+    if (!isPresent || state.zoomed || state.count < 2) return;
+    if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+    const w = wheel.current;
+    w.sum += event.deltaX;
+    clearTimeout(w.timer);
+    w.timer = setTimeout(() => {
+      w.sum = 0;
+      w.locked = false;
+    }, 180);
+    if (w.locked || Math.abs(w.sum) < WHEEL_PAGE) return;
+    w.locked = true;
+    dispatch({ kind: w.sum > 0 ? "next" : "prev" });
+  };
 
   useEffect(() => {
     if (!isPresent) return;
@@ -300,6 +408,13 @@ function Viewer({ request }: { request: LightboxRequest }) {
     drag.current = null;
     if (!moved.current || state.zoomed) return;
     setDragging(false);
+    // Sideways far enough: page (the picture slides on from where the drag left it).
+    const swipe = released ? swipeDirection(event.clientX - d.x, event.clientY - d.y) : 0;
+    if (swipe !== 0 && (swipe > 0 ? canGoNext(state) : canGoPrev(state))) {
+      animate(v.scrim, 1, SETTLE);
+      dispatch({ kind: swipe > 0 ? "next" : "prev" });
+      return;
+    }
     if (released && shouldDismiss(event.clientY - d.y, v.y.getVelocity())) {
       close();
       return;
@@ -312,6 +427,14 @@ function Viewer({ request }: { request: LightboxRequest }) {
 
   if (!image) return null;
   const chrome = isPresent && !dragging;
+  const preview = previewOf(state.index);
+  const preload = neighbourIndices(state.index, images.length).flatMap((i) => {
+    const neighbour = images[i];
+    if (!neighbour) return [];
+    const full = imageUrl(neighbour);
+    const small = loaded[full] ? undefined : previewOf(i);
+    return small && small !== full ? [small, full] : [full];
+  });
 
   return (
     <div
@@ -322,13 +445,41 @@ function Viewer({ request }: { request: LightboxRequest }) {
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) close();
       }}
+      onWheel={onWheel}
     >
       <motion.div
         className="pointer-events-none absolute inset-0 bg-scrim"
         style={{ opacity: v.scrim }}
       />
+      {slide && (
+        <motion.div
+          aria-hidden="true"
+          data-testid="lightbox-slide-out"
+          className="pointer-events-none absolute overflow-hidden"
+          style={{
+            left: slide.frame.x,
+            top: slide.frame.y,
+            width: slide.frame.width,
+            height: slide.frame.height,
+            borderTopLeftRadius: slide.frame.radius[0],
+            borderTopRightRadius: slide.frame.radius[1],
+            borderBottomRightRadius: slide.frame.radius[2],
+            borderBottomLeftRadius: slide.frame.radius[3],
+            x: slide.x,
+            background: slide.image.background,
+          }}
+        >
+          <Picture
+            image={slide.image}
+            preview={slide.image.preview}
+            loaded={loaded}
+            onLoaded={markLoaded}
+          />
+        </motion.div>
+      )}
       <motion.div
         data-testid="lightbox-frame"
+        data-slide={slide ? (slide.dir > 0 ? "next" : "prev") : undefined}
         className={cn(
           "absolute touch-none overflow-hidden select-none",
           state.zoomed ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in",
@@ -386,18 +537,40 @@ function Viewer({ request }: { request: LightboxRequest }) {
         onPointerUp={(event: React.PointerEvent<HTMLDivElement>) => endDrag(event, true)}
         onPointerCancel={(event: React.PointerEvent<HTMLDivElement>) => endDrag(event, false)}
       >
-        <img
-          key={image.assetId}
-          src={imageUrl(image)}
-          alt={image.caption ?? ""}
-          draggable={false}
-          onLoad={(event) => {
-            const size = naturalSizeOf(event.currentTarget);
+        <Picture
+          image={image}
+          preview={preview}
+          loaded={loaded}
+          onLoaded={(url, el) => {
+            markLoaded(url);
+            const size = naturalSizeOf(el);
             if (size) setNatural((n) => (n[image.assetId] ? n : { ...n, [image.assetId]: size }));
           }}
-          className="pointer-events-none size-full object-cover"
         />
+        {image.playable && command && (
+          <button
+            type="button"
+            aria-label={`Oynat: ${command.label}`}
+            title={command.label}
+            onPointerDown={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onClick={runCommand}
+            className="absolute top-1/2 left-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-sm transition-colors hover:bg-black/65"
+          >
+            <IconPlay size={26} fill="currentColor" strokeWidth={0} className="ml-1" />
+          </button>
+        )}
       </motion.div>
+      {/* The neighbours, fetched ahead so a slide has its picture at once. */}
+      <div
+        aria-hidden="true"
+        data-testid="lightbox-preload"
+        className="pointer-events-none absolute size-px overflow-hidden opacity-0"
+      >
+        {preload.map((url) => (
+          <img key={url} src={url} alt="" decoding="async" onLoad={() => markLoaded(url)} />
+        ))}
+      </div>
       <motion.div
         className="absolute top-3.5 right-3.5"
         initial={{ opacity: 0 }}
@@ -418,7 +591,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
         animate={{ opacity: chrome ? 1 : 0 }}
         transition={{ duration: 0.2 }}
       >
-        <span className="w-1/3 truncate">{image.caption}</span>
+        <span className="w-1/3 truncate">{captionText(image)}</span>
         <div className="flex w-1/3 items-center justify-center gap-4">
           {state.count > 1 && (
             <>
@@ -445,6 +618,16 @@ function Viewer({ request }: { request: LightboxRequest }) {
           )}
         </div>
         <div className="flex w-1/3 items-center justify-end gap-1">
+          {command && (
+            <button
+              type="button"
+              onClick={runCommand}
+              className="no-drag mr-1 flex h-7 items-center gap-1.5 rounded-full bg-white/12 px-3 text-footnote font-medium whitespace-nowrap text-white transition-colors hover:bg-white/20"
+            >
+              <IconPencil size={13} strokeWidth={1.75} />
+              {command.label}
+            </button>
+          )}
           <a
             href={imageUrl(image)}
             download
@@ -484,4 +667,48 @@ async function copyImage(url: string): Promise<void> {
   } catch {
     useAppStore.getState().showToast({ message: "Görsel kopyalanamadı", tone: "danger" });
   }
+}
+
+/** The picture in a frame: the full one, with its loaded thumbnail scaled under it (and the full
+ *  one hidden) until the full one has loaded — then the sharp one shows in the same place. */
+function Picture({
+  image,
+  preview,
+  loaded,
+  onLoaded,
+}: {
+  image: LightboxImage;
+  preview: string | undefined;
+  loaded: Record<string, true>;
+  onLoaded(url: string, el: HTMLImageElement): void;
+}) {
+  const full = imageUrl(image);
+  const waiting = !!preview && preview !== full && !loaded[full];
+  return (
+    <>
+      {waiting && (
+        <img
+          src={preview}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          data-lightbox-preview=""
+          className="pointer-events-none absolute inset-0 size-full object-cover"
+        />
+      )}
+      <img
+        key={image.assetId}
+        src={full}
+        alt={image.caption ?? ""}
+        draggable={false}
+        ref={(el) => {
+          // Already in the cache (fetched ahead): no stand-in.
+          if (el?.complete && el.naturalWidth > 0 && !loaded[full]) onLoaded(full, el);
+        }}
+        onLoad={(event) => onLoaded(full, event.currentTarget)}
+        style={waiting ? { opacity: 0 } : undefined}
+        className="pointer-events-none absolute inset-0 size-full object-cover"
+      />
+    </>
+  );
 }
