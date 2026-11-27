@@ -262,7 +262,7 @@ describe("posts board", () => {
     expect(usePostsStore.getState().selectedId).toBeNull();
   });
 
-  it("offers İndir and the tile's menu: quick look, copy, duplicate and delete", async () => {
+  it("keeps only Düzenle on the tile; İndir and the rest are in its right-click menu", async () => {
     const duplicate = vi.fn(async () => content({ id: "p9", title: "Hasat sonrası (kopya)" }));
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
@@ -270,15 +270,19 @@ describe("posts board", () => {
     renderBoard({ contents: { duplicate, delete: remove } });
     const first = () => screen.getAllByRole("listitem")[1] as HTMLElement; // p1
     const tools = () => within(first()).getByRole("toolbar", { name: "Post işlemleri" });
-    // Outside the Studio app (no file bridge) İndir says so.
-    await userEvent.click(within(tools()).getByRole("button", { name: "İndir" }));
-    await waitFor(() =>
-      expect(useAppStore.getState().toasts.at(-1)?.message).toMatch(/yalnızca Studio/),
-    );
+    expect(
+      within(tools())
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Düzenle"]);
     const menu = async (item: string | RegExp) => {
-      await userEvent.click(within(tools()).getByRole("button", { name: "Diğer işlemler" }));
+      fireEvent.contextMenu(first());
       await userEvent.click(await screen.findByRole("menuitem", { name: item }));
     };
+    // İndir moved from the tile into its right-click menu.
+    fireEvent.contextMenu(first());
+    expect(await screen.findByRole("menuitem", { name: /^İndir/ })).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await menu(/^Hızlı bakış/);
     // The viewer over the visible posts (p2, p1; p3 has no picture), opened on p1.
     expect(useAppStore.getState().lightbox?.images.map((i) => i.assetId)).toEqual(["r1", "r1"]);

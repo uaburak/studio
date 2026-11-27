@@ -12,8 +12,6 @@ import { cn, IconButton, Spinner } from "../../components/ui/controls.tsx";
 import { IconCheck, IconPencil, IconRetry } from "../../components/ui/icons.tsx";
 import {
   InstaCarousel,
-  InstaDownload,
-  InstaOptions,
   InstaReels,
 } from "../../components/ui/insta-icons.tsx";
 import { thumbUrl } from "../../lib/thumbnail.ts";
@@ -48,17 +46,32 @@ export interface PostCardActions {
   contextMenu?(card: PostCard, event: React.MouseEvent): void;
 }
 
-/** States whose label pill is tinted (danger); the rest sit on the neutral dark pill. */
-const DANGER_STATES: ReadonlySet<PostState> = new Set(["failed", "generationFailed"]);
+/**
+ * Each state's own colour on its label pill: onay bekliyor orange, onaylandı green, zamanlandı
+ * violet, yayında blue, görsel bekliyor yellow, hata red; drafts and work in progress on the
+ * neutral dark pill. Solid enough to read on any picture.
+ */
+const STATE_PILL: Record<PostState, string> = {
+  generating: "bg-black/60 text-white",
+  draft: "bg-black/60 text-white",
+  generationFailed: "bg-danger/90 text-white",
+  imageNeeded: "bg-warning/90 text-black",
+  ready: "bg-accent/90 text-white",
+  approved: "bg-success/90 text-white",
+  scheduled: "bg-[#7c5cff]/90 text-white",
+  publishing: "bg-info/90 text-white",
+  published: "bg-info/90 text-white",
+  failed: "bg-danger/90 text-white",
+};
 
-/** The tile's state as a small caption on a dark translucent pill (top left). */
+/** The tile's state as a small caption on a pill in the state's colour (top left). */
 export function StateLabel({ state, spin = false }: { state: PostState; spin?: boolean }) {
   return (
     <span
       data-state-label={state}
       className={cn(
-        "flex h-5 max-w-full min-w-0 items-center gap-1 rounded-full px-2 text-[11px] leading-none font-semibold whitespace-nowrap text-white shadow-[0_1px_2px_rgb(0_0_0/0.25)] backdrop-blur-sm",
-        DANGER_STATES.has(state) ? "bg-danger/85" : "bg-black/55",
+        "flex h-5 max-w-full min-w-0 items-center gap-1 rounded-full px-2 text-[11px] leading-none font-semibold whitespace-nowrap shadow-[0_1px_2px_rgb(0_0_0/0.25)]",
+        STATE_PILL[state],
       )}
     >
       {spin && <Spinner size={9} />}
@@ -218,6 +231,7 @@ const PostCardBody = forwardRef<
       <div
         role="toolbar"
         aria-label="Post işlemleri"
+        // Only "Düzenle" here: download and the rest live in the right-click menu.
         className={cn(
           "glass absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-full p-0.5",
           "opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-data-[selected]:opacity-100 focus-within:opacity-100",
@@ -229,23 +243,6 @@ const PostCardBody = forwardRef<
           size={24}
           onClick={(event) => actions.edit(card, mediaRect(event.currentTarget))}
         />
-        {actions.download && (
-          <IconButton
-            icon={<InstaDownload size={15} />}
-            label="İndir"
-            size={24}
-            disabled={!card.version}
-            onClick={() => actions.download?.(card)}
-          />
-        )}
-        {actions.contextMenu && (
-          <IconButton
-            icon={<InstaOptions size={18} />}
-            label="Diğer işlemler"
-            size={24}
-            onClick={(event) => actions.contextMenu?.(card, event)}
-          />
-        )}
       </div>
     </li>
   );
