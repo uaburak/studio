@@ -30,7 +30,7 @@ import {
   useTransform,
   type ValueAnimationTransition,
 } from "motion/react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { imageUrl } from "../../lib/api.ts";
 import {
   bakeTransform,
@@ -79,19 +79,23 @@ import {
 
 type Size = { width: number; height: number };
 
+// Motion follows Apple's springs (SwiftUI's .smooth / .snappy): physical, no fixed duration or
+// linear tail — they start fast and settle softly; a touch of bounce only where a picture lands.
 const OPEN: ValueAnimationTransition<number> = {
   type: "spring",
-  visualDuration: 0.2,
-  bounce: 0.06,
+  visualDuration: 0.26,
+  bounce: 0.1,
 };
 /** First open: once the picture has grown out of its thumbnail, the neighbours slide in from
  *  the sides (this far further out) into their peeks. */
 const PEEK_ENTER_FROM = 140;
-const PEEK_ENTER = { delay: 0.14, duration: 0.32, ease: [0.22, 1, 0.36, 1] as const };
+const PEEK_ENTER = { type: "spring", visualDuration: 0.42, bounce: 0, delay: 0.12 } as const;
+/** Hover lifting a peek's dim, and peeks fading while dragging. */
+const PEEK_FADE = { type: "spring", visualDuration: 0.22, bounce: 0 } as const;
 const CLOSE: ValueAnimationTransition<number> = {
   type: "spring",
   visualDuration: 0.24,
-  bounce: 0.04,
+  bounce: 0,
 };
 /** Springing back after a drag, zooming in and out. */
 const SETTLE: ValueAnimationTransition<number> = {
@@ -99,14 +103,16 @@ const SETTLE: ValueAnimationTransition<number> = {
   visualDuration: 0.3,
   bounce: 0.2,
 };
-const FADE: ValueAnimationTransition<number> = { duration: 0.16, ease: [0.32, 0.72, 0, 1] };
+const FADE: ValueAnimationTransition<number> = { type: "spring", visualDuration: 0.2, bounce: 0 };
 /** A paged-to picture whose size became known later: the frame eases to it in place (never the
  *  opening spring, which read as the picture opening again). */
-const REFIT: ValueAnimationTransition<number> = { duration: 0.18, ease: [0.22, 1, 0.36, 1] };
-/** Paging: the old and the new picture slide side by side (ease-out). */
+const REFIT: ValueAnimationTransition<number> = { type: "spring", visualDuration: 0.22, bounce: 0 };
+/** Paging: Apple's paging feel — the strip leaves at once and glides into place (an expo
+ *  ease-out curve: no slow start like a spring from rest, a long soft landing, no overshoot).
+ *  The dim and opacity ride the same curve so they stay in step. */
 const SLIDE: ValueAnimationTransition<number> = {
   duration: SLIDE_DURATION_S,
-  ease: [0.22, 1, 0.36, 1],
+  ease: [0.16, 1, 0.3, 1],
 };
 /** A two-finger swipe pages once it has gone this far sideways (then waits for a pause). */
 const WHEEL_PAGE = 60;
@@ -221,6 +227,17 @@ function Viewer({ request }: { request: LightboxRequest }) {
   const markLoaded = useCallback((url: string) => {
     setLoaded((l) => (l[url] ? l : { ...l, [url]: true }));
   }, []);
+  /** The shown picture loaded: its stand-in goes, and its real size is kept (stable callback, so
+   *  the memoised picture does not re-render on every paging). */
+  const onFrameLoaded = useCallback(
+    (url: string, el: HTMLImageElement) => {
+      markLoaded(url);
+      const id = images.find((i) => imageUrl(i) === url)?.assetId;
+      const size = naturalSizeOf(el);
+      if (id && size) setNatural((n) => (n[id] ? n : { ...n, [id]: size }));
+    },
+    [images, markLoaded],
+  );
   /** Paging in flight: its direction (tests and styling read it), cleared when it lands. */
   const [slideDir, setSlideDir] = useState<1 | -1 | null>(null);
   /** The page being left: where its picture was (the slide starts from there). */
@@ -540,7 +557,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
           type="button"
           aria-label={peek.dir > 0 ? "Sonraki görsel" : "Önceki görsel"}
           data-testid={peek.dir > 0 ? "lightbox-peek-next" : "lightbox-peek-prev"}
-          className="absolute cursor-pointer overflow-hidden select-none"
+          className="absolute cursor-pointer overflow-hidden select-none will-change-transform"
           initial={
             enteringPeek === peek.image.assetId || openedRef.current
               ? { opacity: PEEK_OPACITY, marginLeft: 0 }
@@ -553,7 +570,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
             rest: { opacity: peekOpacity, marginLeft: 0 },
             hover: { opacity: peekOpacity, marginLeft: 0 },
           }}
-          transition={openedRef.current ? { duration: 0.2, ease: "easeOut" } : PEEK_ENTER}
+          transition={openedRef.current ? PEEK_FADE : PEEK_ENTER}
           style={{
             left: peek.rect.x,
             top: peek.rect.y,
@@ -568,7 +585,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
           <Picture
             image={peek.image}
             preview={previewOf(peek.index)}
-            loaded={loaded}
+            isLoaded={!!loaded[imageUrl(peek.image)]}
             onLoaded={markLoaded}
           />
           {/* The dim: the picture that just left the middle darkens as it slides aside; hover
@@ -579,11 +596,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
             className="pointer-events-none absolute inset-0 bg-black"
             initial={{ opacity: enteringPeek === peek.image.assetId ? 0 : PEEK_DIM }}
             variants={{ rest: { opacity: PEEK_DIM }, hover: { opacity: 0 } }}
-            transition={
-              enteringPeek === peek.image.assetId
-                ? { duration: SLIDE_DURATION_S, ease: "easeOut" }
-                : { duration: 0.2, ease: "easeOut" }
-            }
+            transition={enteringPeek === peek.image.assetId ? SLIDE : PEEK_FADE}
           />
         </motion.button>
       ))}
@@ -592,7 +605,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
         data-slide={slideDir ? (slideDir > 0 ? "next" : "prev") : undefined}
         data-motion={motionKind}
         className={cn(
-          "absolute touch-none overflow-hidden select-none",
+          "absolute touch-none overflow-hidden select-none will-change-transform",
           state.zoomed ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in",
         )}
         style={{
@@ -651,12 +664,8 @@ function Viewer({ request }: { request: LightboxRequest }) {
         <Picture
           image={image}
           preview={preview}
-          loaded={loaded}
-          onLoaded={(url, el) => {
-            markLoaded(url);
-            const size = naturalSizeOf(el);
-            if (size) setNatural((n) => (n[image.assetId] ? n : { ...n, [image.assetId]: size }));
-          }}
+          isLoaded={!!loaded[imageUrl(image)]}
+          onLoaded={onFrameLoaded}
         />
         <motion.span
           aria-hidden="true"
@@ -690,6 +699,8 @@ function Viewer({ request }: { request: LightboxRequest }) {
             alt=""
             decoding="async"
             onLoad={(event) => {
+              // Decoded ahead too, so the slide never waits on a decode on the main thread.
+              void event.currentTarget.decode?.().catch(() => {});
               markLoaded(item.url);
               // A neighbour's real size, known before it is paged to: no refit after the slide.
               const size = item.full ? naturalSizeOf(event.currentTarget) : null;
@@ -798,19 +809,29 @@ async function copyImage(url: string): Promise<void> {
 
 /** The picture in a frame: the full one, with its loaded thumbnail scaled under it (and the full
  *  one hidden) until the full one has loaded — then the sharp one shows in the same place. */
-function Picture({
+/** The picture in a frame: the full one, with its loaded thumbnail scaled under it (and the full
+ *  one hidden) until the full one has loaded — then the sharp one shows in the same place.
+ *  Memoised and checked once per picture (not on every render), so paging re-renders nothing
+ *  that did not change. */
+const Picture = memo(function Picture({
   image,
   preview,
-  loaded,
+  isLoaded,
   onLoaded,
 }: {
   image: LightboxImage;
   preview: string | undefined;
-  loaded: Record<string, true>;
+  isLoaded: boolean;
   onLoaded(url: string, el: HTMLImageElement): void;
 }) {
   const full = imageUrl(image);
-  const waiting = !!preview && preview !== full && !loaded[full];
+  const waiting = !!preview && preview !== full && !isLoaded;
+  const imgRef = useRef<HTMLImageElement>(null);
+  // Already in the cache (fetched ahead): no stand-in — checked once when the picture changes.
+  useLayoutEffect(() => {
+    const el = imgRef.current;
+    if (el?.complete && el.naturalWidth > 0 && !isLoaded) onLoaded(full, el);
+  }, [full]);
   return (
     <>
       {waiting && (
@@ -820,22 +841,21 @@ function Picture({
           aria-hidden="true"
           draggable={false}
           data-lightbox-preview=""
+          decoding="async"
           className="pointer-events-none absolute inset-0 size-full object-cover"
         />
       )}
       <img
         key={image.assetId}
+        ref={imgRef}
         src={full}
         alt={image.caption ?? ""}
         draggable={false}
-        ref={(el) => {
-          // Already in the cache (fetched ahead): no stand-in.
-          if (el?.complete && el.naturalWidth > 0 && !loaded[full]) onLoaded(full, el);
-        }}
+        decoding="async"
         onLoad={(event) => onLoaded(full, event.currentTarget)}
         style={waiting ? { opacity: 0 } : undefined}
         className="pointer-events-none absolute inset-0 size-full object-cover"
       />
     </>
   );
-}
+});

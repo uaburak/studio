@@ -205,8 +205,9 @@ export function shouldDismiss(dy: number, velocityY: number): boolean {
 
 /** Gap between the shown picture and its neighbours (the peeks, and while they slide). */
 export const SLIDE_GAP = 120;
-/** The slide's length (ease-out); prefers-reduced-motion swaps instantly instead. */
-export const SLIDE_DURATION_S = 0.3;
+/** The slide's length (an expo ease-out: most of the way in the first third); prefers-reduced-
+ *  motion swaps instantly instead. */
+export const SLIDE_DURATION_S = 0.45;
 
 /** How far the pictures travel when paging: centre to centre of two frames laid side by side
  *  (the new one starts there, the old one ends there on the other side). */
