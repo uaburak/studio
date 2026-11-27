@@ -21,9 +21,17 @@ import { MenuButton, type MenuEntry } from "../ui/menu.tsx";
 import { Popover } from "../ui/popover.tsx";
 import { Tooltip } from "../ui/tooltip.tsx";
 
+/** The reason an offline Mac gives: the providers' readiness is unknown, not "unusable". */
+const MAC_OFFLINE = "Mac çevrimdışı";
+
 /**
- * Models grouped by provider (Claude, Gemini, OpenAI, Google Antigravity); a model whose
- * provider cannot answer on this Mac right now is greyed out with the reason.
+ * Models grouped by provider (Claude, Gemini, OpenAI, Google Antigravity). Only the models that
+ * can answer are listed: a provider that is not signed in, has no key or is not installed is left
+ * out, and a group with no usable model loses its header too. The current model stays the pill's
+ * label even when it became unusable (the state is not hidden), but it is not offered here; there
+ * is no automatic switch (the choice is the owner's, saved per conversation). With the Mac offline
+ * nothing is known about the providers, so every model shows, greyed out with that reason.
+ * Number shortcuts run over the visible models in order.
  */
 export function modelMenu(
   choice: AgentChoice,
@@ -31,11 +39,18 @@ export function modelMenu(
   presence?: WorkerPresence | null,
 ): MenuEntry[] {
   let digit = 0;
-  const groups: MenuEntry[] = MODEL_GROUPS.flatMap((group, gi) => [
+  const visible = MODEL_GROUPS.map((group) => ({
+    group,
+    models: group.models.flatMap((m) => {
+      const reason = modelUnavailableReason(m.id, presence);
+      return reason && reason !== MAC_OFFLINE ? [] : [{ ...m, reason }];
+    }),
+  })).filter((g) => g.models.length > 0);
+  const groups: MenuEntry[] = visible.flatMap(({ group, models }, gi) => [
     ...(gi > 0 ? [{ type: "separator" as const, id: `sep-${group.provider}` }] : []),
     { type: "label" as const, id: `label-${group.provider}`, label: group.title },
-    ...group.models.map((m) => {
-      const reason = modelUnavailableReason(m.id, presence);
+    ...models.map((m) => {
+      const reason = m.reason;
       const note = reason ? null : modelNote(m.id, presence);
       digit++;
       return {

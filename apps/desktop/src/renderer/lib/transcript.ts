@@ -42,13 +42,32 @@ export interface StepGroup {
   isLive: boolean;
   summary: string;
   hasErrors: boolean;
+  /** The posts each step queued or touched (step id → content ids): its jobs show in the details. */
+  refs?: Readonly<Record<string, readonly string[]>>;
+  /** When each running step was first seen (epoch ms): the row's elapsed time. */
+  starts?: Readonly<Record<string, number>>;
+}
+
+/** After the owner allowed a consent card: the step that asked, to follow what it does next. */
+export interface ConsentFollow {
+  step: ToolStepPart | null;
+  /** The posts that step queued (their jobs). */
+  refs: readonly string[];
+  /** The reply is still being written (the run is on). */
+  replyActive: boolean;
 }
 
 export type AssistantBlock =
   | { kind: "text"; key: string; markdown: string }
   | { kind: "steps"; key: string; group: StepGroup }
   | { kind: "images"; key: string; images: ChatImage[] }
-  | { kind: "consent"; key: string; consent: ConsentPart; busy: boolean }
+  | {
+      kind: "consent";
+      key: string;
+      consent: ConsentPart;
+      busy: boolean;
+      follow: ConsentFollow;
+    }
   /** One card: the adjacent question parts of a message (one `ask_user` call asks 1–4). */
   | { kind: "question"; key: string; questions: QuestionPart[]; busy: boolean }
   | {
@@ -288,6 +307,17 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
         index += 1;
       }
       const key = stepGroupKey(message.id, start);
+      const refs: Record<string, readonly string[]> = {};
+      for (let i = start; i < index; i++) {
+        const step = parts[i] as ToolStepPart;
+        const found = stepRefs(parts, i, message, input.plans ?? []);
+        if (found.length > 0) refs[step.id] = found;
+      }
+      const starts: Record<string, number> = {};
+      for (const step of steps) {
+        const at = input.stepStarts?.[step.id];
+        if (at !== undefined) starts[step.id] = at;
+      }
       const isExpanded = expanded.has(key);
       const summarized = isLive ? steps.filter((s) => s.state !== "running") : steps;
       // A live group with only running steps lives on the working line.
@@ -303,6 +333,8 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
           isLive,
           summary: stepSummary(summarized.length > 0 ? summarized : steps),
           hasErrors: steps.some((s) => s.state === "error"),
+          refs,
+          starts,
         },
       });
       continue;
@@ -358,6 +390,7 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
           key: `consent-${part.consentId}`,
           consent: part,
           busy: (input.busyConsents ?? EMPTY_SET).has(message.id + part.consentId),
+          follow: consentFollow(parts, at, message, input.plans ?? []),
         });
         break;
       case "plan_proposal":
@@ -409,6 +442,65 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
     copyText: plainText(message).trim(),
     isStreaming: message.status === "streaming",
   };
+}
+
+/** Tools whose step makes a plan's posts (their refs are the plan items' posts). */
+const PLAN_TOOLS = new Set(["accept_and_generate_plan"]);
+
+/**
+ * The posts a step queued or touched: the `content_ref` cards that follow it before the next
+ * step (the worker writes them while the step runs); a plan's generation step: the posts of the
+ * plans this reply proposed (else of the conversation's accepted plans) that have a generation.
+ */
+export function stepRefs(
+  parts: readonly MessagePart[],
+  stepIndex: number,
+  message: Pick<Message, "parts">,
+  plans: readonly Plan[],
+): string[] {
+  const step = parts[stepIndex];
+  if (step?.type !== "tool_step") return [];
+  const ids: string[] = [];
+  const add = (id: string | null | undefined) => {
+    if (id && !ids.includes(id)) ids.push(id);
+  };
+  if (PLAN_TOOLS.has(step.name)) {
+    const proposed = new Set(
+      message.parts.flatMap((p) => (p.type === "plan_proposal" ? [p.planId] : [])),
+    );
+    const own = plans.filter((p) => proposed.has(p.id));
+    const chosen = own.length > 0 ? own : plans.filter((p) => p.status === "accepted");
+    for (const plan of chosen) {
+      for (const item of plan.items) if (item.generation) add(item.contentId);
+    }
+    return ids;
+  }
+  for (let i = stepIndex + 1; i < parts.length; i++) {
+    const part = parts[i];
+    if (part?.type === "tool_step") break;
+    if (part?.type === "content_ref") add(part.contentId);
+  }
+  return ids;
+}
+
+/** The step that asked for consent card `consentIndex` (the nearest step before it). */
+function consentFollow(
+  parts: readonly MessagePart[],
+  consentIndex: number,
+  message: Message,
+  plans: readonly Plan[],
+): ConsentFollow {
+  for (let i = consentIndex - 1; i >= 0; i--) {
+    const part = parts[i];
+    if (part?.type === "tool_step") {
+      return {
+        step: part,
+        refs: stepRefs(parts, i, message, plans),
+        replyActive: message.status === "streaming",
+      };
+    }
+  }
+  return { step: null, refs: [], replyActive: message.status === "streaming" };
 }
 
 /** Unique per message and position (tool call ids repeat across turns). */

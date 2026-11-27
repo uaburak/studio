@@ -12,8 +12,23 @@ import { useAppStore } from "../../state/app-store.ts";
 export interface ImageZoom {
   /** Ref for image `index`'s thumbnail: its `<img>`, or a tile holding it. */
   ref(index: number): (el: Element | null) => void;
-  /** Opens the viewer on image `index` of the group. */
-  open(index: number): void;
+  /**
+   * Opens the viewer on image `index` of the group. `clicked`: the element that was clicked — the
+   * picture zooms out of it and back into it (never another container's copy of the same
+   * picture); gone or scrolled away, the viewer fades.
+   */
+  open(index: number, clicked?: Element | null): void;
+}
+
+/** The thumbnail of image `index`: the clicked element for the opened image (while it is on the
+ *  page), else this group's own registered thumbnail. Never a lookup outside the group. */
+export function scopedSource(
+  sources: ReadonlyMap<number, Element>,
+  clicked: { index: number; el: Element } | null,
+  index: number,
+): Element | null {
+  if (clicked && clicked.index === index && clicked.el.isConnected) return clicked.el;
+  return sources.get(index) ?? null;
 }
 
 export function useImageZoom(images: readonly LightboxImage[]): ImageZoom {
@@ -23,12 +38,14 @@ export function useImageZoom(images: readonly LightboxImage[]): ImageZoom {
       if (el) sources.set(index, el);
       else sources.delete(index);
     },
-    open: (index) =>
+    open: (index, clickedEl) => {
+      const clicked = clickedEl ? { index, el: clickedEl } : null;
       useAppStore.getState().openLightbox({
         images: [...images],
         index,
-        sourceOf: (i) => sources.get(i) ?? null,
-      }),
+        sourceOf: (i) => scopedSource(sources, clicked, i),
+      });
+    },
   };
 }
 
@@ -68,7 +85,7 @@ export function ZoomableImage({
       aria-label={label ?? (image.caption ? `Görseli aç: ${image.caption}` : "Görseli aç")}
       onClick={(event) => {
         event.stopPropagation();
-        group.open(at);
+        group.open(at, event.currentTarget);
       }}
       className={className}
       style={style}

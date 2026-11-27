@@ -11,15 +11,52 @@ import type {
   WorkerPresence,
 } from "@studio/contract";
 import { describeError } from "../lib/api.ts";
+import type { JobLogEntry } from "../lib/job-follow.ts";
 
 export interface JobsSnapshot {
   jobs: Job[];
   presence: WorkerPresence | null;
   status: JobWatchStatus;
+  /**
+   * The progress each job reported while the app watched (state changes and progress messages,
+   * oldest first, in memory only): the chat's step details show them as the job's steps.
+   */
+  logs?: Readonly<Record<string, readonly JobLogEntry[]>>;
+}
+
+/** Progress lines kept per job. */
+export const JOB_LOG_LIMIT = 40;
+
+function logEntry(job: Job): JobLogEntry {
+  const at = Date.parse(job.updatedAt);
+  return {
+    at: Number.isNaN(at) ? Date.now() : at,
+    status: job.status,
+    message: job.progressMessage ?? null,
+    progress: job.progress ?? null,
+  };
+}
+
+/** `log` with `job`'s state added when its status or message changed. */
+export function appendJobLog(
+  log: readonly JobLogEntry[] | undefined,
+  job: Job,
+): readonly JobLogEntry[] {
+  const last = log?.[log.length - 1];
+  const entry = logEntry(job);
+  if (last && last.status === entry.status && last.message === entry.message) {
+    return log ?? [];
+  }
+  return [...(log ?? []), entry].slice(-JOB_LOG_LIMIT);
 }
 
 export class JobsController {
-  private snapshotValue: JobsSnapshot = { jobs: [], presence: null, status: "connecting" };
+  private snapshotValue: JobsSnapshot = {
+    jobs: [],
+    presence: null,
+    status: "connecting",
+    logs: {},
+  };
   private listeners = new Set<() => void>();
   private watch: JobWatch | undefined;
   private approvalListeners = new Set<(approval: ApprovalRequest) => void>();
@@ -81,17 +118,28 @@ export class JobsController {
 
   apply(message: JobStreamMessage): void {
     switch (message.type) {
-      case "jobs.snapshot":
-        this.set({ jobs: message.jobs, presence: message.presence });
+      case "jobs.snapshot": {
+        const previous = this.snapshotValue.logs ?? {};
+        const logs: Record<string, readonly JobLogEntry[]> = {};
+        for (const job of message.jobs) logs[job.id] = appendJobLog(previous[job.id], job);
+        this.set({ jobs: message.jobs, presence: message.presence, logs });
         for (const l of this.snapshotListeners) l();
         return;
+      }
       case "job.updated": {
         const jobs = this.snapshotValue.jobs;
         const previous = jobs.find((j) => j.id === message.job.id);
         const next = previous
           ? jobs.map((j) => (j.id === message.job.id ? message.job : j))
           : [message.job, ...jobs];
-        this.set({ jobs: next.slice(0, 200) });
+        const kept = next.slice(0, 200);
+        const previousLogs = this.snapshotValue.logs ?? {};
+        const logs: Record<string, readonly JobLogEntry[]> = {};
+        for (const job of kept) {
+          const old = previousLogs[job.id];
+          logs[job.id] = job.id === message.job.id ? appendJobLog(old, job) : (old ?? []);
+        }
+        this.set({ jobs: kept, logs });
         this.onJobChange?.(message.job, previous);
         return;
       }
@@ -107,6 +155,15 @@ export class JobsController {
       default:
         return;
     }
+  }
+
+  /**
+   * A job an action just queued (the approval's render, a retry): shown at once, before the
+   * stream brings it. A job the stream already brought is left as it is (it may be newer).
+   */
+  remember(job: Job): void {
+    if (this.snapshotValue.jobs.some((j) => j.id === job.id)) return;
+    this.apply({ type: "job.updated", job });
   }
 
   /** Called with the reason when a cancel (the stop button) failed. */

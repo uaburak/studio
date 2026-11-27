@@ -90,9 +90,13 @@ export function Popover({
 }
 
 /** Bordered card (plan cards, job cards): hairline, radius 12, surface fill. */
-export function Card({ className, children }: { className?: string; children: ReactNode }) {
+export function Card({
+  className,
+  children,
+  ...rest
+}: { className?: string; children: ReactNode } & React.HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className={cn("rounded-[12px] border border-border bg-transparent", className)}>
+    <div {...rest} className={cn("rounded-[12px] border border-border bg-transparent", className)}>
       {children}
     </div>
   );

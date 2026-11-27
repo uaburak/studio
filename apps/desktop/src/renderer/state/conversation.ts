@@ -13,6 +13,7 @@ import {
   type ConversationStreamMessage,
   type ConversationWatch,
   isActiveRunStatus,
+  type Job,
   type JobWatchStatus,
   type Message,
   type Plan,
@@ -50,6 +51,8 @@ export interface ConversationDeps {
   saveChoice(choice: AgentChoice): void;
   onConversation?(conversation: Conversation): void;
   onPlansChange?(plans: Plan[], brandId: string | null): void;
+  /** Jobs an action of this conversation just queued (a plan's generation): shown at once. */
+  onJobsQueued?(jobs: Job[]): void;
   now?(): number;
   newId?(): string;
 }
@@ -516,10 +519,16 @@ export class ConversationController {
     this.busyConsents.add(key);
     this.emit();
     try {
-      await this.client.conversations.messages.consent(this.id, message.id, {
+      const result = await this.client.conversations.messages.consent(this.id, message.id, {
         consentId: consent.consentId,
         allow,
       });
+      // The decision shows at once: the card's `part.updated` may come late (or be lost with a
+      // dropped stream until the next snapshot), and the card would keep asking meanwhile.
+      const decided = result?.message?.parts.find(
+        (p): p is ConsentPart => p.type === "consent" && p.consentId === consent.consentId,
+      );
+      if (decided) this.patchConsent(message.id, decided);
       this.setError(null);
     } catch (error) {
       this.setError(error);
@@ -527,6 +536,38 @@ export class ConversationController {
       this.busyConsents.delete(key);
       this.emit();
     }
+  }
+
+  /** Put a decided consent card into the transcript (only over a still pending one). */
+  private patchConsent(messageId: string, decided: ConsentPart): void {
+    const state = this.stateValue;
+    if (!state) return;
+    let changed = false;
+    const messages = state.messages.map((m) => {
+      if (m.id !== messageId) return m;
+      const parts = m.parts.map((p) => {
+        if (p.type !== "consent" || p.consentId !== decided.consentId || p.state !== "pending")
+          return p;
+        changed = true;
+        return decided;
+      });
+      return changed ? { ...m, parts } : m;
+    });
+    if (!changed) return;
+    this.stateValue = { ...state, messages };
+  }
+
+  /** Put a plan an action returned into the transcript (not over a newer revision). */
+  private patchPlan(plan: Plan): void {
+    const state = this.stateValue;
+    if (!state) return;
+    const current = state.plans.find((p) => p.id === plan.id);
+    if (!current || current.revision > plan.revision) return;
+    if (current.revision === plan.revision && current.updatedAt >= plan.updatedAt) return;
+    this.stateValue = {
+      ...state,
+      plans: state.plans.map((p) => (p.id === plan.id ? plan : p)),
+    };
   }
 
   /**
@@ -558,8 +599,10 @@ export class ConversationController {
     await this.withPlan(
       plan.id,
       async () => {
-        if (plan.status !== "accepted")
-          await this.client.plans.accept(plan.id, { revision: plan.revision });
+        if (plan.status !== "accepted") {
+          const accepted = await this.client.plans.accept(plan.id, { revision: plan.revision });
+          if (accepted) this.patchPlan(accepted);
+        }
         await this.generate(plan.id);
       },
       plan.brandId,
@@ -571,8 +614,10 @@ export class ConversationController {
     await this.withPlan(
       plan.id,
       async () => {
-        if (plan.status !== "accepted")
-          await this.client.plans.accept(plan.id, { revision: plan.revision });
+        if (plan.status !== "accepted") {
+          const accepted = await this.client.plans.accept(plan.id, { revision: plan.revision });
+          if (accepted) this.patchPlan(accepted);
+        }
       },
       plan.brandId,
     );
@@ -590,7 +635,14 @@ export class ConversationController {
   private async generate(planId: string): Promise<void> {
     const choice = this.deps.choice();
     try {
-      await this.client.plans.generate(planId, { model: choice.model, effort: choice.effort });
+      const result = await this.client.plans.generate(planId, {
+        model: choice.model,
+        effort: choice.effort,
+      });
+      // The card follows the generation at once (its items' jobs, the active jobs area), not
+      // only once the stream's `plan.updated` / `job.updated` arrive.
+      if (result?.plan) this.patchPlan(result.plan);
+      if (result?.jobs?.length) this.deps.onJobsQueued?.(result.jobs);
       if (planId in this.planErrors) {
         const { [planId]: _, ...rest } = this.planErrors;
         this.planErrors = rest;

@@ -96,7 +96,12 @@ export function useJobs(): JobsSnapshot & { controller: JobsController } {
   return { ...snapshot, controller: jobs };
 }
 
-const NO_JOBS: JobsSnapshot = { jobs: [], presence: null, status: "closed" };
+/** The live job feed's controller, or null outside the app's providers. */
+export function useJobsController(): JobsController | null {
+  return useContext(LiveContext)?.jobs ?? null;
+}
+
+const NO_JOBS: JobsSnapshot = { jobs: [], presence: null, status: "closed", logs: {} };
 const noSubscribe = () => () => undefined;
 const noJobs = () => NO_JOBS;
 
@@ -358,6 +363,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             queryClient.setQueryData<Conversation[]>(queryKeys.conversations, (list) =>
               list?.map((c) => (c.id === conversation.id ? conversation : c)),
             );
+          },
+          onJobsQueued: (queued) => {
+            for (const job of queued) jobs.remember(job);
           },
           onPlansChange: (_plans, brandId) => {
             void invalidatePosts(queryClient);

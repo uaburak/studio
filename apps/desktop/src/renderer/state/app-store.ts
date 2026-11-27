@@ -167,6 +167,8 @@ export interface LightboxRequest {
   /** The thumbnail (its `<img>` or tile) of an image: the picture zooms out of it and back into
    *  it. None, gone or scrolled away: the viewer fades. */
   sourceOf?: ((index: number) => Element | null) | undefined;
+  /** The viewer moved to another image (paging): the page can bring its thumbnail into view. */
+  onIndexChange?: ((index: number) => void) | undefined;
 }
 
 export interface Toast {

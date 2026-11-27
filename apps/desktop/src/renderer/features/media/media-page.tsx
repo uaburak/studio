@@ -259,7 +259,7 @@ function MediaPageBody({ brandId, brandName }: { brandId: string; brandName: str
                   radius={10}
                   className={isTrashed ? "opacity-75" : undefined}
                   tileRef={lightbox.register(asset.id)}
-                  onOpen={() => lightbox.open(asset)}
+                  onOpen={(tile) => lightbox.open(asset, tile)}
                   onContextMenu={(event) =>
                     menu.open(
                       event,

@@ -334,7 +334,7 @@ function AssistantBlockView({
   switch (block.kind) {
     case "text":
       return (
-        <div className="my-3.5">
+        <div className="my-3.5 animate-fade-in">
           <Markdown source={block.markdown} env={env} />
         </div>
       );
@@ -351,6 +351,7 @@ function AssistantBlockView({
           consent={block.consent}
           busy={block.busy}
           controller={controller}
+          follow={block.follow}
         />
       );
     case "question":
@@ -377,7 +378,14 @@ function AssistantBlockView({
     case "error":
       return <ErrorBlock error={block.error} onRetry={onRetry} />;
     case "post":
-      return <ChatPostCard contentId={block.contentId} version={block.version} note={block.note} />;
+      return (
+        <ChatPostCard
+          contentId={block.contentId}
+          version={block.version}
+          note={block.note}
+          cardKey={`${message.id}:${block.key}`}
+        />
+      );
     case "approval":
       return <ApprovalCard approvalId={block.approvalId} />;
     case "notice":

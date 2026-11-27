@@ -1,10 +1,22 @@
 // A conversation: the transcript (710 pt column, follows the bottom without jumps), the glass
 // composer floating over it, the status line, "jump to latest".
-import type { Conversation, ConversationAlias, WorkerPresence } from "@studio/contract";
+import type { Conversation, ConversationAlias, Job, WorkerPresence } from "@studio/contract";
+import { useQueryClient } from "@tanstack/react-query";
+import { useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DemoChat } from "../../features/chat-demo/demo-chat.tsx";
 import { isDemoCommand } from "../../features/chat-demo/script.ts";
 import { openEntityMention, useMentionCandidates } from "../../features/mentions/mentions-data.ts";
+import {
+  ChatPostLightboxContext,
+  cachedChatPost,
+  chatPostEntries,
+  chatPostLightbox,
+  type OpenChatPostImages,
+  postThumb,
+} from "../../features/posts/chat-post-lightbox.ts";
+import { openPostDetail } from "../../features/posts/store.ts";
+import { activeJobs, conversationJobs } from "../../lib/job-follow.ts";
 import { ScrollFollower, type ScrollMetrics, showJumpToLatest } from "../../lib/scroll-follow.ts";
 import { buildTranscript, type TranscriptItem } from "../../lib/transcript.ts";
 import { canRunChat } from "../../lib/usage.ts";
@@ -18,6 +30,7 @@ import { ErrorDetail } from "../ui/error-detail.tsx";
 import { IconArrowUp, IconClose } from "../ui/icons.tsx";
 import { EventLine, WorkingLine } from "./blocks.tsx";
 import { Composer, type ComposerHandle } from "./composer.tsx";
+import { ActiveJobs } from "./job-follow.tsx";
 import { AssistantMessage, QueuedBubble, UserBubble } from "./messages.tsx";
 import { StatusLine } from "./status-line.tsx";
 
@@ -150,6 +163,64 @@ export function ChatView({ id }: { id: string }) {
     ],
   );
 
+  const queryClient = useQueryClient();
+  const reduceMotion = useReducedMotion() === true;
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const pauseFollow = follow.pause;
+  const scroller = follow.scroller;
+  /** A post card's slide: the viewer over every post image of the conversation. */
+  const openPostImages = useCallback<OpenChatPostImages>(
+    (key, slide, clicked) => {
+      const box = chatPostLightbox(chatPostEntries(itemsRef.current), { key, slide }, (id) =>
+        cachedChatPost(queryClient, id),
+      );
+      if (!box) return false;
+      const thumb = (i: number) => postThumb(scroller.current, box.owners[i]);
+      openLightbox({
+        images: box.images,
+        index: box.index,
+        // The clicked thumbnail itself for the opened image; the others in this transcript only.
+        sourceOf: (i) => (i === box.index && clicked?.isConnected ? clicked : thumb(i)),
+        onIndexChange: (i) => {
+          const el = thumb(i);
+          if (!el) return;
+          pauseFollow();
+          el.scrollIntoView?.({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
+        },
+        command: {
+          label: "Postu aç",
+          run: (i) => {
+            const owner = box.owners[i];
+            if (owner) openPostDetail(owner.contentId);
+          },
+        },
+      });
+      return true;
+    },
+    [queryClient, openLightbox, scroller, pauseFollow, reduceMotion],
+  );
+
+  // The conversation's waiting / running jobs (its own and its posts'), above the composer.
+  const running = useMemo(() => {
+    const contentIds = new Set(chatPostEntries(items).map((e) => e.contentId));
+    return activeJobs(conversationJobs(jobs.jobs, id, contentIds));
+  }, [items, jobs.jobs, id]);
+  const openJob = (job: Job) => {
+    const root = scroller.current;
+    const card = job.contentId
+      ? [...(root?.querySelectorAll<HTMLElement>("[data-post-content]") ?? [])]
+          .reverse()
+          .find((el) => el.dataset.postContent === job.contentId)
+      : undefined;
+    if (card) {
+      pauseFollow();
+      card.scrollIntoView?.({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
+    } else if (job.contentId) {
+      openPostDetail(job.contentId);
+    }
+  };
+
   const onMention = (aliasId: string) => {
     const alias = aliases.find((a) => a.id === aliasId);
     if (alias)
@@ -185,20 +256,22 @@ export function ChatView({ id }: { id: string }) {
       >
         <div ref={follow.content} className={cn(COLUMN, "pt-7 pb-[148px]")}>
           <OlderMessages snapshot={conversation} onLoad={older.load} />
-          <TranscriptItems
-            items={items}
-            aliases={aliases}
-            controller={controller}
-            brandId={state?.conversation.brandId ?? null}
-            scroller={follow.scroller}
-            onFocusScroll={follow.pause}
-            onMention={onMention}
-            onEditPlan={() => {
-              setPlaceholder("Planda neyi değiştireyim?");
-              composer.current?.focus();
-            }}
-            onEditQueued={(text) => composer.current?.setText(text)}
-          />
+          <ChatPostLightboxContext.Provider value={openPostImages}>
+            <TranscriptItems
+              items={items}
+              aliases={aliases}
+              controller={controller}
+              brandId={state?.conversation.brandId ?? null}
+              scroller={follow.scroller}
+              onFocusScroll={follow.pause}
+              onMention={onMention}
+              onEditPlan={() => {
+                setPlaceholder("Planda neyi değiştireyim?");
+                composer.current?.focus();
+              }}
+              onEditQueued={(text) => composer.current?.setText(text)}
+            />
+          </ChatPostLightboxContext.Provider>
         </div>
       </div>
       <div className="pointer-events-none absolute inset-x-0 bottom-0">
@@ -207,6 +280,7 @@ export function ChatView({ id }: { id: string }) {
         <div className="bg-[linear-gradient(to_bottom,color-mix(in_srgb,var(--bg-page)_40%,transparent),var(--bg-page)_40px)]">
           <div className={cn(COLUMN, "pointer-events-auto relative pb-2.5")}>
             {follow.jump && <JumpToLatest working={working} onClick={() => follow.resume(true)} />}
+            <ActiveJobs jobs={running} presence={presence} onOpen={openJob} />
             {conversation.error && (
               <div
                 className="mb-2 flex items-start gap-2 px-3 text-footnote text-danger"

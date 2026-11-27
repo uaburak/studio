@@ -103,19 +103,50 @@ describe("model menu grouped by provider", () => {
     expect(modelUnavailableReason("codex", { ...presence, providers: undefined })).toBeNull();
   });
 
-  it("lists Claude, Gemini, OpenAI and Antigravity with the unavailable ones greyed out", () => {
+  it("lists only the usable models; groups without one lose their header", () => {
     const entries = modelMenu({ model: "opus", effort: "medium" }, () => undefined, presence);
     const labels = entries
       .filter((e) => e.type === "label")
       .map((e) => (e as { label: string }).label);
-    expect(labels).toEqual(["Claude", "Gemini", "OpenAI", "Google Antigravity"]);
+    // Gemini has no key and Antigravity is signed out: both groups are gone.
+    expect(labels).toEqual(["Claude", "OpenAI"]);
     render(<Menu inline open anchor={null} entries={entries} onClose={() => undefined} />);
-    const codex = screen.getByRole("menuitem", { name: /Codex \(ChatGPT\)/ });
-    expect(codex).toHaveAttribute("aria-disabled", "true");
-    expect(codex.textContent).toContain("kurulu değil");
+    expect(screen.queryByRole("menuitem", { name: /Codex \(ChatGPT\)/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Gemini/ })).toBeNull();
     expect(screen.getByRole("menuitem", { name: /GPT \(OpenAI API\)/ })).not.toHaveAttribute(
       "aria-disabled",
     );
+    // Number shortcuts run over the visible models: Opus 1, Sonnet 2, Haiku 3, GPT 4.
+    const shortcuts = entries
+      .filter((e) => "shortcut" in e && e.shortcut && /^\d$/.test(e.shortcut))
+      .map((e) => [(e as { label: string }).label, (e as { shortcut: string }).shortcut]);
+    expect(shortcuts).toEqual([
+      ["Opus 5.5", "1"],
+      ["Sonnet 5", "2"],
+      ["Haiku 5", "3"],
+      ["GPT (OpenAI API)", "4"],
+    ]);
+  });
+
+  it("keeps an unusable current model out of the menu; offline Mac greys everything", () => {
+    const signedOut = {
+      ...presence,
+      claude: {
+        ...(presence.claude as NonNullable<WorkerPresence["claude"]>),
+        status: "signed_out" as const,
+      },
+    };
+    const entries = modelMenu({ model: "opus", effort: "medium" }, () => undefined, signedOut);
+    const ids = entries.flatMap((e) => ("id" in e && e.id ? [e.id] : []));
+    expect(ids).not.toContain("opus");
+    expect(ids).not.toContain("label-claude");
+    expect(ids).toContain("gpt");
+    const offline = modelMenu({ model: "opus", effort: "medium" }, () => undefined, {
+      ...presence,
+      online: false,
+    });
+    const codex = offline.find((e) => "id" in e && e.id === "codex") as { disabled?: boolean };
+    expect(codex.disabled).toBe(true);
   });
 });
 

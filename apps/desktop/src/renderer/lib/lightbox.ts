@@ -219,6 +219,33 @@ export function slideDirection(from: number, to: number): 1 | -1 | 0 {
   return to > from ? 1 : to < from ? -1 : 0;
 }
 
+// --- the side peeks ---------------------------------------------------------------------------
+
+/** How visible the previous / next picture is at the window's edges (a carousel's peek). One
+ *  constant so it can be tuned: 0.75 = 25 % fainter than the shown picture. */
+export const PEEK_OPACITY = 0.75;
+/** A peek narrower than this on screen is left out (a wide picture leaves no room). */
+export const PEEK_MIN_VISIBLE = 24;
+
+/**
+ * Where a neighbour peeks in: its fitted size, beside the shown picture with the slide's gap —
+ * exactly where a slide brings it in from — so it never covers the shown picture, and it scales
+ * with the window like the picture. Null when too little of it would be on screen.
+ */
+export function peekRect(
+  current: Rect,
+  neighbour: { width: number; height: number },
+  viewport: { width: number; height: number },
+  dir: 1 | -1,
+  gap = SLIDE_GAP,
+): Rect | null {
+  const fit = fitRect(neighbour, viewport);
+  const x = dir > 0 ? current.x + current.width + gap : current.x - gap - fit.width;
+  const visible = dir > 0 ? viewport.width - x : x + fit.width;
+  if (visible < PEEK_MIN_VISIBLE) return null;
+  return { x, y: fit.y, width: fit.width, height: fit.height };
+}
+
 /** The indices whose pictures are fetched ahead (the neighbours of `index`). */
 export function neighbourIndices(index: number, count: number): number[] {
   return [index - 1, index + 1].filter((i) => i >= 0 && i < count);
