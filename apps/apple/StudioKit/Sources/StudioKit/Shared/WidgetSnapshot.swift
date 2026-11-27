@@ -284,6 +284,12 @@ public struct WidgetSnapshotCache: Sendable {
         return directory.appendingPathComponent("thumb-\(String(safe))")
     }
 
+    /// Forget the snapshot and its thumbnails (sign-out, another account or role): the widget
+    /// never shows what another account saw.
+    public func clear() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
     public func load() -> WidgetSnapshot? {
         guard let data = try? Data(contentsOf: snapshotURL) else { return nil }
         return try? StudioJSON.decoder().decode(WidgetSnapshot.self, from: data)

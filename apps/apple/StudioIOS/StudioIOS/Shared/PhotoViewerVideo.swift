@@ -35,7 +35,7 @@ final class VideoStream: @unchecked Sendable {
         if let local = await app.mediaCache?.fileURL(assetId, .original) {
             return VideoStream(asset: Self.localAsset(local), loader: nil, temporaryFile: nil)
         }
-        let url = try app.client.assetContentURL(assetId)
+        let url = try app.mediaContentURL(assetId)
         let headers = try await app.client.authHeaders()
         let loader = AuthenticatedMediaLoader(source: url, headers: headers, session: app.client.session)
         if keep { keepWhole(assetId, url: url, headers: headers, app: app) }

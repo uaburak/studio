@@ -114,16 +114,26 @@ public struct PostCard: Sendable, Hashable, Identifiable {
     public var pendingImage: PendingSlotImage?
     /// The latest generation job for this content.
     public var job: Job?
+    /// A post as the customer sees it (`ClientPostGallery`): its state, the hash to approve and
+    /// the agency's note. nil on the owner's and the Admin's cards.
+    public var client: ClientPostInfo?
 
     public var id: EntityID { content.id }
 
-    public init(content: Content, version: ContentVersion? = nil, planItem: PlanItem? = nil, schedule: Schedule? = nil, pendingImage: PendingSlotImage? = nil, job: Job? = nil) {
+    public init(content: Content, version: ContentVersion? = nil, planItem: PlanItem? = nil, schedule: Schedule? = nil, pendingImage: PendingSlotImage? = nil, job: Job? = nil, client: ClientPostInfo? = nil) {
         self.content = content
         self.version = version
         self.planItem = planItem
         self.schedule = schedule
         self.pendingImage = pendingImage
         self.job = job
+        self.client = client
+    }
+
+    /// The state in words on the card and the post page ("Onay bekliyor", "Revize istendi"…).
+    public var statusLabel: String {
+        if let client { return client.state.label }
+        return state == .ready ? "Onay bekliyor" : state.label
     }
 
     public var title: String { content.title }
@@ -153,10 +163,12 @@ public struct PostCard: Sendable, Hashable, Identifiable {
     /// Publication day: the active schedule, else the plan's date.
     public var day: CalendarDay? {
         if let schedule { return CalendarDay(schedule.scheduledAt) }
+        if let client { return CalendarDay(client.day) }
         return planItem?.date
     }
 
     public var state: PostState {
+        if let client { return client.state.postState }
         switch content.status {
         case .approved: return .approved
         case .scheduled: return .scheduled
@@ -183,6 +195,7 @@ public struct PostCard: Sendable, Hashable, Identifiable {
     /// current version (a revision that failed). A cancelled job is not a failure; a newer job
     /// (running or done) settles it. Mirrors `generationFailure` in the desktop board.
     public var generationFailure: GenerationFailure? {
+        if client != nil { return nil }
         var failed: (id: EntityID, error: String?, at: Date)?
         if let job, job.type == .contentGenerate || job.type == .canvasCreate {
             guard job.status == .failed else { return nil }
@@ -206,6 +219,8 @@ public struct PostCard: Sendable, Hashable, Identifiable {
     /// Hash to approve with, when the loaded version is the current one and
     /// its recomputed hash matches what the server reports.
     public var approvableHash: String? {
+        // The customer approves the version that was sent, by its hash.
+        if let client { return client.state.needsDecision && client.mode == .approval ? client.contentHash : nil }
         guard content.status.isApprovable, let ref = content.currentVersion else { return nil }
         guard let version, version.version == ref.version else { return nil }
         let local = ContentHash.cached(version.slides)

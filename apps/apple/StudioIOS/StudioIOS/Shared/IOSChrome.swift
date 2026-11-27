@@ -45,7 +45,8 @@ enum StudioMenus {
     /// One action per brand (checkmark on the current one).
     static func brandActions(_ app: IOSAppModel, onPick: @escaping (EntityID) -> Void) -> [UIMenuElement] {
         guard !app.brands.isEmpty else {
-            return [UIAction(title: "Marka yok", subtitle: "Markalar'da + ile yeni marka oluştur", attributes: .disabled) { _ in }]
+            let hint: String? = app.surface.canCreateBrand ? "Markalar'da + ile yeni marka oluştur" : "Sana henüz marka atanmadı"
+            return [UIAction(title: "Marka yok", subtitle: hint, attributes: .disabled) { _ in }]
         }
         return app.brands.map { brand in
             UIAction(title: brand.name, state: brand.id == app.currentBrandId ? .on : .off) { _ in
@@ -58,7 +59,8 @@ enum StudioMenus {
     /// Brand list (inline, titled) plus "Marka profili" for the current brand.
     static func brandSection(_ app: IOSAppModel, onPick: @escaping (EntityID) -> Void, onProfile: @escaping (EntityID) -> Void) -> [UIMenuElement] {
         var elements: [UIMenuElement] = [UIMenu(title: "Marka", options: .displayInline, children: brandActions(app, onPick: onPick))]
-        if let brandId = app.currentBrandId {
+        // A customer has no brand profile page (the agency's working surface).
+        if let brandId = app.currentBrandId, !app.surface.isClient {
             elements.append(UIAction(title: "Marka profili", image: UIImage(systemName: "person.crop.square")) { _ in onProfile(brandId) })
         }
         return elements

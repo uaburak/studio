@@ -4,10 +4,10 @@ import UIKit
 
 /// "Onay bekleyenler", the opening tab: the posts waiting for the customer's decision, each
 /// with one-tap "Onayla" and "Revize iste"; under them the ones sent back for changes.
-final class InboxViewController: UIViewController, UICollectionViewDelegate {
+final class ClientInboxViewController: UIViewController, UICollectionViewDelegate {
     enum Section: Int { case awaiting, changes }
 
-    let app: ClientAppModel
+    let app: IOSClientModel
     private(set) var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Section, EntityID>!
     private let emptyView = EmptyStateView()
@@ -16,7 +16,7 @@ final class InboxViewController: UIViewController, UICollectionViewDelegate {
     private var observation: StudioObservationToken?
     private var signatures: [EntityID: Int] = [:]
 
-    init(app: ClientAppModel) {
+    init(app: IOSClientModel) {
         self.app = app
         brandButton = BrandTitle.make(app: app)
         super.init(nibName: nil, bundle: nil)
@@ -31,7 +31,7 @@ final class InboxViewController: UIViewController, UICollectionViewDelegate {
         navigationItem.titleView = brandButton
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "tray.and.arrow.up"), primaryAction: UIAction { [weak self] _ in
             guard let self else { return }
-            self.navigationController?.pushViewController(UploadsViewController(app: self.app), animated: true)
+            self.navigationController?.pushViewController(ClientUploadsViewController(app: self.app), animated: true)
         })
         navigationItem.rightBarButtonItem?.accessibilityLabel = "Malzeme gönder"
 
@@ -241,7 +241,7 @@ final class InboxCardCell: UICollectionViewListCell {
 @MainActor
 enum DecisionFlow {
     /// "Onaylansın mı?" with an optional note, then the approval bound to the version's hash.
-    static func approve(_ post: ClientContentSummary, app: ClientAppModel, from host: UIViewController, done: ((ClientContent) -> Void)? = nil) {
+    static func approve(_ post: ClientContentSummary, app: IOSClientModel, from host: UIViewController, done: ((ClientContent) -> Void)? = nil) {
         let alert = UIAlertController(
             title: "“\(post.displayTitle)” onaylansın mı?",
             message: "Gördüğün sürümü (\(post.version). sürüm) onaylıyorsun. İstersen ajansa kısa bir not bırak.",
@@ -270,9 +270,23 @@ enum DecisionFlow {
 
     /// The revision sheet (a note, optionally pinned on a slide). Needs the post's slides: from
     /// disk, else from the server.
-    static func requestChanges(_ post: ClientContentSummary, app: ClientAppModel, from host: UIViewController, startSlide: Int = 0, done: ((ClientContent) -> Void)? = nil) {
+    static func requestChanges(_ post: ClientContentSummary, app: IOSClientModel, from host: UIViewController, startSlide: Int = 0, done: ((ClientContent) -> Void)? = nil) {
+        compose(.requestChanges, post: post, app: app, from: host, startSlide: startSlide) { result in
+            if case .content(let fresh) = result { done?(fresh) }
+        }
+    }
+
+    /// A note without a decision (also pinned on a slide when the customer taps one).
+    static func writeNote(_ post: ClientContentSummary, app: IOSClientModel, from host: UIViewController, startSlide: Int = 0) {
+        compose(.comment, post: post, app: app, from: host, startSlide: startSlide) { _ in
+            Toast.show("Not ajansa iletildi", in: host.view)
+        }
+    }
+
+    private static func compose(_ mode: ClientFeedbackComposerViewController.Mode, post: ClientContentSummary, app: IOSClientModel, from host: UIViewController, startSlide: Int,
+                                sent: @escaping (ClientFeedbackComposerViewController.Result) -> Void) {
         Task {
-            guard let backend = app.backend else { return }
+            let backend = app.backend
             var content = await backend.cachedContent(post.id)
             if content == nil || content?.contentHash != post.contentHash {
                 content = try? await backend.content(post.id)
@@ -281,10 +295,8 @@ enum DecisionFlow {
                 host.presentError(ClientErrors.describe(StudioAPIError.offline))
                 return
             }
-            let composer = FeedbackComposerViewController(app: app, content: content, mode: .requestChanges, startSlide: startSlide)
-            composer.onSent = { result in
-                if case .content(let fresh) = result { done?(fresh) }
-            }
+            let composer = ClientFeedbackComposerViewController(app: app, content: content, mode: mode, startSlide: startSlide)
+            composer.onSent = sent
             host.presentSheet(composer, detents: [.large()])
         }
     }

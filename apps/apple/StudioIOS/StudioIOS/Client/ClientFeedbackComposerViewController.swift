@@ -4,18 +4,18 @@ import UIKit
 
 /// Writing to the agency about a post: a revision request or a plain note. Tap a slide to pin
 /// the note on that point (optional); the note goes to the agency, never to an AI.
-final class FeedbackComposerViewController: UIViewController, UITextViewDelegate {
+final class ClientFeedbackComposerViewController: UIViewController, UITextViewDelegate {
     enum Mode { case requestChanges, comment }
     enum Result {
         case content(ClientContent)
         case note(ClientFeedback)
     }
 
-    let app: ClientAppModel
+    let app: IOSClientModel
     let content: ClientContent
     let mode: Mode
     private let startSlide: Int
-    private(set) lazy var pager = SlidePagerView(app: app)
+    private(set) lazy var pager = ClientSlidePagerView(app: app)
     let textView = UITextView()
     private let placeholder = UILabel.studio("", size: 16, color: StudioTheme.textTertiary, lines: 0, style: .body)
     private let pinLabel = UILabel.studio("", size: 13, color: StudioTheme.textSecondary, lines: 0, style: .footnote)
@@ -24,7 +24,7 @@ final class FeedbackComposerViewController: UIViewController, UITextViewDelegate
     private var sendItem: UIBarButtonItem!
     var onSent: ((Result) -> Void)?
 
-    init(app: ClientAppModel, content: ClientContent, mode: Mode, startSlide: Int = 0) {
+    init(app: IOSClientModel, content: ClientContent, mode: Mode, startSlide: Int = 0) {
         self.app = app
         self.content = content
         self.mode = mode

@@ -5,15 +5,15 @@ import UIKit
 /// A post's page: its slides (swipe; a reel plays), state, the decision buttons, title and
 /// caption, when it goes out, the agency's note and the thread of notes. Opens from the copy on
 /// disk and asks the server when that copy is old.
-final class PostDetailViewController: UIViewController {
-    let app: ClientAppModel
+final class ClientPostPageViewController: UIViewController {
+    let app: IOSClientModel
     let contentId: EntityID
     private(set) var summary: ClientContentSummary?
     private(set) var content: ClientContent?
     private(set) var feedback: [ClientFeedback] = []
 
     private let scroll = UIScrollView()
-    private(set) lazy var pager = SlidePagerView(app: app)
+    private(set) lazy var pager = ClientSlidePagerView(app: app)
     private let chip = StateChip()
     private let avatarSlot = UIView()
     private var avatar: BrandAvatarView?
@@ -37,7 +37,7 @@ final class PostDetailViewController: UIViewController {
     private var observation: StudioObservationToken?
     private var seenRevision = -1
 
-    init(app: ClientAppModel, contentId: EntityID, summary: ClientContentSummary?) {
+    init(app: IOSClientModel, contentId: EntityID, summary: ClientContentSummary?) {
         self.app = app
         self.contentId = contentId
         self.summary = summary
@@ -152,13 +152,13 @@ final class PostDetailViewController: UIViewController {
     // MARK: Loading
 
     private func loadFromDisk() async {
-        guard let backend = app.backend else { return }
+        let backend = app.backend
         if let cached = await backend.cachedContent(contentId) { apply(cached) }
         if let notes = await backend.cachedFeedback(contentId: contentId) { apply(notes) }
     }
 
     func load(force: Bool) async {
-        guard let backend = app.backend else { return }
+        let backend = app.backend
         if content == nil { await loadFromDisk() }
         // A post whose list row says it changed (a new version, a new state) is read again.
         let key = "content-\(contentId)"
@@ -286,7 +286,7 @@ final class PostDetailViewController: UIViewController {
 
     private func writeNote() {
         guard let content else { return }
-        let composer = FeedbackComposerViewController(app: app, content: content, mode: .comment, startSlide: pager.currentIndex)
+        let composer = ClientFeedbackComposerViewController(app: app, content: content, mode: .comment, startSlide: pager.currentIndex)
         composer.onSent = { [weak self] result in
             if case .note(let note) = result {
                 guard let self else { return }
@@ -297,7 +297,8 @@ final class PostDetailViewController: UIViewController {
     }
 
     private func reloadThread() async {
-        guard let backend = app.backend, let notes = try? await backend.feedback(contentId: contentId) else { return }
+        let backend = app.backend
+        guard let notes = try? await backend.feedback(contentId: contentId) else { return }
         apply(notes)
     }
 }

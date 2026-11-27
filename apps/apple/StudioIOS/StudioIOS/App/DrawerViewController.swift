@@ -46,13 +46,30 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
     enum Item: Hashable {
         case destination(IOSDestination)
         case conversation(EntityID)
+        /// A customer's conversation: the agency's own group (owner, Admin), or the customer's
+        /// conversations with the agency.
+        case clientConversation(EntityID)
         case placeholder(String)
         /// The current brand; tapping it opens the brand list in place (like a submenu).
         case brandPicker
     }
 
+    /// What a customer conversation row shows.
+    struct ClientRow: Hashable {
+        var title: String
+        var brandName: String?
+        /// A customer message waits for the agency (the agency's group).
+        var waiting: Bool
+        /// The agent is writing (the customer's list).
+        var busy: Bool
+    }
+
     var onDestination: ((IOSDestination) -> Void)?
     var onConversation: ((EntityID) -> Void)?
+    var onClientConversation: ((EntityID) -> Void)?
+    private var clientRows: [EntityID: ClientRow] = [:]
+    /// Section index of the agency's customer group (2), shown when there are any.
+    private static let clientSection = 2
     var onNewChat: (() -> Void)?
     /// The conversation on screen (highlighted in the list).
     var currentConversationId: (() -> EntityID?)?
@@ -151,8 +168,13 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
         refresh.addAction(UIAction { [weak self, weak refresh] _ in
             guard let self else { return }
             Task {
-                await self.app.dataService.requestFullRefresh()
-                await self.app.load()
+                if let client = self.app.clientModel {
+                    await client.refresh(force: true)
+                    await client.loadConversations()
+                } else {
+                    await self.app.dataService.requestFullRefresh()
+                    await self.app.load()
+                }
                 refresh?.endRefreshing()
             }
         }, for: .valueChanged)
@@ -360,16 +382,47 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
     }
 
     /// Rebuild the list (also when the conversation on screen changes).
+    /// The pages for the account's role (a customer: Profil, Onay bekleyenler, Takvim, …).
+    var destinationRows: [IOSDestination] { IOSDestination.drawerRows(for: app.surface) }
+
+    /// The customer's conversations with the agency (its "Sohbetler").
+    private func clientHistory(_ client: IOSClientModel) -> [Item] {
+        clientRows = [:]
+        for conversation in client.visibleConversations {
+            clientRows[conversation.id] = ClientRow(title: conversation.displayTitle, brandName: nil, waiting: false, busy: conversation.agentBusy)
+        }
+        return client.visibleConversations.map { Item.clientConversation($0.id) }
+    }
+
+    /// The agency's customer group: every customer conversation the account sees, waiting first.
+    private func agencyClientItems() -> [Item] {
+        let list = app.clientConversations.sorted { a, b in
+            let wa = app.isClientWaiting(a.id), wb = app.isClientWaiting(b.id)
+            return wa != wb ? wa : a.lastActivityAt > b.lastActivityAt
+        }
+        for conversation in list {
+            clientRows[conversation.id] = ClientRow(
+                title: conversation.displayTitle, brandName: app.brand(conversation.brandId)?.name,
+                waiting: app.isClientWaiting(conversation.id), busy: conversation.activeRunId != nil)
+        }
+        return list.map { Item.clientConversation($0.id) }
+    }
+
     func reload() {
         guard dataSource != nil else { return }
-        let conversations = listedConversations
+        let client = app.clientModel
+        searchButton.isHidden = client != nil
+        let conversations = client == nil ? listedConversations : []
         rows = Dictionary(conversations.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
         snapshot.appendSections([0, 1])
         if !isSearching {
-            snapshot.appendItems([.brandPicker] + IOSDestination.drawerRows.map(Item.destination), toSection: 0)
+            snapshot.appendItems([.brandPicker] + destinationRows.map(Item.destination), toSection: 0)
         }
-        var history = conversations.map { Item.conversation($0.id) }
+        clientRows = [:]
+        var history = client.map(clientHistory) ?? conversations.map { Item.conversation($0.id) }
+        // The agency's customer conversations: a group of their own under the history.
+        let customers = client == nil && !isSearching ? agencyClientItems() : []
         if history.isEmpty {
             let text: String = if isSearching {
                 query.trimmingCharacters(in: .whitespaces).isEmpty ? "Başlıkta aramak için yaz" : "Sonuç yok"
@@ -381,6 +434,10 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
             history = [.placeholder(text)]
         }
         snapshot.appendItems(history, toSection: 1)
+        if !customers.isEmpty {
+            snapshot.appendSections([Self.clientSection])
+            snapshot.appendItems(customers, toSection: Self.clientSection)
+        }
 
         // Reconfigure rows whose look changed (title, waiting, running, current, badge).
         let current = activeConversationId
@@ -398,6 +455,9 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
                 hasher.combine(id == current)
                 hasher.combine(app.isWaitingOnUser(id))
                 if isSearching { hasher.combine(app.brand(rows[id]?.brandId)?.name) }
+            case .clientConversation(let id):
+                hasher.combine(clientRows[id])
+                hasher.combine(id == current)
             case .placeholder(let text):
                 hasher.combine(text)
             case .brandPicker:
@@ -411,6 +471,10 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
         signatures = newSignatures
         snapshot.reconfigureItems(changed)
         dataSource.apply(snapshot, animatingDifferences: view.window != nil)
+        if let label = clientHeaderLabel {
+            label.text = clientHeaderTitle
+            label.textColor = app.waitingClientCount > 0 ? IOSTheme.accent : IOSTheme.textSecondary
+        }
 
         renderChrome()
     }
@@ -473,7 +537,10 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
             content.image = Self.rowIcon(destination.symbol)
             isCurrent = destination == activeDestination
             if isCurrent { cell.accessibilityTraits.insert(.selected) }
-            if destination == .posts, app.posts.attentionCount > 0 {
+            if destination == .clientApprovals, let count = app.clientModel?.awaiting.count, count > 0 {
+                cell.accessoryView = Self.countBadge(count)
+                cell.accessibilityValue = "\(count) post onayını bekliyor"
+            } else if destination == .posts, app.clientModel == nil, app.posts.attentionCount > 0 {
                 let count = app.posts.attentionCount
                 cell.accessoryView = Self.countBadge(count)
                 cell.accessibilityValue = "\(count) post onayını bekliyor"
@@ -499,6 +566,27 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
                 cell.accessoryView = IOSStatusDotView(color: IOSTheme.accent, size: 8).sizedForAccessory()
                 cell.accessibilityValue = "Onayın bekleniyor"
             } else if conversation.activeRunId != nil {
+                let spinner = UIActivityIndicatorView(style: .medium)
+                spinner.startAnimating()
+                cell.accessoryView = spinner
+                cell.accessibilityValue = "Yanıt hazırlanıyor"
+            }
+            if isCurrent { cell.accessibilityTraits.insert(.selected) }
+        case .clientConversation(let id):
+            guard let row = clientRows[id] else { break }
+            isCurrent = id == activeConversationId
+            content.text = row.title
+            if let brand = row.brandName {
+                content.secondaryText = brand
+                content.secondaryTextProperties.font = IOSTheme.font(13, style: .footnote)
+                content.secondaryTextProperties.color = IOSTheme.textSecondary
+            }
+            content.image = Self.rowIcon(app.clientModel == nil ? "person.bubble" : "bubble.left", pointSize: 15)
+            if row.waiting {
+                // A customer waits for the agency's answer.
+                cell.accessoryView = IOSStatusDotView(color: IOSTheme.accent, size: 8).sizedForAccessory()
+                cell.accessibilityValue = "Müşteri cevap bekliyor"
+            } else if row.busy {
                 let spinner = UIActivityIndicatorView(style: .medium)
                 spinner.startAnimating()
                 cell.accessoryView = spinner
@@ -576,10 +664,26 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
 
     // MARK: Table delegate
 
+    private weak var clientHeaderLabel: UILabel?
+
+    /// The customer group's header with its waiting count (the badge).
+    var clientHeaderTitle: String {
+        let waiting = app.waitingClientCount
+        return waiting > 0 ? "Müşteri sohbetleri · \(waiting) bekliyor" : "Müşteri sohbetleri"
+    }
+
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        guard section == 1 else { return nil }
-        let label = UILabel.studio(isSearching ? "Sonuçlar" : "Geçmiş", size: 15, weight: .medium, color: IOSTheme.textSecondary, style: .subheadline)
+        guard section >= 1 else { return nil }
+        let title: String = if section == Self.clientSection {
+            clientHeaderTitle
+        } else if isSearching {
+            "Sonuçlar"
+        } else {
+            app.clientModel != nil ? "Sohbetler" : "Geçmiş"
+        }
+        let label = UILabel.studio(title, size: 15, weight: .medium, color: section == Self.clientSection && app.waitingClientCount > 0 ? IOSTheme.accent : IOSTheme.textSecondary, style: .subheadline)
         label.accessibilityTraits = .header
+        if section == Self.clientSection { clientHeaderLabel = label }
         let container = UIView()
         container.addSubview(label)
         NSLayoutConstraint.activate([
@@ -592,11 +696,11 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
     }
 
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        section == 1 ? UITableView.automaticDimension : 0
+        section >= 1 ? UITableView.automaticDimension : 0
     }
 
     func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat {
-        section == 1 ? 44 : 0
+        section >= 1 ? 44 : 0
     }
 
     func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? { nil }
@@ -635,6 +739,12 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
             pickedConversationId = id
             reload()
             onConversation?(id)
+        case .clientConversation(let id):
+            Haptics.selection()
+            pickedDestination = nil
+            pickedConversationId = id
+            reload()
+            onClientConversation?(id)
         case .placeholder:
             if app.connection == .notPaired, let action = app.connectionAction { app.perform(action) }
         case .brandPicker:

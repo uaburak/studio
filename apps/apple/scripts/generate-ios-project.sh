@@ -10,7 +10,7 @@
 #   ("Studio'ya gönder", StudioShare.appex, N20) and the widget (StudioWidget.appex,
 #   N22); both extensions are embedded in the app.
 # - StudioKit is a local Swift package (../StudioKit) linked into the app and both extensions;
-#   its UIKit library StudioUI (shared with the customer app) into the app only.
+#   its UIKit library StudioUI (theme, image store, small views) into the app only.
 # - Build settings live in StudioIOS/Config/*.xcconfig; entitlements (App Group and
 #   the shared Keychain group, see STUDIO_SHARING in Base.xcconfig) in
 #   StudioIOS/Config/Entitlements.

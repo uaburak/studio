@@ -24,8 +24,11 @@ public struct AccountSession: Codable, Sendable, Equatable {
     public var name: String
     public var role: UserRole
     public var expiresAt: Date
+    /// What the account may do and which brands it sees (`GET /api/auth/me` → `access`). Absent
+    /// from records kept before the role model; `effectiveAccess` falls back to the role then.
+    public var access: AccessInfo?
 
-    public init(token: String, serverURL: URL, userId: EntityID, email: String, name: String, role: UserRole, expiresAt: Date) {
+    public init(token: String, serverURL: URL, userId: EntityID, email: String, name: String, role: UserRole, expiresAt: Date, access: AccessInfo? = nil) {
         self.token = token
         self.serverURL = serverURL
         self.userId = userId
@@ -33,13 +36,15 @@ public struct AccountSession: Codable, Sendable, Equatable {
         self.name = name
         self.role = role
         self.expiresAt = expiresAt
+        self.access = access
     }
 
-    /// The record for a fresh sign-in.
+    /// The record for a fresh sign-in (the brand names follow with `GET /api/auth/me`).
     public init(issued: SessionIssued, serverURL: URL) {
         self.init(
             token: issued.token, serverURL: serverURL, userId: issued.user.id, email: issued.user.email,
-            name: issued.user.name, role: issued.user.role, expiresAt: issued.expiresAt)
+            name: issued.user.name, role: issued.user.role, expiresAt: issued.expiresAt,
+            access: .fallback(role: issued.user.role, brands: issued.user.brandIds.map { AccessBrand(id: $0, name: "") }))
     }
 
     /// The account's latest name / e-mail / role (`GET /api/auth/me`), same token.
@@ -49,7 +54,37 @@ public struct AccountSession: Codable, Sendable, Equatable {
         copy.name = user.name
         copy.role = user.role
         if let expiresAt { copy.expiresAt = expiresAt }
+        if copy.access?.role != user.role { copy.access = .fallback(role: user.role, brands: user.brandIds.map { AccessBrand(id: $0, name: "") }) }
         return copy
+    }
+
+    /// Everything `GET /api/auth/me` says (who, role, brands, capabilities), same token.
+    public func updated(with me: AccountMe) -> AccountSession {
+        var copy = updated(with: me.user, expiresAt: me.session.expiresAt)
+        copy.access = me.access ?? .fallback(role: me.user.role, brands: me.user.brandIds.map { AccessBrand(id: $0, name: "") })
+        return copy
+    }
+
+    /// The server's access, else what the role allows.
+    public var effectiveAccess: AccessInfo { access ?? .fallback(role: role) }
+
+    /// Whether a fresh `/api/auth/me` changes what the app shows: another role, other brands
+    /// or other capabilities (the screens and the disk copies start over then).
+    public func changesSurface(comparedTo other: AccountSession) -> Bool {
+        guard role == other.role, userId == other.userId else { return true }
+        let mine = effectiveAccess
+        let theirs = other.effectiveAccess
+        return mine.brandIds != theirs.brandIds || Set(mine.capabilities) != Set(theirs.capabilities)
+    }
+
+    /// The disk cache scope's account part: the user, its role and (for a limited account) the
+    /// brands it sees. Another role or another brand set gets a folder of its own, so copies kept
+    /// for one never show for the other (the old folder is deleted when the new one opens).
+    public var cacheAccount: String {
+        let access = effectiveAccess
+        var parts = [userId, role.rawValue]
+        if let ids = access.brandIds { parts.append(ids.sorted().joined(separator: ",")) }
+        return parts.joined(separator: "|")
     }
 
     public func isExpired(now: Date = Date()) -> Bool { expiresAt <= now }

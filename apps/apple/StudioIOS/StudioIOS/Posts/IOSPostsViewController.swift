@@ -52,7 +52,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
     private unowned let app: IOSAppModel
     private var model: IOSPostsModel { app.posts }
 
-    private var collectionView: UICollectionView!
+    private(set) var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, EntityID>!
     private let profile = PostsProfileHeader()
     private let tabs = PostsTabBar()
@@ -81,6 +81,21 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// The same profile for every role; what it offers follows the cards' source.
+    private var permissions: PostGalleryPermissions { model.permissions }
+    private var isClient: Bool { !permissions.contains(.edit) }
+
+    /// The bar's "+" (new posts are made in the chat): not for a customer.
+    private func makeCreateItem() -> UIBarButtonItem? {
+        guard permissions.contains(.create) else { return nil }
+        let create = UIBarButtonItem(image: UIImage(systemName: "plus"), menu: UIMenu(children: [
+            UIAction(title: "Sohbette üret", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in self?.app.open(.newConversation) },
+            UIAction(title: "Takvimi aç", image: UIImage(systemName: "calendar")) { [weak self] _ in self?.app.open(.calendar) },
+        ]))
+        create.accessibilityLabel = "Yeni post"
+        return create
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -129,7 +144,11 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         }
 
         tabs.onSelect = { [weak self] tab in self?.slide(to: tab) }
-        profile.onCreate = { [weak self] in self?.app.open(.newConversation) }
+        profile.isClient = isClient
+        profile.onCreate = { [weak self] in
+            guard let self else { return }
+            self.app.open(self.isClient ? .clientApprovals : .newConversation)
+        }
         profile.onCalendar = { [weak self] in self?.app.open(.calendar) }
 
         emptyView.isUserInteractionEnabled = true
@@ -181,12 +200,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         brandButton.accessibilityHint = "Markayı değiştirir"
         navigationItem.titleView = brandButton
         navigationItem.largeTitleDisplayMode = .never
-        let create = UIBarButtonItem(image: UIImage(systemName: "plus"), menu: UIMenu(children: [
-            UIAction(title: "Sohbette üret", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in self?.app.open(.newConversation) },
-            UIAction(title: "Takvimi aç", image: UIImage(systemName: "calendar")) { [weak self] _ in self?.app.open(.calendar) },
-        ]))
-        create.accessibilityLabel = "Yeni post"
-        navigationItem.rightBarButtonItem = create
+        navigationItem.rightBarButtonItem = makeCreateItem()
     }
 
     /// What the bar last showed: it is rebuilt only when that changes (a new bar button mid-zoom
@@ -202,19 +216,15 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         brandButton.configuration = config
         brandButton.accessibilityLabel = "Marka: \(app.currentBrand?.name ?? "seçilmedi")"
         brandButton.sizeToFit()
-        let create = UIBarButtonItem(image: UIImage(systemName: "plus"), menu: UIMenu(children: [
-            UIAction(title: "Sohbette üret", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in self?.app.open(.newConversation) },
-            UIAction(title: "Takvimi aç", image: UIImage(systemName: "calendar")) { [weak self] _ in self?.app.open(.calendar) },
-        ]))
-        create.accessibilityLabel = "Yeni post"
+        let create = makeCreateItem()
         if model.filter != .all {
             let clearFilter = UIBarButtonItem(title: "\(model.filter.label) ×", primaryAction: UIAction { [weak self] _ in
                 self?.model.filter = .all
             })
             clearFilter.accessibilityLabel = "\(model.filter.label) filtresini kaldır"
-            navigationItem.rightBarButtonItems = [create, clearFilter]
+            navigationItem.rightBarButtonItems = [create, clearFilter].compactMap { $0 }
         } else {
-            navigationItem.rightBarButtonItems = [create]
+            navigationItem.rightBarButtonItems = [create].compactMap { $0 }
         }
     }
 
@@ -365,15 +375,21 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
             case .reels: "Henüz Reels yok"
             case .stories: "Henüz hikâye yok"
             }
-            emptyView.configure(icon: currentTab.symbol, title: what,
-                                message: "Sohbette “bu ayın postlarını üret” de; plan onaylanınca burada belirir.",
-                                actions: [UIButton.studioPill(title: "Sohbette üret", kind: .primary) { [weak self] in self?.app.open(.newConversation) }])
+            if isClient {
+                emptyView.configure(icon: currentTab.symbol, title: what,
+                                    message: "Ajansın sana bir post gönderdiğinde burada görünür.")
+            } else {
+                emptyView.configure(icon: currentTab.symbol, title: what,
+                                    message: "Sohbette “bu ayın postlarını üret” de; plan onaylanınca burada belirir.",
+                                    actions: [UIButton.studioPill(title: "Sohbette üret", kind: .primary) { [weak self] in self?.app.open(.newConversation) }])
+            }
         } else {
             emptyView.isHidden = true
         }
         emptyView.transform = CGAffineTransform(translationX: pageOffset, y: 0)
 
-        let ready = model.approvable.count
+        // "Tümünü onayla" is the owner's (checks and hashes); a customer decides post by post.
+        let ready = permissions.contains(.approveAsOwner) ? model.approvable.count : 0
         approveBar.isHidden = ready == 0
         approveLabel.text = "\(ready) post onaya hazır"
         approveButton.setPill(title: "Tümünü onayla", kind: .primary, busy: model.isApproving)
@@ -608,6 +624,11 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
     /// yet opens the editor.
     private func open(_ card: PostCard) {
         guard card.renderedAssetIds.first != nil, !card.needsImage else {
+            if isClient {
+                // No picture yet: the customer's post page (never the editor).
+                PostActions(app: app, host: self).openClientPage(card)
+                return
+            }
             navigationController?.pushViewController(IOSPostDetailViewController(app: app, card: card), animated: true)
             return
         }
@@ -656,6 +677,11 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     private func menu(for card: PostCard, source: UIView?) -> UIMenu {
+        if isClient {
+            // The customer's menu (Onayla, Revize iste, Not bırak), with "Aç" first.
+            let open = UIAction(title: "Aç", image: UIImage(systemName: "arrow.up.left.and.arrow.down.right")) { [weak self] _ in self?.open(card) }
+            return UIMenu(children: [UIMenu(options: .displayInline, children: [open]), PostActions(app: app, host: self).menu(for: card, source: source)])
+        }
         var primary: [UIMenuElement] = [UIAction(title: "Aç", image: UIImage(systemName: "arrow.up.left.and.arrow.down.right")) { [weak self] _ in self?.open(card) }]
         if card.state == .ready, card.approvableHash != nil {
             primary.append(UIAction(title: "Onayla", image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in
@@ -771,6 +797,17 @@ enum PostsLayout {
 final class PostsProfileHeader: UIView {
     var onCreate: (() -> Void)?
     var onCalendar: (() -> Void)?
+    /// The first wide button: "Sohbette üret" (the owner, Admins) or "Onay bekleyenler" (the
+    /// customer).
+    private(set) var create: UIButton!
+    /// The customer's header: its own words for what waits on it.
+    var isClient = false {
+        didSet {
+            guard isClient != oldValue else { return }
+            create.setPill(title: isClient ? "Onay bekleyenler" : "Sohbette üret", kind: .secondary)
+            shown = nil
+        }
+    }
 
     private let avatar = UILabel()
     private let ring = UIView()
@@ -810,7 +847,7 @@ final class PostsProfileHeader: UIView {
         let right = UIStackView.v([nameRow, countStack], spacing: 6)
         let top = UIStackView.h([ring, right], spacing: 18, alignment: .center)
 
-        let create = UIButton.studioPill(title: "Sohbette üret", kind: .secondary) { [weak self] in self?.onCreate?() }
+        create = UIButton.studioPill(title: "Sohbette üret", kind: .secondary) { [weak self] in self?.onCreate?() }
         let calendar = UIButton.studioPill(title: "Takvim", kind: .secondary) { [weak self] in self?.onCalendar?() }
         let buttons = UIStackView.h([create, calendar], spacing: 8)
         buttons.distribution = .fillEqually
@@ -838,7 +875,7 @@ final class PostsProfileHeader: UIView {
         nameLabel.text = brand
         avatar.text = String(brand.prefix(1)).uppercased(with: Locale(identifier: "tr_TR"))
         loading ? spinner.startAnimating() : spinner.stopAnimating()
-        waitingLabel.text = waiting > 0 ? "\(waiting) post seni bekliyor (onay ya da görsel)" : nil
+        waitingLabel.text = waiting > 0 ? (isClient ? "\(waiting) post onayını bekliyor" : "\(waiting) post seni bekliyor (onay ya da görsel)") : nil
         waitingLabel.isHidden = waiting == 0
         ring.layer.borderColor = (waiting > 0 ? IOSTheme.accent : IOSTheme.border).cgColor
         countStack.removeAllArranged()
@@ -1113,7 +1150,7 @@ final class PostGridCell: UICollectionViewCell {
         badgeSpinner.isHidden = waitsForApproval
         badgeText == nil || waitsForApproval ? badgeSpinner.stopAnimating() : badgeSpinner.startAnimating()
 
-        accessibilityLabel = "\(card.title), \(card.day.map(TurkishFormat.longDay) ?? "tarih yok"), \(card.state.label)\(badgeText.map { ", \($0)" } ?? "")"
+        accessibilityLabel = "\(card.title), \(card.day.map(TurkishFormat.longDay) ?? "tarih yok"), \(card.statusLabel)\(badgeText.map { ", \($0)" } ?? "")"
         accessibilityHint = "Postu açar. Daha fazla işlem için basılı tut."
     }
 }

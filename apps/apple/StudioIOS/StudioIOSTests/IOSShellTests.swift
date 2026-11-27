@@ -181,7 +181,7 @@ struct IOSShellTests {
         let drawer = root.drawer
         #expect(IOSDestination.drawerRows == [.posts, .calendar, .media, .products, .brands, .jobs])
 
-        for destination in IOSDestination.allCases {
+        for destination in IOSDestination.drawerRows + [.settings] {
             root.setDrawer(open: true, animated: false)
             #expect(root.isDrawerOpen)
             drawer.select(.destination(destination))

@@ -487,7 +487,7 @@ final class ReelInlinePlayer {
                     // Played before and kept whole: from the phone.
                     item = AVPlayerItem(asset: VideoStream.localAsset(local))
                 } else {
-                    let url = try app.client.assetContentURL(assetId)
+                    let url = try app.mediaContentURL(assetId)
                     let headers = try await app.client.authHeaders()
                     let made = AuthenticatedMediaLoader(source: url, headers: headers, session: app.client.session)
                     loader = made

@@ -3,7 +3,7 @@ import UIKit
 
 /// The sections of a brand's page, as on the Mac's brand page.
 enum BrandTab: Int, CaseIterable {
-    case general, kit, profile, accounts, products, templates
+    case general, kit, profile, accounts, products, templates, users
 
     var title: String {
         switch self {
@@ -13,6 +13,7 @@ enum BrandTab: Int, CaseIterable {
         case .accounts: "Hesaplar"
         case .products: "Ürünler"
         case .templates: "Şablonlar"
+        case .users: "Kullanıcılar"
         }
     }
 }
@@ -56,12 +57,17 @@ final class BrandProfileViewController: UIViewController, UIScrollViewDelegate, 
     /// The profile version picked in Profil (nil: the current one).
     var profileVersion: Int?
 
+    /// The brand's people and AI cap (cloud accounts; nil for the Mac pairing and sample data).
+    let accessModel: BrandAccessModel?
+
     init(app: IOSAppModel, brandId: EntityID, tab: BrandTab = .general) {
         self.app = app
         self.brandId = brandId
         self.currentTab = tab
         self.model = BrandPageModel(app: app, brandId: brandId)
+        self.accessModel = app.brandUsersService.map { BrandAccessModel(brandId: brandId, service: $0, surface: app.surface) }
         super.init(nibName: nil, bundle: nil)
+        if let accessModel { Task { await accessModel.load() } }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -336,6 +342,15 @@ final class BrandProfileViewController: UIViewController, UIScrollViewDelegate, 
         hasher.combine(model.hasLoaded)
         hasher.combine(app.currentBrandId == brandId)
         hasher.combine(app.accounts(of: brandId))
+        if let accessModel {
+            hasher.combine(accessModel.users)
+            hasher.combine(accessModel.hasLoaded)
+            hasher.combine(accessModel.error)
+            hasher.combine(accessModel.spend?.monthlyCapUsd)
+            hasher.combine(accessModel.spend?.month.costUsd)
+            hasher.combine(accessModel.spend?.exhausted)
+            hasher.combine(accessModel.spendError)
+        }
         hasher.combine(app.isOnline)
         for job in app.jobBoard.jobs where job.brandId == brandId && !job.status.isTerminal && (job.type == .brandAnalyze || job.type == .brandSkillDraft) {
             hasher.combine(job.id)
@@ -430,6 +445,7 @@ final class BrandProfileViewController: UIViewController, UIScrollViewDelegate, 
         case .accounts: buildAccounts(overview)
         case .products: buildProducts()
         case .templates: buildTemplates()
+        case .users: buildUsers()
         }
     }
 

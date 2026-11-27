@@ -49,6 +49,12 @@ final class IOSPostsModel {
     /// The brand's last posts from disk (lists and versions the phone kept), before any request:
     /// the grid opens at once, also offline. The server's changes follow with `load()`.
     func fillFromDisk() async {
+        if let client = app?.clientModel {
+            guard let brandId, board.cards.isEmpty || loadedBrandId != brandId,
+                  let cards = await client.gallery.cachedCards(brandId: brandId), !cards.isEmpty, brandId == self.brandId else { return }
+            adoptGallery(cards, brandId: brandId)
+            return
+        }
         guard let sync = app?.localSync, let brandId, board.cards.isEmpty || loadedBrandId != brandId else { return }
         guard let contents = await sync.cached(SyncSpecs.contents(brandId: brandId)), !contents.isEmpty else { return }
         plans = await sync.cached(SyncSpecs.plans(brandId: brandId)) ?? []
@@ -68,12 +74,62 @@ final class IOSPostsModel {
     /// Pull to refresh: every kept list is asked for in full this once (reconciles what a delta
     /// cannot tell), then the usual load.
     func refreshFully() async {
+        if let client = app?.clientModel {
+            await client.refreshContents(force: true)
+            await load()
+            return
+        }
         await app?.dataService.requestFullRefresh()
         await load()
     }
 
+    // MARK: The customer's posts (the same board, `ClientPostGallery`)
+
+    /// What the profile's pages may do with these cards (no edits, deletes or schedules for a
+    /// customer: "Onayla", "Revize iste" and notes instead).
+    var permissions: PostGalleryPermissions { app?.clientModel == nil ? .studio : .client }
+
+    /// The customer's posts of the brand as cards: the list the customer model keeps (disk
+    /// first, the server when stale), with the slides of carousels and Reels.
+    private func loadClient(_ client: IOSClientModel, brandId: EntityID) async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        if loadedBrandId != brandId { hasLoaded = false }
+        isLoading = true
+        defer { if generation == loadGeneration { isLoading = false } }
+        await client.refreshContents(force: false)
+        let summaries = client.contentsByBrand[brandId] ?? []
+        let cards = await client.gallery.cards(for: summaries)
+        guard generation == loadGeneration, brandId == self.brandId else { return }
+        adoptGallery(cards, brandId: brandId)
+        error = board.cards.isEmpty ? client.refreshError : nil
+        hasLoaded = true
+    }
+
+    private func adoptGallery(_ cards: [PostCard], brandId: EntityID) {
+        board = PostBoard(cards: cards)
+        board.sort()
+        for card in board.cards { sessions[card.id]?.session?.replaceCard(card) }
+        loadedBrandId = brandId
+        applyFocus()
+    }
+
+    /// An action's answer (an approval, a revision request): the card changes at once.
+    func clientContentChanged(_ content: ClientContent) {
+        guard content.brandId == loadedBrandId else { return }
+        let card = ClientPostMapping.card(content.summary, detail: content)
+        var cards = board.cards
+        if let index = cards.firstIndex(where: { $0.id == card.id }) { cards[index] = card } else { cards.append(card) }
+        board = PostBoard(cards: cards)
+        board.sort()
+    }
+
     func load() async {
         guard let app, let brandId else { return }
+        if let client = app.clientModel {
+            await loadClient(client, brandId: brandId)
+            return
+        }
         loadGeneration += 1
         let generation = loadGeneration
         if loadedBrandId != brandId { hasLoaded = false }

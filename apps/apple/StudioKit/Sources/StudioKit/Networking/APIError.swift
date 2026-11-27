@@ -85,6 +85,12 @@ public enum StudioAPIError: Error, Sendable, Equatable, LocalizedError {
     /// `403 reauth_required` (cloud mode): ask for the password, reauth, retry once.
     public var isReauthRequired: Bool { code == .reauthRequired }
 
+    /// `409 brand_budget_exhausted`: the brand's monthly AI cap is reached.
+    public var isBrandBudgetExhausted: Bool { code == .brandBudgetExhausted }
+
+    public static let brandBudgetMessage =
+        "Bu markanın aylık yapay zekâ harcama tavanı doldu. Yeni üretim için süper admin tavanı yükseltmeli ya da ay başını beklemelisin."
+
     /// A 401: the key or session is not accepted (a dead account session in cloud mode, a
     /// removed phone in Mac mode). Wrong passwords on the auth routes are 401 too; callers tell
     /// them apart by path (`AccountSessionHooks.isCredentialCheck`).
@@ -120,6 +126,11 @@ public enum StudioAPIError: Error, Sendable, Equatable, LocalizedError {
             case .forbidden: return cloud ? "Bu hesabın bu işleme izni yok." : "Bu işlem yalnızca Mac'te yapılabilir."
             case .reauthRequired: return "Bu işlem için parolanı yeniden girmen gerekiyor."
             case .rateLimited: return "Çok fazla hatalı deneme. Birkaç dakika sonra yeniden dene."
+            case .brandBudgetExhausted:
+                return Self.brandBudgetMessage
+            case .unknown where !message.isEmpty:
+                // A newer server's code: its own (Turkish) words.
+                return message
             case .internalError, .unknown: return cloud ? "Sunucuda bir hata oldu: \(message)" : "Mac'te bir hata oldu: \(message)"
             }
         case .unauthorized:

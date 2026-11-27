@@ -440,8 +440,17 @@ final class PostFeedCell: UITableViewCell, UIScrollViewDelegate {
         approveButton.isEnabled = canApprove || card.state == .approved || card.state == .scheduled
         let approved = card.content.status.hasApproval
         approveButton.setInsta(approved ? .liked : .like, size: 24, tint: approved ? InstaIcon.likeRed : IOSTheme.textPrimary)
-        approveButton.accessibilityLabel = approved ? "Onayı geri al" : "Onayla"
-        approveButton.isUserInteractionEnabled = canApprove || approved
+        if card.client != nil {
+            // The customer: the heart approves (an approval is not taken back; "Revize iste"
+            // instead), the comment opens the post's notes ("Revize iste", "Not bırak").
+            approveButton.accessibilityLabel = approved ? "Onaylandı" : "Onayla"
+            approveButton.isUserInteractionEnabled = canApprove
+            editButton.accessibilityLabel = "Notlar ve revize"
+        } else {
+            approveButton.accessibilityLabel = approved ? "Onayı geri al" : "Onayla"
+            approveButton.isUserInteractionEnabled = canApprove || approved
+            editButton.accessibilityLabel = "Düzenle"
+        }
         shareButton.isEnabled = !card.renderedAssetIds.isEmpty
         downloadButton.isEnabled = !card.renderedAssetIds.isEmpty
 
