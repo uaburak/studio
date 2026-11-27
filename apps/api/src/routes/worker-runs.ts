@@ -2,6 +2,14 @@ import { createRoute, z } from "@hono/zod-openapi";
 import {
   AgentRun,
   ApiErrorBody,
+  ClientCalendar,
+  ClientCalendarQuery,
+  ClientContent,
+  ClientContentList,
+  ClientContentListQuery,
+  ClientRevisionCreate,
+  ClientRevisionResult,
+  DEFAULT_TENANT_ID,
   EntityId,
   PlanProposalPut,
   PlanProposalResult,
@@ -13,11 +21,20 @@ import {
   TurnOps,
   TurnWriteResult,
 } from "@studio/contract";
+import { and, eq } from "drizzle-orm";
 import { runChat } from "../chat/command.ts";
 import { turnContext, turnMessage, withBrandNotes } from "../chat/read.ts";
-import { createDb } from "../db/client.ts";
+import { createDb, type Db } from "../db/client.ts";
+import { agentRuns, clientFeedback, clientShares, users } from "../db/schema.ts";
+import { auditActor, auditStatement } from "../lib/audit.ts";
+import { clientChatForbidden, clientConversationOfRun } from "../lib/client-chat.ts";
+import { shareVersion, toClientContent } from "../lib/client-portal.ts";
+import { type ClientScope, loadVisibleContent } from "../lib/client-scope.ts";
+import { badRequest, invalidTransition, notFound } from "../lib/errors.ts";
+import { newId } from "../lib/ids.ts";
 import { createRouter, errors, json, jsonBody } from "../lib/router.ts";
 import { requireWorkerToken } from "../middleware/worker-auth.ts";
+import { listVisibleContents, visibleCalendar } from "./client.ts";
 
 /*
  * The agent's side of a `chat.turn` job (the Mac worker, task A4):
@@ -234,5 +251,202 @@ workerRunRoutes
         input: c.req.valid("json"),
       });
       return c.json(AgentRun.parse(run), 200);
+    },
+  );
+
+// --- the agent in a customer conversation (client-chat.ts) ---------------------------------------
+//
+// What the agent may read and record while it answers a customer: the same reduced views the
+// customer gets (posts sent to them or settled by the agency, the publishing calendar) of the
+// conversation's brand only, and the customer's change request on such a post. Only for runs of
+// customer conversations (403 for any other run); `clientRunGuard` already keeps such a run away
+// from every other route.
+
+const ClientContentParams = z.object({ runId: EntityId, id: EntityId });
+const notClientRun = json(ApiErrorBody, "Not a run of a customer conversation (`forbidden`).");
+
+/** The customer conversation of the run and the scope its customers have (its brand only). */
+async function clientRunScope(db: Db, runId: string) {
+  const run = await db.query.agentRuns.findFirst({ where: eq(agentRuns.id, runId) });
+  if (!run) throw notFound("agent run", runId);
+  const conversation = await clientConversationOfRun(db, runId);
+  if (!conversation?.brandId) {
+    throw clientChatForbidden("Bu uçlar yalnızca müşteri sohbetlerinin turları içindir.");
+  }
+  const scope: ClientScope = {
+    userId: conversation.clientUserId ?? "",
+    tenantId: DEFAULT_TENANT_ID,
+    sessionId: "",
+    brandIds: [conversation.brandId],
+  };
+  return { run, conversation, scope };
+}
+
+workerRunRoutes
+  .openapi(
+    createRoute({
+      method: "get",
+      path: "/api/worker/runs/{runId}/client/contents",
+      tags,
+      security,
+      summary: "Posts the conversation's customers see (customer-mode agent)",
+      request: { params: RunParams, query: ClientContentListQuery.omit({ brandId: true }) },
+      responses: {
+        200: json(ClientContentList, "A page."),
+        401: unauthorized,
+        403: notClientRun,
+        404: errors[404],
+      },
+    }),
+    async (c) => {
+      const db = createDb(c.env.DB);
+      const { scope } = await clientRunScope(db, c.req.valid("param").runId);
+      return c.json(await listVisibleContents(db, scope.brandIds, c.req.valid("query")), 200);
+    },
+  )
+  .openapi(
+    createRoute({
+      method: "get",
+      path: "/api/worker/runs/{runId}/client/contents/{id}",
+      tags,
+      security,
+      summary: "One post as the conversation's customers see it (customer-mode agent)",
+      request: { params: ClientContentParams },
+      responses: {
+        200: json(ClientContent, "The post."),
+        401: unauthorized,
+        403: notClientRun,
+        404: errors[404],
+      },
+    }),
+    async (c) => {
+      const db = createDb(c.env.DB);
+      const { scope } = await clientRunScope(db, c.req.valid("param").runId);
+      const { content, share } = await loadVisibleContent(db, scope, c.req.valid("param").id);
+      return c.json(ClientContent.parse(await toClientContent(db, content, share)), 200);
+    },
+  )
+  .openapi(
+    createRoute({
+      method: "get",
+      path: "/api/worker/runs/{runId}/client/calendar",
+      tags,
+      security,
+      summary: "The publishing calendar the conversation's customers see (customer-mode agent)",
+      request: { params: RunParams, query: ClientCalendarQuery.omit({ brandId: true }) },
+      responses: {
+        200: json(ClientCalendar, "Oldest first."),
+        400: errors[400],
+        401: unauthorized,
+        403: notClientRun,
+        404: errors[404],
+      },
+    }),
+    async (c) => {
+      const db = createDb(c.env.DB);
+      const { scope } = await clientRunScope(db, c.req.valid("param").runId);
+      return c.json(await visibleCalendar(db, scope.brandIds, c.req.valid("query")), 200);
+    },
+  )
+  .openapi(
+    createRoute({
+      method: "post",
+      path: "/api/worker/runs/{runId}/client/revisions",
+      tags,
+      security,
+      summary: "Record the customer's change request on a post they see (customer-mode agent)",
+      description:
+        "On a post sent for approval and not yet published: `changes_requested` (the share's state " +
+        "changes as if the customer pressed it). Otherwise a note (`comment`). Written as the " +
+        "customer who opened the conversation, on the post's note thread; audit-logged. 409 when " +
+        "the run is no longer running.",
+      request: { params: RunParams, body: jsonBody(ClientRevisionCreate) },
+      responses: {
+        201: json(ClientRevisionResult, "Recorded."),
+        400: errors[400],
+        401: unauthorized,
+        403: notClientRun,
+        404: errors[404],
+        409: errors[409],
+      },
+    }),
+    async (c) => {
+      const db = createDb(c.env.DB);
+      const { run, conversation, scope } = await clientRunScope(db, c.req.valid("param").runId);
+      if (run.status !== "running") {
+        throw invalidTransition(`run ${run.id} is ${run.status}; it accepts no more writes`);
+      }
+      const input = c.req.valid("json");
+      const { content, share } = await loadVisibleContent(db, scope, input.contentId);
+      const slides = (await shareVersion(db, share.versionId)).slideCount;
+      if (input.slideIndex !== undefined && input.slideIndex >= slides) {
+        throw badRequest("Bu postta o numarada bir slayt yok.", [
+          { path: "slideIndex", message: `0–${slides - 1}` },
+        ]);
+      }
+      const decision = share.mode === "approval" && content.status !== "published";
+      const kind = decision ? ("changes_requested" as const) : ("comment" as const);
+      const customer = conversation.clientUserId
+        ? await db.query.users.findFirst({
+            columns: { name: true },
+            where: eq(users.id, conversation.clientUserId),
+          })
+        : undefined;
+      const now = new Date();
+      const feedbackId = newId();
+      const actor = await auditActor(db, c.get("principal"));
+      await db.batch([
+        db.insert(clientFeedback).values({
+          id: feedbackId,
+          contentId: content.id,
+          brandId: content.brandId,
+          versionId: share.versionId,
+          userId: conversation.clientUserId,
+          authorKind: "client",
+          authorName: customer?.name ?? "Müşteri",
+          kind,
+          body: input.body,
+          slideIndex: input.slideIndex ?? null,
+          x: null,
+          y: null,
+          createdAt: now,
+        }),
+        ...(decision
+          ? [
+              db
+                .update(clientShares)
+                .set({
+                  state: "changes_requested",
+                  decidedAt: now,
+                  decidedBy: conversation.clientUserId,
+                  updatedAt: now,
+                })
+                .where(
+                  and(
+                    eq(clientShares.contentId, content.id),
+                    eq(clientShares.versionId, share.versionId),
+                  ),
+                ),
+            ]
+          : []),
+        auditStatement(
+          db,
+          actor,
+          {
+            action: decision ? "client.request_changes" : "client.comment",
+            entityType: "content",
+            entityId: content.id,
+            brandId: content.brandId,
+            detail: {
+              feedbackId,
+              versionId: share.versionId,
+              via: "agent",
+              conversationId: conversation.id,
+            },
+          },
+          { at: now },
+        ),
+      ]);
+      return c.json(ClientRevisionResult.parse({ kind, feedbackId }), 201);
     },
   );

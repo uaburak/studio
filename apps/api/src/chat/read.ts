@@ -199,6 +199,7 @@ async function attachedAssets(db: Db, list: Message[]): Promise<Asset[]> {
 export async function turnContext(db: Db, runId: string): Promise<TurnContext> {
   const run = await requireRun(db, runId);
   const conv = await requireConversation(db, run.conversationId);
+  if (conv.audience === "client") return clientTurnContext(db, run, conv);
   const [{ messages: list, hasMore }, brand, profile, openPlan, assistant, total] =
     await Promise.all([
       latestMessages(db, conv.id, TURN_CONTEXT_MESSAGES),
@@ -237,6 +238,42 @@ export async function turnContext(db: Db, runId: string): Promise<TurnContext> {
 }
 
 /**
+ * A turn of a customer conversation (agent in customer mode, client-chat.ts): the brand's name and
+ * the conversation, nothing internal. No brand profile, brand notes, skills, open plan, planning
+ * context or mentioned products / posts: the agent answers about what the customer can see, which
+ * it reads through the run's customer-scoped tools (`/api/worker/runs/{runId}/client/*`).
+ */
+async function clientTurnContext(
+  db: Db,
+  run: AgentRunRow,
+  conv: ConversationRow,
+): Promise<TurnContext> {
+  const [{ messages: list, hasMore }, brand, assistant, total] = await Promise.all([
+    latestMessages(db, conv.id, TURN_CONTEXT_MESSAGES),
+    conv.brandId ? db.query.brands.findFirst({ where: eq(brands.id, conv.brandId) }) : undefined,
+    assistantMessageOf(db, run.id),
+    messageCountOf(db, conv.id),
+  ]);
+  return {
+    run: toAgentRun(run),
+    conversation: await conversationView(db, conv),
+    brand: brand ? toBrand(brand) : null,
+    brandProfile: null,
+    messages: list,
+    messagesTruncated: hasMore,
+    assets: await attachedAssets(db, list),
+    openPlan: null,
+    assistantMessage: assistant ? toMessage(assistant) : null,
+    aliases: (await loadAliases(db, conv.id)).map(toTurnAlias),
+    messageCount: total,
+    brandSkills: [],
+    planning: null,
+    mentionedProducts: [],
+    mentionedContents: [],
+  };
+}
+
+/**
  * Adds the brand kit's notes (`BrandKit.notes`, stored in R2) to a turn context: the posting
  * rhythm, features and caption pattern the user wrote there (the plan rule follows a rhythm
  * written in them). Trimmed and clipped to `TURN_BRAND_NOTES_MAX`; left out without a brand,
@@ -244,7 +281,8 @@ export async function turnContext(db: Db, runId: string): Promise<TurnContext> {
  */
 export async function withBrandNotes(bucket: R2Bucket, context: TurnContext): Promise<TurnContext> {
   const brandId = context.brand?.id;
-  if (!brandId) return context;
+  // Customer conversations never get the agency's internal brand notes.
+  if (!brandId || context.conversation.audience === "client") return context;
   try {
     const notes = (await readBrandKit(bucket, brandId)).notes.trim();
     if (!notes) return context;

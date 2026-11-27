@@ -349,6 +349,9 @@ export function toConversation(r: ConversationRow, activeRunId: string | null): 
             updatedAt: iso(r.agentSessionAt),
           }
         : null,
+    audience: r.audience,
+    clientWaitingSince:
+      r.audience === "client" && r.clientWaitingAt ? iso(r.clientWaitingAt) : null,
     lastActivityAt: iso(r.lastActivityAt),
     createdAt: iso(r.createdAt),
     updatedAt: iso(r.updatedAt),
@@ -366,6 +369,8 @@ export function toMessage(r: MessageRow): Message {
     parts: r.parts as MessagePart[],
     mentions: (r.mentions as MessageMention[] | null) ?? [],
     entityMentions: (r.entityMentions as MessageEntityMention[] | null) ?? [],
+    // Only on customer-conversation user messages (absent everywhere else, as before).
+    ...(r.authorKind ? { authorKind: r.authorKind } : {}),
     createdAt: iso(r.createdAt),
     updatedAt: iso(r.updatedAt),
   };

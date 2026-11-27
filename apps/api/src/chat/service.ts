@@ -1,4 +1,5 @@
 import {
+  type AgencyReplyCreate,
   type AgentEffort,
   AgentModel,
   type AgentRun,
@@ -6,6 +7,7 @@ import {
   aliasBaseFor,
   autoAlias,
   briefWithHook,
+  type ClientMessageCreate,
   type ConsentDecisionCreate,
   type ConsentDecisionResult,
   type ConsentPart,
@@ -87,6 +89,8 @@ import {
   assets,
   brandProfiles,
   brands,
+  clientShares,
+  clientUploads,
   contentPlans,
   contents,
   contentTemplates,
@@ -100,6 +104,7 @@ import {
   messages,
   planItems,
 } from "../db/schema.ts";
+import { clientChatForbidden, isClientConversation } from "../lib/client-chat.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { requirementsColumn } from "../lib/job-requirements.ts";
@@ -177,7 +182,22 @@ export type ChatCommand =
       aliasId: string;
       input: z.output<typeof ConversationAliasUpdate>;
     }
-  | { kind: "postApprovalMessage"; conversationId: string; approvalId: string; text: string };
+  | { kind: "postApprovalMessage"; conversationId: string; approvalId: string; text: string }
+  | {
+      kind: "sendClientMessage";
+      conversationId: string;
+      /** The customer account writing (already scoped to the conversation's brand). */
+      userId: string;
+      input: z.output<typeof ClientMessageCreate>;
+    }
+  | { kind: "sendAgencyReply"; conversationId: string; input: z.output<typeof AgencyReplyCreate> }
+  | { kind: "markClientRead"; conversationId: string };
+
+export interface ClientSendResult {
+  message: Message;
+  run: AgentRun | null;
+  replayed: boolean;
+}
 
 export interface ChatResults {
   updateConversation: Conversation;
@@ -200,6 +220,9 @@ export interface ChatResults {
   failRun: AgentRun;
   renameAlias: ConversationAlias;
   postApprovalMessage: Message;
+  sendClientMessage: ClientSendResult;
+  sendAgencyReply: Message;
+  markClientRead: Conversation;
 }
 
 /** What the Hub must do after a committed change. */
@@ -533,6 +556,39 @@ class AliasBook {
   }
 }
 
+/** Parts the agent may never write in a customer conversation (cards and plans are the owner's). */
+const OWNER_ONLY_PARTS = new Set(["consent", "question", "plan_proposal", "approval_request"]);
+
+/**
+ * Customer conversations (agent in customer mode): no owner cards, and a post is named only when
+ * the customer can open it (sent to them or settled by the agency: `client_shares`, not trashed).
+ */
+async function assertClientPart(
+  db: Db,
+  conv: ConversationRow,
+  input: z.output<typeof MessagePartInput>,
+): Promise<void> {
+  if (OWNER_ONLY_PARTS.has(input.type)) {
+    throw clientChatForbidden(`Müşteri sohbetinde ${input.type} kartı kullanılamaz.`);
+  }
+  if (input.type === "content_ref") {
+    const [visible] = await db
+      .select({ id: contents.id })
+      .from(contents)
+      .innerJoin(clientShares, eq(clientShares.contentId, contents.id))
+      .where(
+        and(
+          eq(contents.id, input.contentId),
+          eq(contents.brandId, conv.brandId ?? ""),
+          eq(clientShares.brandId, conv.brandId ?? ""),
+          isNull(contents.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (!visible) throw clientChatForbidden("Bu post müşteriye gösterilmiyor.");
+  }
+}
+
 /** Turn a validated part input into the stored part (lookups and brand checks included). */
 async function buildPart(
   change: Change,
@@ -542,6 +598,7 @@ async function buildPart(
   aliases: { book: () => Promise<AliasBook>; messageId: string },
 ): Promise<MessagePart> {
   const { db } = change;
+  if (isClientConversation(conv)) await assertClientPart(db, conv, input);
   switch (input.type) {
     case "text":
     case "progress":
@@ -767,6 +824,8 @@ async function finishRun(change: Change, run: AgentRunRow, outcome: RunOutcome):
       mentions: null,
       entityMentions: null,
       clientMessageId: null,
+      authorKind: null,
+      authorUserId: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -808,6 +867,8 @@ async function assistantDraft(change: Change, run: AgentRunRow) {
     mentions: null,
     entityMentions: null,
     clientMessageId: null,
+    authorKind: null,
+    authorUserId: null,
     createdAt: change.now,
     updatedAt: change.now,
   };
@@ -1029,7 +1090,219 @@ export async function executeChat(
       return renameAlias(change, command.conversationId, command.aliasId, command.input);
     case "postApprovalMessage":
       return postApprovalMessage(change, command.conversationId, command.approvalId, command.text);
+    case "sendClientMessage":
+      return sendClientMessage(change, command.conversationId, command.userId, command.input);
+    case "sendAgencyReply":
+      return sendAgencyReply(change, command.conversationId, command.input);
+    case "markClientRead":
+      return markClientRead(change, command.conversationId);
   }
+}
+
+// --- customer conversations (client-chat.ts) ------------------------------------------------------
+
+/** A customer conversation, or 409 for the owner's own chats. */
+async function requireClientConversation(db: Db, id: string): Promise<ConversationRow> {
+  const conv = await requireConversation(db, id);
+  if (!isClientConversation(conv)) {
+    throw conflict("Bu sohbet bir müşteri sohbeti değil.");
+  }
+  return conv;
+}
+
+function archivedProblem(): ApiProblem {
+  return conflict("Bu sohbet arşivlendi; yeni mesaj yazılamaz.");
+}
+
+/**
+ * A customer writes in a customer conversation (scope checked by the route): the message is the
+ * customer's (`author_kind = 'client'`), the conversation waits for the agency (`client_waiting_at`,
+ * kept from the oldest unanswered message) and, unless the agent is already answering, a turn
+ * starts with the worker's default model (the agent runs in customer mode there). Attachments must
+ * be files customers sent the brand (`client_uploads`).
+ */
+async function sendClientMessage(
+  change: Change,
+  conversationId: string,
+  userId: string,
+  input: z.output<typeof ClientMessageCreate>,
+): Promise<ClientSendResult> {
+  const { db, now } = change;
+  const conv = await requireClientConversation(db, conversationId);
+  if (input.clientMessageId) {
+    const earlier = await db.query.messages.findFirst({
+      where: and(
+        eq(messages.conversationId, conversationId),
+        eq(messages.clientMessageId, input.clientMessageId),
+      ),
+    });
+    if (earlier) {
+      const run = await db.query.agentRuns.findFirst({
+        where: eq(agentRuns.triggerMessageId, earlier.id),
+      });
+      return { message: toMessage(earlier), run: run ? toAgentRun(run) : null, replayed: true };
+    }
+  }
+  if (conv.status === "archived") throw archivedProblem();
+
+  const assetRows = await attachmentAssets(
+    db,
+    conv,
+    input.attachmentAssetIds,
+    (i) => `attachmentAssetIds.${i}`,
+  );
+  if (assetRows.length > 0) {
+    const uploaded = await db
+      .select({ assetId: clientUploads.assetId })
+      .from(clientUploads)
+      .where(
+        and(
+          inArray(
+            clientUploads.assetId,
+            assetRows.map((a) => a.id),
+          ),
+          eq(clientUploads.brandId, conv.brandId ?? ""),
+        ),
+      );
+    const ok = new Set(uploaded.map((u) => u.assetId));
+    for (const [i, asset] of assetRows.entries()) {
+      if (!ok.has(asset.id) || asset.deletedAt !== null) {
+        throw badRequest("Yalnızca markaya gönderdiğiniz dosyalar eklenebilir.", [
+          { path: `attachmentAssetIds.${i}`, message: "not a customer upload of this brand" },
+        ]);
+      }
+    }
+  }
+  const messageId = newId();
+  const book = await AliasBook.load(db, conversationId);
+  const parts: MessagePart[] = [{ type: "text", text: input.text }];
+  for (const [i, asset] of assetRows.entries()) {
+    parts.push(
+      attachmentPart(
+        asset,
+        book.ensure(change, asset, messageId, undefined, `attachmentAssetIds.${i}`),
+      ),
+    );
+  }
+  const message: MessageRow = {
+    id: messageId,
+    conversationId,
+    role: "user",
+    status: "complete",
+    runId: null,
+    parts,
+    deltaSeqs: parts.map(() => 0),
+    mentions: null,
+    // No `@product` / `@post` resolution for customers: they name posts in plain words.
+    entityMentions: null,
+    clientMessageId: input.clientMessageId ?? null,
+    authorKind: "client",
+    authorUserId: userId,
+    createdAt: now,
+    updatedAt: now,
+  };
+  change.add(db.insert(messages).values(message));
+  book.flush(change);
+  change.emit(conversationId, { type: "message.created", message: messageRowView(message) });
+
+  // The agent answers unless it is still answering an earlier message (it then sees this one on
+  // its next turn; the agency sees it at once).
+  const active = await activeRunOf(db, conversationId);
+  const run = active ? null : startTurn(change, conv, message.id);
+  const title = conv.title === "" ? deriveTitle(input.text) : conv.title;
+  const waiting = conv.clientWaitingAt ?? now;
+  const set: Partial<ConversationRow> = { clientWaitingAt: waiting };
+  if (title !== conv.title) set.title = title;
+  change.add(
+    db
+      .update(conversations)
+      .set({ ...set, updatedAt: now })
+      .where(eq(conversations.id, conv.id)),
+  );
+  const newAliases = book.changed();
+  change.emit(conversationId, {
+    type: "conversation.updated",
+    conversation: convView({ ...conv, ...set, updatedAt: now }, run?.id ?? active?.id ?? null),
+    ...(newAliases.length > 0 ? { aliases: newAliases } : {}),
+  });
+  await change.commit();
+  return { message: messageRowView(message), run: run ? toAgentRun(run) : null, replayed: false };
+}
+
+/** The agency answers in a customer conversation: no agent turn; nothing waits any more. */
+async function sendAgencyReply(
+  change: Change,
+  conversationId: string,
+  input: z.output<typeof AgencyReplyCreate>,
+): Promise<Message> {
+  const { db, now } = change;
+  const conv = await requireClientConversation(db, conversationId);
+  if (input.clientMessageId) {
+    const earlier = await db.query.messages.findFirst({
+      where: and(
+        eq(messages.conversationId, conversationId),
+        eq(messages.clientMessageId, input.clientMessageId),
+      ),
+    });
+    if (earlier) return toMessage(earlier);
+  }
+  if (conv.status === "archived") throw archivedProblem();
+  const parts: MessagePart[] = [{ type: "text", text: input.text }];
+  const message: MessageRow = {
+    id: newId(),
+    conversationId,
+    role: "user",
+    status: "complete",
+    runId: null,
+    parts,
+    deltaSeqs: [0],
+    mentions: null,
+    entityMentions: null,
+    clientMessageId: input.clientMessageId ?? null,
+    authorKind: "agency",
+    authorUserId: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  change.add(db.insert(messages).values(message));
+  change.emit(conversationId, { type: "message.created", message: messageRowView(message) });
+  change.add(
+    db
+      .update(conversations)
+      .set({ clientWaitingAt: null, updatedAt: now })
+      .where(eq(conversations.id, conv.id)),
+  );
+  const active = await activeRunOf(db, conversationId);
+  change.emit(conversationId, {
+    type: "conversation.updated",
+    conversation: convView({ ...conv, clientWaitingAt: null, updatedAt: now }, active?.id ?? null),
+  });
+  await change.commit();
+  return messageRowView(message);
+}
+
+/** The agency read the customer's messages without answering. */
+async function markClientRead(change: Change, conversationId: string): Promise<Conversation> {
+  const { db, now } = change;
+  const conv = await requireClientConversation(db, conversationId);
+  const active = await activeRunOf(db, conversationId);
+  if (conv.clientWaitingAt !== null) {
+    change.add(
+      db
+        .update(conversations)
+        .set({ clientWaitingAt: null, updatedAt: now })
+        .where(eq(conversations.id, conv.id)),
+    );
+    change.emit(conversationId, {
+      type: "conversation.updated",
+      conversation: convView(
+        { ...conv, clientWaitingAt: null, updatedAt: now },
+        active?.id ?? null,
+      ),
+    });
+    await change.commit();
+  }
+  return convView(await requireConversation(db, conversationId), active?.id ?? null);
 }
 
 /**
@@ -1044,7 +1317,10 @@ async function postApprovalMessage(
   text: string,
 ): Promise<Message> {
   const { db, now } = change;
-  await requireConversation(db, conversationId);
+  const target = await requireConversation(db, conversationId);
+  if (isClientConversation(target)) {
+    throw clientChatForbidden("Onay kartları müşteri sohbetine gönderilmez.");
+  }
   const approval = await db.query.approvalRequests.findFirst({
     where: eq(approvalRequests.id, approvalId),
   });
@@ -1063,6 +1339,8 @@ async function postApprovalMessage(
     mentions: null,
     entityMentions: null,
     clientMessageId: null,
+    authorKind: null,
+    authorUserId: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -1083,6 +1361,8 @@ async function updateConversation(
   if (input.title !== undefined && input.title !== conv.title) set.title = input.title;
   if (input.status !== undefined && input.status !== conv.status) set.status = input.status;
   if (input.brandId !== undefined && input.brandId !== conv.brandId) {
+    // A customer conversation stays with the brand its customers see it under.
+    if (isClientConversation(conv)) throw conflict("Müşteri sohbetinin markası değiştirilemez.");
     // A conversation without messages may still move (a first send that failed before the
     // brand was changed); once something was said, the brand stays.
     if (conv.brandId) {
@@ -1121,6 +1401,13 @@ async function sendUserMessage(
 ): Promise<UserMessageResult> {
   const { db, now } = change;
   const conv = await requireConversation(db, conversationId);
+  if (isClientConversation(conv)) {
+    // The owner does not talk to the agent in a customer's conversation: the agent would answer
+    // the customer. The agency answers the customer itself (POST …/agency-reply).
+    throw conflict(
+      "Bu bir müşteri sohbeti: müşteriye cevap için POST /api/conversations/{id}/agency-reply kullanın.",
+    );
+  }
 
   if (input.clientMessageId) {
     const earlier = await db.query.messages.findFirst({
@@ -1196,6 +1483,8 @@ async function sendUserMessage(
     mentions: mentions.length > 0 ? mentions : null,
     entityMentions: entityMentions.length > 0 ? entityMentions : null,
     clientMessageId: input.clientMessageId ?? null,
+    authorKind: null,
+    authorUserId: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -1630,6 +1919,7 @@ async function putPlan(
   const run = await requireRun(db, runId);
   assertWritable(run, input.attempt);
   const conv = await requireConversation(db, run.conversationId);
+  if (isClientConversation(conv)) throw clientChatForbidden("Müşteri sohbetinde plan önerilemez.");
 
   if (input.brandId && conv.brandId && input.brandId !== conv.brandId) {
     throw badRequest("brandId differs from the conversation's brand", [

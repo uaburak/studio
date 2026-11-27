@@ -5,6 +5,7 @@ import { createDb } from "./db/client.ts";
 import { toJob } from "./db/mappers.ts";
 import { jobs } from "./db/schema.ts";
 import { nudgeOnSyncRequest } from "./lib/changes.ts";
+import { clientRunGuard } from "./lib/client-chat.ts";
 import { errorBody, handleError } from "./lib/errors.ts";
 import { hostComponents } from "./lib/health.ts";
 import { studioMode } from "./lib/mode.ts";
@@ -25,6 +26,7 @@ import { brandSkillRoutes } from "./routes/brand-skills.ts";
 import { brandRoutes } from "./routes/brands.ts";
 import { bulkRoutes } from "./routes/bulk.ts";
 import { clientRoutes } from "./routes/client.ts";
+import { clientChatRoutes } from "./routes/client-chat.ts";
 import { clientShareRoutes } from "./routes/client-shares.ts";
 import { commentRoutes } from "./routes/comments.ts";
 import { contentCheckRoutes } from "./routes/content-checks.ts";
@@ -65,6 +67,8 @@ app.use("/api/*", meterRequests);
 app.use("/api/*", cloudCors);
 // Authentication seam: local Mac, worker token or paired device (middleware/access.ts).
 app.use("/api/*", accessControl);
+// The agent in a customer conversation reaches only its own run's turn API (lib/client-chat.ts).
+app.use("/api/*", clientRunGuard);
 // A write that asked the worker for a cloud sync tells it at once (lib/changes.ts).
 app.use("/api/*", nudgeOnSyncRequest);
 
@@ -179,6 +183,7 @@ app.route("/", auditLogRoutes); // /api/audit-log (owner; paket 1.3)
 // --- The customer surface (Aşama 5): client sessions on an allow-list, brand-scoped ------------
 
 app.route("/", clientRoutes); // /api/client/* (client sessions only; access.ts CLIENT_ROUTES)
+app.route("/", clientChatRoutes); // /api/client/conversations* (customer conversations)
 app.route("/", clientShareRoutes); // /api/contents/{id}/client-share|client-feedback, /api/client-feedback (owner)
 
 // --- GET /api/openapi.json --------------------------------------------------

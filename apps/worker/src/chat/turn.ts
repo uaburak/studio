@@ -83,6 +83,8 @@ import {
   buildChatContext,
   buildIncrementalChatPrompt,
   CHAT_SYSTEM_PROMPT,
+  CLIENT_CHAT_SYSTEM_PROMPT,
+  isClientConversation,
 } from "./prompt.ts";
 import { invokedSkill, type Skill, skillsNote } from "./skills.ts";
 import { StudioToolExecutor } from "./tools.ts";
@@ -627,7 +629,12 @@ async function runChatTurn(
   const geminiAccount = deps.geminiAccount?.() ?? defaultGeminiAccount(settings);
 
   // Instant `/usage` (`/kullanım`) slash command — works even when providers are limited or signed out.
-  if (isUsageSlashCommand(context)) {
+  // A customer conversation (client-chat.ts): the agent in customer mode (its own prompt, only the
+  // customer tools, no skills, no web, no owner cards, no `/usage` report).
+  const clientMode = isClientConversation(context);
+  const systemPrompt = clientMode ? CLIENT_CHAT_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT;
+
+  if (!clientMode && isUsageSlashCommand(context)) {
     try {
       const startedMs = Date.now();
       const reportText = formatUsageSlashReport({
@@ -728,7 +735,7 @@ async function runChatTurn(
     });
     const genEffort: AgentEffort | undefined = rawEffort !== "max" ? rawEffort : "xhigh";
 
-    const skills: Skill[] = (await deps.skills?.().catch(() => [])) ?? [];
+    const skills: Skill[] = clientMode ? [] : ((await deps.skills?.().catch(() => [])) ?? []);
     const latestText =
       latestUserMessage(context)
         ?.parts.filter((p) => p.type === "text")
@@ -739,7 +746,9 @@ async function runChatTurn(
     const skillsBlock = skillsNote(skills, invoked?.skill);
 
     const executor = new StudioToolExecutor({
-      api,
+      // Customer mode names the run on every call: the API then keeps it to its own turn API.
+      api: clientMode ? (api.forRun?.(payload.runId) ?? api) : api,
+      ...(clientMode ? { audience: "client" as const } : {}),
       writer,
       skills,
       imageMaxEdge: settings.imageMaxEdge,
@@ -801,7 +810,7 @@ async function runChatTurn(
           parentEnv: settings.parentEnv,
           model: route.model,
           effort: route.effort,
-          system: CHAT_SYSTEM_PROMPT,
+          system: systemPrompt,
           prompt,
           cwd: bridge.workDir,
           bridge,
@@ -836,7 +845,7 @@ async function runChatTurn(
         apiKey: settings.vault?.openai?.apiKey ?? "",
         model: route.model,
         effort: route.effort,
-        system: [CHAT_SYSTEM_PROMPT, skillsBlock].filter(Boolean).join("\n\n"),
+        system: [systemPrompt, skillsBlock].filter(Boolean).join("\n\n"),
         contents,
         executor,
         onTextDelta: (text) => writer.appendText(text),
@@ -872,7 +881,7 @@ async function runChatTurn(
           parentEnv: settings.parentEnv,
           model: route.model,
           effort: route.effort,
-          system: CHAT_SYSTEM_PROMPT,
+          system: systemPrompt,
           prompt,
           cwd,
           onTextDelta: (text) => writer.appendText(text),
@@ -933,7 +942,7 @@ async function runChatTurn(
           modelId: gem.modelId,
           requestedModel: gem.alias,
           effort: gem.effort,
-          system: CHAT_SYSTEM_PROMPT,
+          system: systemPrompt,
           contents,
           executor,
           onTextDelta: (text) => writer.appendText(text),
@@ -974,7 +983,7 @@ async function runChatTurn(
             modelId: gem.modelId,
             requestedModel: gem.alias,
             effort: gem.effort,
-            system: CHAT_SYSTEM_PROMPT,
+            system: systemPrompt,
             prompt: promptText,
             bridge,
             onTextDelta: (text) => writer.appendText(text),
@@ -1090,7 +1099,13 @@ async function runChatTurn(
           { type: "progress", stepId: "usage-limit", label, state: "pending", detail },
           parkIndex ?? undefined,
         );
-        if (info.choice === "ask" && info.canFallback && !limitCard && geminiStandIn) {
+        if (
+          info.choice === "ask" &&
+          info.canFallback &&
+          !limitCard &&
+          geminiStandIn &&
+          !clientMode
+        ) {
           const title = "Claude sınırı doldu: bu yanıt Gemini ile sürsün mü?";
           const cardDetail = `Claude saat ${formatClock(info.until, now())} civarında sıfırlanır. İzin verirseniz bu yanıt ${geminiAliasLabel(geminiStandIn.alias)} ile şimdi sürer (ücretli API). Reddederseniz sınır sıfırlanınca Claude ile kendiliğinden devam eder.`;
           const consentId = `claude-limit-${payload.runId.replace(/[^A-Za-z0-9_-]/g, "").slice(-8) || "run"}`;
@@ -1226,7 +1241,7 @@ async function runChatTurn(
         return gate.call(
           {
             label: `chat-${payload.runId}`,
-            system: CHAT_SYSTEM_PROMPT,
+            system: systemPrompt,
             content,
             model: choice.model,
             effort: choice.effort,
@@ -1240,7 +1255,7 @@ async function runChatTurn(
               writer.appendText(text);
             },
             // Research on the web when useful (trends, references); read-only (WEB_TOOLS).
-            webAccess: true,
+            webAccess: !clientMode,
             agent: {
               cwd,
               mcpConfigFile,

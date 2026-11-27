@@ -76,6 +76,21 @@ export type ConversationStatus = z.infer<typeof ConversationStatus>;
 
 const ConversationTitle = z.string().trim().max(200);
 
+/**
+ * Who a conversation is for: `owner` (the owner's own chat with the agent; never shown to a
+ * customer) or `client` (a customer's chat, opened from the client surface: brand-scoped, the
+ * agent answers in customer mode and cannot produce, approve, schedule or publish; see
+ * client-chat.ts).
+ */
+export const ConversationAudience = z
+  .enum(["owner", "client"])
+  .meta({ id: "ConversationAudience" });
+export type ConversationAudience = z.infer<typeof ConversationAudience>;
+
+/** Who wrote a user message of a customer conversation; null / absent: the owner (own chats). */
+export const MessageAuthorKind = z.enum(["client", "agency"]).meta({ id: "MessageAuthorKind" });
+export type MessageAuthorKind = z.infer<typeof MessageAuthorKind>;
+
 export const Conversation = z
   .object({
     id: EntityId,
@@ -94,6 +109,13 @@ export const Conversation = z
      * the server (null when there is none).
      */
     agentSession: AgentSession.nullable().optional(),
+    /** Always sent by this server; absent from older ones (= `owner`). */
+    audience: ConversationAudience.optional(),
+    /**
+     * `client` conversations: when the oldest customer message the agency has not answered (or
+     * marked read) arrived; null when nothing waits. Always null for the owner's own chats.
+     */
+    clientWaitingSince: Timestamp.nullable().optional(),
     lastActivityAt: Timestamp,
     createdAt: Timestamp,
     updatedAt: Timestamp,
@@ -128,6 +150,11 @@ export const ConversationListQuery = PageQuery.extend({
   ...SyncQuery.shape,
   brandId: EntityId.optional(),
   status: ConversationStatus.optional(),
+  /**
+   * `owner` (default): the owner's own chats, as before customer conversations existed;
+   * `client`: customer conversations only; `all`: both.
+   */
+  audience: z.enum(["owner", "client", "all"]).optional(),
 });
 export type ConversationListQuery = z.input<typeof ConversationListQuery>;
 
@@ -434,6 +461,11 @@ export const Message = z
      * in text order. Always sent by this server (empty when none); absent from older ones.
      */
     entityMentions: z.array(MessageEntityMention).optional(),
+    /**
+     * User messages of a customer conversation: `client` (the customer) or `agency` (the owner's
+     * reply). Absent everywhere else.
+     */
+    authorKind: MessageAuthorKind.nullable().optional(),
     createdAt: Timestamp,
     updatedAt: Timestamp,
   })

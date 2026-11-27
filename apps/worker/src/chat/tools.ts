@@ -977,9 +977,122 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   ...TOOL_MANAGER_TOOLS,
 ];
 
+/**
+ * The only tools of the agent in a customer conversation (`audience: "client"`, client-chat.ts):
+ * read what the customer may see, record a change request, pass a note to the agency. Nothing that
+ * produces, approves, schedules, publishes, deletes or changes settings is offered, and the API
+ * refuses such calls from the run anyway (`X-Studio-Run`, lib/client-chat.ts).
+ */
+export const CLIENT_TOOLS: readonly StudioToolDefinition[] = [
+  {
+    name: "client_list_posts",
+    description:
+      "Müşterinin görebildiği postları listeler (müşteriye gönderilen ya da ajansın onayladığı / zamanladığı / yayımladığı postlar): başlık, açıklama, durum, yayın zamanları.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        state: {
+          type: "string",
+          enum: [
+            "awaiting_approval",
+            "changes_requested",
+            "approved",
+            "shared",
+            "scheduled",
+            "published",
+          ],
+          description: "İsteğe bağlı durum süzgeci.",
+        },
+        limit: { type: "integer", description: "En çok kaç post (varsayılan 20, en çok 50)." },
+      },
+    },
+  },
+  {
+    name: "client_get_post",
+    description:
+      "Müşterinin görebildiği bir postun ayrıntısı: açıklama, slayt sayısı, durum, yayın zamanları.",
+    inputSchema: {
+      type: "object",
+      required: ["contentId"],
+      properties: { contentId: { type: "string", description: "Postun id'si." } },
+    },
+  },
+  {
+    name: "client_calendar",
+    description:
+      "Müşteriye gösterilen yayın takvimi (zamanlanmış ve yayımlanmış postlar). Varsayılan aralık: 30 gün önce – 60 gün sonra.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        from: { type: "string", description: "Başlangıç (ISO tarih-saat), isteğe bağlı." },
+        to: { type: "string", description: "Bitiş (ISO tarih-saat), isteğe bağlı." },
+      },
+    },
+  },
+  {
+    name: "request_revision",
+    description:
+      "Müşterinin görebildiği bir posta düzeltme / değişiklik isteğini kaydeder (postun not akışına müşterinin isteği olarak düşer; ajans görür). Düzeltmeyi yapmaz.",
+    inputSchema: {
+      type: "object",
+      required: ["contentId", "request"],
+      properties: {
+        contentId: { type: "string", description: "Postun id'si." },
+        request: { type: "string", description: "Müşterinin isteği, kendi sözleriyle (kısa)." },
+        slideIndex: {
+          type: "integer",
+          description: "İstek tek bir slayt içinse 0'dan başlayan sırası.",
+        },
+      },
+    },
+  },
+  {
+    name: "note_to_agency",
+    description:
+      "Müşterinin bir isteğini, sorusunu ya da bilgisini ajans ekibine not olarak iletir (konuşmada 'Ajansa iletildi' kartı olarak görünür).",
+    inputSchema: {
+      type: "object",
+      required: ["note"],
+      properties: {
+        note: { type: "string", description: "Ajansa iletilecek not (kısa ve net)." },
+      },
+    },
+  },
+];
+
+const CLIENT_TOOL_NAMES = new Set(CLIENT_TOOLS.map((t) => t.name));
+const NOT_IN_CLIENT_CHAT = "Müşteri sohbetinde bu araç kullanılamaz.";
+
 // --- input schemas -------------------------------------------------------------------------
 
 const trimmed = (max: number) => z.string().transform((s) => s.trim().slice(0, max));
+
+const ClientListPostsInput = z.object({
+  state: z
+    .enum([
+      "awaiting_approval",
+      "changes_requested",
+      "approved",
+      "shared",
+      "scheduled",
+      "published",
+    ])
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+const ClientGetPostInput = z.object({ contentId: z.string().trim().min(1) });
+const ClientCalendarInput = z.object({
+  from: z.iso.datetime({ offset: true }).optional(),
+  to: z.iso.datetime({ offset: true }).optional(),
+});
+const RequestRevisionInput = z.object({
+  contentId: z.string().trim().min(1),
+  request: trimmed(2_000).refine((s) => s.length > 0, "İstek boş olamaz"),
+  slideIndex: z.coerce.number().int().min(0).optional(),
+});
+const NoteToAgencyInput = z.object({
+  note: trimmed(2_000).refine((s) => s.length > 0, "Not boş olamaz"),
+});
 
 const ProposePlanInput = z.object({
   brandId: z.string().trim().min(1).optional(),
@@ -1333,6 +1446,11 @@ export interface StudioToolExecutorOptions {
    * asks for is never lost when the agent leaves `deviceFrame` out (chat/device-frame.ts).
    */
   ownerMessage?: OwnerMessage | null;
+  /**
+   * `client`: a customer conversation (client-chat.ts): only `CLIENT_TOOLS` are offered and run;
+   * every other tool name is refused. Absent / `owner`: the owner's chat (unchanged).
+   */
+  audience?: "owner" | "client";
 }
 
 export class StudioToolExecutor {
@@ -1392,12 +1510,21 @@ export class StudioToolExecutor {
     return found;
   }
 
+  /** A customer conversation: only `CLIENT_TOOLS` (client-chat.ts). */
+  get clientMode(): boolean {
+    return this.options.audience === "client";
+  }
+
+  private definitions(): readonly StudioToolDefinition[] {
+    return this.clientMode ? CLIENT_TOOLS : STUDIO_TOOLS;
+  }
+
   toolNames(): string[] {
-    return STUDIO_TOOLS.map((t) => t.name);
+    return this.definitions().map((t) => t.name);
   }
 
   mcpTools(): StudioToolDefinition[] {
-    return [...STUDIO_TOOLS];
+    return [...this.definitions()];
   }
 
   geminiFunctionDeclarations(): {
@@ -1405,7 +1532,7 @@ export class StudioToolExecutor {
     description: string;
     parameters: ToolJsonSchema;
   }[] {
-    return STUDIO_TOOLS.map((t) => ({
+    return this.definitions().map((t) => ({
       name: t.name,
       description: t.description,
       parameters: t.inputSchema,
@@ -1424,6 +1551,14 @@ export class StudioToolExecutor {
         : {};
     this.outcome.toolCalls.push(name);
     const stepId = this.makeStepId(rawCallId);
+
+    if (this.clientMode) return this.executeClientTool(name, args, stepId);
+    if (CLIENT_TOOL_NAMES.has(name)) {
+      return {
+        data: { ok: false, error: "Bu araç yalnızca müşteri sohbetlerinde var." },
+        isError: true,
+      };
+    }
 
     switch (name) {
       case "list_brands":
@@ -1917,6 +2052,138 @@ export class StudioToolExecutor {
         stepIndex,
       );
       return { data: { ok: false, error: msg.slice(0, 1_000) }, isError: true };
+    }
+  }
+
+  // --- customer mode (client-chat.ts) --------------------------------------------------------
+
+  /** A customer conversation's tool call: only `CLIENT_TOOLS`; everything else is refused. */
+  private async executeClientTool(
+    name: string,
+    args: Record<string, unknown>,
+    stepId: string,
+  ): Promise<StudioToolExecutionResult> {
+    if (!CLIENT_TOOL_NAMES.has(name)) {
+      this.logger.warn(`tool ${name} refused: customer conversation`);
+      return { data: { ok: false, error: NOT_IN_CLIENT_CHAT }, isError: true };
+    }
+    const turns = this.options.api.client.workerTurns.client;
+    const runId = this.options.runId;
+    const init = { signal: this.options.signal };
+    switch (name) {
+      case "client_list_posts":
+        return this.runSafe(stepId, name, "Postlara bakılıyor…", "Postlara bakıldı", async () => {
+          const input = ClientListPostsInput.parse(args);
+          const page = await turns.contents(
+            runId,
+            { limit: input.limit, ...(input.state ? { state: input.state } : {}) },
+            init,
+          );
+          return {
+            data: {
+              posts: page.items.map((p) => ({
+                contentId: p.id,
+                type: p.type,
+                title: p.title,
+                caption: p.caption.slice(0, 300),
+                state: p.state,
+                sharedAt: p.sharedAt,
+                scheduledAt: p.scheduledAt,
+                publishedAt: p.publishedAt,
+              })),
+              more: page.nextCursor !== null,
+            },
+            summary: `${page.items.length} post`,
+          };
+        });
+      case "client_get_post":
+        return this.runSafe(stepId, name, "Posta bakılıyor…", "Posta bakıldı", async () => {
+          const input = ClientGetPostInput.parse(args);
+          const post = await turns.content(runId, input.contentId, init);
+          return {
+            data: {
+              contentId: post.id,
+              type: post.type,
+              title: post.title,
+              caption: post.caption,
+              state: post.state,
+              slides: post.slides.length,
+              schedules: post.schedules,
+              message: post.message,
+            },
+            summary: post.title ?? post.id,
+          };
+        });
+      case "client_calendar":
+        return this.runSafe(stepId, name, "Takvime bakılıyor…", "Takvime bakıldı", async () => {
+          const input = ClientCalendarInput.parse(args);
+          const calendar = await turns.calendar(
+            runId,
+            { ...(input.from ? { from: input.from } : {}), ...(input.to ? { to: input.to } : {}) },
+            init,
+          );
+          return {
+            data: {
+              from: calendar.from,
+              to: calendar.to,
+              items: calendar.items.map((i) => ({
+                contentId: i.contentId,
+                title: i.title,
+                type: i.type,
+                platform: i.platform,
+                scheduledAt: i.scheduledAt,
+                status: i.status,
+              })),
+            },
+            summary: `${calendar.items.length} kayıt`,
+          };
+        });
+      case "request_revision":
+        return this.runSafe(
+          stepId,
+          name,
+          "İstek kaydediliyor…",
+          "İstek ajansa iletildi",
+          async () => {
+            const input = RequestRevisionInput.parse(args);
+            const result = await turns.revision(
+              runId,
+              {
+                contentId: input.contentId,
+                body: input.request,
+                ...(input.slideIndex !== undefined ? { slideIndex: input.slideIndex } : {}),
+              },
+              init,
+            );
+            return {
+              data: { ok: true, recordedAs: result.kind },
+              summary: result.kind === "changes_requested" ? "düzeltme istendi" : "not bırakıldı",
+            };
+          },
+        );
+      default: {
+        // note_to_agency: an "Ajansa iletildi" card in the conversation (the agency sees it, and the
+        // customer's message already flagged the conversation for it).
+        let input: z.output<typeof NoteToAgencyInput>;
+        try {
+          input = NoteToAgencyInput.parse(args);
+        } catch (error) {
+          return {
+            data: { ok: false, error: (error as Error).message.slice(0, 500) },
+            isError: true,
+          };
+        }
+        await this.options.writer.setPart({
+          type: "progress",
+          stepId: `agency-note-${stepId}`.slice(0, 64),
+          label: "Ajansa iletildi",
+          state: "done",
+          detail: input.note,
+          current: null,
+          total: null,
+        });
+        return { data: { ok: true, delivered: true }, isError: false };
+      }
     }
   }
 

@@ -614,6 +614,35 @@ Müşteri (ajansın müşterisi, ayrı müşteri iPhone uygulaması) `client` ro
 - **Hesap silme:** her rol `POST /api/auth/account/delete` (`{ password }`) ile kendi hesabını siler; son etkin sahip
   silemez (`409`).
 
+### Müşteri sohbetleri
+
+Müşteri, markasıyla ilgili ajansın ajanıyla sohbet eder; ajans (sahip) aynı sohbeti görür ve cevap verir. Göç: `0038`
+(`conversations.audience` = `owner` | `client`, `client_user_id`, `client_waiting_at`; `messages.author_kind` =
+`client` | `agency`, `author_user_id`; yalnızca ekleme). Şemalar: `packages/contract/src/client-chat.ts`.
+
+- **Ayrı, sade uçlar** (`src/routes/client-chat.ts`, `CLIENT_ROUTES`'ta): `GET|POST /api/client/conversations`,
+  `GET /api/client/conversations/{id}`, `GET|POST /api/client/conversations/{id}/messages`,
+  `GET /api/client/conversations/{id}/stream?after=` (WebSocket). Sahibin `/api/conversations/*` uçları müşteriye
+  kapalı kalır. Her sorgu `audience = 'client'` ve oturumun markalarını SQL'e koyar; sahibin iç sohbeti ya da başka
+  markanın sohbeti `404`. Yanıtlar indirgenmiş şekillerdir (ajan oturumu, tur maliyeti, araç adları, plan, izin /
+  soru / onay kartları, iç hata metni yok; gizli parçalar sırasını korumak için `{ type: "hidden" }`).
+- **Akış:** sahibin akış protokolü, indirgenmiş şekillerle; müşterinin görmemesi gereken saklı olaylar
+  `event.hidden` olarak gelir (yalnızca seq, böylece seq boşluksuz kalır); `presence` yalnızca `online`. Müşteri iş
+  akışını (`/api/jobs/stream`) açamaz, değişiklik dürtmelerini almaz; müşteri yazınca sahibin uygulamalarına veri
+  taşımayan `studio.changed` (`conversations`) gider.
+- **Ajan müşteri kipinde:** müşteri mesajı tur başlatır (varsayılan model ve mevcut bütçe kuralları; ajan zaten
+  cevap yazıyorsa yeni tur açılmaz). Ajan yalnızca müşteri araçlarını görür (`client_list_posts`, `client_get_post`,
+  `client_calendar`, `request_revision`, `note_to_agency`); üretim, onay, zamanlama, yayın, silme, marka / ürün /
+  hesap / bütçe araçları yoktur. Sunucu ikinci kilit olarak: işçi her çağrıda turu `X-Studio-Run` ile adlandırır ve
+  müşteri sohbetinin turu yalnızca kendi tur uçlarına (`/api/worker/runs/{runId}/…`) ulaşır (gerisi `403`); müşteri
+  sohbetinde izin / soru / plan / onay kartı ve plan yazılamaz, müşterinin göremediği post anılamaz; işler
+  (`POST /api/jobs`) müşteri sohbetine bağlanamaz. Tur bağlamında marka profili, notlar, beceriler, plan yoktur.
+- **Ajans tarafı:** `GET /api/conversations?audience=client|all` (varsayılan: yalnızca sahibin kendi sohbetleri, eskisi
+  gibi), `Conversation.audience` / `clientWaitingSince`, `Message.authorKind`; `GET /api/conversations/client-summary`
+  (cevap bekleyen müşteri sohbetleri ve sayısı), `POST /api/conversations/{id}/agency-reply` (ajansın kendi cevabı,
+  tur başlatmaz, bekleme işaretini kaldırır), `POST /api/conversations/{id}/client-read`. Sahip müşteri sohbetinde
+  ajanla konuşamaz (`POST …/messages` `409`).
+
 ## Buluta dağıtım (sahibi yapar)
 
 Bu bölümdeki komutları **yalnızca sahip**, kendi Cloudflare hesabında çalıştırır; ajanlar çalıştırmaz. Hepsi

@@ -73,7 +73,8 @@ import { authenticateWorkerRequest, isWorkerTokenShape } from "../lib/worker-tok
  * `client` session additionally the explicit allow-list `CLIENT_ROUTES` (/api/client/*, Aşama 5),
  * whose handlers scope every query to the session's brands (src/lib/client-scope.ts). Every other
  * route answers 403 for them, here, in one place (`userMayReach`). Routes are opened to those roles
- * only together with brand scoping.
+ * only together with brand scoping. Customer conversations have their own reduced routes
+ * (/api/client/conversations*, routes/client-chat.ts); the owner's /api/conversations/* stay closed.
  */
 
 /*
@@ -193,6 +194,13 @@ export const CLIENT_ROUTES: readonly RoutePermit[] = [
   { method: "POST", path: "/api/client/uploads" },
   { method: "GET", path: "/api/client/media/{id}" },
   { method: "GET", path: "/api/client/media/{id}/thumbnail" },
+  // Customer conversations (routes/client-chat.ts): audience = 'client' + brand scope in SQL.
+  { method: "GET", path: "/api/client/conversations" },
+  { method: "POST", path: "/api/client/conversations" },
+  { method: "GET", path: "/api/client/conversations/{id}" },
+  { method: "GET", path: "/api/client/conversations/{id}/messages" },
+  { method: "POST", path: "/api/client/conversations/{id}/messages" },
+  { method: "GET", path: "/api/client/conversations/{id}/stream" },
 ];
 
 const compiledClientRoutes = CLIENT_ROUTES.map((r) => ({

@@ -113,6 +113,7 @@ import {
   ConversationList,
   type ConversationListQuery,
   type ConversationUpdate,
+  Message,
   MessageList,
   type MessageListQuery,
   type PlanProposalPut,
@@ -139,6 +140,20 @@ import {
   type ConversationStreamQuery,
   decodeConversationStreamMessage,
 } from "./chat-stream.ts";
+import {
+  type AgencyReplyCreate,
+  CLIENT_RUN_HEADER,
+  ClientConversationSummary,
+  type ClientRevisionCreate,
+  ClientRevisionResult,
+} from "./client-chat.ts";
+import {
+  ClientCalendar,
+  type ClientCalendarQuery,
+  ClientContent,
+  ClientContentList,
+  type ClientContentListQuery,
+} from "./client-portal.ts";
 import {
   CommentList,
   type CommentListQuery,
@@ -478,6 +493,13 @@ export function createApiClient(options: ApiClientOptions = {}) {
   }
 
   const q = (query: object | undefined) => query as Query | undefined;
+
+  /** `init` with the worker's run header (customer-mode calls, client-chat.ts). */
+  const runInit = (runId: string, init?: RequestInit): RequestInit => {
+    const headers = new Headers(init?.headers);
+    headers.set(CLIENT_RUN_HEADER, runId);
+    return { ...init, headers };
+  };
 
   /** http(s) -> ws(s); relative URLs resolve against `location` when there is one. */
   function wsUrl(httpUrl: string): string {
@@ -1463,6 +1485,19 @@ export function createApiClient(options: ApiClientOptions = {}) {
       /** Rename, archive (`status: "archived"`), unarchive, or set the brand (until the first message). */
       update: (id: string, input: ConversationUpdate, init?: RequestInit) =>
         call(Conversation, `/api/conversations/${enc(id)}`, { method: "PATCH", json: input, init }),
+      /** Customer conversations waiting for the agency (client-chat.ts). */
+      clientSummary: (init?: RequestInit) =>
+        call(ClientConversationSummary, "/api/conversations/client-summary", { init }),
+      /** The agency answers the customer in a customer conversation (no agent run). */
+      agencyReply: (id: string, input: AgencyReplyCreate, init?: RequestInit) =>
+        call(Message, `/api/conversations/${enc(id)}/agency-reply`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      /** Mark a customer conversation read without answering (clears `clientWaitingSince`). */
+      clientRead: (id: string, init?: RequestInit) =>
+        call(Conversation, `/api/conversations/${enc(id)}/client-read`, { method: "POST", init }),
       messages: {
         /** Newest first; pass `nextCursor` to load older messages. */
         list: (conversationId: string, query?: MessageListQuery, init?: RequestInit) =>
@@ -1657,6 +1692,32 @@ export function createApiClient(options: ApiClientOptions = {}) {
           json: input,
           init,
         }),
+      /**
+       * A customer conversation's run (client-chat.ts): only what the customer may see, of the
+       * conversation's brand. Each call names the run in `X-Studio-Run` too.
+       */
+      client: {
+        contents: (runId: string, query?: ClientContentListQuery, init?: RequestInit) =>
+          call(ClientContentList, `/api/worker/runs/${enc(runId)}/client/contents`, {
+            query: q(query),
+            init: runInit(runId, init),
+          }),
+        content: (runId: string, contentId: string, init?: RequestInit) =>
+          call(ClientContent, `/api/worker/runs/${enc(runId)}/client/contents/${enc(contentId)}`, {
+            init: runInit(runId, init),
+          }),
+        calendar: (runId: string, query?: ClientCalendarQuery, init?: RequestInit) =>
+          call(ClientCalendar, `/api/worker/runs/${enc(runId)}/client/calendar`, {
+            query: q(query),
+            init: runInit(runId, init),
+          }),
+        revision: (runId: string, input: ClientRevisionCreate, init?: RequestInit) =>
+          call(ClientRevisionResult, `/api/worker/runs/${enc(runId)}/client/revisions`, {
+            method: "POST",
+            json: input,
+            init: runInit(runId, init),
+          }),
+      },
     },
 
     workerSchedules: {

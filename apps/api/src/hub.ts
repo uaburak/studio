@@ -12,6 +12,7 @@ import {
   type ErrorCode,
   type ErrorIssue,
   effectiveRequirements,
+  encodeClientConversationStreamMessage,
   encodeConversationStreamMessage,
   encodeJobStreamMessage,
   encodeMessage,
@@ -61,6 +62,7 @@ import {
 } from "./hub/cloud-wake.ts";
 import { CLOSE, HUB_TIMING, SNAPSHOT_LIMIT } from "./hub/config.ts";
 import { JobStore } from "./hub/store.ts";
+import { toClientFrame } from "./lib/client-chat.ts";
 import { toProblem } from "./lib/errors.ts";
 import { dueEngagementJobs, insertQueuedJob } from "./lib/insights.ts";
 import { purgeTrash } from "./lib/purge.ts";
@@ -99,6 +101,8 @@ type ConversationAttachment = {
   connectedAt: number;
   conversationId: string;
   lastSentSeq: number;
+  /** A customer follows it (client-chat.ts): every frame goes out in the reduced shape. */
+  client?: boolean;
 };
 type Attachment = WorkerAttachment | ClientAttachment | ConversationAttachment;
 
@@ -252,6 +256,7 @@ export class Hub extends DurableObject<Env> {
         connectedAt: now,
         conversationId,
         lastSentSeq: -1,
+        ...(url.searchParams.get("audience") === "client" ? { client: true } : {}),
       } satisfies ConversationAttachment);
       await this.serial(async () => {
         try {
@@ -1408,7 +1413,9 @@ export class Hub extends DurableObject<Env> {
       this.sendConversation(ws, { type: "conversation.snapshot", ...snapshot, presence });
     }
     try {
+      const before = attachmentOf(ws);
       ws.serializeAttachment({
+        ...(before.role === "conversation" && before.client ? { client: true } : {}),
         role: "conversation",
         connectedAt: Date.now(),
         conversationId,
@@ -1449,6 +1456,12 @@ export class Hub extends DurableObject<Env> {
   }
 
   private sendConversation(ws: WebSocket, message: ConversationStreamMessage): void {
+    const att = attachmentOf(ws);
+    if (att.role === "conversation" && att.client) {
+      const frame = toClientFrame(message);
+      if (frame) trySend(ws, encodeClientConversationStreamMessage(frame));
+      return;
+    }
     trySend(ws, encodeConversationStreamMessage(message));
   }
 

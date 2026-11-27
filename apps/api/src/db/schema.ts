@@ -45,6 +45,10 @@ export const ENUMS = {
   publishLogStatus: ["started", "succeeded", "failed"],
   // --- chat (A2) ---
   conversationStatus: ["active", "archived"],
+  /** Who a conversation is for (0038): the owner's own chat, or a customer's (client surface). */
+  conversationAudience: ["owner", "client"],
+  /** Who wrote a user message of a customer conversation (0038); null: the owner (own chats). */
+  messageAuthorKind: ["client", "agency"],
   messageRole: ["user", "assistant", "system"],
   messageStatus: ["streaming", "complete", "failed", "cancelled"],
   agentRunStatus: ["queued", "running", "completed", "failed", "cancelled"],
@@ -927,9 +931,21 @@ export const conversations = sqliteTable(
     agentSessionMessages: integer("agent_session_messages"),
     agentSessionRunId: text("agent_session_run_id"),
     agentSessionAt: integer("agent_session_at", { mode: "timestamp_ms" }),
+    /**
+     * 0038: `client` = a customer's conversation (client surface, brand-scoped, agent in customer
+     * mode); `owner` = the owner's own chat, never shown to a customer. Checked in code.
+     */
+    audience: text("audience", { enum: ENUMS.conversationAudience }).notNull().default("owner"),
+    /** The customer account that opened a `client` conversation (null for the owner's chats). */
+    clientUserId: text("client_user_id").references((): AnySQLiteColumn => users.id, {
+      onDelete: "set null",
+    }),
+    /** Oldest customer message the agency has not answered or marked read yet; null: none. */
+    clientWaitingAt: integer("client_waiting_at", { mode: "timestamp_ms" }),
   },
   (t) => [
     index("conversations_activity_idx").on(t.lastActivityAt, t.id),
+    index("conversations_audience_brand_idx").on(t.audience, t.brandId, t.lastActivityAt, t.id),
     index("conversations_brand_activity_idx").on(t.brandId, t.lastActivityAt, t.id),
     index("conversations_updated_idx").on(t.updatedAt),
     check("conversations_status_check", oneOf(t.status, ENUMS.conversationStatus)),
@@ -965,6 +981,12 @@ export const messages = sqliteTable(
     clientMessageId: text("client_message_id"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
+    /** 0038: who wrote a user message of a customer conversation; null: the owner. */
+    authorKind: text("author_kind", { enum: ENUMS.messageAuthorKind }),
+    /** 0038: the account that wrote it (the customer); null otherwise. */
+    authorUserId: text("author_user_id").references((): AnySQLiteColumn => users.id, {
+      onDelete: "set null",
+    }),
   },
   (t) => [
     index("messages_conversation_idx").on(t.conversationId, t.id),

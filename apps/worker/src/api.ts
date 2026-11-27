@@ -2,7 +2,13 @@
  * The worker's HTTP side of the API: the typed contract client (with the worker
  * token for `/api/worker/runs/...`) plus raw asset download.
  */
-import { type ApiClient, ApiError, assetContentPath, createApiClient } from "@studio/contract";
+import {
+  type ApiClient,
+  ApiError,
+  assetContentPath,
+  CLIENT_RUN_HEADER,
+  createApiClient,
+} from "@studio/contract";
 
 export interface StudioApi {
   client: ApiClient;
@@ -12,6 +18,11 @@ export interface StudioApi {
     assetId: string,
     options?: { maxBytes?: number; signal?: AbortSignal },
   ): Promise<{ bytes: Uint8Array; contentType: string }>;
+  /**
+   * The same API naming the run on every call (`X-Studio-Run`): a customer conversation's run
+   * then reaches only its own turn API (apps/api lib/client-chat.ts). Absent on test doubles.
+   */
+  forRun?(runId: string): StudioApi;
 }
 
 export interface StudioApiOptions {
@@ -36,6 +47,14 @@ export function createStudioApi(options: StudioApiOptions): StudioApi {
   return {
     client,
     baseUrl,
+    forRun(runId: string): StudioApi {
+      const withRun: typeof fetch = (input, init) => {
+        const headers = new Headers(init?.headers);
+        headers.set(CLIENT_RUN_HEADER, runId);
+        return doFetch(input, { ...init, headers });
+      };
+      return createStudioApi({ ...options, fetch: withRun });
+    },
     async downloadAsset(assetId, opts = {}) {
       const headers: Record<string, string> = {};
       if (options.workerToken) headers.authorization = `Bearer ${options.workerToken}`;

@@ -10,6 +10,7 @@ import {
   ClientContent,
   ClientContentList,
   ClientContentListQuery,
+  type ClientContentState,
   ClientFeedbackCreate,
   ClientFeedbackList,
   ClientPerformance,
@@ -170,48 +171,56 @@ clientRoutes.openapi(
     const scope = clientScope(c);
     const q = c.req.valid("query");
     const brandIds = scopedBrands(scope, q.brandId);
-    if (brandIds.length === 0) return c.json({ items: [], nextCursor: null }, 200);
-    const db = createDb(c.env.DB);
-    await syncAutoShares(db, brandIds);
-    const where = [visibleContentCondition(brandIds)];
-    if (q.state) where.push(clientStateCondition(q.state));
-    if (q.cursor) {
-      const cur = decodeTimeCursor(q.cursor);
-      if (!cur) throw badRequest("Geçersiz sayfa imleci.", [{ path: "cursor", message: "bad" }]);
-      where.push(
-        or(
-          lt(clientShares.sharedAt, new Date(cur.ms)),
-          and(eq(clientShares.sharedAt, new Date(cur.ms)), lt(clientShares.contentId, cur.id)),
-        ) as SQL,
-      );
-    }
-    const rows = await db
-      .select({
-        content: contents,
-        share: clientShares,
-        version: { version: contentVersions.version, slideCount: contentVersions.slideCount },
-      })
-      .from(contents)
-      .innerJoin(clientShares, eq(clientShares.contentId, contents.id))
-      .innerJoin(contentVersions, eq(contentVersions.id, clientShares.versionId))
-      .where(and(...where))
-      .orderBy(desc(clientShares.sharedAt), desc(clientShares.contentId))
-      .limit(q.limit + 1);
-    const hasMore = rows.length > q.limit;
-    const page = hasMore ? rows.slice(0, q.limit) : rows;
-    const last = page.at(-1);
-    return c.json(
-      ClientContentList.parse({
-        items: await toClientSummaries(db, page),
-        nextCursor:
-          hasMore && last
-            ? encodeTimeCursor(last.share.sharedAt.getTime(), last.share.contentId)
-            : null,
-      }),
-      200,
-    );
+    return c.json(await listVisibleContents(createDb(c.env.DB), brandIds, q), 200);
   },
 );
+
+/**
+ * Posts customers of `brandIds` see (newest sent first): the customer list, and the agent's view in
+ * a customer conversation (worker-runs.ts, the conversation's brand only).
+ */
+export async function listVisibleContents(
+  db: Db,
+  brandIds: string[],
+  q: { state?: ClientContentState | undefined; cursor?: string | undefined; limit: number },
+): Promise<ClientContentList> {
+  if (brandIds.length === 0) return { items: [], nextCursor: null };
+  await syncAutoShares(db, brandIds);
+  const where = [visibleContentCondition(brandIds)];
+  if (q.state) where.push(clientStateCondition(q.state));
+  if (q.cursor) {
+    const cur = decodeTimeCursor(q.cursor);
+    if (!cur) throw badRequest("Geçersiz sayfa imleci.", [{ path: "cursor", message: "bad" }]);
+    where.push(
+      or(
+        lt(clientShares.sharedAt, new Date(cur.ms)),
+        and(eq(clientShares.sharedAt, new Date(cur.ms)), lt(clientShares.contentId, cur.id)),
+      ) as SQL,
+    );
+  }
+  const rows = await db
+    .select({
+      content: contents,
+      share: clientShares,
+      version: { version: contentVersions.version, slideCount: contentVersions.slideCount },
+    })
+    .from(contents)
+    .innerJoin(clientShares, eq(clientShares.contentId, contents.id))
+    .innerJoin(contentVersions, eq(contentVersions.id, clientShares.versionId))
+    .where(and(...where))
+    .orderBy(desc(clientShares.sharedAt), desc(clientShares.contentId))
+    .limit(q.limit + 1);
+  const hasMore = rows.length > q.limit;
+  const page = hasMore ? rows.slice(0, q.limit) : rows;
+  const last = page.at(-1);
+  return ClientContentList.parse({
+    items: await toClientSummaries(db, page),
+    nextCursor:
+      hasMore && last
+        ? encodeTimeCursor(last.share.sharedAt.getTime(), last.share.contentId)
+        : null,
+  });
+}
 
 clientRoutes.openapi(
   createRoute({
@@ -517,63 +526,71 @@ clientRoutes.openapi(
     const scope = clientScope(c);
     const q = c.req.valid("query");
     const brandIds = scopedBrands(scope, q.brandId);
-    const now = Date.now();
-    const from = q.from ? new Date(q.from) : new Date(now - 30 * 86_400_000);
-    const to = q.to ? new Date(q.to) : new Date(now + 60 * 86_400_000);
-    if (to.getTime() < from.getTime()) {
-      throw badRequest("Bitiş başlangıçtan önce olamaz.", [{ path: "to", message: "before from" }]);
-    }
-    if (to.getTime() - from.getTime() > CLIENT_CALENDAR_MAX_DAYS * 86_400_000) {
-      throw badRequest(`Takvim en çok ${CLIENT_CALENDAR_MAX_DAYS} günlük aralık gösterir.`, [
-        { path: "to", message: "window too long" },
-      ]);
-    }
-    const body = { from: from.toISOString(), to: to.toISOString(), items: [] as unknown[] };
-    if (brandIds.length === 0) return c.json(ClientCalendar.parse(body), 200);
-    const db = createDb(c.env.DB);
-    await syncAutoShares(db, brandIds);
-    const rows = await db
-      .select({
-        contentId: contents.id,
-        brandId: contents.brandId,
-        type: contents.type,
-        title: clientShares.title,
-        versionId: clientShares.versionId,
-        platform: schedules.platform,
-        scheduledAt: schedules.scheduledAt,
-        status: schedules.status,
-      })
-      .from(schedules)
-      .innerJoin(contents, eq(contents.id, schedules.contentId))
-      .innerJoin(clientShares, eq(clientShares.contentId, contents.id))
-      .where(
-        and(
-          visibleContentCondition(brandIds),
-          inArray(schedules.brandId, brandIds),
-          inArray(schedules.status, ["pending", "publishing", "published"]),
-          gte(schedules.scheduledAt, from),
-          lte(schedules.scheduledAt, to),
-        ),
-      )
-      .orderBy(asc(schedules.scheduledAt), asc(schedules.id))
-      .limit(1000);
-    const covers = await coversOf(
-      db,
-      rows.map((r) => r.versionId),
-    );
-    body.items = rows.map((r) => ({
-      contentId: r.contentId,
-      brandId: r.brandId,
-      type: r.type,
-      title: r.title,
-      platform: r.platform,
-      scheduledAt: r.scheduledAt.toISOString(),
-      status: r.status === "published" ? "published" : "scheduled",
-      coverAssetId: covers.get(r.versionId) ?? null,
-    }));
-    return c.json(ClientCalendar.parse(body), 200);
+    return c.json(await visibleCalendar(createDb(c.env.DB), brandIds, q), 200);
   },
 );
+
+/** The publishing calendar customers of `brandIds` see (also the agent in a customer chat). */
+export async function visibleCalendar(
+  db: Db,
+  brandIds: string[],
+  q: { from?: string | undefined; to?: string | undefined },
+): Promise<ClientCalendar> {
+  const now = Date.now();
+  const from = q.from ? new Date(q.from) : new Date(now - 30 * 86_400_000);
+  const to = q.to ? new Date(q.to) : new Date(now + 60 * 86_400_000);
+  if (to.getTime() < from.getTime()) {
+    throw badRequest("Bitiş başlangıçtan önce olamaz.", [{ path: "to", message: "before from" }]);
+  }
+  if (to.getTime() - from.getTime() > CLIENT_CALENDAR_MAX_DAYS * 86_400_000) {
+    throw badRequest(`Takvim en çok ${CLIENT_CALENDAR_MAX_DAYS} günlük aralık gösterir.`, [
+      { path: "to", message: "window too long" },
+    ]);
+  }
+  const body = { from: from.toISOString(), to: to.toISOString(), items: [] as unknown[] };
+  if (brandIds.length === 0) return ClientCalendar.parse(body);
+  await syncAutoShares(db, brandIds);
+  const rows = await db
+    .select({
+      contentId: contents.id,
+      brandId: contents.brandId,
+      type: contents.type,
+      title: clientShares.title,
+      versionId: clientShares.versionId,
+      platform: schedules.platform,
+      scheduledAt: schedules.scheduledAt,
+      status: schedules.status,
+    })
+    .from(schedules)
+    .innerJoin(contents, eq(contents.id, schedules.contentId))
+    .innerJoin(clientShares, eq(clientShares.contentId, contents.id))
+    .where(
+      and(
+        visibleContentCondition(brandIds),
+        inArray(schedules.brandId, brandIds),
+        inArray(schedules.status, ["pending", "publishing", "published"]),
+        gte(schedules.scheduledAt, from),
+        lte(schedules.scheduledAt, to),
+      ),
+    )
+    .orderBy(asc(schedules.scheduledAt), asc(schedules.id))
+    .limit(1000);
+  const covers = await coversOf(
+    db,
+    rows.map((r) => r.versionId),
+  );
+  body.items = rows.map((r) => ({
+    contentId: r.contentId,
+    brandId: r.brandId,
+    type: r.type,
+    title: r.title,
+    platform: r.platform,
+    scheduledAt: r.scheduledAt.toISOString(),
+    status: r.status === "published" ? "published" : "scheduled",
+    coverAssetId: covers.get(r.versionId) ?? null,
+  }));
+  return ClientCalendar.parse(body);
+}
 
 // --- results ---------------------------------------------------------------------------------
 

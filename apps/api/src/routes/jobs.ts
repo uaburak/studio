@@ -13,7 +13,8 @@ import {
 import { and, desc, eq, inArray, lt, type SQL } from "drizzle-orm";
 import { createDb } from "../db/client.ts";
 import { toJob } from "../db/mappers.ts";
-import { jobs, schedules } from "../db/schema.ts";
+import { conversations, jobs, schedules } from "../db/schema.ts";
+import { clientChatForbidden, isClientConversation } from "../lib/client-chat.ts";
 import { badRequest, conflict, invalidTransition, notFound, zodIssues } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { computeRequirements } from "../lib/job-requirements.ts";
@@ -63,6 +64,16 @@ export async function createJob(
   options: { allowInternal?: boolean } = {},
 ): Promise<Job> {
   const db = createDb(env.DB);
+  // Third lock (lib/client-chat.ts): no work is started on behalf of a customer conversation
+  // (generation, revisions… name the chat they report back to in `payload.conversationId`).
+  const conversationId = input.payload?.conversationId;
+  if (typeof conversationId === "string" && conversationId) {
+    const conv = await db.query.conversations.findFirst({
+      columns: { audience: true },
+      where: eq(conversations.id, conversationId),
+    });
+    if (conv && isClientConversation(conv)) throw clientChatForbidden();
+  }
   const needs = JOB_TYPE_REQUIREMENTS[input.type];
   if (!options.allowInternal && (INTERNAL_JOB_TYPES as readonly string[]).includes(input.type)) {
     throw badRequest(`${input.type} jobs are created by the API itself`, [
