@@ -403,7 +403,9 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
             UIAction(title: "Çoğalt", image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in self?.duplicate() },
             UIAction(title: "Sil…", image: UIImage(systemName: "trash"), attributes: blocker == nil ? .destructive : [.destructive, .disabled]) { [weak self] _ in self?.delete() },
         ])
-        return UIMenu(children: [UIMenu(options: .displayInline, children: approvals), export, manage])
+        // "Müşteriye gönder…", "Sözlü onay kaydet…", "Müşteri notları", "Müşteriden geri çek…".
+        let client: [UIMenuElement] = PostActions(app: app, host: self).clientShareSection(for: session.card).map { [$0] } ?? []
+        return UIMenu(children: [UIMenu(options: .displayInline, children: approvals)] + client + [export, manage])
     }
 
     // MARK: Post tab
@@ -428,6 +430,15 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
             chip.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
             chip.accessibilityHint = "Bu postun onay bekleyen görsellerini açar"
             statusViews.append(chip)
+        }
+        // The customer's decision as a chip: a tap opens the customer notes (reply, send again,
+        // verbal approval, withdraw). The owner, an Admin on its own brands.
+        if PostActions(app: app, host: self).canShareWithClients(card), let clientChip = ClientShareChip.make(for: card, onTap: { [weak self] in
+            guard let self else { return }
+            PostActions(app: self.app, host: self).openClientNotes(self.session.card)
+        }) {
+            clientChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            statusViews.append(clientChip)
         }
         tabContent.addArrangedSubview(UIStackView.h(statusViews, spacing: 8))
 

@@ -275,6 +275,23 @@ public protocol StudioDataService: Sendable {
     func signOut() async throws
     /// Check the password again (step-up for sensitive actions).
     func reauthenticate(password: String) async throws -> ReauthResult
+
+    // Sending posts to the brand's customers (2026-11-29). Defaults in ClientShareServices.swift.
+    /// Send the post's current version to the customers (for approval or information).
+    func sendToClient(contentId: EntityID, _ input: ClientShareCreate) async throws -> ClientShareStatus
+    /// What the customers were sent and decided; nil: never sent.
+    func clientShareStatus(contentId: EntityID) async throws -> ClientShareStatus?
+    /// Stop showing the post to the customers (a verbal approval record on a post never sent goes too).
+    func withdrawClientShare(contentId: EntityID) async throws
+    /// "Sözlü onay kaydet": the customer approved the current version by phone / in person.
+    func recordVerbalApproval(contentId: EntityID, note: String?) async throws -> ClientShareStatus
+    /// The post's customer notes, decisions and agency replies, oldest first.
+    func clientFeedback(contentId: EntityID) async throws -> [ClientFeedback]
+    /// The agency's answer to the customers; the whole thread back (oldest first).
+    func replyToClient(contentId: EntityID, body: String) async throws -> [ClientFeedback]
+    /// The brand's post list read whole (a withdrawal deletes the share row, which a delta
+    /// cannot tell): the `client-shares` change notice uses it.
+    func contentsFully(brandId: EntityID) async throws -> [Content]
 }
 
 /// Sample data and stand-ins have one feed for every brand.
@@ -725,6 +742,13 @@ public struct RemoteStudioDataService: StudioDataService {
 
     /// A post the phone changed: the kept list follows.
     private func kept(_ content: Content) async -> Content {
+        var content = content
+        // An action's answer (approve, caption…) does not carry the customer share: the kept
+        // row's stays, so the card's customer label does not vanish until the next list.
+        if content.clientShare == nil, let sync,
+           let row = await sync.store.snapshot(SyncSpecs.contents(brandId: content.brandId).key, as: Content.self)?.items.first(where: { $0.id == content.id }) {
+            content.clientShare = row.clientShare
+        }
         await sync?.upsert([content], in: SyncSpecs.contents(brandId: content.brandId))
         return content
     }

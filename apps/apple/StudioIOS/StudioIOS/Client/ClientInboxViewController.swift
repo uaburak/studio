@@ -227,13 +227,13 @@ final class InboxCardCell: UICollectionViewListCell {
         metaLabel.text = "\(ClientContentSummary.kindLabel(post.type)) · \(ClientFormat.relative(post.sharedAt)) gönderildi"
         captionLabel.text = post.caption
         captionLabel.isHidden = post.caption.isEmpty || post.title == nil
-        chip.set(post.state)
+        chip.set(post.state, decisionSource: post.decisionSource)
         let symbol = ClientFormat.kindSymbol(post.type, slideCount: post.slideCount)
         kindMark.image = symbol.map { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)) } ?? nil
         approveButton.isHidden = !post.state.needsDecision
         changesButton.isHidden = !post.state.needsDecision
         buttons.isHidden = !post.state.needsDecision
-        accessibilityLabel = "\(post.displayTitle), \(post.state.label), \(ClientFormat.relative(post.sharedAt)) gönderildi"
+        accessibilityLabel = "\(post.displayTitle), \(post.stateLabel), \(ClientFormat.relative(post.sharedAt)) gönderildi"
     }
 }
 

@@ -91,11 +91,15 @@ public struct ClientPostInfo: Sendable, Hashable {
     public var publishedAt: Date?
     /// The slides were read (`ClientContent`), not only the cover.
     public var hasSlides: Bool
+    /// Who decided (`agency`: a verbal approval the agency recorded).
+    public var decisionSource: ClientDecisionSource?
 
     public init(
         state: ClientContentState, mode: ClientShareMode, version: Int, contentHash: String, message: String? = nil,
-        sharedAt: Date, decidedAt: Date? = nil, scheduledAt: Date? = nil, publishedAt: Date? = nil, hasSlides: Bool = false
+        sharedAt: Date, decidedAt: Date? = nil, scheduledAt: Date? = nil, publishedAt: Date? = nil, hasSlides: Bool = false,
+        decisionSource: ClientDecisionSource? = nil
     ) {
+        self.decisionSource = decisionSource
         self.state = state
         self.mode = mode
         self.version = version
@@ -107,6 +111,9 @@ public struct ClientPostInfo: Sendable, Hashable {
         self.publishedAt = publishedAt
         self.hasSlides = hasSlides
     }
+
+    /// The state in words ("Onaylandı (sözlü)" for an approval the agency recorded).
+    public var stateLabel: String { ClientApprovals.stateLabel(state, decisionSource: decisionSource) }
 
     /// The day the card belongs to: published, scheduled, else sent.
     public var day: Date { publishedAt ?? scheduledAt ?? sharedAt }
@@ -172,7 +179,8 @@ public enum ClientPostMapping {
         let info = ClientPostInfo(
             state: summary.state, mode: summary.mode, version: summary.version, contentHash: summary.contentHash,
             message: usable?.message, sharedAt: summary.sharedAt, decidedAt: summary.decidedAt,
-            scheduledAt: summary.scheduledAt, publishedAt: summary.publishedAt, hasSlides: usable != nil)
+            scheduledAt: summary.scheduledAt, publishedAt: summary.publishedAt, hasSlides: usable != nil,
+            decisionSource: summary.decisionSource)
         return PostCard(content: content, version: version, client: info)
     }
 

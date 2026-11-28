@@ -1720,6 +1720,11 @@ final class IOSAppModel {
                 await settingsStore.hostChanged()
             case .publishing:
                 await settingsStore.publishingChanged()
+            case .clientShares:
+                // Sent / withdrawn, a customer decided or wrote, a verbal approval: the brand's
+                // cards (their customer labels) follow. Withdrawals delete the share row, which
+                // a delta cannot tell: the list is read whole.
+                if concernsCurrent { await posts.clientSharesChanged() }
             }
         }
     }

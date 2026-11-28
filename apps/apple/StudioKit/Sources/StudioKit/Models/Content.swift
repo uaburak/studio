@@ -238,6 +238,9 @@ public struct Content: Codable, Sendable, Hashable, Identifiable {
     public var source: JSONValue?
     /// Platform-specific publish configuration (`Content.publishDetails` in content.ts).
     public var publishDetails: JSONObject?
+    /// What the brand's customers were sent and decided (nil: never sent, or a server / an
+    /// answer that does not carry it). Read from the list itself: no request per card.
+    public var clientShare: ContentClientShare?
 
     /// `pendingApprovals`, 0 when the server did not say.
     public var waitingApprovals: Int { max(0, pendingApprovals ?? 0) }
@@ -247,8 +250,10 @@ public struct Content: Codable, Sendable, Hashable, Identifiable {
         status: ContentStatus, targetPlatforms: [Platform], caption: String,
         currentVersion: ContentVersionRef?, approval: ContentApproval? = nil, createdAt: Date, updatedAt: Date,
         deletedAt: Date? = nil, pendingApprovals: Int? = nil,
-        templateId: EntityID? = nil, source: JSONValue? = nil, publishDetails: JSONObject? = nil
+        templateId: EntityID? = nil, source: JSONValue? = nil, publishDetails: JSONObject? = nil,
+        clientShare: ContentClientShare? = nil
     ) {
+        self.clientShare = clientShare
         self.deletedAt = deletedAt
         self.pendingApprovals = pendingApprovals
         self.templateId = templateId

@@ -57,6 +57,9 @@ public struct StudioChange: Sendable, Equatable {
         case conversations, schedules, comments
         case hostSettings = "host-settings"
         case publishing
+        /// A post sent to / withdrawn from the customers, their decision or note, a verbal
+        /// approval (`Content.clientShare`): brand-scoped.
+        case clientShares = "client-shares"
     }
 
     public var rawTopics: [String]

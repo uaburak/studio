@@ -10,7 +10,12 @@ import UniformTypeIdentifiers
 /// posts and queued generation jobs; uploads, slot fills, layer edits, brand
 /// profiles, OAuth token checks, and AI image generation are simulated in memory.
 public actor SampleBackend: ConversationService, StudioDataService {
-    private var data: SampleData
+    /// Internal (not private): SampleBackend+ClientShares.swift works on the posts too.
+    var data: SampleData
+    /// Customer notes per post (the agency's replies and verbal approvals among them).
+    var clientNotes: [EntityID: [ClientFeedback]] = [:]
+    /// Customer-share calls in order (`send-<id>-<mode>`, `verbal-<id>`, `withdraw-<id>`, `reply-<id>`).
+    public internal(set) var clientShareLog: [String] = []
     private var uploads: [EntityID: Data] = [:]
     private var versionHistory: [EntityID: [ContentVersion]] = [:]
     private var observers: [EntityID: [UUID: AsyncStream<ConversationFeedEvent>.Continuation]] = [:]
@@ -55,12 +60,12 @@ public actor SampleBackend: ConversationService, StudioDataService {
         self.versionHistory = hist
     }
 
-    private func nextId(_ prefix: String) -> String {
+    func nextId(_ prefix: String) -> String {
         counter += 1
         return "\(prefix)-\(counter)"
     }
 
-    private var now: Date { Date() }
+    var now: Date { Date() }
 
     // MARK: - ConversationService
 

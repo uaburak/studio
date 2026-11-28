@@ -132,7 +132,7 @@ public struct PostCard: Sendable, Hashable, Identifiable {
 
     /// The state in words on the card and the post page ("Onay bekliyor", "Revize istendi"…).
     public var statusLabel: String {
-        if let client { return client.state.label }
+        if let client { return client.stateLabel }
         return state == .ready ? "Onay bekliyor" : state.label
     }
 

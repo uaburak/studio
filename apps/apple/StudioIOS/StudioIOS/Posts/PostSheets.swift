@@ -224,6 +224,10 @@ final class ScheduleSheetViewController: UIViewController {
         } else if !session.content.status.isSchedulable {
             warning.text = "Post henüz onaylı değil: Zamanla, gördüğün sürümü önce onaylar."
         }
+        // Informational only (never a gate): the customer may have approved verbally.
+        if let client = clientWarning {
+            warning.text = [warning.text, client].compactMap { $0 }.joined(separator: "\n")
+        }
         warning.isHidden = warning.text == nil
 
         scheduleButton = UIButton.studioPill(title: "Zamanla", kind: .primary) { [weak self] in self?.schedule() }
@@ -243,6 +247,12 @@ final class ScheduleSheetViewController: UIViewController {
             stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -2 * IOSTheme.gutter),
         ])
         updateButton()
+    }
+
+    /// "Müşteri henüz onaylamadı / revize istedi; yine de devam edebilirsin." for a post sent for
+    /// approval that waits for (or was sent back by) the customer; nil otherwise.
+    var clientWarning: String? {
+        ClientShareRules.scheduleWarning([app.posts.card(session.content.id)?.content ?? session.card.content])
     }
 
     private func updateButton() {
@@ -279,7 +289,8 @@ final class ScheduleSheetViewController: UIViewController {
     private func publishNow() {
         let accounts = Array(selected)
         let names = session.schedulableAccounts(app.accounts).filter { accounts.contains($0.id) }.map { "\($0.platform.displayName) \($0.handle)" }.joined(separator: ", ")
-        confirm("Şimdi yayınlansın mı?", message: "\(session.content.title) hemen \(names) hesabında paylaşılır. Bu geri alınamaz.", action: "Yayınla", destructive: false) { [weak self] in
+        let message = "\(session.content.title) hemen \(names) hesabında paylaşılır. Bu geri alınamaz." + (clientWarning.map { "\n\n\($0)" } ?? "")
+        confirm("Şimdi yayınlansın mı?", message: message, action: "Yayınla", destructive: false) { [weak self] in
             guard let self else { return }
             Task {
                 do {

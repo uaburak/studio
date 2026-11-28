@@ -136,14 +136,18 @@ public struct ClientContentSummary: Codable, Sendable, Equatable, Identifiable, 
     public var coverAssetId: EntityID?
     public var sharedAt: Date
     public var decidedAt: Date?
+    /// Who decided: the customer, or the agency (a verbal approval: "Onaylandı (sözlü)", never
+    /// shown as the customer's own). nil: no decision, or an older server.
+    public var decisionSource: ClientDecisionSource?
     public var scheduledAt: Date?
     public var publishedAt: Date?
 
     public init(
         id: EntityID, brandId: EntityID, type: ContentType, title: String?, caption: String, state: ClientContentState,
         mode: ClientShareMode, version: Int, contentHash: String, slideCount: Int, coverAssetId: EntityID?, sharedAt: Date,
-        decidedAt: Date? = nil, scheduledAt: Date? = nil, publishedAt: Date? = nil
+        decidedAt: Date? = nil, scheduledAt: Date? = nil, publishedAt: Date? = nil, decisionSource: ClientDecisionSource? = nil
     ) {
+        self.decisionSource = decisionSource
         self.id = id
         self.brandId = brandId
         self.type = type
@@ -160,6 +164,12 @@ public struct ClientContentSummary: Codable, Sendable, Equatable, Identifiable, 
         self.scheduledAt = scheduledAt
         self.publishedAt = publishedAt
     }
+
+    /// The state's words; an approval the agency recorded verbally says so ("Onaylandı (sözlü)").
+    public var stateLabel: String { ClientApprovals.stateLabel(state, decisionSource: decisionSource) }
+
+    /// The approval was recorded by the agency (verbal), not given by the customer in the app.
+    public var isVerbalApproval: Bool { state == .approved && decisionSource == .agency }
 
     /// The customer may approve or ask for changes (sent for approval, not yet on its way out).
     public var isDecidable: Bool {
@@ -200,6 +210,7 @@ public struct ClientContent: Codable, Sendable, Equatable, Identifiable, Hashabl
     public var coverAssetId: EntityID?
     public var sharedAt: Date
     public var decidedAt: Date?
+    public var decisionSource: ClientDecisionSource?
     public var scheduledAt: Date?
     public var publishedAt: Date?
     /// The owner's note when sending.
@@ -221,6 +232,7 @@ public struct ClientContent: Codable, Sendable, Equatable, Identifiable, Hashabl
         coverAssetId = summary.coverAssetId
         sharedAt = summary.sharedAt
         decidedAt = summary.decidedAt
+        decisionSource = summary.decisionSource
         scheduledAt = summary.scheduledAt
         publishedAt = summary.publishedAt
         self.message = message
@@ -233,7 +245,7 @@ public struct ClientContent: Codable, Sendable, Equatable, Identifiable, Hashabl
         ClientContentSummary(
             id: id, brandId: brandId, type: type, title: title, caption: caption, state: state, mode: mode, version: version,
             contentHash: contentHash, slideCount: slideCount, coverAssetId: coverAssetId, sharedAt: sharedAt,
-            decidedAt: decidedAt, scheduledAt: scheduledAt, publishedAt: publishedAt)
+            decidedAt: decidedAt, scheduledAt: scheduledAt, publishedAt: publishedAt, decisionSource: decisionSource)
     }
 }
 
@@ -278,6 +290,16 @@ public struct ClientFeedback: Codable, Sendable, Equatable, Identifiable, Hashab
         self.y = y
         self.mine = mine
         self.createdAt = createdAt
+    }
+
+    /// The note's kind in words: an approval written by the agency is a verbal approval it
+    /// recorded ("Ajans, sözlü onayı kaydetti"), never the customer's own; nil for a plain note.
+    public var kindText: String? {
+        switch kind {
+        case .approved: author.kind == .agency ? "Ajans, sözlü onayı kaydetti" : "Onayladı"
+        case .changesRequested: "Revize istedi"
+        default: nil
+        }
     }
 
     /// A note pinned on a point of a slide.
@@ -486,6 +508,24 @@ public struct ClientUpload: Codable, Sendable, Equatable, Identifiable, Hashable
 
     /// `CLIENT_UPLOAD_NOTE_MAX`.
     public static let noteMax = 1_000
+}
+
+/// The customer's "Onay bekleyenler" (2026-11-29, the same rules as the Mac): only posts sent
+/// for approval that wait for the decision; the ones sent back for changes are a section of
+/// their own; posts sent for information or shown automatically never land there.
+public enum ClientApprovals {
+    public static func awaiting(_ items: [ClientContentSummary]) -> [ClientContentSummary] {
+        items.filter { $0.state == .awaitingApproval && $0.mode == .approval }
+    }
+
+    public static func changesRequested(_ items: [ClientContentSummary]) -> [ClientContentSummary] {
+        items.filter { $0.state == .changesRequested && $0.mode == .approval }
+    }
+
+    /// "Onaylandı (sözlü)" for an approval the agency recorded, else the state's label.
+    public static func stateLabel(_ state: ClientContentState, decisionSource: ClientDecisionSource?) -> String {
+        state == .approved && decisionSource == .agency ? "Onaylandı (sözlü)" : state.label
+    }
 }
 
 /// Limits from client-portal.ts.

@@ -230,7 +230,7 @@ final class ClientPostPageViewController: UIViewController {
         title = summary.displayTitle
         titleLabel.text = summary.title?.isEmpty == false ? summary.title : nil
         titleLabel.isHidden = titleLabel.text == nil
-        chip.set(summary.state)
+        chip.set(summary.state, decisionSource: summary.decisionSource)
         let brand = app.brands.first { $0.id == summary.brandId }
         avatar?.set(brand)
         brandLabel.text = brand?.name ?? "Marka"
@@ -241,6 +241,9 @@ final class ClientPostPageViewController: UIViewController {
         changesButton.isHidden = !decidable
         noteButton.isHidden = decidable
         switch summary.state {
+        case .approved where summary.isVerbalApproval:
+            // Recorded by the agency (by phone / in person): never shown as the customer's own.
+            decisionNote.text = "Ajans, bu sürüm için sözlü onayını kaydetti\(summary.decidedAt.map { " (\(ClientFormat.relative($0)))" } ?? ""). Fikrini değiştirirsen revize isteyebilirsin."
         case .approved:
             decisionNote.text = "Bu sürümü onayladın\(summary.decidedAt.map { " (\(ClientFormat.relative($0)))" } ?? ""). Fikrini değiştirirsen revize isteyebilirsin."
         case .changesRequested:
@@ -318,11 +321,8 @@ final class FeedbackRow: UIControl {
         layer.borderColor = StudioTheme.border.cgColor
 
         let name = note.mine ? "Sen" : (isAgency ? "\(note.author.name) · Ajans" : note.author.name)
-        let kind: String? = switch note.kind {
-        case .changesRequested: "Revize istedi"
-        case .approved: "Onayladı"
-        default: nil
-        }
+        // An approval written by the agency is a verbal approval it recorded.
+        let kind = note.kindText
         let header = UILabel.studio([name, kind].compactMap { $0 }.joined(separator: " · "), size: 13, weight: .semibold, lines: 1, style: .footnote)
         let time = UILabel.studio(ClientFormat.relative(note.createdAt), size: 12, color: StudioTheme.textTertiary, style: .caption1)
         time.setContentHuggingPriority(.required, for: .horizontal)
@@ -334,7 +334,7 @@ final class FeedbackRow: UIControl {
             top.append(dot)
         }
         top += [header, UIView.spacer(), time]
-        let body = UILabel.studio(note.body.isEmpty ? (note.kind == .approved ? "Onayladı." : "") : note.body, size: 15, lines: 0, style: .body)
+        let body = UILabel.studio(note.body.isEmpty ? (note.kind == .approved && !isAgency ? "Onayladı." : "") : note.body, size: 15, lines: 0, style: .body)
         var lines: [UIView] = [UIStackView.h(top, spacing: 8), body]
         var extras: [String] = []
         if let slide = note.slideIndex { extras.append(note.pin != nil ? "Slayt \(slide + 1) üstünde nokta" : "Slayt \(slide + 1)") }

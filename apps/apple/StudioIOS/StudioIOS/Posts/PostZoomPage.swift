@@ -394,7 +394,7 @@ struct PostActions {
     unowned let app: IOSAppModel
     weak var host: UIViewController?
 
-    private var model: IOSPostsModel { app.posts }
+    var model: IOSPostsModel { app.posts }
 
     static func canApprove(_ card: PostCard) -> Bool { card.state == .ready && card.approvableHash != nil }
     static func canSchedule(_ card: PostCard) -> Bool {
@@ -611,8 +611,10 @@ struct PostActions {
                 }
             },
         ]
-        return UIMenu(children: [
-            UIMenu(options: .displayInline, children: primary),
+        // The customer entries ("Müşteriye gönder…", "Sözlü onay kaydet…", notes, withdraw):
+        // the owner, an Admin on its own brands.
+        let client: [UIMenuElement] = clientShareSection(for: card).map { [$0] } ?? []
+        return UIMenu(children: [UIMenu(options: .displayInline, children: primary)] + client + [
             UIMenu(options: .displayInline, children: share),
             UIMenu(options: .displayInline, children: manage),
         ])

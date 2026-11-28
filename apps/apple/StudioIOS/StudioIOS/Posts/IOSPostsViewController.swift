@@ -61,6 +61,12 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
     private let approveLabel = UILabel.studio("", size: 15, weight: .semibold, style: .subheadline)
     private var approveButton: UIButton!
     private let emptyView = EmptyStateView()
+    /// Picking many posts (the bulk bar: "Müşteriye gönder"); the owner and Admins only.
+    private(set) var isSelecting = false
+    private(set) var selectedIds: [EntityID] = []
+    private let selectBar = UIView()
+    private let selectLabel = UILabel.studio("", size: 15, weight: .semibold, style: .subheadline)
+    private(set) var selectSendButton: UIButton!
     private var observation: IOSObservationToken?
     private var lastBrandId: EntityID?
     private var signatures: [EntityID: Int] = [:]
@@ -161,6 +167,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         ])
 
         buildApproveBar()
+        buildSelectBar()
 
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self, weak refresh] _ in
@@ -312,6 +319,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
     private func render() {
         if app.currentBrandId != lastBrandId {
             lastBrandId = app.currentBrandId
+            if isSelecting { setSelecting(false) }
             Task { await model.load() }
         }
         if model.filter != .all, !isPaging, cards(on: currentTab).isEmpty,
@@ -341,6 +349,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
         snapshot.appendItems(cards.map(\.id), toSection: 1)
         snapshot.reconfigureItems(changed)
         dataSource.apply(snapshot, animatingDifferences: view.window != nil && !isPaging)
+        if isSelecting { restoreSelection() }
         // The feed a grid post opens into measures every caption at once; done here ahead,
         // off the main thread, so the zoom starts without that pause.
         let feedCards = currentTab == .grid ? cards : self.cards(on: .grid)
@@ -390,7 +399,8 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
 
         // "Tümünü onayla" is the owner's (checks and hashes); a customer decides post by post.
         let ready = permissions.contains(.approveAsOwner) ? model.approvable.count : 0
-        approveBar.isHidden = ready == 0
+        approveBar.isHidden = ready == 0 || isSelecting
+        if isSelecting, !model.canShareWithClients { setSelecting(false) }
         approveLabel.text = "\(ready) post onaya hazır"
         approveButton.setPill(title: "Tümünü onayla", kind: .primary, busy: model.isApproving)
         approveButton.isEnabled = !model.isApproving
@@ -616,7 +626,21 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard let id = dataSource.itemIdentifier(for: indexPath), let card = model.card(id) else { return }
+        if isSelecting {
+            if !selectedIds.contains(id) { selectedIds.append(id) }
+            Haptics.selection()
+            renderSelectBar()
+            return
+        }
+        // A tap opens the post; the tile is not left marked as picked.
+        collectionView.deselectItem(at: indexPath, animated: false)
         open(card)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
+        guard isSelecting, let id = dataSource.itemIdentifier(for: indexPath) else { return }
+        selectedIds.removeAll { $0 == id }
+        renderSelectBar()
     }
 
     /// The tab's posts open like Instagram, the picture zooming out of its tile: the grid as a
@@ -668,7 +692,7 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
-        guard let indexPath = indexPaths.first, let id = dataSource.itemIdentifier(for: indexPath), let card = model.card(id) else { return nil }
+        guard !isSelecting, let indexPath = indexPaths.first, let id = dataSource.itemIdentifier(for: indexPath), let card = model.card(id) else { return nil }
         let source = collectionView.cellForItem(at: indexPath)
         return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
@@ -742,8 +766,15 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
                 }
             },
         ]
-        return UIMenu(children: [
-            UIMenu(options: .displayInline, children: primary),
+        let actions = PostActions(app: app, host: self)
+        var client: [UIMenuElement] = actions.clientShareSection(for: card).map { [$0] } ?? []
+        if model.canShareWithClients {
+            // Many posts at once (the bulk bar: "Müşteriye gönder").
+            client.append(UIMenu(options: .displayInline, children: [
+                UIAction(title: "Seç", image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in self?.setSelecting(true, preselect: card.id) },
+            ]))
+        }
+        return UIMenu(children: [UIMenu(options: .displayInline, children: primary)] + client + [
             UIMenu(options: .displayInline, children: share),
             UIMenu(options: .displayInline, children: manage),
         ])
@@ -973,6 +1004,26 @@ final class PostGridCell: UICollectionViewCell {
     private let badge = UIView()
     private let badgeSpinner = UIActivityIndicatorView(style: .medium)
     private let badgeLabel = UILabel.studio("", size: 10, weight: .semibold, color: .white, style: .caption2)
+    /// The customer's decision (bottom right, the Mac's colours) and "Yeni sürüm müşteriye
+    /// gitmedi"; from the list's own `clientShare` (no request per tile).
+    private let clientPill = ClientSharePill()
+    private let stalePill = ClientSharePill()
+    private let clientStack = UIStackView()
+    private var clientBottomToTile: NSLayoutConstraint!
+    private var clientBottomToBadge: NSLayoutConstraint!
+    /// The tick of a picked tile (the bulk bar).
+    private let check = UIImageView(image: UIImage(systemName: "checkmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)))
+
+    override var isSelected: Bool {
+        didSet {
+            guard isSelected != oldValue else { return }
+            check.isHidden = !isSelected
+            contentView.alpha = isSelected ? 0.82 : 1
+        }
+    }
+
+    /// The tile's customer labels as shown (tests read them).
+    var clientLabels: [String] { [clientPill, stalePill].filter { !$0.isHidden }.compactMap(\.text) }
 
     /// The picture the viewer zooms out of and back into.
     var artworkView: UIView { imageView }
@@ -1022,7 +1073,32 @@ final class PostGridCell: UICollectionViewCell {
         badge.addSubview(badgeRow)
         badgeRow.pin(to: badge, insets: UIEdgeInsets(top: 2, left: 2, bottom: 2, right: 7))
         contentView.addSubview(badge)
+
+        clientStack.axis = .vertical
+        clientStack.alignment = .trailing
+        clientStack.spacing = 3
+        clientStack.translatesAutoresizingMaskIntoConstraints = false
+        clientStack.isUserInteractionEnabled = false
+        clientStack.addArrangedSubview(clientPill)
+        clientStack.addArrangedSubview(stalePill)
+        clientPill.isHidden = true
+        stalePill.isHidden = true
+        clientStack.isHidden = true
+        contentView.addSubview(clientStack)
+        clientBottomToTile = clientStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6)
+        clientBottomToBadge = clientStack.bottomAnchor.constraint(equalTo: badge.topAnchor, constant: -4)
+        check.translatesAutoresizingMaskIntoConstraints = false
+        check.tintColor = IOSTheme.accent
+        check.backgroundColor = .white
+        check.layer.cornerRadius = 11
+        check.isHidden = true
+        contentView.addSubview(check)
         NSLayoutConstraint.activate([
+            clientStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -6),
+            clientStack.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 6),
+            clientBottomToTile,
+            check.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            check.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             kindMark.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 7),
             kindMark.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -7),
             dot.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
@@ -1150,8 +1226,109 @@ final class PostGridCell: UICollectionViewCell {
         badgeSpinner.isHidden = waitsForApproval
         badgeText == nil || waitsForApproval ? badgeSpinner.stopAnimating() : badgeSpinner.startAnimating()
 
-        accessibilityLabel = "\(card.title), \(card.day.map(TurkishFormat.longDay) ?? "tarih yok"), \(card.statusLabel)\(badgeText.map { ", \($0)" } ?? "")"
+        // The customer's labels (the owner's and Admins' cards; nothing for automatic shares).
+        let clientText = card.client == nil ? ClientShareRules.tileText(card.clientShare) : nil
+        let stale = card.client == nil ? ClientShareRules.staleLabel(card.clientShare) : nil
+        if let clientText { clientPill.set(clientText.text, tone: clientText.tone) }
+        clientPill.isHidden = clientText == nil
+        if let stale { stalePill.set(stale.text, tone: stale.tone) }
+        stalePill.isHidden = stale == nil
+        clientStack.isHidden = clientText == nil && stale == nil
+        let aboveBadge = !badge.isHidden
+        if clientBottomToBadge.isActive != aboveBadge {
+            clientBottomToTile.isActive = !aboveBadge
+            clientBottomToBadge.isActive = aboveBadge
+        }
+        let clientWords = [clientText?.text, stale?.text].compactMap { $0 }.map { ", \($0)" }.joined()
+
+        accessibilityLabel = "\(card.title), \(card.day.map(TurkishFormat.longDay) ?? "tarih yok"), \(card.statusLabel)\(badgeText.map { ", \($0)" } ?? "")\(clientWords)"
         accessibilityHint = "Postu açar. Daha fazla işlem için basılı tut."
+    }
+}
+
+// MARK: - Picking many posts (the bulk bar)
+
+extension IOSPostsViewController {
+    fileprivate func buildSelectBar() {
+        selectBar.translatesAutoresizingMaskIntoConstraints = false
+        selectBar.backgroundColor = IOSTheme.elevated
+        selectBar.layer.cornerRadius = 26
+        selectBar.layer.cornerCurve = .continuous
+        selectBar.layer.borderWidth = 1
+        selectBar.layer.borderColor = IOSTheme.border.cgColor
+        selectBar.layer.shadowColor = UIColor.black.cgColor
+        selectBar.layer.shadowOpacity = 0.12
+        selectBar.layer.shadowRadius = 16
+        selectBar.layer.shadowOffset = CGSize(width: 0, height: 6)
+        selectBar.isHidden = true
+        selectSendButton = UIButton.studioPill(title: "Müşteriye gönder", kind: .primary, image: "person.crop.circle.badge.checkmark") {}
+        selectSendButton.showsMenuAsPrimaryAction = true
+        selectSendButton.menu = UIMenu(title: "Müşteriye gönder", children: [
+            UIAction(title: "Onay için gönder…", image: UIImage(systemName: "checkmark.seal")) { [weak self] _ in self?.sendPickedToClient(.approval) },
+            UIAction(title: "Bilgi için gönder…", image: UIImage(systemName: "info.circle")) { [weak self] _ in self?.sendPickedToClient(.info) },
+        ])
+        selectSendButton.accessibilityLabel = "Seçilenleri müşteriye gönder"
+        let cancel = UIButton.studioPill(title: "Vazgeç", kind: .secondary) { [weak self] in self?.setSelecting(false) }
+        selectLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let row = UIStackView.h([selectLabel, UIView.spacer(), cancel, selectSendButton], spacing: 8)
+        selectBar.addSubview(row)
+        row.pin(to: selectBar, insets: UIEdgeInsets(top: 8, left: 18, bottom: 8, right: 8))
+        view.addSubview(selectBar)
+        NSLayoutConstraint.activate([
+            selectBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: IOSTheme.gutter),
+            selectBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -IOSTheme.gutter),
+            selectBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+        ])
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.selectBar.layer.borderColor = IOSTheme.border.cgColor
+        }
+    }
+
+    /// Picking starts (from a tile's "Seç") or ends (Vazgeç, a send, another brand).
+    func setSelecting(_ on: Bool, preselect: EntityID? = nil) {
+        guard on != isSelecting || preselect != nil else { return }
+        isSelecting = on && model.canShareWithClients
+        for path in collectionView.indexPathsForSelectedItems ?? [] { collectionView.deselectItem(at: path, animated: false) }
+        selectedIds = []
+        collectionView.allowsMultipleSelection = isSelecting
+        if isSelecting, let preselect, let path = dataSource.indexPath(for: preselect) {
+            selectedIds = [preselect]
+            collectionView.selectItem(at: path, animated: false, scrollPosition: [])
+        }
+        approveBar.isHidden = isSelecting || approveBar.isHidden
+        renderSelectBar()
+        if !isSelecting { render() }
+    }
+
+    /// The picked tiles stay marked after the grid's snapshot changes (another tab, a refresh).
+    fileprivate func restoreSelection() {
+        let selected = Set(collectionView.indexPathsForSelectedItems ?? [])
+        for id in selectedIds {
+            guard let path = dataSource.indexPath(for: id), !selected.contains(path) else { continue }
+            collectionView.selectItem(at: path, animated: false, scrollPosition: [])
+        }
+    }
+
+    fileprivate func renderSelectBar() {
+        selectBar.isHidden = !isSelecting
+        selectLabel.text = selectedIds.isEmpty ? "Post seç" : "\(selectedIds.count) post seçili"
+        selectSendButton.isEnabled = !selectedIds.isEmpty
+    }
+
+    /// The picked posts as cards, in the order they were picked.
+    var pickedCards: [PostCard] { selectedIds.compactMap { model.card($0) } }
+
+    /// "Müşteriye gönder" for the picked posts: the send sheet with those that can go; the rest
+    /// (no version, being made, in the trash) are listed in the result with their reasons.
+    func sendPickedToClient(_ mode: ClientShareMode) {
+        let (take, skip) = ClientShareRules.bulkSendable(pickedCards) { [model] in model.isGenerating($0) }
+        guard !take.isEmpty else {
+            present(ClientShareResultAlert.make(ClientBulkSendResult(mode: mode, sent: 0, skipped: skip)), animated: true)
+            return
+        }
+        PostActions(app: app, host: self).sendToClient(take, mode: mode, skipped: skip, bulk: true) { [weak self] in
+            self?.setSelecting(false)
+        }
     }
 }
 

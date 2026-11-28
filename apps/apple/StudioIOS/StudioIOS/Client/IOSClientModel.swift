@@ -60,11 +60,12 @@ final class IOSClientModel {
         return contentsByBrand[id] ?? []
     }
 
-    /// Waiting for the customer's decision.
-    var awaiting: [ClientContentSummary] { posts.filter { $0.state.needsDecision } }
+    /// Waiting for the customer's decision: sent for approval and not decided yet (posts sent
+    /// for information or shown automatically never land here).
+    var awaiting: [ClientContentSummary] { ClientApprovals.awaiting(posts) }
 
-    /// Sent back with a revision request (waiting for the agency).
-    var changesRequested: [ClientContentSummary] { posts.filter { $0.state == .changesRequested } }
+    /// Sent back with a revision request (waiting for the agency): a section of its own.
+    var changesRequested: [ClientContentSummary] { ClientApprovals.changesRequested(posts) }
 
     func post(_ id: EntityID) -> ClientContentSummary? {
         for list in contentsByBrand.values { if let hit = list.first(where: { $0.id == id }) { return hit } }

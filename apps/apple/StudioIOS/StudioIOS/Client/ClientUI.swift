@@ -94,9 +94,11 @@ final class StateChip: UIView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func set(_ state: ClientContentState) {
-        label.text = state.label
-        accessibilityLabel = state.label
+    /// `decisionSource == .agency`: an approval the agency recorded verbally ("Onaylandı (sözlü)").
+    func set(_ state: ClientContentState, decisionSource: ClientDecisionSource? = nil) {
+        let text = ClientApprovals.stateLabel(state, decisionSource: decisionSource)
+        label.text = text
+        accessibilityLabel = text
         isAccessibilityElement = true
         let symbol: String
         switch state {

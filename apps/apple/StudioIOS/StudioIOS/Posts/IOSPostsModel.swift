@@ -124,7 +124,9 @@ final class IOSPostsModel {
         board.sort()
     }
 
-    func load() async {
+    /// `full`: the post list is read whole (the `client-shares` notice: a withdrawn share's row
+    /// is deleted on the server, which a delta cannot tell).
+    func load(full: Bool = false) async {
         guard let app, let brandId else { return }
         if let client = app.clientModel {
             await loadClient(client, brandId: brandId)
@@ -137,7 +139,7 @@ final class IOSPostsModel {
         defer { if generation == loadGeneration { isLoading = false } }
         let service = app.dataService
         do {
-            async let contents = service.contents(brandId: brandId)
+            async let contents = full ? service.contentsFully(brandId: brandId) : service.contents(brandId: brandId)
             async let plans = service.plans(brandId: brandId)
             async let schedules = service.schedules(brandId: brandId)
             async let jobs = service.jobs(brandId: brandId)
@@ -348,7 +350,7 @@ final class IOSPostsModel {
             rebuild(contents: contents.filter { $0.id != card.id })
             return
         }
-        if let index = contents.firstIndex(where: { $0.id == card.id }) { contents[index] = card.content } else if card.content.brandId == loadedBrandId { contents.append(card.content) }
+        if let index = contents.firstIndex(where: { $0.id == card.id }) { contents[index] = Self.keepingShare(card.content, from: contents[index]) } else if card.content.brandId == loadedBrandId { contents.append(card.content) }
         rebuild(contents: contents)
     }
 
@@ -375,6 +377,119 @@ final class IOSPostsModel {
         for job in jobs where job.contentId == card.id && job.status.isActive { session.noteJob(job) }
         sessions[card.id] = WeakSession(session: session)
         return session
+    }
+
+    // MARK: Customers ("Müşteriye gönder", 2026-11-29)
+
+    /// An action's answer (approve, caption, a session's reload) carries no customer share: the
+    /// card keeps the one the list gave it until the list is read again.
+    static func keepingShare(_ updated: Content, from previous: Content?) -> Content {
+        guard updated.clientShare == nil, let share = previous?.clientShare else { return updated }
+        var copy = updated
+        copy.clientShare = share
+        return copy
+    }
+
+    /// The card's customer share changes at once (a send, a verbal approval, a withdrawal).
+    private func setShare(_ share: ContentClientShare?, for ids: [EntityID]) {
+        let set = Set(ids)
+        let contents = board.cards.map { card -> Content in
+            guard set.contains(card.id) else { return card.content }
+            var content = card.content
+            content.clientShare = share
+            return content
+        }
+        rebuild(contents: contents)
+    }
+
+    /// Whether this account may send the brand's posts to its customers (the owner; an Admin on
+    /// its own brands; never a customer).
+    var canShareWithClients: Bool {
+        guard let app, app.clientModel == nil else { return false }
+        return app.surface.canShareWithClients(brandId: loadedBrandId ?? brandId)
+    }
+
+    /// A generation or render of the post is running (its send waits).
+    func isGenerating(_ card: PostCard) -> Bool {
+        card.isGeneratingForClient || activeJob(for: card.id) != nil
+    }
+
+    /// Send `cards` to the customers (four at a time): what went, and what failed with why.
+    func sendToClient(_ cards: [PostCard], _ input: ClientShareCreate) async -> (sent: [EntityID], failed: [ClientSkippedSend]) {
+        guard let app else { return ([], []) }
+        let service = app.dataService
+        var sent: [EntityID] = []
+        var failed: [ClientSkippedSend] = []
+        var statuses: [EntityID: ClientShareStatus] = [:]
+        var index = 0
+        while index < cards.count {
+            let batch = Array(cards[index..<min(index + 4, cards.count)])
+            index += batch.count
+            await withTaskGroup(of: (PostCard, Result<ClientShareStatus, any Error>).self) { group in
+                for card in batch {
+                    group.addTask {
+                        do { return (card, .success(try await service.sendToClient(contentId: card.id, input))) } catch { return (card, .failure(error)) }
+                    }
+                }
+                for await (card, result) in group {
+                    switch result {
+                    case .success(let status):
+                        sent.append(card.id)
+                        statuses[card.id] = status
+                    case .failure(let error):
+                        failed.append(ClientSkippedSend(id: card.id, title: card.title, reason: IOSAppModel.describe(error)))
+                    }
+                }
+            }
+        }
+        if !statuses.isEmpty {
+            let contents = board.cards.map { card -> Content in
+                guard let status = statuses[card.id] else { return card.content }
+                var content = card.content
+                content.clientShare = ContentClientShare(status: status, unansweredNotes: card.clientShare?.unansweredNotes ?? 0)
+                return content
+            }
+            rebuild(contents: contents)
+        }
+        // In the order the user picked them.
+        let order = Dictionary(uniqueKeysWithValues: cards.enumerated().map { ($1.id, $0) })
+        failed.sort { (order[$0.id] ?? 0) < (order[$1.id] ?? 0) }
+        return (sent, failed)
+    }
+
+    /// "Sözlü onay kaydet": the customer approved the current version by phone.
+    func recordVerbalApproval(_ card: PostCard, note: String?) async -> Bool {
+        guard let app else { return false }
+        do {
+            let status = try await app.dataService.recordVerbalApproval(contentId: card.id, note: note)
+            setShare(ContentClientShare(status: status, unansweredNotes: card.clientShare?.unansweredNotes ?? 0), for: [card.id])
+            error = nil
+            return true
+        } catch {
+            self.error = "\(card.title): \(IOSAppModel.describe(error))"
+            return false
+        }
+    }
+
+    /// "Müşteriden geri çek" / "Sözlü onay kaydını kaldır".
+    func withdrawClientShare(_ card: PostCard) async -> Bool {
+        guard let app else { return false }
+        do {
+            try await app.dataService.withdrawClientShare(contentId: card.id)
+            setShare(nil, for: [card.id])
+            error = nil
+            return true
+        } catch {
+            self.error = "\(card.title): \(IOSAppModel.describe(error))"
+            return false
+        }
+    }
+
+    /// `studio.changed` `client-shares` for this brand: the list is read whole (a withdrawal is
+    /// not in a delta), the open post screens follow. No polling of its own.
+    func clientSharesChanged() async {
+        guard app?.clientModel == nil, loadedBrandId != nil else { return }
+        await load(full: true)
     }
 
     // MARK: Actions
@@ -417,7 +532,7 @@ final class IOSPostsModel {
             do {
                 let updated = try await app.dataService.approve(
                     contentId: card.content.id, hash: hash, acknowledgeChecks: acknowledged.contains(card.id))
-                if let index = contents.firstIndex(where: { $0.id == updated.id }) { contents[index] = updated }
+                if let index = contents.firstIndex(where: { $0.id == updated.id }) { contents[index] = Self.keepingShare(updated, from: contents[index]) }
             } catch {
                 failures.append("\(card.title): \(ContentChecks.approvalRefusal(error) ?? IOSAppModel.describe(error))")
             }
@@ -432,7 +547,7 @@ final class IOSPostsModel {
         do {
             let updated = try await app.dataService.approve(contentId: card.id, hash: hash, acknowledgeChecks: acknowledgingChecks)
             var contents = board.cards.map(\.content)
-            if let index = contents.firstIndex(where: { $0.id == updated.id }) { contents[index] = updated }
+            if let index = contents.firstIndex(where: { $0.id == updated.id }) { contents[index] = Self.keepingShare(updated, from: contents[index]) }
             rebuild(contents: contents)
             return true
         } catch {
@@ -448,7 +563,7 @@ final class IOSPostsModel {
         do {
             let updated = try await app.dataService.revokeApproval(contentId: card.id)
             var contents = board.cards.map(\.content)
-            if let index = contents.firstIndex(where: { $0.id == updated.id }) { contents[index] = updated }
+            if let index = contents.firstIndex(where: { $0.id == updated.id }) { contents[index] = Self.keepingShare(updated, from: contents[index]) }
             rebuild(contents: contents)
             return true
         } catch {
