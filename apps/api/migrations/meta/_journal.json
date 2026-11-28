@@ -281,6 +281,13 @@
       "when": 1795785202613,
       "tag": "0039_admin_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1795901999452,
+      "tag": "0040_client_verbal_approval",
+      "breakpoints": true
     }
   ]
 }

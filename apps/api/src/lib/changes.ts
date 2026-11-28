@@ -47,6 +47,11 @@ export function scheduleChange(brandId?: string | null): ChangeAnnouncement {
   return { clients: ["schedules"], workers: ["schedules"], ...(brandId ? { brandId } : {}) };
 }
 
+/** A post's customer share changed (sent, withdrawn, decided, a note, a verbal approval). */
+export function clientShareChange(brandId?: string | null): ChangeAnnouncement {
+  return { clients: ["client-shares"], ...(brandId ? { brandId } : {}) };
+}
+
 /** Paths that announce their own changes (or never ask for a sync), skipped by the nudge below. */
 const SELF_ANNOUNCING = [
   /^\/api\/schedules(\/|$)/,

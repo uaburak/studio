@@ -175,13 +175,18 @@ import {
   ClientContentList,
   type ClientContentListQuery,
   type ClientFeedbackCreate,
+  type ClientFeedbackInboxQuery,
   ClientFeedbackList,
+  ClientFeedbackPage,
   ClientPerformance,
   type ClientPerformanceQuery,
+  type ClientShareCreate,
+  ClientShareStatus,
   ClientUpload,
   type ClientUploadFields,
   ClientUploadList,
   type ClientUploadListQuery,
+  type ClientVerbalApproval,
 } from "./client-portal.ts";
 import {
   CommentList,
@@ -1586,6 +1591,43 @@ export function createApiClient(options: ApiClientOptions = {}) {
       delete: async (id: string, init?: RequestInit): Promise<void> => {
         await send(`/api/users/${enc(id)}`, { method: "DELETE", init });
       },
+    },
+
+    /**
+     * Sending posts to the brand's customers (owner, or an Admin on its brands): the share of a
+     * post, its withdrawal, a verbal approval, replies and the customer-note inbox.
+     */
+    clientShares: {
+      /** 404 when the post was never sent (nor verbally approved). */
+      get: (contentId: string, init?: RequestInit) =>
+        call(ClientShareStatus, `/api/contents/${enc(contentId)}/client-share`, { init }),
+      /** Send (again) the current version: resets the customer's decision to `pending`. */
+      send: (contentId: string, input: ClientShareCreate, init?: RequestInit) =>
+        call(ClientShareStatus, `/api/contents/${enc(contentId)}/client-share`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      withdraw: async (contentId: string, init?: RequestInit): Promise<void> => {
+        await send(`/api/contents/${enc(contentId)}/client-share`, { method: "DELETE", init });
+      },
+      /** "Müşteri sözlü onayladı": record the customer's verbal approval of the current version. */
+      verbalApproval: (contentId: string, input: ClientVerbalApproval = {}, init?: RequestInit) =>
+        call(ClientShareStatus, `/api/contents/${enc(contentId)}/client-share/verbal-approval`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      /** The agency's answer on a sent post; answers the thread. */
+      reply: (contentId: string, input: ClientFeedbackCreate, init?: RequestInit) =>
+        call(ClientFeedbackList, `/api/contents/${enc(contentId)}/client-feedback`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      /** Customer notes, decisions and agency replies, newest first. */
+      feedback: (query?: ClientFeedbackInboxQuery, init?: RequestInit) =>
+        call(ClientFeedbackPage, "/api/client-feedback", { query: q(query), init }),
     },
 
     /**

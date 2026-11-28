@@ -591,6 +591,7 @@ async function assertClientPart(
           eq(contents.id, input.contentId),
           eq(contents.brandId, conv.brandId ?? ""),
           eq(clientShares.brandId, conv.brandId ?? ""),
+          eq(clientShares.hidden, false),
           isNull(contents.deletedAt),
         ),
       )

@@ -12,6 +12,7 @@ import type {
   ClientContent,
   ClientContentState,
   ClientContentSummary,
+  ClientFeedback,
   Content,
   ContentStatus,
   ContentVersion,
@@ -99,13 +100,36 @@ export function clientCard(item: ClientContentSummary | ClientContent): PostCard
     schedule: null,
     job: null,
     stateOverride: look.state,
-    stateText: look.label,
+    stateText: stateLabel(item),
   };
 }
 
-/** Posts that wait for the customer's word. */
+/** The words on a post's label: an approval the agency recorded verbally says so. */
+export function stateLabel(item: Pick<ClientContentSummary, "state" | "decisionSource">): string {
+  if (item.state === "approved" && item.decisionSource === "agency") return "Onaylandı (sözlü)";
+  return CLIENT_STATE[item.state].label;
+}
+
+/**
+ * Posts that wait for the customer's word: sent for approval, not decided yet (the server's
+ * `awaiting_approval`: posts sent for information, shown automatically, scheduled or published
+ * never wait).
+ */
 export function awaitingApproval(items: readonly ClientContentSummary[]): ClientContentSummary[] {
-  return items.filter((i) => i.state === "awaiting_approval");
+  return items.filter((i) => i.state === "awaiting_approval" && i.mode === "approval");
+}
+
+/** Posts the customer asked to change (a separate section of "Onay bekleyenler"). */
+export function changesRequested(items: readonly ClientContentSummary[]): ClientContentSummary[] {
+  return items.filter((i) => i.state === "changes_requested" && i.mode === "approval");
+}
+
+/** The agency recorded the customer's verbal approval (never shown as the customer's own). */
+export function feedbackKindText(item: Pick<ClientFeedback, "kind" | "author">): string {
+  if (item.kind === "approved") {
+    return item.author.kind === "agency" ? "Ajans, sözlü onayı kaydetti" : "Onayladı";
+  }
+  return item.kind === "changes_requested" ? "Revize istedi" : "";
 }
 
 /** What the customer may do on a post: approve (with the hash shown), ask for changes, note. */

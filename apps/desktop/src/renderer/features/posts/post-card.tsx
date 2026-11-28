@@ -12,6 +12,7 @@ import { cn, IconButton, Spinner } from "../../components/ui/controls.tsx";
 import { IconCheck, IconPencil, IconRetry } from "../../components/ui/icons.tsx";
 import { InstaCarousel, InstaReels } from "../../components/ui/insta-icons.tsx";
 import { thumbUrl } from "../../lib/thumbnail.ts";
+import { ClientShareTilePills } from "../client-share/tag.tsx";
 import {
   cardMetaText,
   cardState,
@@ -239,6 +240,8 @@ const PostCardBody = forwardRef<
               <span className="truncate">Son üretim başarısız</span>
             </span>
           )}
+          {/* The customer's decision (bottom right; the failure's "Yeniden dene" sits there). */}
+          {!(failure && actions.retry) && <ClientShareTilePills share={card.content.clientShare} />}
           <span className="sr-only">{meta}</span>
           {reason && <span className="sr-only">{reason.text}</span>}
         </span>

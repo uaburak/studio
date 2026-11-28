@@ -111,6 +111,7 @@ export function postMenu({
   conversionEntries = [],
   download = null,
   onRevoke = null,
+  clientEntries = [],
 }: {
   content: Content;
   version: ContentVersion | null;
@@ -127,6 +128,8 @@ export function postMenu({
   download?: MenuEntry | null;
   /** Asks "Onayı geri al" (shown for an approved post; a scheduled one says why it can't). */
   onRevoke?: (() => void) | null;
+  /** "Müşteriye gönder…", "Sözlü onay kaydet…", "Müşteri notları", "Müşteriden geri çek…". */
+  clientEntries?: MenuEntry[];
 }): MenuEntry[] {
   const blocker = deletionBlocker(content);
   const cancel: MenuEntry[] = cancelSchedule
@@ -135,6 +138,7 @@ export function postMenu({
   const revoke = revokeEntries(content, onRevoke);
   return [
     ...(revoke.length ? [...revoke, { type: "separator" as const }] : []),
+    ...(clientEntries.length ? [...clientEntries, { type: "separator" as const }] : []),
     {
       id: "quicklook",
       label: "Hızlı bakış",

@@ -9,6 +9,7 @@ import { MenuButton, type MenuEntry } from "../../../components/ui/menu.tsx";
 import { Popover } from "../../../components/ui/popover.tsx";
 import { formatAgo } from "../../../lib/format.ts";
 import { PostApprovalTag } from "../../approvals/approvals-section.tsx";
+import { ClientShareChip } from "../../client-share/tag.tsx";
 import { ApprovalHeart, type RevokeControl } from "../../post-detail/approval-heart.tsx";
 import {
   activeVersion,
@@ -151,6 +152,9 @@ export function TitleBar({
           : {})}
       />
       {revoke && <ApprovalHeart state={revoke.state} onRevoke={revoke.onRevoke} />}
+      <span className="hidden shrink-0 @[640px]:inline-flex">
+        <ClientShareChip content={snapshot.content} />
+      </span>
       <button
         ref={setChip}
         type="button"

@@ -18,9 +18,11 @@ import { ProfileAvatar } from "../posts/posts-page.tsx";
 import {
   awaitingApproval,
   CLIENT_STATE,
+  changesRequested,
   clientActions,
   clientCard,
   clientTime,
+  feedbackKindText,
 } from "./adapter.ts";
 import { clientKeys, useClient } from "./client-context.ts";
 
@@ -137,6 +139,7 @@ export function ClientProfile({ only }: { only?: "approvals" }) {
   const [opened, setOpened] = useState<string | null>(null);
   const all = contents.data ?? [];
   const waiting = awaitingApproval(all);
+  const revising = only === "approvals" ? changesRequested(all) : [];
   const items = only === "approvals" ? waiting : all;
   const name = brandName(brands, brandId);
   return (
@@ -179,6 +182,15 @@ export function ClientProfile({ only }: { only?: "approvals" }) {
           ) : (
             <ClientGrid items={items} onOpen={setOpened} />
           )}
+          {only === "approvals" && revising.length > 0 && (
+            <section aria-label="Revize istediklerin" className="pt-8">
+              <h2 className="pb-1 text-heading font-semibold text-fg">Revize istediklerin</h2>
+              <p className="pb-4 text-body text-fg-2">
+                Ajans yeni sürümü hazırlayınca burada yeniden onayına gelir.
+              </p>
+              <ClientGrid items={revising} onOpen={setOpened} />
+            </section>
+          )}
         </div>
       </div>
       <ClientPostSheet id={opened} onClose={() => setOpened(null)} />
@@ -189,12 +201,7 @@ export function ClientProfile({ only }: { only?: "approvals" }) {
 // --- the post's sheet ---------------------------------------------------------------------------
 
 function FeedbackLine({ item }: { item: ClientFeedback }) {
-  const kind =
-    item.kind === "approved"
-      ? "Onayladı"
-      : item.kind === "changes_requested"
-        ? "Revize istedi"
-        : "";
+  const kind = feedbackKindText(item);
   return (
     <li className="flex flex-col gap-0.5 border-b border-hairline py-2">
       <span className="text-footnote text-fg-3">

@@ -44,6 +44,10 @@ import { usePostOpener } from "../../state/post-opener.ts";
 import { useJobsSnapshot } from "../../state/studio.tsx";
 import { PostApprovalTag } from "../approvals/approvals-section.tsx";
 import { ChecksPanel, useApproveGuard } from "../checks/checks-panel.tsx";
+import { ClientShareDialogs } from "../client-share/dialogs.tsx";
+import { clientShareMenuEntries } from "../client-share/model.ts";
+import { clientShareHandlers } from "../client-share/store.ts";
+import { ClientShareChip, useContentGenerating } from "../client-share/tag.tsx";
 import { flushWorkspace } from "../post-editor/slots.tsx";
 import { WECRA_MISSING, wecraVendored } from "../post-editor/wecra/vendored.ts";
 import { usePostActions } from "../posts/actions.ts";
@@ -116,6 +120,7 @@ export function PostDetailLayer() {
       {opened && <PostDetail key={opened.contentId} contentId={opened.contentId} />}
       <DeletePostDialog />
       <RevokeApprovalDialog />
+      <ClientShareDialogs />
     </>
   );
 }
@@ -400,6 +405,7 @@ function PostCanvas({ editor, snapshot }: { editor: PostEditor; snapshot: Editor
     );
   };
   const revoke = revokeControl(content, actions, editor);
+  const generating = useContentGenerating(content.id);
   if (!wecraVendored)
     return (
       <Shell title={content.title}>
@@ -454,6 +460,7 @@ function PostCanvas({ editor, snapshot }: { editor: PostEditor; snapshot: Editor
           conversionEntries: conversions.entries,
           download: downloadMenuEntry(exporter, content, version),
           onRevoke: revoke.onRevoke,
+          clientEntries: clientShareMenuEntries(content, clientShareHandlers(content), generating),
         })}
         onClose={close}
         onPreview={quickLook}
@@ -653,6 +660,7 @@ export function EditorView({ editor, snapshot }: { editor: PostEditor; snapshot:
     }
   };
 
+  const generating = useContentGenerating(content.id);
   const more = postMenu({
     content,
     version,
@@ -664,6 +672,7 @@ export function EditorView({ editor, snapshot }: { editor: PostEditor; snapshot:
     conversionEntries: conversions.entries,
     download: downloadMenuEntry(exporter, content, version),
     onRevoke: revokeControl(content, actions, editor).onRevoke,
+    clientEntries: clientShareMenuEntries(content, clientShareHandlers(content), generating),
   });
 
   const statusText = facts.statusText;
@@ -724,6 +733,7 @@ export function EditorView({ editor, snapshot }: { editor: PostEditor; snapshot:
             <TagPill tone={facts.tone}>{statusText}</TagPill>
             <ApprovalHeart {...revokeControl(content, actions, editor)} className="-my-1" />
             <PostApprovalTag contentId={content.id} count={content.pendingApprovals ?? 0} />
+            <ClientShareChip content={content} />
             {version && (
               <TagPill tone={viewingCurrent ? "neutral" : "warning"}>
                 v{version.version}

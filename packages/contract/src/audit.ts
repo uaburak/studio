@@ -57,6 +57,8 @@ export const AUDIT_ACTIONS = [
   // The customer surface (Aşama 5).
   "client.share",
   "client.unshare",
+  /** The agency recorded the customer's verbal approval of a post. */
+  "client.verbal_approval",
   "client.approve",
   "client.request_changes",
   "client.comment",

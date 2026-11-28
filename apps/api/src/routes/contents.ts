@@ -65,6 +65,8 @@ import {
 import {
   approvalRequests,
   assets,
+  clientFeedback,
+  clientShares,
   contents,
   contentVersionDocuments,
   contentVersionSlides,
@@ -76,6 +78,7 @@ import { brandScopeOf, pushScope, scopeCondition } from "../lib/admin-scope.ts";
 import { assertChecksAllowApproval } from "../lib/approval-checks.ts";
 import { pendingCounts } from "../lib/approvals.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
+import { toContentClientShare, unansweredNoteCounts } from "../lib/client-portal.ts";
 import { contentIdsFilter, matchingContentIds } from "../lib/content-search.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
@@ -157,8 +160,27 @@ function assertTransition(from: ContentStatus, to: ContentStatus, why: string) {
 
 async function respondContent(db: Db, id: string) {
   const loaded = await loadContent(db, id);
-  const pending = await pendingCounts(db, [id]);
-  return toContent(loaded.row, loaded.current, pending.get(id) ?? 0);
+  const [pending, share, notes] = await Promise.all([
+    pendingCounts(db, [id]),
+    db.query.clientShares.findFirst({ where: eq(clientShares.contentId, id) }),
+    unansweredNoteCounts(db, [id]),
+  ]);
+  return withClientShare(
+    toContent(loaded.row, loaded.current, pending.get(id) ?? 0),
+    share ?? null,
+    loaded.row.currentVersionId,
+    notes.get(id) ?? 0,
+  );
+}
+
+/** A Content answer with its customer share (`Content.clientShare`, owner side). */
+function withClientShare(
+  content: Content,
+  share: typeof clientShares.$inferSelect | null,
+  currentVersionId: string | null,
+  notes: number,
+): Content {
+  return { ...content, clientShare: toContentClientShare(share, currentVersionId, notes) };
 }
 
 async function requireVersion(db: Db, contentId: string, version: number) {
@@ -463,6 +485,9 @@ export const contentRoutes = createRouter()
             gte(contents.updatedAt, window.since),
             sql`${contents.id} in (select ${approvalRequests.contentId} from ${approvalRequests} where ${approvalRequests.updatedAt} >= ${since})`,
             sql`${contents.currentVersionId} in (select ${contentVersions.id} from ${contentVersions} where ${contentVersions.updatedAt} >= ${since})`,
+            // Its customer share (`clientShare`): sent, decided, a note.
+            sql`${contents.id} in (select ${clientShares.contentId} from ${clientShares} where ${clientShares.updatedAt} >= ${since})`,
+            sql`${contents.id} in (select ${clientFeedback.contentId} from ${clientFeedback} where ${clientFeedback.createdAt} >= ${since})`,
           ) as SQL,
         );
       }
@@ -472,23 +497,35 @@ export const contentRoutes = createRouter()
       const db = createDb(c.env.DB);
       if (q?.trim())
         where.push(contentIdsFilter(await matchingContentIds(db, where, q, limit + 1)));
+      // The customer share of each post in the same query (`clientShare`, no request per card).
       const rows = await db
-        .select({ row: contents, current: currentVersionColumns })
+        .select({ row: contents, current: currentVersionColumns, share: clientShares })
         .from(contents)
         .leftJoin(contentVersions, eq(contents.currentVersionId, contentVersions.id))
+        .leftJoin(clientShares, eq(clientShares.contentId, contents.id))
         .where(and(...where))
         .orderBy(desc(contents.id))
         .limit(limit + 1);
-      const pending = await pendingCounts(
-        db,
-        rows.map((r) => r.row.id),
-      );
+      const ids = rows.map((r) => r.row.id);
+      const [pending, notes] = await Promise.all([
+        pendingCounts(db, ids),
+        unansweredNoteCounts(
+          db,
+          rows.filter((r) => r.share).map((r) => r.row.id),
+        ),
+      ]);
       return c.json(
         {
           ...toPage(
             rows,
             limit,
-            (r) => toContent(r.row, r.current, pending.get(r.row.id) ?? 0),
+            (r) =>
+              withClientShare(
+                toContent(r.row, r.current, pending.get(r.row.id) ?? 0),
+                r.share,
+                r.row.currentVersionId,
+                notes.get(r.row.id) ?? 0,
+              ),
             (r) => r.row.id,
           ),
           ...(await syncFields(db, "contents", window, {

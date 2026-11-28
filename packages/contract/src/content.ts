@@ -473,6 +473,52 @@ export const ContentSource = z
   .meta({ id: "ContentSource" });
 export type ContentSource = z.infer<typeof ContentSource>;
 
+/** How a post was sent to the brand's customers: for their approval, or only so they see it. */
+export const ClientShareMode = z.enum(["approval", "info"]).meta({ id: "ClientShareMode" });
+export type ClientShareMode = z.infer<typeof ClientShareMode>;
+
+/** The customer's decision on the version they were sent (`pending` until they decide). */
+export const ClientShareState = z
+  .enum(["pending", "approved", "changes_requested"])
+  .meta({ id: "ClientShareState" });
+export type ClientShareState = z.infer<typeof ClientShareState>;
+
+/**
+ * Who recorded the customer's decision: `client` (the customer, in their app) or `agency` (a
+ * verbal approval the owner / an Admin recorded: "Müşteri onayladı (sözlü)"). null: no decision.
+ */
+export const ClientDecisionSource = z
+  .enum(["client", "agency"])
+  .meta({ id: "ClientDecisionSource" });
+export type ClientDecisionSource = z.infer<typeof ClientDecisionSource>;
+
+/**
+ * The post's customer share in the owner's lists (`Content.clientShare`): what the brand's
+ * customers were sent and what they decided, read in the same query as the list (no request per
+ * card). Refetch on `studio.changed` with `client-shares`.
+ */
+export const ContentClientShare = z
+  .object({
+    mode: ClientShareMode,
+    state: ClientShareState,
+    /** The post has a newer version than the one sent ("Yeni sürüm müşteriye gitmedi"). */
+    stale: z.boolean(),
+    sharedAt: Timestamp,
+    decidedAt: Timestamp.nullable(),
+    decisionSource: ClientDecisionSource.nullable(),
+    /**
+     * false: only a verbal approval was recorded on a post never sent; the customers do not see
+     * it (it becomes visible once the agency approves / schedules it, like any settled post).
+     */
+    /** Shown to the customers automatically (the agency settled the post; nobody sent it). */
+    automatic: z.boolean(),
+    visible: z.boolean(),
+    /** Customer notes (comments, change requests) after the agency's last note on the post. */
+    unansweredNotes: z.number().int().min(0),
+  })
+  .meta({ id: "ContentClientShare" });
+export type ContentClientShare = z.infer<typeof ContentClientShare>;
+
 export const Content = z
   .object({
     id: EntityId,
@@ -510,6 +556,11 @@ export const Content = z
      * post shows as "Onay bekliyor". Always sent by this server; absent from older ones (= 0).
      */
     pendingApprovals: z.number().int().min(0).optional(),
+    /**
+     * What the brand's customers were sent and decided (null: never sent). Sent by the list and
+     * the single post of this server; absent from other answers and older servers (= unknown).
+     */
+    clientShare: ContentClientShare.nullable().optional(),
   })
   .meta({ id: "Content" });
 export type Content = z.infer<typeof Content>;

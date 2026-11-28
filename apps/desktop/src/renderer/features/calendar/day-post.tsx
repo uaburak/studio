@@ -23,6 +23,7 @@ import { describeError, useApi } from "../../lib/api.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { panelWidthOf, useAppStore } from "../../state/app-store.ts";
 import { useAccounts } from "../../state/studio.tsx";
+import { clientScheduleWarning } from "../client-share/model.ts";
 import { publishNowConfirmation, submitPublishNow } from "../post-detail/schedule.ts";
 import { usePostActions } from "../posts/actions.ts";
 import { invalidatePosts, storeContent, usePublishingNudge, useVersion } from "../posts/data.ts";
@@ -80,6 +81,8 @@ export function usePublishEntryNow() {
   const account: SocialAccount | undefined = (accounts.data ?? []).find(
     (a) => a.id === target?.entry.socialAccountId,
   );
+  // Informational only: the customer may have approved verbally.
+  const clientWarning = target ? clientScheduleWarning([target.content]) : null;
   const confirm = async () => {
     if (!target?.entry.socialAccountId) return;
     const toast = useAppStore.getState().showToast;
@@ -106,13 +109,22 @@ export function usePublishEntryNow() {
       open={target !== null}
       title="Şimdi paylaşılsın mı?"
       message={
-        target
-          ? account
-            ? publishNowConfirmation(target.content.title, [account])
-            : `“${target.content.title}” ${
-                target.entry.platform ? PLATFORM_LABEL[target.entry.platform] : "hesap"
-              }${target.entry.handle ? ` · ${target.entry.handle}` : ""} üzerinde hemen paylaşılacak. Paylaşılan gönderi Studio'dan geri alınamaz.`
-          : ""
+        target ? (
+          <>
+            {account
+              ? publishNowConfirmation(target.content.title, [account])
+              : `“${target.content.title}” ${
+                  target.entry.platform ? PLATFORM_LABEL[target.entry.platform] : "hesap"
+                }${target.entry.handle ? ` · ${target.entry.handle}` : ""} üzerinde hemen paylaşılacak. Paylaşılan gönderi Studio'dan geri alınamaz.`}
+            {clientWarning && (
+              <span className="mt-2 block text-accent-text" data-client-warning="">
+                {clientWarning}
+              </span>
+            )}
+          </>
+        ) : (
+          ""
+        )
       }
       confirmLabel="Paylaş"
       busy={busy}

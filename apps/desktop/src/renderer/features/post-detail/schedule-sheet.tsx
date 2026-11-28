@@ -21,10 +21,12 @@ import { ConfirmDialog, Dialog } from "../../components/ui/dialog.tsx";
 import { PlatformIcon } from "../../components/ui/icons.tsx";
 import { describeError, useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
+import { clientScheduleWarning } from "../client-share/model.ts";
 import {
   invalidatePosts,
   postKeys,
   storeContent,
+  useContent,
   usePublishingNudge,
   usePublishingStatus,
 } from "../posts/data.ts";
@@ -103,6 +105,11 @@ export function ScheduleSheet({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmNow, setConfirmNow] = useState(false);
+  // "Müşteri henüz onaylamadı / revize istedi": a warning only, never a gate (verbal approvals).
+  const live = useContent(content.id).data;
+  const clientWarning = clientScheduleWarning([
+    { title: content.title, clientShare: live?.clientShare ?? content.clientShare },
+  ]);
   const generation = useRef(0);
   const opening = useRef({ initialDate, candidates, schedules });
   opening.current = { initialDate, candidates, schedules };
@@ -429,6 +436,11 @@ export function ScheduleSheet({
             {approvalNeeded && "Önce bu sürüm onaylanacak. "}
             {modeSummary(mode)}
           </p>
+          {clientWarning && (
+            <p className="text-footnote text-accent-text" role="status" data-client-warning="">
+              {clientWarning}
+            </p>
+          )}
           {block && (
             <p className="text-footnote text-accent-text" role="status">
               {block}
@@ -444,7 +456,16 @@ export function ScheduleSheet({
       <ConfirmDialog
         open={open && confirmNow}
         title="Şimdi yayınlansın mı?"
-        message={publishNowConfirmation(content.title, chosen)}
+        message={
+          clientWarning ? (
+            <>
+              {publishNowConfirmation(content.title, chosen)}
+              <span className="mt-2 block text-accent-text">{clientWarning}</span>
+            </>
+          ) : (
+            publishNowConfirmation(content.title, chosen)
+          )
+        }
         confirmLabel="Yayınla"
         busy={submitting}
         onConfirm={() => void publishNow()}

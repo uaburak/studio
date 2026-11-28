@@ -1,7 +1,14 @@
 import { z } from "zod";
 import { AUTH_PASSWORD_MAX } from "./auth.ts";
 import { EntityId, PageQuery, Platform, pageOf, Timestamp } from "./common.ts";
-import { ContentHash, ContentType, SLIDE_LIMITS } from "./content.ts";
+import {
+  ClientDecisionSource,
+  ClientShareMode,
+  ClientShareState,
+  ContentHash,
+  ContentType,
+  SLIDE_LIMITS,
+} from "./content.ts";
 
 /*
  * The customer surface (Aşama 5, API part): what a `client` account (the agency's customer, the
@@ -29,20 +36,11 @@ import { ContentHash, ContentType, SLIDE_LIMITS } from "./content.ts";
  *            GET  /api/client/media/{assetId}                 (Range, If-None-Match)
  *            GET  /api/client/media/{assetId}/thumbnail?w
  *   owner:   POST/GET/DELETE /api/contents/{id}/client-share
+ *            POST /api/contents/{id}/client-share/verbal-approval  { note? }
  *            POST /api/contents/{id}/client-feedback          { body, slideIndex?, x?, y? }
  *            GET  /api/client-feedback?brandId&contentId&limit&cursor
  *   any account: POST /api/auth/account/delete              { password }
  */
-
-/** How a post was sent: for the customer's approval, or only so they see it. */
-export const ClientShareMode = z.enum(["approval", "info"]).meta({ id: "ClientShareMode" });
-export type ClientShareMode = z.infer<typeof ClientShareMode>;
-
-/** The customer's decision on the version they were sent (`pending` until they decide). */
-export const ClientShareState = z
-  .enum(["pending", "approved", "changes_requested"])
-  .meta({ id: "ClientShareState" });
-export type ClientShareState = z.infer<typeof ClientShareState>;
 
 /**
  * What the customer app shows for a post. `scheduled` / `published` win over the decision once
@@ -128,6 +126,12 @@ export const ClientContentSummary = z
     coverAssetId: EntityId.nullable(),
     sharedAt: Timestamp,
     decidedAt: Timestamp.nullable(),
+    /**
+     * Who decided: `client` (an account of the brand, in the app) or `agency` (the agency
+     * recorded a verbal approval: show "Onaylandı (sözlü)", never as the customer's own approval).
+     * null: no decision. Absent from older servers.
+     */
+    decisionSource: ClientDecisionSource.nullable().optional(),
     /** Next pending publish time (null: none). */
     scheduledAt: Timestamp.nullable(),
     publishedAt: Timestamp.nullable(),
@@ -360,9 +364,30 @@ export const ClientShareStatus = z
     decidedBy: z.string().nullable(),
     /** The post has a newer version than the one sent: send it again for a new decision. */
     stale: z.boolean(),
+    /** `agency`: a verbal approval recorded by the agency; `client`: the customer decided. */
+    decisionSource: ClientDecisionSource.nullable(),
+    /** The agency's note with a verbal approval ("telefonda onayladı"). */
+    decisionNote: z.string().nullable(),
+    /** false: a verbal approval on a post never sent (the customers do not see it yet). */
+    visible: z.boolean(),
   })
   .meta({ id: "ClientShareStatus" });
 export type ClientShareStatus = z.infer<typeof ClientShareStatus>;
+
+export const CLIENT_VERBAL_NOTE_MAX = 500;
+
+/**
+ * `POST /api/contents/{id}/client-share/verbal-approval`: the customer approved the post's
+ * current version by phone / in person; the agency records it ("Müşteri onayladı (sözlü)").
+ */
+export const ClientVerbalApproval = z
+  .object({
+    /** A short note ("telefonda onayladı"). */
+    note: z.string().trim().max(CLIENT_VERBAL_NOTE_MAX).optional(),
+  })
+  .strict()
+  .meta({ id: "ClientVerbalApproval" });
+export type ClientVerbalApproval = z.input<typeof ClientVerbalApproval>;
 
 export const ClientFeedbackInboxQuery = PageQuery.extend({
   brandId: EntityId.optional(),

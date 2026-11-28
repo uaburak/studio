@@ -27,8 +27,9 @@ import { turnContext, turnMessage, withBrandNotes } from "../chat/read.ts";
 import { createDb, type Db } from "../db/client.ts";
 import { agentRuns, clientFeedback, clientShares, users } from "../db/schema.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
+import { announceChange, clientShareChange } from "../lib/changes.ts";
 import { clientChatForbidden, clientConversationOfRun } from "../lib/client-chat.ts";
-import { shareVersion, toClientContent } from "../lib/client-portal.ts";
+import { CLIENT_DECISION, shareVersion, toClientContent } from "../lib/client-portal.ts";
 import { type ClientScope, loadVisibleContent } from "../lib/client-scope.ts";
 import { badRequest, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
@@ -419,6 +420,7 @@ workerRunRoutes
                   state: "changes_requested",
                   decidedAt: now,
                   decidedBy: conversation.clientUserId,
+                  ...CLIENT_DECISION,
                   updatedAt: now,
                 })
                 .where(
@@ -447,6 +449,7 @@ workerRunRoutes
           { at: now },
         ),
       ]);
+      await announceChange(c.env, clientShareChange(content.brandId));
       return c.json(ClientRevisionResult.parse({ kind, feedbackId }), 201);
     },
   );

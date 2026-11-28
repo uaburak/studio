@@ -91,7 +91,8 @@ export function scopedBrands(scope: ClientScope, brandId?: string | undefined): 
  * Posts the agency already settled (approved, scheduled, publishing, published) reach the customer
  * without being sent one by one: a `client_shares` row in "info" mode (`shared_by = 'auto'`), in the
  * post's current version. Sent posts (a share by the owner) are left alone; an automatic share
- * follows the post to its newer current version. Run before the customer lists read; at most
+ * follows the post to its newer current version; a hidden verbal approval (0040) of such a post
+ * becomes visible. Run before the customer lists read; at most
  * once per brand every 30 s per isolate (two statements), so browsing adds no write per request.
  */
 export const AUTO_SHARED_BY = "auto";
@@ -121,6 +122,13 @@ export async function syncAutoShares(db: Db, brandIds: string[], now = Date.now(
         where c.brand_id in (${brandList}) and c.deleted_at is null
           and c.status in (${statusList})
           and not exists (select 1 from client_shares s where s.content_id = c.id)`);
+    // A verbal approval recorded on a post never sent (hidden) shows once the post is settled,
+    // like any settled post, keeping its decision ("Onaylandı", recorded by the agency).
+    await db.run(sql`
+        update client_shares set hidden = 0, updated_at = ${now}
+        where hidden = 1 and brand_id in (${brandList})
+          and exists (select 1 from contents c where c.id = client_shares.content_id
+                      and c.deleted_at is null and c.status in (${statusList}))`);
     await db.run(sql`
         update client_shares
         set version_id = (select c.current_version_id from contents c where c.id = client_shares.content_id),
@@ -143,11 +151,15 @@ export function resetAutoShareRuns(): void {
   autoShareRuns.clear();
 }
 
-/** The SQL rule for posts a customer with `brandIds` may see (join `client_shares` on the post). */
+/**
+ * The SQL rule for posts a customer with `brandIds` may see (join `client_shares` on the post).
+ * A hidden share (a verbal approval recorded on a post never sent, 0040) is not visible.
+ */
 export function visibleContentCondition(brandIds: string[]): SQL {
   return and(
     inArray(contents.brandId, brandIds),
     inArray(clientShares.brandId, brandIds),
+    eq(clientShares.hidden, false),
     isNull(contents.deletedAt),
   ) as SQL;
 }

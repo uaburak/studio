@@ -7,12 +7,13 @@ import {
   type ClientSchedule,
   type ClientShareStatus,
   type ClientSlide,
+  type ContentClientShare,
   readReelVersionInfo,
 } from "@studio/contract";
-import { and, asc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, type SQL, sql } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
 import {
-  type clientFeedback,
+  clientFeedback,
   clientShares,
   contents,
   contentVersionSlides,
@@ -32,6 +33,19 @@ type ShareRow = typeof clientShares.$inferSelect;
 type FeedbackRow = typeof clientFeedback.$inferSelect;
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
+
+/** Set with a decision the customer made (clears an earlier verbal approval's agency fields). */
+export const CLIENT_DECISION = {
+  decisionSource: "client",
+  decisionNote: null,
+  decidedByLabel: null,
+} as const;
+
+/** The decision's source as shown: a decision from before 0040 is the customer's. */
+function sourceOf(share: Pick<ShareRow, "state" | "decisionSource">) {
+  if (share.decisionSource) return share.decisionSource;
+  return share.state === "pending" ? null : "client";
+}
 
 /** The customer-facing state (see `ClientContentState`); must match `clientStateCondition`. */
 export function clientState(
@@ -216,6 +230,7 @@ function summary(
     coverAssetId: cover,
     sharedAt: r.share.sharedAt.toISOString(),
     decidedAt: iso(r.share.decidedAt),
+    decisionSource: sourceOf(r.share),
     scheduledAt: next?.scheduledAt ?? null,
     publishedAt: published ?? null,
   };
@@ -285,9 +300,10 @@ export async function toShareStatus(
   share: ShareRow,
   currentVersionId: string | null,
 ): Promise<ClientShareStatus> {
+  const agency = share.decisionSource === "agency";
   const [version, decider] = await Promise.all([
     shareVersion(db, share.versionId),
-    share.decidedBy
+    share.decidedBy && !agency
       ? db.query.users.findFirst({ columns: { name: true }, where: eq(users.id, share.decidedBy) })
       : Promise.resolve(undefined),
   ]);
@@ -304,9 +320,63 @@ export async function toShareStatus(
     sharedAt: share.sharedAt.toISOString(),
     sharedBy: share.sharedBy,
     decidedAt: iso(share.decidedAt),
-    decidedBy: decider?.name ?? null,
+    decidedBy: agency ? share.decidedByLabel : (decider?.name ?? null),
     stale: currentVersionId !== null && currentVersionId !== share.versionId,
+    decisionSource: sourceOf(share),
+    decisionNote: share.decisionNote,
+    visible: !share.hidden,
   };
+}
+
+/** A post's share as its owner-side list item carries it (`Content.clientShare`). */
+export function toContentClientShare(
+  share: ShareRow | null,
+  currentVersionId: string | null,
+  unansweredNotes: number,
+): ContentClientShare | null {
+  if (!share) return null;
+  return {
+    mode: share.mode,
+    state: share.state,
+    stale: currentVersionId !== null && currentVersionId !== share.versionId,
+    sharedAt: share.sharedAt.toISOString(),
+    decidedAt: iso(share.decidedAt),
+    decisionSource: sourceOf(share),
+    visible: !share.hidden,
+    automatic: share.sharedBy === "auto",
+    unansweredNotes,
+  };
+}
+
+const NOTE_CHUNK = 90;
+
+/**
+ * Customer notes (comments, change requests) written after the agency's last note on each post,
+ * by post id. The ids come from a list the caller already limited to its brands.
+ */
+export async function unansweredNoteCounts(
+  db: Db,
+  contentIds: readonly string[],
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const ids = [...new Set(contentIds)];
+  for (let i = 0; i < ids.length; i += NOTE_CHUNK) {
+    const rows = await db
+      .select({ contentId: clientFeedback.contentId, n: count() })
+      .from(clientFeedback)
+      .where(
+        and(
+          inArray(clientFeedback.contentId, ids.slice(i, i + NOTE_CHUNK)),
+          eq(clientFeedback.authorKind, "client"),
+          inArray(clientFeedback.kind, ["comment", "changes_requested"]),
+          sql`${clientFeedback.id} > coalesce((select max(a.id) from client_feedback a
+                where a.content_id = ${clientFeedback.contentId} and a.author_kind = 'agency'), '')`,
+        ),
+      )
+      .groupBy(clientFeedback.contentId);
+    for (const r of rows) out.set(r.contentId, r.n);
+  }
+  return out;
 }
 
 /** The metrics a customer sees, from a stored `InsightMetrics` JSON. */

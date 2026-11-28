@@ -2,7 +2,8 @@
 // "Tümünü seç"). Onayla (through the checks gate: blocked posts are listed, "yalnızca sorunsuzları
 // onayla" / "yine de hepsini onayla"), Zamanla (one time per post over the chosen days, or each
 // post's planned day), Talimat uygula (N3, with the estimate for many posts: N4), Dönüştür (story
-// or Reels from each post, N10), Çoğalt and Sil (to the trash, with "Geri al").
+// or Reels from each post, N10), Müşteriye gönder (onay / bilgi için; the result lists what was
+// left out), Çoğalt and Sil (to the trash, with "Geri al").
 import type { SocialAccount } from "@studio/contract";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -13,8 +14,10 @@ import { describeError, useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { useAccounts, useJobsSnapshot } from "../../state/studio.tsx";
 import { type ApprovalGate, awaitApprovalGate } from "../checks/approval-gate.ts";
+import { bulkSendable, clientScheduleWarning } from "../client-share/model.ts";
+import { useClientShareStore } from "../client-share/store.ts";
 import { dateError, submitSchedule } from "../post-detail/schedule.ts";
-import { approvableHash, type PostCard } from "./board.ts";
+import { approvableHash, isActiveJob, type PostCard } from "./board.ts";
 import {
   approvable,
   approvalLosses,
@@ -159,6 +162,21 @@ export function BulkBar({
       toast({ message: `${skip.length} post silinmedi: ${skip[0]?.reason ?? ""}` });
   };
 
+  /** "Müşteriye gönder": the send dialog with the posts that can go; the rest in the result. */
+  const sendToClient = () => {
+    const { take, skip } = bulkSendable(picked, (card) => isActiveJob(card.job));
+    if (take.length === 0) {
+      useClientShareStore.getState().showResult({ mode: "approval", sent: 0, skipped: skip });
+      return;
+    }
+    useClientShareStore.getState().askSend({
+      contents: take.map((c) => c.content),
+      skipped: skip,
+      bulk: true,
+      onDone: clear,
+    });
+  };
+
   const clean = gated?.checked.filter((g) => g.gate.kind === "clear" && g.hash) ?? [];
   const blocked = gated?.checked.filter((g) => !(g.gate.kind === "clear" && g.hash)) ?? [];
   const forcible = gated?.checked.filter((g) => g.hash) ?? [];
@@ -193,6 +211,9 @@ export function BulkBar({
           </Button>
           <Button variant="ghost" onClick={() => setConverting(true)}>
             Dönüştür
+          </Button>
+          <Button variant="ghost" onClick={sendToClient}>
+            Müşteriye gönder
           </Button>
           <Button variant="ghost" onClick={() => void duplicate()}>
             Çoğalt
@@ -339,6 +360,8 @@ function ScheduleSheet({
     return { ...t, targets, problem };
   });
   const ready = rows.filter((r) => !r.problem && r.at);
+  // Informational only: the customer may have approved verbally.
+  const clientWarning = clientScheduleWarning(ready.map((r) => r.card.content));
 
   const submit = async () => {
     setBusy(true);
@@ -428,6 +451,11 @@ function ScheduleSheet({
             : "Postlar sırayla bu günlere eşit dağıtılır; aynı güne düşenler 30 dakika arayla."}{" "}
           Postun markasının bağlı hesaplarına gider.
         </p>
+        {clientWarning && (
+          <p role="status" className="text-footnote text-accent-text">
+            {clientWarning}
+          </p>
+        )}
         <ul aria-label="Zamanlanacak postlar" className="flex flex-col">
           {rows.map((row) => (
             <li

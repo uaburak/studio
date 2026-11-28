@@ -29,6 +29,8 @@ import { describeError } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { startChat } from "../../state/chat-draft.ts";
 import { isHostUp, useBrands, useHost } from "../../state/studio.tsx";
+import { clientShareMenuEntries } from "../client-share/model.ts";
+import { clientShareHandlers } from "../client-share/store.ts";
 import { revokeEntries } from "../post-detail/post-facts.ts";
 import { usePostActions } from "./actions.ts";
 import {
@@ -36,6 +38,7 @@ import {
   deletionBlocker,
   generationFailure,
   groupByBrand,
+  isActiveJob,
   monthWithPosts,
   moveSelection,
   nearestMonth,
@@ -381,6 +384,11 @@ export function Board({
     const blocker = deletionBlocker(card.content);
     const failure = generationFailure(card);
     const revoke = revokeEntries(card.content, () => actions.askRevoke(card.content));
+    const client = clientShareMenuEntries(
+      card.content,
+      clientShareHandlers(card.content),
+      isActiveJob(card.job),
+    );
     return [
       { id: "open", label: "Düzenle", onSelect: () => cardActions.edit(card, mediaRect(card.id)) },
       {
@@ -400,6 +408,8 @@ export function Board({
           ]
         : []),
       ...(revoke.length ? [{ type: "separator" as const }, ...revoke] : []),
+      { type: "separator" },
+      ...client,
       { type: "separator" },
       {
         id: "caption",

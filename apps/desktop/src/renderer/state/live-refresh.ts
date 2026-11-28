@@ -33,6 +33,14 @@ export const TOPIC_QUERY_KEYS: Partial<Record<ChangeTopic, readonly (readonly un
     ["posts", "publishing-status"],
     ["publishing-status"],
   ],
+  // A post sent to / withdrawn from the customers, their decision, a note, a verbal approval:
+  // the posts' `clientShare` labels (lists and the opened post) and the customer notes.
+  "client-shares": [
+    ["posts", "contents"],
+    ["posts", "content"],
+    ["calendar", "contents"],
+    ["client-feedback"],
+  ],
 };
 
 /**

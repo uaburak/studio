@@ -473,6 +473,11 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "POST", path: "/api/contents/{id}/client-share", rule: p({ id: "content" }) },
   { method: "GET", path: "/api/contents/{id}/client-share", rule: p({ id: "content" }) },
   { method: "DELETE", path: "/api/contents/{id}/client-share", rule: p({ id: "content" }) },
+  {
+    method: "POST",
+    path: "/api/contents/{id}/client-share/verbal-approval",
+    rule: p({ id: "content" }),
+  },
   { method: "POST", path: "/api/contents/{id}/client-feedback", rule: p({ id: "content" }) },
   { method: "GET", path: "/api/client-feedback", rule: LIST },
   // --- comments ---------------------------------------------------------------------------------

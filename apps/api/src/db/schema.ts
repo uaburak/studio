@@ -93,6 +93,8 @@ export const ENUMS = {
   clientShareState: ["pending", "approved", "changes_requested"],
   clientFeedbackAuthor: ["client", "agency"],
   clientFeedbackKind: ["comment", "changes_requested", "approved"],
+  // --- verbal approvals (0040) ---
+  clientDecisionSource: ["client", "agency"],
 } as const;
 
 /**
@@ -1942,6 +1944,20 @@ export const clientShares = sqliteTable(
     sharedBy: text("shared_by"),
     decidedAt: integer("decided_at", { mode: "timestamp_ms" }),
     decidedBy: text("decided_by").references(() => users.id, { onDelete: "set null" }),
+    /**
+     * Who recorded the decision (0040): `client` (the customer, in the app) or `agency` (a verbal
+     * approval the owner / an Admin recorded). null: no decision (or one from before 0040).
+     */
+    decisionSource: text("decision_source", { enum: ENUMS.clientDecisionSource }),
+    /** The agency's note with a verbal approval. */
+    decisionNote: text("decision_note"),
+    /** The audit actor's label of an agency decision (the owner, an Admin, a device). */
+    decidedByLabel: text("decided_by_label"),
+    /**
+     * A verbal approval on a post never sent (0040): kept for the owner's label only, invisible
+     * to the customers until the post is settled (`syncAutoShares` then shows it).
+     */
+    hidden: integer("hidden", { mode: "boolean" }).notNull().default(false),
     updatedAt: updatedAt(),
   },
   (t) => [

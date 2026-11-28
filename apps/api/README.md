@@ -606,7 +606,20 @@ Müşteri (ajansın müşterisi, ayrı müşteri iPhone uygulaması) `client` ro
   istek sınırı).
 - **Sahip tarafı:** `POST|GET|DELETE /api/contents/{id}/client-share` (gönder / durum, `stale` / geri çek),
   `POST /api/contents/{id}/client-feedback` (yanıt), `GET /api/client-feedback` (gelen kutusu),
-  `GET /api/users?role=client&brandId=…`. Müşteri hesabı en az bir markaya bağlıdır.
+  `GET /api/users?role=client&brandId=…`. Müşteri hesabı en az bir markaya bağlıdır. Admin bu uçları yalnızca kendi
+  markalarında kullanır (başka markanın postu `404`).
+- **Sözlü onay (göç `0040`):** `POST /api/contents/{id}/client-share/verbal-approval` `{ note? }` müşterinin
+  telefonda / yüz yüze verdiği onayı kaydeder: karar `approved`, `decisionSource: "agency"`, not akışında ajansın
+  `approved` satırı, denetim `client.verbal_approval`. Hiç gönderilmemiş postta kayıt gizli tutulur (`visible: false`,
+  müşteri görmez; post onaylanınca / zamanlanınca otomatik paylaşımla görünür olur). Müşteri onayı zamanlamak ya da
+  yayınlamak için **hiçbir zaman** şart değildir; Mac yalnızca bilgilendiren bir uyarı gösterir.
+- **Liste özeti:** `GET /api/contents` ve `GET /api/contents/{id}` her post için `clientShare` taşır (`mode`, `state`,
+  `stale`, `sharedAt`, `decidedAt`, `decisionSource`, `visible`, `automatic`, `unansweredNotes`; gönderilmemişse
+  `null`), aynı sorguda (`left join client_shares`), marka kapsamı SQL'de. Değişiklikler `studio.changed`
+  `client-shares` konusuyla duyurulur; delta eşitlemede paylaşım / not değişen postlar da gelir.
+- **Müşterinin "Onay bekleyenler"i:** `state=awaiting_approval` yalnızca onay için gönderilmiş ve karar bekleyen
+  postlardır; bilgi için ve otomatik paylaşımlar, zamanlanan / yayımlanan postlar düşmez. Revize istenenler
+  `state=changes_requested` ile ayrı bölümde.
 - **Davet akışı (e-posta yok):** sahip `POST /api/users` (`role: "client"`, `brandIds`) ile hesabı açar; yanıttaki
   davet token'ı (`sui_…`, 72 saat, tek kullanımlık, sunucuda yalnızca SHA-256'sı) yalnızca bir kez görünür. Sahip
   bunu müşteriye bağlantı ya da kopyalanabilir kod olarak iletir. Müşteri uygulamada `POST /api/auth/invites/inspect`

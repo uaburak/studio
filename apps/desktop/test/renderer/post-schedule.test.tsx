@@ -395,6 +395,42 @@ describe("schedule sheet", () => {
     }
   });
 
+  it("warns when the customer has not approved, but still lets the owner schedule", async () => {
+    const c = contentFor(version("p1", 1), {
+      status: "approved",
+      clientShare: {
+        mode: "approval",
+        state: "changes_requested",
+        stale: false,
+        sharedAt: "2026-11-16T10:00:00.000Z",
+        decidedAt: "2026-11-16T12:00:00.000Z",
+        decisionSource: "client",
+        visible: true,
+        automatic: false,
+        unansweredNotes: 1,
+      },
+    });
+    const { api } = fakeScheduleApi(c);
+    wrap(
+      <ScheduleSheet
+        open
+        content={c}
+        slideHtml={null}
+        hash={null}
+        accounts={[account()]}
+        initialDate={new Date(Date.now() + 2 * 86_400_000)}
+        onClose={() => undefined}
+        onDone={() => undefined}
+      />,
+      api,
+    );
+    expect(
+      screen.getByText("Müşteri revize istedi; yine de devam edebilirsin."),
+    ).toBeInTheDocument();
+    // Never a gate: the time and account are fine, so "Zamanla" waits only for the rule check.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Zamanla" })).toBeEnabled());
+  });
+
   it("disables scheduling while nothing is picked or the time has passed", async () => {
     const c = contentFor(version("p1", 1), { status: "approved" });
     const { api } = fakeScheduleApi(c);

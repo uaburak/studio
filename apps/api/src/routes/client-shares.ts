@@ -7,6 +7,7 @@ import {
   ClientFeedbackPage,
   ClientShareCreate,
   ClientShareStatus,
+  ClientVerbalApproval,
   EntityId,
 } from "@studio/contract";
 import { and, asc, desc, eq, lt, type SQL } from "drizzle-orm";
@@ -14,6 +15,7 @@ import { createDb } from "../db/client.ts";
 import { clientFeedback, clientShares } from "../db/schema.ts";
 import { pushScope } from "../lib/admin-scope.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
+import { announceChange, clientShareChange } from "../lib/changes.ts";
 import { shareVersion, toClientFeedback, toShareStatus } from "../lib/client-portal.ts";
 import { badRequest, conflict, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
@@ -23,9 +25,11 @@ import { assertNotTrashed, loadContent } from "./contents.ts";
 
 /*
  * The owner's side of the customer surface (Aşama 5): send a post to the brand's customers (the
- * current version, for approval or for information), see their decision, withdraw it, and read /
- * answer their notes. The owner only (the Mac, a paired phone, an `owner` session); never the
- * worker or a member / client session.
+ * current version, for approval or for information), see their decision, withdraw it, record a
+ * verbal approval, and read / answer their notes. The owner (the Mac, a paired phone, an `owner`
+ * session) or an Admin on its own brands (lib/admin-scope.ts: another brand's post is 404); never
+ * the worker or a client session. A customer's approval is never required to schedule or publish
+ * (customers approve verbally too): these routes only record it.
  */
 
 const tags = ["Client"];
@@ -35,6 +39,7 @@ const Params = z.object({ id: EntityId });
 export const clientShareRoutes = createRouter();
 for (const path of [
   "/api/contents/:id/client-share",
+  "/api/contents/:id/client-share/verbal-approval",
   "/api/contents/:id/client-feedback",
   "/api/client-feedback",
 ]) {
@@ -86,6 +91,10 @@ clientShareRoutes.openapi(
       sharedBy: actor.label,
       decidedAt: null,
       decidedBy: null,
+      decisionSource: null,
+      decisionNote: null,
+      decidedByLabel: null,
+      hidden: false,
       updatedAt: now,
     };
     await db.batch([
@@ -106,6 +115,112 @@ clientShareRoutes.openapi(
         { at: now },
       ),
     ]);
+    await announceChange(c.env, clientShareChange(row.brandId));
+    const share = await db.query.clientShares.findFirst({
+      where: eq(clientShares.contentId, row.id),
+    });
+    if (!share) throw notFound("client share", row.id);
+    return c.json(ClientShareStatus.parse(await toShareStatus(db, share, current.id)), 200);
+  },
+);
+
+clientShareRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/contents/{id}/client-share/verbal-approval",
+    tags,
+    summary: "Record the customer's verbal approval of the post's current version (owner / Admin)",
+    description:
+      "The customer approved by phone or in person: the share's decision becomes `approved` with " +
+      '`decisionSource: agency` ("Müşteri onayladı (sözlü)"), a note goes into the thread as ' +
+      "the agency's, audit `client.verbal_approval`. On a post never sent nothing is shown to the " +
+      "customers (`visible: false`) until the post is settled. Not needed to schedule or publish. " +
+      "409 without a version, in the trash, or when the customer already approved this version.",
+    request: { params: Params, body: jsonBody(ClientVerbalApproval) },
+    responses: {
+      200: json(ClientShareStatus, "Recorded."),
+      400: errors[400],
+      403: forbidden,
+      404: errors[404],
+      409: errors[409],
+    },
+  }),
+  async (c) => {
+    const { id } = c.req.valid("param");
+    const input = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const { row, current } = await loadContent(db, id);
+    assertNotTrashed(row);
+    if (!current?.id) throw conflict("Postun henüz bir sürümü yok; önce üretin.");
+    const existing = await db.query.clientShares.findFirst({
+      where: eq(clientShares.contentId, row.id),
+    });
+    if (
+      existing?.state === "approved" &&
+      existing.decisionSource !== "agency" &&
+      existing.versionId === current.id
+    ) {
+      throw conflict("Müşteri bu sürümü zaten onayladı.");
+    }
+    const principal = c.get("principal");
+    const actor = await auditActor(db, principal);
+    const now = new Date();
+    const note = input.note ? input.note : null;
+    const decision = {
+      versionId: current.id,
+      contentHash: current.contentHash,
+      mode: "approval" as const,
+      state: "approved" as const,
+      decidedAt: now,
+      decidedBy: principal?.kind === "user" ? principal.userId : null,
+      decisionSource: "agency" as const,
+      decisionNote: note,
+      decidedByLabel: agencyName(actor),
+      updatedAt: now,
+    };
+    await db.batch([
+      existing
+        ? db.update(clientShares).set(decision).where(eq(clientShares.contentId, row.id))
+        : // Never sent: kept for the agency's label only; the customers do not see it.
+          db.insert(clientShares).values({
+            contentId: row.id,
+            brandId: row.brandId,
+            title: null,
+            message: null,
+            sharedAt: now,
+            sharedBy: actor.label,
+            hidden: true,
+            ...decision,
+          }),
+      db.insert(clientFeedback).values({
+        id: newId(),
+        contentId: row.id,
+        brandId: row.brandId,
+        versionId: current.id,
+        userId: principal?.kind === "user" ? principal.userId : null,
+        authorKind: "agency",
+        authorName: agencyName(actor),
+        kind: "approved",
+        body: note ?? "",
+        slideIndex: null,
+        x: null,
+        y: null,
+        createdAt: now,
+      }),
+      auditStatement(
+        db,
+        actor,
+        {
+          action: "client.verbal_approval",
+          entityType: "content",
+          entityId: row.id,
+          brandId: row.brandId,
+          detail: { versionId: current.id, sent: !!existing && !existing.hidden },
+        },
+        { at: now },
+      ),
+    ]);
+    await announceChange(c.env, clientShareChange(row.brandId));
     const share = await db.query.clientShares.findFirst({
       where: eq(clientShares.contentId, row.id),
     });
@@ -168,6 +283,7 @@ clientShareRoutes.openapi(
         { whenChanged: true },
       ),
     ]);
+    await announceChange(c.env, clientShareChange(row.brandId));
     return c.body(null, 204);
   },
 );
@@ -235,6 +351,7 @@ clientShareRoutes.openapi(
         { at: now },
       ),
     ]);
+    await announceChange(c.env, clientShareChange(row.brandId));
     const rows = await db
       .select()
       .from(clientFeedback)

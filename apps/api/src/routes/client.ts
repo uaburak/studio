@@ -36,7 +36,9 @@ import {
   schedules,
 } from "../db/schema.ts";
 import { type AuditActor, auditActor, auditStatement } from "../lib/audit.ts";
+import { announceChange, clientShareChange } from "../lib/changes.ts";
 import {
+  CLIENT_DECISION,
   clientMetrics,
   clientStateCondition,
   coversOf,
@@ -320,7 +322,13 @@ clientRoutes.openapi(
       await db.batch([
         db
           .update(clientShares)
-          .set({ state: "approved", decidedAt: now, decidedBy: scope.userId, updatedAt: now })
+          .set({
+            state: "approved",
+            decidedAt: now,
+            decidedBy: scope.userId,
+            ...CLIENT_DECISION,
+            updatedAt: now,
+          })
           .where(
             and(
               eq(clientShares.contentId, content.id),
@@ -355,6 +363,7 @@ clientRoutes.openapi(
           { whenChanged: true },
         ),
       ]);
+      await announceChange(c.env, clientShareChange(content.brandId));
     }
     const fresh = await loadVisibleContent(db, scope, content.id);
     return c.json(ClientContent.parse(await toClientContent(db, fresh.content, fresh.share)), 200);
@@ -395,6 +404,7 @@ clientRoutes.openapi(
           state: "changes_requested",
           decidedAt: now,
           decidedBy: scope.userId,
+          ...CLIENT_DECISION,
           updatedAt: now,
         })
         .where(
@@ -430,6 +440,7 @@ clientRoutes.openapi(
         { whenChanged: true },
       ),
     ]);
+    await announceChange(c.env, clientShareChange(content.brandId));
     const fresh = await loadVisibleContent(db, scope, content.id);
     return c.json(ClientContent.parse(await toClientContent(db, fresh.content, fresh.share)), 200);
   },
@@ -487,6 +498,7 @@ clientRoutes.openapi(
         { at: now },
       ),
     ]);
+    await announceChange(c.env, clientShareChange(content.brandId));
     const rows = await db
       .select()
       .from(clientFeedback)
@@ -642,7 +654,10 @@ clientRoutes.openapi(
       .from(postInsights)
       .innerJoin(schedules, eq(schedules.id, postInsights.scheduleId))
       .innerJoin(contents, eq(contents.id, postInsights.contentId))
-      .leftJoin(clientShares, eq(clientShares.contentId, postInsights.contentId))
+      .leftJoin(
+        clientShares,
+        and(eq(clientShares.contentId, postInsights.contentId), eq(clientShares.hidden, false)),
+      )
       .where(
         and(
           inArray(postInsights.brandId, brandIds),

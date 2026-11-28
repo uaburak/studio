@@ -401,7 +401,9 @@ export const ApprovalUpdatedEvent = z.object({
  * - `schedules`: a schedule was created, moved, cancelled or changed state (published, failed);
  * - `comments`: comments were read, replied to, moderated or marked read;
  * - `host-settings`: a paired phone queued a change for the Mac (the Mac's settings bridge);
- * - `publishing`: the publishing settings or the cloud sync state changed.
+ * - `publishing`: the publishing settings or the cloud sync state changed;
+ * - `client-shares`: a post was sent to / withdrawn from the customers, a customer decided or
+ *   wrote a note, or the agency recorded a verbal approval (`Content.clientShare`, the inbox).
  */
 export const CHANGE_TOPICS = [
   "conversations",
@@ -409,6 +411,7 @@ export const CHANGE_TOPICS = [
   "comments",
   "host-settings",
   "publishing",
+  "client-shares",
 ] as const;
 export type ChangeTopic = (typeof CHANGE_TOPICS)[number];
 
