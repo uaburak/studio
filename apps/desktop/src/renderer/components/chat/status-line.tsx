@@ -3,6 +3,9 @@
 // the usage ring (usage card above). A Mac problem shows on the left.
 import type { WorkerPresence } from "@studio/contract";
 import { useState } from "react";
+import { brandAllowed, isOwner } from "../../features/access/access.ts";
+import { useAccess } from "../../features/access/use-access.tsx";
+import { useBrandSpend } from "../../features/brand/users-data.ts";
 import {
   type AgentChoice,
   EFFORTS,
@@ -111,7 +114,75 @@ function GeminiSpendLine() {
   );
 }
 
+/**
+ * An Admin's usage card: the brand's AI spend this month against its cap (the owner's Claude
+ * subscription, global budget and Mac details are not theirs; `/api/ai/spend` would be 403).
+ */
+export function BrandUsageCard() {
+  const access = useAccess();
+  const current = useAppStore((s) => s.currentBrandId);
+  const available = useSpendAvailable();
+  const brandId = brandAllowed(access, current) ? current : (access.brandIds[0] ?? null);
+  const brand = access.brands.find((b) => b.id === brandId);
+  return (
+    <div className="w-[272px]">
+      <div className="mb-3 text-body font-medium text-fg">
+        Yapay zekâ harcaması{brand?.name ? ` · ${brand.name}` : ""}
+      </div>
+      {!brandId ? (
+        <p className="text-footnote text-fg-2">Bu hesaba henüz marka verilmedi.</p>
+      ) : available ? (
+        <BrandSpendBody brandId={brandId} />
+      ) : null}
+    </div>
+  );
+}
+
+function BrandSpendBody({ brandId }: { brandId: string }) {
+  const spend = useBrandSpend(brandId);
+  const data = spend.data;
+  return (
+    <>
+      {spend.isError ? (
+        <p className="text-footnote text-fg-2">Harcama şu an okunamadı.</p>
+      ) : !data ? (
+        <p className="text-footnote text-fg-2">Yükleniyor…</p>
+      ) : (
+        <>
+          <div className="flex items-baseline justify-between text-body">
+            <span className="text-fg">Bu ay</span>
+            <span className={data.warning ? "text-accent-text" : "text-fg-2"}>
+              {formatUsd(data.month.costUsd)}
+            </span>
+          </div>
+          <div className="text-footnote text-fg-3">Bugün {formatUsd(data.today.costUsd)}</div>
+          {data.monthlyCapUsd !== null ? (
+            <>
+              <div className="mt-1 mb-1.5 text-footnote text-fg-3">
+                {data.exhausted
+                  ? `Aylık tavan (${formatUsd(data.monthlyCapUsd)}) doldu; yeni ücretli işler bekler.`
+                  : `Aylık tavan ${formatUsd(data.monthlyCapUsd)}`}
+              </div>
+              <Meter
+                percent={Math.min(100, data.usedPercent ?? 0)}
+                tone={data.warning || data.exhausted ? "danger" : "info"}
+              />
+            </>
+          ) : (
+            <div className="mt-1 text-footnote text-fg-3">Bu marka için aylık tavan yok.</div>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
 export function UsageCard({ presence }: { presence: WorkerPresence | null }) {
+  const owner = isOwner(useAccess());
+  return owner ? <OwnerUsageCard presence={presence} /> : <BrandUsageCard />;
+}
+
+function OwnerUsageCard({ presence }: { presence: WorkerPresence | null }) {
   const showPanel = useAppStore((s) => s.showPanel);
   const spendAvailable = useSpendAvailable();
   const meters = usageMeters(presence?.usage);

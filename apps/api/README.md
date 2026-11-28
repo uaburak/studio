@@ -633,7 +633,9 @@ Müşteri, markasıyla ilgili ajansın ajanıyla sohbet eder; ajans (sahip) ayn�
   akışını (`/api/jobs/stream`) açamaz, değişiklik dürtmelerini almaz; müşteri yazınca sahibin uygulamalarına veri
   taşımayan `studio.changed` (`conversations`) gider.
 - **Ajan müşteri kipinde:** müşteri mesajı tur başlatır (varsayılan model ve mevcut bütçe kuralları; ajan zaten
-  cevap yazıyorsa yeni tur açılmaz). Ajan yalnızca müşteri araçlarını görür (`client_list_posts`, `client_get_post`,
+  cevap yazıyorsa o an yeni tur açılmaz, `agentReplying: false`). Tur bitince (tamamlandı ya da hata; iptalde değil)
+  turun okuduktan sonra yazılmış bekleyen bir müşteri mesajı varsa, en yenisi için tek bir tur daha başlar (bütün
+  sohbet yazmaları Hub'da sırayla geçtiği için çift tur olmaz; aynı turun tekrar bitirilmesi yeni tur açmaz). Ajan yalnızca müşteri araçlarını görür (`client_list_posts`, `client_get_post`,
   `client_calendar`, `request_revision`, `note_to_agency`); üretim, onay, zamanlama, yayın, silme, marka / ürün /
   hesap / bütçe araçları yoktur. Sunucu ikinci kilit olarak: işçi her çağrıda turu `X-Studio-Run` ile adlandırır ve
   müşteri sohbetinin turu yalnızca kendi tur uçlarına (`/api/worker/runs/{runId}/…`) ulaşır (gerisi `403`); müşteri
@@ -666,8 +668,16 @@ yeniden kurularak değişebilirdi; göçler yalnızca ekler), uygulamalar `USER_
   rota `403` (varsayılan RED). Başka markanın kaynağı her zaman `404` (varlığı bile öğrenilmez). Ayrıca sorgu ve JSON
   gövdesindeki kimliğe benzeyen her değer marka tablolarında aranır; başka markanınki (ya da markasızsa) `404`.
   Arama (`q`), delta eşitleme (`updatedSince`; tombstone'lar markaya süzülür), `/api/jobs/stream` (Admin için `brandId`
-  ya da `jobId` zorunlu), sohbet akışları (presence yalnızca `online` / `lastSeenAt`), medya / küçük resim ve
-  müşteri notu kutusu aynı kapsamla çalışır. `requireOwner` / `requireLocal` sahibe özel kaldı.
+  ya da `jobId` zorunlu), sohbet akışları, medya / küçük resim ve müşteri notu kutusu aynı kapsamla çalışır.
+  `requireOwner` / `requireLocal` sahibe özel kaldı.
+- **Kısıtlı presence (`src/lib/presence-scope.ts`):** Admin'in iş / sohbet akışları ve `GET /api/workers/presence`
+  aynı indirgenmiş görünümü verir: çevrimiçi mi, anonim worker'lar (`worker-1` …; yetenekler, özellikler, kapanıyor
+  mu) ve Claude / Gemini / diğer sağlayıcıların yalnızca hazır olup olmadığı (model menüsü buna göre). Worker adı /
+  sürümü, çalışan işler, kuyruk, e-posta, plan, hesap etiketi, abonelik kullanımı, araçlar yok.
+- **Eşitleme:** `POST /api/comments/sync` ve `POST /api/insights/sync` Admin'e yalnızca kendi markasıyla açık
+  (`brandId`, istatistikte `contentId` de olur; ikisi de yoksa ya da başka markanınsa `404`); işçi o zaman yalnızca o
+  markanın hesaplarını okur. `/api/ai/preferences`, `/api/ai/spend`, `/api/publishing/sync` sahibin kaldı; uygulamalar
+  Admin'de bunları çağırmaz (Kullanım kartı markanın harcamasını `/api/brands/{id}/ai-spend` ile gösterir).
 - **Ajan:** Admin'in mesajıyla başlayan tur `agent_runs.scope_user_id` taşır. Worker turun her çağrısında
   `X-Studio-Run` gönderir; `runScopeGuard` o çağrılara Admin'in markalarından yalnızca sohbetin markasını kapsam verir ve
   aynı tabloyu uygular (artı turun kendi `/api/worker/runs/{runId}/…` uçları; diğer worker uçları `403`). Kapsamlı turun

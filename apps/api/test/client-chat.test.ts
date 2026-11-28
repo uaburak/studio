@@ -555,3 +555,72 @@ describe("customer conversations: the stream", () => {
     ws.close();
   });
 });
+
+describe("customer conversations: messages written while the agent answers", () => {
+  async function runs(conversationId: string) {
+    const res = await call<AgentRunList>("GET", `/api/conversations/${conversationId}/runs`, LOCAL);
+    expect(res.status).toBe(200);
+    return AgentRunList.parse(res.body).items;
+  }
+
+  async function complete(runId: string) {
+    const done = await call("POST", `/api/worker/runs/${runId}/complete`, {
+      ...WORKER(),
+      "X-Studio-Run": runId,
+    });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+  }
+
+  it("answers the waiting customer message with one more turn when the turn ends", async () => {
+    const { a, client } = await world();
+    const conv = await openClientConversation(client.headers(), a.id);
+    const first = await clientSend(client.headers(), conv.id, "Merhaba");
+    expect(first.agentReplying).toBe(true);
+    const r1 = await latestRunId(conv.id);
+    await startRun(r1);
+    // Written while the agent answers: no turn yet.
+    const second = await clientSend(client.headers(), conv.id, "Bir de takvim?");
+    expect(second.agentReplying).toBe(false);
+    const third = await clientSend(client.headers(), conv.id, "Bir de sonuçlar?");
+    expect(third.agentReplying).toBe(false);
+    expect(await runs(conv.id)).toHaveLength(1);
+
+    await complete(r1);
+    const after = await runs(conv.id);
+    // Exactly one more turn, for the newest waiting message (it reads the whole conversation).
+    expect(after).toHaveLength(2);
+    const r2 = after.find((r) => r.id !== r1);
+    expect(r2?.status).toBe("queued");
+    expect(r2?.triggerMessageId).toBe(third.message.id);
+    // Finishing the run again (worker retry) starts nothing more.
+    await complete(r1);
+    expect(await runs(conv.id)).toHaveLength(2);
+
+    // The follow-up turn reads the messages and ends: nothing waits any more.
+    await startRun(r2?.id as string);
+    await complete(r2?.id as string);
+    expect(await runs(conv.id)).toHaveLength(2);
+  });
+
+  it("starts no follow-up for messages the turn read or after a cancel", async () => {
+    const { a, client } = await world();
+    // Written before the queued turn started: the turn reads it, no follow-up.
+    const conv = await openClientConversation(client.headers(), a.id);
+    await clientSend(client.headers(), conv.id, "Merhaba");
+    const r1 = await latestRunId(conv.id);
+    await clientSend(client.headers(), conv.id, "Ek soru");
+    await startRun(r1);
+    await complete(r1);
+    expect(await runs(conv.id)).toHaveLength(1);
+
+    // The agency cancels the turn: the waiting message stays for the agency.
+    const conv2 = await openClientConversation(client.headers(), a.id);
+    await clientSend(client.headers(), conv2.id, "Merhaba");
+    const c1 = await latestRunId(conv2.id);
+    await startRun(c1);
+    await clientSend(client.headers(), conv2.id, "Orada mısınız?");
+    const cancel = await call("POST", `/api/agent-runs/${c1}/cancel`, LOCAL);
+    expect(cancel.status, JSON.stringify(cancel.body)).toBe(200);
+    expect(await runs(conv2.id)).toHaveLength(1);
+  });
+});

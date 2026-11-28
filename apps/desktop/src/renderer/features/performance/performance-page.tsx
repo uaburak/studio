@@ -16,7 +16,7 @@ import { Button, cn, SegmentedControl, Spinner, TagPill } from "../../components
 import { IconChart, IconRefresh, IconWarning, PlatformIcon } from "../../components/ui/icons.tsx";
 import { describeError } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
-import { isOwner } from "../access/access.ts";
+import { canSyncEngagement } from "../access/access.ts";
 import { useAccess } from "../access/use-access.tsx";
 import { FieldLabel, PageHeader, PaneMessage } from "../pane-ui.tsx";
 import { usePanelBrand } from "../panel-brand.ts";
@@ -74,8 +74,8 @@ export function PerformanceBody({ brandId, brandName }: { brandId: string; brand
     platform === "all" ? null : (platform as Platform),
   );
   const sync = useInsightsSync({ brandId });
-  // Reading statistics now syncs every account: the owner's (an Admin sees the last read).
-  const owner = isOwner(useAccess());
+  // The owner, or an Admin for its own brand (the server reads only this brand's accounts).
+  const owner = canSyncEngagement(useAccess(), brandId);
   const perf = data.data;
 
   return (

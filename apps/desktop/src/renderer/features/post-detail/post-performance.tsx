@@ -5,7 +5,7 @@ import { type ContentPerformance, METRIC_LABEL, type Schedule } from "@studio/co
 import { useState } from "react";
 import { Button, cn, Spinner, TagPill } from "../../components/ui/controls.tsx";
 import { IconRefresh, PlatformIcon } from "../../components/ui/icons.tsx";
-import { isOwner } from "../access/access.ts";
+import { canSyncEngagement } from "../access/access.ts";
 import { useAccess } from "../access/use-access.tsx";
 import { useContentPerformance, useInsightsSync } from "../performance/performance-data.ts";
 import {
@@ -35,7 +35,7 @@ export function PostPerformancePanel({
   const readable = hasReadablePublish(schedules);
   const data = useContentPerformance(readable ? contentId : null);
   const sync = useInsightsSync({ contentId });
-  const owner = isOwner(useAccess());
+  const owner = canSyncEngagement(useAccess());
   if (!readable) return null;
   return (
     <section aria-label="Performans" className="flex flex-col gap-1.5">

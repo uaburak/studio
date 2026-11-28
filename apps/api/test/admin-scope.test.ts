@@ -432,7 +432,9 @@ describe("an admin's own brand", () => {
       ["POST", "/api/users"],
       ["GET", "/api/audit-log"],
       ["GET", "/api/workers/tokens"],
-      ["GET", "/api/workers/presence"],
+      ["GET", "/api/workers/claude"],
+      ["GET", "/api/workers/providers"],
+      ["POST", "/api/publishing/sync"],
       ["GET", "/api/devices"],
       ["GET", "/api/publishing/status"],
       ["POST", "/api/maintenance/purge"],
@@ -447,6 +449,58 @@ describe("an admin's own brand", () => {
         `${method} ${path}`,
       );
     }
+  });
+
+  it("reads its own brand's comments and statistics now, never every account", async () => {
+    const w = await world();
+    const h = w.admin.headers();
+    // Without a brand the job would read every account: refused.
+    expectCode(await call("POST", "/api/comments/sync", h, {}), 404, "not_found", "comments {}");
+    expectCode(await call("POST", "/api/insights/sync", h, {}), 404, "not_found", "insights {}");
+    expectCode(await call("POST", "/api/comments/sync", h, { brandId: w.b.id }), 404, "not_found");
+    expectCode(await call("POST", "/api/insights/sync", h, { brandId: w.b.id }), 404, "not_found");
+    expectCode(
+      await call("POST", "/api/insights/sync", h, { contentId: w.inB.content.id }),
+      404,
+      "not_found",
+    );
+    const comments = await call<{ type: string; brandId?: string; payload: unknown }>(
+      "POST",
+      "/api/comments/sync",
+      h,
+      { brandId: w.a.id },
+    );
+    expect(comments.status, JSON.stringify(comments.body)).toBe(202);
+    expect(comments.body).toMatchObject({
+      type: "comments.sync",
+      brandId: w.a.id,
+      payload: { brandId: w.a.id },
+    });
+    const insights = await call<{ type: string; brandId?: string; payload: unknown }>(
+      "POST",
+      "/api/insights/sync",
+      h,
+      { contentId: w.inA.content.id },
+    );
+    expect(insights.status, JSON.stringify(insights.body)).toBe(202);
+    expect(insights.body).toMatchObject({
+      type: "insights.sync",
+      brandId: w.a.id,
+      payload: { brandId: w.a.id, contentId: w.inA.content.id },
+    });
+  });
+
+  it("reads a reduced presence (online, anonymous workers, model readiness)", async () => {
+    const w = await world();
+    const res = await call<Record<string, unknown>>(
+      "GET",
+      "/api/workers/presence",
+      w.admin.headers(),
+    );
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ currentJobs: [], queueLength: 0 });
+    expect(res.body).not.toHaveProperty("usage");
+    expect(res.body).not.toHaveProperty("tools");
   });
 
   it("reports its role, brands and capabilities in /api/auth/me", async () => {

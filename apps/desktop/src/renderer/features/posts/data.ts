@@ -24,7 +24,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useApi } from "../../lib/api.ts";
 import { fetchAllPages, truncatedKey, useListTruncated } from "../../lib/paging.ts";
 import { isHostUp, useHost, useJobs, useJobsSnapshot } from "../../state/studio.tsx";
@@ -433,6 +433,19 @@ export function usePublishingStatus() {
     enabled: up && owner,
     staleTime: 60_000,
   });
+}
+
+/**
+ * After scheduling / publishing: ask the worker to push cloud orders now. The owner's setting
+ * (`POST /api/publishing/sync` is 403 for an Admin, whose schedules the Hub's own sweep sends),
+ * so for anyone else this does nothing instead of a refused request.
+ */
+export function usePublishingNudge(): () => void {
+  const api = useApi();
+  const owner = isOwner(useAccess());
+  return useCallback(() => {
+    if (owner) void api.publishing.requestSync().catch(() => undefined);
+  }, [api, owner]);
 }
 
 // --- cache updates ----------------------------------------------------------------------------

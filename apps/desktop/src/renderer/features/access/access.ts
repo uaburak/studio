@@ -118,6 +118,16 @@ export const isAdmin = (access: Access) => access.role === "member";
 export const isClient = (access: Access) => access.role === "client";
 
 /**
+ * "Şimdi güncelle / yenile" (comments, statistics): the owner, and an Admin for one of its own
+ * brands (always sent with `brandId` / `contentId`; the server reads only that brand's accounts).
+ */
+export function canSyncEngagement(access: Access, brandId?: string | null): boolean {
+  if (access.role === "owner") return true;
+  if (access.role !== "member") return false;
+  return brandId === undefined || brandAllowed(access, brandId);
+}
+
+/**
  * Who and what the cached data belongs to: another account, role or brand set means every
  * cached answer may belong to someone else (state/access-watcher clears them). Null: unknown.
  */

@@ -479,7 +479,13 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "GET", path: "/api/comments", rule: LIST },
   { method: "GET", path: "/api/comments/summary", rule: LIST },
   { method: "POST", path: "/api/comments/read", rule: LIST },
-  { method: "POST", path: "/api/comments/sync", rule: F("tüm hesapları eşitler") },
+  {
+    // An Admin: only with `brandId` of its own brand (the worker then reads only that brand's
+    // accounts; without a brand the job would read every account).
+    method: "POST",
+    path: "/api/comments/sync",
+    rule: p({}, { body: { brandId: "brand" }, requireBrand: true }),
+  },
   { method: "GET", path: "/api/comments/{id}", rule: p({ id: "comment" }) },
   { method: "POST", path: "/api/comments/{id}/reply", rule: p({ id: "comment" }) },
   { method: "POST", path: "/api/comments/{id}/moderate", rule: p({ id: "comment" }) },
@@ -564,7 +570,14 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "GET", path: "/api/host/settings", rule: OWNER },
   { method: "POST", path: "/api/host/settings/changes", rule: OWNER },
   { method: "POST", path: "/api/host/settings/sync", rule: OWNER },
-  { method: "GET", path: "/api/workers/presence", rule: F("sahibin altyapısı (worker'lar)") },
+  {
+    method: "GET",
+    path: "/api/workers/presence",
+    rule: {
+      kind: "handler",
+      why: "Admin'e kısıtlı görünüm: çevrimiçi mi, hangi modeller hazır (hub.ts scopedPresence)",
+    },
+  },
   { method: "GET", path: "/api/workers/claude", rule: OWNER },
   { method: "POST", path: "/api/workers/claude/login", rule: OWNER },
   { method: "POST", path: "/api/workers/claude/status", rule: OWNER },
@@ -592,7 +605,12 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "DELETE", path: "/api/users/{id}", rule: OWNER },
   // --- insights ---------------------------------------------------------------------------------
   { method: "GET", path: "/api/contents/{id}/performance", rule: p({ id: "content" }) },
-  { method: "POST", path: "/api/insights/sync", rule: F("tüm hesapları eşitler") },
+  {
+    // An Admin: only for its own brand or one of its posts (`brandId` / `contentId` required).
+    method: "POST",
+    path: "/api/insights/sync",
+    rule: p({}, { body: { brandId: "brand", contentId: "content" }, requireBrand: true }),
+  },
   // --- instagram import -------------------------------------------------------------------------
   {
     method: "POST",

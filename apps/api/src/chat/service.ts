@@ -62,7 +62,7 @@ import {
   type UserMessageResult,
   utf8Length,
 } from "@studio/contract";
-import { and, count, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { z } from "zod";
 import type { Db } from "../db/client.ts";
@@ -690,6 +690,8 @@ function startTurn(
   conv: ConversationRow,
   triggerMessageId: string,
   choice: TurnChoice = {},
+  /** Whose turn it is (undefined: the change's own `scopeUserId`). */
+  scopeUserId: string | null = change.scopeUserId,
 ): AgentRunRow {
   const { db, now } = change;
   const runId = newId();
@@ -729,7 +731,7 @@ function startTurn(
     updatedAt: now,
     startedAt: null,
     finishedAt: null,
-    scopeUserId: change.scopeUserId,
+    scopeUserId,
   };
   change.add(db.insert(agentRuns).values(run));
   change.jobCreated(jobId);
@@ -860,7 +862,57 @@ async function finishRun(change: Change, run: AgentRunRow, outcome: RunOutcome):
     convAfter = { ...conv, ...session };
   }
   change.emit(conv.id, { type: "run.updated", run: toAgentRun(next) });
-  change.emit(conv.id, { type: "conversation.updated", conversation: convView(convAfter, null) });
+  // A customer wrote while the agent was answering (no turn started then): answer that now.
+  const followUp = await clientFollowUp(change, conv, run, outcome);
+  change.emit(conv.id, {
+    type: "conversation.updated",
+    conversation: convView(convAfter, followUp?.id ?? null),
+  });
+}
+
+/**
+ * The turn that answers what a customer wrote while the previous turn ran (`sendClientMessage`
+ * starts none then). Only customer conversations, not archived, not after a cancel (the agency
+ * stopped the agent on purpose). The pending message is the customer's newest one written after
+ * the finished turn read the conversation (`startedAt`; `createdAt` if it never started), and only
+ * when no turn answers it already. One at a time: every chat change goes through the Hub in order,
+ * so two finishing calls cannot both start one, and a repeated finish (`completeRun` of a run
+ * already completed) never reaches here.
+ */
+async function clientFollowUp(
+  change: Change,
+  conv: ConversationRow,
+  run: AgentRunRow,
+  outcome: RunOutcome,
+): Promise<AgentRunRow | null> {
+  if (!isClientConversation(conv) || conv.status === "archived") return null;
+  if (outcome.status === "cancelled") return null;
+  const { db } = change;
+  const readAt = run.startedAt ?? run.createdAt;
+  const [pending] = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, conv.id),
+        eq(messages.role, "user"),
+        eq(messages.authorKind, "client"),
+        ne(messages.id, run.triggerMessageId),
+        gt(messages.createdAt, readAt),
+      ),
+    )
+    .orderBy(desc(messages.createdAt))
+    .limit(1);
+  if (!pending) return null;
+  const answered = await db.query.agentRuns.findFirst({
+    where: eq(agentRuns.triggerMessageId, pending.id),
+  });
+  if (answered) return null;
+  // Another turn still active (never in practice: one at a time per customer conversation).
+  const active = await activeRunOf(db, conv.id);
+  if (active && active.id !== run.id) return null;
+  // Customer turns are never an Admin's (the run's own scope, normally none).
+  return startTurn(change, conv, pending.id, {}, run.scopeUserId);
 }
 
 /** Load the run's assistant message, or plan to create it (status streaming). */

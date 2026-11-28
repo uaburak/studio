@@ -40,6 +40,7 @@ import {
   type AssetUploadFields,
   AssetUsageList,
   assetThumbnailPath,
+  thumbnailWidth,
 } from "./asset.ts";
 import {
   type AssetAnalysisBackfillInput,
@@ -150,16 +151,37 @@ import {
 import {
   type AgencyReplyCreate,
   CLIENT_RUN_HEADER,
+  ClientConversation,
+  type ClientConversationCreate,
+  ClientConversationList,
+  type ClientConversationListQuery,
+  type ClientConversationStreamMessage,
   ClientConversationSummary,
+  type ClientMessageCreate,
+  ClientMessageList,
+  type ClientMessageListQuery,
+  ClientMessageResult,
   type ClientRevisionCreate,
   ClientRevisionResult,
+  decodeClientConversationStreamMessage,
 } from "./client-chat.ts";
 import {
+  type AccountDeleteRequest,
+  type ClientApprove,
+  ClientBrandList,
   ClientCalendar,
   type ClientCalendarQuery,
   ClientContent,
   ClientContentList,
   type ClientContentListQuery,
+  type ClientFeedbackCreate,
+  ClientFeedbackList,
+  ClientPerformance,
+  type ClientPerformanceQuery,
+  ClientUpload,
+  type ClientUploadFields,
+  ClientUploadList,
+  type ClientUploadListQuery,
 } from "./client-portal.ts";
 import {
   CommentList,
@@ -435,6 +457,15 @@ interface RequestOptions {
 
 /** Fields for `assets.upload`; `file` is any Blob (a `File` keeps its name). */
 export type AssetUploadInput = AssetUploadFields & { file: Blob; filename?: string };
+
+/** Fields for `client.upload` (a customer's file for its brand); `file` is any Blob. */
+export type ClientUploadInput = ClientUploadFields & { file: Blob; filename?: string };
+
+export interface ClientConversationWatchHandlers {
+  /** Every decoded frame (reduced shapes; `event.hidden` keeps the seq gap-free). */
+  onMessage: (message: ClientConversationStreamMessage) => void;
+  onStatus?: (status: JobWatchStatus) => void;
+}
 
 const enc = encodeURIComponent;
 
@@ -1398,6 +1429,134 @@ export function createApiClient(options: ApiClientOptions = {}) {
       /** Cloud mode only, once: the first `owner` (needs the deployment's bootstrap token). */
       bootstrap: (input: BootstrapRequest, init?: RequestInit) =>
         call(SessionIssued, "/api/auth/bootstrap", { method: "POST", json: input, init }),
+      /** Deletes the caller's own account (every role; the last owner gets 409). */
+      deleteAccount: async (input: AccountDeleteRequest, init?: RequestInit): Promise<void> => {
+        await send("/api/auth/account/delete", { method: "POST", json: input, init });
+      },
+    },
+
+    /**
+     * The customer surface (`client` role, client-portal.ts / client-chat.ts): only
+     * `/api/client/*`, every answer scoped to the account's brands by the server.
+     */
+    client: {
+      /** The brands the account sees, oldest first. */
+      brands: (init?: RequestInit) => call(ClientBrandList, "/api/client/brands", { init }),
+      /** Posts the agency shared, newest first. */
+      contents: (query?: ClientContentListQuery, init?: RequestInit) =>
+        call(ClientContentList, "/api/client/contents", { query: q(query), init }),
+      content: (id: string, init?: RequestInit) =>
+        call(ClientContent, `/api/client/contents/${enc(id)}`, { init }),
+      feedback: (id: string, init?: RequestInit) =>
+        call(ClientFeedbackList, `/api/client/contents/${enc(id)}/feedback`, { init }),
+      /** Approve the shared version (its hash); answers the post, approved. */
+      approve: (id: string, input: ClientApprove, init?: RequestInit) =>
+        call(ClientContent, `/api/client/contents/${enc(id)}/approve`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      /** Ask for changes; answers the post with the request recorded. */
+      requestChanges: (id: string, input: ClientFeedbackCreate, init?: RequestInit) =>
+        call(ClientContent, `/api/client/contents/${enc(id)}/request-changes`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      /** A note for the agency; answers the thread with the new note. */
+      comment: (id: string, input: ClientFeedbackCreate, init?: RequestInit) =>
+        call(ClientFeedbackList, `/api/client/contents/${enc(id)}/comments`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      calendar: (query?: ClientCalendarQuery, init?: RequestInit) =>
+        call(ClientCalendar, "/api/client/calendar", { query: q(query), init }),
+      performance: (query?: ClientPerformanceQuery, init?: RequestInit) =>
+        call(ClientPerformance, "/api/client/performance", { query: q(query), init }),
+      uploads: (query?: ClientUploadListQuery, init?: RequestInit) =>
+        call(ClientUploadList, "/api/client/uploads", { query: q(query), init }),
+      /** Send the brand a file (multipart). */
+      upload: (input: ClientUploadInput, init?: RequestInit) => {
+        const { file, filename, ...fields } = input;
+        const form = new FormData();
+        for (const [key, value] of Object.entries(fields)) {
+          if (value !== undefined && value !== null) form.set(key, String(value));
+        }
+        const name = filename ?? (file instanceof File ? file.name : "upload");
+        form.set("file", file, name);
+        return call(ClientUpload, "/api/client/uploads", { method: "POST", form, init });
+      },
+      /** URL of a file the customer may see (shared renders, uploads, kit logos). */
+      mediaUrl: (id: string) => url(`/api/client/media/${enc(id)}`),
+      /** URL of a resized copy (WebP). */
+      thumbnailUrl: (id: string, width: number) =>
+        url(`/api/client/media/${enc(id)}/thumbnail`, { w: thumbnailWidth(width) }),
+      conversations: {
+        list: (query?: ClientConversationListQuery, init?: RequestInit) =>
+          call(ClientConversationList, "/api/client/conversations", { query: q(query), init }),
+        create: (input: ClientConversationCreate, init?: RequestInit) =>
+          call(ClientConversation, "/api/client/conversations", {
+            method: "POST",
+            json: input,
+            init,
+          }),
+        get: (id: string, init?: RequestInit) =>
+          call(ClientConversation, `/api/client/conversations/${enc(id)}`, { init }),
+        /** Newest first; pass `nextCursor` for older ones. */
+        messages: (id: string, query?: ClientMessageListQuery, init?: RequestInit) =>
+          call(ClientMessageList, `/api/client/conversations/${enc(id)}/messages`, {
+            query: q(query),
+            init,
+          }),
+        /** Write; `agentReplying` says whether a turn starts now (else after the current one). */
+        send: (id: string, input: ClientMessageCreate, init?: RequestInit) =>
+          call(ClientMessageResult, `/api/client/conversations/${enc(id)}/messages`, {
+            method: "POST",
+            json: input,
+            init,
+          }),
+        /** HTTP URL of the stream (same origin when `baseUrl` is ""); see `streamUrl`. */
+        streamPath: (id: string, after?: number) =>
+          url(`/api/client/conversations/${enc(id)}/stream`, after ? { after } : undefined),
+        /** WebSocket URL of the stream. */
+        streamUrl: (id: string, after?: number) =>
+          wsUrl(url(`/api/client/conversations/${enc(id)}/stream`, after ? { after } : undefined)),
+        /** Follow live; reconnects and resumes from the last seq it saw. */
+        watch: (
+          id: string,
+          handlers: ClientConversationWatchHandlers,
+          opts: ConversationWatchOptions = {},
+        ): ConversationWatch => {
+          let lastSeq = opts.after;
+          const loop = openSocketLoop(
+            () =>
+              wsUrl(
+                url(
+                  `/api/client/conversations/${enc(id)}/stream`,
+                  lastSeq !== undefined ? { after: lastSeq } : {},
+                ),
+              ),
+            decodeClientConversationStreamMessage,
+            {
+              onMessage: (message) => {
+                if ("seq" in message && (lastSeq === undefined || message.seq > lastSeq)) {
+                  lastSeq = message.seq;
+                }
+                handlers.onMessage(message);
+              },
+              ...(handlers.onStatus ? { onStatus: handlers.onStatus } : {}),
+            },
+            opts,
+          );
+          return {
+            close: () => loop.close(),
+            get lastSeq() {
+              return lastSeq;
+            },
+          };
+        },
+      },
     },
 
     /** Worker tokens (`swt_…`): one per worker (the Mac's, a cloud worker), each revocable. */

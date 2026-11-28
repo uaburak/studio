@@ -65,6 +65,7 @@ import { JobStore } from "./hub/store.ts";
 import { toClientFrame } from "./lib/client-chat.ts";
 import { toProblem } from "./lib/errors.ts";
 import { dueEngagementJobs, insertQueuedJob } from "./lib/insights.ts";
+import { scopedPresence } from "./lib/presence-scope.ts";
 import { purgeTrash } from "./lib/purge.ts";
 import { insertSeriesProfileJob, SERIES_TRIGGER_JOB_TYPES } from "./lib/series-profile.ts";
 
@@ -1573,19 +1574,8 @@ function laneTypes(capabilities: readonly string[], lane: JobLane): string[] {
   return capabilities.filter((type) => jobLane(type) === lane);
 }
 
-/**
- * Presence as an Admin sees it: whether a worker is online and when it was last seen, nothing
- * else (no worker names, no running jobs of other brands, no accounts, limits or tools).
- */
-export function scopedPresence(presence: WorkerPresence): WorkerPresence {
-  return {
-    online: presence.online,
-    lastSeenAt: presence.lastSeenAt,
-    workers: [],
-    currentJobs: [],
-    queueLength: 0,
-  };
-}
+/** Presence as an Admin sees it (lib/presence-scope.ts). */
+export { scopedPresence };
 
 function attachmentOf(ws: WebSocket): Attachment {
   const raw = ws.deserializeAttachment() as Partial<Attachment> | null;

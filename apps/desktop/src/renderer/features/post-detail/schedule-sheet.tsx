@@ -21,7 +21,13 @@ import { ConfirmDialog, Dialog } from "../../components/ui/dialog.tsx";
 import { PlatformIcon } from "../../components/ui/icons.tsx";
 import { describeError, useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
-import { invalidatePosts, postKeys, storeContent, usePublishingStatus } from "../posts/data.ts";
+import {
+  invalidatePosts,
+  postKeys,
+  storeContent,
+  usePublishingNudge,
+  usePublishingStatus,
+} from "../posts/data.ts";
 import { dateInput, dayTime, fromInputs, timeInput, timeZoneLabel } from "../posts/dates.ts";
 import { useCancelSchedule } from "./cancel-schedule.tsx";
 import { PublishDetailsSection } from "./publish-details.tsx";
@@ -83,6 +89,7 @@ export function ScheduleSheet({
   onDone(content: Content): void;
 }) {
   const api = useApi();
+  const nudgePublishing = usePublishingNudge();
   const queryClient = useQueryClient();
   const publishing = usePublishingStatus();
   const candidates = useMemo(() => schedulableAccounts(accounts, content), [accounts, content]);
@@ -195,7 +202,7 @@ export function ScheduleSheet({
   const finish = async (result: { content: Content; schedules: unknown[] }, message: string) => {
     storeContent(queryClient, result.content);
     await invalidatePosts(queryClient, content.id);
-    void api.publishing.requestSync().catch(() => undefined);
+    nudgePublishing();
     useAppStore.getState().showToast({ message });
     onDone(result.content);
     onClose();

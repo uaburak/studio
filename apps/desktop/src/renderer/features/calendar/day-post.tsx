@@ -25,7 +25,7 @@ import { panelWidthOf, useAppStore } from "../../state/app-store.ts";
 import { useAccounts } from "../../state/studio.tsx";
 import { publishNowConfirmation, submitPublishNow } from "../post-detail/schedule.ts";
 import { usePostActions } from "../posts/actions.ts";
-import { invalidatePosts, storeContent, useVersion } from "../posts/data.ts";
+import { invalidatePosts, storeContent, usePublishingNudge, useVersion } from "../posts/data.ts";
 import { coverAssetId, durationText, PostMedia, pictureLoading } from "../posts/post-media.tsx";
 import { type CalendarEntry, type DayKey, dayTitle, PLATFORM_LABEL } from "./calendar-model.ts";
 import { AgendaRow, CancelEntryButton, EntryIcon, StatusTag } from "./calendar-views.tsx";
@@ -72,6 +72,7 @@ export function slidePictures(version: ContentVersion | null | undefined, isReel
  */
 export function usePublishEntryNow() {
   const api = useApi();
+  const nudgePublishing = usePublishingNudge();
   const queryClient = useQueryClient();
   const accounts = useAccounts();
   const [target, setTarget] = useState<{ entry: CalendarEntry; content: Content } | null>(null);
@@ -91,7 +92,7 @@ export function usePublishEntryNow() {
       });
       storeContent(queryClient, result.content);
       await invalidatePosts(queryClient, target.content.id);
-      void api.publishing.requestSync().catch(() => undefined);
+      nudgePublishing();
       toast({ message: "Yayın başladı." });
       setTarget(null);
     } catch (error) {

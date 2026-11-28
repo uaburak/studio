@@ -6,7 +6,9 @@ import {
   GeminiControl,
   WorkerPresence,
 } from "@studio/contract";
+import { brandScopeOf } from "../lib/admin-scope.ts";
 import { conflict } from "../lib/errors.ts";
+import { scopedPresence } from "../lib/presence-scope.ts";
 import { createRouter, errors, json } from "../lib/router.ts";
 import { authenticateWorkerRequest } from "../lib/worker-tokens.ts";
 import { requireMacHost } from "../middleware/access.ts";
@@ -48,11 +50,15 @@ hubRoutes.openapi(
     summary: "Is the Mac worker online?",
     description:
       "Online/offline, last seen, the jobs running now and the queue length. The same object is " +
-      "pushed as `presence` frames on /api/jobs/stream.",
+      "pushed as `presence` frames on /api/jobs/stream. An Admin gets the reduced view of its " +
+      "streams: online, anonymous workers and which AI models are ready (no worker names, jobs, " +
+      "accounts, usage or tools).",
     responses: { 200: json(WorkerPresence, "Current presence.") },
   }),
   async (c) => {
     const presence = WorkerPresence.parse(await hubStub(c.env).presence());
+    // An Admin (lib/admin-scope.ts sets the brand scope): never the owner's infrastructure.
+    if (brandScopeOf(c) !== null) return c.json(scopedPresence(presence), 200);
     return c.json(presence, 200);
   },
 );
