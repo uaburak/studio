@@ -83,6 +83,19 @@ struct IOSRoleAuditTests {
         #expect(!BackgroundJobCheck.mayCheck(account: ClientTestKit.account(role: .client, access: nil)), "an old record falls back to its role")
     }
 
+    @Test func comingBackToTheForegroundReadsTheAccountAgain() async throws {
+        let (app, sample, _) = await ClientTestKit.app(session: ClientTestKit.account(role: .member, access: ClientTestKit.adminAccess),
+                                                       me: (ClientTestKit.user(role: .member, brands: ["b1"]), ClientTestKit.adminAccess))
+        await app.load()
+        #expect(app.surface.isAdmin)
+        // The owner made the account a customer while the phone was in the background.
+        await sample.setSampleAccount(ClientTestKit.user(role: .client), access: ClientTestKit.clientAccess)
+        app.sceneDidEnterBackground()
+        app.sceneDidBecomeActive()
+        for _ in 0..<20 where !app.surface.isClient { await ClientTestKit.settle(0.1) }
+        #expect(app.surface.isClient, "the new role is picked up without a restart")
+    }
+
     @Test func aRoleChangeForgetsTheShareSheetsBrands() async throws {
         let (app, sample, _) = await ClientTestKit.app(session: ClientTestKit.account(role: .member, access: ClientTestKit.adminAccess),
                                                        me: (ClientTestKit.user(role: .member, brands: ["b1"]), ClientTestKit.adminAccess))

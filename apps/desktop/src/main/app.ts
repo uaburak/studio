@@ -646,7 +646,11 @@ export function startApp(): void {
       send,
       log: (level, message) => mainLog.write(level, message),
       stream: activity,
-      ...(cloudUrl ? { apiJson: cloudJson } : {}),
+      // Keep-awake reads the queue and the next schedule: the owner's (an Admin's or a
+      // customer's Mac runs no worker; presence / schedules would be refused or meaningless).
+      ...(cloudUrl
+        ? { apiJson: cloudOwner ? cloudJson : async <T>(): Promise<T | null> => null }
+        : {}),
     });
     // iOS Ayarlar: the phone sees and changes this app's own settings through the local API.
     // Cloud mode has no such bridge (the cloud API has no `/api/host/settings*`).

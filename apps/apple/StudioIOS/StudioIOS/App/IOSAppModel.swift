@@ -1824,6 +1824,13 @@ final class IOSAppModel {
     }
 
     private func refreshAfterForeground() async {
+        // Back in the foreground: the account may have another role or other brands now (the
+        // owner took a brand away while the phone slept). A changed surface starts over itself.
+        if isCloud, !isSample, case .connected = linkPhase {
+            let revision = surfaceRevision
+            await refreshAccount()
+            if surfaceRevision != revision { return }
+        }
         await load()
         // The customer's calendar is its own screen's (`/api/client/calendar`).
         if clientModel == nil { await calendar.load() }

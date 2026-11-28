@@ -37,6 +37,10 @@ export function useMe() {
     queryFn: () => api.auth.me(),
     enabled: cloud !== undefined && cloud.state === "connected",
     staleTime: 60_000,
+    // A role or brand the owner changes while the app stays open: noticed within a minute
+    // (`AccessWatcher` then starts over on the new scope). The server refuses the old scope
+    // from the first request anyway; this keeps the screens from showing it.
+    refetchInterval: 60_000,
   });
 }
 
