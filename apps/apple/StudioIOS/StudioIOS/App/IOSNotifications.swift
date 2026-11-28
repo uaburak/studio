@@ -156,6 +156,9 @@ private final class BackgroundTaskBox: @unchecked Sendable {
 /// Claude limit that waits for "Gemini ile devam et / Sınırı bekle".
 enum BackgroundJobCheck {
     static func run(defaults: UserDefaults = .standard) async -> Bool {
+        // A customer's account: jobs, approvals, the agent's waiting cards and the Claude limit
+        // are the agency's (403 for it). Nothing to check; done, without a retry.
+        if !mayCheck(account: try? SharedAccountSessionStore.standard().load()) { return true }
         guard let client = await connect(defaults: defaults) else {
             // Nothing saved: nothing to check (true); saved but not reachable: try later (false).
             let saved = (try? SharedAccountSessionStore.standard().load()) != nil || PairingClient(store: SharedDeviceTokenStore.standard()).credential() != nil
@@ -188,6 +191,14 @@ enum BackgroundJobCheck {
         } catch {
             return false
         }
+    }
+
+    /// Whether the background pass applies to this account: the Mac pairing (no account), the
+    /// owner and Admins (their jobs and approvals, scoped to their brands by the server); never
+    /// a customer.
+    static func mayCheck(account: AccountSession?) -> Bool {
+        guard let account else { return true }
+        return !RoleSurface(access: account.effectiveAccess).isClient
     }
 
     /// The cloud account when signed in (its one address, no search), else the paired Mac found

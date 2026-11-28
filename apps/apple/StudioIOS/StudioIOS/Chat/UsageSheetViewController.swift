@@ -41,6 +41,10 @@ final class UsageSheetViewController: UIViewController {
     private func render() {
         stack.removeAllArranged()
         let presence = presence()
+        guard app.surface.isOwner else {
+            renderForAdmin(presence)
+            return
+        }
         if let limit = presence?.claude?.limit {
             stack.addArrangedSubview(limitCard(limit))
         }
@@ -135,6 +139,43 @@ final class UsageSheetViewController: UIViewController {
                 Toast.show(choice == .gemini ? "Gemini ile devam ediliyor" : "Sınır bekleniyor", in: view)
             }
         }
+    }
+
+    /// An Admin: its brand's AI spend against the brand cap and whether the agent can answer —
+    /// never the owner's subscription, budget or Mac controls (those routes are 403 for Admins).
+    private func renderForAdmin(_ presence: WorkerPresence?) {
+        stack.addArrangedSubview(brandSpendCard())
+        let connections = IOSCardView(padding: 16, spacing: 10)
+        connections.stack.addArrangedSubview(row("Studio", AssistantStatus.agentLine(presence)))
+        stack.addArrangedSubview(connections)
+    }
+
+    private func brandSpendCard() -> UIView {
+        let card = IOSCardView(padding: 16, spacing: 10)
+        let name = app.brand(app.spendBrandId)?.name ?? app.surface.access.brands.first { $0.id == app.spendBrandId }?.name
+        card.stack.addArrangedSubview(UILabel.studio(name.map { "Yapay zekâ harcaması · \($0)" } ?? "Yapay zekâ harcaması", size: 17, weight: .semibold, style: .headline))
+        guard app.spendBrandId != nil else {
+            card.stack.addArrangedSubview(UILabel.studio("Bu hesaba henüz marka verilmedi.", size: 14, color: IOSTheme.textSecondary, lines: 0, style: .subheadline))
+            return card
+        }
+        guard let spend = app.brandSpend else {
+            card.stack.addArrangedSubview(UILabel.studio(app.aiSpendError ?? "Yükleniyor…", size: 14, color: IOSTheme.textSecondary, lines: 0, style: .subheadline))
+            return card
+        }
+        card.stack.addArrangedSubview(row("Bu ay", spend.summary))
+        if let percent = spend.usedPercent, spend.monthlyCapUsd != nil {
+            let bar = UIProgressView(progressViewStyle: .default)
+            bar.progress = Float(min(100, percent) / 100)
+            bar.progressTintColor = spend.warning || spend.exhausted ? IOSTheme.accent : IOSTheme.ink
+            bar.trackTintColor = IOSTheme.fill
+            card.stack.addArrangedSubview(bar)
+        }
+        card.stack.addArrangedSubview(row("Bugün", BrandAiSpend.usd(spend.today.costUsd)))
+        if let state = spend.stateLine {
+            card.stack.addArrangedSubview(UILabel.studio(state, size: 13, color: IOSTheme.accent, lines: 0, style: .footnote))
+        }
+        card.stack.addArrangedSubview(UILabel.studio("Aylık tavanı Süper admin belirler.", size: 12, color: IOSTheme.textTertiary, lines: 0, style: .caption1))
+        return card
     }
 
     /// Paid AI this month (Gemini, OpenAI, ElevenLabs …) against the monthly budget.

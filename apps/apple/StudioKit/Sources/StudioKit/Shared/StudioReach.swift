@@ -10,6 +10,13 @@ public enum StudioReach {
         public var mode: ConnectionMode
         /// What to call the other end ("Studio" for the cloud, the Mac's name when paired).
         public var name: String
+        /// Whose interface the account has (the Mac pairing is the owner's). The extensions use
+        /// the owner's routes: a customer gets nothing there (403), so they stay quiet for it.
+        public var surface: AppSurface = .owner
+
+        /// Whether the widget, the share sheet and the background check may use Studio's
+        /// owner / Admin routes (a customer's account reaches only `/api/client/*`).
+        public var usesStudioRoutes: Bool { surface != .client }
     }
 
     /// The signed-in account, read from `accountStore` (Keychain locked → `.unreachable`).
@@ -35,7 +42,8 @@ public enum StudioReach {
     ) async throws(PairedMac.Failure) -> Connection {
         if let account = try accountSession(accountStore) {
             let client = APIClient(baseURL: account.serverURL, auth: AccountSessionAuth(store: accountStore), session: session)
-            return Connection(client: client, mode: .cloud, name: "Studio")
+            let surface = RoleSurface(access: account.effectiveAccess).kind
+            return Connection(client: client, mode: .cloud, name: "Studio", surface: surface)
         }
         let found = try await PairedMac.connect(store: deviceStore, manual: manual, connector: connector, session: session)
         return Connection(client: found.client, mode: .mac, name: found.credential.routes?.macName ?? found.credential.serverName)

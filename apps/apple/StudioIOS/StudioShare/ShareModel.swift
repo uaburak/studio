@@ -145,6 +145,15 @@ final class ShareModel {
             let client = found.client
             isCloud = found.mode == .cloud
             StudioAPIError.wording = found.mode
+            // A customer's account reaches only its own routes (the share sheet sends to the
+            // agency's library and chats): say where its files go instead of failing with 403.
+            guard found.usesStudioRoutes else {
+                brands = []
+                brandId = nil
+                connection = .failed(Self.customerNote)
+                changed()
+                return
+            }
             if usesBackgroundUploads {
                 let transport = BackgroundUploadTransport(identifier: container.shareUploadSessionId, sharedContainerIdentifier: container.appGroupId)
                 // Uploads an earlier share left running finish here: record them for the app.
@@ -164,6 +173,9 @@ final class ShareModel {
             changed()
         }
     }
+
+    /// What a customer's account sees in the share sheet.
+    static let customerNote = "Müşteri hesabıyla buradan gönderilemiyor. Dosyalarını Studio'da Malzeme gönder'den iletebilirsin."
 
     func retryConnection() {
         guard !isConnected else { return }

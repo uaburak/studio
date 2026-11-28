@@ -90,6 +90,12 @@ enum StudioWidgetLoader {
             return cached(problem: error.message)
         }
         StudioAPIError.wording = connected.mode
+        // A customer's account has no studio numbers (approvals, failures, the queue are the
+        // agency's; those routes are 403 for it): the widget stays empty, without an error.
+        guard connected.usesStudioRoutes else {
+            cache.clear()
+            return StudioEntry(date: Date(), snapshot: nil, thumbnails: [:], problem: nil)
+        }
         do {
             let name = connected.mode == .mac ? connected.name : nil
             let (snapshot, thumbnailData) = try await WidgetSnapshotFetcher.fetch(client: connected.client, macName: name)

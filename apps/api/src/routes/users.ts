@@ -307,9 +307,12 @@ userRoutes.openapi(
       ...(disable ? [revokeSessions(db, id, now), retireInvites(db, id, now)] : []),
       ...audits,
     ]);
-    // Streams opened by its sessions authenticated at upgrade: a disabled account, or one whose
-    // role changed, must not keep them (paket 1.3).
-    if (disable || role !== current.role) await closeAccountStreams(c.env, { userId: id });
+    // Streams opened by its sessions authenticated at upgrade: a disabled account, one whose
+    // role changed, or one that lost (or gained) a brand must not keep them (paket 1.3): an
+    // Admin's job / conversation stream of a brand taken away would keep sending its events.
+    if (disable || role !== current.role || changes.brandIds !== undefined) {
+      await closeAccountStreams(c.env, { userId: id });
+    }
     return c.json(await one(db, id), 200);
   },
 );

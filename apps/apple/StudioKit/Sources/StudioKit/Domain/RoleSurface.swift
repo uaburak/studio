@@ -48,6 +48,9 @@ public struct RoleSurface: Sendable, Equatable {
     public var kind: AppSurface {
         if access.role == .client || (access.has(.client) && !access.has(.studio)) { return .client }
         if access.role == .owner || access.has(.ownerSettings) { return .owner }
+        // A role a newer server added and this app does not know: the studio only when the server
+        // says so (`studio`), else the most restricted surface (never the agency's screens).
+        if access.role == .unknown && !access.has(.studio) { return .client }
         return .admin
     }
 

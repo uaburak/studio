@@ -187,10 +187,16 @@ final class IOSAppSettings {
     /// the share sheet's brand list: nothing another account saw stays behind).
     func forgetAccountSession() {
         try? accountStore.delete()
+        clearSharedScope()
+        credentialChanged()
+    }
+
+    /// What the extensions keep for the account (the share sheet's brand list and last brand, the
+    /// widget's snapshot): gone on sign-out and when the role or brands change under a session.
+    func clearSharedScope() {
         lastBrandId = nil
         SharedBrand.save([], to: sharedDefaults)
         if !useSampleData { WidgetSnapshotCache.standard().clear() }
-        credentialChanged()
     }
 
     func forgetPairing() {
@@ -695,8 +701,10 @@ final class IOSAppModel {
             await oldSync?.clear()
             await oldClient?.clearLocalData()
         }
-        if !settings.useSampleData { WidgetSnapshotCache.standard().clear() }
+        // The widget's snapshot and the share sheet's brand list belonged to the old scope.
+        settings.clearSharedScope()
         if let current = currentBrandId, !surface.allows(brandId: current) { currentBrandId = nil }
+        settings.lastBrandId = currentBrandId
         reconnect()
     }
 
@@ -710,8 +718,36 @@ final class IOSAppModel {
     private(set) var aiSpend: AISpendSummary?
     private(set) var aiPreferences: AIPreferences?
     private(set) var aiSpendError: String?
+    /// An Admin's view of paid AI: its brand's spend this month against the brand cap.
+    private(set) var brandSpend: BrandAiSpend?
+
+    /// The brand whose spend an Admin sees: the current brand when it is one of theirs, else
+    /// their first brand.
+    var spendBrandId: EntityID? {
+        if let currentBrandId, surface.allows(brandId: currentBrandId) { return currentBrandId }
+        return surface.access.brands.first?.id
+    }
 
     func loadAISpend() async {
+        guard surface.isOwner else {
+            // The global spend and the AI preferences are the owner's (403 for anyone else): an
+            // Admin reads its brand's spend instead; a customer has nothing to show here.
+            aiSpend = nil
+            aiPreferences = nil
+            guard surface.isAdmin, let service = brandUsersService, let brandId = spendBrandId else {
+                brandSpend = nil
+                aiSpendError = nil
+                return
+            }
+            do {
+                brandSpend = try await service.brandAiSpend(brandId: brandId)
+                aiSpendError = nil
+            } catch {
+                aiSpendError = Self.describe(error)
+            }
+            return
+        }
+        brandSpend = nil
         async let spend = dataService.aiSpend()
         async let preferences = dataService.aiPreferences()
         do {

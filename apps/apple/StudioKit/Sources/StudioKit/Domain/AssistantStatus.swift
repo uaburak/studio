@@ -78,6 +78,18 @@ public enum AssistantStatus {
         }
     }
 
+    /// An Admin's one line (the reduced presence: no Mac name, jobs or queue): can the agent
+    /// answer now, or does the message wait.
+    public static func agentLine(_ presence: WorkerPresence?) -> String {
+        guard let presence else { return "Bağlanılıyor" }
+        guard presence.online else {
+            if let last = presence.lastSeenAt { return "Ajan şu an çevrimdışı · \(relative(last)); mesajlar sırada bekler" }
+            return "Ajan şu an çevrimdışı; mesajlar sırada bekler"
+        }
+        let canChat = presence.workers.contains { !$0.draining && $0.capabilities.contains("chat.turn") }
+        return canChat || presence.workers.isEmpty ? "Ajan hazır" : "Ajan şu an sohbete cevap veremiyor"
+    }
+
     /// Whether `model` can answer right now, as far as the Mac reported.
     public static func isAvailable(_ model: AgentModel, presence: WorkerPresence?) -> Bool {
         guard let presence, presence.online else { return false }

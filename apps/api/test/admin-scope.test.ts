@@ -490,6 +490,31 @@ describe("an admin's own brand", () => {
     });
   });
 
+  it("loses its open streams when the owner takes a brand away", async () => {
+    const w = await world();
+    const res = await exports.default.fetch(`${BASE}/api/jobs/stream?brandId=${w.a.id}`, {
+      headers: { ...w.admin.headers(), Upgrade: "websocket" },
+    });
+    expect(res.status).toBe(101);
+    const socket = res.webSocket;
+    if (!socket) throw new Error("no socket");
+    const closed = new Promise<number>((resolve) =>
+      socket.addEventListener("close", (event) => resolve(event.code)),
+    );
+    socket.accept();
+    const moved = await call("PATCH", `/api/users/${w.admin.user.id}`, LOCAL, {
+      brandIds: [w.b.id],
+    });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    const code = await Promise.race([
+      closed,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("not closed")), 2000)),
+    ]);
+    expect(code).toBe(4004);
+    // Brand A is gone for it now.
+    expectCode(await call("GET", `/api/brands/${w.a.id}`, w.admin.headers()), 404, "not_found");
+  });
+
   it("reads a reduced presence (online, anonymous workers, model readiness)", async () => {
     const w = await world();
     const res = await call<Record<string, unknown>>(
