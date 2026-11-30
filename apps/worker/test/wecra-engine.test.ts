@@ -341,6 +341,86 @@ describe("the Wecra engine (content.generate, engine: wecra)", () => {
     expect((out.checks as ContentCheckBrief | null)?.version ?? 2).toBe(2);
   });
 
+  it("düzeltme turu logoyu adıyla ya da yoluyla isterse gerçek varlık kimliği gider, bilinmeyen kimlik düşer (404 yok)", async () => {
+    const { api, state, canvasJobs } = await setup();
+    // A brand without a profile, with a kit logo (the 2026-11-30 Partner Agro case).
+    state.assetRecords.push({
+      id: "logo_partner",
+      brandId: "brand_1",
+      kind: "logo",
+      source: "upload",
+      objectKey: "brands/brand_1/logo_partner",
+      mimeType: "image/svg+xml",
+      bytes: 100,
+      sha256: "0".repeat(64),
+      width: null,
+      height: null,
+      durationMs: null,
+      originalFilename: "partneragro-logo.svg",
+      createdAt: NOW,
+    });
+    state.kits.set("brand_1", {
+      brandId: "brand_1",
+      logos: [{ assetId: "logo_partner", background: "light", label: "Partner Agro · renkli" }],
+      fonts: [],
+      palette: [],
+      samples: [],
+      notes: "",
+      updatedAt: NOW,
+    });
+    const logo = (assetId: string) => ({
+      type: "RECTANGLE",
+      name: "Partner Agro Logo",
+      x: 60,
+      y: 1290,
+      width: 240,
+      height: 60,
+      image: { assetId, scaleMode: "FIT" },
+    });
+    const calls: ClaudeCallOptions[] = [];
+    const answers = [
+      DESIGN,
+      {
+        verdict: "fix",
+        issues: ["Logo yok"],
+        operations: [
+          op("create_nodes", {
+            parentId: "7:1",
+            nodes: [
+              logo("logos/partner-agro-renkli-light.svg"),
+              logo("partner-agro-renkli-light"),
+              logo("uydurma-kimlik"),
+            ],
+          }),
+        ],
+      },
+      { verdict: "ok", issues: [], operations: [] },
+    ];
+    const runner: ClaudeRunner = async (o) => {
+      calls.push(o);
+      return result(answers[calls.length - 1]);
+    };
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx } = job({ engine: "wecra" });
+    await handler.run(j.payload as never, ctx);
+
+    // The critique lists the pictures by their real ids.
+    const critique = calls[1]?.content.find(
+      (b) => b.type === "text" && b.text.includes("<outline>"),
+    );
+    expect(critique && "text" in critique ? critique.text : "").toContain(
+      "- assetId logo_partner: logo",
+    );
+    const apply = canvasJobs[1]?.payload as {
+      operations: { args: { nodes: { image?: { assetId: string } }[] } }[];
+    };
+    expect(apply.operations[0]?.args.nodes.map((n) => n.image?.assetId)).toEqual([
+      "logo_partner",
+      "logo_partner",
+      undefined,
+    ]);
+  });
+
   it("V-13: a retry that finds the canvas version finishes the missing caption", async () => {
     const { api, state } = await setup();
     const answers = [DESIGN, { verdict: "ok", issues: [], operations: [] }];

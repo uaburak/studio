@@ -28,6 +28,16 @@ export class RunClosedError extends Error {
   override name = "RunClosedError";
 }
 
+/** The API's 409 for a write to a run that went back to "queued" (its job was requeued). */
+export function isRunRequeued(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    error.code === "conflict" &&
+    /has not been started/.test(error.message)
+  );
+}
+
 export interface TurnWriterOptions {
   api: StudioApi;
   runId: string;
@@ -280,6 +290,7 @@ export class TurnWriter {
 
   private async retry<T>(fn: () => Promise<T>): Promise<T> {
     const retries = this.options.retries ?? 4;
+    let restarted = false;
     for (let attempt = 0; ; attempt++) {
       try {
         return await fn();
@@ -291,6 +302,22 @@ export class TurnWriter {
           error.code === "invalid_transition"
         ) {
           throw new RunClosedError(error.message);
+        }
+        if (!restarted && isRunRequeued(error)) {
+          // The hub requeued the turn's job (its lease ran out: the Mac was busy or asleep) and
+          // gave it back to this worker, which goes on with it (runner.ts, resumed dispatch); the
+          // API put the run back to "queued" meanwhile. Start it again under the same attempt
+          // (no reset: same attempt) and write once more, instead of failing a live turn
+          // ("Tur tamamlanamadı: … has not been started", 2026-11-30).
+          restarted = true;
+          this.logger.warn(`run ${this.options.runId} was requeued; starting it again`);
+          await this.options.api.client.workerTurns.start(
+            this.options.runId,
+            this.options.attempt,
+            this.init(),
+          );
+          attempt--;
+          continue;
         }
         if (!isTransientApiError(error) || attempt >= retries) throw error;
         const delay = (this.options.retryDelayMs ?? 500) * 2 ** attempt;
