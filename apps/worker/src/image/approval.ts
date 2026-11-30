@@ -10,6 +10,7 @@ import type {
   ApprovalTarget,
   ImageGeneratePayload,
 } from "@studio/contract";
+import { attemptsLineFromEntries } from "./attempts.ts";
 
 export interface ApprovalMessageInput {
   kind: ApprovalTarget["kind"];
@@ -36,7 +37,11 @@ export function approvalMessageText(input: ApprovalMessageInput): string {
   const check = !input.report
     ? "kontrol yapılamadı, ürünü elle karşılaştır"
     : input.report.passed
-      ? "kontrol: temiz, ürün referans fotoğraflarıyla birebir"
+      ? `kontrol: temiz, ürün referans fotoğraflarıyla birebir${
+          input.report.attempts && input.report.attempts.length > 1
+            ? ` (${attemptsLineFromEntries(input.report.attempts)})`
+            : ""
+        }`
       : `kontrol: ${lowerFirst(input.report.summary || "bazı kısımlar hatalı geldi")}`;
   const ask =
     input.kind === "product_photo_upgrade"
@@ -70,6 +75,8 @@ export function buildApprovalCreate(input: {
   payload: ImageGeneratePayload;
   assetId: string;
   checkReport: ApprovalCheckReport | null;
+  /** The real product was composited (strategy B); default: the request's `preserveProductLabel`. */
+  composite?: boolean;
 }): ApprovalCreate {
   const { payload } = input;
   const target = payload.approval;
@@ -84,7 +91,7 @@ export function buildApprovalCreate(input: {
     report: input.checkReport,
     variant: payload.variant,
     regenerated: Boolean(target.supersedesId),
-    composite: payload.preserveProductLabel,
+    composite: input.composite ?? payload.preserveProductLabel,
   });
   return {
     brandId: input.brandId,

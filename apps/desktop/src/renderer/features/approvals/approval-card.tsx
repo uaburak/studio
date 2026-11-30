@@ -245,6 +245,29 @@ function CheckReport({ approval }: { approval: ApprovalRequest }) {
           ))}
         </ul>
       )}
+      {report.attempts && report.attempts.length > 1 && (
+        <details className="pl-6 text-footnote">
+          <summary className="cursor-default text-fg-2 hover:text-fg">
+            Üretim ayrıntısı · {report.attempts.length} deneme
+            {report.needsReview ? " · kontrol gerekli" : ""}
+          </summary>
+          <ol aria-label="Denemeler" className="mt-1 flex flex-col gap-0.5">
+            {report.attempts.map((a) => (
+              <li key={a.attempt} className="selectable text-fg-2">
+                <span className="font-medium text-fg">Deneme {a.attempt}</span>
+                {` (${a.strategy === "composite" ? "gerçek ürün yapıştırıldı" : "yeniden çizildi"}): `}
+                {a.passed ? "geçti" : a.problems.join("; ") || "kontrolden geçmedi"}
+                {" → "}
+                {a.outcome === "chosen"
+                  ? "seçildi"
+                  : a.outcome === "retried"
+                    ? "yeniden üretildi"
+                    : "kullanılmadı"}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
     </div>
   );
 }

@@ -90,6 +90,70 @@ describe("brand products", () => {
     expect(list.items.map((p) => p.id)).toEqual([bare.id]);
   });
 
+  it("keeps the label reading (0041): the owner's typed text is never replaced by a read", async () => {
+    const brand = await createBrand();
+    const created = BrandProduct.parse(
+      (await api("POST", productsPath(brand.id), { name: "Nitro-Plus 9+B", netQuantity: "20 L" }))
+        .body,
+    );
+    expect(created).toMatchObject({
+      labelText: "",
+      labelSource: null,
+      labelReadAt: null,
+      labelColors: [],
+      packaging: "unknown",
+      photoKind: "unknown",
+      netQuantity: "20 L",
+    });
+
+    // The worker stores what it read.
+    const read = await api("PATCH", productPath(brand.id, created.id), {
+      labelText: "NITRO-PLUS 9+B\nBor %11",
+      labelSource: "vision",
+      labelReadAt: "2026-11-30T10:00:00.000Z",
+      labelColors: ["#1E5631"],
+      packaging: "jerrycan",
+      photoKind: "cutout",
+    });
+    expect(read.status, JSON.stringify(read.body)).toBe(200);
+    expect(BrandProduct.parse(read.body)).toMatchObject({
+      labelText: "NITRO-PLUS 9+B\nBor %11",
+      labelSource: "vision",
+      labelReadAt: "2026-11-30T10:00:00.000Z",
+      labelColors: ["#1E5631"],
+      packaging: "jerrycan",
+      photoKind: "cutout",
+    });
+
+    // The owner types it: it becomes theirs, and a later read does not replace it.
+    const typed = await api("PATCH", productPath(brand.id, created.id), {
+      labelText: "NITRO-PLUS 9+B\r\nBor %11\nB %0,5",
+    });
+    expect(BrandProduct.parse(typed.body)).toMatchObject({
+      labelText: "NITRO-PLUS 9+B\nBor %11\nB %0,5",
+      labelSource: "owner",
+    });
+    const reread = await api("PATCH", productPath(brand.id, created.id), {
+      labelText: "NITRO PLUS",
+      labelSource: "vision",
+      packaging: "bottle",
+    });
+    expect(BrandProduct.parse(reread.body)).toMatchObject({
+      labelText: "NITRO-PLUS 9+B\nBor %11\nB %0,5",
+      labelSource: "owner",
+      packaging: "bottle",
+    });
+
+    // Cleared: no text, no source (the next generation reads the photo again).
+    const cleared = await api("PATCH", productPath(brand.id, created.id), { labelText: "" });
+    expect(BrandProduct.parse(cleared.body)).toMatchObject({ labelText: "", labelSource: null });
+    expectError(
+      await api("PATCH", productPath(brand.id, created.id), { packaging: "barrel" }),
+      400,
+      "validation_error",
+    );
+  });
+
   it("lists oldest first, per brand, in pages", async () => {
     const brand = await createBrand();
     const other = await createBrand();

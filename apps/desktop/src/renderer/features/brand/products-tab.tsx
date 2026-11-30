@@ -4,7 +4,9 @@
 // its photos full width (paged with dots; a click opens the image viewer), the name and
 // category, the description written like a Postlar caption (cut to three lines, "… devamı"),
 // the tags as hashtags, notes and "2 fotoğraf · 5 gün önce eklendi"; the pencil opens the
-// editor sheet (name, category, description, tags, photos, notes; delete after a confirmation).
+// editor sheet (name, category, description, tags, photos, notes, label text, packaging, net
+// content, kind of photo; delete after a confirmation). The page shows the label as the product
+// picture line keeps it, with "Etiketi yeniden oku".
 import type { Brand, BrandProduct } from "@studio/contract";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -33,10 +35,14 @@ import { assetUrl, describeError } from "../../lib/api.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { useFocusRequests } from "../../state/focus-requests.ts";
+import { useJobList } from "../../state/studio.tsx";
 import { useBrandProducts, useProductActions } from "./products-data.ts";
 import {
   addTags,
+  labelSourceText,
   makeCover,
+  PACKAGING_OPTIONS,
+  PHOTO_KIND_OPTIONS,
   PRODUCT_LIMITS,
   type ProductDraft,
   type ProductTone,
@@ -46,9 +52,12 @@ import {
   productMatches,
   productMetaLine,
   productPatch,
+  productPictureLine,
   productProblem,
   productTone,
 } from "./products-model.ts";
+
+const SELECT_CLASS = "h-8 w-full min-w-0 rounded-[10px] bg-field px-2 text-body text-fg";
 
 const FIELD_AREA =
   "selectable w-full resize-y rounded-[12px] bg-field px-3 py-2 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none placeholder:text-fg-3";
@@ -432,9 +441,77 @@ function ProductDetail({
             {product.notes.trim()}
           </p>
         )}
+        <ProductLabel product={product} />
         <p className="text-footnote text-fg-3">{productMetaLine(product)}</p>
       </div>
     </article>
+  );
+}
+
+/**
+ * The label as the product picture line keeps it (docs/URETIM-RESIM.md "Ürün postu hattı"): the
+ * text verbatim, where it came from, packaging · net content · kind of photo, and "Etiketi
+ * yeniden oku" (a `product.label_read` job; the page refreshes when it finishes).
+ */
+function ProductLabel({ product }: { product: BrandProduct }) {
+  const actions = useProductActions(product.brandId);
+  const showToast = useAppStore((s) => s.showToast);
+  const jobs = useJobList();
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const job = jobId ? jobs.find((j) => j.id === jobId) : undefined;
+  const reading = jobId !== null && (!job || job.status === "queued" || job.status === "running");
+  const refresh = actions.refresh;
+  useEffect(() => {
+    if (!job || (job.status !== "succeeded" && job.status !== "failed")) return;
+    if (job.status === "failed") setError(job.error ?? "Etiket okunamadı.");
+    setJobId(null);
+    void refresh();
+  }, [job, refresh]);
+  const picture = productPictureLine(product);
+  const lines = (product.labelText ?? "").split("\n").filter(Boolean);
+  return (
+    <section
+      aria-label="Etiket"
+      className="flex flex-col gap-1.5 rounded-[12px] bg-control px-3 py-2.5"
+    >
+      <div className="flex items-center gap-2">
+        <span className="text-footnote font-medium text-fg">Etiket</span>
+        <span className="text-caption text-fg-3">{labelSourceText(product)}</span>
+        <Button
+          className="ml-auto"
+          disabled={reading || product.imageAssetIds.length === 0}
+          icon={reading ? <Spinner size={12} /> : undefined}
+          onClick={() => {
+            setError(null);
+            actions
+              .readLabel(product.id)
+              .then((created) => {
+                setJobId(created.id);
+                showToast({ message: "Etiket kapak fotoğrafından okunuyor…" });
+              })
+              .catch((e: unknown) => setError(describeError(e)));
+          }}
+        >
+          Etiketi yeniden oku
+        </Button>
+      </div>
+      {lines.length > 0 ? (
+        <p className="selectable font-mono text-footnote whitespace-pre-line text-fg">
+          {lines.join("\n")}
+        </p>
+      ) : (
+        <p className="text-footnote text-fg-2">
+          Etiket yazısı henüz okunmadı; ilk ürün görseli üretiminde ya da bu düğmeyle okunur.
+        </p>
+      )}
+      {picture && <p className="text-caption text-fg-2">{picture}</p>}
+      {error && (
+        <p role="alert" className="text-caption text-danger">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -884,6 +961,61 @@ export function ProductSheet({
             className={FIELD_AREA}
           />
         </Field>
+
+        <Field
+          label="Etiket metni"
+          hint={product ? labelSourceText(product) : "Boşsa fotoğraftan okunur"}
+        >
+          <textarea
+            aria-label="Etiket metni"
+            rows={3}
+            maxLength={PRODUCT_LIMITS.labelText}
+            placeholder={"Satır satır, etikette yazdığı gibi\nNITRO-PLUS 9+B"}
+            value={draft.labelText}
+            onChange={(e) => change({ labelText: e.target.value })}
+            className={cn(FIELD_AREA, "font-mono")}
+          />
+        </Field>
+
+        <div className="grid grid-cols-3 gap-3">
+          <Field label="Ambalaj">
+            <select
+              aria-label="Ambalaj"
+              className={SELECT_CLASS}
+              value={draft.packaging}
+              onChange={(e) => change({ packaging: e.target.value as ProductDraft["packaging"] })}
+            >
+              {PACKAGING_OPTIONS.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Net miktar">
+            <TextField
+              aria-label="Net miktar"
+              placeholder="Örn. 20 L"
+              maxLength={PRODUCT_LIMITS.netQuantity}
+              value={draft.netQuantity}
+              onChange={(e) => change({ netQuantity: e.target.value })}
+            />
+          </Field>
+          <Field label="Fotoğraf türü">
+            <select
+              aria-label="Fotoğraf türü"
+              className={SELECT_CLASS}
+              value={draft.photoKind}
+              onChange={(e) => change({ photoKind: e.target.value as ProductDraft["photoKind"] })}
+            >
+              {PHOTO_KIND_OPTIONS.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
         <button type="submit" hidden />
       </form>
     </Sheet>

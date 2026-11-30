@@ -17,6 +17,7 @@ import {
   type VisionHelper,
   VisionHelperError,
 } from "../vision/helper.ts";
+import { classifyProductPhoto } from "./strategy.ts";
 
 export type PlacedPosition = Exclude<ProductPosition, "auto">;
 
@@ -24,8 +25,8 @@ export interface ProductCutout {
   png: Uint8Array;
   width: number;
   height: number;
-  /** vision: Vision's foreground mask; flat_background: corner-colour flood fill; none: the whole photo. */
-  method: "vision" | "flat_background" | "none";
+  /** alpha: the photo's own transparency (a cut-out); vision: Vision's mask; flat_background: corner flood fill; none: the whole photo. */
+  method: "alpha" | "vision" | "flat_background" | "none";
   /** The product's box on the reference (normalized, top-left), when known. */
   box: Box | null;
   /** Turkish, when the cutout is not what it should be. */
@@ -75,12 +76,23 @@ export const POSITION_LABELS_TR: Record<PlacedPosition, string> = {
 export function buildLabelPreservingScenePrompt(
   userPrompt: string,
   aspectRatio: string,
-  options: { position?: PlacedPosition; scale?: number; labelLines?: readonly string[] } = {},
+  options: {
+    position?: PlacedPosition;
+    scale?: number;
+    labelLines?: readonly string[];
+    /** The real-size hint (product-prompt.ts `scaleHint`), so the scene's props match the product. */
+    scaleHint?: string;
+    /** A post picture: calm space on top for the headline the designer adds. */
+    forDesign?: boolean;
+    /** The corrective part of a retry (attempts.ts). */
+    correction?: string;
+  } = {},
 ): string {
   const position = options.position ?? "bottom-center";
   const pct = Math.round((options.scale ?? DEFAULT_PRODUCT_SCALE) * 100);
   const label = (options.labelLines ?? []).filter((l) => l.trim()).slice(0, 12);
   return [
+    ...(options.correction ? [options.correction] : []),
     "Create a professional commercial product photography background scene.",
     `SCENE BRIEF: ${userPrompt}`,
     "COMPOSITION FOR PRODUCT COMPOSITING:",
@@ -90,6 +102,16 @@ export function buildLabelPreservingScenePrompt(
     ...(label.length > 0
       ? [
           `- For context only (do NOT render it): the product's label reads ${label.map((l) => `"${l}"`).join(" / ")}.`,
+        ]
+      : []),
+    ...(options.scaleHint
+      ? [
+          `- ${options.scaleHint.replace(/^SCALE: the product is/, "Real size of the product that will be placed: it is")} Size the resting surface, plants and props around that spot for an object of that size.`,
+        ]
+      : []),
+    ...(options.forDesign
+      ? [
+          "- Keep the upper ~30% of the frame calm and uncluttered (soft background, sky, out-of-focus greenery) as clean space for a headline added later.",
         ]
       : []),
     "- CRITICAL: Do NOT draw any product pouch, bottle, box, packaging, label, text, letters, numbers, logos, or watermarks anywhere in the scene.",
@@ -252,9 +274,19 @@ export async function writeUpright(dir: string, name: string, bytes: Uint8Array)
   return file;
 }
 
+/** A cut-out photo: most of its border is transparent (strategy.ts `classifyProductPhoto`). */
+async function hasTransparentBorder(bytes: Uint8Array): Promise<boolean> {
+  try {
+    return (await classifyProductPhoto(bytes)).kind === "cutout";
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Cut the product out of its photo: Vision's foreground mask (works on lifestyle and busy
- * backgrounds), else the plain-backdrop flood fill, else the whole photo (with a note).
+ * Cut the product out of its photo: a cut-out's own alpha, else Vision's foreground mask (works
+ * on lifestyle and busy backgrounds), else the plain-backdrop flood fill, else the whole photo
+ * (with a note).
  */
 export async function cutoutProduct(
   deps: ComposeDeps,
@@ -263,6 +295,19 @@ export async function cutoutProduct(
   workDir: string,
   signal?: AbortSignal,
 ): Promise<ProductCutout> {
+  // A cut-out ("dekupe") photo already has its own transparent background: its alpha is the
+  // exact silhouette, better than any mask (no Vision needed, works in the cloud too).
+  const alpha = await extractProductCutout(refBytes);
+  if (alpha.removedBackground && (await hasTransparentBorder(refBytes))) {
+    return {
+      png: alpha.png,
+      width: alpha.width,
+      height: alpha.height,
+      method: "alpha",
+      box: null,
+      note: null,
+    };
+  }
   let visionNote: string | null = null;
   if (await deps.vision.available()) {
     const out = path.join(workDir, "cutout.png");
@@ -294,7 +339,7 @@ export async function cutoutProduct(
   } else {
     visionNote = `Arka plan ayırma için ${VISION_HELPER_MISSING}`;
   }
-  const flat = await extractProductCutout(refBytes);
+  const flat = alpha;
   if (flat.removedBackground) {
     return {
       png: flat.png,

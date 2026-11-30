@@ -17,7 +17,7 @@ import { normalizeLabelText, tokenSimilarity } from "./label-check.ts";
 import { modelPicture, type VisionModelCaller } from "./vision-model.ts";
 
 /** Bump when the description's shape or the reading changes (old cache entries are redone). */
-export const DESCRIPTION_VERSION = 1;
+export const DESCRIPTION_VERSION = 2;
 
 export interface DescribedColor {
   name: string;
@@ -46,6 +46,12 @@ export interface ReferenceDescription {
   closure: string;
   transparency: string;
   otherDetails: string;
+  /** Packaging id (`BrandProduct.packaging`: jerrycan, bottle, bag…), "" when unknown (v2). */
+  packaging?: string;
+  /** Net content as printed ("20 L", "25 kg"), "" when not printed (v2). */
+  netQuantity?: string;
+  /** The model thinks the photo is AI-made / a render, not a real photo (v2). */
+  aiGenerated?: boolean;
   /** The vision model that read it (null: OCR only). */
   model: string | null;
   notes: string[];
@@ -136,6 +142,21 @@ const DESCRIBE_SCHEMA = {
     closure: { type: "string" },
     transparency: { type: "string" },
     otherDetails: { type: "string" },
+    packaging: {
+      type: "string",
+      enum: ["jerrycan", "bottle", "bag", "box", "pouch", "bucket", "can", "other", "unknown"],
+      description:
+        "Ambalaj türü: jerrycan (bidon), bottle (şişe), bag (çuval), box (kutu), pouch (poşet), bucket (kova), can (teneke), other, unknown.",
+    },
+    netQuantity: {
+      type: "string",
+      description: "Etikette yazan net miktar (ör. '20 L', '1 L', '25 kg'); yazmıyorsa boş.",
+    },
+    aiGenerated: {
+      type: "boolean",
+      description:
+        "Fotoğraf gerçek bir çekim değil de yapay zekâ üretimi ya da 3B render gibi görünüyorsa true.",
+    },
   },
   required: [
     "view",
@@ -152,6 +173,17 @@ const DESCRIBE_SCHEMA = {
     "otherDetails",
   ],
 };
+
+const PACKAGING_IDS = new Set([
+  "jerrycan",
+  "bottle",
+  "bag",
+  "box",
+  "pouch",
+  "bucket",
+  "can",
+  "other",
+]);
 
 const str = (v: unknown, max = 1_000) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
@@ -222,10 +254,13 @@ export function mergeLabelLines(
 export async function describeReference(
   deps: DescribeDeps,
   input: { assetId: string; bytes: Uint8Array; productName?: string },
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; force?: boolean } = {},
 ): Promise<ReferenceDescription> {
   const hash = photoHash(input.bytes);
-  const cached = await readCachedDescription(deps.stateDir, input.assetId, hash);
+  // `force` ("Etiketi yeniden oku"): read the photo again even when a reading is cached.
+  const cached = options.force
+    ? null
+    : await readCachedDescription(deps.stateDir, input.assetId, hash);
   if (cached) return cached;
 
   const flightKey = `${path.resolve(deps.stateDir)}:${hash}`;
@@ -349,6 +384,9 @@ async function runDescribeReference(
     closure: str(out.closure, 500),
     transparency: str(out.transparency, 500),
     otherDetails: str(out.otherDetails),
+    packaging: PACKAGING_IDS.has(str(out.packaging, 20)) ? str(out.packaging, 20) : "",
+    netQuantity: str(out.netQuantity, 40),
+    aiGenerated: out.aiGenerated === true,
     model,
     notes,
   };

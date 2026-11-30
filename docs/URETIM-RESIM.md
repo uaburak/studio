@@ -413,3 +413,72 @@ Reels ve hikâye sonra ayrı ele alınacak.
 - **HTML**: "Wecra'da düzenle (dönüştür)" kaydın döndürdüğü sürümü işaretler ve bu bilgi Mac'te
   kalıcıdır; yuva doldurma, Medya sürükle-bırak, "Görsel ekle" ve "Logo ekle" geri geldi
   (`adapter/document-assets.tsx`, SVG de kullanır).
+
+## Ürün postu hattı (2026-11-30; MTM Agro, Partner Agro)
+
+Gübre / bitki besleme markalarının postları ve story'leri ürünün kendisidir: bidon, şişe, çuval ya da
+kutu, ürünle ilgili bir ortamda (sera, tarla, laboratuvar, cam yüzey); üstte büyük başlık ve alt başlık,
+altta logolar. Sorun: yapay zekâ ürünü yeniden çizerken etiket yazısı, oran ve şekil bozuluyordu. Bu
+hat §10 ve §11'i ürün görselleri için şöyle değiştirir (Burak'ın isteği): kesip yapıştırma dekupe ve
+beyaz stüdyo fotoğraflarında **varsayılandır**; kontrol hata bulursa iş, aynı izin içinde düzeltici
+tarifle **kendiliğinden** en çok N kez yeniden üretir (izin kartındaki tutar en çok N denemeyi gösterir).
+Onay kartı ve "Yeniden üret" düğmesi aynen kalır; sahibin izni olmadan yeni bir iş açılmaz.
+
+1. **Ürünü ve fotoğrafını anla.** Ürün kaydı (0041) bir kez okunanı saklar: `labelText` (etiket
+   yazıları satır satır, harfi harfine; `labelSource: owner` sahibin yazdığı — okuma bunu asla ezmez —
+   ya da `vision`), `labelReadAt`, `labelColors`, `packaging` (bidon, şişe, çuval…), `netQuantity`
+   ("20 L", ölçek ipucu) ve `photoKind` (dekupe / beyaz stüdyo / gerçek ortam / yapay zekâ). Okuma
+   `product.label_read` işiyle (Mac'te ürün sayfasında "Etiketi yeniden oku", sohbette
+   `read_product_label`) ya da ilk ürün görseli üretiminde kendiliğinden yapılır (açıklama zaten
+   okunuyordu; ek çağrı yok). Fotoğraf türü piksellerden ölçülür (`image/strategy.ts`
+   `classifyProductPhoto`: kenarın ≥ %60'ı şeffaf → dekupe, ≥ %85'i düz beyaz → beyaz stüdyo);
+   yapay zekâ üretimi olduğunu model söyler (`aiGenerated`, tarif sürümü 2).
+2. **Strateji** (`chooseProductStrategy`, `ImageGeneratePayload.strategy`):
+   - **B — `composite`** (dekupe ve beyaz stüdyoda varsayılan): model yalnızca sahneyi çizer (boş bir
+     yerleşim yeri, yazısız, üstte başlık boşluğu, ürünün gerçek boyutuna göre sahne); ürünün KENDİ
+     pikselleri kesilip yapıştırılır (dekupede fotoğrafın kendi alfası, Vision gerekmez; diğerlerinde
+     Vision maskesi ya da düz zemin), etiket geri okunur. Etiket yazısı hiç yeniden çizilmediği için
+     bozulamaz. Gemini görsel modelleri referans görsel alır ama maske almaz (ai.google.dev,
+     2026-11-30: `gemini-nano-banana-2.1` varsayılan; Nano Banana 2 / Pro / 2 Lite da var), bu yüzden
+     "bu pikselleri koru" ancak kompozitle garanti edilir.
+   - **A — `full`** (gerçek ortam ve yapay zekâ fotoğraflarında varsayılan, ürün fotoğrafı
+     iyileştirmede her zaman): ürün referanslardan ve birebir tariften yeniden çizilir, sonra kontrol
+     edilir. `preserveProductLabel: true` = `composite`.
+3. **Prompt** (`product-prompt.ts`): etiket satırları tırnak içinde, harfi harfine
+   (`labelQuoteLine`); ürün kuralı (şekil, oran, renk, kapak, etiket değişmez); ölçek ipucu
+   (`scaleHint`: "20 L plastic jerrycan, about 46 cm tall"); post görsellerinde "yazı/logo/grafik
+   ekleme" (`NO_OVERLAY_RULE`) ve "üst %30 sakin kalsın" (`HEADROOM_RULE`); stil (marka ön ayarı) ve
+   postun konusu. Yeniden denemede başa düzeltici blok gelir (`correctiveInstructions`: neyin bozulduğu
+   ve neden, "Found: …").
+4. **Doğrulama ve yeniden deneme** (`image/attempts.ts`, `image/geometry.ts`): her denemeden sonra
+   etiket OCR ile okunup beklenen metinle karşılaştırılır (`label-check.ts`: tr-TR küçük harf,
+   noktalama, birleşik birimler; aksan kaybı yarım harf; rakamlar birebir), görsel model 8 başlıkta
+   karşılaştırır, A'da Vision maskesiyle ürünün kutu oranı (±%20), ana rengi (RGB uzaklığı 70),
+   kadraj kenarından kesilmesi ve ürün boyutunda ikinci nesne (≥ %55) ölçülür, B'de sahnede ürün dışı
+   yazı aranır. Karar: sorun yok ve kontrol bakabildi → geçti; sorun varsa ve deneme hakkı kaldıysa
+   (`maxAttempts`, varsayılan 3, `STUDIO_IMAGE_MAX_ATTEMPTS`, en çok 5) düzeltici tarifle yeniden;
+   hiçbir şey bakamadıysa (Vision ve model yok) körlemesine yeniden denenmez. Her deneme ücretli
+   çağrıdan önce aylık bütçeyi (genel + markanın tavanı) rezerve eder; reddedilirse denemeler durur,
+   o ana kadarki en iyi görsel korunur ("2. deneme yapılmadı: …"). En iyi deneme seçilir (geçen, sonra
+   en hafif sorunlar, sonra etiket okuma puanı); hepsi kalırsa `checkReport.needsReview` ve özet
+   "Kontrol gerekli: 3 denemenin hiçbiri kontrolden geçmedi; en iyisi gösteriliyor (etiket hatası
+   (etiket farklı: beklenen 'X', okunan 'Y'))". `checkReport.attempts` her denemeyi tutar; Mac'te onay
+   kartında "Üretim ayrıntısı · N deneme", sohbet mesajında "Deneme 1: etiket hatası → yeniden üretildi
+   · Deneme 2: geçti → seçildi". Her denemenin ham görseli ücretten hemen sonra saklanır
+   (`raw-<n>.json`): yeniden başlatılan iş aynı denemeye ikinci kez ödeme yapmaz.
+5. **Tasarım bileşimi**: mevcut AI görsel yuvası hattı (`generate_post` + `imageSlot: ai_generate`,
+   tek izin kartı) aynen kullanılır; yuva görselleri artık yukarıdaki strateji ve denemelerle gelir.
+   Başlık, alt başlık ve logolar tasarım motorundadır; logolar marka kitindeki dosyalardan, zemine göre
+   açık/koyu sürümle. Düzen sabit kodlanmadı: sohbet ajanı ürün postunda brief'e düzeni (üstte başlık,
+   altta solda marka logosu, sağda partner logoları) ve marka kiti notlarındaki bir "Ürün postu
+   düzeni" notunu aynen yazar. 3:4 post: brief'te "3:4" ya da "1080x1440" geçerse tuval 1080×1440
+   (`canvasFormatFor`, `ARTBOARDS.portrait34`); story 1080×1920.
+6. **Sohbet**: "Nitro-Plus için post hazırla" → ürünü bul (ya da sor), etiket okunmamışsa
+   `read_product_label`, başlık/konu öner, `generate_post` (ürün + AI görsel yuvası). `get_product`
+   etiket, ambalaj, miktar, fotoğraf türü ve seçilecek stratejiyi verir; `generate_ai_image`
+   `strategy` ve `maxAttempts` alır; izin kartı "görsel başına en çok 3 deneme: en çok ≈ …" yazar.
+
+Maliyet (fiyat tablosu `@studio/contract` ai-pricing, `gemini-nano-banana-2.1`): bir 2K deneme ≈ 0,04 $
+(görsel çıkışı ~1.290 token × 30 $/M + istem); kontrol (Gemini Pro görsel karşılaştırma) ≈ 0,01–0,02 $;
+etiket okuma ilk seferde ≈ 0,01 $, sonra önbellekten. Görsel başına: tek denemede ≈ 0,05–0,06 $, en kötü
+durumda (3 deneme) ≈ 0,15–0,18 $.

@@ -17,12 +17,14 @@ import { productKeys } from "../../src/renderer/features/brand/products-data.ts"
 import {
   addTags,
   agoText,
+  labelSourceText,
   makeCover,
   productDraft,
   productHashtags,
   productMatches,
   productMetaLine,
   productPatch,
+  productPictureLine,
   productProblem,
   productTone,
 } from "../../src/renderer/features/brand/products-model.ts";
@@ -277,6 +279,35 @@ describe("products model", () => {
         imageAssetIds: makeCover(["i1", "i2"], "i2"),
       }),
     ).toEqual({ name: "Gübre 2", imageAssetIds: ["i2", "i1"] });
+  });
+
+  it("edits the label text, packaging, net content and kind of photo (0041)", () => {
+    const p = product("p1", {
+      name: "Nitro-Plus",
+      labelText: "NITRO-PLUS 9+B",
+      labelSource: "vision",
+      labelReadAt: "2026-11-15T10:00:00.000Z",
+      packaging: "unknown",
+      photoKind: "cutout",
+      netQuantity: "",
+    });
+    expect(productPatch(p, productDraft(p))).toBeNull();
+    expect(
+      productPatch(p, {
+        ...productDraft(p),
+        labelText: " NITRO-PLUS 9+B \n\n Bor %11 ",
+        packaging: "jerrycan",
+        netQuantity: " 20 L ",
+      }),
+    ).toEqual({ labelText: "NITRO-PLUS 9+B\nBor %11", packaging: "jerrycan", netQuantity: "20 L" });
+    expect(productPictureLine({ ...p, packaging: "jerrycan", netQuantity: "20 L" })).toBe(
+      "Bidon · 20 L · Dekupe (arka plansız)",
+    );
+    expect(labelSourceText(p, new Date("2026-11-17T10:00:00.000Z"))).toBe(
+      "Fotoğraftan okundu · 2 gün önce",
+    );
+    expect(labelSourceText({ ...p, labelSource: "owner" })).toBe("Elle yazıldı");
+    expect(labelSourceText({ ...p, labelText: "" })).toBe("Henüz okunmadı");
   });
 
   it("searches name, category, tags and description", () => {

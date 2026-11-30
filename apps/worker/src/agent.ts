@@ -53,6 +53,8 @@ const AgentEnv = z.object({
   STUDIO_IMAGE_MAX_EDGE: z.coerce.number().int().min(256).max(4096).default(1568),
   /** Extra fix passes after critique-and-revise when lint errors remain (default 1). */
   STUDIO_DESIGN_FIX_PASSES: z.coerce.number().int().min(0).max(3).default(1),
+  // Product pictures: tries per job when the check finds the product changed (each paid).
+  STUDIO_IMAGE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(5).default(3),
 
   // --- Gemini chat & image provider (.env GEMINI_API_KEY and/or `gemini` CLI) ---
   GEMINI_API_KEY: z.string().trim().min(1).optional(),
@@ -122,6 +124,8 @@ export interface AgentSettings {
   chatMaxImages: number;
   imageMaxEdge: number;
   designFixPasses: number;
+  /** Product pictures: tries per `image.generate` job when the request does not say (1–5). */
+  imageMaxAttempts: number;
   /** Max bytes downloaded per image. */
   imageMaxBytes: number;
   /** Direct Gemini API key from `.env` (never logged). */
@@ -197,6 +201,7 @@ export function loadAgentSettings(env: NodeJS.ProcessEnv = process.env): AgentSe
     chatMaxImages: e.STUDIO_CHAT_MAX_IMAGES,
     imageMaxEdge: e.STUDIO_IMAGE_MAX_EDGE,
     designFixPasses: e.STUDIO_DESIGN_FIX_PASSES,
+    imageMaxAttempts: e.STUDIO_IMAGE_MAX_ATTEMPTS,
     imageMaxBytes: 25 * 1024 * 1024,
     geminiApiKey: e.GEMINI_API_KEY,
     geminiBin: e.STUDIO_GEMINI_BIN,

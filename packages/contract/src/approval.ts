@@ -41,6 +41,25 @@ export const ApprovalCheckItem = z
   .meta({ id: "ApprovalCheckItem" });
 export type ApprovalCheckItem = z.infer<typeof ApprovalCheckItem>;
 
+/**
+ * One try of a product picture (docs/URETIM-RESIM.md "Ürün postu hattı"): the job tries again
+ * with a corrective prompt when the check finds the product changed, up to its `maxAttempts`;
+ * every try is listed so the owner sees why ("Deneme 1: etiket hatası → yeniden üretildi").
+ */
+export const ApprovalAttempt = z
+  .object({
+    attempt: z.number().int().min(1).max(10),
+    /** `composite`: the real product pasted on a generated scene; `full`: redrawn by the model. */
+    strategy: z.enum(["composite", "full"]),
+    passed: z.boolean(),
+    /** What went wrong ("etiket: 'NITRO-PLUS' 'NITRO-PIUS' olmuş"), [] when it passed. */
+    problems: z.array(z.string().max(300)).max(12).default([]),
+    /** `retried`: another try followed; `chosen`: the picture shown; `discarded`: not the best. */
+    outcome: z.enum(["retried", "chosen", "discarded"]),
+  })
+  .meta({ id: "ApprovalAttempt" });
+export type ApprovalAttempt = z.infer<typeof ApprovalAttempt>;
+
 /** The AI check's report on the candidate pictures. */
 export const ApprovalCheckReport = z
   .object({
@@ -48,6 +67,10 @@ export const ApprovalCheckReport = z
     items: z.array(ApprovalCheckItem).max(40).default([]),
     /** One or two sentences for the chat ("Şu kısımlar hatalı geldi: …"). */
     summary: z.string().max(2_000).default(""),
+    /** The tries of a product picture, oldest first (absent: one try, or an older worker). */
+    attempts: z.array(ApprovalAttempt).max(10).optional(),
+    /** True when every try failed the check: the best one is shown for the owner to look at. */
+    needsReview: z.boolean().optional(),
   })
   .meta({ id: "ApprovalCheckReport" });
 export type ApprovalCheckReport = z.infer<typeof ApprovalCheckReport>;
