@@ -90,6 +90,11 @@ export function newClientMessageId(): string {
   );
 }
 
+/** How a plan is generated: `images` also makes the paid AI pictures of its "AI görsel" slots. */
+export interface PlanGenerateOptions {
+  images?: boolean;
+}
+
 export class ConversationController {
   private stateValue: ConversationState | null = null;
   private live: JobWatchStatus = "connecting";
@@ -595,7 +600,12 @@ export class ConversationController {
     }
   }
 
-  async acceptAndGenerate(plan: Plan): Promise<void> {
+  /**
+   * "Onayla ve üret". `images`: "Onayla ve görselleriyle üret" — the owner allowed the paid AI
+   * pictures of the items' "AI görsel" slots (product posts: the product's scene) on the estimate
+   * dialog; each picture comes back to this chat as an approval card.
+   */
+  async acceptAndGenerate(plan: Plan, options: PlanGenerateOptions = {}): Promise<void> {
     await this.withPlan(
       plan.id,
       async () => {
@@ -603,7 +613,7 @@ export class ConversationController {
           const accepted = await this.client.plans.accept(plan.id, { revision: plan.revision });
           if (accepted) this.patchPlan(accepted);
         }
-        await this.generate(plan.id);
+        await this.generate(plan.id, options.images ? plan.conversationId : undefined);
       },
       plan.brandId,
     );
@@ -627,17 +637,28 @@ export class ConversationController {
    * "Yeniden dene" after a failed start of the generation, or "Üret" on a plan accepted without
    * it: only the generate step (the API leaves hand-made items and posts with a version alone).
    */
-  async generatePlan(plan: Plan): Promise<void> {
-    await this.withPlan(plan.id, () => this.generate(plan.id), plan.brandId);
+  async generatePlan(plan: Plan, options: PlanGenerateOptions = {}): Promise<void> {
+    await this.withPlan(
+      plan.id,
+      () => this.generate(plan.id, options.images ? plan.conversationId : undefined),
+      plan.brandId,
+    );
   }
 
-  /** Queues the plan's generation; a failure stays on the plan's card (not the general line). */
-  private async generate(planId: string): Promise<void> {
+  /**
+   * Queues the plan's generation; a failure stays on the plan's card (not the general line).
+   * `images` (the chat the picture cards go to, null: the plan's own): the owner allowed the AI
+   * pictures of the "AI görsel" slots too; undefined: the slots stay empty.
+   */
+  private async generate(planId: string, images?: string | null): Promise<void> {
     const choice = this.deps.choice();
     try {
       const result = await this.client.plans.generate(planId, {
         model: choice.model,
         effort: choice.effort,
+        ...(images !== undefined
+          ? { slotImage: { consented: true, ...(images ? { conversationId: images } : {}) } }
+          : {}),
       });
       // The card follows the generation at once (its items' jobs, the active jobs area), not
       // only once the stream's `plan.updated` / `job.updated` arrive.

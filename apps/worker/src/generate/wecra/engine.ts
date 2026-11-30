@@ -907,7 +907,7 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
 
 /** The brand's logos and pictures with their asset ids (Wecra places them by id). */
 export function brandPictures(brand: BrandContext): WecraPicture[] {
-  const files = brand.profile ? fileAssetMap(brand.profile.tokens) : {};
+  const files = brand.fileAssets ?? (brand.profile ? fileAssetMap(brand.profile.tokens) : {});
   const idOf = (p: string) => files[p.replace(/^\/brand\//, "")];
   const out: WecraPicture[] = [];
   for (const l of brand.logos) {

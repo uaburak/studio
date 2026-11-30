@@ -628,6 +628,87 @@ describe("the chat plan card's Düzenle (N2)", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Onayla ve üret" }));
     await waitFor(() => expect(acceptAndGenerate).toHaveBeenCalledWith(plan));
   });
+
+  it("ürün postları: 'Onayla ve görselleriyle üret' tutarı gösterir ve AI sahne görsellerini ister", async () => {
+    const item = (i: number, productIds: string[]) => ({
+      id: `p${i}`,
+      planId: "pl8",
+      position: i,
+      date: "2026-12-02",
+      platforms: ["instagram" as const],
+      contentType: "post" as const,
+      title: `Ürün ${i}`,
+      brief: "",
+      pillar: null,
+      imageSlot: "ai_generate" as PlanItem["imageSlot"],
+      imageBrief: "Serada ürün",
+      productIds,
+      imageView: null,
+      status: "planned" as const,
+      contentId: null,
+      generation: null,
+      createdAt: T,
+      updatedAt: T,
+    });
+    const plan = {
+      id: "pl8",
+      brandId: "b7",
+      conversationId: "c1",
+      runId: null,
+      title: "Aralık",
+      periodStart: "2026-12-01",
+      periodEnd: "2026-12-31",
+      status: "proposed",
+      summary: "",
+      revision: 1,
+      decidedAt: null,
+      rejectionReason: null,
+      items: [item(0, ["prod_sett"]), item(1, ["prod_cellerate"])],
+      createdAt: T,
+      updatedAt: T,
+    } as Plan;
+    const acceptAndGenerate = vi.fn(async () => undefined);
+    const generation = vi.fn(async () => ({
+      count: 2,
+      perItemSeconds: 180,
+      totalSeconds: 360,
+      basis: "default" as const,
+      sampleSize: 0,
+      defaultsAsOf: "2026-11-18",
+      perItemUsd: 0,
+      textUsd: 0,
+      imageSlots: 2,
+      reels: 0,
+      perReelSeconds: 600,
+      perReelUsd: 0,
+      reelGeminiUsd: 0.38,
+      perImageUsd: 0.04,
+      imagesIncluded: false,
+      imageUsd: 0.08,
+      totalUsd: 0,
+      budgetRemainingUsd: null,
+    }));
+    providers(
+      <PlanProposalCard
+        plan={plan}
+        busy={false}
+        controller={{ acceptAndGenerate } as never}
+        onEdit={() => undefined}
+      />,
+      { estimates: { generation } },
+    );
+    // The images path is the primary one; the designs-only path stays as an option.
+    expect(screen.getByRole("button", { name: "Görselsiz üret" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Onayla ve görselleriyle üret" }));
+    const dialog = await screen.findByRole("dialog", { name: "Üretim başlasın mı?" });
+    await within(dialog).findByText(/Gemini görselleri: 2 × \$0[.,]04/);
+    expect(within(dialog).getByText(/2 ürün postunun sahne görseli/)).toBeInTheDocument();
+    expect(acceptAndGenerate).not.toHaveBeenCalled();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Onayla ve görselleriyle üret" }),
+    );
+    await waitFor(() => expect(acceptAndGenerate).toHaveBeenCalledWith(plan, { images: true }));
+  });
 });
 
 describe("media delete (7)", () => {

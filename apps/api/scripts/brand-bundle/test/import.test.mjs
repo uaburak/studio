@@ -8,12 +8,15 @@ import { describe, test } from "node:test";
 import { httpApi } from "../../import-brand-bundle.mjs";
 import {
   contentFields,
+  findNoteSection,
   importBundle,
   normName,
+  PRODUCT_LAYOUT_FILE,
   RENDER_SHA256,
   RENDER_SRC,
   slideHtml,
   summaryLines,
+  upsertNoteSection,
 } from "../core.mjs";
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
@@ -400,6 +403,47 @@ describe("marka paketi içe aktarımı", () => {
     assert.deepEqual(s.kit.degisiklik, ["örnek post: kit/ornekler/12.png"]);
   });
 
+  test("ürün postu düzeni notu kite yazılır; ikinci çalışma dokunmaz, değişince yalnız o bölüm güncellenir", async () => {
+    const api = fakeApi();
+    const note = "## Ürün postu düzeni\nTam kadraj sahne; üstte başlık; altta logolar.";
+    const files = { ...sampleBundle(), [PRODUCT_LAYOUT_FILE]: note };
+    const first = await importBundle({
+      api,
+      bundle: memBundle(files),
+      brand: "deneme-marka",
+      apply: true,
+      options: { urunler: false, gonderiler: false },
+    });
+    assert.ok(first.kit.degisiklik.includes("notlar: ürün postu düzeni eklendi"));
+    assert.ok(api.db.kit.notes.startsWith("Eski not\n\n## Instagram profili"));
+    assert.ok(api.db.kit.notes.endsWith(note));
+
+    const puts = api.db.calls.filter((c) => c.startsWith("PUT")).length;
+    const again = await importBundle({
+      api,
+      bundle: memBundle(files),
+      brand: "deneme-marka",
+      apply: true,
+      options: { urunler: false, gonderiler: false },
+    });
+    assert.deepEqual(again.kit.degisiklik, []);
+    assert.equal(api.db.calls.filter((c) => c.startsWith("PUT")).length, puts);
+
+    const changed = "## Ürün postu düzeni\nYeni düzen: logolar beyaz.";
+    const third = await importBundle({
+      api,
+      bundle: memBundle({ ...files, [PRODUCT_LAYOUT_FILE]: changed }),
+      brand: "deneme-marka",
+      apply: true,
+      options: { urunler: false, gonderiler: false },
+    });
+    assert.deepEqual(third.kit.degisiklik, ["notlar: ürün postu düzeni güncellendi"]);
+    assert.equal(api.db.kit.notes.match(/Ürün postu düzeni/g)?.length, 1);
+    assert.ok(api.db.kit.notes.includes("Yeni düzen: logolar beyaz."));
+    assert.ok(!api.db.kit.notes.includes("Tam kadraj sahne"));
+    assert.ok(api.db.kit.notes.includes("## Instagram profili"));
+  });
+
   test("marka yoksa açık hata", async () => {
     await assert.rejects(
       importBundle({
@@ -414,6 +458,19 @@ describe("marka paketi içe aktarımı", () => {
 });
 
 describe("yardımcılar", () => {
+  test("not bölümü: araya eklenen bölüm yerinde değişir, başlıksız metin ve taşma yazılmaz", () => {
+    const notes = "## Ses tonu\nSade.\n\n## ÜRÜN POSTU DÜZENİ\nEski.\n\n## Instagram\nBağlantı";
+    const next = upsertNoteSection(notes, "## Ürün postu düzeni\nYeni.");
+    assert.equal(
+      next,
+      "## Ses tonu\nSade.\n\n## Ürün postu düzeni\nYeni.\n\n## Instagram\nBağlantı",
+    );
+    assert.equal(upsertNoteSection(next, "## Ürün postu düzeni\nYeni."), next);
+    assert.equal(upsertNoteSection(notes, "Başlıksız metin"), null);
+    assert.equal(upsertNoteSection("x".repeat(9_990), "## Ürün postu düzeni\nUzun not."), null);
+    assert.equal(findNoteSection("başlık yok"), null);
+  });
+
   test("ad eşleştirme Türkçe ve noktalama duyarsız", () => {
     assert.equal(normName("Nitro-Plus 9+B"), normName("NITRO PLUS 9B"));
     assert.equal(normName("İz Element"), normName("iz element"));

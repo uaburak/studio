@@ -85,6 +85,7 @@ import {
 } from "./device-request.ts";
 import { assertDesignable } from "./guards.ts";
 import { addProductFacts, ownInstruction } from "./instructions.ts";
+import { loadProductLayoutNote, productLayoutInstruction } from "./kit-layout.ts";
 import {
   type DesignRevision,
   exportIssues,
@@ -324,6 +325,13 @@ async function runContentGenerate(
     const facts = await productFacts(api, brandId, factIds, signal);
     // The owner's own words stay aside: a revision and its version note read only them.
     if (facts) addProductFacts(payload, facts);
+    // A new product post follows the brand's product-post layout from its kit (kit-layout.ts):
+    // by code, so a plan item, `generate_post` and every engine get it alike. A revision keeps its
+    // design and a brand template its own layout.
+    if (payload.baseVersion === undefined && !payload.template && payload.type !== "reel") {
+      const note = await loadProductLayoutNote(api, brandId, signal);
+      if (note) addProductFacts(payload, productLayoutInstruction(note));
+    }
   }
 
   // A device frame the owner (or the brand's series) asked for, or asked to remove: one rule
