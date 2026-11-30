@@ -52,6 +52,25 @@ async function png(width: number, height: number, color = "#2E7D32"): Promise<Ui
   return new Uint8Array(buf);
 }
 
+/** A product-coloured block where the fake mask looks (0.25/0.2, 50 % × 60 %) on white. */
+async function productOnWhite(width: number, height: number, color: string): Promise<Uint8Array> {
+  const block = await sharp({
+    create: {
+      width: Math.round(width * 0.5),
+      height: Math.round(height * 0.6),
+      channels: 3,
+      background: color,
+    },
+  })
+    .png()
+    .toBuffer();
+  const buf = await sharp({ create: { width, height, channels: 3, background: "#FFFFFF" } })
+    .composite([{ input: block, left: Math.round(width * 0.25), top: Math.round(height * 0.2) }])
+    .png()
+    .toBuffer();
+  return new Uint8Array(buf);
+}
+
 /** A crisp checkerboard (sharp, high contrast). */
 async function sharpPhoto(size: number): Promise<Uint8Array> {
   const raw = Buffer.alloc(size * size * 3);
@@ -639,7 +658,7 @@ describe("approval request shaping", () => {
 // --- the handler --------------------------------------------------------------------------------
 
 describe("image.generate: product pictures", () => {
-  it("describes, generates once, checks, and asks for approval in the chat (never retries)", async () => {
+  it("describes, generates once, checks, and asks for approval in the chat (one try asked)", async () => {
     const { api, state } = createFakeApi({ brands: [fakeBrand({ imageStylePreset: "vintage" })] });
     await seedProduct(state);
     const gemini = geminiImage(await png(1080, 1350, "#88AA66"));
@@ -659,6 +678,7 @@ describe("image.generate: product pictures", () => {
       prompt: "Sabah ışığında buğday tarlasında",
       referenceAssetIds: ["asset_front"],
       productIds: ["prod_boro"],
+      maxAttempts: 1,
       approval: {
         kind: "product_image",
         conversationId: "conv_1",
@@ -676,8 +696,8 @@ describe("image.generate: product pictures", () => {
     expect(prompt).toContain("    | BORO\n    | Bor %11\n    | Sıvı Gübre");
     expect(prompt).toContain("#1E5631");
     expect(prompt).toContain("STYLE: vintage");
-    // The label composite is not the default: no cutout.
-    expect(vision.calls.some((c) => c.command === "foreground-mask")).toBe(false);
+    // A photo in a real setting is redrawn (A), not composited: no scene, no paste.
+    expect(vision.calls.some((c) => c.file.includes("scene"))).toBe(false);
 
     // The check saw the references and the result; the OCR caught the changed line.
     const verify = model.calls.find((c) => c.kind === "verify");
@@ -777,7 +797,7 @@ describe("image.generate: product pictures", () => {
   it("makes the low-quality photo upgrade a white studio shot that replaces the photo on approval", async () => {
     const { api, state } = createFakeApi({ brands: [fakeBrand({ imageStylePreset: "retro" })] });
     await seedProduct(state);
-    const gemini = geminiImage(await png(2048, 2048, "#FFFFFF"));
+    const gemini = geminiImage(await productOnWhite(1600, 2000, "#1E5631"));
     const model = fakeModel({ describe: DESCRIBED, verify: allOk() });
     const { deps } = handlerDeps(api, {
       fetchFn: gemini.fetchFn,

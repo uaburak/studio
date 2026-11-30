@@ -158,14 +158,18 @@ export function engineNotReadyError(engine: GenerationEngine): string | null {
 const SQUARE_ASKED =
   /(?<![\p{L}\p{N}])(?:kare\s+(?:format|boyut|ölçü|post|görsel|tasarım)\p{L}*|1\s*:\s*1|1080\s*[x×]\s*1080|square)(?![\p{L}\p{N}])/iu;
 
+/** "3:4" / "1080x1440" in a brief: the taller feed post (Instagram's 3:4 grid). */
+const THREE_FOUR_ASKED = /(?<![\p{L}\p{N}])(?:3\s*:\s*4|1080\s*[x×]\s*1440)(?![\p{L}\p{N}])/iu;
+
 /**
  * The slide size of a post designed on a blank canvas (the Wecra engine, "Boş tuvalden yeni
  * post"): a story is 1080×1920, a feed post 1080×1350 — or 1080×1080 when the brief asks for a
- * square one.
+ * square one, 1080×1440 when it asks for 3:4 (product posts of brands that use that grid).
  */
 export function canvasFormatFor(type: ContentType, text = ""): { width: number; height: number } {
   if (type === "story" || type === "reel") return { ...ARTBOARDS.vertical };
-  return SQUARE_ASKED.test(text) ? { ...ARTBOARDS.square } : { ...ARTBOARDS.portrait };
+  if (SQUARE_ASKED.test(text)) return { ...ARTBOARDS.square };
+  return THREE_FOUR_ASKED.test(text) ? { ...ARTBOARDS.portrait34 } : { ...ARTBOARDS.portrait };
 }
 
 /** At most this many variants of one post / picture per request (each picture is paid). */

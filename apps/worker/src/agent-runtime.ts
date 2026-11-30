@@ -50,6 +50,7 @@ import { geminiKeySource, getGeminiApiKey } from "./gemini/json-call.ts";
 import { registerWecraCraft } from "./generate/craft/wecra.ts";
 import { type ContentGenerateDeps, createContentGenerateHandler } from "./generate/handler.ts";
 import { createImageGenerateHandler } from "./image/handler.ts";
+import { createProductLabelReadHandler } from "./image/product-label.ts";
 import { createInstagramImportHandler } from "./instagram/import.ts";
 import type { Logger } from "./log.ts";
 import { StudioMcpServer } from "./mcp/server.ts";
@@ -90,6 +91,7 @@ export const AI_JOB_TYPES = [
   "content.generate",
   "brand.analyze",
   "image.generate",
+  "product.label_read",
   "brand.skill_draft",
   "comments.suggest",
   "content.details",
@@ -536,7 +538,8 @@ export class AgentRuntime {
       .register("comments.suggest", createCommentsSuggestHandler(this.deps))
       .register("content.details", createContentDetailsHandler(this.deps))
       .register("brand.series_profile", createSeriesProfileHandler(this.deps))
-      .register("instagram.import_history", createInstagramImportHandler(this.deps));
+      .register("instagram.import_history", createInstagramImportHandler(this.deps))
+      .register("product.label_read", createProductLabelReadHandler(this.deps));
   }
 
   /**

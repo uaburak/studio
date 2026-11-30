@@ -67,6 +67,9 @@ export type JobId = z.infer<typeof JobId>;
  * - `instagram.import_history` brings a connected Instagram account's past posts into Studio as
  *   published posts (instagram-import.ts, `InstagramImportPayload`). Only the API queues it
  *   (right after the account is connected, or `POST /api/social-accounts/{id}/instagram-import`).
+ * - `product.label_read` reads a product's cover photo (label text verbatim, colours, packaging,
+ *   net content, kind of photo) and stores it on the product (`ProductLabelReadPayload`;
+ *   "Etiketi yeniden oku" on the Mac, `read_product_label` in the chat).
  */
 export const JobType = z
   .enum([
@@ -93,6 +96,7 @@ export const JobType = z
     "tool.uninstall",
     "brand.series_profile",
     "instagram.import_history",
+    "product.label_read",
   ])
   .meta({ id: "JobType" });
 export type JobType = z.infer<typeof JobType>;
@@ -127,6 +131,7 @@ export const JOB_TYPE_REQUIREMENTS = {
   "tool.uninstall": { brand: false, content: false },
   "brand.series_profile": { brand: true, content: false },
   "instagram.import_history": { brand: true, content: false },
+  "product.label_read": { brand: true, content: false },
 } as const satisfies Record<JobType, { brand: boolean; content: boolean }>;
 
 /**
@@ -191,6 +196,7 @@ export const JOB_TYPE_LANES = {
   "tool.uninstall": "light",
   "brand.series_profile": "light",
   "instagram.import_history": "heavy",
+  "product.label_read": "light",
 } as const satisfies Record<JobType, JobLane>;
 
 /** The lane of a job type; unknown types are heavy. */
@@ -434,6 +440,22 @@ export const ProductPosition = z
   .meta({ id: "ProductPosition" });
 export type ProductPosition = z.infer<typeof ProductPosition>;
 
+/** Product pictures: the most tries one job makes (each paid). */
+export const MAX_IMAGE_ATTEMPTS = 5;
+/** Product pictures: the tries when the request does not say. */
+export const DEFAULT_IMAGE_ATTEMPTS = 3;
+
+/** The two ways of making a product picture (see `ImageGeneratePayload.strategy`). */
+export const ProductImageStrategy = z
+  .enum(["composite", "full"])
+  .meta({ id: "ProductImageStrategy" });
+export type ProductImageStrategy = z.infer<typeof ProductImageStrategy>;
+
+export const ProductImageStrategyRequest = z
+  .enum(["auto", "composite", "full"])
+  .meta({ id: "ProductImageStrategyRequest" });
+export type ProductImageStrategyRequest = z.infer<typeof ProductImageStrategyRequest>;
+
 /** The aspect ratios the image model makes (Gemini image `imageConfig.aspectRatio`). */
 export const IMAGE_ASPECT_RATIOS = [
   "4:5",
@@ -495,10 +517,42 @@ export const ImageGeneratePayload = z
         count: z.number().int().min(1).max(MAX_GENERATION_VARIANTS),
       })
       .optional(),
+    /**
+     * How a product picture is made (docs/URETIM-RESIM.md "Ürün postu hattı"):
+     * - `composite` (B): the model draws only the scene; the product's own photo is cut out and
+     *   composited pixel for pixel, so the label cannot change (the default for cut-out and
+     *   white-studio photos);
+     * - `full` (A): the model redraws the product from the references, the result is checked
+     *   (the default for photos in a real setting and AI-made ones);
+     * - `auto` (also when absent): chosen from the product's `photoKind`, else from the photo.
+     * `preserveProductLabel: true` is the same as `composite`.
+     */
+    strategy: ProductImageStrategyRequest.optional(),
+    /**
+     * Product pictures: how many tries at most (1–5) when the check finds the product changed
+     * (label, shape, colour, extra text, cropped, a second product). Each try is paid and
+     * reserves the monthly budget first; the best try is kept. Absent: the worker's default (3).
+     */
+    maxAttempts: z.number().int().min(1).max(MAX_IMAGE_ATTEMPTS).optional(),
   })
   .meta({ id: "ImageGeneratePayload" });
 export type ImageGeneratePayload = z.infer<typeof ImageGeneratePayload>;
 export type ImageGeneratePayloadInput = z.input<typeof ImageGeneratePayload>;
+
+/**
+ * `product.label_read` ("Etiketi yeniden oku"): read the product's cover photo(s) — the label's
+ * text verbatim (Apple Vision OCR + the vision model), its colours, the packaging, the net
+ * content and the kind of photo — and store it on the product (`labelText` with `labelSource:
+ * vision`, unless the owner typed the label: then only the other fields). `force` reads again
+ * even when the photo was read before (the per-photo cache is skipped).
+ */
+export const ProductLabelReadPayload = z
+  .object({
+    productId: EntityId,
+    force: z.boolean().default(false),
+  })
+  .meta({ id: "ProductLabelReadPayload" });
+export type ProductLabelReadPayload = z.infer<typeof ProductLabelReadPayload>;
 
 export const BrandAnalyzePayload = z
   .object({
@@ -1004,6 +1058,7 @@ export const RETRYABLE_JOB_TYPES = [
   "canvas.create",
   "content.details",
   "tool.install",
+  "product.label_read",
 ] as const satisfies readonly JobType[];
 
 /** A finished job the user may queue again ("Yeniden dene"): failed or cancelled, of a retryable type. */
@@ -1036,6 +1091,7 @@ export const JOB_PAYLOAD_SCHEMAS: Partial<Record<JobType, z.ZodType>> = {
   "tool.install": ToolInstallPayload,
   "tool.uninstall": ToolUninstallPayload,
   "instagram.import_history": InstagramImportPayload,
+  "product.label_read": ProductLabelReadPayload,
 };
 
 // --- Live updates and worker presence (F1-6) --------------------------------

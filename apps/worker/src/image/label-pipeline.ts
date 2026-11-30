@@ -102,6 +102,8 @@ export interface PlacedProduct {
   light: LightMatch;
   labelCheck: LabelCheck;
   notes: string[];
+  /** Text read in the scene outside the product (the model drew letters); [] when none. */
+  strayText: string[];
 }
 
 const IDENTITY: LightMatch = { brightness: 1, red: 1, green: 1, blue: 1 };
@@ -117,6 +119,7 @@ export async function placeAndVerify(
   signal?: AbortSignal,
 ): Promise<PlacedProduct> {
   const notes: string[] = [];
+  const strayText: string[] = [];
   const meta = await sharp(sceneBytes, { animated: false }).metadata();
   const rotated = (meta.orientation ?? 1) >= 5;
   const sceneW = (rotated ? meta.height : meta.width) ?? 1080;
@@ -171,6 +174,7 @@ export async function placeAndVerify(
           cy > rect.top + rect.height
         );
       });
+      strayText.push(...stray.map((l) => l.text));
       if (stray.length > 0) {
         notes.push(
           `Üretilen sahnede ürün dışında yazı da var (${stray
@@ -228,6 +232,7 @@ export async function placeAndVerify(
     placement,
     light: composite.light,
     labelCheck,
+    strayText,
     notes,
   };
 }

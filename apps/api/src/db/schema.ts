@@ -267,6 +267,23 @@ export const brandProducts = sqliteTable(
       .$type<string[]>()
       .notNull()
       .default([]),
+    // The product picture line (0041): what was read from the cover once, or typed.
+    labelText: text("label_text").notNull().default(""),
+    /** `owner` | `vision`; null while there is no label text. */
+    labelSource: text("label_source", { enum: ["owner", "vision"] }),
+    labelReadAt: integer("label_read_at", { mode: "timestamp_ms" }),
+    labelColors: text("label_colors", { mode: "json" }).$type<string[]>().notNull().default([]),
+    packaging: text("packaging", {
+      enum: ["jerrycan", "bottle", "bag", "box", "pouch", "bucket", "can", "other", "unknown"],
+    })
+      .notNull()
+      .default("unknown"),
+    photoKind: text("photo_kind", {
+      enum: ["cutout", "white_studio", "environment", "ai", "unknown"],
+    })
+      .notNull()
+      .default("unknown"),
+    netQuantity: text("net_quantity").notNull().default(""),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

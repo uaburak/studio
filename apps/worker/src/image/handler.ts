@@ -23,9 +23,13 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   ApiError,
+  type ApprovalAttempt,
   type ApprovalCheckReport,
   type BrandProduct,
+  DEFAULT_IMAGE_ATTEMPTS,
   ImageGeneratePayload,
+  MAX_IMAGE_ATTEMPTS,
+  type ProductImageStrategy,
   productPhotoAngle,
 } from "@studio/contract";
 import sharp from "sharp";
@@ -41,12 +45,31 @@ import { analyzePicture } from "../vision/analyze.ts";
 import { missingVisionHelper } from "../vision/helper.ts";
 import { buildApprovalCreate } from "./approval.ts";
 import {
+  type AttemptRecord,
+  attemptEntries,
+  correctiveInstructions,
+  evaluateAttempt,
+  finalReport,
+  nextStep,
+  pickBest,
+  problemsTr,
+} from "./attempts.ts";
+import {
   buildLabelPreservingScenePrompt,
+  cutoutProduct,
   DEFAULT_PRODUCT_SCALE,
   type PlacedPosition,
   removeDir,
+  visionWorkDir,
+  writeUpright,
 } from "./compose.ts";
-import { expectedFromOwner } from "./label-check.ts";
+import {
+  compareGeometry,
+  type GeometryFinding,
+  measureCutout,
+  type ProductMeasure,
+} from "./geometry.ts";
+import { expectedFromOwner, type LabelCheck } from "./label-check.ts";
 import {
   labelBlocksDelivery,
   type PreparedProduct,
@@ -59,8 +82,10 @@ import {
   expectedLabelLines,
   type ReferenceDescription,
 } from "./product-description.ts";
-import { buildProductImagePrompt, resolveStyle, withStyle } from "./product-prompt.ts";
+import { productLabelUpdate } from "./product-label.ts";
+import { buildProductImagePrompt, resolveStyle, scaleHint, withStyle } from "./product-prompt.ts";
 import { type ProductPhotoRef, selectProductReferences } from "./references.ts";
+import { chooseProductStrategy, classifyProductPhoto, type StrategyChoice } from "./strategy.ts";
 import { verifyProductImage } from "./verify.ts";
 import { productVisionCaller, type VisionModelCaller } from "./vision-model.ts";
 
@@ -119,6 +144,10 @@ interface StoredImage {
   checkReport?: ApprovalCheckReport | null;
   /** Set once the approval request was created (a retry does not ask twice). */
   approvalId?: string;
+  /** Product pictures: how it was made (B composite / A full) and why. */
+  strategy?: { name: ProductImageStrategy; reason: string; photoKind: string };
+  /** Product pictures: every try, the chosen one marked. */
+  attempts?: ApprovalAttempt[];
 }
 
 interface RawStoredImage {
@@ -133,9 +162,12 @@ function resultDir(stateDir: string, jobId: string): string {
 
 async function loadRawStoredImage(
   dir: string,
+  name = "raw",
 ): Promise<{ meta: RawStoredImage; bytes: Uint8Array } | null> {
   try {
-    const meta = JSON.parse(await readFile(path.join(dir, "raw.json"), "utf8")) as RawStoredImage;
+    const meta = JSON.parse(
+      await readFile(path.join(dir, `${name}.json`), "utf8"),
+    ) as RawStoredImage;
     const bytes = new Uint8Array(await readFile(path.join(dir, meta.file)));
     return bytes.byteLength > 0 ? { meta, bytes } : null;
   } catch {
@@ -145,14 +177,15 @@ async function loadRawStoredImage(
 
 async function saveRawStoredImage(
   dir: string,
+  name: string,
   meta: RawStoredImage,
   bytes: Uint8Array,
 ): Promise<void> {
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, meta.file), bytes);
-  const tmp = path.join(dir, `raw.json.${randomUUID()}.tmp`);
+  const tmp = path.join(dir, `${name}.json.${randomUUID()}.tmp`);
   await writeFile(tmp, JSON.stringify(meta), "utf8");
-  await rename(tmp, path.join(dir, "raw.json"));
+  await rename(tmp, path.join(dir, `${name}.json`));
 }
 
 async function loadStoredImage(
@@ -260,7 +293,173 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
       }
       const style = resolveStyle(payload.style, brandStyle);
 
-      /** One paid Gemini call (plus the label compositing); returns the final picture. */
+      /**
+       * One paid Gemini call: the raw picture of try `attempt`, kept on disk right after it is
+       * paid for, so a retried job (worker restart, failed upload) reuses it instead of paying
+       * again.
+       */
+      const callImageModel = async (
+        dir: string,
+        attempt: number,
+        parts: Record<string, unknown>[],
+      ): Promise<{ bytes: Uint8Array; mimeType: string; model: string; reused: boolean }> => {
+        const rawName = attempt === 1 ? "raw" : `raw-${attempt}`;
+        const cachedRaw = await loadRawStoredImage(dir, rawName);
+        if (cachedRaw) {
+          deps.logger.info(
+            `[job ${ctx.jobId}] reusing raw generated picture of try ${attempt} from earlier attempt (no second charge)`,
+          );
+          ctx.progress(0.55, "Daha önce üretilen ham görsel kullanılıyor (yeniden ücret yok)");
+          return {
+            bytes: cachedRaw.bytes,
+            mimeType: cachedRaw.meta.mimeType,
+            model: cachedRaw.meta.model,
+            reused: true,
+          };
+        }
+        let usedModelVersion = model;
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+        const usageSink = geminiUsageSink(deps.aiUsage, { kind: "image", jobId: ctx.jobId });
+        const estimatedUsd =
+          geminiCostUsd(
+            {
+              model,
+              promptTokens: 500,
+              cachedTokens: 0,
+              candidatesTokens: 0,
+              thoughtsTokens: 0,
+              imageOutputTokens: 1290,
+            },
+            new Date(),
+          ) ?? 0.04;
+        let res: Response;
+        let rawBody: unknown;
+        for (let tries = 0; ; tries++) {
+          // "Bütçe dolunca dur": reserve estimated cost before the paid call (S7); the general
+          // and the brand's monthly cap both apply (the job's brand).
+          const releaseBudget = await reserveSinkBudget(usageSink, estimatedUsd);
+          try {
+            res = await doFetch(url, {
+              method: "POST",
+              headers: {
+                "x-goog-api-key": apiKey,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                contents: [{ role: "user", parts }],
+                generationConfig: {
+                  responseModalities: ["IMAGE"],
+                  imageConfig: {
+                    aspectRatio: payload.aspectRatio,
+                    imageSize: payload.imageSize,
+                  },
+                },
+              }),
+              signal,
+            });
+            const rawText = await res.text().catch(() => "");
+            try {
+              rawBody = JSON.parse(rawText);
+            } catch {
+              rawBody = {};
+            }
+            if (res.ok) {
+              const usage = (
+                rawBody as { usageMetadata?: GeminiUsageMetadata; modelVersion?: string }
+              ).usageMetadata;
+              const version = (rawBody as { modelVersion?: string }).modelVersion;
+              if (version) usedModelVersion = version;
+              releaseBudget();
+              if (usage) {
+                usageSink?.(sampleFromMetadata(version ?? model, usage));
+              }
+              break;
+            }
+            releaseBudget();
+            if (res.status !== 429) break;
+            // A per-minute quota: wait as long as Google says and ask again (U4).
+            const delay = rateLimitDelayMs(res.headers, rawText, tries);
+            if (delay === null || tries + 1 >= GEMINI_RATE_LIMIT_TRIES) break;
+            await (deps.imageSleep ?? abortableSleep)(delay, signal);
+          } finally {
+            releaseBudget();
+          }
+        }
+        if (!res.ok) {
+          const errObj = (rawBody as { error?: { message?: string; status?: string } }).error ?? {};
+          const msg = sanitizeSecret(String(errObj.message ?? `HTTP ${res.status}`), apiKey).slice(
+            0,
+            500,
+          );
+          deps.logger.warn(`[job ${ctx.jobId}] gemini image error ${res.status}: ${msg}`);
+          if (res.status >= 500 || res.status === 429) {
+            throw new RetryableError(
+              res.status === 429
+                ? "Gemini görsel kotası doldu (çok istek); biraz sonra yeniden denenecek."
+                : "Gemini görsel servisi şu an yanıt vermiyor; yeniden denenecek.",
+            );
+          }
+          if (res.status === 401 || res.status === 403) {
+            throw new Error(
+              "Gemini anahtarı kabul edilmedi. Ayarlar → Yapay zekâ'dan anahtarı yeniden girin.",
+            );
+          }
+          throw new Error(
+            `Gemini görsel üretimi başarısız oldu (HTTP ${res.status}). Tarifi değiştirip yeniden deneyin.`,
+          );
+        }
+
+        const candidate = (
+          rawBody as {
+            candidates?: {
+              finishReason?: string;
+              content?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] };
+            }[];
+            promptFeedback?: { blockReason?: string };
+          }
+        ).candidates?.[0];
+        const imagePart = (candidate?.content?.parts ?? []).find((p) => p.inlineData?.data);
+        if (!imagePart?.inlineData?.data) {
+          const reason =
+            candidate?.finishReason ??
+            (rawBody as { promptFeedback?: { blockReason?: string } }).promptFeedback
+              ?.blockReason ??
+            "yok";
+          deps.logger.warn(
+            `[job ${ctx.jobId}] gemini returned no picture (finishReason=${reason})`,
+          );
+          throw new Error(
+            reason === "SAFETY" || reason === "PROHIBITED_CONTENT" || reason === "IMAGE_SAFETY"
+              ? "Gemini bu tarifle görsel üretmedi (içerik kuralları). Tarifi değiştirip yeniden deneyin."
+              : "Gemini görsel döndürmedi. Tarifi değiştirip yeniden deneyin.",
+          );
+        }
+
+        const rawGeneratedBuf = Buffer.from(imagePart.inlineData.data, "base64");
+        const bytes = new Uint8Array(
+          rawGeneratedBuf.buffer,
+          rawGeneratedBuf.byteOffset,
+          rawGeneratedBuf.byteLength,
+        );
+        const mimeType = imagePart.inlineData.mimeType ?? "image/png";
+        // Persist raw bytes immediately after the paid model call so retries during OCR /
+        // compositing / verification reuse the paid image instead of double-billing.
+        await saveRawStoredImage(
+          dir,
+          rawName,
+          { mimeType, model: usedModelVersion, file: `${rawName}.bin` },
+          bytes,
+        ).catch((error: unknown) =>
+          deps.logger.warn(`could not keep raw generated picture: ${(error as Error).message}`),
+        );
+        return { bytes, mimeType, model: usedModelVersion, reused: false };
+      };
+
+      /**
+       * The final picture: the products described, a strategy chosen (B composite for cut-out
+       * and white-studio photos, A full redraw otherwise), then up to `maxAttempts` paid tries —
+       * each checked, a failed one followed by a corrective try — and the best one kept.
+       */
       const generatePicture = async (dir: string) => {
         ctx.progress(0.08, "Referans görseller hazırlanıyor");
         const effectiveRefIds = [...payload.referenceAssetIds];
@@ -318,11 +517,11 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
 
         // "Birebir tarif": read every product photo before paying (cached per photo).
         const described: { ref: Reference; description: ReferenceDescription | null }[] = [];
+        const own = new Set(products.flatMap((p) => p.imageAssetIds));
+        const productRefs = references.some((r) => own.has(r.assetId))
+          ? references.filter((r) => own.has(r.assetId))
+          : references;
         if (productMode) {
-          const own = new Set(products.flatMap((p) => p.imageAssetIds));
-          const productRefs = references.some((r) => own.has(r.assetId))
-            ? references.filter((r) => own.has(r.assetId))
-            : references;
           if (productRefs.length > 0) {
             ctx.progress(0.12, "Ürün fotoğrafları birebir okunuyor (etiket, renk, şekil)");
           }
@@ -346,13 +545,86 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             described.push({ ref, description });
           }
         }
+        const descriptions = described.flatMap((d) => (d.description ? [d.description] : []));
+
+        // How to make it: B (composite the real product) or A (redraw and check).
+        const firstProductRef = productRefs[0] ?? references[0];
+        const measured =
+          productMode && firstProductRef
+            ? await classifyProductPhoto(firstProductRef.bytes).catch(() => null)
+            : null;
+        const strategyChoice: StrategyChoice = productMode
+          ? chooseProductStrategy({
+              requested: payload.strategy,
+              preserveProductLabel: payload.preserveProductLabel,
+              upgrade,
+              productPhotoKind: products[0]?.photoKind,
+              measured,
+            })
+          : {
+              strategy: payload.preserveProductLabel ? "composite" : "full",
+              photoKind: "unknown",
+              reason: "",
+            };
+        if (strategyChoice.reason) {
+          deps.logger.info(
+            `[job ${ctx.jobId}] strategy ${strategyChoice.strategy}: ${strategyChoice.reason}`,
+          );
+        }
+        const preserveLabel = strategyChoice.strategy === "composite" && refDownloads.length > 0;
+        const maxAttempts = productMode
+          ? Math.max(
+              1,
+              Math.min(
+                MAX_IMAGE_ATTEMPTS,
+                payload.maxAttempts ?? deps.settings.imageMaxAttempts ?? DEFAULT_IMAGE_ATTEMPTS,
+              ),
+            )
+          : 1;
+
+        // The label's lines quoted in the prompt: the owner's (request, else product), else the
+        // product's stored reading, else what the references read now.
+        const product0 = products[0];
+        const ownerLabel =
+          payload.labelText ??
+          (product0?.labelSource === "owner" && product0.labelText
+            ? product0.labelText
+            : undefined);
+        const quotedLabel = ownerLabel
+          ? expectedFromOwner(ownerLabel)
+          : product0?.labelText
+            ? expectedFromOwner(product0.labelText)
+            : expectedLabelLines(descriptions);
+
+        // Keep the reading on the product the first time (step 1: read once, cached).
+        if (productMode) {
+          for (const p of products) {
+            if (p.labelReadAt || p.labelSource === "owner") continue;
+            const cover = described.find((d) => d.ref.assetId === p.imageAssetIds[0]);
+            if (!cover?.description || cover.description.labelLines.length === 0) continue;
+            const update = productLabelUpdate({
+              product: p,
+              description: cover.description,
+              measured: cover.ref === firstProductRef ? measured : null,
+              now: new Date(),
+            });
+            if (Object.keys(update).length === 0) continue;
+            await deps.api.client.brandProducts
+              .update(brandId, p.id, update, { signal })
+              .catch((error: unknown) => {
+                if (signal.aborted) throw error;
+                deps.logger.warn(
+                  `[job ${ctx.jobId}] could not keep the label reading of ${p.id}: ${(error as Error).message}`,
+                );
+              });
+          }
+        }
 
         /** "Kontrol yapay zekâda": the picture against the product's photos and facts. */
         const check = async (bytes: Uint8Array): Promise<ApprovalCheckReport | null> => {
           if (!productMode) return null;
           ctx.progress(0.7, "Yapay zekâ kontrolü: ürün referans fotoğraflarla karşılaştırılıyor");
-          const descriptions = described.flatMap((d) => (d.description ? [d.description] : []));
-          const owner = payload.labelText ? expectedFromOwner(payload.labelText) : [];
+          const owner = ownerLabel ? expectedFromOwner(ownerLabel) : [];
           return verifyProductImage(
             { vision, stateDir: deps.stateDir, logger: deps.logger, model: visionCaller("verify") },
             {
@@ -377,275 +649,286 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           );
         };
 
-        const preserveLabel = payload.preserveProductLabel && refDownloads.length > 0;
         const requestedPosition: PlacedPosition | undefined =
           payload.productPosition && payload.productPosition !== "auto"
             ? payload.productPosition
             : undefined;
+        const sizeHint = scaleHint({
+          packaging: product0?.packaging,
+          netQuantity: product0?.netQuantity,
+        });
+        const forDesign =
+          !upgrade &&
+          Boolean(
+            payload.approval?.contentId || payload.targetContentId || payload.approval?.slotId,
+          );
         let product: PreparedProduct | null = null;
+        let referenceMeasure: ProductMeasure | null = null;
         try {
           if (preserveLabel && refDownloads[0]) {
             // U9 steps 1–2 before paying: read the label, cut the product out.
             ctx.progress(0.14, "Ürün etiketi okunuyor ve ürün arka plandan ayrılıyor");
             product = await prepareProduct(
               pipelineDeps,
-              refDownloads[0].bytes,
-              payload.labelText,
+              (firstProductRef ?? refDownloads[0]).bytes,
+              ownerLabel,
               signal,
             );
-          }
-          const promptText =
-            preserveLabel && product
-              ? buildLabelPreservingScenePrompt(
-                  withStyle(payload.prompt, style),
-                  payload.aspectRatio,
-                  {
-                    position: requestedPosition ?? "bottom-center",
-                    scale: payload.productScale ?? DEFAULT_PRODUCT_SCALE,
-                    labelLines: product.expected,
-                  },
-                )
-              : productMode
-                ? buildProductImagePrompt({
-                    request: payload.prompt,
-                    mode: upgrade ? "upgrade" : "scene",
-                    products: products.map((p) => ({
-                      product: p,
-                      descriptions: described
-                        .filter(
-                          (d) =>
-                            p.imageAssetIds.includes(d.ref.assetId) ||
-                            !products.some((q) => q.imageAssetIds.includes(d.ref.assetId)),
-                        )
-                        .flatMap((d) => (d.description ? [d.description] : [])),
-                    })),
-                    style,
-                    aspectRatio: payload.aspectRatio,
-                  })
-                : withStyle(payload.prompt, style);
-
-          const parts: Record<string, unknown>[] = [{ text: promptText }];
-          for (const ref of refDownloads) {
-            parts.push({
-              inlineData: {
-                mimeType: ref.mimeType,
-                data: Buffer.from(
-                  ref.bytes.buffer,
-                  ref.bytes.byteOffset,
-                  ref.bytes.byteLength,
-                ).toString("base64"),
-              },
-            });
-          }
-
-          let generated: Uint8Array;
-          let rawMimeType: string;
-          let usedModelVersion = model;
-          let reusedRaw = false;
-
-          const cachedRaw = await loadRawStoredImage(dir);
-          if (cachedRaw) {
-            deps.logger.info(
-              `[job ${ctx.jobId}] reusing raw generated picture from earlier attempt (no second charge)`,
-            );
-            ctx.progress(0.55, "Daha önce üretilen ham görsel kullanılıyor (yeniden ücret yok)");
-            generated = cachedRaw.bytes;
-            rawMimeType = cachedRaw.meta.mimeType;
-            usedModelVersion = cachedRaw.meta.model;
-            reusedRaw = true;
-          } else {
-            ctx.progress(0.25, `Gemini ile görsel üretiliyor (${model})`);
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-            const usageSink = geminiUsageSink(deps.aiUsage, { kind: "image", jobId: ctx.jobId });
-            const estimatedUsd =
-              geminiCostUsd(
-                {
-                  model,
-                  promptTokens: 500,
-                  cachedTokens: 0,
-                  candidatesTokens: 0,
-                  thoughtsTokens: 0,
-                  imageOutputTokens: 1290,
-                },
-                new Date(),
-              ) ?? 0.04;
-            let res: Response;
-            let rawBody: unknown;
-            for (let tries = 0; ; tries++) {
-              // "Bütçe dolunca dur": reserve estimated cost before the paid call (S7).
-              const releaseBudget = await reserveSinkBudget(usageSink, estimatedUsd);
-              try {
-                res = await doFetch(url, {
-                  method: "POST",
-                  headers: {
-                    "x-goog-api-key": apiKey,
-                    "content-type": "application/json",
-                  },
-                  body: JSON.stringify({
-                    contents: [{ role: "user", parts }],
-                    generationConfig: {
-                      responseModalities: ["IMAGE"],
-                      imageConfig: {
-                        aspectRatio: payload.aspectRatio,
-                        imageSize: payload.imageSize,
-                      },
-                    },
-                  }),
-                  signal,
-                });
-                const rawText = await res.text().catch(() => "");
-                try {
-                  rawBody = JSON.parse(rawText);
-                } catch {
-                  rawBody = {};
-                }
-                if (res.ok) {
-                  const usage = (
-                    rawBody as { usageMetadata?: GeminiUsageMetadata; modelVersion?: string }
-                  ).usageMetadata;
-                  const version = (rawBody as { modelVersion?: string }).modelVersion;
-                  if (version) usedModelVersion = version;
-                  releaseBudget();
-                  if (usage) {
-                    usageSink?.(sampleFromMetadata(version ?? model, usage));
-                  }
-                  break;
-                }
-                releaseBudget();
-                if (res.status !== 429) break;
-                // A per-minute quota: wait as long as Google says and ask again (U4).
-                const delay = rateLimitDelayMs(res.headers, rawText, tries);
-                if (delay === null || tries + 1 >= GEMINI_RATE_LIMIT_TRIES) break;
-                await (deps.imageSleep ?? abortableSleep)(delay, signal);
-              } finally {
-                releaseBudget();
-              }
-            }
-            if (!res.ok) {
-              const errObj =
-                (rawBody as { error?: { message?: string; status?: string } }).error ?? {};
-              const msg = sanitizeSecret(
-                String(errObj.message ?? `HTTP ${res.status}`),
-                apiKey,
-              ).slice(0, 500);
-              deps.logger.warn(`[job ${ctx.jobId}] gemini image error ${res.status}: ${msg}`);
-              if (res.status >= 500 || res.status === 429) {
-                throw new RetryableError(
-                  res.status === 429
-                    ? "Gemini görsel kotası doldu (çok istek); biraz sonra yeniden denenecek."
-                    : "Gemini görsel servisi şu an yanıt vermiyor; yeniden denenecek.",
-                );
-              }
-              if (res.status === 401 || res.status === 403) {
-                throw new Error(
-                  "Gemini anahtarı kabul edilmedi. Ayarlar → Yapay zekâ'dan anahtarı yeniden girin.",
-                );
-              }
-              throw new Error(
-                `Gemini görsel üretimi başarısız oldu (HTTP ${res.status}). Tarifi değiştirip yeniden deneyin.`,
+          } else if (productMode && firstProductRef && (await vision.available())) {
+            // A: the reference's own box ratio and colours, for the shape check.
+            const workDir = await visionWorkDir(deps.stateDir);
+            try {
+              const refFile = await writeUpright(
+                workDir,
+                "geometry-reference.png",
+                firstProductRef.bytes,
               );
-            }
-
-            const candidate = (
-              rawBody as {
-                candidates?: {
-                  finishReason?: string;
-                  content?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] };
-                }[];
-                promptFeedback?: { blockReason?: string };
-              }
-            ).candidates?.[0];
-            const imagePart = (candidate?.content?.parts ?? []).find((p) => p.inlineData?.data);
-            if (!imagePart?.inlineData?.data) {
-              const reason =
-                candidate?.finishReason ??
-                (rawBody as { promptFeedback?: { blockReason?: string } }).promptFeedback
-                  ?.blockReason ??
-                "yok";
+              const cut = await cutoutProduct(
+                pipelineDeps,
+                refFile,
+                firstProductRef.bytes,
+                workDir,
+                signal,
+              );
+              if (cut.method !== "none") referenceMeasure = await measureCutout(cut.png);
+            } catch (error) {
+              if (signal.aborted) throw error;
               deps.logger.warn(
-                `[job ${ctx.jobId}] gemini returned no picture (finishReason=${reason})`,
+                `[job ${ctx.jobId}] reference geometry failed: ${(error as Error).message}`,
               );
-              throw new Error(
-                reason === "SAFETY" || reason === "PROHIBITED_CONTENT" || reason === "IMAGE_SAFETY"
-                  ? "Gemini bu tarifle görsel üretmedi (içerik kuralları). Tarifi değiştirip yeniden deneyin."
-                  : "Gemini görsel döndürmedi. Tarifi değiştirip yeniden deneyin.",
-              );
+            } finally {
+              await removeDir(workDir);
             }
-
-            const rawGeneratedBuf = Buffer.from(imagePart.inlineData.data, "base64");
-            generated = new Uint8Array(
-              rawGeneratedBuf.buffer,
-              rawGeneratedBuf.byteOffset,
-              rawGeneratedBuf.byteLength,
-            );
-            rawMimeType = imagePart.inlineData.mimeType ?? "image/png";
-
-            // Persist raw bytes immediately after the paid model call so retries during OCR /
-            // compositing / verification reuse the paid image instead of double-billing.
-            await saveRawStoredImage(
-              dir,
-              { mimeType: rawMimeType, model: usedModelVersion, file: "raw.bin" },
-              generated,
-            ).catch((error: unknown) =>
-              deps.logger.warn(`could not keep raw generated picture: ${(error as Error).message}`),
-            );
           }
 
-          if (preserveLabel && product) {
-            // U9 steps 4–6: place the real product, composite, read the label back.
-            ctx.progress(0.62, "Gerçek ürün sahneye yerleştiriliyor ve etiket kontrol ediliyor");
-            const placed = await placeAndVerify(
-              pipelineDeps,
-              generated,
-              product,
-              { position: payload.productPosition, scale: payload.productScale },
-              signal,
+          /** The deterministic shape checks of a redrawn picture (A; Vision on this Mac). */
+          const geometryOf = async (bytes: Uint8Array): Promise<GeometryFinding[]> => {
+            if (!productMode || preserveLabel || !(await vision.available())) return [];
+            const workDir = await visionWorkDir(deps.stateDir);
+            try {
+              const file = await writeUpright(workDir, "geometry-generated.png", bytes);
+              const out = path.join(workDir, "geometry-cutout.png");
+              const mask = await vision.foregroundMask(file, out, { instances: "all", signal });
+              const meta = await sharp(bytes, { animated: false }).rotate().metadata();
+              let measure: ProductMeasure | null = null;
+              try {
+                measure = await measureCutout(new Uint8Array(await readFile(out)));
+              } catch {
+                measure = null;
+              }
+              return compareGeometry(referenceMeasure, {
+                box: mask.box,
+                frameWidth: meta.width ?? 1080,
+                frameHeight: meta.height ?? 1350,
+                instanceAreas: mask.instances.map((i) => i.area),
+                measure,
+              });
+            } catch (error) {
+              if (signal.aborted) throw error;
+              deps.logger.warn(
+                `[job ${ctx.jobId}] picture geometry failed: ${(error as Error).message}`,
+              );
+              return [];
+            } finally {
+              await removeDir(workDir);
+            }
+          };
+
+          /** One try: prompt, paid call, composite (B), checks. */
+          const runAttempt = async (attempt: number, correction: string, scaleBump: number) => {
+            const scale = Math.min(
+              0.9,
+              (payload.productScale ?? DEFAULT_PRODUCT_SCALE) + scaleBump,
             );
-            const label: LabelReport = {
-              labelCheck: {
-                status: placed.labelCheck.status,
-                message: placed.labelCheck.message,
-                source: placed.labelCheck.source,
-                expected: placed.labelCheck.expected.slice(0, 40),
-                missing: placed.labelCheck.missing.slice(0, 40),
-                found: placed.labelCheck.found.slice(0, 60),
-                score: placed.labelCheck.score,
-              },
-              placement: {
-                ...placed.placement,
-                summary: placementSummary(placed.placement),
-                light: placed.light,
-              },
-              cutout: product.cutout.method,
-              notes: [...product.notes, ...placed.notes],
-            };
+            const promptText =
+              preserveLabel && product
+                ? buildLabelPreservingScenePrompt(
+                    withStyle(payload.prompt, style),
+                    payload.aspectRatio,
+                    {
+                      position: requestedPosition ?? "bottom-center",
+                      scale,
+                      labelLines: product.expected,
+                      ...(sizeHint ? { scaleHint: sizeHint } : {}),
+                      forDesign,
+                      ...(correction ? { correction } : {}),
+                    },
+                  )
+                : productMode
+                  ? buildProductImagePrompt({
+                      request: payload.prompt,
+                      mode: upgrade ? "upgrade" : "scene",
+                      products: products.map((p) => ({
+                        product: p,
+                        descriptions: described
+                          .filter(
+                            (d) =>
+                              p.imageAssetIds.includes(d.ref.assetId) ||
+                              !products.some((q) => q.imageAssetIds.includes(d.ref.assetId)),
+                          )
+                          .flatMap((d) => (d.description ? [d.description] : [])),
+                      })),
+                      style,
+                      aspectRatio: payload.aspectRatio,
+                      extras: {
+                        labelLines: quotedLabel,
+                        packaging: product0?.packaging,
+                        netQuantity: product0?.netQuantity,
+                        forDesign,
+                        ...(correction ? { correction } : {}),
+                      },
+                    })
+                  : withStyle(payload.prompt, style);
+
+            const parts: Record<string, unknown>[] = [{ text: promptText }];
+            for (const ref of refDownloads) {
+              parts.push({
+                inlineData: {
+                  mimeType: ref.mimeType,
+                  data: Buffer.from(
+                    ref.bytes.buffer,
+                    ref.bytes.byteOffset,
+                    ref.bytes.byteLength,
+                  ).toString("base64"),
+                },
+              });
+            }
+            ctx.progress(
+              0.25,
+              attempt === 1
+                ? `Gemini ile görsel üretiliyor (${model})`
+                : `Deneme ${attempt}/${maxAttempts}: düzeltici tarifle yeniden üretiliyor (${model})`,
+            );
+            const raw = await callImageModel(dir, attempt, parts);
+
+            if (preserveLabel && product) {
+              // U9 steps 4–6: place the real product, composite, read the label back.
+              ctx.progress(0.62, "Gerçek ürün sahneye yerleştiriliyor ve etiket kontrol ediliyor");
+              const placed = await placeAndVerify(
+                pipelineDeps,
+                raw.bytes,
+                product,
+                { position: payload.productPosition, scale },
+                signal,
+              );
+              const label: LabelReport = {
+                labelCheck: {
+                  status: placed.labelCheck.status,
+                  message: placed.labelCheck.message,
+                  source: placed.labelCheck.source,
+                  expected: placed.labelCheck.expected.slice(0, 40),
+                  missing: placed.labelCheck.missing.slice(0, 40),
+                  found: placed.labelCheck.found.slice(0, 60),
+                  score: placed.labelCheck.score,
+                },
+                placement: {
+                  ...placed.placement,
+                  summary: placementSummary(placed.placement),
+                  light: placed.light,
+                },
+                cutout: product.cutout.method,
+                notes: [...product.notes, ...placed.notes],
+              };
+              return {
+                bytes: placed.bytes,
+                mimeType: placed.mimeType as string,
+                width: placed.width,
+                height: placed.height,
+                model: raw.model,
+                reusedRaw: raw.reused,
+                label,
+                labelCheck: placed.labelCheck,
+                strayText: placed.strayText,
+                geometry: [] as GeometryFinding[],
+                checkReport: await check(placed.bytes),
+              };
+            }
+            const meta = await sharp(raw.bytes, { animated: false }).metadata();
+            let mimeType = raw.mimeType;
+            if (!SUPPORTED_INLINE_MIMES.has(mimeType)) {
+              mimeType = meta.format === "jpeg" ? "image/jpeg" : "image/png";
+            }
             return {
-              bytes: placed.bytes,
-              mimeType: placed.mimeType as string,
-              width: placed.width,
-              height: placed.height,
-              model: usedModelVersion,
-              reusedRaw,
-              preserveLabel,
-              label,
-              checkReport: await check(placed.bytes),
+              bytes: raw.bytes,
+              mimeType,
+              width: meta.width ?? 1080,
+              height: meta.height ?? 1350,
+              model: raw.model,
+              reusedRaw: raw.reused,
+              label: undefined as LabelReport | undefined,
+              labelCheck: undefined as LabelCheck | undefined,
+              strayText: [] as string[],
+              geometry: await geometryOf(raw.bytes),
+              checkReport: await check(raw.bytes),
             };
+          };
+
+          type AttemptResult = Awaited<ReturnType<typeof runAttempt>>;
+          const results: AttemptResult[] = [];
+          const records: AttemptRecord[] = [];
+          let correction = "";
+          let scaleBump = 0;
+          let stopNote: string | undefined;
+          for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            let result: AttemptResult;
+            try {
+              result = await runAttempt(attempt, correction, scaleBump);
+            } catch (error) {
+              // The month's budget (general or the brand's cap) refused another try: keep the
+              // best picture so far instead of losing the paid ones.
+              if (attempt > 1 && isBudgetExceeded(error)) {
+                stopNote = `${attempt}. deneme yapılmadı: ${(error as Error).message}`;
+                break;
+              }
+              throw error;
+            }
+            const evaluation = evaluateAttempt({
+              strategy: strategyChoice.strategy,
+              labelCheck: result.labelCheck,
+              checkReport: result.checkReport,
+              geometry: result.geometry,
+              strayText: result.strayText,
+            });
+            results.push(result);
+            records.push({ attempt, strategy: strategyChoice.strategy, evaluation });
+            if (!productMode) break;
+            const step = nextStep(evaluation, attempt, maxAttempts);
+            deps.logger.info(
+              `[job ${ctx.jobId}] try ${attempt}/${maxAttempts}: ${evaluation.passed ? "passed" : `${evaluation.problems.length} problem(s)`} → ${step}`,
+            );
+            if (step === "stop_unverifiable" && attempt === 1) {
+              stopNote =
+                "Görsel kontrol edilemediği için (Apple Vision ve görsel okuyabilen model yok) yeniden denenmedi; elle kontrol edin.";
+            }
+            if (step !== "retry") break;
+            ctx.progress(
+              0.2,
+              `Deneme ${attempt}: ${problemsTr(evaluation.problems).slice(0, 160)} → yeniden üretilecek`,
+            );
+            correction = correctiveInstructions(attempt, evaluation.problems);
+            if (preserveLabel && evaluation.problems.some((p) => p.code === "label")) {
+              // The pasted label read badly: give the product a bigger place next time.
+              scaleBump = Math.min(0.2, scaleBump + 0.08);
+            }
           }
-          const meta = await sharp(generated, { animated: false }).metadata();
-          let mimeType = rawMimeType;
-          if (!SUPPORTED_INLINE_MIMES.has(mimeType)) {
-            mimeType = meta.format === "jpeg" ? "image/jpeg" : "image/png";
-          }
+          const chosen = Math.max(0, pickBest(records.map((r) => r.evaluation)));
+          const best = results[chosen] as AttemptResult;
+          const checkReport = productMode
+            ? finalReport({ chosenReport: best.checkReport, records, chosen, stopNote })
+            : best.checkReport;
           return {
-            bytes: generated,
-            mimeType,
-            width: meta.width ?? 1080,
-            height: meta.height ?? 1350,
-            model: usedModelVersion,
-            reusedRaw,
+            bytes: best.bytes,
+            mimeType: best.mimeType,
+            width: best.width,
+            height: best.height,
+            model: best.model,
+            reusedRaw: best.reusedRaw,
             preserveLabel,
-            label: undefined,
-            checkReport: await check(generated),
+            label: best.label,
+            checkReport,
+            strategy: productMode ? strategyChoice : undefined,
+            attempts:
+              productMode && records.length > 1 ? attemptEntries(records, chosen) : undefined,
           };
         } finally {
           if (product) await removeDir(product.workDir);
@@ -667,6 +950,8 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
         let assetId: string | undefined;
         let approvalId: string | undefined;
         let reusedGeneration = Boolean(stored);
+        let strategy: StoredImage["strategy"];
+        let attempts: StoredImage["attempts"];
         if (stored) {
           deps.logger.info(
             `[job ${ctx.jobId}] reusing the picture an earlier attempt generated (no second charge)`,
@@ -682,6 +967,8 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           usedModel = stored.meta.model;
           assetId = stored.meta.assetId;
           approvalId = stored.meta.approvalId;
+          strategy = stored.meta.strategy;
+          attempts = stored.meta.attempts;
         } else {
           const generated = await generatePicture(dir);
           finalBytes = generated.bytes;
@@ -693,6 +980,14 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           preserveLabel = generated.preserveLabel;
           label = generated.label;
           checkReport = generated.checkReport;
+          strategy = generated.strategy
+            ? {
+                name: generated.strategy.strategy,
+                reason: generated.strategy.reason,
+                photoKind: generated.strategy.photoKind,
+              }
+            : undefined;
+          attempts = generated.attempts;
           // Kept before the upload: a failed upload is retried without paying again.
           await saveStoredImage(
             dir,
@@ -705,6 +1000,8 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               file: "image.bin",
               ...(label ? { label } : {}),
               checkReport,
+              ...(strategy ? { strategy } : {}),
+              ...(attempts ? { attempts } : {}),
             },
             finalBytes,
           ).catch((error: unknown) =>
@@ -723,6 +1020,8 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             ...(label ? { label } : {}),
             checkReport,
             ...(approvalId ? { approvalId } : {}),
+            ...(strategy ? { strategy } : {}),
+            ...(attempts ? { attempts } : {}),
             ...extra,
           }).catch(() => undefined);
 
@@ -785,6 +1084,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
                 payload,
                 assetId: uploaded.id,
                 checkReport,
+                composite: preserveLabel,
               }),
               { signal },
             );
@@ -844,6 +1144,9 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               }
             : {}),
           ...(checkReport ? { checkReport } : {}),
+          ...(strategy ? { strategy: strategy.name, strategyReason: strategy.reason } : {}),
+          ...(attempts ? { attempts } : {}),
+          ...(checkReport?.needsReview ? { needsReview: true } : {}),
           ...(approvalId ? { approvalId } : {}),
           ...(notes.length > 0 ? { notes } : {}),
           ...(blocked && payload.targetContentId && !payload.approval ? { slotSkipped: true } : {}),

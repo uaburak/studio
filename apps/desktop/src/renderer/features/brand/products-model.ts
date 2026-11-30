@@ -6,6 +6,10 @@ import {
   type BrandProductUpdate,
   MAX_PRODUCT_IMAGES,
   MAX_PRODUCT_TAGS,
+  PRODUCT_PACKAGING_LABELS_TR,
+  PRODUCT_PHOTO_KIND_LABELS_TR,
+  type ProductPackaging,
+  type ProductPhotoKind,
 } from "@studio/contract";
 
 export const PRODUCT_LIMITS = {
@@ -16,6 +20,8 @@ export const PRODUCT_LIMITS = {
   notes: 4000,
   images: MAX_PRODUCT_IMAGES,
   tags: MAX_PRODUCT_TAGS,
+  labelText: 4000,
+  netQuantity: 40,
 } as const;
 
 export interface ProductDraft {
@@ -26,6 +32,12 @@ export interface ProductDraft {
   notes: string;
   /** First one is the cover. */
   imageAssetIds: string[];
+  /** The label's text, line by line (docs/URETIM-RESIM.md "Ürün postu hattı"). */
+  labelText: string;
+  packaging: ProductPackaging;
+  photoKind: ProductPhotoKind;
+  /** "20 L", "25 kg". */
+  netQuantity: string;
 }
 
 export function productDraft(product?: BrandProduct | null): ProductDraft {
@@ -36,6 +48,10 @@ export function productDraft(product?: BrandProduct | null): ProductDraft {
     tags: product?.tags ?? [],
     notes: product?.notes ?? "",
     imageAssetIds: product?.imageAssetIds ?? [],
+    labelText: product?.labelText ?? "",
+    packaging: product?.packaging ?? "unknown",
+    photoKind: product?.photoKind ?? "unknown",
+    netQuantity: product?.netQuantity ?? "",
   };
 }
 
@@ -63,6 +79,12 @@ export function productProblem(draft: ProductDraft): string | null {
   if (draft.imageAssetIds.length > PRODUCT_LIMITS.images) {
     return `En fazla ${PRODUCT_LIMITS.images} fotoğraf eklenebilir.`;
   }
+  if (draft.labelText.length > PRODUCT_LIMITS.labelText) {
+    return `Etiket metni en fazla ${PRODUCT_LIMITS.labelText} karakter olabilir.`;
+  }
+  if (draft.netQuantity.trim().length > PRODUCT_LIMITS.netQuantity) {
+    return `Net miktar en fazla ${PRODUCT_LIMITS.netQuantity} karakter olabilir.`;
+  }
   return null;
 }
 
@@ -75,7 +97,20 @@ export function productInput(draft: ProductDraft): BrandProductCreate {
     tags: draft.tags,
     notes: draft.notes,
     imageAssetIds: draft.imageAssetIds,
+    ...(draft.labelText.trim() ? { labelText: normalizeLabelLines(draft.labelText) } : {}),
+    ...(draft.packaging !== "unknown" ? { packaging: draft.packaging } : {}),
+    ...(draft.photoKind !== "unknown" ? { photoKind: draft.photoKind } : {}),
+    ...(draft.netQuantity.trim() ? { netQuantity: draft.netQuantity.trim() } : {}),
   };
+}
+
+/** The label text as stored: trimmed lines, no empty ones. */
+export function normalizeLabelLines(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join("\n");
 }
 
 const sameList = (a: readonly string[], b: readonly string[]) =>
@@ -95,6 +130,14 @@ export function productPatch(
   if (next.notes !== product.notes) patch.notes = next.notes;
   if (!sameList(next.imageAssetIds ?? [], product.imageAssetIds)) {
     patch.imageAssetIds = next.imageAssetIds;
+  }
+  // Typed label text becomes the owner's (the server marks it `owner`); "" lets it be read again.
+  const label = normalizeLabelLines(draft.labelText);
+  if (label !== normalizeLabelLines(product.labelText ?? "")) patch.labelText = label;
+  if (draft.packaging !== (product.packaging ?? "unknown")) patch.packaging = draft.packaging;
+  if (draft.photoKind !== (product.photoKind ?? "unknown")) patch.photoKind = draft.photoKind;
+  if (draft.netQuantity.trim() !== (product.netQuantity ?? "")) {
+    patch.netQuantity = draft.netQuantity.trim();
   }
   return Object.keys(patch).length > 0 ? patch : null;
 }
@@ -181,4 +224,40 @@ export function productMetaLine(product: BrandProduct, now: Date = new Date()): 
 /** "3 ürün", "Ürün yok". */
 export function productCountText(count: number): string {
   return count === 0 ? "Ürün yok" : `${count} ürün`;
+}
+
+export const PACKAGING_OPTIONS = Object.entries(PRODUCT_PACKAGING_LABELS_TR) as [
+  ProductPackaging,
+  string,
+][];
+export const PHOTO_KIND_OPTIONS = Object.entries(PRODUCT_PHOTO_KIND_LABELS_TR) as [
+  ProductPhotoKind,
+  string,
+][];
+
+/**
+ * The product picture facts in one line ("Bidon · 20 L · Dekupe (arka plansız)"), "" when none
+ * is known.
+ */
+export function productPictureLine(product: BrandProduct): string {
+  return [
+    product.packaging && product.packaging !== "unknown"
+      ? PRODUCT_PACKAGING_LABELS_TR[product.packaging]
+      : "",
+    product.netQuantity ?? "",
+    product.photoKind && product.photoKind !== "unknown"
+      ? PRODUCT_PHOTO_KIND_LABELS_TR[product.photoKind]
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Where the label text came from: "Elle yazıldı" / "Fotoğraftan okundu · 3 gün önce". */
+export function labelSourceText(product: BrandProduct, now: Date = new Date()): string {
+  if (!product.labelText) return "Henüz okunmadı";
+  if (product.labelSource === "owner") return "Elle yazıldı";
+  return product.labelReadAt
+    ? `Fotoğraftan okundu · ${agoText(product.labelReadAt, now)}`
+    : "Fotoğraftan okundu";
 }

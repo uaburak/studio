@@ -139,6 +139,13 @@ export function toBrandProduct(r: BrandProductRow, slug?: string): BrandProduct 
     tags: r.tags,
     notes: r.notes,
     imageAssetIds: r.imageAssetIds,
+    labelText: r.labelText,
+    labelSource: r.labelSource ?? null,
+    labelReadAt: isoOrNull(r.labelReadAt),
+    labelColors: r.labelColors,
+    packaging: r.packaging,
+    photoKind: r.photoKind,
+    netQuantity: r.netQuantity,
     createdAt: iso(r.createdAt),
     updatedAt: iso(r.updatedAt),
   };

@@ -63,6 +63,36 @@ async function withSlug(db: Db, row: BrandProductRow) {
   return toBrandProduct(row, slugs.get(row.id));
 }
 
+/**
+ * The label fields of an edit (0041). Typed text is the owner's (`labelSource: owner`) unless the
+ * worker says it read it (`vision`); "" clears the text and its source. A read never replaces
+ * what the owner typed: the worker's text is dropped then, its other fields still apply.
+ */
+export function labelPatch(
+  input: z.output<typeof BrandProductUpdate>,
+  current: Pick<BrandProductRow, "labelSource"> | null,
+): Partial<BrandProductRow> {
+  const out: Partial<BrandProductRow> = {};
+  if (input.labelText !== undefined) {
+    const text = input.labelText.replace(/\r\n/g, "\n").trim();
+    const source = input.labelSource ?? "owner";
+    if (!(source === "vision" && current?.labelSource === "owner" && text)) {
+      out.labelText = text;
+      out.labelSource = text ? source : null;
+    }
+  } else if (input.labelSource !== undefined) {
+    out.labelSource = input.labelSource;
+  }
+  if (input.labelReadAt !== undefined) {
+    out.labelReadAt = input.labelReadAt ? new Date(input.labelReadAt) : null;
+  }
+  if (input.labelColors !== undefined) out.labelColors = input.labelColors;
+  if (input.packaging !== undefined) out.packaging = input.packaging;
+  if (input.photoKind !== undefined) out.photoKind = input.photoKind;
+  if (input.netQuantity !== undefined) out.netQuantity = input.netQuantity;
+  return out;
+}
+
 export const brandProductRoutes = createRouter()
   .openapi(
     createRoute({
@@ -142,6 +172,12 @@ export const brandProductRoutes = createRouter()
           tags: input.tags,
           notes: input.notes,
           imageAssetIds: input.imageAssetIds,
+          ...(input.labelText?.trim()
+            ? { labelText: input.labelText.replace(/\r\n/g, "\n").trim(), labelSource: "owner" }
+            : {}),
+          ...(input.packaging ? { packaging: input.packaging } : {}),
+          ...(input.photoKind ? { photoKind: input.photoKind } : {}),
+          ...(input.netQuantity ? { netQuantity: input.netQuantity } : {}),
           createdAt: now,
           updatedAt: now,
         })
@@ -186,9 +222,19 @@ export const brandProductRoutes = createRouter()
       const db = createDb(c.env.DB);
       const current = await requireProduct(db, brandId, productId);
       if (input.imageAssetIds) await assertImages(db, brandId, input.imageAssetIds);
+      const {
+        labelText: _text,
+        labelSource: _source,
+        labelReadAt: _readAt,
+        labelColors: _colors,
+        packaging: _packaging,
+        photoKind: _photoKind,
+        netQuantity: _netQuantity,
+        ...plain
+      } = input;
       const [row] = await db
         .update(brandProducts)
-        .set({ ...input, updatedAt: new Date() })
+        .set({ ...plain, ...labelPatch(input, current), updatedAt: new Date() })
         .where(eq(brandProducts.id, current.id))
         .returning();
       if (!row) throw notFound(`brand ${brandId} product`, productId);

@@ -32,6 +32,7 @@ import {
   chatOnlyEngineOf,
   checkPlanPeriod,
   computeContentHash,
+  DEFAULT_IMAGE_ATTEMPTS,
   type EngineSource,
   ESTIMATE_CONFIRM_THRESHOLD,
   elevenLabsCostUsd,
@@ -43,12 +44,16 @@ import {
   isTerminalJobStatus,
   type Job,
   MAX_GENERATION_VARIANTS,
+  MAX_IMAGE_ATTEMPTS,
   MAX_PLAN_ITEM_PRODUCTS,
   MAX_QUESTIONS_PER_CARD,
   type Plan,
   type PlanningContext,
   type PlanProposalPut,
   Platform,
+  PRODUCT_PACKAGING_LABELS_TR,
+  PRODUCT_PHOTO_KIND_LABELS_TR,
+  ProductImageStrategyRequest,
   ProductPosition,
   planItemSimilarities,
   productPhotoAngle,
@@ -533,6 +538,23 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
     },
   },
   {
+    name: "read_product_label",
+    description:
+      "Ürünün kapak fotoğrafını okur ve ürün kaydına yazar: etiketteki yazılar harfi harfine (Apple Vision + yapay zekâ), etiket renkleri, ambalaj türü (bidon, şişe, çuval…), net miktar (ör. '20 L') ve fotoğraf türü (dekupe / beyaz stüdyo / gerçek ortam / yapay zekâ). Bir kez okunur ve saklanır; ürün görseli üretimi bunu kullanır (etiket metni tırnak içinde prompta, ölçek ipucu, strateji seçimi). `get_product` `labelText` boş diyorsa ya da kullanıcı 'etiketi yeniden oku' derse çağır; `force: true` daha önce okunmuş fotoğrafı yeniden okur. Sahibin elle yazdığı etiket metni değişmez. Küçük bir yapay zekâ okuma maliyeti vardır (izin kartı yok); iş bitince `wait_jobs` ile sonucu al.",
+    inputSchema: {
+      type: "object",
+      required: ["product"],
+      properties: {
+        product: { type: "string", description: "Ürünün @adı ya da id'si." },
+        force: {
+          type: "boolean",
+          description:
+            "Daha önce okunmuş olsa da yeniden oku (fotoğraf değiştiyse ya da okuma hatalıysa).",
+        },
+      },
+    },
+  },
+  {
     name: "upgrade_product_photo",
     description:
       'Kalitesiz bir ürün fotoğrafının (düşük çözünürlük, bulanık, gürültülü, kötü ışık) yerine beyaz zeminde, profesyonel stüdyo ışığında, yüksek çözünürlüklü, kusursuz ayrıntılı yeni bir fotoğraf üretir; ürün birebir korunur (etiket yazısı, renk, şekil) ve yapay zekâ kontrol eder. Yalnızca kullanıcı ask_user ile sorulan "Bu ürünün resmi kalitesiz, kalitesini artırayım mı?" sorusuna evet dedikten sonra çağır. Ücretlidir: izin kartı gösterir. Sonuç sohbete onay kartı olarak düşer; onaylanırsa ürünün fotoğrafı değişir, eskisi 30 gün çöpte durur.',
@@ -785,7 +807,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   {
     name: "generate_ai_image",
     description:
-      "Gemini görsel modeliyle yapay zekâ görseli üretir (`image.generate`). Ücretlidir: kullanıcıya model ve tahmini tutarla izin (consent) kartı gösterir ve yanıtını bekler. Aynı istek bu sohbette zaten çalıştıysa yeni iş açmaz, öncekini döner (`repeat: true` yalnızca kullanıcı bilerek bir kez daha isterse). Ürün görseli için `referenceProducts` ver: ürünün fotoğrafları birebir okunur (etiket yazısı harfi harfine, renk, şekil, kapak, doku) ve prompta yazılır; model yalnızca kadrajı, ortamı, ışığı ve kaliteyi değiştirir. Her görsel bitince yapay zekâ ürünle karşılaştırır ve görsel, kontrol raporuyla birlikte sohbete onay kartı (Onayla / Reddet / Yeniden üret) olarak düşer; hedef post yuvası ancak onaylanınca dolar. Kontrol hata bulsa da kendiliğinden yeniden üretilmez.",
+      "Gemini görsel modeliyle yapay zekâ görseli üretir (`image.generate`). Ücretlidir: kullanıcıya model ve tahmini tutarla izin (consent) kartı gösterir ve yanıtını bekler. Aynı istek bu sohbette zaten çalıştıysa yeni iş açmaz, öncekini döner (`repeat: true` yalnızca kullanıcı bilerek bir kez daha isterse). Ürün görseli için `referenceProducts` ver: ürünün fotoğrafları birebir okunur (etiket yazısı harfi harfine, renk, şekil, kapak, doku) ve prompta yazılır; model yalnızca kadrajı, ortamı, ışığı ve kaliteyi değiştirir. Strateji otomatik seçilir: dekupe/beyaz stüdyo fotoğrafında sahne üretilip ürünün kendi pikselleri yapıştırılır (etiket bozulamaz), gerçek ortam fotoğrafında ürün yeniden çizilip kontrol edilir. Her deneme sonrası etiket okunur, şekil/renk/kesilme/ek yazı kontrol edilir; hata varsa düzeltici tarifle en çok 3 kez (izin kartındaki tutar bunu kapsar) yeniden üretilir ve en iyisi seçilir. Görsel, kontrol raporu ve deneme geçmişiyle sohbete onay kartı (Onayla / Reddet / Yeniden üret) olarak düşer; hedef post yuvası ancak onaylanınca dolar.",
     inputSchema: {
       type: "object",
       required: ["prompt"],
@@ -837,7 +859,18 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
         preserveProductLabel: {
           type: "boolean",
           description:
-            "Varsayılan false. Yalnızca kullanıcı açıkça 'Etiketi birebir koruyarak yerleştir' isterse true: model yalnızca sahneyi çizer, gerçek ürün fotoğrafı kesilip sahneye yapıştırılır ve etiket sonradan okunarak doğrulanır.",
+            "Eski ad: `strategy: 'composite'` ile aynı. Kullanıcı açıkça 'Etiketi birebir koruyarak yerleştir' derse true.",
+        },
+        strategy: {
+          type: "string",
+          enum: ["auto", "composite", "full"],
+          description:
+            "Ürün görseli nasıl yapılır (varsayılan 'auto'): 'composite' (B) model yalnızca sahneyi çizer, ürünün KENDİ fotoğrafı piksel piksel yapıştırılır, etiket yazısı bozulamaz — dekupe ve beyaz stüdyo fotoğraflarında otomatik seçilir; 'full' (A) ürün referanslardan yeniden çizilir, etiket/şekil/renk kontrol edilip gerekirse düzeltici tarifle yeniden üretilir — gerçek ortam ya da yapay zekâ fotoğraflarında otomatik seçilir. Kullanıcı açıkça istemedikçe verme.",
+        },
+        maxAttempts: {
+          type: "integer",
+          description:
+            "Ürün görselinde kontrol hata bulursa en çok kaç deneme (1-5, varsayılan 3). Her deneme ücretlidir ve aylık bütçeye uyar; en iyi deneme seçilir. Kullanıcı 'tek deneme' ya da 'daha çok dene' demedikçe verme.",
         },
         productPosition: {
           type: "string",
@@ -1218,6 +1251,11 @@ const GetProductInput = z.object({
   withPhotos: z.boolean().default(false),
 });
 
+const ReadProductLabelInput = z.object({
+  product: z.string().trim().min(1),
+  force: z.boolean().default(false),
+});
+
 const UpgradeProductPhotoInput = z.object({
   repeat: z.boolean().default(false),
   product: z.string().trim().min(1),
@@ -1326,6 +1364,8 @@ const GenerateAiImageInput = z.object({
   productPosition: ProductPosition.optional(),
   productScale: z.coerce.number().min(0.2).max(0.9).optional(),
   labelText: trimmed(4_000).optional(),
+  strategy: ProductImageStrategyRequest.optional(),
+  maxAttempts: z.coerce.number().int().min(1).max(MAX_IMAGE_ATTEMPTS).optional(),
 });
 
 /** N12: `search_media`. */
@@ -1441,6 +1481,8 @@ export interface StudioToolExecutorOptions {
   paidNarration?: boolean;
   /** Gemini image model `image.generate` will use (shown with its estimated cost). */
   imageModel?: string;
+  /** Product pictures: the worker's tries per picture (the consent card's upper cost). */
+  imageMaxAttempts?: number;
   /**
    * The owner's message that started this turn (its words and attachments): a device frame it
    * asks for is never lost when the agent leaves `deviceFrame` out (chat/device-frame.ts).
@@ -1684,6 +1726,14 @@ export class StudioToolExecutor {
         return this.generateAiImage(stepId, args, rawCallId);
       case "upgrade_product_photo":
         return this.upgradeProductPhoto(stepId, args, rawCallId);
+      case "read_product_label":
+        return this.runSafe(
+          stepId,
+          name,
+          "Ürün etiketi okunuyor…",
+          "Etiket okuma kuyruğa alındı",
+          () => this.readProductLabel(args),
+        );
       case "fill_post_slot":
         return this.runSafe(
           stepId,
@@ -3282,6 +3332,43 @@ export class StudioToolExecutor {
     };
   }
 
+  /**
+   * `read_product_label` (docs/URETIM-RESIM.md "Ürün postu hattı", step 1): queue a
+   * `product.label_read` job — the cover's label text verbatim, colours, packaging, net content
+   * and kind of photo, stored on the product once.
+   */
+  private async readProductLabel(args: Record<string, unknown>) {
+    const parsed = ReadProductLabelInput.parse(args);
+    const brandId = this.brandId;
+    if (!brandId) throw new Error("Konuşmanın markası yok; önce set_conversation_brand kullan.");
+    const product = await this.productRef(parsed.product, brandId);
+    if (product.imageAssetIds.length === 0) {
+      throw new Error(`"${product.name}" ürününün fotoğrafı yok; önce ürüne fotoğraf eklenmeli.`);
+    }
+    const job = await this.options.api.client.jobs.create(
+      {
+        type: "product.label_read",
+        brandId,
+        payload: { productId: product.id, force: parsed.force },
+      },
+      { signal: this.options.signal },
+    );
+    return {
+      data: {
+        ok: true,
+        jobId: job.id,
+        productId: product.id,
+        status: job.status,
+        ownerText: product.labelSource === "owner",
+        note:
+          product.labelSource === "owner"
+            ? "Etiket metnini sahip elle yazmış: metin değişmez, yalnızca renk, ambalaj, miktar ve fotoğraf türü okunur. Sonuç için wait_jobs."
+            : "Okuma bitince ürün kaydına yazılır; sonucu wait_jobs ile al ve okunan etiket satırlarını kullanıcıya kısaca göster (yanlışsa ürün ayrıntısından düzeltebilir).",
+      },
+      summary: `${product.name} etiketi okunuyor (${job.id})`,
+    };
+  }
+
   private async getProduct(args: Record<string, unknown>) {
     const parsed = GetProductInput.parse(args);
     const brandId = this.brandId;
@@ -3322,6 +3409,25 @@ export class StudioToolExecutor {
           category: product.category,
           tags: product.tags,
           notes: product.notes,
+          labelText: product.labelText ?? "",
+          labelSource: product.labelSource ?? null,
+          labelReadAt: product.labelReadAt ?? null,
+          labelColors: product.labelColors ?? [],
+          packaging: PRODUCT_PACKAGING_LABELS_TR[product.packaging ?? "unknown"],
+          netQuantity: product.netQuantity ?? "",
+          photoKind: PRODUCT_PHOTO_KIND_LABELS_TR[product.photoKind ?? "unknown"],
+          imageStrategy:
+            product.photoKind === "cutout" || product.photoKind === "white_studio"
+              ? "composite (B): sahne üretilir, ürünün kendi fotoğrafı yapıştırılır"
+              : product.photoKind === "environment" || product.photoKind === "ai"
+                ? "full (A): ürün yeniden çizilir, kontrol edilip gerekirse yeniden üretilir"
+                : "auto: fotoğraf türü üretimde ölçülür",
+          ...(product.labelText
+            ? {}
+            : {
+                labelNote:
+                  "Etiket henüz okunmadı: read_product_label ile okuyabilirsin (ilk üretim de okur).",
+              }),
         },
         photos,
         ...(lowQuality.length > 0
@@ -4417,6 +4523,8 @@ export class StudioToolExecutor {
         ...(parsed.labelText ? { labelText: parsed.labelText } : {}),
         ...(productIds.length > 0 ? { productIds } : {}),
         ...(parsed.style !== undefined ? { style: parsed.style } : {}),
+        ...(parsed.strategy ? { strategy: parsed.strategy } : {}),
+        ...(parsed.maxAttempts !== undefined ? { maxAttempts: parsed.maxAttempts } : {}),
       };
       const variants = parsed.variants;
 
@@ -4458,8 +4566,14 @@ export class StudioToolExecutor {
           aspectRatio: parsed.aspectRatio,
           imageSize: parsed.imageSize,
           references: referenceAssetIds.length,
-          preserveLabel: parsed.preserveProductLabel,
+          preserveLabel: parsed.preserveProductLabel || parsed.strategy === "composite",
           variants,
+          ...(productIds.length > 0
+            ? {
+                attempts:
+                  parsed.maxAttempts ?? this.options.imageMaxAttempts ?? DEFAULT_IMAGE_ATTEMPTS,
+              }
+            : {}),
         }),
         stepId,
         stepIndex,
@@ -4507,7 +4621,10 @@ export class StudioToolExecutor {
         preserveProductLabel: parsed.preserveProductLabel,
         ...(targetContentId ? { targetContentId } : {}),
         ...(parsed.targetSlotId ? { targetSlotId: parsed.targetSlotId } : {}),
-        note: "Her görsel hazır olunca yapay zekâ kontrolünün raporuyla bu sohbete onay kartı olarak düşecek (Onayla / Reddet / Yeniden üret); yuva ancak onaylanınca dolar. Kontrol hata bulsa da kendiliğinden yeniden üretilmez.",
+        note:
+          productIds.length > 0
+            ? "Her görsel hazır olunca (kontrol hata bulursa düzeltici tarifle en çok izin verilen deneme kadar yeniden üretilip en iyisi seçilerek) kontrol raporu ve deneme geçmişiyle bu sohbete onay kartı olarak düşecek (Onayla / Reddet / Yeniden üret); yuva ancak onaylanınca dolar."
+            : "Her görsel hazır olunca bu sohbete onay kartı olarak düşecek (Onayla / Reddet / Yeniden üret); yuva ancak onaylanınca dolar.",
       };
       await this.ledger.put({ key, tool, callId: callId ?? null, data });
       await this.options.writer.setPart(
@@ -4994,6 +5111,8 @@ export function slotImageConsentDetail(input: {
   products: readonly string[];
   prompt: string;
   references: number;
+  /** Product pictures: the most tries per picture (default: 3 with products, 1 without). */
+  attempts?: number;
 }): string {
   const count = Math.max(1, input.posts);
   const head =
@@ -5010,6 +5129,7 @@ export function slotImageConsentDetail(input: {
       references: input.references,
       preserveLabel: false,
       variants: count,
+      attempts: input.attempts ?? (input.products.length > 0 ? DEFAULT_IMAGE_ATTEMPTS : 1),
     }),
   ].join("\n");
 }
@@ -5057,8 +5177,11 @@ export function aiImageConsentDetail(input: {
   preserveLabel: boolean;
   /** Pictures asked for at once (each paid). */
   variants?: number;
+  /** Product pictures: the most tries per picture (each paid when the check fails). */
+  attempts?: number;
 }): string {
   const count = Math.max(1, input.variants ?? 1);
+  const tries = Math.max(1, input.attempts ?? 1);
   const one = aiCallCostUsd({
     provider: "gemini",
     model: input.model,
@@ -5066,10 +5189,13 @@ export function aiImageConsentDetail(input: {
     imageOutputTokens: IMAGE_OUTPUT_TOKENS,
   });
   const usd = one === null ? null : one * count;
+  const money = (v: number) => `${Math.max(v, 0.001).toFixed(3).replace(".", ",")} $`;
   const cost =
     usd === null
       ? "tahmini tutar bilinmiyor (model fiyat tablosunda yok)"
-      : `tahmini ≈ ${Math.max(usd, 0.001).toFixed(3).replace(".", ",")} $`;
+      : tries > 1
+        ? `tahmini ≈ ${money(usd)} (kontrol hata bulursa görsel başına en çok ${tries} deneme: en çok ≈ ${money(usd * tries)})`
+        : `tahmini ≈ ${money(usd)}`;
   return [
     `Model: ${input.model} · ${input.imageSize} · ${input.aspectRatio} · ${count > 1 ? `${count} görsel · ` : ""}${cost}`,
     input.references > 0

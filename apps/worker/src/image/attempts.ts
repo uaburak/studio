@@ -1,0 +1,382 @@
+/**
+ * Tries of one product picture (docs/URETIM-RESIM.md "Ürün postu hattı", step 3): after every
+ * paid generation the result is checked — the label read back (OCR, Turkish-aware), the vision
+ * model's report against the reference photos, the product's box ratio / colours / cut edges /
+ * second copy (`geometry.ts`), stray text in a composited scene — and judged here:
+ *
+ * - **passed**: no problem found, and the check could actually look (a picture nobody could
+ *   check is never "passed");
+ * - **retry**: problems that another try can fix, while tries are left (`maxAttempts`, default 3)
+ *   and the budget allows (each try reserves the month's budget first; a refused reservation ends
+ *   the tries, the best picture so far is kept);
+ * - **stop**: passed, out of tries, out of budget, or nothing to check with (retrying blind only
+ *   costs money).
+ *
+ * The next try gets a corrective prompt that names what broke and why. The best try is shown
+ * (fewest / lightest problems, then the label's read score); when every try failed it is marked
+ * "kontrol gerekli" with a plain report ("etiket okunamıyor: beklenen X, okunan Y").
+ */
+import type {
+  ApprovalAttempt,
+  ApprovalCheckItem,
+  ApprovalCheckReport,
+  ProductImageStrategy,
+} from "@studio/contract";
+import type { GeometryFinding } from "./geometry.ts";
+import type { LabelCheck } from "./label-check.ts";
+
+export type ProblemCode =
+  | "label"
+  | "shape"
+  | "color"
+  | "extra_text"
+  | "cropped"
+  | "ghost"
+  | "other";
+
+export interface AttemptProblem {
+  code: ProblemCode;
+  /** Turkish: "'NITRO-PLUS' yazısı 'NITRO-PIUS' olmuş". */
+  note: string;
+  /** English, for the corrective prompt (optional: a default per code is used). */
+  fix?: string;
+}
+
+export interface AttemptEvaluation {
+  passed: boolean;
+  /** False when nothing could look at the picture (no OCR, no model): retrying is blind. */
+  verifiable: boolean;
+  problems: AttemptProblem[];
+  /** Lower is better (weighted problems). */
+  penalty: number;
+  /** The label's read score (0…1), when the label was read. */
+  labelScore: number | null;
+}
+
+/** How much a problem weighs when choosing the best try. */
+export const PROBLEM_WEIGHT: Record<ProblemCode, number> = {
+  label: 5,
+  ghost: 4,
+  cropped: 4,
+  shape: 3,
+  color: 2,
+  extra_text: 2,
+  other: 1,
+};
+
+export const PROBLEM_LABEL_TR: Record<ProblemCode, string> = {
+  label: "etiket hatası",
+  shape: "şekil/oran hatası",
+  color: "renk hatası",
+  extra_text: "istenmeyen yazı/logo",
+  cropped: "ürün kesilmiş",
+  ghost: "ikinci ürün",
+  other: "kalite sorunu",
+};
+
+/** The vision model's report aspects (verify.ts CHECK_ASPECTS) → problem codes. */
+const ASPECT_CODES: Record<string, ProblemCode> = {
+  "etiket yazısı": "label",
+  logo: "label",
+  "şekil ve oranlar": "shape",
+  kapak: "shape",
+  renkler: "color",
+  "desen ve doku": "color",
+  "eklenen ya da eksik öğe": "extra_text",
+  "gerçekçilik ve kalite": "other",
+};
+
+/** Report items that say the check could not look (not a fault of the picture). */
+function notChecked(item: ApprovalCheckItem): boolean {
+  return (
+    item.aspect.trim().toLocaleLowerCase("tr-TR") === "görsel kontrol" ||
+    item.note.startsWith("Kontrol bu başlığı değerlendirmedi")
+  );
+}
+
+/** "etiket okunamıyor: beklenen 'NITRO-PLUS 9+B', okunan 'NITRO PIUS'". */
+export function labelProblemNote(check: LabelCheck): string {
+  const expected = check.missing.length > 0 ? check.missing : check.expected;
+  const exp = expected
+    .slice(0, 3)
+    .map((l) => `'${l}'`)
+    .join(", ");
+  const found = check.found
+    .slice(0, 4)
+    .map((l) => `'${l}'`)
+    .join(", ");
+  if (check.status === "unreadable") {
+    return `etiket okunamıyor: beklenen ${exp || "(yok)"}, okunan ${found || "hiçbir yazı"}`;
+  }
+  return `etiket farklı: beklenen ${exp}, okunan ${found || "hiçbir yazı"}`;
+}
+
+/**
+ * Judge one try. `labelCheck` is the composite's read-back (strategy B); `checkReport` the vision
+ * model's report (with the OCR comparison folded in, verify.ts); `geometry` the deterministic
+ * shape checks (strategy A, when the helper ran); `strayText` text read in a composited scene
+ * outside the product.
+ */
+export function evaluateAttempt(input: {
+  strategy: ProductImageStrategy;
+  labelCheck?: LabelCheck | undefined;
+  checkReport: ApprovalCheckReport | null;
+  geometry?: readonly GeometryFinding[];
+  strayText?: readonly string[];
+}): AttemptEvaluation {
+  const problems: AttemptProblem[] = [];
+  let looked = false;
+  let labelScore: number | null = null;
+
+  const label = input.labelCheck;
+  if (
+    label &&
+    (label.status === "ok" || label.status === "mismatch" || label.status === "unreadable")
+  ) {
+    looked = true;
+    labelScore = label.score;
+    if (label.status !== "ok") {
+      problems.push({
+        code: "label",
+        note: labelProblemNote(label),
+        fix:
+          input.strategy === "composite"
+            ? "The product is pasted in afterwards: keep its resting place larger, closer to the camera and evenly lit so its label stays big and sharp."
+            : undefined,
+      });
+    }
+  }
+
+  const report = input.checkReport;
+  if (report) {
+    for (const item of report.items) {
+      if (notChecked(item)) continue;
+      looked = true;
+      if (item.ok) continue;
+      const code = ASPECT_CODES[item.aspect.trim().toLocaleLowerCase("tr-TR")] ?? "other";
+      // In a composite the product is the real photo: the model's doubts about the product's own
+      // label / shape / colour are about the paste (size, light), the label read decides those.
+      if (
+        input.strategy === "composite" &&
+        (code === "label" || code === "shape" || code === "color") &&
+        label
+      ) {
+        continue;
+      }
+      problems.push({ code, note: `${item.aspect.toLocaleLowerCase("tr-TR")}: ${item.note}` });
+    }
+  }
+
+  for (const finding of input.geometry ?? []) {
+    looked = true;
+    problems.push({ code: finding.code, note: finding.note, fix: finding.fix });
+  }
+
+  const stray = (input.strayText ?? []).filter((t) => t.trim());
+  if (stray.length > 0) {
+    problems.push({
+      code: "extra_text",
+      note: `sahnede ürün dışında yazı var (${stray
+        .slice(0, 3)
+        .map((t) => `“${t}”`)
+        .join(", ")})`,
+    });
+  }
+
+  // One note per code is enough for the weight; keep every note for the report.
+  const codes = new Set(problems.map((p) => p.code));
+  const penalty = [...codes].reduce((sum, c) => sum + PROBLEM_WEIGHT[c], 0) + problems.length * 0.1;
+  return {
+    passed: looked && problems.length === 0,
+    verifiable: looked,
+    problems,
+    penalty: Math.round(penalty * 100) / 100,
+    labelScore,
+  };
+}
+
+export type NextStep = "accept" | "retry" | "stop_exhausted" | "stop_unverifiable";
+
+/** What to do after try `attempt` (1-based) of `maxAttempts`. */
+export function nextStep(
+  evaluation: AttemptEvaluation,
+  attempt: number,
+  maxAttempts: number,
+): NextStep {
+  if (evaluation.passed) return "accept";
+  if (!evaluation.verifiable) return "stop_unverifiable";
+  return attempt < maxAttempts ? "retry" : "stop_exhausted";
+}
+
+/** Index of the best try: passed first, then the lowest penalty, then the best label read. */
+export function pickBest(evaluations: readonly AttemptEvaluation[]): number {
+  let best = -1;
+  for (const [i, e] of evaluations.entries()) {
+    if (best < 0) {
+      best = i;
+      continue;
+    }
+    const b = evaluations[best] as AttemptEvaluation;
+    if (e.passed !== b.passed) {
+      if (e.passed) best = i;
+      continue;
+    }
+    if (e.penalty !== b.penalty) {
+      if (e.penalty < b.penalty) best = i;
+      continue;
+    }
+    if ((e.labelScore ?? 0) > (b.labelScore ?? 0)) best = i;
+  }
+  return best;
+}
+
+const DEFAULT_FIX: Record<ProblemCode, string> = {
+  label:
+    "The label text changed. Copy every label line EXACTLY, letter for letter, from the reference photo and the quoted label text: same spelling, Turkish characters, numbers, symbols, line order. If unsure, keep the label as in the reference rather than inventing letters.",
+  shape:
+    "The container's shape / proportions / cap changed. Keep the exact silhouette, height-to-width ratio, cap and handle of the reference.",
+  color:
+    "The product's colours changed. Keep the label and container colours exactly as in the reference.",
+  extra_text:
+    "Remove every extra text, letter, number, logo, sticker, badge or watermark that is not on the real product. The scene itself must contain NO text at all.",
+  cropped: "Keep the whole product inside the frame with space around it.",
+  ghost: "Show exactly one product, no duplicates or ghost copies.",
+  other:
+    "Make it look like a real professional photograph: sharp, natural light and shadows, no melted letters or warped edges.",
+};
+
+/**
+ * The corrective part of the next try's prompt: the previous picture was rejected, here is what
+ * broke and how to fix it (one line per problem, deduplicated).
+ */
+export function correctiveInstructions(
+  attempt: number,
+  problems: readonly AttemptProblem[],
+): string {
+  if (problems.length === 0) return "";
+  const lines = new Set<string>();
+  for (const p of problems) {
+    lines.add(`- ${p.fix ?? DEFAULT_FIX[p.code]} (Found: ${p.note})`);
+  }
+  return [
+    `CORRECTION — try ${attempt + 1}: the previous picture was rejected by the quality check. Fix exactly these problems and change nothing else:`,
+    ...[...lines].slice(0, 10),
+  ].join("\n");
+}
+
+/** "etiket hatası ('X' 'Y' olmuş); ürün kesilmiş". */
+export function problemsTr(problems: readonly AttemptProblem[]): string {
+  const byCode = new Map<ProblemCode, string[]>();
+  for (const p of problems) byCode.set(p.code, [...(byCode.get(p.code) ?? []), p.note]);
+  return [...byCode.entries()]
+    .map(([code, notes]) => `${PROBLEM_LABEL_TR[code]} (${notes.slice(0, 2).join("; ")})`)
+    .join("; ");
+}
+
+export interface AttemptRecord {
+  attempt: number;
+  strategy: ProductImageStrategy;
+  evaluation: AttemptEvaluation;
+}
+
+/** The attempts as the approval report keeps them (`ApprovalAttempt`). */
+export function attemptEntries(
+  records: readonly AttemptRecord[],
+  chosen: number,
+): ApprovalAttempt[] {
+  return records.map((r, i) => ({
+    attempt: r.attempt,
+    strategy: r.strategy,
+    passed: r.evaluation.passed,
+    problems: r.evaluation.problems
+      .slice(0, 12)
+      .map((p) => clip(`${PROBLEM_LABEL_TR[p.code]}: ${p.note}`, 300)),
+    outcome: i === chosen ? "chosen" : i < records.length - 1 ? "retried" : "discarded",
+  }));
+}
+
+/** "Deneme 1: etiket hatası → yeniden üretildi · Deneme 2: geçti (seçildi)". */
+export function attemptsLine(records: readonly AttemptRecord[], chosen: number): string {
+  return records
+    .map((r, i) => {
+      const what = r.evaluation.passed
+        ? "geçti"
+        : r.evaluation.verifiable
+          ? [...new Set(r.evaluation.problems.map((p) => PROBLEM_LABEL_TR[p.code]))].join(", ")
+          : "kontrol edilemedi";
+      const then =
+        i === chosen ? "seçildi" : i < records.length - 1 ? "yeniden üretildi" : "kullanılmadı";
+      return `Deneme ${r.attempt}: ${what} → ${then}`;
+    })
+    .join(" · ");
+}
+
+/** The same line from stored entries (`ApprovalAttempt`, problems as "etiket hatası: …"). */
+export function attemptsLineFromEntries(entries: readonly ApprovalAttempt[]): string {
+  const then = { retried: "yeniden üretildi", chosen: "seçildi", discarded: "kullanılmadı" };
+  return entries
+    .map((a) => {
+      const what = a.passed
+        ? "geçti"
+        : [...new Set(a.problems.map((p) => p.split(":")[0]?.trim() ?? ""))]
+            .filter(Boolean)
+            .join(", ") || "kontrolden geçmedi";
+      return `Deneme ${a.attempt}: ${what} → ${then[a.outcome]}`;
+    })
+    .join(" · ");
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/**
+ * The report shown with the chosen picture: its own check report plus the tries. When more than
+ * one try ran, the summary starts with the tries; when every try failed, `needsReview` is set and
+ * the summary says the best one is shown for a look ("kontrol gerekli"). A stop the owner should
+ * know about (budget, unverifiable) is added as a last sentence.
+ */
+export function finalReport(input: {
+  chosenReport: ApprovalCheckReport | null;
+  records: readonly AttemptRecord[];
+  chosen: number;
+  stopNote?: string | undefined;
+}): ApprovalCheckReport | null {
+  const { records, chosen } = input;
+  const chosenRecord = records[chosen];
+  if (!chosenRecord) return input.chosenReport;
+  const base: ApprovalCheckReport =
+    input.chosenReport ??
+    ({
+      passed: chosenRecord.evaluation.passed,
+      items: [],
+      summary: "",
+    } satisfies ApprovalCheckReport);
+  const allFailed = records.every((r) => !r.evaluation.passed);
+  const problems = chosenRecord.evaluation.problems;
+  // A composite whose label read back failed is not "passed", whatever the model said.
+  const passed = base.passed && chosenRecord.evaluation.passed;
+  const items = [...base.items];
+  if (!passed && problems.length > 0 && !items.some((i) => !i.ok)) {
+    for (const p of problems.slice(0, 6)) {
+      items.push({ aspect: PROBLEM_LABEL_TR[p.code], ok: false, note: clip(p.note, 1_000) });
+    }
+  }
+  const parts: string[] = [];
+  if (records.length > 1) parts.push(`${attemptsLine(records, chosen)}.`);
+  if (allFailed && records.length > 1 && chosenRecord.evaluation.verifiable) {
+    parts.push(
+      `Kontrol gerekli: ${records.length} denemenin hiçbiri kontrolden geçmedi; en iyisi gösteriliyor (${problemsTr(problems) || "ayrıntı yok"}).`,
+    );
+  } else if (base.summary) {
+    parts.push(base.summary);
+  }
+  if (input.stopNote) parts.push(input.stopNote);
+  return {
+    passed,
+    items: items.slice(0, 40),
+    summary: clip(parts.join(" "), 2_000),
+    ...(records.length > 1 ? { attempts: attemptEntries(records, chosen) } : {}),
+    ...(allFailed ? { needsReview: true } : {}),
+  };
+}

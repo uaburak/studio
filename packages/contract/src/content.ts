@@ -123,6 +123,8 @@ export const SLIDE_LIMITS = {
 /** Common artboards (PLAN.md §5). Not enforced; any size up to MAX_ARTBOARD_PX is accepted. */
 export const ARTBOARDS = {
   portrait: { width: 1080, height: 1350 },
+  /** 3:4 feed post (product posts, "1080x1440" / "3:4" in the brief). */
+  portrait34: { width: 1080, height: 1440 },
   square: { width: 1080, height: 1080 },
   vertical: { width: 1080, height: 1920 },
 } as const;

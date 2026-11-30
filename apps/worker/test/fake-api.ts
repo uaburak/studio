@@ -118,6 +118,8 @@ export interface FakeApiState {
   checkSettings: Map<string, BrandCheckSettings>;
   /** Brand products (every brand). */
   products: BrandProduct[];
+  /** `brandProducts.update` calls (product id + patch), in order. */
+  productUpdates: { productId: string; patch: Record<string, unknown> }[];
   /** Approval requests the worker created (`workerApprovals.create`), in order. */
   approvalCreates: ApprovalCreate[];
   /** What `planning.context` answers (N5, N6): the brand's history and the period's days. */
@@ -238,6 +240,7 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
     checkRuns: [],
     checkSettings: new Map(),
     products: [],
+    productUpdates: [],
     approvalCreates: [],
     planningHistory: [],
     specialDays: [],
@@ -605,6 +608,14 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
         const p = state.products.find((x) => x.brandId === brandId && x.id === productId);
         if (!p) throw new ApiError("product not found", 404, "not_found");
         return p;
+      },
+      update: async (brandId: string, productId: string, patch: Record<string, unknown>) => {
+        const i = state.products.findIndex((x) => x.brandId === brandId && x.id === productId);
+        if (i < 0) throw new ApiError("product not found", 404, "not_found");
+        state.productUpdates.push({ productId, patch });
+        const next = { ...(state.products[i] as BrandProduct), ...patch, updatedAt: NOW };
+        state.products[i] = next as BrandProduct;
+        return next as BrandProduct;
       },
     },
     brandKits: {

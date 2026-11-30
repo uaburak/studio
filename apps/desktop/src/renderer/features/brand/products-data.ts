@@ -60,5 +60,14 @@ export function useProductActions(brandId: string) {
     },
     uploadPhoto: (file: File) =>
       api.assets.upload({ file, brandId, kind: "image", source: "upload" }),
+    /** "Etiketi yeniden oku": the worker reads the cover again and stores it on the product. */
+    readLabel: (productId: string) =>
+      api.jobs.create({
+        type: "product.label_read",
+        brandId,
+        payload: { productId, force: true },
+      }),
+    /** The list again (after a label read finished). */
+    refresh: () => queryClient.invalidateQueries({ queryKey: key }),
   };
 }

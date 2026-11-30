@@ -34,6 +34,7 @@ export const PAID_JOB_TYPES: ReadonlySet<JobType> = new Set<JobType>([
   "brand.series_profile",
   "canvas.create",
   "canvas.session",
+  "product.label_read",
 ]);
 
 export async function brandCap(db: Db, brandId: string): Promise<number | null> {
