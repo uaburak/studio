@@ -14,6 +14,10 @@
 //   # Kaydedilmiş bir pano içeriğini yeniden çevir:
 //   node apps/desktop/scripts/wecra-araclari/run.mjs pano-donustur --html <dosya.html> --out … --gorseller …
 //
+//   # Pano yokken: Figma MCP tasarım bağlamından yazılmış kare tarifleri (kareler.json; SVG'ler yanında):
+//   node apps/desktop/scripts/wecra-araclari/run.mjs tarif --kaynak <…>/wecra-kaynak/kareler.json \
+//        --out <marka-paketi>/<marka>/wecra --gorseller <marka-paketi>/<marka>/figma-gorseller [--kareler 12,11]
+//
 // Pano yalnızca okunur (macOS NSPasteboard, `osascript`): saniyede iki kez `changeCount`a bakılır,
 // içerik yalnızca değiştiğinde ve içinde Figma katmanı (`(figma)…(/figma)`) varsa okunur. Görsel
 // baytları panoda yoktur: `--gorseller` klasöründe SHA-1 adıyla bulunmalıdır (Figma MCP
@@ -147,6 +151,19 @@ async function main() {
       ...(arg("--workspace") ? { workspace: arg("--workspace") } : {}),
     });
     for (const r of sonuc) console.log(satir(arg("--sayfa", ""), r));
+    return;
+  }
+  if (komut === "tarif") {
+    const out = resolve(arg("--out", "."));
+    const only = arg("--kareler", "");
+    const sonuc = calistir({
+      mod: "tarif",
+      kaynak: resolve(arg("--kaynak", "")),
+      gorseller: resolve(arg("--gorseller", join(out, "../figma-gorseller"))),
+      out,
+      ...(only ? { kareler: only.split(",").map((s) => s.trim()) } : {}),
+    });
+    for (const r of sonuc) console.log(satir("Tarif", r));
     return;
   }
   if (komut === "pano-donustur") {
