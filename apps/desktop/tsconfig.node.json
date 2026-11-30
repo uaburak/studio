@@ -14,5 +14,8 @@
     "vitest.config.ts",
     "renderer.vite.config.ts",
     "wecra.vite.ts"
-  ]
+  ],
+  // Wecra araçları Wecra'nın vendored koduyla (takma adlar, @ts-nocheck) vitest altında çalışır;
+  // motor testleri gibi burada denetlenmez.
+  "exclude": ["scripts/wecra-araclari"]
 }
