@@ -7,6 +7,10 @@
 //        [--apply] [--onar] [--onaylama] [--yalniz kit,urunler,gonderiler]
 //        [--url https://studio-api.burakkoc.net]
 //
+// Paketteki `kit-notu-urun-postu-duzeni.md` varsa kit notlarına `## Ürün postu düzeni` bölümü olarak
+// yazılır (yoksa eklenir, farklıysa yalnız o bölüm güncellenir; Studio her ürün postunun tasarımına
+// bu notu ekler).
+//
 // Varsayılan KURU çalışmadır: yalnızca okur ve ne yapılacağını yazar. `--apply` yazar.
 // `--onar`: buluttaki ürünlerin yer tutucu görsellerini ve boş açıklamalarını paketteki ile
 // düzeltir (başka hiçbir alana dokunmaz). `--onaylama`: gönderi sürümlerini onaylamaz.

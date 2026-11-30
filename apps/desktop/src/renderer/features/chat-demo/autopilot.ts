@@ -174,8 +174,12 @@ export function playOnScreen(step: DemoStep, pilot: Pilot, stepMs: number): bool
       return true;
     }
     case "acceptPlan": {
-      const label = step.generate ? "Onayla ve üret" : "Yalnızca onayla (üretme)";
-      const button = byText(root, (t) => t === label);
+      // A plan with product posts offers "Onayla ve görselleriyle üret" (paid, with an estimate
+      // dialog) and "Görselsiz üret": the demo generates the designs only.
+      const labels = step.generate
+        ? ["Onayla ve üret", "Görselsiz üret"]
+        : ["Yalnızca onayla (üretme)"];
+      const button = byText(root, (t) => labels.includes(t));
       if (!button) return false;
       button.click();
       return true;

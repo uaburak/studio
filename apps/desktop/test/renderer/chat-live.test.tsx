@@ -233,6 +233,29 @@ describe("A2: Onayla ve üret when the generation cannot start", () => {
     expect(controller.getSnapshot().planErrors.pl1).toBeUndefined();
   });
 
+  it("görselleriyle üret: ücretli AI görsel izni plan üretimine gider; düz üretimde gitmez", async () => {
+    const accept = vi.fn(async () => ({}));
+    const generate = vi.fn(async () => ({}));
+    const client = {
+      plans: { accept, generate, reject: vi.fn() },
+      conversations: { watch: vi.fn(() => ({ close: vi.fn() })) },
+    } as unknown as ApiClient;
+    const controller = new ConversationController("c1", client, deps);
+    const proposed = {
+      ...plan([{ contentId: "x", date: "2026-12-01" }]),
+      status: "proposed",
+      conversationId: "conv_9",
+    } as Plan;
+    await controller.acceptAndGenerate(proposed, { images: true });
+    expect(generate).toHaveBeenLastCalledWith("pl1", {
+      model: "opus",
+      effort: "high",
+      slotImage: { consented: true, conversationId: "conv_9" },
+    });
+    await controller.generatePlan({ ...proposed, status: "accepted" } as Plan);
+    expect(generate).toHaveBeenLastCalledWith("pl1", { model: "opus", effort: "high" });
+  });
+
   it("an accepted plan without generation offers Üret; a hand-made one does not", async () => {
     const accepted = plan([{ contentId: "x", date: "2026-12-01" }]);
     const stub = cardStub();

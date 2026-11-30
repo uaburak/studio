@@ -56,6 +56,7 @@ import { DEVICE_FRAME_TOOL, prepareDeviceFrameCall } from "./device-frame.ts";
 import { captionWithHashtags, normalizeHashtags } from "./plan.ts";
 import {
   AI_PICTURE_LAYER,
+  isProductScenePost,
   USER_PICTURE_LAYER,
   type WecraBrief,
   wecraAgentBriefPrompt,
@@ -196,6 +197,11 @@ const fail = (t: string): McpToolResult => ({ content: [text(t)], isError: true 
 
 /** What the judge must know about the brief: a quiet picture area is a photo filled later. */
 export function pictureAreaNotes(brief: WecraBrief): string[] {
+  if (isProductScenePost(brief)) {
+    return [
+      `Product post: the "${AI_PICTURE_LAYER}" rectangle is the full-bleed AI scene photo (the product in its setting, calm space on top) filled later; the headline block over its top and the logo strip over its bottom are intended. Judge it as the brand's photo posts, never as an empty block; a placed product cut-out, a white background or panels over the picture are problems.`,
+    ];
+  }
   const own = brief.pictures.some((p) => p.kind.startsWith("@") || p.kind.startsWith("ürün"));
   return brief.imageSlot === "ai_generate" || (brief.imageSlot === "user_upload" && !own)
     ? [

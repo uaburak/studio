@@ -44,6 +44,12 @@ export function estimateLine(e: GenerationEstimate): string {
   return `${durationText(e.totalSeconds)}, ≈ ${formatUsd(e.totalUsd)} (${text}; ${images})`;
 }
 
+/** The estimate when this run also makes the AI pictures (the API's figure leaves them out). */
+export function withImages(e: GenerationEstimate, included: boolean): GenerationEstimate {
+  if (!included || e.imagesIncluded || e.imageSlots === 0) return e;
+  return { ...e, imagesIncluded: true, totalUsd: e.totalUsd + e.imageUsd };
+}
+
 /** Reels: their own time, and what Gemini Pro (the fallback without Claude) charges for one. */
 export function reelLine(e: GenerationEstimate): string | null {
   if (e.reels === 0) return null;
@@ -83,6 +89,7 @@ export function EstimateDialog({
   title,
   what,
   confirmLabel = "Başlat",
+  imagesIncluded = false,
   onConfirm,
   onClose,
 }: {
@@ -91,12 +98,14 @@ export function EstimateDialog({
   /** "30 post üretilecek." */
   what: string;
   confirmLabel?: string;
+  /** The AI pictures are made with this run ("görselleriyle üret"): their price is in the total. */
+  imagesIncluded?: boolean;
   onConfirm(): Promise<void> | void;
   onClose(): void;
 }) {
   const estimate = useGenerationEstimate(query);
   const [busy, setBusy] = useState(false);
-  const e = estimate.data;
+  const e = estimate.data ? withImages(estimate.data, imagesIncluded) : undefined;
   const budget = e ? budgetLine(e) : null;
   return (
     <Dialog

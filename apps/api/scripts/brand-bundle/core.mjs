@@ -37,6 +37,51 @@ const MIME = {
 };
 const EXT = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp" };
 
+/** Paketteki ürün postu düzeni notu (kit notlarına `## Ürün postu düzeni` bölümü olarak yazılır). */
+export const PRODUCT_LAYOUT_FILE = "kit-notu-urun-postu-duzeni.md";
+export const PRODUCT_LAYOUT_HEADING = "Ürün postu düzeni";
+const MAX_KIT_NOTES = 10_000;
+const LAYOUT_HEADING_LINE = /^[ \t]*#{1,6}[ \t]*ürün postu düzen[iı][ \t]*:?[ \t]*$/imu;
+
+/** Türkçe büyük/küçük harf duyarsız eşleşme için aynı uzunlukta küçük harfli kopya. */
+function lowerTr(text) {
+  return text.replace(/İ/g, "i").replace(/I/g, "ı").toLowerCase();
+}
+
+/**
+ * Notlardaki `## Ürün postu düzeni` bölümünün yeri ({ start, end }: başlıktan bir sonraki
+ * markdown başlığına ya da sona kadar) ya da null.
+ */
+export function findNoteSection(notes) {
+  const m = LAYOUT_HEADING_LINE.exec(lowerTr(notes));
+  if (!m) return null;
+  const afterHeading = m.index + m[0].length;
+  const next = /^[ \t]*#{1,6}[ \t]+\S/m.exec(notes.slice(afterHeading));
+  return { start: m.index, end: next ? afterHeading + next.index : notes.length };
+}
+
+/**
+ * Bölümü notlara yazar: yoksa sona ekler, varsa yalnız o bölümü değiştirir. Bölüm metni
+ * `## Ürün postu düzeni` başlığıyla başlamalı. Sonuç 10.000 karakteri aşarsa ya da başlık
+ * yoksa null (yazılmaz). Aynı metinle ikinci çağrı notları değiştirmez.
+ */
+export function upsertNoteSection(notes, section) {
+  const body = String(section ?? "").trim();
+  if (!body || findNoteSection(body)?.start !== 0) return null;
+  const current = String(notes ?? "");
+  const at = findNoteSection(current);
+  let next;
+  if (at) {
+    const before = current.slice(0, at.start).trimEnd();
+    const after = current.slice(at.end).trimStart();
+    next = [before, body, after].filter(Boolean).join("\n\n");
+  } else {
+    next = `${current.trimEnd()}${current.trim() ? "\n\n" : ""}${body}`;
+  }
+  if (at && current.slice(at.start, at.end).trim() === body) return current;
+  return next.length > MAX_KIT_NOTES ? null : next;
+}
+
 export function mimeOf(file) {
   const ext = String(file).split(".").pop()?.toLowerCase() ?? "";
   const m = MIME[ext];
@@ -283,6 +328,22 @@ export async function importBundle(o) {
         10_000,
       );
       summary.kit.degisiklik.push("notlar: Instagram profili, ses tonu, tasarım kalıpları");
+    }
+    // Ürün postu düzeni: kit notlarındaki bölüm; Studio her yeni ürün postunun tasarımına bunu
+    // kodla ekler (worker generate/kit-layout.ts). Yoksa eklenir, farklıysa yalnız o bölüm
+    // değişir, aynıysa dokunulmaz (idempotent).
+    if (bundle.exists(PRODUCT_LAYOUT_FILE)) {
+      const section = bundle.readText(PRODUCT_LAYOUT_FILE);
+      const updated = upsertNoteSection(next.notes, section);
+      if (updated !== null && updated !== next.notes) {
+        const had = findNoteSection(next.notes) !== null;
+        next.notes = updated;
+        summary.kit.degisiklik.push(`notlar: ürün postu düzeni ${had ? "güncellendi" : "eklendi"}`);
+      } else if (updated === null) {
+        summary.uyarilar.push(
+          `${PRODUCT_LAYOUT_FILE}: "## ${PRODUCT_LAYOUT_HEADING}" başlığı yok ya da notlar 10.000 karakteri aşıyor; kite yazılmadı.`,
+        );
+      }
     }
     if (summary.kit.degisiklik.length === 0) log("Kit: değişiklik yok.");
     else if (!apply) for (const d of summary.kit.degisiklik) plan(`kit: ${d}`);

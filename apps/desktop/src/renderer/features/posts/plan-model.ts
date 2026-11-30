@@ -182,6 +182,17 @@ export function imageSlotsOf(items: readonly PlanItem[]): number {
   return items.filter((i) => i.imageSlot === "ai_generate").length;
 }
 
+/**
+ * Product posts among the items whose AI picture can be made with the design ("Onayla ve
+ * görselleriyle üret"): an "AI görsel" slot and a product (the product's scene, not a template).
+ */
+export function productImageSlotsOf(items: readonly PlanItem[]): number {
+  return items.filter(
+    (i) =>
+      i.imageSlot === "ai_generate" && i.contentType !== "reel" && (i.productIds?.length ?? 0) > 0,
+  ).length;
+}
+
 /** Reels among the items (the estimate times and prices them apart). */
 export function reelsOf(items: readonly PlanItem[]): number {
   return items.filter((i) => i.contentType === "reel").length;

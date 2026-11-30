@@ -18,6 +18,7 @@ import {
   acceptGeneratesByDefault,
   designedItems,
   imageSlotsOf,
+  productImageSlotsOf,
   reelsOf,
 } from "../../features/posts/plan-model.ts";
 import { openPlanPage } from "../../features/posts/store.ts";
@@ -368,7 +369,8 @@ export function PlanProposalCard({
 }) {
   const [expanded, setExpanded] = useState(false);
   // More than a few posts: the time and cost first (N4), then the generation.
-  const [estimating, setEstimating] = useState(false);
+  // "plain": the designs only; "images": the designs and the products' AI scene pictures (paid).
+  const [estimating, setEstimating] = useState<false | "plain" | "images">(false);
   if (!plan) {
     return (
       <div className="my-3.5 rounded-[12px] border border-hairline px-4 py-3 text-body text-fg-2">
@@ -385,9 +387,12 @@ export function PlanProposalCard({
   const designed = designedItems(items);
   const toGenerate = designed.filter((i) => i.generation?.status !== "succeeded");
   const generatesByDefault = acceptGeneratesByDefault(items);
+  // Product posts: their picture is the product's AI scene, made with the design (the paid part
+  // is always confirmed on the estimate dialog first).
+  const productImages = productImageSlotsOf(toGenerate);
   const acceptAndGenerate = () =>
     needsEstimate(toGenerate.length)
-      ? setEstimating(true)
+      ? setEstimating("plain")
       : void controller.acceptAndGenerate(plan);
   const acceptOnly = () => void controller.acceptPlan(plan);
   return (
@@ -438,8 +443,25 @@ export function PlanProposalCard({
             <>
               {generatesByDefault ? (
                 <>
-                  <Button variant="primary" disabled={busy} onClick={acceptAndGenerate}>
-                    {busy ? "Gönderiliyor…" : "Onayla ve üret"}
+                  {productImages > 0 && (
+                    <Button
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => setEstimating("images")}
+                    >
+                      {busy ? "Gönderiliyor…" : "Onayla ve görselleriyle üret"}
+                    </Button>
+                  )}
+                  <Button
+                    variant={productImages > 0 ? "secondary" : "primary"}
+                    disabled={busy}
+                    onClick={acceptAndGenerate}
+                  >
+                    {busy && productImages === 0
+                      ? "Gönderiliyor…"
+                      : productImages > 0
+                        ? "Görselsiz üret"
+                        : "Onayla ve üret"}
                   </Button>
                   <Button variant="secondary" disabled={busy} onClick={acceptOnly}>
                     Yalnızca onayla (üretme)
@@ -498,9 +520,11 @@ export function PlanProposalCard({
                 variant="secondary"
                 disabled={busy}
                 onClick={() =>
-                  needsEstimate(toGenerate.length)
-                    ? setEstimating(true)
-                    : void controller.generatePlan(plan)
+                  productImages > 0
+                    ? setEstimating("images")
+                    : needsEstimate(toGenerate.length)
+                      ? setEstimating("plain")
+                      : void controller.generatePlan(plan)
                 }
               >
                 Üret
@@ -523,13 +547,34 @@ export function PlanProposalCard({
             reels: reelsOf(toGenerate),
           }}
           title="Üretim başlasın mı?"
-          what={`${toGenerate.length} post üretilecek.`}
-          confirmLabel={open ? "Onayla ve üret" : "Üret"}
+          what={
+            estimating === "images"
+              ? `${toGenerate.length} post üretilecek; ${productImages} ürün postunun sahne görseli de yapay zekâyla üretilir (ücretli). Her görsel bu sohbete onay kartıyla gelir.`
+              : `${toGenerate.length} post üretilecek.`
+          }
+          confirmLabel={
+            estimating === "images"
+              ? open
+                ? "Onayla ve görselleriyle üret"
+                : "Görselleriyle üret"
+              : open
+                ? "Onayla ve üret"
+                : "Üret"
+          }
+          imagesIncluded={estimating === "images"}
           onClose={() => setEstimating(false)}
           onConfirm={async () => {
+            const images = estimating === "images";
             setEstimating(false);
-            if (open) await controller.acceptAndGenerate(plan);
-            else await controller.generatePlan(plan);
+            if (open) {
+              await (images
+                ? controller.acceptAndGenerate(plan, { images })
+                : controller.acceptAndGenerate(plan));
+            } else {
+              await (images
+                ? controller.generatePlan(plan, { images })
+                : controller.generatePlan(plan));
+            }
           }}
         />
       )}

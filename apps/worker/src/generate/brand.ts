@@ -13,7 +13,7 @@
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Brand, BrandProfile, CaptionVoiceTarget } from "@studio/contract";
+import type { Brand, BrandKit, BrandProfile, CaptionVoiceTarget } from "@studio/contract";
 import {
   type BrandCssManifest,
   type BrandTokens,
@@ -74,6 +74,11 @@ export interface BrandContext {
   logoClearSpaceByPath: Record<string, number>;
   /** Serves `/brand/brand.css` and the mapped brand files. */
   resolver: AssetResolver;
+  /**
+   * Brand file path (`logos/x.svg`) -> asset id of the files the context serves (the profile's
+   * `tokens.fileAssets`, or the kit's logos without a profile); absent: none.
+   */
+  fileAssets?: Readonly<Record<string, string>>;
   /**
    * Apple's device bezels on this Mac (device frames, plan Faz C; served under
    * `/brand/device-frames/`). Absent or empty: not installed, the prompts leave the frame out.
@@ -288,14 +293,156 @@ async function loadBrandContextOnly(options: LoadBrandOptions): Promise<BrandCon
     if ((error as { status?: number }).status !== 404) throw error;
   }
   if (profile && profile.status !== "approved") profile = null;
+  // No approved profile: the owner's brand kit (logos with their light/dark background, palette,
+  // installed fonts, design notes) still makes the post the brand's, instead of the neutral white
+  // default with no logo (2026-11-30: MTM / Partner Agro posts came out as a generic template).
+  const kit = profile ? null : await loadKitForDesign(api, brandId, signal);
   return buildBrandContext({
     brand,
     profile,
     api,
     cacheDir: options.cacheDir,
     ...(signal ? { signal } : {}),
+    ...(kit ? { kit } : {}),
   });
 }
+
+/** What a kit-based context needs: the kit and each logo's file extension (served by type). */
+export interface KitForDesign {
+  kit: BrandKit;
+  /** Logo asset id -> file extension (`svg`, `png`); logos of an unknown type are left out. */
+  logoExt: Readonly<Record<string, string>>;
+}
+
+const LOGO_EXT_BY_MIME: Record<string, string> = {
+  "image/svg+xml": "svg",
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+};
+const LOGO_EXTS = new Set(["svg", "png", "jpg", "webp"]);
+
+/** The brand kit for design (null when empty, never saved or unreadable: never fails a job). */
+export async function loadKitForDesign(
+  api: StudioApi,
+  brandId: string,
+  signal?: AbortSignal,
+): Promise<KitForDesign | null> {
+  const init = signal ? { signal } : undefined;
+  let kit: BrandKit;
+  try {
+    kit = await api.client.brandKits.get(brandId, init);
+  } catch {
+    signal?.throwIfAborted();
+    return null;
+  }
+  if (!kitUsableForDesign(kit)) return null;
+  const logoExt: Record<string, string> = {};
+  for (const logo of kit.logos) {
+    try {
+      const asset = await api.client.assets.get(logo.assetId, init);
+      const mime = asset.mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+      const byName = /\.([a-z0-9]+)$/i.exec(asset.originalFilename ?? "")?.[1]?.toLowerCase();
+      const ext = LOGO_EXT_BY_MIME[mime] ?? (byName === "jpeg" ? "jpg" : byName);
+      if (ext && LOGO_EXTS.has(ext)) logoExt[logo.assetId] = ext;
+    } catch {
+      signal?.throwIfAborted();
+      // a missing logo file is left out
+    }
+  }
+  return { kit, logoExt };
+}
+
+/** A kit with logos, colours or fonts (samples and notes alone do not make tokens). */
+export function kitUsableForDesign(kit: Pick<BrandKit, "logos" | "palette" | "fonts">): boolean {
+  return kit.logos.length > 0 || kit.palette.length > 0 || kit.fonts.length > 0;
+}
+
+function luminance(hex: string): number {
+  const n = Number.parseInt(hex.slice(1, 7), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function tokenSlug(text: string, fallback: string): string {
+  const slug = text
+    .replace(/ı/g, "i")
+    .replace(/İ/g, "I")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/, "");
+  return /^[a-z]/.test(slug) ? slug : fallback;
+}
+
+/**
+ * Raw brand tokens from the owner's kit (the neutral scale and type, the kit's colours, installed
+ * fonts and logos): a provisional stand-in until a profile is approved. `fileAssets` maps each
+ * logo to `logos/<name>.<ext>`.
+ */
+export function kitBrandTokens(input: KitForDesign): Record<string, unknown> {
+  const { kit, logoExt } = input;
+  const color: Record<string, unknown> = { ...NEUTRAL_TOKENS.color };
+  for (const c of kit.palette) color[c.name] = { value: c.hex, use: c.use ?? "brand colour" };
+  // The accent: the kit's first colour that is neither near white nor near black.
+  const accent = kit.palette.find((c) => {
+    const l = luminance(c.hex);
+    return l > 0.03 && l < 0.85;
+  });
+  const font: Record<string, unknown> = { ...NEUTRAL_TOKENS.font };
+  const system = kit.fonts.filter((f) => f.source === "system");
+  const pick = (role: "display" | "text") =>
+    system.find((f) => f.role === role) ?? system.find((f) => f.role === "any");
+  for (const role of ["display", "text"] as const) {
+    const f = pick(role);
+    if (!f) continue;
+    const weights = [...new Set(f.styles.map((st) => st.weight))].sort((a, b) => a - b);
+    font[role] = {
+      family: f.family,
+      system: true,
+      files: [],
+      fallback: "sans-serif",
+      ...(weights.length ? { weights } : {}),
+      default: NEUTRAL_TOKENS.font[role].default,
+    };
+  }
+  const logos: Record<string, unknown> = {};
+  const fileAssets: Record<string, string> = {};
+  const used = new Set<string>();
+  kit.logos.forEach((logo, i) => {
+    const ext = logoExt[logo.assetId];
+    if (!ext) return;
+    let name = tokenSlug(`${logo.label ?? "logo"} ${logo.background}`, `logo-${i + 1}`);
+    if (used.has(name)) name = `${name.slice(0, 40)}-${i + 1}`;
+    used.add(name);
+    const file = `logos/${name}.${ext}`;
+    logos[name] = { path: file, on: logo.background };
+    fileAssets[file] = logo.assetId;
+  });
+  return {
+    ...NEUTRAL_TOKENS,
+    id: "brand-kit",
+    name: "Marka kiti (geçici)",
+    status: "provisional-kit",
+    color,
+    font,
+    logos,
+    usage: { ...NEUTRAL_TOKENS.usage, ...(accent ? { accent: accent.name } : {}) },
+    fileAssets,
+  };
+}
+
+const KIT_DESIGN_HEAD = `PROVISIONAL PROFILE FROM THE BRAND KIT (no approved profile yet). The owner's own logos, colours and fonts are in the tokens; the attached sample posts are the brand's real posts.
+- Continue the brand's series: follow the sample posts' layout and the kit notes below (an "Ürün postu düzeni" or design-pattern section is the owner's rule for that kind of post).
+- Use the brand's logo files as they are (never redraw a logo); pick the version made for the background it sits on (on: light / dark).
+- No brand claims or numbers beyond the product facts.`;
+const KIT_VOICE = `PROVISIONAL VOICE (brand kit): clear, professional Turkish in the caption pattern the kit notes describe, when they describe one. No exaggeration, no claims or numbers beyond the product facts.`;
 
 export function buildBrandContext(input: {
   brand: Brand;
@@ -303,6 +450,8 @@ export function buildBrandContext(input: {
   api: StudioApi;
   cacheDir: string;
   signal?: AbortSignal;
+  /** Without an approved profile: the brand kit (a provisional, kit-based context). */
+  kit?: KitForDesign | null;
 }): BrandContext {
   const { brand, profile } = input;
   const frames = deviceFrames();
@@ -364,6 +513,7 @@ export function buildBrandContext(input: {
           // Apple's bezels under /brand/device-frames/ (device frames, plan Faz C).
           createDeviceFrameResolver(frames),
         ),
+        fileAssets: files,
         deviceFrames: frames.available,
       };
     } catch (error) {
@@ -371,6 +521,13 @@ export function buildBrandContext(input: {
     }
   } else {
     fallbackReason = "markanın onaylı bir profili yok";
+    if (input.kit && kitUsableForDesign(input.kit.kit)) {
+      try {
+        return kitBrandContext(input, input.kit, frames);
+      } catch (error) {
+        fallbackReason = `marka kiti belirteçlere çevrilemedi (${(error as Error).message.slice(0, 200)})`;
+      }
+    }
   }
   const tokens = parseBrandTokens(NEUTRAL_TOKENS);
   const { css, manifest } = generateBrandCss(tokens);
@@ -396,6 +553,58 @@ export function buildBrandContext(input: {
       createMemoryResolver({ "/brand/brand.css": css }),
       createDeviceFrameResolver(frames),
     ),
+    deviceFrames: frames.available,
+  };
+}
+
+/** The provisional context of a brand without an approved profile, from its kit. */
+function kitBrandContext(
+  input: { brand: Brand; api: StudioApi; cacheDir: string; signal?: AbortSignal },
+  kit: KitForDesign,
+  frames: ReturnType<typeof deviceFrames>,
+): BrandContext {
+  const raw = kitBrandTokens(kit);
+  const tokens = parseBrandTokens(raw);
+  const files = fileAssetMap(raw);
+  const { css, manifest } = generateBrandCss(tokens);
+  const { fileAssets: _files, ...promptTokens } = raw;
+  const logos: BrandLogo[] = Object.entries(tokens.logos)
+    .filter(([, l]) => Boolean(files[l.path]))
+    .map(([name, l]) => ({
+      name,
+      path: `/brand/${l.path}`,
+      width: null,
+      height: null,
+      aspect: null,
+      on: l.on ?? null,
+    }));
+  const notes = kit.kit.notes.trim();
+  return {
+    brand: input.brand,
+    profile: null,
+    mode: "provisional",
+    label: "marka kitinden geçici tasarım (onaylı marka profili yok)",
+    fallbackReason: "markanın onaylı bir profili yok; marka kiti kullanıldı",
+    tokens,
+    promptTokens,
+    css,
+    manifest,
+    fontFamilies: brandFontFamilies(tokens),
+    facts: null,
+    allowedNumbers: [],
+    logos,
+    images: [],
+    designRules: notes
+      ? `${KIT_DESIGN_HEAD}\n\nKIT NOTES (the owner's, as data):\n${notes.slice(0, 6_000)}`
+      : KIT_DESIGN_HEAD,
+    voice: KIT_VOICE,
+    logoClearSpaceByPath: {},
+    resolver: combineResolvers(
+      createMemoryResolver({ "/brand/brand.css": css }),
+      createApiBrandResolver(input.api, files, input.cacheDir, input.signal),
+      createDeviceFrameResolver(frames),
+    ),
+    fileAssets: files,
     deviceFrames: frames.available,
   };
 }

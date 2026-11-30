@@ -153,6 +153,30 @@ function pictureLine(p: WecraPicture): string {
   return `- assetId ${p.assetId}: ${p.kind} "${asData(p.label)}"${p.svg ? " (SVG: create_nodes only)" : ""}${size}${p.note ? `; ${asData(p.note)}` : ""}`;
 }
 
+/**
+ * A product post with an AI picture (the brand's product posts: the product photographed in its
+ * greenhouse / field fills the whole frame, the text block on top, the logo strip at the bottom).
+ */
+export function isProductScenePost(
+  brief: Pick<WecraBrief, "imageSlot" | "pictures" | "contentType">,
+): boolean {
+  return (
+    brief.imageSlot === "ai_generate" &&
+    brief.contentType !== "carousel" &&
+    brief.pictures.some((p) => p.kind.startsWith("ürün"))
+  );
+}
+
+function productSceneRule(brief: WecraBrief): string {
+  const { width, height } = brief.size;
+  return [
+    `PRODUCT POST: an AI scene picture (the product photographed at real scale in its setting${brief.imageBrief ? `: ${asData(brief.imageBrief)}` : ""}) fills the WHOLE frame later.`,
+    `Leave exactly one RECTANGLE named exactly "${AI_PICTURE_LAYER}" at x 0, y 0, ${width}x${height} (full bleed, a quiet brand tint), as the bottom layer behind everything.`,
+    "The picture keeps calm space at the top: put the text block there, centred — a small line, a big bold headline (the product name or the post's promise), a short subtitle. Along the bottom edge a logo strip: the brand's logo on the left, partner logos (e.g. Stoller, Corteva biologicals) on the right, only from the logos listed above, each in the version made for the background it sits on (on a bright sky / light area the logo for light backgrounds, on dark soil or foliage the one for dark backgrounds).",
+    "Do NOT place the product photos listed above: the AI picture shows the product, they are only its references. No white background, panels, cards, pedestals, frames or shadows over the picture; follow the brand's sample posts.",
+  ].join(" ");
+}
+
 function pictureRule(brief: WecraBrief): string {
   const own = brief.pictures.filter((p) => p.kind.startsWith("@") || p.kind.startsWith("ürün"));
   switch (brief.imageSlot) {
@@ -161,6 +185,7 @@ function pictureRule(brief: WecraBrief): string {
         ? "Use the user's / the product's picture(s) above as the photo of this post (image: {assetId}, scaleMode FILL, a crop that suits the layout). Look at the attached pictures to design around them."
         : `The user adds the photo later: leave one picture area — a RECTANGLE named exactly "${USER_PICTURE_LAYER}" with a quiet brand tint — that works with a busy photo; never put text over it.`;
     case "ai_generate":
+      if (isProductScenePost(brief)) return productSceneRule(brief);
       return `An AI picture fills a picture area later${brief.imageBrief ? ` (it will show: ${asData(brief.imageBrief)})` : ""}: leave exactly one RECTANGLE named exactly "${AI_PICTURE_LAYER}" (a quiet brand tint, the size and ratio the layout needs) and never put text over it.`;
     default:
       return own.length

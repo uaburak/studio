@@ -90,6 +90,7 @@ import {
 } from "./device-frame.ts";
 import { estimateLine } from "./estimate-text.ts";
 import { historyBlock, similarityReport, specialDaysBlock } from "./planning.ts";
+import { productSceneSlot } from "./product-post.ts";
 import { profileFacts } from "./prompt.ts";
 import { PUBLISH_TOOLS, setPublishDetailsTool } from "./publish-tools.ts";
 import {
@@ -243,7 +244,8 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
               imageSlot: {
                 type: "string",
                 enum: ["none", "user_upload", "ai_generate"],
-                description: "Görsel yuvası beklentisi.",
+                description:
+                  "Görsel yuvası beklentisi. Ürünlü kalemler (products) her zaman ai_generate olur: ürün sahnesi yapay zekâyla üretilir (kod uygular; none verilse de).",
               },
               imageBrief: {
                 type: "string",
@@ -712,7 +714,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
         aiImages: {
           type: "boolean",
           description:
-            "true: AI görsel yuvası (ai_generate) olan kalemlerin görselleri de ürün görseli hattıyla üretilir (ücretli; izin kartında tutarıyla yazar, her görsel onay kartıyla gelir, yuva onaylanınca dolar). Yalnızca kullanıcı görselleri de istediyse.",
+            "true: AI görsel yuvası (ai_generate) olan kalemlerin görselleri de ürün görseli hattıyla üretilir (ücretli; izin kartında tutarıyla yazar, her görsel onay kartıyla gelir, yuva onaylanınca dolar). Boşsa: ürünlü kalemlerin (ürün postu) görselleri varsayılan olarak üretilir (izin kartı tutarı gösterir), diğer kalemlerinkiler üretilmez. Kullanıcı görsel istemediğini söylediyse false ver.",
         },
         deviceFrame: {
           ...DEVICE_FRAME_INPUT_SCHEMA,
@@ -1318,7 +1320,7 @@ const AcceptGeneratePlanInput = z.object({
   instructions: z.string().max(4_000).optional(),
   generate: z.boolean().optional(),
   force: z.boolean().optional(),
-  aiImages: z.boolean().default(false),
+  aiImages: z.boolean().optional(),
   deviceFrame: DeviceFrameInput.optional(),
 });
 
@@ -2397,6 +2399,16 @@ export class StudioToolExecutor {
         });
       }
     }
+    // A product item's picture is the AI scene (product-post.ts), never a template cut-out.
+    plan.items.forEach((item, i) => {
+      const scene = productSceneSlot(item);
+      if (!scene) return;
+      item.imageSlot = scene.imageSlot;
+      item.imageBrief = scene.imageBrief;
+      notes.push(
+        `${i + 1}. kalem ürün postu: görsel yuvası "ai_generate" yapıldı (ürün sahnesi yapay zekâyla üretilir; ücreti onay kartında sorulur).`,
+      );
+    });
     if (notes.length > 0) {
       this.logger.info(`plan fixes (${this.options.runId}): ${notes.join("; ")}`);
     }
@@ -3027,6 +3039,17 @@ export class StudioToolExecutor {
       const product = await this.productRef(ref, brandId);
       if (!productIds.includes(product.id)) productIds.push(product.id);
     }
+    // A product post's picture is the AI scene (product-post.ts), never a template cut-out.
+    const scene = productSceneSlot({
+      imageSlot: input.imageSlot,
+      imageBrief: input.imageBrief,
+      productIds,
+      contentType: input.type,
+    });
+    if (scene) {
+      input.imageSlot = scene.imageSlot;
+      input.imageBrief = scene.imageBrief;
+    }
     const title = input.title || (input.brief ?? "").split("\n")[0]?.slice(0, 80) || "Yeni post";
     const platforms = input.platforms ?? ["instagram"];
     // The same brief again (a continued turn, a repeated call) does not make a second post (U7).
@@ -3425,8 +3448,12 @@ export class StudioToolExecutor {
           ...(product.labelText
             ? {}
             : {
+                // An API without the label fields (migration 0041 not applied) returns none of
+                // them: a reading would not be kept, the image pipeline reads the label itself.
                 labelNote:
-                  "Etiket henüz okunmadı: read_product_label ile okuyabilirsin (ilk üretim de okur).",
+                  product.labelText === undefined && product.packaging === undefined
+                    ? "Sunucu etiket alanlarını henüz saklamıyor: read_product_label çağırma (okuma kaydedilmez); ürün görseli hattı etiketi her üretimde kendisi okur (Mac'teki önbellekten)."
+                    : "Etiket henüz okunmadı: read_product_label ile okuyabilirsin (ilk üretim de okur).",
               }),
         },
         photos,
@@ -4054,7 +4081,17 @@ export class StudioToolExecutor {
         }
       }
       // The items' "AI görsel" slots, when the owner wants the pictures too (paid, same card).
-      const slotPosts = parsed.aiImages
+      // Product posts want them by default (product-post.ts): their design is made around the
+      // AI scene; the card states the price and the owner still decides.
+      const wantsImages =
+        parsed.aiImages ??
+        toGenerate.some(
+          (i) =>
+            i.imageSlot === "ai_generate" &&
+            i.contentType !== "reel" &&
+            (i.productIds?.length ?? 0) > 0,
+        );
+      const slotPosts = wantsImages
         ? toGenerate.filter((i) => i.imageSlot === "ai_generate" && i.contentType !== "reel").length
         : 0;
       if (slotPosts > 0) {

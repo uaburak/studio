@@ -101,6 +101,8 @@ describe("generate_post: engine, variants and products", () => {
       engine: "html",
       variants: 2,
       products: ["@boro", "venta-boro"],
+      // The paid picture is not asked here (product-post-flow.test.ts covers the consent).
+      aiImage: false,
     });
     expect(res.isError, JSON.stringify(res.data)).toBe(false);
     expect(state.jobs.map((j) => j.payload)).toMatchObject([
@@ -110,6 +112,8 @@ describe("generate_post: engine, variants and products", () => {
         variantIndex: 1,
         productIds: ["prod_boro", "prod_venta"],
         title: "Bor eksikliği",
+        // A product post's picture is the AI scene slot, never the template path.
+        imageSlot: "ai_generate",
       },
       { engine: "html", variants: 2, variantIndex: 2, title: "Bor eksikliği" },
     ]);
