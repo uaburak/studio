@@ -21,6 +21,9 @@ import {
   arkaPlanGorseli,
   figmaPanosuMu,
   figmaPanosundanKare,
+  figmaTarifindenKare,
+  gorselBoyasi,
+  gradyanBoyasi,
   katmanAgaci,
   RENDER_SHA256,
   RENDER_SRC,
@@ -212,6 +215,84 @@ describe("Figma panosundan tek kare", () => {
     await expect(
       figmaPanosundanKare({ html: "<p>x</p>", gorsel: async () => null }),
     ).rejects.toThrow(/Figma katmanı yok/);
+  });
+});
+
+describe("Figma tarifinden tek kare (pano yokken: Figma MCP tasarım bağlamı)", () => {
+  const LOGO = `<svg width="200" height="40" viewBox="0 0 200 40" fill="none" xmlns="http://www.w3.org/2000/svg"><g id="logo"><path d="M0 0H80V40H0Z" fill="#FBBB0E"/><path d="M100 0H200V40H100Z" fill="#FFFFFF"/></g></svg>`;
+  const tarif = {
+    ad: "44",
+    metinRengi: "#FFFFFF",
+    dolgu: [
+      { tip: "gorsel" as const, sha1: sha1(BG), w: 1, h: 1.185, l: 0, t: 0.0002 },
+      {
+        tip: "gradient" as const,
+        yon: 180 as const,
+        duraklar: [
+          [0.8, "#000000", 0],
+          [1, "#000000", 1],
+        ] as [number, string, number][],
+      },
+    ],
+    metinler: [
+      { ad: "BAŞLIK", metin: "BAŞLIK", stil: "Bold", boyut: 72, dx: 0, y: 258, buyuk: true, z: 1 },
+      { ad: "Alt satır", metin: "Alt satır", stil: "Medium", boyut: 54, dx: 0.5, y: 358, z: 3 },
+    ],
+    logolar: [{ ad: "venta-logo", svg: "logo.svg", x: 440, y: 128, w: 200, h: 40, z: 2 }],
+  };
+
+  it("kare dolgusu tek görsel (+ örtü gradyanı), metinler ve logo ayrı katman, Figma sırasıyla", async () => {
+    const b = await figmaTarifindenKare({
+      tarif,
+      svgOku: () => LOGO,
+      gorsel: async (h) => (h === sha1(BG) ? BG : null),
+    });
+    expect([b.ad, b.genislik, b.yukseklik]).toEqual(["44", 1080, 1440]);
+    expect(b.kareDolgusuGorsel).toBe(true);
+    expect(b.tamKaplayanGorselKatmanlar).toEqual([]);
+    expect(b.katmanlar[0]?.dolgu).toEqual([`IMAGE:${sha1(BG).slice(0, 8)}`, "GRADIENT_LINEAR"]);
+    expect(b.katmanlar.filter((k) => k.d === 1).map((k) => [k.tur, k.ad])).toEqual([
+      ["TEXT", "BAŞLIK"],
+      ["FRAME", "venta-logo"],
+      ["TEXT", "Alt satır"],
+    ]);
+    // Logo, Wecra'nın SVG içe aktarıcısıyla düzenlenebilir vektörler.
+    expect(b.katmanlar.filter((k) => k.d >= 2 && k.tur === "VECTOR").length).toBeGreaterThanOrEqual(
+      2,
+    );
+    expect(b.eksikGorseller).toEqual([]);
+    expect(decodeBundle(b.paket).images.map.get(sha1(BG))).toEqual(BG);
+    expect(b.slaytHtml).toContain('data-font="Matter"');
+    expect(b.slaytHtml).toContain("BAŞLIK");
+  });
+
+  it("görsel kırpma ve gradyan dönüşümleri", () => {
+    const sha = "ab".repeat(20);
+    const p = gorselBoyasi({ tip: "gorsel", sha1: sha, w: 1.0409, h: 1.1042, l: -0.0209, t: 0 });
+    expect(p.imageScaleMode).toBe("STRETCH");
+    expect(p.transform?.m00).toBeCloseTo(1 / 1.0409);
+    expect(p.transform?.m02).toBeCloseTo(0.0209 / 1.0409);
+    expect(gorselBoyasi({ tip: "gorsel", sha1: sha, cover: true }).imageScaleMode).toBe("FILL");
+    const stops: [number, string, number][] = [
+      [0.8, "#000000", 0],
+      [1, "#000000", 1],
+    ];
+    // 180°: t = (y - 0.8) / 0.2.
+    const g180 = gradyanBoyasi({ tip: "gradient", yon: 180, duraklar: stops });
+    const t = (y: number) => g180.transform.m01 * y + g180.transform.m02;
+    expect(t(0.8)).toBeCloseTo(0);
+    expect(t(1)).toBeCloseTo(1);
+    // 0°: aşağıdan yukarı; y = 0.2'de (alttan 0.8) 0, üst kenarda 1.
+    const g0 = gradyanBoyasi({ tip: "gradient", yon: 0, duraklar: stops });
+    const t0 = (y: number) => g0.transform.m01 * y + g0.transform.m02;
+    expect(t0(0.2)).toBeCloseTo(0);
+    expect(t0(0)).toBeCloseTo(1);
+    expect(g0.stops.map((s) => s.position)).toEqual([0, 1]);
+  });
+
+  it("görsel baytı yoksa eksik olarak raporlanır", async () => {
+    const b = await figmaTarifindenKare({ tarif, svgOku: () => LOGO, gorsel: async () => null });
+    expect(b.eksikGorseller).toEqual([sha1(BG)]);
   });
 });
 

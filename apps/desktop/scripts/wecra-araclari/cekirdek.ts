@@ -30,6 +30,7 @@ import { EditorController } from "@/editor/controller";
 import { memoryDocumentSource } from "@/editor/documentSource";
 import { EMPTY_DOCUMENT } from "@/editor/fixtures";
 import { archiveMessage, readClipboard } from "@/editor/model/clipboard";
+import { svgToMessage } from "@/editor/model/svgImport";
 import { Engine } from "@/engine/Engine";
 import { EngineStore } from "@/engine/EngineStore";
 import { messageToEngine } from "@/store/engineMessage";
@@ -308,6 +309,284 @@ export async function figmaPanosundanKare(o: {
       );
     const belge = belgeyiPaketle(ed, engine, images, notlar);
     return { ...belge, figmaDosyasi: r?.fileKey ?? null, ayrilanOrnekler: r?.detached ?? 0 };
+  } finally {
+    close();
+  }
+}
+
+// --- 3. kaynak: Figma tarifi (Figma MCP get_design_context'ten çıkarılmış kare tarifi) ------------
+//
+// Pano kapalıyken (Figma'da seçim/⌘C yok) kare, Figma MCP'nin verdiği tasarım bağlamından yazılan
+// küçük bir tariften kurulur: karenin dolguları (görseller CSS yüzdeleriyle ya da "cover", gradyan
+// örtüler), metinler (Matter ailesi, stil, boyut, renk, ortalı, büyük harf) ve logolar (Figma'nın
+// SVG'si → Wecra'nın kendi SVG içe aktarıcısıyla düzenlenebilir vektör katmanları). Ürün + arka
+// plan görseli karenin dolgusudur (frame fill); ayrı katman yapılmaz.
+
+export interface TarifGorsel {
+  tip: "gorsel";
+  sha1: string;
+  /** object-fit: cover (Figma "Fill"). */
+  cover?: boolean;
+  /** CSS: görselin kareye göre genişliği/yüksekliği ve sol/üst konumu (1 = %100). */
+  w?: number;
+  h?: number;
+  l?: number;
+  t?: number;
+}
+export interface TarifGradyan {
+  tip: "gradient";
+  /** CSS açısı: 0 = aşağıdan yukarı, 180 = yukarıdan aşağı. */
+  yon: 0 | 180;
+  /** [CSS konumu (0–1+), renk #RRGGBB, opaklık]. */
+  duraklar: [number, string, number][];
+}
+export interface TarifMetin {
+  ad: string;
+  metin: string;
+  aile?: string;
+  stil: string;
+  boyut: number;
+  /** Kare ortasından yatay kayma (ortalı metin) ve üst kenar. */
+  dx: number;
+  y: number;
+  buyuk?: boolean;
+  renk?: string;
+  /** Katman sırası (küçük olan altta). */
+  z?: number;
+}
+export interface TarifLogo {
+  ad: string;
+  svg: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  z?: number;
+}
+export interface KareTarifi {
+  ad: string;
+  genislik?: number;
+  yukseklik?: number;
+  metinRengi?: string;
+  dolgu: (TarifGorsel | TarifGradyan)[];
+  metinler: TarifMetin[];
+  logolar: TarifLogo[];
+}
+
+const rgb = (hex: string, a = 1) => {
+  const n = Number.parseInt(hex.replace("#", ""), 16);
+  return { r: ((n >> 16) & 255) / 255, g: ((n >> 8) & 255) / 255, b: (n & 255) / 255, a };
+};
+const hexBytes = (h: string) =>
+  Uint8Array.from(h.match(/../g) as string[], (x) => Number.parseInt(x, 16));
+
+/** Figma/Wecra görsel boyası: "cover" → FILL; CSS kırpma → STRETCH + görsel dönüşümü. */
+export function gorselBoyasi(g: TarifGorsel) {
+  const base = { type: "IMAGE", image: { hash: hexBytes(g.sha1) }, opacity: 1, visible: true };
+  if (g.cover || g.w === undefined || g.h === undefined) return { ...base, imageScaleMode: "FILL" };
+  const w = g.w;
+  const h = g.h;
+  return {
+    ...base,
+    imageScaleMode: "STRETCH",
+    // Kare (0–1) → görsel (0–1): görünen pencere.
+    transform: {
+      m00: 1 / w,
+      m01: 0,
+      m02: -(g.l ?? 0) / w,
+      m10: 0,
+      m11: 1 / h,
+      m12: -(g.t ?? 0) / h,
+    },
+  };
+}
+
+/** CSS doğrusal gradyan (0°/180°) → Figma/Wecra GRADIENT_LINEAR (duraklar 0–1'e ölçeklenir). */
+export function gradyanBoyasi(g: TarifGradyan) {
+  const first = g.duraklar[0] as [number, string, number];
+  const last = g.duraklar[g.duraklar.length - 1] as [number, string, number];
+  const span = last[0] - first[0] || 1;
+  // t = (p - p0) / span; p = y (180°) ya da 1 - y (0°).
+  const s = 1 / span;
+  const row =
+    g.yon === 180
+      ? { m00: 0, m01: s, m02: -first[0] * s }
+      : { m00: 0, m01: -s, m02: (1 - first[0]) * s };
+  return {
+    type: "GRADIENT_LINEAR",
+    opacity: 1,
+    visible: true,
+    stops: g.duraklar.map(([p, c, a]) => ({ color: rgb(c, a), position: (p - first[0]) / span })),
+    transform: { ...row, m10: 1, m11: 0, m12: 0 },
+  };
+}
+
+/** Tarifin belgesi (kiwi biçiminde düğümler + SVG logoların motor biçimindeki düğümleri). */
+export function tariftenMesaj(tarif: KareTarifi, svgOku: (rel: string) => string) {
+  const W = tarif.genislik ?? 1080;
+  const H = tarif.yukseklik ?? 1440;
+  const S = 7;
+  let next = 100;
+  const g = (localID: number, sessionID = S) => ({ sessionID, localID });
+  const at = (x: number, y: number) => ({ m00: 1, m01: 0, m02: x, m10: 0, m11: 1, m12: y });
+  // Dolgular: görseller sırayla (alttan üste), CSS'te önce yazılan gradyan en üstte.
+  const images = tarif.dolgu.filter((d): d is TarifGorsel => d.tip === "gorsel").map(gorselBoyasi);
+  const grads = tarif.dolgu
+    .filter((d): d is TarifGradyan => d.tip === "gradient")
+    .map(gradyanBoyasi)
+    .reverse();
+  const frameId = g(10);
+  const kiwiNodes: Record<string, unknown>[] = [
+    { guid: g(0, 0), phase: "CREATED", type: "DOCUMENT", name: "Document" },
+    {
+      guid: g(1),
+      phase: "CREATED",
+      type: "CANVAS",
+      name: "Post",
+      parentIndex: { guid: g(0, 0), position: "a" },
+    },
+    {
+      guid: g(2, 0),
+      phase: "CREATED",
+      type: "CANVAS",
+      name: "Internal Only Canvas",
+      parentIndex: { guid: g(0, 0), position: "~" },
+      internalOnly: true,
+    },
+    {
+      guid: frameId,
+      phase: "CREATED",
+      type: "FRAME",
+      name: tarif.ad,
+      parentIndex: { guid: g(1), position: "a" },
+      size: { x: W, y: H },
+      transform: at(0, 0),
+      fillPaints: [...images, ...grads],
+      strokeWeight: 1,
+      strokeAlign: "INSIDE",
+    },
+  ];
+  type Item =
+    | { z: number; i: number; kind: "metin"; m: TarifMetin }
+    | { z: number; i: number; kind: "logo"; l: TarifLogo };
+  const items: Item[] = [
+    ...tarif.metinler.map((m, i) => ({ z: m.z ?? 10 + i, i, kind: "metin" as const, m })),
+    ...tarif.logolar.map((l, i) => ({ z: l.z ?? 20 + i, i, kind: "logo" as const, l })),
+  ].sort((a, b) => a.z - b.z || a.i - b.i);
+  const pos = (i: number) => String.fromCharCode(66 + i); // B, C, D … (kardeş sırası)
+  const engineExtra: Record<string, unknown>[] = [];
+  const blobs: string[] = [];
+  const notlar: string[] = [];
+  const frameKey = `${S}:10`;
+  items.forEach((it, i) => {
+    if (it.kind === "metin") {
+      const m = it.m;
+      const w = Math.min(W - 40, 1000);
+      // Figma'daki gibi tek satır, ortalı; satır yüksekliği "normal" (Matter: ~1.2 em).
+      kiwiNodes.push({
+        guid: g(next++),
+        phase: "CREATED",
+        type: "TEXT",
+        name: m.ad,
+        parentIndex: { guid: frameId, position: pos(i) },
+        size: { x: w, y: Math.round(m.boyut * 1.2) },
+        transform: at(W / 2 + m.dx - w / 2, m.y),
+        fillPaints: [
+          {
+            type: "SOLID",
+            color: rgb(m.renk ?? tarif.metinRengi ?? "#FFFFFF"),
+            opacity: 1,
+            visible: true,
+          },
+        ],
+        textData: { characters: m.metin },
+        fontName: { family: m.aile ?? "Matter", style: m.stil, postscript: "" },
+        fontSize: m.boyut,
+        textAlignHorizontal: "CENTER",
+        textAutoResize: "HEIGHT",
+        ...(m.buyuk ? { textCase: "UPPER" } : {}),
+      });
+      return;
+    }
+    const l = it.l;
+    const svg = svgToMessage(svgOku(l.svg), { x: 0, y: 0 }, { frame: true });
+    if (!svg.message) {
+      notlar.push(`${l.ad}: SVG çizim içermiyor, atlandı.`);
+      return;
+    }
+    if (svg.skipped.text || svg.skipped.images)
+      notlar.push(
+        `${l.ad}: SVG'deki ${svg.skipped.text} metin / ${svg.skipped.images} görsel alınamadı.`,
+      );
+    const remap = new Map<string, string>();
+    type SvgNode = {
+      guid: string;
+      parentIndex: { guid: string; position: string };
+      vectorData?: { vectorNetworkBlob?: number; [k: string]: unknown };
+      [k: string]: unknown;
+    };
+    const msg = svg.message as unknown as { nodeChanges: SvgNode[]; blobs?: string[] };
+    for (const n of msg.nodeChanges) remap.set(n.guid, `${S}:${next++}`);
+    const blobBase = blobs.length;
+    blobs.push(...(msg.blobs ?? []));
+    const top = (msg as { clipboardSelectionRegions?: { nodes: string[] }[] })
+      .clipboardSelectionRegions?.[0]?.nodes[0];
+    for (const n of msg.nodeChanges) {
+      const isTop = n.guid === top;
+      const out: SvgNode = {
+        ...n,
+        guid: remap.get(n.guid),
+        parentIndex: isTop
+          ? { guid: frameKey, position: pos(i) }
+          : { ...n.parentIndex, guid: remap.get(n.parentIndex.guid) ?? n.parentIndex.guid },
+      };
+      if (isTop) {
+        out.name = l.ad;
+        out.transform = { m00: 1, m01: 0, m02: l.x, m10: 0, m11: 1, m12: l.y };
+        out.size = { x: l.w, y: l.h };
+      }
+      if (out.vectorData && typeof out.vectorData.vectorNetworkBlob === "number")
+        out.vectorData = {
+          ...out.vectorData,
+          vectorNetworkBlob: out.vectorData.vectorNetworkBlob + blobBase,
+        };
+      engineExtra.push(out);
+    }
+  });
+  const engineDoc = messageToEngine({
+    type: "NODE_CHANGES",
+    sessionID: 0,
+    nodeChanges: kiwiNodes,
+  } as never) as {
+    nodeChanges: unknown[];
+    blobs?: string[];
+  };
+  return {
+    message: {
+      ...engineDoc,
+      nodeChanges: [...engineDoc.nodeChanges, ...engineExtra],
+      ...(blobs.length ? { blobs: [...(engineDoc.blobs ?? []), ...blobs] } : {}),
+    },
+    images: images.map((p) => hex(p.image.hash)),
+    notlar,
+  };
+}
+
+/** Figma tarifinden tek kare Wecra belgesi (motora yüklenerek doğrulanır). */
+export async function figmaTarifindenKare(o: {
+  tarif: KareTarifi;
+  svgOku: (rel: string) => string;
+  gorsel: (sha1: string) => Promise<Uint8Array | null>;
+}): Promise<WecraBelgesi> {
+  const { message, images: used, notlar } = tariftenMesaj(o.tarif, o.svgOku);
+  const images = new BundleImages();
+  for (const sha1 of used) {
+    const b = await o.gorsel(sha1);
+    if (b) images.map.set(sha1, b);
+  }
+  const { ed, engine, close } = await motorda(message, images, "Post");
+  try {
+    return belgeyiPaketle(ed, engine, images, notlar);
   } finally {
     close();
   }

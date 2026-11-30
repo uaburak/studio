@@ -3,13 +3,20 @@
 //
 //   { "mod": "dosya", "fileKey": "...", "sayfa": "<sayfa adı>", "kareler": [{ "id": "1:2", "ad": "39" }], "out": "..." }
 //   { "mod": "pano", "html": "<pano.html yolu>", "gorseller": "<sha1 klasörü>", "out": "..." }
+//   { "mod": "tarif", "kaynak": "<kareler.json>", "gorseller": "<sha1 klasörü>", "out": "...", "kareler": ["44"] }
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { decodeMessage } from "@shared/schema/codec";
 import { it } from "vitest";
 import { BUNDLED_FACES, fonts } from "@/engine/fonts";
 import { defaultWecraWorkspace, WecraFiles } from "../../src/main/wecra-files.ts";
-import { figmaPanosundanKare, type WecraBelgesi, wecraDosyasindanKare } from "./cekirdek.ts";
+import {
+  figmaPanosundanKare,
+  figmaTarifindenKare,
+  type KareTarifi,
+  type WecraBelgesi,
+  wecraDosyasindanKare,
+} from "./cekirdek.ts";
 
 interface DosyaIsi {
   mod: "dosya";
@@ -25,6 +32,14 @@ interface PanoIsi {
   gorseller: string;
   out: string;
   ad?: string;
+}
+interface TarifIsi {
+  mod: "tarif";
+  /** { kareler: { "<no>": KareTarifi (ad hariç) } } — SVG yolları bu dosyaya göre. */
+  kaynak: string;
+  gorseller: string;
+  out: string;
+  kareler?: string[];
 }
 
 const INTER = join(
@@ -46,7 +61,7 @@ const isYolu = process.env.WECRA_ARAC_IS;
 it.runIf(!!isYolu)(
   "wecra aracı",
   async () => {
-    const is = JSON.parse(readFileSync(isYolu as string, "utf8")) as DosyaIsi | PanoIsi;
+    const is = JSON.parse(readFileSync(isYolu as string, "utf8")) as DosyaIsi | PanoIsi | TarifIsi;
     mkdirSync(is.out, { recursive: true });
     const ttf = new Uint8Array(readFileSync(INTER));
     fonts.setSource({ list: async () => BUNDLED_FACES, read: async () => ttf });
@@ -78,6 +93,26 @@ it.runIf(!!isYolu)(
         }
       } finally {
         await files.close(opened.copyId);
+      }
+    } else if (is.mod === "tarif") {
+      const kaynak = JSON.parse(readFileSync(is.kaynak, "utf8")) as {
+        kareler: Record<string, Omit<KareTarifi, "ad">>;
+      };
+      for (const [no, t] of Object.entries(kaynak.kareler)) {
+        if (is.kareler && !is.kareler.includes(no)) continue;
+        try {
+          const b = await figmaTarifindenKare({
+            tarif: { ...t, ad: no },
+            svgOku: (rel) => readFileSync(join(dirname(is.kaynak), rel), "utf8"),
+            gorsel: async (sha1) => {
+              const p = join(is.gorseller, sha1);
+              return existsSync(p) ? new Uint8Array(readFileSync(p)) : null;
+            },
+          });
+          sonuc.push({ kare: no, ...yaz(is.out, no, b) });
+        } catch (e) {
+          sonuc.push({ kare: no, hata: (e as Error).message });
+        }
       }
     } else {
       const html = readFileSync(is.html, "utf8");
