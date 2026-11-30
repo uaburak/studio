@@ -53,7 +53,6 @@ import {
   Platform,
   PRODUCT_PACKAGING_LABELS_TR,
   PRODUCT_PHOTO_KIND_LABELS_TR,
-  ProductImageStrategyRequest,
   ProductPosition,
   planItemSimilarities,
   productPhotoAngle,
@@ -809,7 +808,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   {
     name: "generate_ai_image",
     description:
-      "Gemini görsel modeliyle yapay zekâ görseli üretir (`image.generate`). Ücretlidir: kullanıcıya model ve tahmini tutarla izin (consent) kartı gösterir ve yanıtını bekler. Aynı istek bu sohbette zaten çalıştıysa yeni iş açmaz, öncekini döner (`repeat: true` yalnızca kullanıcı bilerek bir kez daha isterse). Ürün görseli için `referenceProducts` ver: ürünün fotoğrafları birebir okunur (etiket yazısı harfi harfine, renk, şekil, kapak, doku) ve prompta yazılır; model yalnızca kadrajı, ortamı, ışığı ve kaliteyi değiştirir. Strateji otomatik seçilir: dekupe/beyaz stüdyo fotoğrafında sahne üretilip ürünün kendi pikselleri yapıştırılır (etiket bozulamaz), gerçek ortam fotoğrafında ürün yeniden çizilip kontrol edilir. Her deneme sonrası etiket okunur, şekil/renk/kesilme/ek yazı kontrol edilir; hata varsa düzeltici tarifle en çok 3 kez (izin kartındaki tutar bunu kapsar) yeniden üretilir ve en iyisi seçilir. Görsel, kontrol raporu ve deneme geçmişiyle sohbete onay kartı (Onayla / Reddet / Yeniden üret) olarak düşer; hedef post yuvası varsa en iyi görsel oraya kendiliğinden yerleştirilir (sahibe ayrıca sorulmaz).",
+      "Gemini görsel modeliyle yapay zekâ görseli üretir (`image.generate`). Ücretlidir: kullanıcıya model ve tahmini tutarla izin (consent) kartı gösterir ve yanıtını bekler. Aynı istek bu sohbette zaten çalıştıysa yeni iş açmaz, öncekini döner (`repeat: true` yalnızca kullanıcı bilerek bir kez daha isterse). Ürün görseli için `referenceProducts` ver: ürünün fotoğrafları birebir okunur (etiket yazısı harfi harfine, renk, şekil, kapak, doku) ve prompta yazılır; model yalnızca kadrajı, ortamı, ışığı ve kaliteyi değiştirir. Ürün her zaman sahnenin içinde yeniden fotoğraflanır (kesip yapıştırma yok); dekupe/beyaz stüdyo fotoğrafı beyaza oturtulup büyütülerek ve etiket yakın planıyla referans verilir. Her deneme sonrası etiket okunur, şekil/renk/kesilme/ek yazı kontrol edilir; hata varsa düzeltici tarifle en çok 3 kez (izin kartındaki tutar bunu kapsar) yeniden üretilir ve en iyisi seçilir. Görsel, kontrol raporu ve deneme geçmişiyle sohbete onay kartı (Onayla / Reddet / Yeniden üret) olarak düşer; hedef post yuvası varsa en iyi görsel oraya kendiliğinden yerleştirilir (sahibe ayrıca sorulmaz).",
     inputSchema: {
       type: "object",
       required: ["prompt"],
@@ -858,32 +857,10 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
           description:
             "Kaç görsel (1-4, varsayılan 1). Her biri ayrı ücretlidir, hazır oldukça ayrı onay kartıyla sohbete düşer.",
         },
-        preserveProductLabel: {
-          type: "boolean",
-          description:
-            "Eski ad: `strategy: 'composite'` ile aynı. Kullanıcı açıkça 'Etiketi birebir koruyarak yerleştir' derse true.",
-        },
-        strategy: {
-          type: "string",
-          enum: ["auto", "composite", "full"],
-          description:
-            "Ürün görseli nasıl yapılır (varsayılan 'auto'): 'composite' (B) model yalnızca sahneyi çizer, ürünün KENDİ fotoğrafı piksel piksel yapıştırılır, etiket yazısı bozulamaz — dekupe ve beyaz stüdyo fotoğraflarında otomatik seçilir; 'full' (A) ürün referanslardan yeniden çizilir, etiket/şekil/renk kontrol edilip gerekirse düzeltici tarifle yeniden üretilir — gerçek ortam ya da yapay zekâ fotoğraflarında otomatik seçilir. Kullanıcı açıkça istemedikçe verme.",
-        },
         maxAttempts: {
           type: "integer",
           description:
             "Ürün görselinde kontrol hata bulursa en çok kaç deneme (1-5, varsayılan 3). Her deneme ücretlidir ve aylık bütçeye uyar; en iyi deneme seçilir. Kullanıcı 'tek deneme' ya da 'daha çok dene' demedikçe verme.",
-        },
-        productPosition: {
-          type: "string",
-          enum: ["auto", "center", "bottom-center", "bottom-left", "bottom-right", "left", "right"],
-          description:
-            "preserveProductLabel ile ürünün yeri (varsayılan 'auto': sahnenin en boş yeri, yoksa alt orta).",
-        },
-        productScale: {
-          type: "number",
-          description:
-            "preserveProductLabel ile ürünün yüksekliği, görsel yüksekliğinin oranı olarak (0.2–0.9, varsayılan 0.62).",
         },
         labelText: {
           type: "string",
@@ -1360,13 +1337,14 @@ const GenerateAiImageInput = z.object({
   view: trimmed(80).optional(),
   style: trimmed(500).optional(),
   variants: z.coerce.number().int().min(1).max(MAX_GENERATION_VARIANTS).default(1),
+  // Ignored (cut-and-paste is not used any more, 2026-11-30); kept so older calls still parse.
   preserveProductLabel: z.boolean().default(false),
   targetContentId: z.string().trim().min(1).optional(),
   targetSlotId: z.string().trim().min(1).max(128).optional(),
   productPosition: ProductPosition.optional(),
   productScale: z.coerce.number().min(0.2).max(0.9).optional(),
   labelText: trimmed(4_000).optional(),
-  strategy: ProductImageStrategyRequest.optional(),
+  strategy: z.string().optional(),
   maxAttempts: z.coerce.number().int().min(1).max(MAX_IMAGE_ATTEMPTS).optional(),
 });
 
@@ -3440,11 +3418,7 @@ export class StudioToolExecutor {
           netQuantity: product.netQuantity ?? "",
           photoKind: PRODUCT_PHOTO_KIND_LABELS_TR[product.photoKind ?? "unknown"],
           imageStrategy:
-            product.photoKind === "cutout" || product.photoKind === "white_studio"
-              ? "composite (B): sahne üretilir, ürünün kendi fotoğrafı yapıştırılır"
-              : product.photoKind === "environment" || product.photoKind === "ai"
-                ? "full (A): ürün yeniden çizilir, kontrol edilip gerekirse yeniden üretilir"
-                : "auto: fotoğraf türü üretimde ölçülür",
+            "Ürün sahnenin içinde yeniden fotoğraflanır (kesip yapıştırma yok); dekupe/beyaz stüdyo fotoğrafı beyaza oturtulup büyütülerek ve etiket yakın planıyla referans olur.",
           ...(product.labelText
             ? {}
             : {
@@ -4552,15 +4526,12 @@ export class StudioToolExecutor {
         aspectRatio: parsed.aspectRatio,
         imageSize: parsed.imageSize,
         referenceAssetIds,
-        preserveProductLabel: parsed.preserveProductLabel,
+        preserveProductLabel: false,
         ...(targetContentId ? { targetContentId } : {}),
         ...(parsed.targetSlotId ? { targetSlotId: parsed.targetSlotId } : {}),
-        ...(parsed.productPosition ? { productPosition: parsed.productPosition } : {}),
-        ...(parsed.productScale !== undefined ? { productScale: parsed.productScale } : {}),
         ...(parsed.labelText ? { labelText: parsed.labelText } : {}),
         ...(productIds.length > 0 ? { productIds } : {}),
         ...(parsed.style !== undefined ? { style: parsed.style } : {}),
-        ...(parsed.strategy ? { strategy: parsed.strategy } : {}),
         ...(parsed.maxAttempts !== undefined ? { maxAttempts: parsed.maxAttempts } : {}),
       };
       const variants = parsed.variants;
@@ -4603,7 +4574,7 @@ export class StudioToolExecutor {
           aspectRatio: parsed.aspectRatio,
           imageSize: parsed.imageSize,
           references: referenceAssetIds.length,
-          preserveLabel: parsed.preserveProductLabel || parsed.strategy === "composite",
+          preserveLabel: false,
           variants,
           ...(productIds.length > 0
             ? {
@@ -4655,7 +4626,7 @@ export class StudioToolExecutor {
         model,
         referenceAssetIds,
         ...(referenceNotes.length > 0 ? { referenceChoice: referenceNotes } : {}),
-        preserveProductLabel: parsed.preserveProductLabel,
+        preserveProductLabel: false,
         ...(targetContentId ? { targetContentId } : {}),
         ...(parsed.targetSlotId ? { targetSlotId: parsed.targetSlotId } : {}),
         note:

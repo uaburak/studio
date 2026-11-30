@@ -441,7 +441,7 @@ describe("product prompt", () => {
     });
     expect(prompt).toContain(PRODUCT_RULE);
     expect(prompt).toContain("YOU MAY CHANGE ONLY");
-    expect(prompt).toContain("SCENE REQUEST: Sabah ışığında buğday tarlasında");
+    expect(prompt).toContain("SCENE\nSabah ışığında buğday tarlasında");
     expect(prompt).toContain("STYLE: vintage");
     expect(prompt).toContain('PRODUCT 1: "Boro"');
     expect(prompt).toContain("    | BORO\n    | Bor %11\n    | Çinko İçerir");

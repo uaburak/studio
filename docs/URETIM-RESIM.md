@@ -419,10 +419,10 @@ Reels ve hikâye sonra ayrı ele alınacak.
 Gübre / bitki besleme markalarının postları ve story'leri ürünün kendisidir: bidon, şişe, çuval ya da
 kutu, ürünle ilgili bir ortamda (sera, tarla, laboratuvar, cam yüzey); üstte büyük başlık ve alt başlık,
 altta logolar. Sorun: yapay zekâ ürünü yeniden çizerken etiket yazısı, oran ve şekil bozuluyordu. Bu
-hat §10 ve §11'i ürün görselleri için şöyle değiştirir (Burak'ın isteği): kesip yapıştırma dekupe ve
-beyaz stüdyo fotoğraflarında **varsayılandır**; kontrol hata bulursa iş, aynı izin içinde düzeltici
-tarifle **kendiliğinden** en çok N kez yeniden üretir (izin kartındaki tutar en çok N denemeyi gösterir).
-Onay kartı ve "Yeniden üret" düğmesi aynen kalır; sahibin izni olmadan yeni bir iş açılmaz.
+hat §10 ve §11'i ürün görselleri için şöyle değiştirir (Burak'ın isteği): ürün görseli **her zaman
+tam üretimdir** (A); kesip yapıştırma (B) ürün görsellerinde **hiç kullanılmaz** (2026-11-30 kararı,
+aşağıda). Kontrol hata bulursa iş, aynı izin içinde düzeltici tarifle **kendiliğinden** en çok N kez
+yeniden üretir (izin kartındaki tutar en çok N denemeyi gösterir) ve en iyi görseli yuvaya yerleştirir.
 
 1. **Ürünü ve fotoğrafını anla.** Ürün kaydı (0041) bir kez okunanı saklar: `labelText` (etiket
    yazıları satır satır, harfi harfine; `labelSource: owner` sahibin yazdığı — okuma bunu asla ezmez —
@@ -433,29 +433,30 @@ Onay kartı ve "Yeniden üret" düğmesi aynen kalır; sahibin izni olmadan yeni
    okunuyordu; ek çağrı yok). Fotoğraf türü piksellerden ölçülür (`image/strategy.ts`
    `classifyProductPhoto`: kenarın ≥ %60'ı şeffaf → dekupe, ≥ %85'i düz beyaz → beyaz stüdyo);
    yapay zekâ üretimi olduğunu model söyler (`aiGenerated`, tarif sürümü 2).
-2. **Strateji** (`chooseProductStrategy`, `ImageGeneratePayload.strategy`):
-   - **B — `composite`** (dekupe ve beyaz stüdyoda varsayılan): model yalnızca sahneyi çizer (boş bir
-     yerleşim yeri, yazısız, üstte başlık boşluğu, ürünün gerçek boyutuna göre sahne); ürünün KENDİ
-     pikselleri kesilip yapıştırılır (dekupede fotoğrafın kendi alfası, Vision gerekmez; diğerlerinde
-     Vision maskesi ya da düz zemin), etiket geri okunur. Etiket yazısı hiç yeniden çizilmediği için
-     bozulamaz. Gemini görsel modelleri referans görsel alır ama maske almaz (ai.google.dev,
-     2026-11-30: `gemini-nano-banana-2.1` varsayılan; Nano Banana 2 / Pro / 2 Lite da var), bu yüzden
-     "bu pikselleri koru" ancak kompozitle garanti edilir.
-   - **A — `full`** (gerçek ortam ve yapay zekâ fotoğraflarında varsayılan, ürün fotoğrafı
-     iyileştirmede her zaman): ürün referanslardan ve birebir tariften yeniden çizilir, sonra kontrol
-     edilir. `preserveProductLabel: true` = `composite`.
-3. **Prompt** (`product-prompt.ts`): etiket satırları tırnak içinde, harfi harfine
-   (`labelQuoteLine`); ürün kuralı (şekil, oran, renk, kapak, etiket değişmez); ölçek ipucu
-   (`scaleHint`: "20 L plastic jerrycan, about 46 cm tall"); post görsellerinde "yazı/logo/grafik
-   ekleme" (`NO_OVERLAY_RULE`) ve "üst %30 sakin kalsın" (`HEADROOM_RULE`); stil (marka ön ayarı) ve
-   postun konusu. Yeniden denemede başa düzeltici blok gelir (`correctiveInstructions`: neyin bozulduğu
-   ve neden, "Found: …").
+2. **Strateji: her zaman A** (`chooseProductStrategy`): model ürünü sahnenin içinde yeniden
+   fotoğraflar. Ürünün fotoğrafları her işte piksellerden ölçülür; dekupe ya da beyaz stüdyo olan
+   en iyi referanstır (`reference-prep.ts`): beyaza 60 px payla oturtulup 2× büyütülür (Image 1) ve
+   etiketin orta bölümü 3× yakın plan olarak eklenir (Image 2); diğer fotoğraflar sonra gelir.
+   Model `gemini-nano-banana-2.1`, `imageConfig {aspectRatio, imageSize: 2K}`, `responseModalities:
+   [IMAGE]`. `strategy` ve `preserveProductLabel` istek alanları eski çağrılar için durur ama yok
+   sayılır; sohbet aracında ve Mac'in "Yeniden üret" formunda kesip yapıştırma seçeneği yoktur.
+3. **Prompt** (`product-prompt.ts`, Wecra'da işe yarayan Harvest More tarifi): "photorealistic
+   commercial product photograph, shot in camera on location, not a composite"; REFERENCES (Image 1
+   ürün: aynı şekil/oran/renk/logo/etiket düzeni; Image 2 etiket yakın planı) + "Do NOT paste or cut
+   out the reference photo. Re-photograph the real product physically inside the scene…"; ürün kuralı;
+   SCENE (isteğin kendisi, stil); "Physical integration (very important)" (ağırlıkla oturma, temas ve
+   ambient-occlusion gölgesi, yansımalar, kavise uyan gölgeleme, aynı gren, ürünü kısmen örten bir sahne
+   öğesi; ambalaj türüne göre); ölçek ipucu; kamera (full-frame 85mm f/2.8, göz hizası); kompozisyon
+   **göreli** ("medium-wide shot, camera pulled back", ürün alt yarıda, üstte ürünün kendi boyu kadar
+   sakin alan — Nano Banana yüzdeye uymaz); "no people, hands, other products, text…"; LABEL:
+   REPRODUCE EXACTLY (ana yazılar satır satır, Latin etikette "write I without a dot", Türkçe etikette
+   harfler aynen, kritik değerler). Yeniden denemede başa düzeltici blok gelir.
 4. **Doğrulama ve yeniden deneme** (`image/attempts.ts`, `image/geometry.ts`): her denemeden sonra
    etiket OCR ile okunup beklenen metinle karşılaştırılır (`label-check.ts`: tr-TR küçük harf,
    noktalama, birleşik birimler; aksan kaybı yarım harf; rakamlar birebir), görsel model 8 başlıkta
    karşılaştırır, A'da Vision maskesiyle ürünün kutu oranı (±%20), ana rengi (RGB uzaklığı 70),
-   kadraj kenarından kesilmesi ve ürün boyutunda ikinci nesne (≥ %55) ölçülür, B'de sahnede ürün dışı
-   yazı aranır. Karar: sorun yok ve kontrol bakabildi → geçti; sorun varsa ve deneme hakkı kaldıysa
+   kadraj kenarından kesilmesi ve ürün boyutunda ikinci nesne (≥ %55) ölçülür (Apple Vision varsa).
+   Karar: sorun yok ve kontrol bakabildi → geçti; sorun varsa ve deneme hakkı kaldıysa
    (`maxAttempts`, varsayılan 3, `STUDIO_IMAGE_MAX_ATTEMPTS`, en çok 5) düzeltici tarifle yeniden;
    hiçbir şey bakamadıysa (Vision ve model yok) körlemesine yeniden denenmez. Her deneme ücretli
    çağrıdan önce aylık bütçeyi (genel + markanın tavanı) rezerve eder; reddedilirse denemeler durur,
@@ -490,14 +491,15 @@ durumda (3 deneme) ≈ 0,15–0,18 $.
   `mainLines`) prompta tırnakla yazılır ve kontrol edilir. Küçük/ince baskı ("PHYSIOLOGICAL",
   "TECHNOLOGY", "1L") modele yalnızca bilgi olarak verilir; okunamaması hata değildir (okunamayan ≠
   yanlış). Model bir etiket notunda yalnızca "okunamıyor / çok küçük" diyorsa (`unreadableOnly`) hata
-  sayılmaz, raporda "küçük yazı okunamadı; hata sayılmadı" diye geçer. Kompozitte (B) ürünün kendi
-  pikselleri yapıştırıldığı için etiket hiçbir zaman hata sebebi değildir.
+  sayılmaz, raporda "küçük yazı okunamadı; hata sayılmadı" diye geçer.
 - **Sorulmaz, yerleştirilir.** Post yuvası için üretilen görsel denemeler bitince (geçen ya da en
   iyi) worker tarafından onay isteği açılıp hemen onaylanır (`POST /api/approvals/{id}/approve`, her
   motorda "Onayla" ile aynı yerleştirme). Sohbet mesajı soru sormaz: "Görsel tasarıma yerleştirildi."
   ve gerekirse "Kontrol gerekli". Sahibin onayı yalnızca ücret izin kartındadır; kart "Yeniden üret"
   için durur. Ürün fotoğrafı iyileştirme ("Olmuş mu?") eskisi gibi sorar.
-- **B her seferinde piksellerden seçilir.** Ürünün bütün referans fotoğrafları ölçülür; biri dekupe
-  ya da beyaz/açık düz zeminliyse (eşikler gevşetildi: kenarın ≥ %60'ı beyaz ya da ≥ %75'i tek açık
-  renk) o fotoğraf kompozitin kaynağı olur ve kayıttaki `photoKind` (bulutta 0041 yoksa hiç gelmez,
-  ya da başka bir fotoğrafı anlatır) bunu ezmez. Ölçümler iş günlüğüne yazılır.
+- **Kesip yapıştırma kaldırıldı (Burak'ın kararı, 2026-11-30 gece).** Kompozit ürün görseli "bantla
+  yapıştırılmış gibi" duruyordu: ışık, renk sıcaklığı, perspektif, derinlik, gren, yansıma ve temas
+  gölgesi uymuyor, referans düşük çözünürlüklü kalıyordu. Ürün görseli her zaman A'dır; yedek olarak da
+  B yoktur. A'nın doğrulaması başarısız olursa yeniden deneme yine A ile, düzeltici tarifle yapılır.
+  `label-pipeline.ts` / `compose.ts` kesme ve yapıştırma kodu birim testleriyle depoda durur ama hiçbir
+  iş ona ulaşmaz (silmek riskliydi: ortak yardımcılar ve eski testler).

@@ -1,25 +1,16 @@
 /**
- * Which way a product picture is made (docs/URETIM-RESIM.md "Ürün postu hattı"):
+ * How a product picture is made (docs/URETIM-RESIM.md "Ürün postu hattı"): always a full redraw
+ * ("A"): the model re-photographs the product inside the scene from the references — a clean
+ * photo (cut-out / white studio) is seated on white and enlarged 2×, plus a 3× close-up of its
+ * label (`reference-prep.ts`) — and the main label text is checked and tried again with a
+ * corrective prompt. Cut-and-paste ("B", `label-pipeline.ts`) is not used for product pictures
+ * any more (2026-11-30, Burak): it stays in the code base only for its unit-tested parts (cut-out,
+ * composite), no job reaches it.
  *
- * - **B — `composite`**: the image model draws only the scene (an empty resting place, no text);
- *   the product's OWN photo is cut out and composited pixel for pixel (`label-pipeline.ts`). The
- *   label, shape, proportions and colours cannot change, because they are never redrawn. Gemini's
- *   image models take reference pictures but no mask (checked on ai.google.dev, 2026-11-30), so
- *   "keep these pixels" can only be guaranteed by compositing them ourselves. The default for a
- *   cut-out (transparent background) and a plain white studio photo: those cut out cleanly.
- * - **A — `full`**: the model redraws the product from the references with the exact
- *   description, and the result is checked and tried again when it changed. For a photo in a real
- *   setting (no clean cut-out: the setting's light and shadows are part of the product's look) and
- *   for an AI-made photo (the product is already "drawn"; the owner wants it in a new scene).
- *
- * The product's `photoKind` (owner or label read) wins; else the cover is classified here from
- * its pixels (no model: transparency and a white border are measured).
+ * Product photos are measured from their pixels on every job (cut-out / white studio /
+ * environment); the record's `photoKind` is used only when no photo measures clean.
  */
-import type {
-  ImageGeneratePayload,
-  ProductImageStrategy,
-  ProductPhotoKind,
-} from "@studio/contract";
+import type { ProductImageStrategy, ProductPhotoKind } from "@studio/contract";
 import sharp from "sharp";
 
 export interface PhotoKindReading {
@@ -131,59 +122,37 @@ const KIND_TR: Record<ProductPhotoKind, string> = {
 };
 
 /**
- * The strategy for one product picture. Order: a photo upgrade is always redrawn (the point is a
- * better photo); `preserveProductLabel` and an explicit `strategy` are obeyed; else the product's
- * own `photoKind`, else the measured kind of the first reference: cut-out / white studio → B
- * (composite), real setting / AI-made → A (full).
+ * The strategy for one product picture: always A — the model re-photographs the product inside
+ * the scene (2026-11-30, Burak: cut-and-paste is dropped altogether, not even as a fallback; a
+ * pasted product looks "taped on": light, colour temperature, perspective, depth, grain,
+ * reflections and contact shadow do not match). A request's `strategy: "composite"` or
+ * `preserveProductLabel` is ignored. The photo kind is still measured: a clean photo (cut-out /
+ * white studio) becomes the best reference (seated on white 2× + a label close-up 3×).
  */
 export function chooseProductStrategy(input: {
-  requested: ImageGeneratePayload["strategy"];
-  preserveProductLabel: boolean;
   upgrade: boolean;
   productPhotoKind: ProductPhotoKind | undefined;
   measured: PhotoKindReading | null;
 }): StrategyChoice {
+  const measuredClean =
+    input.measured?.kind === "cutout" || input.measured?.kind === "white_studio";
+  const kind: ProductPhotoKind = measuredClean
+    ? (input.measured?.kind ?? "unknown")
+    : input.productPhotoKind && input.productPhotoKind !== "unknown"
+      ? input.productPhotoKind
+      : (input.measured?.kind ?? "unknown");
   if (input.upgrade) {
     return {
       strategy: "full",
-      photoKind: input.productPhotoKind ?? "unknown",
-      reason: "Ürün fotoğrafı iyileştirmesi: ürün beyaz zeminde yeniden çekilir (A).",
-    };
-  }
-  if (input.preserveProductLabel || input.requested === "composite") {
-    return {
-      strategy: "composite",
-      photoKind: input.productPhotoKind ?? input.measured?.kind ?? "unknown",
-      reason: "İstek üzerine gerçek ürün fotoğrafı sahneye yapıştırılıyor (B).",
-    };
-  }
-  if (input.requested === "full") {
-    return {
-      strategy: "full",
-      photoKind: input.productPhotoKind ?? input.measured?.kind ?? "unknown",
-      reason: "İstek üzerine ürün referanslardan yeniden çiziliyor ve kontrol ediliyor (A).",
-    };
-  }
-  // A photo measured clean (cut-out / white studio) wins over the record: its own pixels can be
-  // pasted, so the label cannot change (the record may describe another photo, or be missing).
-  const measuredClean =
-    input.measured?.kind === "cutout" || input.measured?.kind === "white_studio";
-  const known =
-    !measuredClean && input.productPhotoKind && input.productPhotoKind !== "unknown"
-      ? input.productPhotoKind
-      : undefined;
-  const kind: ProductPhotoKind = known ?? input.measured?.kind ?? "unknown";
-  const from = known ? "ürün kaydına göre" : input.measured ? "fotoğraftan ölçüldü" : "bilinmiyor";
-  if (kind === "cutout" || kind === "white_studio") {
-    return {
-      strategy: "composite",
       photoKind: kind,
-      reason: `Ürün fotoğrafı ${KIND_TR[kind]} (${from}): sahne üretilip ürünün kendi pikselleri yapıştırılıyor (B); etiket yazısı bozulamaz.`,
+      reason: "Ürün fotoğrafı iyileştirmesi: ürün beyaz zeminde yeniden çekilir.",
     };
   }
   return {
     strategy: "full",
     photoKind: kind,
-    reason: `Ürün fotoğrafı ${KIND_TR[kind]} (${from}): ürün referanslardan yeniden çiziliyor, etiket ve şekil kontrol edilip gerekirse yeniden üretiliyor (A).`,
+    reason: `Ürün fotoğrafı ${KIND_TR[kind]}: ürün sahnenin içinde yeniden fotoğraflanıyor (ışık, perspektif, gölge sahneyle bir)${
+      measuredClean ? "; referans beyaza oturtulup 2× büyütüldü, etiket yakın planı eklendi" : ""
+    }; ana yazılar kontrol edilip gerekirse düzeltici tarifle yeniden üretiliyor.`,
   };
 }

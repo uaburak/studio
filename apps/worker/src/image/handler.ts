@@ -54,15 +54,7 @@ import {
   pickBest,
   problemsTr,
 } from "./attempts.ts";
-import {
-  buildLabelPreservingScenePrompt,
-  cutoutProduct,
-  DEFAULT_PRODUCT_SCALE,
-  type PlacedPosition,
-  removeDir,
-  visionWorkDir,
-  writeUpright,
-} from "./compose.ts";
+import { cutoutProduct, removeDir, visionWorkDir, writeUpright } from "./compose.ts";
 import {
   compareGeometry,
   type GeometryFinding,
@@ -75,13 +67,7 @@ import {
   mainLabelLines,
   normalizeLabelText,
 } from "./label-check.ts";
-import {
-  labelBlocksDelivery,
-  type PreparedProduct,
-  placeAndVerify,
-  placementSummary,
-  prepareProduct,
-} from "./label-pipeline.ts";
+import { labelBlocksDelivery } from "./label-pipeline.ts";
 import {
   describeReference,
   expectedLabelLines,
@@ -89,7 +75,8 @@ import {
   type ReferenceDescription,
 } from "./product-description.ts";
 import { productLabelUpdate } from "./product-label.ts";
-import { buildProductImagePrompt, resolveStyle, scaleHint, withStyle } from "./product-prompt.ts";
+import { buildProductImagePrompt, resolveStyle, withStyle } from "./product-prompt.ts";
+import { labelCloseUp, seatOnWhite } from "./reference-prep.ts";
 import { type ProductPhotoRef, selectProductReferences } from "./references.ts";
 import {
   chooseProductStrategy,
@@ -467,9 +454,10 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
       };
 
       /**
-       * The final picture: the products described, a strategy chosen (B composite for cut-out
-       * and white-studio photos, A full redraw otherwise), then up to `maxAttempts` paid tries —
-       * each checked, a failed one followed by a corrective try — and the best one kept.
+       * The final picture: the products described, then up to `maxAttempts` paid tries of a full
+       * redraw (A) — each checked (main label text, shape, colour…), a failed one followed by a
+       * corrective try — and the best one kept. Never a cut-and-paste composite (2026-11-30,
+       * Burak: it looks taped on); a clean product photo is only a reference.
        */
       const generatePicture = async (dir: string) => {
         ctx.progress(0.08, "Referans görseller hazırlanıyor");
@@ -558,9 +546,10 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
         }
         const descriptions = described.flatMap((d) => (d.description ? [d.description] : []));
 
-        // How to make it: B (composite the real product) or A (redraw and check). Every product
-        // photo is measured from its pixels (the product record may not say: a server without
-        // 0041 sends no `photoKind`); a cut-out or white-studio one is the composite's source.
+        // Always A: the model re-photographs the product inside the scene. Every product photo is
+        // measured from its pixels (the record may not say: a server without 0041 sends no
+        // `photoKind`); a clean one (cut-out / white studio) becomes the best reference: seated on
+        // white and enlarged 2× (Image 1) plus a 3× close-up of its label (Image 2).
         const measuredRefs: { ref: Reference; reading: PhotoKindReading | null }[] = [];
         if (productMode) {
           for (const ref of productRefs.length > 0 ? productRefs : references) {
@@ -586,24 +575,34 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           );
         }
         const strategyChoice: StrategyChoice = productMode
-          ? chooseProductStrategy({
-              requested: payload.strategy,
-              preserveProductLabel: payload.preserveProductLabel,
-              upgrade,
-              productPhotoKind: products[0]?.photoKind,
-              measured,
-            })
-          : {
-              strategy: payload.preserveProductLabel ? "composite" : "full",
-              photoKind: "unknown",
-              reason: "",
-            };
+          ? chooseProductStrategy({ upgrade, productPhotoKind: products[0]?.photoKind, measured })
+          : { strategy: "full", photoKind: "unknown", reason: "" };
         if (strategyChoice.reason) {
-          deps.logger.info(
-            `[job ${ctx.jobId}] strategy ${strategyChoice.strategy}: ${strategyChoice.reason}`,
-          );
+          deps.logger.info(`[job ${ctx.jobId}] strategy full: ${strategyChoice.reason}`);
         }
-        const preserveLabel = strategyChoice.strategy === "composite" && refDownloads.length > 0;
+        // What the model gets, in order (and what each picture is, for the prompt).
+        let modelRefs: { bytes: Uint8Array; mimeType: string }[] = refDownloads;
+        let refKinds: ("product" | "closeup" | "photo")[] = productMode
+          ? refDownloads.map((_, i) => (i === 0 ? "product" : "photo"))
+          : [];
+        if (productMode && !upgrade && clean) {
+          try {
+            const seated = await seatOnWhite(clean.ref.bytes);
+            const closeUp = await labelCloseUp(clean.ref.bytes);
+            const others = references.filter((r) => r !== clean.ref).slice(0, 8);
+            modelRefs = [
+              seated,
+              closeUp,
+              ...others.map((o) => ({ bytes: o.bytes, mimeType: o.mimeType })),
+            ];
+            refKinds = ["product", "closeup", ...others.map(() => "photo" as const)];
+          } catch (error) {
+            if (signal.aborted) throw error;
+            deps.logger.warn(
+              `[job ${ctx.jobId}] preparing the clean reference failed: ${(error as Error).message}`,
+            );
+          }
+        }
         const maxAttempts = productMode
           ? Math.max(
               1,
@@ -690,32 +689,14 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           );
         };
 
-        const requestedPosition: PlacedPosition | undefined =
-          payload.productPosition && payload.productPosition !== "auto"
-            ? payload.productPosition
-            : undefined;
-        const sizeHint = scaleHint({
-          packaging: product0?.packaging,
-          netQuantity: product0?.netQuantity,
-        });
         const forDesign =
           !upgrade &&
           Boolean(
             payload.approval?.contentId || payload.targetContentId || payload.approval?.slotId,
           );
-        let product: PreparedProduct | null = null;
         let referenceMeasure: ProductMeasure | null = null;
-        try {
-          if (preserveLabel && refDownloads[0]) {
-            // U9 steps 1–2 before paying: read the label, cut the product out.
-            ctx.progress(0.14, "Ürün etiketi okunuyor ve ürün arka plandan ayrılıyor");
-            product = await prepareProduct(
-              pipelineDeps,
-              (firstProductRef ?? refDownloads[0]).bytes,
-              ownerLabel,
-              signal,
-            );
-          } else if (productMode && firstProductRef && (await vision.available())) {
+        {
+          if (productMode && firstProductRef && (await vision.available())) {
             // A: the reference's own box ratio and colours, for the shape check.
             const workDir = await visionWorkDir(deps.stateDir);
             try {
@@ -744,7 +725,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
 
           /** The deterministic shape checks of a redrawn picture (A; Vision on this Mac). */
           const geometryOf = async (bytes: Uint8Array): Promise<GeometryFinding[]> => {
-            if (!productMode || preserveLabel || !(await vision.available())) return [];
+            if (!productMode || !(await vision.available())) return [];
             const workDir = await visionWorkDir(deps.stateDir);
             try {
               const file = await writeUpright(workDir, "geometry-generated.png", bytes);
@@ -775,54 +756,37 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             }
           };
 
-          /** One try: prompt, paid call, composite (B), checks. */
-          const runAttempt = async (attempt: number, correction: string, scaleBump: number) => {
-            const scale = Math.min(
-              0.9,
-              (payload.productScale ?? DEFAULT_PRODUCT_SCALE) + scaleBump,
-            );
-            const promptText =
-              preserveLabel && product
-                ? buildLabelPreservingScenePrompt(
-                    withStyle(payload.prompt, style),
-                    payload.aspectRatio,
-                    {
-                      position: requestedPosition ?? "bottom-center",
-                      scale,
-                      labelLines: product.expected,
-                      ...(sizeHint ? { scaleHint: sizeHint } : {}),
-                      forDesign,
-                      ...(correction ? { correction } : {}),
-                    },
-                  )
-                : productMode
-                  ? buildProductImagePrompt({
-                      request: payload.prompt,
-                      mode: upgrade ? "upgrade" : "scene",
-                      products: products.map((p) => ({
-                        product: p,
-                        descriptions: described
-                          .filter(
-                            (d) =>
-                              p.imageAssetIds.includes(d.ref.assetId) ||
-                              !products.some((q) => q.imageAssetIds.includes(d.ref.assetId)),
-                          )
-                          .flatMap((d) => (d.description ? [d.description] : [])),
-                      })),
-                      style,
-                      aspectRatio: payload.aspectRatio,
-                      extras: {
-                        labelLines: quotedLabel,
-                        packaging: product0?.packaging,
-                        netQuantity: product0?.netQuantity,
-                        forDesign,
-                        ...(correction ? { correction } : {}),
-                      },
-                    })
-                  : withStyle(payload.prompt, style);
+          /** One try: prompt, paid call, checks. */
+          const runAttempt = async (attempt: number, correction: string) => {
+            const promptText = productMode
+              ? buildProductImagePrompt({
+                  request: payload.prompt,
+                  mode: upgrade ? "upgrade" : "scene",
+                  products: products.map((p) => ({
+                    product: p,
+                    descriptions: described
+                      .filter(
+                        (d) =>
+                          p.imageAssetIds.includes(d.ref.assetId) ||
+                          !products.some((q) => q.imageAssetIds.includes(d.ref.assetId)),
+                      )
+                      .flatMap((d) => (d.description ? [d.description] : [])),
+                  })),
+                  style,
+                  aspectRatio: payload.aspectRatio,
+                  extras: {
+                    labelLines: quotedLabel,
+                    packaging: product0?.packaging,
+                    netQuantity: product0?.netQuantity,
+                    forDesign,
+                    references: refKinds,
+                    ...(correction ? { correction } : {}),
+                  },
+                })
+              : withStyle(payload.prompt, style);
 
             const parts: Record<string, unknown>[] = [{ text: promptText }];
-            for (const ref of refDownloads) {
+            for (const ref of modelRefs) {
               parts.push({
                 inlineData: {
                   mimeType: ref.mimeType,
@@ -842,48 +806,6 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             );
             const raw = await callImageModel(dir, attempt, parts);
 
-            if (preserveLabel && product) {
-              // U9 steps 4–6: place the real product, composite, read the label back.
-              ctx.progress(0.62, "Gerçek ürün sahneye yerleştiriliyor ve etiket kontrol ediliyor");
-              const placed = await placeAndVerify(
-                pipelineDeps,
-                raw.bytes,
-                product,
-                { position: payload.productPosition, scale },
-                signal,
-              );
-              const label: LabelReport = {
-                labelCheck: {
-                  status: placed.labelCheck.status,
-                  message: placed.labelCheck.message,
-                  source: placed.labelCheck.source,
-                  expected: placed.labelCheck.expected.slice(0, 40),
-                  missing: placed.labelCheck.missing.slice(0, 40),
-                  found: placed.labelCheck.found.slice(0, 60),
-                  score: placed.labelCheck.score,
-                },
-                placement: {
-                  ...placed.placement,
-                  summary: placementSummary(placed.placement),
-                  light: placed.light,
-                },
-                cutout: product.cutout.method,
-                notes: [...product.notes, ...placed.notes],
-              };
-              return {
-                bytes: placed.bytes,
-                mimeType: placed.mimeType as string,
-                width: placed.width,
-                height: placed.height,
-                model: raw.model,
-                reusedRaw: raw.reused,
-                label,
-                labelCheck: placed.labelCheck,
-                strayText: placed.strayText,
-                geometry: [] as GeometryFinding[],
-                checkReport: await check(placed.bytes),
-              };
-            }
             const meta = await sharp(raw.bytes, { animated: false }).metadata();
             let mimeType = raw.mimeType;
             if (!SUPPORTED_INLINE_MIMES.has(mimeType)) {
@@ -908,12 +830,11 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           const results: AttemptResult[] = [];
           const records: AttemptRecord[] = [];
           let correction = "";
-          let scaleBump = 0;
           let stopNote: string | undefined;
           for (let attempt = 1; attempt <= maxAttempts; attempt++) {
             let result: AttemptResult;
             try {
-              result = await runAttempt(attempt, correction, scaleBump);
+              result = await runAttempt(attempt, correction);
             } catch (error) {
               // The month's budget (general or the brand's cap) refused another try: keep the
               // best picture so far instead of losing the paid ones.
@@ -947,10 +868,6 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               `Deneme ${attempt}: ${problemsTr(evaluation.problems).slice(0, 160)} → yeniden üretilecek`,
             );
             correction = correctiveInstructions(attempt, evaluation.problems);
-            if (preserveLabel && evaluation.problems.some((p) => p.code === "label")) {
-              // The pasted label read badly: give the product a bigger place next time.
-              scaleBump = Math.min(0.2, scaleBump + 0.08);
-            }
           }
           const chosen = Math.max(0, pickBest(records.map((r) => r.evaluation)));
           const best = results[chosen] as AttemptResult;
@@ -964,15 +881,13 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             height: best.height,
             model: best.model,
             reusedRaw: best.reusedRaw,
-            preserveLabel,
+            preserveLabel: false,
             label: best.label,
             checkReport,
             strategy: productMode ? strategyChoice : undefined,
             attempts:
               productMode && records.length > 1 ? attemptEntries(records, chosen) : undefined,
           };
-        } finally {
-          if (product) await removeDir(product.workDir);
         }
       };
 

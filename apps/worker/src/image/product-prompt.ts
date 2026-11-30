@@ -39,9 +39,73 @@ const MAX_PROMPT_CHARS = 14_000;
 export const NO_OVERLAY_RULE =
   "DO NOT ADD ANY TEXT OR GRAPHICS to the picture: no headline, caption, slogan, price, letters, numbers, logo, badge, icon, watermark, frame or border anywhere outside the product's own label. The headline, subheadline and logos are added later by the designer.";
 
-/** Calm space for the headline block the designer puts on top. */
+/**
+ * Calm space for the headline block the designer puts on top. Relative words, never
+ * percentages: the image model does not keep "30 %" (2026-11-30, Harvest More).
+ */
 export const HEADROOM_RULE =
-  "COMPOSITION: keep the upper ~30% of the frame calm and uncluttered (soft background, sky, out-of-focus greenery or wall, no important objects) as clean space for a headline; place the product in the middle-to-lower part of the frame.";
+  "Composition: medium-wide shot with the camera pulled back; the product sits in the LOWER HALF of the frame. Above it there is a large, empty, calm area of very soft, bright, heavily out-of-focus background (sky, greenhouse light, blurred foliage; no sharp objects), at least as tall as the product itself, reserved for a headline overlay. The product still dominates the lower half and its label stays sharp and readable.";
+
+/** The redraw is a photograph taken in the scene, never a paste (strategy A). */
+export const NOT_A_COMPOSITE =
+  "Create a photorealistic commercial product photograph, shot in camera on location, not a composite.";
+
+export const NO_PASTE_RULE =
+  "Do NOT paste or cut out the reference photo. Re-photograph the real product physically inside the scene: it must share the scene's light direction, colour temperature, perspective and lens.";
+
+export const CAMERA_RULE =
+  "Camera: full-frame, 85mm lens, f/2.8, eye level with the label, the product tack sharp, background shallow depth of field. Natural colour grade, realistic, not CGI, not illustration.";
+
+export const NOTHING_ELSE_RULE =
+  "No people, no hands, no other products, no text, letters, logos or watermarks anywhere in the scene except on the product.";
+
+/** "Physical integration (very important): …" — how the product sits in the scene, by packaging. */
+export function physicalIntegration(packaging: string | undefined, name: string): string {
+  const it = `the ${name ? `"${name}" ` : ""}product`;
+  const body =
+    packaging === "bag" || packaging === "pouch"
+      ? "its weight slightly settles its base onto the surface with a soft natural crease at the bottom; its body bulges gently with the contents and its sides curve away from the camera; the label panel has subtle realistic wrinkles and shading that follows the curvature; glossy foil shows soft specular highlights and faint reflections of the surroundings"
+      : packaging === "bottle" ||
+          packaging === "jerrycan" ||
+          packaging === "bucket" ||
+          packaging === "can"
+        ? "its base rests firmly on the surface; the plastic or metal shows soft specular highlights from the scene's light and faint reflections of the surroundings; the label follows the container's curvature with gentle shading, the cap catches the same light"
+        : "it rests firmly on the surface; its surfaces take the scene's light with natural shading and soft highlights";
+  return `Physical integration (very important): ${it} stands on a real surface in the scene; ${body}; a real contact shadow and a soft ambient-occlusion shadow under and behind it; its edges have the same softness and grain as the rest of the photo. A scene element (a leaf, a fruit, a stone) slightly overlaps its base on one side, so it sits inside the scene, not on top of it.`;
+}
+
+/** Latin labels (no Turkish letters) must not get a dotted capital I. */
+function languageRule(lines: readonly string[]): string {
+  const turkish = lines.some((l) => /[çğışöüÇĞİŞÖÜ]/.test(l));
+  return turkish
+    ? "Language: keep the Turkish letters exactly as written (ç, ğ, ı, İ, ö, ş, ü)."
+    : "Language: all label text is in plain Latin letters: write I without a dot.";
+}
+
+/**
+ * "LABEL: REPRODUCE EXACTLY" — the label's MAIN lines one by one, the language rule and the
+ * critical values (lines with digits, the product's name).
+ */
+export function labelReproduceBlock(lines: readonly string[], productName = ""): string {
+  const clean = [...new Set(lines.map((l) => l.trim()).filter(Boolean))].slice(0, 16);
+  if (clean.length === 0) return "";
+  const q = (l: string) => `"${l.replace(/"/g, "'")}"`;
+  const critical = clean.filter(
+    (l) =>
+      /\d/.test(l) ||
+      (productName &&
+        l.toLocaleLowerCase("tr-TR").includes(productName.toLocaleLowerCase("tr-TR"))),
+  );
+  return [
+    "LABEL: REPRODUCE EXACTLY",
+    "The label must match the reference (Image 1, and the close-up when given) in layout and contain exactly this main text, character for character. Do not paraphrase, translate, reorder or invent any word or number. Each item appears once, in the same position as in the reference, crisp and legible. Small print may stay small and soft, but never invent other words.",
+    languageRule(clean),
+    ...clean.map((l) => `- ${q(l)}`),
+    critical.length > 0 ? `Critical values: ${critical.map(q).join(", ")}.` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 /** `LABEL TEXT (verbatim): "NITRO-PLUS 9+B" / "Bor %11"` — the label lines quoted one by one. */
 export function labelQuoteLine(lines: readonly string[]): string {
@@ -111,6 +175,26 @@ export interface ProductPromptExtras {
   forDesign?: boolean;
   /** The corrective part of a retry (attempts.ts). */
   correction?: string;
+  /**
+   * What the reference pictures are, in order (strategy A): `product` (the clean photo seated on
+   * white, 2×), `closeup` (its label 3×), `photo` (other photos of the product).
+   */
+  references?: readonly ("product" | "closeup" | "photo")[];
+}
+
+/** "REFERENCES — Image 1: the product…; Image 2: a close-up of the same label…". */
+function referencesBlock(refs: readonly ("product" | "closeup" | "photo")[], what: string): string {
+  if (refs.length === 0) {
+    return `REFERENCES\nThe attached photos show the exact product (${what}): same shape, proportions, colours, logo and label layout.\n${NO_PASTE_RULE}`;
+  }
+  const lines = refs.map((r, i) =>
+    r === "product"
+      ? `- Image ${i + 1}: the product, ${what}. Use it as the exact product: same shape, proportions, colours, logo and label layout.`
+      : r === "closeup"
+        ? `- Image ${i + 1}: a close-up of the same label, for reading its layout and typography.`
+        : `- Image ${i + 1}: another photo of the same product (another side or angle).`,
+  );
+  return ["REFERENCES", ...lines, NO_PASTE_RULE].join("\n");
 }
 
 export function buildProductImagePrompt(input: {
@@ -135,6 +219,45 @@ export function buildProductImagePrompt(input: {
     .join("\n\n");
   const extras = input.extras ?? {};
   const design = extras.forDesign === true && input.mode === "scene";
+  if (input.mode === "scene") {
+    // Strategy A (2026-11-30, the Harvest More post that worked): a photograph taken in the
+    // scene, references named one by one, physical integration, camera, relative composition,
+    // the main label text to reproduce exactly.
+    const first = input.products[0]?.product;
+    const name = first?.name ?? "";
+    const size = scaleHint({ packaging: extras.packaging, netQuantity: extras.netQuantity });
+    const what = [
+      name ? `"${name}"` : "the product",
+      extras.packaging && PACKAGING_WORDS[extras.packaging]
+        ? `a ${[extras.netQuantity?.trim(), PACKAGING_WORDS[extras.packaging]].filter(Boolean).join(" ")}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
+    const sceneText = [
+      extras.correction ?? "",
+      NOT_A_COMPOSITE,
+      referencesBlock(extras.references ?? [], what),
+      PRODUCT_RULE,
+      ALLOWED_CHANGES,
+      `SCENE\n${scene}`,
+      style,
+      physicalIntegration(extras.packaging, name),
+      size,
+      CAMERA_RULE,
+      design
+        ? `${HEADROOM_RULE} (Aspect ratio ${input.aspectRatio}.)`
+        : `Composition: the product is the clear hero of the frame, whole and uncropped. (Aspect ratio ${input.aspectRatio}.)`,
+      NOTHING_ELSE_RULE,
+      design ? NO_OVERLAY_RULE : "",
+      labelReproduceBlock(extras.labelLines ?? [], name),
+      "EXACT PRODUCT DESCRIPTION (follow it word for word):",
+      products,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    return sceneText.length > MAX_PROMPT_CHARS ? sceneText.slice(0, MAX_PROMPT_CHARS) : sceneText;
+  }
   const text = [
     extras.correction ?? "",
     "You are a professional product photographer. Photograph the real product(s) shown in the reference photos.",

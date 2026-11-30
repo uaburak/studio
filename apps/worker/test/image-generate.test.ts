@@ -15,7 +15,7 @@ import type { JobContext } from "../src/registry.ts";
 import type { RenderCapable } from "../src/render/handler.ts";
 import type { VisionHelper } from "../src/vision/helper.ts";
 import { createFakeApi, type FakeApiState, fakeBrand, NOW } from "./fake-api.ts";
-import { fakeVision, line } from "./fake-vision.ts";
+import { fakeVision } from "./fake-vision.ts";
 
 const KIT_FIXTURES = fileURLToPath(
   new URL("../../../packages/design-kit/test/fixtures/", import.meta.url),
@@ -187,11 +187,6 @@ function geminiScene(scene: Uint8Array) {
   return { seen, fetchFn };
 }
 
-function promptOf(seen: { body: Record<string, unknown> }[]): string {
-  const contents = (seen[0]?.body.contents ?? []) as { parts: { text?: string }[] }[];
-  return contents[0]?.parts[0]?.text ?? "";
-}
-
 /** A draft post with an empty `field-photo` slot. */
 function seedTargetPost(state: FakeApiState) {
   const v1: ContentVersion = {
@@ -224,15 +219,6 @@ function seedTargetPost(state: FakeApiState) {
   };
   state.contents.set("cnt_target", targetContent);
 }
-
-/** OCR lines of the label as Vision would read them on the lifestyle fixture's reference. */
-const REFERENCE_LABEL = [
-  line("VENTA BORİNÇ", { x: 0.32, y: 0.42, width: 0.36, height: 0.05 }),
-  line("GÜBRE 25 KG", { x: 0.34, y: 0.5, width: 0.32, height: 0.05 }),
-  // Fine print on the product and a sign in the background (not part of the label).
-  line("Üretim tarihi ambalajdadır", { x: 0.35, y: 0.7, width: 0.3, height: 0.008 }, 0.4),
-  line("KAFE", { x: 0.02, y: 0.02, width: 0.1, height: 0.04 }),
-];
 
 describe("label-preserving composites: cutout and compositing", () => {
   it("cuts a plain-backdrop packshot out and keeps the label pixels exactly", async () => {
@@ -309,7 +295,7 @@ describe("image.generate handler & product label preservation (U9)", () => {
     await expect(handler.run(payload, imageJobCtx(payload))).rejects.toThrow(/GEMINI_API_KEY/);
   });
 
-  it("without the Vision helper: flat-backdrop cutout, fills the slot and says the label was not verified", async () => {
+  it("never cuts and pastes (2026-11-30): an old preserveProductLabel request is drawn whole and fills the slot", async () => {
     const { api, state } = createFakeApi({ brands: [fakeBrand()] });
     state.assets.set("asset_ref_pack", {
       bytes: await createPackshotFixture(),
@@ -347,174 +333,16 @@ describe("image.generate handler & product label preservation (U9)", () => {
       }[]
     )[0]?.parts;
     expect(reqParts).toHaveLength(2);
-    expect(reqParts?.[0]?.text).toContain("Do NOT draw any product pouch");
-    expect(reqParts?.[0]?.text).toContain("lower center of the frame");
+    expect(reqParts?.[0]?.text).not.toContain("Do NOT draw any product");
     expect(reqParts?.[1]?.inlineData).toBeDefined();
-
     expect(out).toMatchObject({
       assetId: "asset_gen_1",
-      mimeType: "image/png",
-      width: 1080,
-      height: 1350,
-      model: "gemini-nano-banana-2.1",
-      preserveProductLabel: true,
-      cutout: "flat_background",
-      labelCheck: { status: "skipped" },
-      placement: { position: "bottom-center", auto: true },
+      preserveProductLabel: false,
       filledContentId: "cnt_target",
       filledVersion: 2,
     });
-    expect(String((out.labelCheck as { message: string }).message)).toMatch(/doğrulanamadı/);
-    expect((out.notes as string[]).join(" ")).toMatch(/studio-vision/);
-    expect(state.contents.get("cnt_target")?.status).toBe("in_review");
-    expect(state.versions.at(-1)?.slides[0]?.html).toMatch(
-      /src="\/media\/asset_gen_1\.(png|jpg|webp)"/,
-    );
-    // The new picture is tagged for the library too (colours and shape without Vision).
-    expect(state.analyses.get("asset_gen_1")).toMatchObject({ status: "partial" });
-  });
-
-  it("with Vision: cuts the product off a busy photo, places it by saliency, verifies the label and fills the slot", async () => {
-    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
-    state.assets.set("asset_ref", {
-      bytes: await createLifestyleFixture(),
-      contentType: "image/png",
-    });
-    seedTargetPost(state);
-    const vision = fakeVision({
-      productBox: { x: 0.25, y: 0.2, width: 0.5, height: 0.6 },
-      ocr: {
-        reference: REFERENCE_LABEL,
-        // The final picture reads the same label (OCR noise: a lost cedilla, a glued unit).
-        "final-product": [
-          line("VENTA BORINÇ", { x: 0.2, y: 0.4, width: 0.6, height: 0.08 }),
-          line("GÜBRE 25KG", { x: 0.2, y: 0.5, width: 0.6, height: 0.08 }),
-        ],
-        scene: [line("SALE", { x: 0.05, y: 0.05, width: 0.1, height: 0.05 })],
-      },
-      // Top half busy, bottom half empty.
-      saliency: { objects: [], columns: 2, rows: 2, grid: [1, 1, 0.05, 0.05] },
-      analyze: {
-        classify: { labels: [{ identifier: "agriculture", confidence: 0.7 }] },
-        errors: {},
-      },
-    });
-    const gemini = geminiScene(await createScenePng(1080, 1350));
-    const handler = createImageGenerateHandler(
-      makeDeps(api, { GEMINI_API_KEY: "secret-img-key" }, gemini.fetchFn, vision),
-    );
-    const payload = {
-      prompt: "Hasat sonrası tarla, sabah ışığı",
-      aspectRatio: "4:5" as const,
-      imageSize: "2K" as const,
-      referenceAssetIds: ["asset_ref"],
-      preserveProductLabel: true,
-      targetContentId: "cnt_target",
-      targetSlotId: "field-photo",
-    };
-    const out = await handler.run(payload, imageJobCtx(payload));
-
-    // Label read first and handed to the model verbatim (context only).
-    const prompt = promptOf(gemini.seen);
-    expect(prompt).toContain('"VENTA BORİNÇ" / "GÜBRE 25 KG"');
-    expect(prompt).not.toContain("KAFE");
-    expect(out).toMatchObject({
-      cutout: "vision",
-      labelCheck: {
-        status: "ok",
-        source: "ocr",
-        expected: ["VENTA BORİNÇ", "GÜBRE 25 KG"],
-        missing: [],
-      },
-      placement: { position: "bottom-center", auto: true, scale: 0.62 },
-      filledContentId: "cnt_target",
-    });
-    expect((out.notes as string[]).join(" ")).toContain("SALE");
-    const commands = vision.calls.map((c) => c.command);
-    expect(commands).toContain("foreground-mask");
-    expect(commands).toContain("saliency");
-    expect(commands.filter((c) => c === "ocr").length).toBeGreaterThanOrEqual(3);
-    // Tagged with Turkish labels.
-    expect(state.analyses.get("asset_gen_1")?.tags?.[0]).toMatchObject({ label: "tarım" });
-  });
-
-  it("does not put a picture with a changed label into the post, and says why", async () => {
-    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
-    state.assets.set("asset_ref", {
-      bytes: await createLifestyleFixture(),
-      contentType: "image/png",
-    });
-    seedTargetPost(state);
-    const vision = fakeVision({
-      ocr: {
-        reference: REFERENCE_LABEL,
-        "final-product": [
-          line("VENTA BORİNÇ", { x: 0.2, y: 0.4, width: 0.6, height: 0.08 }),
-          line("GÜBRE 50 KG", { x: 0.2, y: 0.5, width: 0.6, height: 0.08 }),
-        ],
-      },
-    });
-    const gemini = geminiScene(await createScenePng(1080, 1350));
-    const handler = createImageGenerateHandler(
-      makeDeps(api, { GEMINI_API_KEY: "k-123456" }, gemini.fetchFn, vision),
-    );
-    const payload = {
-      prompt: "Depo rafı",
-      aspectRatio: "4:5" as const,
-      imageSize: "1K" as const,
-      referenceAssetIds: ["asset_ref"],
-      preserveProductLabel: true,
-      productPosition: "bottom-left" as const,
-      productScale: 0.4,
-      targetContentId: "cnt_target",
-      targetSlotId: "field-photo",
-    };
-    const out = await handler.run(payload, imageJobCtx(payload));
-    expect(out).toMatchObject({
-      labelCheck: { status: "mismatch", missing: ["GÜBRE 25 KG"] },
-      placement: { position: "bottom-left", auto: false, scale: 0.4, height: 540 },
-      slotSkipped: true,
-    });
-    expect(out).not.toHaveProperty("filledContentId");
-    expect((out.labelCheck as { message: string }).message).toContain("GÜBRE 25 KG");
-    expect((out.notes as string[]).join(" ")).toContain("posta yerleştirilmedi");
-    expect(state.versions).toHaveLength(1);
-    // A requested spot needs no saliency; the prompt asks for that spot.
-    expect(vision.calls.map((c) => c.command)).not.toContain("saliency");
-    expect(promptOf(gemini.seen)).toContain("lower left third");
-  });
-
-  it("checks against the owner's own label text when given", async () => {
-    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
-    state.assets.set("asset_ref", {
-      bytes: await createLifestyleFixture(),
-      contentType: "image/png",
-    });
-    const vision = fakeVision({
-      ocr: { "final-product": [line("VENTA BORİNÇ", { x: 0, y: 0, width: 1, height: 0.1 })] },
-    });
-    const gemini = geminiScene(await createScenePng(800, 1000));
-    const handler = createImageGenerateHandler(
-      makeDeps(api, { GEMINI_API_KEY: "k-123456" }, gemini.fetchFn, vision),
-    );
-    const payload = {
-      prompt: "Mutfak tezgâhı",
-      aspectRatio: "4:5" as const,
-      imageSize: "1K" as const,
-      referenceAssetIds: ["asset_ref"],
-      preserveProductLabel: true,
-      labelText: "VENTA BORİNÇ\nNet 25 kg",
-    };
-    const out = await handler.run(payload, imageJobCtx(payload));
-    expect(out).toMatchObject({
-      labelCheck: { status: "mismatch", source: "owner", missing: ["Net 25 kg"] },
-    });
-    // The reference was not OCR'd: the owner's text is the truth.
-    expect(
-      vision.calls
-        .filter((c) => path.basename(c.file).startsWith("reference"))
-        .map((c) => c.command),
-    ).toEqual(["foreground-mask"]);
+    expect(out).not.toHaveProperty("cutout");
+    expect(out).not.toHaveProperty("placement");
   });
 });
 

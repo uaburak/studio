@@ -1,20 +1,14 @@
 // The chat's approval card (`approval_request` part, docs/URETIM-RESIM.md §12): the candidate
 // pictures large (a click opens the viewer; with several, the round mark picks the one to
 // use), the AI check's report (each aspect with ✓ / ✕ and its note), the state, and Onayla /
-// Reddet / Yeniden üret. "Yeniden üret" asks first (it is paid): an optional instruction and,
-// as a separate choice, "Etiketi birebir koruyarak yerleştir". Decided cards say what happened;
+// Reddet / Yeniden üret. "Yeniden üret" asks first (it is paid): an optional instruction (the
+// old "Etiketi birebir koruyarak yerleştir" choice is gone: product pictures are never cut and
+// pasted any more, 2026-11-30). Decided cards say what happened;
 // a regenerated one links to the card that replaced it. `approval.updated` keeps it live.
 import type { ApprovalRequest } from "@studio/contract";
 import { useState } from "react";
 import { FollowLine } from "../../components/chat/job-follow.tsx";
-import {
-  Button,
-  Checkbox,
-  cn,
-  Spinner,
-  TagPill,
-  TextField,
-} from "../../components/ui/controls.tsx";
+import { Button, cn, Spinner, TagPill, TextField } from "../../components/ui/controls.tsx";
 import {
   IconCheck,
   IconChevronRight,
@@ -398,7 +392,7 @@ export function ApprovalActions({
   );
 }
 
-/** The owner's consent to a new (paid) round, with its two optional choices. */
+/** The owner's consent to a new (paid) round, with an optional instruction. */
 export function RegenerateForm({
   busy,
   compact = false,
@@ -410,11 +404,10 @@ export function RegenerateForm({
   onSubmit(input: { preserveLabelComposite: boolean; instructions?: string }): void;
   onCancel(): void;
 }) {
-  const [preserve, setPreserve] = useState(false);
   const [instructions, setInstructions] = useState("");
   const submit = () =>
     onSubmit({
-      preserveLabelComposite: preserve,
+      preserveLabelComposite: false,
       ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
     });
   return (
@@ -434,14 +427,6 @@ export function RegenerateForm({
         onChange={(event) => setInstructions(event.target.value)}
         className="w-full"
       />
-      <Checkbox checked={preserve} onChange={setPreserve}>
-        Etiketi birebir koruyarak yerleştir
-      </Checkbox>
-      {!compact && (
-        <p className="-mt-1 pl-6 text-footnote text-fg-3">
-          Ürünün gerçek fotoğrafı kesilip yeni sahneye yerleştirilir; etiket yeniden çizilmez.
-        </p>
-      )}
       <div className="flex items-center gap-1.5">
         <Button type="submit" variant="primary" size={compact ? "sm" : "md"} disabled={busy}>
           {busy && <Spinner size={11} />}

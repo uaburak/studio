@@ -196,11 +196,18 @@ function fakeModel(answers: { describe?: unknown; verify?: unknown[] }) {
 /** Gemini image stand-in (never the real API): returns `picture`, records the prompts. */
 function geminiImage(picture: Uint8Array) {
   const prompts: string[] = [];
+  /** The inline pictures of each request (base64 PNG / JPEG). */
+  const images: string[][] = [];
   const fetchFn: typeof fetch = async (_input, init) => {
     const body = JSON.parse(String(init?.body)) as {
       contents: { parts: { text?: string }[] }[];
     };
     prompts.push(body.contents[0]?.parts[0]?.text ?? "");
+    images.push(
+      ((body.contents[0]?.parts ?? []) as { inlineData?: { data?: string } }[]).flatMap((part) =>
+        part.inlineData?.data ? [part.inlineData.data] : [],
+      ),
+    );
     return new Response(
       JSON.stringify({
         candidates: [
@@ -221,7 +228,7 @@ function geminiImage(picture: Uint8Array) {
       { status: 200, headers: { "content-type": "application/json" } },
     );
   };
-  return { prompts, fetchFn };
+  return { prompts, images, fetchFn };
 }
 
 const dummyRenderer: RenderCapable = {
@@ -518,41 +525,31 @@ describe("strategy choice", () => {
     expect((await classifyProductPhoto(await png(800, 1000))).kind).toBe("environment");
   });
 
-  it("composites cut-out and white studio photos (B), redraws the others (A)", async () => {
-    const base = { requested: undefined, preserveProductLabel: false, upgrade: false };
+  it("always redraws (A): cut-outs, white studio shots and old composite requests too", async () => {
     const cut = await classifyProductPhoto(await cutoutPhoto());
+    const white = await classifyProductPhoto(await whitePhoto());
+    for (const measured of [cut, white, null]) {
+      for (const productPhotoKind of [
+        "cutout",
+        "white_studio",
+        "environment",
+        "ai",
+        undefined,
+      ] as const) {
+        const choice = chooseProductStrategy({ upgrade: false, productPhotoKind, measured });
+        expect(choice.strategy).toBe("full");
+      }
+    }
+    // A clean photo is named in the reason (it becomes the 2× reference and the close-up).
     expect(
-      chooseProductStrategy({ ...base, productPhotoKind: "unknown", measured: cut }).strategy,
-    ).toBe("composite");
+      chooseProductStrategy({ upgrade: false, productPhotoKind: "environment", measured: cut }),
+    ).toMatchObject({
+      strategy: "full",
+      photoKind: "cutout",
+      reason: expect.stringContaining("etiket yakın planı"),
+    });
     expect(
-      chooseProductStrategy({ ...base, productPhotoKind: "white_studio", measured: null }).strategy,
-    ).toBe("composite");
-    expect(
-      chooseProductStrategy({ ...base, productPhotoKind: "environment", measured: cut }).strategy,
-    ).toBe("composite");
-    expect(
-      chooseProductStrategy({ ...base, productPhotoKind: "ai", measured: null }).strategy,
-    ).toBe("full");
-    // The request and the old flag win; a photo upgrade is always redrawn.
-    expect(
-      chooseProductStrategy({
-        ...base,
-        requested: "full",
-        productPhotoKind: "cutout",
-        measured: cut,
-      }).strategy,
-    ).toBe("full");
-    expect(
-      chooseProductStrategy({
-        ...base,
-        preserveProductLabel: true,
-        productPhotoKind: "ai",
-        measured: null,
-      }).strategy,
-    ).toBe("composite");
-    expect(
-      chooseProductStrategy({ ...base, upgrade: true, productPhotoKind: "cutout", measured: cut })
-        .strategy,
+      chooseProductStrategy({ upgrade: true, productPhotoKind: "cutout", measured: cut }).strategy,
     ).toBe("full");
   });
 });
@@ -582,10 +579,31 @@ describe("prompts", () => {
       },
     });
     expect(prompt.startsWith("CORRECTION — try 2")).toBe(true);
-    expect(prompt).toContain('"NITRO-PLUS 9+B"');
+    expect(prompt).toContain("shot in camera on location, not a composite");
+    expect(prompt).toContain("Do NOT paste or cut out the reference photo");
+    expect(prompt).toContain("Physical integration (very important)");
+    expect(prompt).toContain("85mm lens, f/2.8");
+    expect(prompt).toContain("LABEL: REPRODUCE EXACTLY");
+    expect(prompt).toContain('- "NITRO-PLUS 9+B"');
+    expect(prompt).toContain('Critical values: "NITRO-PLUS 9+B"');
+    expect(prompt).toContain("write I without a dot");
     expect(prompt).toContain(NO_OVERLAY_RULE);
-    expect(prompt).toContain("upper ~30% of the frame");
+    // Relative composition (the image model does not keep percentages).
+    expect(prompt).toContain("at least as tall as the product itself");
+    expect(prompt).not.toMatch(/\d+ ?%/);
     expect(prompt).toContain("about 46 cm tall");
+    const withRefs = buildProductImagePrompt({
+      request: "Sera",
+      mode: "scene",
+      products: [{ product: product(), descriptions: [] }],
+      style: "",
+      aspectRatio: "3:4",
+      extras: { references: ["product", "closeup", "photo"], labelLines: ["BOL ÇİÇEK"] },
+    });
+    expect(withRefs).toContain("- Image 1: the product");
+    expect(withRefs).toContain("- Image 2: a close-up of the same label");
+    expect(withRefs).toContain("- Image 3: another photo of the same product");
+    expect(withRefs).toContain("keep the Turkish letters exactly");
 
     const scene = buildLabelPreservingScenePrompt("Domates tarlası, taş üstü", "3:4", {
       labelLines: ["NITRO-PLUS 9+B"],
@@ -701,14 +719,18 @@ describe("image.generate: product post line", () => {
     });
   });
 
-  it("composites a cut-out (B): scene only, the real product pasted, the label read back", async () => {
+  it("redraws a cut-out (A): seated on white 2× and a 3× label close-up as references", async () => {
     const { api, state } = createFakeApi({ brands: [fakeBrand()] });
     await seed(state, await cutoutPhoto());
-    const gemini = geminiImage(await png(1080, 1440, "#B0C4A0"));
+    const gemini = geminiImage(await png(1080, 1440));
     const model = fakeModel({ describe: DESCRIBED, verify: [allOk()] });
     const { deps, vision } = handlerDeps(api, {
       fetchFn: gemini.fetchFn,
-      vision: { ocr: { reference: LABEL_OCR, "final-product": LABEL_OCR, scene: [] } },
+      // The product found on the picture keeps the reference's ratio (400×500 → 648×810).
+      vision: {
+        productBox: { x: 0.2, y: 0.2, width: 0.6, height: 0.5625 },
+        ocr: { reference: LABEL_OCR, generated: LABEL_OCR },
+      },
       productVision: model.productVision,
     });
     const result = await runImage(deps, "job_b", {
@@ -718,48 +740,57 @@ describe("image.generate: product post line", () => {
       approval: APPROVAL,
     });
     expect(gemini.prompts).toHaveLength(1);
-    expect(gemini.prompts[0]).toContain("Do NOT draw any product");
-    expect(gemini.prompts[0]).toContain("space for a headline");
+    expect(gemini.prompts[0]).toContain("not a composite");
+    expect(gemini.prompts[0]).toContain("- Image 1: the product");
+    expect(gemini.prompts[0]).toContain("- Image 2: a close-up of the same label");
+    expect(gemini.prompts[0]).not.toContain("Do NOT draw any product");
+    // Image 1: the 400×500 product + 60 px margins, 2× → 1040×1240; Image 2: its middle 3×.
+    const [seated, closeUp] = gemini.images[0] ?? [];
+    const meta1 = await sharp(Buffer.from(seated ?? "", "base64")).metadata();
+    expect([meta1.width, meta1.height]).toEqual([1040, 1240]);
+    const meta2 = await sharp(Buffer.from(closeUp ?? "", "base64")).metadata();
+    expect([meta2.width, meta2.height]).toEqual([912, 660]);
     expect(result).toMatchObject({
-      strategy: "composite",
-      preserveProductLabel: true,
-      cutout: "alpha",
-      labelCheck: { status: "ok" },
+      strategy: "full",
+      preserveProductLabel: false,
       checkReport: { passed: true },
     });
-    expect(vision.calls.some((c) => c.command === "foreground-mask")).toBe(false);
+    // Nothing was cut and pasted: no scene placement.
+    expect(vision.calls.some((c) => c.file.includes("scene"))).toBe(false);
   });
 
-  it("stops after the tries, shows the best one and asks for a look (kontrol gerekli)", async () => {
+  it("stops after the tries with A only (never a paste) and asks for a look (kontrol gerekli)", async () => {
     const { api, state } = createFakeApi({ brands: [fakeBrand()] });
     await seed(state, await cutoutPhoto());
-    const gemini = geminiImage(await png(1080, 1440, "#B0C4A0"));
-    const model = fakeModel({ describe: DESCRIBED, verify: [allOk()] });
+    const gemini = geminiImage(await png(1080, 1440));
+    const model = fakeModel({
+      describe: DESCRIBED,
+      verify: [allOk({ "Eklenen ya da eksik öğe": "sahnede 'SALE' yazısı var" })],
+    });
     const { deps } = handlerDeps(api, {
       fetchFn: gemini.fetchFn,
-      vision: {
-        ocr: {
-          reference: LABEL_OCR,
-          "final-product": LABEL_OCR,
-          // The scene keeps drawing a word in the corner.
-          scene: [line("SALE", { x: 0.02, y: 0.02, width: 0.1, height: 0.04 })],
-        },
-      },
+      vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
       productVision: model.productVision,
     });
+    // An old request for a composite is a redraw too.
     const result = await runImage(deps, "job_c", {
       prompt: "Laboratuvar tezgâhı",
       productIds: ["prod_nitro"],
+      strategy: "composite",
+      preserveProductLabel: true,
       approval: APPROVAL,
     });
     expect(gemini.prompts).toHaveLength(3);
+    for (const prompt of gemini.prompts) expect(prompt).toContain("not a composite");
     expect(gemini.prompts[1]).toContain("NO text at all");
-    expect(result).toMatchObject({ needsReview: true, checkReport: { passed: false } });
+    expect(result).toMatchObject({
+      strategy: "full",
+      needsReview: true,
+      checkReport: { passed: false },
+    });
     const report = state.approvalCreates[0]?.checkReport;
-    expect(report?.needsReview).toBe(true);
+    expect(report?.attempts?.map((a) => a.strategy)).toEqual(["full", "full", "full"]);
     expect(report?.summary).toContain("Kontrol gerekli: 3 denemenin hiçbiri kontrolden geçmedi");
-    expect(report?.summary).toContain("“SALE”");
-    expect(report?.attempts).toHaveLength(3);
   });
 
   it("stops at the budget: a refused reservation keeps the best try so far", async () => {
@@ -872,14 +903,14 @@ describe("image.generate: product post line", () => {
     expect(state.approvalApproves).toHaveLength(1);
   });
 
-  it("composites a white-studio photo even when the record says 'environment'", async () => {
+  it("uses a white-studio photo as the 2× reference even when the record says 'environment'", async () => {
     const { api, state } = createFakeApi({ brands: [fakeBrand()] });
     await seed(state, await whitePhoto(), { photoKind: "environment" });
-    const gemini = geminiImage(await png(1080, 1440, "#B0C4A0"));
+    const gemini = geminiImage(await png(1080, 1440));
     const model = fakeModel({ describe: DESCRIBED, verify: [allOk()] });
     const { deps } = handlerDeps(api, {
       fetchFn: gemini.fetchFn,
-      vision: { ocr: { reference: LABEL_OCR, "final-product": [], scene: [] } },
+      vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
       productVision: model.productVision,
     });
     const result = await runImage(deps, "job_w", {
@@ -887,8 +918,9 @@ describe("image.generate: product post line", () => {
       productIds: ["prod_nitro"],
       approval: APPROVAL,
     });
-    expect(result).toMatchObject({ strategy: "composite", checkReport: { passed: true } });
-    expect(gemini.prompts[0]).toContain("Do NOT draw any product");
+    expect(result).toMatchObject({ strategy: "full", checkReport: { passed: true } });
+    expect(gemini.images[0]).toHaveLength(2);
+    expect(gemini.prompts[0]).toContain("- Image 2: a close-up of the same label");
   });
 
   it("makes one try only when asked (maxAttempts: 1)", async () => {
@@ -1021,15 +1053,18 @@ function chat() {
 }
 
 describe("chat tools: product post line", () => {
-  it("offers read_product_label and the strategy / tries of generate_ai_image", () => {
+  it("offers read_product_label and the tries of generate_ai_image, no cut-and-paste choice", () => {
     expect(STUDIO_TOOLS.some((t) => t.name === "read_product_label")).toBe(true);
     const gen = STUDIO_TOOLS.find((t) => t.name === "generate_ai_image");
     const schema = gen?.inputSchema as { properties: Record<string, unknown> } | undefined;
     const props = schema?.properties ?? {};
-    expect(Object.keys(props)).toEqual(expect.arrayContaining(["strategy", "maxAttempts"]));
+    expect(Object.keys(props)).toContain("maxAttempts");
+    for (const gone of ["strategy", "preserveProductLabel", "productPosition", "productScale"]) {
+      expect(Object.keys(props)).not.toContain(gone);
+    }
   });
 
-  it("generate_ai_image passes the strategy and tries; the consent card shows the most it can cost", async () => {
+  it("generate_ai_image drops an old composite request, passes the tries; the card shows the most it can cost", async () => {
     const c = chat();
     try {
       await seed(c.state, await cutoutPhoto());
@@ -1042,14 +1077,15 @@ describe("chat tools: product post line", () => {
       expect(res.isError, JSON.stringify(res.data)).toBe(false);
       expect(c.state.jobs[0]?.payload).toMatchObject({
         productIds: ["prod_nitro"],
-        strategy: "composite",
+        preserveProductLabel: false,
         maxAttempts: 2,
       });
+      expect(c.state.jobs[0]?.payload).not.toHaveProperty("strategy");
       await c.writer.flush();
       const consent = c.state.parts.find((p) => p.type === "consent");
       const detail = consent?.type === "consent" ? consent.detail : "";
       expect(detail).toContain("en çok 2 deneme");
-      expect(detail).toContain("ürün etiketi korunacak");
+      expect(detail).not.toContain("ürün etiketi korunacak");
     } finally {
       c.stop();
     }
@@ -1083,8 +1119,8 @@ describe("chat tools: product post line", () => {
           photoKind: "Dekupe (arka plansız)",
         },
       });
-      expect(String((got.data.product as Record<string, unknown>).imageStrategy)).toMatch(
-        /^composite/,
+      expect(String((got.data.product as Record<string, unknown>).imageStrategy)).toContain(
+        "kesip yapıştırma yok",
       );
     } finally {
       c.stop();
