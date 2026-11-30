@@ -70,6 +70,7 @@ import {
   wecraLoopLimits,
 } from "./agent.ts";
 import { type WecraCraftPlan, wecraCraft } from "./craft-seam.ts";
+import { pictureIdIndex, resolvePictureIds } from "./picture-ids.ts";
 import {
   captionWithHashtags,
   critiqueSchema,
@@ -810,12 +811,17 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
 
   ctx.progress(0.35, "Tuvalde kuruluyor");
   await keepCaption(d, plan.caption, plan.hashtags);
+  // Pictures by their real asset ids only (picture-ids.ts): a logo name or path is a 404.
+  const pictureIds = pictureIdIndex(brief.pictures, brand);
+  const firstOps = resolvePictureIds(plan.operations, pictureIds);
+  if (firstOps.problems.length)
+    logger.warn(`[job ${ctx.jobId}] wecra pictures: ${firstOps.problems.join(" | ")}`);
   const created = await canvasCreate(runner, content, {
     baseVersion: content.currentVersion?.version ?? null,
     slides: plan.slides,
     width: size.width,
     height: size.height,
-    operations: plan.operations,
+    operations: firstOps.operations,
     origin: "generated",
     note: `Wecra ile üretildi (${brand.label}).`.slice(0, 500),
     generateJobId: ctx.jobId,
@@ -825,6 +831,7 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
   let version = created.output.version;
   let problems = [
     ...plan.problems,
+    ...firstOps.problems,
     ...created.output.results.filter((r) => !r.ok).map((r) => `${r.tool}: ${r.summary}`),
   ];
 
@@ -864,10 +871,17 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
       await keepCaption(d, plan.caption, plan.hashtags);
     }
     if (critique.ok) break;
+    const fixOps = resolvePictureIds(critique.operations as CanvasOperation[], pictureIds);
+    if (fixOps.problems.length)
+      logger.warn(`[job ${ctx.jobId}] wecra fix pictures: ${fixOps.problems.join(" | ")}`);
+    if (fixOps.operations.length === 0) {
+      problems = [...critique.problems, ...fixOps.problems];
+      continue;
+    }
     try {
       const fixed = await canvasApply(runner, content, {
         version,
-        operations: critique.operations as CanvasOperation[],
+        operations: fixOps.operations,
         note: `AI düzeltmesi (${pass}/${passes}): ${critique.issues.slice(0, 3).join("; ")}`.slice(
           0,
           500,
@@ -878,6 +892,7 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
       version = fixed.output.version;
       problems = [
         ...critique.problems,
+        ...fixOps.problems,
         ...fixed.output.results.filter((r) => !r.ok).map((r) => `${r.tool}: ${r.summary}`),
       ];
     } catch (error) {

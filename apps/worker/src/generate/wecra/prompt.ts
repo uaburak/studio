@@ -255,6 +255,11 @@ export function wecraCritiquePrompt(input: {
     "",
     `Brief: ${asData(input.brief.title)} — ${asData(input.brief.brief).slice(0, 1_500)}`,
     "",
+    // The fix pass places pictures too (a missing logo): only by these real asset ids — a logo's
+    // token name or file path is not an id and Wecra answers 404 (2026-11-30, Partner Agro).
+    "Pictures you may place (image: {assetId}; ONLY these exact ids, never a logo name or file path):",
+    ...(input.brief.pictures?.length ? input.brief.pictures.map(pictureLine) : ["- (none)"]),
+    "",
     "Judge it as the art director: hierarchy, focal point, alignment and margins, spacing rhythm, type sizes and line breaks, contrast and legibility, overflow / clipping / overlaps, brand colours and fonts, the logo, copy errors (Turkish spelling, İ/ı), the brief.",
     'If it is publishable as it is, answer verdict "ok" with no operations. Otherwise verdict "fix", the issues (short, concrete), and the operations that fix them — on the real layer ids of the outline (update_nodes, create_nodes with parentId = a frameId, delete_nodes, set_properties …). Fix what is wrong; keep what works. Never change a slide frame\'s size or delete a slide frame.',
     ...(input.caption?.issues.length

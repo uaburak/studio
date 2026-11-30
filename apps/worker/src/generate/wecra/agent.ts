@@ -53,6 +53,7 @@ import { deviceFrameIssues, wecraReviewDevices } from "../device-request.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { type WecraCraftPlan, wecraCraft } from "./craft-seam.ts";
 import { DEVICE_FRAME_TOOL, prepareDeviceFrameCall } from "./device-frame.ts";
+import { pictureIdIndex, resolveOperationPictures } from "./picture-ids.ts";
 import { captionWithHashtags, normalizeHashtags } from "./plan.ts";
 import {
   AI_PICTURE_LAYER,
@@ -333,6 +334,8 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
   const slot = new GateSlot();
   // The owner's screens framed so far (place_device_frame takes the next one: device-frame.ts).
   const screensUsed = new Set<string>();
+  // The pictures the brief allows, by asset id and by the names the model may use instead.
+  const pictureIds = pictureIdIndex(brief.pictures, brand);
   let finishes = 0;
   let overrun = 0;
   // A rebuild after a lost session gets back the calls the lost design took.
@@ -548,6 +551,13 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
         }
         callArgs = prepared.args;
       }
+      // Pictures by their real asset ids only (picture-ids.ts): a logo name or path is a 404.
+      const pictures = resolveOperationPictures(name, callArgs, pictureIds);
+      if (pictures.drop) {
+        outcome.refused.push(pictures.problems.join(" ").slice(0, 300));
+        return fail(pictures.problems.join(" "));
+      }
+      callArgs = pictures.args;
       let out: Awaited<ReturnType<CanvasSession["call"]>>;
       try {
         out = await session.call(name, callArgs);
