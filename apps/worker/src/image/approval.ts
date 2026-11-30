@@ -2,7 +2,9 @@
  * A generated picture asks for the owner's word (docs/URETIM-RESIM.md §11–13): every picture
  * (every variant) becomes its own approval request with the AI check's report and the original
  * request (so "Yeniden üret" can run it again), and — when it came from a chat — a message with
- * the card in that chat. The worker never generates again on its own, whatever the check says.
+ * the card in that chat. A post picture is tried again by the job itself (attempts.ts) and then
+ * placed into its slot right away — the chat never asks "yeniden üreteyim mi?"; a failed check is
+ * only noted ("Kontrol gerekli"). A product photo upgrade still waits for "Olmuş mu?".
  */
 import type {
   ApprovalCheckReport,
@@ -20,6 +22,19 @@ export interface ApprovalMessageInput {
   regenerated: boolean;
   /** The label was composited from the real photo (`preserveProductLabel`). */
   composite: boolean;
+  /** The picture is placed into the post's slot right away (no question asked). */
+  placed?: boolean;
+}
+
+/** A post picture that goes into its slot without asking (a slot of a post to fill). */
+export function placesWithoutAsking(
+  target: ApprovalTarget | undefined,
+  payload: ImageGeneratePayload,
+): boolean {
+  if (!target || target.kind === "product_photo_upgrade") return false;
+  return Boolean(
+    (target.contentId ?? payload.targetContentId) && (target.slotId ?? payload.targetSlotId),
+  );
 }
 
 /** The chat message that carries the card ("Görsel geldi; kontrol: … Onaylıyor musun?"). */
@@ -43,18 +58,18 @@ export function approvalMessageText(input: ApprovalMessageInput): string {
             : ""
         }`
       : `kontrol: ${lowerFirst(input.report.summary || "bazı kısımlar hatalı geldi")}`;
-  const ask =
-    input.kind === "product_photo_upgrade"
-      ? "Olmuş mu? Onaylarsan ürünün fotoğrafı bununla değişir, eskisi 30 gün çöpte durur."
-      : "Onaylıyor musun, yeniden üreteyim mi?";
-  const composite =
-    input.report &&
-    !input.report.passed &&
-    !input.composite &&
-    input.kind !== "product_photo_upgrade"
-      ? " İstersen yeniden üretirken etiketi birebir koruyarak yerleştirebilirim (gerçek ürün fotoğrafı sahneye yapıştırılır)."
+  // A product photo upgrade replaces the product's photo: that one still asks. A post's picture
+  // never asks (2026-11-30, Burak): the job already tried again by itself; the best picture
+  // goes into the design and a failed check is only noted ("Kontrol gerekli").
+  if (input.kind === "product_photo_upgrade") {
+    return `${head}; ${stripEndDot(check)}. Olmuş mu? Onaylarsan ürünün fotoğrafı bununla değişir, eskisi 30 gün çöpte durur.`;
+  }
+  const placed = input.placed ? " Görsel tasarıma yerleştirildi." : "";
+  const review =
+    input.report && !input.report.passed
+      ? " Kontrol gerekli: istersen kartın düğmeleriyle değiştirebilirsin."
       : "";
-  return `${head}; ${stripEndDot(check)}. ${ask}${composite}`;
+  return `${head}; ${stripEndDot(check)}.${placed}${review}`;
 }
 
 function lowerFirst(text: string): string {
@@ -92,6 +107,7 @@ export function buildApprovalCreate(input: {
     variant: payload.variant,
     regenerated: Boolean(target.supersedesId),
     composite: input.composite ?? payload.preserveProductLabel,
+    placed: placesWithoutAsking(target, payload),
   });
   return {
     brandId: input.brandId,

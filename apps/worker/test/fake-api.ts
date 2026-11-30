@@ -122,6 +122,8 @@ export interface FakeApiState {
   productUpdates: { productId: string; patch: Record<string, unknown> }[];
   /** Approval requests the worker created (`workerApprovals.create`), in order. */
   approvalCreates: ApprovalCreate[];
+  /** `approvals.approve` calls the worker made (approval id, chosen asset). */
+  approvalApproves: { id: string; assetId: string | undefined }[];
   /** What `planning.context` answers (N5, N6): the brand's history and the period's days. */
   planningHistory: PlanningHistoryEntry[];
   specialDays: SpecialDay[];
@@ -242,6 +244,7 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
     products: [],
     productUpdates: [],
     approvalCreates: [],
+    approvalApproves: [],
     planningHistory: [],
     specialDays: [],
     planningCalls: [],
@@ -1214,6 +1217,12 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
         };
         state.assetRecords.push(assetRecord);
         return assetRecord;
+      },
+    },
+    approvals: {
+      approve: async (id: string, input: { assetId?: string } = {}) => {
+        state.approvalApproves.push({ id, assetId: input.assetId });
+        return { approval: { id, status: "approved" }, content: null, product: null, job: null };
       },
     },
     workerApprovals: {

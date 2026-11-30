@@ -43,7 +43,7 @@ import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
 import { type ContentRenderDeps, executeContentRender } from "../render/handler.ts";
 import { analyzePicture } from "../vision/analyze.ts";
 import { missingVisionHelper } from "../vision/helper.ts";
-import { buildApprovalCreate } from "./approval.ts";
+import { buildApprovalCreate, placesWithoutAsking } from "./approval.ts";
 import {
   type AttemptRecord,
   attemptEntries,
@@ -69,7 +69,12 @@ import {
   measureCutout,
   type ProductMeasure,
 } from "./geometry.ts";
-import { expectedFromOwner, type LabelCheck } from "./label-check.ts";
+import {
+  expectedFromOwner,
+  type LabelCheck,
+  mainLabelLines,
+  normalizeLabelText,
+} from "./label-check.ts";
 import {
   labelBlocksDelivery,
   type PreparedProduct,
@@ -80,12 +85,18 @@ import {
 import {
   describeReference,
   expectedLabelLines,
+  mainLabelLinesOf,
   type ReferenceDescription,
 } from "./product-description.ts";
 import { productLabelUpdate } from "./product-label.ts";
 import { buildProductImagePrompt, resolveStyle, scaleHint, withStyle } from "./product-prompt.ts";
 import { type ProductPhotoRef, selectProductReferences } from "./references.ts";
-import { chooseProductStrategy, classifyProductPhoto, type StrategyChoice } from "./strategy.ts";
+import {
+  chooseProductStrategy,
+  classifyProductPhoto,
+  type PhotoKindReading,
+  type StrategyChoice,
+} from "./strategy.ts";
 import { verifyProductImage } from "./verify.ts";
 import { productVisionCaller, type VisionModelCaller } from "./vision-model.ts";
 
@@ -547,12 +558,33 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
         }
         const descriptions = described.flatMap((d) => (d.description ? [d.description] : []));
 
-        // How to make it: B (composite the real product) or A (redraw and check).
-        const firstProductRef = productRefs[0] ?? references[0];
-        const measured =
-          productMode && firstProductRef
-            ? await classifyProductPhoto(firstProductRef.bytes).catch(() => null)
-            : null;
+        // How to make it: B (composite the real product) or A (redraw and check). Every product
+        // photo is measured from its pixels (the product record may not say: a server without
+        // 0041 sends no `photoKind`); a cut-out or white-studio one is the composite's source.
+        const measuredRefs: { ref: Reference; reading: PhotoKindReading | null }[] = [];
+        if (productMode) {
+          for (const ref of productRefs.length > 0 ? productRefs : references) {
+            measuredRefs.push({
+              ref,
+              reading: await classifyProductPhoto(ref.bytes).catch(() => null),
+            });
+          }
+        }
+        const clean = measuredRefs.find(
+          (m) => m.reading?.kind === "cutout" || m.reading?.kind === "white_studio",
+        );
+        const firstProductRef = clean?.ref ?? productRefs[0] ?? references[0];
+        const measured = clean?.reading ?? measuredRefs[0]?.reading ?? null;
+        if (productMode) {
+          deps.logger.info(
+            `[job ${ctx.jobId}] product photos measured: ${measuredRefs
+              .map(
+                (m) =>
+                  `${m.ref.assetId}=${m.reading?.kind ?? "?"}(şeffaf ${m.reading?.transparentBorder ?? "?"}, beyaz ${m.reading?.whiteBorder ?? "?"}, düz ${m.reading?.plainBorder ?? "?"})`,
+              )
+              .join(", ")}`,
+          );
+        }
         const strategyChoice: StrategyChoice = productMode
           ? chooseProductStrategy({
               requested: payload.strategy,
@@ -590,11 +622,23 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           (product0?.labelSource === "owner" && product0.labelText
             ? product0.labelText
             : undefined);
-        const quotedLabel = ownerLabel
-          ? expectedFromOwner(ownerLabel)
-          : product0?.labelText
-            ? expectedFromOwner(product0.labelText)
-            : expectedLabelLines(descriptions);
+        // Only the MAIN label text (product name, brand, big lines) is quoted and checked: fine
+        // print cannot be read in a photo, and unreadable is not wrong.
+        const names = [...products.map((p) => p.name), ...descriptions.map((d) => d.brand)];
+        const mainFromReading = mainLabelLinesOf(descriptions, names);
+        const mainLines = ownerLabel
+          ? mainLabelLines(expectedFromOwner(ownerLabel), { names })
+          : mainFromReading.length > 0
+            ? mainFromReading
+            : product0?.labelText
+              ? mainLabelLines(expectedFromOwner(product0.labelText), { names })
+              : [];
+        const mainKeys = new Set(mainLines.map(normalizeLabelText));
+        const minorLines = [
+          ...(ownerLabel ? expectedFromOwner(ownerLabel) : []),
+          ...expectedLabelLines(descriptions),
+        ].filter((l) => !mainKeys.has(normalizeLabelText(l)));
+        const quotedLabel = mainLines;
 
         // Keep the reading on the product the first time (step 1: read once, cached).
         if (productMode) {
@@ -624,7 +668,6 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
         const check = async (bytes: Uint8Array): Promise<ApprovalCheckReport | null> => {
           if (!productMode) return null;
           ctx.progress(0.7, "Yapay zekâ kontrolü: ürün referans fotoğraflarla karşılaştırılıyor");
-          const owner = ownerLabel ? expectedFromOwner(ownerLabel) : [];
           return verifyProductImage(
             { vision, stateDir: deps.stateDir, logger: deps.logger, model: visionCaller("verify") },
             {
@@ -639,10 +682,8 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
                 description: p.description,
                 notes: p.notes,
               })),
-              expectedLines:
-                owner.length > 0
-                  ? [...new Set([...owner, ...expectedLabelLines(descriptions)])]
-                  : expectedLabelLines(descriptions),
+              expectedLines: mainLines,
+              minorLines: [...new Set(minorLines)],
               mode: upgrade ? "upgrade" : "scene",
             },
             signal,
@@ -1067,9 +1108,13 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
 
         let filledContentId: string | undefined;
         let filledVersion: number | undefined;
+        // A product picture went through its tries already: the best one is used and a failed
+        // check is only noted (2026-11-30). Other pictures keep the old guard.
         const blocked =
-          (label ? labelBlocksDelivery(label.labelCheck) : false) ||
-          (checkReport !== null && !checkReport.passed);
+          !productMode &&
+          ((label ? labelBlocksDelivery(label.labelCheck) : false) ||
+            (checkReport !== null && !checkReport.passed));
+        let placedSlot = false;
         const notes = [...(label?.notes ?? [])];
 
         if (payload.approval) {
@@ -1090,6 +1135,27 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             );
             approvalId = created.id;
             await keep({ approvalId });
+            // A post's picture goes into its slot now (every engine, as "Onayla" does): the
+            // owner is not asked again; the card stays to swap it ("Yeniden üret").
+            if (placesWithoutAsking(payload.approval, payload)) {
+              ctx.progress(0.94, "Görsel tasarıma yerleştiriliyor");
+              try {
+                await deps.api.client.approvals.approve(
+                  approvalId,
+                  { assetId: uploaded.id },
+                  { signal },
+                );
+                placedSlot = true;
+              } catch (error) {
+                if (signal.aborted) throw error;
+                deps.logger.warn(
+                  `[job ${ctx.jobId}] placing the picture failed: ${(error as Error).message}`,
+                );
+                notes.push(
+                  "Görsel yuvaya yerleştirilemedi; onay kartından elle yerleştirebilirsiniz.",
+                );
+              }
+            }
           }
         } else if (payload.targetContentId && payload.targetSlotId) {
           if (blocked) {
@@ -1122,7 +1188,9 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           checkReport
             ? checkReport.passed
               ? "Tamamlandı · kontrol temiz"
-              : "Tamamlandı · kontrol farklar buldu, onayınız bekleniyor"
+              : placedSlot
+                ? "Tamamlandı · en iyi görsel yerleştirildi, kontrol gerekli"
+                : "Tamamlandı · kontrol farklar buldu, kontrol gerekli"
             : label && label.labelCheck.status !== "ok"
               ? `Tamamlandı · ${label.labelCheck.status === "skipped" || label.labelCheck.status === "no_label" ? "etiket doğrulanamadı" : "etiket uyuşmuyor, kontrol edin"}`
               : "Tamamlandı",
@@ -1148,6 +1216,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           ...(attempts ? { attempts } : {}),
           ...(checkReport?.needsReview ? { needsReview: true } : {}),
           ...(approvalId ? { approvalId } : {}),
+          ...(placedSlot ? { placed: true } : {}),
           ...(notes.length > 0 ? { notes } : {}),
           ...(blocked && payload.targetContentId && !payload.approval ? { slotSkipped: true } : {}),
           ...(filledContentId !== undefined ? { filledContentId } : {}),

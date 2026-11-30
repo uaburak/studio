@@ -21,8 +21,10 @@ import {
   correctiveInstructions,
   evaluateAttempt,
   finalReport,
+  labelProblemNote,
   nextStep,
   pickBest,
+  unreadableOnly,
 } from "../src/image/attempts.ts";
 import {
   buildLabelPreservingScenePrompt,
@@ -33,7 +35,7 @@ import {
 } from "../src/image/compose.ts";
 import { compareGeometry, dominantColors, measureCutout } from "../src/image/geometry.ts";
 import { createImageGenerateHandler, type ImageGenerateDeps } from "../src/image/handler.ts";
-import { compareLabel, normalizeLabelText } from "../src/image/label-check.ts";
+import { compareLabel, mainLabelLines, normalizeLabelText } from "../src/image/label-check.ts";
 import type { ReferenceDescription } from "../src/image/product-description.ts";
 import { createProductLabelReadHandler, productLabelUpdate } from "../src/image/product-label.ts";
 import {
@@ -357,22 +359,84 @@ describe("evaluateAttempt", () => {
     expect(bad.penalty).toBeGreaterThan(clean.penalty);
   });
 
-  it("fails a composite whose pasted label reads differently, with expected and read text", () => {
+  it("never fails a composite's real label (its own pixels), only the scene's extra text", () => {
+    const label = compareLabel({
+      expected: ["NITRO-PLUS 9+B"],
+      source: "ocr",
+      found: ["NITRO PIUS 9+8"],
+    });
+    expect(labelProblemNote(label)).toBe(
+      "etiket farklı: beklenen 'NITRO-PLUS 9+B', okunan 'NITRO PIUS 9+8'",
+    );
     const e = evaluateAttempt({
       strategy: "composite",
-      labelCheck: compareLabel({
-        expected: ["NITRO-PLUS 9+B"],
-        source: "ocr",
-        found: ["NITRO PIUS 9+8"],
-      }),
+      labelCheck: label,
       checkReport: { passed: true, items: allOk().items, summary: "" },
       strayText: ["SALE"],
     });
     expect(e.passed).toBe(false);
-    expect(e.problems.map((p) => p.code)).toEqual(["label", "extra_text"]);
-    expect(e.problems[0]?.note).toBe(
-      "etiket farklı: beklenen 'NITRO-PLUS 9+B', okunan 'NITRO PIUS 9+8'",
+    expect(e.problems.map((p) => p.code)).toEqual(["extra_text"]);
+  });
+
+  it("passes when only micro print cannot be read; fails a main text read wrong", () => {
+    expect(unreadableOnly("'PHYSIOLOGICAL', 'TECHNOLOGY' ve '1L' küçük yazıları okunamıyor")).toBe(
+      true,
     );
+    expect(unreadableOnly("'ALGROW' yerine 'ALGRAW' yazılmış")).toBe(false);
+    expect(unreadableOnly("beklenen 'ALGROW', görselde 'ALGR0W' okunuyor")).toBe(false);
+    const micro = evaluateAttempt({
+      strategy: "full",
+      checkReport: {
+        passed: false,
+        items: allOk({
+          "Etiket yazısı": "'PHYSIOLOGICAL', 'TECHNOLOGY', '1L' okunamıyor (çok küçük)",
+        }).items,
+        summary: "",
+      },
+    });
+    expect(micro).toMatchObject({ passed: true, problems: [], forgiven: ["Etiket yazısı"] });
+    const report = finalReport({
+      chosenReport: {
+        passed: false,
+        items: allOk({ "Etiket yazısı": "'TECHNOLOGY' okunamıyor" }).items,
+        summary: "Şu kısımlar hatalı geldi: etiket yazısı ('TECHNOLOGY' okunamıyor).",
+      },
+      records: [{ attempt: 1, strategy: "full", evaluation: micro }],
+      chosen: 0,
+    });
+    expect(report?.passed).toBe(true);
+    expect(report?.needsReview).toBeUndefined();
+    expect(report?.items.every((i) => i.ok)).toBe(true);
+    expect(report?.summary).toMatch(/^Kontrol temiz/);
+
+    const wrong = evaluateAttempt({
+      strategy: "full",
+      checkReport: {
+        passed: false,
+        items: allOk({ "Etiket yazısı": "ürün adı 'ALGROW' yerine 'ALGRAW' olmuş" }).items,
+        summary: "",
+      },
+    });
+    expect(wrong.passed).toBe(false);
+    expect(wrong.problems.map((p) => p.code)).toEqual(["label"]);
+    expect(nextStep(wrong, 1, 3)).toBe("retry");
+  });
+
+  it("checks only the main label lines: product name, brand and big lines", () => {
+    const lines = ["ALGROW", "PHYSIOLOGICAL", "TECHNOLOGY", "Stoller", "1L"];
+    const heights = new Map([
+      ["ALGROW", 0.08],
+      ["PHYSIOLOGICAL", 0.015],
+      ["TECHNOLOGY", 0.015],
+      ["Stoller", 0.03],
+      ["1L", 0.012],
+    ]);
+    expect(mainLabelLines(lines, { heights, names: ["Algrow", "Stoller"] })).toEqual([
+      "ALGROW",
+      "Stoller",
+    ]);
+    expect(mainLabelLines(lines, { names: ["Stoller Algrow"] })).toEqual(["ALGROW", "Stoller"]);
+    expect(mainLabelLines(["MYSTERY", "x 1L"], {})).toEqual(["MYSTERY"]);
   });
 
   it("is not verifiable without OCR and model, and then never retries", () => {
@@ -402,6 +466,7 @@ describe("retry decisions", () => {
     problems: passed ? [] : [{ code: "label", note: "x" }],
     penalty,
     labelScore,
+    forgiven: [],
   });
 
   it("retries while tries are left and stops when passed or out of tries", () => {
@@ -464,7 +529,7 @@ describe("strategy choice", () => {
     ).toBe("composite");
     expect(
       chooseProductStrategy({ ...base, productPhotoKind: "environment", measured: cut }).strategy,
-    ).toBe("full");
+    ).toBe("composite");
     expect(
       chooseProductStrategy({ ...base, productPhotoKind: "ai", measured: null }).strategy,
     ).toBe("full");
@@ -734,6 +799,98 @@ describe("image.generate: product post line", () => {
     expect(report?.summary).toContain("Aylık yapay zekâ bütçesi doldu");
   });
 
+  it("does not retry or ask when only micro print is unreadable, and places the picture", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    await seed(state, await png(800, 1000));
+    const gemini = geminiImage(await png(1080, 1350));
+    const model = fakeModel({
+      describe: { ...DESCRIBED, labelLines: ["NITRO-PLUS 9+B", "PHYSIOLOGICAL TECHNOLOGY", "1L"] },
+      verify: [
+        allOk({ "Etiket yazısı": "'PHYSIOLOGICAL TECHNOLOGY' ve '1L' okunamıyor, çok küçük" }),
+      ],
+    });
+    const { deps } = handlerDeps(api, {
+      fetchFn: gemini.fetchFn,
+      vision: {
+        ocr: {
+          reference: [
+            line("NITRO-PLUS 9+B", { ...LABEL_BOX, y: 0.3, height: 0.08 }),
+            line("PHYSIOLOGICAL TECHNOLOGY", { ...LABEL_BOX, y: 0.5, height: 0.01 }),
+            line("1L", { ...LABEL_BOX, y: 0.6, height: 0.01 }),
+          ],
+          // The picture: the name reads, the small print does not.
+          generated: [line("NITRO-PLUS 9+B", LABEL_BOX)],
+        },
+      },
+      productVision: model.productVision,
+    });
+    const result = await runImage(deps, "job_m", {
+      prompt: "Serada",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+    });
+    expect(gemini.prompts).toHaveLength(1);
+    // Only the main text is quoted to the model.
+    expect(gemini.prompts[0]).toContain('"NITRO-PLUS 9+B"');
+    expect(gemini.prompts[0]).not.toContain('"1L"');
+    const verify = model.calls.find((c) => c.kind === "verify");
+    const text = verify?.req.content.find((b) => b.type === "text");
+    expect(text?.type === "text" ? text.text : "").toContain("ANA YAZILAR");
+    expect(result).toMatchObject({ checkReport: { passed: true }, placed: true });
+    const created = state.approvalCreates[0];
+    expect(created?.chatMessage?.text).toContain("kontrol: temiz");
+    expect(created?.chatMessage?.text).not.toMatch(/üreteyim mi|Onaylıyor musun/);
+    expect(state.approvalApproves).toEqual([{ id: "apr_1", assetId: "asset_gen_1" }]);
+  });
+
+  it("after the last try it goes on with the best picture without asking (kontrol gerekli)", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    await seed(state, await png(800, 1000));
+    const gemini = geminiImage(await png(1080, 1350));
+    const model = fakeModel({
+      describe: DESCRIBED,
+      verify: [allOk({ "Etiket yazısı": "ürün adı 'NITRO-PLUS' yerine 'NITRO-PIUS' olmuş" })],
+    });
+    const { deps } = handlerDeps(api, {
+      fetchFn: gemini.fetchFn,
+      vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
+      productVision: model.productVision,
+    });
+    const result = await runImage(deps, "job_x", {
+      prompt: "Tarla",
+      productIds: ["prod_nitro"],
+      maxAttempts: 2,
+      approval: APPROVAL,
+    });
+    expect(gemini.prompts).toHaveLength(2);
+    expect(gemini.prompts[1]).toContain("CORRECTION — try 2");
+    expect(result).toMatchObject({ needsReview: true, placed: true });
+    const created = state.approvalCreates[0];
+    expect(created?.checkReport?.summary).toContain("Kontrol gerekli: 2 denemenin hiçbiri");
+    expect(created?.chatMessage?.text).toContain("Görsel tasarıma yerleştirildi. Kontrol gerekli");
+    expect(created?.chatMessage?.text).not.toMatch(/üreteyim mi|Onaylıyor musun/);
+    expect(state.approvalApproves).toHaveLength(1);
+  });
+
+  it("composites a white-studio photo even when the record says 'environment'", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    await seed(state, await whitePhoto(), { photoKind: "environment" });
+    const gemini = geminiImage(await png(1080, 1440, "#B0C4A0"));
+    const model = fakeModel({ describe: DESCRIBED, verify: [allOk()] });
+    const { deps } = handlerDeps(api, {
+      fetchFn: gemini.fetchFn,
+      vision: { ocr: { reference: LABEL_OCR, "final-product": [], scene: [] } },
+      productVision: model.productVision,
+    });
+    const result = await runImage(deps, "job_w", {
+      prompt: "Sera",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+    });
+    expect(result).toMatchObject({ strategy: "composite", checkReport: { passed: true } });
+    expect(gemini.prompts[0]).toContain("Do NOT draw any product");
+  });
+
   it("makes one try only when asked (maxAttempts: 1)", async () => {
     const { api, state } = createFakeApi({ brands: [fakeBrand()] });
     await seed(state, await png(800, 1000));
@@ -788,7 +945,7 @@ describe("product.label_read", () => {
     const owner = productLabelUpdate({
       product: product({ labelText: "NITRO-PLUS 9+B", labelSource: "owner", packaging: "unknown" }),
       description: description(),
-      measured: { kind: "cutout", transparentBorder: 1, whiteBorder: 0 },
+      measured: { kind: "cutout", transparentBorder: 1, whiteBorder: 0, plainBorder: 0 },
       now,
     });
     expect(owner).not.toHaveProperty("labelText");
@@ -800,7 +957,7 @@ describe("product.label_read", () => {
     const ai = productLabelUpdate({
       product: product({ photoKind: "unknown", netQuantity: "" }),
       description: description({ aiGenerated: true }),
-      measured: { kind: "white_studio", transparentBorder: 0, whiteBorder: 1 },
+      measured: { kind: "white_studio", transparentBorder: 0, whiteBorder: 1, plainBorder: 1 },
       now,
     });
     expect(ai).toMatchObject({

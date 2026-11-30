@@ -204,15 +204,20 @@ export interface VerifyInput {
   generated: Uint8Array;
   references: readonly { bytes: Uint8Array; description: ReferenceDescription | null }[];
   products: readonly { name: string; category: string; description: string; notes: string }[];
-  /** The label lines that must read the same (verbatim, from the references). */
+  /**
+   * The label's MAIN lines that must read the same (product name, brand, big lines;
+   * `mainLabelLines`). Only these are checked.
+   */
   expectedLines: readonly string[];
+  /** The label's fine print (shown to the model as context, never required). */
+  minorLines?: readonly string[];
   mode: "scene" | "upgrade";
 }
 
 const VERIFY_SYSTEM = `Sen titiz bir müşterisin. Ürününü profesyonel bir ürün fotoğrafçısına verdin; o çekip SON GÖRSEL'i teslim etti. SON GÖRSEL'i ürünün kendi fotoğraflarıyla (REFERANS) ve bilgileriyle karşılaştır.
 Kural: ürün üzerinde HİÇBİR fiziksel değişikliğe izin yok. Kadraj, ortam, ambiyans, ışık ve fotoğraf kalitesi değişebilir; bunlar hata değildir.
 Her başlığı ayrı değerlendir: ${CHECK_ASPECTS.map((a) => `"${a}"`).join(", ")}.
-- "Etiket yazısı": görünen her satır referanstakiyle harfi harfine aynı mı (Türkçe karakterler, rakamlar, % gibi işaretler dahil)? Görselin göstermediği bir yüzdeki satırlar hata değildir.
+- "Etiket yazısı": YALNIZCA etiketin ANA YAZILARINI denetle: ürün adı, marka adı ve büyük/başlık düzeyindeki yazılar (sana "ANA YAZILAR" diye verilir). Bunlar okunuyorsa referanstakiyle aynı mı? Küçük, ince, mikro baskı (alt başlıklar, içerik tabloları, miktar, küçük sloganlar, "TECHNOLOGY" gibi küçük satırlar) okunamıyorsa bu HATA DEĞİLDİR: fotoğrafta küçük yazı okunmaz. Okunamayan ≠ yanlış. Yalnızca bir ana yazı açıkça YANLIŞ, harfleri karışmış, bozuk ya da başka bir kelime olarak okunuyorsa ok=false ver ve notta "beklenen 'X', görselde 'Y'" yaz. Ana yazı küçük kaldığı için okunmuyorsa ama şekli, rengi ve yerleşimi doğruysa ok=true. Görselin göstermediği bir yüzdeki satırlar hata değildir.
 - "Eklenen ya da eksik öğe": üründe olmayan bir yazı, etiket, ikon, ikinci ürün eklenmiş ya da üründeki bir öğe kaybolmuş mu?
 - "Gerçekçilik ve kalite": gerçek bir ürün fotoğrafı gibi mi (yapay zekâ izleri, eriyen harfler, bozuk kenarlar, yanlış gölge, fiziksel olarak imkânsız yerleşim)?
 Not alanı hatayı tam adıyla söylesin, ör. "arka etiketteki 'Bor %11' yazısı 'Bor %1' olmuş", "kapak beyaz yerine gri", "logodaki yaprak simgesi eksik". Doğru olan başlıkta not boş kalabilir. Emin olmadığın şeyi hata sayma ama görmediğini doğru da sayma. Türkçe yaz, yalnızca JSON döndür.`;
@@ -287,10 +292,16 @@ export async function verifyProductImage(
         (p) =>
           `- ${p.name}${p.category ? ` (${p.category})` : ""}${p.description ? `: ${p.description}` : ""}${p.notes ? ` · Notlar: ${p.notes.slice(0, 500)}` : ""}`,
       ),
-      "Etiketteki satırlar (referanslardan, harfi harfine):",
+      "ANA YAZILAR (yalnızca bunlar denetlenir; referanslardan, harfi harfine):",
       ...(input.expectedLines.length > 0
         ? input.expectedLines.map((l) => `| ${l}`)
         : ["(okunur yazı yok)"]),
+      ...((input.minorLines ?? []).length > 0
+        ? [
+            "Küçük yazılar (bilgi için; okunamamaları hata değildir):",
+            ...(input.minorLines ?? []).slice(0, 30).map((l) => `| ${l}`),
+          ]
+        : []),
       label
         ? `Apple Vision SON GÖRSEL'de şunları okudu:\n${(found ?? []).map((l) => `| ${l}`).join("\n") || "(hiçbir yazı)"}\nOCR karşılaştırması: ${label.findings.length === 0 ? "bütün satırlar aynen okundu" : label.findings.map(findingNote).join("; ")}.`
         : "SON GÖRSEL OCR ile okunamadı; yazıları kendin oku.",

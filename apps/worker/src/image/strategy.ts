@@ -28,20 +28,31 @@ export interface PhotoKindReading {
   transparentBorder: number;
   /** Share of the border that is plain near-white (0…1). */
   whiteBorder: number;
+  /** Share of the opaque border close to its own median colour (a plain backdrop, 0…1). */
+  plainBorder: number;
 }
 
 /** A border this transparent is a cut-out. */
-const CUTOUT_BORDER = 0.6;
-/** A border this white (and opaque) is a white studio shot. */
-const WHITE_BORDER = 0.85;
+const CUTOUT_BORDER = 0.5;
+/**
+ * A border this near-white (and opaque) is a white studio shot. Lenient on purpose (2026-11-30):
+ * a "dekupe" JPEG on white is often cropped tight, the product touching an edge or two.
+ */
+const WHITE_BORDER = 0.6;
 /** Near-white: every channel at least this, and grey (channels within WHITE_SPREAD). */
-const WHITE_MIN = 232;
-const WHITE_SPREAD = 20;
+const WHITE_MIN = 225;
+const WHITE_SPREAD = 26;
+/** A plain light backdrop (light grey / cream seamless): this share near the median colour… */
+const PLAIN_BORDER = 0.75;
+const PLAIN_DISTANCE = 24;
+/** …and the median at least this bright. */
+const PLAIN_MIN_BRIGHTNESS = 200;
 
 /**
  * Classify a product photo from its pixels: a mostly transparent border → `cutout`; a mostly
- * plain near-white opaque border → `white_studio`; anything else → `environment`. The border is
- * the outer 4 % ring of the picture (scaled to ≤ 256 px first).
+ * near-white opaque border, or a plain light backdrop (one colour all round, bright) →
+ * `white_studio`; anything else → `environment`. The border is the outer 4 % ring of the picture
+ * (scaled to ≤ 256 px first). Measured on every job (the product record may not say).
  */
 export async function classifyProductPhoto(bytes: Uint8Array): Promise<PhotoKindReading> {
   const { data, info } = await sharp(bytes, { animated: false })
@@ -56,6 +67,7 @@ export async function classifyProductPhoto(bytes: Uint8Array): Promise<PhotoKind
   let total = 0;
   let transparent = 0;
   let white = 0;
+  const opaque: [number, number, number][] = [];
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       if (x >= ring && x < w - ring && y >= ring && y < h - ring) continue;
@@ -69,23 +81,36 @@ export async function classifyProductPhoto(bytes: Uint8Array): Promise<PhotoKind
         transparent++;
         continue;
       }
+      if (a > 230) opaque.push([r, g, b]);
       const lo = Math.min(r, g, b);
       const hi = Math.max(r, g, b);
       if (a > 230 && lo >= WHITE_MIN && hi - lo <= WHITE_SPREAD) white++;
     }
   }
+  const median = (k: 0 | 1 | 2) => {
+    const v = opaque.map((p) => p[k]).sort((a, b) => a - b);
+    return v[Math.floor(v.length / 2)] ?? 0;
+  };
+  const m: [number, number, number] = [median(0), median(1), median(2)];
+  const near = opaque.filter(
+    (p) => Math.hypot(p[0] - m[0], p[1] - m[1], p[2] - m[2]) <= PLAIN_DISTANCE,
+  ).length;
   const transparentBorder = total ? transparent / total : 0;
   const whiteBorder = total ? white / total : 0;
+  const plainBorder = opaque.length ? near / opaque.length : 0;
+  const bright = (m[0] + m[1] + m[2]) / 3 >= PLAIN_MIN_BRIGHTNESS;
   const kind =
     transparentBorder >= CUTOUT_BORDER
       ? "cutout"
-      : whiteBorder >= WHITE_BORDER
+      : whiteBorder >= WHITE_BORDER || (bright && plainBorder >= PLAIN_BORDER)
         ? "white_studio"
         : "environment";
+  const round = (v: number) => Math.round(v * 1000) / 1000;
   return {
     kind,
-    transparentBorder: Math.round(transparentBorder * 1000) / 1000,
-    whiteBorder: Math.round(whiteBorder * 1000) / 1000,
+    transparentBorder: round(transparentBorder),
+    whiteBorder: round(whiteBorder),
+    plainBorder: round(plainBorder),
   };
 }
 
@@ -139,8 +164,12 @@ export function chooseProductStrategy(input: {
       reason: "İstek üzerine ürün referanslardan yeniden çiziliyor ve kontrol ediliyor (A).",
     };
   }
+  // A photo measured clean (cut-out / white studio) wins over the record: its own pixels can be
+  // pasted, so the label cannot change (the record may describe another photo, or be missing).
+  const measuredClean =
+    input.measured?.kind === "cutout" || input.measured?.kind === "white_studio";
   const known =
-    input.productPhotoKind && input.productPhotoKind !== "unknown"
+    !measuredClean && input.productPhotoKind && input.productPhotoKind !== "unknown"
       ? input.productPhotoKind
       : undefined;
   const kind: ProductPhotoKind = known ?? input.measured?.kind ?? "unknown";

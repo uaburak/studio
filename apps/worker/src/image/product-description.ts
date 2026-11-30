@@ -13,11 +13,11 @@ import type { BrandProduct } from "@studio/contract";
 import type { Logger } from "../log.ts";
 import type { VisionHelper } from "../vision/helper.ts";
 import { removeDir, visionWorkDir, writeUpright } from "./compose.ts";
-import { normalizeLabelText, tokenSimilarity } from "./label-check.ts";
+import { mainLabelLines, normalizeLabelText, tokenSimilarity } from "./label-check.ts";
 import { modelPicture, type VisionModelCaller } from "./vision-model.ts";
 
 /** Bump when the description's shape or the reading changes (old cache entries are redone). */
-export const DESCRIPTION_VERSION = 2;
+export const DESCRIPTION_VERSION = 3;
 
 export interface DescribedColor {
   name: string;
@@ -35,6 +35,11 @@ export interface ReferenceDescription {
   view: string;
   /** Every label line verbatim, top to bottom. */
   labelLines: string[];
+  /**
+   * The MAIN lines (product name, brand, big lines; `mainLabelLines`): the only ones a picture
+   * is checked against (v3). Fine print is described, never required.
+   */
+  mainLines?: string[];
   labelSource: "ocr" | "model" | "ocr+model" | "none";
   brand: string;
   logo: string;
@@ -313,6 +318,7 @@ async function runDescribeReference(
   const notes: string[] = [];
 
   let ocrLines: string[] = [];
+  const ocrHeights = new Map<string, number>();
   let ocrRan = false;
   if (await deps.vision.available()) {
     const dir = await visionWorkDir(deps.stateDir);
@@ -320,6 +326,12 @@ async function runDescribeReference(
       const file = await writeUpright(dir, "reference-describe.png", input.bytes);
       const ocr = await deps.vision.ocr(file, {});
       ocrLines = ocrReadingOrder(ocr.lines);
+      for (const l of ocr.lines) {
+        const t = l.text.trim();
+        if (t && l.confidence >= MIN_OCR_CONFIDENCE) {
+          ocrHeights.set(t, Math.max(ocrHeights.get(t) ?? 0, l.box.height));
+        }
+      }
       ocrRan = true;
     } catch (error) {
       notes.push(`Etiket OCR ile okunamadı (${(error as Error).message}).`);
@@ -373,6 +385,10 @@ async function runDescribeReference(
     hash,
     view: str(out.view, 80),
     labelLines: label.lines,
+    mainLines: mainLabelLines(label.lines, {
+      heights: ocrHeights,
+      names: [input.productName ?? "", str(out.brand, 200)],
+    }),
     labelSource: label.source,
     brand: str(out.brand, 200),
     logo: str(out.logo, 500),
@@ -405,6 +421,29 @@ export function expectedLabelLines(descriptions: readonly ReferenceDescription[]
   const seen = new Set<string>();
   for (const d of descriptions) {
     for (const l of d.labelLines) {
+      const key = normalizeLabelText(l);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(l);
+    }
+  }
+  return out;
+}
+
+/**
+ * The MAIN label lines of the references (product name, brand, big lines), once each: what a
+ * generated picture is checked against. Older readings without `mainLines` are split here by
+ * the product's and brand's names.
+ */
+export function mainLabelLinesOf(
+  descriptions: readonly ReferenceDescription[],
+  names: readonly string[],
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const d of descriptions) {
+    const main = d.mainLines ?? mainLabelLines(d.labelLines, { names: [...names, d.brand] });
+    for (const l of main) {
       const key = normalizeLabelText(l);
       if (!key || seen.has(key)) continue;
       seen.add(key);

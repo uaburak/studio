@@ -482,3 +482,22 @@ Maliyet (fiyat tablosu `@studio/contract` ai-pricing, `gemini-nano-banana-2.1`):
 (görsel çıkışı ~1.290 token × 30 $/M + istem); kontrol (Gemini Pro görsel karşılaştırma) ≈ 0,01–0,02 $;
 etiket okuma ilk seferde ≈ 0,01 $, sonra önbellekten. Görsel başına: tek denemede ≈ 0,05–0,06 $, en kötü
 durumda (3 deneme) ≈ 0,15–0,18 $.
+
+### Düzeltme (2026-11-30 akşam, canlı deneme: Partner Agro / Stoller Algrow)
+
+- **Yalnızca ana yazılar denetlenir.** Etiketin ana yazıları (ürün adı, marka ve OCR'da en büyük
+  satırın en az yarısı yüksekliğindeki satırlar; `label-check.ts` `mainLabelLines`, tarif sürümü 3
+  `mainLines`) prompta tırnakla yazılır ve kontrol edilir. Küçük/ince baskı ("PHYSIOLOGICAL",
+  "TECHNOLOGY", "1L") modele yalnızca bilgi olarak verilir; okunamaması hata değildir (okunamayan ≠
+  yanlış). Model bir etiket notunda yalnızca "okunamıyor / çok küçük" diyorsa (`unreadableOnly`) hata
+  sayılmaz, raporda "küçük yazı okunamadı; hata sayılmadı" diye geçer. Kompozitte (B) ürünün kendi
+  pikselleri yapıştırıldığı için etiket hiçbir zaman hata sebebi değildir.
+- **Sorulmaz, yerleştirilir.** Post yuvası için üretilen görsel denemeler bitince (geçen ya da en
+  iyi) worker tarafından onay isteği açılıp hemen onaylanır (`POST /api/approvals/{id}/approve`, her
+  motorda "Onayla" ile aynı yerleştirme). Sohbet mesajı soru sormaz: "Görsel tasarıma yerleştirildi."
+  ve gerekirse "Kontrol gerekli". Sahibin onayı yalnızca ücret izin kartındadır; kart "Yeniden üret"
+  için durur. Ürün fotoğrafı iyileştirme ("Olmuş mu?") eskisi gibi sorar.
+- **B her seferinde piksellerden seçilir.** Ürünün bütün referans fotoğrafları ölçülür; biri dekupe
+  ya da beyaz/açık düz zeminliyse (eşikler gevşetildi: kenarın ≥ %60'ı beyaz ya da ≥ %75'i tek açık
+  renk) o fotoğraf kompozitin kaynağı olur ve kayıttaki `photoKind` (bulutta 0041 yoksa hiç gelmez,
+  ya da başka bir fotoğrafı anlatır) bunu ezmez. Ölçümler iş günlüğüne yazılır.
