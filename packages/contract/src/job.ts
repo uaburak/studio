@@ -518,14 +518,10 @@ export const ImageGeneratePayload = z
       })
       .optional(),
     /**
-     * How a product picture is made (docs/URETIM-RESIM.md "Ürün postu hattı"):
-     * - `composite` (B): the model draws only the scene; the product's own photo is cut out and
-     *   composited pixel for pixel, so the label cannot change (the default for cut-out and
-     *   white-studio photos);
-     * - `full` (A): the model redraws the product from the references, the result is checked
-     *   (the default for photos in a real setting and AI-made ones);
-     * - `auto` (also when absent): chosen from the product's `photoKind`, else from the photo.
-     * `preserveProductLabel: true` is the same as `composite`.
+     * Kept for older callers and ignored: a product picture is always a full redraw (`full`,
+     * the model re-photographs the product inside the scene; docs/URETIM-RESIM.md "Ürün postu
+     * hattı"). Cut-and-paste (`composite`, also `preserveProductLabel`) was dropped on
+     * 2026-11-30: the pasted product looked taped on. The worker never composites.
      */
     strategy: ProductImageStrategyRequest.optional(),
     /**

@@ -203,7 +203,7 @@ describe("approval card", () => {
     expect(approve).toHaveBeenCalledWith("a", { assetId: "y" });
   });
 
-  it("asks before regenerating, with the label choice and an instruction", async () => {
+  it("asks before regenerating, with an instruction (no cut-and-paste choice)", async () => {
     const a = approval("a");
     const regenerate = vi.fn(async () =>
       result({ ...a, status: "superseded", regenerateJobId: "j2" }),
@@ -212,12 +212,10 @@ describe("approval card", () => {
     await userEvent.click(screen.getByRole("button", { name: /Yeniden üret/ }));
     const form = screen.getByRole("form", { name: "Yeniden üret" });
     await userEvent.type(within(form).getByRole("textbox"), "daha sıcak ışık");
-    await userEvent.click(
-      within(form).getByRole("checkbox", { name: "Etiketi birebir koruyarak yerleştir" }),
-    );
+    expect(within(form).queryByRole("checkbox")).toBeNull();
     await userEvent.click(within(form).getByRole("button", { name: "Yeniden üret" }));
     expect(regenerate).toHaveBeenCalledWith("a", {
-      preserveLabelComposite: true,
+      preserveLabelComposite: false,
       instructions: "daha sıcak ışık",
     });
   });

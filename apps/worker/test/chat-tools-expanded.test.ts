@@ -310,7 +310,7 @@ describe("Expanded Studio Chat Agent Tools (Wave 2A)", () => {
           aspectRatio: "4:5",
           imageSize: "2K",
           referenceAssetIds: ["asset_pack_1"],
-          preserveProductLabel: true,
+          preserveProductLabel: false,
           targetContentId: "cnt_1",
           targetSlotId: "hero-slot",
           // The picture asks for the owner's word in this chat before it fills the slot.
