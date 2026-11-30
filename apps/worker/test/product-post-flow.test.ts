@@ -257,15 +257,24 @@ describe("sohbet: ürün postu isteği şablon yoluna düşmez", () => {
     const c = chat(false);
     try {
       seed(c.state, false);
-      await c.ex.execute("generate_post", {
+      const res = await c.ex.execute("generate_post", {
         brief: "Cellerate",
         products: ["@sett"],
         imageSlot: "none",
       });
-      const [payload] = generated(c.state);
-      // The owner said no to the paid picture: the slot stays empty, never a pasted cut-out.
-      expect(payload?.imageSlot).toBe("ai_generate");
-      expect(payload?.slotImage).toBeUndefined();
+      // The owner said no to the paid scene picture: no product post at all (never a design
+      // with the catalogue photo or an empty scene).
+      expect(res.data).toMatchObject({ ok: false, reason: "product_scene_needs_image" });
+      expect(generated(c.state)).toEqual([]);
+      expect(c.state.contents.size).toBe(0);
+      const noAsk = await c.ex.execute("generate_post", {
+        brief: "Cellerate",
+        products: ["@sett"],
+        aiImage: false,
+        repeat: true,
+      });
+      expect(noAsk.data).toMatchObject({ ok: false, reason: "product_scene_needs_image" });
+      expect(generated(c.state)).toEqual([]);
     } finally {
       c.stop();
     }
@@ -506,7 +515,7 @@ describe("Wecra: ürün postu düzeni", () => {
     const text = wecraDesignPrompt(brief);
     expect(text).toContain(`"${AI_PICTURE_LAYER}" at x 0, y 0, 1080x1350 (full bleed`);
     expect(text).toContain("logo strip");
-    expect(text).toContain("Do NOT place the product photos");
+    expect(text).toContain("never place any picture in it");
     expect(text).not.toContain("never put text over it");
     expect(pictureAreaNotes(brief).join(" ")).toContain("full-bleed AI scene photo");
   });

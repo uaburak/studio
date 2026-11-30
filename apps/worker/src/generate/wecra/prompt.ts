@@ -53,6 +53,11 @@ export interface WecraBrief {
   pictures: WecraPicture[];
   /** A device frame the design must (or must not) use (device-request.ts); null: none asked. */
   deviceFrame?: DeviceFrameRule | null;
+  /**
+   * A product post whose picture is the AI scene (the engine sets it: an "AI görsel" slot and a
+   * product). Its product photos are references of the image line, never pictures of the design.
+   */
+  productScene?: boolean;
 }
 
 const json = (v: unknown) => JSON.stringify(v, null, 1);
@@ -158,8 +163,9 @@ function pictureLine(p: WecraPicture): string {
  * greenhouse / field fills the whole frame, the text block on top, the logo strip at the bottom).
  */
 export function isProductScenePost(
-  brief: Pick<WecraBrief, "imageSlot" | "pictures" | "contentType">,
+  brief: Pick<WecraBrief, "imageSlot" | "pictures" | "contentType" | "productScene">,
 ): boolean {
+  if (brief.productScene !== undefined) return brief.productScene;
   return (
     brief.imageSlot === "ai_generate" &&
     brief.contentType !== "carousel" &&
@@ -167,13 +173,17 @@ export function isProductScenePost(
   );
 }
 
+/** What every pass must keep on a product post (design, critique, agent). */
+export const PRODUCT_SCENE_KEEP = `PRODUCT POST RULES: the "${AI_PICTURE_LAYER}" rectangle is the full-bleed AI scene photo (the product re-photographed in its setting), made and approved after the design: it MUST stay an empty quiet tint now — never place any picture in it (no place_image, no image fill), never delete or shrink it; a grey "${AI_PICTURE_LAYER}" is correct, not a problem. The product's catalogue photo is never part of the design. Logos only from the listed logo assetIds, each as a RECTANGLE with image scaleMode "FIT" at the logo's own proportions (never FILL, never cropped, no white box behind it); a partner without a logo file in the list is left out (never typed as text).`;
+
 function productSceneRule(brief: WecraBrief): string {
   const { width, height } = brief.size;
   return [
     `PRODUCT POST: an AI scene picture (the product photographed at real scale in its setting${brief.imageBrief ? `: ${asData(brief.imageBrief)}` : ""}) fills the WHOLE frame later.`,
     `Leave exactly one RECTANGLE named exactly "${AI_PICTURE_LAYER}" at x 0, y 0, ${width}x${height} (full bleed, a quiet brand tint), as the bottom layer behind everything.`,
     "The picture keeps calm space at the top: put the text block there, centred — a small line, a big bold headline (the product name or the post's promise), a short subtitle. Along the bottom edge a logo strip: the brand's logo on the left, partner logos (e.g. Stoller, Corteva biologicals) on the right, only from the logos listed above, each in the version made for the background it sits on (on a bright sky / light area the logo for light backgrounds, on dark soil or foliage the one for dark backgrounds).",
-    "Do NOT place the product photos listed above: the AI picture shows the product, they are only its references. No white background, panels, cards, pedestals, frames or shadows over the picture; follow the brand's sample posts.",
+    "No white background, panels, cards, pedestals, frames or shadows over the picture; follow the brand's sample posts.",
+    PRODUCT_SCENE_KEEP,
   ].join(" ");
 }
 
@@ -257,6 +267,7 @@ export function wecraCritiquePrompt(input: {
     "",
     // The fix pass places pictures too (a missing logo): only by these real asset ids — a logo's
     // token name or file path is not an id and Wecra answers 404 (2026-11-30, Partner Agro).
+    ...(isProductScenePost(input.brief) ? [PRODUCT_SCENE_KEEP, ""] : []),
     "Pictures you may place (image: {assetId}; ONLY these exact ids, never a logo name or file path):",
     ...(input.brief.pictures?.length ? input.brief.pictures.map(pictureLine) : ["- (none)"]),
     "",

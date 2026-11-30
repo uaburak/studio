@@ -64,7 +64,15 @@ function executor(init: Parameters<typeof createFakeApi>[0] = {}) {
     initialOpenPlan: null,
     aliases: [],
     signal,
+    consentPollIntervalMs: 5,
   });
+  // The paid scene picture of a product post is allowed (product-post-flow.test.ts covers no).
+  const allow = setInterval(() => {
+    for (const p of state.parts) {
+      if (p.type === "consent" && p.state === "pending") state.decideConsent(p.consentId, true);
+    }
+  }, 5);
+  allow.unref?.();
   return { api, state, ex, writer };
 }
 
@@ -101,8 +109,6 @@ describe("generate_post: engine, variants and products", () => {
       engine: "html",
       variants: 2,
       products: ["@boro", "venta-boro"],
-      // The paid picture is not asked here (product-post-flow.test.ts covers the consent).
-      aiImage: false,
     });
     expect(res.isError, JSON.stringify(res.data)).toBe(false);
     expect(state.jobs.map((j) => j.payload)).toMatchObject([

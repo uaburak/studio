@@ -517,6 +517,164 @@ describe("the Wecra engine (content.generate, engine: wecra)", () => {
     });
   });
 
+  it("Harvest More ürün postu: tam kadraj AI sahne alanı, katalog fotoğrafı asla tasarıma girmez, logolar FIT, sahne görseli işi açılır", async () => {
+    const { api, state, canvasJobs } = await setup();
+    const record = (id: string, kind: "logo" | "image", mimeType: string, name: string) => ({
+      id,
+      brandId: "brand_1",
+      kind,
+      source: "upload" as const,
+      objectKey: `brands/brand_1/${id}`,
+      mimeType,
+      bytes: 100,
+      sha256: "0".repeat(64),
+      width: 800,
+      height: 800,
+      durationMs: null,
+      originalFilename: name,
+      createdAt: NOW,
+    });
+    state.assetRecords.push(record("logo_partner", "logo", "image/svg+xml", "partner.svg"));
+    state.assetRecords.push(record("asset_catalog", "image", "image/png", "harvest-more.png"));
+    state.assets.set("asset_catalog", { bytes: await png(), contentType: "image/png" });
+    state.kits.set("brand_1", {
+      brandId: "brand_1",
+      logos: [{ assetId: "logo_partner", background: "dark", label: "Partner Agro · beyaz" }],
+      fonts: [],
+      palette: [],
+      samples: [],
+      notes: "",
+      updatedAt: NOW,
+    });
+    state.products.push({
+      id: "prod_hm",
+      brandId: "brand_1",
+      name: "Harvest More",
+      slug: "harvest-more",
+      description: "NPK",
+      category: "",
+      tags: [],
+      notes: "",
+      imageAssetIds: ["asset_catalog"],
+      createdAt: NOW,
+      updatedAt: NOW,
+    } as never);
+    // The model forgets the scene area, places a logo with FILL and no type, then in the fix pass
+    // fills the "AI görsel" area (9:1) with the catalogue photo and deletes it.
+    const design = {
+      ...DESIGN,
+      slides: [
+        {
+          slide: 1,
+          operations: [
+            op("update_nodes", { updates: [{ nodeId: "frame:1", fills: "#F1F1EE" }] }),
+            op("create_nodes", {
+              parentId: "frame:1",
+              nodes: [
+                {
+                  type: "TEXT",
+                  name: "Başlık",
+                  characters: "MAKSİMUM BESİN",
+                  x: 64,
+                  y: 150,
+                  width: 952,
+                },
+                { type: "RECTANGLE", name: "Katalog", image: { assetId: "asset_catalog" } },
+                {
+                  name: "Partner Agro",
+                  width: 180,
+                  image: { assetId: "logo_partner", scaleMode: "FILL" },
+                },
+              ],
+            }),
+          ],
+        },
+      ],
+    };
+    const calls: ClaudeCallOptions[] = [];
+    const answers = [
+      design,
+      {
+        verdict: "fix",
+        issues: ["AI görsel eksik, gri dolgu konmuş"],
+        operations: [
+          op("place_image", { nodeId: "9:1", assetId: "asset_catalog", scaleMode: "FILL" }),
+          op("delete_nodes", { nodeIds: ["9:1"] }),
+          op("update_nodes", { updates: [{ nodeId: "9:2", fontSize: 80 }] }),
+        ],
+      },
+      { verdict: "ok", issues: [], operations: [] },
+    ];
+    const runner: ClaudeRunner = async (o) => {
+      calls.push(o);
+      return result(answers[calls.length - 1]);
+    };
+    const handler = createContentGenerateHandler(deps(api, runner));
+    const { job: j, ctx } = job({
+      engine: "wecra",
+      imageSlot: "ai_generate",
+      productIds: ["prod_hm"],
+      slotImage: { consented: true, productIds: ["prod_hm"] },
+      conversationId: "conv_1",
+    });
+    await handler.run(j.payload as never, ctx);
+
+    // The catalogue photo is no picture of the design (not listed, not shown).
+    const first = calls[0]?.content.find((b) => b.type === "text");
+    expect(first && "text" in first ? first.text : "").not.toContain("asset_catalog");
+    expect(calls[0]?.content.filter((b) => b.type === "image")).toHaveLength(0);
+    const created = canvasJobs[0]?.payload as {
+      width: number;
+      height: number;
+      operations: { tool: string; args: { nodes?: Record<string, unknown>[] } }[];
+    };
+    // The scene area comes first (bottom layer), full bleed.
+    expect(created.operations[1]?.args.nodes?.[0]).toMatchObject({
+      type: "RECTANGLE",
+      name: "AI görsel",
+      x: 0,
+      y: 0,
+      width: created.width,
+      height: created.height,
+    });
+    const nodes = created.operations[2]?.args.nodes ?? [];
+    expect(nodes.find((n) => n.name === "Katalog")?.image).toBeUndefined();
+    expect(nodes.find((n) => n.name === "Partner Agro")).toMatchObject({
+      type: "RECTANGLE",
+      image: { assetId: "logo_partner", scaleMode: "FIT" },
+    });
+    // The fix keeps the scene area empty and in place; the rest of the fix is applied.
+    const fix = canvasJobs[1]?.payload as { operations: { tool: string }[] };
+    expect(fix.operations.map((o) => o.tool)).toEqual(["update_nodes"]);
+    // The scene picture job is queued for the area.
+    const image = state.jobs.find((x) => x.type === "image.generate");
+    expect(image?.payload).toMatchObject({
+      productIds: ["prod_hm"],
+      approval: { kind: "product_image", contentId: "content_1", slotId: "9:1" },
+    });
+  });
+
+  it("ürün postu sahne görseli izni olmadan hiçbir şey üretmez (açık Türkçe hata)", async () => {
+    const { api, canvasJobs } = await setup();
+    let calls = 0;
+    const handler = createContentGenerateHandler(
+      deps(api, async () => {
+        calls++;
+        return result(DESIGN);
+      }),
+    );
+    const { job: j, ctx } = job({
+      engine: "wecra",
+      imageSlot: "ai_generate",
+      productIds: ["prod_hm"],
+    });
+    await expect(handler.run(j.payload as never, ctx)).rejects.toThrow(
+      /yalnızca yapay zekâ sahne görseliyle/,
+    );
+    expect(canvasJobs).toEqual([]);
+    expect(calls).toBe(0);
+  });
+
   it("is chosen only for engine wecra; Reels are refused clearly", async () => {
     const { api, canvasJobs } = await setup();
     const runner: ClaudeRunner = async () => {

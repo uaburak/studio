@@ -265,10 +265,19 @@ async function designOnCanvas(
   const productIds = payload.productIds?.length
     ? payload.productIds
     : (payload.slotImage?.productIds ?? []);
-  for (const p of await productPictures(deps, brandId, productIds, signal)) {
-    pictures.push(p.picture);
-    if (p.bytes)
-      shown.push({ label: `${p.picture.label} (assetId ${p.picture.assetId})`, bytes: p.bytes });
+  // A product post's picture is the AI scene (the product re-photographed in its setting by the
+  // image line); its catalogue photos are never pictures of the design (2026-11-30, Harvest More:
+  // the fix pass filled the "AI görsel" area with the catalogue photo).
+  const productScene = isProductSceneRequest(payload, contentType, productIds);
+  if (productScene && payload.slotImage?.consented !== true && payload.baseVersion === undefined) {
+    throw new Error(PRODUCT_SCENE_NEEDS_IMAGE);
+  }
+  if (!productScene) {
+    for (const p of await productPictures(deps, brandId, productIds, signal)) {
+      pictures.push(p.picture);
+      if (p.bytes)
+        shown.push({ label: `${p.picture.label} (assetId ${p.picture.assetId})`, bytes: p.bytes });
+    }
   }
 
   // A required device frame's app screenshots (device-request.ts): placed by place_device_frame.
@@ -317,6 +326,7 @@ async function designOnCanvas(
     language: brand.brand.defaultLanguage.split("-")[0] ?? "tr",
     pictures,
     deviceFrame,
+    productScene,
   };
 
   // The model: Claude (Gemini when Claude is out or a Gemini model was picked), with the web.
@@ -454,6 +464,10 @@ async function designOnCanvas(
     unresolvedAliases: media.unresolved,
   });
   const slots = aiPictureSlots(final.outline);
+  if (brief.productScene && payload.slotImage?.consented === true && slots.length === 0) {
+    // Cannot happen with the guards (the area is created full bleed, never filled or deleted).
+    logger.warn(`[job ${ctx.jobId}] product post without an empty "${AI_PICTURE_LAYER}" area`);
+  }
   const slotImages = await queueSlotImageJobs(deps, {
     jobId: ctx.jobId,
     payload,
@@ -813,7 +827,10 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
   await keepCaption(d, plan.caption, plan.hashtags);
   // Pictures by their real asset ids only (picture-ids.ts): a logo name or path is a 404.
   const pictureIds = pictureIdIndex(brief.pictures, brand);
-  const firstOps = resolvePictureIds(plan.operations, pictureIds);
+  const firstOps = resolvePictureIds(
+    brief.productScene ? withSceneArea(plan.operations, size) : plan.operations,
+    pictureIds,
+  );
   if (firstOps.problems.length)
     logger.warn(`[job ${ctx.jobId}] wecra pictures: ${firstOps.problems.join(" | ")}`);
   const created = await canvasCreate(runner, content, {
@@ -871,7 +888,11 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
       await keepCaption(d, plan.caption, plan.hashtags);
     }
     if (critique.ok) break;
-    const fixOps = resolvePictureIds(critique.operations as CanvasOperation[], pictureIds);
+    const fixOps = resolvePictureIds(
+      critique.operations as CanvasOperation[],
+      pictureIds,
+      new Set(aiPictureLayerIds(seen.outline)),
+    );
     if (fixOps.problems.length)
       logger.warn(`[job ${ctx.jobId}] wecra fix pictures: ${fixOps.problems.join(" | ")}`);
     if (fixOps.operations.length === 0) {
@@ -1052,6 +1073,78 @@ async function readVersion(
 }
 
 /** The design's "AI görsel" areas still without a picture (the slot-image line fills them). */
+/** Whether a generation is a product post with the AI scene picture (see `productScene`). */
+export function isProductSceneRequest(
+  payload: { imageSlot?: string | undefined },
+  contentType: string,
+  productIds: readonly string[],
+): boolean {
+  return (
+    payload.imageSlot === "ai_generate" &&
+    productIds.length > 0 &&
+    contentType !== "carousel" &&
+    contentType !== "reel"
+  );
+}
+
+export const PRODUCT_SCENE_NEEDS_IMAGE =
+  "Ürün postu yalnızca yapay zekâ sahne görseliyle (ürün sahnede yeniden fotoğraflanır) yapılır; bu üretim için görsel izni verilmedi, post üretilmedi. Görsel iznini verip yeniden deneyin.";
+
+/**
+ * A product post's first operations with its scene area made sure of: the "AI görsel" rectangle
+ * full bleed (x 0, y 0, the frame's size), created first (the bottom layer) when the model left
+ * it out. The AI scene picture fills it after approval.
+ */
+export function withSceneArea<T extends { tool: string; args: Record<string, unknown> }>(
+  operations: readonly T[],
+  size: { width: number; height: number },
+): T[] {
+  const name = AI_PICTURE_LAYER.toLocaleLowerCase("tr");
+  let found = false;
+  const full = (node: Record<string, unknown>) => ({
+    ...node,
+    type: "RECTANGLE",
+    x: 0,
+    y: 0,
+    width: size.width,
+    height: size.height,
+  });
+  const visit = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(visit);
+    if (typeof value !== "object" || value === null) return value;
+    const node = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(node)) out[k] = visit(v);
+    if (typeof node.name === "string" && node.name.trim().toLocaleLowerCase("tr") === name) {
+      found = true;
+      return full(out);
+    }
+    return out;
+  };
+  const next = operations.map((op) =>
+    op.tool === "create_nodes" ? { ...op, args: visit(op.args) as Record<string, unknown> } : op,
+  );
+  if (found) return next;
+  const area = {
+    tool: "create_nodes",
+    args: {
+      parentId: "frame:1",
+      nodes: [full({ name: AI_PICTURE_LAYER, fills: "#E6E6E1" })],
+    },
+  } as unknown as T;
+  // After a frame fill (update_nodes on frame:1), before every created layer.
+  const at = next.findIndex((op) => op.tool !== "update_nodes");
+  return at < 0 ? [...next, area] : [...next.slice(0, at), area, ...next.slice(at)];
+}
+
+/** The canvas ids of every "AI görsel" layer (filled or not). */
+export function aiPictureLayerIds(outline: readonly CanvasOutlineSlide[]): string[] {
+  const name = AI_PICTURE_LAYER.toLocaleLowerCase("tr");
+  return outline.flatMap((s) =>
+    s.layers.filter((l) => l.name.trim().toLocaleLowerCase("tr") === name).map((l) => l.id),
+  );
+}
+
 export function aiPictureSlots(outline: readonly CanvasOutlineSlide[]): EmptyImageSlot[] {
   const out: EmptyImageSlot[] = [];
   for (const s of outline) {

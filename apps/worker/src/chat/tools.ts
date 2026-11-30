@@ -89,7 +89,7 @@ import {
 } from "./device-frame.ts";
 import { estimateLine } from "./estimate-text.ts";
 import { historyBlock, similarityReport, specialDaysBlock } from "./planning.ts";
-import { productSceneSlot } from "./product-post.ts";
+import { PRODUCT_SCENE_DECLINED, productSceneSlot } from "./product-post.ts";
 import { profileFacts } from "./prompt.ts";
 import { PUBLISH_TOOLS, setPublishDetailsTool } from "./publish-tools.ts";
 import {
@@ -3072,6 +3072,21 @@ export class StudioToolExecutor {
             style: input.imageStyle,
           })
         : null;
+    // A product post is made only with its AI scene picture (product-post.ts): no consent, no post
+    // (never a design with the catalogue photo or an empty scene).
+    if (scene || (productIds.length > 0 && input.imageSlot === "ai_generate")) {
+      if (input.type !== "reel" && !slot?.request) {
+        return {
+          data: {
+            ok: false,
+            reason: "product_scene_needs_image",
+            message: PRODUCT_SCENE_DECLINED,
+            ...(slot ? { slotImage: slot.result } : {}),
+          },
+          summary: "Ürün postu üretilmedi (görsel izni yok)",
+        };
+      }
+    }
     // Each variant is its own post and job; they arrive in the chat one by one. The variants of
     // one request share a group: the worker plans one set of design directions for the group and
     // gives each variant a different one (generate/craft/directions.ts). The design title stays
@@ -4065,6 +4080,17 @@ export class StudioToolExecutor {
             i.contentType !== "reel" &&
             (i.productIds?.length ?? 0) > 0,
         );
+      const productItems = toGenerate.filter(
+        (i) =>
+          i.imageSlot === "ai_generate" &&
+          i.contentType !== "reel" &&
+          (i.productIds?.length ?? 0) > 0,
+      );
+      if (!wantsImages && productItems.length > 0) {
+        throw new Error(
+          `${productItems.length} ürün postu yapay zekâ sahne görseli olmadan üretilemez; aiImages verme (ya da true ver) ya da bu kalemleri skipItemIds ile atla.`,
+        );
+      }
       const slotPosts = wantsImages
         ? toGenerate.filter((i) => i.imageSlot === "ai_generate" && i.contentType !== "reel").length
         : 0;
