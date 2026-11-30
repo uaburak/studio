@@ -268,3 +268,38 @@ export function skippedLabelCheck(reason: string): LabelCheck {
     message: `Etiket doğrulanamadı: ${reason} Gerçek ürün fotoğrafı piksel piksel yapıştırıldı ama sonuç okunarak kontrol edilmedi.`,
   };
 }
+
+/**
+ * The label's MAIN text: what a product picture is checked against (2026-11-30, Burak: a
+ * picture failed only because 'PHYSIOLOGICAL', 'TECHNOLOGY', '1L' — tiny print — could not be
+ * read). Main = lines that name the product or the brand (a word like a word of `names`) and the
+ * big lines (OCR letter height ≥ MAIN_HEIGHT_SHARE of the label's tallest line). Fine print —
+ * subtitles, ingredient tables, amounts, small slogans — is never required: unreadable is not
+ * wrong. At least the first line; at most MAX_MAIN_LINES.
+ */
+export const MAIN_HEIGHT_SHARE = 0.5;
+export const MAX_MAIN_LINES = 8;
+
+export function mainLabelLines(
+  lines: readonly string[],
+  options: { heights?: ReadonlyMap<string, number>; names?: readonly string[] } = {},
+): string[] {
+  const clean = lines.map((l) => l.trim()).filter((l) => labelTokens(l).length > 0);
+  if (clean.length === 0) return [];
+  const nameTokens = (options.names ?? [])
+    .flatMap(labelTokens)
+    .filter((t) => !/\p{N}/u.test(t) && [...t].length >= 3);
+  const byName = (line: string) =>
+    labelTokens(line).some(
+      (t) => [...t].length >= 3 && nameTokens.some((n) => tokenSimilarity(t, n) >= 0.8),
+    );
+  const heights = options.heights;
+  const max = heights && heights.size > 0 ? Math.max(...heights.values()) : 0;
+  const byHeight = (line: string) => {
+    const h = heights?.get(line);
+    return max > 0 && h !== undefined && h >= max * MAIN_HEIGHT_SHARE;
+  };
+  const out = clean.filter((l) => byName(l) || byHeight(l));
+  if (out.length === 0) out.push(clean[0] as string);
+  return [...new Set(out)].slice(0, MAX_MAIN_LINES);
+}

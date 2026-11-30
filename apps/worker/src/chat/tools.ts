@@ -458,7 +458,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   {
     name: "generate_post",
     description:
-      "Post tasarım üretimini başlatır (`content.generate` işi kuyruğa alınır; tasarım burada yapılmaz). Ya kabul edilmiş bir plan kalemi (`planItemId`) ya da yeni bir brief ver. Çağırmadan önce kullanıcıya hangi motorla (`engine`) ve kaç varyant (`variants`, en çok 4) üretileceğini sor; kullanıcı söylediyse ya da markanın varsayılan motoru varsa sorma. `html`, `wecra`, `svg` ve `code` motorları çalışır (`wecra`: tasarım Mac'teki Wecra tuvalinde boş belgeden Wecra'nın kendi araçlarıyla yapılır, post tuvalde düzenlenebilir; Mac uygulaması açık olmalı. `svg`: her slayt vektör olarak yazılır; hızlı, ucuz, aynı sonuç. `code`: ajan bütün slaytları çizen tek bir Python programı yazar (Pillow, skia, numpy, OpenCV; degrade, doku, ışık, maske, gölge gibi efektler), program Mac'te kapalı bir alanda çalışır; ilk kullanımda Python ortamı birkaç dakikada kurulur. `svg` ve `code` postları yalnızca sohbetten `revise_post` ile düzenlenir, tuvalde açılmaz; Reels üretmezler). Her varyant ayrı bir post ve ayrı bir iştir. Sonuç iş kimliklerini döner; bitmesini `wait_jobs` ile bekle. AI görsel yuvası (`imageSlot: ai_generate`) varsa araç, tasarımla birlikte görseli de üretmek için tek bir ücretli izin kartı gösterir; izin verilirse her postun tasarımı hazır olunca yuvası ürün görseli hattıyla (ürün fotoğraflarından birebir tarif → üretim → yapay zekâ kontrolü) üretilir, görsel sohbete onay kartı olarak düşer ve yuva ancak kullanıcı onaylayınca dolar. İzin verilmezse post yine üretilir, yuva boş kalır.",
+      "Post tasarım üretimini başlatır (`content.generate` işi kuyruğa alınır; tasarım burada yapılmaz). Ya kabul edilmiş bir plan kalemi (`planItemId`) ya da yeni bir brief ver. Çağırmadan önce kullanıcıya hangi motorla (`engine`) ve kaç varyant (`variants`, en çok 4) üretileceğini sor; kullanıcı söylediyse ya da markanın varsayılan motoru varsa sorma. `html`, `wecra`, `svg` ve `code` motorları çalışır (`wecra`: tasarım Mac'teki Wecra tuvalinde boş belgeden Wecra'nın kendi araçlarıyla yapılır, post tuvalde düzenlenebilir; Mac uygulaması açık olmalı. `svg`: her slayt vektör olarak yazılır; hızlı, ucuz, aynı sonuç. `code`: ajan bütün slaytları çizen tek bir Python programı yazar (Pillow, skia, numpy, OpenCV; degrade, doku, ışık, maske, gölge gibi efektler), program Mac'te kapalı bir alanda çalışır; ilk kullanımda Python ortamı birkaç dakikada kurulur. `svg` ve `code` postları yalnızca sohbetten `revise_post` ile düzenlenir, tuvalde açılmaz; Reels üretmezler). Her varyant ayrı bir post ve ayrı bir iştir. Sonuç iş kimliklerini döner; bitmesini `wait_jobs` ile bekle. AI görsel yuvası (`imageSlot: ai_generate`) varsa araç, tasarımla birlikte görseli de üretmek için tek bir ücretli izin kartı gösterir; izin verilirse her postun tasarımı hazır olunca yuvası ürün görseli hattıyla (ürün fotoğraflarından birebir tarif → üretim → yapay zekâ kontrolü) üretilir ve gerekirse kendiliğinden yeniden denenir; en iyi görsel yuvaya kendiliğinden yerleşir, kontrol raporu sohbete kart olarak düşer (sahibe ayrıca sorulmaz). İzin verilmezse post yine üretilir, yuva boş kalır.",
     inputSchema: {
       type: "object",
       properties: {
@@ -714,7 +714,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
         aiImages: {
           type: "boolean",
           description:
-            "true: AI görsel yuvası (ai_generate) olan kalemlerin görselleri de ürün görseli hattıyla üretilir (ücretli; izin kartında tutarıyla yazar, her görsel onay kartıyla gelir, yuva onaylanınca dolar). Boşsa: ürünlü kalemlerin (ürün postu) görselleri varsayılan olarak üretilir (izin kartı tutarı gösterir), diğer kalemlerinkiler üretilmez. Kullanıcı görsel istemediğini söylediyse false ver.",
+            "true: AI görsel yuvası (ai_generate) olan kalemlerin görselleri de ürün görseli hattıyla üretilir (ücretli; izin kartında tutarıyla yazar, en iyi görsel yuvaya kendiliğinden yerleşir, rapor kartla gelir). Boşsa: ürünlü kalemlerin (ürün postu) görselleri varsayılan olarak üretilir (izin kartı tutarı gösterir), diğer kalemlerinkiler üretilmez. Kullanıcı görsel istemediğini söylediyse false ver.",
         },
         deviceFrame: {
           ...DEVICE_FRAME_INPUT_SCHEMA,
@@ -809,7 +809,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   {
     name: "generate_ai_image",
     description:
-      "Gemini görsel modeliyle yapay zekâ görseli üretir (`image.generate`). Ücretlidir: kullanıcıya model ve tahmini tutarla izin (consent) kartı gösterir ve yanıtını bekler. Aynı istek bu sohbette zaten çalıştıysa yeni iş açmaz, öncekini döner (`repeat: true` yalnızca kullanıcı bilerek bir kez daha isterse). Ürün görseli için `referenceProducts` ver: ürünün fotoğrafları birebir okunur (etiket yazısı harfi harfine, renk, şekil, kapak, doku) ve prompta yazılır; model yalnızca kadrajı, ortamı, ışığı ve kaliteyi değiştirir. Strateji otomatik seçilir: dekupe/beyaz stüdyo fotoğrafında sahne üretilip ürünün kendi pikselleri yapıştırılır (etiket bozulamaz), gerçek ortam fotoğrafında ürün yeniden çizilip kontrol edilir. Her deneme sonrası etiket okunur, şekil/renk/kesilme/ek yazı kontrol edilir; hata varsa düzeltici tarifle en çok 3 kez (izin kartındaki tutar bunu kapsar) yeniden üretilir ve en iyisi seçilir. Görsel, kontrol raporu ve deneme geçmişiyle sohbete onay kartı (Onayla / Reddet / Yeniden üret) olarak düşer; hedef post yuvası ancak onaylanınca dolar.",
+      "Gemini görsel modeliyle yapay zekâ görseli üretir (`image.generate`). Ücretlidir: kullanıcıya model ve tahmini tutarla izin (consent) kartı gösterir ve yanıtını bekler. Aynı istek bu sohbette zaten çalıştıysa yeni iş açmaz, öncekini döner (`repeat: true` yalnızca kullanıcı bilerek bir kez daha isterse). Ürün görseli için `referenceProducts` ver: ürünün fotoğrafları birebir okunur (etiket yazısı harfi harfine, renk, şekil, kapak, doku) ve prompta yazılır; model yalnızca kadrajı, ortamı, ışığı ve kaliteyi değiştirir. Strateji otomatik seçilir: dekupe/beyaz stüdyo fotoğrafında sahne üretilip ürünün kendi pikselleri yapıştırılır (etiket bozulamaz), gerçek ortam fotoğrafında ürün yeniden çizilip kontrol edilir. Her deneme sonrası etiket okunur, şekil/renk/kesilme/ek yazı kontrol edilir; hata varsa düzeltici tarifle en çok 3 kez (izin kartındaki tutar bunu kapsar) yeniden üretilir ve en iyisi seçilir. Görsel, kontrol raporu ve deneme geçmişiyle sohbete onay kartı (Onayla / Reddet / Yeniden üret) olarak düşer; hedef post yuvası varsa en iyi görsel oraya kendiliğinden yerleştirilir (sahibe ayrıca sorulmaz).",
     inputSchema: {
       type: "object",
       required: ["prompt"],
@@ -4660,8 +4660,8 @@ export class StudioToolExecutor {
         ...(parsed.targetSlotId ? { targetSlotId: parsed.targetSlotId } : {}),
         note:
           productIds.length > 0
-            ? "Her görsel hazır olunca (kontrol hata bulursa düzeltici tarifle en çok izin verilen deneme kadar yeniden üretilip en iyisi seçilerek) kontrol raporu ve deneme geçmişiyle bu sohbete onay kartı olarak düşecek (Onayla / Reddet / Yeniden üret); yuva ancak onaylanınca dolar."
-            : "Her görsel hazır olunca bu sohbete onay kartı olarak düşecek (Onayla / Reddet / Yeniden üret); yuva ancak onaylanınca dolar.",
+            ? "Her görsel hazır olunca (kontrol hata bulursa düzeltici tarifle en çok izin verilen deneme kadar yeniden üretilip en iyisi seçilerek) en iyisi post yuvasına kendiliğinden yerleştirilir ve kontrol raporu ve deneme geçmişiyle bu sohbete kart olarak düşer (sahibe ayrıca sorulmaz; kontrol geçmediyse 'kontrol gerekli' notu düşer). Hedef post yoksa görsel kartta bekler."
+            : "Her görsel hazır olunca bu sohbete kart olarak düşer; hedef post yuvası varsa görsel oraya kendiliğinden yerleştirilir.",
       };
       await this.ledger.put({ key, tool, callId: callId ?? null, data });
       await this.options.writer.setPart(
@@ -5132,7 +5132,7 @@ export class StudioToolExecutor {
 
 /** What the agent tells the owner after a yes to the slot picture (Turkish). */
 const SLOT_IMAGE_ALLOWED_NOTE =
-  "Her postun tasarımı hazır olunca AI görsel yuvası ürün görseli hattıyla üretilecek (ürün fotoğraflarından birebir tarif → üretim → yapay zekâ kontrolü). Görsel kontrol raporuyla bu sohbete onay kartı olarak düşer (Onayla / Reddet / Yeniden üret); yuva ancak onaylanınca dolar. O sürede post Postlar'da 'Onay bekliyor' görünür. wait_jobs sonucu `slotImages` alanında görsel işlerini verir.";
+  "Her postun tasarımı hazır olunca AI görsel yuvası ürün görseli hattıyla üretilecek (ürün fotoğraflarından birebir tarif → üretim → yapay zekâ kontrolü). Kontrol hata bulursa düzeltici tarifle en çok 3 kez yeniden denenir; en iyi görsel yuvaya kendiliğinden yerleştirilir ve kontrol raporuyla bu sohbete kart olarak düşer (sahibe sorulmaz; kontrol geçmediyse 'kontrol gerekli' notu). wait_jobs sonucu `slotImages` alanında görsel işlerini verir.";
 
 /** What the agent tells the owner after a no (Turkish): how to fill the slot later. */
 const SLOT_IMAGE_DECLINED_NOTE =
@@ -5155,7 +5155,7 @@ export function slotImageConsentDetail(input: {
   const head =
     `Tasarım hazır olunca AI görsel yuvası ürün görseli hattıyla doldurulur: ${count > 1 ? `${count} görsel (her varyanta bir)` : "1 görsel"}` +
     `${input.products.length > 0 ? `, ürün: ${input.products.join(", ")} (fotoğraflarından birebir)` : ", ürünsüz sahne"}.` +
-    " Her görsel kontrol raporuyla onay kartı olarak gelir; yuva onaylayınca dolar.";
+    " Kontrol hata bulursa kendiliğinden yeniden denenir; en iyi görsel yuvaya yerleştirilir, kontrol raporu sohbete düşer.";
   return [
     head,
     aiImageConsentDetail({

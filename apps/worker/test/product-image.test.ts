@@ -597,7 +597,7 @@ describe("approval request shaping", () => {
         composite: false,
       }),
     ).toBe(
-      "Görsel geldi; kontrol: şu kısımlar hatalı geldi: kapak (gri). Onaylıyor musun, yeniden üreteyim mi? İstersen yeniden üretirken etiketi birebir koruyarak yerleştirebilirim (gerçek ürün fotoğrafı sahneye yapıştırılır).",
+      "Görsel geldi; kontrol: şu kısımlar hatalı geldi: kapak (gri). Kontrol gerekli: istersen kartın düğmeleriyle değiştirebilirsin.",
     );
     expect(
       approvalMessageText({
@@ -608,7 +608,7 @@ describe("approval request shaping", () => {
         composite: false,
       }),
     ).toBe(
-      "Yeniden üretilen görsel geldi (2/3); kontrol: temiz, ürün referans fotoğraflarıyla birebir. Onaylıyor musun, yeniden üreteyim mi?",
+      "Yeniden üretilen görsel geldi (2/3); kontrol: temiz, ürün referans fotoğraflarıyla birebir.",
     );
     expect(
       approvalMessageText({
@@ -722,9 +722,16 @@ describe("image.generate: product pictures", () => {
       note: expect.stringContaining("'Bor %11' yazısı 'Bor %1' olmuş"),
     });
     expect(created?.chatMessage?.text).toContain("Görsel geldi; kontrol: şu kısımlar hatalı geldi");
-    expect(created?.chatMessage?.text).toContain("Onaylıyor musun, yeniden üreteyim mi?");
-    expect(result).toMatchObject({ approvalId: "apr_1", checkReport: { passed: false } });
-    // The slot waits for the owner: nothing rendered, nothing generated again.
+    // Never asked: the picture goes into the post's slot (as "Onayla" does), noted for a look.
+    expect(created?.chatMessage?.text).not.toContain("yeniden üreteyim mi");
+    expect(created?.chatMessage?.text).toContain("Görsel tasarıma yerleştirildi. Kontrol gerekli");
+    expect(state.approvalApproves).toEqual([{ id: "apr_1", assetId: "asset_gen_1" }]);
+    expect(result).toMatchObject({
+      approvalId: "apr_1",
+      placed: true,
+      checkReport: { passed: false },
+    });
+    // Nothing generated again (one try asked).
     expect(state.versionCreates).toHaveLength(0);
     expect(state.jobs).toHaveLength(0);
 

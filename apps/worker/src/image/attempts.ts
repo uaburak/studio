@@ -24,6 +24,7 @@ import type {
 } from "@studio/contract";
 import type { GeometryFinding } from "./geometry.ts";
 import type { LabelCheck } from "./label-check.ts";
+import { reportSummary } from "./verify.ts";
 
 export type ProblemCode =
   | "label"
@@ -51,6 +52,11 @@ export interface AttemptEvaluation {
   penalty: number;
   /** The label's read score (0…1), when the label was read. */
   labelScore: number | null;
+  /**
+   * Report aspects not counted as faults (a label the model could only not READ — small print —
+   * or the real product's own label in a composite): shown as fine in the report.
+   */
+  forgiven: string[];
 }
 
 /** How much a problem weighs when choosing the best try. */
@@ -126,6 +132,8 @@ export function evaluateAttempt(input: {
 }): AttemptEvaluation {
   const problems: AttemptProblem[] = [];
   let looked = false;
+  // No vision model could compare the picture ("Görsel kontrol"): never "passed", never retried.
+  let blind = false;
   let labelScore: number | null = null;
 
   const label = input.labelCheck;
@@ -135,22 +143,22 @@ export function evaluateAttempt(input: {
   ) {
     looked = true;
     labelScore = label.score;
-    if (label.status !== "ok") {
-      problems.push({
-        code: "label",
-        note: labelProblemNote(label),
-        fix:
-          input.strategy === "composite"
-            ? "The product is pasted in afterwards: keep its resting place larger, closer to the camera and evenly lit so its label stays big and sharp."
-            : undefined,
-      });
+    // A composite pastes the product's own pixels: its label cannot be wrong, only small or soft
+    // for OCR — never a reason to try again (unreadable ≠ wrong).
+    if (label.status !== "ok" && input.strategy !== "composite") {
+      problems.push({ code: "label", note: labelProblemNote(label) });
     }
   }
+  const forgiven: string[] = [];
 
   const report = input.checkReport;
   if (report) {
     for (const item of report.items) {
-      if (notChecked(item)) continue;
+      if (notChecked(item)) {
+        if (item.aspect.trim().toLocaleLowerCase("tr-TR") === "görsel kontrol" && !item.ok)
+          blind = true;
+        continue;
+      }
       looked = true;
       if (item.ok) continue;
       const code = ASPECT_CODES[item.aspect.trim().toLocaleLowerCase("tr-TR")] ?? "other";
@@ -158,9 +166,14 @@ export function evaluateAttempt(input: {
       // label / shape / colour are about the paste (size, light), the label read decides those.
       if (
         input.strategy === "composite" &&
-        (code === "label" || code === "shape" || code === "color") &&
-        label
+        (code === "label" || code === "shape" || code === "color")
       ) {
+        forgiven.push(item.aspect);
+        continue;
+      }
+      // Only a main text read WRONG fails the label; text too small to read does not.
+      if (code === "label" && unreadableOnly(item.note)) {
+        forgiven.push(item.aspect);
         continue;
       }
       problems.push({ code, note: `${item.aspect.toLocaleLowerCase("tr-TR")}: ${item.note}` });
@@ -187,12 +200,28 @@ export function evaluateAttempt(input: {
   const codes = new Set(problems.map((p) => p.code));
   const penalty = [...codes].reduce((sum, c) => sum + PROBLEM_WEIGHT[c], 0) + problems.length * 0.1;
   return {
-    passed: looked && problems.length === 0,
-    verifiable: looked,
+    passed: looked && !blind && problems.length === 0,
+    verifiable: looked && !blind,
     problems,
     penalty: Math.round(penalty * 100) / 100,
     labelScore,
+    forgiven,
   };
+}
+
+const UNREADABLE =
+  /okun(a|u)m|okunmuyor|okunam|seçilemiyor|seçilmiyor|seçilemez|net değil|net olarak|bulanık|küçük|ince yazı|mikro|görünmüyor|belirsiz|illegible|unreadable|too small|not legible/i;
+const WRONG =
+  /yerine|olmuş|yanlış|farklı|bozuk|karış|değişmiş|beklenen|görselde '|eksik harf|fazla harf|harfleri/i;
+
+/**
+ * The model's label note only says text could not be READ (small print, soft), not that a main
+ * text reads wrong: "'TECHNOLOGY' ve '1L' okunamıyor" → true; "'ALGROW' yerine 'ALGRAW'" → false.
+ */
+export function unreadableOnly(note: string): boolean {
+  const text = note.trim();
+  if (!text) return false;
+  return UNREADABLE.test(text) && !WRONG.test(text);
 }
 
 export type NextStep = "accept" | "retry" | "stop_exhausted" | "stop_unverifiable";
@@ -354,9 +383,20 @@ export function finalReport(input: {
     } satisfies ApprovalCheckReport);
   const allFailed = records.every((r) => !r.evaluation.passed);
   const problems = chosenRecord.evaluation.problems;
-  // A composite whose label read back failed is not "passed", whatever the model said.
-  const passed = base.passed && chosenRecord.evaluation.passed;
-  const items = [...base.items];
+  // The verdict of the try decides: aspects it forgave (small print not readable, the real
+  // product's own pixels in a composite) are shown as fine with their note.
+  const forgiven = new Set(chosenRecord.evaluation.forgiven);
+  const passed = chosenRecord.evaluation.passed;
+  const why =
+    chosenRecord.strategy === "composite"
+      ? "ürünün kendi fotoğrafı yapıştırıldı, ürün değişmedi; hata sayılmadı"
+      : "küçük yazı okunamadı; hata sayılmadı (yalnızca ana yazılar denetlenir)";
+  const items = base.items.map((i) =>
+    !i.ok && forgiven.has(i.aspect)
+      ? { ...i, ok: true, note: clip(`${i.note ? `${i.note} — ` : ""}${why}`, 1_000) }
+      : i,
+  );
+  const summary = passed && !base.passed ? reportSummary(items) : base.summary;
   if (!passed && problems.length > 0 && !items.some((i) => !i.ok)) {
     for (const p of problems.slice(0, 6)) {
       items.push({ aspect: PROBLEM_LABEL_TR[p.code], ok: false, note: clip(p.note, 1_000) });
@@ -368,8 +408,8 @@ export function finalReport(input: {
     parts.push(
       `Kontrol gerekli: ${records.length} denemenin hiçbiri kontrolden geçmedi; en iyisi gösteriliyor (${problemsTr(problems) || "ayrıntı yok"}).`,
     );
-  } else if (base.summary) {
-    parts.push(base.summary);
+  } else if (summary) {
+    parts.push(summary);
   }
   if (input.stopNote) parts.push(input.stopNote);
   return {
