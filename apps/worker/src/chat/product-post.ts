@@ -38,3 +38,7 @@ export function productSceneSlot(
     imageBrief: item.imageBrief?.trim() || PRODUCT_SCENE_IMAGE_BRIEF,
   };
 }
+
+/** Said when the owner did not allow the paid scene picture of a product post (nothing made). */
+export const PRODUCT_SCENE_DECLINED =
+  "Ürün postu yalnızca yapay zekâ sahne görseliyle (ürün sahnede yeniden fotoğraflanır) yapılır; ücretli görsel izni verilmediği için post açılmadı. Kullanıcıya bunu söyle; isterse yeniden iste ve izin kartını onaylasın.";

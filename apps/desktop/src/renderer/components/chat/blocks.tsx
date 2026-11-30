@@ -452,17 +452,12 @@ export function PlanProposalCard({
                       {busy ? "Gönderiliyor…" : "Onayla ve görselleriyle üret"}
                     </Button>
                   )}
-                  <Button
-                    variant={productImages > 0 ? "secondary" : "primary"}
-                    disabled={busy}
-                    onClick={acceptAndGenerate}
-                  >
-                    {busy && productImages === 0
-                      ? "Gönderiliyor…"
-                      : productImages > 0
-                        ? "Görselsiz üret"
-                        : "Onayla ve üret"}
-                  </Button>
+                  {/* A product post is made only with its AI scene picture: no designs-only path. */}
+                  {productImages === 0 && (
+                    <Button variant="primary" disabled={busy} onClick={acceptAndGenerate}>
+                      {busy ? "Gönderiliyor…" : "Onayla ve üret"}
+                    </Button>
+                  )}
                   <Button variant="secondary" disabled={busy} onClick={acceptOnly}>
                     Yalnızca onayla (üretme)
                   </Button>

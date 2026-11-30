@@ -174,14 +174,19 @@ export function playOnScreen(step: DemoStep, pilot: Pilot, stepMs: number): bool
       return true;
     }
     case "acceptPlan": {
-      // A plan with product posts offers "Onayla ve görselleriyle üret" (paid, with an estimate
-      // dialog) and "Görselsiz üret": the demo generates the designs only.
-      const labels = step.generate
-        ? ["Onayla ve üret", "Görselsiz üret"]
-        : ["Yalnızca onayla (üretme)"];
+      // A plan with product posts offers only "Onayla ve görselleriyle üret" (paid): its estimate
+      // dialog is confirmed with the same label.
+      const withImages = "Onayla ve görselleriyle üret";
+      const labels = step.generate ? ["Onayla ve üret", withImages] : ["Yalnızca onayla (üretme)"];
       const button = byText(root, (t) => labels.includes(t));
       if (!button) return false;
       button.click();
+      if (button.textContent?.trim() === withImages) {
+        clickLater(pilot, stepMs * 0.45, () => {
+          const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+          return dialog ? byText(dialog, (t) => t === withImages) : null;
+        });
+      }
       return true;
     }
     case "approve": {

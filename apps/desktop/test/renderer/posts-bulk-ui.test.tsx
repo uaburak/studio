@@ -697,8 +697,8 @@ describe("the chat plan card's Düzenle (N2)", () => {
       />,
       { estimates: { generation } },
     );
-    // The images path is the primary one; the designs-only path stays as an option.
-    expect(screen.getByRole("button", { name: "Görselsiz üret" })).toBeInTheDocument();
+    // A product post is made only with its AI scene picture: no designs-only button.
+    expect(screen.queryByRole("button", { name: "Onayla ve üret" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Onayla ve görselleriyle üret" }));
     const dialog = await screen.findByRole("dialog", { name: "Üretim başlasın mı?" });
     await within(dialog).findByText(/Gemini görselleri: 2 × \$0[.,]04/);
