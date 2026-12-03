@@ -1,15 +1,18 @@
 // Bulk work on the picked cards (N1, N3) as plain values (tested without views): which posts
 // each action takes and why the others are left out, and the times "Zamanla" gives them — one
-// per post spread over the chosen days, or each post's own planned day.
+// per post spread over the chosen days, or each post's own planned day; at one chosen time or at
+// each brand's best time of the day ("En iyi saati kullan").
 import {
   APPROVABLE_STATUSES,
+  type BestTimeSlot,
+  placeAtBestTimes,
   SCHEDULABLE_STATUSES,
   type SocialAccount,
   statusIn,
 } from "@studio/contract";
 import { schedulableAccounts } from "../post-detail/schedule.ts";
 import { cardDay, deletionBlocker, isActiveJob, type PostCard } from "./board.ts";
-import { localDate } from "./dates.ts";
+import { dateInput, localDate } from "./dates.ts";
 
 /** A post an action leaves out, with the reason in Turkish. */
 export interface Excluded {
@@ -124,28 +127,79 @@ function at(day: Date, time: string, extraMinutes: number): Date | null {
  * are enough days; posts sharing a day go out 30 minutes apart.
  */
 export function spreadTimes(cards: readonly PostCard[], input: SpreadInput): Timing[] {
+  const perDay = new Map<string, number>();
+  return spreadDays(cards, input).map(({ card, day, reason }) => {
+    if (!day) return { card, at: null, reason };
+    const key = day.toDateString();
+    const n = perDay.get(key) ?? 0;
+    perDay.set(key, n + 1);
+    const when = at(day, input.time, n * 30);
+    return when ? { card, at: when, reason: null } : { card, at: null, reason: "Saat geçersiz." };
+  });
+}
+
+/** The day each post goes out on: its own (planned) or dealt over `from`..`to`, or why none. */
+function spreadDays(
+  cards: readonly PostCard[],
+  input: Pick<SpreadInput, "mode" | "from" | "to">,
+): { card: PostCard; day: Date | null; reason: string | null }[] {
   if (input.mode === "planned") {
-    const perDay = new Map<string, number>();
     return cards.map((card) => {
       const day = cardDay(card);
-      if (!day) return { card, at: null, reason: "Plan tarihi yok." };
-      const key = day.toDateString();
-      const n = perDay.get(key) ?? 0;
-      perDay.set(key, n + 1);
-      const when = at(day, input.time, n * 30);
-      return when ? { card, at: when, reason: null } : { card, at: null, reason: "Saat geçersiz." };
+      return day ? { card, day, reason: null } : { card, day: null, reason: "Plan tarihi yok." };
     });
   }
   const days = daysBetween(input.from, input.to);
-  if (days.length === 0)
-    return cards.map((card) => ({ card, at: null, reason: "Gün aralığı geçersiz." }));
-  const perDay = new Map<number, number>();
-  return cards.map((card, i) => {
-    const index = Math.floor((i * days.length) / cards.length);
-    const n = perDay.get(index) ?? 0;
-    perDay.set(index, n + 1);
-    const when = at(days[index] as Date, input.time, n * 30);
-    return when ? { card, at: when, reason: null } : { card, at: null, reason: "Saat geçersiz." };
+  if (days.length === 0) {
+    return cards.map((card) => ({ card, day: null, reason: "Gün aralığı geçersiz." }));
+  }
+  return cards.map((card, i) => ({
+    card,
+    day: days[Math.floor((i * days.length) / cards.length)] as Date,
+    reason: null,
+  }));
+}
+
+const PLACEMENT_REASON: Record<string, string> = {
+  past: "Tarihi geçmiş.",
+  no_time: "O gün dolu.",
+  no_date: "Plan tarihi yok.",
+};
+
+/**
+ * "En iyi saati kullan": each post's day (planned or spread, as above) at its brand's best hour
+ * of that weekday (`GET /api/brands/{id}/best-times`, Türkiye time); posts of one brand on one
+ * day two hours apart (contract `placeAtBestTimes`, the same rule as the plan's "Onaylananları
+ * plana göre zamanla"). `suggestions`: per brand; undefined while it is being read.
+ */
+export function bestTimeTimings(
+  cards: readonly PostCard[],
+  input: Pick<SpreadInput, "mode" | "from" | "to">,
+  suggestions: ReadonlyMap<string, readonly Pick<BestTimeSlot, "weekday" | "hour">[] | undefined>,
+  now: Date = new Date(),
+): Timing[] {
+  const days = spreadDays(cards, input);
+  const placed = new Map<string, { at: string | null; reason: string | null }>();
+  const brands = [...new Set(days.map((d) => d.card.content.brandId))];
+  for (const brandId of brands) {
+    const slots = suggestions.get(brandId);
+    if (!slots) continue;
+    const posts = days.filter((d) => d.card.content.brandId === brandId && d.day);
+    const out = placeAtBestTimes(
+      posts.map((d) => ({ key: d.card.id, date: dateInput(d.day as Date) })),
+      slots,
+      { now },
+    );
+    for (const [id, p] of out) placed.set(id, p);
+  }
+  return days.map(({ card, day, reason }) => {
+    if (!day) return { card, at: null, reason };
+    if (!suggestions.get(card.content.brandId)) {
+      return { card, at: null, reason: "En iyi saatler okunuyor…" };
+    }
+    const p = placed.get(card.id);
+    if (p?.at) return { card, at: new Date(p.at), reason: null };
+    return { card, at: null, reason: PLACEMENT_REASON[p?.reason ?? "no_time"] ?? "O gün dolu." };
   });
 }
 

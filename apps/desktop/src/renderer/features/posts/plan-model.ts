@@ -167,6 +167,34 @@ export function planCounts(
   return out;
 }
 
+// --- "Onaylananları plana göre zamanla" -----------------------------------------------------
+
+/**
+ * The plan's approved posts that wait for a schedule (the button's count). Unapproved posts are
+ * never offered: the server leaves them out too and says how many.
+ */
+export function approvedUnscheduled(
+  plan: Plan,
+  contentOf: (id: string | null) => Content | null | undefined,
+): number {
+  if (plan.status !== "accepted") return 0;
+  return plan.items.filter(
+    (i) => i.status === "accepted" && contentOf(i.contentId)?.status === "approved",
+  ).length;
+}
+
+/** Accounts offered for the plan: the brand's connected ones on the plan's platforms. */
+export function planScheduleAccounts<
+  A extends { brandId: string; platform: Platform; status: string },
+>(plan: Plan, accounts: readonly A[]): A[] {
+  const platforms = new Set(
+    plan.items.filter((i) => i.status === "accepted").flatMap((i) => i.platforms),
+  );
+  return accounts.filter(
+    (a) => a.brandId === plan.brandId && a.status === "connected" && platforms.has(a.platform),
+  );
+}
+
 /** Items whose last generation failed ("Yalnızca başarısızları üret"). */
 export function failedItemIds(
   plan: Plan,

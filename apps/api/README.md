@@ -294,7 +294,17 @@ worker     POST /api/worker/runs/{runId}/start {attempt}        ─► tur bağl
            job.result (hub protokolü)
 kullanıcı  POST /api/plans/{id}/accept {revision, skipItemIds}  ─► kalem başına taslak içerik
            POST /api/plans/{id}/generate {itemIds?}             ─► kalem başına content.generate işi
+           POST /api/plans/{id}/schedule {dryRun?, socialAccountIds?} ─► onaylı postlar plan günlerine
 ```
+
+**Plandan takvime (`POST /api/plans/{id}/schedule`):** yalnızca onaylı (`accepted`) planda; planın ONAYLANMIŞ
+postları (onay güncel tasarımla eşleşmeli) seçilen hesaplardan postun platformlarındakilere (varsayılan: markanın
+bağlı hesapları), kalemin gününe, markanın o hafta günü için en iyi saatine (`/api/brands/{id}/best-times`)
+zamanlanır; aynı güne düşenler `gapMinutes` (varsayılan 120) arayla, markanın bekleyen zamanlamaları dolu sayılır.
+Onaylanmamış post hiçbir zaman zamanlanmaz (`notApproved` sayılır). Her hesap `POST /api/schedules` ile aynı
+kontrollerden (platform kuralları dahil) geçer; `dryRun: true` ön kontroldür, hiçbir şey yazılmaz. Postun bir hesapta
+bekleyen zamanlaması olduğu gibi kalır (`already`), diğer hesaplar onun saatini alır. Roller: sahip; Admin yalnızca
+kendi markasının planında ve hesaplarında (başkasınınki `404`); müşteri ve müşteri sohbeti turları `403`.
 
 ### Mesaj parçaları
 

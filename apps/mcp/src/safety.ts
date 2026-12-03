@@ -172,6 +172,14 @@ export const DANGER_RULES: readonly DangerRule[] = [
     reason: "plan öğelerini toplu üretir (bulk generation, spends quota/money)",
   },
   {
+    // The preview (`dryRun: true`) only reports; anything else schedules public posts.
+    method: "POST",
+    path: /^\/api\/plans\/\{id\}\/schedule$/,
+    reason:
+      "planın onaylı postlarını toplu zamanlar; zamanı gelince kendiliğinden yayınlanır (schedules public posts)",
+    when: (args) => body(args).dryRun !== true,
+  },
+  {
     method: "POST",
     path: /^\/api\/contents\/(\{id\}\/)?(revise|repurpose)$/,
     reason: "birçok postu birden değiştirir / üretir (bulk or AI generation)",

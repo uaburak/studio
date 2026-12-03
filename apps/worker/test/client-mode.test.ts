@@ -37,6 +37,7 @@ const OWNER_ONLY = [
   "propose_plan",
   "approve_content",
   "schedule_content",
+  "schedule_plan",
   "publish_now",
   "create_brand",
   "analyze_brand",

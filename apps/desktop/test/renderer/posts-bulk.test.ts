@@ -17,6 +17,7 @@ import {
 import {
   approvable,
   approvalLosses,
+  bestTimeTimings,
   daysBetween,
   deletable,
   mapLimit,
@@ -42,6 +43,7 @@ import {
 import { failureText } from "../../src/renderer/features/posts/failure.ts";
 import {
   acceptGeneratesByDefault,
+  approvedUnscheduled,
   designedItems,
   draftError,
   draftOf,
@@ -54,6 +56,7 @@ import {
   newItemDraft,
   planCounts,
   planGroups,
+  planScheduleAccounts,
   planTitle,
 } from "../../src/renderer/features/posts/plan-model.ts";
 import { gridWindow } from "../../src/renderer/lib/virtual-grid.ts";
@@ -330,6 +333,56 @@ describe("bulk actions (N1, N3)", () => {
     expect(times[2]).toMatchObject({ at: null, reason: "Plan tarihi yok." });
   });
 
+  it("puts each post at its brand's best time of the day, two hours apart (En iyi saati kullan)", () => {
+    const on = (id: string, date: string, brandId = "b1") =>
+      card({
+        content: content({ id, brandId }),
+        planItem: item({ id: `it-${id}`, date, contentId: id }),
+      });
+    const now = new Date("2026-12-04T09:00:00.000Z");
+    const best = new Map([
+      [
+        "b1",
+        [
+          { weekday: 2, hour: 18 },
+          { weekday: 2, hour: 12 },
+        ],
+      ],
+      ["b2", undefined],
+    ]);
+    const times = bestTimeTimings(
+      [
+        on("a", "2026-12-09"),
+        on("b", "2026-12-09"),
+        on("c", "2026-12-09", "b2"),
+        on("d", "2026-12-01"),
+        card({ content: content({ id: "e" }) }),
+      ],
+      { mode: "planned", from: "", to: "" },
+      best,
+      now,
+    );
+    // Wednesday 18:00 and 12:00 in Türkiye; the second brand's best times are still loading.
+    expect(times.map((t) => t.at?.toISOString() ?? t.reason)).toEqual([
+      "2026-12-09T15:00:00.000Z",
+      "2026-12-09T09:00:00.000Z",
+      "En iyi saatler okunuyor…",
+      "Tarihi geçmiş.",
+      "Plan tarihi yok.",
+    ]);
+    // Spread over days: one a day at the day's best hour.
+    const spread = bestTimeTimings(
+      [on("a", "2026-12-09"), on("b", "2026-12-09")],
+      { mode: "spread", from: "2026-12-08", to: "2026-12-09" },
+      new Map([["b1", [{ weekday: 1, hour: 20 }]]]),
+      now,
+    );
+    expect(spread.map((t) => t.at?.toISOString())).toEqual([
+      "2026-12-08T17:00:00.000Z",
+      "2026-12-09T17:00:00.000Z",
+    ]);
+  });
+
   it("runs at most `limit` at a time and keeps the order and the failures", async () => {
     let running = 0;
     let peak = 0;
@@ -394,6 +447,31 @@ describe("plan page (N2)", () => {
     });
     expect(planCounts(p, of)).toEqual({ total: 3, pending: 1, generating: 0, failed: 1, done: 1 });
     expect(failedItemIds(p, of)).toEqual(["b"]);
+  });
+
+  it("counts the approved posts to put on the calendar and offers the plan's accounts", () => {
+    const p = plan([
+      item({ id: "a", contentId: "c1" }),
+      item({ id: "b", contentId: "c2" }),
+      item({ id: "c", contentId: "c3" }),
+      item({ id: "d", status: "skipped", contentId: "c4" }),
+    ]);
+    const of = contentOf({
+      c1: { ...withVersion, id: "c1", status: "approved" },
+      c2: { ...withVersion, id: "c2", status: "scheduled" },
+      c3: { ...withVersion, id: "c3", status: "in_review" },
+      c4: { ...withVersion, id: "c4", status: "approved" },
+    });
+    // Only approved and not yet scheduled; an unapproved post is never offered.
+    expect(approvedUnscheduled(p, of)).toBe(1);
+    expect(approvedUnscheduled(plan(p.items, { status: "proposed" }), of)).toBe(0);
+    const accounts = [
+      { id: "ig", brandId: "b1", platform: "instagram" as const, status: "connected" },
+      { id: "li", brandId: "b1", platform: "linkedin" as const, status: "connected" },
+      { id: "off", brandId: "b1", platform: "instagram" as const, status: "needs_reauth" },
+      { id: "other", brandId: "b2", platform: "instagram" as const, status: "connected" },
+    ];
+    expect(planScheduleAccounts(p, accounts).map((a) => a.id)).toEqual(["ig"]);
   });
 
   it("keeps hand-made items out of generation and defaults their plan to accepting only", () => {

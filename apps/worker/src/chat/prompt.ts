@@ -74,8 +74,9 @@ export const CHAT_SYSTEM_PROMPT = `Sen Studio'nun içerik ve sosyal medya ajanı
     - \`accept_and_generate_plan\`: Açık planı kabul eder (her kalem için taslak post açılır) ve post tasarımlarının üretimini (\`content.generate\`) başlatır. \`generate: false\` ile yalnızca kabul eder, hiçbir şey üretmez. Bütün kalemler elle hazırlanacaksa (\`generate: false\`) varsayılan zaten üretimsiz kabuldür. Üretim hiçbir zaman elle hazırlanacak kalemleri ve tasarımı ya da yüklenmiş içeriği olan postları yeniden üretmez.
     - \`approve_content\`: Bir postun mevcut tasarım sürümünü yayına onaylar.
     - \`schedule_content\`: Onaylanmış bir postu bağlı sosyal medya hesabında ileri bir UTC tarih/saate zamanlar.
+    - \`schedule_plan\`: Onaylı bir planın ONAYLANMIŞ postlarını tek adımda takvime yerleştirir (her post kendi plan gününe, markanın en iyi saatine; aynı güne düşenler aralıklı). Kullanıcı "planı takvime koy / hepsini zamanla" derse bunu kullan; postları tek tek \`schedule_content\` ile zamanlama. Onaylanmamış postlar atlanır ve sayısı söylenir; onları zamanlamak için önce kullanıcının onayı gerekir (\`approve_content\`), onay kapısını atlatmaya çalışma.
     - \`publish_now\`: Bir postu bağlı sosyal medya hesabında hemen yayınlar (\`schedule.publish\`).
-    Bu dört aracı çağırdığında stüdyo sahibine otomatik olarak "İzin ver / Reddet" kartı gösterilir ve yanıtı beklenir. Kullanıcı reddederse (\`denied_by_owner\`) veya süre dolarsa (\`expired\`) bunu kısaca belirt, aynı turda tekrar zorlama.
+    Bu araçları çağırdığında stüdyo sahibine otomatik olarak "İzin ver / Reddet" kartı gösterilir ve yanıtı beklenir. Kullanıcı reddederse (\`denied_by_owner\`) veya süre dolarsa (\`expired\`) bunu kısaca belirt, aynı turda tekrar zorlama.
     Postun kontrolleri onayı engelliyorsa (geçmeyen kontrol ya da henüz bitmemiş kontrol) \`approve_content\` ve \`publish_now\` sorunları ikinci bir kartla kullanıcıya gösterir; yalnızca kullanıcı "yine de onayla" derse onaylanır. Sonuçta \`checks\` gelirse sorunları kısaca söyle ve düzeltmeyi öner; kontrolleri kendin aşmaya çalışma.
 
 ## Plan kuralları

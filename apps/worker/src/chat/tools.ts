@@ -88,6 +88,7 @@ import {
   resolveDeviceFrameRequest,
 } from "./device-frame.ts";
 import { estimateLine } from "./estimate-text.ts";
+import { compactPlanSchedule, planScheduleDetail } from "./plan-schedule.ts";
 import { historyBlock, similarityReport, specialDaysBlock } from "./planning.ts";
 import { PRODUCT_SCENE_DECLINED, productSceneSlot } from "./product-post.ts";
 import { profileFacts } from "./prompt.ts";
@@ -758,6 +759,31 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
     },
   },
   {
+    name: "schedule_plan",
+    description:
+      "Onaylı bir içerik planının ONAYLANMIŞ postlarını tek adımda takvime yerleştirir: her post kendi plan tarihine, markanın o günkü en iyi saatine konur; aynı güne düşenler aralıklı dizilir. Önce ön kontrol (platform kuralları) yapılır; kaç postun hangi saatte hangi hesaba gideceği ve kaç onaylanmamış postun atlanacağı izin (consent) kartında kullanıcıya gösterilir ve yanıtı beklenir. Onaylanmamış postlar asla zamanlanmaz: önce kullanıcıya onaylat (`approve_content`). Tek post için `schedule_content` kullan.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        planId: {
+          type: "string",
+          description: "Plan id'si (boşsa konuşmadaki açık plan kullanılır).",
+        },
+        socialAccountIds: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Yayınlanacak hesaplar (boşsa markanın bağlı bütün hesapları; her post yalnızca kendi platformlarındaki hesaplara gider).",
+        },
+        itemIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Yalnızca bu plan kalemleri (boşsa planın bütün onaylı postları).",
+        },
+      },
+    },
+  },
+  {
     name: "create_brand",
     description:
       "Yeni bir marka oluşturur (ad, isteğe bağlı slug ve varsayılan dil). Konuşmanın henüz markası yoksa otomatik olarak bu konuşmaya bağlar.",
@@ -1312,6 +1338,12 @@ const ScheduleContentInput = z.object({
   platform: Platform.optional(),
 });
 
+const SchedulePlanInput = z.object({
+  planId: z.string().trim().min(1).optional(),
+  socialAccountIds: z.array(z.string().trim().min(1)).min(1).max(20).optional(),
+  itemIds: z.array(z.string().trim().min(1)).min(1).max(200).optional(),
+});
+
 const CreateBrandInput = z.object({
   name: trimmed(120).refine((s) => s.length >= 1, "Marka adı boş olamaz"),
   slug: z.string().trim().min(2).max(64).optional(),
@@ -1736,6 +1768,8 @@ export class StudioToolExecutor {
         return this.approveContent(stepId, args);
       case "schedule_content":
         return this.scheduleContent(stepId, args);
+      case "schedule_plan":
+        return this.schedulePlan(stepId, args);
       case "publish_now":
         return this.publishNow(stepId, args);
       case "list_tools":
@@ -4369,6 +4403,100 @@ export class StudioToolExecutor {
           ok: true,
           schedule,
         },
+        isError: false,
+      };
+    } catch (error) {
+      return this.failStep(stepId, tool, runningLabel, stepIndex, error);
+    }
+  }
+
+  /**
+   * `schedule_plan`: the API's preview of the plan on the calendar (approved posts only, best
+   * times, spaced days) on the consent card; only the owner's yes schedules them. The API applies
+   * the approval gate and the roles again (customers never; an Admin only on its own brand).
+   */
+  private async schedulePlan(
+    stepId: string,
+    args: Record<string, unknown>,
+  ): Promise<StudioToolExecutionResult> {
+    const tool = "schedule_plan";
+    const runningLabel = "Plan takvime yerleştiriliyor…";
+    const doneLabel = "Plan takvime yerleştirildi";
+    const stepIndex = await this.options.writer.setPart({
+      type: "tool_step",
+      id: stepId,
+      name: tool,
+      label: runningLabel,
+      state: "running",
+      summary: "Ön kontrol yapılıyor…",
+    });
+
+    try {
+      const parsed = SchedulePlanInput.parse(args);
+      const planId = parsed.planId ?? this.openPlan?.id;
+      if (!planId) {
+        throw new Error("Bu konuşmada takvime yerleştirilecek bir plan bulunamadı; planId ver.");
+      }
+      const request = {
+        ...(parsed.socialAccountIds ? { socialAccountIds: parsed.socialAccountIds } : {}),
+        ...(parsed.itemIds ? { itemIds: parsed.itemIds } : {}),
+      };
+      const preview = await this.options.api.client.plans.schedule(
+        planId,
+        { ...request, dryRun: true },
+        { signal: this.options.signal },
+      );
+      if (preview.counts.posts === 0) {
+        await this.options.writer.setPart(
+          {
+            type: "tool_step",
+            id: stepId,
+            name: tool,
+            label: "Zamanlanacak post yok",
+            state: "done",
+            summary: preview.summary,
+          },
+          stepIndex,
+        );
+        return {
+          data: {
+            ok: false,
+            nothingToSchedule: true,
+            note: "Hiçbir post zamanlanmadı. Onaylanmamış postlar zamanlanmaz; nedenleri kullanıcıya söyle.",
+            ...compactPlanSchedule(preview),
+          },
+          isError: false,
+        };
+      }
+
+      const decision = await this.awaitConsent({
+        tool,
+        title: "Planı takvime yerleştir",
+        detail: planScheduleDetail(preview),
+        stepId,
+        stepIndex,
+        doneLabel,
+      });
+      if (!decision.allowed) return { data: decision, isError: false };
+
+      const result = await this.options.api.client.plans.schedule(
+        planId,
+        { ...request, dryRun: false },
+        { signal: this.options.signal },
+      );
+      await this.options.writer.setPart(
+        {
+          type: "tool_step",
+          id: stepId,
+          name: tool,
+          label: doneLabel,
+          state: "done",
+          summary: result.summary,
+        },
+        stepIndex,
+      );
+      return {
+        data: { allowed: true, ok: result.counts.posts > 0, ...compactPlanSchedule(result) },
         isError: false,
       };
     } catch (error) {
