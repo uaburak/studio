@@ -2,7 +2,14 @@ import type { BrandAiSpend, JobType, WorkerBrandBudget } from "@studio/contract"
 import { and, eq, gte, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
 import { agentRuns, aiUsage, brands, conversations, jobs } from "../db/schema.ts";
-import { periodStarts, roundUsd, sumTotals, toTotals } from "./ai-keys.ts";
+import {
+  budgetExhausted,
+  loadSettings,
+  periodStarts,
+  roundUsd,
+  sumTotals,
+  toTotals,
+} from "./ai-keys.ts";
 import { ApiProblem } from "./errors.ts";
 
 /*
@@ -16,13 +23,19 @@ import { ApiProblem } from "./errors.ts";
  *   2. the worker reserves paid calls against the brand's cap too (`WorkerAiSettings.brandBudgets`,
  *      apps/worker ai/policy.ts), so work already queued stops at the cap.
  *
- * The owner's overall budget (`ai_settings`) still applies on top.
+ * The owner's overall budget (`ai_settings`) applies on top (U8, contract ai.ts OVERALL BUDGET):
+ * with "Bütçe dolunca dur" on and the month's spend at the budget, the API refuses the same new
+ * paid work with 409 `ai_budget_exhausted` (`assertAiBudget`); the worker stops queued work.
+ * `assertPaidWorkAllowed` applies both locks (job creation, plan generation).
  */
 
-/** The month the server-side check counts in: Europe/Istanbul (UTC+3, no DST). */
+/** The month the server-side checks count in: Europe/Istanbul (UTC+3, no DST). */
 export const BRAND_CAP_TZ_OFFSET = -180;
 
-/** Job types that spend on paid AI services (the brand cap refuses new ones at the cap). */
+/**
+ * Job types that spend on paid AI services (the brand cap and the overall budget refuse new ones
+ * once reached).
+ */
 export const PAID_JOB_TYPES: ReadonlySet<JobType> = new Set<JobType>([
   "content.generate",
   "image.generate",
@@ -75,6 +88,50 @@ export async function assertBrandBudget(
   if (cap === null) return;
   const spent = await brandSpentSince(db, brandId, periodStarts(nowMs, BRAND_CAP_TZ_OFFSET).month);
   if (spent >= cap) throw new ApiProblem("brand_budget_exhausted", brandBudgetMessage(cap, spent));
+}
+
+/** Recorded spend of every paid service since `sinceMs` (unpriced calls count 0). */
+export async function totalSpentSince(db: Db, sinceMs: number): Promise<number> {
+  const [row] = await db
+    .select({ costUsd: sql<number | null>`sum(${aiUsage.costUsd})` })
+    .from(aiUsage)
+    .where(gte(aiUsage.occurredAt, new Date(sinceMs)));
+  return roundUsd(Number(row?.costUsd ?? 0));
+}
+
+export function aiBudgetMessage(monthlyUsd: number, spentUsd: number): string {
+  const fmt = (v: number) => `${v.toFixed(2).replace(".", ",")} $`;
+  return (
+    `Aylık yapay zekâ bütçesi doldu (${fmt(spentUsd)} / ${fmt(monthlyUsd)}) ve “Bütçe dolunca ` +
+    "dur” açık; yeni ücretli iş başlatılmadı. Süper admin (sahip) Ayarlar → Kullanım'dan " +
+    "bütçeyi yükseltebilir ya da durdurmayı kapatabilir; bütçe ay başında yeniden açılır."
+  );
+}
+
+/**
+ * 409 `ai_budget_exhausted` when `type` is paid, "Bütçe dolunca dur" is on and this month's spend
+ * (every brand, Istanbul month) reached the owner's monthly budget.
+ */
+export async function assertAiBudget(db: Db, type: JobType, nowMs = Date.now()): Promise<void> {
+  if (!PAID_JOB_TYPES.has(type)) return;
+  const settings = await loadSettings(db);
+  const monthlyUsd = settings?.geminiMonthlyBudgetUsd ?? null;
+  if (!settings?.stopAtBudget || monthlyUsd === null) return;
+  const spent = await totalSpentSince(db, periodStarts(nowMs, BRAND_CAP_TZ_OFFSET).month);
+  if (budgetExhausted(monthlyUsd, spent, true)) {
+    throw new ApiProblem("ai_budget_exhausted", aiBudgetMessage(monthlyUsd, spent));
+  }
+}
+
+/** Both locks on new paid work: the brand's cap, then the owner's overall budget. */
+export async function assertPaidWorkAllowed(
+  db: Db,
+  brandId: string | null | undefined,
+  type: JobType,
+  nowMs = Date.now(),
+): Promise<void> {
+  await assertBrandBudget(db, brandId, type, nowMs);
+  await assertAiBudget(db, type, nowMs);
 }
 
 /** The caps the worker enforces (brands with a cap) and their spend since `monthStartMs`. */

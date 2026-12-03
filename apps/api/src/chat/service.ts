@@ -104,7 +104,7 @@ import {
   messages,
   planItems,
 } from "../db/schema.ts";
-import { assertBrandBudget } from "../lib/brand-budget.ts";
+import { assertPaidWorkAllowed } from "../lib/brand-budget.ts";
 import { clientChatForbidden, isClientConversation } from "../lib/client-chat.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
@@ -2449,8 +2449,9 @@ async function generatePlan(
       { path: "force", message: "name the items to regenerate in itemIds" },
     ]);
   }
-  // The brand's monthly AI cap (lib/brand-budget.ts): no new paid generations once it is reached.
-  await assertBrandBudget(db, plan.brandId, "content.generate", now.getTime());
+  // The brand's monthly AI cap and the owner's overall budget with "Bütçe dolunca dur"
+  // (lib/brand-budget.ts): no new paid generations once either is reached.
+  await assertPaidWorkAllowed(db, plan.brandId, "content.generate", now.getTime());
   const jobsById = await generationJobs(db, items);
   const posts = await itemPosts(
     db,

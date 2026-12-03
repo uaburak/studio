@@ -403,18 +403,43 @@ async function patchSettings(
   ]);
 }
 
-/** `extra`: written in the same batch (the audit entry). */
+/**
+ * U8: the first budget ever set turns "Bütçe dolunca dur" on — unless the owner chose the switch
+ * explicitly before (`stopAtBudgetSetAt`) or chooses it in the same request, or it is on already.
+ * Only the move from no budget to a budget counts; stored values are never changed otherwise.
+ */
+export function stopsByDefault(
+  before: AiSettingsRow | null,
+  input: { monthlyBudgetUsd?: number | null | undefined; stopAtBudget?: boolean | undefined },
+): boolean {
+  if (input.stopAtBudget !== undefined) return false;
+  if (input.monthlyBudgetUsd === undefined || input.monthlyBudgetUsd === null) return false;
+  if ((before?.geminiMonthlyBudgetUsd ?? null) !== null) return false;
+  if (before?.stopAtBudgetSetAt) return false;
+  return !(before?.stopAtBudget ?? false);
+}
+
+/**
+ * `extra`: written in the same batch (the audit entry). `stopByDefault` (see `stopsByDefault`)
+ * turns "Bütçe dolunca dur" on without recording it as the owner's own choice.
+ */
 export async function saveBudget(
   db: Db,
   monthlyUsd: number | null,
   extra: BatchItem<"sqlite">[] = [],
+  opts: { stopByDefault?: boolean } = {},
 ): Promise<void> {
-  await patchSettings(db, { geminiMonthlyBudgetUsd: monthlyUsd }, extra);
+  await patchSettings(
+    db,
+    { geminiMonthlyBudgetUsd: monthlyUsd, ...(opts.stopByDefault ? { stopAtBudget: true } : {}) },
+    extra,
+  );
 }
 
 /**
  * Only the fields sent change. A new Claude-limit mode drops the answer given under the old one
- * (it was an answer to `ask`).
+ * (it was an answer to `ask`). A `stopAtBudget` sent is the owner's explicit choice (recorded in
+ * `stopAtBudgetSetAt`); `stopByDefault` turns it on without that (U8, `stopsByDefault`).
  */
 export async function savePreferences(
   db: Db,
@@ -426,6 +451,7 @@ export async function savePreferences(
   },
   /** Written in the same batch when anything changes (the audit entry). */
   extra: BatchItem<"sqlite">[] = [],
+  opts: { stopByDefault?: boolean } = {},
 ): Promise<void> {
   const patch: SettingsPatch = {};
   if (input.claudeLimit !== undefined) {
@@ -438,7 +464,12 @@ export async function savePreferences(
     }
   }
   if (input.monthlyBudgetUsd !== undefined) patch.geminiMonthlyBudgetUsd = input.monthlyBudgetUsd;
-  if (input.stopAtBudget !== undefined) patch.stopAtBudget = input.stopAtBudget;
+  if (input.stopAtBudget !== undefined) {
+    patch.stopAtBudget = input.stopAtBudget;
+    patch.stopAtBudgetSetAt = new Date();
+  } else if (opts.stopByDefault) {
+    patch.stopAtBudget = true;
+  }
   if (input.mediaCaptions !== undefined) patch.mediaCaptions = input.mediaCaptions;
   if (Object.keys(patch).length === 0) return;
   await patchSettings(db, patch, extra);

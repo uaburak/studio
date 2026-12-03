@@ -701,6 +701,11 @@ yeniden kurularak değişebilirdi; göçler yalnızca ekler), uygulamalar `USER_
   markasına yazılır (`ai_usage.brand_id`). Tavan dolunca markanın yeni ücretli işleri `409 brand_budget_exhausted`
   (Türkçe mesaj) ile reddedilir (`createJob`, plan üretimi); worker da ücretli çağrıyı marka tavanına göre rezerve eder
   (`WorkerAiSettings.brandBudgets`). Genel bütçe ayrıca geçerli. Sunucu ayı İstanbul saatine göre sayar.
+- **Genel bütçe (U8):** "Bütçe dolunca dur" açıkken ve bu ayın toplam harcaması aylık bütçeye ulaştıysa API, marka
+  tavanıyla aynı ücretli iş türlerini ve plan üretimini `409 ai_budget_exhausted` (Türkçe mesaj) ile reddeder; iş
+  kuyruğa girip worker'da yarıda kalmaz. Kapalıyken reddetmez. İlk kez bütçe girildiğinde (bütçe yokken bir değer)
+  "Bütçe dolunca dur" açılır; sahip anahtarı daha önce açıkça seçtiyse (`ai_settings.stop_at_budget_set_at`, göç
+  `0060`) ya da aynı istekte gönderdiyse dokunulmaz. Kayıtlı değerler değişmez.
 - **Kullanıcı uçları:** `GET /api/brands/{id}/users`, `POST …/users` `{ name, email, role: member|client }` → tek
   kullanımlık davet (`sui_…`), `PATCH …/users/{userId}` `{ role }` (yalnızca sahip), `DELETE …/users/{userId}`
   (markadan çıkarır; markasız kalan hesap devre dışı), `POST …/users/{userId}/invite` (yeniden davet = parola

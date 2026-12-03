@@ -256,6 +256,15 @@ export const AiSpendQuery = z.object({
 });
 export type AiSpendQuery = z.input<typeof AiSpendQuery>;
 
+/*
+ * OVERALL BUDGET (U8, 2026-12-04): with "Bütçe dolunca dur" on and this month's spend at the
+ * monthly budget, the API refuses NEW paid work (the job types of the brand cap below and plan
+ * generation) with `409 ai_budget_exhausted` (Turkish message), so it never queues only to stop
+ * midway; the worker still stops paid calls of work already queued. The server counts the month in
+ * Istanbul time. The first budget ever set turns "Bütçe dolunca dur" on, unless the owner already
+ * chose it explicitly (`PUT /api/ai/preferences` with `stopAtBudget`).
+ */
+
 /**
  * `PUT /api/ai/budget`: the monthly budget of every paid AI service (the field keeps its old
  * name); null removes the budget.
@@ -273,7 +282,8 @@ export type AiBudgetPut = z.input<typeof AiBudgetPut>;
  * attributed to a brand by the API from the job / agent run that recorded it (`ai_usage.brand_id`).
  * Once the month's spend of a brand reached its cap, the brand's new paid jobs are refused
  * (`409 brand_budget_exhausted`, Turkish message) and the worker refuses paid calls of that brand
- * (`WorkerAiSettings.brandBudgets`). The overall budget still applies.
+ * (`WorkerAiSettings.brandBudgets`). The overall budget still applies (OVERALL BUDGET above:
+ * `409 ai_budget_exhausted`).
  */
 
 /** `PUT /api/brands/{id}/ai-cap` (owner only): null removes the cap. */
@@ -350,7 +360,10 @@ export const AiPreferences = z
     claudeLimit: ClaudeLimitMode,
     /** Monthly budget of the paid AI calls (Gemini, OpenAI, ElevenLabs) in USD; null = none. */
     monthlyBudgetUsd: z.number().min(0).nullable(),
-    /** Refuse paid calls once this month's spend reached the budget ("bütçe dolunca dur"). */
+    /**
+     * Refuse paid calls once this month's spend reached the budget ("bütçe dolunca dur"). Turned
+     * on by the first budget ever set unless the owner chose it explicitly before (OVERALL BUDGET).
+     */
     stopAtBudget: z.boolean(),
     /** The answer for the current Claude limit window (`ask`); null when none holds now. */
     limitDecision: ClaudeLimitDecision.nullable(),

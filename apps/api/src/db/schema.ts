@@ -1600,6 +1600,11 @@ export const aiSettings = sqliteTable("ai_settings", {
   claudeLimitMode: text("claude_limit_mode"),
   /** Refuse paid calls once this month's spend reached the budget. */
   stopAtBudget: integer("stop_at_budget", { mode: "boolean" }).notNull().default(false),
+  /**
+   * U8 (0060): when the owner last set `stopAtBudget` explicitly; null = never. While null, the
+   * first budget set turns `stopAtBudget` on (the default for a new budget).
+   */
+  stopAtBudgetSetAt: integer("stop_at_budget_set_at", { mode: "timestamp_ms" }),
   /** The owner's answer for the current Claude limit window (ClaudeLimitChoice); null = none. */
   limitChoice: text("limit_choice"),
   limitUntil: integer("limit_until", { mode: "timestamp_ms" }),

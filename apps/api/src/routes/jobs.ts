@@ -15,7 +15,7 @@ import { createDb } from "../db/client.ts";
 import { toJob } from "../db/mappers.ts";
 import { conversations, jobs, schedules } from "../db/schema.ts";
 import { brandScopeOf, isAdminSession, pushScope } from "../lib/admin-scope.ts";
-import { assertBrandBudget } from "../lib/brand-budget.ts";
+import { assertPaidWorkAllowed } from "../lib/brand-budget.ts";
 import { clientChatForbidden, isClientConversation } from "../lib/client-chat.ts";
 import {
   ApiProblem,
@@ -122,8 +122,9 @@ export async function createJob(
       { path: "brandId", message: "required for this job type" },
     ]);
   }
-  // The brand's monthly AI cap (lib/brand-budget.ts): no new paid work once it is reached.
-  await assertBrandBudget(db, brandId, input.type);
+  // The brand's monthly AI cap and the owner's overall budget with "Bütçe dolunca dur"
+  // (lib/brand-budget.ts): no new paid work once either is reached.
+  await assertPaidWorkAllowed(db, brandId, input.type);
 
   const payloadSchema = JOB_PAYLOAD_SCHEMAS[input.type];
   if (payloadSchema) {

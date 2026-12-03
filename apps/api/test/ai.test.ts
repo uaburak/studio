@@ -313,17 +313,21 @@ describe("AI preferences (S7)", () => {
     const second = await api<AiPreferences>("PUT", "/api/ai/preferences", {
       monthlyBudgetUsd: 12.5,
     });
+    // U8: the first budget turns "Bütçe dolunca dur" on (ai-budget.test.ts).
     expect(second.body).toMatchObject({
-      claudeLimit: "wait",
-      monthlyBudgetUsd: 12.5,
-      stopAtBudget: false,
-    });
-    const third = await api<AiPreferences>("PUT", "/api/ai/preferences", { stopAtBudget: true });
-    expect(third.body).toMatchObject({
       claudeLimit: "wait",
       monthlyBudgetUsd: 12.5,
       stopAtBudget: true,
     });
+    const third = await api<AiPreferences>("PUT", "/api/ai/preferences", { stopAtBudget: false });
+    expect(third.body).toMatchObject({
+      claudeLimit: "wait",
+      monthlyBudgetUsd: 12.5,
+      stopAtBudget: false,
+    });
+    expect(
+      (await api<AiPreferences>("PUT", "/api/ai/preferences", { stopAtBudget: true })).body,
+    ).toMatchObject({ monthlyBudgetUsd: 12.5, stopAtBudget: true });
     const cleared = await api<AiPreferences>("PUT", "/api/ai/preferences", {
       monthlyBudgetUsd: null,
     });
