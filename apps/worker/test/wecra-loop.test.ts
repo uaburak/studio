@@ -383,6 +383,7 @@ function deps(
       throw new Error("the Wecra engine renders nothing in Chromium");
     },
     checkModelCaller: null,
+    checkVisionRoute: null,
     canvasPollMs: 1,
     canvasTimeoutMs: 2_000,
   } as ContentGenerateDeps & { renderer: () => SlideRenderer };

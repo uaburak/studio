@@ -3908,7 +3908,7 @@
             "items": {
               "$ref": "#/components/schemas/CheckId"
             },
-            "maxItems": 19,
+            "maxItems": 20,
             "default": []
           },
           "bannedWords": {
@@ -3951,7 +3951,8 @@
           "accuracy.claims",
           "visual.resolution",
           "visual.distortion",
-          "visual.logo-legibility"
+          "visual.logo-legibility",
+          "visual.vision"
         ]
       },
       "ContentCheckRunList": {

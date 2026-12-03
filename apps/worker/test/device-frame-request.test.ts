@@ -649,6 +649,7 @@ async function htmlSetup(designs: (i: number) => string) {
     stateDir: mkdtempSync(path.join(tmpdir(), "worker-device-")),
     renderer: () => renderer,
     checkModelCaller: null,
+    checkVisionRoute: null,
     designCraft: { directions: false, judge: false, references: false },
     deviceFrameLibrary: library(),
   };
@@ -742,6 +743,7 @@ describe("the HTML engine honours a required device frame", () => {
         throw new Error("no render expected");
       },
       checkModelCaller: null,
+      checkVisionRoute: null,
       deviceFrameLibrary: deviceFrameLibrary(null),
     });
     await expect(handler.run(t.job.payload as never, t.ctx)).rejects.toThrow(

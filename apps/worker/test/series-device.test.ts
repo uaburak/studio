@@ -612,6 +612,7 @@ async function handlerSetup(designs: (i: number) => string, deviceFrame?: Record
     stateDir: mkdtempSync(path.join(tmpdir(), "worker-series-device-")),
     renderer: () => renderer,
     checkModelCaller: null,
+    checkVisionRoute: null,
     designCraft: { directions: false, judge: false, references: true },
     deviceFrameLibrary: library(),
   };

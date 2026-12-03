@@ -74,6 +74,27 @@ import { silentLogger } from "../log.ts";
 import { prepareModelImage } from "../media.ts";
 import { ELEVENLABS_DEFAULT_MODEL } from "../video/tts.ts";
 import {
+  analyzeBriefs,
+  answerLines,
+  assumptionLine,
+  BLOCKING_GAPS,
+  BRIEF_GAP_LABELS,
+  type BriefAnswer,
+  type BriefGap,
+  type BriefGapKind,
+  type BriefItem,
+  type BriefLine,
+  type BriefMessage,
+  briefHistory,
+  briefQuestionId,
+  briefQuestions,
+  hasProductIntent,
+  type PriorBriefAnswer,
+  priorAnswerFor,
+  priorBriefAnswers,
+  withLines,
+} from "./brief-gaps.ts";
+import {
   CANVAS_TOOLS,
   type CanvasToolEnv,
   canvasEditTool,
@@ -458,7 +479,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   {
     name: "generate_post",
     description:
-      "Post tasarım üretimini başlatır (`content.generate` işi kuyruğa alınır; tasarım burada yapılmaz). Ya kabul edilmiş bir plan kalemi (`planItemId`) ya da yeni bir brief ver. Çağırmadan önce kullanıcıya hangi motorla (`engine`) ve kaç varyant (`variants`, en çok 4) üretileceğini sor; kullanıcı söylediyse ya da markanın varsayılan motoru varsa sorma. `html`, `wecra`, `svg` ve `code` motorları çalışır (`wecra`: tasarım Mac'teki Wecra tuvalinde boş belgeden Wecra'nın kendi araçlarıyla yapılır, post tuvalde düzenlenebilir; Mac uygulaması açık olmalı. `svg`: her slayt vektör olarak yazılır; hızlı, ucuz, aynı sonuç. `code`: ajan bütün slaytları çizen tek bir Python programı yazar (Pillow, skia, numpy, OpenCV; degrade, doku, ışık, maske, gölge gibi efektler), program Mac'te kapalı bir alanda çalışır; ilk kullanımda Python ortamı birkaç dakikada kurulur. `svg` ve `code` postları yalnızca sohbetten `revise_post` ile düzenlenir, tuvalde açılmaz; Reels üretmezler). Her varyant ayrı bir post ve ayrı bir iştir. Sonuç iş kimliklerini döner; bitmesini `wait_jobs` ile bekle. AI görsel yuvası (`imageSlot: ai_generate`) varsa araç, tasarımla birlikte görseli de üretmek için tek bir ücretli izin kartı gösterir; izin verilirse her postun tasarımı hazır olunca yuvası ürün görseli hattıyla (ürün fotoğraflarından birebir tarif → üretim → yapay zekâ kontrolü) üretilir ve gerekirse kendiliğinden yeniden denenir; en iyi görsel yuvaya kendiliğinden yerleşir, kontrol raporu sohbete kart olarak düşer (sahibe ayrıca sorulmaz). İzin verilmezse post yine üretilir, yuva boş kalır.",
+      "Post tasarım üretimini başlatır (`content.generate` işi kuyruğa alınır; tasarım burada yapılmaz). Ya kabul edilmiş bir plan kalemi (`planItemId`) ya da yeni bir brief ver. Çağırmadan önce kullanıcıya hangi motorla (`engine`) ve kaç varyant (`variants`, en çok 4) üretileceğini sor; kullanıcı söylediyse ya da markanın varsayılan motoru varsa sorma. `html`, `wecra`, `svg` ve `code` motorları çalışır (`wecra`: tasarım Mac'teki Wecra tuvalinde boş belgeden Wecra'nın kendi araçlarıyla yapılır, post tuvalde düzenlenebilir; Mac uygulaması açık olmalı. `svg`: her slayt vektör olarak yazılır; hızlı, ucuz, aynı sonuç. `code`: ajan bütün slaytları çizen tek bir Python programı yazar (Pillow, skia, numpy, OpenCV; degrade, doku, ışık, maske, gölge gibi efektler), program Mac'te kapalı bir alanda çalışır; ilk kullanımda Python ortamı birkaç dakikada kurulur. `svg` ve `code` postları yalnızca sohbetten `revise_post` ile düzenlenir, tuvalde açılmaz; Reels üretmezler). Her varyant ayrı bir post ve ayrı bir iştir. Sonuç iş kimliklerini döner; bitmesini `wait_jobs` ile bekle. AI görsel yuvası (`imageSlot: ai_generate`) varsa araç, tasarımla birlikte görseli de üretmek için tek bir ücretli izin kartı gösterir; izin verilirse her postun tasarımı hazır olunca yuvası ürün görseli hattıyla (ürün fotoğraflarından birebir tarif → üretim → yapay zekâ kontrolü) üretilir ve gerekirse kendiliğinden yeniden denenir; en iyi görsel yuvaya kendiliğinden yerleşir, kontrol raporu sohbete kart olarak düşer (sahibe ayrıca sorulmaz). İzin verilmezse post yine üretilir, yuva boş kalır. Brief'te uydurulmaması gereken bir bilgi (ürün, fiyat / oran, tarih / koşul, iletişim) marka bilgisinde ve sohbette yoksa araç tek bir soru kartıyla sorar ve cevabı brief'e yazıp üretir.",
     inputSchema: {
       type: "object",
       properties: {
@@ -678,7 +699,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   {
     name: "accept_and_generate_plan",
     description:
-      "Açık içerik planını kabul eder (her kalem için taslak post açılır) ve istenirse post tasarımlarının üretimini başlatır. `generate: false` ile yalnızca kabul eder, hiçbir şey üretilmez. Kullanıcıya izin (consent) kartı gösterir ve yanıtını bekler.",
+      "Açık içerik planını kabul eder (her kalem için taslak post açılır) ve istenirse post tasarımlarının üretimini başlatır. `generate: false` ile yalnızca kabul eder, hiçbir şey üretilmez. Kullanıcıya izin (consent) kartı gösterir ve yanıtını bekler. Üretilecek kalemlerin brief'lerinde uydurulmaması gereken bilgiler eksikse önce bütün kalemler için TEK bir soru kartı gösterir, cevapları kalemlerin brief'lerine yazar.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1505,6 +1526,67 @@ export interface StudioToolExecutorOptions {
    * every other tool name is refused. Absent / `owner`: the owner's chat (unchanged).
    */
   audience?: "owner" | "client";
+  /**
+   * What the brief gate (chat/brief-gaps.ts) reads besides the brief: the conversation (the
+   * owner's messages and answers) and the conversation brand's facts and kit notes.
+   */
+  briefContext?: {
+    messages: readonly BriefMessage[];
+    facts?: unknown;
+    brandNotes?: string | undefined;
+    brandName?: string | undefined;
+  };
+}
+
+/** A plan item (or the post) the brief gate holds back: what only the owner can say. */
+export interface BriefWaiting {
+  key: string;
+  title: string;
+  /** Turkish labels ("Ürün", "Konu"). */
+  missing: string[];
+}
+
+interface BriefGateGo {
+  kind: "go";
+  /** Lines to append to each item's brief (by item key: "post" or the plan item id). */
+  lines: Map<string, string[]>;
+  /** A product the owner named for an item. */
+  productIds: Map<string, string>;
+  /** A card was shown (and answered) now. */
+  asked: boolean;
+  /** Safe assumptions made without asking ("Varsayım"). */
+  assumed: string[];
+  waiting: BriefWaiting[];
+}
+
+type BriefGateOutcome = BriefGateGo | { kind: "unanswered"; data: Record<string, unknown> };
+
+/** What a generation's result says about its brief (only when the gate did something). */
+function briefNote(gate: BriefGateGo, keys: readonly string[]): Record<string, unknown> {
+  const added = keys.flatMap((k) => gate.lines.get(k) ?? []);
+  if (!gate.asked && added.length === 0 && gate.waiting.length === 0) return {};
+  return {
+    brief: {
+      asked: gate.asked,
+      ...(added.length ? { added: added.map((l) => l.slice(0, 300)) } : {}),
+      ...(gate.assumed.length
+        ? {
+            assumptions: gate.assumed,
+            note: "Bu bilgiler sorulmadı (bu turda zaten bir soru kartı vardı); postta yazılmayacak. Kullanıcıya tek cümleyle söyle.",
+          }
+        : {}),
+    },
+  };
+}
+
+/** The result of a generation the brief gate held back (no card could be shown this turn). */
+function briefWaitingData(waiting: readonly BriefWaiting[]): Record<string, unknown> {
+  return {
+    ok: false,
+    reason: "brief_incomplete",
+    waiting,
+    note: `Brief'te uydurulamayacak bilgi eksik (${waiting.map((w) => `“${w.title}”: ${w.missing.join(", ")}`).join("; ")}) ve bu turda zaten bir soru kartı gösterildi; ikinci kart açılmadı, üretim başlamadı. Eksiği kullanıcıya tek cümleyle sor ve turu bitir; cevap gelince brief'e yazıp aracı yeniden çağır.`,
+  };
 }
 
 export class StudioToolExecutor {
@@ -1519,6 +1601,8 @@ export class StudioToolExecutor {
   private consentSeq = 0;
   /** A web tool (WebFetch / WebSearch) ran in this turn (G-04). */
   private webContentRead = false;
+  /** Brief questions answered on this turn's card (later calls of the turn reuse them). */
+  private readonly turnBriefAnswers: PriorBriefAnswer[] = [];
   private readonly logger: Logger;
   private readonly now: () => Date;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -2959,6 +3043,194 @@ export class StudioToolExecutor {
     };
   }
 
+  // --- brief eksikleri (chat/brief-gaps.ts) ------------------------------------------------------
+
+  /**
+   * Reads the briefs of what is about to be generated (a post, a Reel, plan items) for what the
+   * design would have to invent. Values the brand profile, the kit notes, the catalogue or the
+   * conversation already give are written into the brief; what only the owner can say is asked on
+   * ONE card (when this turn showed no question yet; at most four questions), and the answers are
+   * written into the brief too. Without a card a missing price / date / contact becomes a safe
+   * assumption, a missing subject or product leaves the item waiting. `unanswered`: the card was
+   * not answered in time — nothing is generated, the next turn reuses the answers.
+   */
+  private async briefGate(items: BriefItem[], brandId: string): Promise<BriefGateOutcome> {
+    const lines = new Map<string, string[]>();
+    const productIds = new Map<string, string>();
+    const go = (asked: boolean, assumed: string[], waiting: BriefWaiting[]): BriefGateOutcome => ({
+      kind: "go",
+      lines,
+      productIds,
+      asked,
+      assumed,
+      waiting,
+    });
+    if (this.clientMode || items.length === 0) return go(false, [], []);
+    const ctx = this.options.briefContext;
+    const messages = ctx?.messages ?? [];
+    const catalog = items.some(hasProductIntent)
+      ? await this.productsOf(brandId).catch((error: unknown) => {
+          this.options.signal.throwIfAborted();
+          this.logger.debug(`brief gate: products unreadable: ${(error as Error).message}`);
+          return null;
+        })
+      : null;
+    const sameBrand = brandId === this.options.initialBrandId;
+    const analysis = analyzeBriefs(items, {
+      catalog,
+      brandText: sameBrand
+        ? [ctx?.facts ? JSON.stringify(ctx.facts) : "", ctx?.brandNotes ?? ""].join("\n")
+        : "",
+      history: briefHistory(messages),
+      brandName: sameBrand ? ctx?.brandName : undefined,
+    });
+    const add = (l: BriefLine) => lines.set(l.itemKey, [...(lines.get(l.itemKey) ?? []), l.line]);
+    const apply = (res: ReturnType<typeof answerLines>) => {
+      for (const l of res.lines) add(l);
+      for (const [key, id] of res.productIds) productIds.set(key, id);
+    };
+    for (const f of analysis.found) add(f);
+    const byKey = new Map(items.map((i) => [i.key, i]));
+    // Answered before (an earlier turn's card, this turn's card): never asked again.
+    const prior = [...this.turnBriefAnswers, ...priorBriefAnswers(messages)];
+    let gaps: BriefGap[] = [];
+    for (const g of analysis.gaps) {
+      const earlier = priorAnswerFor(g, byKey.get(g.itemKey), prior, catalog ?? []);
+      if (earlier) apply(answerLines(earlier.question, earlier.answer, catalog ?? []));
+      else gaps.push(g);
+    }
+
+    let asked = false;
+    if (gaps.length > 0 && this.questionSeq === 0) {
+      const { questions, overflow } = briefQuestions(gaps, items, catalog ?? []);
+      const suffix = this.options.runId.replace(/[^A-Za-z0-9_-]/g, "").slice(-8) || "run";
+      const parts = questions.map((q) => {
+        const choice = q.options.length >= 2;
+        const part = toQuestionPart(
+          {
+            header: q.header,
+            prompt: q.prompt,
+            mode: choice ? "single" : "text",
+            options: q.options.map((o) => ({
+              id: o.id,
+              label: o.label,
+              ...(o.description ? { description: o.description } : {}),
+              ...(o.recommended ? { recommended: true } : {}),
+            })),
+            allowText: choice,
+          },
+          briefQuestionId(q, suffix, ++this.questionSeq),
+        );
+        if (!part) throw new Error("Brief sorusu boş olamaz.");
+        return part;
+      });
+      // One write: the questions appear together as one card.
+      await this.options.writer.appendParts(parts);
+      if (this.outcome.action === "none") this.outcome.action = "question";
+      const pollMs = Math.max(this.options.consentPollIntervalMs ?? 1_000, 100);
+      // A wait, not a business date: the real clock (the injected `now` may be frozen in tests).
+      const deadline = Date.now() + (this.options.askTimeoutMs ?? DEFAULT_ASK_TIMEOUT_MS);
+      const ids = parts.map((p) => p.questionId);
+      const res = await this.idle(() => this.pollAnswers(ids, pollMs, deadline));
+      if (res.data.answered !== true) {
+        return {
+          kind: "unanswered",
+          data: {
+            ok: false,
+            reason: "brief_waiting",
+            answered: false,
+            questions: questions.map((q) => q.prompt),
+            note: "Brief'te uydurulmaması gereken bilgiler için soru kartı gösterildi; kullanıcı henüz cevaplamadı, hiçbir şey üretilmedi. Turu tek kısa cümleyle bitir. Cevap gelince aynı aracı aynı girdiyle yeniden çağır: cevaplar kullanılır, yeniden sorulmaz.",
+          },
+        };
+      }
+      const answers = ("answers" in res.data ? res.data.answers : []) as {
+        questionId: string;
+        optionIds: string[];
+        labels: string[];
+        text: string | null;
+        skipped?: boolean;
+      }[];
+      questions.forEach((q, i) => {
+        const a = answers.find((x) => x.questionId === ids[i]);
+        const answer: BriefAnswer = a
+          ? {
+              optionIds: a.optionIds,
+              labels: a.labels,
+              text: a.text,
+              ...(a.skipped ? { skipped: true } : {}),
+            }
+          : { optionIds: [], labels: [], text: null, skipped: true };
+        apply(answerLines(q, answer, catalog ?? []));
+        this.turnBriefAnswers.push({
+          kinds: q.kinds,
+          position: q.position ?? null,
+          options: q.options.map((o) => ({ id: o.id, label: o.label })),
+          answer,
+        });
+      });
+      gaps = overflow;
+      asked = true;
+    }
+
+    // No card (this turn already asked something) or more gaps than one card holds.
+    const assumed: string[] = [];
+    const waiting = new Map<string, BriefGapKind[]>();
+    for (const g of gaps) {
+      if (BLOCKING_GAPS.has(g.kind)) {
+        waiting.set(g.itemKey, [...(waiting.get(g.itemKey) ?? []), g.kind]);
+        continue;
+      }
+      const l = assumptionLine(g);
+      add(l);
+      assumed.push(`${byKey.get(g.itemKey)?.title ?? ""}: ${l.line}`.slice(0, 300));
+    }
+    return go(
+      asked,
+      assumed,
+      [...waiting].map(([key, kinds]) => ({
+        key,
+        title: byKey.get(key)?.title ?? "",
+        missing: kinds.map((k) => BRIEF_GAP_LABELS[k]),
+      })),
+    );
+  }
+
+  /** The gate's lines and products written into plan items (their draft posts follow). */
+  private async applyBriefToItems(plan: Plan, gate: BriefGateGo): Promise<Plan> {
+    let current = plan;
+    for (const item of plan.items) {
+      const add = gate.lines.get(item.id) ?? [];
+      const product = gate.productIds.get(item.id);
+      if (add.length === 0 && !product) continue;
+      const brief = withLines(item.brief, add).slice(0, 20_000);
+      const productIds =
+        product && !(item.productIds ?? []).includes(product)
+          ? [...(item.productIds ?? []), product]
+          : undefined;
+      const scene = productIds
+        ? productSceneSlot({
+            imageSlot: item.imageSlot,
+            imageBrief: item.imageBrief,
+            productIds,
+            contentType: item.contentType,
+            generate: item.generate,
+            templateId: item.templateId,
+          })
+        : null;
+      const patch = {
+        ...(brief !== item.brief ? { brief } : {}),
+        ...(productIds ? { productIds } : {}),
+        ...(scene ? { imageSlot: scene.imageSlot, imageBrief: scene.imageBrief } : {}),
+      };
+      if (Object.keys(patch).length === 0) continue;
+      current = await this.options.api.client.plans.updateItem(current.id, item.id, patch, {
+        signal: this.options.signal,
+      });
+    }
+    return current;
+  }
+
   private generationPayloadExtras(): Pick<ContentGeneratePayload, "model" | "effort"> {
     const choice = this.options.generationChoice;
     return {
@@ -2989,12 +3261,40 @@ export class StudioToolExecutor {
         plan = listed.find(has);
       }
       if (!plan) throw new Error(`Plan kalemi bulunamadı: ${input.planItemId}`);
-      const item = plan.items.find((i) => i.id === input.planItemId);
+      let item = plan.items.find((i) => i.id === input.planItemId);
       if (plan.status !== "accepted" || item?.status !== "accepted") {
         throw new Error(
           "Plan henüz kabul edilmedi; önce accept_and_generate_plan ile (izin kartıyla) planı kabul et.",
         );
       }
+      // Brief eksikleri: asked (one card) or found, written into the item before it is made.
+      const gate = await this.briefGate(
+        [
+          {
+            key: item.id,
+            position: item.position + 1,
+            title: item.title,
+            brief: item.brief,
+            imageBrief: item.imageBrief,
+            instructions: input.instructions,
+            pillar: item.pillar,
+            hook: item.hook,
+            productIds: item.productIds ?? [],
+            contentType: item.contentType,
+          },
+        ],
+        plan.brandId,
+      );
+      if (gate.kind === "unanswered")
+        return { data: gate.data, summary: `${item.title} · brief için cevap bekleniyor` };
+      if (gate.waiting.length > 0)
+        return { data: briefWaitingData(gate.waiting), summary: `${item.title} · bilgi bekliyor` };
+      if (gate.lines.size > 0 || gate.productIds.size > 0) {
+        plan = await this.applyBriefToItems(plan, gate);
+        item = plan.items.find((i) => i.id === input.planItemId) ?? item;
+        this.openPlan = plan;
+      }
+      const gateNote = briefNote(gate, [item.id]);
       const planEngine = input.engine
         ? (await this.engineFor(plan.brandId, input.engine)).engine
         : undefined;
@@ -3035,6 +3335,7 @@ export class StudioToolExecutor {
             gen.jobs.length === 0 ? "Bu kalemin üretimi zaten sürüyor ya da sırada." : undefined,
           ...(planSlot ? { slotImage: planSlot.result } : {}),
           ...(deviceNote ? { deviceFrame: deviceNote } : {}),
+          ...gateNote,
         },
         summary: `${item.title} · ${gen.jobs.length} iş`,
       };
@@ -3052,7 +3353,7 @@ export class StudioToolExecutor {
       if (!productIds.includes(product.id)) productIds.push(product.id);
     }
     // A product post's picture is the AI scene (product-post.ts), never a template cut-out.
-    const scene = productSceneSlot({
+    let scene = productSceneSlot({
       imageSlot: input.imageSlot,
       imageBrief: input.imageBrief,
       productIds,
@@ -3092,6 +3393,41 @@ export class StudioToolExecutor {
         summary: `${title} · zaten üretimde`,
       };
     }
+    // Brief eksikleri: what the design would invent is asked (one card) or found, then written
+    // into the brief; a product the owner names makes it a product post (its AI scene below).
+    const gate = await this.briefGate(
+      [
+        {
+          key: "post",
+          title,
+          brief: input.brief ?? "",
+          imageBrief: input.imageBrief,
+          instructions: input.instructions,
+          productIds,
+          contentType: input.type,
+        },
+      ],
+      brandId,
+    );
+    if (gate.kind === "unanswered")
+      return { data: gate.data, summary: `${title} · brief için cevap bekleniyor` };
+    if (gate.waiting.length > 0)
+      return { data: briefWaitingData(gate.waiting), summary: `${title} · bilgi bekliyor` };
+    const brief = withLines(input.brief ?? "", gate.lines.get("post") ?? []).slice(0, 20_000);
+    const namedProduct = gate.productIds.get("post");
+    if (namedProduct && !productIds.includes(namedProduct)) {
+      productIds.push(namedProduct);
+      scene = productSceneSlot({
+        imageSlot: input.imageSlot,
+        imageBrief: input.imageBrief,
+        productIds,
+        contentType: input.type,
+      });
+      if (scene) {
+        input.imageSlot = scene.imageSlot;
+        input.imageBrief = scene.imageBrief;
+      }
+    }
     // The "AI görsel" slot: one paid-consent card for every variant's picture (asked with the
     // post request); declined, the posts are made with the slot left empty.
     const slot =
@@ -3101,7 +3437,7 @@ export class StudioToolExecutor {
             posts: input.variants,
             title,
             imageBrief: input.imageBrief ?? null,
-            products: input.products,
+            products: namedProduct ? [...input.products, namedProduct] : input.products,
             view: input.imageView,
             style: input.imageStyle,
           })
@@ -3136,7 +3472,7 @@ export class StudioToolExecutor {
           brandId,
           type: input.type,
           title: variantTitle,
-          brief: input.brief ?? "",
+          brief,
           targetPlatforms: platforms,
         },
         { signal: this.options.signal },
@@ -3145,7 +3481,7 @@ export class StudioToolExecutor {
         brandId,
         contentId: content.id,
         title,
-        brief: input.brief ?? "",
+        brief,
         type: input.type,
         targetPlatforms: platforms,
         ...(input.imageSlot ? { imageSlot: input.imageSlot } : {}),
@@ -3180,6 +3516,7 @@ export class StudioToolExecutor {
       ...(input.variants > 1 ? { contentIds, variants: input.variants } : {}),
       ...(slot ? { slotImage: slot.result } : {}),
       ...(deviceNote ? { deviceFrame: deviceNote } : {}),
+      ...briefNote(gate, ["post"]),
     };
     await this.ledger.put({ key, tool: "generate_post", callId: callId ?? null, data });
     return {
@@ -3822,15 +4159,34 @@ export class StudioToolExecutor {
         summary: `${title} · zaten üretimde`,
       };
     }
+    // Brief eksikleri (a Reel names its product in the brief: it has no product picture).
+    const gate = await this.briefGate(
+      [
+        {
+          key: "post",
+          title,
+          brief,
+          instructions: input.instructions,
+          productIds: [],
+          contentType: "reel",
+        },
+      ],
+      brandId,
+    );
+    if (gate.kind === "unanswered")
+      return { data: gate.data, summary: `${title} · brief için cevap bekleniyor` };
+    if (gate.waiting.length > 0)
+      return { data: briefWaitingData(gate.waiting), summary: `${title} · bilgi bekliyor` };
+    const reelBrief = withLines(brief, gate.lines.get("post") ?? []).slice(0, 20_000);
     const content = await this.options.api.client.contents.create(
-      { brandId, type: "reel", title, brief, targetPlatforms: platforms },
+      { brandId, type: "reel", title, brief: reelBrief, targetPlatforms: platforms },
       { signal: this.options.signal },
     );
     const payload: ContentGeneratePayload = {
       brandId,
       contentId: content.id,
       title,
-      brief,
+      brief: reelBrief,
       type: "reel",
       targetPlatforms: platforms,
       conversationId: this.options.conversationId,
@@ -3853,6 +4209,7 @@ export class StudioToolExecutor {
       contentId: content.id,
       jobIds: [job.id],
       recipe: input.recipe ?? "otomatik",
+      ...briefNote(gate, ["post"]),
     };
     await this.ledger.put({ key, tool: "generate_reel", callId: callId ?? null, data });
     await this.options.writer
@@ -4065,26 +4422,81 @@ export class StudioToolExecutor {
       }
       // What will be generated (N4): named items, else what still needs a design (the API
       // decides; failed / stopped and never generated items, never hand-made ones).
-      const toGenerate = !generate
-        ? []
-        : parsed.itemIds?.length
-          ? plan.items.filter((i) => parsed.itemIds?.includes(i.id))
-          : plan.items.filter(
-              (i) =>
-                !isHandMadeItem(i) &&
-                (plan.status === "accepted"
-                  ? i.status === "accepted" &&
-                    (i.generation === null ||
-                      i.generation.status === "failed" ||
-                      i.generation.status === "cancelled")
-                  : !skipSet.has(i.id)),
-            );
+      const candidates = (p: Plan) =>
+        !generate
+          ? []
+          : parsed.itemIds?.length
+            ? p.items.filter((i) => parsed.itemIds?.includes(i.id))
+            : p.items.filter(
+                (i) =>
+                  !isHandMadeItem(i) &&
+                  (p.status === "accepted"
+                    ? i.status === "accepted" &&
+                      (i.generation === null ||
+                        i.generation.status === "failed" ||
+                        i.generation.status === "cancelled")
+                    : !skipSet.has(i.id)),
+              );
+      // Brief eksikleri of every item to make: ONE card for all of them (never one per item);
+      // the answers go into the items' briefs. An item that still misses what only the owner
+      // can say (no card possible this turn) waits: accepted, not generated.
+      let waiting: BriefWaiting[] = [];
+      let gateNote: Record<string, unknown> = {};
+      const pending = candidates(plan).filter((i) => !isHandMadeItem(i));
+      if (pending.length > 0) {
+        const gate = await this.briefGate(
+          pending.map((i) => ({
+            key: i.id,
+            position: i.position + 1,
+            title: i.title,
+            brief: i.brief,
+            imageBrief: i.imageBrief,
+            instructions: parsed.instructions,
+            pillar: i.pillar,
+            hook: i.hook,
+            productIds: i.productIds ?? [],
+            contentType: i.contentType,
+          })),
+          plan.brandId,
+        );
+        if (gate.kind === "unanswered") {
+          await this.options.writer.setPart(
+            {
+              type: "tool_step",
+              id: stepId,
+              name: tool,
+              label: "Brief için cevap bekleniyor",
+              state: "done",
+              summary: "Plan onaylanmadı; cevap gelince yeniden çağrılır",
+            },
+            stepIndex,
+          );
+          return { data: gate.data, isError: false };
+        }
+        waiting = gate.waiting;
+        if (gate.lines.size > 0 || gate.productIds.size > 0) {
+          plan = await this.applyBriefToItems(plan, gate);
+          this.openPlan = plan;
+        }
+        gateNote = briefNote(
+          gate,
+          pending.map((i) => i.id),
+        );
+      }
+      const waitingIds = new Set(waiting.map((w) => w.key));
+      const toGenerate = candidates(plan).filter((i) => !waitingIds.has(i.id));
       const name = plan.title || `${plan.periodStart} – ${plan.periodEnd}`;
       let detail = generate
         ? `${name} (${count} post kabul edilecek ve ${toGenerate.length} post için tasarım üretimi kuyruğa alınacak)`
         : `${name} (${count} post taslak olarak açılacak; tasarım üretimi başlamayacak)`;
       if (plan.status === "accepted") {
         detail = `${name} (${toGenerate.length} post için tasarım üretimi kuyruğa alınacak)`;
+      }
+      if (waiting.length > 0) {
+        detail = `${detail}\n${waiting.length} kalem bilgi bekliyor, şimdi üretilmeyecek: ${waiting
+          .slice(0, 4)
+          .map((w) => `“${w.title}” (${w.missing.join(", ")})`)
+          .join(", ")}`;
       }
       const doneLabel = generate ? "Plan onaylandı ve üretim başlatıldı" : "Plan onaylandı";
       if (toGenerate.length > ESTIMATE_CONFIRM_THRESHOLD) {
@@ -4202,11 +4614,47 @@ export class StudioToolExecutor {
           isError: false,
         };
       }
+      const waitingNote =
+        waiting.length > 0
+          ? {
+              waiting,
+              waitingNote:
+                "Bu kalemler bilgi bekliyor: onaylandı ama üretilmedi (bu turda zaten bir soru kartı vardı). Eksikleri kullanıcıya tek cümleyle sor; cevap gelince brief'e yazıp accept_and_generate_plan'ı itemIds ile yeniden çağır.",
+            }
+          : {};
+      if (waiting.length > 0 && toGenerate.length === 0) {
+        this.openPlan = plan;
+        await this.options.writer.setPart(
+          {
+            type: "tool_step",
+            id: stepId,
+            name: tool,
+            label: "Plan onaylandı",
+            state: "done",
+            summary: `${waiting.length} kalem bilgi bekliyor; üretim başlamadı`,
+          },
+          stepIndex,
+        );
+        return {
+          data: {
+            allowed: true,
+            ok: true,
+            planId: plan.id,
+            status: plan.status,
+            queuedJobs: 0,
+            ...waitingNote,
+            ...gateNote,
+          },
+          isError: false,
+        };
+      }
+      // Items waiting for information are left out by name (the rest is generated).
+      const itemIds = waiting.length > 0 ? toGenerate.map((i) => i.id) : parsed.itemIds;
       const choice = this.options.generationChoice;
       const gen = await this.options.api.client.plans.generate(
         plan.id,
         {
-          ...(parsed.itemIds?.length ? { itemIds: parsed.itemIds } : {}),
+          ...(itemIds?.length ? { itemIds } : {}),
           ...(parsed.itemIds?.length && parsed.force ? { force: true } : {}),
           ...(parsed.instructions ? { instructions: parsed.instructions } : {}),
           ...(choice?.model ? { model: choice.model } : {}),
@@ -4226,7 +4674,7 @@ export class StudioToolExecutor {
           name: tool,
           label: doneLabel,
           state: "done",
-          summary: `${gen.jobs.length} post üretimi başlatıldı${gen.skipped.length ? `; ${gen.skipped.length} kalem atlandı` : ""}`,
+          summary: `${gen.jobs.length} post üretimi başlatıldı${gen.skipped.length ? `; ${gen.skipped.length} kalem atlandı` : ""}${waiting.length ? `; ${waiting.length} kalem bilgi bekliyor` : ""}`,
         },
         stepIndex,
       );
@@ -4243,6 +4691,8 @@ export class StudioToolExecutor {
           ...(slotPosts > 0
             ? { slotImage: { consented: true, posts: slotPosts, note: SLOT_IMAGE_ALLOWED_NOTE } }
             : {}),
+          ...waitingNote,
+          ...gateNote,
         },
         isError: false,
       };

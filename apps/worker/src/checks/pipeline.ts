@@ -1074,6 +1074,34 @@ async function readPictures(p: PictureReading): Promise<ContentCheckResult[]> {
       visionSkipRow("Reels'te görsel okuma yapılmaz; videoyu önizlemede kontrol edin.", "reel"),
     ];
   const { deps, signal } = p;
+  const notRun = () => [
+    visionSkipRow(
+      "Görsel bu sürümde henüz okunmadı; görselden okuma için “Yeniden çalıştır”a basın.",
+      "not-run",
+    ),
+  ];
+  // Earlier readings (this version's runs, the run carried over): the same pictures are not read
+  // (paid) again.
+  const runs: ContentCheckRun[] = p.o.carryOver ? [p.o.carryOver.run] : [];
+  if (!p.fresh) {
+    try {
+      const listed = await deps.api.client.contents.checks.list(
+        p.content.id,
+        { version: p.versionNumber, limit: 10 },
+        { signal },
+      );
+      runs.push(...listed.items);
+    } catch (error) {
+      signal.throwIfAborted();
+      deps.logger.debug(`checks: earlier runs unreadable: ${(error as Error).message}`);
+    }
+  }
+  // An edit render reads nothing new: without an earlier reading the pictures are not even fetched.
+  const readBefore = runs.some((r) =>
+    r.results.some((x) => x.checkId === VISION_CHECK_ID && x.status === "pass"),
+  );
+  if (p.o.model === false && !readBefore) return notRun();
+
   const images: { index: number; bytes: Uint8Array }[] = [];
   for (const s of p.states.slice(0, VISION_MAX_SLIDES)) {
     signal.throwIfAborted();
@@ -1115,30 +1143,9 @@ async function readPictures(p: PictureReading): Promise<ContentCheckResult[]> {
     ];
   };
 
-  // The same pictures were read before (this version's runs, the run carried over): no new call.
-  const runs: ContentCheckRun[] = p.o.carryOver ? [p.o.carryOver.run] : [];
-  if (!p.fresh) {
-    try {
-      const listed = await deps.api.client.contents.checks.list(
-        p.content.id,
-        { version: p.versionNumber, limit: 10 },
-        { signal },
-      );
-      runs.push(...listed.items);
-    } catch (error) {
-      signal.throwIfAborted();
-      deps.logger.debug(`checks: earlier runs unreadable: ${(error as Error).message}`);
-    }
-  }
   const cached = cachedVision(runs, hash);
   if (cached) return rowsOf(cached.findings, cached.model, true);
-  if (p.o.model === false)
-    return [
-      visionSkipRow(
-        "Görsel bu sürümde henüz okunmadı; görselden okuma için “Yeniden çalıştır”a basın.",
-        "not-run",
-      ),
-    ];
+  if (p.o.model === false) return notRun();
 
   const route =
     deps.checkVisionRoute !== undefined

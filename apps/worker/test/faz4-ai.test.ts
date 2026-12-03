@@ -6,7 +6,12 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { aiCallCostUsd, openAiCostUsd, type WorkerAiSettings } from "@studio/contract";
+import {
+  aiCallCostUsd,
+  elevenLabsCostUsd,
+  openAiCostUsd,
+  type WorkerAiSettings,
+} from "@studio/contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadAgentSettings } from "../src/agent.ts";
 import { AiPolicy, BudgetExceededError } from "../src/ai/policy.ts";
@@ -351,12 +356,14 @@ describe("spend recording (U8)", () => {
       { model: "gpt-6-sol", inputTokens: 10, cachedTokens: 0, outputTokens: 10 },
       { kind: "chat" },
     );
-    expect(recorder.pendingCostUsd()).toBeCloseTo(0.25 + 0.2 + 0.3, 6);
-    expect(policy.spentUsd()).toBeCloseTo(0.75, 6);
+    // The voice-over at today's price of the dated table.
+    const tts = elevenLabsCostUsd("eleven_multilingual_v2", 1_000) ?? 0;
+    expect(recorder.pendingCostUsd()).toBeCloseTo(0.25 + 0.2 + tts, 6);
+    expect(policy.spentUsd()).toBeCloseTo(0.45 + tts, 6);
     await recorder.flush();
     expect(sent).toMatchObject([
       { provider: "openai", model: "gpt-5-mini", costUsd: expect.closeTo(0.45, 6) },
-      { provider: "elevenlabs", inputTokens: 1_000, costUsd: expect.closeTo(0.3, 6) },
+      { provider: "elevenlabs", inputTokens: 1_000, costUsd: expect.closeTo(tts, 6) },
       // Not in the table yet: recorded unpriced, never guessed.
       { provider: "openai", model: "gpt-6-sol", costUsd: null },
     ]);
@@ -420,7 +427,7 @@ describe("spend recording (U8)", () => {
     await expect(recorder.reserveBudget(0.06)).rejects.toThrow(BudgetExceededError);
     rel1();
 
-    // Record $0.30 spend and start flush; concurrent syncSettings waits for flush so spend is never double-counted
+    // Record a voice-over and start flush; concurrent syncSettings waits for flush so spend is never double-counted
     recorder.elevenLabs({ model: "eleven_multilingual_v2", characters: 1_000 }, { kind: "tts" });
     const flushing = recorder.flush();
     await new Promise((r) => setTimeout(r, 10));
@@ -432,7 +439,10 @@ describe("spend recording (U8)", () => {
     });
     releaseReport();
     await Promise.all([flushing, syncing]);
-    expect(policy.spentUsd()).toBeCloseTo(0.3, 6);
+    expect(policy.spentUsd()).toBeCloseTo(
+      elevenLabsCostUsd("eleven_multilingual_v2", 1_000) ?? 0,
+      6,
+    );
   });
 });
 

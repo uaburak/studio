@@ -395,6 +395,10 @@ describe("Görselden okuma in the check pipeline", () => {
     expect(visionRows(again)).toHaveLength(1);
     expect(visionRow(again)?.evidence).toMatchObject({ cached: true });
     expect(visionRow(again)?.message).toContain("önceki okuma");
+    // An edit render (no model calls) keeps the reading of the same pictures.
+    await run(route, { model: false });
+    expect(seen).toHaveLength(1);
+    expect(visionRows(state.checkRuns[2]?.results ?? [])).toHaveLength(1);
   });
 
   it("reads again when the picture changed", async () => {

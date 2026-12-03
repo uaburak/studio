@@ -502,6 +502,7 @@ function deps(
     stateDir: mkdtempSync(path.join(tmpdir(), "worker-svg-")),
     renderer: () => renderer as never,
     checkModelCaller: null,
+    checkVisionRoute: null,
   };
 }
 

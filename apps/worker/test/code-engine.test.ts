@@ -852,6 +852,7 @@ function deps(
     stateDir: mkdtempSync(path.join(tmpdir(), "worker-code-")),
     renderer: () => noRenderer as never,
     checkModelCaller: null,
+    checkVisionRoute: null,
     codeRunner,
   };
 }

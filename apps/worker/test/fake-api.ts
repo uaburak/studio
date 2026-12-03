@@ -45,6 +45,7 @@ import {
   type Plan,
   type PlanAccept,
   type PlanGenerate,
+  type PlanItemPatch,
   type PlanningContext,
   type PlanningHistoryEntry,
   type PlanProposalPut,
@@ -72,6 +73,8 @@ export interface FakeApiState {
   storedPlans: Map<string, Plan>;
   planAccepts: { id: string; input: PlanAccept }[];
   planGenerates: { id: string; input: PlanGenerate }[];
+  /** `plans.updateItem` calls (the brief gate writes answers into items). */
+  planItemPatches: { id: string; itemId: string; input: PlanItemPatch }[];
   completed: unknown[];
   failed: unknown[];
   brands: Brand[];
@@ -212,6 +215,7 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
     storedPlans,
     planAccepts: [],
     planGenerates: [],
+    planItemPatches: [],
     completed: [],
     failed: [],
     brands: [],
@@ -480,6 +484,20 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
           jobs,
           skipped: manual.map((i) => ({ itemId: i.id, reason: "manual" as const })),
         };
+      },
+      updateItem: async (id: string, itemId: string, input: PlanItemPatch) => {
+        const p = state.storedPlans.get(id);
+        if (!p) throw new ApiError("plan not found", 404, "not_found");
+        state.planItemPatches.push({ id, itemId, input });
+        const updated: Plan = {
+          ...p,
+          revision: p.revision + 1,
+          items: p.items.map((i) =>
+            i.id === itemId ? ({ ...i, ...input } as Plan["items"][number]) : i,
+          ),
+        };
+        state.storedPlans.set(id, updated);
+        return updated;
       },
     },
     brands: {
