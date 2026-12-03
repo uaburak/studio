@@ -45,6 +45,9 @@ import type { WorkerConfig } from "./config.ts";
 import { createContentDetailsHandler } from "./details/handler.ts";
 import { createCommentsSuggestHandler } from "./engagement/suggest.ts";
 import { createCommentsSyncHandler, createInsightsSyncHandler } from "./engagement/sync.ts";
+import type { BrandFontProvider } from "./fonts/brand-fonts.ts";
+import { CloudFontInstaller } from "./fonts/cloud-fonts.ts";
+import { isRemoteApi, macFontLocator, SystemFontMirror } from "./fonts/mirror.ts";
 import { checkGeminiHealth } from "./gemini/health.ts";
 import { geminiKeySource, getGeminiApiKey } from "./gemini/json-call.ts";
 import { registerWecraCraft } from "./generate/craft/wecra.ts";
@@ -136,6 +139,11 @@ export interface AgentRuntimeOptions {
   credentialsIntervalMs?: number;
   /** Apple Vision helper (default: `studio-vision` found on disk; none in hermetic tests). */
   vision?: VisionHelper;
+  /**
+   * Brand fonts used by name (default: the cloud installs them, a Mac on the cloud API copies
+   * them for it; fonts/brand-fonts.ts). `null`: none.
+   */
+  brandFonts?: BrandFontProvider | null;
 }
 
 export class AgentRuntime {
@@ -396,7 +404,28 @@ export class AgentRuntime {
 
     const inFlightSchedules = new Set<string>();
 
+    // Brand fonts used by name (fonts/brand-fonts.ts): the cloud installs their files before it
+    // renders (and then starts a fresh Chromium); a Mac on the cloud API copies them for it.
+    const fontLog = (level: "info" | "warn" | "debug", line: string) => logger[level](line);
+    const brandFonts =
+      options.brandFonts !== undefined
+        ? (options.brandFonts ?? undefined)
+        : cloud
+          ? new CloudFontInstaller({
+              dir:
+                settings.parentEnv.STUDIO_FONTS_DIR?.trim() || path.join(config.stateDir, "fonts"),
+              log: fontLog,
+              onInstalled: () => this.renderer?.recycle(),
+            })
+          : !hermetic &&
+              process.platform === "darwin" &&
+              settings.parentEnv.STUDIO_MIRROR_SYSTEM_FONTS !== "0" &&
+              isRemoteApi(settings.apiUrl ?? config.apiUrl ?? apiBaseFromHubUrl(config.hubUrl))
+            ? new SystemFontMirror({ locate: macFontLocator(), log: fontLog })
+            : undefined;
+
     this.deps = {
+      ...(brandFonts ? { brandFonts } : {}),
       api: this.api,
       gate: this.gate,
       settings,

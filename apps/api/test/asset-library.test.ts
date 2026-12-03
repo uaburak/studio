@@ -52,6 +52,13 @@ describe("asset library filter (library=true)", () => {
     const deviceFrame = await upload(brand.id, "cihaz-cercevesi-iphone.png", {
       source: "generated",
     });
+    // A Mac font copied for the cloud worker (worker/fonts/mirror.ts).
+    const mirroredFont = await upload(brand.id, "sistem-fontu--gilroy--Gilroy-Bold.otf", {
+      source: "generated",
+      kind: "font",
+      type: "font/otf",
+      bytes: new Uint8Array([0x4f, 0x54, 0x54, 0x4f, 0, 1]),
+    });
     // A generated file that only a reference marks as a render.
     const plainRender = await upload(brand.id, "gorsel.png", { source: "generated" });
     // Kept: an upload whose name looks like a render (only generated files are filtered).
@@ -67,7 +74,7 @@ describe("asset library filter (library=true)", () => {
     await addVersion(other.id, { renderedAssetIds: [plainRender.id] });
 
     const all = await listIds(`brandId=${brand.id}&limit=100`);
-    expect(all).toHaveLength(10);
+    expect(all).toHaveLength(11);
 
     const library = await listIds(`brandId=${brand.id}&library=true&limit=100`);
     expect(new Set(library)).toEqual(
@@ -79,6 +86,7 @@ describe("asset library filter (library=true)", () => {
       orphanRender,
       exportPng,
       deviceFrame,
+      mirroredFont,
       plainRender,
     ]) {
       expect(library).not.toContain(hidden.id);
@@ -100,7 +108,7 @@ describe("asset library filter (library=true)", () => {
     expect(second.nextCursor).toBeNull();
 
     // `false` and leaving it out are the old list; the search honours the filter too.
-    expect(await listIds(`brandId=${brand.id}&library=false&limit=100`)).toHaveLength(10);
+    expect(await listIds(`brandId=${brand.id}&library=false&limit=100`)).toHaveLength(11);
     expect(await listIds(`brandId=${brand.id}&library=true&q=kare`)).toEqual([lookalike.id]);
     expect((await listIds(`brandId=${brand.id}&q=kare`)).length).toBe(3);
   });

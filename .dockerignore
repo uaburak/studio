@@ -1,6 +1,8 @@
 # Docker build context = the repo root (apps/worker/Dockerfile.cloud, the cloud worker).
-# DOĞRULANMADI: no image has been built with it yet (no Docker on the Mac it was written on);
-# the first build runs in .github/workflows/cloud-worker-image.yml (manual).
+# No Docker on the owner's Mac: images are built by .github/workflows/cloud-worker-image.yml
+# (manual). What the build stage needs from this context was checked without Docker
+# (2026-12-04): `pnpm install --frozen-lockfile --filter "@studio/worker..."` and the worker
+# build pass on a copy filtered by these rules.
 
 # Never into an image: secrets and local state.
 **/.env
@@ -22,6 +24,11 @@
 # `pnpm install --frozen-lockfile` still matches the lockfile's importers.
 apps/desktop/**
 !apps/desktop/package.json
+# Apple's device frames (gitignored; the workflow downloads them when asked): into the image,
+# checked against the committed manifest (Dockerfile.cloud).
+!apps/desktop/resources/device-frames
+!apps/desktop/resources/device-frames/*.png
+!apps/desktop/resources/device-frames/LICENSE-*.rtf
 apps/cloud-publisher/**
 !apps/cloud-publisher/package.json
 apps/mcp/**

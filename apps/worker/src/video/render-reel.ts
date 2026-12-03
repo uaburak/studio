@@ -956,6 +956,7 @@ async function withEngine<T>(
     brandId: options.brandId,
     profileVersion: options.brandProfileVersion,
     cacheDir: path.join(deps.stateDir, "cache", "assets"),
+    fonts: deps.brandFonts,
     signal: options.signal,
     contentId: options.contentId,
   });
