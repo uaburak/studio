@@ -93,10 +93,13 @@ describe("side panel widths", () => {
     await screen.findByText("ready");
     app().setSidebarWidth(333);
     app().setPanelWidth(444);
-    await waitFor(() =>
-      expect(update).toHaveBeenCalledWith({
-        session: expect.objectContaining({ sidebarWidth: 333, panelWidth: 444 }),
-      }),
+    // Yazım gecikmeli; tam tur yükünde varsayılan 1 sn yetmiyordu.
+    await waitFor(
+      () =>
+        expect(update).toHaveBeenCalledWith({
+          session: expect.objectContaining({ sidebarWidth: 333, panelWidth: 444 }),
+        }),
+      { timeout: 5000 },
     );
     expect((await bridge.settings.get()).session).toMatchObject({
       sidebarWidth: 333,
