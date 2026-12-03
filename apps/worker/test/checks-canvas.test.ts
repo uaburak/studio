@@ -25,11 +25,20 @@ import { type ChecksDeps, runContentChecks } from "../src/checks/pipeline.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import type { ClaudeRunner } from "../src/claude/runner.ts";
 import { buildBrandContext } from "../src/generate/brand.ts";
+import { JUDGE_CRITERIA } from "../src/generate/craft/judge.ts";
 import type { SlideRenderer } from "../src/generate/pipeline.ts";
 import { silentLogger } from "../src/log.ts";
 import { createFakeApi, fakeBrand, NOW } from "./fake-api.ts";
 
 type Node = CanvasFacts["nodes"][number];
+
+/** The judge's answer (check mode) when the picture shows nothing wrong. */
+const NOTHING_SEEN = {
+  criteria: Object.fromEntries(JUDGE_CRITERIA.map((c) => [c, { pass: true, note: "" }])),
+  notes: [],
+  bannedSeen: [],
+  keep: "",
+};
 
 /** A canvas slide with problems a person would see: overflow, edge, contrast, a banned word. */
 function troubled(): CanvasFacts {
@@ -183,6 +192,12 @@ async function setup(html: string, png: Uint8Array | null, bannedWords: string[]
     stateDir: mkdtempSync(path.join(tmpdir(), "worker-canvas-checks-")),
     renderer: () => renderer,
     checkModelCaller: caller,
+    // The vision reading (checks-vision.test.ts) sees the canvas render and finds nothing here.
+    checkVisionRoute: {
+      provider: "claude",
+      model: "fake-vision",
+      caller: async () => ({ output: NOTHING_SEEN, model: "fake-vision" }),
+    },
   };
   const brand = buildBrandContext({ brand: fakeBrand(), profile: null, api, cacheDir: tmpdir() });
   brand.fontFamilies = ["Archivo", "Montserrat"];

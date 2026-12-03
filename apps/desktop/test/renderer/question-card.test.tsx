@@ -5,7 +5,14 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { QuestionCard } from "../../src/renderer/components/chat/question-card.tsx";
-import { batchOf, chooseRow, emptyDraft, rowsOf } from "../../src/renderer/lib/question-card.ts";
+import {
+  BRIEF_CARD_NOTE,
+  batchOf,
+  chooseRow,
+  emptyDraft,
+  isBriefCard,
+  rowsOf,
+} from "../../src/renderer/lib/question-card.ts";
 import { buildTranscript } from "../../src/renderer/lib/transcript.ts";
 import { message, T } from "./fixtures.ts";
 
@@ -123,6 +130,26 @@ describe("QuestionCard", () => {
       ],
       skipped: [],
     });
+  });
+
+  it("says when the card is the generation's brief check (one card, skippable)", () => {
+    const fiyat: QuestionPart = {
+      type: "question",
+      questionId: "brief-price.date-run1-1",
+      header: "Kampanya",
+      prompt: "“Kış indirimi”: fiyat ya da indirim oranı ve kampanyanın tarihi / koşulu ne olsun?",
+      mode: "text",
+      options: [],
+      allowText: false,
+      answer: null,
+    };
+    expect(isBriefCard([fiyat])).toBe(true);
+    expect(isBriefCard([fiyat, motor])).toBe(false);
+    renderCard([fiyat]);
+    expect(screen.getByText(BRIEF_CARD_NOTE)).toBeTruthy();
+    expect(screen.getByText("Kampanya")).toBeTruthy();
+    renderCard([motor]);
+    expect(screen.getAllByText(BRIEF_CARD_NOTE)).toHaveLength(1);
   });
 
   it("Diğer needs its text; Atla skips a question", async () => {

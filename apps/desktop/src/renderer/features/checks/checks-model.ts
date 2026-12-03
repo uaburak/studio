@@ -15,6 +15,7 @@ import {
   checkCategoryOf,
   checksByCategory,
   isCheckId,
+  isVisionResult,
   MAX_BANNED_WORDS,
   sortCheckResults,
 } from "@studio/contract";
@@ -111,10 +112,21 @@ export function refLabel(refs: readonly CheckRef[]): string | null {
   return ref.layer ? `Slayt ${ref.slide + 1} · ${ref.layer}` : `Slayt ${ref.slide + 1}`;
 }
 
-/** Where a finding sits when it is not on a slide (caption checks). */
-export function placeLabel(result: Pick<ContentCheckResult, "refs" | "checkId">): string | null {
+/**
+ * Where a finding sits when it is not on a slide (caption checks). A finding read from the
+ * picture ("Görselden okuma") adds where it was seen: "Slayt 1 · headline · başlık, sol üst".
+ */
+export function placeLabel(
+  result: Pick<ContentCheckResult, "refs" | "checkId"> & {
+    evidence?: ContentCheckResult["evidence"];
+  },
+): string | null {
   const onSlide = refLabel(result.refs);
-  if (onSlide) return onSlide;
+  const evidence = result.evidence ?? null;
+  const where = typeof evidence?.where === "string" ? evidence.where.trim() : "";
+  const seen = isVisionResult({ evidence }) && where ? where : null;
+  if (onSlide) return seen ? `${onSlide} · ${seen}` : onSlide;
+  if (seen) return seen;
   if (result.checkId.startsWith("text.")) return "Açıklama";
   if (result.checkId.startsWith("brief.")) return "Brief";
   return null;
@@ -302,6 +314,12 @@ export function toggleCategory(
     else next.add(id);
   }
   return next;
+}
+
+/** The pill of a model finding in the list: "AI", or "AI · görsel" when read from the picture. */
+export function modelPill(result: Pick<ContentCheckResult, "source" | "evidence">): string | null {
+  if (result.source !== "model") return null;
+  return isVisionResult(result) ? "AI · görsel" : "AI";
 }
 
 /** "AI" for the model pass, "Kural" for deterministic checks. */

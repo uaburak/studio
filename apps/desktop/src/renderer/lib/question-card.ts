@@ -130,3 +130,14 @@ export function answerSummary(question: QuestionPart): string {
 export function openQuestions(questions: readonly QuestionPart[]): QuestionPart[] {
   return questions.filter((q) => q.answer === null);
 }
+
+/**
+ * A card the generation tools asked before making a post (the worker's brief gate: question ids
+ * `brief-…`): what the design would otherwise invent (product, price, date, contact).
+ */
+export function isBriefCard(questions: readonly QuestionPart[]): boolean {
+  return questions.length > 0 && questions.every((q) => q.questionId.startsWith("brief-"));
+}
+
+/** The card's note under its badge for a brief card. */
+export const BRIEF_CARD_NOTE = "Üretimden önce · uydurmamak için soruluyor; boş geçebilirsin";

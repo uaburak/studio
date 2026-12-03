@@ -176,8 +176,9 @@ function makeDeps(
     health: () => ({ state: "ok", message: "ok", checkedAt: NOW }),
     stateDir: mkdtempSync(path.join(tmpdir(), "worker-gen-")),
     renderer: () => renderer,
-    // The checks' model pass has its own tests (checks.test.ts).
+    // The checks' model pass and vision reading have their own tests (checks*.test.ts).
     checkModelCaller: null,
+    checkVisionRoute: null,
     // The craft directions/judge/references have their own tests.
     designCraft: { directions: false, judge: false, references: false },
   };

@@ -187,6 +187,7 @@ function generateDeps(api: ContentGenerateDeps["api"], html: string): ContentGen
     stateDir: mkdtempSync(path.join(tmpdir(), "worker-slot-")),
     renderer: () => renderer,
     checkModelCaller: null,
+    checkVisionRoute: null,
   };
 }
 

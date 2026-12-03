@@ -274,6 +274,7 @@ function makeDeps(
     stateDir: mkdtempSync(path.join(tmpdir(), "worker-tpl-")),
     renderer: () => renderer,
     checkModelCaller: null,
+    checkVisionRoute: null,
     canvasPollMs: 1,
     canvasTimeoutMs: 2_000,
     ...extra,

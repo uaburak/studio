@@ -10,7 +10,7 @@
  * version they keep; lint stays the hard gate for real errors. A judge call that fails returns
  * null and the engine falls back to lint-only selection.
  */
-import type { SeriesConsistency } from "@studio/contract";
+import { type SeriesConsistency, VISION_ISSUES, type VisionIssue } from "@studio/contract";
 import sharp from "sharp";
 import { z } from "zod";
 import { isBudgetExceeded } from "../../ai/policy.ts";
@@ -44,7 +44,19 @@ export interface JudgeNote {
   where: string;
   problem: string;
   change: string;
+  /** Check mode only: what kind of defect the note is (Kontroller files it under its check). */
+  issue?: VisionIssue;
+  /** Check mode only: the text as it appears in the picture (typo / cut text), else empty. */
+  quote?: string;
 }
+
+/**
+ * What the judge is asked for: `design` reviews a design while an engine still works on it;
+ * `check` is the finished post's pre-publication check (Kontroller → "Görselden okuma"): concrete,
+ * visible defects first, each note tagged with its kind (`issue`) and the text it read (`quote`),
+ * written in Turkish. Same judge, criteria and images; only the focus and two note fields differ.
+ */
+export type JudgePurpose = "design" | "check";
 
 export interface Judgement {
   criteria: Record<JudgeCriterion, { pass: boolean; note: string }>;
@@ -53,15 +65,19 @@ export interface Judgement {
   bannedSeen: string[];
   /** What works and must stay. */
   keep: string;
+  /** Check mode: the model that answered (the check row names it). */
+  model?: string | null;
 }
 
-export function judgeSchema(): object {
+export function judgeSchema(purpose: JudgePurpose = "design"): object {
   const criterion = {
     type: "object",
     additionalProperties: false,
     required: ["pass", "note"],
     properties: { pass: { type: "boolean" }, note: { type: "string" } },
   };
+  const check = purpose === "check";
+  const noteFields = ["priority", "slide", "where", "problem", "change"];
   return {
     type: "object",
     additionalProperties: false,
@@ -79,13 +95,23 @@ export function judgeSchema(): object {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["priority", "slide", "where", "problem", "change"],
+          required: check ? [...noteFields, "issue", "quote"] : noteFields,
           properties: {
             priority: { type: "string", enum: ["P0", "P1", "P2"] },
             slide: { type: "string", description: "slide-N, or all" },
             where: { type: "string" },
             problem: { type: "string" },
             change: { type: "string" },
+            ...(check
+              ? {
+                  issue: { type: "string", enum: [...VISION_ISSUES] },
+                  quote: {
+                    type: "string",
+                    description:
+                      "typo / text-cut: the words exactly as they appear in the picture; otherwise empty.",
+                  },
+                }
+              : {}),
           },
         },
       },
@@ -114,6 +140,8 @@ const JudgeOutput = z.object({
         where: z.string().default(""),
         problem: z.string().min(1),
         change: z.string().default(""),
+        issue: z.enum(VISION_ISSUES).optional().catch(undefined),
+        quote: z.string().optional().catch(undefined),
       }),
     )
     .default([]),
@@ -135,6 +163,8 @@ export function parseJudgement(raw: unknown): Judgement | null {
       where: n.where.trim().slice(0, 200),
       problem: n.problem.trim().slice(0, 400),
       change: n.change.trim().slice(0, 500),
+      ...(n.issue ? { issue: n.issue } : {}),
+      ...(n.quote?.trim() ? { quote: n.quote.trim().slice(0, 200) } : {}),
     }));
   return {
     criteria: parsed.data.criteria as Judgement["criteria"],
@@ -209,7 +239,36 @@ function continuityRules(series: SeriesConsistency): { criterion: string; p0: st
       };
 }
 
-export function judgeSystemPrompt(series: SeriesConsistency = "strict"): string {
+/**
+ * The check mode's focus (Kontroller → "Görselden okuma"): the post is finished, the question is
+ * what a person would see as an error before publishing it.
+ */
+export const JUDGE_CHECK_FOCUS = `THIS REVIEW IS THE PRE-PUBLICATION CHECK OF A FINISHED POST, not a design critique.
+- Report concrete, visible defects only, most severe first: text cut off, overflowing its box or the edge, hidden
+  or colliding (issue "text-cut"); text too small or too thin to read at feed size ("text-illegible"); text with too
+  little contrast against what is behind it ("contrast"); a misspelt word, a wrong or missing Turkish letter
+  (ç ğ ı İ ö ş ü), a broken word or a glyph shown as a box ("typo"); a missing, cut, stretched, recoloured or
+  unreadable logo ("logo"); a colour that is clearly not the brand's ("brand-colour"); a typeface that is clearly
+  not the brand's ("brand-font"); text or logo in the area a platform's interface covers or at the very edge
+  ("safe-area"). Anything else is "other".
+- Pass originality, craft, hierarchy and continuity unless a defect above breaks them; never add taste notes.
+- P0 only when you are sure: a word you can read that is misspelt, text that is visibly cut. When you cannot
+  read something for certain, say so as P1, never guess a spelling.
+- Brand and product names, the text printed on a product's own packaging or label, hashtags and handles are not
+  typos. A logo that only appears on a product's packaging is not the brand's logo.
+- \`quote\`: for typo and text-cut, the words exactly as they appear in the picture; otherwise "".
+- Write \`where\` (slide area, e.g. "başlık, sol üst"), \`problem\` and \`change\` in Turkish, short.
+- If nothing is wrong, return no notes: an empty list is a good answer.`;
+
+export function judgeSystemPrompt(
+  series: SeriesConsistency = "strict",
+  purpose: JudgePurpose = "design",
+): string {
+  const base = judgeDesignSystemPrompt(series);
+  return purpose === "check" ? `${base}\n\n${JUDGE_CHECK_FOCUS}` : base;
+}
+
+function judgeDesignSystemPrompt(series: SeriesConsistency): string {
   const continuity = continuityRules(series);
   return `You are a harsh senior art director reviewing a brand's social media post before it is published.
 You did not make this design and you have not seen the designer's reasoning. You see only the brief, the direction
@@ -315,6 +374,10 @@ export interface JudgeInput {
   effort?: Parameters<CraftCaller>[0]["effort"];
   signal?: AbortSignal;
   log?: (line: string) => void;
+  /** `check`: the finished post's pre-publication check (default `design`). */
+  purpose?: JudgePurpose;
+  /** Check mode: a failed call throws (the check is then "skipped") instead of returning null. */
+  throwOnError?: boolean;
 }
 
 /** One judge call; null when it fails or answers out of shape (never throws but for aborts and the budget). */
@@ -333,10 +396,11 @@ export async function judgeDesign(input: JudgeInput): Promise<Judgement | null> 
     blocks.push({ type: "image", mediaType: feed.mediaType, data: feed.data });
   }
   if (ids.length === 0) return null;
+  const purpose = input.purpose ?? "design";
   try {
     const res = await input.caller({
       label: input.label,
-      system: judgeSystemPrompt(input.brand.series),
+      system: judgeSystemPrompt(input.brand.series, purpose),
       content: [
         {
           type: "text",
@@ -355,15 +419,16 @@ export async function judgeDesign(input: JudgeInput): Promise<Judgement | null> 
         ...(input.references?.length ? input.references : []),
         ...blocks,
       ],
-      schema: judgeSchema(),
+      schema: judgeSchema(purpose),
       ...(input.effort ? { effort: input.effort } : {}),
     });
     const judgement = parseJudgement(res.output);
     if (!judgement) input.log?.("design judge: the answer did not match the schema");
+    if (judgement && purpose === "check") judgement.model = res.model ?? null;
     return judgement;
   } catch (error) {
     input.signal?.throwIfAborted();
-    if (isBudgetExceeded(error)) throw error;
+    if (isBudgetExceeded(error) || input.throwOnError) throw error;
     input.log?.(`design judge failed (${(error as Error).message}); keeping lint-only selection`);
     return null;
   }

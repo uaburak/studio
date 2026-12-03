@@ -215,6 +215,37 @@ describe("ChecksList", () => {
     expect(onRun).toHaveBeenCalled();
   });
 
+  it("shows findings read from the picture with where they were seen and their slide", async () => {
+    const user = userEvent.setup();
+    const onShow = vi.fn();
+    const vision = run({
+      results: [
+        result("layout.overflow", "fail", {
+          source: "model",
+          message: "Görselde kesilen ya da taşan metin: Başlığın son harfleri kesiliyor.",
+          refs: [{ slide: 0, layer: "headline" }],
+          evidence: { rule: "vision", issue: "text-cut", where: "başlık, sağ üst" },
+        }),
+        result("visual.vision", "pass", {
+          source: "model",
+          message: "Görsel okundu (1 slayt): 1 bulgu ilgili kontrollerde listelendi.",
+          evidence: { rule: "vision", renderHash: "h", findings: [] },
+        }),
+        result("text.language", "skipped", { source: "model" }),
+      ],
+    });
+    const problem = listView(vision).problems[0] as ContentCheckResult;
+    expect(placeLabel(problem)).toBe("Slayt 1 · headline · başlık, sağ üst");
+    render(<ChecksList run={vision} version={3} onShow={onShow} />);
+    const list = screen.getByRole("region", { name: "Kontroller" });
+    expect(within(list).getByText("AI · görsel")).toBeTruthy();
+    expect(within(list).getByText("Slayt 1 · headline · başlık, sağ üst")).toBeTruthy();
+    await user.click(within(list).getByRole("button", { name: "Göster" }));
+    expect(onShow).toHaveBeenCalledWith({ slide: 0, layer: "headline" });
+    await user.click(within(list).getByRole("button", { name: /1 kontrol geçti · 1 atlandı/ }));
+    expect(within(list).getByText("Görselden okuma")).toBeTruthy();
+  });
+
   it("explains why it cannot fix and says when a version was never checked", () => {
     const { rerender } = render(
       <ChecksList run={run()} version={3} onFix={() => {}} fixBlocker="Eski sürüm." />,

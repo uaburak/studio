@@ -85,6 +85,7 @@ import {
   CHAT_SYSTEM_PROMPT,
   CLIENT_CHAT_SYSTEM_PROMPT,
   isClientConversation,
+  profileFacts,
 } from "./prompt.ts";
 import { invokedSkill, type Skill, skillsNote } from "./skills.ts";
 import { StudioToolExecutor } from "./tools.ts";
@@ -768,6 +769,13 @@ async function runChatTurn(
       imageModel: settings.parentEnv.STUDIO_GEMINI_IMAGE_MODEL?.trim() || settings.geminiImageModel,
       imageMaxAttempts: settings.imageMaxAttempts,
       ownerMessage: ownerMessageOf(trigger),
+      // The brief gate (chat/brief-gaps.ts): what the conversation and the brand already say.
+      briefContext: {
+        messages: context.messages,
+        facts: profileFacts(context.brandProfile?.tokens).facts,
+        brandNotes: context.brandNotes,
+        brandName: context.brand?.name,
+      },
       // The same key the Reels render reads (`video/render-reel.ts`): narration then pays (U-13).
       paidNarration: Boolean(
         settings.parentEnv.ELEVENLABS_API_KEY?.trim() || settings.elevenLabsApiKey?.trim(),

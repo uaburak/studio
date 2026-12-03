@@ -5,6 +5,8 @@ import {
   AiUsageRecordInput,
   aiCallCostUsd,
   ClaudeAccount,
+  ELEVENLABS_PRICES,
+  ELEVENLABS_PRICING_CHECKED_AT,
   elevenLabsCostUsd,
   geminiCostUsd,
   geminiPriceFor,
@@ -31,8 +33,17 @@ describe("AI prices (S7, U8)", () => {
         outputTokens: 100_000,
       }),
     ).toBeCloseTo(0.5 * 1.25 + 0.5 * 0.125 + 0.1 * 10, 9);
-    expect(elevenLabsCostUsd("eleven_multilingual_v2", 2_000)).toBeCloseTo(0.6, 9);
-    expect(elevenLabsCostUsd("eleven_flash_v2_5", 2_000)).toBeCloseTo(0.3, 9);
+    // ElevenLabs: today's API price ($0.08 / $0.04 per 1K characters); a call recorded before
+    // the dated entry keeps the earlier price.
+    const now = new Date();
+    expect(elevenLabsCostUsd("eleven_multilingual_v2", 2_000, now)).toBeCloseTo(0.16, 9);
+    expect(elevenLabsCostUsd("eleven_v3", 1_000, now)).toBeCloseTo(0.08, 9);
+    expect(elevenLabsCostUsd("eleven_flash_v2_5", 2_000, now)).toBeCloseTo(0.08, 9);
+    const changed = ELEVENLABS_PRICES.eleven_multilingual_v2?.[1]?.from ?? "";
+    expect(changed <= ELEVENLABS_PRICING_CHECKED_AT).toBe(true);
+    const before = new Date(new Date(`${changed}T00:00:00Z`).getTime() - 86_400_000);
+    expect(elevenLabsCostUsd("eleven_multilingual_v2", 2_000, before)).toBeCloseTo(0.6, 9);
+    expect(elevenLabsCostUsd("eleven_flash_v2_5", 2_000, before)).toBeCloseTo(0.3, 9);
   });
 
   it("does not price a sibling model with a bigger one's entry", () => {

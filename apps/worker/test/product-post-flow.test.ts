@@ -624,6 +624,7 @@ function generateDeps(api: ContentGenerateDeps["api"], runner: ClaudeRunner): Co
     stateDir: mkdtempSync(path.join(tmpdir(), "worker-product-post-")),
     renderer: () => renderer,
     checkModelCaller: null,
+    checkVisionRoute: null,
   };
 }
 

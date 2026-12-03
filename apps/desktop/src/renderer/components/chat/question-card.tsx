@@ -6,10 +6,12 @@ import type { Message, QuestionPart } from "@studio/contract";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   answerSummary,
+  BRIEF_CARD_NOTE,
   batchOf,
   chooseRow,
   draftProblem,
   emptyDraft,
+  isBriefCard,
   isRowChosen,
   OTHER_PLACEHOLDER,
   openQuestions,
@@ -87,6 +89,7 @@ function OpenCard({
   const last = at === questions.length - 1;
   const disabled = busy || sending;
   const multi = questions.length > 1;
+  const briefCard = isBriefCard(questions);
 
   const update = (next: QuestionDraft) => {
     setDrafts((all) => ({ ...all, [question.questionId]: next }));
@@ -174,11 +177,12 @@ function OpenCard({
 
   return (
     <div className="my-3.5">
-      <div className="mb-1.5 flex">
+      <div className="mb-1.5 flex items-center gap-2">
         <span className="inline-flex h-[18px] items-center gap-1.5 rounded-full bg-accent-subtle px-2 text-caption font-medium text-accent-text">
           <span className="size-1.5 rounded-full bg-accent" />
           Cevabın bekleniyor
         </span>
+        {briefCard && <span className="text-caption text-fg-3">{BRIEF_CARD_NOTE}</span>}
       </div>
       {/* Keyboard shortcuts of the whole card (rows, pager, ⌘↩). */}
       <fieldset

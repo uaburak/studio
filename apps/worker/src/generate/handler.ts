@@ -36,6 +36,7 @@ import {
 } from "../brand/skills.ts";
 import type { ModelCaller } from "../checks/model.ts";
 import { failedBrief, runContentChecks, type SlideReport } from "../checks/pipeline.ts";
+import type { VisionRoute } from "../checks/vision.ts";
 import { describeClaudeError, isClaudeError } from "../claude/errors.ts";
 import { limitParkMessage } from "../claude/limit-text.ts";
 import { designEffort } from "../claude/models.ts";
@@ -115,6 +116,8 @@ export interface ContentGenerateDeps extends AgentDeps {
   reelSeams?: ReelEngineTestSeams;
   /** Test seam: the checks' model pass (default: Gemini Flash-Lite, else Claude Haiku). */
   checkModelCaller?: ModelCaller | null;
+  /** Test seam: the checks' vision reading (default: Gemini Flash, else Claude Haiku). */
+  checkVisionRoute?: VisionRoute | null;
   /** Template fills on the canvas: poll interval and wait for the canvas runner (N9). */
   canvasPollMs?: number;
   canvasTimeoutMs?: number;

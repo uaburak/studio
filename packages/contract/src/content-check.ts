@@ -61,6 +61,7 @@ export const CHECK_IDS = [
   "visual.resolution",
   "visual.distortion",
   "visual.logo-legibility",
+  "visual.vision",
 ] as const;
 export const CheckId = z.enum(CHECK_IDS).meta({ id: "CheckId" });
 export type CheckId = z.infer<typeof CheckId>;
@@ -216,7 +217,69 @@ export const CHECK_CATALOG: Record<CheckId, CheckMeta> = {
     source: "deterministic",
     fixable: false,
   },
+  "visual.vision": {
+    category: "visual",
+    label: "Görselden okuma",
+    description:
+      "Render edilmiş görsel yapay zekâyla okunur (sürüm başına bir kez, ücretli): kesilen ya da okunaksız metin, kontrast, görseldeki yazım hatası, logo, marka renk/font ve güvenli alan. Bulgular ilgili kontrollerde görünür.",
+    source: "model",
+    fixable: false,
+  },
 };
+
+/**
+ * `visual.vision` ("Görselden okuma"): one vision pass over the rendered slides, the design
+ * engines' independent judge in its check mode. Its findings are filed under the check they
+ * concern (`VISION_ISSUE_CHECKS`), with `evidence.rule: "vision"`; the `visual.vision` row itself
+ * says whether the pass ran (`pass`, its cached reading in `evidence`) or was skipped (budget, no
+ * model, a Reel). Only certain errors (cut text, a misspelt word in the picture) fail; taste is a
+ * warning.
+ */
+export const VISION_CHECK_ID = "visual.vision" satisfies CheckId;
+
+export const VISION_ISSUES = [
+  "text-cut",
+  "text-illegible",
+  "contrast",
+  "typo",
+  "logo",
+  "brand-colour",
+  "brand-font",
+  "safe-area",
+  "other",
+] as const;
+export type VisionIssue = (typeof VISION_ISSUES)[number];
+
+/** The check each vision issue is filed under (`other`: not reported). */
+export const VISION_ISSUE_CHECKS: Record<VisionIssue, CheckId | null> = {
+  "text-cut": "layout.overflow",
+  "text-illegible": "layout.legibility",
+  contrast: "layout.contrast",
+  typo: "text.language",
+  logo: "brand.logo",
+  "brand-colour": "brand.colors",
+  "brand-font": "brand.fonts",
+  "safe-area": "layout.safe-area",
+  other: null,
+};
+
+/** Turkish name of a vision issue ("kesilen metin"). */
+export const VISION_ISSUE_LABELS: Record<VisionIssue, string> = {
+  "text-cut": "kesilen ya da taşan metin",
+  "text-illegible": "okunaksız metin",
+  contrast: "düşük kontrast",
+  typo: "yazım hatası",
+  logo: "logo eksik ya da bozuk",
+  "brand-colour": "marka dışı renk",
+  "brand-font": "marka dışı font",
+  "safe-area": "güvenli alan ihlali",
+  other: "diğer",
+};
+
+/** A finding read from the picture (`evidence.rule === "vision"`). */
+export function isVisionResult(result: Pick<ContentCheckResult, "evidence">): boolean {
+  return result.evidence?.rule === "vision";
+}
 
 /** Checks in display order (by category, then as listed). */
 export function checksByCategory(): { category: CheckCategory; checks: CheckId[] }[] {
