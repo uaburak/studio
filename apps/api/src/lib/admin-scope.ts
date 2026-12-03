@@ -654,6 +654,9 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "POST", path: "/api/plans/{id}/accept", rule: p({ id: "plan" }) },
   { method: "POST", path: "/api/plans/{id}/reject", rule: p({ id: "plan" }) },
   { method: "POST", path: "/api/plans/{id}/generate", rule: p({ id: "plan" }) },
+  // Plan → calendar: the plan and every named account must be the admin's brand (body ids are
+  // looked up like every request's; another brand's account is 404).
+  { method: "POST", path: "/api/plans/{id}/schedule", rule: p({ id: "plan" }) },
   { method: "POST", path: "/api/plans/{id}/items", rule: p({ id: "plan" }) },
   {
     method: "PATCH",

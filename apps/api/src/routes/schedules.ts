@@ -1,11 +1,19 @@
-import { createRoute } from "@hono/zod-openapi";
+import { createRoute, type z } from "@hono/zod-openapi";
 import {
   ACTIVE_SCHEDULE_STATUSES,
   JobCreate,
+  PLAN_SCHEDULE_SKIP_TEXT,
+  type PlanScheduleEntry,
+  PlanScheduleInput,
+  PlanScheduleResult,
+  type PlanScheduleSkipReason,
+  type PlanScheduleTarget,
   PublishLogList,
   PublishLogListQuery,
   PublishNowInput,
   PublishNowResult,
+  placeAtBestTimes,
+  planScheduleSummary,
   SCHEDULABLE_STATUSES,
   Schedule,
   ScheduleCreate,
@@ -19,6 +27,7 @@ import {
 } from "@studio/contract";
 import { and, asc, desc, eq, gt, gte, inArray, lt, ne, notExists, or, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
+import { loadPlan } from "../chat/read.ts";
 import { createDb, type Db } from "../db/client.ts";
 import { toPublishLog, toSchedule } from "../db/mappers.ts";
 import {
@@ -34,6 +43,7 @@ import { type AuditActor, type AuditFact, auditActor, auditStatement } from "../
 import { announceChange, scheduleChange } from "../lib/changes.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
+import { bestTimesFor } from "../lib/insights.ts";
 import { decodeTimeCursor, encodeTimeCursor, toPage } from "../lib/pagination.ts";
 import { preflightTargets } from "../lib/preflight.ts";
 import { readPublishDetails } from "../lib/publish-details.ts";
@@ -389,6 +399,261 @@ async function insertSchedule(
   });
 }
 
+// --- plan → calendar (contract plan-schedule.ts) -----------------------------------------------
+
+type AccountRow = typeof socialAccounts.$inferSelect;
+
+/** The Turkish lines of a refusal (preflight issues when there are any). */
+function problemLines(error: unknown): string[] {
+  if (error instanceof ApiProblem && error.issues?.length) {
+    return [...new Set(error.issues.map((i) => i.message))];
+  }
+  return [error instanceof Error ? error.message : String(error)];
+}
+
+/**
+ * `POST /api/plans/{id}/schedule`: the APPROVED posts of an accepted plan on the plan's dates, at
+ * the brand's best times, on the chosen accounts (contract plan-schedule.ts). Every target passes
+ * `checkSchedulable` (approval, account, platform rules) before it is written; with `dryRun`
+ * nothing is written. Unapproved posts are never scheduled.
+ */
+async function schedulePlan(
+  db: Db,
+  env: Env,
+  planId: string,
+  input: z.output<typeof PlanScheduleInput>,
+  actor: AuditActor,
+  nowMs = Date.now(),
+): Promise<PlanScheduleResult> {
+  const plan = await loadPlan(db, planId);
+  if (plan.status !== "accepted") {
+    throw invalidTransition("Plan henüz onaylanmadı; takvime yerleştirmeden önce planı onaylayın.");
+  }
+  let items = plan.items.filter((i) => i.status === "accepted");
+  if (input.itemIds) {
+    for (const id of input.itemIds) {
+      if (!plan.items.some((i) => i.id === id)) throw notFound(`plan ${planId} item`, id);
+    }
+    const wanted = new Set(input.itemIds);
+    items = items.filter((i) => wanted.has(i.id));
+  }
+
+  let accounts: AccountRow[] = [];
+  if (input.socialAccountIds) {
+    for (const id of new Set(input.socialAccountIds)) {
+      const account = await requireSocialAccount(db, id);
+      if (account.brandId !== plan.brandId) {
+        throw conflict(`${account.handle}: hesap planın markasına ait değil.`);
+      }
+      if (account.status === "disabled") throw conflict(`${account.handle}: hesap devre dışı.`);
+      accounts.push(account);
+    }
+  } else {
+    accounts = await db
+      .select()
+      .from(socialAccounts)
+      .where(and(eq(socialAccounts.brandId, plan.brandId), eq(socialAccounts.status, "connected")));
+  }
+  accounts.sort((a, b) => a.platform.localeCompare(b.platform) || a.handle.localeCompare(b.handle));
+
+  const entries = new Map<string, PlanScheduleEntry>();
+  const target = (
+    account: AccountRow,
+    status: PlanScheduleTarget["status"],
+    scheduleId: string | null = null,
+    errors: string[] = [],
+  ): PlanScheduleTarget => ({
+    socialAccountId: account.id,
+    platform: account.platform,
+    handle: account.handle,
+    status,
+    scheduleId,
+    errors,
+  });
+  const skip = (
+    item: (typeof items)[number],
+    reason: PlanScheduleSkipReason,
+    targets: PlanScheduleTarget[] = [],
+  ) =>
+    entries.set(item.id, {
+      itemId: item.id,
+      contentId: item.contentId,
+      title: item.title,
+      date: item.date,
+      scheduledAt: null,
+      targets,
+      skipped: reason,
+      note: PLAN_SCHEDULE_SKIP_TEXT[reason],
+    });
+
+  interface Candidate {
+    item: (typeof items)[number];
+    loaded: LoadedContent;
+    todo: AccountRow[];
+    already: PlanScheduleTarget[];
+    /** An existing pending schedule's time: the new accounts go out with it. */
+    keepAt: string | null;
+  }
+  const candidates: Candidate[] = [];
+  for (const item of items) {
+    if (!item.contentId) {
+      skip(item, "no_content");
+      continue;
+    }
+    let loaded: LoadedContent;
+    try {
+      loaded = await loadContent(db, item.contentId);
+    } catch {
+      skip(item, "no_content");
+      continue;
+    }
+    const { row } = loaded;
+    if (row.deletedAt) skip(item, "no_content");
+    else if (row.status === "publishing" || row.status === "published") skip(item, "published");
+    // THE APPROVAL GATE: only an approval that matches the current design is scheduled.
+    else if (!statusIn(row.status, SCHEDULABLE_STATUSES) || !approvalMatchesCurrent(loaded)) {
+      skip(item, "not_approved");
+    } else if (!item.date) skip(item, "no_date");
+    else {
+      const targets = accounts.filter((a) => row.targetPlatforms.includes(a.platform));
+      if (targets.length === 0) {
+        skip(item, "no_account");
+        continue;
+      }
+      const active = await db
+        .select()
+        .from(schedules)
+        .where(
+          and(
+            eq(schedules.contentId, row.id),
+            inArray(schedules.status, [...ACTIVE_SCHEDULE_STATUSES]),
+          ),
+        );
+      const already = targets.flatMap((a) => {
+        const s = active.find((x) => x.socialAccountId === a.id);
+        return s ? [target(a, "already", s.id)] : [];
+      });
+      const todo = targets.filter((a) => !active.some((x) => x.socialAccountId === a.id));
+      if (todo.length === 0) {
+        skip(item, "already_scheduled", already);
+        continue;
+      }
+      const pending = active
+        .filter((x) => x.status === "pending" && x.scheduledAt.getTime() > nowMs + 15 * 60_000)
+        .sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime())[0];
+      candidates.push({
+        item,
+        loaded,
+        todo,
+        already,
+        keepAt: pending ? pending.scheduledAt.toISOString() : null,
+      });
+    }
+  }
+
+  // Times: the brand's best hour of each weekday, posts of one day `gapMinutes` apart; the
+  // brand's pending schedules are taken already.
+  const best = await bestTimesFor(db, plan.brandId, { days: 180 }, new Date(nowMs));
+  const taken = await db
+    .select({ at: schedules.scheduledAt })
+    .from(schedules)
+    .where(
+      and(
+        eq(schedules.brandId, plan.brandId),
+        eq(schedules.status, "pending"),
+        gte(schedules.scheduledAt, new Date(nowMs - 86_400_000)),
+      ),
+    );
+  const placements = placeAtBestTimes(
+    candidates
+      .filter((c) => !c.keepAt)
+      .sort((a, b) => (a.item.date ?? "").localeCompare(b.item.date ?? ""))
+      .map((c) => ({ key: c.item.id, date: c.item.date })),
+    best.suggestions,
+    { now: new Date(nowMs), gapMinutes: input.gapMinutes, occupied: taken.map((t) => t.at) },
+  );
+
+  let written = 0;
+  for (const c of candidates) {
+    const placed = placements.get(c.item.id);
+    const at = c.keepAt ?? placed?.at ?? null;
+    if (!at) {
+      skip(c.item, placed?.reason ?? "no_time", c.already);
+      continue;
+    }
+    const scheduledAt = new Date(at);
+    const targets: PlanScheduleTarget[] = [...c.already];
+    for (const account of c.todo) {
+      let checked: Awaited<ReturnType<typeof checkSchedulable>>;
+      try {
+        checked = await checkSchedulable(
+          db,
+          env,
+          { contentId: c.loaded.row.id, socialAccountId: account.id, scheduledAt },
+          { immediate: false },
+        );
+      } catch (error) {
+        if (!(error instanceof ApiProblem)) throw error;
+        targets.push(target(account, "blocked", null, problemLines(error)));
+        continue;
+      }
+      if (input.dryRun) {
+        targets.push(target(account, "ready"));
+        continue;
+      }
+      try {
+        const row = await writeSchedule(db, checked, scheduledAt, {
+          actor,
+          action: "schedule.create",
+        });
+        written++;
+        targets.push(target(account, "scheduled", row.id));
+      } catch (error) {
+        if (!(error instanceof ApiProblem)) throw error;
+        targets.push(target(account, "failed", null, problemLines(error)));
+      }
+    }
+    const firstProblem = targets.find((t) => t.errors.length > 0);
+    entries.set(c.item.id, {
+      itemId: c.item.id,
+      contentId: c.loaded.row.id,
+      title: c.item.title,
+      date: c.item.date,
+      scheduledAt: at,
+      targets,
+      skipped: null,
+      note: firstProblem ? `${firstProblem.handle}: ${firstProblem.errors.join(" ")}` : null,
+    });
+  }
+
+  const list = items.flatMap((i) => entries.get(i.id) ?? []);
+  const going = (e: PlanScheduleEntry) =>
+    e.targets.filter((t) => t.status === "ready" || t.status === "scheduled").length;
+  const counts = {
+    posts: list.filter((e) => going(e) > 0).length,
+    schedules: list.reduce((n, e) => n + going(e), 0),
+    notApproved: list.filter((e) => e.skipped === "not_approved").length,
+    skipped: list.filter((e) => e.skipped !== null && e.skipped !== "not_approved").length,
+    problems: list.filter((e) =>
+      e.targets.some((t) => t.status === "blocked" || t.status === "failed"),
+    ).length,
+  };
+  if (written > 0) {
+    // The posts' places in the feed are known now (Faz S).
+    await queueSeriesProfile(env, plan.brandId, "schedule");
+    await announceChange(env, scheduleChange(plan.brandId));
+  }
+  return {
+    planId,
+    dryRun: input.dryRun,
+    basis: best.basis,
+    basisNote: best.note,
+    entries: list,
+    counts,
+    summary: planScheduleSummary(counts, input.dryRun),
+  };
+}
+
 export const scheduleRoutes = createRouter()
   .openapi(
     createRoute({
@@ -483,6 +748,44 @@ export const scheduleRoutes = createRouter()
       await queueSeriesProfile(c.env, row.brandId, "schedule");
       await announceChange(c.env, scheduleChange(row.brandId));
       return c.json(toSchedule(row), 201);
+    },
+  )
+  .openapi(
+    createRoute({
+      method: "post",
+      path: "/api/plans/{id}/schedule",
+      tags,
+      summary: "Schedule a plan's approved posts on its dates at the brand's best times",
+      description:
+        "Only an accepted plan. Every APPROVED post of the plan (its approval must still match " +
+        "the current design) goes to the chosen accounts whose platform is one of its targets " +
+        "(default: every connected account of the brand), on its item's date at the brand's best " +
+        "hour of that weekday (`/api/brands/{id}/best-times`); posts of one day are " +
+        "`gapMinutes` apart and pending schedules of the brand count as taken. Posts that are " +
+        "not approved are never scheduled: they are listed and counted (`notApproved`). Every " +
+        "account passes the same checks as `POST /api/schedules` (platform rules included). " +
+        "`dryRun: true` is the preflight: nothing is written. A pending schedule of a post on an " +
+        "account is left as it is (`already`); the post's other accounts get its time.",
+      request: { params: IdParams, body: jsonBody(PlanScheduleInput) },
+      responses: {
+        200: json(PlanScheduleResult, "What was (or would be) scheduled, item by item."),
+        400: errors[400],
+        404: errors[404],
+        409: errors[409],
+      },
+    }),
+    async (c) => {
+      const { id } = c.req.valid("param");
+      const input = c.req.valid("json");
+      const db = createDb(c.env.DB);
+      const result = await schedulePlan(
+        db,
+        c.env,
+        id,
+        input,
+        await auditActor(db, c.get("principal")),
+      );
+      return c.json(PlanScheduleResult.parse(result), 200);
     },
   )
   .openapi(

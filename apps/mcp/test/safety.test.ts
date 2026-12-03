@@ -190,6 +190,13 @@ describe("dangerous operation classification", () => {
     expect(redactText(`worker: ${token}`)).toBe(`worker: ${REDACTED}`);
   });
 
+  it("treats scheduling a plan as dangerous, its preview as free", () => {
+    const path = "/api/plans/{id}/schedule";
+    expect(dangerFor("POST", path, { id: "p1", body: {} })).not.toBeNull();
+    expect(dangerFor("POST", path, { id: "p1", body: { dryRun: false } })).not.toBeNull();
+    expect(dangerFor("POST", path, { id: "p1", body: { dryRun: true } })).toBeNull();
+  });
+
   it("depends on the arguments where it should", () => {
     const jobs = "/api/jobs";
     expect(dangerFor("POST", jobs, { body: { type: "image.generate" } })).not.toBeNull();

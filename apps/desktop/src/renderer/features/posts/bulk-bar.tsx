@@ -1,11 +1,12 @@
 // The bulk bar of the posts board (N1): shown while cards are picked (⌘-click, ⇧-click,
 // "Tümünü seç"). Onayla (through the checks gate: blocked posts are listed, "yalnızca sorunsuzları
 // onayla" / "yine de hepsini onayla"), Zamanla (one time per post over the chosen days, or each
-// post's planned day), Talimat uygula (N3, with the estimate for many posts: N4), Dönüştür (story
+// post's planned day; at one chosen time or at each brand's best time, "En iyi saati kullan"),
+// Talimat uygula (N3, with the estimate for many posts: N4), Dönüştür (story
 // or Reels from each post, N10), Müşteriye gönder (onay / bilgi için; the result lists what was
 // left out), Çoğalt and Sil (to the trash, with "Geri al").
-import type { SocialAccount } from "@studio/contract";
-import { useQueryClient } from "@tanstack/react-query";
+import type { BestTimeSlot, SocialAccount } from "@studio/contract";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Button, Checkbox, cn, SegmentedControl, Spinner } from "../../components/ui/controls.tsx";
 import { Dialog } from "../../components/ui/dialog.tsx";
@@ -21,6 +22,7 @@ import { approvableHash, isActiveJob, type PostCard } from "./board.ts";
 import {
   approvable,
   approvalLosses,
+  bestTimeTimings,
   bulkAccounts,
   deletable,
   type Excluded,
@@ -345,12 +347,31 @@ function ScheduleSheet({
   const [from, setFrom] = useState(dateInput(new Date(today.getTime() + 86_400_000)));
   const [to, setTo] = useState(dateInput(new Date(today.getTime() + 7 * 86_400_000)));
   const [time, setTime] = useState("10:00");
+  const [useBest, setUseBest] = useState(false);
   const [busy, setBusy] = useState(false);
   const { take, skip } = useMemo(() => schedulable(cards), [cards]);
-  const timings = useMemo(
-    () => spreadTimes(take, { mode, from, to, time }),
-    [take, mode, from, to, time],
+  // "En iyi saati kullan": each brand's best times (the same suggestions the post's own sheet
+  // shows; read only while the option is on).
+  const brandIds = useMemo(() => [...new Set(take.map((c) => c.content.brandId))], [take]);
+  const best = useQueries({
+    queries: brandIds.map((brandId) => ({
+      queryKey: ["insights", "best-times", brandId, "all"],
+      queryFn: () => api.insights.bestTimes(brandId),
+      enabled: open && useBest,
+      staleTime: 5 * 60_000,
+    })),
+  });
+  const suggestions = new Map<string, readonly BestTimeSlot[] | undefined>(
+    brandIds.map((id, i) => {
+      const q = best[i];
+      // Unreadable best times fall back to the general good hours.
+      return [id, q?.data ? q.data.suggestions : q?.isError ? [] : undefined];
+    }),
   );
+  // A handful of posts: cheap enough to work out on every render.
+  const timings = useBest
+    ? bestTimeTimings(take, { mode, from, to }, suggestions)
+    : spreadTimes(take, { mode, from, to, time });
   const rows = timings.map((t) => {
     const targets: SocialAccount[] = bulkAccounts(t.card, accounts);
     const problem =
@@ -437,18 +458,27 @@ function ScheduleSheet({
               />
             </>
           )}
-          <input
-            type="time"
-            aria-label="Saat"
-            value={time}
-            onChange={(e) => setTime(e.target.value)}
-            className="h-7 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)]"
-          />
+          {!useBest && (
+            <input
+              type="time"
+              aria-label="Saat"
+              value={time}
+              onChange={(e) => setTime(e.target.value)}
+              className="h-7 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)]"
+            />
+          )}
+          <Checkbox checked={useBest} onChange={setUseBest}>
+            En iyi saati kullan
+          </Checkbox>
         </div>
         <p className="text-footnote text-fg-2">
-          {mode === "planned"
-            ? "Her post planındaki gün (ya da şimdiki zamanlaması) bu saatte paylaşılır; aynı güne düşenler 30 dakika arayla."
-            : "Postlar sırayla bu günlere eşit dağıtılır; aynı güne düşenler 30 dakika arayla."}{" "}
+          {useBest
+            ? mode === "planned"
+              ? "Her post planındaki gün (ya da şimdiki zamanlaması), markanın o gün için en iyi saatinde paylaşılır; aynı güne düşenler 2 saat arayla."
+              : "Postlar sırayla bu günlere eşit dağıtılır, markanın o gün için en iyi saatinde; aynı güne düşenler 2 saat arayla."
+            : mode === "planned"
+              ? "Her post planındaki gün (ya da şimdiki zamanlaması) bu saatte paylaşılır; aynı güne düşenler 30 dakika arayla."
+              : "Postlar sırayla bu günlere eşit dağıtılır; aynı güne düşenler 30 dakika arayla."}{" "}
           Postun markasının bağlı hesaplarına gider.
         </p>
         {clientWarning && (

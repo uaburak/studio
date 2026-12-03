@@ -299,6 +299,7 @@ import {
   type PlanReject,
   type PlanUpdate,
 } from "./plan.ts";
+import { type PlanScheduleInput, PlanScheduleResult } from "./plan-schedule.ts";
 import {
   BrandPlanningSettings,
   type BrandPlanningSettingsPut,
@@ -1876,6 +1877,16 @@ export function createApiClient(options: ApiClientOptions = {}) {
       updateItem: (id: string, itemId: string, input: PlanItemPatch, init?: RequestInit) =>
         call(Plan, `/api/plans/${enc(id)}/items/${enc(itemId)}`, {
           method: "PATCH",
+          json: input,
+          init,
+        }),
+      /**
+       * Put the plan's APPROVED posts on its dates at the brand's best times (`dryRun`: only the
+       * preflight summary). Unapproved posts are left out and counted.
+       */
+      schedule: (id: string, input: PlanScheduleInput = {}, init?: RequestInit) =>
+        call(PlanScheduleResult, `/api/plans/${enc(id)}/schedule`, {
+          method: "POST",
           json: input,
           init,
         }),

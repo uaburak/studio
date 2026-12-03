@@ -36,19 +36,19 @@ import {
   openKey,
   periodStarts,
   recordCheck,
-  roundUsd,
   saveBudget,
   saveKey,
   saveLimitDecision,
   savePreferences,
   sortModels,
+  stopsByDefault,
   sumTotals,
   toKeyState,
   toPreferences,
   toTotals,
 } from "../lib/ai-keys.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
-import { usageBrands, workerBrandBudgets } from "../lib/brand-budget.ts";
+import { totalSpentSince, usageBrands, workerBrandBudgets } from "../lib/brand-budget.ts";
 import { badRequest, conflict, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { type AppEnv, createRouter, errors, json, jsonBody } from "../lib/router.ts";
@@ -132,15 +132,6 @@ const totalsColumns = {
 function spendProvider(value: string): AiSpendProvider | null {
   const parsed = AiSpendProvider.safeParse(value);
   return parsed.success ? parsed.data : null;
-}
-
-/** Recorded spend of every paid service since `sinceMs` (unpriced calls count 0). */
-async function spentSince(db: Db, sinceMs: number): Promise<number> {
-  const [row] = await db
-    .select({ costUsd: sql<number | null>`sum(${aiUsage.costUsd})` })
-    .from(aiUsage)
-    .where(gte(aiUsage.occurredAt, new Date(sinceMs)));
-  return roundUsd(Number(row?.costUsd ?? 0));
 }
 
 /** Paid AI spend of every recorded service (Gemini, OpenAI, ElevenLabs, ...). */
@@ -339,6 +330,10 @@ export const aiRoutes = router
       path: "/api/ai/budget",
       tags,
       summary: "Set (or clear with null) the monthly budget of the paid AI services in USD (owner)",
+      description:
+        "The first budget ever set also turns stop-at-budget on, unless the owner set that " +
+        "switch explicitly before (U8). With stop-at-budget on and the month's spend at the " +
+        "budget, new paid work is refused (`409 ai_budget_exhausted`).",
       request: { body: jsonBody(AiBudgetPut) },
       responses: { 200: json(AiSpendSummary, "Saved."), 400: errors[400], 403: forbidden },
     }),
@@ -347,19 +342,29 @@ export const aiRoutes = router
       const db = createDb(c.env.DB);
       const before = await loadSettings(db);
       const actor = await auditActor(db, c.get("principal"));
-      await saveBudget(db, input.geminiMonthlyUsd, [
-        auditStatement(db, actor, {
-          action: "ai.budget",
-          entityType: "ai",
-          entityId: null,
-          detail: {
-            monthlyUsd: {
-              from: before?.geminiMonthlyBudgetUsd ?? null,
-              to: input.geminiMonthlyUsd,
+      // U8: the first budget turns "Bütçe dolunca dur" on unless the owner chose it before.
+      const stopByDefault = stopsByDefault(before, { monthlyBudgetUsd: input.geminiMonthlyUsd });
+      await saveBudget(
+        db,
+        input.geminiMonthlyUsd,
+        [
+          auditStatement(db, actor, {
+            action: "ai.budget",
+            entityType: "ai",
+            entityId: null,
+            detail: {
+              monthlyUsd: {
+                from: before?.geminiMonthlyBudgetUsd ?? null,
+                to: input.geminiMonthlyUsd,
+              },
+              ...(stopByDefault
+                ? { stopAtBudget: { from: false, to: true, byDefault: true } }
+                : {}),
             },
-          },
-        }),
-      ]);
+          }),
+        ],
+        { stopByDefault },
+      );
       await notifyWorker(c.env);
       return c.json(await spendSummary(db, input.tzOffset), 200);
     },
@@ -385,8 +390,9 @@ export const aiRoutes = router
       summary: "Change the Claude-limit behaviour, the monthly budget or stop-at-budget (owner)",
       description:
         "Only the fields sent change. `monthlyBudgetUsd` is the same budget `PUT /api/ai/budget` " +
-        "sets. A new `claudeLimit` drops the answer given under the old one. The worker is told " +
-        "to read its settings again.",
+        "sets; the first budget turns `stopAtBudget` on unless it is sent or was set explicitly " +
+        "before (U8). A new `claudeLimit` drops the answer given under the old one. The worker " +
+        "is told to read its settings again.",
       request: { body: jsonBody(AiPreferencesPut) },
       responses: { 200: json(AiPreferences, "Saved."), 400: errors[400], 403: forbidden },
     }),
@@ -395,8 +401,11 @@ export const aiRoutes = router
       const db = createDb(c.env.DB);
       // The budget part of the preferences is the same budget: recorded like PUT /api/ai/budget.
       const budget: Record<string, unknown> = {};
+      let stopByDefault = false;
       if (input.monthlyBudgetUsd !== undefined || input.stopAtBudget !== undefined) {
         const before = await loadSettings(db);
+        // U8: the first budget turns "Bütçe dolunca dur" on unless the owner chose it before.
+        stopByDefault = stopsByDefault(before, input);
         if (input.monthlyBudgetUsd !== undefined) {
           budget.monthlyUsd = {
             from: before?.geminiMonthlyBudgetUsd ?? null,
@@ -405,6 +414,8 @@ export const aiRoutes = router
         }
         if (input.stopAtBudget !== undefined) {
           budget.stopAtBudget = { from: before?.stopAtBudget ?? false, to: input.stopAtBudget };
+        } else if (stopByDefault) {
+          budget.stopAtBudget = { from: false, to: true, byDefault: true };
         }
       }
       const extra =
@@ -418,7 +429,7 @@ export const aiRoutes = router
               }),
             ]
           : [];
-      await savePreferences(db, input, extra);
+      await savePreferences(db, input, extra, { stopByDefault });
       await notifyWorker(c.env);
       return c.json(toPreferences(await loadSettings(db)), 200);
     },
@@ -478,7 +489,7 @@ export const aiRoutes = router
       const monthStart = periodStarts(nowMs, tzOffset).month;
       const [settings, spentUsd, brandBudgets] = await Promise.all([
         loadSettings(db),
-        spentSince(db, monthStart),
+        totalSpentSince(db, monthStart),
         workerBrandBudgets(db, monthStart),
       ]);
       const prefs = toPreferences(settings, nowMs);

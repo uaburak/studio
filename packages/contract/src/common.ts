@@ -87,6 +87,11 @@ export const ErrorCode = z
     "rate_limited",
     /** The brand's monthly AI cap is reached: its new paid work is refused (ai.ts BRAND CAP). */
     "brand_budget_exhausted",
+    /**
+     * The owner's monthly AI budget is used up and "Bütçe dolunca dur" is on: new paid work is
+     * refused (ai.ts OVERALL BUDGET).
+     */
+    "ai_budget_exhausted",
     "internal_error",
   ])
   .meta({ id: "ErrorCode" });
@@ -105,6 +110,7 @@ export const ERROR_STATUS = {
   reauth_required: 403,
   rate_limited: 429,
   brand_budget_exhausted: 409,
+  ai_budget_exhausted: 409,
   internal_error: 500,
 } as const satisfies Record<ErrorCode, number>;
 

@@ -619,6 +619,7 @@ const PHRASES: Record<string, Phrase> = {
   accept_and_generate_plan: { counted: false, text: "planı üretime aldı" },
   approve_content: { counted: true, text: "post onayladı" },
   schedule_content: { counted: true, text: "post zamanladı" },
+  schedule_plan: { counted: true, text: "planı takvime yerleştirdi" },
   create_brand: { counted: false, text: "marka oluşturdu" },
   analyze_brand: { counted: false, text: "markayı analiz etti" },
   generate_ai_image: { counted: true, text: "görsel üretti" },

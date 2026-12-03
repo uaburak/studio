@@ -339,4 +339,17 @@ describe("error texts (U12)", () => {
       detail: "socket hang up",
     });
   });
+
+  it("says the overall AI budget stopped new paid work (U8), with the figures as detail", () => {
+    const server =
+      "Aylık yapay zekâ bütçesi doldu (5,50 $ / 5,00 $) ve “Bütçe dolunca dur” açık; yeni ücretli iş başlatılmadı.";
+    const out = explainError(new ApiError(`/api/jobs: ${server}`, 409, "ai_budget_exhausted"));
+    expect(out.message).toMatch(/Aylık yapay zekâ bütçesi doldu/);
+    expect(out.message).toMatch(/Ayarlar → Kullanım/);
+    expect(out.detail).toBe(server);
+    // The brand cap keeps its own sentence.
+    expect(
+      describeError(new ApiError("/api/jobs: tavan doldu", 409, "brand_budget_exhausted")),
+    ).toMatch(/markanın aylık yapay zekâ tavanı/);
+  });
 });

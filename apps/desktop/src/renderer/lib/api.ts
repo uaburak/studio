@@ -196,6 +196,8 @@ const CODE_MESSAGES: Record<string, string> = {
   internal_error: "Sunucuda beklenmeyen bir hata oldu; biraz sonra tekrar dene.",
   brand_budget_exhausted:
     "Bu markanın aylık yapay zekâ tavanı doldu; yeni ücretli üretim ay sonuna kadar yapılamaz. Tavanı Süper admin yükseltebilir.",
+  ai_budget_exhausted:
+    "Aylık yapay zekâ bütçesi doldu ve “Bütçe dolunca dur” açık; yeni ücretli üretim ay sonuna kadar yapılamaz. Süper admin bütçeyi Ayarlar → Kullanım'dan yükseltebilir ya da durdurmayı kapatabilir.",
   reauth_required: "Bu işlem için parolanı yeniden girmen gerekiyor.",
   unavailable: "Studio sunucusu hazır değil; biraz bekleyip tekrar dene.",
 };
@@ -236,9 +238,10 @@ export function explainError(error: unknown): ErrorDescription {
     return { message: UNREACHABLE, detail: null };
   }
   const code = codeOf(error);
-  // The brand's monthly AI cap: always the same plain sentence (work start, plan, chat).
-  if (code === "brand_budget_exhausted") {
-    return { message: CODE_MESSAGES.brand_budget_exhausted as string, detail };
+  // The brand's monthly AI cap and the overall budget with "Bütçe dolunca dur": always the same
+  // plain sentence (work start, plan, chat); the server's figures stay in the details.
+  if (code === "brand_budget_exhausted" || code === "ai_budget_exhausted") {
+    return { message: CODE_MESSAGES[code] as string, detail };
   }
   // A message written in Turkish (ours, or the API's own) is shown as it is.
   if (detail && TURKISH.test(detail)) return { message: detail, detail: null };

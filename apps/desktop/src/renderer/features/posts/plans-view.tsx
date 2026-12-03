@@ -2,7 +2,9 @@
 // right — item by item: date, type, topic, where it stands, the post's picture, and Üret / Yeniden
 // dene / Yeniden üret; "Bekleyenleri üret" and "Yalnızca başarısızları üret" for the plan; items
 // edited, added and removed in place (`plans.updateItem / addItem / removeItem`). Generating more
-// than a handful of posts shows the time / cost estimate first (N4).
+// than a handful of posts shows the time / cost estimate first (N4). "Onaylananları plana göre
+// zamanla" puts the plan's approved posts on its dates at the brand's best times after a preflight
+// (plan-schedule-dialog.tsx).
 import {
   ApiError,
   type Content,
@@ -43,6 +45,7 @@ import { localDate, shortDay } from "./dates.ts";
 import { EstimateDialog, needsEstimate } from "./estimate.tsx";
 import {
   acceptGeneratesByDefault,
+  approvedUnscheduled,
   CONTENT_TYPES,
   designedItems,
   draftError,
@@ -66,6 +69,7 @@ import {
   planTitle,
   reelsOf,
 } from "./plan-model.ts";
+import { PlanScheduleDialog } from "./plan-schedule-dialog.tsx";
 import { coverAssetId } from "./post-media.tsx";
 import { openPostDetail, usePostsStore } from "./store.ts";
 
@@ -187,6 +191,7 @@ function PlanDetail({
   } | null>(null);
   const [editing, setEditing] = useState<PlanItem | "new" | null>(null);
   const [removing, setRemoving] = useState<PlanItem | null>(null);
+  const [scheduling, setScheduling] = useState(false);
   const [regenerate, setRegenerate] = useState<{ item: PlanItem; overwrite: string | null } | null>(
     null,
   );
@@ -194,6 +199,7 @@ function PlanDetail({
   const items = plan.items.filter((i) => i.status !== "skipped");
   const counts = planCounts(plan, contentOf);
   const failed = failedItemIds(plan, contentOf);
+  const toSchedule = approvedUnscheduled(plan, contentOf);
   const linked = useMemo(
     () => items.flatMap((i) => contentOf(i.contentId) ?? []).filter((c) => c.currentVersion),
     [items, contentOf],
@@ -418,6 +424,11 @@ function PlanDetail({
               Bekleyenleri üret ({pendingCount})
             </Button>
           )}
+          {plan.status === "accepted" && toSchedule > 0 && (
+            <Button disabled={busy} onClick={() => setScheduling(true)}>
+              Onaylananları plana göre zamanla ({toSchedule})
+            </Button>
+          )}
           {editable && (
             <Button
               icon={<IconPlus size={14} strokeWidth={2} />}
@@ -603,6 +614,12 @@ function PlanDetail({
         onConfirm={() => {
           if (regenerate) void forceRegenerate(regenerate.item, regenerate.overwrite !== null);
         }}
+      />
+      <PlanScheduleDialog
+        open={scheduling}
+        plan={plan}
+        onClose={() => setScheduling(false)}
+        onDone={() => setScheduling(false)}
       />
       <EstimateDialog
         query={estimate?.query ?? null}

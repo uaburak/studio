@@ -166,7 +166,7 @@ export const ITEMS = {
     "usage.stopAtBudget",
     "usage",
     "Bütçe dolunca dur",
-    "Açıkken aylık bütçe dolunca ücretli yapay zekâ çağrıları yapılmaz.",
+    "Açıkken aylık bütçe dolunca ücretli yapay zekâ çağrıları yapılmaz, yeni ücretli işler de başlatılmaz. İlk bütçe girildiğinde açık gelir.",
     "bütçe limit durdur engelle ücretli",
   ),
   mediaCaptions: item(

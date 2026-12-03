@@ -11,6 +11,8 @@ import type {
   GenerationEstimate,
   Plan,
   PlanItem,
+  PlanScheduleResult,
+  SocialAccount,
 } from "@studio/contract";
 import { ApiError } from "@studio/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -28,6 +30,7 @@ import { Board } from "../../src/renderer/features/posts/posts-page.tsx";
 import { usePostsStore } from "../../src/renderer/features/posts/store.ts";
 import { ApiContext } from "../../src/renderer/lib/api.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
+import { queryKeys } from "../../src/renderer/state/studio.tsx";
 import { content, contentFor, hashedVersion, job, T, version } from "./post-fixtures.ts";
 
 const NOW = new Date("2026-11-17T10:00:00.000Z");
@@ -373,7 +376,11 @@ describe("plans view (N2, N4)", () => {
   }
   const failedGen = { jobId: "g", status: "failed" as const, error: "render failed" };
 
-  function renderPlans(items: PlanItem[], api: Record<string, unknown>) {
+  function renderPlans(
+    items: PlanItem[],
+    api: Record<string, unknown>,
+    more?: (q: QueryClient) => void,
+  ) {
     const p: Plan = {
       id: "pl1",
       brandId: "b1",
@@ -399,6 +406,7 @@ describe("plans view (N2, N4)", () => {
     return providers(<PlansView brandId="b1" brandName={() => "MTM Agro"} />, api, (q) => {
       q.setQueryData(postKeys.plans("b1"), [p]);
       q.setQueryData(postKeys.contents("b1"), contents);
+      more?.(q);
     });
   }
 
@@ -480,6 +488,88 @@ describe("plans view (N2, N4)", () => {
         overwriteEdits: true,
       }),
     );
+  });
+
+  it("puts the approved posts on the calendar after the preflight, never the unapproved ones", async () => {
+    const account = {
+      id: "a1",
+      brandId: "b1",
+      platform: "instagram",
+      handle: "@mtmagro",
+      status: "connected",
+    } as SocialAccount;
+    const entry = (dryRun: boolean): PlanScheduleResult["entries"][number] => ({
+      itemId: "i1",
+      contentId: "ci1",
+      title: "Konu i1",
+      date: "2026-11-20",
+      scheduledAt: "2026-11-20T16:00:00.000Z",
+      targets: [
+        {
+          socialAccountId: "a1",
+          platform: "instagram",
+          handle: "@mtmagro",
+          status: dryRun ? "ready" : "scheduled",
+          scheduleId: dryRun ? null : "s1",
+          errors: [],
+        },
+      ],
+      skipped: null,
+      note: null,
+    });
+    const reply = (dryRun: boolean): PlanScheduleResult => ({
+      planId: "pl1",
+      dryRun,
+      basis: "general",
+      basisNote: "Henüz istatistiği okunmuş post yok; genel olarak iyi giden saatler öneriliyor.",
+      entries: [
+        entry(dryRun),
+        {
+          itemId: "i2",
+          contentId: "ci2",
+          title: "Konu i2",
+          date: "2026-11-21",
+          scheduledAt: null,
+          targets: [],
+          skipped: "not_approved",
+          note: "Onaylanmamış",
+        },
+      ],
+      counts: { posts: 1, schedules: 1, notApproved: 1, skipped: 0, problems: 0 },
+      summary: dryRun
+        ? "1 post zamanlanacak. 1 onaylanmamış post atlandı."
+        : "1 post zamanlandı. 1 onaylanmamış post atlandı.",
+    });
+    const schedule = vi.fn(async (_id: string, input: { dryRun?: boolean }) =>
+      reply(input.dryRun === true),
+    );
+    renderPlans([planItem("i1"), planItem("i2")], { plans: { schedule } }, (q) =>
+      q.setQueryData(queryKeys.accounts, [account]),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Onaylananları plana göre zamanla (1)" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Onaylananları plana göre zamanla" });
+    expect(
+      await within(dialog).findByText("1 post zamanlanacak. 1 onaylanmamış post atlandı."),
+    ).toBeInTheDocument();
+    expect(schedule).toHaveBeenCalledWith("pl1", { dryRun: true, socialAccountIds: ["a1"] });
+    expect(within(dialog).getByText(/1 onaylanmamış post atlanacak/)).toBeInTheDocument();
+    expect(within(dialog).getByText("Onaylanmamış")).toBeInTheDocument();
+    expect(within(dialog).getByRole("checkbox", { name: /@mtmagro/ })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "1 postu zamanla" }));
+    await waitFor(() =>
+      expect(schedule).toHaveBeenLastCalledWith("pl1", { socialAccountIds: ["a1"] }),
+    );
+    await waitFor(() =>
+      expect(useAppStore.getState().toasts.at(-1)?.message).toBe(
+        "1 post zamanlandı. 1 onaylanmamış post atlandı.",
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("edits an item in place", async () => {
