@@ -6,3 +6,7 @@ GENERATE_INFOPLIST_FILE = YES
 TEST_HOST = $(BUILT_PRODUCTS_DIR)/Studio.app/Studio
 BUNDLE_LOADER = $(TEST_HOST)
 LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks @loader_path/Frameworks
+
+// "Wecra reference (Mac)" (scripts/wecra-mac-reference.sh) runs the Mac's renderer (Electron)
+// on the built page for the pixel test, outside the project: no script sandbox for this target.
+ENABLE_USER_SCRIPT_SANDBOXING = NO

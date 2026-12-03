@@ -14,6 +14,9 @@
 # - Build settings live in StudioIOS/Config/*.xcconfig; entitlements (App Group and
 #   the shared Keychain group, see STUDIO_SHARING in Base.xcconfig) in
 #   StudioIOS/Config/Entitlements.
+# - Studio.app runs scripts/build-wecra-web.sh ("Wecra (iPhone)"): Wecra's page built from the
+#   Wecra copy on this Mac into the bundle, never into git (README "Wecra iPhone'da"); the unit
+#   tests run scripts/wecra-mac-reference.sh (the Mac's render of the pixel test's document).
 # - Object ids are fixed, so running this twice gives identical output.
 set -eu
 
@@ -103,6 +106,9 @@ WIDGET_DEP=6F000000000000000000006A
 WIDGET_PKG_PRODUCT=6F000000000000000000006B
 WIDGET_PKG_BUILD_FILE=6F000000000000000000006C
 WIDGET_EMBED_FILE=6F000000000000000000006D
+
+APP_WECRA_PHASE=6F0000000000000000000080
+UNIT_WECRA_PHASE=6F0000000000000000000081
 
 cat > "$PROJ/project.pbxproj" <<EOF
 // !\$*UTF8*\$!
@@ -259,6 +265,7 @@ cat > "$PROJ/project.pbxproj" <<EOF
 				$APP_SOURCES /* Sources */,
 				$APP_FRAMEWORKS /* Frameworks */,
 				$APP_RESOURCES /* Resources */,
+				$APP_WECRA_PHASE /* Wecra (iPhone) */,
 				$APP_EMBED /* Embed Foundation Extensions */,
 			);
 			buildRules = (
@@ -286,6 +293,7 @@ cat > "$PROJ/project.pbxproj" <<EOF
 				$UNIT_SOURCES /* Sources */,
 				$UNIT_FRAMEWORKS /* Frameworks */,
 				$UNIT_RESOURCES /* Resources */,
+				$UNIT_WECRA_PHASE /* Wecra reference (Mac) */,
 			);
 			buildRules = (
 			);
@@ -404,6 +412,49 @@ cat > "$PROJ/project.pbxproj" <<EOF
 		$SHARE_RESOURCES /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		$WIDGET_RESOURCES /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		$APP_WECRA_PHASE /* Wecra (iPhone) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Wecra (iPhone)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"\$SRCROOT/../scripts/build-wecra-web.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+		$UNIT_WECRA_PHASE /* Wecra reference (Mac) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Wecra reference (Mac)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"\$SRCROOT/../scripts/wecra-mac-reference.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		$APP_SOURCES /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };

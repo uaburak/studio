@@ -17,3 +17,9 @@ STUDIO_ENTITLEMENTS_YES = Config/Entitlements/StudioIOS.entitlements
 STUDIO_ENTITLEMENTS_KEYCHAIN = Config/Entitlements/StudioIOS-Keychain.entitlements
 STUDIO_ENTITLEMENTS_NO =
 CODE_SIGN_ENTITLEMENTS = $(STUDIO_ENTITLEMENTS_$(STUDIO_SHARING))
+
+// The "Wecra (iPhone)" phase (scripts/build-wecra-web.sh) reads the Wecra copy and the desktop's
+// sources outside the project and writes the page into the bundle: Xcode's script sandbox would
+// refuse that, so it is off for this target. STUDIO_WECRA = NO (Local.xcconfig) builds without
+// Wecra on purpose.
+ENABLE_USER_SCRIPT_SANDBOXING = NO
