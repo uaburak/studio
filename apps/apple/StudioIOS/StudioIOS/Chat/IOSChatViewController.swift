@@ -265,6 +265,7 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
                     hasher.combine(model.busyPlans.contains(planId))
                     hasher.combine(model.expandedPlans.contains(planId))
                     hasher.combine(app.isOnline)
+                    hasher.combine(plans.first { $0.id == planId }.flatMap { model.approvedToSchedule($0) })
                 case .consent(let consent):
                     hasher.combine(model.busyConsents.contains(message.id + consent.consentId))
                 case .question(let question):

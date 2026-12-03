@@ -109,6 +109,8 @@ public final class PostEditSession {
     /// The chat (S1): an AI request about a canvas version is a message to the post's
     /// conversation, as on the Mac (nil: such a request is refused with a note).
     @ObservationIgnored public var chat: (any PostChatSender)?
+    /// The last reel spec read, by version id (`reelSpec`).
+    @ObservationIgnored private var reelSpecCache: (versionId: EntityID, spec: ReelSpec?)?
     /// Which conversation each post's requests go to on this phone.
     @ObservationIgnored public var postConversations: PostConversations = .shared
     @ObservationIgnored private var revisionRunId: EntityID?
@@ -609,10 +611,14 @@ public final class PostEditSession {
 
     // MARK: - Reels music
 
-    /// The shown reel version's spec (nil for other posts and reels without one).
+    /// The shown reel version's spec (nil for other posts and reels without one). Read once per
+    /// version: the spec rides base64 in the slide and may carry a large composition.
     public var reelSpec: ReelSpec? {
         guard content.type == .reel, let version = activeVersion else { return nil }
-        return ReelVersionInfo(version: version).spec
+        if let cached = reelSpecCache, cached.versionId == version.id { return cached.spec }
+        let spec = ReelVersionInfo(version: version).spec
+        reelSpecCache = (version.id, spec)
+        return spec
     }
 
     /// Why the reel's music cannot be changed right now (nil when it can).

@@ -497,6 +497,12 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
         }
         tabContent.addArrangedSubview(info)
 
+        // Reels: "Müzik" (the Mac's section): a library track or none, re-rendered as a new version.
+        if let spec = s.reelSpec, spec.hasMusicControl {
+            tabContent.addArrangedSubview(Self.hairline())
+            tabContent.addArrangedSubview(musicCard(spec))
+        }
+
         if s.content.type != .reel || s.checkRun != nil {
             tabContent.addArrangedSubview(Self.hairline())
             tabContent.addArrangedSubview(checksCard())
@@ -768,6 +774,76 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
     // MARK: Missing picture
 
     /// The design was edited on the Mac's canvas: read only here (texts, pictures, slots).
+    // MARK: Reels music
+
+    /// What the reel plays and "Değiştir": the brand's and the general library's tracks (read when
+    /// the menu opens) and "Müziği kapat". The library itself is managed on the Mac (Medya → Müzik).
+    private func musicCard(_ spec: ReelSpec) -> UIView {
+        let s = session
+        let card = Self.section(spacing: 8)
+        let title = UILabel.studio("Müzik", size: 15, weight: .semibold, style: .subheadline)
+        title.accessibilityTraits = .header
+        card.stack.addArrangedSubview(title)
+        let current = spec.music?.name ?? "Müzik yok"
+        let icon = ChatViews.icon(spec.music == nil ? "speaker.slash" : "music.note", IOSTheme.textSecondary, size: 13)
+        let name = UILabel.studio(current, size: 14, weight: .medium, style: .subheadline)
+        name.accessibilityLabel = "Şu anki müzik: \(current)"
+        let change = UIButton.studioPill(title: "Değiştir", kind: .secondary, image: "chevron.up.chevron.down") {}
+        change.configuration?.imagePlacement = .trailing
+        change.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
+        change.menu = musicMenu(spec)
+        change.showsMenuAsPrimaryAction = true
+        change.isEnabled = s.reelMusicBlocker == nil
+        change.accessibilityLabel = "Müziği değiştir"
+        card.stack.addArrangedSubview(UIStackView.h([icon, name, UIView.spacer(), change], spacing: 8))
+        let blocker = s.reelMusicBlocker.flatMap { $0 == "Önceki değişiklik bitince yeniden dene." ? nil : $0 }
+        card.stack.addArrangedSubview(Self.footnote(blocker ?? spec.musicHint))
+        return card
+    }
+
+    private func musicMenu(_ spec: ReelSpec) -> UIMenu {
+        let brandId = session.content.brandId
+        let service = app.dataService
+        let deferred = UIDeferredMenuElement.uncached { [weak self] completion in
+            Task { @MainActor in
+                let list = try? await service.musicTracks(brandId: brandId)
+                completion(self?.musicMenuItems(spec, list: list) ?? [])
+            }
+        }
+        return UIMenu(title: "Müzik", children: [deferred])
+    }
+
+    private func musicMenuItems(_ spec: ReelSpec, list: MusicTrackList?) -> [UIMenuElement] {
+        guard let list else {
+            return [UIAction(title: "Müzik kütüphanesi okunamadı", attributes: .disabled) { _ in }]
+        }
+        let currentId = spec.currentTrackId(in: list.items)
+        func item(_ track: MusicTrack) -> UIAction {
+            UIAction(title: track.title, subtitle: track.meta.isEmpty ? nil : track.meta, state: track.id == currentId ? .on : .off) { [weak self] _ in
+                guard track.id != currentId else { return }
+                Haptics.selection()
+                self?.session.changeReelMusic(trackId: track.id)
+            }
+        }
+        var children: [UIMenuElement] = []
+        if !list.brandTracks.isEmpty {
+            children.append(UIMenu(title: "Markanın parçaları", options: .displayInline, children: list.brandTracks.map(item)))
+        }
+        if !list.generalTracks.isEmpty {
+            children.append(UIMenu(title: "Genel kütüphane", options: .displayInline, children: list.generalTracks.map(item)))
+        }
+        if list.items.isEmpty {
+            children.append(UIAction(title: "Müzik kütüphanesi boş", subtitle: "Mac'te Medya → Müzik'ten parça ekle", attributes: .disabled) { _ in })
+        }
+        let off = UIAction(title: "Müziği kapat", image: UIImage(systemName: "speaker.slash"), state: spec.music == nil ? .on : .off) { [weak self] _ in
+            guard spec.music != nil else { return }
+            Haptics.selection()
+            self?.session.changeReelMusic(trackId: nil)
+        }
+        children.append(UIMenu(options: .displayInline, children: [off]))
+        return children
+    }
+
     private func canvasNoteCard() -> UIView {
         let card = IOSCardView(padding: 14, spacing: 8, background: IOSTheme.fill)
         card.layer.borderWidth = 0

@@ -724,6 +724,17 @@ enum ChatViews {
             actions.append(UIButton.studioPill(title: "Postlara git", kind: .secondary) { model.app.open(.posts) })
             actions.append(UIView.spacer())
             card.stack.addArrangedSubview(UIStackView.h(actions, spacing: 8))
+            // As on the Mac's Planlar: the approved posts on the plan's dates, after a preflight.
+            let toSchedule = model.approvedToSchedule(plan)
+            if toSchedule != 0 {
+                let title = toSchedule.map { "Onaylananları zamanla (\($0))" } ?? "Onaylananları zamanla"
+                let schedule = UIButton.studioPill(title: title, kind: .secondary, image: "calendar.badge.clock") {
+                    guard let host = context.host() else { return }
+                    host.presentSheet(PlanScheduleSheetViewController(app: model.app, plan: plan), detents: [.large()])
+                }
+                schedule.accessibilityHint = "Planın onaylanmış postlarını kendi günlerine, en iyi saatlere zamanlar; önce ön kontrolü gösterir"
+                card.stack.addArrangedSubview(UIStackView.h([schedule, UIView.spacer()], spacing: 0))
+            }
         case .rejected:
             card.stack.addArrangedSubview(statusRow(symbol: "xmark", text: "Plan reddedildi\(plan.rejectionReason.map { ": \($0)" } ?? "")"))
         case .superseded:

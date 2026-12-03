@@ -99,6 +99,10 @@ public struct RoleSurface: Sendable, Equatable {
     /// Connecting a social account (Meta / LinkedIn OAuth, a token): the owner only, for now.
     public var canConnectSocialAccounts: Bool { kind == .owner }
 
+    /// "Onaylananları plana göre zamanla" on `brandId`'s plan: the owner, an Admin on its own
+    /// brands; a customer never.
+    public func canSchedulePlan(brandId: EntityID) -> Bool { kind != .client && allows(brandId: brandId) }
+
     /// The note in place of the connect buttons.
     public static let socialAccountOwnerNote = "Bu bağlantıyı sahibin yapması gerekiyor."
 
