@@ -31,7 +31,7 @@ import {
   type OAuthPlatform,
   type SocialAccount,
 } from "@studio/contract";
-import { and, eq, gt, inArray, isNotNull, lt, or } from "drizzle-orm";
+import { and, eq, gt, inArray } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import { createDb, type Db } from "../db/client.ts";
 import { toSocialAccount } from "../db/mappers.ts";
@@ -54,6 +54,7 @@ import {
   metaGraphBase,
   readMetaGrantedScopes,
 } from "../lib/oauth.ts";
+import { OAUTH_FLOW_WIPED, oauthFlowHousekeeping } from "../lib/oauth-flows.ts";
 import { RULES, release, reserve, sweep } from "../lib/rate-limit.ts";
 import { type AppEnv, createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { decryptSetting, encryptSetting } from "../lib/token-vault.ts";
@@ -65,9 +66,6 @@ const tags = ["Social accounts"];
 const forbidden = json(ApiErrorBody, "Not an owner session (or no recent password check).");
 
 type FlowRow = typeof oauthFlows.$inferSelect;
-
-/** Finished flows are deleted this long after they expired. */
-const KEEP_MS = 24 * 3600_000;
 
 const NOT_IN_LOCAL =
   "Bu uç yalnızca bulut kipinde var; Mac'te hesap bağlama tarayıcı dönüşünü kendisi karşılar.";
@@ -92,15 +90,7 @@ const ownerSessionOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
 const secretName = (flowId: string) => `oauth_flow:${flowId}:secret`;
 const tokenName = (flowId: string) => `oauth_flow:${flowId}:user_token`;
 
-/** Columns that clear every secret a flow holds. */
-const WIPED = {
-  secretCiphertext: null,
-  secretIv: null,
-  secretKeyVersion: null,
-  tokenCiphertext: null,
-  tokenIv: null,
-  tokenKeyVersion: null,
-} as const;
+const WIPED = OAUTH_FLOW_WIPED;
 
 const LIVE = ["pending", "exchanging", "ready"] as const;
 
@@ -151,22 +141,6 @@ async function failFlow(db: Db, id: string, message: string, now: number): Promi
     .update(oauthFlows)
     .set({ ...WIPED, status: "failed", error: message.slice(0, 500), updatedAt: new Date(now) })
     .where(eq(oauthFlows.id, id));
-}
-
-/** Old flows: deleted a day after they expired; secrets of expired ones wiped at once. */
-function housekeeping(db: Db, now: number) {
-  return [
-    db.delete(oauthFlows).where(lt(oauthFlows.expiresAt, new Date(now - KEEP_MS))),
-    db
-      .update(oauthFlows)
-      .set(WIPED)
-      .where(
-        and(
-          lt(oauthFlows.expiresAt, new Date(now)),
-          or(isNotNull(oauthFlows.secretCiphertext), isNotNull(oauthFlows.tokenCiphertext)),
-        ),
-      ),
-  ] as const;
 }
 
 // --- the page the browser shows after the redirect --------------------------------------------
@@ -256,7 +230,7 @@ oauthFlowRoutes.openapi(
       : null;
     const at = new Date(now);
     await db.batch([
-      ...housekeeping(db, now),
+      ...oauthFlowHousekeeping(db, now),
       // Only the latest login of an owner can finish: an older live one is cancelled.
       db
         .update(oauthFlows)
@@ -316,7 +290,12 @@ oauthFlowRoutes.openapi(
   async (c) => {
     const db = createDb(c.env.DB);
     const row = await ownFlow(c, db, c.req.valid("param").id);
-    return c.json(await toFlow(db, row), 200);
+    const now = Date.now();
+    // The app follows its flow until it ends: an expired one gives up what it held right here.
+    if (statusOf(row, now) === "expired" && (row.secretCiphertext || row.tokenCiphertext)) {
+      await db.update(oauthFlows).set(WIPED).where(eq(oauthFlows.id, row.id));
+    }
+    return c.json(await toFlow(db, row, now), 200);
   },
 );
 

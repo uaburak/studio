@@ -6,6 +6,8 @@ import {
   type SocialAccount,
 } from "@studio/contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDb } from "../../src/db/client.ts";
+import { sweepOAuthFlows } from "../../src/lib/oauth-flows.ts";
 import { ageReauth, bearer, CLOUD_BASE, call, expectCode, signedIn } from "./cloud-helpers.ts";
 
 /*
@@ -404,9 +406,36 @@ describe("Meta", () => {
       bearer(owner.token),
     );
     expect(followed.body.status).toBe("expired");
+    // Following an expired flow wipes what it held.
+    expect((await flowRow(late.flow.id))?.secret_ciphertext).toBeNull();
 
     // Nothing reached Meta.
     expect(graph).not.toHaveBeenCalled();
+  });
+
+  it("the hourly sweep wipes expired flows and deletes old ones", async () => {
+    const owner = await signedIn("owner");
+    const brandId = await brandOf(owner.token);
+    const started = await call<OAuthFlowStarted>(
+      "POST",
+      "/api/social-accounts/oauth/start",
+      bearer(owner.token),
+      { platform: "linkedin", brandId, clientId: LI_ID, clientSecret: LI_SECRET },
+    );
+    const id = started.body.flow.id;
+    const db = createDb(env.DB);
+    await sweepOAuthFlows(db);
+    expect((await flowRow(id))?.secret_ciphertext).toBeTruthy();
+    await env.DB.prepare("update oauth_flows set expires_at = ? where id = ?")
+      .bind(Date.now() - 1000, id)
+      .run();
+    await sweepOAuthFlows(db);
+    expect(await flowRow(id)).toMatchObject({ status: "pending", secret_ciphertext: null });
+    await env.DB.prepare("update oauth_flows set expires_at = ? where id = ?")
+      .bind(Date.now() - 25 * 3_600_000, id)
+      .run();
+    await sweepOAuthFlows(db);
+    expect(await flowRow(id)).toBeNull();
   });
 
   it("a new login cancels the older unfinished one; cancel wipes the flow", async () => {

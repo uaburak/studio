@@ -532,7 +532,7 @@ function cloudApi(states: OAuthFlow[], over: Partial<AccountsApi> = {}) {
   return { api, calls };
 }
 
-function makeCloudService(api: AccountsApi, secrets?: MemorySecretStore) {
+function makeCloudService(api: AccountsApi, secrets?: MemorySecretStore, followForMs?: number) {
   const opened: string[] = [];
   const service = new AccountsService({
     api,
@@ -554,6 +554,7 @@ function makeCloudService(api: AccountsApi, secrets?: MemorySecretStore) {
     },
     cloudFlow: true,
     followEveryMs: 1,
+    ...(followForMs !== undefined ? { followForMs } : {}),
   });
   return { service, opened };
 }
@@ -657,6 +658,17 @@ describe("AccountsService in cloud mode", () => {
     service.cancel();
     await running;
     expect(service.state().phase).toEqual({ kind: "idle" });
+    expect(calls.cancelOAuth).toEqual([["f1"]]);
+  });
+
+  it("gives up a login left unfinished in the browser, like the loopback listener", async () => {
+    const { api, calls } = cloudApi([cloudFlow()]);
+    const { service } = makeCloudService(api, undefined, 20);
+    await service.runMetaConnect("b1");
+    expect(service.state().phase).toEqual({
+      kind: "failed",
+      message: "Tarayıcıdaki giriş 5 dakika içinde tamamlanmadı.",
+    });
     expect(calls.cancelOAuth).toEqual([["f1"]]);
   });
 

@@ -65,6 +65,7 @@ import { JobStore } from "./hub/store.ts";
 import { toClientFrame } from "./lib/client-chat.ts";
 import { toProblem } from "./lib/errors.ts";
 import { dueEngagementJobs, insertQueuedJob, nextEngagementDueAt } from "./lib/insights.ts";
+import { sweepOAuthFlows } from "./lib/oauth-flows.ts";
 import { scopedPresence } from "./lib/presence-scope.ts";
 import { purgeTrash } from "./lib/purge.ts";
 import { insertSeriesProfileJob, SERIES_TRIGGER_JOB_TYPES } from "./lib/series-profile.ts";
@@ -1206,6 +1207,8 @@ export class Hub extends DurableObject<Env> {
     const last = (await this.ctx.storage.get<number>(PURGE_KEY)) ?? 0;
     if (now - last < PURGE_INTERVAL_MS) return;
     await this.ctx.storage.put(PURGE_KEY, now);
+    // Expired cloud connect flows: their sealed secrets go (lib/oauth-flows.ts; never throws).
+    await sweepOAuthFlows(this.db, now);
     try {
       const result = await purgeTrash(this.env, this.db, new Date(now));
       if (result.contents + result.assets > 0) {

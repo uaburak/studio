@@ -54,6 +54,8 @@ export interface AccountsServiceDeps {
   cloudFlow?: boolean;
   /** Cloud mode: how often the flow is looked at while the browser is open (default 2 s). */
   followEveryMs?: number;
+  /** Cloud mode: how long a login may stay unfinished in the browser (default 5 min). */
+  followForMs?: number;
 }
 
 interface Exchange {
@@ -276,8 +278,14 @@ export class AccountsService {
     await this.deps.openExternal(started.authorizeUrl);
     let flow = started.flow;
     let misses = 0;
-    // Ends by itself: the API reports the flow `expired` after OAUTH_FLOW_TTL_MS.
+    // Like the loopback listener: a login not finished in the browser within 5 minutes ends
+    // (and with it the requests; the API would end the flow itself after OAUTH_FLOW_TTL_MS).
+    const deadline = Date.now() + (this.deps.followForMs ?? 5 * 60_000);
     while (FOLLOWING.has(flow.status)) {
+      if (Date.now() > deadline) {
+        this.forgetCloudFlow();
+        throw new Error("Tarayıcıdaki giriş 5 dakika içinde tamamlanmadı.");
+      }
       await pause(this.deps.followEveryMs ?? 2_000, signal);
       try {
         flow = await api.oauthFlow(started.flow.id);
