@@ -762,6 +762,49 @@ describe("cancellation", () => {
   });
 });
 
+describe("frames that arrive while hello is still running", () => {
+  it("never take the worker's identity away", async () => {
+    // A worker leaving keeps the hub busy with D1 (presence, the next alarm) while the next one
+    // says hello: frames queue up behind both.
+    const leaving = await connectWorker({ workerId: "mac-race-old" });
+    leaving.ws.close(1001, "gone");
+    const socket = await openSocket(
+      "/api/hub",
+      (raw) => {
+        const decoded = decodeMessage(raw);
+        if (!decoded.ok) throw new Error(decoded.error);
+        return decoded.message;
+      },
+      { Authorization: `Bearer ${env.WORKER_TOKEN}` },
+    );
+    const send = (message: WorkerToHubMessage) => socket.ws.send(encodeMessage(message));
+    // hello awaits D1 (reconcile, dispatch, the statistics check); these come in meanwhile.
+    send({
+      type: "hello",
+      protocolVersion: 1,
+      workerId: "mac-race",
+      capabilities: ["demo.echo"],
+    });
+    send({ type: "ping", ts: 1 });
+    send({ type: "ping", ts: 2 });
+    for (;;) {
+      const m = await socket.next();
+      if (m.type === "pong" && m.ts === 2) break;
+    }
+    // Still the worker it said it was: a new job goes to it.
+    const job = await createJob();
+    for (;;) {
+      const m = await socket.next();
+      if (m.type === "job.dispatch") {
+        expect(m.job.id).toBe(job.id);
+        break;
+      }
+    }
+    expect((await presence()).online).toBe(true);
+    socket.ws.close(1000);
+  });
+});
+
 describe("reconnect and restart", () => {
   it("accepts a result produced while disconnected, exactly once, without re-dispatch", async () => {
     const job = await createJob();

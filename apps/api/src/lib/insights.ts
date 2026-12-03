@@ -2,7 +2,8 @@
  * Statistics (N15): what the worker reads next, what it reported, and everything computed from
  * it — a post's numbers and history, the brand's performance page, best times and the short
  * summary the plan agent and the brand analysis read. Also when the Hub queues `insights.sync`
- * and `comments.sync` (only while the worker is connected: the Mac is on).
+ * and `comments.sync`: on its sweep while a worker is connected, when one connects, and — with no
+ * worker — once when statistics come due (`nextEngagementDueAt`), so they wait in the queue.
  */
 import {
   type BestTimes,
@@ -925,14 +926,60 @@ async function jobActive(db: Db, type: string): Promise<boolean> {
 }
 
 /**
+ * When each connected Instagram / Facebook account (not paused) wants its follower count next:
+ * now when today's is missing and it did not report in the last 6 hours (even without a count:
+ * no permission), 6 hours after that report otherwise, and the next Türkiye day once today's is
+ * read. `dueEngagementJobs` and `nextEngagementDueAt` read the same rule from here.
+ */
+async function followerCountsDueAt(db: Db, now: Date, paused: Set<string>): Promise<number[]> {
+  const today = trDay(now.getTime());
+  const accounts = await db
+    .select({ id: socialAccounts.id, reportedAt: engagementSync.updatedAt })
+    .from(socialAccounts)
+    .innerJoin(socialAccountTokens, eq(socialAccountTokens.socialAccountId, socialAccounts.id))
+    .leftJoin(engagementSync, eq(engagementSync.socialAccountId, socialAccounts.id))
+    .where(
+      and(
+        inArray(socialAccounts.platform, ["instagram", "facebook"]),
+        eq(socialAccounts.status, "connected"),
+        isNotNull(socialAccounts.externalId),
+      ),
+    );
+  if (accounts.length === 0) return [];
+  const read = new Set(
+    (
+      await db
+        .select({ id: accountInsights.socialAccountId })
+        .from(accountInsights)
+        .where(eq(accountInsights.day, today))
+    ).map((r) => r.id),
+  );
+  const t = now.getTime();
+  const offset = STUDIO_UTC_OFFSET_HOURS * HOUR;
+  const nextDay = Math.floor((t + offset) / DAY) * DAY + DAY - offset;
+  return accounts
+    .filter((a) => !paused.has(a.id))
+    .map((a) => {
+      if (read.has(a.id)) return nextDay;
+      const retry = a.reportedAt ? a.reportedAt.getTime() + FOLLOWERS_RETRY_MS : 0;
+      return Math.max(retry, t);
+    });
+}
+
+/**
  * Which engagement jobs the Hub should queue now: `insights.sync` when a post's read is due or
  * an account's follower count of today is missing; `comments.sync` every 15 minutes while there
  * are posts of the last 30 days, or at once when replies wait. Never a second one of a type.
+ *
+ * `cadence: false` (no worker that runs jobs is connected): the 15-minute comment reads are left
+ * for when one connects (they would only pile up, or wake the cloud worker every 15 minutes);
+ * statistics that came due and waiting replies are still queued, so nothing is lost meanwhile.
  */
 export async function dueEngagementJobs(
   db: Db,
   now: Date,
   lastCommentsAt: number,
+  opts: { cadence?: boolean } = {},
 ): Promise<{ insights: boolean; comments: boolean }> {
   const paused = await pausedAccounts(db, now);
   const pausedFilter = paused.size
@@ -950,35 +997,7 @@ export async function dueEngagementJobs(
       .limit(1);
     insights = due.length > 0;
     if (!insights) {
-      const today = trDay(now.getTime());
-      const accounts = await db
-        .select({ id: socialAccounts.id, reportedAt: engagementSync.updatedAt })
-        .from(socialAccounts)
-        .innerJoin(socialAccountTokens, eq(socialAccountTokens.socialAccountId, socialAccounts.id))
-        .leftJoin(engagementSync, eq(engagementSync.socialAccountId, socialAccounts.id))
-        .where(
-          and(
-            inArray(socialAccounts.platform, ["instagram", "facebook"]),
-            eq(socialAccounts.status, "connected"),
-            isNotNull(socialAccounts.externalId),
-          ),
-        );
-      const read = new Set(
-        (
-          await db
-            .select({ id: accountInsights.socialAccountId })
-            .from(accountInsights)
-            .where(eq(accountInsights.day, today))
-        ).map((r) => r.id),
-      );
-      // An account that reported in the last 6 hours (even without a count: no permission) waits.
-      const recent = now.getTime() - FOLLOWERS_RETRY_MS;
-      insights = accounts.some(
-        (a) =>
-          !read.has(a.id) &&
-          !paused.has(a.id) &&
-          !(a.reportedAt && a.reportedAt.getTime() > recent),
-      );
+      insights = (await followerCountsDueAt(db, now, paused)).some((at) => at <= now.getTime());
     }
   }
 
@@ -990,7 +1009,10 @@ export async function dueEngagementJobs(
       .where(eq(commentActions.status, "pending"))
       .limit(1);
     if (waiting.length) comments = true;
-    else if (now.getTime() - lastCommentsAt >= COMMENTS_SYNC_MINUTES * 60_000) {
+    else if (
+      opts.cadence !== false &&
+      now.getTime() - lastCommentsAt >= COMMENTS_SYNC_MINUTES * 60_000
+    ) {
       const recent = await db
         .select({ id: postInsights.scheduleId })
         .from(postInsights)
@@ -1007,6 +1029,42 @@ export async function dueEngagementJobs(
     }
   }
   return { insights, comments };
+}
+
+/**
+ * While no worker is connected the Hub sleeps (no periodic sweep: an idle day costs no request);
+ * this is the one moment it must still wake: when `insights.sync` next becomes due — a post's read
+ * (`post_insights.next_sync_at`), an account's follower count, or the end of a Meta rate-limit
+ * pause. Exactly `dueEngagementJobs`'s rule, so the alarm at that time does queue the job. Null
+ * while an `insights.sync` waits or runs (it reads everything due when it runs, so no alarm is
+ * needed until a worker took it) or when nothing will come due. Comments have no deadline here
+ * (`cadence: false` above).
+ */
+export async function nextEngagementDueAt(db: Db, now: Date): Promise<number | null> {
+  if (await jobActive(db, "insights.sync")) return null;
+  const pausedRows = await db
+    .select({ id: engagementSync.socialAccountId, retryAt: engagementSync.retryAt })
+    .from(engagementSync)
+    .where(gte(engagementSync.retryAt, now));
+  const paused = new Set(pausedRows.map((r) => r.id));
+  const candidates: number[] = [];
+  const [post] = await db
+    .select({ at: postInsights.nextSyncAt })
+    .from(postInsights)
+    .where(
+      and(
+        isNotNull(postInsights.nextSyncAt),
+        ne(postInsights.status, "deleted"),
+        paused.size ? notInArray(postInsights.socialAccountId, [...paused]) : undefined,
+      ),
+    )
+    .orderBy(asc(postInsights.nextSyncAt))
+    .limit(1);
+  if (post?.at) candidates.push(post.at.getTime());
+  candidates.push(...(await followerCountsDueAt(db, now, paused)));
+  // A pause ends: what waited behind it may be due then (a second later, so it no longer counts).
+  for (const row of pausedRows) if (row.retryAt) candidates.push(row.retryAt.getTime() + 1000);
+  return candidates.length ? Math.min(...candidates) : null;
 }
 
 /** Insert a queued job (inside the Hub, which dispatches it right after). */
