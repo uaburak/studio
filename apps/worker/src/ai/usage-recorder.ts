@@ -10,8 +10,10 @@
  */
 import {
   type AiUsageRecordInput,
+  ELEVENLABS_MUSIC_PRICING_CHECKED_AT,
   ELEVENLABS_PRICING_CHECKED_AT,
   elevenLabsCostUsd,
+  elevenLabsMusicCostUsd,
   OPENAI_PRICING_CHECKED_AT,
   type OpenAiUsageSample,
   openAiCostUsd,
@@ -106,6 +108,24 @@ export class AiUsageRecorder {
       outputTokens: 0,
       costUsd: elevenLabsCostUsd(input.model, input.characters, at),
       pricingVersion: ELEVENLABS_PRICING_CHECKED_AT,
+      occurredAt: at.toISOString(),
+    });
+  }
+
+  /** Queue one ElevenLabs Music track (generated seconds as `inputTokens`). */
+  elevenLabsMusic(input: { model: string; seconds: number }, context: AiUsageContext): void {
+    const at = this.at();
+    const seconds = Math.max(0, Math.ceil(input.seconds));
+    this.record({
+      provider: "elevenlabs",
+      model: input.model.slice(0, 128) || "music",
+      kind: context.kind,
+      jobId: context.jobId ?? null,
+      runId: context.runId ?? null,
+      inputTokens: seconds,
+      outputTokens: 0,
+      costUsd: elevenLabsMusicCostUsd(input.model, seconds, at),
+      pricingVersion: ELEVENLABS_MUSIC_PRICING_CHECKED_AT,
       occurredAt: at.toISOString(),
     });
   }

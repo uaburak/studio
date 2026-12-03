@@ -191,6 +191,11 @@ export const DANGER_RULES: readonly DangerRule[] = [
   },
   {
     method: "POST",
+    path: /^\/api\/music\/generate$/,
+    reason: "ElevenLabs ile ücretli müzik üretir (paid music generation)",
+  },
+  {
+    method: "POST",
     path: /^\/api\/jobs\/\{id\}\/retry$/,
     reason: "başarısız işi yeniden çalıştırır (ücretli üretim ya da yayın; retries a job)",
   },

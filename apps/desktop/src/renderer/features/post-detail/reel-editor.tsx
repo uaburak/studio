@@ -1,18 +1,34 @@
 // Düzenle tab of a reel (port of StudioMac's ReelEditorView): the hook, the scenes (motion
 // graphics), timed text overlays (footage, narration), the voice-over text, the closing line,
-// burned-in captions and durations. "Videoyu yeniden oluştur" sends only what changed as a
+// burned-in captions and durations, and the music bed ("Müziği değiştir / kapat": a track of the
+// music library, Medya → Müzik). "Videoyu yeniden oluştur" sends only what changed as a
 // `content.render` job with `format: "mp4"` and a `reel` patch (no AI); the result is a new
 // version, undone with ⌘Z like any other edit.
-import { readReelVersionInfo, reelDurationIssues } from "@studio/contract";
+import {
+  type MusicTrack,
+  type ReelSpec,
+  readReelVersionInfo,
+  reelDurationIssues,
+} from "@studio/contract";
 import { useEffect, useMemo, useState } from "react";
 import { Button, Checkbox, IconButton, Spinner, TextField } from "../../components/ui/controls.tsx";
 import {
+  IconAudio,
+  IconChevronDown,
   IconPlus,
   IconRedo,
   IconTrash,
   IconUndo,
   IconWarning,
 } from "../../components/ui/icons.tsx";
+import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
+import { useMusicTracks } from "../media/music-data.ts";
+import {
+  currentTrackId,
+  reelHasMusicControl,
+  reelMusicOf,
+  trackMeta,
+} from "../media/music-model.ts";
 import { ToolRequired } from "../tools/tools.tsx";
 import {
   activeVersion,
@@ -26,6 +42,7 @@ import {
 import {
   addOverlay,
   addScene,
+  clearDraftMusic,
   clockText,
   draftIsDirty,
   draftPatch,
@@ -40,6 +57,7 @@ import {
   removeOverlay,
   removeScene,
   secondsText,
+  setDraftMusic,
   showsCaptionsSwitch,
   updateOverlay,
   updateScene,
@@ -264,6 +282,15 @@ export function ReelEditor({ snapshot, editor }: { snapshot: EditorSnapshot; edi
         />
       </Section>
 
+      {reelHasMusicControl(draft.base) && (
+        <MusicSection
+          brandId={snapshot.content.brandId}
+          draft={draft}
+          disabled={!editable}
+          onChange={change}
+        />
+      )}
+
       {showsCaptionsSwitch(draft) && (
         <Checkbox
           checked={draft.captions}
@@ -318,6 +345,112 @@ export function ReelEditor({ snapshot, editor }: { snapshot: EditorSnapshot; edi
       </p>
     </div>
   );
+}
+
+/**
+ * "Müzik": what the reel plays now, and a menu of the brand's and the general library tracks
+ * plus "Müziği kapat". The choice joins the draft; "Videoyu yeniden oluştur" applies it.
+ */
+function MusicSection({
+  brandId,
+  draft,
+  disabled,
+  onChange,
+}: {
+  brandId: string;
+  draft: ReelDraft;
+  disabled: boolean;
+  onChange(next: ReelDraft): void;
+}) {
+  const library = useMusicTracks(brandId);
+  const tracks = library.data?.items ?? [];
+  const stored = reelMusicOf(draft.base);
+  const current = { trackId: currentTrackId(draft.base, tracks), hasMusic: stored !== null };
+  const chosen = draft.music;
+  const chosenTrack = chosen?.trackId ? tracks.find((t) => t.id === chosen.trackId) : undefined;
+  const label = chosen
+    ? chosen.trackId === null
+      ? "Müzik yok (kapatılacak)"
+      : `${chosenTrack?.title ?? "Seçilen parça"} (uygulanacak)`
+    : (stored?.name ?? "Müzik yok");
+  const selectedId = chosen ? chosen.trackId : current.trackId;
+  const pick = (trackId: string | null) => onChange(setDraftMusic(draft, trackId, current));
+  const item = (t: MusicTrack): MenuEntry => ({
+    id: t.id,
+    label: t.title,
+    detail: trackMeta(t) || undefined,
+    checked: selectedId === t.id,
+    onSelect: () => pick(t.id),
+  });
+  const own = tracks.filter((t) => t.brandId !== null);
+  const general = tracks.filter((t) => t.brandId === null);
+  const entries = (): MenuEntry[] => [
+    ...(own.length
+      ? [{ type: "label" as const, label: "Markanın parçaları" }, ...own.map(item)]
+      : []),
+    ...(general.length
+      ? [{ type: "label" as const, label: "Genel kütüphane" }, ...general.map(item)]
+      : []),
+    ...(tracks.length === 0
+      ? [
+          {
+            id: "empty",
+            label: library.isLoading ? "Yükleniyor…" : "Müzik kütüphanesi boş",
+            detail: "Medya → Müzik'ten parça ekle",
+            disabled: true,
+          },
+        ]
+      : []),
+    { type: "separator" as const },
+    {
+      id: "off",
+      label: "Müziği kapat",
+      checked: selectedId === null && (chosen !== undefined || !current.hasMusic),
+      onSelect: () => pick(null),
+    },
+  ];
+  return (
+    <Section title="Müzik">
+      <div className="flex items-center gap-1.5">
+        <IconAudio size={14} strokeWidth={1.5} className="shrink-0 text-fg-2" />
+        <span className="min-w-0 flex-1 truncate text-body text-fg" title={label}>
+          {label}
+        </span>
+        <MenuButton entries={entries} label="Müzik" width={260} placement="bottom-end">
+          {({ ref, ...props }) => (
+            <Button
+              ref={ref as (el: HTMLButtonElement | null) => void}
+              size="sm"
+              variant="secondary"
+              disabled={disabled}
+              {...props}
+            >
+              Müziği değiştir <IconChevronDown size={12} />
+            </Button>
+          )}
+        </MenuButton>
+        {chosen && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() => onChange(clearDraftMusic(draft))}
+          >
+            Geri al
+          </Button>
+        )}
+      </div>
+      <p className="text-footnote text-fg-3">{musicHint(draft.base)}</p>
+    </Section>
+  );
+}
+
+function musicHint(spec: ReelSpec): string {
+  return spec.composition
+    ? "Yeni parça videonun girişine en güçlü ölçüsünden oturtulur; sahneler ve yazılar aynı kalır."
+    : spec.recipe === "narration"
+      ? "Parça seslendirmenin altında alçak sesle çalar."
+      : "Parça videonun ses kanalı olur.";
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {

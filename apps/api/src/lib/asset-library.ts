@@ -46,13 +46,16 @@ export function libraryAssetCondition(): SQL {
   const names = GENERATED_OUTPUT_NAMES.map(
     (p) => `coalesce("assets"."original_filename", '') glob ${quote(p)}`,
   ).join(" or ");
+  // Music library tracks have their own list (Medya → Müzik, /api/music/tracks); a general
+  // track's file would otherwise show in the media of the brand it was uploaded to.
   return sql.raw(
-    `not ("assets"."source" = 'generated' and (` +
+    `(not exists (select 1 from "music_tracks" mt where mt."asset_id" = "assets"."id") and ` +
+      `not ("assets"."source" = 'generated' and (` +
       `"assets"."kind" in ('document', 'video', 'audio')` +
       ` or exists (select 1 from "content_version_slides" s where s."rendered_asset_id" = "assets"."id")` +
       ` or exists (select 1 from "content_version_documents" d where d."asset_id" = "assets"."id")` +
       ` or exists (select 1 from "content_template_slides" ts where ts."rendered_asset_id" = "assets"."id")` +
       ` or exists (select 1 from "content_templates" t where t."document_asset_id" = "assets"."id")` +
-      ` or ${names}))`,
+      ` or ${names})))`,
   );
 }

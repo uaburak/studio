@@ -14,7 +14,14 @@
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ReelComposition, ReelMusic, ReelRecipe, ReelSpec } from "@studio/contract";
+import {
+  ApiError,
+  MUSIC_LIBRARY_EMPTY_NOTE,
+  type ReelComposition,
+  type ReelMusic,
+  type ReelRecipe,
+  type ReelSpec,
+} from "@studio/contract";
 import type { AssetResolver } from "@studio/design-kit/render";
 import type { AgentDeps } from "../../agent.ts";
 import type { ClaudeContentBlock } from "../../claude/runner.ts";
@@ -24,12 +31,18 @@ import { type BeatAnalysis, reelBeats } from "../beats.ts";
 import type { FfmpegRunner } from "../ffmpeg.ts";
 import {
   analyzeTrack,
+  type CloudMusic,
+  cachedTrackFile,
   chooseTrack,
+  libraryCandidate,
   listBrandMusic,
+  listCloudMusic,
   listMusicLibrary,
   type MusicTrack,
+  mergeCandidates,
   sha256File,
 } from "../music.ts";
+import { elevenLabsKey, generateLibraryTrack, type MusicSeams } from "../music-library.ts";
 import { CTA_MS, normalizeSpec } from "../recipes.ts";
 import { callReelAi } from "./ai.ts";
 import {
@@ -95,6 +108,8 @@ export interface ComposeContext {
   resolver: AssetResolver;
   /** The job whose AI spend the model calls are recorded on. */
   jobId?: string | undefined;
+  /** Test seams of music generation (ElevenLabs fake server). */
+  musicSeams?: MusicSeams | undefined;
 }
 
 export interface PreparedVoice {
@@ -162,17 +177,19 @@ export function compositionAssets(
 
 // --- music ----------------------------------------------------------------------------------
 
-async function trackFile(ctx: ComposeContext, track: MusicTrack): Promise<string> {
-  if (track.path) return track.path;
-  if (!track.assetId) throw new Error("track without a file");
-  const { bytes } = await ctx.deps.api.downloadAsset(track.assetId, {
-    maxBytes: 55 * 1024 * 1024,
+/** The file of a track: the Mac folder's path, or the media file (cached by SHA-256). */
+async function trackFile(
+  ctx: ComposeContext,
+  track: MusicTrack,
+): Promise<{ path: string; sha256: string | null }> {
+  if (track.path) return { path: track.path, sha256: track.sha256 };
+  const got = await cachedTrackFile({
+    api: ctx.deps.api,
+    stateDir: ctx.deps.stateDir,
+    track,
     signal: ctx.signal,
   });
-  const ext = path.extname(track.name) || ".m4a";
-  const file = path.join(ctx.workDir, `music-${track.assetId}${ext}`);
-  await writeFile(file, bytes);
-  return file;
+  return { path: got.path, sha256: got.sha256 };
 }
 
 async function analysisFor(ctx: ComposeContext, file: string, sha: string, needSec: number) {
@@ -189,8 +206,53 @@ async function analysisFor(ctx: ComposeContext, file: string, sha: string, needS
   });
 }
 
-/** Pick and measure a music bed for a new reel (null: none suits or none exists). */
-export async function pickMusic(
+/** Download (cached) and measure one track: the music bed a reel enters at its strongest bar. */
+export async function prepareTrack(
+  ctx: ComposeContext,
+  track: MusicTrack,
+  needSec: number,
+): Promise<PreparedMusic> {
+  const got = await trackFile(ctx, track);
+  const sha = got.sha256 ?? track.sha256 ?? (await sha256File(got.path));
+  const analysis = await analysisFor(ctx, got.path, sha, needSec);
+  const startSec = analysis?.entrySec ?? 0;
+  return {
+    path: got.path,
+    startSec,
+    analysis,
+    meta: {
+      source: track.source,
+      name: track.name.slice(0, 200),
+      assetId: track.assetId ?? null,
+      ...(track.trackId ? { trackId: track.trackId } : {}),
+      sha256: sha,
+      startMs: Math.round(startSec * 1000),
+      bpm: analysis?.bpm ?? track.bpm ?? null,
+    },
+  };
+}
+
+export interface MusicPick {
+  music: PreparedMusic | null;
+  /** No track at all (cloud library, Mac folder, named uploads) and none was generated. */
+  libraryEmpty: boolean;
+  /** The cloud library as read (null: the API did not answer). */
+  cloud: CloudMusic | null;
+  /** A track was made with ElevenLabs Music for this reel. */
+  generated: boolean;
+}
+
+/** Seconds of music to generate for a reel: its length plus a little, 10–180 s. */
+export function generatedMusicSeconds(needSec: number): number {
+  return Math.min(180, Math.max(10, Math.ceil(needSec) + 4));
+}
+
+/**
+ * Pick and measure a music bed for a new reel: the owner's own track (`assetId`), else the best
+ * of the cloud library, the Mac folder and named uploads; with nothing at all and music
+ * generation on (and an ElevenLabs key), a new track for the brand's library.
+ */
+export async function pickMusicDetailed(
   ctx: ComposeContext,
   input: {
     mood: string;
@@ -200,8 +262,9 @@ export async function pickMusic(
     /** The owner's own track (`audioAssetId`). */
     assetId?: string | null;
   },
-): Promise<PreparedMusic | null> {
+): Promise<MusicPick> {
   let tracks: MusicTrack[];
+  let cloud: CloudMusic | null = null;
   if (input.assetId) {
     tracks = [
       {
@@ -216,30 +279,94 @@ export async function pickMusic(
       },
     ];
   } else {
-    tracks = [
-      ...(await listMusicLibrary(ctx.deps.stateDir)),
-      ...(await listBrandMusic(ctx.deps.api, ctx.brand.brand.id, ctx.signal)),
-    ];
+    cloud = await listCloudMusic(ctx.deps.api, ctx.brand.brand.id, ctx.signal);
+    tracks = mergeCandidates(
+      cloud?.tracks ?? [],
+      await listMusicLibrary(ctx.deps.stateDir),
+      await listBrandMusic(ctx.deps.api, ctx.brand.brand.id, ctx.signal),
+    );
   }
   const track = chooseTrack(tracks, input);
-  if (!track) return null;
-  const file = await trackFile(ctx, track);
-  const sha = track.sha256 ?? (await sha256File(file));
-  const analysis = await analysisFor(ctx, file, sha, input.needSec);
-  const startSec = analysis?.entrySec ?? 0;
-  return {
-    path: file,
-    startSec,
-    analysis,
-    meta: {
-      source: track.source,
-      name: track.name.slice(0, 200),
-      assetId: track.assetId ?? null,
-      sha256: sha,
-      startMs: Math.round(startSec * 1000),
-      bpm: analysis?.bpm ?? null,
-    },
-  };
+  if (track) {
+    return {
+      music: await prepareTrack(ctx, track, input.needSec),
+      libraryEmpty: false,
+      cloud,
+      generated: false,
+    };
+  }
+  if (input.assetId || !cloud?.generationEnabled || !elevenLabsKey(ctx.deps)) {
+    return { music: null, libraryEmpty: !input.assetId, cloud, generated: false };
+  }
+  // Nothing in the library, generation is on: one track for the brand's library (paid).
+  ctx.progress(0.31, "Müzik üretiliyor (ElevenLabs)");
+  try {
+    const made = await generateLibraryTrack(
+      { ...ctx.deps, reelSeams: ctx.musicSeams },
+      {
+        jobId: ctx.jobId ?? `reel-${input.seed}`,
+        trackBrandId: ctx.brand.brand.id,
+        assetBrandId: ctx.brand.brand.id,
+        mood: input.mood.trim() || "modern, enerjik",
+        tempo: input.tempo,
+        durationSec: generatedMusicSeconds(input.needSec),
+        signal: ctx.signal,
+        ffmpeg: ctx.ffmpeg,
+      },
+      ctx.workDir,
+    );
+    ctx.warnings.push(
+      `Müzik kütüphanesinde parça yoktu: ElevenLabs Music ile “${made.track.title}” üretildi ve markanın müzik kütüphanesine eklendi.`,
+    );
+    const candidate = { ...libraryCandidate(made.track), path: made.file };
+    return {
+      music: await prepareTrack(ctx, candidate, input.needSec),
+      libraryEmpty: false,
+      cloud,
+      generated: true,
+    };
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    ctx.deps.logger.warn(`music generation failed: ${(error as Error).message}`);
+    ctx.warnings.push(
+      `Müzik üretilemedi (${(error as Error).message.slice(0, 200)}); video müziksiz.`,
+    );
+    return { music: null, libraryEmpty: false, cloud, generated: false };
+  }
+}
+
+/** Pick and measure a music bed for a new reel (null: none suits or none exists). */
+export async function pickMusic(
+  ctx: ComposeContext,
+  input: Parameters<typeof pickMusicDetailed>[1],
+): Promise<PreparedMusic | null> {
+  return (await pickMusicDetailed(ctx, input)).music;
+}
+
+/**
+ * The "müzik kütüphanen boş" note, once per brand (`POST /api/worker/music/empty-notice`).
+ * An API that does not know the call (older) gets the note every time, as before.
+ */
+export async function noteEmptyLibrary(ctx: ComposeContext, pick: MusicPick): Promise<void> {
+  const keyMissing = Boolean(pick.cloud?.generationEnabled) && !elevenLabsKey(ctx.deps);
+  const note = keyMissing
+    ? `${MUSIC_LIBRARY_EMPTY_NOTE} (Müzik üretimi açık ama bu worker'da ElevenLabs anahtarı yok.)`
+    : MUSIC_LIBRARY_EMPTY_NOTE;
+  if (pick.cloud?.emptyNoticeShown) {
+    ctx.deps.logger.info("music: library empty (note shown before)");
+    return;
+  }
+  try {
+    const res = await ctx.deps.api.client.workerMusic.emptyNotice(
+      { brandId: ctx.brand.brand.id },
+      { signal: ctx.signal },
+    );
+    if (res.first) ctx.warnings.push(note);
+    else ctx.deps.logger.info("music: library empty (note shown before)");
+  } catch {
+    ctx.signal.throwIfAborted();
+    ctx.warnings.push(note);
+  }
 }
 
 /** The stored music of a composed reel, found again for a re-render (null: gone, with a note). */
@@ -250,17 +377,47 @@ export async function resolveStoredMusic(
 ): Promise<PreparedMusic | null> {
   try {
     let file: string | null = null;
-    if (meta.source === "asset" && meta.assetId) {
-      file = await trackFile(ctx, {
-        source: "asset",
-        name: meta.name,
-        assetId: meta.assetId,
-        sha256: meta.sha256,
-        tags: [],
-        tempo: null,
-        bpm: null,
-        durationMs: null,
-      });
+    if (meta.source === "asset" && meta.trackId) {
+      // A library track: gone from the library = gone from the reel (licence, the owner's call).
+      let mimeType: string | undefined;
+      try {
+        mimeType = (await ctx.deps.api.client.workerMusic.get(meta.trackId, { signal: ctx.signal }))
+          .mimeType;
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          ctx.warnings.push(
+            `Müzik “${meta.name}” müzik kütüphanesinden kaldırılmış; video müziksiz render edildi.`,
+          );
+          return null;
+        }
+        ctx.signal.throwIfAborted();
+      }
+      file = (
+        await trackFile(ctx, {
+          source: "asset",
+          name: meta.name,
+          ...(meta.assetId ? { assetId: meta.assetId } : {}),
+          ...(mimeType ? { mimeType } : {}),
+          sha256: meta.sha256,
+          tags: [],
+          tempo: null,
+          bpm: null,
+          durationMs: null,
+        })
+      ).path;
+    } else if (meta.source === "asset" && meta.assetId) {
+      file = (
+        await trackFile(ctx, {
+          source: "asset",
+          name: meta.name,
+          assetId: meta.assetId,
+          sha256: meta.sha256,
+          tags: [],
+          tempo: null,
+          bpm: null,
+          durationMs: null,
+        })
+      ).path;
     } else {
       const lib = await listMusicLibrary(ctx.deps.stateDir);
       const byName = lib.find((t) => t.name === meta.name);
@@ -597,22 +754,23 @@ export async function composeNewReel(
   let music: PreparedMusic | null = null;
   if (input.musicAllowed && (sb.music.use || input.base.audioAssetId)) {
     ctx.progress(0.3, "Müzik seçiliyor");
-    music = await pickMusic(ctx, {
+    const pick = await pickMusicDetailed(ctx, {
       mood: sb.music.mood,
       tempo: sb.music.tempo,
       seed: input.contentId,
       needSec: spec.durationMs / 1000,
       assetId: input.base.audioAssetId ?? null,
-    }).catch((error: unknown) => {
+    }).catch((error: unknown): MusicPick => {
       ctx.signal.throwIfAborted();
       ctx.deps.logger.warn(`music pick failed: ${(error as Error).message}`);
-      return null;
-    });
-    if (!music && !input.base.audioAssetId) {
       ctx.warnings.push(
-        "Müzik kütüphanesinde parça yok: video müziksiz. Müzik eklemek için Studio durum klasöründeki music/ klasörüne ya da marka medyasına adında “müzik” geçen bir ses dosyası koyun.",
+        `Müzik hazırlanamadı (${(error as Error).message.slice(0, 120)}); video müziksiz.`,
       );
-    }
+      return { music: null, libraryEmpty: false, cloud: null, generated: false };
+    });
+    music = pick.music;
+    // Nothing in the library (and nothing generated): the owner hears it once per brand.
+    if (!music && pick.libraryEmpty) await noteEmptyLibrary(ctx, pick);
   }
   if (music && input.recipe === "motion_graphics") {
     const grid = musicBeats(music, spec.durationMs / 1000 + 2);

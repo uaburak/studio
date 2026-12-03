@@ -285,6 +285,8 @@ describe("worker with an agent runtime", () => {
         "comments.sync",
         "brand.series_profile",
         "instagram.import_history",
+        "music.analyze",
+        "music.generate",
         "chat.turn",
         "content.generate",
         "brand.analyze",
@@ -326,6 +328,8 @@ describe("worker with an agent runtime", () => {
         "comments.sync",
         "brand.series_profile",
         "instagram.import_history",
+        "music.analyze",
+        "music.generate",
       ],
       workerVersion: "0.1.0+claude.unauthenticated",
     });

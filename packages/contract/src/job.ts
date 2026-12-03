@@ -18,6 +18,7 @@ import { ContentCheckPayload } from "./content-check.ts";
 import { CommentsSuggestPayload, CommentsSyncPayload, InsightsSyncPayload } from "./engagement.ts";
 import { ApprovalTarget, MAX_GENERATION_VARIANTS } from "./generation.ts";
 import { InstagramImportPayload } from "./instagram-import.ts";
+import { MusicAnalyzePayload, MusicGeneratePayload } from "./music.ts";
 import { ReelSpecPatch } from "./reel.ts";
 import { ToolInstallPayload, ToolStatus, ToolUninstallPayload } from "./tools.ts";
 import { CanvasImportPayload } from "./wecra-import.ts";
@@ -70,6 +71,10 @@ export type JobId = z.infer<typeof JobId>;
  * - `product.label_read` reads a product's cover photo (label text verbatim, colours, packaging,
  *   net content, kind of photo) and stores it on the product (`ProductLabelReadPayload`;
  *   "Etiketi yeniden oku" on the Mac, `read_product_label` in the chat).
+ * - `music.analyze` measures a music library track's length and BPM (music.ts); the API queues it
+ *   after an upload. `music.generate` makes a track with ElevenLabs Music and adds it to the
+ *   library (`POST /api/music/generate`, only while the owner has music generation switched on).
+ *   Both are created by the API only.
  */
 export const JobType = z
   .enum([
@@ -97,6 +102,8 @@ export const JobType = z
     "brand.series_profile",
     "instagram.import_history",
     "product.label_read",
+    "music.analyze",
+    "music.generate",
   ])
   .meta({ id: "JobType" });
 export type JobType = z.infer<typeof JobType>;
@@ -132,6 +139,8 @@ export const JOB_TYPE_REQUIREMENTS = {
   "brand.series_profile": { brand: true, content: false },
   "instagram.import_history": { brand: true, content: false },
   "product.label_read": { brand: true, content: false },
+  "music.analyze": { brand: false, content: false },
+  "music.generate": { brand: false, content: false },
 } as const satisfies Record<JobType, { brand: boolean; content: boolean }>;
 
 /**
@@ -197,6 +206,9 @@ export const JOB_TYPE_LANES = {
   "brand.series_profile": "light",
   "instagram.import_history": "heavy",
   "product.label_read": "light",
+  // Seconds of decoding / one paid call the owner waits for (never queued in batches).
+  "music.analyze": "light",
+  "music.generate": "light",
 } as const satisfies Record<JobType, JobLane>;
 
 /** The lane of a job type; unknown types are heavy. */
@@ -1033,6 +1045,8 @@ export const INTERNAL_JOB_TYPES = [
   "tool.install",
   "tool.uninstall",
   "instagram.import_history",
+  "music.analyze",
+  "music.generate",
 ] as const satisfies readonly JobType[];
 
 /**
@@ -1088,6 +1102,8 @@ export const JOB_PAYLOAD_SCHEMAS: Partial<Record<JobType, z.ZodType>> = {
   "tool.uninstall": ToolUninstallPayload,
   "instagram.import_history": InstagramImportPayload,
   "product.label_read": ProductLabelReadPayload,
+  "music.analyze": MusicAnalyzePayload,
+  "music.generate": MusicGeneratePayload,
 };
 
 // --- Live updates and worker presence (F1-6) --------------------------------

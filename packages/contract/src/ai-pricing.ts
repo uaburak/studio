@@ -281,6 +281,45 @@ export function elevenLabsCostUsd(
   return roundCost((Math.max(0, characters) * price.per1kChars) / 1_000);
 }
 
+/**
+ * ElevenLabs Music (`POST /v1/music`), USD per minute of generated music. The API price page
+ * says "Eleven Music is $0.15 per minute" on every plan (self-serve plans deduct credits at
+ * that rate). Source: https://elevenlabs.io/pricing/api, checked on
+ * ELEVENLABS_MUSIC_PRICING_CHECKED_AT. Usage records carry the generated seconds as
+ * `inputTokens` (provider `elevenlabs`, model `music_…`).
+ */
+export const ELEVENLABS_MUSIC_PRICING_CHECKED_AT = "2026-12-04";
+export const ELEVENLABS_MUSIC_PRICING_SOURCE = "https://elevenlabs.io/pricing/api";
+
+export interface MinutePrice {
+  from?: string;
+  /** USD per minute of output. */
+  perMinute: number;
+}
+
+export const ELEVENLABS_MUSIC_PRICES: Record<string, MinutePrice[]> = {
+  music_v2_5: [{ perMinute: 0.15 }],
+  music_v2: [{ perMinute: 0.15 }],
+  music_v1: [{ perMinute: 0.15 }],
+};
+
+/** Whether an ElevenLabs model id is a music model (`music_v2_5`, …). */
+export function isElevenLabsMusicModel(model: string): boolean {
+  return model.startsWith("music_");
+}
+
+/** USD of `seconds` of generated music, or null when the model has no price. */
+export function elevenLabsMusicCostUsd(
+  model: string,
+  seconds: number,
+  at: Date = new Date(),
+): number | null {
+  const key = longestPrefix(ELEVENLABS_MUSIC_PRICES, model);
+  const price = key ? datedEntry(ELEVENLABS_MUSIC_PRICES[key] ?? [], at) : null;
+  if (!price) return null;
+  return roundCost((Math.max(0, seconds) / 60) * price.perMinute);
+}
+
 // --- one helper for estimates --------------------------------------------------------------------
 
 /** One planned or finished call, for `aiCallCostUsd`. */
@@ -327,7 +366,10 @@ export function aiCallCostUsd(call: AiCallEstimate, at: Date = new Date()): numb
         at,
       );
     case "elevenlabs":
-      return elevenLabsCostUsd(call.model, call.inputTokens, at);
+      // Music records carry seconds, voice-overs characters.
+      return isElevenLabsMusicModel(call.model)
+        ? elevenLabsMusicCostUsd(call.model, call.inputTokens, at)
+        : elevenLabsCostUsd(call.model, call.inputTokens, at);
     default:
       return 0;
   }

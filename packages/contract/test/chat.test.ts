@@ -90,6 +90,8 @@ describe("chat schemas", () => {
       "tool.install",
       "tool.uninstall",
       "instagram.import_history",
+      "music.analyze",
+      "music.generate",
     ]);
     expect(JOB_PAYLOAD_SCHEMAS["chat.turn"]).toBe(ChatTurnPayload);
     expect(ChatTurnPayload.safeParse({ conversationId: "c", runId: "r" }).success).toBe(true);

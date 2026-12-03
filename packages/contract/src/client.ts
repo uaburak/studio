@@ -287,6 +287,20 @@ import {
 } from "./job.ts";
 import { MentionCandidateList } from "./mention.ts";
 import {
+  type MusicGenerateRequest,
+  MusicTrack,
+  MusicTrackList,
+  type MusicTrackListQuery,
+  type MusicTrackUpdate,
+  type MusicTrackUploadFields,
+  type WorkerMusicAnalysisPut,
+  type WorkerMusicEmptyNotice,
+  WorkerMusicEmptyNoticeResult,
+  WorkerMusicLibrary,
+  type WorkerMusicLibraryQuery,
+  type WorkerMusicTrackCreate,
+} from "./music.ts";
+import {
   Plan,
   type PlanAccept,
   type PlanGenerate,
@@ -463,6 +477,9 @@ interface RequestOptions {
 
 /** Fields for `assets.upload`; `file` is any Blob (a `File` keeps its name). */
 export type AssetUploadInput = AssetUploadFields & { file: Blob; filename?: string };
+
+/** Fields for `music.upload` (a music library track); `file` is any audio Blob. */
+export type MusicTrackUploadInput = MusicTrackUploadFields & { file: Blob; filename?: string };
 
 /** Fields for `client.upload` (a customer's file for its brand); `file` is any Blob. */
 export type ClientUploadInput = ClientUploadFields & { file: Blob; filename?: string };
@@ -995,6 +1012,59 @@ export function createApiClient(options: ApiClientOptions = {}) {
       /** Queue tagging of every picture not read yet (N12; at most one waiting job). */
       backfillAnalysis: (input: AssetAnalysisBackfillInput = {}, init?: RequestInit) =>
         call(AssetAnalysisBackfillResult, "/api/assets/analysis/backfill", {
+          method: "POST",
+          json: input,
+          init,
+        }),
+    },
+
+    /** The music library (Reels music beds, music.ts): general and brand tracks. */
+    music: {
+      /** A brand's tracks and the general ones (newest first), plus what the caller may do. */
+      list: (query?: MusicTrackListQuery, init?: RequestInit) =>
+        call(MusicTrackList, "/api/music/tracks", { query: q(query), init }),
+      get: (id: string, init?: RequestInit) =>
+        call(MusicTrack, `/api/music/tracks/${enc(id)}`, { init }),
+      /** Upload an audio file as a track (multipart); its BPM and length are measured after. */
+      upload: (input: MusicTrackUploadInput, init?: RequestInit) => {
+        const { file, filename, ...fields } = input;
+        const form = new FormData();
+        for (const [key, value] of Object.entries(fields)) {
+          if (value !== undefined && value !== null) form.set(key, String(value));
+        }
+        const name = filename ?? (file instanceof File ? file.name : "muzik");
+        form.set("file", file, name);
+        return call(MusicTrack, "/api/music/tracks", { method: "POST", form, init });
+      },
+      update: (id: string, input: MusicTrackUpdate, init?: RequestInit) =>
+        call(MusicTrack, `/api/music/tracks/${enc(id)}`, { method: "PATCH", json: input, init }),
+      /** Remove from the library (the file goes to the media trash). */
+      delete: async (id: string, init?: RequestInit): Promise<void> => {
+        await send(`/api/music/tracks/${enc(id)}`, { method: "DELETE", init });
+      },
+      /** URL that streams the track (usable as `<audio src>`). */
+      contentUrl: (id: string) => url(`/api/music/tracks/${enc(id)}/content`),
+      /** Queue a `music.generate` job (ElevenLabs Music; only while generation is switched on). */
+      generate: (input: MusicGenerateRequest, init?: RequestInit) =>
+        call(Job, "/api/music/generate", { method: "POST", json: input, init }),
+    },
+
+    /** Worker: the music library for reels (worker token). */
+    workerMusic: {
+      library: (query?: WorkerMusicLibraryQuery, init?: RequestInit) =>
+        call(WorkerMusicLibrary, "/api/worker/music/tracks", { query: q(query), init }),
+      get: (id: string, init?: RequestInit) =>
+        call(MusicTrack, `/api/worker/music/tracks/${enc(id)}`, { init }),
+      create: (input: WorkerMusicTrackCreate, init?: RequestInit) =>
+        call(MusicTrack, "/api/worker/music/tracks", { method: "POST", json: input, init }),
+      putAnalysis: (id: string, input: WorkerMusicAnalysisPut, init?: RequestInit) =>
+        call(MusicTrack, `/api/worker/music/tracks/${enc(id)}/analysis`, {
+          method: "PUT",
+          json: input,
+          init,
+        }),
+      emptyNotice: (input: WorkerMusicEmptyNotice, init?: RequestInit) =>
+        call(WorkerMusicEmptyNoticeResult, "/api/worker/music/empty-notice", {
           method: "POST",
           json: input,
           init,

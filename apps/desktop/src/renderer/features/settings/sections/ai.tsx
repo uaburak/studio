@@ -721,20 +721,25 @@ export function UsageSection() {
         ))
       )}
       <AiSpendRows />
-      <MediaCaptionsRow />
+      <PaidSwitchRow field="mediaCaptions" />
+      <PaidSwitchRow field="musicGeneration" />
     </Pane>
   );
 }
 
-/** N12: "Görsellere yapay zekâ açıklaması" (off by default; paid, within the budget). */
-function MediaCaptionsRow() {
+/**
+ * Paid switches of the AI preferences, off by default, within the budget: N12 "Görsellere yapay
+ * zekâ açıklaması" and "Reels için müzik üretimi" (ElevenLabs Music).
+ */
+function PaidSwitchRow({ field }: { field: "mediaCaptions" | "musicGeneration" }) {
   const api = useApi();
   const up = isHostUp(useHost());
   const queryClient = useQueryClient();
   const prefs = useAiPreferences();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const on = prefs.data?.mediaCaptions ?? false;
+  const on = prefs.data?.[field] ?? false;
+  const entry = ITEMS[field];
   const change = async (next: boolean) => {
     if (busy) return;
     setBusy(true);
@@ -742,7 +747,7 @@ function MediaCaptionsRow() {
     try {
       queryClient.setQueryData<AiPreferences>(
         aiPreferencesKey,
-        await api.ai.setPreferences({ mediaCaptions: next }),
+        await api.ai.setPreferences({ [field]: next }),
       );
     } catch (e) {
       setError(describeError(e));
@@ -751,13 +756,9 @@ function MediaCaptionsRow() {
     }
   };
   return (
-    <Row
-      item={ITEMS.mediaCaptions}
-      detail={error ?? ITEMS.mediaCaptions.detail}
-      detailTone={error ? "danger" : "default"}
-    >
+    <Row item={entry} detail={error ?? entry.detail} detailTone={error ? "danger" : "default"}>
       <Switch
-        label={ITEMS.mediaCaptions.title}
+        label={entry.title}
         checked={on}
         disabled={!up || busy}
         onChange={(next) => void change(next)}

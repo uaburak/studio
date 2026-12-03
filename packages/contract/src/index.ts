@@ -34,6 +34,7 @@ export * from "./insights.ts";
 export * from "./instagram-import.ts";
 export * from "./job.ts";
 export * from "./mention.ts";
+export * from "./music.ts";
 export * from "./plan.ts";
 export * from "./plan-schedule.ts";
 export * from "./planning.ts";

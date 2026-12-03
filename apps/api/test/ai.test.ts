@@ -302,6 +302,7 @@ describe("AI preferences (S7)", () => {
       stopAtBudget: false,
       limitDecision: null,
       mediaCaptions: false,
+      musicGeneration: false,
       updatedAt: null,
     });
   });
