@@ -69,13 +69,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
-        guard !AppDelegate.isUnderTest else { return }
-        model?.sceneDidBecomeActive()
+        guard !AppDelegate.isUnderTest, let model else { return }
+        model.sceneDidBecomeActive()
+        // The phone's Wecra engine as a canvas worker while the app is in front (Mac first).
+        PhoneCanvasWorker.shared.appActive(model)
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
         guard !AppDelegate.isUnderTest, let model else { return }
         model.sceneDidEnterBackground()
+        PhoneCanvasWorker.shared.appBackground()
         // Keep the live streams for the few seconds iOS allows, so a finishing job still notifies;
         // then the chat streams close until the app is back.
         let holder = BackgroundTaskHolder()

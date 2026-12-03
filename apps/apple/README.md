@@ -113,7 +113,8 @@ dener (yerel ağ izni uygulamanınkidir; evin dışında tünel gerekir).
   gösterilir. Uygulama veri değişince ve arka plana geçince widget'ı yeniler.
 - **Postlar ve post ayrıntısı**: ızgara, hash doğrulamalı onay, kontroller listesi ve onay uyarısı,
   açıklama düzenleme, yuva doldurma, zamanlama, "Neyi değiştireyim?". Tuvalde düzenlenmiş postlar
-  telefonda salt-okunur ("Mac'te düzenle"). Reels ayrıntısında **Müzik** (hareketli grafik ve
+  derlemede Wecra varsa telefonun Wecra tuvalinde açılır ("Tuvalde düzenle", aşağıda "Wecra
+  iPhone'da"); yoksa telefonda salt-okunurdur ("Mac'te düzenle"). Reels ayrıntısında **Müzik** (hareketli grafik ve
   seslendirmeli tarifler): şu anki parça, "Değiştir" menüsünde markanın ve genel kütüphanenin parçaları
   (`GET /api/music/tracks`, menü açılınca okunur) ve "Müziği kapat"; seçim `content.render` (`mp4`,
   `reel.music.trackId`) ile yeni sürüm olur, geri alınabilir. Kütüphane yönetimi (yükleme, etiket) Mac'te.
@@ -170,8 +171,41 @@ Mac'te Electron WebGPU ile çizer. **Doğrulama (simülatör, iPhone 17 / iOS 27
 (Apple GPU), WebAssembly, WebGPU var, güvenli bağlam, `DecompressionStream`, `OffscreenCanvas`.
 `IOSWecraEngineTests` Mac'in Electron'da ürettiği belgeyi (Montserrat — marka fontu yolu, WOFF2 +
 alt küme birleştirme — Inter, şekiller, görsel; iki 1080×1350 kare) telefonda açar, 2x PNG dışa aktarır
-ve Mac'in PNG'leriyle piksel piksel karşılaştırır (sınır: ortalama fark < 1/255, 64'ten büyük farklı
-piksel < %0,5).
+ve Mac'in PNG'leriyle piksel piksel karşılaştırır (sınır: ortalama fark < 0,5/255, 64'ten büyük farklı
+piksel < %0,1; ölçülen: 0,001/255 ve %0,0016 — yalnızca birkaç kenar pikseli).
+
+**Tuvalde düzenleme (post ayrıntısı → "Tuvalde düzenle").** Wecra belgeli bir sürümde (sahip ve Admin;
+müşteride yok) `WecraEditorViewController` açılır: ortada Wecra'nın kendi tuvali (Mac'teki gibi
+`EditorApp`, gömme kipinde yalnızca tuval; Wecra'nın `CanvasController`'ı dokunmayı kendisi işler:
+dokun → seç, sürükle → taşı, tutamaçlar → ölçekle, iki parmak → yakınlaştır / kaydır), çevresi yerli
+UIKit: üstte Kapat · başlık ve durum · Kaydet; altta Geri al, Yinele, Katmanlar (sayfa: kareler ve
+katmanlar, dokun → seç ve yakınlaş, kaydır → gizle / göster, sil), Metni düzenle (seçili metin iOS
+klavyesiyle bir sayfada; tek geri alma adımı), Çoğalt, Sil; "…" menüsünde Sığdır, Seçime yakınlaş,
+Öne getir / Arkaya gönder, Göster / gizle ve "Kareleri PNG olarak paylaş" (2x). Kayıt modeli Mac'inkinin
+kendisidir (`WecraPostSession`, session.ts): her düzenleme önce bu iPhone'daki taslağa yazılır
+(`CanvasDraftStore`, hesap kapsamına özel `Application Support/WecraDrafts/<kapsam>`; API çağrısı
+yok), Kaydet ve değişiklikle Kapat `manual_edit` sürümü yapar (renderlar, görseller varlık olarak,
+paket, `content.check`); geri alıp sürüme dönünce taslak silinir; kareler postun biçimine uymazsa ya
+da bir font eksikse sürüm oluşmaz, taslak kalır; eski sürümde yapılmış ya da kilitli posttaki taslak
+sorulur. Salt okunur kuralı Mac'in `editLock`'u (`CanvasEditLock`): yayınlandı / yayınlanıyor / AI
+çalışıyor / eski sürüm her zaman, onaylı ve zamanlanmış post "Düzenle" onaylanana dek (sürüm
+kaydedilince onay kalkar). Tek fark sunucunun kuralı: telefon `expectedCurrentVersion` gönderir;
+bu arada başka bir sürüm kaydedildiyse 409 gelir ve "Benimkini kaydet" (o sürümün üstüne) ya da "Yeni
+sürümü aç" (değişiklikler taslakta) sorulur. Uygulama arka plana geçerken taslak hemen yazılır.
+
+**Telefon, tuval işleri için worker (Mac kapalıyken).** Uygulama öndeyken, bulutta sahip ya da Admin
+oturumuyla ve derlemede Wecra varken telefon Hub'a `GET /api/hub/canvas` ile bağlanır
+(`CanvasWorkerClient`, `PhoneCanvasWorker`): worker protokolü Mac'in tuval yürütücüsüyle aynı (hello,
+ack, ilerleme, heartbeat, sonuç onaylanana dek saklanır, iptal), worker jetonu değil hesabın oturumu
+kullanılır. Yalnızca `canvas.read` / `canvas.apply` / `canvas.create` (`DEVICE_CANVAS_JOB_TYPES`;
+`canvas.session` Mac'in oturum sunucusuna gider, `canvas.import` Mac'teki dosyaları okur), tek seferde
+bir iş, gizli bir Wecra sayfasında Mac'in `runCanvasJob` koduyla. Hub tarafı (`hub.ts` `/device-worker`):
+müşteri oturumu reddedilir, Admin'in telefonu yalnızca kendi markalarının işlerini alır, **Mac'in tuval
+çalıştırıcısı bağlıyken telefona hiç tuval işi verilmez** (Mac dolu olsa da iş Mac'i bekler), oturum
+bitince soket kapanır. Arka plana geçerken süren iş 20 sn içinde bitmezse `job.release` ile bırakılır ve
+Hub onu hemen yeniden kuyruğa alır (sürüm işin en sonunda oluştuğu için yarım kayıt olmaz);
+`BGProcessingTask` kullanılmaz (WebKit arka planda askıya alınır). Tuval düzenleyici açıkken worker
+durur (telefonda tek Wecra motoru). Ayarlar → Hakkında → Wecra'dan kapatılabilir.
 
 **Paketleme (Wecra asla git'e girmez).** Wecra kapalı kaynaktır, bu depo herkese açıktır. Sayfa her
 derlemede Xcode'un "Wecra (iPhone)" aşamasında (`scripts/build-wecra-web.sh` →

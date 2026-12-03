@@ -6,12 +6,12 @@ import {
   GeminiControl,
   WorkerPresence,
 } from "@studio/contract";
-import { brandScopeOf } from "../lib/admin-scope.ts";
-import { conflict } from "../lib/errors.ts";
+import { brandScopeOf, isAdminSession } from "../lib/admin-scope.ts";
+import { ApiProblem, conflict } from "../lib/errors.ts";
 import { scopedPresence } from "../lib/presence-scope.ts";
 import { createRouter, errors, json } from "../lib/router.ts";
 import { authenticateWorkerRequest } from "../lib/worker-tokens.ts";
-import { requireMacHost } from "../middleware/access.ts";
+import { isOwnerSession, requireMacHost } from "../middleware/access.ts";
 import { hubStub } from "./jobs.ts";
 
 export const hubRoutes = createRouter();
@@ -37,6 +37,35 @@ hubRoutes.get("/api/hub", async (c) => {
   // The Hub tags the socket with its token, so revoking the token closes it.
   const target = new URL("https://hub.internal/worker");
   if (auth.worker.workerTokenId) target.searchParams.set("token", auth.worker.workerTokenId);
+  return hubStub(c.env).fetch(target.toString(), { headers: c.req.raw.headers });
+});
+
+// --- GET /api/hub/canvas (WebSocket) — a phone's Wecra engine as a canvas worker -----------
+// The iPhone app carries Wecra's engine (apps/apple WecraWeb): while it is in the foreground and
+// no Mac canvas runner is connected it can run canvas jobs. It speaks the worker protocol with the
+// account's own session — never a worker token (those read the social accounts' tokens): the
+// owner or an Admin, never a customer; an Admin's phone gets only its brands' jobs. The Hub keeps
+// such a socket to `DEVICE_CANVAS_JOB_TYPES`, below every other worker ("Mac first"), and closes
+// it with the session (hub.ts `/device-worker`).
+
+hubRoutes.get("/api/hub/canvas", async (c) => {
+  if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
+    return c.text("Expected WebSocket upgrade", 426);
+  }
+  const principal = c.get("principal");
+  const owner = isOwnerSession(principal);
+  if (principal?.kind !== "user" || (!owner && !isAdminSession(principal))) {
+    throw new ApiProblem(
+      "forbidden",
+      "Tuval işlerini yalnızca sahip ya da Admin hesabıyla oturum açmış bir telefon yapabilir.",
+    );
+  }
+  const target = new URL("https://hub.internal/device-worker");
+  target.searchParams.set("user", principal.userId);
+  target.searchParams.set("session", principal.sessionId);
+  // The owner: every brand; an Admin: its brands (lib/admin-scope.ts set the request's scope).
+  const scope = owner ? null : (brandScopeOf(c) ?? []);
+  if (scope !== null) target.searchParams.set("brands", scope.join(","));
   return hubStub(c.env).fetch(target.toString(), { headers: c.req.raw.headers });
 });
 

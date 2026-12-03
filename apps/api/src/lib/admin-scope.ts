@@ -592,6 +592,14 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "POST", path: "/api/workers/providers/status", rule: OWNER },
   { method: "POST", path: "/api/workers/codex/login", rule: OWNER },
   { method: "POST", path: "/api/workers/antigravity/login", rule: OWNER },
+  {
+    method: "GET",
+    path: "/api/hub/canvas",
+    rule: {
+      kind: "handler",
+      why: "telefonun tuval worker'ı yalnızca kapsamdaki markaların tuval işlerini alır (hub.ts /device-worker)",
+    },
+  },
   { method: "GET", path: "/api/workers/tokens", rule: OWNER },
   { method: "POST", path: "/api/workers/tokens", rule: OWNER },
   { method: "DELETE", path: "/api/workers/tokens/{id}", rule: OWNER },

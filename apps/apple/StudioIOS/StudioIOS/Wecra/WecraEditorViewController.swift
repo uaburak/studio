@@ -121,6 +121,8 @@ final class WecraEditorViewController: UIViewController {
         ])
 
         NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+        // One Wecra engine at a time on the phone: the canvas worker pauses while the editor is open.
+        PhoneCanvasWorker.shared.editorWillOpen()
         render()
         Task { await start() }
     }
@@ -444,6 +446,7 @@ final class WecraEditorViewController: UIViewController {
         host?.tearDown()
         host = nil
         (navigationController ?? self).dismiss(animated: true)
+        PhoneCanvasWorker.shared.editorDidClose()
     }
 
     /// The app leaves the foreground: the canvas is written to its draft now (the system may end

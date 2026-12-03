@@ -127,6 +127,22 @@ final class SettingsAboutViewController: SettingsTableViewController {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
         var sections = [SettingsSection("Bu iPhone", rows: [.info("Studio", value: "\(version) (\(build))", icon: "iphone")])]
+        // Wecra on the phone (apps/apple/README.md "Wecra iPhone'da"): the canvas and, while the
+        // Mac is off, the canvas jobs.
+        if WecraWebHost.isAvailable, !app.surface.isClient {
+            let worker = PhoneCanvasWorker.shared
+            let status: String = switch worker.state {
+            case .connected: "Hub'a bağlı; Mac yokken tuval işlerini bu iPhone yapar."
+            case .connecting, .waiting: "Hub'a bağlanıyor…"
+            case .stopped: worker.isEnabled ? "Uygulama öndeyken ve bulutta oturum açıkken çalışır." : "Kapalı."
+            }
+            sections.append(SettingsSection("Wecra", footer: "Mac bağlıyken tuval işleri her zaman Mac'te kalır. Uygulama arka plana geçince süren iş birkaç saniye içinde bitmezse buluta geri bırakılır ve yeniden sıraya girer. \(status)", rows: [
+                .info("Motor", value: WecraWebHost.builtVersion.map { "Wecra \($0)" } ?? "Wecra", icon: "square.on.square.intersection.dashed"),
+                .toggle("Mac kapalıyken tuval işleri bu iPhone'da", isOn: worker.isEnabled, enabled: app.isCloud) { on in
+                    PhoneCanvasWorker.shared.isEnabled = on
+                },
+            ]))
+        }
         if let info = store.host?.state?.info {
             sections.append(SettingsSection("Mac", footer: info.updatesNote.isEmpty ? nil : info.updatesNote, rows: [
                 .info("Studio", value: info.appVersion, icon: "laptopcomputer"),

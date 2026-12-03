@@ -59,5 +59,7 @@ for (const name of EDITOR_CALLS) {
   });
 }
 handle("editor.info", async () => (await import("./editor.tsx")).editorInfo());
+handle("job.run", async (p) => (await import("./jobs.ts")).runJob(p));
+handle("job.cancel", async (p) => (await import("./jobs.ts")).cancelJob(p));
 
 emit("ready", {});
