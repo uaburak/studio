@@ -292,7 +292,8 @@ describe("posts board", () => {
     expect(writeText).toHaveBeenCalledWith("Hasat bitti ama iş bitmedi.\n\n#hasat #toprak");
     await menu(/^Çoğalt/);
     await waitFor(() => expect(duplicate).toHaveBeenCalledWith("p1"));
-    expect(usePostsStore.getState().selectedId).toBe("p9");
+    // Seçim, çoğaltma sözü çözülünce değişir; hemen bakmak yük altında yarışıyordu.
+    await waitFor(() => expect(usePostsStore.getState().selectedId).toBe("p9"));
     await menu(/^Sil/);
     await waitFor(() => expect(remove).toHaveBeenCalledWith("p1"));
   });
