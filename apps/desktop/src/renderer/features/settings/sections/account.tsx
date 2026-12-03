@@ -3,7 +3,13 @@
 import { useState } from "react";
 import { Button, TextField } from "../../../components/ui/controls.tsx";
 import { useApi } from "../../../lib/api.ts";
-import { changePassword, passwordProblem, signOutOfMac } from "../../access/account-actions.ts";
+import { isWeb } from "../../../lib/platform.ts";
+import {
+  changePassword,
+  passwordProblem,
+  signOutOfMac,
+  WEB_SIGN_OUT,
+} from "../../access/account-actions.ts";
 import { useAccess } from "../../access/use-access.tsx";
 import { ITEMS } from "../catalog.ts";
 import { FormFooter, Pane, Row, useConfirm } from "../parts.tsx";
@@ -93,7 +99,9 @@ export function AccountSection() {
           onClick={() =>
             confirm({
               title: "Çıkış yapılsın mı?",
-              message: "Bu Mac'teki oturum kapanır ve Studio yerel kipte yeniden başlar.",
+              message: isWeb()
+                ? WEB_SIGN_OUT
+                : "Bu Mac'teki oturum kapanır ve Studio yerel kipte yeniden başlar.",
               confirm: "Çıkış yap",
               danger: true,
               onConfirm: async () => {

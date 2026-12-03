@@ -5,11 +5,13 @@
 // - an account whose Mac needs another start (the owner runs the worker here, others do not) →
 //   one line and a restart button.
 // Ayarlar → Bulut can open the sign-in screen over the app too (local mode's setup).
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { AccessWatcher, useAccess } from "../../features/access/use-access.tsx";
 import { AuthScreen } from "../../features/cloud/auth-screen.tsx";
 import { closeCloudLogin, useCloudPrompts } from "../../features/cloud/store.ts";
 import { bridge } from "../../lib/bridge.ts";
+import { isWeb } from "../../lib/platform.ts";
+import { pendingWebInvite } from "../../lib/web-invite.ts";
 import { useHost } from "../../state/studio.tsx";
 import { Button, Spinner } from "../ui/controls.tsx";
 import { AppShell } from "./app-shell.tsx";
@@ -32,10 +34,19 @@ export function AppRoot() {
   const access = useAccess();
   const loginOpen = useCloudPrompts((s) => s.loginOpen);
   const cloud = host?.cloud;
+  // The web app (lib/web-invite.ts): an invite link it was opened with, read once.
+  const [invite] = useState(() => (isWeb() ? pendingWebInvite() : null));
 
   let body: React.ReactNode;
   if (cloud?.state === "auth_required") {
-    body = <AuthScreen mode="relogin" url={cloud.url} email={cloud.email} />;
+    body = <AuthScreen mode="relogin" url={cloud.url} email={cloud.email} inviteCode={invite} />;
+  } else if (isWeb() && (!cloud || cloud.state === "connecting")) {
+    // The web app reads its session first: nothing of the app before it is known.
+    body = (
+      <Centered>
+        <Spinner />
+      </Centered>
+    );
   } else if (
     cloud &&
     access.ready &&

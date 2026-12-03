@@ -76,6 +76,16 @@ export function isSectionId(value: unknown): value is SectionId {
  */
 export const CLOUD_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>(["devices"]);
 
+/**
+ * Sections the web app (lib/platform.ts) leaves out besides those: the notifications are the Mac
+ * app's (macOS Notification Center, from its main process). Gelişmiş stays, with the cloud
+ * account only (sections/advanced.tsx).
+ */
+export const WEB_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>([
+  "devices",
+  "notifications",
+]);
+
 /** Sections split into sidebar groups, in order (`hidden` ones left out). */
 export function sectionGroups(hidden: ReadonlySet<SectionId> = new Set()): SectionInfo[][] {
   const groups: SectionInfo[][] = [];

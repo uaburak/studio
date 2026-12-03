@@ -30,6 +30,7 @@ import { useApi } from "../../lib/api.ts";
 import { bridge } from "../../lib/bridge.ts";
 import { compactNumber, formatDuration, percentText } from "../../lib/format.ts";
 import { effortLabel, modelLabel } from "../../lib/models.ts";
+import { platform } from "../../lib/platform.ts";
 import { budgetLine, geminiSpendLine, useAiSpend, useSpendAvailable } from "../../lib/spend.ts";
 import {
   claudeLine,
@@ -340,35 +341,40 @@ function EnvironmentSection() {
         tone={production.online ? "normal" : "muted"}
       />
       {brandId && <NextPostRow brandId={brandId} />}
-      <PanelRow
-        icon={<IconLink size={16} strokeWidth={1.5} />}
-        label="Uzaktan erişim"
-        trailing={
-          <Switch
-            label="Uzaktan erişim"
-            checked={settings.remoteControlEnabled}
-            onChange={(on) => {
-              update({ remoteControlEnabled: on });
-              if (bridge().platform === "browser") {
-                showToast({ message: "Uzaktan erişim yalnızca Studio uygulamasında etkinleşir." });
-              } else if (!on) {
-                showToast({ message: "Uzaktan erişim kapatıldı." });
-              } else if (!settings.lanEnabled) {
-                showToast({
-                  message:
-                    "Uzaktan erişim için Ayarlar → Gelişmiş'te Yerel ağdan erişim de açık olmalı.",
-                });
-              } else if (!settings.remoteHostname.trim()) {
-                showToast({
-                  message: "Uzaktan erişim açıldı; tünel adresini Ayarlar → Gelişmiş'te kaydet.",
-                });
-              } else {
-                showToast({ message: "Uzaktan erişim yeniden başlatılıyor…" });
-              }
-            }}
-          />
-        }
-      />
+      {/* The tunnel is this Mac's: not in the web app (lib/platform.ts). */}
+      {platform().mac && (
+        <PanelRow
+          icon={<IconLink size={16} strokeWidth={1.5} />}
+          label="Uzaktan erişim"
+          trailing={
+            <Switch
+              label="Uzaktan erişim"
+              checked={settings.remoteControlEnabled}
+              onChange={(on) => {
+                update({ remoteControlEnabled: on });
+                if (bridge().platform === "browser") {
+                  showToast({
+                    message: "Uzaktan erişim yalnızca Studio uygulamasında etkinleşir.",
+                  });
+                } else if (!on) {
+                  showToast({ message: "Uzaktan erişim kapatıldı." });
+                } else if (!settings.lanEnabled) {
+                  showToast({
+                    message:
+                      "Uzaktan erişim için Ayarlar → Gelişmiş'te Yerel ağdan erişim de açık olmalı.",
+                  });
+                } else if (!settings.remoteHostname.trim()) {
+                  showToast({
+                    message: "Uzaktan erişim açıldı; tünel adresini Ayarlar → Gelişmiş'te kaydet.",
+                  });
+                } else {
+                  showToast({ message: "Uzaktan erişim yeniden başlatılıyor…" });
+                }
+              }}
+            />
+          }
+        />
+      )}
       {host?.lanUrls[0] && (
         <p className="pl-[26px] text-footnote text-fg-3">Yerel ağ: {host.lanUrls[0]}</p>
       )}

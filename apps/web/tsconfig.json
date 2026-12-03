@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"]
+  },
+  // The renderer itself (web-main.ts and everything it loads) is checked with apps/desktop.
+  "include": ["src", "test", "vite.config.ts", "vitest.config.ts"],
+  "exclude": ["src/main.ts"]
+}

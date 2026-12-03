@@ -23,7 +23,12 @@ import type {
   WorkerTokenIssued,
   WorkerTokenList,
 } from "@studio/contract";
-import type { CloudInviteInspectResult, CloudResult, CloudRole } from "../../shared/cloud-ipc.ts";
+import {
+  type CloudInviteInspectResult,
+  type CloudResult,
+  type CloudRole,
+  inviteTokenFrom,
+} from "../../shared/cloud-ipc.ts";
 import type { SecretStore } from "../accounts/secrets.ts";
 import { normalizeCloudUrl } from "./url.ts";
 
@@ -77,11 +82,8 @@ const INVITE_INVALID =
   "Bu davet geçersiz, kullanılmış ya da süresi dolmuş. Ajansından yeni bir davet iste.";
 const TOO_MANY = "Çok fazla deneme yapıldı; biraz bekleyip tekrar dene.";
 
-/** "sui_…" inside a pasted code or link (`https://…/davet#sui_…`, `studio://invite?token=…`). */
-export function inviteTokenFrom(text: string): string | null {
-  const match = /sui_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/.exec(text);
-  return match ? match[0] : null;
-}
+// "sui_…" inside a pasted code or link: shared with the web app's sign-in (shared/cloud-ipc.ts).
+export { inviteTokenFrom };
 
 export class CloudAccount {
   private readonly file: string;

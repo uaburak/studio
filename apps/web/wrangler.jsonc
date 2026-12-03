@@ -1,0 +1,40 @@
+// Studio web app (Aşama 6): the Mac app's renderer in the browser, against the cloud API.
+//
+// Workers Static Assets serve dist/ (`pnpm --filter @studio/web build`): the single-page app, its
+// `_headers` (CSP and the other security headers, `noindex`, a year's cache for the hashed files
+// under /assets/) and robots.txt. Only `/api/*` runs the Worker (src/worker.ts), which hands it to
+// the cloud API through the `API` service binding: same origin for the page and the API, so the
+// API's HttpOnly session cookie and its CSRF checks work without credentialed CORS
+// (apps/api src/lib/web-session.ts). The API must list this origin in STUDIO_WEB_ORIGINS
+// (apps/api wrangler.cloud.jsonc).
+//
+// Deploys are the owner's call, never from an agent session: build, then
+// `pnpm --filter @studio/web exec wrangler deploy` (after the API with this origin in
+// STUDIO_WEB_ORIGINS). `custom_domain` makes Cloudflare create the DNS record and the certificate
+// for the host name on the first deploy. Rollback: `wrangler rollback` (an earlier version) or
+// `wrangler delete` (the whole Worker and its custom domain).
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "studio-web",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-13",
+  "observability": { "enabled": true },
+  "send_metrics": false,
+  // Only the custom domain below: no *.workers.dev address, no preview URLs.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "app.burakkoc.net", "custom_domain": true }],
+
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    // Any path that is not a file gets index.html (the app routes inside the page).
+    "not_found_handling": "single-page-application",
+    "html_handling": "auto-trailing-slash",
+    // Only the API runs the Worker; every static file is served without it (no request cost).
+    "run_worker_first": ["/api/*"]
+  },
+
+  // The cloud API (apps/api, `wrangler deploy -c wrangler.cloud.jsonc`), same account.
+  "services": [{ "binding": "API", "service": "studio-api" }]
+}

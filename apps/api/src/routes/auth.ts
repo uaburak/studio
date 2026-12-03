@@ -18,6 +18,7 @@ import {
   ReauthRequest,
   ReauthResult,
   SessionIssued,
+  WebSession,
 } from "@studio/contract";
 import { and, desc, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import type { Context } from "hono";
@@ -42,13 +43,21 @@ import { isCloud } from "../lib/mode.ts";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "../lib/passwords.ts";
 import { clear, RULES, release, reserve, sweep } from "../lib/rate-limit.ts";
 import { type AppEnv, createRouter, errors, json, jsonBody } from "../lib/router.ts";
+import {
+  clearedSessionCookie,
+  csrfTokenFor,
+  pageRequest,
+  sessionCookie,
+} from "../lib/web-session.ts";
 import { clientAddress, requireUser } from "../middleware/access.ts";
+import { allowedWebOrigins } from "../middleware/cors.ts";
 import { closeAccountStreams } from "./jobs.ts";
 
 /*
- * Sign-in, invites and the caller's own sessions (paket 1.1). The clients are apps (Mac,
- * iPhone, web, the customer app), so a session is a bearer token (`sus_…`), not a cookie: no
- * CSRF or Turnstile here. Every failed sign-in looks the same ("e-posta ya da parola hatalı"),
+ * Sign-in, invites and the caller's own sessions (paket 1.1). The native clients (Mac, iPhone,
+ * the customer app) use a bearer token (`sus_…`), not a cookie. The web app (cloud mode, Aşama 6)
+ * signs in through `/api/auth/web/*` at the end of this file: the same session, kept in an
+ * HttpOnly cookie with a CSRF token (lib/web-session.ts). Every failed sign-in looks the same ("e-posta ya da parola hatalı"),
  * whether the account exists, has no password yet, is disabled or the password is wrong, and
  * costs the same PBKDF2 work. Rate limits: src/lib/rate-limit.ts.
  */
@@ -82,6 +91,128 @@ async function issued(db: Db, user: UserRow, token: string, expiresAt: Date) {
     expiresAt: expiresAt.toISOString(),
     user: toUser(user, await brandIdsOf(db, user.id)),
   });
+}
+
+/** A new session (sign-in, accepted invite): the bearer routes return it, the web routes set it. */
+interface SignedIn {
+  user: UserRow;
+  token: string;
+  expiresAt: Date;
+}
+
+/** Why a sign-in or an invite failed (the same answers on the bearer and the web routes). */
+type SignInFailure =
+  | { failure: "rate_limited"; retryAfterSeconds: number }
+  | { failure: "unauthorized"; message: string };
+
+function failedSignIn(c: Context<AppEnv>, f: SignInFailure) {
+  if (f.failure === "rate_limited") return tooMany(c, f.retryAfterSeconds);
+  return c.json(errorBody("unauthorized", f.message), 401);
+}
+
+/** E-mail and password: the session, or why not (401, 429). */
+async function passwordSignIn(
+  c: Context<AppEnv>,
+  input: z.infer<typeof LoginRequest>,
+): Promise<SignedIn | SignInFailure> {
+  const db = createDb(c.env.DB);
+  const now = Date.now();
+  const ip = clientAddress(c);
+
+  const byClient = await reserve(db, RULES.loginClient, ip, now);
+  if (!byClient.ok)
+    return { failure: "rate_limited", retryAfterSeconds: byClient.retryAfterSeconds };
+  const byEmail = await reserve(db, RULES.loginEmail, input.email, now);
+  if (!byEmail.ok) {
+    await release(db, RULES.loginClient, ip);
+    return { failure: "rate_limited", retryAfterSeconds: byEmail.retryAfterSeconds };
+  }
+
+  const user = await db.query.users.findFirst({ where: eq(users.email, input.email) });
+  const usable = user?.passwordHash && !user.disabledAt ? user : null;
+  // Same PBKDF2 cost for unknown, uninvited, disabled and real accounts.
+  const ok = await verifyPassword(
+    input.password,
+    usable?.passwordHash ?? (await dummyPasswordHash()),
+  );
+  if (!usable || !ok) {
+    await sweep(db, now);
+    return { failure: "unauthorized", message: WRONG_LOGIN };
+  }
+
+  await Promise.all([clear(db, RULES.loginEmail, input.email), release(db, RULES.loginClient, ip)]);
+  const session = await newSession(db, usable.id, input, now);
+  await db.batch([session.sweep, session.insert]);
+  return { user: usable, token: session.issued.token, expiresAt: session.issued.expiresAt };
+}
+
+/** An invite's password: the session, or why not (401, 429). */
+async function inviteSignIn(
+  c: Context<AppEnv>,
+  input: z.infer<typeof InviteAcceptRequest>,
+): Promise<SignedIn | SignInFailure> {
+  const db = createDb(c.env.DB);
+  const now = Date.now();
+  const ip = clientAddress(c);
+  const slot = await reserve(db, RULES.inviteClient, ip, now);
+  if (!slot.ok) return { failure: "rate_limited", retryAfterSeconds: slot.retryAfterSeconds };
+  const wrong = async (): Promise<SignInFailure> => {
+    await sweep(db, now);
+    return { failure: "unauthorized", message: BAD_INVITE };
+  };
+  if (!INVITE_TOKEN_RE.test(input.token)) return wrong();
+  const tokenHash = await sha256Hex(input.token);
+  const live = await findLiveInvite(db, tokenHash, now);
+  if (!live) return wrong();
+  const passwordHash = await hashPassword(input.password);
+
+  // The conditional update is the acceptance: a concurrent second accept finds used_at set.
+  const claimed = await db
+    .update(userInvites)
+    .set({ usedAt: new Date(now) })
+    .where(
+      and(
+        eq(userInvites.id, live.invite.id),
+        isNull(userInvites.usedAt),
+        gt(userInvites.expiresAt, new Date(now)),
+      ),
+    )
+    .returning({ userId: userInvites.userId });
+  const userId = claimed[0]?.userId;
+  if (!userId) return wrong();
+
+  const session = await newSession(db, userId, input, now);
+  await db.batch([
+    db
+      .update(users)
+      .set({ passwordHash, updatedAt: new Date(now) })
+      .where(eq(users.id, userId)),
+    revokeSessions(db, userId, now),
+    session.sweep,
+    session.insert,
+    auditStatement(
+      db,
+      {
+        kind: "user",
+        id: userId,
+        label: live.user.name,
+        tenantId: live.user.tenantId,
+      },
+      {
+        action: "user.invite_accept",
+        entityType: "user",
+        entityId: userId,
+        detail: { name: live.user.name, role: live.user.role, platform: input.platform },
+      },
+      { at: new Date(now) },
+    ),
+  ]);
+  await release(db, RULES.inviteClient, ip);
+  // The account's earlier sessions ended above; the new one has opened nothing yet.
+  await closeAccountStreams(c.env, { userId });
+  const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
+  if (!user) throw notFound("user", userId);
+  return { user, token: session.issued.token, expiresAt: session.issued.expiresAt };
 }
 
 export const authRoutes = createRouter();
@@ -122,38 +253,10 @@ authRoutes.openapi(
     },
   }),
   async (c) => {
-    const input = c.req.valid("json");
+    const result = await passwordSignIn(c, c.req.valid("json"));
+    if ("failure" in result) return failedSignIn(c, result);
     const db = createDb(c.env.DB);
-    const now = Date.now();
-    const ip = clientAddress(c);
-
-    const byClient = await reserve(db, RULES.loginClient, ip, now);
-    if (!byClient.ok) return tooMany(c, byClient.retryAfterSeconds);
-    const byEmail = await reserve(db, RULES.loginEmail, input.email, now);
-    if (!byEmail.ok) {
-      await release(db, RULES.loginClient, ip);
-      return tooMany(c, byEmail.retryAfterSeconds);
-    }
-
-    const user = await db.query.users.findFirst({ where: eq(users.email, input.email) });
-    const usable = user?.passwordHash && !user.disabledAt ? user : null;
-    // Same PBKDF2 cost for unknown, uninvited, disabled and real accounts.
-    const ok = await verifyPassword(
-      input.password,
-      usable?.passwordHash ?? (await dummyPasswordHash()),
-    );
-    if (!usable || !ok) {
-      await sweep(db, now);
-      return c.json(errorBody("unauthorized", WRONG_LOGIN), 401);
-    }
-
-    await Promise.all([
-      clear(db, RULES.loginEmail, input.email),
-      release(db, RULES.loginClient, ip),
-    ]);
-    const session = await newSession(db, usable.id, input, now);
-    await db.batch([session.sweep, session.insert]);
-    return c.json(await issued(db, usable, session.issued.token, session.issued.expiresAt), 200);
+    return c.json(await issued(db, result.user, result.token, result.expiresAt), 200);
   },
 );
 
@@ -219,69 +322,10 @@ authRoutes.openapi(
     },
   }),
   async (c) => {
-    const input = c.req.valid("json");
+    const result = await inviteSignIn(c, c.req.valid("json"));
+    if ("failure" in result) return failedSignIn(c, result);
     const db = createDb(c.env.DB);
-    const now = Date.now();
-    const ip = clientAddress(c);
-    const slot = await reserve(db, RULES.inviteClient, ip, now);
-    if (!slot.ok) return tooMany(c, slot.retryAfterSeconds);
-    const wrong = async () => {
-      await sweep(db, now);
-      return c.json(errorBody("unauthorized", BAD_INVITE), 401);
-    };
-    if (!INVITE_TOKEN_RE.test(input.token)) return wrong();
-    const tokenHash = await sha256Hex(input.token);
-    const live = await findLiveInvite(db, tokenHash, now);
-    if (!live) return wrong();
-    const passwordHash = await hashPassword(input.password);
-
-    // The conditional update is the acceptance: a concurrent second accept finds used_at set.
-    const claimed = await db
-      .update(userInvites)
-      .set({ usedAt: new Date(now) })
-      .where(
-        and(
-          eq(userInvites.id, live.invite.id),
-          isNull(userInvites.usedAt),
-          gt(userInvites.expiresAt, new Date(now)),
-        ),
-      )
-      .returning({ userId: userInvites.userId });
-    const userId = claimed[0]?.userId;
-    if (!userId) return wrong();
-
-    const session = await newSession(db, userId, input, now);
-    await db.batch([
-      db
-        .update(users)
-        .set({ passwordHash, updatedAt: new Date(now) })
-        .where(eq(users.id, userId)),
-      revokeSessions(db, userId, now),
-      session.sweep,
-      session.insert,
-      auditStatement(
-        db,
-        {
-          kind: "user",
-          id: userId,
-          label: live.user.name,
-          tenantId: live.user.tenantId,
-        },
-        {
-          action: "user.invite_accept",
-          entityType: "user",
-          entityId: userId,
-          detail: { name: live.user.name, role: live.user.role, platform: input.platform },
-        },
-        { at: new Date(now) },
-      ),
-    ]);
-    await release(db, RULES.inviteClient, ip);
-    // The account's earlier sessions ended above; the new one has opened nothing yet.
-    await closeAccountStreams(c.env, { userId });
-    const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
-    if (!user) throw notFound("user", userId);
-    return c.json(await issued(db, user, session.issued.token, session.issued.expiresAt), 200);
+    return c.json(await issued(db, result.user, result.token, result.expiresAt), 200);
   },
 );
 
@@ -647,3 +691,161 @@ async function ownerExists(db: Db): Promise<boolean> {
   });
   return row !== undefined;
 }
+
+// --- the web app's cookie session (cloud mode only; lib/web-session.ts, Aşama 6) ----------------
+//
+// The same sign-in, invite and session rules as above; the session token goes into the
+// `__Host-studio_session` cookie (HttpOnly, never in the body) and the page gets its CSRF token.
+
+const webOnlyFromPage = json(ApiErrorBody, "Not the web app's own page (`forbidden`).");
+
+authRoutes.use("/api/auth/web/*", async (c, next) => {
+  if (!isCloud(c.env)) {
+    return c.json(errorBody("not_found", `no route for ${c.req.method} ${c.req.path}`), 404);
+  }
+  await next();
+});
+// Login CSRF: only the page itself may sign this browser in (no session, so no CSRF token yet).
+for (const path of ["/api/auth/web/login", "/api/auth/web/invites/accept"]) {
+  authRoutes.use(path, async (c, next) => {
+    if (!pageRequest(c.req, allowedWebOrigins(c.env))) {
+      return c.json(
+        errorBody("forbidden", "Bu giriş yalnızca Studio'nun web sayfasından yapılabilir."),
+        403,
+      );
+    }
+    await next();
+  });
+}
+authRoutes.use("/api/auth/web/session", requireUser);
+authRoutes.use("/api/auth/web/logout", requireUser);
+
+/** The page's answer for a new web session: the cookie, and the CSRF token in the body. */
+async function webSessionAnswer(c: Context<AppEnv>, signedIn: SignedIn) {
+  const db = createDb(c.env.DB);
+  return c.json(
+    WebSession.parse({
+      csrfToken: await csrfTokenFor(signedIn.token),
+      expiresAt: signedIn.expiresAt.toISOString(),
+      user: toUser(signedIn.user, await brandIdsOf(db, signedIn.user.id)),
+    }),
+    200,
+    {
+      "Set-Cookie": sessionCookie(signedIn.token, signedIn.expiresAt),
+      "Cache-Control": "no-store",
+    },
+  );
+}
+
+authRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/auth/web/login",
+    tags,
+    summary: "The web app's sign-in (cloud mode; public, rate-limited, the page's origin only)",
+    description:
+      "Like `POST /api/auth/login`, but the session token goes into an `HttpOnly; Secure; SameSite=Strict` `__Host-studio_session` cookie and the body carries a CSRF token for `X-Studio-CSRF`. Only from the web app's own page (`Sec-Fetch-Site: same-origin` and an allowed `Origin`), 403 otherwise; 404 in local mode.",
+    request: { body: jsonBody(LoginRequest) },
+    responses: {
+      200: json(WebSession, "Signed in; `Set-Cookie` holds the session."),
+      400: errors[400],
+      401: unauthorized,
+      403: webOnlyFromPage,
+      404: errors[404],
+      429: rateLimited,
+    },
+  }),
+  async (c) => {
+    const result = await passwordSignIn(c, { ...c.req.valid("json"), platform: "web" });
+    if ("failure" in result) return failedSignIn(c, result);
+    return webSessionAnswer(c, result);
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/auth/web/invites/accept",
+    tags,
+    summary: "The web app's invite acceptance (cloud mode; public, rate-limited, page only)",
+    description:
+      "Like `POST /api/auth/invites/accept` (single use; the account's other sessions end), with the session in the `__Host-studio_session` cookie and a CSRF token in the body. Only from the web app's own page; 404 in local mode.",
+    request: { body: jsonBody(InviteAcceptRequest) },
+    responses: {
+      200: json(WebSession, "Password set, signed in; `Set-Cookie` holds the session."),
+      400: errors[400],
+      401: unauthorized,
+      403: webOnlyFromPage,
+      404: errors[404],
+      429: rateLimited,
+    },
+  }),
+  async (c) => {
+    const result = await inviteSignIn(c, { ...c.req.valid("json"), platform: "web" });
+    if ("failure" in result) return failedSignIn(c, result);
+    return webSessionAnswer(c, result);
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "get",
+    path: "/api/auth/web/session",
+    tags,
+    summary: "The web app's session: a fresh CSRF token (cloud mode)",
+    description:
+      "For a request let in with the session cookie: the CSRF token, the session's end and the account. Renews the cookie's lifetime (the session slides). A bearer session answers 403; no or an ended session 401 (the cookie is cleared).",
+    responses: {
+      200: json(WebSession, "The session."),
+      403: forbidden,
+      404: errors[404],
+    },
+  }),
+  async (c) => {
+    const principal = sessionOf(c);
+    const token = c.get("webSessionToken");
+    if (!token) {
+      return c.json(errorBody("forbidden", "Bu oturum tarayıcı çerezine bağlı değil."), 403);
+    }
+    const db = createDb(c.env.DB);
+    const [user, session] = await Promise.all([
+      db.query.users.findFirst({ where: eq(users.id, principal.userId) }),
+      db.query.userSessions.findFirst({ where: eq(userSessions.id, principal.sessionId) }),
+    ]);
+    if (!user || !session) throw notFound("session", principal.sessionId);
+    return c.json(
+      WebSession.parse({
+        csrfToken: await csrfTokenFor(token),
+        expiresAt: session.expiresAt.toISOString(),
+        user: toUser(user, await brandIdsOf(db, user.id)),
+      }),
+      200,
+      {
+        "Set-Cookie": sessionCookie(token, session.expiresAt),
+        "Cache-Control": "no-store",
+      },
+    );
+  },
+);
+
+authRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/auth/web/logout",
+    tags,
+    summary: "End the web app's session and clear its cookie (cloud mode)",
+    responses: { 204: { description: "Signed out." }, 403: forbidden, 404: errors[404] },
+  }),
+  async (c) => {
+    const principal = sessionOf(c);
+    await createDb(c.env.DB)
+      .update(userSessions)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(userSessions.id, principal.sessionId), isNull(userSessions.revokedAt)));
+    await closeAccountStreams(c.env, { sessionIds: [principal.sessionId] });
+    return c.body(null, 204, {
+      "Set-Cookie": clearedSessionCookie(),
+      "Cache-Control": "no-store",
+    });
+  },
+);

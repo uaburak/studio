@@ -606,6 +606,13 @@ hiçbir davranışı değişmez. `cloud` API'nin Cloudflare'de tek doğru kaynak
   istek başına D1 yazımı yok (giriş, davet, ilk kurulum ve bağlama dönüşünün hata sayaçları D1'de); tarayıcı kökenli
   istekler yalnızca `STUDIO_WEB_ORIGINS`'teki kökenlerden (boşsa hiç; CORS başlıkları yalnızca onlara); beklenmeyen
   hatada yanıt yalnızca genel bir mesaj ve istek kimliği taşır (`X-Request-Id`, ayrıntı logda).
+- **Web arayüzünün oturumu (Aşama 6):** `apps/web` (`app.burakkoc.net`) `/api/*`'yi servis bağlantısıyla buraya
+  iletir; sayfa ile API aynı kökendedir. `POST /api/auth/web/login` ve `/api/auth/web/invites/accept` oturumu
+  `HttpOnly; Secure; SameSite=Strict` `__Host-studio_session` çerezine yazar (gövdede token yok, CSRF belirteci
+  var); `GET /api/auth/web/session` belirteci yeniler, `POST /api/auth/web/logout` oturumu bitirip çerezi siler.
+  Çerezli istek yalnızca sayfanın kendisinden kabul edilir (`Sec-Fetch-Site: same-origin`; güvensiz yöntemde izinli
+  `Origin` ve `X-Studio-CSRF`; WebSocket'te izinli `Origin`); CORS hiçbir kökene kimlik bilgisi açmaz.
+  `Authorization` taşıyan istek çereze bakmaz; yerel kipte bu uçlar 404 ve çerez okunmaz. `src/lib/web-session.ts`.
 - `GET /api/health` `mode: "local" | "cloud"` bildirir.
 
 ## Müşteri yüzeyi (`client` rolü, Aşama 5)

@@ -5,7 +5,8 @@ import { useState } from "react";
 import { Button, TextField } from "../../components/ui/controls.tsx";
 import { ConfirmDialog } from "../../components/ui/dialog.tsx";
 import { describeError } from "../../lib/api.ts";
-import { passwordProblem, signOutOfMac } from "../access/account-actions.ts";
+import { isWeb } from "../../lib/platform.ts";
+import { passwordProblem, signOutOfMac, WEB_SIGN_OUT } from "../access/account-actions.ts";
 import { useClient } from "./client-context.ts";
 
 export function ClientAccount() {
@@ -100,7 +101,7 @@ export function ClientAccount() {
           <div className="min-w-0 flex-1">
             <div className="text-body-lg text-fg">Çıkış yap</div>
             <div className="text-body text-fg-2">
-              Bu Mac'teki oturumun kapanır; Studio yeniden başlar.
+              {isWeb() ? WEB_SIGN_OUT : "Bu Mac'teki oturumun kapanır; Studio yeniden başlar."}
             </div>
           </div>
           <Button onClick={() => setLeaving(true)}>Çıkış yap</Button>
@@ -109,7 +110,7 @@ export function ClientAccount() {
       <ConfirmDialog
         open={leaving}
         title="Çıkış yapılsın mı?"
-        message="Bu Mac'teki oturumun kapanır ve Studio yeniden başlar."
+        message={isWeb() ? WEB_SIGN_OUT : "Bu Mac'teki oturumun kapanır ve Studio yeniden başlar."}
         confirmLabel="Çıkış yap"
         destructive
         onClose={() => setLeaving(false)}

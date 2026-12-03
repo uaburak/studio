@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import type { Appearance } from "../../../../shared/ipc.ts";
 import { Button, SegmentedControl, Switch, TextField } from "../../../components/ui/controls.tsx";
 import { bridge } from "../../../lib/bridge.ts";
+import { isWeb } from "../../../lib/platform.ts";
 import { useJobs, useSettings } from "../../../state/studio.tsx";
 import { systemBridge } from "../../accounts/use-accounts.ts";
 import { openOnboarding } from "../../onboarding/store.ts";
@@ -144,11 +145,15 @@ export function AboutSection() {
     setShortcuts(true);
     useSettingsSheet.setState({ shortcutsRequested: false });
   }, [shortcutsRequested]);
+  // The web app (lib/platform.ts): no data folder and no Mac first-run guide.
+  const web = isWeb();
   const version = info.data
     ? `${info.data.version} · Electron ${info.data.electron.split(".")[0]}`
     : system
       ? "—"
-      : "Tarayıcı önizlemesi";
+      : web
+        ? "Studio web"
+        : "Tarayıcı önizlemesi";
   const build = runtime.data
     ? `${runtime.data.mode === "packaged" ? "Studio.app" : "Geliştirme kopyası (depodan)"} · ${runtime.data.updates.note}`
     : undefined;
@@ -157,24 +162,28 @@ export function AboutSection() {
       <Row item={ITEMS.version} detail={build}>
         <span className="selectable text-body text-fg-2 tabular-nums">{version}</span>
       </Row>
-      <Row
-        item={ITEMS.dataFolder}
-        detail={`${ITEMS.dataFolder.detail}${info.data ? ` ${info.data.stateDir}` : ""}`}
-      >
-        <Button disabled={!system} onClick={() => void system?.reveal("data")}>
-          Göster
-        </Button>
-      </Row>
-      <Row item={ITEMS.onboarding}>
-        <Button
-          onClick={() => {
-            closeSettings();
-            openOnboarding();
-          }}
+      {!web && (
+        <Row
+          item={ITEMS.dataFolder}
+          detail={`${ITEMS.dataFolder.detail}${info.data ? ` ${info.data.stateDir}` : ""}`}
         >
-          Aç
-        </Button>
-      </Row>
+          <Button disabled={!system} onClick={() => void system?.reveal("data")}>
+            Göster
+          </Button>
+        </Row>
+      )}
+      {!web && (
+        <Row item={ITEMS.onboarding}>
+          <Button
+            onClick={() => {
+              closeSettings();
+              openOnboarding();
+            }}
+          >
+            Aç
+          </Button>
+        </Row>
+      )}
       <Row
         item={ITEMS.shortcuts}
         footer={

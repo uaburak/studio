@@ -17,6 +17,7 @@ import {
 } from "../../../shared/cloud-ipc.ts";
 import { cn, SegmentedControl, Spinner } from "../../components/ui/controls.tsx";
 import { bridge } from "../../lib/bridge.ts";
+import { isWeb } from "../../lib/platform.ts";
 
 /** packages/contract AUTH_PASSWORD_MIN. */
 export const PASSWORD_MIN = 10;
@@ -118,12 +119,22 @@ export interface AuthScreenProps {
   url?: string;
   /** The e-mail to start with (the last signed-in account). */
   email?: string;
+  /** An invite code to start with ("Davet kodum var"; the web app's `/davet#sui_…` link). */
+  inviteCode?: string | null;
   onClose?: () => void;
 }
 
-export function AuthScreen({ mode, url, email: startEmail = "", onClose }: AuthScreenProps) {
+export function AuthScreen({
+  mode,
+  url,
+  email: startEmail = "",
+  inviteCode,
+  onClose,
+}: AuthScreenProps) {
   const cloud = bridge().cloud;
-  const [tab, setTab] = useState<Tab>("login");
+  // The web app (lib/platform.ts): the page is the client, there is no Mac to sign out of.
+  const web = isWeb();
+  const [tab, setTab] = useState<Tab>(inviteCode ? "invite" : "login");
   const [email, setEmail] = useState(startEmail);
   const [password, setPassword] = useState("");
   const [server, setServer] = useState(url || DEFAULT_CLOUD_URL);
@@ -134,7 +145,7 @@ export function AuthScreen({ mode, url, email: startEmail = "", onClose }: AuthS
   /** Signed in from local mode: the restart question. */
   const [done, setDone] = useState<string | null>(null);
   // Invite.
-  const [code, setCode] = useState("");
+  const [code, setCode] = useState(inviteCode ?? "");
   const [invite, setInvite] = useState<Extract<CloudInviteInspectResult, { ok: true }> | null>(
     null,
   );
@@ -253,7 +264,7 @@ export function AuthScreen({ mode, url, email: startEmail = "", onClose }: AuthS
       ? invite
         ? "Şifreni belirle"
         : "Ajansının davetini kabul et"
-      : mode === "relogin"
+      : mode === "relogin" && !(web && !startEmail)
         ? "Oturumun sona erdi; yeniden giriş yap"
         : "Hesabına giriş yap";
 
@@ -459,7 +470,7 @@ export function AuthScreen({ mode, url, email: startEmail = "", onClose }: AuthS
                     onChange={(e) => setServer(e.target.value)}
                   />
                 )}
-                {mode === "relogin" && (
+                {mode === "relogin" && !web && (
                   <>
                     <span className="text-footnote text-fg-3">{url}</span>
                     <button
