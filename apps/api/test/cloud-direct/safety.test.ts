@@ -207,39 +207,44 @@ describe("one publish, whatever runs at once", () => {
   it.each([
     { type: "post" as const, slides: 1 },
     { type: "carousel" as const, slides: 2 },
-  ])("a crash after any step resumes and reconciles: $type", async ({ type, slides }) => {
-    // Baseline: how many steps a clean run takes.
-    const base = await setup();
-    const clean = await due(base, { type, slides });
-    let steps = 0;
-    base.hooks.beforePersist = () => {
-      steps++;
-    };
-    base.clock.t = clean.at + 1_000;
-    await runUntilIdle(base);
-    expect((await scheduleRow(clean.s.id)).status).toBe("published");
-    expect(steps).toBeGreaterThan(1);
-
-    for (let crashAt = 0; crashAt < steps; crashAt++) {
-      const h = await setup();
-      const { post, at, s } = await due(h, { type, slides });
-      let n = 0;
-      let crashed = 0;
-      h.hooks.beforePersist = () => {
-        if (n++ === crashAt) {
-          crashed++;
-          throw new Error("simulated crash");
-        }
+  ])(
+    "a crash after any step resumes and reconciles: $type",
+    async ({ type, slides }) => {
+      // Baseline: how many steps a clean run takes.
+      const base = await setup();
+      const clean = await due(base, { type, slides });
+      let steps = 0;
+      base.hooks.beforePersist = () => {
+        steps++;
       };
-      h.clock.t = at + 1_000;
-      await runUntilIdle(h);
-      const label = `${type} crash@${crashAt}`;
-      expect(crashed, label).toBe(1);
-      expect((await scheduleRow(s.id)).status, label).toBe("published");
-      expect(post.published(), label).toBe(1);
-      expect(h.fake.stats.duplicatePublishAttempts, label).toBe(0);
-    }
-  });
+      base.clock.t = clean.at + 1_000;
+      await runUntilIdle(base);
+      expect((await scheduleRow(clean.s.id)).status).toBe("published");
+      expect(steps).toBeGreaterThan(1);
+
+      for (let crashAt = 0; crashAt < steps; crashAt++) {
+        const h = await setup();
+        const { post, at, s } = await due(h, { type, slides });
+        let n = 0;
+        let crashed = 0;
+        h.hooks.beforePersist = () => {
+          if (n++ === crashAt) {
+            crashed++;
+            throw new Error("simulated crash");
+          }
+        };
+        h.clock.t = at + 1_000;
+        await runUntilIdle(h);
+        const label = `${type} crash@${crashAt}`;
+        expect(crashed, label).toBe(1);
+        expect((await scheduleRow(s.id)).status, label).toBe("published");
+        expect(post.published(), label).toBe(1);
+        expect(h.fake.stats.duplicatePublishAttempts, label).toBe(0);
+      }
+      // One full post per crash point: slower than the default timeout under a parallel run.
+    },
+    60_000,
+  );
 });
 
 describe("a failure that needs a manual check (Y-03)", () => {

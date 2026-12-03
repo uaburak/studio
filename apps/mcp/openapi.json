@@ -29583,7 +29583,7 @@
           }
         ],
         "summary": "List pending schedules (optionally due at or before `before`)",
-        "description": "With `mode=local` schedules handed to the cloud publisher (`delivery = cloud`) are left out: the cloud publishes them, the Mac must not publish them as well.",
+        "description": "With `mode=local` schedules handed to the cloud publisher (`delivery = cloud`) are left out: the cloud publishes them, the Mac must not publish them as well. While the cloud API publishes itself (`apiPublishes` in the worker config) the list is always empty; schedules the API held are handed back here once that is switched off.",
         "parameters": [
           {
             "schema": {

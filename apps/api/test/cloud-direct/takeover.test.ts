@@ -121,6 +121,32 @@ describe("taking over from the cloud publisher", () => {
     expect(h.cloudCalls).toContainEqual({ method: "GET", path: `/v1/orders/${s.id}` });
   });
 
+  it("before it is taken over, no (older) worker can publish or push it", async () => {
+    const h = await setup();
+    const { me, s } = await earlierSchedule(h, false);
+    const minted = await call<{ token: string }>("POST", "/api/workers/tokens", bearer(me.token), {
+      name: "Eski Mac",
+    });
+    const w = bearer(minted.body.token);
+    const due = await call<{ items: unknown[] }>("GET", "/api/worker/schedules/due", w);
+    expect(due.body.items).toEqual([]);
+    const creds = await call<{ error: { code: string } }>(
+      "GET",
+      `/api/worker/schedules/${s.id}/credentials`,
+      w,
+    );
+    expect(creds.status).toBe(409);
+    expect(creds.body.error.code).toBe("invalid_transition");
+    const claim = await call<{ claimed: boolean; reason: string }>(
+      "POST",
+      `/api/worker/schedules/${s.id}/claim`,
+      w,
+      { attempt: 1 },
+    );
+    expect(claim.body).toMatchObject({ claimed: false, reason: "cloud" });
+    expect(await scheduleRow(s.id)).toMatchObject({ status: "pending", publisher: null });
+  });
+
   it("one never pushed waits out the grace, then is checked and published", async () => {
     const h = await setup();
     const { post, at, s } = await earlierSchedule(h, false);

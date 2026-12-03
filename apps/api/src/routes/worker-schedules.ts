@@ -372,7 +372,9 @@ workerScheduleRoutes
       summary: "List pending schedules (optionally due at or before `before`)",
       description:
         "With `mode=local` schedules handed to the cloud publisher (`delivery = cloud`) are " +
-        "left out: the cloud publishes them, the Mac must not publish them as well.",
+        "left out: the cloud publishes them, the Mac must not publish them as well. While the " +
+        "cloud API publishes itself (`apiPublishes` in the worker config) the list is always " +
+        "empty; schedules the API held are handed back here once that is switched off.",
       request: { query: WorkerDueSchedulesQuery },
       responses: {
         200: json(WorkerDueSchedules, "Pending schedules ordered by scheduled time."),
@@ -383,8 +385,13 @@ workerScheduleRoutes
     async (c) => {
       const q = c.req.valid("query");
       const db = createDb(c.env.DB);
+      // The API publishes every pending schedule itself (it takes the earlier ones over): none for
+      // a worker, not even one from before the switch (an older worker would publish or push it).
+      if (apiPublishes(c.env)) {
+        return c.json({ items: [], ...(q.before ? { nextAt: null } : {}) }, 200);
+      }
       // Rollback: the API publishes no more, the worker takes its pending schedules back.
-      if (isCloud(c.env) && !apiPublishes(c.env)) await releaseApiHeld(db, new Date());
+      if (isCloud(c.env)) await releaseApiHeld(db, new Date());
       const where: SQL[] = [eq(schedules.status, "pending"), notApiHeld()];
       if (q.before) {
         where.push(lte(schedules.scheduledAt, new Date(q.before)));
@@ -449,8 +456,12 @@ workerScheduleRoutes
       const { id } = c.req.valid("param");
       const db = createDb(c.env.DB);
       const schedule = await requireSchedule(db, id);
-      // Never a token for a schedule the API publishes itself (it could be pushed elsewhere).
+      // Never a token for a schedule the API publishes itself (it could be pushed elsewhere), nor
+      // for any pending one while it does (it takes the earlier ones over).
       refuseApiHeld(schedule);
+      if (schedule.status === "pending" && apiPublishes(c.env)) {
+        throw invalidTransition(API_HELD_MESSAGE);
+      }
       if (schedule.status !== "pending" && schedule.status !== "publishing") {
         throw invalidTransition(`schedule is ${schedule.status}; it is not published`);
       }
@@ -676,6 +687,9 @@ workerScheduleRoutes
 
       // The API publishes it itself: the same answer as for the cloud publisher's schedules.
       if (schedule.publisher === "api") return refuse("cloud");
+      // The API publishes (and takes over) every pending schedule; a local publish already under
+      // way (`publishing`) stays the worker's to finish or resume.
+      if (schedule.status === "pending" && apiPublishes(c.env)) return refuse("cloud");
       switch (schedule.status) {
         case "cancelled":
         case "published":
