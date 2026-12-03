@@ -47,18 +47,22 @@ final class PhoneCanvasWorker {
     /// The app is in the foreground (again), or the account changed: connect or stay off.
     func appActive(_ app: IOSAppModel) {
         self.app = app
-        if mayRun(app) { start(app) } else { Task { await stop(reason: "not eligible") } }
+        if mayRun(app) {
+            start(app)
+        } else if let client {
+            Task { await stop(client, reason: "not eligible") }
+        }
     }
 
     /// The app leaves the foreground (see the top).
     func appBackground() {
         guard let client else { return }
         background = UIApplication.shared.beginBackgroundTask(withName: "Wecra tuval işi") { [weak self] in
-            Task { @MainActor in await self?.stop(reason: "app background") }
+            Task { @MainActor in await self?.stop(client, reason: "app background") }
         }
         Task {
             _ = await client.finishRunning(timeout: Self.backgroundGrace)
-            await stop(reason: "app background")
+            await stop(client, reason: "app background")
         }
     }
 
@@ -68,7 +72,7 @@ final class PhoneCanvasWorker {
         guard let client else { return }
         Task {
             _ = await client.finishRunning(timeout: .seconds(60))
-            await stop(reason: "editor open")
+            await stop(client, reason: "editor open")
         }
     }
 
@@ -99,11 +103,11 @@ final class PhoneCanvasWorker {
         }
     }
 
-    private func stop(reason: String) async {
-        let client = self.client
-        self.client = nil
-        await client?.stop(reason: reason)
-        tearDownHost()
+    /// Stops `which` (only: a newer client started meanwhile keeps running).
+    private func stop(_ which: CanvasWorkerClient, reason: String) async {
+        if client === which { client = nil }
+        await which.stop(reason: reason)
+        if client == nil { tearDownHost() }
         if background != .invalid {
             UIApplication.shared.endBackgroundTask(background)
             background = .invalid

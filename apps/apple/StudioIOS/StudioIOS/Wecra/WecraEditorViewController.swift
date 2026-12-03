@@ -405,12 +405,18 @@ final class WecraEditorViewController: UIViewController {
         Task {
             do {
                 let answer = try await host.call("editor.exportSlides")
-                let images = ((answer as? [[String: Any]]) ?? []).compactMap { slide -> URL? in
-                    guard let png = Data(base64Encoded: slide["png"] as? String ?? "") else { return nil }
-                    let url = FileManager.default.temporaryDirectory.appending(path: "\(slide["name"] as? String ?? "kare").png")
-                    try? png.write(to: url, options: .atomic)
-                    return url
+                let slides = ((answer as? [[String: Any]]) ?? []).map {
+                    (name: $0["name"] as? String ?? "kare", png: $0["png"] as? String ?? "")
                 }
+                // Megabytes of PNG: decoded and written off the main thread.
+                let images = await Task.detached(priority: .userInitiated) {
+                    slides.compactMap { slide -> URL? in
+                        guard let png = Data(base64Encoded: slide.png) else { return nil }
+                        let url = FileManager.default.temporaryDirectory.appending(path: "\(slide.name).png")
+                        try? png.write(to: url, options: .atomic)
+                        return url
+                    }
+                }.value
                 guard !images.isEmpty else { return }
                 let share = UIActivityViewController(activityItems: images, applicationActivities: nil)
                 share.popoverPresentationController?.barButtonItem = moreItem

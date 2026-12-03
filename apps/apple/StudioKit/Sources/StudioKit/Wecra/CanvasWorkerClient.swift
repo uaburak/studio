@@ -40,6 +40,9 @@ public actor CanvasWorkerClient {
     private let retry: @Sendable (Int) -> Duration
 
     private var socket: (any CanvasWorkerSocket)?
+    /// Frames go out one after another, in the order they were made (one sender per socket).
+    private var outbox: AsyncStream<String>.Continuation?
+    private var unsent = 0
     private var generation = 0
     private var failures = 0
     private(set) public var state: State = .stopped
@@ -89,16 +92,34 @@ public actor CanvasWorkerClient {
         Task { await self.open() }
     }
 
-    /// Stops: a running job is handed back (`job.release`), the socket closed.
+    /// Stops: a running job is handed back (`job.release`, sent before the socket closes), the
+    /// socket closed.
     public func stop(reason: String = "app background") async {
         guard state != .stopped else { return }
         await release(reason: reason)
+        await flush(timeout: .seconds(2))
         for loop in loops { loop.cancel() }
         loops = []
         generation += 1
+        closeSocket()
+        set(.stopped)
+    }
+
+    /// Waits until every frame made so far went out (or `timeout`).
+    private func flush(timeout: Duration) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while unsent > 0, socket != nil, clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func closeSocket() {
+        outbox?.finish()
+        outbox = nil
+        unsent = 0
         socket?.close()
         socket = nil
-        set(.stopped)
     }
 
     /// Hands the running job back to the hub now (it queues it again), and aborts it here.
@@ -139,6 +160,15 @@ public actor CanvasWorkerClient {
             let socket = try await connect()
             guard mine == generation, state != .stopped else { return socket.close() }
             self.socket = socket
+            let (frames, outbox) = AsyncStream<String>.makeStream()
+            self.outbox = outbox
+            unsent = 0
+            Task { [weak self] in
+                for await text in frames {
+                    try? await socket.send(text)
+                    await self?.didSend()
+                }
+            }
             failures = 0
             set(.connected)
             hello()
@@ -151,8 +181,7 @@ public actor CanvasWorkerClient {
 
     private func lost(_ mine: Int) {
         guard mine == generation, state != .stopped else { return }
-        socket?.close()
-        socket = nil
+        closeSocket()
         failures += 1
         set(.waiting)
         let wait = retry(failures)
@@ -301,8 +330,13 @@ public actor CanvasWorkerClient {
     }
 
     private func sendRaw(_ text: String) {
-        guard let socket, state == .connected else { return }
-        Task { try? await socket.send(text) }
+        guard socket != nil, state == .connected, let outbox else { return }
+        unsent += 1
+        outbox.yield(text)
+    }
+
+    private func didSend() {
+        unsent = max(0, unsent - 1)
     }
 }
 
