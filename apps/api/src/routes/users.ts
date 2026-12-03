@@ -311,7 +311,12 @@ userRoutes.openapi(
           ...(enable ? { disabledAt: null } : {}),
           updatedAt: new Date(now),
         })
-        .where(and(eq(users.id, id), leavesOwners ? otherEnabledOwnerExists(id) : undefined)),
+        .where(
+          and(
+            eq(users.id, id),
+            leavesOwners ? otherEnabledOwnerExists(id, current.tenantId) : undefined,
+          ),
+        ),
       ...audits,
       ...(brandIds !== undefined
         ? [
@@ -406,8 +411,11 @@ userRoutes.openapi(
     if (refused) return refused;
     // An owner goes only while another enabled owner stays (lib/accounts.ts, son sahip): in the
     // statement itself, so two owners deleting each other at once cannot both succeed.
-    const ownerGuard = current.role === "owner" ? otherEnabledOwnerExists(id) : undefined;
-    if (ownerGuard && !(await hasOtherEnabledOwner(db, id))) throw conflict(LAST_OWNER_MESSAGE);
+    const ownerGuard =
+      current.role === "owner" ? otherEnabledOwnerExists(id, current.tenantId) : undefined;
+    if (ownerGuard && !(await hasOtherEnabledOwner(db, id, current.tenantId))) {
+      throw conflict(LAST_OWNER_MESSAGE);
+    }
     const actor = await auditActor(db, c.get("principal"));
     await db.batch([
       db.delete(users).where(and(eq(users.id, id), ownerGuard)),

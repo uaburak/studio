@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import type { User } from "@studio/contract";
 import { beforeEach, describe, expect, it } from "vitest";
-import { BOOTSTRAP_TOKEN, bearer, call, expectCode, signedIn } from "./cloud-helpers.ts";
+import { BOOTSTRAP_TOKEN, bearer, call, expectCode, PASSWORD, signedIn } from "./cloud-helpers.ts";
 
 /*
  * Son sahip kuralı (bulut kipi): sahibin kendini ya da son öteki sahibi silmesi, rolünü düşürmesi
@@ -124,6 +124,53 @@ describe("the last enabled owner", () => {
       204,
     );
     expect(await owners()).toBe(1);
+  });
+
+  it("an owner of another tenant does not count as the one that stays", async () => {
+    const me = await signedIn("owner");
+    await onlyOwner(me.userId);
+    // An enabled owner, but of another tenant: it cannot sign in to this one.
+    const tenantId = `kiraci-${crypto.randomUUID().slice(0, 8)}`;
+    const now = Date.now();
+    await env.DB.prepare(
+      "insert into tenants (id, name, created_at, updated_at) values (?, 'Başka ajans', ?, ?)",
+    )
+      .bind(tenantId, now, now)
+      .run();
+    const strangerId = crypto.randomUUID();
+    await env.DB.prepare(
+      `insert into users (id, tenant_id, email, name, role, password_hash, disabled_at, created_at, updated_at)
+       values (?, ?, ?, 'Yabancı sahip', 'owner', null, null, ?, ?)`,
+    )
+      .bind(strangerId, tenantId, `yabanci-${now}@example.com`, now, now)
+      .run();
+
+    // Deleting itself (the KVKK / App Store route) is refused: it is its tenant's last owner.
+    expectCode(
+      await call("POST", "/api/auth/account/delete", bearer(me.token), { password: PASSWORD }),
+      409,
+      "conflict",
+    );
+    // Nor can it be deleted, demoted or disabled on the other tenant's strength.
+    expectCode(await call("DELETE", `/api/users/${me.userId}`, bearer(me.token)), 409, "conflict");
+    expectCode(
+      await call("PATCH", `/api/users/${me.userId}`, bearer(me.token), { disabled: true }),
+      409,
+      "conflict",
+    );
+    const row = await env.DB.prepare("select role, disabled_at from users where id = ?")
+      .bind(me.userId)
+      .first<{ role: string; disabled_at: number | null }>();
+    expect(row).toEqual({ role: "owner", disabled_at: null });
+    expect((await call("GET", "/api/auth/me", bearer(me.token))).status).toBe(200);
+
+    // A second owner of its own tenant: now it may delete itself.
+    await signedIn("owner");
+    expect(
+      (await call("POST", "/api/auth/account/delete", bearer(me.token), { password: PASSWORD }))
+        .status,
+    ).toBe(204);
+    await env.DB.prepare("delete from users where id = ?").bind(strangerId).run();
   });
 
   it("two owners deleting each other at once leave one owner", async () => {
