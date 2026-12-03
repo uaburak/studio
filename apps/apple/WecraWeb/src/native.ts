@@ -41,6 +41,21 @@ export function emit(type: string, payload: Record<string, unknown> = {}): void 
 /** The page is in the app (not a desktop browser opened for debugging). */
 export const inApp = () => bridge() !== null;
 
+/**
+ * A question to the app with its answer (the `wecraNative` reply handler: the app's drafts). A
+ * page outside the app gets an error.
+ */
+export async function ask(type: string, payload: Record<string, unknown> = {}): Promise<unknown> {
+  const w = window as unknown as {
+    webkit?: {
+      messageHandlers?: Record<string, { postMessage(message: unknown): Promise<unknown> } | undefined>;
+    };
+  };
+  const handler = w.webkit?.messageHandlers?.wecraNative;
+  if (!handler) throw new Error(`Uygulama yok (${type}).`);
+  return handler.postMessage({ ...payload, type });
+}
+
 declare global {
   interface Uint8Array {
     toBase64?(): string;
@@ -99,4 +114,15 @@ export function installHost(): void {
   window.addEventListener("unhandledrejection", (e) =>
     emit("log", { level: "error", message: describe(e.reason) }),
   );
+  // The page's warnings and errors in the app's log (Debug builds print them).
+  for (const level of ["error", "warn"] as const) {
+    const original = console[level].bind(console);
+    console[level] = (...args: unknown[]) => {
+      original(...args);
+      emit("log", {
+        level,
+        message: args.map((a) => (a instanceof Error ? a.stack ?? a.message : String(a))).join(" ").slice(0, 2_000),
+      });
+    };
+  }
 }

@@ -25,4 +25,39 @@ handle("fontFaces", async () => {
   };
 });
 
+// The canvas editor (editor.tsx) and the canvas jobs (jobs.ts), loaded on their first call.
+const EDITOR_CALLS = [
+  "editor.open",
+  "editor.close",
+  "editor.state",
+  "editor.undo",
+  "editor.redo",
+  "editor.layers",
+  "editor.selection",
+  "editor.select",
+  "editor.command",
+  "editor.setText",
+  "editor.save",
+  "editor.flushDraft",
+  "editor.setReadOnly",
+  "editor.resolveIncoming",
+  "editor.openDraft",
+  "editor.deleteDraft",
+  "editor.discardDraft",
+  "editor.dismissDraftNotice",
+  "editor.exportSlides",
+  "editor.measureFrames",
+  "editor.simulateTouch",
+  "editor.position",
+];
+for (const name of EDITOR_CALLS) {
+  handle(name, async (p) => {
+    const { editorHandlers } = await import("./editor.tsx");
+    const fn = editorHandlers[name];
+    if (!fn) throw new Error(`Wecra sayfasında “${name}” yok.`);
+    return fn(p);
+  });
+}
+handle("editor.info", async () => (await import("./editor.tsx")).editorInfo());
+
 emit("ready", {});

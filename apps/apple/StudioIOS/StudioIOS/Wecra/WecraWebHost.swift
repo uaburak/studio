@@ -51,12 +51,15 @@ final class WecraWebHost: NSObject {
     let webView: WKWebView
     private let schemeHandler: WecraSchemeHandler
     private let messages = WeakMessageHandler()
+    private let replies = WeakReplyHandler()
     private var readyWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private(set) var isReady = false
     /// The page's process ended (memory, a crash): the next call loads it again.
     private(set) var crashed = false
     /// What the page tells (`type` and its payload), on the main actor.
     var onEvent: ((String, [String: Any]) -> Void)?
+    /// Where the canvas's drafts are kept (the editor; nil: the page keeps none).
+    var drafts: CanvasDraftStore?
 
     /// `client`: where `/api/…` goes (nil: the page has no API, e.g. the pixel test).
     init(client: APIClient?) throws {
@@ -68,9 +71,11 @@ final class WecraWebHost: NSObject {
         config.suppressesIncrementalRendering = false
         config.allowsInlineMediaPlayback = true
         config.userContentController.add(messages, name: "wecra")
+        config.userContentController.addScriptMessageHandler(replies, contentWorld: .page, name: "wecraNative")
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         super.init()
         messages.target = self
+        replies.target = self
         webView.navigationDelegate = self
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -162,9 +167,47 @@ final class WecraWebHost: NSObject {
         onEvent?(type, message)
     }
 
+    /// The page's questions (`ask` in native.ts): its drafts. The bytes are decoded and written
+    /// off the main thread (a bundle can be megabytes).
+    fileprivate func answer(_ body: Any) async throws -> Any? {
+        guard let message = body as? [String: Any], let type = message["type"] as? String else {
+            throw HostError.call("Geçersiz istek.")
+        }
+        guard type.hasPrefix("drafts.") else { throw HostError.call("Bilinmeyen istek: \(type)") }
+        guard let store = drafts else { throw HostError.call("Taslak deposu yok.") }
+        let id = message["contentId"] as? String ?? ""
+        switch type {
+        case "drafts.save":
+            guard let metaObject = message["meta"],
+                  let metaData = try? JSONSerialization.data(withJSONObject: metaObject),
+                  let meta = try? JSONDecoder().decode(CanvasDraftStore.Meta.self, from: metaData) else {
+                throw HostError.call("Taslak okunamadı.")
+            }
+            let base64 = message["bundle"] as? String ?? ""
+            try await Task.detached(priority: .utility) {
+                guard let bundle = Data(base64Encoded: base64) else { throw HostError.call("Taslak okunamadı.") }
+                try store.save(meta, bundle: bundle)
+            }.value
+            return nil
+        case "drafts.load":
+            let found = try await Task.detached(priority: .userInitiated) { () -> (Data, String)? in
+                guard let found = try store.load(id) else { return nil }
+                return (try JSONEncoder().encode(found.meta), found.bundle.base64EncodedString())
+            }.value
+            guard let found, let meta = try? JSONSerialization.jsonObject(with: found.0) else { return NSNull() }
+            return ["meta": meta, "bundle": found.1]
+        case "drafts.remove":
+            try await Task.detached(priority: .utility) { try store.remove(id) }.value
+            return nil
+        default:
+            throw HostError.call("Bilinmeyen istek: \(type)")
+        }
+    }
+
     /// Stops the page (its engine and memory go with the web view).
     func tearDown() {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "wecra")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "wecraNative", contentWorld: .page)
         webView.stopLoading()
         webView.removeFromSuperview()
         isReady = false
@@ -200,6 +243,22 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         MainActor.assumeIsolated { target?.receive(message.body) }
+    }
+}
+
+/// The page's questions with answers (`window.webkit.messageHandlers.wecraNative`), the host held
+/// weakly.
+private final class WeakReplyHandler: NSObject, WKScriptMessageHandlerWithReply {
+    weak var target: WecraWebHost?
+
+    @MainActor
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
+        guard let target else { return (nil, "Wecra kapandı.") }
+        do {
+            return (try await target.answer(message.body) ?? NSNull(), nil)
+        } catch {
+            return (nil, error.localizedDescription)
+        }
     }
 }
 

@@ -170,6 +170,22 @@ function wecraSource(wecra) {
       }
       return null;
     },
+    // Studio's stylesheets that reach into vendor/wecra-editor (wecra.css: Wecra's tokens and
+    // Inter): their relative @import / url() pointed at Wecra where it is.
+    transform(code, id) {
+      const file = id.split("?")[0];
+      if (!remote || !file.endsWith(".css") || file.startsWith(`${wecra}${sep}`)) return null;
+      if (!code.includes("vendor/wecra-editor")) return null;
+      const out = code.replace(
+        /(@import\s+["']|url\(\s*["']?)(\.{1,2}\/[^"')]+)/g,
+        (whole, head, rel) => {
+          const target = resolve(dirname(file), rel);
+          if (!target.startsWith(`${LOCAL_VENDOR}${sep}`)) return whole;
+          return `${head}${join(wecra, relative(LOCAL_VENDOR, target))}`;
+        },
+      );
+      return out === code ? null : { code: out, map: null };
+    },
     load(id) {
       if (id.split("?")[0] !== vendored) return null;
       return [
