@@ -15,15 +15,15 @@ import XCTest
 @MainActor
 final class IOSWecraEngineTests: XCTestCase {
     /// The repository on the Mac running the simulator (the simulator reads the host's files).
-    static let repo: URL = URL(fileURLWithPath: #filePath)
+    nonisolated static let repo: URL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent() // StudioIOSTests
         .deletingLastPathComponent() // StudioIOS
         .deletingLastPathComponent() // apple
         .deletingLastPathComponent() // apps
         .deletingLastPathComponent()
 
-    static var referenceDir: URL { repo.appending(path: "apps/apple/StudioIOS/build/wecra-reference") }
-    static let fontFiles = ["montserrat-latin-wght-normal.woff2", "montserrat-latin-ext-wght-normal.woff2"]
+    nonisolated static var referenceDir: URL { repo.appending(path: "apps/apple/StudioIOS/build/wecra-reference") }
+    nonisolated static let fontFiles = ["montserrat-latin-wght-normal.woff2", "montserrat-latin-ext-wght-normal.woff2"]
 
     private var host: WecraWebHost?
 
@@ -96,9 +96,46 @@ final class IOSWecraEngineTests: XCTestCase {
                          i + 1, diff.mean, diff.over16 * 100, diff.over64 * 100, diff.max))
             add(XCTAttachment(data: png, uniformTypeIdentifier: "public.png"))
             // Small tolerance: WebKit's WebGL 2 against Chromium's WebGPU (edge antialiasing).
-            XCTAssertLessThan(diff.mean, 1.0, "kare \(i + 1): ortalama fark büyük")
-            XCTAssertLessThan(diff.over64, 0.005, "kare \(i + 1): çok piksel çok farklı")
+            XCTAssertLessThan(diff.mean, 0.5, "kare \(i + 1): ortalama fark büyük")
+            XCTAssertLessThan(diff.over64, 0.001, "kare \(i + 1): çok piksel çok farklı")
         }
+    }
+
+    /// A version from the (stub) cloud: its bundle and the brand's font files read through the
+    /// app's API proxy, the slides drawn and exported at 2x; without the brand's fonts the family
+    /// is missing (and such a document never becomes a version: IOSWecraEditorTests).
+    func testRendersAVersionFromTheCloudWithTheBrandsFonts() async throws {
+        let server = try WecraStubServer.withFixture()
+        let host = try makeHost()
+        host.setClient(server.client)
+        try await host.load()
+        let answer = try await host.call("renderVersion", ["contentId": WecraStubServer.contentId])
+        let result = try XCTUnwrap(answer as? [String: Any])
+        let slides = try XCTUnwrap(result["slides"] as? [[String: Any]])
+        XCTAssertEqual(slides.count, 2)
+        XCTAssertEqual(result["missingFonts"] as? [String], [])
+        XCTAssertEqual(slides.first?["pixelWidth"] as? Int, 2160)
+        XCTAssertEqual(slides.first?["pixelHeight"] as? Int, 2700)
+        let paths = server.requests.map(\.path)
+        XCTAssertTrue(paths.contains("/api/assets/\(WecraStubServer.documentAsset)/content"))
+        XCTAssertTrue(paths.contains("/api/assets/font-montserrat-latin/content"), "marka fontu buluttan okunmadı")
+        XCTAssertTrue(server.requests.allSatisfy { $0.authorization == "Bearer sus_test" }, "uygulamanın oturumu eklenmedi")
+        // The phone's render of the Mac's document matches the Mac's (same bytes the reference has).
+        if let mac = try? Data(contentsOf: Self.referenceDir.appending(path: "kare-1.png")),
+           let png = Data(base64Encoded: slides.first?["png"] as? String ?? ""),
+           let a = PixelImage(png: png), let b = PixelImage(png: mac) {
+            XCTAssertLessThan(a.difference(from: b).mean, 0.5)
+        }
+    }
+
+    func testAFamilyTheBrandDoesNotHaveIsMissing() async throws {
+        let server = try WecraStubServer.withFixture(brandFonts: false)
+        let host = try makeHost()
+        host.setClient(server.client)
+        try await host.load()
+        let answer = try await host.call("renderVersion", ["contentId": WecraStubServer.contentId])
+        let result = try XCTUnwrap(answer as? [String: Any])
+        XCTAssertEqual(result["missingFonts"] as? [String], ["Montserrat"])
     }
 }
 
