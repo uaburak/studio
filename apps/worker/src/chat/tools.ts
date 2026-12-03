@@ -127,6 +127,7 @@ import {
   listTemplatesTool,
   repurposeContentTool,
   TEMPLATE_TOOLS,
+  type TemplateBriefGate,
   type TemplateToolEnv,
 } from "./template-tools.ts";
 import { type LedgerEntry, ToolCallLedger, toolCallKey } from "./tool-ledger.ts";
@@ -2085,6 +2086,7 @@ export class StudioToolExecutor {
       brandId: this.brandId,
       resolveAlias: (alias) => this.resolveAliasToAssetId(alias),
       ...this.generationPayloadExtras(),
+      briefGate: (input) => this.templateBriefGate(input),
       ...(stepId
         ? {
             slotImageConsent: (input) =>
@@ -2105,7 +2107,7 @@ export class StudioToolExecutor {
     run: (
       env: TemplateToolEnv,
       args: Record<string, unknown>,
-    ) => Promise<{ data: Record<string, unknown>; summary: string; contentId: string }>,
+    ) => Promise<{ data: Record<string, unknown>; summary: string; contentId: string | null }>,
     /** The tool's step: a paid-consent card it may show goes next to it. */
     stepId?: string,
   ) {
@@ -2123,6 +2125,8 @@ export class StudioToolExecutor {
       };
     }
     const out = await run(this.templateEnv(stepId), rest);
+    // Nothing was made (the brief gate held it back): not remembered, the same call may come again.
+    if (out.contentId === null) return { data: out.data, summary: out.summary };
     await this.ledger.put({ key, tool, callId: callId ?? null, data: out.data });
     await this.options.writer
       .setPart({ type: "content_ref", contentId: out.contentId, version: null, note: "Üretiliyor" })
@@ -3194,6 +3198,59 @@ export class StudioToolExecutor {
         missing: kinds.map((k) => BRIEF_GAP_LABELS[k]),
       })),
     );
+  }
+
+  /**
+   * `generate_from_template` with an AI fill: the same brief gate as `generate_post` (one card per
+   * turn, nothing asked that the profile, the catalogue or the conversation already says).
+   */
+  private async templateBriefGate(input: {
+    title: string;
+    brief: string;
+    givenTexts: readonly string[];
+    imageBrief: string | null;
+    instructions: string | null;
+    products: readonly string[];
+  }): Promise<TemplateBriefGate> {
+    const brandId = this.brandId;
+    if (!brandId) return { kind: "go", brief: input.brief, productId: null, note: {} };
+    const productIds: string[] = [];
+    for (const ref of input.products) {
+      const product = await this.productRef(ref, brandId);
+      if (!productIds.includes(product.id)) productIds.push(product.id);
+    }
+    const gate = await this.briefGate(
+      [
+        {
+          key: "post",
+          title: input.title,
+          brief: [input.brief, ...input.givenTexts].filter((t) => t.trim()).join("\n"),
+          imageBrief: input.imageBrief,
+          instructions: input.instructions,
+          productIds,
+          contentType: "post",
+        },
+      ],
+      brandId,
+    );
+    if (gate.kind === "unanswered")
+      return {
+        kind: "stop",
+        data: gate.data,
+        summary: `${input.title} · brief için cevap bekleniyor`,
+      };
+    if (gate.waiting.length > 0)
+      return {
+        kind: "stop",
+        data: briefWaitingData(gate.waiting),
+        summary: `${input.title} · bilgi bekliyor`,
+      };
+    return {
+      kind: "go",
+      brief: withLines(input.brief, gate.lines.get("post") ?? []).slice(0, 20_000),
+      productId: gate.productIds.get("post") ?? null,
+      note: briefNote(gate, ["post"]),
+    };
   }
 
   /** The gate's lines and products written into plan items (their draft posts follow). */

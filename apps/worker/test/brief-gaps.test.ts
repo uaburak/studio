@@ -313,7 +313,7 @@ function chat(
     }
   }, 5);
   timer.unref?.();
-  return { state, ex, writer, stop: () => clearInterval(timer) };
+  return { api, state, ex, writer, stop: () => clearInterval(timer) };
 }
 
 const questions = (state: FakeApiState) =>
@@ -588,6 +588,150 @@ describe("accept_and_generate_plan with the brief gate", () => {
       expect(c.state.planGenerates[0]?.input.itemIds).toEqual(["item_1", "item_2", "item_4"]);
       const patched = new Map(c.state.planItemPatches.map((p) => [p.itemId, p.input]));
       expect(patched.get("item_2")?.brief).toContain("[Varsayım · Fiyat]");
+    } finally {
+      c.stop();
+    }
+  });
+});
+
+// --- templates: the same gate when the AI writes the fields ----------------------------------------
+
+/** `generate_from_template` against a template with nothing left empty (no picture card). */
+function withTemplates(c: ReturnType<typeof chat>) {
+  const uses: { id: string; input: Record<string, unknown> }[] = [];
+  const client = c.api.client as unknown as Record<string, unknown>;
+  client.templates = {
+    get: async (id: string) => ({
+      id,
+      brandId: "brand_1",
+      contentType: "post",
+      kind: "html",
+      fields: [],
+      slides: [],
+    }),
+    use: async (id: string, input: Record<string, unknown>) => {
+      uses.push({ id, input });
+      const contentId = `cnt_tpl_${uses.length}`;
+      return {
+        content: { id: contentId, title: String(input.title ?? "Şablondan post") },
+        job: { id: `job_${contentId}` },
+      };
+    },
+  };
+  return uses;
+}
+
+describe("generate_from_template with the brief gate", () => {
+  it("asks the product and the campaign on ONE card for an AI fill, then fills with the answers", async () => {
+    const c = chat({
+      answer: (q) =>
+        q.header === "Ürün"
+          ? { optionIds: ["urun-1"], text: null }
+          : { optionIds: [], text: "%20, 31 Aralık'a kadar" },
+    });
+    const uses = withTemplates(c);
+    try {
+      const res = await c.ex.execute("generate_from_template", {
+        templateId: "tpl_1",
+        title: "Sezon sonu",
+        brief: "Sezon sonu indirimi başladı, ürünümüzü tanıt",
+      });
+      expect(res.isError, JSON.stringify(res.data)).toBe(false);
+      expect(questions(c.state).map((q) => q.header)).toEqual(["Ürün", "Kampanya"]);
+      expect(uses).toHaveLength(1);
+      const brief = String(uses[0]?.input.brief);
+      expect(brief).toContain("Sezon sonu indirimi başladı");
+      expect(brief).toContain("[Sahibin cevabı · Fiyat] %20, 31 Aralık'a kadar");
+      expect(brief).toContain("[Sahibin cevabı · Ürün] Boro");
+      expect(res.data).toMatchObject({ ok: true, contentId: "cnt_tpl_1", brief: { asked: true } });
+    } finally {
+      c.stop();
+    }
+  });
+
+  it("asks nothing for given texts (manual fill) nor what the conversation already says", async () => {
+    const owner = {
+      id: "msg_0",
+      conversationId: "conv_1",
+      role: "user",
+      authorKind: "owner",
+      parts: [{ type: "text", text: "Bu ay bütün gübrelerde %15 indirim var, 20 Aralık'a kadar." }],
+      createdAt: NOW,
+      updatedAt: NOW,
+    } as unknown as Message;
+    const c = chat({ messages: [owner] });
+    const uses = withTemplates(c);
+    try {
+      const manual = await c.ex.execute("generate_from_template", {
+        templateId: "tpl_1",
+        title: "Kampanya",
+        values: [{ key: "headline", text: "Kampanya başladı, son gün yarın" }],
+      });
+      expect(manual.isError, JSON.stringify(manual.data)).toBe(false);
+      expect(uses[0]?.input).not.toHaveProperty("brief");
+      const ai = await c.ex.execute("generate_from_template", {
+        templateId: "tpl_1",
+        title: "İndirim",
+        brief: "İndirim kampanyası",
+      });
+      expect(ai.isError, JSON.stringify(ai.data)).toBe(false);
+      expect(questions(c.state)).toEqual([]);
+      expect(String(uses[1]?.input.brief)).toContain("[Sohbetten · Fiyat]");
+    } finally {
+      c.stop();
+    }
+  });
+
+  it("shows no second card in a turn: assumes a safe price, holds back a missing product", async () => {
+    const c = chat({ answer: () => ({ optionIds: ["kis"], text: null }) });
+    const uses = withTemplates(c);
+    try {
+      await c.ex.execute("ask_user", {
+        questions: [
+          {
+            question: "Hangi şablon?",
+            options: [
+              { label: "Kış", id: "kis" },
+              { label: "Yaz", id: "yaz" },
+            ],
+          },
+        ],
+      });
+      const priced = await c.ex.execute("generate_from_template", {
+        templateId: "tpl_1",
+        title: "Kış indirimi",
+        brief: "Kış indirimi başladı, son gün yarın",
+      });
+      expect(priced.data).toMatchObject({ ok: true, brief: { asked: false } });
+      expect(String(uses[0]?.input.brief)).toContain("[Varsayım · Fiyat]");
+      const product = await c.ex.execute("generate_from_template", {
+        templateId: "tpl_1",
+        title: "Ürün haftası",
+        brief: "Ürünümüzü tanıt",
+      });
+      expect(product.data).toMatchObject({ ok: false, reason: "brief_incomplete" });
+      expect(uses).toHaveLength(1);
+      expect(questions(c.state).map((q) => q.prompt)).toEqual(["Hangi şablon?"]);
+    } finally {
+      c.stop();
+    }
+  });
+
+  it("makes nothing while the card is unanswered and does not count the call as made", async () => {
+    const c = chat({ answer: null, askTimeoutMs: 60 });
+    const uses = withTemplates(c);
+    try {
+      const args = { templateId: "tpl_1", title: "Webinar", brief: "Webinar duyurusu" };
+      const res = await c.ex.execute("generate_from_template", args);
+      expect(res.data).toMatchObject({ ok: false, reason: "brief_waiting", answered: false });
+      expect(uses).toEqual([]);
+      expect(questions(c.state).map((q) => q.header)).toEqual(["Tarih"]);
+      // The same call again (no second card this turn): made with a safe assumption, not a duplicate.
+      const again = await c.ex.execute("generate_from_template", args);
+      expect(again.data).toMatchObject({ ok: true });
+      expect(again.data.duplicate).toBeUndefined();
+      expect(String(uses[0]?.input.brief)).toContain("[Varsayım · Tarih]");
+      expect(questions(c.state)).toHaveLength(1);
     } finally {
       c.stop();
     }
