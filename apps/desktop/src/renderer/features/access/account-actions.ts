@@ -30,7 +30,13 @@ export async function changePassword(
   }
 }
 
-/** Sign out here (the session ends on the server), then restart into local mode. */
+/** What signing out does in the web app (its bridge ends the session and reloads the page). */
+export const WEB_SIGN_OUT = "Bu tarayıcıdaki oturumun kapanır.";
+
+/**
+ * Sign out here (the session ends on the server), then restart into local mode. The web app's
+ * bridge (lib/web-platform.ts) ends the cookie's session and reloads the page instead.
+ */
 export async function signOutOfMac(): Promise<string | null> {
   const cloud = bridge().cloud;
   if (!cloud) return "Çıkış bu pencereden yapılamıyor.";

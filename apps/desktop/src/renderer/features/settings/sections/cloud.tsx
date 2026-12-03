@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CloudView } from "../../../../shared/cloud-ipc.ts";
 import { Button, Spinner, TextField } from "../../../components/ui/controls.tsx";
 import { bridge } from "../../../lib/bridge.ts";
+import { isWeb } from "../../../lib/platform.ts";
 import { useHost } from "../../../state/studio.tsx";
 import { openCloudLogin } from "../../cloud/store.ts";
 import { ITEMS } from "../catalog.ts";
@@ -21,8 +22,8 @@ const STATE_TEXT = {
   auth_required: "Oturum gerekli: yeniden giriş yap",
 } as const;
 
-/** The row's description for a view (pure; tested). */
-export function cloudDetail(view: CloudView | null | undefined): string {
+/** The row's description for a view (pure; tested). `web`: the web app (lib/platform.ts). */
+export function cloudDetail(view: CloudView | null | undefined, web = false): string {
   if (!view) return ITEMS.cloud.detail;
   if (view.mode === "cloud") {
     const state = view.state ? STATE_TEXT[view.state] : "";
@@ -30,7 +31,9 @@ export function cloudDetail(view: CloudView | null | undefined): string {
       `Bulut kipi · ${state}`,
       `${view.url}${view.email ? ` · ${view.email}` : ""}`,
       view.state !== "connected" && view.detail ? view.detail : null,
-      "Çıkış yapınca bu Mac'in worker anahtarları iptal edilir ve Studio yerel kipte yeniden başlar.",
+      web
+        ? "Çıkış yapınca bu tarayıcıdaki oturum kapanır."
+        : "Çıkış yapınca bu Mac'in worker anahtarları iptal edilir ve Studio yerel kipte yeniden başlar.",
     ]
       .filter(Boolean)
       .join("\n");
@@ -104,8 +107,9 @@ export function CloudRows() {
   const logout = () =>
     confirm({
       title: "Buluttan çıkış yapılsın mı?",
-      message:
-        "Bu Mac'in worker anahtarları iptal edilir ve oturum kapanır. Studio ardından yerel kipte yeniden başlar (bu Mac'teki eski veriler kullanılır).",
+      message: isWeb()
+        ? "Bu tarayıcıdaki oturum kapanır; sayfa giriş ekranına döner."
+        : "Bu Mac'in worker anahtarları iptal edilir ve oturum kapanır. Studio ardından yerel kipte yeniden başlar (bu Mac'teki eski veriler kullanılır).",
       confirm: "Çıkış yap",
       danger: true,
       onConfirm: async () => {
@@ -128,7 +132,7 @@ export function CloudRows() {
       <Subheader title="Bulut" ids={[ITEMS.cloud.id]} />
       <Row
         item={ITEMS.cloud}
-        detail={cloudDetail(data)}
+        detail={cloudDetail(data, isWeb())}
         detailTone={
           cloudMode && data?.state !== "connected" && data?.state !== "connecting"
             ? "accent"

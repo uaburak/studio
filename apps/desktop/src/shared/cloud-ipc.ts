@@ -107,6 +107,12 @@ export const CLOUD_IPC = {
   inviteAccept: "cloud:invite-accept",
 } as const;
 
+/** "sui_…" inside a pasted code or link (`https://…/davet#sui_…`, `studio://invite?token=…`). */
+export function inviteTokenFrom(text: string): string | null {
+  const match = /sui_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/.exec(text);
+  return match ? match[0] : null;
+}
+
 /** `window.studio.cloud` (absent outside Electron and in an older app). */
 export interface CloudBridge {
   view(): Promise<CloudView>;

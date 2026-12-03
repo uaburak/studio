@@ -38,6 +38,7 @@ import {
 } from "../../components/ui/icons.tsx";
 import { MenuButton } from "../../components/ui/menu.tsx";
 import { describeError, useApi } from "../../lib/api.ts";
+import { MAC_ONLY, platform } from "../../lib/platform.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { startChat } from "../../state/chat-draft.ts";
 import { usePostOpener } from "../../state/post-opener.ts";
@@ -313,7 +314,9 @@ function Editor({ content, version }: { content: Content; version: ContentVersio
   useFinishedContentJobs((id) => {
     if (id === content.id) void editor.refresh();
   });
-  return snapshot.content.type === "reel" ? (
+  // The web app has no canvas editor (lib/platform.ts): its posts open in the detail view (the
+  // rendered slides, caption, approve, schedule, AI changes), canvas editing stays in the Mac app.
+  return snapshot.content.type === "reel" || !platform().canvasEditor ? (
     <EditorView editor={editor} snapshot={snapshot} />
   ) : (
     <PostCanvas editor={editor} snapshot={snapshot} />
@@ -515,6 +518,8 @@ export function EditorView({ editor, snapshot }: { editor: PostEditor; snapshot:
   const busy = changesVersion(snapshot.activity);
   const blocker = approveBlocker(snapshot);
   const approveGuard = useApproveGuard(snapshot);
+  // Slides are edited on the canvas, which the web app leaves to the Mac app (lib/platform.ts).
+  const slidesEditable = content.type === "reel" || platform().canvasEditor;
   const [scheduleAck, setScheduleAck] = useState(false);
   const openSchedule = (acknowledgeChecks: boolean) => {
     setScheduleAck(acknowledgeChecks);
@@ -692,7 +697,7 @@ export function EditorView({ editor, snapshot }: { editor: PostEditor; snapshot:
         <SlideStage
           snapshot={snapshot}
           editor={editor}
-          editing={tab === "edit"}
+          editing={tab === "edit" && slidesEditable}
           brandName={brand?.name}
           onQuickLook={quickLook}
         />
@@ -785,8 +790,12 @@ export function EditorView({ editor, snapshot }: { editor: PostEditor; snapshot:
             {tab === "edit" &&
               (content.type === "reel" ? (
                 <ReelEditor snapshot={snapshot} editor={editor} />
-              ) : (
+              ) : slidesEditable ? (
                 <LayerEditor snapshot={snapshot} editor={editor} />
+              ) : (
+                <p role="note" data-mac-only="" className="text-body text-fg-2">
+                  {`${MAC_ONLY} Tuvaldeki görseli Mac uygulamasında düzenleyebilirsin; burada açıklamayı düzenleyebilir, onaylayabilir ya da “Neyi değiştireyim?” ile AI'dan yeni sürüm isteyebilirsin.`}
+                </p>
               ))}
             {tab === "versions" && <VersionsList snapshot={snapshot} editor={editor} />}
           </div>
@@ -874,7 +883,7 @@ export function EditorView({ editor, snapshot }: { editor: PostEditor; snapshot:
                 </Button>
               </span>
             )}
-            {tab !== "edit" && !locked && (
+            {tab !== "edit" && !locked && slidesEditable && (
               <Button variant="secondary" onClick={() => setTab("edit")}>
                 Düzenle
               </Button>

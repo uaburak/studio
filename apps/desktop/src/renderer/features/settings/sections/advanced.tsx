@@ -11,6 +11,7 @@ import { OAUTH_PORT } from "../../../../shared/accounts-ipc.ts";
 import { Button, Switch, TextField } from "../../../components/ui/controls.tsx";
 import { bridge } from "../../../lib/bridge.ts";
 import { isCloudMode } from "../../../lib/cloud-mode.ts";
+import { MAC_ONLY, platform } from "../../../lib/platform.ts";
 import { useHost, useSettings } from "../../../state/studio.tsx";
 import { systemBridge } from "../../accounts/use-accounts.ts";
 import { ToolRequired } from "../../tools/tools.tsx";
@@ -151,6 +152,21 @@ export function AdvancedSection() {
       setBackupBusy(false);
     }
   };
+
+  // The web app (lib/platform.ts): the cloud account only; this Mac's server, worker, tools, keys
+  // and backups are the Mac app's.
+  if (!platform().mac) {
+    return (
+      <Pane title="Gelişmiş">
+        <CloudRows />
+        <Subheader title="Bu Mac" ids={[ITEMS.hostStatus.id]} />
+        <Row
+          item={ITEMS.hostStatus}
+          detail={`${MAC_ONLY} Sunucu, worker, araçlar, anahtarlar ve yedek Mac uygulamasının Ayarlar → Gelişmiş bölümünde.`}
+        />
+      </Pane>
+    );
+  }
 
   if (cloudMode) {
     return (

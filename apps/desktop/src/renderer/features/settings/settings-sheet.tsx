@@ -22,6 +22,7 @@ import { cn, IconButton, SearchField } from "../../components/ui/controls.tsx";
 import { IconClose } from "../../components/ui/icons.tsx";
 import { useModal } from "../../components/ui/modal.ts";
 import { isCloudMode } from "../../lib/cloud-mode.ts";
+import { isWeb } from "../../lib/platform.ts";
 import { usageMeters } from "../../lib/usage.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { useAccounts, useBrands, useHost, useJobs, useSettings } from "../../state/studio.tsx";
@@ -40,6 +41,7 @@ import {
   type SectionId,
   search,
   sectionGroups,
+  WEB_HIDDEN_SECTIONS,
 } from "./catalog.ts";
 import {
   ConfirmContext,
@@ -159,6 +161,7 @@ function SettingsPanel() {
     () =>
       new Set<SectionId>([
         ...(cloudMode ? CLOUD_HIDDEN_SECTIONS : NO_HIDDEN),
+        ...(isWeb() ? WEB_HIDDEN_SECTIONS : NO_HIDDEN),
         ...hiddenSections(access),
       ]),
     [cloudMode, access],
