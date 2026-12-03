@@ -29,6 +29,8 @@ export class Publisher extends DurableObject<Env> {
   /** Replaced in tests (fake Graph / LinkedIn, fake clock). Not reachable over RPC. */
   deps: PublisherDeps | undefined;
   private running: Promise<void> | null = null;
+  /** `kick` came while a round ran. */
+  private changed = false;
 
   private getDeps(): PublisherDeps {
     if (this.deps) return this.deps;
@@ -59,6 +61,11 @@ export class Publisher extends DurableObject<Env> {
    * D1 reads); publishing itself happens in the alarm.
    */
   async kick(): Promise<void> {
+    // A round is running: it plans once more before it sets its alarm (nothing is missed).
+    if (this.running) {
+      this.changed = true;
+      return;
+    }
     const deps = this.getDeps();
     const now = deps.clock.now();
     const next = await nextWakeAt(this.env, createDb(this.env.DB), now);
@@ -88,7 +95,15 @@ export class Publisher extends DurableObject<Env> {
     const deps = this.getDeps();
     await this.ctx.storage.setAlarm(deps.clock.now() + WATCHDOG_MS);
     try {
-      const { nextAt } = await runPublishRound(this.env, deps, newId());
+      this.changed = false;
+      let { nextAt } = await runPublishRound(this.env, deps, newId());
+      // A change came in while this round ran (`kick`): plan again, so the alarm set below
+      // cannot be later than what it needs.
+      while (this.changed) {
+        this.changed = false;
+        const again = await nextWakeAt(this.env, createDb(this.env.DB), deps.clock.now());
+        if (again !== null) nextAt = nextAt === null ? again : Math.min(nextAt, again);
+      }
       if (nextAt === null) await this.ctx.storage.deleteAlarm();
       else await this.ctx.storage.setAlarm(nextAt);
     } catch (error) {

@@ -183,4 +183,28 @@ describe("a schedule created while the Mac is off", () => {
     expect(await publisherStub().alarmAt()).toBeNull();
     h.clock.advance(10 * MIN);
   });
+
+  it("a schedule created while a round runs is not missed by the alarm that round sets", async () => {
+    const h = await setup();
+    const me = await owner();
+    const later = await approvedPost(me.token, h);
+    const sooner = await approvedPost(me.token, h);
+    const far = Date.now() + 5 * HOUR;
+    await schedulePost(me.token, later.content.id, later.account.id, far);
+    const near = Date.now() + HOUR;
+    await Promise.all([
+      round(),
+      schedulePost(me.token, sooner.content.id, sooner.account.id, near),
+      round(),
+    ]);
+    // Whatever the order, the alarm is at the sooner one, not the far one.
+    const alarm = await publisherStub().alarmAt();
+    expect(alarm).not.toBeNull();
+    expect(alarm ?? 0).toBeLessThanOrEqual(near);
+    h.clock.t = near + 1_000;
+    await round();
+    await runUntilIdle(h, HOUR);
+    expect(sooner.published()).toBe(1);
+    expect(later.published()).toBe(0);
+  });
 });

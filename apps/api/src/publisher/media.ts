@@ -236,6 +236,7 @@ export async function prepareMedia(
     if (video.mimeType !== "video/mp4" && video.mimeType !== "video/quicktime") {
       throw new MediaNotReady("Reels videosu MP4 ya da MOV olmalı.");
     }
+    const durationMs = video.durationMs ?? info.durationMs;
     const out: PreparedMedia[] = [
       {
         id: video.mimeType === "video/quicktime" ? "reel.mov" : "reel.mp4",
@@ -245,9 +246,7 @@ export async function prepareMedia(
         bytes: video.bytes,
         width: video.width ?? 1080,
         height: video.height ?? 1920,
-        ...((video.durationMs ?? info.durationMs)
-          ? { durationMs: video.durationMs ?? info.durationMs ?? undefined }
-          : {}),
+        ...(durationMs ? { durationMs } : {}),
         owned: false,
       },
     ];
