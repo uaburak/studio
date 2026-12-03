@@ -526,7 +526,7 @@ describe("customer conversations: the stream", () => {
     });
     expect(ops.status, JSON.stringify(ops.body)).toBe(200);
     const done = await call("POST", `/api/worker/runs/${runId}/complete`, scoped, {
-      usage: { costUsd: 0.42 },
+      usage: { costUsd: 0.4273 },
     });
     expect(done.status, JSON.stringify(done.body)).toBe(200);
     await waitFor((f) => f.type === "conversation.updated" && !f.conversation.agentBusy);
@@ -549,7 +549,8 @@ describe("customer conversations: the stream", () => {
     const all = raw.join("\n");
     expect(all).not.toContain("client_list_posts");
     expect(all).not.toContain("costUsd");
-    expect(all).not.toContain("0.42");
+    // Dört basamak: "0.42" milisaniyeli zaman damgalarında (…10.423Z) rastgele çıkıp testi düşürüyordu.
+    expect(all).not.toContain("0.4273");
     expect(all).not.toContain("currentJobs");
     expect(all).not.toContain("agentSession");
     ws.close();
