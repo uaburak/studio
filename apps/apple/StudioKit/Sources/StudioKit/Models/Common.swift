@@ -116,6 +116,9 @@ public enum APIErrorCode: String, OpenEnum {
     case rateLimited = "rate_limited"
     /// The brand's monthly AI cap is reached: its new paid work is refused (409).
     case brandBudgetExhausted = "brand_budget_exhausted"
+    /// The owner's monthly AI budget is used up and "Bütçe dolunca dur" is on: new paid work of
+    /// every brand is refused (409).
+    case aiBudgetExhausted = "ai_budget_exhausted"
     case internalError = "internal_error"
     /// A code this build does not know yet (a newer server): its message is shown as it came.
     case unknown

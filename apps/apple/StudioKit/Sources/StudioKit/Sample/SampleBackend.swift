@@ -16,6 +16,12 @@ public actor SampleBackend: ConversationService, StudioDataService {
     var clientNotes: [EntityID: [ClientFeedback]] = [:]
     /// Customer-share calls in order (`send-<id>-<mode>`, `verbal-<id>`, `withdraw-<id>`, `reply-<id>`).
     public internal(set) var clientShareLog: [String] = []
+    /// Connect flows (SampleBackend+CloudFlows.swift) and the calls made on them in order
+    /// (`start-<platform>`, `follow-<id>`, `confirm-<id>`, `cancel-<id>`, `schedule-<plan>[-dry]`).
+    var oauthFlows: [EntityID: OAuthFlow] = [:]
+    public internal(set) var cloudFlowLog: [String] = []
+    /// Looks at a flow that still answer `pending` before the sample "redirect" comes (tests).
+    var oauthPendingLooks = 0
     private var uploads: [EntityID: Data] = [:]
     private var versionHistory: [EntityID: [ContentVersion]] = [:]
     private var observers: [EntityID: [UUID: AsyncStream<ConversationFeedEvent>.Continuation]] = [:]
@@ -1511,6 +1517,9 @@ public actor SampleBackend: ConversationService, StudioDataService {
                 versionHistory[contentId] = list
             }
             if data.versions[contentId]?.version == base.version { data.versions[contentId] = target }
+        } else if request.format == .mp4, let reel = request.reel, !reel.isEmpty {
+            // Reels edits ("Müziği değiştir / kapat" among them) re-render into a new version.
+            target = storeNewVersion(contentIndex: index, slides: base.slides, origin: .manualEdit, note: request.note ?? "Reels yeniden oluşturuldu.")
         }
         if request.format == .png {
             let wanted = Set(request.slides ?? Array(target.slides.indices))

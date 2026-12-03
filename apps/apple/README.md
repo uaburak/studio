@@ -110,7 +110,21 @@ dener (yerel ağ izni uygulamanınkidir; evin dışında tünel gerekir).
   gösterilir. Uygulama veri değişince ve arka plana geçince widget'ı yeniler.
 - **Postlar ve post ayrıntısı**: ızgara, hash doğrulamalı onay, kontroller listesi ve onay uyarısı,
   açıklama düzenleme, yuva doldurma, zamanlama, "Neyi değiştireyim?". Tuvalde düzenlenmiş postlar
-  telefonda salt-okunur ("Mac'te düzenle").
+  telefonda salt-okunur ("Mac'te düzenle"). Reels ayrıntısında **Müzik** (hareketli grafik ve
+  seslendirmeli tarifler): şu anki parça, "Değiştir" menüsünde markanın ve genel kütüphanenin parçaları
+  (`GET /api/music/tracks`, menü açılınca okunur) ve "Müziği kapat"; seçim `content.render` (`mp4`,
+  `reel.music.trackId`) ile yeni sürüm olur, geri alınabilir. Kütüphane yönetimi (yükleme, etiket) Mac'te.
+- **Plandan takvime**: onaylanmış planın sohbetteki kartında "Onaylananları zamanla (N)": hesap seçimi,
+  sunucunun ön kontrolü (`POST /api/plans/{id}/schedule`, `dryRun`: her postun günü ve saati, kontrol
+  sorunları, atlanan onaysız post sayısı), onaydan sonra zamanlama. Sahip ve kendi markasında Admin;
+  müşteride yok.
+- **Hesap bağlama (bulut, sahip)**: Ayarlar → Hesaplar → "Hesap bağla": marka, App / Client ID (Mac'in
+  paylaştığı değer dolu gelir) ve secret (bir kez gönderilir, telefonda saklanmaz; Meta'da bulutta
+  tanımlıysa boş bırakılabilir) → `POST /api/social-accounts/oauth/start` (parola yeniden doğrulaması
+  oturum kancalarıyla) → giriş sayfası `ASWebAuthenticationSession`'da açılır, akış yalnızca sayfa
+  açıkken 2 sn'de bir izlenir (kapanınca son bir bakış, sonra iptal; 5 dakika sınırı) → Meta'da Sayfa
+  seçimi (`…/confirm`). Mac'e eşleşmiş telefonda bağlama Mac'te kalır; Admin'e "sahibin yapması
+  gerekiyor" notu.
 - **Takvim**: aylık ızgara, zamanlanmış postlar, iptal.
 - **Bildirimler**: biten işler, onay / soru bekleyen sohbetler, yayın sonuçları; arka planda yenileme
   önce yerel adresleri, sonra tünel adresini dener. Gerçek push yok (Apple Developer üyeliği bekliyor, S8).
@@ -201,6 +215,12 @@ dışındaysa **Cloudflare Tunnel** adresinden bağlanır. Mimari: [docs/MIMARI.
 **Uzaktan erişim**: Mac'te Ayarlar → Gelişmiş → Uzaktan erişim (tünel adresi ve anahtarı; varsayılan
 adres yoktur). Telefonda Ayarlar → Gelişmiş → "Ek uzak adres" isteğe bağlıdır; QR'daki tünel adresi
 yeterlidir.
+
+Sözleşme uyumu: `node apps/apple/scripts/contract-samples.mjs` API'nin OpenAPI şemasından
+(`apps/mcp/openapi.json`) her model için üç örnek (`minimal`, `full`, her enum'un en yeni değeriyle
+`latest`) ve sözleşmedeki tüm adlı enum'ları (`contract-enums.json`) üretir; `ContractConformanceTests`
+modellerin bunları çözdüğünü ve açık enum'ların her değeri tanıdığını sınar. Sözleşme değişince betiği
+yeniden çalıştır.
 
 Testler: `StudioKitTests` (çözümleme fixture'ları, istemci, akışlar, eşleştirme, QR, domain kuralları;
 ortak depolama ve taşıma, widget özeti, ürünler, video kararı, paylaşım teslimi: `PhoneFaz8Tests`;

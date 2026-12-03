@@ -2,18 +2,104 @@ import StudioKit
 import UIKit
 
 /// Ayarlar → Hesaplar: every brand's social accounts with their connection state (check, and
-/// disconnect), and the Meta / LinkedIn app credentials the Mac connects with. Connecting a new
-/// account opens a browser sign-in on the Mac, so it starts there.
+/// disconnect), and the Meta / LinkedIn app credentials the Mac connects with. In cloud mode the
+/// owner connects Meta and LinkedIn from here ("Hesap bağla": the login page opens, the redirect
+/// comes back to the cloud API, Meta's Pages are picked here); paired with a Mac, the browser
+/// sign-in runs on the Mac, so it starts there.
 final class SettingsAccountsViewController: SettingsTableViewController {
+    /// The connect flow of this screen (it ends with the screen). Tests put in one with a
+    /// stand-in browser.
+    lazy var connect = SocialConnectFlow(
+        service: app.dataService, browser: WebAuthenticationBrowser { [weak self] in self?.view.window })
+    private var connectObservation: IOSObservationToken?
+    /// The Page pick on screen (one sheet per flow).
+    private var shownPickFlowId: EntityID?
+    /// How the last connect went, under "Hesap bağla" until the next one.
+    private var connectOutcome: (message: String, failed: Bool)?
+
     init(app: IOSAppModel) {
         super.init(app: app, title: "Hesaplar")
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        guard canConnectHere else { return }
+        connectObservation = observeIOS { [weak self] in self?.connectPhaseChanged() }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // Leaving the screen gives up a login still going on.
+        if isMovingFromParent || navigationController?.isBeingDismissed == true, connect.phase.isBusy { connect.cancel() }
+    }
+
     override func refresh() async {
         await store.loadHost()
         if let accounts = try? await app.dataService.socialAccounts(brandId: nil) { app.accounts = accounts }
+    }
+
+    /// The owner, in cloud mode: the login comes back to the cloud API (paired with a Mac it runs
+    /// on the Mac).
+    var canConnectHere: Bool { app.surface.canConnectSocialAccounts && app.isCloud }
+
+    private func connectPhaseChanged() {
+        switch connect.phase {
+        case .picking(let pick):
+            guard shownPickFlowId != pick.flowId else { return }
+            shownPickFlowId = pick.flowId
+            presentSheet(MetaPagePickerViewController(app: app, flow: connect, pick: pick), detents: [.large()])
+        case .finished(let message):
+            connectOutcome = (message, false)
+            connect.acknowledge()
+            Haptics.success()
+            Toast.show(message, in: view)
+            Task { await refresh() }
+        case .failed(let message):
+            connectOutcome = (message, true)
+            connect.acknowledge()
+            Haptics.error()
+            Toast.show("Bağlanamadı", in: view, isError: true)
+        default:
+            break
+        }
+    }
+
+    /// Opens the form for `platform` (brand, the app's ID, its secret).
+    func startConnect(_ platform: OAuthPlatform) {
+        guard !connect.phase.isBusy else { return }
+        connectOutcome = nil
+        rebuild()
+        let values = store.hostValues
+        let clientId = platform == .linkedin ? values?.linkedInClientId : values?.metaAppId
+        let form = SocialConnectFormViewController(
+            app: app, platform: platform, flow: connect, brandId: app.currentBrandId,
+            clientId: clientId.flatMap { $0.isEmpty ? nil : $0 })
+        presentSheet(form, detents: [.medium(), .large()])
+    }
+
+    private func connectSection() -> SettingsSection {
+        var rows: [SettingsRow] = []
+        if let outcome = connectOutcome {
+            rows.append(.info(outcome.failed ? "Bağlanamadı" : "Bağlandı", detail: outcome.message,
+                              icon: outcome.failed ? "exclamationmark.triangle" : "checkmark.circle", tint: outcome.failed ? IOSTheme.accent : nil))
+        }
+        switch connect.phase {
+        case .starting:
+            rows.append(.info("Bağlantı başlatılıyor…", icon: "hourglass"))
+        case .waiting(let platform):
+            rows.append(.info("Giriş bekleniyor", detail: "\(platform.label) giriş sayfasında devam et; bitince burası kendiliğinden ilerler.", icon: "hourglass"))
+            rows.append(.action("Vazgeç", icon: "xmark", destructive: true) { [weak self] in self?.connect.cancel() })
+        case .picking:
+            rows.append(.info("Sayfa seçimi bekleniyor", icon: "list.bullet"))
+        case .connecting:
+            rows.append(.info("Hesaplar bağlanıyor…", icon: "hourglass"))
+        case .idle, .finished, .failed:
+            rows.append(.action("Instagram ve Facebook bağla", icon: "link") { [weak self] in self?.startConnect(.meta) })
+            rows.append(.action("LinkedIn bağla", icon: "link") { [weak self] in self?.startConnect(.linkedin) })
+        }
+        return SettingsSection("Hesap bağla", footer: "Giriş sayfası açılır; dönüş doğrudan buluta gelir ve erişim anahtarları telefona hiç gelmez. Süresi dolan ya da yeniden giriş isteyen hesap da buradan yeniden bağlanır.", rows: rows)
     }
 
     static func accountLine(_ account: SocialAccount) -> String {
@@ -40,7 +126,10 @@ final class SettingsAccountsViewController: SettingsTableViewController {
             }))
         }
         if sections.isEmpty {
-            sections.append(SettingsSection(rows: [.info("Bağlı hesap yok", detail: "Instagram, Facebook ve LinkedIn hesapları Mac'te Ayarlar → Hesaplar'dan bağlanır.")]))
+            let howTo = canConnectHere
+                ? "Instagram, Facebook ve LinkedIn hesaplarını aşağıdaki “Hesap bağla”dan bağla."
+                : "Instagram, Facebook ve LinkedIn hesapları Mac'te Ayarlar → Hesaplar'dan bağlanır."
+            sections.append(SettingsSection(rows: [.info("Bağlı hesap yok", detail: howTo)]))
         }
         // Connecting an account (OAuth, app credentials, tokens) is the owner's, for now.
         guard app.surface.canConnectSocialAccounts else {
@@ -49,6 +138,7 @@ final class SettingsAccountsViewController: SettingsTableViewController {
             ]))
             return sections
         }
+        if canConnectHere { sections.append(connectSection()) }
 
         let values = store.hostValues
         let state = store.host?.state
@@ -132,7 +222,7 @@ final class SettingsAccountViewController: SettingsTableViewController {
         if let health = account.tokenHealth { info.append(.info("Erişim", value: health.label)) }
         if let expires = account.tokenExpiresAt { info.append(.info("Bitiş", value: expires.formatted(date: .abbreviated, time: .shortened))) }
         if let checked = account.tokenCheckedAt { info.append(.info("Denetlendi", value: AssistantStatus.relative(checked))) }
-        var sections = [SettingsSection(footer: account.status == .needsReauth ? "Yeniden bağlamak için Mac'te Ayarlar → Hesaplar'da girişi yenile." : nil, rows: info)]
+        var sections = [SettingsSection(footer: account.status == .needsReauth ? reconnectHint : nil, rows: info)]
         sections.append(SettingsSection(footer: account.platform == .linkedin ? nil : "Meta hesapları burada bitiş tarihine göre denetlenir; canlı denetim Mac'te yapılır.", rows: [
             .action("Şimdi denetle", icon: "checkmark.shield", enabled: store.canChange && account.hasToken != false) { [weak self] in
                 guard let self else { return }
@@ -146,7 +236,8 @@ final class SettingsAccountViewController: SettingsTableViewController {
             sections.append(SettingsSection(rows: [
                 .action("Bağlantıyı kes", icon: "link.badge.plus", destructive: true, enabled: store.canChange) { [weak self] in
                     guard let self else { return }
-                    self.confirm("\(account.handle) bağlantısı kesilsin mi?", message: "Erişim anahtarı silinir; bekleyen zamanlanmış yayın varsa kesilmez. Yeniden bağlamak Mac'ten yapılır.", action: "Bağlantıyı kes") {
+                    let again = self.app.isCloud ? "Yeniden bağlamak Hesaplar → Hesap bağla'dan yapılır." : "Yeniden bağlamak Mac'ten yapılır."
+                    self.confirm("\(account.handle) bağlantısı kesilsin mi?", message: "Erişim anahtarı silinir; bekleyen zamanlanmış yayın varsa kesilmez. \(again)", action: "Bağlantıyı kes") {
                         self.run("Bağlantı kesildi") {
                             let updated = try await self.app.dataService.disconnectSocialAccount(id: account.id)
                             self.replace(updated)
@@ -156,6 +247,14 @@ final class SettingsAccountViewController: SettingsTableViewController {
             ]))
         }
         return sections
+    }
+
+    /// Where an account that needs a new sign-in is connected again (an Admin: the owner does it).
+    private var reconnectHint: String {
+        guard app.surface.canConnectSocialAccounts else { return RoleSurface.socialAccountOwnerNote }
+        return app.isCloud
+            ? "Yeniden bağlamak için Hesaplar → Hesap bağla'yı kullan."
+            : "Yeniden bağlamak için Mac'te Ayarlar → Hesaplar'da girişi yenile."
     }
 
     private func replace(_ account: SocialAccount) {

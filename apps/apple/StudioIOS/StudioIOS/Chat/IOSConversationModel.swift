@@ -819,6 +819,15 @@ final class IOSConversationModel {
         return parts.joined(separator: " · ")
     }
 
+    /// "Onaylananları zamanla": the plan's approved posts that wait for a schedule, as the Postlar
+    /// board knows them; nil when the board shows another brand (the button then has no count),
+    /// 0 when there is nothing to offer (or the role may not).
+    func approvedToSchedule(_ plan: Plan) -> Int? {
+        guard plan.status == .accepted, !isDemo, app.surface.canSchedulePlan(brandId: plan.brandId) else { return 0 }
+        guard app.posts.loadedBrandId == plan.brandId else { return nil }
+        return PlanScheduling.approvedUnscheduled(plan) { self.app.posts.card($0)?.content.status }
+    }
+
     /// Accepted, but nothing generating and something left to generate (hand-made posts never are).
     func canStartGeneration(_ plan: Plan) -> Bool {
         guard plan.status == .accepted else { return false }

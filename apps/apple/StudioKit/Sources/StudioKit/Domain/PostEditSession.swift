@@ -109,6 +109,8 @@ public final class PostEditSession {
     /// The chat (S1): an AI request about a canvas version is a message to the post's
     /// conversation, as on the Mac (nil: such a request is refused with a note).
     @ObservationIgnored public var chat: (any PostChatSender)?
+    /// The last reel spec read, by version id (`reelSpec`).
+    @ObservationIgnored private var reelSpecCache: (versionId: EntityID, spec: ReelSpec?)?
     /// Which conversation each post's requests go to on this phone.
     @ObservationIgnored public var postConversations: PostConversations = .shared
     @ObservationIgnored private var revisionRunId: EntityID?
@@ -605,6 +607,40 @@ public final class PostEditSession {
 
     public func clearSlot(_ layerId: String) {
         submit([DesignPatch(slide: selectedSlideIndex, .clearSlot(layer: layerId))], name: "Yuvayı boşalt")
+    }
+
+    // MARK: - Reels music
+
+    /// The shown reel version's spec (nil for other posts and reels without one). Read once per
+    /// version: the spec rides base64 in the slide and may carry a large composition.
+    public var reelSpec: ReelSpec? {
+        guard content.type == .reel, let version = activeVersion else { return nil }
+        if let cached = reelSpecCache, cached.versionId == version.id { return cached.spec }
+        let spec = ReelVersionInfo(version: version).spec
+        reelSpecCache = (version.id, spec)
+        return spec
+    }
+
+    /// Why the reel's music cannot be changed right now (nil when it can).
+    public var reelMusicBlocker: String? {
+        guard content.type == .reel else { return "Yalnızca Reels'in müziği değiştirilir." }
+        if content.status.isLocked { return "Yayındaki Reels'in müziği değiştirilemez." }
+        guard let spec = reelSpec else { return "Bu Reels sürümünün tarifi okunamadı." }
+        guard spec.hasMusicControl else { return "Çekim kurgusu kendi sesini kullanır." }
+        if activity.changesVersion { return "Önceki değişiklik bitince yeniden dene." }
+        return nil
+    }
+
+    /// "Müziği değiştir / kapat": re-render the reel with a library track (`trackId`) or with no
+    /// music (nil). The usual render path: a new version (undo brings the old one back).
+    public func changeReelMusic(trackId: EntityID?) {
+        if let blocker = reelMusicBlocker {
+            error = blocker
+            return
+        }
+        guard let base = activeVersion?.version else { return }
+        let name = trackId == nil ? "Müziği kapat" : "Müziği değiştir"
+        startRenderRequest(.reel(version: base, patch: ReelMusicChoice.patch(trackId: trackId), note: name), base: base, name: name)
     }
 
     private func submit(_ patches: [DesignPatch], name: String) {
