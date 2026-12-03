@@ -775,6 +775,11 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   },
   // The cloud connect flow (routes/oauth-flows.ts): the owner's alone, like the Mac's flow.
   {
+    method: "GET",
+    path: "/api/social-accounts/oauth/config",
+    rule: F("hesap bağlama (OAuth) yalnızca sahipte"),
+  },
+  {
     method: "POST",
     path: "/api/social-accounts/oauth/start",
     rule: F("hesap bağlama (OAuth) yalnızca sahipte"),

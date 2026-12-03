@@ -54,7 +54,10 @@
   // - STUDIO_BOOTSTRAP_TOKEN: proves the one-time POST /api/auth/bootstrap (first owner). Can be
   //   deleted after the first owner exists (`wrangler secret delete`): bootstrap then always 409.
   // Optional (only when the matching feature is used from the cloud):
-  // - META_APP_ID, META_APP_SECRET (Meta account connections), LINKEDIN_* overrides are for tests.
+  // - META_APP_ID, META_APP_SECRET (Meta account connections), LINKEDIN_CLIENT_ID,
+  //   LINKEDIN_CLIENT_SECRET (LinkedIn connections). The IDs are not secret (the owner reads them
+  //   with GET /api/social-accounts/oauth/config, the secrets only as "set or not"); the
+  //   LINKEDIN_*_BASE_URL overrides are for tests.
   // NOT used in the cloud: WORKER_TOKEN (workers use their own swt_ tokens from
   // POST /api/workers/tokens) and STUDIO_OWNER_SECRET (there is no "Mac itself").
   "secrets": { "required": ["TOKEN_ENCRYPTION_KEY", "STUDIO_BOOTSTRAP_TOKEN"] },

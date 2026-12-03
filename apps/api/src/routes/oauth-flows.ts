@@ -17,18 +17,30 @@
  *
  * Secrets: the App / Client Secret is sealed on the row until the redirect has used it; the Meta
  * user token until the owner picked the Pages. Both are wiped when the flow ends, and on expiry.
- * No token ever goes back to an app or into a page.
+ * No token ever goes back to an app or into a page. The cloud's own app settings
+ * (`META_APP_ID` / `META_APP_SECRET`, `LINKEDIN_CLIENT_ID` / `LINKEDIN_CLIENT_SECRET`) are read by
+ * the owner through `GET /api/social-accounts/oauth/config`: the IDs, and only whether a secret is
+ * there.
+ *
+ * Back to the app: a flow started with `returnTo` (`app` | `web`, contract `OAuthReturnTo`) ends
+ * its redirect with a 303 to a FIXED place (`studio://oauth-done`, or the web app's page on this
+ * origin) carrying only the flow's id and status, so `ASWebAuthenticationSession` closes by
+ * itself. Never a URL from the request (no open redirect), never a code or a token.
  */
 import { createRoute, z } from "@hono/zod-openapi";
 import {
   ApiErrorBody,
+  OAUTH_APP_RETURN_URL,
   OAUTH_CALLBACK_PATHS,
   OAUTH_FLOW_TTL_MS,
+  OAUTH_WEB_RETURN_PATH,
+  OAuthAppConfig,
   OAuthFlow,
   OAuthFlowConfirm,
   OAuthFlowStart,
   OAuthFlowStarted,
   type OAuthPlatform,
+  type OAuthReturnTo,
   type SocialAccount,
 } from "@studio/contract";
 import { and, eq, gt, inArray } from "drizzle-orm";
@@ -86,6 +98,25 @@ const ownerSessionOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
   }
   await next();
 };
+
+/** The cloud's own app ID / secret pair of a platform (wrangler vars and secrets). */
+function cloudApp(env: AppEnv["Bindings"], platform: OAuthPlatform) {
+  const [id, secret] =
+    platform === "meta"
+      ? [env.META_APP_ID, env.META_APP_SECRET]
+      : [env.LINKEDIN_CLIENT_ID, env.LINKEDIN_CLIENT_SECRET];
+  return { id: id?.trim() || null, secret: secret?.trim() || null };
+}
+
+/** The cloud's secret, when it belongs to this very app ID (else the app must send one). */
+function cloudSecretFor(
+  env: AppEnv["Bindings"],
+  platform: OAuthPlatform,
+  clientId: string,
+): string | null {
+  const app = cloudApp(env, platform);
+  return app.id !== null && app.id === clientId ? app.secret : null;
+}
 
 const secretName = (flowId: string) => `oauth_flow:${flowId}:secret`;
 const tokenName = (flowId: string) => `oauth_flow:${flowId}:user_token`;
@@ -167,6 +198,29 @@ function callbackPage(c: Context<AppEnv>, status: 200 | 400 | 429, title: string
   });
 }
 
+/**
+ * The end of a redirect for a flow started with `returnTo`: a 303 to the fixed place, with only
+ * the flow's id and status (no code, no token, no message), and no referrer for it to leak.
+ */
+function returnRedirect(
+  c: Context<AppEnv>,
+  returnTo: OAuthReturnTo,
+  flowId: string,
+  status: OAuthFlow["status"],
+) {
+  const target =
+    returnTo === "app"
+      ? new URL(OAUTH_APP_RETURN_URL)
+      : new URL(OAUTH_WEB_RETURN_PATH, new URL(c.req.url).origin);
+  target.search = new URLSearchParams({ flow: flowId, status }).toString();
+  return c.body(null, 303, {
+    Location: target.toString(),
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+  });
+}
+
 const PAGE_BAD_STATE =
   "Bu giriş dönüşü Studio'da başlatılmış, süresi geçmemiş bir bağlantıya ait değil ya da zaten kullanıldı. Studio'dan bağlamayı yeniden başlatın.";
 
@@ -181,6 +235,36 @@ oauthFlowRoutes.use("/api/social-accounts/oauth/*", ownerSessionOnly);
 oauthFlowRoutes.use("/api/social-accounts/oauth/start", requireLocal);
 oauthFlowRoutes.use("/api/social-accounts/oauth/:id/confirm", requireLocal);
 
+// Before `/oauth/{id}`: the fixed path wins.
+oauthFlowRoutes.openapi(
+  createRoute({
+    method: "get",
+    path: "/api/social-accounts/oauth/config",
+    tags,
+    summary: "The cloud's Meta App ID / LinkedIn Client ID (cloud mode; owner)",
+    description:
+      "What the cloud keeps for account connections, so an app can start a flow without " +
+      "typing the IDs: the IDs (not secret) and whether the cloud has the matching secret " +
+      "(`secretConfigured`: `start` may then leave `clientSecret` out). A secret's value is " +
+      "never returned. Admins, customers and workers: 403. 404 in local mode.",
+    responses: { 200: json(OAuthAppConfig, "The IDs and the secret flags."), 403: forbidden },
+  }),
+  async (c) => {
+    const meta = cloudApp(c.env, "meta");
+    const linkedin = cloudApp(c.env, "linkedin");
+    return c.json(
+      OAuthAppConfig.parse({
+        meta: { appId: meta.id, secretConfigured: meta.id !== null && meta.secret !== null },
+        linkedin: {
+          clientId: linkedin.id,
+          secretConfigured: linkedin.id !== null && linkedin.secret !== null,
+        },
+      }),
+      200,
+    );
+  },
+);
+
 oauthFlowRoutes.openapi(
   createRoute({
     method: "post",
@@ -190,7 +274,9 @@ oauthFlowRoutes.openapi(
     description:
       "Returns the login URL to open in the browser. Meta / LinkedIn redirect back to " +
       "`/api/oauth/{platform}/callback` on this API (register `redirectUri` in the app). An " +
-      "older unfinished flow of the same owner is cancelled. 404 in local mode.",
+      "older unfinished flow of the same owner is cancelled. With `returnTo` the redirect ends " +
+      "with a 303 to a fixed place (`app`: `studio://oauth-done`, `web`: `/oauth-done` on this " +
+      "origin) with `?flow=<id>&status=<status>` only. 404 in local mode.",
     request: { body: jsonBody(OAuthFlowStart) },
     responses: {
       201: json(OAuthFlowStarted, "The flow and the login URL."),
@@ -206,12 +292,7 @@ oauthFlowRoutes.openapi(
     if (!isOwnerSession(principal)) throw new ApiProblem("forbidden", "owner session required");
     const db = createDb(c.env.DB);
     await requireBrand(db, input.brandId);
-    const envSecret =
-      input.platform === "meta" &&
-      c.env.META_APP_SECRET?.trim() &&
-      c.env.META_APP_ID?.trim() === input.clientId
-        ? c.env.META_APP_SECRET.trim()
-        : null;
+    const envSecret = cloudSecretFor(c.env, input.platform, input.clientId);
     if (!input.clientSecret && !envSecret) {
       throw badRequest(
         input.platform === "meta"
@@ -224,7 +305,7 @@ oauthFlowRoutes.openapi(
     const id = newId();
     const state = randomToken(32);
     const redirectUri = `${new URL(c.req.url).origin}${OAUTH_CALLBACK_PATHS[input.platform]}`;
-    // Sealed only when the app sent one (the API's own META_APP_SECRET is read at the redirect).
+    // Sealed only when the app sent one (the cloud's own secret is read at the redirect).
     const sealed = input.clientSecret
       ? await encryptSetting(c.env, secretName(id), input.clientSecret)
       : null;
@@ -252,6 +333,7 @@ oauthFlowRoutes.openapi(
             }
           : {}),
         status: "pending",
+        returnTo: input.returnTo ?? null,
         createdAt: at,
         updatedAt: at,
         expiresAt: new Date(now + OAUTH_FLOW_TTL_MS),
@@ -437,10 +519,8 @@ async function flowSecret(c: Context<AppEnv>, flow: FlowRow): Promise<string> {
       keyVersion: flow.secretKeyVersion,
     });
   }
-  if (flow.platform === "meta" && c.env.META_APP_ID?.trim() === flow.clientId) {
-    const secret = c.env.META_APP_SECRET?.trim();
-    if (secret) return secret;
-  }
+  const secret = cloudSecretFor(c.env, flow.platform, flow.clientId);
+  if (secret) return secret;
   throw new ApiProblem(
     "conflict",
     "Uygulama gizli anahtarı bulunamadı; bağlamayı yeniden başlatın.",
@@ -567,6 +647,8 @@ async function callback(c: Context<AppEnv>, platform: OAuthPlatform) {
     )
     .returning({ id: oauthFlows.id });
   if (taken.length === 0) return callbackPage(c, 400, "Giriş tamamlanamadı", PAGE_BAD_STATE);
+  // From here on the flow is this redirect's: with `returnTo` the browser goes back to the app.
+  const back = flow.returnTo;
 
   const denied = q.error_description ?? q.error_reason ?? q.error;
   if (denied !== undefined || !q.code) {
@@ -575,12 +657,14 @@ async function callback(c: Context<AppEnv>, platform: OAuthPlatform) {
         ? `Giriş tamamlanmadı: ${denied.replace(/\+/g, " ")}`
         : "Giriş yanıtında yetki kodu yok; Studio'dan yeniden deneyin.";
     await failFlow(db, flow.id, message, now);
+    if (back) return returnRedirect(c, back, flow.id, "failed");
     return callbackPage(c, 400, "Giriş tamamlanmadı", message);
   }
   try {
     if (platform === "meta") {
       await ownerActor(db, flow.userId);
       const pages = await finishMeta(c, db, flow, q.code);
+      if (back) return returnRedirect(c, back, flow.id, "ready");
       return callbackPage(
         c,
         200,
@@ -591,6 +675,7 @@ async function callback(c: Context<AppEnv>, platform: OAuthPlatform) {
       );
     }
     const handle = await finishLinkedIn(c, db, flow, q.code);
+    if (back) return returnRedirect(c, back, flow.id, "connected");
     return callbackPage(
       c,
       200,
@@ -605,6 +690,7 @@ async function callback(c: Context<AppEnv>, platform: OAuthPlatform) {
         ? "Bağlama tamamlanamadı; Studio'dan yeniden deneyin."
         : problem.message;
     await failFlow(db, flow.id, message, Date.now());
+    if (back) return returnRedirect(c, back, flow.id, "failed");
     return callbackPage(c, 400, "Bağlama tamamlanamadı", message);
   }
 }
@@ -626,6 +712,11 @@ for (const platform of ["meta", "linkedin"] as const) {
     request: { query: CallbackQuery },
     responses: {
       200: { description: "Done (HTML)." },
+      303: {
+        description:
+          "Done or failed, for a flow started with `returnTo`: to `studio://oauth-done` or this " +
+          "origin's `/oauth-done`, with `?flow=<id>&status=<ready|connected|failed>` only.",
+      },
       400: { description: "Unknown, used or expired state, or the login failed (HTML)." },
       404: { description: "Local mode." },
       429: { description: "Too many unknown states from this address (HTML)." },

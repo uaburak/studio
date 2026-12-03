@@ -1175,6 +1175,36 @@
           "createdAt"
         ]
       },
+      "OAuthAppConfig": {
+        "type": "object",
+        "properties": {
+          "meta": {
+            "type": "object",
+            "properties": {
+              "appId": {
+                "type": ["string", "null"]
+              },
+              "secretConfigured": {
+                "type": "boolean"
+              }
+            },
+            "required": ["appId", "secretConfigured"]
+          },
+          "linkedin": {
+            "type": "object",
+            "properties": {
+              "clientId": {
+                "type": ["string", "null"]
+              },
+              "secretConfigured": {
+                "type": "boolean"
+              }
+            },
+            "required": ["clientId", "secretConfigured"]
+          }
+        },
+        "required": ["meta", "linkedin"]
+      },
       "OAuthFlowStarted": {
         "type": "object",
         "properties": {
@@ -1388,9 +1418,16 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256
+          },
+          "returnTo": {
+            "$ref": "#/components/schemas/OAuthReturnTo"
           }
         },
         "required": ["platform", "brandId", "clientId"]
+      },
+      "OAuthReturnTo": {
+        "type": "string",
+        "enum": ["app", "web"]
       },
       "OAuthFlowConfirm": {
         "type": "object",
@@ -17812,11 +17849,40 @@
         }
       }
     },
+    "/api/social-accounts/oauth/config": {
+      "get": {
+        "tags": ["Social accounts"],
+        "summary": "The cloud's Meta App ID / LinkedIn Client ID (cloud mode; owner)",
+        "description": "What the cloud keeps for account connections, so an app can start a flow without typing the IDs: the IDs (not secret) and whether the cloud has the matching secret (`secretConfigured`: `start` may then leave `clientSecret` out). A secret's value is never returned. Admins, customers and workers: 403. 404 in local mode.",
+        "responses": {
+          "200": {
+            "description": "The IDs and the secret flags.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthAppConfig"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner session (or no recent password check).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/social-accounts/oauth/start": {
       "post": {
         "tags": ["Social accounts"],
         "summary": "Start connecting a Meta / LinkedIn account (cloud mode; owner, step-up)",
-        "description": "Returns the login URL to open in the browser. Meta / LinkedIn redirect back to `/api/oauth/{platform}/callback` on this API (register `redirectUri` in the app). An older unfinished flow of the same owner is cancelled. 404 in local mode.",
+        "description": "Returns the login URL to open in the browser. Meta / LinkedIn redirect back to `/api/oauth/{platform}/callback` on this API (register `redirectUri` in the app). An older unfinished flow of the same owner is cancelled. With `returnTo` the redirect ends with a 303 to a fixed place (`app`: `studio://oauth-done`, `web`: `/oauth-done` on this origin) with `?flow=<id>&status=<status>` only. 404 in local mode.",
         "requestBody": {
           "required": true,
           "content": {
@@ -18120,6 +18186,9 @@
           "200": {
             "description": "Done (HTML)."
           },
+          "303": {
+            "description": "Done or failed, for a flow started with `returnTo`: to `studio://oauth-done` or this origin's `/oauth-done`, with `?flow=<id>&status=<ready|connected|failed>` only."
+          },
           "400": {
             "description": "Unknown, used or expired state, or the login failed (HTML)."
           },
@@ -18187,6 +18256,9 @@
         "responses": {
           "200": {
             "description": "Done (HTML)."
+          },
+          "303": {
+            "description": "Done or failed, for a flow started with `returnTo`: to `studio://oauth-done` or this origin's `/oauth-done`, with `?flow=<id>&status=<ready|connected|failed>` only."
           },
           "400": {
             "description": "Unknown, used or expired state, or the login failed (HTML)."

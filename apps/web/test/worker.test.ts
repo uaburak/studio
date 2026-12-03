@@ -7,7 +7,7 @@ import {
   ROBOTS_TXT,
   securityHeaders,
 } from "../src/headers.ts";
-import worker, { type Env, isApiPath } from "../src/worker.ts";
+import worker, { API_BINDING_PROPS, CLIENT_IP_HEADER, type Env, isApiPath } from "../src/worker.ts";
 
 const ORIGIN = "https://app.burakkoc.net";
 
@@ -46,7 +46,30 @@ describe("the web app's Worker", () => {
     expect(sent.headers.get("Sec-Fetch-Site")).toBe("same-origin");
     expect(sent.headers.get("X-Studio-CSRF")).toBe("csrf");
     expect(sent.headers.get("CF-Connecting-IP")).toBe("203.0.113.4");
+    expect(sent.headers.get("X-Studio-Client-IP")).toBe("203.0.113.4");
     expect(await sent.text()).toBe(JSON.stringify({ name: "Marka" }));
+  });
+
+  it("writes the edge's client address for the API, never the browser's own value", async () => {
+    const { api, bindings } = env();
+    await worker.fetch(
+      new Request(`${ORIGIN}/api/auth/login`, {
+        method: "POST",
+        headers: { "CF-Connecting-IP": "198.51.100.20", "X-Studio-Client-IP": "10.0.0.1" },
+      }),
+      bindings,
+    );
+    // No address from the edge: the forged header is removed, not passed on.
+    await worker.fetch(
+      new Request(`${ORIGIN}/api/auth/login`, {
+        method: "POST",
+        headers: { "X-Studio-Client-IP": "10.0.0.2" },
+      }),
+      bindings,
+    );
+    const [first, second] = api.mock.calls.map((call) => call[0] as Request);
+    expect(first?.headers.get(CLIENT_IP_HEADER)).toBe("198.51.100.20");
+    expect(second?.headers.has(CLIENT_IP_HEADER)).toBe(false);
   });
 
   it("drops the local-mode Mac markers a page could try to send", async () => {
@@ -123,7 +146,7 @@ describe("headers and robots", () => {
       raw.replace(/^\s*\/\/.*$/gm, "").replace(/,(\s*[}\]])/g, "$1"),
     ) as Record<string, unknown> & {
       assets: Record<string, unknown>;
-      services: { binding: string; service: string }[];
+      services: { binding: string; service: string; props?: Record<string, unknown> }[];
       routes: { pattern: string; custom_domain: boolean }[];
     };
     expect(json.assets).toMatchObject({
@@ -132,7 +155,10 @@ describe("headers and robots", () => {
       not_found_handling: "single-page-application",
       run_worker_first: ["/api/*"],
     });
-    expect(json.services).toEqual([{ binding: "API", service: "studio-api" }]);
+    // The props mark calls through this binding for the API (it then reads X-Studio-Client-IP).
+    expect(json.services).toEqual([
+      { binding: "API", service: "studio-api", props: { ...API_BINDING_PROPS } },
+    ]);
     expect(json.workers_dev).toBe(false);
     expect(json.preview_urls).toBe(false);
     expect(json.routes).toEqual([{ pattern: "app.burakkoc.net", custom_domain: true }]);

@@ -2167,6 +2167,11 @@ export const oauthFlows = sqliteTable(
       .default([]),
     status: text("status", { enum: ENUMS.oauthFlowStatus }).notNull(),
     error: text("error"),
+    /**
+     * Where the redirect sends the browser afterwards (contract `OAuthReturnTo`: one of a fixed
+     * set, never a URL); null: the result page.
+     */
+    returnTo: text("return_to", { enum: ["app", "web"] }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),

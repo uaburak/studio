@@ -35,6 +35,9 @@
     "run_worker_first": ["/api/*"]
   },
 
-  // The cloud API (apps/api, `wrangler deploy -c wrangler.cloud.jsonc`), same account.
-  "services": [{ "binding": "API", "service": "studio-api" }]
+  // The cloud API (apps/api, `wrangler deploy -c wrangler.cloud.jsonc`), same account. `props`
+  // reach the API as `ctx.props` on calls through this binding only: the API then believes the
+  // client address this Worker writes into `X-Studio-Client-IP` (src/worker.ts). Keep the value
+  // in step with API_BINDING_PROPS (src/worker.ts) and WEB_BINDING_PROPS (apps/api).
+  "services": [{ "binding": "API", "service": "studio-api", "props": { "via": "studio-web" } }]
 }

@@ -284,6 +284,22 @@ export const OAuthFlowStatus = z
   .meta({ id: "OAuthFlowStatus" });
 export type OAuthFlowStatus = z.infer<typeof OAuthFlowStatus>;
 
+/**
+ * Where the browser goes when the redirect is done (`returnTo` of `OAuthFlowStart`): never a free
+ * URL (an open redirect), only one of these fixed places, and only with the flow's id and status
+ * in the query (`?flow=…&status=…`), never a token or a code.
+ * - `app`: the iPhone / Mac app's own scheme, so `ASWebAuthenticationSession` (callback scheme
+ *   `studio`) closes by itself;
+ * - `web`: the web app's fixed page on the API's own origin (`OAUTH_WEB_RETURN_PATH`).
+ */
+export const OAuthReturnTo = z.enum(["app", "web"]).meta({ id: "OAuthReturnTo" });
+export type OAuthReturnTo = z.infer<typeof OAuthReturnTo>;
+
+/** `returnTo: "app"`: the URL the redirect page sends the browser to (plus `?flow=…&status=…`). */
+export const OAUTH_APP_RETURN_URL = "studio://oauth-done";
+/** `returnTo: "web"`: the path on the API's own origin (the web app's page). */
+export const OAUTH_WEB_RETURN_PATH = "/oauth-done";
+
 export const OAuthFlowStart = z
   .object({
     platform: OAuthPlatform,
@@ -292,10 +308,13 @@ export const OAuthFlowStart = z
     clientId: z.string().trim().min(1).max(128),
     /**
      * Meta App Secret / LinkedIn Client Secret. Sealed on the flow, used once when the redirect
-     * comes, then wiped; never stored beyond the flow. Meta: may be left out when the API itself
-     * has `META_APP_SECRET` for the same App ID.
+     * comes, then wiped; never stored beyond the flow. May be left out when the API itself has the
+     * secret for the same ID (`META_APP_SECRET` / `LINKEDIN_CLIENT_SECRET`; see
+     * `GET /api/social-accounts/oauth/config`).
      */
     clientSecret: z.string().trim().min(1).max(256).optional(),
+    /** After the redirect, send the browser back (see `OAuthReturnTo`); absent: a result page. */
+    returnTo: OAuthReturnTo.optional(),
   })
   .meta({ id: "OAuthFlowStart" });
 export type OAuthFlowStart = z.input<typeof OAuthFlowStart>;
@@ -331,6 +350,20 @@ export const OAuthFlowStarted = z
   })
   .meta({ id: "OAuthFlowStarted" });
 export type OAuthFlowStarted = z.infer<typeof OAuthFlowStarted>;
+
+/**
+ * `GET /api/social-accounts/oauth/config` (cloud mode, the owner only): the app IDs the cloud
+ * keeps, so a phone can start a connection without typing them. The IDs are not secret; a secret
+ * is only ever reported as there or not, its value never leaves the server. `secretConfigured`:
+ * the cloud holds the secret for this very ID (the start may then leave `clientSecret` out).
+ */
+export const OAuthAppConfig = z
+  .object({
+    meta: z.object({ appId: z.string().nullable(), secretConfigured: z.boolean() }),
+    linkedin: z.object({ clientId: z.string().nullable(), secretConfigured: z.boolean() }),
+  })
+  .meta({ id: "OAuthAppConfig" });
+export type OAuthAppConfig = z.infer<typeof OAuthAppConfig>;
 
 /** Meta: which of the listed Pages (and their Instagram accounts) to connect. */
 export const OAuthFlowConfirm = z

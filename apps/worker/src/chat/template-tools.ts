@@ -51,7 +51,7 @@ export const TEMPLATE_TOOLS: readonly StudioToolDefinition[] = [
   {
     name: "generate_from_template",
     description:
-      'Markanın bir şablonuyla yeni post üretir (`content.generate` işi kuyruğa alınır). Yerleşim aynen kalır; yalnızca alanların metinleri ve görselleri değişir. Ya `values` ile alan metinlerini ver, ya da `brief` ver ve AI alanları ve açıklamayı yazsın (verdiğin values aynen kalır). Görseller `images` ile: alan anahtarı → sohbetteki @takma-ad ya da markanın görsel assetId\'si; verilmeyen görsel şablondaki gibi kalır. Şablonda boş bir görsel yuvası kalıyorsa (images ile doldurmadıysan) generate_post gibi tek bir ücretli izin kartı çıkar ("AI görsel de üreteyim mi?"; ayrıca ask_user ile sorma): izinle yuva, post hazır olunca ürün görseli hattıyla üretilir ve onay kartı olarak bu sohbete düşer. Ürün varsa `products` ver (açı `imageView`, stil `imageStyle`), görselin ne göstereceği `imageBrief`. Kullanıcı görsel istemediyse `aiImage: false`. Sığmayan metinler sınırlar içinde küçültülür (autoFit), yine sığmayanı kontroller söyler. Bitmesini wait_jobs ile bekle.',
+      "Markanın bir şablonuyla yeni post üretir (`content.generate` işi kuyruğa alınır). Yerleşim aynen kalır; yalnızca alanların metinleri ve görselleri değişir. Ya `values` ile alan metinlerini ver, ya da `brief` ver ve AI alanları ve açıklamayı yazsın (verdiğin values aynen kalır). Görseller `images` ile: alan anahtarı → sohbetteki @takma-ad ya da markanın görsel assetId'si; verilmeyen görsel şablondaki gibi kalır. Şablonda boş bir görsel yuvası kalıyorsa (images ile doldurmadıysan) generate_post gibi tek bir ücretli izin kartı çıkar (\"AI görsel de üreteyim mi?\"; ayrıca ask_user ile sorma): izinle yuva, post hazır olunca ürün görseli hattıyla üretilir ve onay kartı olarak bu sohbete düşer. Ürün varsa `products` ver (açı `imageView`, stil `imageStyle`), görselin ne göstereceği `imageBrief`. Kullanıcı görsel istemediyse `aiImage: false`. Sığmayan metinler sınırlar içinde küçültülür (autoFit), yine sığmayanı kontroller söyler. AI alanları brief'ten yazacaksa ve brief'te uydurulmaması gereken bir bilgi (ürün, fiyat / oran, tarih / koşul, iletişim) marka bilgisinde ve sohbette yoksa araç tek bir soru kartıyla sorar ve cevabı brief'e yazıp üretir. Bitmesini wait_jobs ile bekle.",
     inputSchema: {
       type: "object",
       required: ["templateId"],
@@ -161,6 +161,31 @@ export interface TemplateToolEnv {
     request: SlotImageRequest | null;
     result: { consented: boolean; note: string; products?: string[] };
   }>;
+  /**
+   * The brief gate (chat/brief-gaps.ts) of an AI-filled post, as `generate_post` runs it: what
+   * the fill would invent is found or asked on the turn's one card. `go`: the brief to send (the
+   * lines written into it) and a product the owner named; `stop`: nothing is made (the card is
+   * unanswered, or a subject / product only the owner can give is missing). Absent: no gate.
+   */
+  briefGate?: (input: {
+    title: string;
+    /** The brief the fill writes from. */
+    brief: string;
+    /** The field texts the owner gave (they count as said, nothing is asked about them). */
+    givenTexts: readonly string[];
+    imageBrief: string | null;
+    instructions: string | null;
+    products: readonly string[];
+  }) => Promise<TemplateBriefGate>;
+}
+
+export type TemplateBriefGate =
+  | { kind: "go"; brief: string; productId: string | null; note: Record<string, unknown> }
+  | { kind: "stop"; data: Record<string, unknown>; summary: string };
+
+/** The AI writes the fields (`fill: ai`, or no fill mode with a brief): the brief gate applies. */
+export function templateFillIsAi(input: { fill?: TemplateFillMode | undefined; brief?: string }) {
+  return input.fill === "ai" || (input.fill === undefined && Boolean(input.brief?.trim()));
 }
 
 const ListInput = z.object({
@@ -295,7 +320,7 @@ export async function listTemplatesTool(env: TemplateToolEnv, args: Record<strin
 export async function generateFromTemplateTool(
   env: TemplateToolEnv,
   args: Record<string, unknown>,
-): Promise<{ data: Record<string, unknown>; summary: string; contentId: string }> {
+): Promise<{ data: Record<string, unknown>; summary: string; contentId: string | null }> {
   const parsed = UseInput.safeParse(args);
   if (!parsed.success)
     throw new Error(`Geçersiz şablon isteği: ${z.prettifyError(parsed.error).slice(0, 400)}`);
@@ -307,6 +332,25 @@ export async function generateFromTemplateTool(
     images[img.key] = assetId;
   }
   const values = Object.fromEntries((input.values ?? []).map((v) => [v.key, v.text]));
+  // Brief eksikleri: only when the AI writes the fields (given texts are printed as they are).
+  let brief = input.brief;
+  let products = input.products;
+  let gateNote: Record<string, unknown> = {};
+  if (env.briefGate && templateFillIsAi(input)) {
+    const gate = await env.briefGate({
+      title: input.title ?? "Şablondan post",
+      brief: input.brief ?? "",
+      givenTexts: (input.values ?? []).map((v) => v.text),
+      imageBrief: input.imageBrief ?? null,
+      instructions: input.instructions ?? null,
+      products: input.products,
+    });
+    if (gate.kind === "stop") return { data: gate.data, summary: gate.summary, contentId: null };
+    brief = gate.brief;
+    gateNote = gate.note;
+    if (gate.productId && !products.includes(gate.productId))
+      products = [...products, gate.productId].slice(0, 4);
+  }
   // An empty image slot: the same paid-consent card as generate_post (never a silent charge).
   let slot: Awaited<ReturnType<NonNullable<TemplateToolEnv["slotImageConsent"]>>> | null = null;
   let emptySlots = 0;
@@ -317,8 +361,8 @@ export async function generateFromTemplateTool(
       slot = await env.slotImageConsent({
         brandId: template.brandId,
         title: input.title ?? template.name,
-        imageBrief: input.imageBrief ?? input.brief ?? null,
-        products: input.products,
+        imageBrief: input.imageBrief ?? brief ?? null,
+        products,
         view: input.imageView,
         style: input.imageStyle,
       });
@@ -328,7 +372,7 @@ export async function generateFromTemplateTool(
     input.templateId,
     {
       ...(input.title ? { title: input.title } : {}),
-      ...(input.brief ? { brief: input.brief } : {}),
+      ...(brief ? { brief } : {}),
       ...(Object.keys(values).length ? { values } : {}),
       ...(Object.keys(images).length ? { images } : {}),
       ...(input.fill ? { fill: input.fill } : {}),
@@ -351,6 +395,7 @@ export async function generateFromTemplateTool(
       title: asData(res.content.title),
       ...(emptySlots > 0 ? { emptySlots } : {}),
       ...(slot ? { slotImage: slot.result } : {}),
+      ...gateNote,
     },
     summary: `${res.content.title} · şablondan · 1 iş`,
     contentId: res.content.id,

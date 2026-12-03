@@ -4,6 +4,9 @@
 interface Env {
   META_APP_ID?: string;
   META_APP_SECRET?: string;
+  /** The LinkedIn app's Client ID (not secret) and Client Secret (a secret) the cloud keeps. */
+  LINKEDIN_CLIENT_ID?: string;
+  LINKEDIN_CLIENT_SECRET?: string;
   /** Graph API origin override (FakeGraph in tests). Default https://graph.facebook.com. */
   META_GRAPH_BASE_URL?: string;
   /** LinkedIn OAuth origin override. Default https://www.linkedin.com. */
@@ -32,6 +35,8 @@ declare namespace Cloudflare {
   interface Env {
     META_APP_ID?: string;
     META_APP_SECRET?: string;
+    LINKEDIN_CLIENT_ID?: string;
+    LINKEDIN_CLIENT_SECRET?: string;
     META_GRAPH_BASE_URL?: string;
     LINKEDIN_OAUTH_BASE_URL?: string;
     LINKEDIN_API_BASE_URL?: string;
