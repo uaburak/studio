@@ -1,6 +1,8 @@
 // The few API calls of the connect flows, made from the main process straight to the local API
 // (127.0.0.1 with the app's owner secret counts as the Mac itself, which these "Mac only" routes
-// require; see apps/api/src/middleware/access.ts). Paths and bodies
+// require; see apps/api/src/middleware/access.ts), or in cloud mode to the cloud API with the
+// owner's session (there the login redirect returns to the API: `/api/social-accounts/oauth/*`).
+// Paths and bodies
 // follow packages/contract (social-account.ts); only types are imported, so the main bundle does
 // not pull in the contract package at runtime.
 import type {
@@ -9,6 +11,10 @@ import type {
   MetaDiscoverResult,
   MetaExchangeInput,
   MetaExchangeResult,
+  OAuthFlow,
+  OAuthFlowConfirm,
+  OAuthFlowStart,
+  OAuthFlowStarted,
   SocialAccount,
   SocialAccountCheckInput,
   SocialAccountList,
@@ -39,6 +45,14 @@ export interface AccountsApi {
   linkedInOAuth(input: LinkedInOAuthInput): Promise<SocialAccount>;
   checkAccount(id: string, input: SocialAccountCheckInput): Promise<SocialAccount>;
   disconnectAccount(id: string): Promise<SocialAccount>;
+  /**
+   * Cloud mode's connect flow (contract social-account.ts): the login redirect comes back to the
+   * cloud API, not to this Mac. Absent on the local API (404 there).
+   */
+  startOAuth?(input: OAuthFlowStart): Promise<OAuthFlowStarted>;
+  oauthFlow?(id: string): Promise<OAuthFlow>;
+  confirmOAuth?(id: string, input: OAuthFlowConfirm): Promise<OAuthFlow>;
+  cancelOAuth?(id: string): Promise<OAuthFlow>;
 }
 
 type Fetch = typeof fetch;
@@ -107,5 +121,10 @@ export function createAccountsApi(
     linkedInOAuth: (input) => call("POST", "/api/social-accounts/linkedin/oauth", input),
     checkAccount: (id, input) => call("POST", `/api/social-accounts/${enc(id)}/check`, input),
     disconnectAccount: (id) => call("POST", `/api/social-accounts/${enc(id)}/disconnect`),
+    startOAuth: (input) => call("POST", "/api/social-accounts/oauth/start", input),
+    oauthFlow: (id) => call("GET", `/api/social-accounts/oauth/${enc(id)}`),
+    confirmOAuth: (id, input) =>
+      call("POST", `/api/social-accounts/oauth/${enc(id)}/confirm`, input),
+    cancelOAuth: (id) => call("POST", `/api/social-accounts/oauth/${enc(id)}/cancel`),
   };
 }

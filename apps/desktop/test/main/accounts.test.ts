@@ -2,11 +2,13 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  MetaDiscoverInput,
-  MetaExchangeInput,
-  MetaExchangeResult,
-  SocialAccount,
+import {
+  type MetaDiscoverInput,
+  type MetaExchangeInput,
+  type MetaExchangeResult,
+  OAUTH_CALLBACK_PATHS,
+  type OAuthFlow,
+  type SocialAccount,
 } from "@studio/contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountsApi } from "../../src/main/accounts/api.ts";
@@ -28,7 +30,11 @@ import {
   MemorySecretStore,
 } from "../../src/main/accounts/secrets.ts";
 import { AccountsService } from "../../src/main/accounts/service.ts";
-import type { AccountsState } from "../../src/shared/accounts-ipc.ts";
+import {
+  type AccountsState,
+  CLOUD_LINKEDIN_CALLBACK_PATH,
+  CLOUD_META_CALLBACK_PATH,
+} from "../../src/shared/accounts-ipc.ts";
 
 const T = "2026-11-17T10:00:00.000Z";
 
@@ -464,6 +470,199 @@ describe("AccountsService", () => {
     service.reload();
     expect(service.state().revision).toBe(5);
     expect(states.at(-1)?.revision).toBe(5);
+  });
+});
+
+// --- cloud mode: the redirect returns to the cloud API ---------------------------------------------
+
+function cloudFlow(over: Partial<OAuthFlow> = {}): OAuthFlow {
+  return {
+    id: "f1",
+    platform: "meta",
+    brandId: "b1",
+    status: "pending",
+    expiresAt: "2026-11-17T10:30:00.000Z",
+    pages: [],
+    missingScopes: [],
+    longLived: false,
+    connectedAccounts: [],
+    error: null,
+    ...over,
+  };
+}
+
+/** A cloud API whose flow answers `states` one after the other on each follow. */
+function cloudApi(states: OAuthFlow[], over: Partial<AccountsApi> = {}) {
+  const calls: Record<string, unknown[][]> = {};
+  const note = (name: string, args: unknown[]) => {
+    calls[name] = [...(calls[name] ?? []), args];
+  };
+  let next = 0;
+  const api = fakeApi({
+    startOAuth: async (input) => {
+      note("startOAuth", [input]);
+      return {
+        flow: cloudFlow({ platform: input.platform }),
+        authorizeUrl: `https://login.example/${input.platform}?state=S`,
+        redirectUri: `https://api.example/api/oauth/${input.platform}/callback`,
+      };
+    },
+    oauthFlow: async (id) => {
+      note("oauthFlow", [id]);
+      const flow = states[Math.min(next, states.length - 1)] ?? cloudFlow();
+      next++;
+      return flow;
+    },
+    confirmOAuth: async (id, input) => {
+      note("confirmOAuth", [id, input]);
+      return cloudFlow({
+        status: "connected",
+        connectedAccounts: [
+          account({ handle: "mtmagro" }),
+          account({ id: "a2", platform: "facebook", handle: "MTM Agro" }),
+        ],
+      });
+    },
+    cancelOAuth: async (id) => {
+      note("cancelOAuth", [id]);
+      return cloudFlow({ status: "cancelled" });
+    },
+    ...over,
+  });
+  return { api, calls };
+}
+
+function makeCloudService(api: AccountsApi, secrets?: MemorySecretStore) {
+  const opened: string[] = [];
+  const service = new AccountsService({
+    api,
+    secrets:
+      secrets ??
+      new MemorySecretStore({
+        "meta-app-secret": "APPSECRET",
+        "linkedin-client-secret": "LISECRET",
+      }),
+    ids: {
+      get: async () => ({ metaAppId: "123", linkedInClientId: "cid" }),
+      set: async (p) => ({ metaAppId: "123", linkedInClientId: "cid", ...p }),
+    },
+    openExternal: (url) => {
+      opened.push(url);
+    },
+    waitForCallback: async () => {
+      throw new Error("no loopback listener in cloud mode");
+    },
+    cloudFlow: true,
+    followEveryMs: 1,
+  });
+  return { service, opened };
+}
+
+describe("AccountsService in cloud mode", () => {
+  const pages = [
+    {
+      pageId: "p1",
+      pageName: "MTM Agro",
+      canPublish: true,
+      instagram: { igUserId: "ig1", username: "mtmagro" },
+    },
+  ];
+
+  it("Meta: starts on the API, opens its login page, follows the flow and offers the Pages", async () => {
+    const { api, calls } = cloudApi([
+      cloudFlow(),
+      cloudFlow({ status: "exchanging" }),
+      cloudFlow({ status: "ready", pages, longLived: true }),
+    ]);
+    const { service, opened } = makeCloudService(api);
+    await service.runMetaConnect("b1");
+    expect(calls.startOAuth).toEqual([
+      [{ platform: "meta", brandId: "b1", clientId: "123", clientSecret: "APPSECRET" }],
+    ]);
+    expect(opened).toEqual(["https://login.example/meta?state=S"]);
+    expect(calls.oauthFlow).toHaveLength(3);
+    // The loopback flow's calls are not made.
+    expect((api as { calls: Record<string, unknown> }).calls.exchangeMeta).toBeUndefined();
+    const phase = service.state().phase;
+    expect(phase).toMatchObject({ kind: "picking", brandId: "b1", longLived: true });
+    if (phase.kind !== "picking") return;
+    expect(phase.pages).toEqual(pages);
+    expect(phase.initial).toEqual([{ pageId: "p1", facebook: true, instagram: true }]);
+
+    await service.confirmMeta([{ pageId: "p1", facebook: true, instagram: true }]);
+    expect(calls.confirmOAuth).toEqual([
+      ["f1", { selections: [{ pageId: "p1", facebook: true, instagram: true }] }],
+    ]);
+    expect(service.state().phase).toEqual({
+      kind: "finished",
+      message: "Bağlandı: Instagram · mtmagro, Facebook · MTM Agro.",
+    });
+    expect(service.state().revision).toBe(1);
+  });
+
+  it("Meta needs the App Secret in the cloud (no token flow)", async () => {
+    const { api, calls } = cloudApi([]);
+    const { service } = makeCloudService(api, new MemorySecretStore());
+    await service.runMetaConnect("b1");
+    expect(calls.startOAuth).toBeUndefined();
+    expect(service.state().phase).toMatchObject({
+      kind: "failed",
+      message: expect.stringContaining("App Secret"),
+    });
+  });
+
+  it("shows why a flow ended: refused at Facebook, expired", async () => {
+    const refused = cloudApi([
+      cloudFlow({ status: "failed", error: "Giriş tamamlanmadı: Permissions error" }),
+    ]);
+    const a = makeCloudService(refused.api);
+    await a.service.runMetaConnect("b1");
+    expect(a.service.state().phase).toEqual({
+      kind: "failed",
+      message: "Giriş tamamlanmadı: Permissions error",
+    });
+    const late = cloudApi([cloudFlow({ status: "expired" })]);
+    const b = makeCloudService(late.api);
+    await b.service.runLinkedInConnect("b1");
+    expect(b.service.state().phase).toEqual({
+      kind: "failed",
+      message: "Giriş süresi doldu; yeniden deneyin.",
+    });
+  });
+
+  it("LinkedIn: connected at the redirect, nothing to pick", async () => {
+    const { api, calls } = cloudApi([
+      cloudFlow({
+        platform: "linkedin",
+        status: "connected",
+        connectedAccounts: [account({ platform: "linkedin", handle: "Deniz Yılmaz" })],
+      }),
+    ]);
+    const { service } = makeCloudService(api);
+    await service.runLinkedInConnect("b1");
+    expect(calls.startOAuth).toEqual([
+      [{ platform: "linkedin", brandId: "b1", clientId: "cid", clientSecret: "LISECRET" }],
+    ]);
+    expect(service.state().phase).toEqual({
+      kind: "finished",
+      message: "LinkedIn bağlandı: Deniz Yılmaz. Anahtar 60 gün geçerli; bitmeden hatırlatılır.",
+    });
+  });
+
+  it("cancel stops following and drops the flow on the API", async () => {
+    const { api, calls } = cloudApi([cloudFlow()]);
+    const { service } = makeCloudService(api);
+    const running = service.runMetaConnect("b1");
+    await vi.waitFor(() => expect(calls.oauthFlow?.length ?? 0).toBeGreaterThan(0));
+    service.cancel();
+    await running;
+    expect(service.state().phase).toEqual({ kind: "idle" });
+    expect(calls.cancelOAuth).toEqual([["f1"]]);
+  });
+
+  it("keeps the redirect paths equal to the API's", () => {
+    expect(CLOUD_META_CALLBACK_PATH).toBe(OAUTH_CALLBACK_PATHS.meta);
+    expect(CLOUD_LINKEDIN_CALLBACK_PATH).toBe(OAUTH_CALLBACK_PATHS.linkedin);
   });
 });
 
