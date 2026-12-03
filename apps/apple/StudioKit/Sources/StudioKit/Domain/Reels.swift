@@ -55,6 +55,45 @@ public struct ReelWord: Codable, Sendable, Hashable {
     public var endMs: Int
 }
 
+/// The music bed of an AI-composed reel (`ReelMusic` in reel.ts): a track of the cloud music
+/// library (`trackId`), the Mac's music folder (`library`) or a brand audio upload (`asset`).
+public struct ReelMusic: Codable, Sendable, Hashable {
+    public enum Source: String, OpenEnum {
+        case library, asset
+        case unknown
+    }
+
+    public var source: Source
+    /// Track title, file name or the asset's file name.
+    public var name: String
+    public var assetId: EntityID?
+    /// The music library track (cloud); absent for the Mac folder and older reels.
+    public var trackId: EntityID?
+    public var startMs: Int
+    public var bpm: Double?
+
+    public init(source: Source = .asset, name: String, assetId: EntityID? = nil, trackId: EntityID? = nil, startMs: Int = 0, bpm: Double? = nil) {
+        self.source = source
+        self.name = name
+        self.assetId = assetId
+        self.trackId = trackId
+        self.startMs = startMs
+        self.bpm = bpm
+    }
+
+    enum CodingKeys: String, CodingKey { case source, name, assetId, trackId, startMs, bpm }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decodeIfPresent(Source.self, forKey: .source) ?? .unknown
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        assetId = try c.decodeIfPresent(EntityID.self, forKey: .assetId)
+        trackId = try c.decodeIfPresent(EntityID.self, forKey: .trackId)
+        startMs = try c.decodeIfPresent(Int.self, forKey: .startMs) ?? 0
+        bpm = try c.decodeIfPresent(Double.self, forKey: .bpm)
+    }
+}
+
 public struct ReelSpec: Codable, Sendable, Hashable {
     public var recipe: ReelRecipe
     public var hook: String
@@ -70,10 +109,19 @@ public struct ReelSpec: Codable, Sendable, Hashable {
     public var heroAssetId: EntityID?
     public var voice: String?
     public var coverAtMs: Int?
+    /// Whether the reel has an AI composition (A5): a new track is fitted to its strongest bar.
+    public var hasComposition: Bool
+    /// The AI composition's music bed (`composition.music`); nil: none, or a recipe template.
+    public var compositionMusic: ReelMusic?
 
     enum CodingKeys: String, CodingKey {
         case recipe, hook, cta, scenes, overlays, narrationScript, words, captions, durationMs
-        case clipAssetId, audioAssetId, heroAssetId, voice, coverAtMs
+        case clipAssetId, audioAssetId, heroAssetId, voice, coverAtMs, composition
+    }
+
+    /// The only part of `ReelComposition` the phone reads (the rest is the Mac's).
+    private struct CompositionMusic: Codable {
+        var music: ReelMusic?
     }
 
     public init(from decoder: any Decoder) throws {
@@ -92,10 +140,34 @@ public struct ReelSpec: Codable, Sendable, Hashable {
         heroAssetId = try c.decodeIfPresent(String.self, forKey: .heroAssetId)
         voice = try c.decodeIfPresent(String.self, forKey: .voice)
         coverAtMs = try c.decodeIfPresent(Int.self, forKey: .coverAtMs)
+        // A composition the phone cannot read (a newer shape) still counts as one; its music is
+        // then unknown rather than the whole spec failing.
+        hasComposition = (try? c.decodeNil(forKey: .composition)) == false
+        compositionMusic = (try? c.decodeIfPresent(CompositionMusic.self, forKey: .composition))?.music
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(recipe, forKey: .recipe)
+        try c.encode(hook, forKey: .hook)
+        try c.encode(cta, forKey: .cta)
+        try c.encode(scenes, forKey: .scenes)
+        try c.encode(overlays, forKey: .overlays)
+        try c.encode(narrationScript, forKey: .narrationScript)
+        try c.encode(words, forKey: .words)
+        try c.encode(captions, forKey: .captions)
+        try c.encode(durationMs, forKey: .durationMs)
+        try c.encodeIfPresent(clipAssetId, forKey: .clipAssetId)
+        try c.encodeIfPresent(audioAssetId, forKey: .audioAssetId)
+        try c.encodeIfPresent(heroAssetId, forKey: .heroAssetId)
+        try c.encodeIfPresent(voice, forKey: .voice)
+        try c.encodeIfPresent(coverAtMs, forKey: .coverAtMs)
+        if hasComposition { try c.encode(CompositionMusic(music: compositionMusic), forKey: .composition) }
     }
 
     public init(recipe: ReelRecipe, hook: String = "", cta: String = "", scenes: [ReelScene] = [], overlays: [ReelOverlay] = [],
-                narrationScript: String = "", captions: Bool = true, durationMs: Int) {
+                narrationScript: String = "", captions: Bool = true, durationMs: Int,
+                audioAssetId: EntityID? = nil, compositionMusic: ReelMusic? = nil, hasComposition: Bool = false) {
         self.recipe = recipe
         self.hook = hook
         self.cta = cta
@@ -105,6 +177,55 @@ public struct ReelSpec: Codable, Sendable, Hashable {
         self.words = []
         self.captions = captions
         self.durationMs = durationMs
+        self.audioAssetId = audioAssetId
+        self.compositionMusic = compositionMusic
+        self.hasComposition = hasComposition || compositionMusic != nil
+    }
+
+    // MARK: Music ("Müzik" in the reel's detail)
+
+    /// Recipes whose music the phone changes (footage keeps its own sound), as on the Mac.
+    public var hasMusicControl: Bool { recipe == .motionGraphics || recipe == .narration }
+
+    /// The reel's music as stored: the composition's bed (with its library track), else the
+    /// owner's audio track; nil = none.
+    public var music: ReelMusicChoice.Current? {
+        if let bed = compositionMusic {
+            return ReelMusicChoice.Current(name: bed.name.isEmpty ? "Müzik" : bed.name, trackId: bed.trackId, assetId: bed.assetId)
+        }
+        if let audioAssetId { return ReelMusicChoice.Current(name: "Seçilen ses", trackId: nil, assetId: audioAssetId) }
+        return nil
+    }
+
+    /// The library track the reel plays now (by id, else by its file), if it is in the list.
+    public func currentTrackId(in tracks: [MusicTrack]) -> EntityID? {
+        guard let music else { return nil }
+        if let id = music.trackId, tracks.contains(where: { $0.id == id }) { return id }
+        guard let assetId = music.assetId else { return nil }
+        return tracks.first { $0.assetId == assetId }?.id
+    }
+
+    /// One line under the music: how a new track is laid in (as on the Mac).
+    public var musicHint: String {
+        if hasComposition { return "Yeni parça videonun girişine en güçlü ölçüsünden oturtulur; sahneler ve yazılar aynı kalır." }
+        if recipe == .narration { return "Parça seslendirmenin altında alçak sesle çalar." }
+        return "Parça videonun ses kanalı olur."
+    }
+}
+
+/// "Müziği değiştir / kapat" on a reel: the `content.render` patch (`reel.music`) that re-renders
+/// the video with a library track or with no music, through the usual render path.
+public enum ReelMusicChoice {
+    /// What the reel plays now.
+    public struct Current: Sendable, Hashable {
+        public var name: String
+        public var trackId: EntityID?
+        public var assetId: EntityID?
+    }
+
+    /// `{"music": {"trackId": …}}`; nil `trackId` = no music.
+    public static func patch(trackId: EntityID?) -> JSONObject {
+        ["music": .object(["trackId": trackId.map(JSONValue.string) ?? .null])]
     }
 }
 

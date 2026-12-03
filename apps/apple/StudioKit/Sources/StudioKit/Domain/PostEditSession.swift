@@ -607,6 +607,36 @@ public final class PostEditSession {
         submit([DesignPatch(slide: selectedSlideIndex, .clearSlot(layer: layerId))], name: "Yuvayı boşalt")
     }
 
+    // MARK: - Reels music
+
+    /// The shown reel version's spec (nil for other posts and reels without one).
+    public var reelSpec: ReelSpec? {
+        guard content.type == .reel, let version = activeVersion else { return nil }
+        return ReelVersionInfo(version: version).spec
+    }
+
+    /// Why the reel's music cannot be changed right now (nil when it can).
+    public var reelMusicBlocker: String? {
+        guard content.type == .reel else { return "Yalnızca Reels'in müziği değiştirilir." }
+        if content.status.isLocked { return "Yayındaki Reels'in müziği değiştirilemez." }
+        guard let spec = reelSpec else { return "Bu Reels sürümünün tarifi okunamadı." }
+        guard spec.hasMusicControl else { return "Çekim kurgusu kendi sesini kullanır." }
+        if activity.changesVersion { return "Önceki değişiklik bitince yeniden dene." }
+        return nil
+    }
+
+    /// "Müziği değiştir / kapat": re-render the reel with a library track (`trackId`) or with no
+    /// music (nil). The usual render path: a new version (undo brings the old one back).
+    public func changeReelMusic(trackId: EntityID?) {
+        if let blocker = reelMusicBlocker {
+            error = blocker
+            return
+        }
+        guard let base = activeVersion?.version else { return }
+        let name = trackId == nil ? "Müziği kapat" : "Müziği değiştir"
+        startRenderRequest(.reel(version: base, patch: ReelMusicChoice.patch(trackId: trackId), note: name), base: base, name: name)
+    }
+
     private func submit(_ patches: [DesignPatch], name: String) {
         guard canEdit else {
             error = editBlocker

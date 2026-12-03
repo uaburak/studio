@@ -91,6 +91,15 @@ public enum StudioAPIError: Error, Sendable, Equatable, LocalizedError {
     public static let brandBudgetMessage =
         "Bu markanın aylık yapay zekâ harcama tavanı doldu. Yeni üretim için süper admin tavanı yükseltmeli ya da ay başını beklemelisin."
 
+    /// `409 ai_budget_exhausted`: the owner's monthly AI budget is used up ("Bütçe dolunca dur").
+    public var isAIBudgetExhausted: Bool { code == .aiBudgetExhausted }
+
+    /// Either budget lock refused new paid work (the brand's cap or the overall budget).
+    public var isBudgetExhausted: Bool { isBrandBudgetExhausted || isAIBudgetExhausted }
+
+    public static let aiBudgetMessage =
+        "Aylık yapay zekâ bütçesi doldu ve “Bütçe dolunca dur” açık. Yeni üretim için süper admin Ayarlar → Kullanım'dan bütçeyi yükseltmeli ya da durdurmayı kapatmalı; yoksa ay başını beklemelisin."
+
     /// A 401: the key or session is not accepted (a dead account session in cloud mode, a
     /// removed phone in Mac mode). Wrong passwords on the auth routes are 401 too; callers tell
     /// them apart by path (`AccountSessionHooks.isCredentialCheck`).
@@ -128,6 +137,8 @@ public enum StudioAPIError: Error, Sendable, Equatable, LocalizedError {
             case .rateLimited: return "Çok fazla hatalı deneme. Birkaç dakika sonra yeniden dene."
             case .brandBudgetExhausted:
                 return Self.brandBudgetMessage
+            case .aiBudgetExhausted:
+                return Self.aiBudgetMessage
             case .unknown where !message.isEmpty:
                 // A newer server's code: its own (Turkish) words.
                 return message

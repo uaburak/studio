@@ -295,6 +295,21 @@ public protocol StudioDataService: Sendable {
     /// The brand's post list read whole (a withdrawal deletes the share row, which a delta
     /// cannot tell): the `client-shares` change notice uses it.
     func contentsFully(brandId: EntityID) async throws -> [Content]
+
+    // Plan → takvim, the cloud's account connect flow, the music library (2026-12-04).
+    // Defaults in CloudFlowServices.swift.
+    /// "Onaylananları plana göre zamanla" (`dryRun`: the preflight only).
+    func schedulePlan(_ planId: EntityID, _ input: PlanScheduleInput) async throws -> PlanScheduleResult
+    /// Start connecting a Meta / LinkedIn account (cloud mode, the owner; step-up).
+    func startOAuthFlow(_ input: OAuthFlowStart) async throws -> OAuthFlowStarted
+    /// Where a connect flow stands (followed only while its login page is open).
+    func oauthFlow(_ id: EntityID) async throws -> OAuthFlow
+    /// Meta: connect the picked Pages / Instagram accounts.
+    func confirmOAuthFlow(_ id: EntityID, selections: [MetaPageSelection]) async throws -> OAuthFlow
+    /// Give up a connect flow (the API wipes what it held).
+    func cancelOAuthFlow(_ id: EntityID) async throws -> OAuthFlow
+    /// The brand's music tracks and the general library's.
+    func musicTracks(brandId: EntityID) async throws -> MusicTrackList
 }
 
 /// Sample data and stand-ins have one feed for every brand.

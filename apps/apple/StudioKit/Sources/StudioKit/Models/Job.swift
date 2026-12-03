@@ -33,6 +33,10 @@ public struct JobType: RawRepresentable, Codable, Hashable, Sendable, Expressibl
     public static let canvasCreate: JobType = "canvas.create"
     public static let canvasRead: JobType = "canvas.read"
     public static let canvasApply: JobType = "canvas.apply"
+    /// The Wecra engine's design loop on the Mac's canvas.
+    public static let canvasSession: JobType = "canvas.session"
+    /// "Wecra dosyasından aktar": a Wecra file's designs brought in as posts.
+    public static let canvasImport: JobType = "canvas.import"
     public static let mediaAnalyze: JobType = "media.analyze"
     public static let insightsSync: JobType = "insights.sync"
     public static let commentsSync: JobType = "comments.sync"
@@ -44,6 +48,12 @@ public struct JobType: RawRepresentable, Codable, Hashable, Sendable, Expressibl
     public static let brandSeriesProfile: JobType = "brand.series_profile"
     /// Ayarlar → Hesaplar: an Instagram account's past posts brought into Studio (Faz I1).
     public static let instagramImportHistory: JobType = "instagram.import_history"
+    /// Reads a product's cover photo (label text, colours, packaging) for the product.
+    public static let productLabelRead: JobType = "product.label_read"
+    /// Medya → Müzik: a library track's length and BPM measured after an upload (API only).
+    public static let musicAnalyze: JobType = "music.analyze"
+    /// Medya → Müzik → "Müzik üret": a track made with ElevenLabs Music (API only).
+    public static let musicGenerate: JobType = "music.generate"
 
     /// Short Turkish label for job lists.
     public var label: String {
@@ -60,6 +70,8 @@ public struct JobType: RawRepresentable, Codable, Hashable, Sendable, Expressibl
         case .canvasCreate: "Tuval oluşturma"
         case .canvasRead: "Tuval okuma"
         case .canvasApply: "Tuval düzenlemesi"
+        case .canvasSession: "Tuval tasarımı"
+        case .canvasImport: "Wecra'dan aktarma"
         case .mediaAnalyze: "Medya analizi"
         case .insightsSync: "İstatistik eşitleme"
         case .commentsSync: "Yorum eşitleme"
@@ -68,6 +80,9 @@ public struct JobType: RawRepresentable, Codable, Hashable, Sendable, Expressibl
         case .toolUninstall: "Araç kaldırma"
         case .brandSeriesProfile: "Seri profili"
         case .instagramImportHistory: "Instagram geçmişini çekme"
+        case .productLabelRead: "Etiket okuma"
+        case .musicAnalyze: "Müzik ölçümü"
+        case .musicGenerate: "Müzik üretimi"
         case .demoEcho: "Deneme işi"
         default: rawValue
         }

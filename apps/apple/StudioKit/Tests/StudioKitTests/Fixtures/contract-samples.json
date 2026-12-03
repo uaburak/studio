@@ -20,6 +20,18 @@
       "defaultEngine": "wecra",
       "imageStylePreset": "x",
       "seriesConsistency": "strict"
+    },
+    "latest": {
+      "id": "x",
+      "name": "x",
+      "slug": "xx",
+      "defaultLanguage": "x",
+      "status": "archived",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "defaultEngine": "code",
+      "imageStylePreset": "x",
+      "seriesConsistency": "loose"
     }
   },
   "BrandProduct": {
@@ -49,6 +61,41 @@
       "imageAssetIds": [
         "x"
       ],
+      "labelText": "x",
+      "labelSource": "owner",
+      "labelReadAt": "2026-11-26T10:00:00.000Z",
+      "labelColors": [
+        "x"
+      ],
+      "packaging": "jerrycan",
+      "photoKind": "cutout",
+      "netQuantity": "x",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "latest": {
+      "id": "x",
+      "brandId": "x",
+      "name": "x",
+      "slug": "x",
+      "description": "x",
+      "category": "x",
+      "tags": [
+        "x"
+      ],
+      "notes": "x",
+      "imageAssetIds": [
+        "x"
+      ],
+      "labelText": "x",
+      "labelSource": "vision",
+      "labelReadAt": "2026-11-26T10:00:00.000Z",
+      "labelColors": [
+        "x"
+      ],
+      "packaging": "unknown",
+      "photoKind": "unknown",
+      "netQuantity": "x",
       "createdAt": "2026-11-26T10:00:00.000Z",
       "updatedAt": "2026-11-26T10:00:00.000Z"
     }
@@ -102,6 +149,48 @@
           }
         ],
         "orientation": "portrait",
+        "aspectRatio": 1,
+        "isCutout": false,
+        "isLogoLike": false,
+        "caption": "x",
+        "hasFeaturePrint": false,
+        "note": "x",
+        "analyzedAt": "2026-11-26T10:00:00.000Z"
+      }
+    },
+    "latest": {
+      "id": "x",
+      "brandId": "x",
+      "kind": "other",
+      "source": "ingested",
+      "objectKey": "x",
+      "mimeType": "x",
+      "bytes": 1,
+      "sha256": "x",
+      "width": 1,
+      "height": 1,
+      "durationMs": 1,
+      "originalFilename": "x",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "deletedAt": "2026-11-26T10:00:00.000Z",
+      "analysis": {
+        "status": "failed",
+        "tags": [
+          {
+            "id": "x",
+            "label": "x",
+            "confidence": 1
+          }
+        ],
+        "text": "x",
+        "colors": [
+          {
+            "hex": "x",
+            "share": 1,
+            "name": "x"
+          }
+        ],
+        "orientation": "square",
         "aspectRatio": 1,
         "isCutout": false,
         "isLogoLike": false,
@@ -187,7 +276,91 @@
         },
         "shareToFeed": false
       },
-      "pendingApprovals": 1
+      "pendingApprovals": 1,
+      "clientShare": {
+        "mode": "approval",
+        "state": "pending",
+        "stale": false,
+        "sharedAt": "2026-11-26T10:00:00.000Z",
+        "decidedAt": "2026-11-26T10:00:00.000Z",
+        "decisionSource": "client",
+        "automatic": false,
+        "visible": false,
+        "unansweredNotes": 1
+      }
+    },
+    "latest": {
+      "id": "x",
+      "brandId": "x",
+      "type": "reel",
+      "title": "x",
+      "brief": "x",
+      "status": "failed",
+      "targetPlatforms": [
+        "linkedin"
+      ],
+      "caption": "x",
+      "currentVersion": {
+        "id": "x",
+        "version": 1,
+        "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "updatedAt": "2026-11-26T10:00:00.000Z"
+      },
+      "approval": {
+        "versionId": "x",
+        "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "approvedAt": "2026-11-26T10:00:00.000Z"
+      },
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "deletedAt": "2026-11-26T10:00:00.000Z",
+      "templateId": "x",
+      "source": {
+        "contentId": "x",
+        "version": 1,
+        "kind": "reel"
+      },
+      "publishDetails": {
+        "firstComment": "x",
+        "altTexts": [
+          "x"
+        ],
+        "altTextSources": [
+          "manual"
+        ],
+        "location": {
+          "id": "x",
+          "name": "x"
+        },
+        "collaborators": [
+          "x"
+        ],
+        "userTags": [
+          {
+            "slide": 1,
+            "username": "x",
+            "x": 1,
+            "y": 1
+          }
+        ],
+        "reelCover": {
+          "kind": "frame",
+          "offsetMs": 1
+        },
+        "shareToFeed": false
+      },
+      "pendingApprovals": 1,
+      "clientShare": {
+        "mode": "info",
+        "state": "changes_requested",
+        "stale": false,
+        "sharedAt": "2026-11-26T10:00:00.000Z",
+        "decidedAt": "2026-11-26T10:00:00.000Z",
+        "decisionSource": "agency",
+        "automatic": false,
+        "visible": false,
+        "unansweredNotes": 1
+      }
     }
   },
   "ContentVersion": {
@@ -219,6 +392,51 @@
         "keyMove": "x",
         "category": "x",
         "categorySource": "plan"
+      },
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "slides": [
+        {
+          "html": "x",
+          "width": 1,
+          "height": 1,
+          "renderedAssetId": "x",
+          "layers": [
+            {
+              "id": "x",
+              "type": "x",
+              "role": "x",
+              "parent": "x",
+              "x": 1,
+              "y": 1,
+              "w": 1,
+              "h": 1,
+              "visible": false
+            }
+          ]
+        }
+      ],
+      "editorDocument": {
+        "kind": "wecra",
+        "assetId": "x",
+        "format": 1
+      }
+    },
+    "latest": {
+      "id": "x",
+      "contentId": "x",
+      "version": 1,
+      "origin": "ai_edit",
+      "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "slideCount": 1,
+      "note": "x",
+      "jobId": "x",
+      "design": {
+        "direction": "x",
+        "archetype": "x",
+        "keyMove": "x",
+        "category": "x",
+        "categorySource": "keyword"
       },
       "createdAt": "2026-11-26T10:00:00.000Z",
       "updatedAt": "2026-11-26T10:00:00.000Z",
@@ -281,6 +499,25 @@
       },
       "createdAt": "2026-11-26T10:00:00.000Z",
       "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "latest": {
+      "id": "x",
+      "contentId": "x",
+      "version": 1,
+      "origin": "ai_edit",
+      "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "slideCount": 1,
+      "note": "x",
+      "jobId": "x",
+      "design": {
+        "direction": "x",
+        "archetype": "x",
+        "keyMove": "x",
+        "category": "x",
+        "categorySource": "keyword"
+      },
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
     }
   },
   "Schedule": {
@@ -310,6 +547,33 @@
       "status": "pending",
       "permalink": "x",
       "delivery": "local",
+      "cloudSyncedAt": "2026-11-26T10:00:00.000Z",
+      "lastError": "x",
+      "externalPostId": "x",
+      "publishedAt": "2026-11-26T10:00:00.000Z",
+      "warnings": [
+        {
+          "code": "x",
+          "message": "x"
+        }
+      ],
+      "detailsRevision": 1,
+      "cancelledAt": "2026-11-26T10:00:00.000Z",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "latest": {
+      "id": "x",
+      "contentId": "x",
+      "brandId": "x",
+      "platform": "linkedin",
+      "socialAccountId": "x",
+      "versionId": "x",
+      "contentHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "scheduledAt": "2026-11-26T10:00:00.000Z",
+      "status": "cancelled",
+      "permalink": "x",
+      "delivery": "cloud",
       "cloudSyncedAt": "2026-11-26T10:00:00.000Z",
       "lastError": "x",
       "externalPostId": "x",
@@ -403,6 +667,66 @@
       ],
       "createdAt": "2026-11-26T10:00:00.000Z",
       "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "latest": {
+      "id": "x",
+      "brandId": "x",
+      "conversationId": "x",
+      "runId": "x",
+      "title": "x",
+      "periodStart": "2026-11-26",
+      "periodEnd": "2026-11-26",
+      "status": "superseded",
+      "summary": "x",
+      "revision": 1,
+      "decidedAt": "2026-11-26T10:00:00.000Z",
+      "rejectionReason": "x",
+      "items": [
+        {
+          "id": "x",
+          "planId": "x",
+          "position": 1,
+          "date": "2026-11-26",
+          "platforms": [
+            "linkedin"
+          ],
+          "contentType": "reel",
+          "title": "x",
+          "brief": "x",
+          "pillar": "x",
+          "hook": "x",
+          "imageSlot": "ai_generate",
+          "imageBrief": "x",
+          "templateId": "x",
+          "productIds": [
+            "x"
+          ],
+          "imageView": "x",
+          "generate": false,
+          "status": "skipped",
+          "similar": [
+            {
+              "kind": "same_plan",
+              "contentId": "x",
+              "planItemId": "x",
+              "title": "x",
+              "date": "2026-11-26",
+              "field": "topic",
+              "score": 1
+            }
+          ],
+          "contentId": "x",
+          "generation": {
+            "jobId": "x",
+            "status": "cancelled",
+            "error": "x"
+          },
+          "createdAt": "2026-11-26T10:00:00.000Z",
+          "updatedAt": "2026-11-26T10:00:00.000Z"
+        }
+      ],
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
     }
   },
   "PlanItem": {
@@ -465,6 +789,48 @@
       },
       "createdAt": "2026-11-26T10:00:00.000Z",
       "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "latest": {
+      "id": "x",
+      "planId": "x",
+      "position": 1,
+      "date": "2026-11-26",
+      "platforms": [
+        "linkedin"
+      ],
+      "contentType": "reel",
+      "title": "x",
+      "brief": "x",
+      "pillar": "x",
+      "hook": "x",
+      "imageSlot": "ai_generate",
+      "imageBrief": "x",
+      "templateId": "x",
+      "productIds": [
+        "x"
+      ],
+      "imageView": "x",
+      "generate": false,
+      "status": "skipped",
+      "similar": [
+        {
+          "kind": "same_plan",
+          "contentId": "x",
+          "planItemId": "x",
+          "title": "x",
+          "date": "2026-11-26",
+          "field": "topic",
+          "score": 1
+        }
+      ],
+      "contentId": "x",
+      "generation": {
+        "jobId": "x",
+        "status": "cancelled",
+        "error": "x"
+      },
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
     }
   },
   "ApprovalRequest": {
@@ -510,9 +876,67 @@
             "note": "x"
           }
         ],
-        "summary": "x"
+        "summary": "x",
+        "attempts": [
+          {
+            "attempt": 1,
+            "strategy": "composite",
+            "passed": false,
+            "problems": [
+              "x"
+            ],
+            "outcome": "retried"
+          }
+        ],
+        "needsReview": false
       },
       "status": "pending",
+      "slotId": "x",
+      "replacesAssetId": "x",
+      "approvedAssetId": "x",
+      "sourceJobId": "x",
+      "regenerateJobId": "x",
+      "canRegenerate": false,
+      "decisionNote": "x",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "decidedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "latest": {
+      "id": "x",
+      "brandId": "x",
+      "contentId": "x",
+      "productId": "x",
+      "conversationId": "x",
+      "messageId": "x",
+      "kind": "product_photo_upgrade",
+      "assetIds": [
+        "x"
+      ],
+      "checkReport": {
+        "passed": false,
+        "items": [
+          {
+            "aspect": "x",
+            "ok": false,
+            "note": "x"
+          }
+        ],
+        "summary": "x",
+        "attempts": [
+          {
+            "attempt": 1,
+            "strategy": "full",
+            "passed": false,
+            "problems": [
+              "x"
+            ],
+            "outcome": "discarded"
+          }
+        ],
+        "needsReview": false
+      },
+      "status": "superseded",
       "slotId": "x",
       "replacesAssetId": "x",
       "approvedAssetId": "x",
@@ -550,6 +974,27 @@
         "runId": "x",
         "updatedAt": "2026-11-26T10:00:00.000Z"
       },
+      "audience": "owner",
+      "clientWaitingSince": "2026-11-26T10:00:00.000Z",
+      "lastActivityAt": "2026-11-26T10:00:00.000Z",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "latest": {
+      "id": "x",
+      "brandId": "x",
+      "title": "x",
+      "status": "archived",
+      "activeRunId": "x",
+      "lastSeq": 1,
+      "agentSession": {
+        "id": "x",
+        "messageCount": 1,
+        "runId": "x",
+        "updatedAt": "2026-11-26T10:00:00.000Z"
+      },
+      "audience": "client",
+      "clientWaitingSince": "2026-11-26T10:00:00.000Z",
       "lastActivityAt": "2026-11-26T10:00:00.000Z",
       "createdAt": "2026-11-26T10:00:00.000Z",
       "updatedAt": "2026-11-26T10:00:00.000Z"
@@ -584,6 +1029,530 @@
       "workerId": "x",
       "progressMessage": "x",
       "cancelRequestedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "latest": {
+      "id": "x",
+      "type": "music.generate",
+      "status": "cancelled",
+      "payload": {},
+      "brandId": "x",
+      "contentId": "x",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "startedAt": "2026-11-26T10:00:00.000Z",
+      "finishedAt": "2026-11-26T10:00:00.000Z",
+      "progress": 1,
+      "output": {},
+      "error": "x",
+      "priority": 1,
+      "attempts": 1,
+      "maxAttempts": 1,
+      "workerId": "x",
+      "progressMessage": "x",
+      "cancelRequestedAt": "2026-11-26T10:00:00.000Z"
+    }
+  },
+  "SocialAccount": {
+    "minimal": {
+      "id": "x",
+      "brandId": "x",
+      "platform": "instagram",
+      "handle": "x",
+      "externalId": null,
+      "status": "pending",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "brandId": "x",
+      "platform": "instagram",
+      "handle": "x",
+      "externalId": "x",
+      "status": "pending",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "hasToken": false,
+      "tokenExpiresAt": "2026-11-26T10:00:00.000Z",
+      "tokenScopes": [
+        "x"
+      ],
+      "tokenHealth": "valid",
+      "tokenCheckedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "latest": {
+      "id": "x",
+      "brandId": "x",
+      "platform": "linkedin",
+      "handle": "x",
+      "externalId": "x",
+      "status": "disabled",
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z",
+      "hasToken": false,
+      "tokenExpiresAt": "2026-11-26T10:00:00.000Z",
+      "tokenScopes": [
+        "x"
+      ],
+      "tokenHealth": "unchecked",
+      "tokenCheckedAt": "2026-11-26T10:00:00.000Z"
+    }
+  },
+  "OAuthFlow": {
+    "minimal": {
+      "id": "x",
+      "platform": "meta",
+      "brandId": "x",
+      "status": "pending",
+      "expiresAt": "2026-11-26T10:00:00.000Z",
+      "pages": [],
+      "missingScopes": [],
+      "longLived": false,
+      "connectedAccounts": [],
+      "error": null
+    },
+    "full": {
+      "id": "x",
+      "platform": "meta",
+      "brandId": "x",
+      "status": "pending",
+      "expiresAt": "2026-11-26T10:00:00.000Z",
+      "pages": [
+        {
+          "pageId": "x",
+          "pageName": "x",
+          "canPublish": false,
+          "pageAccessToken": "x",
+          "instagram": {
+            "igUserId": "x",
+            "username": "x"
+          }
+        }
+      ],
+      "missingScopes": [
+        "x"
+      ],
+      "longLived": false,
+      "connectedAccounts": [
+        {
+          "id": "x",
+          "brandId": "x",
+          "platform": "instagram",
+          "handle": "x",
+          "externalId": "x",
+          "status": "pending",
+          "createdAt": "2026-11-26T10:00:00.000Z",
+          "updatedAt": "2026-11-26T10:00:00.000Z",
+          "hasToken": false,
+          "tokenExpiresAt": "2026-11-26T10:00:00.000Z",
+          "tokenScopes": [
+            "x"
+          ],
+          "tokenHealth": "valid",
+          "tokenCheckedAt": "2026-11-26T10:00:00.000Z"
+        }
+      ],
+      "error": "x"
+    },
+    "latest": {
+      "id": "x",
+      "platform": "linkedin",
+      "brandId": "x",
+      "status": "expired",
+      "expiresAt": "2026-11-26T10:00:00.000Z",
+      "pages": [
+        {
+          "pageId": "x",
+          "pageName": "x",
+          "canPublish": false,
+          "pageAccessToken": "x",
+          "instagram": {
+            "igUserId": "x",
+            "username": "x"
+          }
+        }
+      ],
+      "missingScopes": [
+        "x"
+      ],
+      "longLived": false,
+      "connectedAccounts": [
+        {
+          "id": "x",
+          "brandId": "x",
+          "platform": "linkedin",
+          "handle": "x",
+          "externalId": "x",
+          "status": "disabled",
+          "createdAt": "2026-11-26T10:00:00.000Z",
+          "updatedAt": "2026-11-26T10:00:00.000Z",
+          "hasToken": false,
+          "tokenExpiresAt": "2026-11-26T10:00:00.000Z",
+          "tokenScopes": [
+            "x"
+          ],
+          "tokenHealth": "unchecked",
+          "tokenCheckedAt": "2026-11-26T10:00:00.000Z"
+        }
+      ],
+      "error": "x"
+    }
+  },
+  "OAuthFlowStarted": {
+    "minimal": {
+      "flow": {
+        "id": "x",
+        "platform": "meta",
+        "brandId": "x",
+        "status": "pending",
+        "expiresAt": "2026-11-26T10:00:00.000Z",
+        "pages": [],
+        "missingScopes": [],
+        "longLived": false,
+        "connectedAccounts": [],
+        "error": null
+      },
+      "authorizeUrl": "https://example.com/a",
+      "redirectUri": "https://example.com/a"
+    },
+    "full": {
+      "flow": {
+        "id": "x",
+        "platform": "meta",
+        "brandId": "x",
+        "status": "pending",
+        "expiresAt": "2026-11-26T10:00:00.000Z",
+        "pages": [
+          {
+            "pageId": "x",
+            "pageName": "x",
+            "canPublish": false,
+            "pageAccessToken": "x",
+            "instagram": {
+              "igUserId": "x",
+              "username": "x"
+            }
+          }
+        ],
+        "missingScopes": [
+          "x"
+        ],
+        "longLived": false,
+        "connectedAccounts": [
+          {
+            "id": "x",
+            "brandId": "x",
+            "platform": "instagram",
+            "handle": "x",
+            "externalId": "x",
+            "status": "pending",
+            "createdAt": "2026-11-26T10:00:00.000Z",
+            "updatedAt": "2026-11-26T10:00:00.000Z",
+            "hasToken": false,
+            "tokenExpiresAt": "2026-11-26T10:00:00.000Z",
+            "tokenScopes": [
+              "x"
+            ],
+            "tokenHealth": "valid",
+            "tokenCheckedAt": "2026-11-26T10:00:00.000Z"
+          }
+        ],
+        "error": "x"
+      },
+      "authorizeUrl": "https://example.com/a",
+      "redirectUri": "https://example.com/a"
+    },
+    "latest": {
+      "flow": {
+        "id": "x",
+        "platform": "linkedin",
+        "brandId": "x",
+        "status": "expired",
+        "expiresAt": "2026-11-26T10:00:00.000Z",
+        "pages": [
+          {
+            "pageId": "x",
+            "pageName": "x",
+            "canPublish": false,
+            "pageAccessToken": "x",
+            "instagram": {
+              "igUserId": "x",
+              "username": "x"
+            }
+          }
+        ],
+        "missingScopes": [
+          "x"
+        ],
+        "longLived": false,
+        "connectedAccounts": [
+          {
+            "id": "x",
+            "brandId": "x",
+            "platform": "linkedin",
+            "handle": "x",
+            "externalId": "x",
+            "status": "disabled",
+            "createdAt": "2026-11-26T10:00:00.000Z",
+            "updatedAt": "2026-11-26T10:00:00.000Z",
+            "hasToken": false,
+            "tokenExpiresAt": "2026-11-26T10:00:00.000Z",
+            "tokenScopes": [
+              "x"
+            ],
+            "tokenHealth": "unchecked",
+            "tokenCheckedAt": "2026-11-26T10:00:00.000Z"
+          }
+        ],
+        "error": "x"
+      },
+      "authorizeUrl": "https://example.com/a",
+      "redirectUri": "https://example.com/a"
+    }
+  },
+  "PlanScheduleResult": {
+    "minimal": {
+      "planId": "x",
+      "dryRun": false,
+      "basis": "own",
+      "basisNote": "x",
+      "entries": [],
+      "counts": {
+        "posts": 1,
+        "schedules": 1,
+        "notApproved": 1,
+        "skipped": 1,
+        "problems": 1
+      },
+      "summary": "x"
+    },
+    "full": {
+      "planId": "x",
+      "dryRun": false,
+      "basis": "own",
+      "basisNote": "x",
+      "entries": [
+        {
+          "itemId": "x",
+          "contentId": "x",
+          "title": "x",
+          "date": "2026-11-26",
+          "scheduledAt": "2026-11-26T10:00:00.000Z",
+          "targets": [
+            {
+              "socialAccountId": "x",
+              "platform": "instagram",
+              "handle": "x",
+              "status": "ready",
+              "scheduleId": "x",
+              "errors": [
+                "x"
+              ]
+            }
+          ],
+          "skipped": "not_approved",
+          "note": "x"
+        }
+      ],
+      "counts": {
+        "posts": 1,
+        "schedules": 1,
+        "notApproved": 1,
+        "skipped": 1,
+        "problems": 1
+      },
+      "summary": "x"
+    },
+    "latest": {
+      "planId": "x",
+      "dryRun": false,
+      "basis": "general",
+      "basisNote": "x",
+      "entries": [
+        {
+          "itemId": "x",
+          "contentId": "x",
+          "title": "x",
+          "date": "2026-11-26",
+          "scheduledAt": "2026-11-26T10:00:00.000Z",
+          "targets": [
+            {
+              "socialAccountId": "x",
+              "platform": "linkedin",
+              "handle": "x",
+              "status": "failed",
+              "scheduleId": "x",
+              "errors": [
+                "x"
+              ]
+            }
+          ],
+          "skipped": "no_time",
+          "note": "x"
+        }
+      ],
+      "counts": {
+        "posts": 1,
+        "schedules": 1,
+        "notApproved": 1,
+        "skipped": 1,
+        "problems": 1
+      },
+      "summary": "x"
+    }
+  },
+  "MusicTrack": {
+    "minimal": {
+      "id": "x",
+      "brandId": null,
+      "assetId": "x",
+      "assetBrandId": "x",
+      "title": "x",
+      "moods": [],
+      "tempo": null,
+      "bpm": null,
+      "durationMs": null,
+      "license": "x",
+      "origin": "upload",
+      "analysis": {
+        "status": "pending",
+        "note": null,
+        "analyzedAt": null
+      },
+      "mimeType": "x",
+      "bytes": 1,
+      "sha256": "x",
+      "originalFilename": null,
+      "canManage": false,
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "full": {
+      "id": "x",
+      "brandId": "x",
+      "assetId": "x",
+      "assetBrandId": "x",
+      "title": "x",
+      "moods": [
+        "x"
+      ],
+      "tempo": "slow",
+      "bpm": 30,
+      "durationMs": 1,
+      "license": "x",
+      "origin": "upload",
+      "analysis": {
+        "status": "pending",
+        "note": "x",
+        "analyzedAt": "2026-11-26T10:00:00.000Z"
+      },
+      "mimeType": "x",
+      "bytes": 1,
+      "sha256": "x",
+      "originalFilename": "x",
+      "canManage": false,
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "latest": {
+      "id": "x",
+      "brandId": "x",
+      "assetId": "x",
+      "assetBrandId": "x",
+      "title": "x",
+      "moods": [
+        "x"
+      ],
+      "tempo": "fast",
+      "bpm": 30,
+      "durationMs": 1,
+      "license": "x",
+      "origin": "generated",
+      "analysis": {
+        "status": "failed",
+        "note": "x",
+        "analyzedAt": "2026-11-26T10:00:00.000Z"
+      },
+      "mimeType": "x",
+      "bytes": 1,
+      "sha256": "x",
+      "originalFilename": "x",
+      "canManage": false,
+      "createdAt": "2026-11-26T10:00:00.000Z",
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    }
+  },
+  "MusicTrackList": {
+    "minimal": {
+      "items": [],
+      "generationEnabled": false,
+      "canManageGlobal": false
+    },
+    "full": {
+      "items": [
+        {
+          "id": "x",
+          "brandId": "x",
+          "assetId": "x",
+          "assetBrandId": "x",
+          "title": "x",
+          "moods": [
+            "x"
+          ],
+          "tempo": "slow",
+          "bpm": 30,
+          "durationMs": 1,
+          "license": "x",
+          "origin": "upload",
+          "analysis": {
+            "status": "pending",
+            "note": "x",
+            "analyzedAt": "2026-11-26T10:00:00.000Z"
+          },
+          "mimeType": "x",
+          "bytes": 1,
+          "sha256": "x",
+          "originalFilename": "x",
+          "canManage": false,
+          "createdAt": "2026-11-26T10:00:00.000Z",
+          "updatedAt": "2026-11-26T10:00:00.000Z"
+        }
+      ],
+      "generationEnabled": false,
+      "canManageGlobal": false
+    },
+    "latest": {
+      "items": [
+        {
+          "id": "x",
+          "brandId": "x",
+          "assetId": "x",
+          "assetBrandId": "x",
+          "title": "x",
+          "moods": [
+            "x"
+          ],
+          "tempo": "fast",
+          "bpm": 30,
+          "durationMs": 1,
+          "license": "x",
+          "origin": "generated",
+          "analysis": {
+            "status": "failed",
+            "note": "x",
+            "analyzedAt": "2026-11-26T10:00:00.000Z"
+          },
+          "mimeType": "x",
+          "bytes": 1,
+          "sha256": "x",
+          "originalFilename": "x",
+          "canManage": false,
+          "createdAt": "2026-11-26T10:00:00.000Z",
+          "updatedAt": "2026-11-26T10:00:00.000Z"
+        }
+      ],
+      "generationEnabled": false,
+      "canManageGlobal": false
     }
   }
 }

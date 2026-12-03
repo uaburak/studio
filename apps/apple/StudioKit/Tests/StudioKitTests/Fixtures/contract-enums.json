@@ -1,0 +1,782 @@
+{
+  "AccessCapability": [
+    "owner.settings",
+    "brands.create",
+    "studio",
+    "users.manage",
+    "brand.clients.manage",
+    "brand.admins.manage",
+    "brand.spend.read",
+    "brand.spend.cap",
+    "client"
+  ],
+  "AgentEffort": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+  ],
+  "AgentModel": [
+    "opus",
+    "sonnet",
+    "haiku",
+    "gemini-flash-lite",
+    "gemini-flash",
+    "gemini-pro",
+    "codex",
+    "gpt",
+    "antigravity"
+  ],
+  "AgentRunStatus": [
+    "queued",
+    "running",
+    "completed",
+    "failed",
+    "cancelled"
+  ],
+  "AiKeyProvider": [
+    "gemini",
+    "openai"
+  ],
+  "AiProvider": [
+    "claude",
+    "gemini",
+    "codex",
+    "openai",
+    "antigravity"
+  ],
+  "AiProviderState": [
+    "ready",
+    "signed_out",
+    "signing_in",
+    "not_installed",
+    "not_configured",
+    "error"
+  ],
+  "AiSpendProvider": [
+    "claude",
+    "gemini",
+    "codex",
+    "openai",
+    "antigravity",
+    "elevenlabs"
+  ],
+  "AltTextSource": [
+    "auto",
+    "manual"
+  ],
+  "ApprovalKind": [
+    "product_image",
+    "variant",
+    "product_photo_upgrade"
+  ],
+  "ApprovalStatus": [
+    "pending",
+    "approved",
+    "rejected",
+    "superseded"
+  ],
+  "ApprovalStatusFilter": [
+    "pending",
+    "approved",
+    "rejected",
+    "superseded",
+    "all"
+  ],
+  "AssetAnalysisStatus": [
+    "complete",
+    "partial",
+    "failed"
+  ],
+  "AssetKind": [
+    "image",
+    "video",
+    "audio",
+    "document",
+    "font",
+    "logo",
+    "other"
+  ],
+  "AssetOrientation": [
+    "portrait",
+    "landscape",
+    "square"
+  ],
+  "AssetSource": [
+    "upload",
+    "generated",
+    "ingested"
+  ],
+  "AssetUsageKind": [
+    "version",
+    "editor_document",
+    "slide",
+    "product",
+    "brand_kit",
+    "conversation",
+    "template",
+    "music"
+  ],
+  "AuditAction": [
+    "content.approve",
+    "content.unapprove",
+    "content.delete",
+    "content.purge",
+    "content.restore",
+    "schedule.create",
+    "schedule.move",
+    "schedule.cancel",
+    "schedule.publish_now",
+    "publish.succeeded",
+    "publish.failed",
+    "social_account.connect",
+    "social_account.disconnect",
+    "user.create",
+    "user.update",
+    "user.disable",
+    "user.enable",
+    "user.delete",
+    "user.invite",
+    "user.invite_accept",
+    "user.self_delete",
+    "user.brand_remove",
+    "device.pair",
+    "device.revoke",
+    "publishing.cloud_set",
+    "publishing.cloud_clear",
+    "ai_key.save",
+    "ai_key.delete",
+    "ai.budget",
+    "brand.ai_cap",
+    "worker_token.create",
+    "worker_token.revoke",
+    "client.share",
+    "client.unshare",
+    "client.verbal_approval",
+    "client.approve",
+    "client.request_changes",
+    "client.comment",
+    "client.reply",
+    "client.upload"
+  ],
+  "AuditActorKind": [
+    "local",
+    "device",
+    "user",
+    "worker"
+  ],
+  "AuditEntityType": [
+    "content",
+    "schedule",
+    "social_account",
+    "user",
+    "device",
+    "publishing",
+    "ai_key",
+    "ai",
+    "worker_token",
+    "asset",
+    "brand"
+  ],
+  "BrandKitFontRole": [
+    "display",
+    "text",
+    "any"
+  ],
+  "BrandKitFontSource": [
+    "file",
+    "system"
+  ],
+  "BrandKitLogoBackground": [
+    "any",
+    "light",
+    "dark"
+  ],
+  "BrandProfileStatus": [
+    "draft",
+    "approved"
+  ],
+  "BrandSkillOrigin": [
+    "manual",
+    "ai_draft",
+    "restore"
+  ],
+  "BrandStatus": [
+    "active",
+    "archived"
+  ],
+  "BrandUserRole": [
+    "member",
+    "client"
+  ],
+  "CheckCategory": [
+    "brief",
+    "brand",
+    "layout",
+    "text",
+    "accuracy",
+    "visual"
+  ],
+  "CheckId": [
+    "brief.completeness",
+    "brand.colors",
+    "brand.fonts",
+    "brand.logo",
+    "brand.voice",
+    "layout.overflow",
+    "layout.safe-area",
+    "layout.contrast",
+    "layout.legibility",
+    "layout.consistency",
+    "text.caption-length",
+    "text.hashtags",
+    "text.banned-words",
+    "text.language",
+    "accuracy.products",
+    "accuracy.claims",
+    "visual.resolution",
+    "visual.distortion",
+    "visual.logo-legibility"
+  ],
+  "CheckSource": [
+    "deterministic",
+    "model"
+  ],
+  "CheckStatus": [
+    "pass",
+    "warn",
+    "fail",
+    "fixed",
+    "skipped"
+  ],
+  "CheckStrictness": [
+    "relaxed",
+    "standard",
+    "strict"
+  ],
+  "CheckTrigger": [
+    "generate",
+    "render",
+    "manual",
+    "fix"
+  ],
+  "ClaudeAccountStatus": [
+    "signed_in",
+    "signed_out",
+    "signing_in",
+    "not_installed",
+    "error"
+  ],
+  "ClaudeLimitChoice": [
+    "gemini",
+    "wait"
+  ],
+  "ClaudeLimitMode": [
+    "ask",
+    "gemini",
+    "wait"
+  ],
+  "ClientContentState": [
+    "awaiting_approval",
+    "changes_requested",
+    "approved",
+    "shared",
+    "scheduled",
+    "published"
+  ],
+  "ClientDecisionSource": [
+    "client",
+    "agency"
+  ],
+  "ClientFeedbackAuthor": [
+    "client",
+    "agency"
+  ],
+  "ClientFeedbackKind": [
+    "comment",
+    "changes_requested",
+    "approved"
+  ],
+  "ClientMessageAuthor": [
+    "client",
+    "agency",
+    "assistant"
+  ],
+  "ClientShareMode": [
+    "approval",
+    "info"
+  ],
+  "ClientShareState": [
+    "pending",
+    "approved",
+    "changes_requested"
+  ],
+  "CommentActionKind": [
+    "reply",
+    "hide",
+    "unhide",
+    "delete"
+  ],
+  "CommentActionStatus": [
+    "pending",
+    "sending",
+    "done",
+    "failed"
+  ],
+  "CommentFilter": [
+    "all",
+    "unread",
+    "unanswered"
+  ],
+  "ConsentState": [
+    "pending",
+    "allowed",
+    "denied",
+    "expired"
+  ],
+  "ContentReviseSkipReason": [
+    "not_found",
+    "deleted",
+    "no_version",
+    "busy",
+    "published",
+    "approved",
+    "brand"
+  ],
+  "ContentStatus": [
+    "draft",
+    "in_review",
+    "approved",
+    "scheduled",
+    "publishing",
+    "published",
+    "failed"
+  ],
+  "ContentType": [
+    "post",
+    "carousel",
+    "story",
+    "reel"
+  ],
+  "ContentVersionOrigin": [
+    "generated",
+    "manual_edit",
+    "ai_edit"
+  ],
+  "ConversationAudience": [
+    "owner",
+    "client"
+  ],
+  "ConversationStatus": [
+    "active",
+    "archived"
+  ],
+  "DevicePlatform": [
+    "ios",
+    "ipados",
+    "macos",
+    "other"
+  ],
+  "EditorDocumentKind": [
+    "wecra"
+  ],
+  "ErrorCode": [
+    "validation_error",
+    "not_found",
+    "conflict",
+    "invalid_transition",
+    "hash_mismatch",
+    "payload_too_large",
+    "unsupported_media_type",
+    "unauthorized",
+    "forbidden",
+    "reauth_required",
+    "rate_limited",
+    "brand_budget_exhausted",
+    "ai_budget_exhausted",
+    "internal_error"
+  ],
+  "GeminiAccountStatus": [
+    "ready",
+    "not_configured",
+    "error"
+  ],
+  "GeminiMode": [
+    "api",
+    "cli",
+    "both",
+    "none"
+  ],
+  "GenerationEngine": [
+    "wecra",
+    "html",
+    "svg",
+    "code"
+  ],
+  "HostAppearance": [
+    "system",
+    "light",
+    "dark"
+  ],
+  "HostKeyName": [
+    "CLOUDFLARE_TUNNEL_TOKEN",
+    "GEMINI_API_KEY",
+    "ELEVENLABS_API_KEY",
+    "STUDIO_ELEVENLABS_VOICE_ID",
+    "META_APP_SECRET",
+    "LINKEDIN_CLIENT_SECRET"
+  ],
+  "HostRoute": [
+    "local",
+    "lan",
+    "tunnel"
+  ],
+  "HostSettingsChangeStatus": [
+    "pending",
+    "applied",
+    "failed"
+  ],
+  "ImageSlotExpectation": [
+    "none",
+    "user_upload",
+    "ai_generate"
+  ],
+  "JobStatus": [
+    "queued",
+    "running",
+    "succeeded",
+    "failed",
+    "cancelled"
+  ],
+  "JobType": [
+    "demo.echo",
+    "content.generate",
+    "content.render",
+    "brand.analyze",
+    "image.generate",
+    "schedule.publish",
+    "chat.turn",
+    "brand.skill_draft",
+    "content.check",
+    "canvas.read",
+    "canvas.apply",
+    "canvas.create",
+    "canvas.session",
+    "canvas.import",
+    "media.analyze",
+    "insights.sync",
+    "comments.sync",
+    "comments.suggest",
+    "content.details",
+    "tool.install",
+    "tool.uninstall",
+    "brand.series_profile",
+    "instagram.import_history",
+    "product.label_read",
+    "music.analyze",
+    "music.generate"
+  ],
+  "MentionEntityKind": [
+    "product",
+    "content"
+  ],
+  "MessageAuthorKind": [
+    "client",
+    "agency"
+  ],
+  "MessageRole": [
+    "user",
+    "assistant",
+    "system"
+  ],
+  "MessageStatus": [
+    "streaming",
+    "complete",
+    "failed",
+    "cancelled"
+  ],
+  "MusicAnalysisStatus": [
+    "pending",
+    "done",
+    "failed"
+  ],
+  "MusicTempo": [
+    "slow",
+    "medium",
+    "fast"
+  ],
+  "MusicTrackOrigin": [
+    "upload",
+    "generated"
+  ],
+  "OAuthFlowStatus": [
+    "pending",
+    "exchanging",
+    "ready",
+    "connected",
+    "failed",
+    "cancelled",
+    "expired"
+  ],
+  "OAuthPlatform": [
+    "meta",
+    "linkedin"
+  ],
+  "PlanGenerateSkipReason": [
+    "generating",
+    "generated",
+    "edited",
+    "approved",
+    "published",
+    "no_content",
+    "manual"
+  ],
+  "PlanItemStatus": [
+    "planned",
+    "accepted",
+    "skipped"
+  ],
+  "PlanScheduleSkipReason": [
+    "not_approved",
+    "no_content",
+    "no_date",
+    "past",
+    "published",
+    "already_scheduled",
+    "no_account",
+    "no_time"
+  ],
+  "PlanStatus": [
+    "draft",
+    "proposed",
+    "accepted",
+    "rejected",
+    "superseded"
+  ],
+  "PlanningHistoryKind": [
+    "post",
+    "planned",
+    "rejected",
+    "skipped",
+    "deleted"
+  ],
+  "Platform": [
+    "instagram",
+    "facebook",
+    "linkedin"
+  ],
+  "PostInsightStatus": [
+    "pending",
+    "ok",
+    "partial",
+    "deleted",
+    "error"
+  ],
+  "ProductLabelSource": [
+    "owner",
+    "vision"
+  ],
+  "ProductPackaging": [
+    "jerrycan",
+    "bottle",
+    "bag",
+    "box",
+    "pouch",
+    "bucket",
+    "can",
+    "other",
+    "unknown"
+  ],
+  "ProductPhotoKind": [
+    "cutout",
+    "white_studio",
+    "environment",
+    "ai",
+    "unknown"
+  ],
+  "ProgressState": [
+    "pending",
+    "running",
+    "done",
+    "failed",
+    "skipped"
+  ],
+  "PublishLogStatus": [
+    "started",
+    "succeeded",
+    "failed"
+  ],
+  "PublishingMode": [
+    "cloud",
+    "local"
+  ],
+  "QuestionMode": [
+    "single",
+    "multiple",
+    "text"
+  ],
+  "RepurposeSkipReason": [
+    "not_found",
+    "deleted",
+    "no_version",
+    "unsupported"
+  ],
+  "RepurposeTarget": [
+    "story",
+    "reel"
+  ],
+  "ScheduleDelivery": [
+    "local",
+    "cloud"
+  ],
+  "ScheduleStatus": [
+    "pending",
+    "publishing",
+    "published",
+    "failed",
+    "cancelled"
+  ],
+  "SectorTag": [
+    "tarim",
+    "gida",
+    "saglik",
+    "egitim",
+    "teknoloji",
+    "cevre",
+    "moda",
+    "eticaret",
+    "evcil",
+    "turizm",
+    "finans",
+    "spor",
+    "insaat",
+    "hukuk",
+    "kultur"
+  ],
+  "SeriesConsistency": [
+    "strict",
+    "loose"
+  ],
+  "SeriesFamilyKind": [
+    "device",
+    "photo",
+    "graphic"
+  ],
+  "SeriesFeatureSource": [
+    "canvas",
+    "html",
+    "svg",
+    "code",
+    "image"
+  ],
+  "SeriesGround": [
+    "dark",
+    "light",
+    "colour",
+    "photo"
+  ],
+  "SeriesTextDensity": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "SessionPlatform": [
+    "ios",
+    "ipados",
+    "macos",
+    "web",
+    "android",
+    "other"
+  ],
+  "SocialAccountStatus": [
+    "pending",
+    "connected",
+    "needs_reauth",
+    "disabled"
+  ],
+  "SpecialDayCategory": [
+    "resmi",
+    "dini",
+    "anma",
+    "ticari",
+    "toplumsal",
+    "sektor"
+  ],
+  "SpecialDayImportance": [
+    "high",
+    "normal",
+    "low"
+  ],
+  "SpecialDayTone": [
+    "kutlama",
+    "milli",
+    "dini",
+    "anma",
+    "ticari",
+    "farkindalik"
+  ],
+  "TemplateFieldKind": [
+    "text",
+    "image"
+  ],
+  "TemplateFillMode": [
+    "manual",
+    "ai"
+  ],
+  "TemplateKind": [
+    "html",
+    "canvas"
+  ],
+  "TokenHealthStatus": [
+    "valid",
+    "expiring_soon",
+    "invalid",
+    "missing_scopes",
+    "unchecked"
+  ],
+  "ToolId": [
+    "claude",
+    "gemini",
+    "chromium",
+    "ffmpeg",
+    "python",
+    "cloudflared",
+    "whisper"
+  ],
+  "ToolState": [
+    "installed",
+    "missing",
+    "outdated",
+    "installing",
+    "failed"
+  ],
+  "ToolStepState": [
+    "running",
+    "done",
+    "error"
+  ],
+  "TrashFilter": [
+    "exclude",
+    "only",
+    "include"
+  ],
+  "UserRole": [
+    "owner",
+    "member",
+    "client"
+  ],
+  "UserStatus": [
+    "invited",
+    "active",
+    "disabled"
+  ],
+  "WorkerScheduleClaimRefusal": [
+    "cancelled",
+    "published",
+    "failed",
+    "cloud",
+    "in_progress",
+    "approval_changed",
+    "missed"
+  ]
+}
