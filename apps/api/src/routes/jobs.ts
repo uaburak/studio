@@ -27,6 +27,7 @@ import {
 } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { computeRequirements } from "../lib/job-requirements.ts";
+import { assertReelMusicTrack } from "../lib/music-library.ts";
 import { toPage } from "../lib/pagination.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import type { Principal } from "../middleware/access.ts";
@@ -136,6 +137,14 @@ export async function createJob(
           path: `payload.${i.path}`.replace(/\.$/, ""),
         })),
       );
+    }
+  }
+
+  // "Müziği değiştir" on a reel: only a general track or one of the post's own brand (404).
+  if (input.type === "content.render") {
+    const music = (input.payload.reel as { music?: { trackId?: unknown } } | undefined)?.music;
+    if (music && typeof music.trackId === "string") {
+      await assertReelMusicTrack(db, music.trackId, brandId);
     }
   }
 

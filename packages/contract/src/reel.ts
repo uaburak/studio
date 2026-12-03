@@ -70,13 +70,18 @@ export const ReelWord = z
   .meta({ id: "ReelWord" });
 export type ReelWord = z.infer<typeof ReelWord>;
 
-/** A music bed (A5): a track of the Mac's music library or a brand audio upload. */
+/**
+ * A music bed (A5): a track of the cloud music library (music.ts; `source: "asset"` with
+ * `trackId`), the Mac's music folder (`library`) or a brand audio upload (`asset`).
+ */
 export const ReelMusic = z
   .object({
     source: z.enum(["library", "asset"]),
-    /** File name in the library (`<state>/music/`) or the asset's file name (shown in notes). */
+    /** Track title (library), file name (`<state>/music/`) or the asset's file name (notes). */
     name: z.string().min(1).max(200),
     assetId: EntityId.nullable().default(null),
+    /** The music library track (cloud); absent for the Mac folder and older reels. */
+    trackId: EntityId.nullable().optional(),
     /** Hex SHA-256 of the track (finds a renamed library file again). */
     sha256: z.string().max(64).nullable().default(null),
     /** Where in the track the reel starts (its strongest bar). */
@@ -169,6 +174,11 @@ export const ReelSpecPatch = z
     durationMs: z.number().int().min(REEL_MIN_DURATION_MS).max(REEL_MAX_DURATION_MS).optional(),
     coverAtMs: Ms.nullable().optional(),
     voice: z.string().max(64).nullable().optional(),
+    /**
+     * Change the music bed ("Müziği değiştir / kapat"): a music library track (`trackId`, the
+     * brand's own or a general one; the API checks it), or `trackId: null` for no music.
+     */
+    music: z.object({ trackId: EntityId.nullable() }).optional(),
   })
   .meta({ id: "ReelSpecPatch" });
 export type ReelSpecPatch = z.infer<typeof ReelSpecPatch>;

@@ -190,10 +190,20 @@ export type AssetList = z.infer<typeof AssetList>;
  * - `product`: a product photo; `brand_kit`: a logo, font or sample post of the brand kit;
  * - `conversation`: attached in a chat (does not block deleting; the chat keeps a broken picture
  *   once the file is purged);
- * - `template`: a brand template's preview, document or picture (N9).
+ * - `template`: a brand template's preview, document or picture (N9);
+ * - `music`: a track of the music library (music.ts; delete it there, Medya → Müzik).
  */
 export const AssetUsageKind = z
-  .enum(["version", "editor_document", "slide", "product", "brand_kit", "conversation", "template"])
+  .enum([
+    "version",
+    "editor_document",
+    "slide",
+    "product",
+    "brand_kit",
+    "conversation",
+    "template",
+    "music",
+  ])
   .meta({ id: "AssetUsageKind" });
 export type AssetUsageKind = z.infer<typeof AssetUsageKind>;
 
@@ -205,6 +215,7 @@ export const BLOCKING_ASSET_USAGES = [
   "product",
   "brand_kit",
   "template",
+  "music",
 ] as const satisfies readonly AssetUsageKind[];
 
 export const AssetUsage = z

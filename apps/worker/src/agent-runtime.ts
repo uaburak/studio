@@ -61,6 +61,7 @@ import { createSchedulePublishHandler, type SchedulePublishDeps } from "./publis
 import { SchedulePoller } from "./publish/poller.ts";
 import type { JobRegistry } from "./registry.ts";
 import { createContentRenderHandler } from "./render/handler.ts";
+import { createMusicAnalyzeHandler, createMusicGenerateHandler } from "./video/music-library.ts";
 import { createMediaAnalyzeHandler } from "./vision/analyze.ts";
 import {
   createVisionHelper,
@@ -523,23 +524,28 @@ export class AgentRuntime {
   }
 
   register(registry: JobRegistry): JobRegistry {
-    return registry
-      .register("content.render", createContentRenderHandler(this.deps))
-      .register("schedule.publish", createSchedulePublishHandler(this.deps))
-      .register("chat.turn", createChatTurnHandler(this.deps))
-      .register("content.generate", createContentGenerateHandler(this.deps))
-      .register("brand.analyze", createBrandAnalyzeHandler(this.deps))
-      .register("image.generate", createImageGenerateHandler(this.deps))
-      .register("brand.skill_draft", createBrandSkillDraftHandler(this.deps))
-      .register("content.check", createContentCheckHandler(this.deps))
-      .register("media.analyze", createMediaAnalyzeHandler({ ...this.deps, vision: this.vision }))
-      .register("insights.sync", createInsightsSyncHandler(this.deps))
-      .register("comments.sync", createCommentsSyncHandler(this.deps))
-      .register("comments.suggest", createCommentsSuggestHandler(this.deps))
-      .register("content.details", createContentDetailsHandler(this.deps))
-      .register("brand.series_profile", createSeriesProfileHandler(this.deps))
-      .register("instagram.import_history", createInstagramImportHandler(this.deps))
-      .register("product.label_read", createProductLabelReadHandler(this.deps));
+    return (
+      registry
+        .register("content.render", createContentRenderHandler(this.deps))
+        .register("schedule.publish", createSchedulePublishHandler(this.deps))
+        .register("chat.turn", createChatTurnHandler(this.deps))
+        .register("content.generate", createContentGenerateHandler(this.deps))
+        .register("brand.analyze", createBrandAnalyzeHandler(this.deps))
+        .register("image.generate", createImageGenerateHandler(this.deps))
+        .register("brand.skill_draft", createBrandSkillDraftHandler(this.deps))
+        .register("content.check", createContentCheckHandler(this.deps))
+        .register("media.analyze", createMediaAnalyzeHandler({ ...this.deps, vision: this.vision }))
+        .register("insights.sync", createInsightsSyncHandler(this.deps))
+        .register("comments.sync", createCommentsSyncHandler(this.deps))
+        .register("comments.suggest", createCommentsSuggestHandler(this.deps))
+        .register("content.details", createContentDetailsHandler(this.deps))
+        .register("brand.series_profile", createSeriesProfileHandler(this.deps))
+        .register("instagram.import_history", createInstagramImportHandler(this.deps))
+        .register("product.label_read", createProductLabelReadHandler(this.deps))
+        // The music library (Reels): measuring a new track, ElevenLabs Music when switched on.
+        .register("music.analyze", createMusicAnalyzeHandler(this.deps))
+        .register("music.generate", createMusicGenerateHandler(this.deps))
+    );
   }
 
   /**

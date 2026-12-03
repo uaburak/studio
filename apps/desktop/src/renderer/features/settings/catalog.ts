@@ -176,6 +176,13 @@ export const ITEMS = {
     "Yüklenen görseller Mac'te ücretsiz etiketlenir (Apple Vision). Açıkken Gemini her yeni görsele kısa bir Türkçe açıklama da yazar: ücretli, aylık bütçeyi aşmaz.",
     "medya etiket açıklama görsel arama vision",
   ),
+  musicGeneration: item(
+    "usage.musicGeneration",
+    "usage",
+    "Reels için müzik üretimi",
+    "Açıkken müzik kütüphanesinde uygun parça yoksa ElevenLabs Music ile parça üretilir ve kütüphaneye eklenir (Medya → Müzik → Müzik üret). Ücretli (dakikası 0,15 $), aylık bütçe ve marka tavanı içinde; worker'da ELEVENLABS_API_KEY tanımlı olmalı.",
+    "müzik reels elevenlabs şarkı ses üretim parça",
+  ),
   geminiCredit: item(
     "usage.geminiCredit",
     "usage",

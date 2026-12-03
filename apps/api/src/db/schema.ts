@@ -95,6 +95,10 @@ export const ENUMS = {
   clientFeedbackKind: ["comment", "changes_requested", "approved"],
   // --- verbal approvals (0040) ---
   clientDecisionSource: ["client", "agency"],
+  // --- the music library (Reels music beds; 0070) ---
+  musicTempo: ["slow", "medium", "fast"],
+  musicTrackOrigin: ["upload", "generated"],
+  musicAnalysisStatus: ["pending", "done", "failed"],
 } as const;
 
 /**
@@ -1606,7 +1610,58 @@ export const aiSettings = sqliteTable("ai_settings", {
   limitDecidedAt: integer("limit_decided_at", { mode: "timestamp_ms" }),
   /** N12 (0022): describe new pictures with the AI (paid, within the budget); off by default. */
   mediaCaptions: integer("media_captions", { mode: "boolean" }).notNull().default(false),
+  /** Reels music (0070): make tracks with ElevenLabs Music (paid, within the budget); off by default. */
+  musicGeneration: integer("music_generation", { mode: "boolean" }).notNull().default(false),
   updatedAt: updatedAt(),
+});
+
+// --- music library (Reels music beds; 0070) ------------------------------------------------
+// A track of the music library (contract music.ts): an audio asset plus its tags. `brand_id` null
+// = the general library (every brand may use it, only the owner manages it). The file itself is
+// an asset of `asset_brand_id`'s media (assets need a brand), hidden from that brand's library
+// list and protected from the media delete (usage `music`).
+
+export const musicTracks = sqliteTable(
+  "music_tracks",
+  {
+    id: text("id").primaryKey(),
+    /** null = the general library. */
+    brandId: text("brand_id").references(() => brands.id),
+    assetId: text("asset_id")
+      .notNull()
+      .references(() => assets.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    /** string[] (Turkish mood words). */
+    moods: text("moods", { mode: "json" }).$type<string[]>().notNull(),
+    tempo: text("tempo", { enum: ENUMS.musicTempo }),
+    bpm: real("bpm"),
+    durationMs: integer("duration_ms"),
+    license: text("license").notNull().default(""),
+    origin: text("origin", { enum: ENUMS.musicTrackOrigin }).notNull(),
+    analysisStatus: text("analysis_status", { enum: ENUMS.musicAnalysisStatus }).notNull(),
+    analysisNote: text("analysis_note"),
+    analyzedAt: integer("analyzed_at", { mode: "timestamp_ms" }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("music_tracks_asset_unique").on(t.assetId),
+    index("music_tracks_brand_idx").on(t.brandId, t.id),
+    check(
+      "music_tracks_tempo_check",
+      sql`${t.tempo} is null or ${oneOf(t.tempo, ENUMS.musicTempo)}`,
+    ),
+    check("music_tracks_origin_check", oneOf(t.origin, ENUMS.musicTrackOrigin)),
+    check("music_tracks_analysis_check", oneOf(t.analysisStatus, ENUMS.musicAnalysisStatus)),
+  ],
+);
+
+/** The "müzik kütüphanen boş" note was shown for the brand (once per brand; 0070). */
+export const musicNotices = sqliteTable("music_notices", {
+  brandId: text("brand_id")
+    .primaryKey()
+    .references(() => brands.id),
+  emptyNoticeAt: integer("empty_notice_at", { mode: "timestamp_ms" }).notNull(),
 });
 
 // --- approval requests ("Onay bekleyenler", docs/URETIM-RESIM.md; 0024) ----------------------

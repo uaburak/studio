@@ -54,6 +54,7 @@ import {
   compositionFits,
   type PreparedMusic,
   type PreparedVoice,
+  prepareTrack,
   renderComposition,
   resolveStoredMusic,
   StoryboardError,
@@ -73,6 +74,8 @@ import {
   probeMedia,
   resolveFfmpegBin,
 } from "./ffmpeg.ts";
+import { libraryCandidate } from "./music.ts";
+import type { MusicSeams } from "./music-library.ts";
 import {
   type BuiltComposition,
   buildFallbackPlan,
@@ -229,7 +232,7 @@ export function createPlaywrightReelFrameCapturer(
 
 // --- engine -----------------------------------------------------------------------------
 
-export interface ReelEngineTestSeams {
+export interface ReelEngineTestSeams extends MusicSeams {
   ffmpeg?: FfmpegRunner;
   frameCapturer?: ReelFrameCapturer;
   ttsProvider?: TtsProvider;
@@ -773,6 +776,7 @@ function composeContext(ctx: EngineContext): ComposeContext {
     sessions: ctx.seams?.compositionSessions ?? createChromiumCompositionSession(),
     resolver: reelResolver(ctx),
     jobId: ctx.jobId,
+    musicSeams: ctx.seams,
   };
 }
 
@@ -1577,6 +1581,11 @@ export function applyReelPatch(spec: ReelSpec, patch: ReelSpecPatch): ReelSpec {
     ...(patch.coverAtMs !== undefined ? { coverAtMs: patch.coverAtMs } : {}),
     ...(patch.voice !== undefined ? { voice: patch.voice } : {}),
   };
+  // "Müziği kapat": no bed (a library track is resolved by `applyMusicChange`).
+  if (patch.music && patch.music.trackId === null) {
+    next.audioAssetId = null;
+    if (next.composition) next.composition = { ...next.composition, music: null };
+  }
   const scriptChanged =
     patch.narrationScript !== undefined &&
     patch.narrationScript.trim() !== spec.narrationScript.trim();
@@ -1630,7 +1639,21 @@ export async function renderExistingReelVersion(input: {
       progress: input.progress,
     },
     async (ctx) => {
-      const rendered = await renderSpec(ctx, { spec, platforms });
+      let next = spec;
+      let preparedMusic: PreparedMusic | null | undefined;
+      const trackId = input.patch?.music?.trackId;
+      if (trackId) {
+        const changed = await applyMusicChange(ctx, spec, trackId, input.content.brandId);
+        next = changed.spec;
+        preparedMusic = changed.music;
+      } else if (input.patch?.music && trackId === null) {
+        preparedMusic = null;
+      }
+      const rendered = await renderSpec(ctx, {
+        spec: next,
+        platforms,
+        ...(preparedMusic !== undefined ? { preparedMusic } : {}),
+      });
       const changes = input.patch ? describePatch(input.patch) : "yeniden render";
       const stored = await storeReel(ctx, {
         content: input.content,
@@ -1678,5 +1701,42 @@ function describePatch(patch: ReelSpecPatch): string {
   if (patch.captions !== undefined) parts.push(patch.captions ? "altyazı açık" : "altyazı kapalı");
   if (patch.coverAtMs !== undefined) parts.push("kapak karesi");
   if (patch.voice !== undefined) parts.push("ses");
+  if (patch.music !== undefined)
+    parts.push(patch.music.trackId === null ? "müzik kapalı" : "müzik değişti");
   return parts.join(", ") || "yeniden render";
+}
+
+/**
+ * "Müziği değiştir": the library track becomes the reel's bed (`audioAssetId`, and the AI
+ * composition's measured `music` with its entry bar). Only a general track or the brand's own
+ * (the API checked it when the job was made; checked again here).
+ */
+async function applyMusicChange(
+  ctx: EngineContext,
+  spec: ReelSpec,
+  trackId: string,
+  brandId: string,
+): Promise<{ spec: ReelSpec; music: PreparedMusic | undefined }> {
+  let track: Awaited<ReturnType<StudioApi["client"]["workerMusic"]["get"]>>;
+  try {
+    track = await ctx.deps.api.client.workerMusic.get(trackId, { signal: ctx.signal });
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    throw new Error(
+      `Seçilen müzik parçası bulunamadı; kütüphaneden kaldırılmış olabilir (${(error as Error).message.slice(0, 120)}).`,
+    );
+  }
+  if (track.brandId !== null && track.brandId !== brandId) {
+    throw new Error("Seçilen müzik parçası başka bir markanın; bu Reels'te kullanılamaz.");
+  }
+  ctx.progress(0.06, "Müzik hazırlanıyor");
+  const next: ReelSpec = { ...spec, audioAssetId: track.assetId };
+  if (!next.composition) return { spec: next, music: undefined };
+  const music = await prepareTrack(
+    composeContext(ctx),
+    libraryCandidate(track),
+    next.durationMs / 1000,
+  );
+  ctx.warnings.push(`Müzik değiştirildi: “${track.title}”.`);
+  return { spec: { ...next, composition: { ...next.composition, music: music.meta } }, music };
 }

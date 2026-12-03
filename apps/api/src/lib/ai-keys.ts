@@ -381,6 +381,7 @@ export function toPreferences(row: AiSettingsRow | null, nowMs = Date.now()): Ai
     stopAtBudget: row?.stopAtBudget ?? false,
     limitDecision: activeDecision(row, nowMs),
     mediaCaptions: row?.mediaCaptions ?? false,
+    musicGeneration: row?.musicGeneration ?? false,
     updatedAt: row ? row.updatedAt.toISOString() : null,
   };
 }
@@ -423,6 +424,7 @@ export async function savePreferences(
     monthlyBudgetUsd?: number | null;
     stopAtBudget?: boolean;
     mediaCaptions?: boolean;
+    musicGeneration?: boolean;
   },
   /** Written in the same batch when anything changes (the audit entry). */
   extra: BatchItem<"sqlite">[] = [],
@@ -440,6 +442,7 @@ export async function savePreferences(
   if (input.monthlyBudgetUsd !== undefined) patch.geminiMonthlyBudgetUsd = input.monthlyBudgetUsd;
   if (input.stopAtBudget !== undefined) patch.stopAtBudget = input.stopAtBudget;
   if (input.mediaCaptions !== undefined) patch.mediaCaptions = input.mediaCaptions;
+  if (input.musicGeneration !== undefined) patch.musicGeneration = input.musicGeneration;
   if (Object.keys(patch).length === 0) return;
   await patchSettings(db, patch, extra);
 }

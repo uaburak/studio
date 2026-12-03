@@ -641,6 +641,41 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   },
   { method: "GET", path: "/api/jobs/{id}", rule: p({ id: "job" }) },
   { method: "POST", path: "/api/jobs/{id}/cancel", rule: p({ id: "job" }) },
+  // --- music library (lib/music-library.ts) -----------------------------------------------------
+  // Tracks are not in ENTITY_SOURCES on purpose: a general track has no brand, and an admin may
+  // still pick it for its reels. The handlers apply the rules (general: read only; another
+  // brand's track: 404).
+  { method: "GET", path: "/api/music/tracks", rule: LIST },
+  {
+    method: "POST",
+    path: "/api/music/tracks",
+    rule: { kind: "handler", why: "multipart: marka ve genel kütüphane kuralı işleyicide" },
+  },
+  {
+    method: "GET",
+    path: "/api/music/tracks/{id}",
+    rule: { kind: "handler", why: "genel parça herkese açık, marka parçası kapsamda (işleyici)" },
+  },
+  {
+    method: "PATCH",
+    path: "/api/music/tracks/{id}",
+    rule: { kind: "handler", why: "genel parça yalnızca sahibin (işleyici)" },
+  },
+  {
+    method: "DELETE",
+    path: "/api/music/tracks/{id}",
+    rule: { kind: "handler", why: "genel parça yalnızca sahibin (işleyici)" },
+  },
+  {
+    method: "GET",
+    path: "/api/music/tracks/{id}/content",
+    rule: { kind: "handler", why: "genel parça dinlenebilir, marka parçası kapsamda (işleyici)" },
+  },
+  {
+    method: "POST",
+    path: "/api/music/generate",
+    rule: p({}, { body: { brandId: "brand" }, requireBrand: true }),
+  },
   // --- planning ---------------------------------------------------------------------------------
   { method: "GET", path: "/api/special-days", rule: { kind: "scoped" } },
   { method: "GET", path: "/api/special-days/overrides", rule: OWNER },

@@ -33,6 +33,32 @@ export interface ReelDraft {
   captions: boolean;
   /** Footage length (only `footage_edit` sets it directly). */
   durationMs: number;
+  /**
+   * "Müziği değiştir / kapat": a music library track, or `trackId: null` for none; absent = the
+   * music stays as it is.
+   */
+  music?: { trackId: string | null };
+}
+
+/**
+ * The draft with its music set to `trackId` (null: none). Choosing what the reel already has
+ * (`current`: its library track, `hasMusic`: any bed at all) is no change.
+ */
+export function setDraftMusic(
+  d: ReelDraft,
+  trackId: string | null,
+  current: { trackId: string | null; hasMusic: boolean },
+): ReelDraft {
+  const rest = clearDraftMusic(d);
+  const same =
+    trackId === null ? !current.hasMusic : current.trackId !== null && trackId === current.trackId;
+  return same ? rest : { ...rest, music: { trackId } };
+}
+
+/** The draft without a music change (the reel keeps its music). */
+export function clearDraftMusic(d: ReelDraft): ReelDraft {
+  const { music: _unchanged, ...rest } = d;
+  return rest;
 }
 
 export function reelDraft(spec: ReelSpec): ReelDraft {
@@ -136,6 +162,7 @@ export function draftPatch(d: ReelDraft): ReelSpecPatch | null {
   if (d.captions !== base.captions) p.captions = d.captions;
   if (base.recipe === "footage_edit" && d.durationMs !== base.durationMs)
     p.durationMs = d.durationMs;
+  if (d.music) p.music = { trackId: d.music.trackId };
   return Object.keys(p).length > 0 ? p : null;
 }
 

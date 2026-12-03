@@ -20,6 +20,7 @@ const USAGE_GROUP: Record<AssetUsage["kind"], string> = {
   brand_kit: "Marka kitinde",
   conversation: "Sohbetlerde",
   template: "Şablonlarda",
+  music: "Müzik kütüphanesinde",
 };
 
 /** The blocking usages first, grouped as the dialog shows them. */

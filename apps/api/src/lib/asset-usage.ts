@@ -14,6 +14,7 @@ import {
   conversationAliases,
   conversations,
   jobs,
+  musicTracks,
 } from "../db/schema.ts";
 import { readBrandKit } from "../routes/brand-kits.ts";
 import { readPublishDetails } from "./publish-details.ts";
@@ -273,6 +274,22 @@ export async function assetUsages(
       kind: "brand_kit",
       blocking: true,
       label,
+      contentId: null,
+      version: null,
+      productId: null,
+      conversationId: null,
+    });
+  }
+
+  // A track of the music library: removed there (Medya → Müzik), never from the media list.
+  for (const t of await db
+    .select({ title: musicTracks.title, brandId: musicTracks.brandId })
+    .from(musicTracks)
+    .where(eq(musicTracks.assetId, asset.id))) {
+    out.push({
+      kind: "music",
+      blocking: true,
+      label: `${quoted(t.title)} müzik kütüphanesinde${t.brandId === null ? " (genel)" : ""}`,
       contentId: null,
       version: null,
       productId: null,

@@ -360,6 +360,12 @@ export const AiPreferences = z
      * free either way.
      */
     mediaCaptions: z.boolean().optional(),
+    /**
+     * Reels music: make a track with ElevenLabs Music (paid; within the budget and the brand cap)
+     * when the library has none that suits, and "Müzik üret" in Medya → Müzik. Off by default
+     * (absent from older servers = off); needs `ELEVENLABS_API_KEY` on the worker too.
+     */
+    musicGeneration: z.boolean().optional(),
     updatedAt: Timestamp.nullable(),
   })
   .meta({ id: "AiPreferences" });
@@ -372,6 +378,7 @@ export const AiPreferencesPut = z
     monthlyBudgetUsd: z.number().min(0).max(1_000_000).nullable().optional(),
     stopAtBudget: z.boolean().optional(),
     mediaCaptions: z.boolean().optional(),
+    musicGeneration: z.boolean().optional(),
   })
   .meta({ id: "AiPreferencesPut" });
 export type AiPreferencesPut = z.input<typeof AiPreferencesPut>;

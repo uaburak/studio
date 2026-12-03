@@ -40,6 +40,7 @@ import { hubRoutes } from "./routes/hub.ts";
 import { insightRoutes } from "./routes/insights.ts";
 import { instagramImportRoutes } from "./routes/instagram-import.ts";
 import { createJob, hubStub, jobRoutes } from "./routes/jobs.ts";
+import { musicRoutes } from "./routes/music.ts";
 import { planningRoutes } from "./routes/planning.ts";
 import { agentRunRoutes, planRoutes } from "./routes/plans.ts";
 import { publishDetailRoutes } from "./routes/publish-details.ts";
@@ -146,6 +147,7 @@ app.route("/", socialAccountRoutes);
 app.route("/", instagramImportRoutes); // /api/social-accounts/{id}/instagram-import, /api/worker/instagram-import/* (Faz I1)
 app.route("/", assetRoutes);
 app.route("/", assetAnalysisRoutes); // /api/assets/{id}/similar, backfill, /api/worker/assets/* (N12)
+app.route("/", musicRoutes); // /api/music/*, /api/worker/music/* (Reels music library)
 app.route("/", contentRoutes);
 app.route("/", contentCheckRoutes); // /api/contents/{id}/checks, /api/brands/{id}/check-settings (roadmap 13)
 app.route("/", jobRoutes);
