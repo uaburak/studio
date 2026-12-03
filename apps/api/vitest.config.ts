@@ -51,6 +51,11 @@ export default defineConfig(async () => {
                   STUDIO_BOOTSTRAP_TOKEN: "test-bootstrap-token-0123456789abcdef",
                   STUDIO_WEB_ORIGINS: "https://web.studio.test, https://app.studio.test",
                   STUDIO_RATE_LIMIT_PER_MINUTE: "60",
+                  // The cloud's own app settings (test/cloud/oauth-flows.test.ts): a Meta App ID
+                  // without its secret, a LinkedIn app with both (test-only values).
+                  META_APP_ID: "1999000000000001",
+                  LINKEDIN_CLIENT_ID: "cloud-li-client-id",
+                  LINKEDIN_CLIENT_SECRET: "linkedin-client-secret-for-tests",
                 },
               },
             }),

@@ -527,7 +527,12 @@ indirgeyici `state.aliases`'ı tutar (snapshot'tan alır, `conversation.updated.
   uygulama `GET /api/social-accounts/oauth/{id}` ile izler ve seçimi `POST …/{id}/confirm` ile gönderir. Hiçbir token
   uygulamaya dönmez; sırlar akış bitince ya da süresi dolunca silinir. Yerel kipte bu uçlar 404 (Mac'in döngü dönüşü
   aynen çalışır). Meta / LinkedIn uygulamasına eklenecek adresler: `<API kökeni>/api/oauth/meta/callback` ve
-  `<API kökeni>/api/oauth/linkedin/callback`.
+  `<API kökeni>/api/oauth/linkedin/callback`. Bulutun kendi uygulama ayarları (`META_APP_ID` / `META_APP_SECRET`,
+  `LINKEDIN_CLIENT_ID` / `LINKEDIN_CLIENT_SECRET`) yalnızca sahibe `GET /api/social-accounts/oauth/config` ile
+  görünür: kimlikler ve "sır tanımlı mı" bayrağı; sırrın kendisi hiç dönmez (Admin, müşteri, worker 403). Sır bulutta
+  aynı kimlik için tanımlıysa `start` `clientSecret`'sız çağrılabilir. `start`'a `returnTo: "app" | "web"` verilirse
+  dönüş sayfa yerine 303 ile sabit bir yere gider (`studio://oauth-done` ya da aynı kökende `/oauth-done`), sorguda
+  yalnızca `flow` ve `status` (`ready` / `connected` / `failed`) olur; serbest adres kabul edilmez (göç `0120`).
 - **Ön denetim:** `preflight` ve her `POST /api/schedules` `@studio/publishers` doğrulayıcılarını (Instagram JPEG,
   oranlar, açıklama/hashtag sınırları, carousel, Reels süresi…) Türkçe mesajlarla çalıştırır. Bulut yayıncı yokken
   Instagram/Facebook görsel türleri reddedilir (Meta görseli herkese açık adresten indirir; Mac'e ulaşamaz).
@@ -574,6 +579,9 @@ bilerek yok: silinen hesap turu kapsamsız yapmasın).
 `publish_resumes`, `publish_media`, `publish_lease`, `publish_lease_until`, `cloud_check_after`) ve
 `schedules_publisher_idx`'i ekler; eski kod bunları okumaz, yani göç dağıtımdan önce uygulanabilir. `publisher`
 için CHECK kısıtı bilerek yok (eklemek `schedules`'ı yeniden kurardı); değeri yalnızca API yazar.
+`0120_oauth_return_to` yalnızca `oauth_flows.return_to`'yu (boş olabilir) ekler: bağlama dönüşünden sonra tarayıcının
+gideceği sabit yer (`app` / `web`, sözleşmede `OAuthReturnTo`; serbest adres değil). CHECK yok (tabloyu yeniden
+kurardı); değeri yalnızca API, doğrulanmış enumdan yazar. Eski kod sütunu okumaz; göç dağıtımdan önce uygulanabilir.
 
 ```sh
 pnpm --filter @studio/api db:generate --name <kisa_ad>      # şema değişince yeni migration üretir (çevrimdışı)

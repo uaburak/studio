@@ -1,6 +1,7 @@
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import {
   OAUTH_CALLBACK_PATHS,
+  type OAuthAppConfig,
   type OAuthFlow,
   type OAuthFlowStarted,
   type SocialAccount,
@@ -538,5 +539,193 @@ describe("LinkedIn", () => {
       secret_ciphertext: null,
       token_ciphertext: null,
     });
+  });
+});
+
+// --- the cloud's own app settings and the way back to the app ----------------------------------------
+
+/** The vitest `cloud` project's bindings (vitest.config.ts): test-only values. */
+const CLOUD_META_ID = "1999000000000001";
+const CLOUD_LI_ID = "cloud-li-client-id";
+
+/** The redirect without following it (a `studio://` Location cannot be followed). */
+async function redirectManual(platform: "meta" | "linkedin", query: Record<string, string>) {
+  const qs = new URLSearchParams(query).toString();
+  return exports.default.fetch(`${CLOUD_BASE}${OAUTH_CALLBACK_PATHS[platform]}?${qs}`, {
+    headers: { "CF-Connecting-IP": "203.0.113.200" },
+    redirect: "manual",
+  });
+}
+
+describe("the cloud's app settings", () => {
+  it("gives the owner the IDs and whether a secret is there, never the secret", async () => {
+    const owner = await signedIn("owner");
+    // Reading needs no recent password check.
+    await ageReauth(owner.sessionId, 30);
+    const res = await call<OAuthAppConfig>(
+      "GET",
+      "/api/social-accounts/oauth/config",
+      bearer(owner.token),
+    );
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual({
+      meta: { appId: CLOUD_META_ID, secretConfigured: false },
+      linkedin: { clientId: CLOUD_LI_ID, secretConfigured: true },
+    });
+    expect(JSON.stringify(res.body)).not.toContain(LI_SECRET);
+
+    expectCode(await call("GET", "/api/social-accounts/oauth/config"), 401, "unauthorized");
+    for (const role of ["member", "client"] as const) {
+      const other = await signedIn(role);
+      expectCode(
+        await call("GET", "/api/social-accounts/oauth/config", bearer(other.token)),
+        403,
+        "forbidden",
+      );
+    }
+    await ageReauth(owner.sessionId, 1);
+    const minted = await call<{ token: string }>(
+      "POST",
+      "/api/workers/tokens",
+      bearer(owner.token),
+      { name: "Mac" },
+    );
+    expect(minted.status).toBe(201);
+    expectCode(
+      await call("GET", "/api/social-accounts/oauth/config", bearer(minted.body.token)),
+      403,
+      "forbidden",
+    );
+  });
+
+  it("starts with the cloud's ID and secret when the app sends none", async () => {
+    const owner = await signedIn("owner");
+    const brandId = await brandOf(owner.token);
+    const started = await call<OAuthFlowStarted>(
+      "POST",
+      "/api/social-accounts/oauth/start",
+      bearer(owner.token),
+      { platform: "linkedin", brandId, clientId: CLOUD_LI_ID },
+    );
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    // Nothing sealed on the row: the cloud's secret is read at the redirect.
+    expect((await flowRow(started.body.flow.id))?.secret_ciphertext).toBeNull();
+    fakeLinkedIn(`sub-${crypto.randomUUID().slice(0, 8)}`);
+    const back = await redirect("linkedin", { code: "LI-CODE", state: stateOf(started.body) });
+    expect(back.status, String(back.body)).toBe(200);
+    expect((await flowRow(started.body.flow.id))?.status).toBe("connected");
+    // The Meta App ID alone (no secret in the cloud) still needs the app's secret.
+    expectCode(
+      await call("POST", "/api/social-accounts/oauth/start", bearer(owner.token), {
+        platform: "meta",
+        brandId,
+        clientId: CLOUD_META_ID,
+      }),
+      400,
+      "validation_error",
+    );
+  });
+});
+
+describe("back to the app after the redirect", () => {
+  it("sends the browser to studio://oauth-done with only the flow and its status", async () => {
+    const owner = await signedIn("owner");
+    const brandId = await brandOf(owner.token);
+    const started = await call<OAuthFlowStarted>(
+      "POST",
+      "/api/social-accounts/oauth/start",
+      bearer(owner.token),
+      { platform: "meta", brandId, clientId: APP_ID, clientSecret: APP_SECRET, returnTo: "app" },
+    );
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    const id = started.body.flow.id;
+    fakeGraph(`${Math.floor(Math.random() * 1e14)}`, `1784${Math.floor(Math.random() * 1e11)}`);
+    const state = stateOf(started.body);
+    const back = await redirectManual("meta", { code: "CODE-APP", state });
+    expect(back.status).toBe(303);
+    expect(back.headers.get("cache-control")).toBe("no-store");
+    expect(back.headers.get("referrer-policy")).toBe("no-referrer");
+    const location = new URL(back.headers.get("location") ?? "");
+    expect(`${location.protocol}//${location.host}${location.pathname}`).toBe(
+      "studio://oauth-done",
+    );
+    expect([...location.searchParams.entries()]).toEqual([
+      ["flow", id],
+      ["status", "ready"],
+    ]);
+    for (const leak of ["CODE-APP", state, "EAA", APP_SECRET])
+      expect(location.toString()).not.toContain(leak);
+    expect((await flowRow(id))?.status).toBe("ready");
+  });
+
+  it("web: this origin's fixed page; a refused login comes back as failed", async () => {
+    const owner = await signedIn("owner");
+    const brandId = await brandOf(owner.token);
+    const start = (returnTo: string) =>
+      call<OAuthFlowStarted>("POST", "/api/social-accounts/oauth/start", bearer(owner.token), {
+        platform: "linkedin",
+        brandId,
+        clientId: LI_ID,
+        clientSecret: LI_SECRET,
+        returnTo,
+      });
+    const web = await start("web");
+    expect(web.status, JSON.stringify(web.body)).toBe(201);
+    fakeLinkedIn(`sub-${crypto.randomUUID().slice(0, 8)}`);
+    const back = await redirectManual("linkedin", { code: "LI-WEB", state: stateOf(web.body) });
+    expect(back.status).toBe(303);
+    expect(back.headers.get("location")).toBe(
+      `${CLOUD_BASE}/oauth-done?flow=${web.body.flow.id}&status=connected`,
+    );
+
+    const denied = await start("app");
+    const refused = await redirectManual("linkedin", {
+      error: "user_cancelled_login",
+      error_description: "The+user+cancelled",
+      state: stateOf(denied.body),
+    });
+    expect(refused.status).toBe(303);
+    expect(refused.headers.get("location")).toBe(
+      `studio://oauth-done?flow=${denied.body.flow.id}&status=failed`,
+    );
+    // An unknown state: no flow to go back to, the page as before.
+    const unknown = await redirectManual("linkedin", { code: "X", state: "bilinmeyen" });
+    expect(unknown.status).toBe(400);
+    expect(unknown.headers.get("location")).toBeNull();
+  });
+
+  it("refuses anything but the fixed places; a URL of the request's own is never used", async () => {
+    const owner = await signedIn("owner");
+    const brandId = await brandOf(owner.token);
+    const start = { platform: "linkedin", brandId, clientId: LI_ID, clientSecret: LI_SECRET };
+    for (const returnTo of [
+      "https://evil.example/steal",
+      "studio://oauth-done",
+      "//evil.example",
+      "APP",
+      "",
+    ]) {
+      expectCode(
+        await call("POST", "/api/social-accounts/oauth/start", bearer(owner.token), {
+          ...start,
+          returnTo,
+        }),
+        400,
+        "validation_error",
+      );
+    }
+    // A made-up field is not a way in either: the flow ends on the result page.
+    const started = await call<OAuthFlowStarted>(
+      "POST",
+      "/api/social-accounts/oauth/start",
+      bearer(owner.token),
+      { ...start, returnUrl: "https://evil.example", redirect: "https://evil.example" },
+    );
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    fakeLinkedIn(`sub-${crypto.randomUUID().slice(0, 8)}`);
+    const back = await redirectManual("linkedin", { code: "LI", state: stateOf(started.body) });
+    expect(back.status).toBe(200);
+    expect(back.headers.get("location")).toBeNull();
+    expect(back.headers.get("content-type")).toContain("text/html");
   });
 });
