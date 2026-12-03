@@ -370,6 +370,7 @@ export async function runContentChecks(o: RunChecksOptions): Promise<RunChecksRe
       api: deps.api,
       brandId: content.brandId,
       cacheDir: path.join(deps.stateDir, "cache", "assets"),
+      fonts: deps.brandFonts,
       signal,
       contentId: content.id,
     }));

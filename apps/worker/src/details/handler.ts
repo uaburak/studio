@@ -200,6 +200,7 @@ export async function runContentDetails(
       api,
       brandId: content.brandId,
       cacheDir: path.join(deps.stateDir, "cache", "assets"),
+      fonts: deps.brandFonts,
       signal,
       contentId: content.id,
     });

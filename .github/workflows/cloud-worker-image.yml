@@ -1,17 +1,33 @@
 # Studio — cloud worker image (apps/worker/Dockerfile.cloud), built on GitHub because the owner's
 # Mac has no Docker. MANUAL ONLY (workflow_dispatch): it never runs on push or pull request.
+# The repository is public: no secret value is written here; secrets are read from the
+# repository's encrypted secrets, and only by the steps that need them (the two opt-in inputs).
 #
-# - Always: builds the linux/amd64 image and smoke-tests it (headless Chromium renders Turkish text,
-#   ffmpeg, fonts, gsap, the worker bundle starts and refuses to run without a token).
-# - Only with `push: true`: pushes it to Cloudflare's registry with `wrangler containers push`.
-#   Needs the repository secrets CLOUDFLARE_API_TOKEN (Workers / Containers edit) and
-#   CLOUDFLARE_ACCOUNT_ID. Pushing stores an image (counts towards the account's image storage);
-#   it starts nothing and deploys nothing. See apps/cloud-worker/README.md.
+# - Always: builds the linux/amd64 image and smoke-tests it inside the image:
+#   1. tools and fonts (ffmpeg, fontconfig with Turkish letters, the Helvetica Neue stand-in);
+#   2. the worker's own self-test with a post render and a 1 s Reels render
+#      (`node dist/main.js --self-test --full`), with an OFL font from the repo installed by
+#      family name into /data/fonts, as the worker does with a brand's fonts: every Turkish glyph
+#      must be drawn with it (DevTools CSS.getPlatformFontsForNode). post.jpg / reel.mp4 / the
+#      report are uploaded as the run's artifact, to look at;
+#   3. the container's real start: self-test, then connecting (no network: it cannot), then the
+#      idle exit with code 0 — what stops a Cloudflare container and its bill;
+#   4. without a token the worker refuses to start (exit 1).
+# - Only with `device_frames: true`: Apple's device frames (never in git; Apple Design Resources
+#   licence) are read from R2 (`studio-media/system/device-frames-v1.tar`, uploaded once from the
+#   owner's Mac) and checked against the committed manifest; the image then has them.
+# - Only with `push: true`: pushes the image to Cloudflare's registry with `wrangler containers
+#   push`. It starts nothing and deploys nothing. See apps/cloud-worker/README.md.
+#   Both opt-ins need the repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
 name: cloud-worker-image
 
 on:
   workflow_dispatch:
     inputs:
+      device_frames:
+        description: "Put Apple's device frames into the image (from R2; needs CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID)"
+        type: boolean
+        default: false
       push:
         description: "Push the image to Cloudflare's registry (needs CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID)"
         type: boolean
@@ -24,14 +40,36 @@ concurrency:
   group: cloud-worker-image
   cancel-in-progress: false
 
+env:
+  WRANGLER: wrangler@4.162.0
+  FRAMES_OBJECT: studio-media/system/device-frames-v1.tar
+
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       IMAGE: studio-cloud-worker:${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Device frames from R2 (opt-in)
+        if: ${{ inputs.device_frames }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          npx --yes "$WRANGLER" r2 object get "$FRAMES_OBJECT" --remote --file "$RUNNER_TEMP/frames.tar"
+          mkdir -p apps/desktop/resources/device-frames
+          tar -xf "$RUNNER_TEMP/frames.tar" -C apps/desktop/resources/device-frames
+          rm -f "$RUNNER_TEMP/frames.tar"
+          # Every file of the committed manifest, with its SHA-256 (exit 1 otherwise).
+          node scripts/vendor-device-frames.mjs --check
 
       - uses: docker/setup-buildx-action@v3
 
@@ -47,49 +85,93 @@ jobs:
       - name: Image size
         run: docker image ls "$IMAGE" --format '{{.Repository}}:{{.Tag}} {{.Size}}'
 
-      - name: Smoke test — tools and fonts
+      - name: Smoke test 1 — tools and fonts
         run: |
-          docker run --rm --entrypoint sh "$IMAGE" -c '
+          docker run --rm --network none --entrypoint sh "$IMAGE" -c '
             set -e
             id -un
             ffmpeg -hide_banner -version | head -1
+            fc-list ":charset=11f 130 131 15f" family | sort -u | head -8
             fc-list | grep -qi "DejaVu Sans" && echo "fonts: DejaVu ok"
             fc-list | grep -qi "Noto Color Emoji" && echo "fonts: emoji ok"
+            echo "Helvetica Neue -> $(fc-match -f "%{family}" "Helvetica Neue")"
+            grep -q "/data/fonts" /etc/fonts/local.conf && echo "fontconfig reads /data/fonts"
+            test -w /data/fonts && echo "/data/fonts writable"
             node -e "require.resolve(\"gsap/dist/gsap.min.js\"); console.log(\"gsap ok\")"
             test -d /app/agent/skills && test -d /app/agent/references && echo "agent folder ok"
+            echo "device frames: $(ls /app/apps/worker/device-frames/*.png 2>/dev/null | wc -l)"
           '
 
-      - name: Smoke test — headless Chromium renders Turkish glyphs
+      - name: Smoke test 2 — self-test with a post, a 1 s Reels and a font installed by name
         run: |
-          docker run --rm --entrypoint node "$IMAGE" --input-type=module -e '
-            import { chromium } from "playwright-core";
-            const browser = await chromium.launch({ headless: true });
-            const page = await browser.newPage();
-            await page.setContent("<p style=\"font:40px sans-serif\">çğıİöşü ÇĞÖŞÜ</p>");
-            const text = await page.textContent("p");
-            const png = await page.screenshot();
-            await browser.close();
-            if (text !== "çğıİöşü ÇĞÖŞÜ") throw new Error("unexpected text: " + text);
-            console.log("chromium ok, screenshot bytes:", png.length);
-          '
+          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/fonts"
+          chmod 777 "$RUNNER_TEMP/out"
+          # Montserrat (SIL OFL 1.1), full Turkish coverage: the stand-in for a brand font the
+          # worker installs into /data/fonts/<brand>/ (src/fonts/cloud-fonts.ts).
+          cp spikes/video-bakeoff/hyperframes/assets/fonts/Montserrat_800ExtraBold.ttf "$RUNNER_TEMP/fonts/"
+          set +e
+          docker run --rm --network none \
+            -v "$RUNNER_TEMP/fonts:/data/fonts/smoke-test:ro" \
+            -v "$RUNNER_TEMP/out:/out" \
+            --entrypoint node "$IMAGE" dist/main.js \
+              --self-test --full --out /out --expect-font Montserrat \
+            > "$RUNNER_TEMP/out/self-test.log" 2>&1
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/out/self-test.log" | grep "öz sınama" || cat "$RUNNER_TEMP/out/self-test.log"
+          if [ "${{ inputs.device_frames }}" = "true" ]; then
+            grep -q "✓ frames" "$RUNNER_TEMP/out/self-test.log"
+          fi
+          ls -la "$RUNNER_TEMP/out"
+          test "$code" -eq 0
 
-      - name: Smoke test — worker bundle starts (and stops without a token)
+      - name: Upload the smoke test's post, Reels and report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloud-worker-smoke-${{ github.sha }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: "Smoke test 3 — container start: self-test, connect (no network), idle exit 0"
         run: |
           set +e
-          out=$(docker run --rm "$IMAGE" 2>&1)
+          out=$(timeout 120 docker run --rm --network none \
+            -e STUDIO_API_URL=https://studio-api.invalid \
+            -e STUDIO_WORKER_TOKEN=swt_smoke_test_not_a_real_token \
+            -e STUDIO_WORKER_ID=cloud-smoke \
+            -e STUDIO_IDLE_EXIT_S=5 \
+            "$IMAGE" 2>&1)
+          code=$?
+          set -e
+          echo "$out" | tail -25
+          echo "$out" | grep -q "öz sınama geçti"
+          echo "$out" | grep -q "idle exit after 5 s without work"
+          echo "$out" | grep -q "then exiting"
+          test "$code" -eq 0
+
+      - name: Smoke test 4 — without a token the worker refuses to start
+        run: |
+          set +e
+          out=$(docker run --rm --network none "$IMAGE" 2>&1)
           code=$?
           set -e
           echo "$out" | tail -5
           test "$code" -eq 1
           echo "$out" | grep -q "STUDIO_WORKER_TOKEN is not set"
 
-      - name: Push to Cloudflare's registry
+      - name: Push to Cloudflare's registry (opt-in)
         if: ${{ inputs.push }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
-          npx --yes wrangler@4.162.0 containers push "$IMAGE"
+          if [ "${{ inputs.device_frames }}" != "true" ]; then
+            echo "::warning::Pushing an image without device frames (device_frames: false)."
+          fi
+          npx --yes "$WRANGLER" containers push "$IMAGE"
           echo "Image: registry.cloudflare.com/<ACCOUNT_ID>/$IMAGE"
-          echo "Put that reference into apps/cloud-worker/wrangler.jsonc → containers[0].image."
+          echo "Put that reference into apps/cloud-worker/wrangler.jsonc → containers[0].image"
+          echo "(and delete the image_build_context line)."

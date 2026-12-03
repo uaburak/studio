@@ -31,6 +31,7 @@ import {
 } from "@studio/design-kit/render";
 import type { StudioApi } from "../api.ts";
 import { deviceFrames } from "../device-frames.ts";
+import type { BrandFontProvider } from "../fonts/brand-fonts.ts";
 import { attachCaptionVoice, loadPostCaptionVoice } from "./craft/caption-voice.ts";
 
 export type BrandMode = "approved" | "provisional" | "neutral";
@@ -264,6 +265,11 @@ export interface LoadBrandOptions {
    * category voice, I5) follows the brand's VOICE. Absent: no caption voice.
    */
   contentId?: string | undefined;
+  /**
+   * Brand fonts used by name (fonts/brand-fonts.ts): the cloud worker installs their files before
+   * the render, the Mac worker copies them for the cloud. Absent (tests): nothing happens.
+   */
+  fonts?: BrandFontProvider | undefined;
 }
 
 export async function loadBrandContext(options: LoadBrandOptions): Promise<BrandContext> {
@@ -297,7 +303,7 @@ async function loadBrandContextOnly(options: LoadBrandOptions): Promise<BrandCon
   // installed fonts, design notes) still makes the post the brand's, instead of the neutral white
   // default with no logo (2026-11-30: MTM / Partner Agro posts came out as a generic template).
   const kit = profile ? null : await loadKitForDesign(api, brandId, signal);
-  return buildBrandContext({
+  const context = buildBrandContext({
     brand,
     profile,
     api,
@@ -305,6 +311,8 @@ async function loadBrandContextOnly(options: LoadBrandOptions): Promise<BrandCon
     ...(signal ? { signal } : {}),
     ...(kit ? { kit } : {}),
   });
+  await options.fonts?.prepare({ api, brandId, context, kit, signal });
+  return context;
 }
 
 /** What a kit-based context needs: the kit and each logo's file extension (served by type). */

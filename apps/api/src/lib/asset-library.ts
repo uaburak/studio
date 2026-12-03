@@ -31,6 +31,7 @@ export const GENERATED_OUTPUT_NAMES = [
   "*-kod-[0-9]*.jpg", // code engine render
   "*-kapak.jpg", // reel cover
   "cihaz-cercevesi-*", // device frame picture (worker/device-frames.ts)
+  "sistem-fontu--*", // a Mac font copied for the cloud worker (worker/fonts/mirror.ts)
 ] as const;
 
 const quote = (s: string) => `'${s.replace(/'/g, "''")}'`;

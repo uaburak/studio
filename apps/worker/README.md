@@ -52,11 +52,12 @@ başlamaz. Gerçek değerler hiçbir zaman depoya girmez.
 
 ## Bulut worker'ı
 
-> **DOĞRULANMADI:** `Dockerfile.cloud` ve kök `.dockerignore` Docker olmayan bir Mac'te yazıldı;
-> imaj hiç derlenmedi, konteyner hiç çalıştırılmadı. İlk derleme ve duman sınaması elle başlatılan
-> GitHub iş akışıyla yapılır (`.github/workflows/cloud-worker-image.yml`). Kod tarafı (profil,
-> özellikler, uzak bağlantı, işsiz kalınca kapanma) birim testleriyle doğrulandı
-> (`test/cloud-worker.test.ts`, `test/idle-exit.test.ts`).
+> **İmaj henüz derlenmedi** (bu Mac'te Docker yok): derleme ve duman sınaması (öz sınama, bir post,
+> 1 sn'lik Reels, adıyla kurulan fontla Türkçe metin, açılış → boşta kapanma) elle başlatılan GitHub
+> iş akışıyla yapılır (`.github/workflows/cloud-worker-image.yml`). Docker'sız doğrulananlar:
+> `.dockerignore` bağlamında kurulum ve derleme, imaj düzeninde paketli worker'ın öz sınaması, kod
+> tarafı (`test/cloud-worker.test.ts`, `test/idle-exit.test.ts`, `test/cloud-process.test.ts`,
+> `test/self-test.test.ts`, `test/brand-fonts.test.ts`).
 >
 > **Barındırma ve dağıtım:** Cloudflare Containers, yalnızca iş varken açık. Kılavuz, maliyet ve
 > geri alma adımları: [apps/cloud-worker/README.md](../cloud-worker/README.md).
@@ -115,10 +116,22 @@ docker run -d --name studio-cloud-worker --restart unless-stopped \
 ```
 
 İmaj: Node 24 (`.nvmrc`), ffmpeg, Playwright'ın Chromium'u, marka dışı temel fontlar (DejaVu,
-Liberation, Noto, Noto Color Emoji), esbuild ile tek dosya `dist/main.js`, `agent/` (beceriler,
-referanslar). Eksikler: marka fontları (API'deki marka kitinden gelir; sistemde yok), cihaz
-çerçeveleri (`apps/desktop/resources/device-frames` imaja girmiyor: `STUDIO_DEVICE_FRAMES_DIR`
-ile bağlanabilir; yokken çerçeve istenen tasarımın davranışı denenmedi), Kod motoru ve Wecra (bilerek yok).
+Liberation, Noto, Noto Color Emoji, Helvetica Neue yerine Nimbus Sans), esbuild ile tek dosya
+`dist/main.js`, `agent/` (beceriler, referanslar), istenirse Apple'ın cihaz çerçeveleri (iş akışı
+`device_frames: true`; manifestle denetlenir). Kod motoru ve Wecra bilerek yok.
+
+- **Öz sınama** (`src/self-test.ts`): bulut profilinde Hub'a bağlanmadan önce state klasörü,
+  Türkçe harfli fontlar, Chromium'un Türkçe metni gerçek bir fontla çizmesi (DevTools
+  `CSS.getPlatformFontsForNode`), ffmpeg/H.264, gsap, beceriler ve çerçeveler sınanır; kritik bir
+  eksikte worker iş almadan 1 ile çıkar. `STUDIO_SELF_TEST=0` atlar. Elle:
+  `node dist/main.js --self-test [--full --out <klasör>] [--expect-font <aile>]` (token gerekmez;
+  `--full` bir post ve 1 sn'lik Reels de üretir).
+- **Adıyla kullanılan marka fontları** (`src/fonts/`): Mac'te yüklü olduğu için adıyla kullanılan
+  aileleri (`system: true`) Mac worker'ı bulut API'ye bağlıyken markanın medyasına bir kez kopyalar
+  (`sistem-fontu--<aile>--<dosya>`, `generated`; yalnızca `~/Library/Fonts` ve `/Library/Fonts`,
+  Apple'ın kendi fontları asla; `STUDIO_MIRROR_SYSTEM_FONTS=0` kapatır). Bulut worker'ı işten önce
+  bu dosyaları ve kitteki aynı adlı font dosyalarını `STUDIO_FONTS_DIR`'e (`/data/fonts`,
+  fontconfig `apps/worker/cloud/fonts.conf` ile okur) kurar ve paylaşılan Chromium'u yeniler.
 
 ## Gerçek üretim: başsız Claude (A4)
 

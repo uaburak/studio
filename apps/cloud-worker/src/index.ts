@@ -21,10 +21,13 @@ export class CloudWorkerHost extends DurableObject<Env> {
     if (!container) throw new Error("CloudWorkerHost needs a container (wrangler.jsonc)");
     const settings = hostSettings(env);
     this.core = new CloudWorkerHostCore(container, ctx.storage, settings);
-    // The inactivity timeout is lost when this object restarts (a deploy): set it again for a
-    // container that is still running.
+    // The inactivity timeout is lost when this object restarts (a deploy, or coming back into
+    // memory for a wake / an alarm): set it again for a container that is still running, before
+    // any event is handled (Cloudflare's documented pattern; without a timeout the runtime stops
+    // the container shortly after this object goes idle). Never reject: a rejection inside
+    // blockConcurrencyWhile would reset the object.
     if (container.running) {
-      ctx.waitUntil(container.setInactivityTimeout(settings.maxSessionMs).catch(() => undefined));
+      void ctx.blockConcurrencyWhile(() => this.core.restore().catch(() => undefined));
     }
   }
 

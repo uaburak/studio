@@ -554,6 +554,7 @@ async function runContentGenerate(
       brandId,
       profileVersion: payload.brandProfileVersion,
       cacheDir: path.join(deps.stateDir, "cache", "assets"),
+      fonts: deps.brandFonts,
       signal,
       contentId,
     });
@@ -1392,6 +1393,7 @@ async function runTemplateJob(
       brandId: payload.brandId,
       profileVersion: payload.brandProfileVersion,
       cacheDir: path.join(deps.stateDir, "cache", "assets"),
+      fonts: deps.brandFonts,
       signal,
       contentId: payload.contentId,
     });

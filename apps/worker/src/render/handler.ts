@@ -1087,6 +1087,7 @@ async function executeContentRenderUnlocked(
     api: deps.api,
     brandId,
     cacheDir: path.join(deps.stateDir, "cache", "assets"),
+    fonts: deps.brandFonts,
     signal,
   });
 

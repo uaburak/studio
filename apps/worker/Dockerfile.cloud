@@ -4,17 +4,23 @@
 #
 # Kim çalıştırır: Cloudflare Containers (apps/cloud-worker). Konteyner yalnızca iş olduğunda
 # başlatılır; worker STUDIO_IDLE_EXIT_S (apps/cloud-worker/wrangler.jsonc, 300 sn) boyunca işsiz
-# kalınca kendisi kapanır, konteyner de onunla durur.
+# kalınca kendisi kapanır, konteyner de onunla durur. Açılışta, Hub'a bağlanmadan önce kendini sınar
+# (src/self-test.ts: Chromium + Türkçe metin, ffmpeg, fontlar, gsap, beceriler, cihaz çerçeveleri);
+# kritik bir eksik varsa iş almadan, logda nedeniyle kapanır.
 #
-# DOĞRULANMADI: bu dosyanın yazıldığı Mac'te Docker yok; imaj hiç derlenmedi. İlk derleme ve duman
-# sınaması .github/workflows/cloud-worker-image.yml ile (elle başlatılır) GitHub'da yapılır.
+# Bu Mac'te Docker yok: derleme ve duman sınaması .github/workflows/cloud-worker-image.yml ile
+# (elle başlatılır) GitHub'da yapılır. Docker'sız doğrulananlar (2026-12-04): kopyalanan her yol
+# depoda var; pnpm kurulumu .dockerignore'un bıraktığı bağlamla kilit dosyasına uyuyor; paket
+# yalnızca sharp ve playwright-core'u dışarıda bırakıyor, gsap içinde; /app/apps/worker/dist
+# düzeninde beceriler, referanslar ve çerçeveler bulunuyor; öz sınama Mac'te geçiyor.
 #
 # Derleme (deponun KÖKÜNDEN; bağlam tüm monorepo, kök .dockerignore küçültür). Cloudflare
 # Containers yalnızca linux/amd64 çalıştırır; Apple Silicon'da --platform şart:
 #   docker buildx build --platform linux/amd64 -f apps/worker/Dockerfile.cloud -t studio-cloud-worker .
-# Elle çalıştırma (her zaman açık bir sunucuda; o zaman STUDIO_IDLE_EXIT_S verilmez):
-#   docker run --rm -e STUDIO_API_URL=https://studio-api.example.com \
-#     -e STUDIO_WORKER_TOKEN=swt_... -e STUDIO_WORKER_ID=cloud-1 studio-cloud-worker
+# Cihaz çerçeveleri (Apple'ın, git'e girmez): derlemeden önce
+# apps/desktop/resources/device-frames/ dolu ise imaja girer (manifestteki SHA-256 ile denetlenir);
+# boşsa imaj çerçevesiz derlenir (Mac'te çerçeveler yüklü değilmiş gibi davranır).
+# Duman sınaması: docker run --rm --entrypoint node studio-cloud-worker dist/main.js --self-test --full
 
 # Node sürümü .nvmrc ile aynı (24).
 ARG NODE_VERSION=24
@@ -23,12 +29,27 @@ ARG NODE_VERSION=24
 FROM --platform=linux/amd64 node:${NODE_VERSION}-bookworm-slim AS build
 ENV CI=1
 WORKDIR /repo
-# packageManager alanındaki pnpm sürümü (corepack).
-RUN corepack enable
+# packageManager alanındaki pnpm sürümü. corepack yerine npm: corepack'in içindeki imza anahtarları
+# yeni pnpm sürümlerinde "Cannot find matching keyid" ile durabiliyor; npm bütünlüğü kendisi denetler.
+COPY package.json ./
+RUN npm install -g --no-audit --no-fund \
+    "pnpm@$(node -p 'require("./package.json").packageManager.split("@")[1].split("+")[0]')"
 COPY . .
 # Yalnızca worker ve onun çalışma alanı bağımlılıkları (contract, design-kit).
 RUN pnpm install --frozen-lockfile --filter "@studio/worker..."
 RUN pnpm --filter @studio/worker run build
+
+# Apple'ın cihaz çerçeveleri (Apple Design Resources lisansı: git'e girmez). İş akışı
+# `device_frames: true` ile onları R2'den apps/desktop/resources/device-frames/'e indirir; burada
+# depodaki manifestle (SHA-256) denetlenip imaja alınır. Yoksa imaj çerçevesiz (uyarıyla) derlenir.
+RUN mkdir -p /device-frames \
+  && if ls apps/desktop/resources/device-frames/*.png >/dev/null 2>&1; then \
+       node scripts/vendor-device-frames.mjs --check \
+       && cp apps/desktop/resources/device-frames/*.png /device-frames/ \
+       && (cp apps/desktop/resources/device-frames/LICENSE-*.rtf /device-frames/ 2>/dev/null || true); \
+     else \
+       echo "device frames: none in the build context; the image has none (DEVICE_FRAMES_MISSING)"; \
+     fi
 
 # esbuild'in dışarıda bıraktığı paketler (package.json "build": --external:sharp
 # --external:playwright-core) ve dosyadan okunabilen gsap: sürümler apps/worker/package.json'dan
@@ -53,8 +74,9 @@ FROM --platform=linux/amd64 node:${NODE_VERSION}-bookworm-slim AS runtime
 
 # ffmpeg (Reels), fontlar, sertifikalar, tini (PID 1: SIGTERM'i worker'a iletir; worker işleri
 # geri verip kapanır). Fontlar: DejaVu ve Liberation (Latin Genişletilmiş-A: ç ğ ı İ ö ş ü),
-# Noto (Noto Sans/Serif, çok yazı sistemi), Noto Color Emoji. Marka fontları sistemde değil, API'deki
-# marka kitinden gelir.
+# Noto (Noto Sans/Serif, çok yazı sistemi), Noto Color Emoji, URW (Nimbus Sans: Helvetica Neue
+# yerine). Markaların adıyla kullandığı fontlar imajda değil: worker işten önce /data/fonts'a
+# indirir (src/fonts/cloud-fonts.ts); fontconfig orayı apps/worker/cloud/fonts.conf ile okur.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -64,36 +86,43 @@ RUN apt-get update \
     fonts-liberation2 \
     fonts-noto-core \
     fonts-noto-color-emoji \
+    fonts-urw-base35 \
     tini \
-  && fc-cache -f \
-  && rm -rf /var/lib/apt/lists/*
+  && rm -rf /var/lib/apt/lists/* \
+  && mkdir -p /data/fonts
+COPY apps/worker/cloud/fonts.conf /etc/fonts/local.conf
 
 WORKDIR /app/apps/worker
 COPY --from=build /runtime/node_modules ./node_modules
 COPY --from=build /runtime/package.json ./package.json
 
 # Playwright'ın başsız Chromium'u (yalnızca headless shell: render, kontroller, Reels kareleri;
-# kodda `headless: true`) ve onun sistem kütüphaneleri. Sürüm, kurulu playwright-core'un kendisi.
+# kodda `headless: true`; Playwright `--no-sandbox` ve `--disable-dev-shm-usage` ekler) ve onun
+# sistem kütüphaneleri. Sürüm, kurulu playwright-core'un kendisi.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium \
   && rm -rf /var/lib/apt/lists/* /tmp/* \
-  && chmod -R a+rX /ms-playwright
+  && chmod -R a+rX /ms-playwright \
+  && fc-cache -f
 
 COPY --from=build /runtime/dist ./dist
 # Ajan becerileri ve tasarım referansları: chat/skills.ts ve generate/craft/references.ts
 # dist'ten yukarı doğru `agent/` klasörünü arar (/app/apps/worker/dist → /app/agent).
 COPY --from=build /agent /app/agent
+# Cihaz çerçeveleri: device-frames.ts dist'in yanındaki `device-frames` klasörüne bakar.
+COPY --from=build /device-frames /app/apps/worker/device-frames
 
 ENV NODE_ENV=production \
   STUDIO_WORKER_PROFILE=cloud \
   STUDIO_STATE_DIR=/data \
+  STUDIO_FONTS_DIR=/data/fonts \
   STUDIO_FFMPEG_BIN=/usr/bin/ffmpeg \
   STUDIO_LOG_LEVEL=info \
   LANG=C.UTF-8
 
-# Sonuç kutusu (outbox), medya önbelleği ve geçici iş klasörleri. Cloudflare Containers'ta disk
-# geçicidir (her başlatmada boş); worker onaylanmamış sonuç varken kapanmaz (idle-exit.ts).
-RUN mkdir -p /data && chown node:node /data
+# Sonuç kutusu (outbox), medya önbelleği, marka fontları ve geçici iş klasörleri. Cloudflare
+# Containers'ta disk geçicidir (her başlatmada boş); worker onaylanmamış sonuç varken kapanmaz.
+RUN mkdir -p /data/fonts && chown -R node:node /data
 USER node
 
 ENTRYPOINT ["/usr/bin/tini", "--"]

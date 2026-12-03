@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Job } from "@studio/contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -69,6 +72,18 @@ describe("STUDIO_IDLE_EXIT_S", () => {
       loadConfig({ STUDIO_WORKER_PROFILE: "cloud", STUDIO_IDLE_EXIT_S: "300" }).idleExitMs,
     ).toBe(300_000);
     expect(() => loadConfig({ STUDIO_IDLE_EXIT_S: "-1" })).toThrow();
+  });
+
+  it("the value the cloud host deploys (apps/cloud-worker/wrangler.jsonc) is 5 minutes here", () => {
+    const wrangler = readFileSync(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), "../../cloud-worker/wrangler.jsonc"),
+      "utf8",
+    );
+    const value = /"STUDIO_IDLE_EXIT_S"\s*:\s*"(\d+)"/.exec(wrangler)?.[1];
+    expect(value).toBe("300");
+    expect(
+      loadConfig({ STUDIO_WORKER_PROFILE: "cloud", STUDIO_IDLE_EXIT_S: value }).idleExitMs,
+    ).toBe(5 * 60_000);
   });
 });
 

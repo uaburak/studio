@@ -1,3 +1,4 @@
+import path from "node:path";
 import { loadAgentSettings } from "./agent.ts";
 import { AgentRuntime } from "./agent-runtime.ts";
 import { runStdioMcpBridgeFromEnv } from "./chat/mcp-bridge.ts";
@@ -5,6 +6,7 @@ import { loadConfig } from "./config.ts";
 import { installCrashGuard } from "./crash-guard.ts";
 import { IdleExit } from "./idle-exit.ts";
 import { createLogger } from "./log.ts";
+import { runSelfTest, selfTestLines } from "./self-test.ts";
 import { usePathWithTools } from "./tools/paths.ts";
 import { ToolService } from "./tools/service.ts";
 import { startWorker, WORKER_VERSION } from "./worker.ts";
@@ -21,6 +23,29 @@ const cloud = config.profile === "cloud";
 // tool installer: its container brings ffmpeg and Chromium.
 if (!cloud) usePathWithTools();
 const logger = createLogger(config.logLevel);
+const fontsDir = process.env.STUDIO_FONTS_DIR?.trim() || path.join(config.stateDir, "fonts");
+
+// `node dist/main.js --self-test [--full] [--out <dir>] [--expect-font <family>]`: the image's
+// smoke test (no token needed); prints the report and exits 0 / 1.
+if (process.argv.includes("--self-test")) {
+  const arg = (name: string) => {
+    const i = process.argv.indexOf(name);
+    return i >= 0 ? process.argv[i + 1] : undefined;
+  };
+  const expectFamily = arg("--expect-font");
+  const outDir = arg("--out");
+  const report = await runSelfTest({
+    stateDir: config.stateDir,
+    fontsDir,
+    full: process.argv.includes("--full"),
+    ...(expectFamily ? { expectFamily } : {}),
+    ...(outDir ? { outDir } : {}),
+  });
+  for (const { level, line } of selfTestLines(report)) logger[level](line);
+  console.log(JSON.stringify(report, null, 2));
+  process.exit(report.ok ? 0 : 1);
+}
+
 let worker: ReturnType<typeof startWorker> | undefined;
 // Before anything async: an error nothing caught ends the worker through the orderly shutdown
 // below (jobs handed back) with a non-zero code, so the Mac app restarts it.
@@ -42,6 +67,13 @@ if (!config.token) {
 logger.info(
   `studio worker ${WORKER_VERSION} (id: ${config.workerId}, profile: ${config.profile ?? "mac"}, preference: ${config.preference ?? 0}, concurrency: ${config.concurrency}${config.lightConcurrency > 0 ? ` + ${config.lightConcurrency} light` : ""}) → ${config.hubUrl}`,
 );
+// The cloud container checks itself before it connects: a broken image (no Chromium, no ffmpeg,
+// no Turkish fonts) must not take a job it cannot finish (self-test.ts). STUDIO_SELF_TEST=0 skips.
+if (cloud && process.env.STUDIO_SELF_TEST !== "0") {
+  const report = await runSelfTest({ stateDir: config.stateDir, fontsDir, timeoutMs: 45_000 });
+  for (const { level, line } of selfTestLines(report)) logger[level](line);
+  if (!report.ok) process.exit(1);
+}
 const settings = loadAgentSettings();
 let agent: AgentRuntime | undefined;
 if (settings.enabled) {

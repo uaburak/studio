@@ -17,6 +17,7 @@ import type { Skill } from "./chat/skills.ts";
 import type { ClaudeGate } from "./claude/gate.ts";
 import type { ClaudeHealth } from "./claude/health.ts";
 import type { UsageTracker } from "./claude/usage.ts";
+import type { BrandFontProvider } from "./fonts/brand-fonts.ts";
 import { type GeminiModelAlias, liveGeminiModels } from "./gemini/models.ts";
 import type { Logger } from "./log.ts";
 import type { StudioMcpServer } from "./mcp/server.ts";
@@ -260,6 +261,11 @@ export interface AgentDeps {
   skills?: () => Promise<Skill[]>;
   /** Where caches and MCP work dirs live. */
   stateDir: string;
+  /**
+   * Brand fonts used by name (fonts/brand-fonts.ts): installed before a render in the cloud,
+   * copied for the cloud from the Mac. Absent (tests, a Mac on the local API): nothing.
+   */
+  brandFonts?: BrandFontProvider;
   now?: () => Date;
   /** Records paid AI calls (Gemini, OpenAI, ElevenLabs spend) and checks the budget; absent in tests that do not care. */
   aiUsage?: AiUsageRecorder;

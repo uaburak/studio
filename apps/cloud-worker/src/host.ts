@@ -9,10 +9,13 @@
  *    with the worker's settings as environment variables. The worker connects to the Hub, takes
  *    the job(s), and after `STUDIO_IDLE_EXIT_S` without work exits by itself: the container stops
  *    and billing stops with it.
- * 3. Backstops: the inactivity timeout (`maxSessionMs`) stops a container whose worker never
- *    exits (a hang); at most `maxStartsPerHour` starts happen in an hour (more wait for the hour
- *    to pass) and `maxStartsPerDay` in a day (more are refused): a crash loop or a job the worker
- *    turns down after all cannot run up a bill.
+ * 3. Backstops: a session lasts at most `maxSessionMs` from its start, however many wakes come
+ *    (the inactivity timeout is set to what is left of it, never renewed past it; a wake after it
+ *    stops the container in order with SIGTERM); at most `maxStartsPerHour` starts happen in an
+ *    hour (more wait for the hour to pass) and `maxStartsPerDay` in a day (more are refused): a
+ *    crash loop, a hung worker or a job the worker turns down after all cannot run up a bill.
+ *    (Before 2026-12-04 every wake renewed the full timeout: a worker that never went idle and
+ *    kept being woken could run without end.)
  *
  * A wake while the container runs is either a worker still starting (it will connect and take
  * the job) or one just exiting (it will not). For the second case the wake is remembered and
@@ -25,7 +28,11 @@ export interface ContainerPort {
   readonly running: boolean;
   start(options: { env: Record<string, string>; enableInternet: boolean }): void;
   setInactivityTimeout(durationMs: number): Promise<void>;
+  /** Send a signal to the container's main process (15 = SIGTERM: the worker exits in order). */
+  signal(signo: number): void;
 }
+
+const SIGTERM = 15;
 
 /** The parts of `ctx.storage` used here. */
 export interface StoragePort {
@@ -53,6 +60,7 @@ export interface HostSettings {
 export type WakeOutcome =
   | { action: "started"; startsLastHour: number }
   | { action: "running"; recheck: boolean }
+  | { action: "session-over"; sessionMs: number }
   | { action: "throttled"; limit: "hour" | "day"; retryAfterMs: number; willRetry: boolean }
   | { action: "misconfigured"; missing: string[] };
 
@@ -68,6 +76,8 @@ export interface HostStatus {
 const STARTS_KEY = "starts";
 const PENDING_KEY = "pendingWake";
 const LAST_WAKE_KEY = "lastWake";
+/** The start time of the session last stopped for running past `maxSessionMs`. */
+const STOPPED_KEY = "stoppedSession";
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
 /** Cloudflare's ceiling for `setInactivityTimeout` (6 h). */
@@ -157,17 +167,56 @@ export class CloudWorkerHostCore {
     const missing = REQUIRED_CONTAINER_ENV.filter((key) => !this.settings.env[key]);
     if (missing.length > 0) return { action: "misconfigured", missing };
     if (this.container.running) {
-      // Keep it alive (a new wake renews the inactivity timeout) and look again shortly, in case
-      // the worker inside was already exiting.
-      await this.container.setInactivityTimeout(this.settings.maxSessionMs);
+      // Keep it alive for what is left of its session (never past `maxSessionMs` from its start)
+      // and look again shortly, in case the worker inside was already exiting.
+      const left = await this.sessionLeftMs(now);
+      if (left <= 0) {
+        // Over its session (a worker that never goes idle): stop it in order; the re-check
+        // starts a fresh one once it is gone (the start limits apply).
+        await this.stopOnce(now);
+      } else {
+        await this.container.setInactivityTimeout(left);
+      }
       const pending = await this.storage.get<PendingWake>(PENDING_KEY);
       if (!pending) {
         await this.storage.put<PendingWake>(PENDING_KEY, { since: now, rechecks: 0 });
         await this.storage.setAlarm(now + this.settings.recheckMs);
       }
-      return { action: "running", recheck: true };
+      return left <= 0
+        ? { action: "session-over", sessionMs: this.settings.maxSessionMs - left }
+        : { action: "running", recheck: true };
     }
     return this.start(now);
+  }
+
+  /**
+   * After the Durable Object restarted (a deploy, back into memory) with its container running:
+   * the inactivity timeout is lost, so set what is left of the session again.
+   */
+  async restore(): Promise<void> {
+    if (!this.container.running) return;
+    const now = this.now();
+    const left = await this.sessionLeftMs(now);
+    if (left > 0) await this.container.setInactivityTimeout(left);
+    else await this.stopOnce(now);
+  }
+
+  /**
+   * SIGTERM once per session: the worker hands its jobs back and exits; a second signal would
+   * make it exit at once (main.ts), so a wake during that shutdown sends none.
+   */
+  private async stopOnce(now: number): Promise<void> {
+    const started = (await this.recentStarts(now)).at(-1) ?? 0;
+    if ((await this.storage.get<number>(STOPPED_KEY)) === started) return;
+    await this.storage.put(STOPPED_KEY, started);
+    this.container.signal(SIGTERM);
+  }
+
+  /** What is left of the running session (ms; ≤ 0: over). Unknown start: a whole session. */
+  private async sessionLeftMs(now: number): Promise<number> {
+    const started = (await this.recentStarts(now)).at(-1);
+    if (started === undefined) return this.settings.maxSessionMs;
+    return Math.min(this.settings.maxSessionMs, started + this.settings.maxSessionMs - now);
   }
 
   /** The Durable Object's alarm: re-check a wake that came while the container ran. */

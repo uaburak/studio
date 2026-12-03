@@ -215,6 +215,7 @@ async function designCode(
     brandId,
     profileVersion: payload.brandProfileVersion,
     cacheDir: path.join(deps.stateDir, "cache", "assets"),
+    fonts: deps.brandFonts,
     signal,
     contentId: payload.contentId,
   });

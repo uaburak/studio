@@ -701,6 +701,43 @@ describe.skipIf(!enabled)("renderer (Chromium)", () => {
       expect(ok.png?.byteLength).toBeGreaterThan(1000);
     });
 
+    it("recycle(): new renders get a fresh browser, the old one closes after its renders and the grace", async () => {
+      const own = createRenderer({ resolver: resolverWith(ventaCss()) });
+      try {
+        const first = await own.browser();
+        // A render in flight on the first browser while it is retired.
+        const inFlight = own.render({
+          html: slide("typographic"),
+          width: 1080,
+          height: 1350,
+          formats: ["png"],
+        });
+        own.recycle(0);
+        const second = await own.browser();
+        expect(second).not.toBe(first);
+        const done = await inFlight;
+        expect(done.png?.byteLength).toBeGreaterThan(1000);
+        // Grace 0 and no render left: the retired browser closes.
+        await expect
+          .poll(() => first.isConnected(), { timeout: 10_000, interval: 100 })
+          .toBe(false);
+        expect(second.isConnected()).toBe(true);
+        // recycle() with no browser yet is a no-op; the next render launches one.
+        const fresh = createRenderer({ resolver: resolverWith(ventaCss()) });
+        fresh.recycle();
+        const ok = await fresh.render({
+          html: slide("typographic"),
+          width: 1080,
+          height: 1350,
+          formats: ["png"],
+        });
+        expect(ok.png?.byteLength).toBeGreaterThan(1000);
+        await fresh.close();
+      } finally {
+        await own.close();
+      }
+    });
+
     it("rejects bad requests", async () => {
       await expect(renderer.render({ html: "x", width: 0, height: 10 })).rejects.toMatchObject({
         code: "invalid_request",

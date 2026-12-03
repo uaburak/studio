@@ -196,12 +196,64 @@ export function playwrightLintPage(page: Page, size: { width: number; height: nu
   };
 }
 
+/** How long a browser `recycle()` replaced stays open for callers of `browser()` (ms). */
+export const RETIRED_BROWSER_GRACE_MS = 15 * 60_000;
+
 export class Renderer {
   readonly #options: RendererOptions;
   #browser: Promise<Browser> | null = null;
+  /** Renders running on each browser (`#session`). */
+  readonly #inUse = new Map<Promise<Browser>, number>();
+  /** Browsers `recycle()` replaced: closed once their renders end and the grace has passed. */
+  readonly #retired = new Map<Promise<Browser>, { graceOver: boolean }>();
 
   constructor(options: RendererOptions = {}) {
     this.#options = options;
+  }
+
+  /**
+   * Use a fresh browser for the next renders. Fonts installed after Chromium started (the cloud
+   * worker installs a brand's fonts into fontconfig before its first render) may not be seen by
+   * a running browser. Renders still running finish on the old one; it closes once they have
+   * and `RETIRED_BROWSER_GRACE_MS` has passed (callers of `browser()` may still hold it).
+   */
+  recycle(graceMs: number = RETIRED_BROWSER_GRACE_MS): void {
+    const old = this.#browser;
+    if (!old) return;
+    this.#browser = null;
+    const state = { graceOver: false };
+    this.#retired.set(old, state);
+    const timer = setTimeout(() => {
+      state.graceOver = true;
+      this.#closeRetired(old);
+    }, graceMs);
+    timer.unref?.();
+  }
+
+  #closeRetired(p: Promise<Browser>): void {
+    const state = this.#retired.get(p);
+    if (!state?.graceOver || (this.#inUse.get(p) ?? 0) > 0) return;
+    this.#retired.delete(p);
+    void p.then((b) => b.close()).catch(() => undefined);
+  }
+
+  /** The browser promise a render uses (counted until `release`). */
+  #acquire(): { browser: Promise<Browser>; release: () => void } {
+    void this.browser().catch(() => undefined);
+    const p = this.#browser as Promise<Browser>;
+    this.#inUse.set(p, (this.#inUse.get(p) ?? 0) + 1);
+    let released = false;
+    return {
+      browser: p,
+      release: () => {
+        if (released) return;
+        released = true;
+        const left = (this.#inUse.get(p) ?? 1) - 1;
+        if (left > 0) this.#inUse.set(p, left);
+        else this.#inUse.delete(p);
+        this.#closeRetired(p);
+      },
+    };
   }
 
   /** The shared browser (launched on first use, relaunched after a crash). */
@@ -234,6 +286,9 @@ export class Renderer {
   async close(): Promise<void> {
     const b = this.#browser;
     this.#browser = null;
+    const retired = [...this.#retired.keys()];
+    this.#retired.clear();
+    for (const p of retired) await (await p.catch(() => null))?.close().catch(() => undefined);
     if (b) await (await b.catch(() => null))?.close();
   }
 
@@ -252,7 +307,14 @@ export class Renderer {
     const timeout = req.timeoutMs ?? this.#options.timeoutMs ?? 30_000;
     const assetTimeout = this.#options.assetTimeoutMs ?? 10_000;
     const csp = this.#options.csp ?? STRICT_CSP;
-    const browser = await this.browser();
+    const lease = this.#acquire();
+    let browser: Browser;
+    try {
+      browser = await lease.browser;
+    } catch (e) {
+      lease.release();
+      throw new RenderError("browser", `could not launch Chromium: ${(e as Error).message}`);
+    }
     let context: BrowserContext | null = null;
     const run = async (): Promise<T> => {
       const t0 = Date.now();
@@ -337,6 +399,7 @@ export class Renderer {
     } finally {
       const ctx = context as BrowserContext | null;
       if (ctx) await ctx.close().catch(() => undefined);
+      lease.release();
     }
   }
 

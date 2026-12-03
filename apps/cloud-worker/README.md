@@ -1,7 +1,9 @@
 # Bulut worker'ı (Aşama 4) — dağıtım kılavuzu
 
-**Durum (2026-11-26): dağıtılmadı.** Kod ve yapılandırma hazır, birim testleri geçiyor. İmaj hiç
-derlenmedi (bu Mac'te Docker yok); ilk derleme aşağıdaki 2. adımda GitHub'da yapılır.
+**Durum (2026-12-04): dağıtılmadı, dağıtılabilir.** Kod ve yapılandırma hazır, birim ve süreç
+testleri geçiyor. İmaj bu Mac'te derlenemez (Docker yok); ilk gerçek derleme ve duman sınaması
+aşağıdaki 4. adımda GitHub'da yapılır. Docker olmadan doğrulananlar ve hâlâ yalnızca gerçek
+derlemede anlaşılacaklar en altta.
 
 ## Ne yapar
 
@@ -16,115 +18,179 @@ iPhone → bulut API (Hub) ── iş kuyruğa girdi; bağlı hiçbir worker ala
                  │
                  └─ POST /wake (servis bağlantısı) → studio-cloud-worker (Worker + Durable Object)
                                                         └─ konteyneri başlatır
-konteyner: worker Hub'a bağlanır → işleri alır → 5 dk işsiz kalınca kendisi kapanır → konteyner durur
+konteyner: öz sınama → Hub'a bağlanır → işleri alır → 5 dk işsiz kalınca kendisi kapanır → durur
 ```
 
 - **Hub tarafı** (`apps/api/src/hub/cloud-wake.ts`): yeni iş açıldığında, bir worker ayrıldığında ya
   da bir işin kirası dolup kuyruğa döndüğünde bakar. Uyandırır yalnızca: bağlı (ve kapanmakta
-  olmayan) hiçbir worker işi alamıyorsa **ve** bulut worker'ı alabiliyorsa (iş türü, son bağlantısında
-  bildirdiği türlerde; gereksinimleri bulut özellikleriyle karşılanıyor). Bulut worker'ı zaten
-  bağlıysa hiçbir şey yapmaz. Yeni işler için dakikada en fazla bir uyandırma. Servis bağlantısı yoksa
-  (bugünkü durum) hiçbir şey yapmaz, veritabanına bile bakmaz.
-- **Konteyner tarafı** (`src/host.ts`, `src/index.ts`): durmuşsa başlatır; çalışıyorsa açık tutar ve
-  "kapanırken mi geldi" diye 15 sn arayla en fazla 8 kez bakar. Güvenlik sınırları: bir konteyner yeni
-  uyandırma olmadan en fazla 3 saat yaşar (takılırsa); saatte en fazla 6, günde en fazla 48 başlatma
-  (çökme döngüsü fatura çıkaramaz).
-- **Worker tarafı** (`apps/worker/src/idle-exit.ts`): `STUDIO_IDLE_EXIT_S=300` ile, çalışan iş ve
-  Hub'ın onaylamadığı sonuç yokken 5 dakika geçince işleri geri verip düzenli kapanır.
+  olmayan) hiçbir worker işi alamıyorsa **ve** bulut worker'ı alabiliyorsa. Bulut worker'ı zaten
+  bağlıysa hiçbir şey yapmaz. Yeni işler için dakikada en fazla bir uyandırma. Servis bağlantısı
+  yoksa (bugünkü durum) hiçbir şey yapmaz, veritabanına bile bakmaz.
+- **Konteyner tarafı** (`src/host.ts`, `src/index.ts`): durmuşsa başlatır; çalışıyorsa oturumun
+  kalan süresi kadar açık tutar ve "kapanırken mi geldi" diye 15 sn arayla en fazla 8 kez bakar.
+- **Worker tarafı** (`apps/worker`): açılışta **kendini sınar** (`src/self-test.ts`: yazılabilir
+  disk, Türkçe harfli fontlar, Chromium'un Türkçe metni gerçek bir fontla çizmesi, ffmpeg'in H.264
+  kodlaması, gsap, beceriler, cihaz çerçeveleri). Kritik bir eksik varsa **Hub'a bağlanmadan, iş
+  almadan** logda nedeniyle kapanır (çıkış kodu 1). Sonra `STUDIO_IDLE_EXIT_S=300` ile, çalışan iş ve
+  Hub'ın onaylamadığı sonuç yokken 5 dakika geçince işleri geri verip düzenli kapanır (çıkış 0).
+- **Marka fontları:** Mac'te yüklü olduğu için adıyla kullanılan marka fontlarını (`system: true`,
+  marka kitinde "Bu Mac'teki font") Mac worker'ı bir kez markanın medyasına kopyalar
+  (`sistem-fontu--<aile>--<dosya>`, yalnızca kullanıcının kurduğu fontlar; Apple'ın kendi fontları
+  lisansı gereği Mac'ten çıkmaz). Bulut worker'ı işten önce bu dosyaları ve marka kitindeki aynı
+  adlı font dosyalarını `/data/fonts`'a kurar; Chromium aileyi Mac'teki gibi adıyla bulur.
+  Nötr varsayılanın Helvetica Neue'su yerine Helvetica ölçülerindeki Nimbus Sans kullanılır.
+- **Cihaz çerçeveleri:** Apple'ın çerçeveleri git'e girmez. İmaj iş akışı `device_frames: true`
+  ile onları R2'den alır, depodaki manifestle (SHA-256) denetler ve imaja gömer.
 
-**Boş bir gün ≈ 0 istek:** zamanlanmış görev (cron) yok, yoklama yok, genel adres yok. Hub'daki
-kontrol yalnızca yukarıdaki olaylarda çalışır.
+**Boş bir gün ≈ 0 istek:** zamanlanmış görev (cron) yok, yoklama yok, genel adres yok.
 
-## Neden Cloudflare Containers
+## Harcama güvenliği (kodda uygulanıyor, testle kanıtlı)
 
-- Aynı hesap, Workers Paid planı zaten açık; ayrı sunucu ve fatura yok.
-- Yalnızca çalıştığı süre ücretlenir (10 ms dilimlerle), uyuyunca ücret durur.
-  ([Fiyatlandırma](https://developers.cloudflare.com/containers/pricing/))
-- `standard-1` örnek türü: 1/2 vCPU, 4 GiB bellek, 8 GB disk; Chromium + ffmpeg + Node için yeterli
-  (`basic` 1 GiB ile Reels kareleri için dar).
-  ([Sınırlar](https://developers.cloudflare.com/containers/platform-details/limits/))
-- İmaj linux/amd64 olmalı ([Başlangıç](https://developers.cloudflare.com/containers/get-started/)).
-- `@cloudflare/containers` paketi kullanımdan kaldırıldı; burada doğrudan Durable Object konteyner
-  API'si (`ctx.container`: `start`, `setInactivityTimeout`, en fazla 6 saat) kullanılıyor.
-  ([Konteyner API'si](https://developers.cloudflare.com/durable-objects/api/container/),
-  [Geçiş kılavuzu](https://developers.cloudflare.com/containers/guides/migrate-to-durable-object-container-api/))
-- Disk geçici: her başlatmada boş. Sonuç kutusu bu yüzden boşalmadan worker kapanmaz; medya önbelleği
-  her oturumda yeniden iner (R2'den, ücretsiz çıkış).
+| Sınır                                      | Nerede                                     | Kanıt (test)                                                                        |
+| ------------------------------------------ | ------------------------------------------ | ----------------------------------------------------------------------------------- |
+| 5 dk işsiz kalınca kapanma (çıkış 0)       | worker `idle-exit.ts`, `main.ts`           | `apps/worker/test/cloud-process.test.ts` (gerçek süreç kendiliğinden 0 ile çıkar)   |
+| Değer zinciri: wrangler `300` → worker     | `wrangler.jsonc` → `host.ts` → `config.ts` | `host.test.ts` "spend safety…", `idle-exit.test.ts` "the value the cloud host…"     |
+| Saatte en fazla 6, günde 48 başlatma       | `host.ts` `start()`                        | `host.test.ts` "a crash loop for a whole day…" (24 saat dakikada bir uyandırma: 48) |
+| Oturum en fazla 3 saat (uyandırma uzatmaz) | `host.ts` `wake()` / `restore()`           | `host.test.ts` "a wake keeps a running container only…", "…stopped in order…"       |
+| Bozuk imaj iş almaz                        | worker `self-test.ts`, `main.ts`           | `cloud-process.test.ts` "stops with code 1 before connecting…"                      |
+| Tek konteyner, cron yok, genel adres yok   | `wrangler.jsonc`                           | `host.test.ts` "no schedule, no public address, one container at most"              |
 
-## Gereken sırlar ve ayarlar
+Bulunan ve düzeltilen açık (2026-12-04): eskiden her uyandırma 3 saatlik süreyi baştan başlatıyordu;
+hiç boşa düşmeyen ve sürekli uyandırılan bir worker sonsuza kadar açık kalabilirdi. Artık oturum
+başlangıcından en fazla 3 saat sürer, sonra SIGTERM ile düzenli kapatılır.
 
-| Ad                                                             | Nerede                                         | Nasıl                                                                 |
-| -------------------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------- |
-| `STUDIO_WORKER_TOKEN`                                          | Sır (zorunlu)                                  | `wrangler secret put STUDIO_WORKER_TOKEN` (`swt_…` değeri)            |
-| `ELEVENLABS_API_KEY`                                           | Sır (isteğe bağlı; Reels'te ücretli ses)       | `wrangler secret put ELEVENLABS_API_KEY`                              |
-| `GEMINI_API_KEY`                                               | Sır (isteğe bağlı; yalnızca yedek)             | `wrangler secret put GEMINI_API_KEY`                                  |
-| `STUDIO_API_URL`                                               | `wrangler.jsonc` → `vars`                      | `https://studio-api.burakkoc.net` (hazır)                             |
-| `STUDIO_WORKER_ID`                                             | `vars`                                         | `cloud-1` (hazır)                                                     |
-| `STUDIO_IDLE_EXIT_S`                                           | `vars`                                         | `300` (hazır; 180 daha ucuz, sohbet aralarında daha sık soğuk açılış) |
-| `MAX_SESSION_MIN`, `MAX_STARTS_PER_HOUR`, `MAX_STARTS_PER_DAY` | `vars`                                         | 180 / 6 / 48 (hazır)                                                  |
-| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`                | GitHub depo sırları (yalnızca imaj itmek için) | GitHub → Settings → Secrets → Actions                                 |
+## Gereken sırlar ve değerleri nereden gelir (değerler bu depoya yazılmaz)
 
-Yapay zekâ anahtarları konteynere konmaz: worker Gemini / OpenAI anahtarını API'nin şifreli kasasından
-okur (Ayarlar → Yapay zekâ). Sırlar yalnızca Cloudflare'de durur; bu depoya hiçbir değer yazılmaz.
+| Ad                                  | Nereye                      | Değer nereden                                                                                                                                                   |
+| ----------------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STUDIO_WORKER_TOKEN` (zorunlu)     | Worker sırrı (6. adım)      | 1. adımda Studio'nun ürettiği `swt_…` worker anahtarı (bir kez gösterilir). Mac worker'ının anahtarı **kullanılmaz**.                                           |
+| `ELEVENLABS_API_KEY` (isteğe bağlı) | Worker sırrı                | ElevenLabs paneli → API Keys (Mac'teki `apps/worker/.env`'deki değer). Yoksa bulutta Reels seslendirmesiz.                                                      |
+| `GEMINI_API_KEY` (gerek yok)        | —                           | Konmaz: worker Gemini/OpenAI anahtarını API'nin şifreli kasasından okur (Ayarlar → Yapay zekâ).                                                                 |
+| `CLOUDFLARE_API_TOKEN`              | GitHub depo sırrı (3. adım) | Cloudflare paneli → My Profile → API Tokens → Create Custom Token: Account › **Workers Containers › Edit** ve **Workers R2 Storage › Read**, yalnızca bu hesap. |
+| `CLOUDFLARE_ACCOUNT_ID`             | GitHub depo sırrı (3. adım) | `pnpm --dir apps/cloud-worker exec wrangler whoami` çıktısındaki Account ID (gizli değil ama iş akışı sırdan okur).                                             |
 
-## Dağıtım adımları (her biri senin onayınla; her adımın geri alması yanında)
+`STUDIO_API_URL`, `STUDIO_WORKER_ID`, `STUDIO_IDLE_EXIT_S`, `MAX_SESSION_MIN`, `MAX_STARTS_PER_HOUR`,
+`MAX_STARTS_PER_DAY` sır değil: `wrangler.jsonc` → `vars` içinde hazır (300 sn, 180 dk, 6, 48).
 
-Komutlar deponun kökünden. Hiçbir adım tek başına iş yönlendirmesini değiştirmez; bulut worker'ı ancak
-6. adımdan sonra devreye girer.
+## Devreye alma: yöneticinin sırayla çalıştıracağı komutlar
 
-1. **Bulut worker'ına ayrı anahtar üret.** Studio'da (bulut kipinde, sahip hesabıyla)
-   `POST /api/workers/tokens` ile `cloud-1` adlı bir worker anahtarı üret; değeri bir yere not et
-   (bir kez gösterilir).
-   _Geri alma:_ anahtarı iptal et (`DELETE /api/workers/tokens/{id}`); bağlı soket 4004 ile kapanır.
+Komutlar deponun kökünden (`/Users/burak/Desktop/Burak/Code/Studio`). Her adımın geri alması yanında.
+Hiçbir adım tek başına iş yönlendirmesini değiştirmez; bulut worker'ı ancak 8. adımdan sonra devreye
+girer. `<DAL>`: bu değişikliklerin bulunduğu dal; `<SHA>`: o dalın GitHub'daki son commit'i.
 
-2. **İmajı GitHub'da derle ve sına (itmeden).** GitHub → Actions → `cloud-worker-image` → Run workflow,
-   `push` kapalı. Derler, Chromium'un Türkçe metni çizdiğini, ffmpeg'i, fontları, gsap'ı ve worker
-   paketinin açıldığını sınar. Ücretsiz (GitHub'ın kendi dakikaları).
-   _Geri alma:_ gerek yok; hiçbir şey saklanmaz.
-   Önce dalın GitHub'a itilmesi gerekir (şu an push yok; bu ayrı bir onay).
+**0. Dalı GitHub'a it** (iş akışı GitHub'daki dosyayı çalıştırır).
 
-3. **İmajı Cloudflare'in kayıt deposuna it.** Depo sırlarına `CLOUDFLARE_API_TOKEN` (Workers ve
-   Containers düzenleme yetkili) ve `CLOUDFLARE_ACCOUNT_ID` ekle; iş akışını `push` açık çalıştır.
-   Çıktıdaki `registry.cloudflare.com/<hesap>/studio-cloud-worker:<sha>` adresini
-   `apps/cloud-worker/wrangler.jsonc` → `containers[0].image` alanına yaz (`image_build_context`
-   satırını sil). Hiçbir şey başlamaz; yalnızca imaj saklanır (hesap başına 50 GB sınırı).
-   _Geri alma:_ `pnpm --filter @studio/cloud-worker exec wrangler containers images delete studio-cloud-worker:<sha>`
-   ve GitHub sırlarını sil.
+```sh
+git push origin <DAL>
+```
 
-4. **Sırrı koy.** `cd apps/cloud-worker && pnpm exec wrangler secret put STUDIO_WORKER_TOKEN`
-   (1. adımdaki değer; isteğe bağlı `ELEVENLABS_API_KEY`). İlk `secret put`, Worker yoksa boş bir
-   Worker oluşturabilir; genel adresi yoktur.
-   _Geri alma:_ `pnpm exec wrangler secret delete STUDIO_WORKER_TOKEN`.
+_Geri alma:_ `git push origin --delete <DAL>`.
 
-5. **Bulut worker'ı ana makinesini dağıt.** `cd apps/cloud-worker && pnpm exec wrangler deploy`.
-   Worker'ı, Durable Object'i ve konteyner uygulamasını oluşturur; konteyner başlamaz, ücret doğmaz
-   (uyandıran yok). `workers_dev: false`: dışarıdan erişilemez.
-   _Geri alma:_ `pnpm exec wrangler delete` (Worker, Durable Object ve konteyner uygulaması silinir).
+**1. Bulut worker'ına ayrı anahtar üret** (sahip hesabıyla, yakın tarihli parola doğrulamasıyla,
+bulut kipindeki Studio'da): `POST /api/workers/tokens` gövde `{"name":"Bulut worker"}` — Studio MCP'de
+`post_workers_tokens`. Yanıttaki `swt_…` değerini parola yöneticisine kaydet (bir kez gösterilir).
+_Geri alma:_ anahtarı iptal et (`DELETE /api/workers/tokens/{id}`, MCP `delete_workers_tokens_by_id`);
+bağlı soket 4004 ile kapanır.
 
-6. **API'yi bağla (devreye alma).** `apps/api/wrangler.cloud.jsonc` dosyasına ekle:
-   `"services": [{ "binding": "CLOUD_WORKER", "service": "studio-cloud-worker" }]`, sonra
-   `pnpm --filter @studio/api cf-typegen` ve API'yi bilinen dağıtım yoluyla yeniden dağıt
-   (`apps/api/README.md` → "Buluta dağıtım"). Kod değişikliği gerekmez; Hub bağlantıyı görünce
-   uyandırmaya başlar.
-   _Geri alma:_ `services` satırını kaldırıp API'yi yeniden dağıt (ya da Cloudflare panelinde önceki
-   API sürümüne dön). Hub anında eski davranışa döner; bekleyen işler Mac'i bekler.
+**2. Cihaz çerçevelerini bir kez R2'ye koy** (Mac'te vendored klasörden; ~5 MB, ücretsiz katman).
 
-7. **Dene.** Mac'teki Studio'yu kapat, telefondan bir sohbet mesajı gönder. Beklenen: 10–60 sn içinde
-   cevap (soğuk açılış), panelde Workers → studio-cloud-worker → Logs'ta `cloud worker wake (job):
-   {"action":"started"…}`, 5 dk sonra konteyner durur. Mac'i aç: işler yeniden Mac'e gider.
-   _Geri alma:_ 6. adımın geri alması.
+```sh
+node scripts/vendor-device-frames.mjs --check
+(cd apps/desktop/resources/device-frames && tar -cf "$TMPDIR/device-frames-v1.tar" *.png LICENSE-*.rtf)
+pnpm --dir apps/cloud-worker exec wrangler r2 object put studio-media/system/device-frames-v1.tar \
+  --file "$TMPDIR/device-frames-v1.tar" --remote
+```
 
-8. **Bütçe.** Ayarlar → Yapay zekâ'da aylık yapay zekâ tavanını koy (bulut worker'ındaki her çağrıya
-   uygulanır). Cloudflare panelinde Billing → bildirim eşiği koymak da önerilir.
+_Geri alma:_ `pnpm --dir apps/cloud-worker exec wrangler r2 object delete studio-media/system/device-frames-v1.tar --remote`.
+(Atlanabilir: imaj çerçevesiz de çalışır, çerçeveli tasarım bulutta yapılmaz.)
+
+**3. GitHub depo sırları** (değerler sorulur, ekrana basılmaz).
+
+```sh
+gh secret set CLOUDFLARE_API_TOKEN
+gh secret set CLOUDFLARE_ACCOUNT_ID
+```
+
+_Geri alma:_ `gh secret delete CLOUDFLARE_API_TOKEN && gh secret delete CLOUDFLARE_ACCOUNT_ID`, ve
+token'ı Cloudflare panelinden iptal et.
+
+**4. İmajı derle ve sına, itmeden** (GitHub'ın dakikaları; ücretsiz).
+
+```sh
+gh workflow run cloud-worker-image.yml --ref <DAL> -f device_frames=true -f push=false
+gh run watch "$(gh run list --workflow cloud-worker-image.yml --limit 1 --json databaseId -q '.[0].databaseId')"
+gh run download "$(gh run list --workflow cloud-worker-image.yml --limit 1 --json databaseId -q '.[0].databaseId')" -D "$TMPDIR/cloud-smoke"
+```
+
+Beklenen: dört duman sınaması yeşil; `$TMPDIR/cloud-smoke` içinde `post.jpg`, `reel.mp4` ve
+`self-test.log` (görsel kontrolü senin). _Geri alma:_ gerek yok; hiçbir şey saklanmaz (eser 7 gün).
+
+**5. İmajı Cloudflare'in kayıt deposuna it.**
+
+```sh
+gh workflow run cloud-worker-image.yml --ref <DAL> -f device_frames=true -f push=true
+```
+
+Çıktıdaki `registry.cloudflare.com/<ACCOUNT_ID>/studio-cloud-worker:<SHA>` adresini
+`apps/cloud-worker/wrangler.jsonc` → `containers[0].image` alanına yaz, `image_build_context`
+satırını sil, commit'le. Hiçbir şey başlamaz; yalnızca imaj saklanır.
+_Geri alma:_ `pnpm --dir apps/cloud-worker exec wrangler containers images delete studio-cloud-worker:<SHA>`.
+
+**6. Worker sırları** (ilk `secret put` Worker yoksa "create a new Worker…?" diye sorar: `y`; genel
+adresi yoktur).
+
+```sh
+cd apps/cloud-worker
+pnpm exec wrangler secret put STUDIO_WORKER_TOKEN     # 1. adımdaki swt_… değeri
+pnpm exec wrangler secret put ELEVENLABS_API_KEY      # isteğe bağlı
+```
+
+_Geri alma:_ `pnpm exec wrangler secret delete STUDIO_WORKER_TOKEN` (ve `ELEVENLABS_API_KEY`).
+
+**7. Bulut worker'ı ana makinesini dağıt** (Worker, Durable Object, konteyner uygulaması; konteyner
+başlamaz, ücret doğmaz).
+
+```sh
+cd apps/cloud-worker
+pnpm exec wrangler deploy
+pnpm exec wrangler containers list      # uygulama görünür, 0 örnek
+```
+
+_Geri alma:_ `pnpm exec wrangler delete` (Worker, Durable Object ve konteyner uygulaması silinir).
+
+**8. API'yi bağla (devreye alma).** `apps/api/wrangler.cloud.jsonc` dosyasına üst düzeyde ekle:
+`"services": [{ "binding": "CLOUD_WORKER", "service": "studio-cloud-worker" }]`, sonra:
+
+```sh
+pnpm --filter @studio/api cf-typegen
+cd apps/api && npx wrangler deploy -c wrangler.cloud.jsonc
+```
+
+Kod değişikliği gerekmez; Hub bağlantıyı görünce uyandırmaya başlar. (Bu dağıtım, Mac'ten
+kopyalanan fontları medya kütüphanesinden gizleyen `sistem-fontu--*` kuralını da canlıya alır.)
+_Geri alma:_ `cd apps/api && npx wrangler rollback -c wrangler.cloud.jsonc` (ya da `services`
+satırını kaldırıp yeniden dağıt). Hub anında eski davranışa döner; bekleyen işler Mac'i bekler.
+
+**9. Dene.** Mac'teki Studio'yu kapat, telefondan bir sohbet mesajı gönder, logu izle:
+
+```sh
+cd apps/cloud-worker && pnpm exec wrangler tail studio-cloud-worker
+```
+
+Beklenen: `cloud worker wake (job): {"action":"started"…}`; panelde Containers → studio-cloud-worker
+→ Logs'ta `öz sınama geçti`, ardından cevap (soğuk açılış 10–60 sn); 5 dk sonra `idle for 300 s` ve
+konteyner durur. Mac'i aç: işler yeniden Mac'e gider. _Geri alma:_ 8. adımın geri alması.
+
+**10. Bütçe.** Ayarlar → Yapay zekâ'da aylık yapay zekâ tavanını koy (bulut worker'ındaki her
+çağrıya uygulanır). Cloudflare paneli → Containers → bütçe uyarısı (ör. 10 $) koy.
 
 ## Tahmini aylık gider
 
-Varsayım: Mac kapalıyken günde ~20 bulut işi, her biri 1–3 dk; `standard-1`; 30 gün. Workers Paid'in
-5 $/ay ücreti zaten ödeniyor; aşağıdakiler onun üstüne.
-
-**Konteyner** (bellek ve disk açık kaldığı süre, işlemci yalnızca kullanılan; dahil olanlar: 25 GiB-saat
-bellek, 375 vCPU-dakika, 200 GB-saat disk; aşım: 0,0000025 $/GiB-sn, 0,000020 $/vCPU-sn,
-0,00000007 $/GB-sn — [kaynak](https://developers.cloudflare.com/containers/pricing/)):
+Varsayım: Mac kapalıyken günde ~20 bulut işi, her biri 1–3 dk; `standard-1` (½ vCPU, 4 GiB,
+8 GB disk); 30 gün. Workers Paid'in 5 $/ay ücreti zaten ödeniyor; aşağıdakiler onun üstüne.
+Fiyatlar ([kaynak](https://developers.cloudflare.com/containers/pricing/), 2026-11-13): dahil 25 GiB-saat
+bellek, 375 vCPU-dakika, 200 GB-saat disk; aşım 0,0000025 $/GiB-sn, 0,000020 $/vCPU-sn,
+0,00000007 $/GB-sn. Bellek ve disk açık kalınan süre, işlemci yalnızca kullanılan süre ücretlenir.
 
 | Senaryo                                                                   | Açık kalma  | Bellek | Disk   | İşlemci | Toplam     |
 | ------------------------------------------------------------------------- | ----------- | ------ | ------ | ------- | ---------- |
@@ -132,48 +198,81 @@ bellek, 375 vCPU-dakika, 200 GB-saat disk; aşım: 0,0000025 $/GiB-sn, 0,000020 
 | Kötü: her iş ayrı oturum (2 dk iş + 5 dk bekleme + açılış)                | 7,5 dk × 20 | 2,48 $ | 0,10 $ | ≤0,27 $ | **~2,9 $** |
 | En kötü: her iş ayrı, 3 dk                                                | 8,5 dk × 20 | 2,84 $ | 0,12 $ | ≤0,63 $ | **~3,6 $** |
 
-İşlemci, iş boyunca 1/2 vCPU'nun tamamı kullanılıyor sayılarak (üst sınır) hesaplandı.
-`STUDIO_IDLE_EXIT_S=180` bekleme payını ~%40 azaltır.
+Açılıştaki öz sınama oturum başına ~5–10 sn ekler (ayda < 0,1 $). Marka fontlarının ve medyanın
+inişi R2'den, ücretsiz çıkışla. İstekler pratikte 0 $ (ay toplamı ~20–25 bin Worker, ~2 bin DO isteği;
+dahil olan 10 milyon / 1 milyon).
 
-**İstekler** (pratikte 0 $):
+**Toplam Cloudflare ek gideri: ayda ~1,5–3,5 $.** Yapay zekâ (Gemini API) ayrı; Ayarlar → Yapay
+zekâ'daki aylık tavan bunu sınırlar.
 
-| Kalem                                                                       | İstek                                                                          |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Boş gün                                                                     | **0** (cron yok, yoklama yok)                                                  |
-| Uyandırma                                                                   | Servis bağlantısı Worker isteği sayılmaz; 1 Durable Object isteği              |
-| Oturum başı (bağlantı, anahtar okuma, zamanlama turu, 5 dk'da bir yenileme) | ~6–10 Worker isteği + 1 DO                                                     |
-| İş başı (iş verisi, medya indirme / yükleme, sonuç)                         | ~5–30 Worker isteği; soket mesajları 20:1 sayılır, canlılık ping'leri ücretsiz |
-| Ay toplamı (20 iş/gün)                                                      | ~20–25 bin Worker isteği, ~2 bin DO isteği                                     |
+**Teorik üst sınır** (tek konteyner, ayın her saati çalışırsa; ör. Mac bir ay kapalı ve kuyruk hiç
+boşalmıyor): bellek ~25,7 $ + disk ~1,4 $ + işlemci 0–25,5 $ (boşta işlemci ücretlenmez) ≈
+**27–53 $/ay**. `max_instances: 1` bunun üstüne çıkmayı engeller; çökme döngüsü günde 48 başlatmada
+durur; boşa düşmeyen bir oturum 3 saatte kapatılır. Cloudflare bütçe uyarısı (10. adım) bu
+senaryoyu erken gösterir.
 
-Dahil olan: ayda 10 milyon Worker isteği ve 1 milyon DO isteği
-([Workers](https://developers.cloudflare.com/workers/platform/pricing/),
-[Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/)) — aşım yok.
+## Docker olmadan doğrulananlar (2026-12-04)
 
-**Toplam Cloudflare ek gideri: ayda ~1,5–3,5 $.** Yapay zekâ (Gemini API) ayrı ve modele göre değişir
-([Gemini fiyatları](https://ai.google.dev/gemini-api/docs/pricing)); Ayarlar → Yapay zekâ'daki aylık
-tavan bunu sınırlar.
+- `.dockerignore`'un bıraktığı bağlamın kopyasında `pnpm install --frozen-lockfile --filter
+  "@studio/worker..."` ve worker derlemesi geçiyor; Dockerfile'ın kopyaladığı her yol var.
+- Paket yalnızca `sharp` ve `playwright-core`'u dışarıda bırakıyor; gsap paketin içinde.
+- İmajın düzeni (`/app/apps/worker/{dist,node_modules,device-frames}`, `/app/agent`) yerelde kurulup
+  paketli worker `--self-test --full` ile çalıştırıldı: beceriler, referans klasörü, 24 çerçeve
+  bulundu; post ve 1 sn Reels üretildi; token yokken 1 ile çıkıyor.
+- Playwright 1.65.1, `headless: true` için `chromium-headless-shell`'i seçer ve `--no-sandbox`,
+  `--disable-dev-shm-usage` ekler (konteynerde root olmayan kullanıcı ve 64 MB /dev/shm sorun değil);
+  `install --with-deps --only-shell` Debian 12'yi tanır.
+- Türkçe metnin doğru fontla çizildiği DevTools (`CSS.getPlatformFontsForNode`) ile sınanıyor:
+  `apps/worker/test/brand-fonts.test.ts` (marka dosya fontu, latin + latin-ext) ve imajda
+  `--expect-font Montserrat` (adıyla kurulan font).
+
+## Yalnızca gerçek derlemede / bulutta anlaşılacak riskler
+
+- **Derleme:** pnpm 12'nin `npm -g` ile kurulup kilit dosyasını kabul etmesi (Mac'te aynı sürüm
+  geçiyor); `fonts-urw-base35` paketinin adı ve Nimbus Sans'ın Türkçe harfleri (öz sınama
+  "Helvetica Neue yerine" satırında görünür; kritik değil); imaj boyutu (~1–1,5 GB tahmin).
+- **fontconfig:** `/data/fonts`'a sonradan kurulan fontu Chromium'un görmesi (her kurulumdan sonra
+  paylaşılan Chromium yeniden başlatılıyor; duman sınaması 2 bunu adıyla kurulan Montserrat ile
+  sınıyor); Helvetica Neue yerine Nimbus Sans'ın seçilmesi (`prefer` kuralı).
+- **Cloudflare:** soğuk açılış süresi (imaj çekme + öz sınama), `setInactivityTimeout` ve
+  `signal(15)`'in gerçek davranışı, konteynerden dışarı bağlantı (`enableInternet: true`),
+  `blockConcurrencyWhile` içindeki `restore()`; ilk dağıtımdan sonra konteynerin birkaç dakika
+  hazır olmaması.
+- **Lisans:** Mac worker'ı kullanıcının kurduğu marka fontlarını markanın (özel) medyasına kopyalar;
+  font lisansının sunucu kullanımına izin verdiği varsayılır (kit'teki lisans notu). İstenmezse
+  Mac'te `STUDIO_MIRROR_SYSTEM_FONTS=0`.
 
 ## Bilinen eksikler
 
-- **İmaj hiç derlenmedi**; Linux'ta Chromium'un açılması, `--only-shell` kurulumu, sharp'ın Linux
-  ikilisi, gsap ve `agent/` klasörü ilk kez 2. adımda sınanacak.
-- **Gerçek bulutta denenmedi**: soğuk açılış süresi, `setInactivityTimeout`'un davranışı, konteynerden
-  dışarı bağlantı (`enableInternet: true`) ölçülmedi.
-- **Mac kapalıyken zamanlama**: telefondan yeni bir zamanlama yapılınca bunu bulut yayıncısına
-  gönderen worker'dır; Hub şu an yalnızca kuyruktaki işler için uyandırır, zamanlama bildirimi için
-  uyandırmaz. Bulut worker'ı başka bir iş için uyanınca gönderir. (Aşama 6'da ayrı bulut yayıncı
-  kalkınca bu konu da kapanır; istenirse `schedules` bildirimi için de uyandırma eklenebilir.)
-- **İstatistik ve yorum eşitleme** yalnızca bir worker bağlıyken kuyruğa girer (bugünkü Hub kuralı).
-  Mac günlerce kapalıysa eşitleme, bulut worker'ı başka bir iş için uyandığında yapılır.
+- **Mac kapalıyken zamanlama:** telefondan yeni bir zamanlama yapılınca bunu bulut yayıncısına
+  gönderen worker'dır; Hub yalnızca kuyruktaki işler için uyandırır. Bulut worker'ı başka bir iş
+  için uyanınca gönderir.
+- **İstatistik ve yorum eşitleme** yalnızca bir worker bağlıyken kuyruğa girer.
 - Saatlik başlatma sınırına takılan uyandırma, saat dolunca kendiliğinden başlar; günlük sınıra
-  takılan ertesi güne kadar başlamaz (panelde log satırı: `"limit":"day"`).
-- Marka fontları ve cihaz çerçeveleri imajda yok (önceki notlar geçerli: `apps/worker/README.md`).
+  takılan ertesi güne kadar başlamaz (log: `"limit":"day"`).
+- Apple'ın kendi fontlarıyla (Avenir Next, SF, Helvetica Neue) tasarlanan markalar bulutta yedek
+  fontla çizilir; denetim `font-missing` uyarısı verir. Kalıcı çözüm: markanın font dosyasını kite
+  eklemek.
+- Kod motoru ve Wecra bulutta yok (bilerek).
+
+## Sorun giderme
+
+| Log satırı                                         | Anlamı / çözüm                                                                                           |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `öz sınama BAŞARISIZ (chromium)`                   | İmajda Chromium ya da sistem kütüphanesi eksik: iş akışını yeniden çalıştır, 4. adımın logu.             |
+| `öz sınama BAŞARISIZ (ffmpeg)` / `(fonts)`         | İmaj eksik kurulmuş (apt paketleri): Dockerfile.cloud, yeniden derle.                                    |
+| `öz sınama ✗ frames` (uyarı)                       | İmaj çerçevesiz derlendi: 2. adım + 5. adımı `device_frames=true` ile.                                   |
+| `fonts: "X" bu markanın medyasında yok`            | Mac'te kullanıcı fontu değil (Apple'ın) ya da Mac henüz bu markayla çalışmadı: font dosyasını kite ekle. |
+| `cloud worker wake (job): {"action":"throttled"…}` | Başlatma sınırı: saatlik ise kendiliğinden, günlük ise ertesi gün başlar.                                |
 
 ## Geliştirme
 
 ```sh
-pnpm --filter @studio/cloud-worker test        # uyandırma / başlatma kuralları (Node)
+pnpm --filter @studio/cloud-worker test        # uyandırma / başlatma / oturum kuralları (Node)
 pnpm --filter @studio/cloud-worker typecheck   # wrangler types --check + tsc
+pnpm --filter @studio/worker exec vitest run test/brand-fonts.test.ts test/self-test.test.ts test/cloud-process.test.ts
+pnpm --filter @studio/worker build && (cd apps/worker && node dist/main.js --self-test --full)
 ```
 
-`pnpm --filter @studio/cloud-worker exec wrangler deploy`'u ajan oturumundan çalıştırma.
+`wrangler deploy`, `wrangler secret`, `wrangler containers` ve iş akışını tetiklemeyi ajan
+oturumundan çalıştırma: yönetici çalıştırır.
