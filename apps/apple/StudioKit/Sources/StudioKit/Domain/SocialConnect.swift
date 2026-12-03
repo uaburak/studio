@@ -81,7 +81,9 @@ public final class SocialConnectFlow {
 
     /// Start the flow on the API and open its login page. Throws the API's refusal for the
     /// caller to show (`needsSecret`: ask for the secret); the phase goes back to idle then.
-    public func start(_ input: OAuthFlowStart) async throws {
+    /// `beforeOpening` runs once the API accepted, just before the page opens (the form that
+    /// asked for the IDs closes there).
+    public func start(_ input: OAuthFlowStart, beforeOpening: (@MainActor () async -> Void)? = nil) async throws {
         guard !phase.isBusy else { return }
         phase = .starting(input.platform)
         let started: OAuthFlowStarted
@@ -92,6 +94,7 @@ public final class SocialConnectFlow {
             throw error
         }
         existing = input.platform == .meta ? ((try? await service.socialAccounts(brandId: input.brandId)) ?? []) : []
+        await beforeOpening?()
         guard case .starting = phase else {
             // Cancelled meanwhile.
             forget(started.flow.id)
