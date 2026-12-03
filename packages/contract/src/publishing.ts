@@ -77,6 +77,12 @@ export const PublishingStatus = z
     vaultReady: z.boolean(),
     /** Maximum lateness in minutes (absent from older servers: 120). */
     maxLatenessMinutes: z.number().int().positive().optional(),
+    /**
+     * Cloud mode: the cloud API publishes scheduled posts itself (its own clock, token vault and
+     * media store), so nothing waits for the Mac or a separate cloud publisher. `mode` is then
+     * `cloud`. Absent from older servers.
+     */
+    apiPublishes: z.boolean().optional(),
   })
   .meta({ id: "PublishingStatus" });
 export type PublishingStatus = z.infer<typeof PublishingStatus>;
@@ -103,6 +109,11 @@ export const WorkerPublishingConfig = z
     syncRequestedAt: Timestamp.nullable(),
     /** Maximum lateness (ms); absent from older servers (2 hours). */
     maxLatenessMs: z.number().int().positive().optional(),
+    /**
+     * True: the cloud API publishes every schedule itself; the worker publishes, pushes, syncs and
+     * cancels nothing (`cloud` is then null). Absent from older servers (false).
+     */
+    apiPublishes: z.boolean().optional(),
   })
   .meta({ id: "WorkerPublishingConfig" });
 export type WorkerPublishingConfig = z.infer<typeof WorkerPublishingConfig>;

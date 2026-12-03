@@ -26,3 +26,41 @@ export function studioMode(env: ModeEnv): StudioMode {
 export function isCloud(env: ModeEnv): boolean {
   return studioMode(env) === "cloud";
 }
+
+/*
+ * Cloud mode, the API publishes itself (src/publisher): `STUDIO_DIRECT_PUBLISH=1` in
+ * wrangler.cloud.jsonc. Then the `Publisher` Durable Object publishes every schedule at its time
+ * (its own alarm, the token vault, `studio-media`); the Mac worker and the separate cloud
+ * publisher take no part. Off (or local mode): the earlier paths, unchanged.
+ */
+
+export interface PublishModeEnv extends ModeEnv {
+  STUDIO_DIRECT_PUBLISH?: string | undefined;
+}
+
+export function apiPublishes(env: PublishModeEnv): boolean {
+  if (!isCloud(env)) return false;
+  const flag = env.STUDIO_DIRECT_PUBLISH?.trim().toLowerCase() ?? "";
+  return flag === "1" || flag === "true" || flag === "on";
+}
+
+/**
+ * The API's public origin (`STUDIO_PUBLIC_URL`, e.g. `https://studio-api.example.com`): where Meta
+ * downloads a post's media from (signed `/media/…` URLs). Null when unset or not a public https
+ * origin (a loopback or plain-http one would make every Instagram / Facebook publish fail).
+ */
+export function publicBaseUrl(env: { STUDIO_PUBLIC_URL?: string | undefined }): string | null {
+  const raw = env.STUDIO_PUBLIC_URL?.trim();
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  const host = url.hostname.toLowerCase();
+  const loopback =
+    host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".localhost");
+  if (url.protocol !== "https:" || loopback) return null;
+  return url.origin;
+}

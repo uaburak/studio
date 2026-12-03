@@ -14,6 +14,7 @@ import { meterRequests, requestMeter } from "./lib/request-meter.ts";
 import { createRouter } from "./lib/router.ts";
 import { accessControl, authenticate, isOwnerSession } from "./middleware/access.ts";
 import { cloudCors } from "./middleware/cors.ts";
+import { servePublishMedia } from "./publisher/serve.ts";
 import { aiRoutes } from "./routes/ai.ts";
 import { approvalRoutes } from "./routes/approvals.ts";
 import { assetAnalysisRoutes } from "./routes/asset-analysis.ts";
@@ -202,6 +203,11 @@ app.doc31("/api/openapi.json", {
   openapi: "3.1.0",
   info: { title: "Studio API", version: API_VERSION },
 });
+
+// --- /media/* — signed, short-lived media of the API's own publishes (cloud mode) -------------
+// Outside /api on purpose: Meta downloads from here without a session (src/publisher/serve.ts).
+
+app.on(["GET", "HEAD"], "/media/:scheduleId/:exp/:sig/:mediaId", servePublishMedia);
 
 // --- /api/dev/* — local development helpers only ------------------------------
 // Thin aliases over the real job path (D1 + Hub), kept for quick manual tests.

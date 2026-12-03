@@ -1641,9 +1641,17 @@ export function createSchedulePublishHandler(deps: SchedulePublishDeps) {
       }
       lockSet?.add(payload.scheduleId);
       try {
-        const { cloud, unavailable } = await resolveCloudPublisherConfig(deps, {
+        const { cloud, unavailable, apiPublishes } = await resolveCloudPublisherConfig(deps, {
           signal: ctx.signal,
         });
+        // The cloud API publishes it itself: a job from before the switch does nothing here.
+        if (apiPublishes) {
+          return {
+            scheduleId: payload.scheduleId,
+            skipped: true,
+            reason: "api_publishes",
+          };
+        }
         // Unknown publishing path (unreadable cloud token): publishing locally could post what
         // the cloud publisher also holds. Retry later instead.
         if (unavailable) throw new RetryableError(unavailable);

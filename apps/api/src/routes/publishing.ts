@@ -9,7 +9,7 @@ import {
   WorkerPublishingConfig,
   WorkerPublishingSyncReport,
 } from "@studio/contract";
-import { and, asc, count, desc, eq, gt, inArray, isNotNull, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { createDb, type Db } from "../db/client.ts";
 import { toPublishLog, toSchedule } from "../db/mappers.ts";
@@ -18,6 +18,7 @@ import { pushScope } from "../lib/admin-scope.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
 import { announceChange } from "../lib/changes.ts";
 import { badRequest, conflict } from "../lib/errors.ts";
+import { apiPublishes } from "../lib/mode.ts";
 import {
   CLOUD_TOKEN_SETTING,
   cloudCredentials,
@@ -73,17 +74,25 @@ async function cloudHeldSchedules(db: Db): Promise<number> {
       and(
         eq(schedules.delivery, "cloud"),
         inArray(schedules.status, ["pending", "publishing", "cancelled"]),
+        // The API's own schedules (src/publisher) were never at the cloud publisher.
+        isNull(schedules.publisher),
       ),
     );
   return row?.n ?? 0;
 }
 
-/** Worker config: the cloud publisher (throws 409 when it is set but unreadable) and the limits. */
+/**
+ * Worker config: the cloud publisher (throws 409 when it is set but unreadable) and the limits.
+ * When the API publishes itself (cloud mode, `STUDIO_DIRECT_PUBLISH=1`) the worker gets no cloud
+ * publisher token at all and `apiPublishes: true`: it publishes, pushes and syncs nothing.
+ */
 async function workerConfig(row: PublishingSettingsRow | null, env: Env) {
+  const direct = apiPublishes(env);
   return {
-    cloud: await cloudCredentials(row, env),
+    cloud: direct ? null : await cloudCredentials(row, env),
     syncRequestedAt: row?.syncRequestedAt ? row.syncRequestedAt.toISOString() : null,
     maxLatenessMs: maxLatenessMinutes(row) * 60_000,
+    ...(direct ? { apiPublishes: true } : {}),
   };
 }
 
@@ -179,7 +188,13 @@ export const publishingRoutes = router
               db
                 .update(schedules)
                 .set({ cloudSyncedAt: null, updatedAt: new Date() })
-                .where(and(eq(schedules.delivery, "cloud"), eq(schedules.status, "pending"))),
+                .where(
+                  and(
+                    eq(schedules.delivery, "cloud"),
+                    eq(schedules.status, "pending"),
+                    isNull(schedules.publisher),
+                  ),
+                ),
             ]
           : []),
         // The URL only: the token never reaches the audit log.

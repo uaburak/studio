@@ -34,7 +34,7 @@ export default defineConfig(async () => {
           test: {
             name: "local",
             include: ["test/**/*.test.ts"],
-            exclude: ["test/cloud/**"],
+            exclude: ["test/cloud/**", "test/cloud-direct/**"],
             setupFiles: ["./test/apply-migrations.ts"],
           },
         },
@@ -58,6 +58,35 @@ export default defineConfig(async () => {
           test: {
             name: "cloud",
             include: ["test/cloud/**/*.test.ts"],
+            setupFiles: ["./test/apply-migrations.ts"],
+          },
+        },
+        {
+          // Cloud mode with the API publishing itself (src/publisher, STUDIO_DIRECT_PUBLISH=1). The
+          // Graph / LinkedIn origins point nowhere: the tests inject fake ones into the Publisher
+          // object, and anything that slipped past them could not reach a real platform.
+          plugins: [
+            cloudflareTest({
+              wrangler: { configPath: "./wrangler.jsonc" },
+              miniflare: {
+                bindings: {
+                  ...bindings,
+                  STUDIO_ALLOW_PRIVATE_MEDIA_URLS: "",
+                  STUDIO_MODE: "cloud",
+                  STUDIO_BOOTSTRAP_TOKEN: "test-bootstrap-token-0123456789abcdef",
+                  STUDIO_WEB_ORIGINS: "https://web.studio.test",
+                  STUDIO_RATE_LIMIT_PER_MINUTE: "1000",
+                  STUDIO_DIRECT_PUBLISH: "1",
+                  STUDIO_PUBLIC_URL: "https://api.studio.test",
+                  META_GRAPH_BASE_URL: "https://graph.invalid",
+                  LINKEDIN_API_BASE_URL: "https://linkedin.invalid",
+                },
+              },
+            }),
+          ],
+          test: {
+            name: "cloud-direct",
+            include: ["test/cloud-direct/**/*.test.ts"],
             setupFiles: ["./test/apply-migrations.ts"],
           },
         },

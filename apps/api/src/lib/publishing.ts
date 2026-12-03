@@ -4,10 +4,11 @@ import {
   type PublishingMode,
   type PublishingStatus,
 } from "@studio/contract";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
 import { publishingSettings, schedules } from "../db/schema.ts";
 import { ApiProblem } from "./errors.ts";
+import { apiPublishes, type PublishModeEnv } from "./mode.ts";
 import { decryptSetting, type VaultEnv, vaultReady } from "./token-vault.ts";
 
 export const SETTINGS_ID = "main";
@@ -69,7 +70,10 @@ export function publishingSettingsStatement(
 export function publishingMode(
   row: PublishingSettingsRow | null,
   nowMs = Date.now(),
+  env?: PublishModeEnv,
 ): PublishingMode {
+  // The cloud API publishes itself: media goes out from its public signed URLs.
+  if (env && apiPublishes(env)) return "cloud";
   if (row?.cloudUrl && row.cloudTokenCiphertext) return "cloud";
   // A worker configured with STUDIO_CLOUD_PUBLISHER_URL (old way) reports its syncs.
   if (row?.lastSyncAt && nowMs - row.lastSyncAt.getTime() < RECENT_SYNC_MS) return "cloud";
@@ -78,11 +82,13 @@ export function publishingMode(
 
 export function toPublishingStatus(
   row: PublishingSettingsRow | null,
-  env: VaultEnv,
+  env: VaultEnv & PublishModeEnv,
 ): PublishingStatus {
   const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
+  const direct = apiPublishes(env);
   return {
-    mode: publishingMode(row),
+    mode: publishingMode(row, Date.now(), env),
+    ...(direct ? { apiPublishes: true } : {}),
     cloud: {
       configured: Boolean(row?.cloudUrl && row.cloudTokenCiphertext),
       url: row?.cloudUrl ?? null,
@@ -158,7 +164,14 @@ export async function cancelCloudOrdersNow(
     const rows = await db
       .select({ id: schedules.id })
       .from(schedules)
-      .where(and(eq(schedules.status, "cancelled"), eq(schedules.delivery, "cloud")))
+      .where(
+        and(
+          eq(schedules.status, "cancelled"),
+          eq(schedules.delivery, "cloud"),
+          // The API's own schedules never had an order there.
+          isNull(schedules.publisher),
+        ),
+      )
       .orderBy(asc(schedules.updatedAt))
       .limit(CANCEL_BATCH);
     let cancelled = 0;

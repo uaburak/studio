@@ -34,6 +34,7 @@ import { announceChange } from "../lib/changes.ts";
 import { ApiProblem, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { insightRowFor } from "../lib/insights.ts";
+import { apiPublishes, isCloud } from "../lib/mode.ts";
 import { loadPublishingSettings, maxLatenessMinutes } from "../lib/publishing.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { requireWorkerToken } from "../middleware/worker-auth.ts";
@@ -50,6 +51,39 @@ async function requireSchedule(db: Db, id: string) {
   const row = await db.query.schedules.findFirst({ where: eq(schedules.id, id) });
   if (!row) throw notFound("schedule", id);
   return row;
+}
+
+/** The cloud API publishes it itself (src/publisher): no worker route hands it out or changes it. */
+export const API_HELD_MESSAGE =
+  "Bu zamanlamayı bulut API'si kendisi yayınlıyor; worker bu zamanlamada iş yapmaz.";
+
+function refuseApiHeld(row: { publisher: string | null }) {
+  if (row.publisher === "api") throw invalidTransition(API_HELD_MESSAGE);
+}
+
+/** Not held by the API: what the worker lists may include. */
+const notApiHeld = () => isNull(schedules.publisher);
+
+/**
+ * The switch was turned off (rollback, lib/mode.ts `apiPublishes`): pending schedules the API held
+ * go back to the earlier paths (the worker pushes or publishes them as before). Those already
+ * publishing stay with the API, which finishes them.
+ */
+async function releaseApiHeld(db: Db, now: Date): Promise<void> {
+  await db
+    .update(schedules)
+    .set({
+      publisher: null,
+      delivery: null,
+      cloudSyncedAt: null,
+      cloudCheckAfter: null,
+      publishNextAt: null,
+      publishMedia: null,
+      publishLease: null,
+      publishLeaseUntil: null,
+      updatedAt: now,
+    })
+    .where(and(eq(schedules.publisher, "api"), eq(schedules.status, "pending")));
 }
 
 export function deriveContentStatusAfterOutcome(
@@ -108,7 +142,7 @@ type OutcomeStatus = "publishing" | "published" | "failed";
  *   cancel came too late there (it was already publishing), so what it reports is the truth.
  */
 export function outcomeAllowed(
-  current: Pick<ScheduleRow, "status" | "delivery">,
+  current: Pick<ScheduleRow, "status" | "delivery"> & { publisher?: string | null },
   next: OutcomeStatus,
 ): "apply" | "unchanged" | "refuse" {
   switch (current.status) {
@@ -120,12 +154,13 @@ export function outcomeAllowed(
     case "published":
       return next === "published" ? "unchanged" : "refuse";
     case "cancelled":
-      return current.delivery === "cloud" ? "apply" : "refuse";
+      // Only an order that reached the cloud publisher (an API-held schedule never had one).
+      return current.delivery === "cloud" && !current.publisher ? "apply" : "refuse";
   }
 }
 
 /** True when the content's approval still covers the schedule's frozen version and hash. */
-function approvalCovers(loaded: LoadedContent, schedule: ScheduleRow): boolean {
+export function approvalCovers(loaded: LoadedContent, schedule: ScheduleRow): boolean {
   return (
     approvalMatchesCurrent(loaded) &&
     loaded.row.approvedVersionId === schedule.versionId &&
@@ -286,7 +321,7 @@ async function outcomeSideEffects(
  * Move a schedule to `status` only if it is still in `expected` (compare-and-set), then write
  * the side effects. False when someone else changed it first.
  */
-async function applyOutcome(
+export async function applyOutcome(
   db: Db,
   schedule: ScheduleRow,
   expected: ScheduleStatus,
@@ -347,7 +382,10 @@ workerScheduleRoutes
     }),
     async (c) => {
       const q = c.req.valid("query");
-      const where: SQL[] = [eq(schedules.status, "pending")];
+      const db = createDb(c.env.DB);
+      // Rollback: the API publishes no more, the worker takes its pending schedules back.
+      if (isCloud(c.env) && !apiPublishes(c.env)) await releaseApiHeld(db, new Date());
+      const where: SQL[] = [eq(schedules.status, "pending"), notApiHeld()];
       if (q.before) {
         where.push(lte(schedules.scheduledAt, new Date(q.before)));
       }
@@ -355,7 +393,6 @@ workerScheduleRoutes
         const notCloud = or(isNull(schedules.delivery), ne(schedules.delivery, "cloud"));
         if (notCloud) where.push(notCloud);
       }
-      const db = createDb(c.env.DB);
       const rows = await db
         .select()
         .from(schedules)
@@ -367,6 +404,7 @@ workerScheduleRoutes
       if (q.before) {
         const later: SQL[] = [
           eq(schedules.status, "pending"),
+          notApiHeld(),
           gt(schedules.scheduledAt, new Date(q.before)),
         ];
         if (q.mode === "local") {
@@ -411,6 +449,8 @@ workerScheduleRoutes
       const { id } = c.req.valid("param");
       const db = createDb(c.env.DB);
       const schedule = await requireSchedule(db, id);
+      // Never a token for a schedule the API publishes itself (it could be pushed elsewhere).
+      refuseApiHeld(schedule);
       if (schedule.status !== "pending" && schedule.status !== "publishing") {
         throw invalidTransition(`schedule is ${schedule.status}; it is not published`);
       }
@@ -483,6 +523,7 @@ workerScheduleRoutes
       // Compare-and-set: a report that lost a race is re-judged against the new status once.
       for (let round = 0; round < 2; round++) {
         const schedule = await requireSchedule(db, id);
+        refuseApiHeld(schedule);
         const verdict = outcomeAllowed(schedule, input.status);
         if (verdict === "unchanged") return c.json(toSchedule(schedule), 200);
         if (verdict === "refuse") {
@@ -529,6 +570,7 @@ workerScheduleRoutes
       const input = c.req.valid("json");
       const db = createDb(c.env.DB);
       const schedule = await requireSchedule(db, id);
+      refuseApiHeld(schedule);
       const cloudCancelled =
         schedule.status === "cancelled" &&
         (input.delivery === "local" || input.cloudSyncedAt === null);
@@ -577,7 +619,11 @@ workerScheduleRoutes
     }),
     async (c) => {
       const q = c.req.valid("query");
-      const where: SQL[] = [eq(schedules.status, "cancelled"), eq(schedules.delivery, "cloud")];
+      const where: SQL[] = [
+        eq(schedules.status, "cancelled"),
+        eq(schedules.delivery, "cloud"),
+        notApiHeld(),
+      ];
       if (q.since) where.push(gte(schedules.updatedAt, new Date(q.since)));
       const rows = await createDb(c.env.DB)
         .select()
@@ -628,6 +674,8 @@ workerScheduleRoutes
           200,
         );
 
+      // The API publishes it itself: the same answer as for the cloud publisher's schedules.
+      if (schedule.publisher === "api") return refuse("cloud");
       switch (schedule.status) {
         case "cancelled":
         case "published":
@@ -760,6 +808,7 @@ workerScheduleRoutes
             eq(schedules.id, id),
             eq(schedules.status, "publishing"),
             eq(schedules.delivery, "local"),
+            notApiHeld(),
           ),
         )
         .returning();
@@ -788,7 +837,7 @@ workerScheduleRoutes
       const stale = or(isNull(schedules.claimedAt), lte(schedules.claimedAt, staleBefore));
       // Delivery `local`, or unset (a worker from before claims existed left it `publishing`).
       const notCloud = or(isNull(schedules.delivery), eq(schedules.delivery, "local"));
-      const where: SQL[] = [eq(schedules.status, "publishing")];
+      const where: SQL[] = [eq(schedules.status, "publishing"), notApiHeld()];
       if (notCloud) where.push(notCloud);
       if (stale) where.push(stale);
       const rows = await createDb(c.env.DB)

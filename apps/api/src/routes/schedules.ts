@@ -44,6 +44,7 @@ import { announceChange, scheduleChange } from "../lib/changes.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { bestTimesFor } from "../lib/insights.ts";
+import { apiPublishes } from "../lib/mode.ts";
 import { decodeTimeCursor, encodeTimeCursor, toPage } from "../lib/pagination.ts";
 import { preflightTargets } from "../lib/preflight.ts";
 import { readPublishDetails } from "../lib/publish-details.ts";
@@ -51,6 +52,7 @@ import { loadPublishingSettings, publishingMode, requestSyncStatement } from "..
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { queueSeriesProfile } from "../lib/series-profile.ts";
 import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
+import { kickPublisher } from "../publisher/kick.ts";
 import {
   approvalMatchesCurrent,
   assertNotTrashed,
@@ -84,7 +86,7 @@ export async function runPreflight(
   contentErrors: { code: string; path: string; message: string }[];
 }> {
   const { row: content, current } = loaded;
-  const mode = publishingMode(await loadPublishingSettings(db));
+  const mode = publishingMode(await loadPublishingSettings(db), Date.now(), env);
   const contentErrors: { code: string; path: string; message: string }[] = [];
   if (!current) {
     contentErrors.push({
@@ -234,6 +236,36 @@ async function checkSchedulable(
 }
 
 /**
+ * Who holds a new (or retried) schedule: in cloud mode with `STUDIO_DIRECT_PUBLISH=1` the API
+ * itself (src/publisher; shown as "in the cloud" at once), else nobody yet (the worker decides).
+ */
+function holderFields(env: Env, now: Date) {
+  return apiPublishes(env)
+    ? { publisher: "api" as const, delivery: "cloud" as const, cloudSyncedAt: now }
+    : { publisher: null, delivery: null, cloudSyncedAt: null };
+}
+
+/** The API publisher's bookkeeping of a schedule, cleared (a new or retried schedule). */
+const freshPublishRun = {
+  cloudCheckAfter: null,
+  publishNextAt: null,
+  publishResumes: 0,
+  publishMedia: null,
+  publishLease: null,
+  publishLeaseUntil: null,
+};
+
+/**
+ * A moved schedule: one the API holds keeps its place (the API reads the new time itself), one at
+ * the cloud publisher has a stale copy there until the worker pushes it again.
+ */
+function movedFields(row: { publisher: string | null }, now: Date) {
+  return row.publisher === "api"
+    ? { cloudSyncedAt: now, publishNextAt: null }
+    : { cloudSyncedAt: null };
+}
+
+/**
  * Publish-now on an account that already has a pending schedule of the post: move that
  * schedule to `scheduledAt` the way PATCH does (the cloud copy is pushed again).
  */
@@ -247,7 +279,7 @@ async function advanceSchedule(
   await db.batch([
     db
       .update(schedules)
-      .set({ scheduledAt, cloudSyncedAt: null, updatedAt: now })
+      .set({ scheduledAt, ...movedFields(pending, now), updatedAt: now })
       .where(and(eq(schedules.id, pending.id), eq(schedules.status, "pending"))),
     auditStatement(
       db,
@@ -296,12 +328,14 @@ function scheduleFact(
 /** Insert one schedule (shared by create and publish-now) after `checkSchedulable`. */
 async function writeSchedule(
   db: Db,
+  env: Env,
   checked: Awaited<ReturnType<typeof checkSchedulable>>,
   scheduledAt: Date,
   audit: { actor: AuditActor; action: "schedule.create" | "schedule.publish_now" },
 ) {
   const { content, current, account } = checked;
   const now = new Date();
+  const holder = holderFields(env, now);
   const recorded = (id: string, whenChanged: boolean) =>
     auditStatement(
       db,
@@ -344,8 +378,8 @@ async function writeSchedule(
           scheduledAt,
           status: "pending",
           permalink: null,
-          delivery: null,
-          cloudSyncedAt: null,
+          ...holder,
+          ...freshPublishRun,
           lastError: null,
           // The same design keeps the local publisher's state, so the retry resumes and
           // reconciles with the platform (the failed try may have posted after all); a new
@@ -376,6 +410,7 @@ async function writeSchedule(
       contentHash: current.contentHash,
       scheduledAt,
       status: "pending",
+      ...holder,
       createdAt: now,
       updatedAt: now,
     }),
@@ -393,7 +428,7 @@ async function insertSchedule(
   opts: { immediate: boolean },
   actor: AuditActor,
 ) {
-  return writeSchedule(db, await checkSchedulable(db, env, input, opts), input.scheduledAt, {
+  return writeSchedule(db, env, await checkSchedulable(db, env, input, opts), input.scheduledAt, {
     actor,
     action: "schedule.create",
   });
@@ -602,7 +637,7 @@ async function schedulePlan(
         continue;
       }
       try {
-        const row = await writeSchedule(db, checked, scheduledAt, {
+        const row = await writeSchedule(db, env, checked, scheduledAt, {
           actor,
           action: "schedule.create",
         });
@@ -642,6 +677,7 @@ async function schedulePlan(
     // The posts' places in the feed are known now (Faz S).
     await queueSeriesProfile(env, plan.brandId, "schedule");
     await announceChange(env, scheduleChange(plan.brandId));
+    await kickPublisher(env);
   }
   return {
     planId,
@@ -747,6 +783,7 @@ export const scheduleRoutes = createRouter()
       // The post's place in the feed is known now (Faz S).
       await queueSeriesProfile(c.env, row.brandId, "schedule");
       await announceChange(c.env, scheduleChange(row.brandId));
+      await kickPublisher(c.env);
       return c.json(toSchedule(row), 201);
     },
   )
@@ -837,7 +874,10 @@ export const scheduleRoutes = createRouter()
       summary: "Publish approved content now on accounts (schedule + schedule.publish job)",
       description:
         "Creates a schedule a few seconds from now per account and queues a `schedule.publish` " +
-        "job for each. With a cloud publisher the worker hands it to the cloud at once. Every " +
+        "job for each. With a cloud publisher the worker hands it to the cloud at once. When " +
+        "the cloud API publishes itself (`PublishingStatus.apiPublishes`) the schedule is due " +
+        "now, no job is queued (`jobs` is empty) and the API publishes it within seconds, with " +
+        "no Mac or worker involved. Every " +
         "account is checked (platform rules included) before any schedule is created. An " +
         "account that already has a `pending` schedule of the content has that schedule moved " +
         "to now instead of a new one; one that is `publishing` refuses the whole request (409).",
@@ -853,7 +893,9 @@ export const scheduleRoutes = createRouter()
       const input = c.req.valid("json");
       const db = createDb(c.env.DB);
       const accountIds = [...new Set(input.socialAccountIds)];
-      const scheduledAt = new Date(Date.now() + 5_000);
+      // The API publishes it itself at once (its alarm); the worker needs a few seconds to pick it up.
+      const direct = apiPublishes(c.env);
+      const scheduledAt = new Date(Date.now() + (direct ? 0 : 5_000));
       // Every account passes every check before anything is queued: a refusal on the second
       // account must not leave the first one publishing.
       const checked = [];
@@ -873,8 +915,13 @@ export const scheduleRoutes = createRouter()
       for (const ok of checked) {
         const row = ok.pending
           ? await advanceSchedule(db, ok.pending, scheduledAt, actor)
-          : await writeSchedule(db, ok, scheduledAt, { actor, action: "schedule.publish_now" });
+          : await writeSchedule(db, c.env, ok, scheduledAt, {
+              actor,
+              action: "schedule.publish_now",
+            });
         created.push(toSchedule(row));
+        // No worker job: the API's publisher takes it (a worker must never get it).
+        if (direct) continue;
         jobs.push(
           await createJob(
             c.env,
@@ -889,6 +936,7 @@ export const scheduleRoutes = createRouter()
         );
       }
       await announceChange(c.env, scheduleChange(created[0]?.brandId));
+      await kickPublisher(c.env);
       return c.json({ schedules: created, jobs }, 201);
     },
   )
@@ -949,8 +997,9 @@ export const scheduleRoutes = createRouter()
           .update(schedules)
           .set({
             scheduledAt,
-            // The cloud copy has the old time until the worker pushes it again.
-            cloudSyncedAt: null,
+            // The cloud copy has the old time until the worker pushes it again (the API's own
+            // schedules read the new time themselves).
+            ...movedFields(schedule, now),
             updatedAt: now,
           })
           .where(and(eq(schedules.id, id), eq(schedules.status, "pending"))),
@@ -970,6 +1019,7 @@ export const scheduleRoutes = createRouter()
         throw invalidTransition("schedule is no longer pending");
       }
       await announceChange(c.env, scheduleChange(row.brandId));
+      await kickPublisher(c.env);
       return c.json(toSchedule(row), 200);
     },
   )
@@ -1050,6 +1100,7 @@ export const scheduleRoutes = createRouter()
       ];
       await db.batch(stmts);
       await announceChange(c.env, scheduleChange(schedule.brandId));
+      await kickPublisher(c.env);
       return c.json(toSchedule(await requireSchedule(db, id)), 200);
     },
   )
