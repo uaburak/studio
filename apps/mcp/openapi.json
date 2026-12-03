@@ -15048,6 +15048,24 @@
         },
         "required": ["bootstrapToken", "email", "name", "password", "deviceName"]
       },
+      "WebSession": {
+        "type": "object",
+        "properties": {
+          "csrfToken": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user": {
+            "$ref": "#/components/schemas/User"
+          }
+        },
+        "required": ["csrfToken", "expiresAt", "user"],
+        "description": "The web app's session (the token stays in the cookie)."
+      },
       "UserList": {
         "type": "object",
         "properties": {
@@ -31292,6 +31310,234 @@
           },
           "429": {
             "description": "Too many failed attempts (`rate_limited`, Retry-After).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/web/login": {
+      "post": {
+        "tags": ["Accounts"],
+        "summary": "The web app's sign-in (cloud mode; public, rate-limited, the page's origin only)",
+        "description": "Like `POST /api/auth/login`, but the session token goes into an `HttpOnly; Secure; SameSite=Strict` `__Host-studio_session` cookie and the body carries a CSRF token for `X-Studio-CSRF`. Only from the web app's own page (`Sec-Fetch-Site: same-origin` and an allowed `Origin`), 403 otherwise; 404 in local mode.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; `Set-Cookie` holds the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSession"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong credentials or invite (`unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the web app's own page (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts (`rate_limited`, Retry-After).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/web/invites/accept": {
+      "post": {
+        "tags": ["Accounts"],
+        "summary": "The web app's invite acceptance (cloud mode; public, rate-limited, page only)",
+        "description": "Like `POST /api/auth/invites/accept` (single use; the account's other sessions end), with the session in the `__Host-studio_session` cookie and a CSRF token in the body. Only from the web app's own page; 404 in local mode.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteAcceptRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Password set, signed in; `Set-Cookie` holds the session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSession"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong credentials or invite (`unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the web app's own page (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts (`rate_limited`, Retry-After).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/web/session": {
+      "get": {
+        "tags": ["Accounts"],
+        "summary": "The web app's session: a fresh CSRF token (cloud mode)",
+        "description": "For a request let in with the session cookie: the CSRF token, the session's end and the account. Renews the cookie's lifetime (the session slides). A bearer session answers 403; no or an ended session 401 (the cookie is cleared).",
+        "responses": {
+          "200": {
+            "description": "The session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSession"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an account session (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/web/logout": {
+      "post": {
+        "tags": ["Accounts"],
+        "summary": "End the web app's session and clear its cookie (cloud mode)",
+        "responses": {
+          "204": {
+            "description": "Signed out."
+          },
+          "403": {
+            "description": "Not an account session (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
             "content": {
               "application/json": {
                 "schema": {
