@@ -1,6 +1,7 @@
 import {
   AUTH_REAUTH_WINDOW_MS,
   DEFAULT_TENANT_ID,
+  OAUTH_CALLBACK_PATHS,
   SESSION_TOKEN_PREFIX,
   type UserRole,
 } from "@studio/contract";
@@ -146,6 +147,11 @@ const PUBLIC_PATHS = new Set([
   "/api/auth/invites/accept",
   // Cloud mode only (the route answers 404 in local mode); bootstrap token + rate limit.
   "/api/auth/bootstrap",
+  // Cloud mode only: the browser back from Facebook Login / LinkedIn OAuth carries no bearer
+  // token; the single-use `state` of a flow an owner started is the credential
+  // (routes/oauth-flows.ts; rate-limited per address).
+  OAUTH_CALLBACK_PATHS.meta,
+  OAUTH_CALLBACK_PATHS.linkedin,
 ]);
 
 /**

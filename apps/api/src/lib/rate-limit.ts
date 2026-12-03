@@ -55,6 +55,12 @@ export const RULES = {
     limit: 10,
     windowMs: AUTH_RATE_WINDOW_MS,
   },
+  /** Cloud connect flow redirects (public): unknown or used `state` values per client address. */
+  oauthCallbackClient: {
+    name: "oauth-callback:client",
+    limit: 20,
+    windowMs: AUTH_RATE_WINDOW_MS,
+  },
 } satisfies Record<string, RateRule>;
 
 /** Cloud mode default: requests per minute per session (workers: REQUEST_WORKER_FACTOR times). */

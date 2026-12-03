@@ -64,7 +64,8 @@ import { CLOSE, HUB_TIMING, SNAPSHOT_LIMIT } from "./hub/config.ts";
 import { JobStore } from "./hub/store.ts";
 import { toClientFrame } from "./lib/client-chat.ts";
 import { toProblem } from "./lib/errors.ts";
-import { dueEngagementJobs, insertQueuedJob } from "./lib/insights.ts";
+import { dueEngagementJobs, insertQueuedJob, nextEngagementDueAt } from "./lib/insights.ts";
+import { sweepOAuthFlows } from "./lib/oauth-flows.ts";
 import { scopedPresence } from "./lib/presence-scope.ts";
 import { purgeTrash } from "./lib/purge.ts";
 import { insertSeriesProfileJob, SERIES_TRIGGER_JOB_TYPES } from "./lib/series-profile.ts";
@@ -305,7 +306,12 @@ export class Hub extends DurableObject<Env> {
       if (message.type === "ping") this.sendConversation(ws, { type: "pong", ts: message.ts });
       return;
     }
-    await this.serial(() => this.onWorkerMessage(ws, att, message as WorkerToHubMessage));
+    // The attachment is read again when the turn comes: a frame that arrived while an earlier one
+    // (e.g. `hello`, which awaits D1) was still running must not write back the identity it saw
+    // before (`onWorkerMessage` serializes `att`), or the worker would lose its `hello`.
+    await this.serial(() =>
+      this.onWorkerMessage(ws, attachmentOf(ws) as WorkerAttachment, message as WorkerToHubMessage),
+    );
   }
 
   override async webSocketClose(ws: WebSocket): Promise<void> {
@@ -843,6 +849,9 @@ export class Hub extends DurableObject<Env> {
     await this.ctx.storage.put(SWEEP_AT_KEY, Date.now());
     if (hello.activeJobIds) await this.reconcile(ws, hello.workerId, hello.activeJobIds);
     await this.dispatchQueued();
+    // Statistics and comments that came due while no worker was there go out now, not on the
+    // first sweep minutes later (the 5-minute check still applies; it queues and dispatches).
+    if (!isCanvasRunner(hello.capabilities)) await this.queueEngagementIfDue(Date.now());
     await this.markWaiting();
     await this.scheduleAlarm();
     await this.broadcastPresence();
@@ -1147,19 +1156,26 @@ export class Hub extends DurableObject<Env> {
    * failure is logged and never breaks the sweep.
    */
   /**
-   * N15 / N16: while the worker is connected (the alarm runs then), queue `insights.sync` when a
-   * post's statistics are due and `comments.sync` every 15 minutes or when replies wait. Looked
-   * at every 5 minutes at most; never two of a type.
+   * N15 / N16: queue `insights.sync` when a post's statistics are due and `comments.sync` every
+   * 15 minutes or when replies wait. Looked at every 5 minutes at most; never two of a type. Runs
+   * on the sweep while a worker is connected, when a worker connects (`onHello`: what came due
+   * while none was there goes out at once) and, with no worker, on the one alarm `scheduleAlarm`
+   * sets for the next statistics deadline: the job then waits in the queue (and wakes the cloud
+   * worker when there is one) instead of being missed. Without a worker that runs jobs (the Mac's
+   * or the cloud's; never the canvas runner alone) the 15-minute comment reads wait for one.
    */
   private async queueEngagementIfDue(now: number): Promise<void> {
-    // Any worker that runs jobs (the Mac's or the cloud's), never the canvas runner alone.
-    if (!this.workerSockets().some((w) => !isCanvasRunner(w.att.capabilities ?? []))) return;
+    const sockets = this.workerSockets();
+    const cadence = sockets.some((w) => !isCanvasRunner(w.att.capabilities ?? []));
+    // Only the Mac app's canvas runner (F3.11): its 5-minute sweep does not read the statistics
+    // tables; the Mac worker's hello does when it comes.
+    if (!cadence && sockets.length > 0) return;
     const last = (await this.ctx.storage.get<number>(ENGAGEMENT_CHECK_KEY)) ?? 0;
     if (now - last < ENGAGEMENT_CHECK_MS) return;
     await this.ctx.storage.put(ENGAGEMENT_CHECK_KEY, now);
     try {
       const lastComments = (await this.ctx.storage.get<number>(COMMENTS_QUEUED_KEY)) ?? 0;
-      const due = await dueEngagementJobs(this.db, new Date(now), lastComments);
+      const due = await dueEngagementJobs(this.db, new Date(now), lastComments, { cadence });
       if (due.insights) {
         await this.onJobCreated(await insertQueuedJob(this.db, "insights.sync", {}, new Date(now)));
       }
@@ -1191,6 +1207,8 @@ export class Hub extends DurableObject<Env> {
     const last = (await this.ctx.storage.get<number>(PURGE_KEY)) ?? 0;
     if (now - last < PURGE_INTERVAL_MS) return;
     await this.ctx.storage.put(PURGE_KEY, now);
+    // Expired cloud connect flows: their sealed secrets go (lib/oauth-flows.ts; never throws).
+    await sweepOAuthFlows(this.db, now);
     try {
       const result = await purgeTrash(this.env, this.db, new Date(now));
       if (result.contents + result.assets > 0) {
@@ -1226,6 +1244,8 @@ export class Hub extends DurableObject<Env> {
    * The next sweep: the earliest lease deadline, and while a worker is connected at least every
    * `sweepIntervalMs` when jobs run or wait, every `idleSweepIntervalMs` when there are none (an
    * idle Hub sleeps; the engagement check, the purge and stale sockets have minutes to spare).
+   * With no worker there is no periodic sweep, only the next statistics deadline
+   * (`engagementDeadline`): one alarm, and none while the queued `insights.sync` waits for a worker.
    */
   private async scheduleAlarm(): Promise<void> {
     const now = Date.now();
@@ -1235,11 +1255,31 @@ export class Hub extends DurableObject<Env> {
       const plan = busy ? HUB_TIMING.sweepIntervalMs : HUB_TIMING.idleSweepIntervalMs;
       await this.ctx.storage.put(SWEEP_PLAN_KEY, plan);
       next = Math.min(next ?? Number.POSITIVE_INFINITY, now + plan);
+    } else {
+      const due = await this.engagementDeadline(now);
+      if (due !== null) next = Math.min(next ?? Number.POSITIVE_INFINITY, due);
     }
     if (next === null) {
       await this.ctx.storage.deleteAlarm();
     } else {
       await this.ctx.storage.setAlarm(Math.max(next, now + 50));
+    }
+  }
+
+  /**
+   * No worker: when the alarm must look at the statistics again (`nextEngagementDueAt`), never
+   * sooner than the 5-minute engagement check allows (so a deadline in the past cannot make the
+   * alarm loop). Null: nothing to wake up for. Failures never break the schedule.
+   */
+  private async engagementDeadline(now: number): Promise<number | null> {
+    try {
+      const at = await nextEngagementDueAt(this.db, new Date(now));
+      if (at === null) return null;
+      const last = (await this.ctx.storage.get<number>(ENGAGEMENT_CHECK_KEY)) ?? 0;
+      return Math.max(at, last + ENGAGEMENT_CHECK_MS, now);
+    } catch (error) {
+      console.warn("hub: could not plan the next statistics check", error);
+      return null;
     }
   }
 

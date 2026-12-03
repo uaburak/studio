@@ -7,6 +7,13 @@
 // - LinkedIn: OAuth in the browser → the API exchanges the code, reads the member and vaults the
 //   60-day token.
 // - Check (token health, live when the platform can be asked) and disconnect.
+//
+// Cloud mode (`cloudFlow`): the browser comes back to the cloud API, not to :8793 (contract
+// social-account.ts, "Cloud connect flow"). The API keeps the state, exchanges the code and holds
+// the Meta user token; this process starts the flow with the App / Client Secret from the Keychain,
+// opens the login page, follows the flow until the redirect came, and sends the Page pick. No
+// token reaches this process either.
+import type { OAuthFlow, OAuthPlatform } from "@studio/contract";
 import type {
   AccountsPhase,
   AccountsState,
@@ -43,6 +50,12 @@ export interface AccountsServiceDeps {
     options: { signal: AbortSignal; onReady: () => void },
   ): Promise<URL>;
   newState?: () => string;
+  /** Cloud mode: the login redirect returns to the cloud API (no loopback listener). */
+  cloudFlow?: boolean;
+  /** Cloud mode: how often the flow is looked at while the browser is open (default 2 s). */
+  followEveryMs?: number;
+  /** Cloud mode: how long a login may stay unfinished in the browser (default 5 min). */
+  followForMs?: number;
 }
 
 interface Exchange {
@@ -50,6 +63,38 @@ interface Exchange {
   userAccessToken: string;
   expiresAt: string | null;
   longLived: boolean;
+}
+
+/** Cloud mode: the flow whose Pages are being picked (the user token stays in the cloud). */
+interface CloudPick {
+  flowId: string;
+  brandId: string;
+  longLived: boolean;
+}
+
+/** The flow left `pending` / `exchanging`: the redirect came (or the flow ended). */
+const FOLLOWING = new Set<OAuthFlow["status"]>(["pending", "exchanging"]);
+
+function abortError(): Error {
+  const error = new Error("cancelled");
+  error.name = "AbortError";
+  return error;
+}
+
+/** Waits `ms`, or rejects as soon as `signal` aborts. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(abortError());
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 export function describeError(error: unknown): string {
@@ -76,6 +121,9 @@ export class AccountsService {
   private listeners = new Set<(state: AccountsState) => void>();
   private flow: AbortController | null = null;
   private exchange: Exchange | null = null;
+  /** Cloud mode: the flow being followed or picked from (cancelled with the flow). */
+  private cloudFlowId: string | null = null;
+  private cloudPick: CloudPick | null = null;
 
   constructor(private readonly deps: AccountsServiceDeps) {}
 
@@ -183,7 +231,16 @@ export class AccountsService {
     this.flow?.abort();
     this.flow = null;
     this.exchange = null;
+    this.forgetCloudFlow();
     this.setPhase({ kind: "idle" });
+  }
+
+  /** Cloud mode: tell the API to drop the flow (wipes what it holds); never fails. */
+  private forgetCloudFlow(): void {
+    const id = this.cloudFlowId;
+    this.cloudFlowId = null;
+    this.cloudPick = null;
+    if (id) void this.deps.api.cancelOAuth?.(id).catch(() => undefined);
   }
 
   dismiss(): void {
@@ -194,9 +251,188 @@ export class AccountsService {
   private beginFlow(): AbortController {
     this.flow?.abort();
     this.exchange = null;
+    this.forgetCloudFlow();
     const controller = new AbortController();
     this.flow = controller;
     return controller;
+  }
+
+  /**
+   * Cloud mode: start the flow on the API, open its login page and follow it until the redirect
+   * came back to the API (or the flow ended). Polls only while the browser is open.
+   */
+  private async followCloudLogin(
+    platform: OAuthPlatform,
+    brandId: string,
+    clientId: string,
+    clientSecret: string,
+    signal: AbortSignal,
+  ): Promise<OAuthFlow> {
+    const api = this.deps.api;
+    if (!api.startOAuth || !api.oauthFlow) {
+      throw new Error("Bu Studio sürümü bulutta hesap bağlamayı desteklemiyor.");
+    }
+    const started = await api.startOAuth({ platform, brandId, clientId, clientSecret });
+    if (signal.aborted) throw abortError();
+    this.cloudFlowId = started.flow.id;
+    await this.deps.openExternal(started.authorizeUrl);
+    let flow = started.flow;
+    let misses = 0;
+    // Like the loopback listener: a login not finished in the browser within 5 minutes ends
+    // (and with it the requests; the API would end the flow itself after OAUTH_FLOW_TTL_MS).
+    const deadline = Date.now() + (this.deps.followForMs ?? 5 * 60_000);
+    while (FOLLOWING.has(flow.status)) {
+      if (Date.now() > deadline) {
+        this.forgetCloudFlow();
+        throw new Error("Tarayıcıdaki giriş 5 dakika içinde tamamlanmadı.");
+      }
+      await pause(this.deps.followEveryMs ?? 2_000, signal);
+      try {
+        flow = await api.oauthFlow(started.flow.id);
+        misses = 0;
+      } catch (error) {
+        // A dropped request or two (Wi-Fi) does not end the login; a lasting failure does.
+        if (++misses >= 3) throw error;
+      }
+    }
+    return flow;
+  }
+
+  /** Cloud mode: a flow that ended without the expected result, as a phase. */
+  private endedPhase(flow: OAuthFlow): AccountsPhase {
+    if (flow.status === "cancelled") return { kind: "idle" };
+    if (flow.status === "expired") {
+      return { kind: "failed", message: "Giriş süresi doldu; yeniden deneyin." };
+    }
+    return {
+      kind: "failed",
+      message: flow.error ?? "Giriş tamamlanamadı; yeniden deneyin.",
+    };
+  }
+
+  /** Cloud mode's Meta connect: the redirect goes to the API, which lists the Pages. */
+  private async runCloudMetaConnect(brandId: string, metaAppId: string): Promise<void> {
+    const secret = await this.deps.secrets.load("meta-app-secret");
+    if (!secret) {
+      this.setPhase({
+        kind: "failed",
+        message:
+          "Bulut kipinde Facebook girişi için Meta uygulamasının App Secret değeri gerekir (Uygulamalar sekmesi).",
+      });
+      return;
+    }
+    const controller = this.beginFlow();
+    const { signal } = controller;
+    try {
+      this.setPhase({ kind: "waiting", platform: "meta", brandId });
+      const flow = await this.followCloudLogin("meta", brandId, metaAppId, secret, signal);
+      if (signal.aborted) return;
+      if (flow.status !== "ready") {
+        this.cloudFlowId = null;
+        this.setPhase(this.endedPhase(flow));
+        return;
+      }
+      if (flow.pages.length === 0) {
+        this.forgetCloudFlow();
+        this.setPhase({
+          kind: "failed",
+          message:
+            "Bu Facebook hesabının yönettiği bir Sayfa bulunamadı. Instagram hesabı bir Sayfaya bağlı olmalı ve girişte Sayfalara izin verilmeli.",
+        });
+        return;
+      }
+      const existing = await this.deps.api.listAccounts(brandId).catch(() => []);
+      const connected = new Set(existing.map((a) => a.externalId).filter(Boolean));
+      const single = flow.pages.length === 1;
+      this.cloudPick = { flowId: flow.id, brandId, longLived: flow.longLived };
+      this.setPhase({
+        kind: "picking",
+        brandId,
+        pages: flow.pages.map((page) => ({
+          pageId: page.pageId,
+          pageName: page.pageName,
+          canPublish: page.canPublish,
+          instagram: page.instagram
+            ? { igUserId: page.instagram.igUserId, username: page.instagram.username }
+            : null,
+        })),
+        missingScopes: flow.missingScopes,
+        longLived: flow.longLived,
+        initial: flow.pages
+          .filter((page) => page.canPublish)
+          .map((page) => ({
+            pageId: page.pageId,
+            facebook: connected.has(page.pageId) || single,
+            instagram:
+              page.instagram !== null && (connected.has(page.instagram.igUserId) || single),
+          })),
+      });
+    } catch (error) {
+      if (signal.aborted || isCancel(error)) {
+        if (this.flow === controller) this.setPhase({ kind: "idle" });
+        return;
+      }
+      this.forgetCloudFlow();
+      this.setPhase({ kind: "failed", message: describeError(error) });
+    } finally {
+      if (this.flow === controller && this.value.phase.kind !== "picking") this.flow = null;
+    }
+  }
+
+  /** Cloud mode's Meta pick: the API connects with the user token it holds. */
+  private async confirmCloudMeta(pick: CloudPick, picked: MetaPageSelectionValue[]): Promise<void> {
+    this.setPhase({ kind: "connecting", brandId: pick.brandId });
+    try {
+      if (!this.deps.api.confirmOAuth) throw new Error("Bulutta Sayfa seçimi gönderilemedi.");
+      const flow = await this.deps.api.confirmOAuth(pick.flowId, { selections: picked });
+      this.cloudPick = null;
+      this.cloudFlowId = null;
+      this.flow = null;
+      this.changed();
+      const names = flow.connectedAccounts.map((a) => `${platformName(a.platform)} · ${a.handle}`);
+      this.setPhase({ kind: "finished", message: `Bağlandı: ${names.join(", ")}.` });
+    } catch (error) {
+      // As in the Mac's own flow, a failed pick ends the flow (the owner logs in again); the API
+      // drops what it held.
+      this.forgetCloudFlow();
+      this.flow = null;
+      this.setPhase({ kind: "failed", message: describeError(error) });
+    }
+  }
+
+  /** Cloud mode's LinkedIn connect: the API connects the account at the redirect. */
+  private async runCloudLinkedInConnect(
+    brandId: string,
+    clientId: string,
+    secret: string,
+  ): Promise<void> {
+    const controller = this.beginFlow();
+    const { signal } = controller;
+    try {
+      this.setPhase({ kind: "waiting", platform: "linkedin", brandId });
+      const flow = await this.followCloudLogin("linkedin", brandId, clientId, secret, signal);
+      if (signal.aborted) return;
+      this.cloudFlowId = null;
+      const account = flow.connectedAccounts[0];
+      if (flow.status !== "connected" || !account) {
+        this.setPhase(this.endedPhase(flow));
+        return;
+      }
+      this.changed();
+      this.setPhase({
+        kind: "finished",
+        message: `LinkedIn bağlandı: ${account.handle}. Anahtar ${LINKEDIN_TOKEN_DAYS} gün geçerli; bitmeden hatırlatılır.`,
+      });
+    } catch (error) {
+      if (signal.aborted || isCancel(error)) {
+        if (this.flow === controller) this.setPhase({ kind: "idle" });
+        return;
+      }
+      this.forgetCloudFlow();
+      this.setPhase({ kind: "failed", message: describeError(error) });
+    } finally {
+      if (this.flow === controller) this.flow = null;
+    }
   }
 
   private browserLogin(path: string, url: string, signal: AbortSignal): Promise<URL> {
@@ -214,6 +450,10 @@ export class AccountsService {
         kind: "failed",
         message: "Önce Meta uygulamasının Kimliğini girin (Uygulamalar sekmesi).",
       });
+      return;
+    }
+    if (this.deps.cloudFlow) {
+      await this.runCloudMetaConnect(brandId, metaAppId);
       return;
     }
     const controller = this.beginFlow();
@@ -292,11 +532,17 @@ export class AccountsService {
   /** Vault the picked Pages / Instagram accounts for the brand. */
   async confirmMeta(selections: MetaPageSelectionValue[]): Promise<void> {
     const exchange = this.exchange;
-    if (!exchange || this.value.phase.kind !== "picking") return;
+    const cloudPick = this.cloudPick;
+    if ((!exchange && !cloudPick) || this.value.phase.kind !== "picking") return;
     const picked = selections
       .filter((s) => s.facebook || s.instagram)
       .sort((a, b) => a.pageId.localeCompare(b.pageId));
     if (picked.length === 0) return;
+    if (cloudPick) {
+      await this.confirmCloudMeta(cloudPick, picked);
+      return;
+    }
+    if (!exchange) return;
     this.setPhase({ kind: "connecting", brandId: exchange.brandId });
     try {
       const result = await this.deps.api.discoverMeta({
@@ -344,6 +590,10 @@ export class AccountsService {
         message:
           "Önce LinkedIn uygulamasının Client ID ve Client Secret değerlerini girin (Uygulamalar sekmesi).",
       });
+      return;
+    }
+    if (this.deps.cloudFlow) {
+      await this.runCloudLinkedInConnect(brandId, linkedInClientId, secret);
       return;
     }
     const controller = this.beginFlow();

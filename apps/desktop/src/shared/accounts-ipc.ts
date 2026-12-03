@@ -26,7 +26,10 @@ export interface MetaPageSelectionValue {
 /** Where a connect flow (or the last check / disconnect) stands. */
 export type AccountsPhase =
   | { kind: "idle" }
-  /** The login page is open in the browser; the loopback listener waits on :8793. */
+  /**
+   * The login page is open in the browser; the loopback listener waits on :8793 (cloud mode: the
+   * redirect goes to the cloud API, which this process follows).
+   */
   | { kind: "waiting"; platform: ConnectPlatform; brandId: string }
   /** The API exchanges the Facebook code and lists the Pages. */
   | { kind: "exchanging"; brandId: string }
@@ -151,6 +154,12 @@ export const META_CALLBACK_PATH = "/meta/callback";
 export const LINKEDIN_CALLBACK_PATH = "/linkedin/callback";
 export const META_REDIRECT_URI = `http://${OAUTH_HOST}:${OAUTH_PORT}${META_CALLBACK_PATH}`;
 export const LINKEDIN_REDIRECT_URI = `http://${OAUTH_HOST}:${OAUTH_PORT}${LINKEDIN_CALLBACK_PATH}`;
+/**
+ * Cloud mode: the redirect goes to the cloud API instead (`<cloud API origin>` + these; contract
+ * `OAUTH_CALLBACK_PATHS`, kept equal by a test).
+ */
+export const CLOUD_META_CALLBACK_PATH = "/api/oauth/meta/callback";
+export const CLOUD_LINKEDIN_CALLBACK_PATH = "/api/oauth/linkedin/callback";
 /** LinkedIn member tokens live 60 days. */
 export const LINKEDIN_TOKEN_DAYS = 60;
 
@@ -160,6 +169,7 @@ export const SETUP_GUIDE = {
     "developers.facebook.com/apps adresinde “Uygulama oluştur” → kullanım durumu: “Diğer” → tür: “İşletme”.",
     "Ürün ekle: “Facebook Girişi” (Facebook Login for Business değil, klasik giriş) ve “Instagram Graph API”.",
     `Facebook Girişi → Ayarlar → Geçerli OAuth Yönlendirme URI'leri: ${META_REDIRECT_URI}`,
+    `Studio bulut kipindeyse aynı listeye bulut API adresini de ekleyin: https://<bulut API adresi>${CLOUD_META_CALLBACK_PATH}. Bulutta giriş için App Secret gerekir.`,
     "Uygulama Ayarları → Temel: Uygulama Kimliği'ni (App ID) ve Uygulama Gizli Anahtarı'nı (App Secret) kopyalayıp aşağıya girin.",
     "Instagram hesabı Profesyonel (İşletme/İçerik üreticisi) olmalı ve bir Facebook Sayfasına bağlı olmalı.",
     "Uygulama “Geliştirme” modunda kalabilir; giriş yapan hesap uygulamada yönetici/geliştirici olmalı. Başkalarının hesapları için Meta uygulama incelemesi gerekir.",
@@ -168,6 +178,7 @@ export const SETUP_GUIDE = {
     "linkedin.com/developers/apps adresinde “Create app” (bir LinkedIn Sayfası ile ilişkilendirmeniz istenir).",
     "Products sekmesinde “Sign In with LinkedIn using OpenID Connect” ve “Share on LinkedIn” ürünlerini ekleyin.",
     `Auth sekmesi → Authorized redirect URLs: ${LINKEDIN_REDIRECT_URI}`,
+    `Studio bulut kipindeyse ayrıca: https://<bulut API adresi>${CLOUD_LINKEDIN_CALLBACK_PATH}`,
     "Auth sekmesindeki Client ID ve Client Secret'ı aşağıya girin. Erişim anahtarı 60 gün geçerlidir; Studio bitmeden hatırlatır.",
   ],
   cloud: [

@@ -630,8 +630,8 @@ export function startApp(): void {
         void host.restartTunnel();
       },
       send,
-      // Cloud mode: the connect flows finish on the cloud API (step-up through the page's
-      // password dialog); the browser still returns to this Mac's loopback port.
+      // Cloud mode: the connect flows run on the cloud API (step-up through the page's password
+      // dialog); the browser returns to the cloud API's /api/oauth/*/callback, not to :8793.
       cloud: cloudUrl ? { target: cloudTarget, reauth: () => reauthBroker.request() } : null,
     });
     accountsRef = accounts;

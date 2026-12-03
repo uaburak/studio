@@ -4,9 +4,9 @@ import {
   type PublishingMode,
   type PublishingStatus,
 } from "@studio/contract";
-import { eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
-import { publishingSettings } from "../db/schema.ts";
+import { publishingSettings, schedules } from "../db/schema.ts";
 import { ApiProblem } from "./errors.ts";
 import { decryptSetting, type VaultEnv, vaultReady } from "./token-vault.ts";
 
@@ -128,4 +128,62 @@ export async function cloudCredentials(
     );
   }
   return { url: row.cloudUrl, token };
+}
+
+/** Most cancelled orders one write cancels at the cloud publisher (the worker does the rest). */
+const CANCEL_BATCH = 20;
+const CANCEL_TIMEOUT_MS = 10_000;
+
+/**
+ * Cloud mode: cancel at the cloud publisher, right away, the orders of schedules cancelled here
+ * (`status = cancelled`, `delivery = cloud`) — what the worker's sync does (apps/worker
+ * `cancelCloudOrders`), without waiting for a worker. Otherwise a post cancelled from the phone
+ * while the Mac is off (cancel, trash, approval revoked) would still be published by the order
+ * the cloud publisher holds ("iptal yayından önce gelir").
+ *
+ * Called after a write that asked for a sync (lib/changes.ts `nudgeOnSyncRequest`), so only when
+ * something was cancelled: no request while idle. A cancelled order (2xx, also when it already
+ * was) or one never created there (404) is recorded as the worker records it (`delivery = local`,
+ * `cloud_synced_at = null`), so the worker's list skips it. One that had started publishing (409)
+ * and anything that failed stay for the worker, which records what really happened. Never throws.
+ */
+export async function cancelCloudOrdersNow(
+  env: VaultEnv,
+  db: Db,
+  doFetch: typeof fetch = globalThis.fetch.bind(globalThis),
+): Promise<number> {
+  try {
+    const cloud = await cloudCredentials(await loadPublishingSettings(db), env);
+    if (!cloud) return 0;
+    const rows = await db
+      .select({ id: schedules.id })
+      .from(schedules)
+      .where(and(eq(schedules.status, "cancelled"), eq(schedules.delivery, "cloud")))
+      .orderBy(asc(schedules.updatedAt))
+      .limit(CANCEL_BATCH);
+    let cancelled = 0;
+    for (const row of rows) {
+      const res = await doFetch(`${cloud.url}/v1/orders/${encodeURIComponent(row.id)}/cancel`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${cloud.token}`, accept: "application/json" },
+        signal: AbortSignal.timeout(CANCEL_TIMEOUT_MS),
+      }).catch(() => null);
+      if (!res || !(res.ok || res.status === 404)) continue;
+      await db
+        .update(schedules)
+        .set({ delivery: "local", cloudSyncedAt: null, updatedAt: new Date() })
+        .where(
+          and(
+            eq(schedules.id, row.id),
+            eq(schedules.status, "cancelled"),
+            eq(schedules.delivery, "cloud"),
+          ),
+        );
+      cancelled++;
+    }
+    return cancelled;
+  } catch (error) {
+    console.warn("api: could not cancel at the cloud publisher (the worker will)", error);
+    return 0;
+  }
 }

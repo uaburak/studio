@@ -1,3 +1,4 @@
+import { OAUTH_CALLBACK_PATHS } from "@studio/contract";
 import type { MiddlewareHandler } from "hono";
 import { errorBody } from "../lib/errors.ts";
 import { isCloud } from "../lib/mode.ts";
@@ -32,7 +33,13 @@ export const cloudCors: MiddlewareHandler<AppEnv> = async (c, next) => {
     return;
   }
   const origin = c.req.header("Origin");
-  if (origin === undefined) {
+  // A top-level GET navigation back from Facebook / LinkedIn (routes/oauth-flows.ts): some browsers
+  // send `Origin: null` after a cross-site redirect. It carries no credential but its single-use
+  // `state`, answers an HTML page and is never read by a script, so no CORS rule applies to it.
+  const callback =
+    c.req.method === "GET" &&
+    (c.req.path === OAUTH_CALLBACK_PATHS.meta || c.req.path === OAUTH_CALLBACK_PATHS.linkedin);
+  if (origin === undefined || callback) {
     await next();
     return;
   }

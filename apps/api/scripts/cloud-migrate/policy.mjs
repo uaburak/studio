@@ -21,6 +21,7 @@ export const SKIPPED_TABLES = {
   worker_tokens: "Worker token'ları; bulutta her worker için yeni swt_ token'ı alınır.",
   sync_tombstones:
     "Telefonların delta eşitlemesi için kalıcı silinen kimlikler; bulutta kendi günlüğü tutulur.",
+  oauth_flows: "Bulut hesap bağlama akışları (30 dakikalık, mühürlü sırlarla); geçici, taşınmaz.",
 };
 
 /** Account tables: rebuilt in the cloud by bootstrap; migrated only with --include-users. */

@@ -124,6 +124,8 @@ describe("client surface in cloud mode", () => {
         path === "/api/health" ||
         path === "/api/pairing/claim" ||
         path.startsWith("/api/auth/") ||
+        // Public browser redirects of the connect flow (no session; the state is the credential).
+        path.startsWith("/api/oauth/") ||
         clientMayReach(route.method, path)
       ) {
         continue;

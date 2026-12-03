@@ -48,6 +48,8 @@ export function setupAccounts(input: {
     ids: new AppIdsStore(join(input.stateDir, "desktop-accounts.json")),
     openExternal: (url) => shell.openExternal(url),
     waitForCallback: (path, options) => waitForCallback(path, options),
+    // Cloud mode: the login redirect returns to the cloud API (no loopback listener on :8793).
+    cloudFlow: Boolean(input.cloud),
   });
   registerAccountsIpc(
     ipcMain,

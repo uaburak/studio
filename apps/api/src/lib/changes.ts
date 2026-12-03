@@ -1,7 +1,8 @@
 import type { ChangeTopic, WorkerNotifyTopic } from "@studio/contract";
 import type { MiddlewareHandler } from "hono";
 import { createDb } from "../db/client.ts";
-import { loadPublishingSettings } from "./publishing.ts";
+import { isCloud } from "./mode.ts";
+import { cancelCloudOrdersNow, loadPublishingSettings } from "./publishing.ts";
 import type { AppEnv } from "./router.ts";
 
 /*
@@ -75,12 +76,28 @@ export const nudgeOnSyncRequest: MiddlewareHandler<AppEnv> = async (c, next) => 
   await next();
   const principal = c.get("principal");
   if (!principal || principal.kind === "worker") return;
-  if (SELF_ANNOUNCING.some((re) => re.test(c.req.path))) return;
+  const selfAnnouncing = SELF_ANNOUNCING.some((re) => re.test(c.req.path));
+  // Cloud mode reads the request on the schedule routes too: a cancel there must reach the cloud
+  // publisher even with no worker connected (below).
+  const cloud = isCloud(c.env);
+  if (selfAnnouncing && !cloud) return;
   try {
-    const row = await loadPublishingSettings(createDb(c.env.DB));
+    const db = createDb(c.env.DB);
+    const row = await loadPublishingSettings(db);
     const at = row?.syncRequestedAt?.getTime();
-    if (at !== undefined && at >= started) {
+    if (at === undefined || at < started) return;
+    if (!selfAnnouncing) {
       await announceChange(c.env, { clients: ["schedules"], workers: ["schedules"] });
+    }
+    // Something was cancelled (or must be pushed again): the API itself cancels at the cloud
+    // publisher what was cancelled here — the Mac may be off (lib/publishing.ts).
+    if (cloud && row?.cloudUrl) {
+      const cancelling = cancelCloudOrdersNow(c.env, db);
+      try {
+        c.executionCtx.waitUntil(cancelling);
+      } catch {
+        await cancelling;
+      }
     }
   } catch (error) {
     console.warn("api: could not check for a sync request", error);

@@ -14,7 +14,7 @@ import {
   type User,
   type UserRole,
 } from "@studio/contract";
-import { and, asc, eq, gt, inArray, isNull, lt, ne, or } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
 import { brands, userBrands, userInvites, userSessions, users } from "../db/schema.ts";
 import { randomToken, sha256Hex } from "./crypto.ts";
@@ -245,6 +245,44 @@ export function revokeSessions(db: Db, userId: string, now: number, exceptSessio
         exceptSessionId ? ne(userSessions.id, exceptSessionId) : undefined,
       ),
     );
+}
+
+// --- the last owner -----------------------------------------------------------------------------
+
+/*
+ * Son sahip kuralı: bir kez sahip hesabı kurulduktan sonra en az bir ETKİN sahip hesabı kalır.
+ * Silmek, rolünü düşürmek ya da devre dışı bırakmak, ancak başka bir etkin sahip varken olur.
+ * Yoksa bulut kipinde kimse sahip olarak giremez; rol de silinirse tek seferlik ilk kurulum
+ * (POST /api/auth/bootstrap) yeniden açılır. Kural iki kipte de geçerli (kendi hesabını silme ucu
+ * da aynı kuralı uygular).
+ *
+ * Kural SQL'in içinde: aşağıdaki koşul, hesabı değiştiren ifadenin WHERE'ine eklenir, böylece iki
+ * eşzamanlı istek (iki sahibin birbirini silmesi) bile son sahibi götüremez. Ön denetim
+ * (`isLastEnabledOwner`) yalnızca yan etkisiz, anlaşılır bir 409 içindir.
+ */
+
+export const LAST_OWNER_MESSAGE =
+  "Son etkin sahip hesabı silinemez, rolü değiştirilemez ya da devre dışı bırakılamaz; önce başka bir sahip hesabı ekleyin.";
+
+/** SQL: an enabled `owner` account other than `userId` exists. */
+export function otherEnabledOwnerExists(userId: string) {
+  return sql`exists (select 1 from ${users} o where o.role = 'owner' and o.id <> ${userId} and o.disabled_at is null)`;
+}
+
+/** Whether an enabled `owner` account other than `userId` exists (the pre-check). */
+export async function hasOtherEnabledOwner(db: Db, userId: string): Promise<boolean> {
+  const other = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.role, "owner"), ne(users.id, userId), isNull(users.disabledAt)))
+    .limit(1);
+  return other.length > 0;
+}
+
+/** Whether `row` is an enabled owner with no other enabled owner beside it. */
+export async function isLastEnabledOwner(db: Db, row: UserRow): Promise<boolean> {
+  if (row.role !== "owner" || row.disabledAt) return false;
+  return !(await hasOtherEnabledOwner(db, row.id));
 }
 
 // --- invites ------------------------------------------------------------------------------------

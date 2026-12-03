@@ -16,7 +16,11 @@ import { createDb, type Db } from "../db/client.ts";
 import { brands, userBrands, users } from "../db/schema.ts";
 import {
   brandIdsOf,
+  hasOtherEnabledOwner,
+  isLastEnabledOwner,
+  LAST_OWNER_MESSAGE,
   newInvite,
+  otherEnabledOwnerExists,
   retireInvites,
   revokeSessions,
   type UserRow,
@@ -227,13 +231,14 @@ userRoutes.openapi(
     tags,
     summary: "Change an account (owner)",
     description:
-      "Name, role, brands (replaces the set) and disabled. Disabling ends every session and open invite of the account at once. Anything about an `owner` account, or making one: the Mac itself only.",
+      "Name, role, brands (replaces the set) and disabled. Disabling ends every session and open invite of the account at once. Anything about an `owner` account, or making one: the Mac itself only. The last enabled owner keeps its role and stays enabled (409).",
     request: { params: IdParams, body: jsonBody(UserUpdate) },
     responses: {
       200: json(User, "The account."),
       400: errors[400],
       403: forbidden,
       404: errors[404],
+      409: errors[409],
     },
   }),
   async (c) => {
@@ -260,6 +265,12 @@ userRoutes.openapi(
 
     const disable = input.disabled === true && !current.disabledAt;
     const enable = input.disabled === false && current.disabledAt !== null;
+    // The last enabled owner keeps its role and stays enabled (lib/accounts.ts, son sahip).
+    const leavesOwners =
+      current.role === "owner" && !current.disabledAt && (role !== "owner" || disable);
+    if (leavesOwners && (await isLastEnabledOwner(db, current))) {
+      throw conflict(LAST_OWNER_MESSAGE);
+    }
 
     // What the audit log records: changed fields only (the e-mail and secrets never).
     const actor = await auditActor(db, c.get("principal"));
@@ -274,12 +285,15 @@ userRoutes.openapi(
       const after = [...brandIds].sort();
       if (before.join(",") !== after.join(",")) changes.brandIds = { from: before, to: after };
     }
+    // Right after the account's own update and chained with `whenChanged`: when the last-owner
+    // guard below stops the update (a concurrent request took the other owner away), nothing is
+    // recorded that did not happen.
     const fact = (action: "user.update" | "user.disable" | "user.enable", detail = {}) =>
       auditStatement(
         db,
         actor,
         { action, entityType: "user", entityId: id, detail: { name: current.name, ...detail } },
-        { at },
+        { at, whenChanged: leavesOwners },
       );
     const audits = [
       ...(Object.keys(changes).length > 0 ? [fact("user.update", changes)] : []),
@@ -297,7 +311,8 @@ userRoutes.openapi(
           ...(enable ? { disabledAt: null } : {}),
           updatedAt: new Date(now),
         })
-        .where(eq(users.id, id)),
+        .where(and(eq(users.id, id), leavesOwners ? otherEnabledOwnerExists(id) : undefined)),
+      ...audits,
       ...(brandIds !== undefined
         ? [
             db.delete(userBrands).where(eq(userBrands.userId, id)),
@@ -305,8 +320,13 @@ userRoutes.openapi(
           ]
         : []),
       ...(disable ? [revokeSessions(db, id, now), retireInvites(db, id, now)] : []),
-      ...audits,
     ]);
+    if (leavesOwners) {
+      // The guard held the update back: the account is still an enabled owner (its sessions may
+      // have been ended with it, which only asks for a new sign-in).
+      const after = await requireUserRow(db, id);
+      if (after.role === "owner" && !after.disabledAt) throw conflict(LAST_OWNER_MESSAGE);
+    }
     // Streams opened by its sessions authenticated at upgrade: a disabled account, one whose
     // role changed, or one that lost (or gained) a brand must not keep them (paket 1.3): an
     // Admin's job / conversation stream of a brand taken away would keep sending its events.
@@ -369,9 +389,14 @@ userRoutes.openapi(
     tags,
     summary: "Delete an account for good (owner)",
     description:
-      "Deletes the account, its sessions, invites and brand links (account deletion for KVKK / App Store). Content it worked on stays (it belongs to the brand).",
+      "Deletes the account, its sessions, invites and brand links (account deletion for KVKK / App Store). Content it worked on stays (it belongs to the brand). An `owner` account only while another enabled owner stays (409).",
     request: { params: IdParams },
-    responses: { 204: { description: "Deleted." }, 403: forbidden, 404: errors[404] },
+    responses: {
+      204: { description: "Deleted." },
+      403: forbidden,
+      404: errors[404],
+      409: errors[409],
+    },
   }),
   async (c) => {
     const { id } = c.req.valid("param");
@@ -379,9 +404,13 @@ userRoutes.openapi(
     const current = await requireUserRow(db, id);
     const refused = ownerAccountRefused(c, current.role) ?? cloudStepUpRefused(c);
     if (refused) return refused;
+    // An owner goes only while another enabled owner stays (lib/accounts.ts, son sahip): in the
+    // statement itself, so two owners deleting each other at once cannot both succeed.
+    const ownerGuard = current.role === "owner" ? otherEnabledOwnerExists(id) : undefined;
+    if (ownerGuard && !(await hasOtherEnabledOwner(db, id))) throw conflict(LAST_OWNER_MESSAGE);
     const actor = await auditActor(db, c.get("principal"));
     await db.batch([
-      db.delete(users).where(eq(users.id, id)),
+      db.delete(users).where(and(eq(users.id, id), ownerGuard)),
       auditStatement(
         db,
         actor,
@@ -394,6 +423,13 @@ userRoutes.openapi(
         { whenChanged: true },
       ),
     ]);
+    if (ownerGuard) {
+      const still = await db.query.users.findFirst({
+        columns: { id: true },
+        where: eq(users.id, id),
+      });
+      if (still) throw conflict(LAST_OWNER_MESSAGE);
+    }
     await closeAccountStreams(c.env, { userId: id });
     return c.body(null, 204);
   },

@@ -189,6 +189,21 @@ describe("Meta connect: code exchange, page picking, health, disconnect", () => 
     });
     expect(res.status).toBe(403);
   });
+
+  it("keeps the loopback flow: the cloud connect flow does not exist on the Mac", async () => {
+    const brand = await createBrand();
+    const start = await api("POST", "/api/social-accounts/oauth/start", {
+      platform: "meta",
+      brandId: brand.id,
+      clientId: "1",
+      clientSecret: "secret",
+    });
+    expectError(start, 404, "not_found");
+    for (const path of ["/api/oauth/meta/callback", "/api/oauth/linkedin/callback"]) {
+      const res = await localFetch(`${BASE}${path}?code=c&state=s`);
+      expect(res.status, path).toBe(404);
+    }
+  });
 });
 
 describe("LinkedIn OAuth", () => {

@@ -700,6 +700,22 @@ describe("account management", () => {
     }
     expectCode(await call("DELETE", `/api/users/${user.id}`, LOCAL), 404, "not_found");
   });
+
+  it("keeps the last enabled owner account, also for the Mac itself", async () => {
+    const owner = await createUser({ role: "owner" });
+    await env.DB.prepare(
+      "update users set disabled_at = ? where role = 'owner' and id <> ? and disabled_at is null",
+    )
+      .bind(Date.now(), owner.user.id)
+      .run();
+    const path = `/api/users/${owner.user.id}`;
+    expectCode(await call("DELETE", path, LOCAL), 409, "conflict");
+    expectCode(await call("PATCH", path, LOCAL, { role: "member" }), 409, "conflict");
+    expectCode(await call("PATCH", path, LOCAL, { disabled: true }), 409, "conflict");
+    // With a second enabled owner the first may go.
+    await createUser({ role: "owner" });
+    expect((await call("PATCH", path, LOCAL, { role: "member" })).status).toBe(200);
+  });
 });
 
 describe("default deny for account sessions", () => {

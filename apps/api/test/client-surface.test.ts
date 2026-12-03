@@ -186,6 +186,9 @@ describe("client policy (allow-list)", () => {
         "/api/auth/invites/inspect",
         "/api/auth/invites/accept",
         "/api/auth/bootstrap",
+        // Public browser redirects of the cloud connect flow (404 in local mode).
+        "/api/oauth/meta/callback",
+        "/api/oauth/linkedin/callback",
       ].includes(path);
       if (isPublic || path.startsWith("/api/auth/") || clientMayReach(route.method, path)) {
         continue;
