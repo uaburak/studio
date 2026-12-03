@@ -479,7 +479,13 @@ describe("media.analyze job (N12)", () => {
     const settings = (mediaCaptions: boolean, monthlyUsd: number | null, spentUsd = 0) => ({
       claudeLimit: "ask" as const,
       limitDecision: null,
-      budget: { monthlyUsd, stopAtBudget: false, spentUsd, monthStart: NOW },
+      // Ay başı gerçek saatle aynı ayda olmalı; yoksa politika yeni aya geçip harcamayı sıfırlar.
+      budget: {
+        monthlyUsd,
+        stopAtBudget: false,
+        spentUsd,
+        monthStart: new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString(),
+      },
       mediaCaptions,
     });
     let calls = 0;

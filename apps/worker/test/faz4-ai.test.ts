@@ -67,7 +67,8 @@ function settings(
       monthlyUsd: null,
       stopAtBudget: false,
       spentUsd: 0,
-      monthStart: new Date(2026, 10, 1).toISOString(),
+      // Sabit bir ay yazılırsa ay değişince politika harcamayı sıfırlar; içinde bulunulan ayın başı.
+      monthStart: new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString(),
       ...overrides.budget,
     },
   };
@@ -284,7 +285,7 @@ describe("AiPolicy (S7)", () => {
   });
 
   it("stops paid calls at the budget, counting what this worker spent since the read", () => {
-    const now = new Date(2026, 10, 18, 12);
+    const now = new Date();
     const policy = new AiPolicy({ now: () => now });
     policy.apply(settings({ budget: { monthlyUsd: 10, stopAtBudget: true, spentUsd: 9.5 } }));
     expect(() => policy.assertBudget()).not.toThrow();
@@ -304,7 +305,16 @@ describe("AiPolicy (S7)", () => {
   it("starts a new month at zero", () => {
     let now = new Date(2026, 10, 30, 23);
     const policy = new AiPolicy({ now: () => now });
-    policy.apply(settings({ budget: { monthlyUsd: 5, stopAtBudget: true, spentUsd: 6 } }));
+    policy.apply(
+      settings({
+        budget: {
+          monthlyUsd: 5,
+          stopAtBudget: true,
+          spentUsd: 6,
+          monthStart: new Date(2026, 10, 1).toISOString(),
+        },
+      }),
+    );
     expect(() => policy.assertBudget()).toThrow(BudgetExceededError);
     now = new Date(2026, 11, 1, 1);
     expect(policy.spentUsd()).toBe(0);
