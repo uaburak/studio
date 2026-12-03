@@ -119,6 +119,8 @@ const TOKEN_UNREADABLE =
   "Sosyal hesabın erişim anahtarı okunamadı (token kasası çözemedi); hesabı yeniden bağlayın.";
 const NO_PUBLIC_URL =
   "Bulut API'sinin herkese açık adresi (STUDIO_PUBLIC_URL) ayarlı değil; Instagram ve Facebook görselleri indiremez. Ayar düzeltilip yeniden zamanlanmalı.";
+const CLOUD_UNCONFIRMED =
+  "Bulut yayıncıdaki eski siparişin iptali doğrulanamadı ve paylaşım saati çok geçti; paylaşılıp paylaşılmadığını platformda kontrol edin, gerekirse yeniden zamanlayın.";
 const UNEXPECTED =
   "Yayın beklenmedik bir hatayla durdu; paylaşılıp paylaşılmadığını platformda kontrol edin, gerekirse yeniden zamanlayın.";
 
@@ -342,6 +344,10 @@ async function checkCloudOrders(r: Round): Promise<void> {
         })
         .where(guard);
       r.changed.add(row.brandId);
+    } else if (t - row.scheduledAt.getTime() > maxLatenessMinutes(r.settings) * 60_000) {
+      // Never confirmed and its time is long gone: the cloud publisher no longer publishes it
+      // either (its own lateness limit), so it fails as missed; the owner checks and reschedules.
+      await failSchedule(r, row, "pending", { message: CLOUD_UNCONFIRMED });
     } else {
       await r.db
         .update(schedules)
@@ -900,10 +906,7 @@ async function followCloudOrders(r: Round): Promise<void> {
         inArray(schedules.status, ["pending", "publishing", "cancelled"]),
         lte(schedules.scheduledAt, new Date(t + DUE_SKEW_MS)),
         sql`${schedules.scheduledAt} > ${t - FOLLOW_MAX_MS}`,
-        or(
-          and(ne(schedules.status, "cancelled"), isNull(schedules.publishNextAt)),
-          lte(schedules.publishNextAt, new Date(t)),
-        ),
+        or(isNull(schedules.publishNextAt), lte(schedules.publishNextAt, new Date(t))),
       ),
     )
     .limit(BATCH);
@@ -1044,7 +1047,16 @@ async function followCloudOrders(r: Round): Promise<void> {
       r.changed.add(row.brandId);
       continue;
     }
-    // Still waiting there: look again at its time (or in a minute).
+    if (target.status === "cancelled" && row.status === "cancelled") {
+      // Cancelled on both sides: nothing more to follow.
+      await r.db
+        .update(schedules)
+        .set({ delivery: "local", cloudSyncedAt: null, publishNextAt: null })
+        .where(and(eq(schedules.id, row.id), eq(schedules.status, "cancelled")));
+      continue;
+    }
+    // Still waiting there (a cancel here is sent again by the next round): look again at its
+    // time, or in a minute.
     const nextRun = target.nextRunAt ? Date.parse(target.nextRunAt) : Number.NaN;
     await later(Number.isNaN(nextRun) ? FOLLOW_MS : Math.max(FOLLOW_MS, nextRun - now(r)));
   }
@@ -1110,37 +1122,60 @@ export async function nextWakeAt(
         .from(schedules)
         .where(and(eq(schedules.publisher, "api"), eq(schedules.status, "pending"))),
     );
-    const legacy = await db
-      .select({ id: schedules.id, delivery: schedules.delivery })
-      .from(schedules)
-      .where(and(eq(schedules.status, "pending"), isNull(schedules.publisher)))
-      .limit(1);
-    if (legacy.length) {
-      const settings = await loadPublishingSettings(db);
-      const cloudSet = Boolean(settings?.cloudUrl && settings.cloudTokenCiphertext);
-      // Taken over on the next round (and followed there while the cloud publisher holds it).
-      if (cloudSet || legacy.some((l) => l.delivery !== "cloud")) candidates.push(nowMs + 1_000);
+    // Earlier pending schedules the next round can take over (as `adoptEarlierSchedules` does:
+    // never while the cloud publisher's token is unreadable, never an order there without it).
+    const settings = await loadPublishingSettings(db);
+    let cloud = false;
+    let unreadable = false;
+    try {
+      cloud = (await cloudCredentials(settings, env)) !== null;
+    } catch {
+      unreadable = true;
     }
-    await first(
-      db
-        .select({
-          at: sql<
-            number | null
-          >`min(max(${schedules.scheduledAt}, coalesce(${schedules.publishNextAt}, 0)))`,
-        })
+    if (!unreadable) {
+      const legacy = await db
+        .select({ id: schedules.id })
         .from(schedules)
         .where(
           and(
+            eq(schedules.status, "pending"),
             isNull(schedules.publisher),
-            eq(schedules.delivery, "cloud"),
-            or(
-              inArray(schedules.status, ["pending", "publishing"]),
-              and(eq(schedules.status, "cancelled"), isNotNull(schedules.publishNextAt)),
-            ),
-            sql`${schedules.scheduledAt} > ${nowMs - FOLLOW_MAX_MS}`,
+            cloud ? undefined : or(isNull(schedules.delivery), ne(schedules.delivery, "cloud")),
           ),
-        ),
-    );
+        )
+        .limit(1);
+      if (legacy.length) candidates.push(nowMs + 1_000);
+    }
+    // Orders followed at the cloud publisher (only while it can be asked): at their time, then
+    // as followed; one cancelled here but maybe not there yet within a minute (the round sends
+    // the cancel again).
+    if (cloud) {
+      const followed = (statuses: ("pending" | "publishing" | "cancelled")[]) =>
+        and(
+          isNull(schedules.publisher),
+          eq(schedules.delivery, "cloud"),
+          inArray(schedules.status, statuses),
+          sql`${schedules.scheduledAt} > ${nowMs - FOLLOW_MAX_MS}`,
+        );
+      await first(
+        db
+          .select({
+            at: sql<
+              number | null
+            >`min(max(${schedules.scheduledAt}, coalesce(${schedules.publishNextAt}, 0)))`,
+          })
+          .from(schedules)
+          .where(followed(["pending", "publishing"])),
+      );
+      await first(
+        db
+          .select({
+            at: sql<number | null>`min(coalesce(${schedules.publishNextAt}, ${nowMs + FOLLOW_MS}))`,
+          })
+          .from(schedules)
+          .where(followed(["cancelled"])),
+      );
+    }
   }
   // Publishing ones are finished whatever the switch says.
   await first(

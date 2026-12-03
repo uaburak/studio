@@ -33,6 +33,7 @@ import { createRouter, errors, json, jsonBody } from "../lib/router.ts";
 import { encryptSetting } from "../lib/token-vault.ts";
 import { requireLocal, requireOwner } from "../middleware/access.ts";
 import { requireWorkerToken } from "../middleware/worker-auth.ts";
+import { kickPublisher } from "../publisher/kick.ts";
 import { migrateLegacyTokens } from "./social-accounts.ts";
 
 const tags = ["Publishing"];
@@ -298,6 +299,9 @@ export const publishingRoutes = router
       path: "/api/publishing/sync",
       tags,
       summary: "Ask the worker to push and pull cloud orders now (app focus)",
+      description:
+        "When the cloud API publishes itself it also wakes its publisher: schedules of the " +
+        "earlier paths are taken over without waiting for another change (after the switch).",
       responses: { 200: json(PublishingStatus, "Requested.") },
     }),
     async (c) => {
@@ -305,6 +309,7 @@ export const publishingRoutes = router
       await savePublishingSettings(db, { syncRequestedAt: new Date() });
       // The worker runs a round now (it no longer reads the config every few seconds).
       await announceChange(c.env, { workers: ["publishing"] });
+      await kickPublisher(c.env);
       return c.json(toPublishingStatus(await loadPublishingSettings(db), c.env), 200);
     },
   )
