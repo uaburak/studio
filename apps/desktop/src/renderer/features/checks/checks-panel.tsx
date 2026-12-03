@@ -36,6 +36,7 @@ import {
   fixableChecks,
   fromVersion,
   listView,
+  modelPill,
   overallStatus,
   placeLabel,
   STATUS_LABEL,
@@ -241,7 +242,7 @@ function ResultRow({
           <span className={cn("truncate text-fg", compact ? "text-footnote" : "text-body")}>
             {checkLabel(result.checkId)}
           </span>
-          {result.source === "model" && !compact && <TagPill>AI</TagPill>}
+          {!compact && modelPill(result) && <TagPill>{modelPill(result)}</TagPill>}
         </span>
         <span
           className={cn(

@@ -30,11 +30,13 @@ import {
   isCheckEnabled,
   isCodeSlideHtml,
   isSvgSlideHtml,
+  isVisionResult,
   MAX_CHECK_RESULTS,
   type Platform,
   type SlideLayout,
   sortCheckResults,
   summarizeCheckResults,
+  VISION_CHECK_ID,
 } from "@studio/contract";
 import { brandPatchContext, colorValue } from "@studio/design-kit/brand";
 import { type CanvasSlideKind, lintCanvasSlide, readCanvas } from "@studio/design-kit/canvas";
@@ -56,10 +58,13 @@ import { combineResolvers } from "@studio/design-kit/render";
 import { sanitizeSlideHtml } from "@studio/design-kit/sanitize";
 import sharp from "sharp";
 import type { AgentDeps } from "../agent.ts";
+import { isBudgetExceeded } from "../ai/policy.ts";
 import { designSkillsBlock, loadEnabledBrandSkills, selectBrandSkills } from "../brand/skills.ts";
 import { type BrandContext, loadBrandContext } from "../generate/brand.ts";
 import { codeTexts } from "../generate/code/document.ts";
 import { renderStoredCodeSlide } from "../generate/code/run.ts";
+import { brandCard, brandCardText } from "../generate/craft/brand-card.ts";
+import { judgeDesign } from "../generate/craft/judge.ts";
 import { presetFor } from "../generate/pipeline.ts";
 import { svgTexts } from "../generate/svg/document.ts";
 import { renderSvgSlide, svgRendererOf } from "../generate/svg/render.ts";
@@ -79,6 +84,22 @@ import {
 import { type FixContext, mergeSlideFixes, type SlideFix, slideFixFor } from "./fixes.ts";
 import { checkModelCaller, type ModelCaller, runModelChecks } from "./model.ts";
 import { characterCount, limitHashtags, trimCaption } from "./text.ts";
+import {
+  budgetSkipMessage,
+  cachedVision,
+  checkBrief,
+  checkVisionRoute,
+  findingsOf,
+  VISION_MAX_SLIDES,
+  type VisionFinding,
+  type VisionRoute,
+  type VisionSlide,
+  visionEstimateUsd,
+  visionHash,
+  visionPassRow,
+  visionResults,
+  visionSkipRow,
+} from "./vision.ts";
 
 /** Same prefixes the render handler keeps (`RENDER_ASSET_PREFIXES`). */
 const ASSET_PREFIXES = ["/brand/", "/media/", "/api/assets/"] as const;
@@ -93,6 +114,8 @@ export interface ChecksDeps extends AgentDeps {
   renderer: () => CheckRenderer;
   /** Test seam: the model pass caller (default: Gemini Flash-Lite, else Claude Haiku). */
   checkModelCaller?: ModelCaller | null;
+  /** Test seam: the vision reading's route (default: Gemini Flash, else Claude Haiku). */
+  checkVisionRoute?: VisionRoute | null;
 }
 
 export interface SlideReport {
@@ -498,6 +521,8 @@ export async function runContentChecks(o: RunChecksOptions): Promise<RunChecksRe
         state.report = res.report;
         state.failure = res.failure;
         state.jpegBytes = res.jpeg?.byteLength ?? null;
+        // The render just made is the picture the vision reading looks at.
+        state.jpeg = res.jpeg ?? null;
       }
     }
     slides.push(state);
@@ -612,7 +637,10 @@ export async function runContentChecks(o: RunChecksOptions): Promise<RunChecksRe
   let modelName: string | null = null;
   let modelRan = false;
   if (modelChecks.length > 0) {
-    const previous = (o.carryOver?.run.results ?? []).filter((r) => r.source === "model");
+    // The text pass's rows (the vision reading's rows are carried by their own hash).
+    const previous = (o.carryOver?.run.results ?? []).filter(
+      (r) => r.source === "model" && !isVisionResult(r),
+    );
     const previousHash = previous.find((r) => typeof r.evidence?.textHash === "string")?.evidence
       ?.textHash;
     if (o.model === false && previous.length > 0 && previousHash === hash) {
@@ -696,7 +724,9 @@ export async function runContentChecks(o: RunChecksOptions): Promise<RunChecksRe
   // Model rows remember the text they judged (carry-over after edit renders).
   const stamp = (rows: ContentCheckResult[]) =>
     rows.map((r) =>
-      r.source === "model" ? { ...r, evidence: { ...(r.evidence ?? {}), textHash: hash } } : r,
+      r.source === "model" && !isVisionResult(r)
+        ? { ...r, evidence: { ...(r.evidence ?? {}), textHash: hash } }
+        : r,
     );
   const ranModel = modelRan ? modelChecks : [];
   const reelRows = isReel
@@ -717,7 +747,7 @@ export async function runContentChecks(o: RunChecksOptions): Promise<RunChecksRe
         [...ranDeterministic, ...ranModel],
         skipReasons(states, isReel),
       ).map((r) =>
-        r.status === "pass" && r.source === "model"
+        r.status === "pass" && r.source === "model" && !isVisionResult(r)
           ? { ...r, evidence: { ...(r.evidence ?? {}), textHash: hash } }
           : r,
       ),
@@ -907,10 +937,38 @@ export async function runContentChecks(o: RunChecksOptions): Promise<RunChecksRe
     }
   }
 
+  // --- 6. reading the picture: once, on the version that is kept (the fixed one when stored) ---
+  const visionOn = isCheckEnabled(settings, VISION_CHECK_ID);
+  const visionRows = await readPictures({
+    deps,
+    o,
+    content,
+    versionNumber: fixedVersion?.version ?? version.version,
+    fresh: fixedVersion !== null,
+    isReel,
+    enabled: visionOn,
+    states: fixedVersion ? states : slides,
+    brand,
+    settings,
+    resolver,
+    existing: modelRows,
+    progress,
+    signal,
+  });
+  const visionElsewhere =
+    fixedVersion && visionOn && !isReel
+      ? [
+          visionSkipRow(
+            `Görsel, otomatik düzeltilmiş sürümde (v${fixedVersion.version}) okundu.`,
+            "fixed-version",
+          ),
+        ]
+      : [];
+
   progress(0.95, "Kontrol sonuçları kaydediliyor");
   const baseResults = assemble(
     fixedVersion ? original : current,
-    fixedVersion ? [] : fixedRows,
+    fixedVersion ? visionElsewhere : [...fixedRows, ...visionRows],
     fixedVersion ? slides : states,
   );
   const baseRun = await api.contents.checks.create(
@@ -935,7 +993,7 @@ export async function runContentChecks(o: RunChecksOptions): Promise<RunChecksRe
       captionFixed,
     };
   }
-  const fixedResults = assemble(current, fixedRows, states);
+  const fixedResults = assemble(current, [...fixedRows, ...visionRows], states);
   const fixedRun = await api.contents.checks.create(
     content.id,
     {
@@ -962,6 +1020,186 @@ export async function runContentChecks(o: RunChecksOptions): Promise<RunChecksRe
     fixedVersion,
     captionFixed,
   };
+}
+
+/** The picture of a slide the vision reading looks at: this run's render, else the stored one. */
+async function slidePicture(resolver: AssetResolver, s: SlideState): Promise<Uint8Array | null> {
+  if (s.jpeg) return s.jpeg;
+  const path = s.renderedAssetId
+    ? `/media/${encodeURIComponent(s.renderedAssetId)}.png`
+    : (/<img[^>]*data-layer="canvas"[^>]*\ssrc="([^"]+)"/.exec(s.html)?.[1] ?? null);
+  if (!path) return null;
+  try {
+    return (await resolver.resolve(path))?.body ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function layersOf(s: SlideState): VisionSlide["layers"] {
+  if (s.report)
+    return s.report.layers.map((l) => ({ id: l.id, type: l.type, role: l.role ?? null }));
+  return (s.layout ?? []).map((l) => ({ id: l.id, type: l.type, role: l.role }));
+}
+
+interface PictureReading {
+  deps: ChecksDeps;
+  o: RunChecksOptions;
+  content: Content;
+  /** The version the rows are stored with. */
+  versionNumber: number;
+  /** A version stored by this run (no earlier runs to reuse a reading from). */
+  fresh: boolean;
+  isReel: boolean;
+  enabled: boolean;
+  states: readonly SlideState[];
+  brand: BrandContext;
+  settings: BrandCheckSettings;
+  resolver: AssetResolver;
+  /** The text pass's rows (a typo it quotes is not repeated). */
+  existing: readonly ContentCheckResult[];
+  progress: (value: number, message: string) => void;
+  signal: AbortSignal;
+}
+
+/**
+ * "Görselden okuma": the design engines' judge reads the slides in its check mode (vision.ts).
+ * An earlier reading of the same pictures is reused; a paid call reserves its estimate first;
+ * every way it cannot read (budget, no model, a failure) is a `skipped` row, never an error.
+ */
+async function readPictures(p: PictureReading): Promise<ContentCheckResult[]> {
+  if (!p.enabled) return [];
+  if (p.isReel)
+    return [
+      visionSkipRow("Reels'te görsel okuma yapılmaz; videoyu önizlemede kontrol edin.", "reel"),
+    ];
+  const { deps, signal } = p;
+  const images: { index: number; bytes: Uint8Array }[] = [];
+  for (const s of p.states.slice(0, VISION_MAX_SLIDES)) {
+    signal.throwIfAborted();
+    const bytes = await slidePicture(p.resolver, s);
+    if (bytes) images.push({ index: s.index, bytes });
+  }
+  if (images.length === 0)
+    return [visionSkipRow("Slaytların görseli bulunamadı; görsel okunamadı.", "no-image")];
+  const card = brandCard(p.brand);
+  const hash = visionHash(images, `${p.content.type}\n${brandCardText(card)}`);
+  const slides: VisionSlide[] = p.states.map((s) => ({
+    index: s.index,
+    texts: s.texts,
+    layers: layersOf(s),
+  }));
+  const rowsOf = async (findings: VisionFinding[], model: string | null, cached: boolean) => {
+    const names = [p.brand.brand.name];
+    if (findings.some((f) => f.issue === "typo"))
+      names.push(...(await brandProducts(deps, p.content.brandId, signal)).map((x) => x.name));
+    const rows = visionResults({
+      findings,
+      slides,
+      settings: p.settings,
+      model,
+      existing: p.existing,
+      names,
+    });
+    return [
+      ...rows,
+      visionPassRow({
+        hash,
+        model,
+        slides: images.length,
+        totalSlides: p.states.length,
+        findings,
+        reported: rows.length,
+        cached,
+      }),
+    ];
+  };
+
+  // The same pictures were read before (this version's runs, the run carried over): no new call.
+  const runs: ContentCheckRun[] = p.o.carryOver ? [p.o.carryOver.run] : [];
+  if (!p.fresh) {
+    try {
+      const listed = await deps.api.client.contents.checks.list(
+        p.content.id,
+        { version: p.versionNumber, limit: 10 },
+        { signal },
+      );
+      runs.push(...listed.items);
+    } catch (error) {
+      signal.throwIfAborted();
+      deps.logger.debug(`checks: earlier runs unreadable: ${(error as Error).message}`);
+    }
+  }
+  const cached = cachedVision(runs, hash);
+  if (cached) return rowsOf(cached.findings, cached.model, true);
+  if (p.o.model === false)
+    return [
+      visionSkipRow(
+        "Görsel bu sürümde henüz okunmadı; görselden okuma için “Yeniden çalıştır”a basın.",
+        "not-run",
+      ),
+    ];
+
+  const route =
+    deps.checkVisionRoute !== undefined
+      ? deps.checkVisionRoute
+      : checkVisionRoute(deps, p.o.jobId, signal);
+  if (!route)
+    return [
+      visionSkipRow(
+        "Görselden okuma için Claude girişi ya da Gemini API anahtarı gerekli.",
+        "no-model",
+      ),
+    ];
+  let release: () => void = () => {};
+  try {
+    if (route.reserve) release = await route.reserve(visionEstimateUsd(route, images.length));
+  } catch (error) {
+    signal.throwIfAborted();
+    if (isBudgetExceeded(error)) return [visionSkipRow(budgetSkipMessage(error), "budget")];
+    deps.logger.warn(`checks: vision budget unreadable: ${(error as Error).message}`);
+    return [visionSkipRow("Görsel okuma bu kez çalışmadı; yeniden deneyin.", "failed")];
+  }
+  p.progress(0.9, "Görsel okunuyor");
+  try {
+    const first = p.states[0];
+    const judgement = await judgeDesign({
+      caller: route.caller,
+      label: `checks-vision-${p.content.id.slice(-8)}`,
+      brief: checkBrief({
+        title: p.content.title,
+        brief: p.content.brief,
+        type: p.content.type,
+        platforms: p.content.targetPlatforms,
+        slides: p.states.length,
+        size: { width: first?.width ?? 1080, height: first?.height ?? 1350 },
+        language: p.brand.brand.defaultLanguage,
+      }),
+      brand: card,
+      direction: null,
+      slides: images.map((i) => ({ id: `slide-${i.index + 1}`, image: i.bytes })),
+      maxEdge: deps.settings.imageMaxEdge,
+      purpose: "check",
+      throwOnError: true,
+      effort: "low",
+      signal,
+      log: (line) => deps.logger.debug(`checks: ${line}`),
+    });
+    if (!judgement)
+      return [visionSkipRow("Görsel okumanın yanıtı okunamadı; yeniden deneyin.", "failed")];
+    return await rowsOf(
+      findingsOf(judgement, p.states.length),
+      judgement.model ?? route.model,
+      false,
+    );
+  } catch (error) {
+    signal.throwIfAborted();
+    if (isBudgetExceeded(error)) return [visionSkipRow(budgetSkipMessage(error), "budget")];
+    deps.logger.warn(`checks: vision reading failed: ${(error as Error).message}`);
+    return [visionSkipRow("Görsel okuma bu kez çalışmadı; yeniden deneyin.", "failed")];
+  } finally {
+    release();
+  }
 }
 
 function isUnverifiedNumber(r: ContentCheckResult): boolean {

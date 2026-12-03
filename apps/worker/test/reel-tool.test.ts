@@ -131,7 +131,8 @@ describe("generate_reel chat tool", () => {
     expect(denied.state.contents.size).toBe(0);
     const card = denied.state.parts.find((p) => p.type === "consent");
     expect(card).toMatchObject({ tool: "generate_reel", state: "denied" });
-    expect(card?.type === "consent" ? card.detail : "").toMatch(/ElevenLabs.*tahmini ≈ 0,090 \$/);
+    // 20 s ≈ 300 characters at today's API price ($0.08 per 1K characters).
+    expect(card?.type === "consent" ? card.detail : "").toMatch(/ElevenLabs.*tahmini ≈ 0,024 \$/);
 
     const allowed = executor({ paidNarration: true, answer: true });
     const yes = await allowed.ex.execute("generate_reel", { brief: "Bor", recipe: "narration" });

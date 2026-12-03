@@ -249,12 +249,14 @@ export function openAiCostUsd(sample: OpenAiUsageSample, at: Date = new Date()):
 // --- ElevenLabs ---------------------------------------------------------------------------------
 
 /**
- * ElevenLabs text-to-speech, USD per 1,000 characters. ElevenLabs bills credits from a monthly
- * plan; these are the Creator plan's extra-credit price (1 credit per character for Multilingual
- * v2 / v3, half for Flash / Turbo) — an upper estimate of what a call costs. Source:
- * https://elevenlabs.io/pricing/api, checked on ELEVENLABS_PRICING_CHECKED_AT.
+ * ElevenLabs text-to-speech, USD per 1,000 characters. The API price page lists one dollar price
+ * per model ("Price per 1K characters"; "Dollar prices are the same on every plan", self-serve
+ * plans deduct credits at a plan-specific rate): v3 and v2 Multilingual $0.08, Flash / Turbo
+ * $0.04 — the dated entries, from the day (UTC) they were read on the page. The earlier entries
+ * were the Creator plan's extra-credit price; older usage records keep the price they had.
+ * Source: https://elevenlabs.io/pricing/api, checked on ELEVENLABS_PRICING_CHECKED_AT (Istanbul).
  */
-export const ELEVENLABS_PRICING_CHECKED_AT = "2026-11-18";
+export const ELEVENLABS_PRICING_CHECKED_AT = "2026-12-04";
 export const ELEVENLABS_PRICING_SOURCE = "https://elevenlabs.io/pricing/api";
 
 export interface CharacterPrice {
@@ -264,10 +266,10 @@ export interface CharacterPrice {
 }
 
 export const ELEVENLABS_PRICES: Record<string, CharacterPrice[]> = {
-  eleven_multilingual_v2: [{ per1kChars: 0.3 }],
-  eleven_v3: [{ per1kChars: 0.3 }],
-  eleven_flash_v2_5: [{ per1kChars: 0.15 }],
-  eleven_turbo_v2_5: [{ per1kChars: 0.15 }],
+  eleven_multilingual_v2: [{ per1kChars: 0.3 }, { from: "2026-12-03", per1kChars: 0.08 }],
+  eleven_v3: [{ per1kChars: 0.3 }, { from: "2026-12-03", per1kChars: 0.08 }],
+  eleven_flash_v2_5: [{ per1kChars: 0.15 }, { from: "2026-12-03", per1kChars: 0.04 }],
+  eleven_turbo_v2_5: [{ per1kChars: 0.15 }, { from: "2026-12-03", per1kChars: 0.04 }],
 };
 
 export function elevenLabsCostUsd(
