@@ -1,14 +1,15 @@
 // The web app (apps/web) end to end in the renderer: the real providers and AppRoot on the web
 // platform (lib/web-platform.ts) over a fake cloud API at the HTTP level. Sign-in → the brand list
-// → a post's detail (no canvas editor: the Mac-only note), and the customer's own app.
-import type { AuthMe, Brand, ContentVersion, WebSession } from "@studio/contract";
+// → a post's detail (no canvas editor: the Mac-only note), the password asked again for a
+// sensitive write, and the customer's own app.
+import type { ApiClient, AuthMe, Brand, ContentVersion, WebSession } from "@studio/contract";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoot } from "../../src/renderer/components/shell/app-root.tsx";
 import { LiveAccessProvider } from "../../src/renderer/features/access/use-access.tsx";
 import { usePostsStore } from "../../src/renderer/features/posts/store.ts";
-import { setAssetSource } from "../../src/renderer/lib/api.ts";
+import { setAssetSource, useApi } from "../../src/renderer/lib/api.ts";
 import { setBridge } from "../../src/renderer/lib/bridge.ts";
 import { createWebPlatform } from "../../src/renderer/lib/web-platform.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
@@ -131,6 +132,13 @@ function fakeCloud(role: Role, extra: (c: Call) => Response | undefined = () => 
   return { network, calls, gituar };
 }
 
+/** The app's own API client (to make a request the way any view would). */
+let appApi: ApiClient | null = null;
+function GrabApi() {
+  appApi = useApi();
+  return null;
+}
+
 function renderWebApp(network: typeof fetch) {
   FakeSocket.all = [];
   vi.stubGlobal("WebSocket", FakeSocket);
@@ -143,6 +151,7 @@ function renderWebApp(network: typeof fetch) {
     <StudioProvider>
       <LiveAccessProvider>
         <AppRoot />
+        <GrabApi />
       </LiveAccessProvider>
     </StudioProvider>,
   );
@@ -273,6 +282,43 @@ describe("web app: sign-in → brands → post detail", () => {
     await userEvent.click(screen.getByRole("button", { name: "Giriş Yap" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("E-posta ya da parola hatalı.");
     expect(screen.getByText("Hesabına giriş yap")).toBeInTheDocument();
+  });
+});
+
+describe("web app: the password again (step-up)", () => {
+  it("a sensitive write asks for the password, checks it with the CSRF token, then goes again", async () => {
+    let checked = false;
+    const reauths: Call[] = [];
+    const cloud = fakeCloud("owner", (c) => {
+      const path = c.path.split("?")[0];
+      if (path === "/api/auth/reauth") {
+        reauths.push(c);
+        checked = true;
+        return json(200, { reauthenticatedAt: T, validUntil: T });
+      }
+      if (path === "/api/brands" && c.method === "POST") {
+        return checked
+          ? json(201, brand("b2", "Yeni Marka"))
+          : json(403, { error: { code: "reauth_required", message: "Parolanı gir." } });
+      }
+      return undefined;
+    });
+    renderWebApp(cloud.network as unknown as typeof fetch);
+    await signIn("sahip@example.com");
+    await waitFor(() => expect(screen.queryByText("Hesabına giriş yap")).toBeNull());
+    const api = appApi;
+    if (!api) throw new Error("no API client");
+    const created = api.brands.create({ name: "Yeni Marka", slug: "yeni-marka" });
+    const dialog = await screen.findByRole("dialog", { name: "Parolanı tekrar gir" });
+    await userEvent.type(within(dialog).getByLabelText("Parola"), PASSWORD);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Onayla" }));
+    expect((await created).id).toBe("b2");
+    expect(reauths).toHaveLength(1);
+    expect(reauths[0]?.body).toEqual({ password: PASSWORD });
+    expect(reauths[0]?.headers.get("X-Studio-CSRF")).toBe(CSRF);
+    const writes = cloud.calls.filter((c) => c.path === "/api/brands" && c.method === "POST");
+    expect(writes).toHaveLength(2);
+    for (const write of writes) expect(write.headers.get("X-Studio-CSRF")).toBe(CSRF);
   });
 });
 
