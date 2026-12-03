@@ -264,25 +264,39 @@ export function revokeSessions(db: Db, userId: string, now: number, exceptSessio
 export const LAST_OWNER_MESSAGE =
   "Son etkin sahip hesabı silinemez, rolü değiştirilemez ya da devre dışı bırakılamaz; önce başka bir sahip hesabı ekleyin.";
 
-/** SQL: an enabled `owner` account other than `userId` exists. */
-export function otherEnabledOwnerExists(userId: string) {
-  return sql`exists (select 1 from ${users} o where o.role = 'owner' and o.id <> ${userId} and o.disabled_at is null)`;
+/**
+ * SQL: an enabled `owner` account other than `userId` exists in the same tenant. Owners of another
+ * tenant do not count: they cannot sign in to this one, so this one would be left without an owner.
+ */
+export function otherEnabledOwnerExists(userId: string, tenantId: string) {
+  return sql`exists (select 1 from ${users} o where o.role = 'owner' and o.id <> ${userId} and o.tenant_id = ${tenantId} and o.disabled_at is null)`;
 }
 
-/** Whether an enabled `owner` account other than `userId` exists (the pre-check). */
-export async function hasOtherEnabledOwner(db: Db, userId: string): Promise<boolean> {
+/** Whether an enabled `owner` account other than `userId` exists in `tenantId` (the pre-check). */
+export async function hasOtherEnabledOwner(
+  db: Db,
+  userId: string,
+  tenantId: string,
+): Promise<boolean> {
   const other = await db
     .select({ id: users.id })
     .from(users)
-    .where(and(eq(users.role, "owner"), ne(users.id, userId), isNull(users.disabledAt)))
+    .where(
+      and(
+        eq(users.role, "owner"),
+        ne(users.id, userId),
+        eq(users.tenantId, tenantId),
+        isNull(users.disabledAt),
+      ),
+    )
     .limit(1);
   return other.length > 0;
 }
 
-/** Whether `row` is an enabled owner with no other enabled owner beside it. */
+/** Whether `row` is an enabled owner with no other enabled owner beside it in its tenant. */
 export async function isLastEnabledOwner(db: Db, row: UserRow): Promise<boolean> {
   if (row.role !== "owner" || row.disabledAt) return false;
-  return !(await hasOtherEnabledOwner(db, row.id));
+  return !(await hasOtherEnabledOwner(db, row.id, row.tenantId));
 }
 
 // --- invites ------------------------------------------------------------------------------------

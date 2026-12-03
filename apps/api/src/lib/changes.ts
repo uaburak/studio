@@ -1,6 +1,7 @@
 import type { ChangeTopic, WorkerNotifyTopic } from "@studio/contract";
 import type { MiddlewareHandler } from "hono";
 import { createDb } from "../db/client.ts";
+import { kickPublisher } from "../publisher/kick.ts";
 import { isCloud } from "./mode.ts";
 import { cancelCloudOrdersNow, loadPublishingSettings } from "./publishing.ts";
 import type { AppEnv } from "./router.ts";
@@ -99,6 +100,9 @@ export const nudgeOnSyncRequest: MiddlewareHandler<AppEnv> = async (c, next) => 
         await cancelling;
       }
     }
+    // The API publishes itself: its alarm follows the change (a post edited or trashed, an
+    // approval revoked, an account reconnected …). The schedule routes wake it themselves.
+    if (cloud && !selfAnnouncing) await kickPublisher(c.env);
   } catch (error) {
     console.warn("api: could not check for a sync request", error);
   }

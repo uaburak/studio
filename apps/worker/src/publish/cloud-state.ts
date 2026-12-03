@@ -41,6 +41,8 @@ interface SharedState {
     value: CloudPublisherConfig | null;
     syncRequestedAt: string | null;
     maxLatenessMs: number;
+    /** The cloud API publishes every schedule itself (cloud mode, direct publishing). */
+    apiPublishes: boolean;
     at: number;
   } | null;
 }
@@ -112,6 +114,11 @@ export interface ResolvedPublishingConfig {
    * to local publishing would publish what the cloud publisher also holds.
    */
   unavailable: string | null;
+  /**
+   * The cloud API publishes every schedule itself (`WorkerPublishingConfig.apiPublishes`): this
+   * worker publishes, pushes, syncs and cancels nothing, whatever its own environment says.
+   */
+  apiPublishes: boolean;
 }
 
 /**
@@ -128,10 +135,11 @@ export async function resolveCloudPublisherConfig(
   const maxAge = opts.maxAgeMs ?? 5_000;
   if (state.config && now - state.config.at < maxAge) {
     return {
-      cloud: state.config.value ?? fromEnv,
+      cloud: state.config.apiPublishes ? null : (state.config.value ?? fromEnv),
       syncRequestedAt: state.config.syncRequestedAt,
       maxLatenessMs: state.config.maxLatenessMs,
       unavailable: null,
+      apiPublishes: state.config.apiPublishes,
     };
   }
   try {
@@ -142,12 +150,21 @@ export async function resolveCloudPublisherConfig(
       ? { url: remote.cloud.url.replace(/\/+$/, ""), token: remote.cloud.token }
       : null;
     const maxLatenessMs = remote.maxLatenessMs ?? DEFAULT_MAX_LATENESS_MS;
-    state.config = { value, syncRequestedAt: remote.syncRequestedAt, maxLatenessMs, at: now };
+    const apiPublishes = remote.apiPublishes === true;
+    state.config = {
+      value,
+      syncRequestedAt: remote.syncRequestedAt,
+      maxLatenessMs,
+      apiPublishes,
+      at: now,
+    };
     return {
-      cloud: value ?? fromEnv,
+      // The API publishes: no cloud publisher here, not even one from the environment.
+      cloud: apiPublishes ? null : (value ?? fromEnv),
       syncRequestedAt: remote.syncRequestedAt,
       maxLatenessMs,
       unavailable: null,
+      apiPublishes,
     };
   } catch (error) {
     // The cloud publisher is set in the vault but its token cannot be read: never override or publish locally.
@@ -158,15 +175,17 @@ export async function resolveCloudPublisherConfig(
         syncRequestedAt: null,
         maxLatenessMs: DEFAULT_MAX_LATENESS_MS,
         unavailable: error.message.replace(/^\/api\/[^:]*:\s*/, ""),
+        apiPublishes: false,
       };
     }
     // Not reachable right now: keep the last known vault value (or env fallback); without either, wait.
     if (state.config) {
       return {
-        cloud: state.config.value ?? fromEnv,
+        cloud: state.config.apiPublishes ? null : (state.config.value ?? fromEnv),
         syncRequestedAt: state.config.syncRequestedAt,
         maxLatenessMs: state.config.maxLatenessMs,
         unavailable: null,
+        apiPublishes: state.config.apiPublishes,
       };
     }
     if (fromEnv) {
@@ -175,6 +194,7 @@ export async function resolveCloudPublisherConfig(
         syncRequestedAt: null,
         maxLatenessMs: DEFAULT_MAX_LATENESS_MS,
         unavailable: null,
+        apiPublishes: false,
       };
     }
     return {
@@ -182,6 +202,7 @@ export async function resolveCloudPublisherConfig(
       syncRequestedAt: null,
       maxLatenessMs: DEFAULT_MAX_LATENESS_MS,
       unavailable: "Yayın ayarları okunamadı; bu tur yayın yapılmadı.",
+      apiPublishes: false,
     };
   }
 }

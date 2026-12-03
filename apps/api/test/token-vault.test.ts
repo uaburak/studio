@@ -251,12 +251,23 @@ describe("mappers & worker schedule status transitions", () => {
       publishWarnings: null,
       detailsRev: 0,
       cancelledAt: null,
+      publisher: "api",
+      publishNextAt: null,
+      publishResumes: 0,
+      publishMedia: [{ id: "slide-1.jpg", key: "brands/b/assets/a.jpg" }],
+      publishLease: "run-1",
+      publishLeaseUntil: null,
+      cloudCheckAfter: null,
       createdAt: now,
       updatedAt: now,
     });
     expect(sched.permalink).toBe("https://www.linkedin.com/feed/update/urn:li:share:1/");
     // The local publisher's saved state stays inside the API.
     expect(Object.keys(sched)).not.toContain("publishState");
+    // So does the API publisher's bookkeeping (media keys, leases).
+    for (const key of ["publisher", "publishMedia", "publishLease", "cloudCheckAfter"]) {
+      expect(Object.keys(sched)).not.toContain(key);
+    }
 
     const log = toPublishLog({
       id: "l-1",

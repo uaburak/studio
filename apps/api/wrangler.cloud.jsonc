@@ -37,7 +37,15 @@
     // (src/lib/web-session.ts) accept only this origin. Rollback: "" (the web app then gets 403).
     "STUDIO_WEB_ORIGINS": "https://app.burakkoc.net",
     // Requests per minute per session (workers: three times as many). Generous on purpose.
-    "STUDIO_RATE_LIMIT_PER_MINUTE": "600"
+    "STUDIO_RATE_LIMIT_PER_MINUTE": "600",
+    // "1": the API publishes scheduled posts itself (src/publisher: the Publisher Durable Object,
+    // the token vault, studio-media); the Mac worker and the separate cloud publisher take no part.
+    // "0": the earlier paths (the worker pushes to the cloud publisher). Turn on only after the
+    // steps in README.md → "Bulut API'sinden doğrudan yayın"; turning it off again is the rollback.
+    "STUDIO_DIRECT_PUBLISH": "0",
+    // This API's public origin: Instagram / Facebook download a post's media from signed,
+    // short-lived URLs under it (/media/…). Must be the custom domain below.
+    "STUDIO_PUBLIC_URL": "https://studio-api.burakkoc.net"
   },
 
   // Secrets: `wrangler secret put <NAME> -c wrangler.cloud.jsonc` (never in this file).
@@ -73,11 +81,16 @@
   // (the owner turns it on; billed per transformation). Without it thumbnails fail, nothing else.
   "images": { "binding": "IMAGES" },
 
-  // The job dispatcher (Hub). Created with the first deploy; nothing to make by hand.
+  // The job dispatcher (Hub) and the scheduled publisher (Publisher: one alarm at the next due
+  // post, no cron). Created with the deploy; nothing to make by hand.
   "durable_objects": {
-    "bindings": [{ "name": "HUB", "class_name": "Hub" }]
+    "bindings": [
+      { "name": "HUB", "class_name": "Hub" },
+      { "name": "PUBLISHER", "class_name": "Publisher" }
+    ]
   },
   "exports": {
-    "Hub": { "type": "durable-object", "storage": "sqlite" }
+    "Hub": { "type": "durable-object", "storage": "sqlite" },
+    "Publisher": { "type": "durable-object", "storage": "sqlite" }
   }
 }

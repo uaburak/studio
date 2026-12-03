@@ -15,6 +15,8 @@
  *   while) is resumed from its saved state, which reconciles before publishing anything.
  * - Unknown publishing path (the cloud publisher is set but its token is unreadable):
  *   nothing is published; the round reports the error.
+ * - The cloud API publishes itself (`apiPublishes` in the config, cloud mode with direct
+ *   publishing): the loop does nothing but read the config again now and then.
  *
  * Timing (the API is billed per request once it runs on Cloudflare, so the loop sleeps until
  * there is something to do instead of polling every few seconds):
@@ -280,10 +282,16 @@ export class SchedulePoller {
     // Until this round says otherwise: try again after the short interval.
     this.nextDelayMs = this.intervalMs;
 
-    const { cloud, unavailable, maxLatenessMs } = await resolveCloudPublisherConfig(this.deps, {
-      signal,
-      maxAgeMs: this.o.configMaxAgeMs,
-    });
+    const { cloud, unavailable, maxLatenessMs, apiPublishes } = await resolveCloudPublisherConfig(
+      this.deps,
+      { signal, maxAgeMs: this.o.configMaxAgeMs },
+    );
+    if (apiPublishes) {
+      // The cloud API publishes every schedule itself: nothing to publish, push, pull or
+      // cancel here. Only the config is read again (safety-net interval, or a `publishing` nudge).
+      this.nextDelayMs = this.o.maxIntervalMs;
+      return;
+    }
     const lockSet = this.deps.inFlightSchedules;
     if (unavailable) {
       await this.report(false, unavailable, signal);

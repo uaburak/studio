@@ -30,7 +30,7 @@ describe("worker entry module", () => {
   // workerd refuses to start if the entry exports anything that is not a
   // handler or Durable Object class (the Vitest plugin does not catch this).
   it("exports only the fetch handler and Durable Object classes", () => {
-    expect(Object.keys(entry).sort()).toEqual(["Hub", "default"]);
+    expect(Object.keys(entry).sort()).toEqual(["Hub", "Publisher", "default"]);
   });
 });
 

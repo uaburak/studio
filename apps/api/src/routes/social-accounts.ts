@@ -18,7 +18,7 @@ import {
   SocialAccountUpdate,
   type TokenHealthStatus,
 } from "@studio/contract";
-import { and, count, desc, eq, inArray, lt, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull, lt, type SQL } from "drizzle-orm";
 import { createDb, type Db } from "../db/client.ts";
 import { toSocialAccount } from "../db/mappers.ts";
 import { schedules, socialAccounts, socialAccountTokens } from "../db/schema.ts";
@@ -141,6 +141,8 @@ async function saveEncryptedToken(args: {
           eq(schedules.socialAccountId, args.socialAccountId),
           eq(schedules.status, "pending"),
           eq(schedules.delivery, "cloud"),
+          // The API's own schedules read the token at publish time; nothing to push again.
+          isNull(schedules.publisher),
         ),
       ),
     requestSyncStatement(args.db, args.now),

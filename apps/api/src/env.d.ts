@@ -23,6 +23,10 @@ interface Env {
   STUDIO_WEB_ORIGINS?: string;
   /** Cloud mode: requests per minute per session (workers get three times as many). */
   STUDIO_RATE_LIMIT_PER_MINUTE?: string;
+  /** Cloud mode: "1" = the API publishes schedules itself (src/publisher, lib/mode.ts). */
+  STUDIO_DIRECT_PUBLISH?: string;
+  /** Cloud mode: the API's public https origin (signed media URLs Meta downloads from). */
+  STUDIO_PUBLIC_URL?: string;
 }
 declare namespace Cloudflare {
   interface Env {
@@ -36,5 +40,7 @@ declare namespace Cloudflare {
     STUDIO_BOOTSTRAP_TOKEN?: string;
     STUDIO_WEB_ORIGINS?: string;
     STUDIO_RATE_LIMIT_PER_MINUTE?: string;
+    STUDIO_DIRECT_PUBLISH?: string;
+    STUDIO_PUBLIC_URL?: string;
   }
 }

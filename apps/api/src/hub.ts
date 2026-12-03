@@ -475,6 +475,15 @@ export class Hub extends DurableObject<Env> {
     await this.serial(() => this.onJobCreated(jobId));
   }
 
+  /**
+   * The API itself published a post (cloud mode, src/publisher) and wrote its statistics row: plan
+   * the alarm again so the first statistics read is queued on time even with no worker connected
+   * (`engagementDeadline`). No D1 write, one alarm at most.
+   */
+  async engagementChanged(): Promise<void> {
+    await this.serial(() => this.scheduleAlarm());
+  }
+
   async cancelJob(jobId: string): Promise<CancelJobResult> {
     return this.serial(() => this.cancelJobNow(jobId));
   }

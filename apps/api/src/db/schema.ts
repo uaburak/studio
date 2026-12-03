@@ -42,6 +42,11 @@ export const ENUMS = {
   jobStatus: ["queued", "running", "succeeded", "failed", "cancelled"],
   scheduleStatus: ["pending", "publishing", "published", "failed", "cancelled"],
   scheduleDelivery: ["local", "cloud"],
+  /**
+   * Who publishes a schedule when it is not the worker (0080): the cloud API itself. Internal; no
+   * CHECK constraint (adding one would rebuild `schedules`), the API writes only these values.
+   */
+  schedulePublisher: ["api"],
   publishLogStatus: ["started", "succeeded", "failed"],
   // --- chat (A2) ---
   conversationStatus: ["active", "archived"],
@@ -875,12 +880,35 @@ export const schedules = sqliteTable(
     /** Bumped when the post's publish details change while pending (0023): re-push the order. */
     detailsRev: integer("details_rev").notNull().default(0),
     cancelledAt: integer("cancelled_at", { mode: "timestamp_ms" }),
+    /*
+     * Cloud mode, the API publishes itself (0080, src/publisher): `publisher = 'api'` marks a
+     * schedule the cloud API holds and publishes (its `Publisher` Durable Object); no worker ever
+     * sees it. Null: the earlier paths (the Mac worker, locally or through the cloud publisher).
+     */
+    publisher: text("publisher", { enum: ENUMS.schedulePublisher }),
+    /** When the API's publisher looks at this schedule next (a publish step, a retry, a follow-up). */
+    publishNextAt: integer("publish_next_at", { mode: "timestamp_ms" }),
+    /** Driver-level restarts after a retryable failure the state machine gave up on. */
+    publishResumes: integer("publish_resumes").notNull().default(0),
+    /** The prepared media of an API publish (R2 keys, types, sizes); served by signed URLs. */
+    publishMedia: text("publish_media", { mode: "json" }).$type<Record<string, unknown>[]>(),
+    /** The API publisher run that may step this schedule now, and until when (lease). */
+    publishLease: text("publish_lease"),
+    publishLeaseUntil: integer("publish_lease_until", { mode: "timestamp_ms" }),
+    /**
+     * A schedule the API took over from the earlier paths: not published before the cloud
+     * publisher confirmed it holds no live order for it (cancelled there, or never there), checked
+     * at this time. Null: nothing to check.
+     */
+    cloudCheckAfter: integer("cloud_check_after", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     // The scheduler's scan: due pending schedules in time order.
     index("schedules_status_time_idx").on(t.status, t.scheduledAt),
+    // The API publisher's scan (0080): its schedules by status and next step.
+    index("schedules_publisher_idx").on(t.publisher, t.status, t.publishNextAt),
     index("schedules_brand_time_idx").on(t.brandId, t.scheduledAt),
     index("schedules_brand_updated_idx").on(t.brandId, t.updatedAt),
     index("schedules_content_idx").on(t.contentId),

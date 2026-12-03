@@ -62,12 +62,18 @@
   // with sharp (no Cloudflare account, no network); results are cached in MEDIA under thumbs/.
   "images": { "binding": "IMAGES" },
 
+  // PUBLISHER: the cloud API's own scheduled publishing (src/publisher). Idle in local mode (the
+  // Mac worker publishes); bound here too so both configurations type and test the same code.
   "durable_objects": {
-    "bindings": [{ "name": "HUB", "class_name": "Hub" }]
+    "bindings": [
+      { "name": "HUB", "class_name": "Hub" },
+      { "name": "PUBLISHER", "class_name": "Publisher" }
+    ]
   },
 
   // Declarative Durable Object provisioning (replaces legacy "migrations").
   "exports": {
-    "Hub": { "type": "durable-object", "storage": "sqlite" }
+    "Hub": { "type": "durable-object", "storage": "sqlite" },
+    "Publisher": { "type": "durable-object", "storage": "sqlite" }
   }
 }

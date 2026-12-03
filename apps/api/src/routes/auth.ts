@@ -30,6 +30,7 @@ import {
   brandIdsOf,
   findLiveInvite,
   newSession,
+  otherEnabledOwnerExists,
   revokeSessions,
   toAuthSession,
   toUser,
@@ -568,16 +569,12 @@ authRoutes.openapi(
       tenantId: user.tenantId,
     };
     const statements = [
-      // The last enabled owner stays: the delete runs only while another enabled owner exists.
+      // The last enabled owner of its tenant stays: the delete runs only while another enabled
+      // owner of the same tenant exists (lib/accounts.ts, son sahip).
       user.role === "owner"
         ? db
             .delete(users)
-            .where(
-              and(
-                eq(users.id, user.id),
-                sql`exists (select 1 from ${users} o where o.role = 'owner' and o.id <> ${user.id} and o.disabled_at is null)`,
-              ),
-            )
+            .where(and(eq(users.id, user.id), otherEnabledOwnerExists(user.id, user.tenantId)))
         : db.delete(users).where(eq(users.id, user.id)),
       auditStatement(
         db,
