@@ -142,6 +142,15 @@ davranışın tamamı) ya da `cloud` (`apps/api/wrangler.cloud.jsonc`). Sağlık
   Hub işi yalnızca gereksinimi karşılayan worker'a verir; karşılayan yoksa iş kuyrukta bekler ve ilerleme
   mesajı nedenini söyler. Motor seçilmemiş post Mac bağlıyken Wecra, değilken HTML. `features` göndermeyen
   worker (eski Mac worker'ı, tuval çalıştırıcısı) her gereksinimi karşılar. Bulut worker'ı: `apps/worker/README.md`.
+- Web arayüzü (`apps/web`, Aşama 6): Mac uygulamasının renderer'ı tarayıcıda, platform katmanının web
+  uygulamasıyla (`apps/desktop/src/renderer/lib/platform.ts`, `lib/web-platform.ts`). `app.burakkoc.net`
+  Workers Static Assets ile sunulur; yalnızca `/api/*` Worker'dan geçip servis bağlantısıyla API'ye gider,
+  böylece sayfa ile API aynı kökendedir. Oturum `HttpOnly; Secure; SameSite=Strict` `__Host-studio_session`
+  çerezinde; sayfa token'ı hiç görmez, yalnızca oturumdan türetilen CSRF belirtecini bellekte tutar
+  (`X-Studio-CSRF`). Çerezli istek yalnızca sayfanın kendisinden geçer (`Sec-Fetch-Site: same-origin`,
+  güvensiz yöntemde ve WebSocket'te izinli `Origin`; ayrıntı `apps/api/src/lib/web-session.ts`);
+  `Authorization` her zaman önceliklidir, yerel kipte çerez okunmaz. Wecra tuval düzenleyicisi web
+  derlemesine girmez; Mac'e özgü parçalar webde gizli ya da "Bu özellik Mac uygulamasında" notuyla.
 - Kimlikli istekler oturum / worker başına dakikada sınırlı (`STUDIO_RATE_LIMIT_PER_MINUTE`, varsayılan 600,
   worker'a 3 katı, WebSocket sayılmaz); sayaç bellekte, isolate başına yaklaşık (her istekte D1 yazımı yok;
   giriş / davet / bootstrap sayaçları kesin, D1'de); tarayıcı kökenleri `STUDIO_WEB_ORIGINS` listesiyle sınırlı;

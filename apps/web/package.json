@@ -1,0 +1,25 @@
+{
+  "name": "@studio/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Studio in the browser: the Mac app's renderer on the cloud API, served by a Cloudflare Worker with static assets (app.burakkoc.net).",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "deploy:dry": "vite build && wrangler deploy --dry-run --outdir .wrangler/dry-run"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "catalog:",
+    "@types/node": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "tailwindcss": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
+  }
+}
