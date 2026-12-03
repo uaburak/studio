@@ -362,6 +362,43 @@ export const BootstrapRequest = z
   .meta({ id: "BootstrapRequest" });
 export type BootstrapRequest = z.input<typeof BootstrapRequest>;
 
+// --- cloud mode: the web app's cookie session (Aşama 6) -----------------------------------------
+
+/*
+ * THE WEB APP (cloud mode only). The browser never holds the session token where a script could
+ * read it: it lives in an `HttpOnly; Secure; SameSite=Strict` cookie with the `__Host-` prefix
+ * (host-only, `Path=/`, no `Domain`), set by the API on the web app's own origin (the web app's
+ * Worker forwards `/api/*` to the API through a service binding: same origin, no credentialed
+ * CORS). The page gets a CSRF token instead (derived from the session token, worthless without the
+ * cookie) and sends it as `X-Studio-CSRF` with every unsafe request.
+ *
+ *   public:  POST /api/auth/web/login           {email, password, deviceName}
+ *                                                -> Set-Cookie + { csrfToken, expiresAt, user }
+ *            POST /api/auth/web/invites/accept  {token, password, deviceName}   -> the same
+ *   session: GET  /api/auth/web/session  -> { csrfToken, expiresAt, user } (refreshes the cookie)
+ *            POST /api/auth/web/logout   -> 204: the session ends, the cookie is cleared
+ *
+ * A cookie request is accepted only from the page itself (`Sec-Fetch-Site: same-origin`, an
+ * allowed `Origin` on unsafe methods and WebSockets) and, for unsafe methods, with the CSRF token;
+ * otherwise `403 forbidden` (`X-Studio-CSRF: invalid` when only the token was missing or stale).
+ * The native apps keep `Authorization: Bearer`; a request that carries one ignores the cookie.
+ */
+export const WEB_SESSION_COOKIE = "__Host-studio_session";
+export const WEB_CSRF_HEADER = "X-Studio-CSRF";
+
+export const WebSession = z
+  .object({
+    /** Sent as `X-Studio-CSRF` with every unsafe request of the page (never the session token). */
+    csrfToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    expiresAt: Timestamp,
+    user: User,
+  })
+  .meta({
+    id: "WebSession",
+    description: "The web app's session (the token stays in the cookie).",
+  });
+export type WebSession = z.infer<typeof WebSession>;
+
 /** "deniz@example.com" -> "d***@example.com" (never more than the first character). */
 export function maskEmail(email: string): string {
   const at = email.lastIndexOf("@");

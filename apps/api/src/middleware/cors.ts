@@ -12,8 +12,13 @@ import type { AppEnv } from "../lib/router.ts";
  * Cloud mode: a request that carries an `Origin` is let through only when that origin is listed
  * in `STUDIO_WEB_ORIGINS` (comma-separated, exact `scheme://host[:port]`); every other one gets
  * 403 without CORS headers. Empty list: no browser-originated request at all (the Mac, iPhone and
- * worker clients send no `Origin`). Sessions are bearer tokens, never cookies, so no credentials
- * mode is needed.
+ * worker clients send no `Origin`).
+ *
+ * Credentials are never allowed across origins: no `Access-Control-Allow-Credentials`, and never a
+ * wildcard. The web app's cookie session (lib/web-session.ts) works only on the web app's own
+ * origin (its Worker forwards /api/* here), where no CORS is involved; the cookie is host-only
+ * (`__Host-`), and its CSRF header is deliberately not in `Access-Control-Allow-Headers`, so no
+ * other origin, listed or not, can make a cookie request with it.
  */
 
 const ALLOW_HEADERS = "Authorization, Content-Type, Idempotency-Key";

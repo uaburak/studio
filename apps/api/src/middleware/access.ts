@@ -17,7 +17,14 @@ import { errorBody } from "../lib/errors.ts";
 import { isCloud } from "../lib/mode.ts";
 import { requestLimiter, requestRule } from "../lib/rate-limit.ts";
 import type { AppEnv } from "../lib/router.ts";
+import {
+  CSRF_HEADER,
+  checkCookieRequest,
+  clearedSessionCookie,
+  sessionCookieFrom,
+} from "../lib/web-session.ts";
 import { authenticateWorkerRequest, isWorkerTokenShape } from "../lib/worker-tokens.ts";
+import { allowedWebOrigins } from "./cors.ts";
 
 /**
  * AUTH SEAM — every /api request passes through `accessControl` (task L1, G1).
@@ -102,9 +109,15 @@ import { authenticateWorkerRequest, isWorkerTokenShape } from "../lib/worker-tok
  * - workers authenticate with their own `swt_` tokens (`worker_tokens`); the shared
  *   `WORKER_TOKEN` environment secret is refused (src/lib/worker-tokens.ts);
  * - every authenticated request counts against a per-session / per-worker limit
- *   (`STUDIO_RATE_LIMIT_PER_MINUTE`; WebSocket upgrades do not count).
+ *   (`STUDIO_RATE_LIMIT_PER_MINUTE`; WebSocket upgrades do not count);
+ * - the web app (apps/web, same origin through its Worker) may carry its session in the
+ *   `__Host-studio_session` cookie instead of `Authorization` (lib/web-session.ts): only from the
+ *   page itself (Fetch Metadata, allowed `Origin`) and, for unsafe methods, with the CSRF token;
+ *   a refused cookie request is `403 forbidden`, an unknown or ended session `401` (the cookie is
+ *   cleared). It is the same `user` principal as a bearer session, so every rule above holds for
+ *   it unchanged (a `client` cookie reaches CLIENT_ROUTES only).
  *
- * Local mode is unchanged by all of this.
+ * Local mode is unchanged by all of this (the cookie is never read there).
  */
 
 export type Principal =
@@ -147,6 +160,9 @@ const PUBLIC_PATHS = new Set([
   "/api/auth/invites/accept",
   // Cloud mode only (the route answers 404 in local mode); bootstrap token + rate limit.
   "/api/auth/bootstrap",
+  // Cloud mode only: the web app's sign-in (routes/auth.ts; same rate limits, page origin only).
+  "/api/auth/web/login",
+  "/api/auth/web/invites/accept",
   // Cloud mode only: the browser back from Facebook Login / LinkedIn OAuth carries no bearer
   // token; the single-use `state` of a flow an owner started is the credential
   // (routes/oauth-flows.ts; rate-limited per address).
@@ -353,6 +369,30 @@ export async function authenticate(c: Context<AppEnv>): Promise<Principal | null
   return { kind: "device", deviceId: row.id };
 }
 
+export type CookieSession =
+  | { kind: "none" }
+  /** The cookie may not be used for this request (not the page itself, no CSRF token). */
+  | { kind: "refused"; csrf: boolean; message: string }
+  /** A cookie of no live session (ended, expired, disabled account). */
+  | { kind: "invalid" }
+  | { kind: "ok"; principal: UserPrincipal; token: string };
+
+/**
+ * Cloud mode: the web app's session cookie (lib/web-session.ts), for a request without
+ * `Authorization`. Never in local mode.
+ */
+export async function cookieSession(c: Context<AppEnv>): Promise<CookieSession> {
+  if (!isCloud(c.env) || c.req.header("Authorization") !== undefined) return { kind: "none" };
+  const token = sessionCookieFrom(c.req.header("Cookie"));
+  if (token === null) return { kind: "none" };
+  const check = await checkCookieRequest(c.req, token, allowedWebOrigins(c.env));
+  if (!check.ok) return { kind: "refused", csrf: check.csrf, message: check.message };
+  const session = await resolveSession(createDb(c.env.DB), token);
+  return session
+    ? { kind: "ok", principal: { kind: "user", ...session }, token }
+    : { kind: "invalid" };
+}
+
 export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
   const cloud = isCloud(c.env);
   if (cloud && isMacHostPath(c.req.path)) {
@@ -362,12 +402,30 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
     await next();
     return;
   }
-  const principal = await authenticate(c);
+  let principal = await authenticate(c);
+  let clearCookie = false;
+  if (!principal) {
+    const web = await cookieSession(c);
+    if (web.kind === "refused") {
+      return c.json(
+        errorBody("forbidden", web.message),
+        403,
+        web.csrf ? { [CSRF_HEADER]: "invalid" } : undefined,
+      );
+    }
+    if (web.kind === "ok") {
+      principal = web.principal;
+      c.set("webSessionToken", web.token);
+    }
+    clearCookie = web.kind === "invalid";
+  }
   if (!principal) {
     return c.json(
       errorBody("unauthorized", "pair this device with the Mac first (Authorization: Bearer)"),
       401,
-      { "WWW-Authenticate": "Bearer" },
+      clearCookie
+        ? { "WWW-Authenticate": "Bearer", "Set-Cookie": clearedSessionCookie() }
+        : { "WWW-Authenticate": "Bearer" },
     );
   }
   if (principal.kind === "user" && !userMayReach(principal, c.req.path, c.req.method)) {

@@ -71,6 +71,7 @@ import {
   UserList,
   type UserUpdate,
   UserWithInvite,
+  WebSession,
 } from "./auth.ts";
 import {
   Brand,
@@ -1508,6 +1509,22 @@ export function createApiClient(options: ApiClientOptions = {}) {
       /** Deletes the caller's own account (every role; the last owner gets 409). */
       deleteAccount: async (input: AccountDeleteRequest, init?: RequestInit): Promise<void> => {
         await send("/api/auth/account/delete", { method: "POST", json: input, init });
+      },
+      /**
+       * The web app's cookie session (cloud mode, same origin as the page; auth.ts WEB_SESSION_COOKIE).
+       * The browser keeps the cookie; these answers carry a CSRF token, never the session token.
+       */
+      web: {
+        login: (input: LoginRequest, init?: RequestInit) =>
+          call(WebSession, "/api/auth/web/login", { method: "POST", json: input, init }),
+        acceptInvite: (input: InviteAcceptRequest, init?: RequestInit) =>
+          call(WebSession, "/api/auth/web/invites/accept", { method: "POST", json: input, init }),
+        /** The cookie's session (401 when there is none): a fresh CSRF token. */
+        session: (init?: RequestInit) => call(WebSession, "/api/auth/web/session", { init }),
+        /** Ends the cookie's session and clears the cookie. */
+        logout: async (init?: RequestInit): Promise<void> => {
+          await send("/api/auth/web/logout", { method: "POST", init });
+        },
       },
     },
 

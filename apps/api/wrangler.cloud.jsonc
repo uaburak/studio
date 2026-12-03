@@ -32,7 +32,10 @@
     "STUDIO_INSTANCE_ID": "",
     // Browser origins allowed to call the API (comma-separated, exact scheme://host[:port]).
     // Empty: no browser-originated requests (the native apps and workers send no Origin).
-    "STUDIO_WEB_ORIGINS": "",
+    // The web app (apps/web, Aşama 6) is served from this origin and reaches the API through its
+    // Worker's service binding, same origin: the session cookie and its CSRF checks
+    // (src/lib/web-session.ts) accept only this origin. Rollback: "" (the web app then gets 403).
+    "STUDIO_WEB_ORIGINS": "https://app.burakkoc.net",
     // Requests per minute per session (workers: three times as many). Generous on purpose.
     "STUDIO_RATE_LIMIT_PER_MINUTE": "600"
   },

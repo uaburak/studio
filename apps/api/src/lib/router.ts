@@ -14,6 +14,8 @@ export type AppEnv = {
     brandScope?: string[];
     /** The Admin account behind a scoped request (its session, or the run it started). */
     scopeUserId?: string;
+    /** Cloud mode: the session token of the web app's cookie this request was let in with. */
+    webSessionToken?: string;
   };
 };
 
