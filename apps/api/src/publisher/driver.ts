@@ -260,7 +260,7 @@ async function adoptEarlierSchedules(r: Round): Promise<void> {
   const rows = await r.db
     .select({ id: schedules.id, delivery: schedules.delivery, brandId: schedules.brandId })
     .from(schedules)
-    .where(and(eq(schedules.status, "pending"), isNull(schedules.publisher)))
+    .where(adoptable())
     .orderBy(asc(schedules.scheduledAt))
     .limit(50);
   for (const row of rows) {
@@ -282,12 +282,23 @@ async function adoptEarlierSchedules(r: Round): Promise<void> {
         publishLeaseUntil: null,
         updatedAt: new Date(t),
       })
-      .where(
-        and(eq(schedules.id, row.id), eq(schedules.status, "pending"), isNull(schedules.publisher)),
-      )
+      .where(and(eq(schedules.id, row.id), adoptable()))
       .returning({ id: schedules.id });
     if (taken.length) r.changed.add(row.brandId);
   }
+}
+
+/**
+ * A pending schedule of the earlier paths the API may take over. One whose order already started
+ * at the cloud publisher (the check answered 409) carries a follow time (`publish_next_at`) and
+ * stays there: it is followed, never taken over again.
+ */
+function adoptable() {
+  return and(
+    eq(schedules.status, "pending"),
+    isNull(schedules.publisher),
+    isNull(schedules.publishNextAt),
+  );
 }
 
 async function cloudCall(r: Round, path: string, method: "GET" | "POST"): Promise<Response | null> {
@@ -904,9 +915,15 @@ async function followCloudOrders(r: Round): Promise<void> {
         isNull(schedules.publisher),
         eq(schedules.delivery, "cloud"),
         inArray(schedules.status, ["pending", "publishing", "cancelled"]),
-        lte(schedules.scheduledAt, new Date(t + DUE_SKEW_MS)),
         sql`${schedules.scheduledAt} > ${t - FOLLOW_MAX_MS}`,
-        or(isNull(schedules.publishNextAt), lte(schedules.publishNextAt, new Date(t))),
+        // Its follow time came; without one (never read yet): its own time came.
+        or(
+          lte(schedules.publishNextAt, new Date(t)),
+          and(
+            isNull(schedules.publishNextAt),
+            lte(schedules.scheduledAt, new Date(t + DUE_SKEW_MS)),
+          ),
+        ),
       ),
     )
     .limit(BATCH);
@@ -1138,8 +1155,7 @@ export async function nextWakeAt(
         .from(schedules)
         .where(
           and(
-            eq(schedules.status, "pending"),
-            isNull(schedules.publisher),
+            adoptable(),
             cloud ? undefined : or(isNull(schedules.delivery), ne(schedules.delivery, "cloud")),
           ),
         )
@@ -1162,7 +1178,7 @@ export async function nextWakeAt(
           .select({
             at: sql<
               number | null
-            >`min(max(${schedules.scheduledAt}, coalesce(${schedules.publishNextAt}, 0)))`,
+            >`min(coalesce(${schedules.publishNextAt}, ${schedules.scheduledAt}))`,
           })
           .from(schedules)
           .where(followed(["pending", "publishing"])),

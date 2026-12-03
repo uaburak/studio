@@ -570,6 +570,10 @@ ekler; tablo yalnızca `swt_` önekli isteklerde okunur, yani yerel kipte payla�
 bir veritabanında da çalışır. `0039_admin_scope` yalnızca sütun ekler: `brands.ai_monthly_cap_usd` (marka tavanı),
 `ai_usage.brand_id` + indeksi (harcamanın markası), `agent_runs.scope_user_id` (turu başlatan Admin; yabancı anahtar
 bilerek yok: silinen hesap turu kapsamsız yapmasın).
+`0080_api_publisher` yalnızca `schedules`'a boş olabilen sütunlar (`publisher`, `publish_next_at`,
+`publish_resumes`, `publish_media`, `publish_lease`, `publish_lease_until`, `cloud_check_after`) ve
+`schedules_publisher_idx`'i ekler; eski kod bunları okumaz, yani göç dağıtımdan önce uygulanabilir. `publisher`
+için CHECK kısıtı bilerek yok (eklemek `schedules`'ı yeniden kurardı); değeri yalnızca API yazar.
 
 ```sh
 pnpm --filter @studio/api db:generate --name <kisa_ad>      # şema değişince yeni migration üretir (çevrimdışı)
@@ -792,6 +796,65 @@ Bu bölümdeki komutları **yalnızca sahip**, kendi Cloudflare hesabında çal�
 Kontrol: `curl -s https://<api-adresi>/api/health` → `"mode":"cloud"`. Tip denetimi iki yapılandırmayı da doğrular
 (`pnpm --filter @studio/api typecheck`: `worker-configuration.d.ts` ve `worker-configuration.cloud.d.ts`;
 yapılandırma değişince `pnpm --filter @studio/api cf-typegen`).
+
+## Bulut API'sinden doğrudan yayın (`STUDIO_DIRECT_PUBLISH`)
+
+Bulut kipinde zamanlanmış yayını API'nin kendisi yapabilir (`src/publisher/`); Mac'in açık olması ve ayrı bulut
+yayıncı (`apps/cloud-publisher`) gerekmez. Anahtar `wrangler.cloud.jsonc` → `STUDIO_DIRECT_PUBLISH` (`"1"` açık);
+yerel kipte hiçbir şey değişmez.
+
+- **Zaman:** `Publisher` Durable Object'inin tek alarmı her zaman bir sonraki işe kurulur (zamanlamanın saati,
+  Meta'yı bekleyen yayının sonraki adımı, yeniden deneme). Periyodik cron ya da yoklama yok; boş bir gün istek
+  harcamaz. Zamanlama oluşturma, taşıma, iptal, "Hemen yayınla", çöpe atma, onayın geri alınması, hesabın yeniden
+  bağlanması alarmı yalnızca öne çeker (`kick`); yayın alarmda olur, isteği bekletmez.
+- **Tek yetkili D1:** yeni zamanlama hemen `publisher = 'api'`, `delivery = cloud`, `cloud_synced_at` dolu yazılır
+  (uygulamalarda "Bulutta: Mac kapalı olsa da zamanında paylaşılır"). Hiçbir worker ucu bu zamanlamaları listelemez,
+  jetonunu vermez, claim / sonuç / teslimat kabul etmez (409 `invalid_transition`, claim `reason: "cloud"`);
+  `GET /api/worker/publishing/config` `apiPublishes: true` ve `cloud: null` döner, güncel worker hiçbir yayın işi
+  yapmaz. Yayının kendisi aynı atomik claim (`pending → publishing`, karşılaştır-ve-yaz) ve adım başına kira
+  (`publish_lease`) ile yürür: alarm iki kez çalışsa, iki örnek aynı anda koşsa ya da "Hemen yayınla" ile çakışsa da
+  tek yayın.
+- **Kurallar aynen:** onay kapısı (onay donmuş sürümü ve özeti kapsamalı), yayın anında ön kontrol (platform
+  kuralları), hesap ve jeton (süresi dolmuş / geçersiz → yeniden bağla), gecikme sınırı (API'nin kendi saatiyle;
+  alarm 2 sn erken uyanırsa da vakti gelmiş sayılır, Y-08), her adımın durumu bir sonrakinden önce yazılır ve yayın
+  çağrısından önce platformla uzlaşılır (çökme sonrası çift gönderi yok). "Elle kontrol et" hatası ya da kesin bir
+  hata zamanlamayı `failed` yapar; sahibi yeniden zamanlamadıkça bir daha yayınlanmaz (Y-03).
+- **Sonuç hemen:** yayın günlüğü, içerik durumu, istatistik satırı ve denetim kaydı (aktör "Bulut yayın") aynı anda
+  yazılır; uygulamalara `schedules` bildirimi gider, Hub ilk istatistik okumasını planlar.
+- **Medya:** Instagram / Facebook dosyayı `STUDIO_PUBLIC_URL` altındaki imzalı adresten çeker:
+  `/media/{zamanlama}/{bitiş}/{imza}/{dosya}` (HMAC-SHA256, anahtar `TOKEN_ENCRYPTION_KEY`'den HKDF ile ayrı amaçla
+  türetilir; 1 saat geçerli, her adımdan önce yeniden imzalanır; oturum gerekmez, yalnızca o yayının hazırladığı
+  dosya). Slayt görselleri platformun istediği biçime Images bağlamasıyla bir kez çevrilir (2x render → slayt
+  boyutu, Instagram için JPEG ve en fazla 1440 px) ve yayın bitince bir gün sonra silinir; zaten uygun olan
+  dosyanın kopyası yapılmaz. Videolar hiç belleğe alınmaz: Meta imzalı adresten R2 akışıyla (Range dahil) çeker,
+  LinkedIn'e parça parça (aralıkla okunarak) gönderilir. LinkedIn carousel'i slaytlardan JPEG sayfalı bir PDF'tir.
+  Yalnızca Mac'in üretebildiği bir şey eksikse (slayt render'ı, Reels videosu) zamanlama açık bir mesajla `failed`
+  olur. Not: Cloudflare Access / WAF bu adreste `/media/*`'ı engellememeli (Meta oturumsuz indirir).
+
+### Canlıya alma (sahibi yapar; sıra önemli)
+
+1. **Mac uygulaması / worker:** `apiPublishes`'i tanıyan worker'lı sürüm (eskisi de güvenli: API ona hiçbir
+   zamanlamayı vermez, yalnızca boşuna sorar).
+2. **Göç:** `npx wrangler d1 migrations apply DB --remote -c wrangler.cloud.jsonc` (`0080` yalnızca boş olabilen
+   sütun ekler; mevcut sürüm etkilenmez).
+3. **Kapalı dağıtım:** `STUDIO_DIRECT_PUBLISH: "0"`, `STUDIO_PUBLIC_URL: "https://studio-api.burakkoc.net"` ile
+   `npx wrangler deploy -c wrangler.cloud.jsonc` (`Publisher` Durable Object'i kurulur, davranış değişmez). Kontrol:
+   `/api/health` `ok`; `curl -sI https://studio-api.burakkoc.net/media/x/1/x/y` → `403`.
+4. **Açma:** `STUDIO_DIRECT_PUBLISH: "1"` yapıp yeniden dağıt. Hemen ardından uygulamayı aç (odakta
+   `POST /api/publishing/sync` çağrılır) ya da bu ucu sahip oturumuyla bir kez çağır: yayıncı uyanır ve bekleyen eski
+   zamanlamaları devralır. Bulut yayıncıda bekleyen sipariş önce orada iptal edilir (iptal edilen sipariş orada ne
+   yayınlanır ne yeniden canlanır), sonra API kendi saatinde yayınlar; orada hiç olmayan bir dakika bekletilir (eski
+   bir worker'ın yarım kalan gönderimi için), sonra yine bulut yayıncıya sorulur; orada yayına başlamış olan orada
+   biter, API sonucunu okuyup yazar. Bulut yayıncıya ulaşılamazsa devralınan zamanlama yayınlanmaz, gecikme sınırında
+   kaçmış sayılır. Kontrol: `GET /api/publishing/status` → `apiPublishes: true`; takvimde "Bulutta"; bulut yayıncıda
+   `GET /v1/orders?status=scheduled` boş.
+5. **Bulut yayıncı** en az bir gün daha dağıtılı kalır (izlenen siparişler bitsin); kaldırılması ayrı adımdır.
+
+**Geri alma:** `STUDIO_DIRECT_PUBLISH: "0"` ile yeniden dağıt (`wrangler rollback` değil: önceki sürümde
+`Publisher` sınıfı yok). Yeni zamanlamalar yine worker'ındır; API'nin elindeki bekleyen zamanlamalar worker'ın ilk
+`due` isteğinde (en geç ~5 dk) ona geri verilir ve eskisi gibi bulut yayıncıya gönderilir (Mac açık ve bulut
+yayıncı Ayarlar → Yayın'da kayıtlı olmalı). O an yayında olanları API alarmıyla bitirir. Göçün geri alınması
+gerekmez.
 
 ## Buluta veri taşıma (sahibi yapar)
 

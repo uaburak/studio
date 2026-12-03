@@ -86,28 +86,31 @@ describe("taking over from the cloud publisher", () => {
   it("an order that already started there finishes there; the API only records the result", async () => {
     const h = await setup();
     const { post, at, s } = await earlierSchedule(h, true);
-    h.cloudOrders.set(s.id, {
-      cancel: 409,
-      order: {
-        id: s.id,
-        targets: [
-          {
-            id: s.id,
-            status: "published",
-            attempts: 1,
-            nextRunAt: null,
-            externalId: "17890000000000001",
-            postId: "17890000000000001",
-            permalink: "https://www.instagram.com/p/BULUT/",
-            error: null,
-          },
-        ],
-      },
+    const target = (status: string) => ({
+      id: s.id,
+      status,
+      attempts: 1,
+      nextRunAt: null,
+      externalId: status === "published" ? "17890000000000001" : null,
+      postId: status === "published" ? "17890000000000001" : null,
+      permalink: status === "published" ? "https://www.instagram.com/p/BULUT/" : null,
+      error: null,
     });
-    await round();
-    expect(await scheduleRow(s.id)).toMatchObject({ publisher: null, delivery: "cloud" });
-
+    // Its time came there and it is publishing there.
     h.clock.t = at + 1_000;
+    h.cloudOrders.set(s.id, { cancel: 409, order: { id: s.id, targets: [target("publishing")] } });
+    await round();
+    expect(await scheduleRow(s.id)).toMatchObject({
+      publisher: null,
+      delivery: "cloud",
+      status: "publishing",
+    });
+    // Followed, not taken over again: one cancel, and the next look in about a minute.
+    expect(h.cloudCalls.filter((c) => c.method === "POST")).toHaveLength(1);
+    const { publisherStub } = await import("./harness.ts");
+    expect((await publisherStub().alarmAt()) ?? 0).toBeGreaterThan(h.clock.now() + 30_000);
+
+    h.cloudOrders.set(s.id, { cancel: 409, order: { id: s.id, targets: [target("published")] } });
     await runUntilIdle(h);
     const row = await scheduleRow(s.id);
     expect(row.status).toBe("published");

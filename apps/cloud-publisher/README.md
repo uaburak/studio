@@ -6,6 +6,11 @@ Mac bu Worker'a bir **yayın siparişi** (publish order) gönderir: içerik ve s
 
 Henüz dağıtılmadı. Cloudflare'de hiçbir kaynak oluşturulmadı (bkz. "Kurulum").
 
+> **Bulut kipinde yerini API alıyor.** Bulut API'si doğrudan yayınlarken (`apps/api`,
+> `STUDIO_DIRECT_PUBLISH=1`) bu Worker'a yeni sipariş gitmez: API bekleyen siparişleri burada iptal edip devralır,
+> burada yayına başlamış olanları bitene kadar okur (bkz. apps/api/README.md → "Bulut API'sinden doğrudan yayın").
+> Bu Worker o geçişte dağıtılı kalır; kaldırılması ayrı bir adımdır.
+
 ## Tasarım
 
 | Konu           | Karar                                                                                                                                                                                                                                                                                                                                                                                                                                                 |

@@ -13,7 +13,7 @@ import type { StudioApi } from "../src/api.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import { silentLogger } from "../src/log.ts";
 import { cloudState, pushKey } from "../src/publish/cloud-state.ts";
-import type { SchedulePublishDeps } from "../src/publish/handler.ts";
+import { createSchedulePublishHandler, type SchedulePublishDeps } from "../src/publish/handler.ts";
 import { SchedulePoller } from "../src/publish/poller.ts";
 
 const T0 = Date.parse("2026-11-26T09:00:00.000Z");
@@ -43,14 +43,19 @@ function pending(id: string, at: number, extra: Partial<Schedule> = {}): Schedul
 }
 
 /** The worker routes the loop uses, counting every call. */
-function fakeApi(opts: { cloud?: boolean; oldApi?: boolean } = {}) {
+function fakeApi(opts: { cloud?: boolean; oldApi?: boolean; apiPublishes?: boolean } = {}) {
   const calls: Call[] = [];
   const schedules: Schedule[] = [];
   /** Local publishes started (the credentials read is the first step of one). */
   const published: { id: string; at: number }[] = [];
   const record = (p: string) => calls.push({ path: p, at: Date.now() });
   const cloud = opts.cloud ? { url: "https://pub.test", token: "cloud-token-xyz" } : null;
-  const config = { cloud, syncRequestedAt: null, maxLatenessMs: 120 * MIN };
+  const config = {
+    cloud,
+    syncRequestedAt: null,
+    maxLatenessMs: 120 * MIN,
+    ...(opts.apiPublishes ? { apiPublishes: true } : {}),
+  };
   const client = {
     workerPublishing: {
       config: async () => {
@@ -189,6 +194,43 @@ describe("schedule loop: idle budget", () => {
     // 12 rounds x (config, stale, due, cancelled) + 6 reports = 54. Before: config every 5 s
     // (720/h) + stale, due, cancelled and report every 30 s (480/h).
     expect(count(calls)).toBeLessThanOrEqual(60);
+  });
+
+  it("the cloud API publishes itself: nothing is published, pushed, pulled or reported here", async () => {
+    // Even with a cloud publisher in the worker's own environment.
+    const { api, calls, schedules, published } = fakeApi({ apiPublishes: true });
+    schedules.push(pending("sched_api", T0 + 2 * MIN));
+    const d = deps(api);
+    d.settings = loadAgentSettings({
+      STUDIO_WORKER_TOKEN: "t",
+      STUDIO_CLOUD_PUBLISHER_URL: "https://pub.test",
+      STUDIO_CLOUD_PUBLISHER_TOKEN: "env-cloud-token",
+    });
+    const pushes: string[] = [];
+    d.publisherFetch = async (input) => {
+      pushes.push(String(input));
+      return Response.json({ items: [], nextCursor: null });
+    };
+    poller = new SchedulePoller(d);
+    await (poller as unknown as { loadState(): Promise<void> }).loadState();
+    poller.start(30_000);
+    await advance(60 * MIN);
+    expect(published).toEqual([]);
+    expect(pushes).toEqual([]);
+    // Only the config, at the safety-net interval: no due, stale, cancelled or report calls.
+    expect(new Set(calls.map((c) => c.path))).toEqual(
+      new Set(["GET /api/worker/publishing/config"]),
+    );
+    expect(count(calls)).toBeLessThanOrEqual(13);
+    // A schedule.publish job from before the switch does nothing either.
+    const handler = createSchedulePublishHandler(d);
+    const result = await handler.run({ scheduleId: "sched_api" }, {
+      signal: new AbortController().signal,
+      progress: () => {},
+      attempt: 1,
+    } as unknown as Parameters<typeof handler.run>[1]);
+    expect(result).toMatchObject({ skipped: true, reason: "api_publishes" });
+    expect(published).toEqual([]);
   });
 
   it("an older API without `nextAt`: the short interval as before (never misses a due one)", async () => {

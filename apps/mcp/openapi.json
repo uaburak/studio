@@ -7386,6 +7386,9 @@
           "maxLatenessMinutes": {
             "type": "integer",
             "exclusiveMinimum": 0
+          },
+          "apiPublishes": {
+            "type": "boolean"
           }
         },
         "required": ["mode", "cloud", "vaultReady"]
@@ -7468,6 +7471,9 @@
           "maxLatenessMs": {
             "type": "integer",
             "exclusiveMinimum": 0
+          },
+          "apiPublishes": {
+            "type": "boolean"
           }
         },
         "required": ["cloud", "syncRequestedAt"]
@@ -23183,7 +23189,7 @@
       "post": {
         "tags": ["Schedules"],
         "summary": "Publish approved content now on accounts (schedule + schedule.publish job)",
-        "description": "Creates a schedule a few seconds from now per account and queues a `schedule.publish` job for each. With a cloud publisher the worker hands it to the cloud at once. Every account is checked (platform rules included) before any schedule is created. An account that already has a `pending` schedule of the content has that schedule moved to now instead of a new one; one that is `publishing` refuses the whole request (409).",
+        "description": "Creates a schedule a few seconds from now per account and queues a `schedule.publish` job for each. With a cloud publisher the worker hands it to the cloud at once. When the cloud API publishes itself (`PublishingStatus.apiPublishes`) the schedule is due now, no job is queued (`jobs` is empty) and the API publishes it within seconds, with no Mac or worker involved. Every account is checked (platform rules included) before any schedule is created. An account that already has a `pending` schedule of the content has that schedule moved to now instead of a new one; one that is `publishing` refuses the whole request (409).",
         "requestBody": {
           "required": true,
           "content": {
@@ -25090,6 +25096,7 @@
       "post": {
         "tags": ["Publishing"],
         "summary": "Ask the worker to push and pull cloud orders now (app focus)",
+        "description": "When the cloud API publishes itself it also wakes its publisher: schedules of the earlier paths are taken over without waiting for another change (after the switch).",
         "responses": {
           "200": {
             "description": "Requested.",
