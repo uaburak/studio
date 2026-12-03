@@ -38,7 +38,7 @@ final class ClientAccountViewController: UITableViewController {
             ("Ajansla", nil, [.uploads]),
             ("Güvenlik", "Parolanı değiştirdiğinde bu telefon dışındaki bütün oturumların kapanır.", [.password, .sessions]),
             (nil, nil, [.signOut]),
-            (nil, "Hesabın, oturumların ve marka bağlantıların kalıcı olarak silinir. Bıraktığın notlar ve onaylar markanın kaydında kalır. Studio \(version)", [.delete]),
+            (nil, "\(AccountDeletion.footer(for: .client)) Studio \(version)", [.delete]),
         ]
         tableView.reloadData()
     }
@@ -87,7 +87,7 @@ final class ClientAccountViewController: UITableViewController {
             content.text = "Çıkış yap"
             content.textProperties.color = StudioTheme.textPrimary
         case .delete:
-            content.text = "Hesabımı sil"
+            content.text = AccountDeletion.rowTitle
             content.textProperties.color = .systemRed
         }
         content.imageProperties.tintColor = StudioTheme.textSecondary
@@ -107,33 +107,12 @@ final class ClientAccountViewController: UITableViewController {
                 guard let self else { return }
                 Task { await self.app.signOut() }
             }
-        case .delete: deleteAccount()
+        case .delete:
+            AccountDeletionPrompt.present(on: self, describe: ClientErrors.describe) { [app] password in
+                try await app.deleteAccount(password: password)
+            }
         default: break
         }
-    }
-
-    private func deleteAccount() {
-        let alert = UIAlertController(
-            title: "Hesabın silinsin mi?",
-            message: "Bu geri alınamaz. Onaylamak için parolanı yaz.", preferredStyle: .alert)
-        alert.addTextField { field in
-            field.placeholder = "Parola"
-            field.isSecureTextEntry = true
-            field.textContentType = .password
-        }
-        alert.addAction(UIAlertAction(title: "Vazgeç", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Hesabımı sil", style: .destructive) { [weak self, weak alert] _ in
-            guard let self, let password = alert?.textFields?.first?.text, !password.isEmpty else { return }
-            Task {
-                do {
-                    try await self.app.deleteAccount(password: password)
-                } catch {
-                    let api = StudioAPIError.from(error)
-                    self.presentError(api.isSessionRejected ? "Parola hatalı." : ClientErrors.describe(error))
-                }
-            }
-        })
-        present(alert, animated: true)
     }
 }
 

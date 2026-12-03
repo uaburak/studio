@@ -16,6 +16,9 @@ extension StudioDataService {
     public func reauthenticate(password: String) async throws -> ReauthResult {
         throw StudioAPIError.invalidConfiguration("Bu bağlantıda hesap yok.")
     }
+    public func deleteAccount(password: String) async throws {
+        throw StudioAPIError.invalidConfiguration("Bu bağlantıda silinecek bir hesap yok.")
+    }
 }
 
 extension RemoteStudioDataService {
@@ -27,4 +30,5 @@ extension RemoteStudioDataService {
     }
     public func signOut() async throws { try await client.logout() }
     public func reauthenticate(password: String) async throws -> ReauthResult { try await client.reauth(password: password) }
+    public func deleteAccount(password: String) async throws { try await client.deleteAccount(password: password) }
 }

@@ -164,6 +164,51 @@ struct IOSCloudTests {
         #expect(app.pendingRoute == .signIn)
     }
 
+    /// "Hesabımı sil" in Ayarlar → Hesap against the API: a wrong password and the last owner are
+    /// refused in Turkish with the phone still signed in; a deletion signs out.
+    @Test func deletingTheAccountFromSettings() async throws {
+        let host = "delete-\(UUID().uuidString.lowercased()).test"
+        let calls = Calls()
+        let stub = CloudStub.session(host: host) { request in
+            guard request.url?.path == "/api/auth/account/delete", request.httpMethod == "POST" else { return (404, apiError("not_found", "x")) }
+            calls.add("delete")
+            switch calls.count("delete") {
+            case 1: return (401, apiError("unauthorized", "Parola hatalı."))
+            case 2: return (409, apiError("conflict", "Son sahip hesabı kendini silemez; önce başka bir sahip hesabı ekleyin."))
+            default: return (204, "")
+            }
+        }
+        let accounts = InMemoryAccountSessionStore(cloudSession)
+        let settings = IOSAppSettings(defaults: UserDefaults(suiteName: "studio.ios.delete.\(UUID().uuidString)")!,
+                                      tokenStore: InMemoryDeviceTokenStore(nil), accountStore: accounts, useSampleData: false)
+        let client = APIClient(baseURL: URL(string: "https://\(host)")!, auth: AccountSessionAuth(store: accounts), session: stub)
+        let app = IOSAppModel(settings: settings, conversationService: SampleBackend(data: SampleData(now: .now), uploadDelay: .zero),
+                              dataService: RemoteStudioDataService(client: client), notifier: IOSNotifier(delivering: .silent), treatAsRemote: true)
+        app.autoRetry = false
+        client.setSessionHooks(app.makeAccountHooks())
+
+        do {
+            try await app.deleteAccount(password: "yanlis")
+            Issue.record("expected 401")
+        } catch {
+            #expect(AccountDeletion.failureMessage(for: error) == "Parola hatalı.")
+        }
+        #expect(try accounts.load() != nil, "a mistyped password does not sign the phone out")
+        do {
+            try await app.deleteAccount(password: "dogru-parola")
+            Issue.record("expected 409")
+        } catch {
+            #expect(AccountDeletion.failureMessage(for: error)?.hasPrefix("Tek sahip hesabı silinemez") == true)
+        }
+        #expect(try accounts.load() != nil)
+        #expect(app.pendingRoute != .signIn)
+
+        try await app.deleteAccount(password: "dogru-parola")
+        #expect(calls.count("delete") == 3)
+        #expect(try accounts.load() == nil)
+        #expect(app.pendingRoute == .signIn)
+    }
+
     @Test func reauthRequiredAsksForThePasswordReauthsAndRetriesOnce() async throws {
         let (app, accounts, _, _) = makeCloudApp()
         await app.load()

@@ -73,13 +73,15 @@ final class IOSNotifier {
         content.body = notice.body
         content.sound = .default
         content.threadIdentifier = notice.conversationId ?? notice.contentId ?? notice.kind.rawValue
-        content.interruptionLevel = notice.kind == .waitingOnYou ? .timeSensitive : .active
+        // The agent waiting, or a scheduled post that will fail (a token ending before it).
+        content.interruptionLevel = notice.kind.isUrgent ? .timeSensitive : .active
         var info: [String: String] = ["kind": notice.kind.rawValue]
         if let id = notice.conversationId { info["conversationId"] = id }
         if let id = notice.contentId { info["contentId"] = id }
         if let id = notice.brandId { info["brandId"] = id }
         if let id = notice.messageId { info["messageId"] = id }
         if notice.id.hasPrefix(ActivityNoticeTracker.claudeLimitPrefix) { info["route"] = "usage" }
+        if notice.kind.isAccountToken { info["route"] = "accounts" }
         content.userInfo = info
         return UNNotificationRequest(identifier: notice.id, content: content, trigger: nil)
     }
@@ -87,6 +89,8 @@ final class IOSNotifier {
     /// Where a tapped notification leads.
     nonisolated static func route(from userInfo: [AnyHashable: Any]) -> IOSRoute? {
         if userInfo["route"] as? String == "usage" { return .usage }
+        // A social account's token (Y13): Ayarlar → Hesaplar, where it is connected again.
+        if userInfo["route"] as? String == "accounts" { return .socialAccounts }
         // A new approval request: its chat card, else "Onay bekleyenler".
         if userInfo["kind"] as? String == ActivityNotice.Kind.approvalPending.rawValue {
             guard let id = userInfo["conversationId"] as? String else { return .approvals(contentId: nil) }
@@ -152,13 +156,15 @@ private final class BackgroundTaskBox: @unchecked Sendable {
 /// The background pass (M7): find the Mac where it is now (the last address, its LAN
 /// addresses, then the Remote Control tunnel, as the app does), then announce jobs that finished
 /// since the app was last active, conversations waiting on the user (consent / question), new
-/// approval requests ("Onay bekleyen görsel") and a
-/// Claude limit that waits for "Gemini ile devam et / Sınırı bekle".
+/// approval requests ("Onay bekleyen görsel"), a
+/// Claude limit that waits for "Gemini ile devam et / Sınırı bekle", and (the owner's) social
+/// account tokens that end soon, are dead or end before a pending schedule (Y13).
 enum BackgroundJobCheck {
     static func run(defaults: UserDefaults = .standard) async -> Bool {
+        let account = try? SharedAccountSessionStore.standard().load()
         // A customer's account: jobs, approvals, the agent's waiting cards and the Claude limit
         // are the agency's (403 for it). Nothing to check; done, without a retry.
-        if !mayCheck(account: try? SharedAccountSessionStore.standard().load()) { return true }
+        if !mayCheck(account: account) { return true }
         guard let client = await connect(defaults: defaults) else {
             // Nothing saved: nothing to check (true); saved but not reachable: try later (false).
             let saved = (try? SharedAccountSessionStore.standard().load()) != nil || PairingClient(store: SharedDeviceTokenStore.standard()).credential() != nil
@@ -180,6 +186,15 @@ enum BackgroundJobCheck {
             if let presence = try? await client.presence(), let limit = ActivityNoticeTracker.claudeLimitNotice(presence.claude?.limit) {
                 waiting.append(limit)
             }
+            // Social account tokens: the owner's, read at most every few hours (no loop of its own),
+            // and not at all while their switch ("Yayın sonuçları") is off.
+            let tokenCategory = ActivityNotice.Kind.tokenBeforeSchedule.category
+            if mayCheckTokens(account: account), defaults.object(forKey: IOSAppSettings.noticePrefix + tokenCategory.rawValue) as? Bool ?? true {
+                waiting += await tokenNotices(
+                    accounts: { try await client.socialAccounts() },
+                    pendingSchedules: { try await client.schedules(status: .pending, from: $0) },
+                    defaults: defaults)
+            }
             notices += waiting.filter { IOSAppModel.markAnnounced($0.id, defaults: defaults) }
             for notice in notices where enabled(notice) {
                 try? await UNUserNotificationCenter.current().add(IOSNotifier.request(for: notice))
@@ -199,6 +214,35 @@ enum BackgroundJobCheck {
     static func mayCheck(account: AccountSession?) -> Bool {
         guard let account else { return true }
         return !RoleSurface(access: account.effectiveAccess).isClient
+    }
+
+    /// Whether the pass reads the social accounts' tokens: the Mac pairing and the owner, who can
+    /// connect an account again; never an Admin or a customer.
+    static func mayCheckTokens(account: AccountSession?) -> Bool {
+        guard let account else { return true }
+        return RoleSurface(access: account.effectiveAccess).getsTokenNotices
+    }
+
+    /// Social account tokens (Y13): ending within 7 days, dead, or ending before a pending
+    /// schedule of the account (the urgent one), at most one notice per account per day (its key;
+    /// `markAnnounced` keeps it). The accounts are read at most every
+    /// `NoticePlanner.tokenCheckInterval`, the pending schedules only when an account is at risk.
+    /// A failed read says nothing and is tried again on a later pass.
+    static func tokenNotices(
+        accounts readAccounts: @Sendable () async throws -> [SocialAccount],
+        pendingSchedules readSchedules: @Sendable (Date) async throws -> [Schedule],
+        defaults: UserDefaults, now: Date = Date()
+    ) async -> [ActivityNotice] {
+        let last = defaults.object(forKey: IOSAppSettings.lastTokenCheckKey) as? Date
+        guard NoticePlanner.isTokenCheckDue(last: last, now: now), let accounts = try? await readAccounts() else { return [] }
+        var schedules: [Schedule] = []
+        if NoticePlanner.tokenNoticesNeedSchedules(accounts, now: now) {
+            // Without them the urgent notice could be lost for the day (one per account per day).
+            guard let pending = try? await readSchedules(now) else { return [] }
+            schedules = pending
+        }
+        defaults.set(now, forKey: IOSAppSettings.lastTokenCheckKey)
+        return NoticePlanner.tokenNotices(accounts: accounts, schedules: schedules, now: now).compactMap(ActivityNotice.init(token:))
     }
 
     /// The cloud account when signed in (its one address, no search), else the paired Mac found

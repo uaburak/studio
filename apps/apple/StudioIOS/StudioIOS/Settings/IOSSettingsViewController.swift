@@ -238,7 +238,7 @@ final class IOSSettingsViewController: SettingsTableViewController {
     var accountRowTitles: [String] { app.isCloud ? (sections.first?.rows.map(\.title) ?? []) : [] }
 
     /// Hesap: who is signed in and where, the connection in one line, the Mac's worker, and
-    /// "Parolayı değiştir", "Açık oturumlar", "Çıkış yap".
+    /// "Parolayı değiştir", "Açık oturumlar", "Çıkış yap", "Hesabımı sil".
     private func accountSections() -> [SettingsSection] {
         let connection = app.connection
         guard let account = app.settings.accountSession else {
@@ -286,10 +286,14 @@ final class IOSSettingsViewController: SettingsTableViewController {
                 }
             }
         }))
-        let accountSection = SettingsSection(
-            "Hesap",
-            footer: "Hesabını silmek için Studio'nun sahibine (yöneticisine) yaz; hesap silme şimdilik uygulamadan yapılamıyor.",
-            rows: rows)
+        // The same flow as the customer's Hesap screen (App Store / KVKK).
+        rows.append(SettingsRow(title: AccountDeletion.rowTitle, icon: "person.crop.circle.badge.xmark", tint: .systemRed, kind: .action(destructive: true) { [weak self] in
+            guard let self else { return }
+            AccountDeletionPrompt.present(on: self, describe: IOSAppModel.describe) { [app = self.app] password in
+                try await app.deleteAccount(password: password)
+            }
+        }))
+        let accountSection = SettingsSection("Hesap", footer: AccountDeletion.footer(for: app.surface.kind), rows: rows)
         // The Mac's worker is the owner's infrastructure.
         guard app.surface.isOwner else { return [accountSection] }
         let mac = SettingsSection("Mac", footer: "Mac kapalıyken bulut işleri sürer; Wecra ve Claude isteyen işler Mac açılınca üretilir.", rows: [

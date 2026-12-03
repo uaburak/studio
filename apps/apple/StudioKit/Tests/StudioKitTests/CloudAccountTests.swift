@@ -241,6 +241,8 @@ struct CloudAccountTests {
         await #expect(throws: StudioAPIError.self) { _ = try await client.reauth(password: "yanlis") }
         await #expect(throws: StudioAPIError.self) { try await client.changePassword(PasswordChange(currentPassword: "a", newPassword: "bbbbbbbbbbbb")) }
         await #expect(throws: StudioAPIError.self) { _ = try await client.login(LoginRequest(email: "a@b.co", password: "x", deviceName: "i")) }
+        // "Hesabımı sil" with a mistyped password: the phone stays signed in.
+        await #expect(throws: StudioAPIError.self) { try await client.deleteAccount(password: "yanlis") }
         #expect(calls.count("rejected") == 0, "wrong passwords are not a dead session")
         await #expect(throws: StudioAPIError.self) { _ = try await client.brands() }
         #expect(calls.count("rejected") == 1)

@@ -21,16 +21,28 @@ public struct ActivityNotice: Sendable, Hashable, Identifiable {
         case jobFailed
         /// A generated picture waits for "Onayla / Reddet / Yeniden üret" (an approval request).
         case approvalPending
+        /// A social account's token ends within 7 days (Y13; the owner connects it again).
+        case tokenExpiring
+        /// A social account's token is dead (refused, expired, waiting for a new sign-in).
+        case tokenInvalid
+        /// The token ends before a pending schedule of the account: that post will not go out.
+        case tokenBeforeSchedule
 
         /// Settings group the notice belongs to.
         public var category: Category {
             switch self {
             case .waitingOnYou, .approvalPending: .waiting
-            case .published, .publishFailed: .publishing
+            case .published, .publishFailed, .tokenExpiring, .tokenInvalid, .tokenBeforeSchedule: .publishing
             case .replyReady: .replies
             case .postReady, .postFailed, .imageReady, .brandProfileReady, .jobFailed: .production
             }
         }
+
+        /// Breaks through Focus (time sensitive): the agent waits, or a scheduled post would fail.
+        public var isUrgent: Bool { self == .waitingOnYou || self == .tokenBeforeSchedule }
+
+        /// About a social account's connection: the tap opens Ayarlar → Hesaplar.
+        public var isAccountToken: Bool { self == .tokenExpiring || self == .tokenInvalid || self == .tokenBeforeSchedule }
     }
 
     /// User-facing switches in Settings → Bildirimler.
@@ -71,6 +83,19 @@ public struct ActivityNotice: Sendable, Hashable, Identifiable {
         self.contentId = contentId
         self.conversationId = conversationId
         self.messageId = messageId
+    }
+
+    /// A social account token notice (`NoticePlanner.tokenNotices`) for the phone, with the same
+    /// id (one per account per day); nil for the other kinds.
+    public init?(token notice: StudioNotice) {
+        let kind: Kind
+        switch notice.kind {
+        case .tokenExpiring: kind = .tokenExpiring
+        case .tokenInvalid: kind = .tokenInvalid
+        case .tokenBeforeSchedule: kind = .tokenBeforeSchedule
+        case .published, .publishFailed, .jobFinished, .jobFailed: return nil
+        }
+        self.init(id: notice.id, kind: kind, title: notice.title, body: notice.body, brandId: notice.brandId)
     }
 }
 

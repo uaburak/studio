@@ -275,6 +275,9 @@ public protocol StudioDataService: Sendable {
     func signOut() async throws
     /// Check the password again (step-up for sensitive actions).
     func reauthenticate(password: String) async throws -> ReauthResult
+    /// "Hesabımı sil" (`POST /api/auth/account/delete`): the signed-in account, for good.
+    /// 401: wrong password; 409: the last owner cannot (`AccountDeletion`).
+    func deleteAccount(password: String) async throws
 
     // Sending posts to the brand's customers (2026-11-29). Defaults in ClientShareServices.swift.
     /// Send the post's current version to the customers (for approval or information).
