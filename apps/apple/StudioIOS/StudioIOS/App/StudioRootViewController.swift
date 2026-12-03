@@ -584,6 +584,9 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
             show(.jobs)
         case .settings:
             show(.settings)
+        case .socialAccounts:
+            if mainNav.topViewController is SettingsAccountsViewController { return }
+            replaceRoot(with: [sectionRoot(IOSSettingsViewController(app: app)), SettingsAccountsViewController(app: app)])
         case .pair, .usage, .signIn:
             break
         case .approvals(let contentId):
@@ -614,7 +617,7 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
             if let top = mainNav.topViewController as? ClientPostPageViewController, top.contentId == id { return }
             if !(mainNav.viewControllers.first is IOSPostsViewController) { show(.posts) }
             mainNav.pushViewController(ClientPostPageViewController(app: client, contentId: id, summary: client.post(id)), animated: isOnScreen)
-        case .conversation, .conversationMessage, .media, .products, .brands, .brand, .jobs, .pair, .usage, .signIn:
+        case .conversation, .conversationMessage, .media, .products, .brands, .brand, .jobs, .pair, .usage, .signIn, .socialAccounts:
             break
         }
     }

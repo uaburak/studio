@@ -114,6 +114,10 @@ dener (yerel ağ izni uygulamanınkidir; evin dışında tünel gerekir).
 - **Takvim**: aylık ızgara, zamanlanmış postlar, iptal.
 - **Bildirimler**: biten işler, onay / soru bekleyen sohbetler, yayın sonuçları; arka planda yenileme
   önce yerel adresleri, sonra tünel adresini dener. Gerçek push yok (Apple Developer üyeliği bekliyor, S8).
+  Yalnızca sahibe (Y13): sosyal hesap jetonu 7 gün içinde doluyorsa ya da geçersizse hesap başına günde
+  en çok bir bildirim; jeton bekleyen bir zamanlamadan önce doluyorsa (ya da ölmüşse) daha acil
+  "Zamanlanmış post yayınlanamayacak". Aynı arka plan yenilemesinde, hesaplar en sık 4 saatte bir,
+  zamanlamalar yalnızca riskli hesap varken okunur; dokununca Ayarlar → Hesaplar açılır.
 
 ## Roller: tek uygulama (Süper admin, Admin, Müşteri)
 
@@ -170,8 +174,9 @@ sınıfı; widget, paylaşım uzantısı ve arka plan denetimi aynı kaydı okur
   "Giriş yapılmadı" / "Oturum süresi doldu". Mac worker'ı ayrı gösterilir (presence `online`).
 - `403 reauth_required` ve `401` tek yerde: `APIClient.setSessionHooks` (parola sor → `POST
   /api/auth/reauth` → isteği bir kez yeniden gönder; 401'de oturum silinir, giriş ekranı açılır).
-  Parola denetleyen uçların 401'i (giriş, reauth, parola değişimi) oturumu düşürmez.
-- Ayarlar → Hesap: e-posta, sunucu, rol, Parolayı değiştir, Açık oturumlar, Çıkış yap. Cihazlar,
+  Parola denetleyen uçların 401'i (giriş, reauth, parola değişimi, hesap silme) oturumu düşürmez.
+- Ayarlar → Hesap: e-posta, sunucu, rol, Parolayı değiştir, Açık oturumlar, Çıkış yap, Hesabımı sil
+  (müşterinin Hesap ekranıyla aynı akış, `AccountDeletionPrompt`; tek sahip silinemez, 409). Cihazlar,
   Gelişmiş (Mac'in ayar köprüsü, tünel, yerel ağ), Araçlar ve "Mac'te yeni sohbetler" bulut kipinde gizli.
 - Yoklama yerine iş akışındaki `studio.changed` çerçevesi (sohbetler, zamanlamalar, host-settings,
   yayın); akış koptuğunda HTTP yedeği bulutta en sık 30 sn'de bir, arka planda hiç. İstemci ping'i

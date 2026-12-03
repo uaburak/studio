@@ -102,6 +102,10 @@ public struct RoleSurface: Sendable, Equatable {
     /// The note in place of the connect buttons.
     public static let socialAccountOwnerNote = "Bu bağlantıyı sahibin yapması gerekiyor."
 
+    /// Notices about social account tokens (ending soon, dead, ending before a schedule): for
+    /// whoever can connect the accounts again, the owner. Admins and customers get none.
+    public var getsTokenNotices: Bool { canConnectSocialAccounts }
+
     /// Marka → "Kullanıcılar".
     public var canManageBrandUsers: Bool {
         kind != .client && (access.has(.brandClientsManage) || access.has(.brandAdminsManage) || access.has(.usersManage))

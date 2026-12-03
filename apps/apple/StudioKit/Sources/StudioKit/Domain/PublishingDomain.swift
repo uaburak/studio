@@ -88,6 +88,9 @@ public enum ScheduleDisplayState: Hashable, Sendable {
 
 public enum NoticeKind: String, Sendable, Hashable {
     case published, publishFailed, jobFinished, jobFailed, tokenExpiring, tokenInvalid
+    /// The token ends (or ended) before a pending schedule of the account: that post will not
+    /// go out unless the account is connected again. The urgent one.
+    case tokenBeforeSchedule
 }
 
 /// A user notification the app should post (macOS UserNotifications).
@@ -171,26 +174,106 @@ public enum NoticePlanner {
         }
     }
 
-    /// Accounts whose token expires within 7 days or is invalid; one notice per account and state per day.
-    public static func tokenNotices(accounts: [SocialAccount], now: Date = Date()) -> [StudioNotice] {
-        let day = Int(now.timeIntervalSince1970 / 86_400)
-        return accounts.compactMap { account in
-            guard account.status != .disabled else { return nil }
-            let name = "\(account.platform.displayName) · \(account.handle)"
-            if account.status == .needsReauth || account.tokenHealth == .invalid {
-                return StudioNotice(
-                    id: "token:\(account.id):invalid:\(day)", kind: .tokenInvalid,
-                    title: "Hesap yeniden bağlanmalı",
-                    body: "\(name): erişim anahtarı geçersiz. Ayarlar → Hesaplar'dan yeniden bağlayın.")
+    // MARK: Social account tokens (Y13)
+
+    /// How long before its end a token is worth a notice (the API's `expiring_soon` uses the same).
+    public static let tokenWarningWindow: TimeInterval = 7 * 86_400
+
+    /// How often the phone's background pass reads the accounts again (each account is announced
+    /// at most once a day anyway).
+    public static let tokenCheckInterval: TimeInterval = 4 * 3600
+
+    /// Whether the background pass should read the accounts now (`last`: its last read).
+    public static func isTokenCheckDue(last: Date?, now: Date = Date()) -> Bool {
+        guard let last else { return true }
+        // A clock set back counts as due too.
+        return now.timeIntervalSince(last) >= tokenCheckInterval || now < last
+    }
+
+    /// What a social account's token means for publishing.
+    public enum TokenRisk: Equatable, Sendable {
+        /// Refused by the platform, waiting for a new sign-in, or past its end (`expired`).
+        case invalid(expired: Bool)
+        /// Ends within `tokenWarningWindow` (`at` nil: the server says soon without a date).
+        case expiring(at: Date?)
+    }
+
+    /// The account's token risk; nil: nothing to say (fine, or the account is disabled).
+    public static func tokenRisk(_ account: SocialAccount, now: Date = Date()) -> TokenRisk? {
+        guard account.status != .disabled else { return nil }
+        if account.status == .needsReauth || account.tokenHealth == .invalid { return .invalid(expired: false) }
+        if let end = account.tokenExpiresAt {
+            if end <= now { return .invalid(expired: true) }
+            if end.timeIntervalSince(now) < tokenWarningWindow { return .expiring(at: end) }
+        }
+        return account.tokenHealth == .expiringSoon ? .expiring(at: account.tokenExpiresAt) : nil
+    }
+
+    /// Whether the pending schedules can change these accounts' notices (a token is dead or has a
+    /// known end soon): the background pass reads the schedules only then.
+    public static func tokenNoticesNeedSchedules(_ accounts: [SocialAccount], now: Date = Date()) -> Bool {
+        accounts.contains { account in
+            switch tokenRisk(account, now: now) {
+            case .invalid: true
+            case .expiring(let end): end != nil
+            case nil: false
             }
-            let soon = account.tokenHealth == .expiringSoon
-                || (account.tokenExpiresAt.map { $0.timeIntervalSince(now) < 7 * 86_400 } ?? false)
-            guard soon else { return nil }
-            let left = account.tokenExpiresAt.map { max(0, Int(ceil($0.timeIntervalSince(now) / 86_400))) }
-            return StudioNotice(
-                id: "token:\(account.id):expiring:\(day)", kind: .tokenExpiring,
-                title: "Hesap bağlantısı yakında doluyor",
-                body: "\(name): \(left.map { "\($0) gün içinde" } ?? "yakında") yeniden bağlanmalı.")
+        }
+    }
+
+    public static let tokenBeforeScheduleTitle = "Zamanlanmış post yayınlanamayacak"
+
+    /// Accounts whose token is dead or ends within 7 days, at most one notice per account per day:
+    /// the id carries the account and the (UTC) day, never the state, so a second state the same
+    /// day stays quiet. The most urgent state wins:
+    /// - `tokenBeforeSchedule`: a pending schedule of the account is at or after the token's end
+    ///   (any pending one when the token is already dead): that post will not go out.
+    /// - `tokenInvalid`: the token is dead and nothing is scheduled on it.
+    /// - `tokenExpiring`: it ends within 7 days, after the account's pending schedules.
+    /// `schedules`: only the pending ones still ahead count; empty: the tokens alone.
+    public static func tokenNotices(
+        accounts: [SocialAccount], schedules: [Schedule] = [], now: Date = Date(), timeZone: TimeZone = .current
+    ) -> [StudioNotice] {
+        let day = Int(now.timeIntervalSince1970 / 86_400)
+        let ahead = Dictionary(grouping: schedules.filter { $0.status == .pending && $0.scheduledAt > now }, by: \.socialAccountId)
+        func when(_ date: Date) -> String { TurkishFormat.dayAndTime(date, timeZone: timeZone) }
+        return accounts.compactMap { account in
+            guard let risk = tokenRisk(account, now: now) else { return nil }
+            let name = "\(account.platform.displayName) · \(account.handle)"
+            let id = "token:\(account.id):\(day)"
+            let pending = (ahead[account.id] ?? []).sorted { $0.scheduledAt < $1.scheduledAt }
+            switch risk {
+            case .invalid(let expired):
+                let state = expired ? "bağlantının süresi doldu" : "erişim anahtarı geçersiz"
+                guard let first = pending.first else {
+                    return StudioNotice(
+                        id: id, kind: .tokenInvalid, title: "Hesap yeniden bağlanmalı",
+                        body: "\(name): \(state). Ayarlar → Hesaplar'dan yeniden bağla.", brandId: account.brandId)
+                }
+                let posts = pending.count == 1
+                    ? "bekleyen zamanlama yayınlanamaz (yayın \(when(first.scheduledAt)))"
+                    : "bekleyen \(pending.count) zamanlama yayınlanamaz (ilk yayın \(when(first.scheduledAt)))"
+                return StudioNotice(
+                    id: id, kind: .tokenBeforeSchedule, title: tokenBeforeScheduleTitle,
+                    body: "\(name): \(state); \(posts). Ayarlar → Hesaplar'dan şimdi yeniden bağla.",
+                    contentId: first.contentId, brandId: account.brandId)
+            case .expiring(let end):
+                if let end, let first = pending.first(where: { $0.scheduledAt >= end }) {
+                    let blocked = pending.filter { $0.scheduledAt >= end }.count
+                    let posts = blocked == 1
+                        ? "bekleyen zamanlamadan önce doluyor (bitiş \(when(end)) · yayın \(when(first.scheduledAt)))"
+                        : "bekleyen \(blocked) zamanlamadan önce doluyor (bitiş \(when(end)) · ilk yayın \(when(first.scheduledAt)))"
+                    return StudioNotice(
+                        id: id, kind: .tokenBeforeSchedule, title: tokenBeforeScheduleTitle,
+                        body: "\(name): bağlantı, \(posts). Ayarlar → Hesaplar'dan şimdi yeniden bağla; yoksa \(blocked == 1 ? "post" : "postlar") yayınlanamaz.",
+                        contentId: first.contentId, brandId: account.brandId)
+                }
+                let left = end.map { max(1, Int(ceil($0.timeIntervalSince(now) / 86_400))) }
+                return StudioNotice(
+                    id: id, kind: .tokenExpiring, title: "Hesap bağlantısı yakında doluyor",
+                    body: "\(name): \(left.map { "\($0) gün içinde" } ?? "yakında") yeniden bağlanmalı. Ayarlar → Hesaplar'dan yeniden bağla.",
+                    brandId: account.brandId)
+            }
         }
     }
 }

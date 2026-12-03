@@ -300,10 +300,12 @@ public struct AccountSessionHooks: Sendable {
         self.sessionRejected = sessionRejected
     }
 
-    /// Paths whose 401 means a wrong password (or invite), not a dead session.
+    /// Paths whose 401 means a wrong password (or invite), not a dead session. "Hesabımı sil"
+    /// (`/api/auth/account/delete`) is one: a mistyped password must not sign the phone out.
     public static func isCredentialCheck(_ path: String) -> Bool {
         path == "/api/auth/login" || path == "/api/auth/reauth" || path == "/api/auth/password"
             || path == "/api/auth/bootstrap" || path.hasPrefix("/api/auth/invites/")
+            || path == "/api/auth/account/delete"
     }
 }
 

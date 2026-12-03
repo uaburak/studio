@@ -19,6 +19,8 @@ final class IOSAppSettings {
     nonisolated static let brandKey = SharedSettingsKeys.lastBrand
     nonisolated static let noticePrefix = "studio.ios.notices."
     nonisolated static let lastBackgroundKey = "studio.ios.notices.lastCheck"
+    /// When the background pass last read the social accounts' tokens (Y13).
+    nonisolated static let lastTokenCheckKey = "studio.ios.notices.lastTokenCheck"
     nonisolated static let ownerNameKey = "studio.ios.ownerName"
     /// Size limit of the media cache in bytes (Ayarlar → Depolama).
     nonisolated static let mediaCacheLimitKey = "studio.ios.mediaCacheLimit"
@@ -297,6 +299,8 @@ enum IOSRoute: Equatable {
     case brand(EntityID)
     case jobs
     case settings
+    /// Ayarlar → Hesaplar: a social account to connect again (a token notice, Y13).
+    case socialAccounts
     /// The brand's media (N21).
     case media
     /// The brand's products (N23).
@@ -1538,6 +1542,14 @@ final class IOSAppModel {
         sessionNotice = nil
         reconnect()
         open(.signIn)
+    }
+
+    /// "Hesabımı sil" in Ayarlar → Hesap (the owner and Admins; a customer's goes through its own
+    /// backend, `IOSClientModel.deleteAccount`): deleted on the server, then everything here.
+    /// Throws the server's refusal (wrong password, the last owner) with the session kept.
+    func deleteAccount(password: String) async throws {
+        try await dataService.deleteAccount(password: password)
+        await accountDeleted()
     }
 
     /// "Çıkış yap": end the session on the server (`POST /api/auth/logout`), then forget it here
