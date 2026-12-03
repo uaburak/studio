@@ -265,6 +265,8 @@ Eski plandan hâlâ senden beklenenler: pilot marka, Meta geliştirici hesabı +
 
 ## Geride kalan plan maddeleri (eski belgelerden)
 
+> **2026-12-04:** bu tablo 18 Kasım tarihlidir ve eskidi. Bulut yayıncı ve tünel canlıda, Meta hesabı bağlı, bütçe sınırı uygulanıyor, Reels müziği ve toplu planlama tamamlandı. Güncel durum: [raporlar/2026-11-25/06-UYGULAMA-PLANI.md](raporlar/2026-11-25/06-UYGULAMA-PLANI.md).
+
 | Kaynak          | Madde                                                                                     | Durum                                                                                                                                                |
 | --------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `TASKS.md`      | Bulut yayıncı dağıtımı                                                                    | Senin `wrangler login` adımını bekliyor. Hiç dağıtılmadı.                                                                                            |

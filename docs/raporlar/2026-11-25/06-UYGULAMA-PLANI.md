@@ -16,6 +16,21 @@ Bu belge kararları verir ve işi sıraya koyar. Gerekçeler önceki belgelerde;
 8. **Eşitleme altyapısı Wecra'dan alınır;** yeniden yazılmaz.
 9. **Yapılmayacaklar:** iki eş sistemin eşitlenmesi, Mac'ten buluta yansıtma, hata planı Faz 3'teki Mac yedeği işleri, web paneli.
 
+## Durum (2026-12-04)
+
+Aşağıdaki 26 Kasım notlarının yerine geçer. `gemini` ve `main` aynı commit'te ve gönderildi. Buluta uygulanan son göç: `0080_api_publisher`.
+
+- **Roller (27–29 Kasım):** tek uygulama, role göre arayüz (süper admin, admin, müşteri) Mac ve iPhone'da; ayrı StudioClient uygulaması kaldırıldı; müşteriye gönder ve sözlü onay.
+- **Ürün postu (30 Kasım):** ürün görseli her zaman tam üretim, kesip yapıştırma yok.
+- **Bulut kipi eksikleri kapandı:** hesap bağlama dönüşü bulut API'sinde (`/api/oauth/{meta|linkedin}/callback`); worker yokken istatistik işleri kaybolmuyor; son sahip hiçbir yoldan silinemiyor (kiracıya göre); Mac kapalıyken iptal edilen post yayınlanmıyor.
+- **Eski plandan kalanlar:** genel yapay zekâ bütçesi API'de de reddediyor ve "dur" ilk bütçede varsayılan açık; plandan takvime tek adım (Mac, iPhone, ajan aracı `schedule_plan`); Reels müzik kütüphanesi bulutta (ElevenLabs ile üretim isteğe bağlı, varsayılan kapalı, gerçek API ile denenmedi); iPhone'da sahip/admin için hesap silme ve jeton süresi bildirimi; üretimden önce brief eksikleri kartı; görselden okuyan kontrol (`visual.vision`).
+- **Aşama 6, web arayüzü canlıda:** `https://app.burakkoc.net` (`apps/web`, Worker `studio-web`). Aynı renderer; HttpOnly çerezli oturum ve CSRF; tuval düzenleme ve hesap bağlama webde yok.
+- **Yayın bulut API'sinde (dağıtıldı, KAPALI):** `Publisher` Durable Object ile `studio-api` zamanı gelen zamanlamayı kendisi yayınlayabiliyor. Anahtar `STUDIO_DIRECT_PUBLISH` şu an `"0"`: canlıda 36 bekleyen zamanlama bulut yayıncıdan (`social.burakkoc.net`) geçmeye devam ediyor. `"1"` yapılması sahibin kararı; yeni yol gerçek Meta/LinkedIn ile hiç denenmedi. Açılana kadar Mac kapalıyken OLUŞTURULAN zamanlama yayınlanmaz.
+- **Aşama 4, bulut worker'ı:** imaj GitHub'da derlendi ve dört duman sınamasından geçti (`cloud-worker-image.yml`); cihaz çerçeveleri R2'de. Dağıtılmadı: Cloudflare API token'ı (GitHub sırrı) ve Studio worker anahtarı sahibince girilmeli (`apps/cloud-worker/README.md`).
+- **Aşama 7, telefonda Wecra:** sürüyor (ayrı dal).
+- **Sahibinden bekleyenler:** Mac'te `claude auth login`; bulut worker'ının anahtarları; Meta paneline yeni dönüş adresi; doğrudan yayın anahtarının açılması ve gerçek hesapla ilk yayın denemesi; LinkedIn bağlama; yeni iPhone sürümünün telefona kurulması.
+- **Bilinen eksikler:** bulutta tanımlı Meta App ID'yi okuyan uç yok; bağlama dönüş sayfası uygulamaya geri yönlenmiyor; iPhone `visual.vision` ayarını tanımıyor; şablonla üretim brief kapısına bağlı değil; web girişinde hız sınırının gerçek istemci adresini gördüğü canlıda doğrulanmadı.
+
 ## Durum (2026-11-26)
 
 `gemini` dalında, push yok. Tam tur: typecheck ve lint temiz, 3.539 TypeScript testi ve 288 StudioKit testi geçiyor.
