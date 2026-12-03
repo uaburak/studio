@@ -525,7 +525,9 @@ indirgeyici `state.aliases`'ı tutar (snapshot'tan alır, `conversation.updated.
   `LINKEDIN_OAUTH_BASE_URL`, `LINKEDIN_API_BASE_URL` ile değiştirilebilir (`wrangler dev --var`).
 - **Zamanlama durumu:** `schedules.delivery` (`local` / `cloud`), `cloud_synced_at`, `last_error`. Taşınan zamanlamada
   `cloud_synced_at` sıfırlanır, worker yeniden gönderir; buluta gitmiş ve iptal edilen zamanlamalar
-  `/api/worker/schedules/cancelled` ile worker'a bildirilir, worker bulutta iptal eder.
+  `/api/worker/schedules/cancelled` ile worker'a bildirilir, worker bulutta iptal eder. Bulut kipinde API bunu
+  beklemez: iptali isteyen yazımdan hemen sonra siparişi bulut yayıncıda kendisi iptal eder
+  (`cancelCloudOrdersNow`, Mac kapalıyken de); yayına başlamış olanı (409) worker'a bırakır.
 - **Bildirim akışı:** `GET /api/publish-logs?finishedAfter=` biten denemeleri (eskiden yeniye) başlık ve hesapla verir;
   Mac uygulaması bunları macOS bildirimine çevirir.
 
