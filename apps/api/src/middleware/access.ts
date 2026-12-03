@@ -287,8 +287,43 @@ export function isLoopback(address: string | null | undefined): boolean {
   return a === "::1" || a.startsWith("127.") || a.startsWith("::ffff:127.");
 }
 
-/** Peer address as seen by Miniflare or the LAN gateway ("unknown" if absent). */
+/**
+ * The `props` the web app's Worker (apps/web wrangler.jsonc) gives its service binding to this
+ * API. They arrive as `ctx.props` only on calls through that binding; Cloudflare documents that
+ * only someone who may edit and deploy the calling Worker can set them, so they need no secret.
+ */
+export const WEB_BINDING_PROPS = { via: "studio-web" } as const;
+
+/** The client's address as the web app's Worker writes it (believed only through its binding). */
+export const WEB_CLIENT_IP_HEADER = "X-Studio-Client-IP";
+
+/** The request came through the web app's service binding (`ctx.props`, never a header). */
+export function viaWebBinding(c: Context<AppEnv>): boolean {
+  let props: unknown;
+  try {
+    props = (c.executionCtx as { props?: unknown }).props;
+  } catch {
+    return false; // no execution context (a direct `app.request` in tests)
+  }
+  return (
+    typeof props === "object" &&
+    props !== null &&
+    (props as Record<string, unknown>).via === WEB_BINDING_PROPS.via
+  );
+}
+
+/**
+ * Peer address as seen by Miniflare, the LAN gateway or Cloudflare's edge ("unknown" if absent).
+ * Through the web app's Worker (app.burakkoc.net → service binding) Cloudflare does not document
+ * `CF-Connecting-IP`, so that Worker writes the edge's address into `X-Studio-Client-IP`; the
+ * header counts only when `ctx.props` prove the binding. Sent straight to the API's host name, it
+ * is ignored: a forged one cannot move the per-address limits.
+ */
 export function clientAddress(c: Context<AppEnv>): string {
+  if (viaWebBinding(c)) {
+    const forwarded = c.req.header(WEB_CLIENT_IP_HEADER)?.trim();
+    if (forwarded) return forwarded;
+  }
   return c.req.header("CF-Connecting-IP")?.trim() || "unknown";
 }
 
