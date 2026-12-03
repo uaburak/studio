@@ -223,6 +223,39 @@ export const META_LOGIN_SCOPES = [
   ]),
 ];
 
+// --- Login URLs (cloud connect flow; the Mac builds its own for the loopback flow) --------
+
+/** Facebook Login, code flow (the cloud API holds the App Secret for the exchange). */
+export function metaAuthorizeUrl(args: {
+  appId: string;
+  redirectUri: string;
+  state: string;
+}): string {
+  const url = new URL(`https://www.facebook.com/${META_GRAPH_VERSION}/dialog/oauth`);
+  url.searchParams.set("client_id", args.appId);
+  url.searchParams.set("redirect_uri", args.redirectUri);
+  url.searchParams.set("state", args.state);
+  url.searchParams.set("scope", META_LOGIN_SCOPES.join(","));
+  url.searchParams.set("response_type", "code");
+  return url.toString();
+}
+
+/** Sign In with LinkedIn (OpenID Connect) + Share on LinkedIn, code flow. */
+export function linkedInAuthorizeUrl(args: {
+  clientId: string;
+  redirectUri: string;
+  state: string;
+  oauthBase: string;
+}): string {
+  const url = new URL(`${args.oauthBase}/oauth/v2/authorization`);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", args.clientId);
+  url.searchParams.set("redirect_uri", args.redirectUri);
+  url.searchParams.set("state", args.state);
+  url.searchParams.set("scope", LINKEDIN_DEFAULT_SCOPES.join(" "));
+  return url.toString();
+}
+
 // --- Meta: authorization code -> user token ----------------------------------------
 
 /** `GET /oauth/access_token?code=…` (Facebook Login manual flow, code grant). */

@@ -95,6 +95,9 @@ export const ENUMS = {
   clientFeedbackKind: ["comment", "changes_requested", "approved"],
   // --- verbal approvals (0040) ---
   clientDecisionSource: ["client", "agency"],
+  // --- cloud connect flows (0042) ---
+  oauthPlatform: ["meta", "linkedin"],
+  oauthFlowStatus: ["pending", "exchanging", "ready", "connected", "failed", "cancelled"],
 } as const;
 
 /**
@@ -2032,4 +2035,58 @@ export const clientUploads = sqliteTable(
     createdAt: createdAt(),
   },
   (t) => [index("client_uploads_brand_idx").on(t.brandId, t.createdAt)],
+);
+
+/**
+ * Cloud mode's account connect flows (0042): Facebook Login / LinkedIn OAuth return to the cloud
+ * API (`/api/oauth/{platform}/callback`) instead of the Mac's loopback port. A row is made when the
+ * owner starts a flow and is looked up by the SHA-256 of its `state` (the raw state only travels in
+ * the login URL). The App / Client Secret is sealed here until the redirect has used it, the Meta
+ * user token only until the owner picked the Pages; both are wiped as soon as the flow ends or
+ * expires (src/routes/oauth-flows.ts). Never copied to another database (scripts/cloud-migrate).
+ */
+export const oauthFlows = sqliteTable(
+  "oauth_flows",
+  {
+    id: text("id").primaryKey(),
+    stateHash: text("state_hash").notNull(),
+    platform: text("platform", { enum: ENUMS.oauthPlatform }).notNull(),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brands.id, { onDelete: "cascade" }),
+    /** The owner who started it (its session must finish it). */
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Meta App ID / LinkedIn Client ID. */
+    clientId: text("client_id").notNull(),
+    redirectUri: text("redirect_uri").notNull(),
+    secretCiphertext: text("secret_ciphertext"),
+    secretIv: text("secret_iv"),
+    secretKeyVersion: integer("secret_key_version"),
+    /** Meta: the (long-lived) user token between the redirect and the Page pick. */
+    tokenCiphertext: text("token_ciphertext"),
+    tokenIv: text("token_iv"),
+    tokenKeyVersion: integer("token_key_version"),
+    tokenExpiresAt: integer("token_expires_at", { mode: "timestamp_ms" }),
+    longLived: integer("long_lived", { mode: "boolean" }).notNull().default(false),
+    /** Meta: the Pages the user manages, without their tokens. */
+    pages: text("pages", { mode: "json" }).$type<unknown[]>().notNull().default([]),
+    missingScopes: text("missing_scopes", { mode: "json" }).$type<string[]>().notNull().default([]),
+    connectedAccountIds: text("connected_account_ids", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    status: text("status", { enum: ENUMS.oauthFlowStatus }).notNull(),
+    error: text("error"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("oauth_flows_state_hash_unique").on(t.stateHash),
+    index("oauth_flows_expires_idx").on(t.expiresAt),
+    check("oauth_flows_platform_check", oneOf(t.platform, ENUMS.oauthPlatform)),
+    check("oauth_flows_status_check", oneOf(t.status, ENUMS.oauthFlowStatus)),
+  ],
 );

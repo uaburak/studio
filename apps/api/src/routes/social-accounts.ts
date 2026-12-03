@@ -3,6 +3,7 @@ import {
   ApiErrorBody,
   LinkedInConnectInput,
   LinkedInOAuthInput,
+  type MetaDiscoveredPage,
   MetaDiscoverInput,
   MetaDiscoverResult,
   MetaExchangeInput,
@@ -228,7 +229,82 @@ function requiredScopesFor(platform: Platform): readonly string[] {
   return ["w_member_social"];
 }
 
-async function upsertPlatformAccount(args: {
+/**
+ * A Page token derived from a short-lived user token expires with it (~1-2 h); one derived from a
+ * long-lived token does not expire.
+ */
+export function pageTokenExpiry(userExpiresAt: Date | null, now = Date.now()): Date | null {
+  return userExpiresAt && userExpiresAt.getTime() - now < 7 * 24 * 3600_000 ? userExpiresAt : null;
+}
+
+/**
+ * Vault the picked Pages (and their linked Instagram accounts) for the brand: the Mac's
+ * `meta/discover` with `autoConnect`, and the cloud connect flow's `confirm`. `selections` null:
+ * every Page the user can publish to. Accounts of another brand are skipped.
+ */
+export async function connectMetaPages(args: {
+  db: Db;
+  env: Env;
+  actor: AuditActor;
+  brandId: string;
+  discovered: MetaDiscoveredPage[];
+  selections: ReadonlyMap<string, { facebook?: boolean; instagram?: boolean }> | null;
+  pageExpiresAt: Date | null;
+}): Promise<SocialAccount[]> {
+  const connectedAccounts: SocialAccount[] = [];
+  for (const page of args.discovered) {
+    const pick = args.selections
+      ? args.selections.get(page.pageId)
+      : { facebook: true, instagram: true };
+    if (!pick) continue;
+    if (!page.canPublish || !page.pageAccessToken) continue;
+    if (pick.facebook !== false) {
+      const fbAccount = await upsertPlatformAccount({
+        db: args.db,
+        actor: args.actor,
+        env: args.env,
+        brandId: args.brandId,
+        platform: "facebook",
+        externalId: page.pageId,
+        handle: page.pageName,
+        accessToken: page.pageAccessToken,
+        expiresAt: args.pageExpiresAt,
+        scopes: [...META_FACEBOOK_SCOPES, ...META_FACEBOOK_ENGAGEMENT_SCOPES],
+        skipForeignBrand: true,
+      });
+      if (fbAccount) connectedAccounts.push(fbAccount);
+    }
+
+    if (page.instagram && pick.instagram !== false) {
+      const igHandle = page.instagram.username.startsWith("@")
+        ? page.instagram.username
+        : `@${page.instagram.username}`;
+      const igAccount = await upsertPlatformAccount({
+        db: args.db,
+        actor: args.actor,
+        env: args.env,
+        brandId: args.brandId,
+        platform: "instagram",
+        externalId: page.instagram.igUserId,
+        handle: igHandle,
+        // Instagram publishes with the Page token (like the Facebook row above): it
+        // expires only when that Page token does, not with the user token.
+        accessToken: page.pageAccessToken,
+        expiresAt: args.pageExpiresAt,
+        scopes: [...META_INSTAGRAM_SCOPES, ...META_INSTAGRAM_ENGAGEMENT_SCOPES],
+        skipForeignBrand: true,
+      });
+      if (igAccount) {
+        connectedAccounts.push(igAccount);
+        // Faz I1: bring the account's past posts in right away (never fails the connect).
+        await queueImportAfterConnect(args.env, igAccount);
+      }
+    }
+  }
+  return connectedAccounts;
+}
+
+export async function upsertPlatformAccount(args: {
   db: Db;
   env: VaultEnv;
   brandId: string;
@@ -430,68 +506,19 @@ export const socialAccountRoutes = router
       }
 
       const discovered = await discoverMetaPages({ userAccessToken: userToken, baseUrl });
-      const connectedAccounts: SocialAccount[] = [];
-      const selections = input.selections
-        ? new Map(input.selections.map((s) => [s.pageId, s]))
-        : null;
-      // A Page token derived from a short-lived user token expires with it (~1-2 h);
-      // one derived from a long-lived token does not expire.
-      const pageExpiresAt =
-        userExpiresAt && userExpiresAt.getTime() - Date.now() < 7 * 24 * 3600_000
-          ? userExpiresAt
-          : null;
-
-      if (input.autoConnect) {
-        for (const page of discovered) {
-          const pick = selections
-            ? selections.get(page.pageId)
-            : { facebook: true, instagram: true };
-          if (!pick) continue;
-          if (!page.canPublish || !page.pageAccessToken) continue;
-          if (pick.facebook !== false) {
-            const fbAccount = await upsertPlatformAccount({
-              db,
-              actor: await auditActor(db, c.get("principal")),
-              env: c.env,
-              brandId: input.brandId,
-              platform: "facebook",
-              externalId: page.pageId,
-              handle: page.pageName,
-              accessToken: page.pageAccessToken,
-              expiresAt: pageExpiresAt,
-              scopes: [...META_FACEBOOK_SCOPES, ...META_FACEBOOK_ENGAGEMENT_SCOPES],
-              skipForeignBrand: true,
-            });
-            if (fbAccount) connectedAccounts.push(fbAccount);
-          }
-
-          if (page.instagram && pick.instagram !== false) {
-            const igHandle = page.instagram.username.startsWith("@")
-              ? page.instagram.username
-              : `@${page.instagram.username}`;
-            const igAccount = await upsertPlatformAccount({
-              db,
-              actor: await auditActor(db, c.get("principal")),
-              env: c.env,
-              brandId: input.brandId,
-              platform: "instagram",
-              externalId: page.instagram.igUserId,
-              handle: igHandle,
-              // Instagram publishes with the Page token (like the Facebook row above): it
-              // expires only when that Page token does, not with the user token.
-              accessToken: page.pageAccessToken,
-              expiresAt: pageExpiresAt,
-              scopes: [...META_INSTAGRAM_SCOPES, ...META_INSTAGRAM_ENGAGEMENT_SCOPES],
-              skipForeignBrand: true,
-            });
-            if (igAccount) {
-              connectedAccounts.push(igAccount);
-              // Faz I1: bring the account's past posts in right away (never fails the connect).
-              await queueImportAfterConnect(c.env, igAccount);
-            }
-          }
-        }
-      }
+      const connectedAccounts = input.autoConnect
+        ? await connectMetaPages({
+            db,
+            env: c.env,
+            actor: await auditActor(db, c.get("principal")),
+            brandId: input.brandId,
+            discovered,
+            selections: input.selections
+              ? new Map(input.selections.map((s) => [s.pageId, s]))
+              : null,
+            pageExpiresAt: pageTokenExpiry(userExpiresAt),
+          })
+        : [];
 
       const sanitizedPages = discovered.map(({ pageAccessToken: _omit, ...rest }) => rest);
       return c.json({ pages: sanitizedPages, connectedAccounts }, 200);

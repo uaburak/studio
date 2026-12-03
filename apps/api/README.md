@@ -508,6 +508,16 @@ indirgeyici `state.aliases`'ı tutar (snapshot'tan alır, `conversation.updated.
   Sayfaları token'sız listeler. `meta/discover` + `selections` yalnızca seçilen Sayfa / Instagram hesaplarını markaya
   bağlar (Sayfa token'ları kasaya). `check {live, appId, appSecret}` `debug_token` ile süre/izin/geçerlilik okur.
 - **LinkedIn:** `linkedin/oauth` kodu değiştirir, OIDC `userinfo` ile üyeyi okur, 60 günlük token'ı kasaya yazar.
+- **Bulut kipinde bağlama (`src/routes/oauth-flows.ts`, göç `0042`):** yönlendirme Mac'e değil bulut API'sine döner.
+  Sahip (`owner` oturumu, step-up) `POST /api/social-accounts/oauth/start {platform, brandId, clientId, clientSecret}`
+  ile akışı başlatır: API rastgele `state`'i yalnızca SHA-256'sıyla, gizli anahtarı mühürlü saklar ve giriş adresini
+  verir. Meta / LinkedIn tarayıcıyı `GET /api/oauth/{meta|linkedin}/callback?code&state`'e döndürür (herkese açık;
+  `state` tek kullanımlık ve 30 dakikalık, yanlışları adres başına sayılır; yalnızca akışı başlatan ve hâlâ etkin
+  olan sahip adına iş yapar). LinkedIn orada bağlanır; Meta Sayfaları listeler, kullanıcı token'ını mühürlü tutar,
+  uygulama `GET /api/social-accounts/oauth/{id}` ile izler ve seçimi `POST …/{id}/confirm` ile gönderir. Hiçbir token
+  uygulamaya dönmez; sırlar akış bitince ya da süresi dolunca silinir. Yerel kipte bu uçlar 404 (Mac'in döngü dönüşü
+  aynen çalışır). Meta / LinkedIn uygulamasına eklenecek adresler: `<API kökeni>/api/oauth/meta/callback` ve
+  `<API kökeni>/api/oauth/linkedin/callback`.
 - **Ön denetim:** `preflight` ve her `POST /api/schedules` `@studio/publishers` doğrulayıcılarını (Instagram JPEG,
   oranlar, açıklama/hashtag sınırları, carousel, Reels süresi…) Türkçe mesajlarla çalıştırır. Bulut yayıncı yokken
   Instagram/Facebook görsel türleri reddedilir (Meta görseli herkese açık adresten indirir; Mac'e ulaşamaz).
@@ -570,14 +580,18 @@ hiçbir davranışı değişmez. `cloud` API'nin Cloudflare'de tek doğru kaynak
   oturumuna açılır, ama parola son 10 dakikada doğrulanmışsa (girişte ya da `POST /api/auth/reauth`); değilse
   `403 reauth_required` (istemci parolayı yeniden sorar). Sınıflandırma: [docs/MIMARI.md](../../docs/MIMARI.md).
 - **İlk sahip:** `POST /api/auth/bootstrap` (`STUDIO_BOOTSTRAP_TOKEN` ile, tek seferlik; sahip varken her zaman 409;
-  adres başına hız sınırlı; yerel kipte 404).
+  adres başına hız sınırlı; yerel kipte 404). Son etkin sahip hesabı silinemez, rolü düşürülemez, devre dışı
+  bırakılamaz (409; kural SQL koşulunda, iki kipte de), böylece ilk kurulum bir daha açılmaz.
+- **Hesap bağlama:** yönlendirme bulut API'sine döner (`/api/oauth/{meta|linkedin}/callback`, yukarıda "Yayın,
+  hesaplar ve token kasası").
 - **Worker kimliği:** her worker'ın kendi token'ı (`swt_…`, `POST /api/workers/tokens`, yalnızca o yanıtta bir kez;
   `DELETE /api/workers/tokens/{id}` iptal eder ve açık Hub soketini kapatır). Bulutta `WORKER_TOKEN` kabul edilmez.
   Denetim kaydında aktör etiketi token'ın adıdır.
 - **Önce Mac:** worker `hello.preference` (yüksek olan önce, varsayılan 0) bildirir; Hub bir işi yapabilen ve yeri
   olan worker'lar arasından en yüksek tercihliyi seçer (her iki kipte; alan gönderilmezse eski davranış).
 - **Güvenlik zemini:** kimlikli her istek oturum / worker token'ı başına dakikada `STUDIO_RATE_LIMIT_PER_MINUTE`
-  (varsayılan 600; worker'lara 3 katı; WebSocket yükseltmeleri sayılmaz) ile sınırlı (`rate_limits`); tarayıcı kökenli
+  (varsayılan 600; worker'lara 3 katı; WebSocket yükseltmeleri sayılmaz) ile sınırlı; sayaç isolate belleğinde,
+  istek başına D1 yazımı yok (giriş, davet, ilk kurulum ve bağlama dönüşünün hata sayaçları D1'de); tarayıcı kökenli
   istekler yalnızca `STUDIO_WEB_ORIGINS`'teki kökenlerden (boşsa hiç; CORS başlıkları yalnızca onlara); beklenmeyen
   hatada yanıt yalnızca genel bir mesaj ve istek kimliği taşır (`X-Request-Id`, ayrıntı logda).
 - `GET /api/health` `mode: "local" | "cloud"` bildirir.
@@ -731,8 +745,12 @@ Bu bölümdeki komutları **yalnızca sahip**, kendi Cloudflare hesabında çal�
    ```
 
    `TOKEN_ENCRYPTION_KEY`'in bir kopyasını çevrimdışı sakla (kaybolursa kasadaki sosyal hesap token'ları çözülemez).
-   Meta bağlantısı buluttan yapılacaksa `META_APP_ID` / `META_APP_SECRET` de konur. Geri alma:
+   `META_APP_ID` / `META_APP_SECRET` isteğe bağlıdır: bulutta bağlama, Mac'in Anahtar Zinciri'ndeki App Secret'ı
+   akışla birlikte gönderir (akış bitince silinir); bu ikisi yalnızca istemci secret göndermeyecekse gerekir. Geri alma:
    `npx wrangler secret delete <AD> -c wrangler.cloud.jsonc`.
+   **Hesap bağlama dönüşü:** Meta uygulamasında Facebook Girişi → Ayarlar → Geçerli OAuth Yönlendirme URI'leri'ne
+   `https://<api-adresi>/api/oauth/meta/callback`, LinkedIn uygulamasında Auth → Authorized redirect URLs'e
+   `https://<api-adresi>/api/oauth/linkedin/callback` eklenir (localhost adresleri yerel kip için kalabilir).
 7. **Göçler (uzak D1):** `npx wrangler d1 migrations apply DB --remote -c wrangler.cloud.jsonc` (her göç bir kez,
    sırayla; `d1_migrations` tablosu izler). Geri alma: D1 Time Travel ile önceki ana dönmek
    (`npx wrangler d1 time-travel restore studio --timestamp <ISO>`), göçlerin geri alma betiği yoktur.

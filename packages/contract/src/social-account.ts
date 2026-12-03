@@ -240,3 +240,102 @@ export const TOKEN_HEALTH_HINTS: Record<TokenHealthStatus, string> = {
     "Yayın için gereken izinlerden bazıları verilmemiş; yeniden bağlarken tüm izinleri onaylayın.",
   unchecked: "Henüz denetlenmedi.",
 };
+
+// --- Cloud connect flow (the login redirect comes back to the cloud API) -----------------------
+
+/*
+ * In cloud mode (`STUDIO_MODE=cloud`) Facebook Login and LinkedIn OAuth send the browser back to
+ * the cloud API itself, not to the Mac's loopback port (http://localhost:8793/…, local mode,
+ * unchanged):
+ *
+ * 1. the owner starts a flow (`POST /api/social-accounts/oauth/start`, step-up): the API keeps the
+ *    brand, the App / Client ID and its secret (sealed) under a random `state`, and answers with the
+ *    login URL to open;
+ * 2. Meta / LinkedIn redirect to `<API>/api/oauth/{platform}/callback?code=…&state=…` (public; the
+ *    state is the credential, used once): the API exchanges the code there; LinkedIn is connected
+ *    at once, Meta lists the Pages and keeps the user token (sealed) for the pick;
+ * 3. the app follows the flow (`GET /api/social-accounts/oauth/{id}`) and, for Meta, sends the
+ *    owner's pick (`POST /api/social-accounts/oauth/{id}/confirm`). No token ever reaches an app.
+ *
+ * The redirect URIs to register in the Meta and LinkedIn apps are the API's origin plus
+ * `OAUTH_CALLBACK_PATHS`.
+ */
+
+export const OAUTH_CALLBACK_PATHS = {
+  meta: "/api/oauth/meta/callback",
+  linkedin: "/api/oauth/linkedin/callback",
+} as const;
+
+/** A started flow lives this long: the login, the redirect and (Meta) the Page pick. */
+export const OAUTH_FLOW_TTL_MS = 30 * 60_000;
+
+export const OAuthPlatform = z.enum(["meta", "linkedin"]).meta({ id: "OAuthPlatform" });
+export type OAuthPlatform = z.infer<typeof OAuthPlatform>;
+
+/**
+ * - `pending`: the login page is (to be) open; waiting for the redirect;
+ * - `exchanging`: the redirect came, the code is being exchanged;
+ * - `ready` (Meta): the Pages are listed; waiting for the owner's pick (`confirm`);
+ * - `connected`: done (`connectedAccounts`);
+ * - `failed` (`error`), `cancelled`, `expired` (not finished within `OAUTH_FLOW_TTL_MS`).
+ */
+export const OAuthFlowStatus = z
+  .enum(["pending", "exchanging", "ready", "connected", "failed", "cancelled", "expired"])
+  .meta({ id: "OAuthFlowStatus" });
+export type OAuthFlowStatus = z.infer<typeof OAuthFlowStatus>;
+
+export const OAuthFlowStart = z
+  .object({
+    platform: OAuthPlatform,
+    brandId: EntityId,
+    /** Meta App ID or LinkedIn Client ID. */
+    clientId: z.string().trim().min(1).max(128),
+    /**
+     * Meta App Secret / LinkedIn Client Secret. Sealed on the flow, used once when the redirect
+     * comes, then wiped; never stored beyond the flow. Meta: may be left out when the API itself
+     * has `META_APP_SECRET` for the same App ID.
+     */
+    clientSecret: z.string().trim().min(1).max(256).optional(),
+  })
+  .meta({ id: "OAuthFlowStart" });
+export type OAuthFlowStart = z.input<typeof OAuthFlowStart>;
+
+export const OAuthFlow = z
+  .object({
+    id: EntityId,
+    platform: OAuthPlatform,
+    brandId: EntityId,
+    status: OAuthFlowStatus,
+    expiresAt: Timestamp,
+    /** Meta, `ready`: the Pages to pick from (never their tokens). */
+    pages: z.array(MetaDiscoveredPage),
+    /** Meta: requested permissions the user did not grant. */
+    missingScopes: z.array(z.string()),
+    /** Meta: the user token was exchanged for a ~60-day one. */
+    longLived: z.boolean(),
+    /** `connected`: the accounts that were connected. */
+    connectedAccounts: z.array(SocialAccount),
+    /** `failed`: why, for the owner (Turkish). */
+    error: z.string().nullable(),
+  })
+  .meta({ id: "OAuthFlow" });
+export type OAuthFlow = z.infer<typeof OAuthFlow>;
+
+export const OAuthFlowStarted = z
+  .object({
+    flow: OAuthFlow,
+    /** Open this in the browser. */
+    authorizeUrl: z.string().url(),
+    /** The redirect URI the Meta / LinkedIn app must list (exactly). */
+    redirectUri: z.string().url(),
+  })
+  .meta({ id: "OAuthFlowStarted" });
+export type OAuthFlowStarted = z.infer<typeof OAuthFlowStarted>;
+
+/** Meta: which of the listed Pages (and their Instagram accounts) to connect. */
+export const OAuthFlowConfirm = z
+  .object({
+    selections: z.array(MetaPageSelection).min(1).max(100),
+  })
+  .meta({ id: "OAuthFlowConfirm" });
+export type OAuthFlowConfirm = z.input<typeof OAuthFlowConfirm>;

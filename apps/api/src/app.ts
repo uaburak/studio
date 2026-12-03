@@ -40,6 +40,7 @@ import { hubRoutes } from "./routes/hub.ts";
 import { insightRoutes } from "./routes/insights.ts";
 import { instagramImportRoutes } from "./routes/instagram-import.ts";
 import { createJob, hubStub, jobRoutes } from "./routes/jobs.ts";
+import { oauthFlowRoutes } from "./routes/oauth-flows.ts";
 import { planningRoutes } from "./routes/planning.ts";
 import { agentRunRoutes, planRoutes } from "./routes/plans.ts";
 import { publishDetailRoutes } from "./routes/publish-details.ts";
@@ -142,6 +143,8 @@ app.route("/", brandProfileRoutes);
 app.route("/", brandKitRoutes);
 app.route("/", brandProductRoutes);
 app.route("/", brandSkillRoutes);
+// Before socialAccountRoutes: /api/social-accounts/oauth/* must not read as an account id.
+app.route("/", oauthFlowRoutes); // /api/social-accounts/oauth/*, /api/oauth/*/callback (cloud mode)
 app.route("/", socialAccountRoutes);
 app.route("/", instagramImportRoutes); // /api/social-accounts/{id}/instagram-import, /api/worker/instagram-import/* (Faz I1)
 app.route("/", assetRoutes);

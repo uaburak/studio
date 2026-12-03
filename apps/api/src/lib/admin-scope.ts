@@ -1,4 +1,4 @@
-import { CLIENT_RUN_HEADER, DEFAULT_TENANT_ID } from "@studio/contract";
+import { CLIENT_RUN_HEADER, DEFAULT_TENANT_ID, OAUTH_CALLBACK_PATHS } from "@studio/contract";
 import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import type { Context, MiddlewareHandler } from "hono";
@@ -735,6 +735,27 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
     path: "/api/social-accounts/linkedin/oauth",
     rule: F("hesap bağlama (OAuth) şimdilik yalnızca sahipte"),
   },
+  // The cloud connect flow (routes/oauth-flows.ts): the owner's alone, like the Mac's flow.
+  {
+    method: "POST",
+    path: "/api/social-accounts/oauth/start",
+    rule: F("hesap bağlama (OAuth) yalnızca sahipte"),
+  },
+  {
+    method: "GET",
+    path: "/api/social-accounts/oauth/{id}",
+    rule: F("hesap bağlama (OAuth) yalnızca sahipte"),
+  },
+  {
+    method: "POST",
+    path: "/api/social-accounts/oauth/{id}/confirm",
+    rule: F("hesap bağlama (OAuth) yalnızca sahipte"),
+  },
+  {
+    method: "POST",
+    path: "/api/social-accounts/oauth/{id}/cancel",
+    rule: F("hesap bağlama (OAuth) yalnızca sahipte"),
+  },
   // --- templates --------------------------------------------------------------------------------
   {
     method: "POST",
@@ -798,7 +819,10 @@ export function adminTableExempt(path: string): boolean {
     path.startsWith("/api/worker/") ||
     path === "/api/hub" ||
     path === "/api/openapi.json" ||
-    path.startsWith("/api/dev/")
+    path.startsWith("/api/dev/") ||
+    // Public browser redirects of the cloud connect flow (no session; access.ts PUBLIC_PATHS).
+    path === OAUTH_CALLBACK_PATHS.meta ||
+    path === OAUTH_CALLBACK_PATHS.linkedin
   );
 }
 
