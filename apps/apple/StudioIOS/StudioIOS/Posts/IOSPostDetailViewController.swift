@@ -880,6 +880,21 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
             guard let self else { return }
             Task { await self.session.load() }
         }
+        // Biçim → "Görsel ekle…": the brand's own pictures (the Medya grid).
+        let brandId = session.content.brandId
+        (editor.viewControllers.first as? WecraEditorViewController)?.pickImage = { [weak self] presenter, pick in
+            guard let self else { return }
+            weak var sheet: UINavigationController?
+            let picker = BrandMediaPickerViewController(app: self.app, brandId: brandId, selected: nil) { id in
+                sheet?.dismiss(animated: true) { pick(id) }
+            }
+            picker.navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Vazgeç", primaryAction: UIAction { _ in
+                sheet?.dismiss(animated: true)
+            })
+            let nav = UINavigationController(rootViewController: picker)
+            sheet = nav
+            presenter.present(nav, animated: true)
+        }
         present(editor, animated: true)
     }
 
