@@ -357,12 +357,15 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
 
     /// Connection trouble of this conversation, as a small line in the title area.
     private func renderStatusChip() {
-        let text: String? = switch model.live {
+        let trouble: String? = switch model.live {
         case .live: nil
         case .connecting: model.isNew ? nil : "Bağlanıyor…"
         case .waiting: "Bağlantı koptu · yeniden deneniyor"
         case .polling: "Yeniden bağlanıyor…"
         }
+        // Otherwise the owner's way to Studio, small and calm: "Mac'e bağlı · Aynı Wi-Fi",
+        // "Mac'e bağlı · Uzaktan" or "Bulut · Mac kapalı".
+        let text = trouble ?? app.pathBadge?.text
         statusChip.text = text
         // The conversation's name in the middle of the bar; connection trouble as a line under it
         // (an empty chat has no name, so the trouble line stands alone).
@@ -401,7 +404,10 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
                 self?.app.perform(linkAction)
             })
         case .connected:
-            if app.isCloud {
+            if app.surface.isMacOff {
+                // The owner's Mac did not answer: the cloud chats; production waits for the Mac.
+                detail = "Mac kapalı: sohbet, takvim, tarih değiştirme ve iptal burada. Üretim Mac açılınca yapılacak."
+            } else if app.isCloud {
                 // The Mac's worker, apart from the connection: off means Wecra work waits.
                 detail = app.presence?.online == false ? "Mac kapalı: Wecra işleri Mac açılınca üretilir." : nil
             } else {

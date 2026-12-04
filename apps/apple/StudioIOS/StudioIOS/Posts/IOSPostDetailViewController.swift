@@ -549,7 +549,9 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
                 }
             }
         }
-        retry.isEnabled = !session.content.status.isLocked
+        retry.isEnabled = !session.content.status.isLocked && app.surface.canProduce
+        // Mac kapalı: the button stays, passive, saying when it works.
+        if let note = app.surface.productionNote { retry.setPill(title: note, kind: .secondary) }
         card.stack.addArrangedSubview(UIStackView.h([retry, UIView.spacer()], spacing: 0))
         return card
     }

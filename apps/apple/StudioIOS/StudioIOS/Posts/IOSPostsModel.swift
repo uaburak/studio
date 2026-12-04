@@ -87,7 +87,11 @@ final class IOSPostsModel {
 
     /// What the profile's pages may do with these cards (no edits, deletes or schedules for a
     /// customer: "Onayla", "Revize iste" and notes instead).
-    var permissions: PostGalleryPermissions { app?.clientModel == nil ? .studio : .client }
+    var permissions: PostGalleryPermissions {
+        guard let app, app.clientModel == nil else { return .client }
+        // The owner, Admins; on the "Mac kapalı" surface without production.
+        return .for(app.surface)
+    }
 
     /// The customer's posts of the brand as cards: the list the customer model keeps (disk
     /// first, the server when stale), with the slides of carousels and Reels.

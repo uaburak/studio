@@ -135,6 +135,9 @@ public struct MacConnector: Sendable {
         let local = candidates.filter { !$0.isRemote }
         let remote = candidates.filter(\.isRemote)
         let pendingLocal = Mutex(local.count + (extraLocal == nil ? 0 : 1))
+        // A local address answered: the remote ones are not tried at all (no tunnel probe when
+        // the Mac is on the same Wi-Fi).
+        let foundLocal = Mutex(false)
         let probe = self.probe
         let localTimeout = self.localTimeout
         let remoteTimeout = self.remoteTimeout
@@ -154,15 +157,16 @@ public struct MacConnector: Sendable {
         return await withTaskGroup(of: MacRoute?.self) { group in
             for route in local {
                 group.addTask {
-                    defer { pendingLocal.withLock { $0 -= 1 } }
-                    return await check(route, timeout: localTimeout)
+                    let found = await check(route, timeout: localTimeout)
+                    if found != nil { foundLocal.withLock { $0 = true } }
+                    pendingLocal.withLock { $0 -= 1 }
+                    return found
                 }
             }
             if let extraLocal {
                 group.addTask {
-                    defer { pendingLocal.withLock { $0 -= 1 } }
                     let found = await extraLocal()
-                    return await withTaskGroup(of: MacRoute?.self) { inner in
+                    let result = await withTaskGroup(of: MacRoute?.self) { inner in
                         for route in found { inner.addTask { await check(route, timeout: localTimeout) } }
                         for await result in inner where result != nil {
                             inner.cancelAll()
@@ -170,6 +174,9 @@ public struct MacConnector: Sendable {
                         }
                         return nil
                     }
+                    if result != nil { foundLocal.withLock { $0 = true } }
+                    pendingLocal.withLock { $0 -= 1 }
+                    return result
                 }
             }
             for route in remote {
@@ -181,7 +188,7 @@ public struct MacConnector: Sendable {
                         do { try await sleep(step) } catch { return nil }
                         waited += step
                     }
-                    if Task.isCancelled { return nil }
+                    if Task.isCancelled || foundLocal.withLock({ $0 }) { return nil }
                     return await check(route, timeout: remoteTimeout)
                 }
             }

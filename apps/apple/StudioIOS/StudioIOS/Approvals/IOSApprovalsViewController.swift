@@ -46,6 +46,11 @@ extension UIViewController {
                 }
             }
         case .regenerate(let preserveLabel):
+            // Mac kapalı: generating again is production; it waits for the Mac.
+            if let note = app.surface.productionNote {
+                presentError("Yeniden üretim Mac'te yapılır: \(note).", title: "Mac kapalı")
+                return
+            }
             let title = preserveLabel ? "Etiketi birebir koruyarak yerleştir" : "Yeniden üretilsin mi?"
             let message = preserveLabel
                 ? "Ürünün gerçek fotoğrafı kesilip yeni sahneye yerleştirilir; etiket hiç değişmez. Her görsel ücretlidir."

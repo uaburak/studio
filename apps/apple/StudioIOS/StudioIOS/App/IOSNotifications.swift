@@ -245,22 +245,17 @@ enum BackgroundJobCheck {
         return NoticePlanner.tokenNotices(accounts: accounts, schedules: schedules, now: now).compactMap(ActivityNotice.init(token:))
     }
 
-    /// The cloud account when signed in (its one address, no search), else the paired Mac found
-    /// where it is now (the last address, its LAN addresses, then the tunnel; no Bonjour).
+    /// The app's order (`StudioReach`): the owner's paired Mac first (the last address, its LAN
+    /// addresses, then the tunnel; no Bonjour) and the cloud account only when the Mac does not
+    /// answer; an account alone uses the cloud, a pairing alone the Mac.
     static func connect(defaults: UserDefaults) async -> APIClient? {
-        let accountStore = SharedAccountSessionStore.standard()
-        if let account = try? accountStore.load() {
-            return APIClient(baseURL: account.serverURL, auth: AccountSessionAuth(store: accountStore))
-        }
-        let store = SharedDeviceTokenStore.standard()
-        let pairing = PairingClient(store: store)
-        guard let credential = pairing.credential() else { return nil }
         let shared = SharedDefaults.store(fallback: defaults)
         let manual = SharedSettingsKeys.manualRemoteURL(in: shared)
-        let candidates = MacRoutePlanner.candidates(lastKnown: credential.serverURL, routes: credential.routes, manual: manual)
-        guard let found = await MacConnector().firstReachable(candidates, macId: credential.macId) else { return nil }
-        if found.url != credential.serverURL { try? pairing.updateServerURL(found.url) }
-        return APIClient(baseURL: found.url, auth: DeviceTokenAuth(store: store))
+        return try? await StudioReach.connect(
+            accountStore: SharedAccountSessionStore.standard(),
+            deviceStore: SharedDeviceTokenStore.standard(),
+            manual: manual
+        ).client
     }
 
     /// Pending approval requests created after `since`, named after their post or product.

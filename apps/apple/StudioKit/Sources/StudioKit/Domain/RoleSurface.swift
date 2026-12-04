@@ -37,10 +37,24 @@ public enum SettingsArea: String, Sendable, CaseIterable {
 /// its own; this decides what is offered).
 public struct RoleSurface: Sendable, Equatable {
     public var access: AccessInfo
+    /// The owner works through the cloud because the paired Mac did not answer ("Mac kapalı"):
+    /// chat (the cloud's Gemini), the calendar and scheduled posts, approval states, moving a
+    /// publish date and cancelling a publish. Nothing is produced; production waits for the Mac.
+    /// Ignored for a customer (cloud only, unchanged).
+    public var macOff: Bool
 
-    public init(access: AccessInfo) {
+    public init(access: AccessInfo, macOff: Bool = false) {
         self.access = access
+        self.macOff = macOff
     }
+
+    /// The same account on the "Mac kapalı" surface (or back).
+    public func withMacOff(_ off: Bool) -> RoleSurface {
+        RoleSurface(access: access, macOff: off)
+    }
+
+    /// The "Mac kapalı" surface is in force (never for a customer).
+    public var isMacOff: Bool { macOff && kind != .client }
 
     /// The Mac pairing, sample data and every owner session.
     public static let owner = RoleSurface(access: .fallback(role: .owner))
@@ -64,10 +78,13 @@ public struct RoleSurface: Sendable, Equatable {
     // MARK: Pages
 
     public var drawerSections: [SurfaceSection] {
+        // Mac kapalı: the posts (with their approval states) and the calendar only; the media
+        // library, products and brand pages produce or need the Mac.
+        if isMacOff { return [.profile, .calendar] }
         switch kind {
-        case .owner: [.profile, .calendar, .media, .products, .brands, .macStatus]
-        case .admin: [.profile, .calendar, .media, .products, .brands]
-        case .client: [.profile, .approvals, .calendar, .results, .uploads]
+        case .owner: return [.profile, .calendar, .media, .products, .brands, .macStatus]
+        case .admin: return [.profile, .calendar, .media, .products, .brands]
+        case .client: return [.profile, .approvals, .calendar, .results, .uploads]
         }
     }
 
@@ -80,6 +97,7 @@ public struct RoleSurface: Sendable, Equatable {
     /// Ayarlar's row groups (`cloud`: the API in the cloud; the Mac's own server has devices,
     /// advanced settings and tools).
     public func settingsAreas(cloud: Bool) -> [SettingsArea] {
+        if isMacOff { return [.account, .appearance, .notifications, .storage, .about] }
         switch kind {
         case .owner:
             var areas: [SettingsArea] = [.account, .macStatus, .ai, .usage, .appearance, .notifications, .brands, .socialAccounts, .publishing]
@@ -91,6 +109,25 @@ public struct RoleSurface: Sendable, Equatable {
             return [.account, .appearance, .storage, .about]
         }
     }
+
+    // MARK: Production (Mac kapalı)
+
+    /// Producing anything (a post, "Sohbette üret", "Yeniden üret", Reels, product images,
+    /// "Onayla ve üret"): only with the Mac. The cloud chats, it does not produce.
+    public var canProduce: Bool { kind != .client && !isMacOff }
+
+    /// The text of a production button shown passive while the Mac is off.
+    public static let productionWaitsNote = "Mac açılınca yapılacak"
+
+    /// What a production button says instead (nil: it works).
+    public var productionNote: String? { isMacOff ? Self.productionWaitsNote : nil }
+
+    /// Moving a scheduled post's publish date (`APIClient.reschedule`): the owner and Admins, also
+    /// with the Mac off (the cloud publishes scheduled posts).
+    public var canReschedule: Bool { kind != .client }
+
+    /// Cancelling a scheduled publish: the same.
+    public var canCancelPublish: Bool { kind != .client }
 
     // MARK: Actions
 

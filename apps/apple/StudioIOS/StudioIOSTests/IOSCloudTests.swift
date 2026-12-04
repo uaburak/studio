@@ -407,12 +407,14 @@ struct IOSCloudTests {
         #expect(app.pendingRoute != .signIn, "a wrong password is not a dead session")
     }
 
-    @Test func signingInForgetsTheOldMacPairing() async throws {
+    @Test func signingInKeepsTheOwnersMacPairingAndTheMacComesFirst() async throws {
         let device = DeviceCredential(token: "sdt_x", deviceId: "d", serverURL: URL(string: "http://192.168.1.20:8791")!, serverName: "Mac")
         let (app, _, _, _) = makeCloudApp(session: nil, device: device)
         #expect(app.connectionMode == .mac)
+        // The owner (Mac-first plan, stage 7): the pairing stays; the Mac is tried first.
         try app.settings.saveAccountSession(cloudSession)
-        #expect(app.connectionMode == .cloud)
-        #expect(app.settings.savedCredential == nil)
+        #expect(app.settings.savedCredential != nil)
+        #expect(app.settings.pathPlan == .macThenCloud)
+        #expect(app.connectionMode == .mac)
     }
 }

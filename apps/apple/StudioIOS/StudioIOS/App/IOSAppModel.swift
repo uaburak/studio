@@ -118,11 +118,21 @@ final class IOSAppSettings {
         return try? accountStore.load()
     }
 
-    /// Cloud when signed in, the Mac when only paired, and cloud (sign in) when neither: the
-    /// cloud is the primary way, the Mac pairing the alternative.
+    /// Which ways this phone may use (`StudioPathPlan`): the owner with an account and a
+    /// pairing tries the Mac first and uses the cloud when the Mac does not answer; a customer
+    /// or an Admin is cloud only; a phone that is only paired uses the Mac.
+    var pathPlan: StudioPathPlan {
+        StudioPathPlan.make(account: accountSession, hasPairing: savedCredential != nil)
+    }
+
+    /// The way the owner's phone switched to (`macThenCloud` only; nil: the Mac first). Not
+    /// kept across launches: every launch tries the Mac first.
+    var activeMode: ConnectionMode?
+
+    /// The way in use: the Mac or the cloud for the owner with both (`activeMode`), the cloud
+    /// for an account alone, the Mac when only paired, and cloud (sign in) when neither.
     var connectionMode: ConnectionMode {
-        if accountSession != nil { return .cloud }
-        return savedCredential != nil ? .mac : .cloud
+        pathPlan.mode(active: activeMode)
     }
 
     /// Signed in (cloud) or paired (Mac), for the current mode.
@@ -162,7 +172,7 @@ final class IOSAppSettings {
     /// The client for the current mode: the cloud address with the account's bearer, or the
     /// Mac's last answering address with the device key.
     func makeClient() -> APIClient {
-        if let account = accountSession {
+        if connectionMode == .cloud, let account = accountSession {
             return APIClient(baseURL: account.serverURL, auth: AccountSessionAuth(store: accountStore))
         }
         return APIClient(baseURL: activeBaseURL ?? APIClient.localDefaultURL, auth: DeviceTokenAuth(store: tokenStore))
@@ -175,11 +185,13 @@ final class IOSAppSettings {
 
     func credentialChanged() { credentialRevision += 1 }
 
-    /// A successful sign-in: keep only the session (never the password). The old Mac pairing is
-    /// forgotten on this phone (the Mac no longer runs its own server); it stays revocable there.
+    /// A successful sign-in: keep only the session (never the password). The owner keeps the
+    /// Mac pairing (the Mac first, the cloud when it is off); any other account forgets it on
+    /// this phone (it stays revocable on the Mac).
     func saveAccountSession(_ session: AccountSession) throws {
         try accountStore.save(session)
-        try? pairingClient.forget()
+        if !RoleSurface(access: session.effectiveAccess).isOwner { try? pairingClient.forget() }
+        activeMode = nil
         lastCloudEmail = session.email
         cloudServerText = session.serverURL.absoluteString
         credentialChanged()
@@ -189,6 +201,7 @@ final class IOSAppSettings {
     /// the share sheet's brand list: nothing another account saw stays behind).
     func forgetAccountSession() {
         try? accountStore.delete()
+        activeMode = nil
         clearSharedScope()
         credentialChanged()
     }
@@ -203,6 +216,7 @@ final class IOSAppSettings {
 
     func forgetPairing() {
         try? pairingClient.forget()
+        activeMode = nil
         credentialChanged()
     }
 
@@ -535,8 +549,16 @@ final class IOSAppModel {
     private(set) var linkPhase: MacLinkPhase = .idle
     /// A `studio://pair` link waiting for the scanner sheet to confirm and pair with it.
     var pendingInvite: PairingInvite?
-    /// Tries addresses (tests inject a fake probe).
-    @ObservationIgnored var connector = MacConnector()
+    /// Tries addresses (tests inject a fake probe): LAN / Bonjour ~2 s, the tunnel ~6 s.
+    @ObservationIgnored var connector = StudioPathFinder.orderedConnector
+    /// The Mac refused this phone's key while the owner also has the cloud: the cloud is used and
+    /// the Mac is not looked for again until a new pairing.
+    @ObservationIgnored private(set) var macRefused = false
+    /// One look for the Mac from the cloud at a time.
+    @ObservationIgnored private var macLookTask: Task<Bool, Never>?
+    /// Test seam: keep the injected in-memory services when the connection starts over (a
+    /// switch between the Mac and the cloud), so tests stay off the network.
+    @ObservationIgnored var keepsServicesOnReconnect = false
     /// Looks for the Mac with Bonjour (tests inject a fake).
     @ObservationIgnored var locateOnNetwork: @Sendable (_ macId: String?, _ names: [String]) async -> [URL] = { macId, names in
         await StudioBrowser.locate(macId: macId, names: names)
@@ -634,7 +656,16 @@ final class IOSAppModel {
     /// data are the owner's.
     var surface: RoleSurface {
         guard !isSample, settings.connectionMode == .cloud, let session = settings.accountSession else { return .owner }
-        return RoleSurface(access: session.effectiveAccess)
+        // The owner is on the cloud because the paired Mac did not answer: "Mac kapalı".
+        return RoleSurface(access: session.effectiveAccess, macOff: settings.pathPlan == .macThenCloud)
+    }
+
+    /// The small line at the top for the owner with a pairing: "Mac'e bağlı · Aynı Wi-Fi",
+    /// "Mac'e bağlı · Uzaktan" or "Bulut · Mac kapalı" (nil while searching, for sample data and
+    /// for everyone else).
+    var pathBadge: StudioPathBadge? {
+        guard !isSample else { return nil }
+        return StudioPathBadge.make(plan: settings.pathPlan, mode: connectionMode, phase: linkPhase)
     }
 
     /// A customer is signed in: the customer surface (`/api/client/*`).
@@ -892,11 +923,13 @@ final class IOSAppModel {
         let client = settings.makeClient()
         IOSUploads.configure(client)
         self.client = client
-        let caches = settings.makeCaches(client: client)
-        localSync = caches.sync
-        mediaCache = caches.media
-        conversationService = RemoteConversationService(client: client, streamDependencies: settings.streamDependencies, sync: caches.sync)
-        dataService = RemoteStudioDataService(client: client, streamDependencies: settings.streamDependencies, sync: caches.sync, media: caches.media)
+        if !keepsServicesOnReconnect {
+            let caches = settings.makeCaches(client: client)
+            localSync = caches.sync
+            mediaCache = caches.media
+            conversationService = RemoteConversationService(client: client, streamDependencies: settings.streamDependencies, sync: caches.sync)
+            dataService = RemoteStudioDataService(client: client, streamDependencies: settings.streamDependencies, sync: caches.sync, media: caches.media)
+        }
         configureSurface()
         configureAccountHooks()
         // The root rebuilds its home and drawer for the (maybe new) role.
@@ -1059,6 +1092,12 @@ final class IOSAppModel {
         }
         if Task.isCancelled { return }
         guard let found else {
+            // The owner's Mac did not answer (asleep, Studio closed, both phone switches off: all
+            // normal): on through the cloud, without a warning.
+            if StudioPathPolicy.fallsBackToCloud(plan: settings.pathPlan, mode: connectionMode) {
+                switchMode(.cloud)
+                return
+            }
             linkLost(.notFound)
             return
         }
@@ -1108,6 +1147,13 @@ final class IOSAppModel {
             Task { await connect() }
             return
         }
+        // The owner has the cloud too: a lost Mac means the cloud ("Bulut · Mac kapalı"), and a
+        // Mac that no longer takes this key is left alone until a new pairing.
+        if StudioPathPolicy.fallsBackToCloud(plan: settings.pathPlan, mode: connectionMode) {
+            if failure == .notRecognized { macRefused = true }
+            switchMode(.cloud)
+            return
+        }
         linkPhase = .failed(failure)
         if failure == .notRecognized {
             // Nothing more to try with this key: stop the feed and the chats (their reconnects
@@ -1122,14 +1168,58 @@ final class IOSAppModel {
         retryTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard let self, !Task.isCancelled else { return }
+            // The cloud is out of reach: the Mac on this Wi-Fi may still answer.
+            if await self.lookForMac() { return }
             await self.connect()
         }
     }
 
-    /// "Tekrar dene": search now (resets the backoff).
+    /// "Tekrar dene": search now (resets the backoff); on the cloud the owner's Mac first.
     func retryConnection() {
         linkFailures = 0
-        Task { await connect(userInitiated: true) }
+        Task {
+            if await lookForMac() { return }
+            await connect(userInitiated: true)
+        }
+    }
+
+    // MARK: Mac first, then the cloud (owner with both)
+
+    /// Go on the other way: the services, the streams and the screens start over on it.
+    private func switchMode(_ mode: ConnectionMode) {
+        guard !isSample, settings.pathPlan == .macThenCloud, connectionMode != mode else { return }
+        settings.activeMode = mode
+        reconnect()
+    }
+
+    /// On the cloud only because the Mac did not answer: look for it (Bonjour, the LAN, then the
+    /// tunnel; health checks only, nothing to the cloud) and move to it when it answers. Returns
+    /// true when it moved. Quiet: a Mac that is still off changes nothing on the screen.
+    @discardableResult
+    func lookForMac() async -> Bool {
+        guard !isSample, StudioPathPolicy.shouldLookForMac(plan: settings.pathPlan, mode: connectionMode, macRefused: macRefused),
+              let credential = settings.savedCredential else { return false }
+        if let running = macLookTask { return await running.value }
+        let task = Task { await self.runMacLook(credential) }
+        macLookTask = task
+        let moved = await task.value
+        if macLookTask == task { macLookTask = nil }
+        return moved
+    }
+
+    private func runMacLook(_ credential: DeviceCredential) async -> Bool {
+        let candidates = MacRoutePlanner.candidates(
+            lastKnown: credential.serverURL, routes: credential.routes, manual: settings.manualRemoteURL)
+        let locate = locateOnNetwork
+        let macId = credential.macId
+        let names = [credential.bonjourName, credential.serverName]
+        let found = await connector.firstReachable(candidates, macId: macId) {
+            await locate(macId, names).map { MacRoute(.bonjour, $0) }
+        }
+        guard found != nil, !Task.isCancelled,
+              StudioPathPolicy.shouldLookForMac(plan: settings.pathPlan, mode: connectionMode, macRefused: macRefused) else { return false }
+        switchMode(.mac)
+        return true
     }
 
     /// An authenticated request against the address that answered (tests use the in-memory
@@ -1169,7 +1259,7 @@ final class IOSAppModel {
     /// Follow network changes (Wi-Fi on/off, another network): look for the Mac again. Mac mode
     /// only: the cloud has one address (its retries use the backoff and coming back to the app).
     func startNetworkMonitor() {
-        guard autoRetry, pathMonitor == nil, !isSample, !isCloud else { return }
+        guard autoRetry, pathMonitor == nil, !isSample, settings.pathPlan.triesMac else { return }
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let satisfied = path.status == .satisfied
@@ -1180,6 +1270,15 @@ final class IOSAppModel {
     }
 
     private func networkChanged(satisfied: Bool) {
+        // The owner on the cloud: another network may have the Mac (home Wi-Fi again).
+        if satisfied, isInForeground, hasLoaded,
+           StudioPathPolicy.shouldLookForMac(plan: settings.pathPlan, mode: connectionMode, macRefused: macRefused) {
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                await lookForMac()
+            }
+            return
+        }
         guard satisfied, isInForeground, !isCloud, settings.savedCredential != nil, hasLoaded,
               MacLinkPolicy.mayAutoSearch(phase: linkPhase) else { return }
         linkFailures = 0
@@ -1290,6 +1389,8 @@ final class IOSAppModel {
     /// Pair with the Mac whose QR code was scanned (or whose link was opened), then connect.
     func pair(with invite: PairingInvite) async throws(StudioAPIError) {
         _ = try await settings.pairingClient.pair(invite: invite, deviceName: UIDevice.current.name, connector: connector)
+        macRefused = false
+        settings.activeMode = nil
         settings.credentialChanged()
         reconnect()
     }
@@ -1454,7 +1555,10 @@ final class IOSAppModel {
     @discardableResult
     func forgetMac(timeout: Duration = .seconds(8)) async -> String? {
         var failure: StudioAPIError?
-        if !isSample {
+        if !isSample, isCloud {
+            // On the cloud the Mac cannot be told (the key is the Mac's): remove it there too.
+            failure = .offline
+        } else if !isSample {
             let service = dataService
             // Not connected right now: a short try only, the owner is waiting on the button.
             let wait = connection.isConnected ? timeout : min(timeout, .seconds(3))
@@ -1477,6 +1581,7 @@ final class IOSAppModel {
             }
         }
         settings.forgetPairing()
+        macRefused = false
         reconnect()
         return DeviceSelfRevoke.needsMacSideRemoval(after: failure) ? DeviceSelfRevoke.macSideNotice : nil
     }
@@ -1566,13 +1671,22 @@ final class IOSAppModel {
     @discardableResult
     func signOut(timeout: Duration = .seconds(8)) async -> String? {
         var failure: StudioAPIError?
-        if !isSample, isCloud {
-            let service = dataService
-            client.setSessionHooks(nil)
+        // On the Mac (the owner who also has the account): the cloud is told with its own client.
+        let macModeAccount = !isSample && !isCloud ? settings.accountSession : nil
+        if !isSample, isCloud || macModeAccount != nil {
+            let signOutHere: @Sendable () async throws -> Void
+            if let macModeAccount {
+                let cloudClient = APIClient(baseURL: macModeAccount.serverURL, auth: AccountSessionAuth(store: settings.accountStore))
+                signOutHere = { try await cloudClient.logout() }
+            } else {
+                let service = dataService
+                signOutHere = { try await service.signOut() }
+                client.setSessionHooks(nil)
+            }
             failure = await withTaskGroup(of: StudioAPIError?.self) { group in
                 group.addTask {
                     do {
-                        try await service.signOut()
+                        try await signOutHere()
                         return nil
                     } catch {
                         return StudioAPIError.from(error)
@@ -1850,6 +1964,8 @@ final class IOSAppModel {
     }
 
     private func refreshAfterForeground() async {
+        // The owner on the cloud: the Mac may be reachable again (home, the Mac woke up).
+        if await lookForMac() { return }
         // Back in the foreground: the account may have another role or other brands now (the
         // owner took a brand away while the phone slept). A changed surface starts over itself.
         if isCloud, !isSample, case .connected = linkPhase {
