@@ -1,0 +1,16 @@
+/*
+ * The canvas on the iPhone. Studio's host (host.tsx) places Wecra's canvas with Tailwind's
+ * `absolute inset-0`; this page has no Tailwind, so those two utilities are here. The canvas
+ * fills the web view; the app's toolbar and navigation bar are native, outside it.
+ */
+.absolute {
+  position: absolute;
+}
+.inset-0 {
+  inset: 0;
+}
+.wecra-canvas {
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
+}

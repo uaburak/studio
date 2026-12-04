@@ -8,6 +8,7 @@ import {
   type ClaudeControl,
   CONVERSATION_REPLAY_LIMIT,
   type ConversationStreamMessage,
+  DEVICE_CANVAS_JOB_TYPES,
   decodeMessage,
   type ErrorCode,
   type ErrorIssue,
@@ -95,6 +96,13 @@ type WorkerAttachment = {
   persistedAt?: number;
   /** `hello.notify`: the worker understands `hub.notify` (older workers never get it). */
   notify?: boolean;
+  /**
+   * A phone's Wecra engine (`/device-worker`, routes/hub.ts `/api/hub/canvas`): the account it
+   * signed in with and its brands (null: the owner's, every brand). Such a worker runs only
+   * `DEVICE_CANVAS_JOB_TYPES` of those brands, and only while no other worker that runs the type
+   * is connected (`deviceMayRun`).
+   */
+  device?: { userId: string; brands: string[] | null };
 };
 /**
  * `scoped`: an Admin opened the socket (lib/admin-scope.ts): presence goes out without the
@@ -220,6 +228,23 @@ export class Hub extends DurableObject<Env> {
         connectedAt: now,
         lastSeenAt: now,
         ...(workerTokenId ? { workerTokenId } : {}),
+      } satisfies WorkerAttachment);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (url.pathname === "/device-worker") {
+      // A phone's canvas worker: authenticated (an owner or Admin session) and scoped by the route
+      // (/api/hub/canvas); tagged with its session and account so ending them closes it.
+      const userId = url.searchParams.get("user");
+      if (!userId) return new Response("user is required", { status: 400 });
+      const brandsParam = url.searchParams.get("brands");
+      const brands = brandsParam === null ? null : brandsParam.split(",").filter(Boolean);
+      this.ctx.acceptWebSocket(server, ["worker", "device-worker", ...principalTags(url)]);
+      server.serializeAttachment({
+        role: "worker",
+        connectedAt: now,
+        lastSeenAt: now,
+        device: { userId, brands },
       } satisfies WorkerAttachment);
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -838,13 +863,18 @@ export class Hub extends DurableObject<Env> {
         }
       }
     }
+    // A phone's canvas worker: its canvas types only, one at a time, below every other worker.
+    const device = att.device !== undefined;
+    const capabilities = device
+      ? hello.capabilities.filter((c) => (DEVICE_CANVAS_JOB_TYPES as readonly string[]).includes(c))
+      : hello.capabilities;
     Object.assign(att, {
       workerId: hello.workerId,
-      capabilities: hello.capabilities,
-      concurrency: hello.concurrency ?? 1,
-      lightConcurrency: hello.lightConcurrency || undefined,
-      preference: hello.preference,
-      features: hello.features,
+      capabilities,
+      concurrency: device ? 1 : (hello.concurrency ?? 1),
+      lightConcurrency: device ? undefined : hello.lightConcurrency || undefined,
+      preference: device ? DEVICE_WORKER_PREFERENCE : hello.preference,
+      features: device ? undefined : hello.features,
       notify: hello.notify === true,
       draining: false,
       persistedAt: Date.now(),
@@ -860,7 +890,7 @@ export class Hub extends DurableObject<Env> {
     await this.dispatchQueued();
     // Statistics and comments that came due while no worker was there go out now, not on the
     // first sweep minutes later (the 5-minute check still applies; it queues and dispatches).
-    if (!isCanvasRunner(hello.capabilities)) await this.queueEngagementIfDue(Date.now());
+    if (!device && !isCanvasRunner(capabilities)) await this.queueEngagementIfDue(Date.now());
     await this.markWaiting();
     await this.scheduleAlarm();
     await this.broadcastPresence();
@@ -1063,6 +1093,7 @@ export class Hub extends DurableObject<Env> {
    * met by this worker's features. A worker that announced no features meets everything.
    */
   private workerMayRun(att: WorkerAttachment, row: JobRow, pool: WorkerSocket[]): boolean {
+    if (att.device && !deviceMayRun(att.device, row, pool)) return false;
     const requirements = row.requirements;
     if (!requirements?.length) return true;
     const effective = effectiveRequirements(
@@ -1175,7 +1206,7 @@ export class Hub extends DurableObject<Env> {
    */
   private async queueEngagementIfDue(now: number): Promise<void> {
     const sockets = this.workerSockets();
-    const cadence = sockets.some((w) => !isCanvasRunner(w.att.capabilities ?? []));
+    const cadence = sockets.some((w) => !w.att.device && !isCanvasRunner(w.att.capabilities ?? []));
     // Only the Mac app's canvas runner (F3.11): its 5-minute sweep does not read the statistics
     // tables; the Mac worker's hello does when it comes.
     if (!cadence && sockets.length > 0) return;
@@ -1614,8 +1645,28 @@ function principalTags(url: URL): string[] {
  * older Mac worker.
  */
 function isMacAttachment(att: WorkerAttachment): boolean {
-  if (isCanvasRunner(att.capabilities ?? [])) return false;
+  if (att.device || isCanvasRunner(att.capabilities ?? [])) return false;
   return att.features === undefined || att.features.includes("host:mac");
+}
+
+/** A phone's canvas worker comes after every other worker ("Mac first"). */
+const DEVICE_WORKER_PREFERENCE = -1000;
+
+/**
+ * Whether a phone's canvas worker may take `row`: a job of its brands (the owner's phone: any),
+ * and only while no other worker that runs the type is connected — the Mac app's canvas runner
+ * keeps the canvas jobs whenever it is there, even when it is busy (they wait for it).
+ */
+export function deviceMayRun(
+  device: { brands: string[] | null },
+  row: Pick<JobRow, "type" | "brandId">,
+  pool: readonly { att: { capabilities?: string[]; device?: unknown; draining?: boolean } }[],
+): boolean {
+  if (device.brands !== null && (!row.brandId || !device.brands.includes(row.brandId)))
+    return false;
+  return !pool.some(
+    (w) => !w.att.device && !w.att.draining && (w.att.capabilities ?? []).includes(row.type),
+  );
 }
 
 /** The worker's capabilities in one lane (unknown types are heavy, as `jobLane` says). */

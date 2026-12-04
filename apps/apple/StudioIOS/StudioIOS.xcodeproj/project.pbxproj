@@ -196,6 +196,7 @@
 				6F0000000000000000000013 /* Sources */,
 				6F0000000000000000000014 /* Frameworks */,
 				6F0000000000000000000015 /* Resources */,
+				6F0000000000000000000080 /* Wecra (iPhone) */,
 				6F0000000000000000000019 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
@@ -223,6 +224,7 @@
 				6F0000000000000000000023 /* Sources */,
 				6F0000000000000000000024 /* Frameworks */,
 				6F0000000000000000000025 /* Resources */,
+				6F0000000000000000000081 /* Wecra reference (Mac) */,
 			);
 			buildRules = (
 			);
@@ -365,6 +367,49 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		6F0000000000000000000080 /* Wecra (iPhone) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Wecra (iPhone)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/../scripts/build-wecra-web.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+		6F0000000000000000000081 /* Wecra reference (Mac) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Wecra reference (Mac)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/../scripts/wecra-mac-reference.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		6F0000000000000000000013 /* Sources */ = {

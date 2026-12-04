@@ -2,8 +2,9 @@ import StudioKit
 import UIKit
 
 /// An opened post: zoomable slides, Post | Sürümler, "Neyi değiştireyim?", Zamanla and Onayla.
-/// The design itself is edited on the Mac (no layer editing on the phone); a change asked for
-/// here becomes a new version there (PostEditSession).
+/// The design itself is edited on the Mac; a change asked for here becomes a new version there
+/// (PostEditSession). A version saved on Wecra's canvas also opens on the phone's own Wecra canvas
+/// ("Tuvalde düzenle", WecraEditorViewController) when the build carries Wecra.
 final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
     enum DetailTab: Int, CaseIterable {
         case post, versions
@@ -448,6 +449,10 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
         if let failure = card.generationFailure {
             tabContent.addArrangedSubview(failureCard(failure))
         }
+        // A version saved on the canvas: Wecra's own canvas on the phone.
+        if app.canEditOnCanvas(s.activeVersion) {
+            tabContent.addArrangedSubview(canvasEditCard())
+        }
 
         // Caption
         // As on a Postlar post: the brand in bold, the caption, its hashtags.
@@ -842,6 +847,38 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
         }
         children.append(UIMenu(options: .displayInline, children: [off]))
         return children
+    }
+
+    /// "Tuvalde düzenle": the version's Wecra document on the phone (WecraEditorViewController).
+    private func canvasEditCard() -> UIView {
+        let card = IOSCardView(padding: 14, spacing: 10, background: IOSTheme.fill)
+        card.layer.borderWidth = 0
+        let icon = ChatViews.icon("square.on.square.intersection.dashed", IOSTheme.textSecondary, size: 13)
+        let lock = session.canvasLock()
+        var note = lock?.message ?? "Tasarım Wecra tuvalinde; telefonda düzenleyebilirsin. Kaydet yeni sürüm yapar."
+        if let draft = app.canvasDrafts?.meta(session.content.id) {
+            let at = Date(timeIntervalSince1970: draft.savedAt / 1000)
+            note += " Bu iPhone'da kaydedilmemiş bir taslak var (\(TurkishFormat.dayAndTime(at)))."
+        }
+        card.stack.addArrangedSubview(UIStackView.h([icon, UILabel.studio(note, size: 14, lines: 0, style: .subheadline)], spacing: 8, alignment: .top))
+        let open = UIButton.studioPill(title: lock == nil || lock?.canUnlock == true ? "Tuvalde düzenle" : "Tuvalde aç",
+                                       kind: .ink, image: "pencil.and.outline") { [weak self] in self?.openCanvas() }
+        card.stack.addArrangedSubview(UIStackView.h([open, UIView.spacer()], spacing: 8))
+        return card
+    }
+
+    private func openCanvas() {
+        guard let version = session.activeVersion, let drafts = app.canvasDrafts else { return }
+        Haptics.tap()
+        let schedules: [String] = session.card.schedule.map { [TurkishFormat.dayAndTime($0.scheduledAt)] } ?? []
+        let target = WecraEditorViewController.Target(
+            contentId: session.content.id, version: version.version, title: session.content.title,
+            status: session.content.status, lock: session.canvasLock(), schedules: schedules)
+        let editor = WecraEditorViewController.presented(client: app.client, drafts: drafts, target: target) { [weak self] in
+            guard let self else { return }
+            Task { await self.session.load() }
+        }
+        present(editor, animated: true)
     }
 
     private func canvasNoteCard() -> UIView {

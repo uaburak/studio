@@ -19,7 +19,10 @@ kaldırıldı; özellikleri Electron'a taşındı.
 | `.../Services`, `.../Sample` | Servis protokolleri ve gerçek API uygulamaları; `SampleBackend` (önizleme ve test için bellekte örnek veri) |
 | `.../Shared` | Uygulama ile uzantıların ortak depolaması (`StudioSharedContainer`, `SharedDeviceTokenStore`), widget özeti ve önbelleği, `studio://open/...` bağlantıları, paylaşım kutusu (`ShareInbox`) |
 | `.../Media` | Video yükleme kararı ve yeniden kodlama (`VideoUploadPlanner`, `VideoPreparation`), paylaşılan görselin hazırlanması (`ImagePreparation`) |
+| `.../Wecra` | Wecra sayfasının şeması ve API iletimi (`WecraWeb`), tuval taslakları ve düzenleme kuralları, telefonun tuval worker'ı (Hub protokolü) |
 | `StudioIOS/` | iPhone uygulaması (yalnızca iPhone, `TARGETED_DEVICE_FAMILY = 1`) |
+| `StudioIOS/StudioIOS/Wecra` | Wecra motorunun `WKWebView` barındırıcısı, tuval düzenleyici ekranı, tuval worker'ının uygulama bağı |
+| `WecraWeb/` | Telefonun Wecra sayfası (yalnızca yapıştırıcı kod; Wecra derleme anında eklenir, git'e girmez: "Wecra iPhone'da") |
 | `StudioIOS/StudioShare` | Paylaşım uzantısı "Studio'ya gönder" (UIKit, `$(STUDIO_BUNDLE_ID).share`) |
 | `StudioIOS/StudioWidget` | Widget (WidgetKit; zorunlu olarak SwiftUI, `$(STUDIO_BUNDLE_ID).widget`) |
 | `scripts/` | `generate-ios-project.sh` (Xcode projesini üretir), `install-ios-device.sh` (bağlı iPhone'a kurar), `seed-local-api.sh` + `capture-fixtures.sh` (uygulamasız bir API'ye örnek veri ve StudioKit fixture'ları), `make-icon.swift` |
@@ -110,7 +113,8 @@ dener (yerel ağ izni uygulamanınkidir; evin dışında tünel gerekir).
   gösterilir. Uygulama veri değişince ve arka plana geçince widget'ı yeniler.
 - **Postlar ve post ayrıntısı**: ızgara, hash doğrulamalı onay, kontroller listesi ve onay uyarısı,
   açıklama düzenleme, yuva doldurma, zamanlama, "Neyi değiştireyim?". Tuvalde düzenlenmiş postlar
-  telefonda salt-okunur ("Mac'te düzenle"). Reels ayrıntısında **Müzik** (hareketli grafik ve
+  derlemede Wecra varsa telefonun Wecra tuvalinde açılır ("Tuvalde düzenle", aşağıda "Wecra
+  iPhone'da"); yoksa telefonda salt-okunurdur ("Mac'te düzenle"). Reels ayrıntısında **Müzik** (hareketli grafik ve
   seslendirmeli tarifler): şu anki parça, "Değiştir" menüsünde markanın ve genel kütüphanenin parçaları
   (`GET /api/music/tracks`, menü açılınca okunur) ve "Müziği kapat"; seçim `content.render` (`mp4`,
   `reel.music.trackId`) ile yeni sürüm olur, geri alınabilir. Kütüphane yönetimi (yükleme, etiket) Mac'te.
@@ -132,6 +136,90 @@ dener (yerel ağ izni uygulamanınkidir; evin dışında tünel gerekir).
   en çok bir bildirim; jeton bekleyen bir zamanlamadan önce doluyorsa (ya da ölmüşse) daha acil
   "Zamanlanmış post yayınlanamayacak". Aynı arka plan yenilemesinde, hesaplar en sık 4 saatte bir,
   zamanlamalar yalnızca riskli hesap varken okunur; dokununca Ayarlar → Hesaplar açılır.
+
+## Wecra iPhone'da
+
+Wecra (sahibin tasarım motoru: `engine.wasm` + düzenleyici) Mac'te Electron sayfasında çalışır: post
+düzenleyicinin tuvali ve gizli tuval çalıştırıcısı (`canvas.read` / `apply` / `create` …),
+`apps/desktop/src/renderer/features/{post-editor/wecra,canvas-runner}`. Telefon aynı motoru ve **aynı
+Studio kodunu** çalıştırır; yeniden yazılmış bir motor ya da ikinci bir kayıt yolu yoktur.
+
+**Karar: `WKWebView` içinde yerel paketlenmiş sayfa.** Wecra'nın motoru WebAssembly + WebGL 2 / WebGPU
+ile çizen bir web motorudur; iOS'ta bunu çalıştırabilen tek yer WebKit'tir. Sayfa `apps/apple/WecraWeb`
+(yalnızca bizim yapıştırıcı kodumuz: köprü, telefonun font servisi, çizim / düzenleme / iş giriş
+noktaları); Wecra'nın kendisi ve Studio'nun tuval kodu (`save.ts`, `bundle.ts`, `fonts.ts`,
+`canvas-runner/run.ts` …) masaüstünden olduğu gibi içe aktarılır ve masaüstünün Vite'ı ile tek klasöre
+paketlenir. Uygulama sayfayı `studio-wecra://app/` şemasından sunar (`WecraSchemeHandler`):
+
+- sayfanın dosyaları uygulama paketindeki `WecraWeb/` klasöründen (Wasm `application/wasm` ile);
+- `/api/…` uygulamanın bağlı olduğu Studio API'sine iletilir, oturum / cihaz anahtarı **burada**
+  eklenir; sayfa hiçbir jeton görmez (Mac'in `studio://` protokolünün yaptığı gibi). Sayfa API'yi
+  kendi kökeninden çağırdığı için CORS da yoktur; şema WebKit'te güvenli bağlamdır (`crypto.subtle`);
+- köprü: uygulama → sayfa `callAsyncJavaScript` ile `window.wecraHost.call(ad, parametreler)` (JSON
+  yanıt), sayfa → uygulama `wecra` mesaj işleyicisi (hazır, ilerleme, düzenleyici durumu); baytlar
+  base64.
+
+Mac'in ana süreci yerine sayfa telefonda kendi köprülerini kurar: `window.designer.fonts` (yüklü font
+yok, Google kataloğu yok) ve `window.studio.fonts.brand` (markanın font dosyaları; yüzleri Mac'in
+okuyucusuyla, `main/sfnt.ts`, kendi tablolarından okunur, `latin` + `latin-ext` alt kümeleri tek fonta
+birleştirilir). Marka fontları buluttan, markanın medya kütüphanesindeki dosyalardan gelir (marka
+kitinin rolleri, `/api/assets/{id}/content`). Belgenin kullandığı bir aile ne markada ne Wecra'nın
+paketindeki Inter'de yoksa metin Inter'le çizilir ve Mac'teki kural geçer: o belgeden sürüm oluşmaz.
+
+Motor iOS'ta WebGPU'yu kendi platform kuralıyla kapatır (`gfx.ts`: "mobile") ve WebGL 2 ile çizer;
+Mac'te Electron WebGPU ile çizer. **Doğrulama (simülatör, iPhone 17 / iOS 27):** `probe` → WebGL 2
+(Apple GPU), WebAssembly, WebGPU var, güvenli bağlam, `DecompressionStream`, `OffscreenCanvas`.
+`IOSWecraEngineTests` Mac'in Electron'da ürettiği belgeyi (Montserrat — marka fontu yolu, WOFF2 +
+alt küme birleştirme — Inter, şekiller, görsel; iki 1080×1350 kare) telefonda açar, 2x PNG dışa aktarır
+ve Mac'in PNG'leriyle piksel piksel karşılaştırır (sınır: ortalama fark < 0,5/255, 64'ten büyük farklı
+piksel < %0,1; ölçülen: 0,001/255 ve %0,0016 — yalnızca birkaç kenar pikseli).
+
+**Tuvalde düzenleme (post ayrıntısı → "Tuvalde düzenle").** Wecra belgeli bir sürümde (sahip ve Admin;
+müşteride yok) `WecraEditorViewController` açılır: ortada Wecra'nın kendi tuvali (Mac'teki gibi
+`EditorApp`, gömme kipinde yalnızca tuval; Wecra'nın `CanvasController`'ı dokunmayı kendisi işler:
+dokun → seç, sürükle → taşı, tutamaçlar → ölçekle, iki parmak → yakınlaştır / kaydır), çevresi yerli
+UIKit: üstte Kapat · başlık ve durum · Kaydet; altta Geri al, Yinele, Katmanlar (sayfa: kareler ve
+katmanlar, dokun → seç ve yakınlaş, kaydır → gizle / göster, sil), Metni düzenle (seçili metin iOS
+klavyesiyle bir sayfada; tek geri alma adımı), Çoğalt, Sil; "…" menüsünde Sığdır, Seçime yakınlaş,
+Öne getir / Arkaya gönder, Göster / gizle ve "Kareleri PNG olarak paylaş" (2x). Kayıt modeli Mac'inkinin
+kendisidir (`WecraPostSession`, session.ts): her düzenleme önce bu iPhone'daki taslağa yazılır
+(`CanvasDraftStore`, hesap kapsamına özel `Application Support/WecraDrafts/<kapsam>`; API çağrısı
+yok), Kaydet ve değişiklikle Kapat `manual_edit` sürümü yapar (renderlar, görseller varlık olarak,
+paket, `content.check`); geri alıp sürüme dönünce taslak silinir; kareler postun biçimine uymazsa ya
+da bir font eksikse sürüm oluşmaz, taslak kalır; eski sürümde yapılmış ya da kilitli posttaki taslak
+sorulur. Salt okunur kuralı Mac'in `editLock`'u (`CanvasEditLock`): yayınlandı / yayınlanıyor / AI
+çalışıyor / eski sürüm her zaman, onaylı ve zamanlanmış post "Düzenle" onaylanana dek (sürüm
+kaydedilince onay kalkar). Tek fark sunucunun kuralı: telefon `expectedCurrentVersion` gönderir;
+bu arada başka bir sürüm kaydedildiyse 409 gelir ve "Benimkini kaydet" (o sürümün üstüne) ya da "Yeni
+sürümü aç" (değişiklikler taslakta) sorulur. Uygulama arka plana geçerken taslak hemen yazılır.
+
+**Telefon, tuval işleri için worker (Mac kapalıyken).** Uygulama öndeyken, bulutta sahip ya da Admin
+oturumuyla ve derlemede Wecra varken telefon Hub'a `GET /api/hub/canvas` ile bağlanır
+(`CanvasWorkerClient`, `PhoneCanvasWorker`): worker protokolü Mac'in tuval yürütücüsüyle aynı (hello,
+ack, ilerleme, heartbeat, sonuç onaylanana dek saklanır, iptal), worker jetonu değil hesabın oturumu
+kullanılır. Yalnızca `canvas.read` / `canvas.apply` / `canvas.create` (`DEVICE_CANVAS_JOB_TYPES`;
+`canvas.session` Mac'in oturum sunucusuna gider, `canvas.import` Mac'teki dosyaları okur), tek seferde
+bir iş, gizli bir Wecra sayfasında Mac'in `runCanvasJob` koduyla. Hub tarafı (`hub.ts` `/device-worker`):
+müşteri oturumu reddedilir, Admin'in telefonu yalnızca kendi markalarının işlerini alır, **Mac'in tuval
+çalıştırıcısı bağlıyken telefona hiç tuval işi verilmez** (Mac dolu olsa da iş Mac'i bekler), oturum
+bitince soket kapanır. Arka plana geçerken süren iş 20 sn içinde bitmezse `job.release` ile bırakılır ve
+Hub onu hemen yeniden kuyruğa alır (sürüm işin en sonunda oluştuğu için yarım kayıt olmaz);
+`BGProcessingTask` kullanılmaz (WebKit arka planda askıya alınır). Tuval düzenleyici açıkken worker
+durur (telefonda tek Wecra motoru). Ayarlar → Hakkında → Wecra'dan kapatılabilir.
+
+**Paketleme (Wecra asla git'e girmez).** Wecra kapalı kaynaktır, bu depo herkese açıktır. Sayfa her
+derlemede Xcode'un "Wecra (iPhone)" aşamasında (`scripts/build-wecra-web.sh` →
+`WecraWeb/build.mjs`) Wecra'nın bu Mac'teki kopyasından üretilir: önce bu kopyanın
+`apps/desktop/src/renderer/vendor/wecra-editor` klasörü, yoksa (git worktree) ana çalışma ağacınınki,
+ya da `STUDIO_WECRA_EDITOR`. Çıktı yalnızca DerivedData'ya (`$PROJECT_TEMP_DIR/WecraWeb`, parmak izi
+değişmedikçe yeniden derlenmez) ve uygulama paketine yazılır; depoya hiçbir Wecra dosyası ya da ondan
+türeyen dosya girmez. Kopya, Node ya da `apps/desktop/node_modules` yoksa uygulama Wecra'sız derlenir
+ve özellik kapalı gelir (`WecraWebHost.isAvailable`); `Config/Local.xcconfig`'te `STUDIO_WECRA = NO`
+bilerek kapatır. Bu aşama proje dışındaki dosyaları okuduğu için uygulama hedefinde
+`ENABLE_USER_SCRIPT_SANDBOXING = NO`. Test hedefinin "Wecra reference (Mac)" aşaması
+(`scripts/wecra-mac-reference.mjs`) aynı sayfayı Electron'da (Mac uygulamasının çalışma ortamı)
+açıp piksel testinin referansını `StudioIOS/build/wecra-reference`'a (gitignore) yazar; Electron yoksa
+test nedenini söyleyip atlanır.
 
 ## Roller: tek uygulama (Süper admin, Admin, Müşteri)
 

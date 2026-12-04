@@ -613,6 +613,18 @@ export const CANVAS_JOB_TYPES = [
 ] as const satisfies readonly JobType[];
 
 /**
+ * The canvas jobs a phone runs with the Wecra engine it carries (apps/apple WecraWeb, Aşama 4), on
+ * `GET /api/hub/canvas` with an owner or Admin session, only while no other worker that runs the
+ * type (the Mac app's canvas runner) is connected ("Mac first"). Not `canvas.session` (its calls go
+ * straight to the Mac app) nor `canvas.import` (the Wecra files are on the Mac).
+ */
+export const DEVICE_CANVAS_JOB_TYPES = [
+  "canvas.read",
+  "canvas.apply",
+  "canvas.create",
+] as const satisfies readonly (typeof CANVAS_JOB_TYPES)[number][];
+
+/**
  * A connected worker that only runs canvas jobs: the Mac app's canvas runner. It is not "the Mac
  * worker" (presence `online`, Claude / Gemini commands): only the jobs it announces go to it.
  */
