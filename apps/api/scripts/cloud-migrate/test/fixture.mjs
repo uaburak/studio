@@ -326,7 +326,7 @@ function md5(data) {
 }
 
 /** R2 index in Miniflare's schema (copied from a real persist folder). */
-function createR2Index(path) {
+export function createR2Index(path) {
   const db = new DatabaseSync(path);
   db.exec(`
     CREATE TABLE _mf_objects (key TEXT PRIMARY KEY, blob_id TEXT, version TEXT NOT NULL, size INTEGER NOT NULL,
@@ -572,6 +572,19 @@ export function fakeS3() {
         `<?xml version="1.0"?><ListBucketResult><IsTruncated>false</IsTruncated>${items}</ListBucketResult>`,
         { status: 200 },
       );
+    }
+    if (init.method === "GET") {
+      const o = objects.get(key);
+      if (!o) return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+      return new Response(o.bytes, {
+        status: 200,
+        headers: {
+          "content-length": String(o.bytes.length),
+          etag: `"${md5(o.bytes)}"`,
+          "content-type": o.contentType ?? "",
+          ...o.meta,
+        },
+      });
     }
     return new Response("", { status: 400 });
   };

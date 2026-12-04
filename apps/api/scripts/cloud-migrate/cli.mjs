@@ -3,7 +3,6 @@
 //   pnpm --filter @studio/api migrate:cloud -- <plan|export|apply|verify|reset> [seçenekler]
 // See apps/api/README.md → "Buluta veri taşıma". The source is only read; the target is touched
 // only with --apply.
-import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   applyCommand,
@@ -13,7 +12,7 @@ import {
   resetCommand,
   verifyCommand,
 } from "./commands.mjs";
-import { MigrationError } from "./util.mjs";
+import { MigrationError, parseCommandLine } from "./util.mjs";
 
 const HELP = `Studio bulut taşıma aracı (D1 + R2). Kaynak yalnızca okunur.
 
@@ -76,37 +75,7 @@ const VALUES = {
 };
 
 export function parseArgs(argv) {
-  const args = argv.filter((a) => a !== "--");
-  const options = defaultOptions();
-  let command = null;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    const [name, inline] =
-      arg.startsWith("--") && arg.includes("=") ? arg.split(/=(.*)/s) : [arg, undefined];
-    if (name === "-h" || name === "--help") return { command: "help", options };
-    if (FLAGS[name]) {
-      options[FLAGS[name]] = true;
-    } else if (VALUES[name]) {
-      const [key, kind] = VALUES[name];
-      const value = inline ?? args[++i];
-      if (value === undefined) throw new MigrationError(`${name} bir değer ister.`);
-      if (kind === "path") options[key] = resolve(value);
-      else if (kind === "int") {
-        const n = Number(value);
-        if (!Number.isInteger(n) || n <= 0)
-          throw new MigrationError(`${name}: pozitif tam sayı olmalı.`);
-        options[key] = n;
-      } else if (Array.isArray(kind)) {
-        if (!kind.includes(value)) throw new MigrationError(`${name}: ${kind.join(" | ")} olmalı.`);
-        options[key] = value;
-      } else options[key] = value;
-    } else if (!name.startsWith("-") && !command) {
-      command = name;
-    } else {
-      throw new MigrationError(`Bilinmeyen seçenek: ${arg} (yardım: --help)`);
-    }
-  }
-  return { command: command ?? "help", options };
+  return parseCommandLine(argv, { flags: FLAGS, values: VALUES, defaults: defaultOptions() });
 }
 
 const COMMANDS = {

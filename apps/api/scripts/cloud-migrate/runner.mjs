@@ -152,6 +152,15 @@ export class WranglerTarget {
     ];
   }
 
+  d1MigrationsApplyArgs() {
+    return ["d1", "migrations", "apply", this.database, ...this.location(), "-c", this.config];
+  }
+
+  /** Brings the target's schema to the newest migration (apps/api/migrations). */
+  async d1MigrationsApply() {
+    await this.run(this.d1MigrationsApplyArgs());
+  }
+
   /** How a person runs the same command by hand (from apps/api). */
   commandLine(args) {
     return ["npx", "wrangler", ...args].map(shellQuote).join(" ");

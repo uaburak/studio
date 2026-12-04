@@ -152,3 +152,82 @@ export function tableDecision(name, options = {}) {
     reason: "Bu araç yazılırken bilinmeyen tablo: güvenli taraf olarak taşınıyor, kontrol edin.",
   };
 }
+
+// --- Reverse direction (migrate:local): cloud → Mac ------------------------------------------
+
+/**
+ * Tables the Mac keeps as they are (cloud rows are not taken, local rows are not touched): cloud
+ * sessions and tokens mean nothing on the Mac, and the Mac's own pairing records stay its own.
+ */
+export const LOCAL_KEEP_TABLES = {
+  user_sessions:
+    "Bulut oturumları (hash); Mac'te yeniden giriş yapılır, Mac'in kendi oturumları kalır.",
+  worker_tokens: "Bulut worker token'ları; Mac'in worker'ı kendi token'ını kullanır.",
+  oauth_flows: "Bulut hesap bağlama akışları (30 dakikalık); geçici.",
+  rate_limits: "Hız sınırı sayaçları; geçici.",
+  devices: "Mac'e eşlenmiş telefonlar; Mac'in kendi kaydı korunur.",
+  pairing_codes: "Mac eşleştirme kodları (2 dakikalık); Mac'in kendisi.",
+  pairing_failures: "Eşleştirme hız sınırı kayıtları; Mac'in kendisi.",
+  host_settings_changes: "iPhone → Mac ayar köprüsü; Mac'e özgü.",
+};
+
+/** Tables reviewed for the reverse direction beyond KNOWN_MIGRATED_TABLES. */
+export const LOCAL_KNOWN_TABLES = new Set([
+  ...KNOWN_MIGRATED_TABLES,
+  "users",
+  "user_brands",
+  "user_invites",
+  "client_feedback",
+  "client_shares",
+  "client_uploads",
+  "music_notices",
+  "music_tracks",
+  "sync_tombstones",
+]);
+
+/**
+ * The reverse decision for one table. Every taken table is MIRRORED: the local rows in scope are
+ * replaced by the cloud's. `where`: which cloud rows are taken (SQL on the table); `keepLocal`:
+ * local rows left alone (outside the mirror). `null` means internal.
+ */
+export function localTableDecision(name) {
+  if (isInternalTable(name)) return null;
+  if (LOCAL_KEEP_TABLES[name]) return { migrate: false, reason: LOCAL_KEEP_TABLES[name] };
+  if (name === "jobs") {
+    return {
+      migrate: true,
+      where: `"status" IN (${TERMINAL_JOB_STATUSES.map((s) => `'${s}'`).join(", ")})`,
+      keepLocal: null,
+      reason:
+        "Yalnızca biten işler alınır; Mac'teki eski kuyruk da silinir (bir iş iki kez çalışmasın).",
+    };
+  }
+  if (name === "app_meta") {
+    const macOnly = Object.entries(APP_META_KEYS)
+      .filter(([, v]) => !v.migrate)
+      .map(([k]) => `'${k}'`)
+      .join(", ");
+    return {
+      migrate: true,
+      where: `"key" NOT IN (${macOnly})`,
+      keepLocal: `"key" IN (${macOnly})`,
+      reason: "Mac'e özgü anahtarlar (mac_routes, host_settings_state) Mac'te kalır.",
+    };
+  }
+  if (name === "users" || name === "user_brands") {
+    return { migrate: true, reason: "Hesaplar alınır (bulutta da kalır)." };
+  }
+  if (LOCAL_KNOWN_TABLES.has(name)) {
+    return {
+      migrate: true,
+      reason: ENCRYPTED_COLUMNS[name]
+        ? "Şifreli alanlar bayt bayt (Mac'in kasa anahtarı buluttakiyle aynı olmalı)."
+        : "",
+    };
+  }
+  return {
+    migrate: true,
+    flagged: true,
+    reason: "Bu araç yazılırken bilinmeyen tablo: güvenli taraf olarak alınıyor, kontrol edin.",
+  };
+}

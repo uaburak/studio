@@ -10,6 +10,7 @@
     "test": "vitest run && pnpm run test:migrate",
     "test:migrate": "node --disable-warning=ExperimentalWarning --test \"scripts/cloud-migrate/test/*.test.mjs\" \"scripts/brand-bundle/test/*.test.mjs\"",
     "migrate:cloud": "node --disable-warning=ExperimentalWarning scripts/cloud-migrate/cli.mjs",
+    "migrate:local": "node --disable-warning=ExperimentalWarning scripts/cloud-migrate/local-cli.mjs",
     "cf-typegen": "wrangler types --strict-vars=false && wrangler types -c wrangler.cloud.jsonc --strict-vars=false --include-runtime=false worker-configuration.cloud.d.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "wrangler d1 migrations apply DB --local"

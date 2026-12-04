@@ -18,11 +18,11 @@ Bu belge 26 Kasım'daki "bulut asıl kaynak" kararının yerine geçer. `06-UYGU
 
 ## Kim ne yapabilir
 
-| | Mac açık ve erişilebilir | Mac kapalı / ulaşılamıyor |
-|---|---|---|
-| **Sen, Mac'te** | Her şey | — |
-| **Sen, iPhone'da** | Her şey (Mac'e uzaktan) | Bulutta Gemini ile sohbet: onaylı postlar, yayın tarihleri, onay durumları. **Yayın tarihini değiştirme, paylaşımı iptal etme.** Üretim yok. |
-| **Müşteri** | Bulutta: onaya gelen postlar, yorum, onay/ret, Gemini ile sohbet. Üretim isterse istek Mac'e kuyruklanır. | Aynı; istek Mac açılınca işlenir. |
+|                    | Mac açık ve erişilebilir                                                                                  | Mac kapalı / ulaşılamıyor                                                                                                                    |
+| ------------------ | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Sen, Mac'te**    | Her şey                                                                                                   | —                                                                                                                                            |
+| **Sen, iPhone'da** | Her şey (Mac'e uzaktan)                                                                                   | Bulutta Gemini ile sohbet: onaylı postlar, yayın tarihleri, onay durumları. **Yayın tarihini değiştirme, paylaşımı iptal etme.** Üretim yok. |
+| **Müşteri**        | Bulutta: onaya gelen postlar, yorum, onay/ret, Gemini ile sohbet. Üretim isterse istek Mac'e kuyruklanır. | Aynı; istek Mac açılınca işlenir.                                                                                                            |
 
 ## Mac uygulamasındaki anahtarlar
 
@@ -52,20 +52,21 @@ Bu belge 26 Kasım'daki "bulut asıl kaynak" kararının yerine geçer. `06-UYGU
 
 Her aşama tek başına bitirilebilir ve geri alınabilir.
 
-| # | Aşama | Ne değişir | Büyüklük |
-|---|---|---|---|
-| 0 | **Yedek** | Bulut veritabanının ve medyanın tam yedeği, Mac'teki eski verinin yedeği | Kod yok |
-| 1 | **Maliyet temizliği** | Konteyner bulut çalışanı silinir. Bulut koşucusu yalnızca sohbet yapar; bulut post üretimi ve tarayıcı bağlantısı kaldırılır. | Küçük |
-| 2 | **Mac anahtarları** | Sağ panelde "Telefon bağlantısı", Ayarlar'da "Mac uyumasın" | Küçük–orta |
-| 3 | **Veriyi Mac'e geri alma aracı** | Buluttaki veri ve medya Mac'e iner. Önce deneme klasörüne iner, karşılaştırılır, sonra asıl yere. Hesap anahtarlarının Mac'te açılabildiği önce tek kayıtla denenir. | Orta |
-| 4 | **Buluttaki aynalama uçları** | Bulutun Mac'ten veri alıp değişiklikleri geri verdiği uçlar. Yalnızca ekleme yapar, henüz kullanılmaz. | Orta–büyük |
-| 5 | **Mac'teki aynalama** | Mac değişince gönderir, müşteri cevaplarını çeker; yerel yayın kapanır | Büyük |
-| 6 | **Geçiş günü** | Yedek → veri Mac'e → Mac yerel kipe → aynalama açılır → kontrol. Bulut verisi silinmez; sorun çıkarsa geri dönülür. | İş adımı |
-| 7 | **iPhone'da iki yol** | Önce Mac'i dener (Wi-Fi'de 2 sn, tünelde 6 sn). Bulamazsa bulut: sohbet, takvim, tarih değiştirme, iptal. Widget ve paylaşım eklentisi de önce Mac'i dener. | Orta–büyük |
-| 8 | **Bulut sohbet araçları** | Sohbete "zamanlamaları listele", "tarihi değiştir", "iptal et", "onay durumu" araçları. Müşteri ve admin üretim istekleri Mac kuyruğuna. | Orta |
-| 9 | **Temizlik** | Eski `social.burakkoc.net` yayıncısı kapanır. Bulutta aynalanmayan eski veri 30 gün sonra budanır. Web uygulaması müşteri ve "Mac kapalı" görünümüne daraltılır. Belgeler güncellenir. | Küçük–orta |
+| #   | Aşama                            | Ne değişir                                                                                                                                                                             | Büyüklük   |
+| --- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| 0   | **Yedek**                        | Bulut veritabanının ve medyanın tam yedeği, Mac'teki eski verinin yedeği                                                                                                               | Kod yok    |
+| 1   | **Maliyet temizliği**            | Konteyner bulut çalışanı silinir. Bulut koşucusu yalnızca sohbet yapar; bulut post üretimi ve tarayıcı bağlantısı kaldırılır.                                                          | Küçük      |
+| 2   | **Mac anahtarları**              | Sağ panelde "Telefon bağlantısı", Ayarlar'da "Mac uyumasın"                                                                                                                            | Küçük–orta |
+| 3   | **Veriyi Mac'e geri alma aracı** | Buluttaki veri ve medya Mac'e iner. Önce deneme klasörüne iner, karşılaştırılır, sonra asıl yere. Hesap anahtarlarının Mac'te açılabildiği önce tek kayıtla denenir.                   | Orta       |
+| 4   | **Buluttaki aynalama uçları**    | Bulutun Mac'ten veri alıp değişiklikleri geri verdiği uçlar. Yalnızca ekleme yapar, henüz kullanılmaz.                                                                                 | Orta–büyük |
+| 5   | **Mac'teki aynalama**            | Mac değişince gönderir, müşteri cevaplarını çeker; yerel yayın kapanır                                                                                                                 | Büyük      |
+| 6   | **Geçiş günü**                   | Yedek → veri Mac'e → Mac yerel kipe → aynalama açılır → kontrol. Bulut verisi silinmez; sorun çıkarsa geri dönülür.                                                                    | İş adımı   |
+| 7   | **iPhone'da iki yol**            | Önce Mac'i dener (Wi-Fi'de 2 sn, tünelde 6 sn). Bulamazsa bulut: sohbet, takvim, tarih değiştirme, iptal. Widget ve paylaşım eklentisi de önce Mac'i dener.                            | Orta–büyük |
+| 8   | **Bulut sohbet araçları**        | Sohbete "zamanlamaları listele", "tarihi değiştir", "iptal et", "onay durumu" araçları. Müşteri ve admin üretim istekleri Mac kuyruğuna.                                               | Orta       |
+| 9   | **Temizlik**                     | Eski `social.burakkoc.net` yayıncısı kapanır. Bulutta aynalanmayan eski veri 30 gün sonra budanır. Web uygulaması müşteri ve "Mac kapalı" görünümüne daraltılır. Belgeler güncellenir. | Küçük–orta |
 
 **Sıra:** 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9.
+
 - 1 ve 2 hemen yapılabilir, bağımsızlar.
 - 6. aşama 4 ve 5 bitmeden yapılmaz; yoksa müşteri verisi ayrışır ya da post iki kez yayınlanabilir.
 
