@@ -72,6 +72,7 @@ import {
   unlockWarning,
 } from "./edit-lock.ts";
 import { useHtmlAdapter } from "./html/adapter.tsx";
+import { markEditorOpen } from "./open-timing.ts";
 import { InSlot, registerWorkspaceFlush } from "./slots.tsx";
 import { useSvgAdapter } from "./svg/adapter.tsx";
 import { CaptionPanel } from "./ui/caption-panel.tsx";
@@ -179,6 +180,9 @@ export function chooseEngine(o: {
   const newer = o.sessionVersion !== null && o.version.version > o.sessionVersion;
   return newer ? o.last : o.target;
 }
+
+/** Wecra's engine compiled ahead of the first open (prefetch.ts; absent from the web build's stub). */
+export { warmEngine } from "./wecra/warm.ts";
 
 export function PostWorkspace(props: WorkspaceProps) {
   // A post of its own: its engines' sessions are made fresh for it.
@@ -367,6 +371,7 @@ function PostWorkspaceShell({
 
   // The shell shows the post: its title in the top bar, its panel on the right.
   useEffect(() => {
+    markEditorOpen("workspace");
     useWorkspaceStore.getState().setActive(content.id);
     useAppStore.getState().showPostPanel();
     return () => {
@@ -435,7 +440,9 @@ function PostWorkspaceShell({
   }, [session, readOnly]);
 
   useEffect(() => {
-    if (version && kitReady) void session.open(version);
+    if (!version || !kitReady) return;
+    markEditorOpen("open");
+    void session.open(version);
   }, [session, version, kitReady]);
 
   const unlock = useCallback(

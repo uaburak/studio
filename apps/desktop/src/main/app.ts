@@ -12,6 +12,7 @@ import {
   Menu,
   Notification,
   nativeTheme,
+  net,
   session,
   shell,
 } from "electron";
@@ -37,6 +38,7 @@ import {
   type NoticeInput,
   type SettingsPatch,
 } from "../shared/ipc.ts";
+import { MEDIA_IPC } from "../shared/media-ipc.ts";
 import { SYSTEM_IPC } from "../shared/system-ipc.ts";
 import { WORKER_AUTH_IPC, type WorkerAuthResult } from "../shared/worker-auth-ipc.ts";
 import { validateTunnelToken } from "./accounts/ipc.ts";
@@ -50,6 +52,7 @@ import { CanvasSessionServer, withCanvasSessions } from "./canvas/session-server
 import { CloudAccount } from "./cloud/account.ts";
 import { CloudLink } from "./cloud/link.ts";
 import { writeCloudMarker } from "./cloud/marker.ts";
+import { CloudMedia, prefetchRequestArg } from "./cloud/media.ts";
 import { ReauthBroker } from "./cloud/reauth.ts";
 import type { ApiTarget, CloudApiTarget } from "./cloud/target.ts";
 import { cloudSocketOrigin, needsCloudAuth } from "./cloud/url.ts";
@@ -75,7 +78,7 @@ import { buildMenu } from "./menu.ts";
 import { NoticeLog, Notifier } from "./notifications.ts";
 import { permissionAllowed } from "./permissions.ts";
 import { setupPostFiles } from "./post-files-ipc.ts";
-import { APP_ORIGIN, handleAppProtocol, OWNER_HEADER } from "./protocol.ts";
+import { APP_ORIGIN, handleAppProtocol, OWNER_HEADER, type ProtocolCloud } from "./protocol.ts";
 import { deviceFramesDir, needsOwnerHeader, originOf } from "./protocol-paths.ts";
 import { PublishingSync } from "./publishing-sync.ts";
 import { installQuitSignals } from "./quit-signals.ts";
@@ -156,6 +159,32 @@ export function startApp(): void {
   const cloudTarget = (): CloudApiTarget | null =>
     cloudUrl && cloudSession && cloudLink?.state !== "auth_required"
       ? { cloud: cloudUrl, token: cloudSession }
+      : null;
+  /** The page's cloud-bound requests (protocol.ts): the session's bearer, the link's state. */
+  const protocolCloud: ProtocolCloud | null =
+    cloudUrl && cloudLink
+      ? {
+          url: cloudUrl,
+          token: () => cloudSession,
+          note: (outcome) => cloudLink.note(outcome),
+          media: () => cloudMedia?.cache ?? null,
+        }
+      : null;
+  /** The signed-in account's media on disk and the prefetch of the post shown (cloud/media.ts). */
+  const cloudMedia: CloudMedia | null =
+    cloudUrl && protocolCloud
+      ? new CloudMedia({
+          root: join(app.getPath("userData"), "media-cache"),
+          origin: APP_ORIGIN,
+          cloud: protocolCloud,
+          account: () => {
+            const config = cloudAccount.config();
+            return config ? { userId: config.userId, email: config.email } : null;
+          },
+          fetch: (url, init) => net.fetch(url, init),
+          clearHttpCache: () => session.defaultSession.clearCache(),
+          log: (message) => mainLog.write("warn", message),
+        })
       : null;
 
   function hostConfiguration(): HostConfiguration {
@@ -593,6 +622,27 @@ export function startApp(): void {
     ipcMain.handle(DRAFTS_IPC.remove, (_event, contentId: unknown) => {
       if (typeof contentId === "string") drafts.remove(contentId);
     });
+    // Cloud mode: the post being looked at, fetched into the media cache ahead of "Düzenle"
+    // (shared/media-ipc.ts). Only the app's own window asks; local mode has no such cache.
+    const fromWindow = (event: Electron.IpcMainInvokeEvent) => {
+      const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+      return fromAppWindow(
+        { sender: event.sender, frame: event.senderFrame, frameUrl: event.senderFrame?.url },
+        window
+          ? { webContents: window.webContents, mainFrame: window.webContents.mainFrame }
+          : null,
+        appOrigins,
+      );
+    };
+    ipcMain.handle(MEDIA_IPC.prefetch, (event, raw: unknown) => {
+      const request = prefetchRequestArg(raw);
+      if (!cloudMedia || !request || !fromWindow(event)) return null;
+      return cloudMedia.prefetch(request).catch(() => null);
+    });
+    ipcMain.handle(MEDIA_IPC.cancel, (event, key: unknown) => {
+      if (fromWindow(event))
+        cloudMedia?.cancelPrefetch(typeof key === "string" ? key.slice(0, 128) : undefined);
+    });
     // Post export (save dialog, share menu, Finder) and the cloud sync when Studio comes forward.
     const apiTarget = () =>
       host.apiPort === null ? null : { port: host.apiPort, ownerSecret: currentOwnerSecret() };
@@ -830,6 +880,7 @@ export function startApp(): void {
       if ((role === "owner") !== cloudOwner) {
         cloudSession = null;
         cloudCanvasToken = null;
+        await cloudMedia?.signedOut().catch(() => {});
         activity.refresh();
         canvasExecutor?.refresh();
         return {
@@ -841,6 +892,8 @@ export function startApp(): void {
       }
       cloudSession = await cloudAccount.session();
       cloudCanvasToken = await cloudAccount.canvasToken();
+      // Another account signed in: the previous one's media go.
+      await cloudMedia?.signedIn().catch(() => {});
       cloudLink?.reset();
       activity.refresh();
       canvasExecutor?.refresh();
@@ -910,6 +963,8 @@ export function startApp(): void {
       if (cloudUrl) {
         cloudSession = null;
         cloudCanvasToken = null;
+        // No account's media stay on this Mac.
+        await cloudMedia?.signedOut().catch(() => {});
         activity.refresh();
         canvasExecutor?.refresh();
       }
@@ -1121,6 +1176,8 @@ export function startApp(): void {
       // safeStorage's async API: read once, before the first page request needs them.
       cloudSession = await cloudAccount.session();
       cloudCanvasToken = await cloudAccount.canvasToken();
+      // The media cache is this account's (another account's files go first).
+      await cloudMedia?.signedIn().catch(() => {});
     }
     secureSession();
     handleAppProtocol(
@@ -1134,13 +1191,7 @@ export function startApp(): void {
           appPath: app.getAppPath(),
           env: process.env,
         }),
-      cloudUrl && cloudLink
-        ? {
-            url: cloudUrl,
-            token: () => cloudSession,
-            note: (outcome) => cloudLink.note(outcome),
-          }
-        : null,
+      protocolCloud,
     );
     registerIpc();
     Menu.setApplicationMenu(

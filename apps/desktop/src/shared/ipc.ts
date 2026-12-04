@@ -5,6 +5,7 @@ import type { CanvasRunnerBridge } from "./canvas-runner.ts";
 import type { CloudBridge, CloudStatus } from "./cloud-ipc.ts";
 import type { DraftsBridge, LifecycleBridge } from "./drafts.ts";
 import type { FontsBridge } from "./fonts.ts";
+import type { MediaBridge } from "./media-ipc.ts";
 import type { PostFilesBridge } from "./post-files.ts";
 import type { PackagingBridge } from "./system-ipc.ts";
 import type { WecraFilesBridge } from "./wecra-files.ts";
@@ -213,4 +214,6 @@ export interface StudioBridge {
    * Electron, in the web app and in an older app).
    */
   workerAuth?: WorkerAuthBridge;
+  /** Cloud mode's media prefetch (absent outside Electron and in an older app). */
+  media?: MediaBridge;
 }

@@ -66,6 +66,8 @@ export class BundleImages implements ImageStore {
   readonly assets = new Map<string, BundleImageRef>();
   /** SHA-256 → an asset with those bytes (the bundle's refs, the import's pictures, uploads). */
   readonly known = new Map<string, BundleImageRef>();
+  /** Pictures on their way from their assets (`openBundle`): `get` waits for them. */
+  private readonly pending = new Map<string, Promise<Uint8Array | null>>();
 
   constructor(entries?: Iterable<[string, Uint8Array]>) {
     if (entries) for (const [hash, bytes] of entries) this.map.set(hash, bytes);
@@ -78,7 +80,34 @@ export class BundleImages implements ImageStore {
   }
 
   async get(hash: string): Promise<Uint8Array | null> {
-    return this.map.get(hash) ?? null;
+    const bytes = this.map.get(hash);
+    if (bytes) return bytes;
+    const pending = this.pending.get(hash);
+    return pending ? await pending : null;
+  }
+
+  /** How many pictures are still on their way (0: every picture is in, or known missing). */
+  get loading(): number {
+    return this.pending.size;
+  }
+
+  /** Resolves once no picture is on its way any more. */
+  async whenLoaded(): Promise<void> {
+    while (this.pending.size) await Promise.allSettled([...this.pending.values()]);
+  }
+
+  /** `sha1`'s bytes are on their way (`get` waits for them; null: they could not be read). */
+  expect(sha1: string, bytes: Promise<Uint8Array | null>): void {
+    const settled = bytes
+      .then((b) => {
+        if (b) this.map.set(sha1, b);
+        return b;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (this.pending.get(sha1) === settled) this.pending.delete(sha1);
+      });
+    this.pending.set(sha1, settled);
   }
 
   /** `sha1`'s bytes are held by `ref`. */
@@ -199,6 +228,36 @@ export function decodeBundle(bytes: Uint8Array): DecodedBundle {
     if (!images.map.has(sha1)) pending.push(sha1);
   }
   return { meta, message: messageToEngine(decodeMessage(doc)), images, pending };
+}
+
+/**
+ * `decodeBundle` with the pictures held by assets on their way (`fetchAsset`, in parallel): the
+ * document opens at once, each picture takes its place as it arrives (the editor's image store
+ * waits for it: `BundleImages.get`). `pictures` resolves with the SHA-1s that could not be read
+ * (the layer draws empty, its reference is kept). Until then `images.loading` is above 0: what
+ * the canvas renders is not yet complete (session.ts makes no version meanwhile).
+ */
+export function openBundle(
+  bytes: Uint8Array,
+  fetchAsset: (assetId: string) => Promise<Uint8Array>,
+): DecodedBundle & { pictures: Promise<string[]> } {
+  const decoded = decodeBundle(bytes);
+  const missing: string[] = [];
+  const arrivals = decoded.pending.map((sha1) => {
+    const ref = decoded.images.assets.get(sha1);
+    const arrived: Promise<Uint8Array | null> = ref
+      ? fetchAsset(ref.assetId).catch(() => null)
+      : Promise.resolve(null);
+    decoded.images.expect(sha1, arrived);
+    return arrived.then((b) => {
+      if (!b) missing.push(sha1);
+    });
+  });
+  return {
+    ...decoded,
+    pending: [],
+    pictures: Promise.all(arrivals).then(() => missing),
+  };
 }
 
 /**

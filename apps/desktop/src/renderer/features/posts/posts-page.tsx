@@ -32,6 +32,7 @@ import { isHostUp, useBrands, useHost } from "../../state/studio.tsx";
 import { clientShareMenuEntries } from "../client-share/model.ts";
 import { clientShareHandlers } from "../client-share/store.ts";
 import { revokeEntries } from "../post-detail/post-facts.ts";
+import { prefetchPostMedia, usePostPrefetch, warmEditor } from "../post-editor/prefetch.ts";
 import { usePostActions } from "./actions.ts";
 import {
   boardMonths,
@@ -321,6 +322,8 @@ export function Board({
     /** The image viewer on the post among the visible posts (its slides, then the next post's);
      *  "Düzenle" in it opens the shown post. A post with no picture yet opens its editor. */
     const preview = (card: PostCard) => {
+      // Looked at: its document and pictures are fetched while the preview shows.
+      prefetchPostMedia(card.version);
       const box = postLightbox(latest.current.ordered, card.id);
       if (!box) {
         edit(card, tileMedia(card.id)?.getBoundingClientRect() ?? null);
@@ -440,6 +443,9 @@ export function Board({
   menuRef.current = menuFor;
 
   const selected = ordered.find((c) => c.id === selectedId) ?? null;
+  // The post looked at is readied for "Düzenle"; the editor itself once the board is idle.
+  usePostPrefetch(selected);
+  useEffect(() => warmEditor(), []);
   const selectAll = () => store().setPicked(orderedIds, orderedIds[0] ?? null);
 
   const onKeyDown = (event: React.KeyboardEvent) => {

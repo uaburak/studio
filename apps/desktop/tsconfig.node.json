@@ -17,5 +17,5 @@
   ],
   // Wecra araçları Wecra'nın vendored koduyla (takma adlar, @ts-nocheck) vitest altında çalışır;
   // motor testleri gibi burada denetlenmez.
-  "exclude": ["scripts/wecra-araclari"]
+  "exclude": ["scripts/wecra-araclari", "scripts/acilis-olcumu"]
 }

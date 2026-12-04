@@ -11,6 +11,7 @@ import { CLOUD_IPC } from "../shared/cloud-ipc.ts";
 import { DRAFTS_IPC } from "../shared/drafts.ts";
 import { DESIGNER_FONTS_IPC, type DesignerFontsBridge, FONTS_IPC } from "../shared/fonts.ts";
 import { IPC, type StudioBridge } from "../shared/ipc.ts";
+import { MEDIA_IPC } from "../shared/media-ipc.ts";
 import { POST_FILES_IPC } from "../shared/post-files.ts";
 import { SYSTEM_IPC as S } from "../shared/system-ipc.ts";
 import { WECRA_FILES_IPC } from "../shared/wecra-files.ts";
@@ -128,6 +129,12 @@ const bridge: StudioBridge = {
   workerAuth: {
     run: (provider, action) =>
       ipcRenderer.invoke(WORKER_AUTH_IPC.run, String(provider), String(action)),
+  },
+  // Cloud mode: the post shown, fetched into the media cache ahead of "Düzenle".
+  media: {
+    prefetch: (request) => ipcRenderer.invoke(MEDIA_IPC.prefetch, request),
+    cancelPrefetch: (key) =>
+      ipcRenderer.invoke(MEDIA_IPC.cancel, typeof key === "string" ? key : undefined),
   },
 };
 

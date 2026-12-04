@@ -224,6 +224,8 @@ export function studioFontSource(kit: Kit | null): FontSource {
     async list() {
       let installed: FontFaceInfo[] = [];
       let google: GoogleFamilyEntry[] = [];
+      // The brand's files are fetched while this Mac's fonts are listed (not one after the other).
+      const brandFaces = loadBrandFonts(roles.flatMap((r) => r.assets));
       const desktop = desktopFonts();
       if (desktop) {
         try {
@@ -234,7 +236,7 @@ export function studioFontSource(kit: Kit | null): FontSource {
           // the bundled Inter and the brand's files still work
         }
       }
-      const brand = await loadBrandFonts(roles.flatMap((r) => r.assets));
+      const brand = await brandFaces;
       return mergeFaces(precedence(installed, roleFaces(roles, brand)), google);
     },
     // Inter from its bundled file; every other face (installed, Google, the brand's) from main.

@@ -7,13 +7,16 @@
 //
 // Cloud mode (shared/cloud-ipc.ts): `/api/` goes to the cloud API instead, with the owner's
 // session as `Authorization: Bearer` added here (the page never holds it) and no `Origin` (the
-// cloud API treats the Mac app like its other native clients). Media come the same way, so
-// Chromium's HTTP cache keeps them (the API answers `private, max-age=…, immutable` + ETag).
+// cloud API treats the Mac app like its other native clients). Media (`/api/assets/{id}/content`
+// and `/thumbnail`, immutable) are kept on this Mac's disk by the signed-in account's own media
+// cache (cloud/media-cache.ts) and fetched past Chromium's HTTP cache (`no-store`: one copy, the
+// account's, removed when the session ends); everything else goes out as it is.
 // The pages' CSP is widened only then, and only by the cloud's WebSocket origin (cloud/url.ts).
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { net, protocol } from "electron";
+import type { MediaCache, Upstream } from "./cloud/media-cache.ts";
 import { cloudTargetUrl, widenCsp } from "./cloud/url.ts";
 import {
   apiTargetUrl,
@@ -55,6 +58,51 @@ export interface ProtocolCloud {
   token(): string | null;
   /** What the request showed about the link (cloud/link.ts `note`). */
   note(outcome: "ok" | "network" | "unauthorized"): void;
+  /** The signed-in account's media on disk (null / absent: every request goes out). */
+  media?: () => MediaCache | null;
+}
+
+/** The page's headers as the cloud gets them: the session's bearer, no Origin / cookie. */
+function cloudHeaders(from: Headers, token: string): Headers {
+  const headers = new Headers(from);
+  headers.delete("origin");
+  headers.delete("referer");
+  headers.delete("cookie");
+  headers.delete(OWNER_HEADER);
+  headers.set("authorization", `Bearer ${token}`);
+  return headers;
+}
+
+/**
+ * The network for a media request of the page (`studio://app/api/…`) as the cache asks it: the
+ * session's bearer, past Chromium's HTTP cache. `priority: "low"`: a prefetch. Null: no session.
+ */
+export function cloudUpstream(
+  pageUrl: string,
+  cloud: Pick<ProtocolCloud, "url" | "token" | "note">,
+  doFetch: (url: string, init: RequestInit) => Promise<Response>,
+  priority?: "low",
+): Upstream | null {
+  const target = cloudTargetUrl(pageUrl, cloud.url);
+  const token = cloud.token();
+  if (!target || !token) return null;
+  return async ({ headers, signal }) => {
+    let response: Response;
+    try {
+      response = await doFetch(target, {
+        method: "GET",
+        headers: cloudHeaders(headers, token),
+        signal,
+        cache: "no-store",
+        ...(priority ? { priority } : {}),
+      });
+    } catch (error) {
+      if (!signal.aborted) cloud.note("network");
+      throw error;
+    }
+    cloud.note(response.status === 401 ? "unauthorized" : "ok");
+    return response;
+  };
 }
 
 /** A page under the renderer root, its CSP widened for the cloud. */
@@ -79,12 +127,16 @@ export async function forwardToCloud(
   if (!target) return problem(404, "not_found", "Bulunamadı.");
   const token = cloud.token();
   if (!token) return problem(401, "unauthorized", "Bulut oturumu yok; yeniden giriş yap.");
-  const headers = new Headers(request.headers);
-  headers.delete("origin");
-  headers.delete("referer");
-  headers.delete("cookie");
-  headers.delete(OWNER_HEADER);
-  headers.set("authorization", `Bearer ${token}`);
+  const media = cloud.media?.() ?? null;
+  const upstream = media?.handles(request) ? cloudUpstream(request.url, cloud, doFetch) : null;
+  if (media && upstream) {
+    try {
+      return await media.serve(request, upstream);
+    } catch {
+      return problem(503, "unavailable", "Bulut sunucusuna ulaşılamadı.");
+    }
+  }
+  const headers = cloudHeaders(request.headers, token);
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
   let response: Response;
   try {
