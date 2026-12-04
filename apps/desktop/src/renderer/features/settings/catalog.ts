@@ -394,7 +394,7 @@ export const ITEMS = {
   workerKeys: item(
     "advanced.workerKeys",
     "advanced",
-    "Worker anahtarları",
+    "Worker API anahtarları",
     "Worker'a verilen anahtarlar bu Mac'te şifreli saklanır; değişiklik sunucu yeniden başlayınca geçerli olur.",
     "elevenlabs gemini api anahtar env",
   ),
