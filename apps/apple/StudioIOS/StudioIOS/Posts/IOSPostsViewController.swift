@@ -151,6 +151,8 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
 
         tabs.onSelect = { [weak self] tab in self?.slide(to: tab) }
         profile.isClient = isClient
+        // Mac kapalı: the button stays, passive, saying when it works.
+        profile.productionNote = app.surface.productionNote
         profile.onCreate = { [weak self] in
             guard let self else { return }
             self.app.open(self.isClient ? .clientApprovals : .newConversation)
@@ -387,6 +389,8 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
             if isClient {
                 emptyView.configure(icon: currentTab.symbol, title: what,
                                     message: "Ajansın sana bir post gönderdiğinde burada görünür.")
+            } else if let note = app.surface.productionNote {
+                emptyView.configure(icon: currentTab.symbol, title: what, message: "Post üretimi Mac'te: \(note).")
             } else {
                 emptyView.configure(icon: currentTab.symbol, title: what,
                                     message: "Sohbette “bu ayın postlarını üret” de; plan onaylanınca burada belirir.",
@@ -713,7 +717,9 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
                 self.approveGuarded(card)
             })
         }
-        if card.state == .generationFailed {
+        if card.state == .generationFailed, let note = app.surface.productionNote {
+            primary.append(UIAction(title: "Yeniden dene", subtitle: note, image: UIImage(systemName: "arrow.clockwise"), attributes: .disabled) { _ in })
+        } else if card.state == .generationFailed {
             primary.append(UIAction(title: "Yeniden dene", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
                 guard let self else { return }
                 Task {
@@ -831,6 +837,15 @@ final class PostsProfileHeader: UIView {
     /// The first wide button: "Sohbette üret" (the owner, Admins) or "Onay bekleyenler" (the
     /// customer).
     private(set) var create: UIButton!
+    /// Mac kapalı ("Mac açılınca yapılacak"): "Sohbette üret" stays, passive, with this text.
+    var productionNote: String? {
+        didSet {
+            guard productionNote != oldValue, !isClient else { return }
+            create.setPill(title: productionNote ?? "Sohbette üret", kind: .secondary)
+            create.isEnabled = productionNote == nil
+            shown = nil
+        }
+    }
     /// The customer's header: its own words for what waits on it.
     var isClient = false {
         didSet {

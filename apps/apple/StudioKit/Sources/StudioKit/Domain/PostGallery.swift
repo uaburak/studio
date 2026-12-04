@@ -31,8 +31,13 @@ public struct PostGalleryPermissions: OptionSet, Sendable, Hashable {
     /// The customer: no edits, deletes or schedules.
     public static let client: PostGalleryPermissions = [.clientDecision]
 
+    /// The owner on the cloud while the Mac is off: no new posts, copies or slot fills (they
+    /// produce); schedules (move, cancel) and approvals stay.
+    public static let macOff: PostGalleryPermissions = studio.subtracting([.create, .duplicate, .fillSlots])
+
     public static func `for`(_ surface: RoleSurface) -> PostGalleryPermissions {
-        surface.isClient ? .client : .studio
+        if surface.isClient { return .client }
+        return surface.isMacOff ? .macOff : .studio
     }
 }
 

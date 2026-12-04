@@ -683,7 +683,12 @@ enum ChatViews {
             acceptOnly.isEnabled = !busy
             acceptOnly.accessibilityHint = "Planı onaylar ve taslak postları açar; post üretimi başlamaz"
             let accept: UIButton
-            if generates {
+            // Mac kapalı: production waits; accepting alone still works.
+            let productionNote = model.app.surface.productionNote
+            if generates, let productionNote {
+                accept = UIButton.studioPill(title: "Onayla ve üret · \(productionNote)", kind: .secondary) {}
+                accept.accessibilityHint = "Üretim Mac'te yapılır; Mac açılınca"
+            } else if generates {
                 accept = UIButton.studioPill(title: "Onayla ve üret", kind: .primary) {
                     Task { await model.acceptAndGenerate(plan) }
                 }
@@ -692,7 +697,7 @@ enum ChatViews {
                 accept = acceptOnly
             }
             accept.configuration?.showsActivityIndicator = busy
-            accept.isEnabled = !busy
+            accept.isEnabled = !busy && !(generates && productionNote != nil)
             let edit = UIButton.studioPill(title: "Düzenle", kind: .secondary) { context.onEditPlan(plan) }
             let more = UIButton.studioIcon("ellipsis", label: "Diğer plan işlemleri")
             more.showsMenuAsPrimaryAction = true
@@ -715,7 +720,11 @@ enum ChatViews {
                 card.stack.addArrangedSubview(UILabel.studio(note, size: 13, color: IOSTheme.textSecondary, lines: 0, style: .footnote))
             }
             var actions: [UIView] = []
-            if model.canStartGeneration(plan) {
+            if model.canStartGeneration(plan), let note = model.app.surface.productionNote {
+                let generate = UIButton.studioPill(title: "Üretimi başlat · \(note)", kind: .secondary) {}
+                generate.isEnabled = false
+                actions.append(generate)
+            } else if model.canStartGeneration(plan) {
                 let generate = UIButton.studioPill(title: "Üretimi başlat", kind: .primary) { Task { await model.generate(plan) } }
                 generate.configuration?.showsActivityIndicator = busy
                 generate.isEnabled = !busy

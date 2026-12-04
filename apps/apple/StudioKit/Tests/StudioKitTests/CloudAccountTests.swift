@@ -361,21 +361,39 @@ struct CloudAccountTests {
         }
     }
 
-    @Test func extensionsUseTheAccountWithoutSearchingForTheMac() async throws {
+    @Test func extensionsTryTheOwnersMacFirstThenTheAccount() async throws {
         let probes = Counter()
-        let connector = MacConnector(probe: { _, _ in probes.add("probe"); return .reachable(instance: nil) })
+        let answers = Mutex(false)
+        let connector = MacConnector(probe: { _, _ in
+            probes.add("probe")
+            return answers.withLock { $0 } ? .reachable(instance: nil) : .unreachable
+        }, localTimeout: .milliseconds(50), remoteTimeout: .milliseconds(50), remoteHeadStart: .milliseconds(10))
         let accountStore = InMemoryAccountSessionStore(session(for: "cloud.test"))
         let deviceStore = InMemoryDeviceTokenStore(DeviceCredential(token: "sdt_x", deviceId: "d", serverURL: URL(string: "http://192.168.1.2:8791")!, serverName: "Mac"))
+
+        // The owner's Mac does not answer: the account, quietly ("Bulut · Mac kapalı").
         let connection = try await StudioReach.connect(accountStore: accountStore, deviceStore: deviceStore, connector: connector)
         #expect(connection.mode == .cloud)
+        #expect(connection.macOff)
         #expect(connection.client.baseURL.absoluteString == "https://cloud.test")
         #expect(try await connection.client.authHeaders()["Authorization"] == "Bearer \(token)")
-        #expect(probes.count("probe") == 0, "no route search, no health probes")
+        #expect(probes.count("probe") > 0, "the Mac was tried first")
+
+        // The Mac answers: the Mac.
+        answers.withLock { $0 = true }
+        let mac = try await StudioReach.connect(accountStore: accountStore, deviceStore: deviceStore, connector: connector)
+        #expect(mac.mode == .mac)
+
+        // Without a pairing: the account, no search.
+        let before = probes.count("probe")
+        let only = try await StudioReach.connect(accountStore: accountStore, deviceStore: InMemoryDeviceTokenStore(), connector: connector)
+        #expect(only.mode == .cloud)
+        #expect(!only.macOff)
+        #expect(probes.count("probe") == before, "no route search, no health probes")
 
         // Signed out: the paired Mac as before.
         let paired = try await StudioReach.connect(accountStore: InMemoryAccountSessionStore(), deviceStore: deviceStore, connector: connector)
         #expect(paired.mode == .mac)
-        #expect(probes.count("probe") > 0)
     }
 }
 

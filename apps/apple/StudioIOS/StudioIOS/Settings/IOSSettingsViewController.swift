@@ -46,6 +46,18 @@ final class IOSSettingsViewController: SettingsTableViewController {
 
     override func buildSections() -> [SettingsSection] {
         var sections = app.isCloud ? accountSections() : [macSection()]
+        // The owner on the Mac who also has the cloud account (used when the Mac is off).
+        if !app.isCloud, let account = app.settings.accountSession {
+            sections.append(SettingsSection("Bulut hesabı", footer: "Mac'e ulaşılamayınca bu hesapla bulut kullanılır.", rows: [
+                .info(account.email, detail: CloudServer.display(account.serverURL), icon: "cloud"),
+                SettingsRow(title: "Bulut hesabından çık", icon: "rectangle.portrait.and.arrow.right", tint: .systemRed, kind: .action(destructive: true) { [weak self] in
+                    guard let self else { return }
+                    self.confirm("Bulut hesabından çıkılsın mı?", message: "Mac kapalıyken bu iPhone buluta bağlanamaz.", action: "Çıkış yap") {
+                        Task { _ = await self.app.signOut() }
+                    }
+                }),
+            ]))
+        }
         guard app.settings.isConnectedSetup else { return sections }
         let cloud = app.isCloud
         // An Admin's Ayarlar: its account, the look, notifications, its brands and their
@@ -296,13 +308,24 @@ final class IOSSettingsViewController: SettingsTableViewController {
         let accountSection = SettingsSection("Hesap", footer: AccountDeletion.footer(for: app.surface.kind), rows: rows)
         // The Mac's worker is the owner's infrastructure.
         guard app.surface.isOwner else { return [accountSection] }
-        let mac = SettingsSection("Mac", footer: "Mac kapalıyken bulut işleri sürer; Wecra ve Claude isteyen işler Mac açılınca üretilir.", rows: [
+        var macRows: [SettingsRow] = [
             .navigate("Mac durumu ve işler", detail: [app.macWorkerLine, jobsSummary()].compactMap { $0 }.joined(separator: " · "), icon: "laptopcomputer",
                       tint: app.presence?.online == true ? IOSTheme.accent : nil) { [weak self] in
                 guard let self else { return }
                 self.push(JobsViewController(app: self.app))
             },
-        ])
+        ]
+        // Paired, the phone uses the Mac first (same Wi-Fi or the tunnel) and the cloud when the
+        // Mac is off.
+        if app.settings.savedCredential == nil {
+            macRows.append(.navigate("iPhone'u Mac'e bağla", detail: "Mac açıkken önce Mac kullanılır", icon: "qrcode.viewfinder") { [weak self] in
+                self?.app.open(.pair)
+            })
+        }
+        let footer = app.surface.isMacOff
+            ? "Mac kapalı: sohbet, takvim, onay durumları, tarih değiştirme ve iptal bulutta. Üretim Mac açılınca yapılacak."
+            : "Mac kapalıyken bulut işleri sürer; Wecra ve Claude isteyen işler Mac açılınca üretilir."
+        let mac = SettingsSection("Mac", footer: footer, rows: macRows)
         return [accountSection, mac]
     }
 
