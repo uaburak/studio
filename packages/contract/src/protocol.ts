@@ -84,7 +84,8 @@ export const HelloMessage = z.object({
  *   and run a schedule round.
  * - `schedules`: a schedule was created, moved, cancelled or asked to publish now: run a round.
  */
-export const WORKER_NOTIFY_TOPICS = ["publishing", "schedules"] as const;
+/** `mirror`: something the Mac mirrors to the cloud changed locally (lib/mirror, local mode). */
+export const WORKER_NOTIFY_TOPICS = ["publishing", "schedules", "mirror"] as const;
 export type WorkerNotifyTopic = (typeof WORKER_NOTIFY_TOPICS)[number];
 
 /**

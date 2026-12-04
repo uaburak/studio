@@ -604,6 +604,12 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "GET", path: "/api/workers/tokens", rule: OWNER },
   { method: "POST", path: "/api/workers/tokens", rule: OWNER },
   { method: "DELETE", path: "/api/workers/tokens/{id}", rule: OWNER },
+  // --- Mac → cloud mirroring (Aşama 4–5) ---------------------------------------------------------
+  { method: "GET", path: "/api/mirror-tokens", rule: OWNER },
+  { method: "POST", path: "/api/mirror-tokens", rule: OWNER },
+  { method: "DELETE", path: "/api/mirror-tokens/{id}", rule: OWNER },
+  { method: "PUT", path: "/api/publishing/mirror", rule: OWNER },
+  { method: "DELETE", path: "/api/publishing/mirror", rule: OWNER },
   { method: "GET", path: "/api/tools", rule: OWNER },
   { method: "POST", path: "/api/tools/refresh", rule: OWNER },
   { method: "POST", path: "/api/tools/{id}/install", rule: OWNER },
@@ -869,6 +875,8 @@ export function adminTableExempt(path: string): boolean {
     path.startsWith("/api/client/") ||
     path === "/api/client" ||
     path.startsWith("/api/worker/") ||
+    // The cloud's mirror endpoints: the mirror token only (access.ts MIRROR).
+    path.startsWith("/api/mirror/") ||
     path === "/api/hub" ||
     path === "/api/openapi.json" ||
     path.startsWith("/api/dev/") ||

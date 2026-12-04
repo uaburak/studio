@@ -128,7 +128,9 @@ type ConversationAttachment = {
   /** An Admin follows it: presence without the owner's infrastructure (`scopedPresence`). */
   scoped?: boolean;
 };
-type Attachment = WorkerAttachment | ClientAttachment | ConversationAttachment;
+/** The Mac's mirror loop (cloud mode, `/api/mirror/stream`): told when the change feed has news. */
+type MirrorAttachment = { role: "mirror"; connectedAt: number; mirrorTokenId: string };
+type Attachment = WorkerAttachment | ClientAttachment | ConversationAttachment | MirrorAttachment;
 
 interface WorkerSocket {
   ws: WebSocket;
@@ -275,6 +277,19 @@ export class Hub extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
 
+    if (url.pathname === "/mirror") {
+      // Authenticated by /api/mirror/stream (a mirror token); tagged with it so revoking closes it.
+      const mirrorTokenId = url.searchParams.get("token");
+      if (!mirrorTokenId) return new Response("token is required", { status: 400 });
+      this.ctx.acceptWebSocket(server, ["mirror", `mtok:${mirrorTokenId}`]);
+      server.serializeAttachment({
+        role: "mirror",
+        connectedAt: now,
+        mirrorTokenId,
+      } satisfies MirrorAttachment);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
     if (url.pathname === "/clients") {
       const jobId = url.searchParams.get("jobId") ?? undefined;
       const brandId = url.searchParams.get("brandId") ?? undefined;
@@ -355,6 +370,12 @@ export class Hub extends DurableObject<Env> {
     }
     if (att.role === "conversation") {
       if (message.type === "ping") this.sendConversation(ws, { type: "pong", ts: message.ts });
+      return;
+    }
+    if (att.role === "mirror") {
+      // Read-only like a client: only a ping (the keepalive frame is answered by the runtime).
+      if (message.type === "ping")
+        trySend(ws, encodeJobStreamMessage({ type: "pong", ts: message.ts }));
       return;
     }
     // The attachment is read again when the turn comes: a frame that arrived while an earlier one
@@ -449,6 +470,16 @@ export class Hub extends DurableObject<Env> {
     return [...ids];
   }
 
+  /** A mirror token was revoked: close the mirror streams opened with it. */
+  async closeMirrorTokenSockets(mirrorTokenId: string): Promise<number> {
+    return this.closeTagged(`mtok:${mirrorTokenId}`, "mirror token revoked");
+  }
+
+  /** How many mirror streams are open (tests, status). */
+  async mirrorSockets(): Promise<number> {
+    return this.ctx.getWebSockets("mirror").length;
+  }
+
   private closeTagged(tag: string, reason: string): number {
     const sockets = this.ctx.getWebSockets(tag);
     for (const ws of sockets) {
@@ -486,8 +517,17 @@ export class Hub extends DurableObject<Env> {
     clients?: readonly string[];
     workers?: readonly string[];
     brandId?: string | null;
+    /** The Mac's mirror streams (`studio.changed` `mirror`): the change feed has news. */
+    mirror?: boolean;
   }): Promise<number> {
     let sent = 0;
+    if (change.mirror) {
+      const frame = encodeJobStreamMessage({ type: "studio.changed", topics: ["mirror"] });
+      for (const ws of this.ctx.getWebSockets("mirror")) {
+        trySend(ws, frame);
+        sent++;
+      }
+    }
     const clientTopics = [...new Set(change.clients ?? [])].slice(0, 16);
     if (clientTopics.length > 0) {
       const targets = change.brandId
@@ -1894,6 +1934,7 @@ function attachmentOf(ws: WebSocket): Attachment {
   const raw = ws.deserializeAttachment() as Partial<Attachment> | null;
   if (raw?.role === "client") return raw as ClientAttachment;
   if (raw?.role === "conversation") return raw as ConversationAttachment;
+  if (raw?.role === "mirror") return raw as MirrorAttachment;
   return { role: "worker", connectedAt: 0, lastSeenAt: 0, ...(raw ?? {}) } as WorkerAttachment;
 }
 

@@ -260,6 +260,9 @@ describe("mappers & worker schedule status transitions", () => {
       cloudCheckAfter: null,
       createdAt: now,
       updatedAt: now,
+      rev: 0,
+      revAt: null,
+      revSource: null,
     });
     expect(sched.permalink).toBe("https://www.linkedin.com/feed/update/urn:li:share:1/");
     // The local publisher's saved state stays inside the API.

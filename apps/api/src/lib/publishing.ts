@@ -8,7 +8,7 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
 import { publishingSettings, schedules } from "../db/schema.ts";
 import { ApiProblem } from "./errors.ts";
-import { apiPublishes, type PublishModeEnv } from "./mode.ts";
+import { apiPublishes, isCloud, type PublishModeEnv } from "./mode.ts";
 import { decryptSetting, type VaultEnv, vaultReady } from "./token-vault.ts";
 
 export const SETTINGS_ID = "main";
@@ -67,6 +67,24 @@ export function publishingSettingsStatement(
     .onConflictDoUpdate({ target: publishingSettings.id, set: { ...patch, updatedAt: now } });
 }
 
+/**
+ * Local mode: the Mac mirrors to the cloud API (Aşama 5, lib/mirror): its address and mirror
+ * token are saved. Then the cloud publishes every schedule and this Mac publishes nothing (no local
+ * publish, no push to the separate cloud publisher), so no post goes out twice.
+ */
+export function mirrorEnabled(row: PublishingSettingsRow | null): boolean {
+  return Boolean(row?.mirrorUrl && row.mirrorTokenCiphertext && row.mirrorTokenIv);
+}
+
+/**
+ * Someone other than this API's worker publishes every schedule: the cloud API itself (cloud mode,
+ * direct publishing) or, in local mode with mirroring on, the cloud API the Mac mirrors to.
+ */
+export function cloudPublishes(env: PublishModeEnv, row: PublishingSettingsRow | null): boolean {
+  if (apiPublishes(env)) return true;
+  return !isCloud(env) && mirrorEnabled(row);
+}
+
 export function publishingMode(
   row: PublishingSettingsRow | null,
   nowMs = Date.now(),
@@ -74,6 +92,7 @@ export function publishingMode(
 ): PublishingMode {
   // The cloud API publishes itself: media goes out from its public signed URLs.
   if (env && apiPublishes(env)) return "cloud";
+  if (env && !isCloud(env) && mirrorEnabled(row)) return "cloud";
   if (row?.cloudUrl && row.cloudTokenCiphertext) return "cloud";
   // A worker configured with STUDIO_CLOUD_PUBLISHER_URL (old way) reports its syncs.
   if (row?.lastSyncAt && nowMs - row.lastSyncAt.getTime() < RECENT_SYNC_MS) return "cloud";
@@ -99,6 +118,17 @@ export function toPublishingStatus(
     },
     vaultReady: vaultReady(env),
     maxLatenessMinutes: maxLatenessMinutes(row),
+    ...(isCloud(env)
+      ? {}
+      : {
+          mirror: {
+            enabled: mirrorEnabled(row),
+            url: row?.mirrorUrl ?? null,
+            lastAt: iso(row?.mirrorLastAt),
+            lastOk: row?.mirrorLastOk ?? null,
+            lastError: row?.mirrorLastError ?? null,
+          },
+        }),
   };
 }
 

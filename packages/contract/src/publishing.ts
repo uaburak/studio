@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { EntityId, Platform, Timestamp } from "./common.ts";
 import { Job } from "./job.ts";
+import { MirrorStatus } from "./mirror.ts";
 import { PublishLog, Schedule } from "./schedule.ts";
 
 /**
@@ -83,6 +84,11 @@ export const PublishingStatus = z
      * `cloud`. Absent from older servers.
      */
     apiPublishes: z.boolean().optional(),
+    /**
+     * Local mode: the Mac mirrors to the cloud API (Aşama 5). While enabled the cloud publishes
+     * every schedule and this Mac publishes nothing (`mode` is `cloud`). Absent from older servers.
+     */
+    mirror: MirrorStatus.optional(),
   })
   .meta({ id: "PublishingStatus" });
 export type PublishingStatus = z.infer<typeof PublishingStatus>;

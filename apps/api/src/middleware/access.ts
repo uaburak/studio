@@ -14,6 +14,7 @@ import { resolveSession } from "../lib/accounts.ts";
 import { adminGate, isAdminSession } from "../lib/admin-scope.ts";
 import { sha256Hex } from "../lib/crypto.ts";
 import { errorBody } from "../lib/errors.ts";
+import { hasMirrorPrefix, resolveMirrorToken } from "../lib/mirror/tokens.ts";
 import { isCloud } from "../lib/mode.ts";
 import { requestLimiter, requestRule } from "../lib/rate-limit.ts";
 import type { AppEnv } from "../lib/router.ts";
@@ -131,6 +132,11 @@ export type Principal =
       name: string | null;
     }
   | { kind: "device"; deviceId: string }
+  /**
+   * The Mac's mirror loop (cloud mode only, `smt_…`, 0130): reaches /api/mirror/* and nothing
+   * else; /api/mirror/* takes nothing else (see MIRROR below).
+   */
+  | { kind: "mirror"; mirrorTokenId: string; tenantId: string; name: string }
   | {
       kind: "user";
       userId: string;
@@ -184,6 +190,21 @@ const MAC_HOST_PATHS = [
 export function isMacHostPath(path: string): boolean {
   return MAC_HOST_PATHS.some((re) => re.test(path));
 }
+
+/*
+ * MIRROR (Aşama 4, 0130): /api/mirror/* exists in cloud mode only (local mode: the usual checks,
+ * then 404) and takes only a live mirror token (`smt_…`, lib/mirror/tokens.ts): no session,
+ * worker token or device gets in (401 without one, 403 with another credential). A mirror token in
+ * turn is refused (403) on every other path, public ones included, so a leaked one exposes what
+ * the mirror writes and reads and nothing more. Not rate-limited per minute (an initial sync sends
+ * many files); the token is the owner's, minted after a password check.
+ */
+export function isMirrorPath(path: string): boolean {
+  return path === "/api/mirror" || path.startsWith("/api/mirror/");
+}
+
+const MIRROR_ONLY =
+  "Bu anahtar yalnızca aynalama uçlarına (/api/mirror) erişebilir. (mirror tokens reach /api/mirror only)";
 
 const NOT_IN_CLOUD = "Bu uç bulut kipinde yok; yalnızca Mac'te çalışan Studio'da var.";
 
@@ -409,6 +430,8 @@ export async function authenticate(c: Context<AppEnv>): Promise<Principal | null
     const session = await resolveSession(createDb(c.env.DB), token);
     return session ? { kind: "user", ...session } : null;
   }
+  // A mirror token is never anything but the mirror (accessControl lets it in on /api/mirror/*).
+  if (hasMirrorPrefix(token)) return null;
   // Worker tokens: `swt_…` (the `worker_tokens` table, read only for that prefix) or, in local
   // mode only, the shared WORKER_TOKEN. An `swt_` token is never a device token.
   const worker = await authenticateWorkerRequest(c.env, authorization);
@@ -459,6 +482,31 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
   const cloud = isCloud(c.env);
   if (cloud && isMacHostPath(c.req.path)) {
     return c.json(errorBody("not_found", NOT_IN_CLOUD), 404);
+  }
+  const presented = bearerToken(c.req.header("Authorization"));
+  // Local mode: the usual checks below, then routes/mirror.ts answers 404 (no mirror there).
+  if (cloud && isMirrorPath(c.req.path)) {
+    const mirror =
+      presented !== null && hasMirrorPrefix(presented)
+        ? await resolveMirrorToken(c.env.DB, presented)
+        : null;
+    if (!mirror) {
+      if (presented !== null && !hasMirrorPrefix(presented)) {
+        return c.json(
+          errorBody("forbidden", "Aynalama uçları yalnızca aynalama anahtarı alır."),
+          403,
+        );
+      }
+      return c.json(errorBody("unauthorized", "a mirror token is required (Bearer smt_…)"), 401, {
+        "WWW-Authenticate": "Bearer",
+      });
+    }
+    c.set("principal", { kind: "mirror", ...mirror });
+    await next();
+    return;
+  }
+  if (presented !== null && hasMirrorPrefix(presented)) {
+    return c.json(errorBody("forbidden", MIRROR_ONLY), 403);
   }
   if (PUBLIC_PATHS.has(c.req.path)) {
     await next();

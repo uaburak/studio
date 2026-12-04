@@ -34,8 +34,8 @@ import { announceChange } from "../lib/changes.ts";
 import { ApiProblem, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { insightRowFor } from "../lib/insights.ts";
-import { apiPublishes, isCloud } from "../lib/mode.ts";
-import { loadPublishingSettings, maxLatenessMinutes } from "../lib/publishing.ts";
+import { isCloud } from "../lib/mode.ts";
+import { cloudPublishes, loadPublishingSettings, maxLatenessMinutes } from "../lib/publishing.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { requireWorkerToken } from "../middleware/worker-auth.ts";
 import { approvalMatchesCurrent, type LoadedContent, loadContent } from "./contents.ts";
@@ -387,7 +387,7 @@ workerScheduleRoutes
       const db = createDb(c.env.DB);
       // The API publishes every pending schedule itself (it takes the earlier ones over): none for
       // a worker, not even one from before the switch (an older worker would publish or push it).
-      if (apiPublishes(c.env)) {
+      if (cloudPublishes(c.env, await loadPublishingSettings(db))) {
         return c.json({ items: [], ...(q.before ? { nextAt: null } : {}) }, 200);
       }
       // Rollback: the API publishes no more, the worker takes its pending schedules back.
@@ -459,7 +459,10 @@ workerScheduleRoutes
       // Never a token for a schedule the API publishes itself (it could be pushed elsewhere), nor
       // for any pending one while it does (it takes the earlier ones over).
       refuseApiHeld(schedule);
-      if (schedule.status === "pending" && apiPublishes(c.env)) {
+      if (
+        schedule.status === "pending" &&
+        cloudPublishes(c.env, await loadPublishingSettings(db))
+      ) {
         throw invalidTransition(API_HELD_MESSAGE);
       }
       if (schedule.status !== "pending" && schedule.status !== "publishing") {
@@ -689,7 +692,12 @@ workerScheduleRoutes
       if (schedule.publisher === "api") return refuse("cloud");
       // The API publishes (and takes over) every pending schedule; a local publish already under
       // way (`publishing`) stays the worker's to finish or resume.
-      if (schedule.status === "pending" && apiPublishes(c.env)) return refuse("cloud");
+      if (
+        schedule.status === "pending" &&
+        cloudPublishes(c.env, await loadPublishingSettings(db))
+      ) {
+        return refuse("cloud");
+      }
       switch (schedule.status) {
         case "cancelled":
         case "published":

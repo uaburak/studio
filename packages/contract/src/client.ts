@@ -288,6 +288,19 @@ import {
 } from "./job.ts";
 import { MentionCandidateList } from "./mention.ts";
 import {
+  type MirrorBatch,
+  MirrorBatchResult,
+  MirrorChanges,
+  type MirrorMediaCheck,
+  MirrorMediaMissing,
+  MirrorMediaStored,
+  type WorkerMirrorAck,
+  WorkerMirrorApplied,
+  type WorkerMirrorApply,
+  WorkerMirrorConfig,
+  WorkerMirrorOutbox,
+} from "./mirror.ts";
+import {
   type MusicGenerateRequest,
   MusicTrack,
   MusicTrackList,
@@ -2221,6 +2234,78 @@ export function createApiClient(options: ApiClientOptions = {}) {
           json: input,
           init,
         }),
+    },
+
+    /*
+     * The Mac's mirror loop (local API, worker token): its config, what to push, the push's
+     * acknowledgement and the cloud's changes to apply (apps/api lib/mirror).
+     */
+    workerMirror: {
+      config: (init?: RequestInit) =>
+        call(WorkerMirrorConfig, "/api/worker/mirror/config", { init }),
+      outbox: (query: { limit?: number } = {}, init?: RequestInit) =>
+        call(WorkerMirrorOutbox, "/api/worker/mirror/outbox", { query, init }),
+      ack: (input: WorkerMirrorAck, init?: RequestInit) =>
+        send("/api/worker/mirror/outbox/ack", { method: "POST", json: input, init }).then(
+          () => undefined,
+        ),
+      apply: (input: WorkerMirrorApply, init?: RequestInit) =>
+        call(WorkerMirrorApplied, "/api/worker/mirror/apply", {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      /** A customer's file from the cloud, stored under its key on the Mac. */
+      putMedia: (
+        key: string,
+        file: { body: Uint8Array; contentType: string },
+        init?: RequestInit,
+      ) => {
+        const headers = new Headers(init?.headers);
+        headers.set("content-type", file.contentType);
+        return call(MirrorMediaStored, `/api/worker/mirror/media/${enc(key)}`, {
+          method: "PUT",
+          init: { ...init, headers, body: file.body as unknown as BodyInit },
+        });
+      },
+    },
+
+    /*
+     * The cloud API's mirror endpoints (`smt_…` mirror token as `workerToken`): a client made
+     * for the cloud's origin, never the local API.
+     */
+    mirror: {
+      batch: (input: MirrorBatch, init?: RequestInit) =>
+        call(MirrorBatchResult, "/api/mirror/batch", { method: "POST", json: input, init }),
+      checkMedia: (input: MirrorMediaCheck, init?: RequestInit) =>
+        call(MirrorMediaMissing, "/api/mirror/media/check", {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      putMedia: (
+        key: string,
+        file: { body: Uint8Array; contentType: string; sha256: string },
+        init?: RequestInit,
+      ) => {
+        const headers = new Headers(init?.headers);
+        headers.set("content-type", file.contentType);
+        headers.set("x-studio-sha256", file.sha256);
+        return call(MirrorMediaStored, `/api/mirror/media/${enc(key)}`, {
+          method: "PUT",
+          init: { ...init, headers, body: file.body as unknown as BodyInit },
+        });
+      },
+      changes: (query: { since?: string; limit?: number } = {}, init?: RequestInit) =>
+        call(MirrorChanges, "/api/mirror/changes", { query, init }),
+      /** A customer's uploaded file (its bytes and type). */
+      getMedia: async (key: string, init?: RequestInit) => {
+        const res = await send(`/api/mirror/media/${enc(key)}`, { init });
+        return {
+          body: new Uint8Array(await res.arrayBuffer()),
+          contentType: res.headers.get("content-type") ?? "application/octet-stream",
+        };
+      },
     },
 
     workerPublishing: {
