@@ -430,6 +430,8 @@ async function applyRequest(env: Env, cloud: Row, nowMs: number, jobs: string[])
           ...(typeof payload.instructions === "string"
             ? { instructions: payload.instructions }
             : {}),
+          // A Reels request goes to the Reels engine, as when the Mac's own chat asks for one.
+          ...(type === "reel" ? { reel: {} } : {}),
         },
         priority: 0,
       }),

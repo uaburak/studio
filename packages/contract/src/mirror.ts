@@ -287,3 +287,40 @@ export const MIRROR_CHANGE_TOPIC = "mirror";
 export const MAC_REQUEST_KINDS = ["content.generate"] as const;
 export const MAC_REQUEST_STATUSES = ["queued", "accepted", "done", "failed", "cancelled"] as const;
 export type MacRequestStatus = (typeof MAC_REQUEST_STATUSES)[number];
+
+/**
+ * `POST /api/worker/runs/{runId}/mac-requests` (cloud chat, Aşama 8): a production request of the
+ * run's conversation for the Mac. The brand comes from the run: a customer conversation's own
+ * brand (any `brandId` is ignored), an Admin's conversation brand, the owner's `brandId` or the
+ * conversation's brand. Nothing is made in the cloud.
+ */
+export const MacRequestCreate = z
+  .object({
+    brandId: EntityId.optional(),
+    title: z.string().trim().max(200).optional(),
+    brief: z.string().trim().min(1).max(20_000),
+    type: z.enum(["post", "carousel", "story", "reel"]).optional(),
+    targetPlatforms: z
+      .array(z.enum(["instagram", "facebook", "linkedin"]))
+      .max(3)
+      .optional(),
+    instructions: z.string().trim().max(4_000).optional(),
+  })
+  .meta({ id: "MacRequestCreate" });
+export type MacRequestCreate = z.input<typeof MacRequestCreate>;
+
+/**
+ * `queued`: written to `mac_requests` (the Mac takes it from the change feed). Not queued
+ * (`mirror_off`, owner and Admin conversations only): no Mac mirrors to this cloud yet, nothing
+ * was written; the chat queues a `content.generate` job for a Mac connected as a worker instead.
+ * Never both, so a request is never made twice.
+ */
+export const MacRequestQueued = z
+  .object({
+    queued: z.boolean(),
+    requestId: EntityId.nullable(),
+    brandId: EntityId,
+    reason: z.enum(["mirror_off"]).nullable(),
+  })
+  .meta({ id: "MacRequestQueued" });
+export type MacRequestQueued = z.infer<typeof MacRequestQueued>;

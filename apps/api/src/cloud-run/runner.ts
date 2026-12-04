@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Job } from "@studio/contract";
 import { CLOUD_RUNNER_NAME, type CloudJobResult } from "../hub.ts";
 import { hubStub } from "../routes/jobs.ts";
-import { inProcessClient, inProcessFetch } from "./api-client.ts";
+import { inProcessClient, inProcessClientForRun, inProcessFetch } from "./api-client.ts";
 import { runCloudChatTurn } from "./chat.ts";
 import { OwnerFacingError, RetryableError } from "./gemini.ts";
 import { type CloudJobDeps, type CloudJobOutput, JobStopped } from "./types.ts";
@@ -74,6 +74,7 @@ export class CloudRunner extends DurableObject<Env> {
       job,
       attempt,
       client: inProcessClient(apiFetch),
+      forRun: (runId) => inProcessClientForRun(apiFetch, runId),
       fetch: this.overrides.fetch ?? globalThis.fetch.bind(globalThis),
       signal: controller.signal,
       ...(this.overrides.sleep ? { sleep: this.overrides.sleep } : {}),
