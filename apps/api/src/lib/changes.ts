@@ -23,17 +23,30 @@ export interface ChangeAnnouncement {
   workers?: readonly WorkerNotifyTopic[];
   /** Only clients watching this brand (or everything) are told; none: every client. */
   brandId?: string | null;
+  /**
+   * Cloud mode: tell the Mac's mirror stream (`studio.changed` `mirror`, lib/mirror) that its
+   * change feed has news. Unset: on when `clients` names something the feed carries (schedules,
+   * customer shares and notes, customer conversations); `false`: never (the mirror's own writes).
+   */
+  mirror?: boolean;
 }
 
-type HubEnv = { HUB: Env["HUB"] };
+type HubEnv = { HUB: Env["HUB"]; STUDIO_MODE?: string | undefined };
+
+/** `studio.changed` topics whose changes the mirror's change feed carries. */
+const MIRRORED_TOPICS = new Set<string>(["schedules", "client-shares", "conversations"]);
 
 export async function announceChange(env: HubEnv, change: ChangeAnnouncement): Promise<void> {
-  if (!change.clients?.length && !change.workers?.length) return;
+  const mirror =
+    isCloud(env) &&
+    (change.mirror ?? (change.clients ?? []).some((topic) => MIRRORED_TOPICS.has(topic)));
+  if (!change.clients?.length && !change.workers?.length && !mirror) return;
   try {
     await env.HUB.getByName("main").notifyChange({
       ...(change.clients ? { clients: [...change.clients] } : {}),
       ...(change.workers ? { workers: [...change.workers] } : {}),
       ...(change.brandId ? { brandId: change.brandId } : {}),
+      ...(mirror ? { mirror: true } : {}),
     });
   } catch (error) {
     console.warn(`api: could not announce a change (${describe(change)})`, error);
@@ -76,7 +89,7 @@ export const nudgeOnSyncRequest: MiddlewareHandler<AppEnv> = async (c, next) => 
   const started = Date.now();
   await next();
   const principal = c.get("principal");
-  if (!principal || principal.kind === "worker") return;
+  if (!principal || principal.kind === "worker" || principal.kind === "mirror") return;
   const selfAnnouncing = SELF_ANNOUNCING.some((re) => re.test(c.req.path));
   // Cloud mode reads the request on the schedule routes too: a cancel there must reach the cloud
   // publisher even with no worker connected (below).

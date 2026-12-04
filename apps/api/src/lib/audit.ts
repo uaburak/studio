@@ -99,6 +99,14 @@ export async function auditActor(db: Db, principal: Principal | undefined): Prom
     }
     case "worker":
       return workerActorOf(principal);
+    // The Mac's mirror (cloud mode): recorded as a worker with the mirror token's name.
+    case "mirror":
+      return {
+        kind: "worker",
+        id: principal.mirrorTokenId,
+        label: principal.name,
+        tenantId: principal.tenantId,
+      };
     default:
       return MAC_ACTOR;
   }

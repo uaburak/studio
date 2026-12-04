@@ -35,6 +35,7 @@ export * from "./instagram-import.ts";
 export * from "./job.ts";
 export * from "./local-control.ts";
 export * from "./mention.ts";
+export * from "./mirror.ts";
 export * from "./music.ts";
 export * from "./plan.ts";
 export * from "./plan-schedule.ts";

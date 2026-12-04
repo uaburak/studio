@@ -842,6 +842,8 @@ clientRoutes.post("/api/client/uploads", async (c) => {
     await c.env.MEDIA.delete(row.objectKey).catch(() => undefined);
     throw err;
   }
+  // The Mac's mirror copies customer uploads (cloud mode; lib/mirror).
+  await announceChange(c.env, { mirror: true });
   const upload = {
     assetId: row.id,
     brandId,

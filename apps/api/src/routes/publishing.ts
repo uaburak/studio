@@ -18,12 +18,14 @@ import { pushScope } from "../lib/admin-scope.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
 import { announceChange } from "../lib/changes.ts";
 import { badRequest, conflict } from "../lib/errors.ts";
-import { apiPublishes } from "../lib/mode.ts";
+
 import {
   CLOUD_TOKEN_SETTING,
   cloudCredentials,
+  cloudPublishes,
   loadPublishingSettings,
   maxLatenessMinutes,
+  mirrorEnabled,
   type PublishingSettingsRow,
   publishingSettingsStatement,
   savePublishingSettings,
@@ -88,7 +90,8 @@ async function cloudHeldSchedules(db: Db): Promise<number> {
  * publisher token at all and `apiPublishes: true`: it publishes, pushes and syncs nothing.
  */
 async function workerConfig(row: PublishingSettingsRow | null, env: Env) {
-  const direct = apiPublishes(env);
+  // Local mode with mirroring on (lib/mirror): the cloud API the Mac mirrors to publishes.
+  const direct = cloudPublishes(env, row);
   return {
     cloud: direct ? null : await cloudCredentials(row, env),
     syncRequestedAt: row?.syncRequestedAt ? row.syncRequestedAt.toISOString() : null,
@@ -157,7 +160,14 @@ export const publishingRoutes = router
       const force = c.req.valid("query").force === "true";
       const url = input.url.replace(/\/+$/, "");
       const db = createDb(c.env.DB);
-      const previousUrl = (await loadPublishingSettings(db))?.cloudUrl?.replace(/\/+$/, "") ?? null;
+      const saved = await loadPublishingSettings(db);
+      // Mirroring on: the cloud API publishes; a separate cloud publisher would publish twice.
+      if (mirrorEnabled(saved)) {
+        throw conflict(
+          "Aynalama açıkken ayrı bulut yayıncı kaydedilemez; yayını aynalanan bulut yapar.",
+        );
+      }
+      const previousUrl = saved?.cloudUrl?.replace(/\/+$/, "") ?? null;
       const moved = previousUrl !== null && previousUrl !== url;
       if (moved && !force) {
         const held = await cloudHeldSchedules(db);

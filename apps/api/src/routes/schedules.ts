@@ -25,7 +25,21 @@ import {
   ScheduleUpdate,
   statusIn,
 } from "@studio/contract";
-import { and, asc, desc, eq, gt, gte, inArray, lt, ne, notExists, or, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  lt,
+  ne,
+  notExists,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { loadPlan } from "../chat/read.ts";
 import { createDb, type Db } from "../db/client.ts";
@@ -44,11 +58,16 @@ import { announceChange, scheduleChange } from "../lib/changes.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { bestTimesFor } from "../lib/insights.ts";
-import { apiPublishes } from "../lib/mode.ts";
+import { apiPublishes, isCloud } from "../lib/mode.ts";
 import { decodeTimeCursor, encodeTimeCursor, toPage } from "../lib/pagination.ts";
 import { preflightTargets } from "../lib/preflight.ts";
 import { readPublishDetails } from "../lib/publish-details.ts";
-import { loadPublishingSettings, publishingMode, requestSyncStatement } from "../lib/publishing.ts";
+import {
+  cloudPublishes,
+  loadPublishingSettings,
+  publishingMode,
+  requestSyncStatement,
+} from "../lib/publishing.ts";
 import { createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { queueSeriesProfile } from "../lib/series-profile.ts";
 import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
@@ -245,6 +264,19 @@ function holderFields(env: Env, now: Date) {
     : { publisher: null, delivery: null, cloudSyncedAt: null };
 }
 
+/**
+ * A person moved, cancelled, published now or retried a schedule: its time revision goes up by one
+ * on this side (0130, lib/mirror). The Mac's and the cloud's copies compare (`rev`, `rev_at`); the
+ * higher wins, a cancel is final, and once the cloud started publishing its copy wins.
+ */
+function revisionFields(env: Env, now: Date) {
+  return {
+    rev: sql`${schedules.rev} + 1`,
+    revAt: now,
+    revSource: isCloud(env) ? ("cloud" as const) : ("mac" as const),
+  };
+}
+
 /** The API publisher's bookkeeping of a schedule, cleared (a new or retried schedule). */
 const freshPublishRun = {
   cloudCheckAfter: null,
@@ -271,6 +303,7 @@ function movedFields(row: { publisher: string | null }, now: Date) {
  */
 async function advanceSchedule(
   db: Db,
+  env: Env,
   pending: typeof schedules.$inferSelect,
   scheduledAt: Date,
   actor: AuditActor,
@@ -279,7 +312,12 @@ async function advanceSchedule(
   await db.batch([
     db
       .update(schedules)
-      .set({ scheduledAt, ...movedFields(pending, now), updatedAt: now })
+      .set({
+        scheduledAt,
+        ...movedFields(pending, now),
+        ...revisionFields(env, now),
+        updatedAt: now,
+      })
       .where(and(eq(schedules.id, pending.id), eq(schedules.status, "pending"))),
     auditStatement(
       db,
@@ -387,6 +425,7 @@ async function writeSchedule(
           ...(failed.contentHash === current.contentHash ? {} : { publishState: null }),
           claimedAt: null,
           cancelledAt: null,
+          ...revisionFields(env, now),
           updatedAt: now,
         })
         .where(and(eq(schedules.id, failed.id), eq(schedules.status, "failed"))),
@@ -894,7 +933,8 @@ export const scheduleRoutes = createRouter()
       const db = createDb(c.env.DB);
       const accountIds = [...new Set(input.socialAccountIds)];
       // The API publishes it itself at once (its alarm); the worker needs a few seconds to pick it up.
-      const direct = apiPublishes(c.env);
+      // Local mode with mirroring on: the cloud API publishes it as soon as the Mac mirrored it.
+      const direct = cloudPublishes(c.env, await loadPublishingSettings(db));
       const scheduledAt = new Date(Date.now() + (direct ? 0 : 5_000));
       // Every account passes every check before anything is queued: a refusal on the second
       // account must not leave the first one publishing.
@@ -914,7 +954,7 @@ export const scheduleRoutes = createRouter()
       const actor = await auditActor(db, c.get("principal"));
       for (const ok of checked) {
         const row = ok.pending
-          ? await advanceSchedule(db, ok.pending, scheduledAt, actor)
+          ? await advanceSchedule(db, c.env, ok.pending, scheduledAt, actor)
           : await writeSchedule(db, c.env, ok, scheduledAt, {
               actor,
               action: "schedule.publish_now",
@@ -1000,6 +1040,7 @@ export const scheduleRoutes = createRouter()
             // The cloud copy has the old time until the worker pushes it again (the API's own
             // schedules read the new time themselves).
             ...movedFields(schedule, now),
+            ...revisionFields(c.env, now),
             updatedAt: now,
           })
           .where(and(eq(schedules.id, id), eq(schedules.status, "pending"))),
@@ -1064,7 +1105,12 @@ export const scheduleRoutes = createRouter()
       const stmts: Batch = [
         db
           .update(schedules)
-          .set({ status: "cancelled", cancelledAt: now, updatedAt: now })
+          .set({
+            status: "cancelled",
+            cancelledAt: now,
+            ...revisionFields(c.env, now),
+            updatedAt: now,
+          })
           .where(and(eq(schedules.id, id), eq(schedules.status, "pending"))),
         // Right after the cancel: recorded only when this request cancelled it.
         auditStatement(

@@ -107,6 +107,12 @@ export const ENUMS = {
   // --- cloud connect flows (0042) ---
   oauthPlatform: ["meta", "linkedin"],
   oauthFlowStatus: ["pending", "exchanging", "ready", "connected", "failed", "cancelled"],
+  // --- Mac → cloud mirroring (Aşama 4–5; 0130) ---
+  /** Which side last moved or cancelled a schedule (`schedules.rev_source`; no CHECK, added column). */
+  scheduleRevSource: ["mac", "cloud"],
+  macRequestKind: ["content.generate"],
+  macRequestStatus: ["queued", "accepted", "done", "failed", "cancelled"],
+  macRequestAuthor: ["client", "member", "owner"],
 } as const;
 
 /**
@@ -903,6 +909,16 @@ export const schedules = sqliteTable(
     cloudCheckAfter: integer("cloud_check_after", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
+    /*
+     * Mac → cloud mirroring (0130, lib/mirror): the schedule's time revision. Every move (and
+     * cancel, publish-now, retry) by a person raises it by one, on whichever side it happened;
+     * when the Mac's and the cloud's copies disagree the higher (`rev`, `rev_at`) wins. A cancel is
+     * final on both sides, and once the cloud started publishing its copy wins.
+     */
+    rev: integer("rev").notNull().default(0),
+    revAt: integer("rev_at", { mode: "timestamp_ms" }),
+    /** `ENUMS.scheduleRevSource`: which side made the last revision. */
+    revSource: text("rev_source", { enum: ENUMS.scheduleRevSource }),
   },
   (t) => [
     // The scheduler's scan: due pending schedules in time order.
@@ -914,6 +930,8 @@ export const schedules = sqliteTable(
     index("schedules_content_idx").on(t.contentId),
     index("schedules_account_idx").on(t.socialAccountId),
     index("schedules_published_idx").on(t.status, t.publishedAt),
+    // The mirror change feed (0130): changed rows since a time.
+    index("schedules_updated_idx").on(t.updatedAt),
     // One active schedule per content item and account.
     uniqueIndex("schedules_active_unique")
       .on(t.contentId, t.socialAccountId)
@@ -940,6 +958,21 @@ export const publishingSettings = sqliteTable("publishing_settings", {
   /** Maximum lateness (S6) in minutes; null = the default (2 hours). */
   maxLatenessMinutes: integer("max_lateness_minutes"),
   updatedAt: updatedAt(),
+  /*
+   * Mac → cloud mirroring (local mode, 0130, lib/mirror): the cloud API's origin and its mirror
+   * token (`smt_…`, sealed with the token vault). Both set = mirroring is on: the cloud publishes,
+   * this Mac publishes nothing. The cursors: the local outbox's (ms watermark) and the cloud
+   * change feed's (opaque); the last round's result.
+   */
+  mirrorUrl: text("mirror_url"),
+  mirrorTokenCiphertext: text("mirror_token_ciphertext"),
+  mirrorTokenIv: text("mirror_token_iv"),
+  mirrorTokenKeyVersion: integer("mirror_token_key_version"),
+  mirrorPushCursor: text("mirror_push_cursor"),
+  mirrorPullCursor: text("mirror_pull_cursor"),
+  mirrorLastAt: integer("mirror_last_at", { mode: "timestamp_ms" }),
+  mirrorLastOk: integer("mirror_last_ok", { mode: "boolean" }),
+  mirrorLastError: text("mirror_last_error"),
 });
 
 export const publishLogs = sqliteTable(
@@ -1049,6 +1082,7 @@ export const messages = sqliteTable(
   },
   (t) => [
     index("messages_conversation_idx").on(t.conversationId, t.id),
+    index("messages_updated_idx").on(t.updatedAt),
     uniqueIndex("messages_client_id_unique").on(t.conversationId, t.clientMessageId),
     // One assistant message per run.
     uniqueIndex("messages_run_assistant_unique").on(t.runId).where(sql`${t.role} = 'assistant'`),
@@ -2071,6 +2105,7 @@ export const clientShares = sqliteTable(
   (t) => [
     index("client_shares_brand_idx").on(t.brandId, t.sharedAt),
     index("client_shares_version_idx").on(t.versionId),
+    index("client_shares_updated_idx").on(t.updatedAt),
     check("client_shares_mode_check", oneOf(t.mode, ENUMS.clientShareMode)),
     check("client_shares_state_check", oneOf(t.state, ENUMS.clientShareState)),
   ],
@@ -2103,6 +2138,7 @@ export const clientFeedback = sqliteTable(
   (t) => [
     index("client_feedback_content_idx").on(t.contentId, t.id),
     index("client_feedback_brand_idx").on(t.brandId, t.id),
+    index("client_feedback_created_idx").on(t.createdAt),
     check("client_feedback_author_check", oneOf(t.authorKind, ENUMS.clientFeedbackAuthor)),
     check("client_feedback_kind_check", oneOf(t.kind, ENUMS.clientFeedbackKind)),
   ],
@@ -2122,7 +2158,10 @@ export const clientUploads = sqliteTable(
     note: text("note").notNull().default(""),
     createdAt: createdAt(),
   },
-  (t) => [index("client_uploads_brand_idx").on(t.brandId, t.createdAt)],
+  (t) => [
+    index("client_uploads_brand_idx").on(t.brandId, t.createdAt),
+    index("client_uploads_created_idx").on(t.createdAt),
+  ],
 );
 
 /**
@@ -2182,4 +2221,80 @@ export const oauthFlows = sqliteTable(
     check("oauth_flows_platform_check", oneOf(t.platform, ENUMS.oauthPlatform)),
     check("oauth_flows_status_check", oneOf(t.status, ENUMS.oauthFlowStatus)),
   ],
+);
+
+// --- Mac → cloud mirroring (Aşama 4–5; 0130) ------------------------------------------------------
+// docs/raporlar/2026-12-04/MAC-ONCELIKLI-PLAN.md. The Mac keeps every row; the cloud keeps what the
+// customers see and what it publishes (src/lib/mirror). Only additions: nothing existing changes.
+
+/**
+ * The cloud's mirror credentials (`Authorization: Bearer smt_…`): they reach /api/mirror/* and
+ * nothing else (middleware/access.ts). Minted by the owner; only the SHA-256 is stored.
+ */
+export const mirrorTokens = sqliteTable(
+  "mirror_tokens",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .default(DEFAULT_TENANT_ID)
+      .references(() => tenants.id),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    createdBy: text("created_by"),
+    createdAt: createdAt(),
+    lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [uniqueIndex("mirror_tokens_token_hash_unique").on(t.tokenHash)],
+);
+
+/**
+ * Production requests for the Mac (a customer or an Admin asked in the cloud; the Mac makes it).
+ * Written in the cloud, copied to the Mac by the change feed; the Mac turns each into a local job
+ * and mirrors its state back. `job_id` / `content_id` name the Mac's rows (no foreign keys: the
+ * cloud may never hold them).
+ */
+export const macRequests = sqliteTable(
+  "mac_requests",
+  {
+    id: text("id").primaryKey(),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brands.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ENUMS.macRequestKind }).notNull(),
+    /** What to make (`ContentGeneratePayload` fields: title, brief, type, targetPlatforms …). */
+    payload: text("payload", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+    requestedBy: text("requested_by").references(() => users.id, { onDelete: "set null" }),
+    requestedByKind: text("requested_by_kind", { enum: ENUMS.macRequestAuthor }).notNull(),
+    conversationId: text("conversation_id"),
+    status: text("status", { enum: ENUMS.macRequestStatus }).notNull().default("queued"),
+    jobId: text("job_id"),
+    contentId: text("content_id"),
+    error: text("error"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("mac_requests_updated_idx").on(t.updatedAt),
+    index("mac_requests_brand_idx").on(t.brandId, t.createdAt),
+    check("mac_requests_kind_check", oneOf(t.kind, ENUMS.macRequestKind)),
+    check("mac_requests_status_check", oneOf(t.status, ENUMS.macRequestStatus)),
+    check("mac_requests_author_check", oneOf(t.requestedByKind, ENUMS.macRequestAuthor)),
+  ],
+);
+
+/**
+ * Source tags of mirrored rows. On the Mac: the root rows it pushed (contents, shares, schedules,
+ * accounts), so one that is gone locally is deleted in the cloud too. On the cloud: rows the Mac
+ * wrote (`stamp` = their `updated_at` then).
+ */
+export const mirrorMarks = sqliteTable(
+  "mirror_marks",
+  {
+    tableName: text("table_name").notNull(),
+    rowId: text("row_id").notNull(),
+    stamp: integer("stamp").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.tableName, t.rowId] })],
 );

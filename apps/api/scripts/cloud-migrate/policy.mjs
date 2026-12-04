@@ -22,6 +22,8 @@ export const SKIPPED_TABLES = {
   sync_tombstones:
     "Telefonların delta eşitlemesi için kalıcı silinen kimlikler; bulutta kendi günlüğü tutulur.",
   oauth_flows: "Bulut hesap bağlama akışları (30 dakikalık, mühürlü sırlarla); geçici, taşınmaz.",
+  mirror_tokens: "Aynalama anahtarları (smt_, hash); bulutta sahip yenisini üretir.",
+  mirror_marks: "Aynalama kaynak etiketleri; her taraf kendisininkini tutar.",
 };
 
 /** Account tables: rebuilt in the cloud by bootstrap; migrated only with --include-users. */
@@ -89,6 +91,7 @@ export const KNOWN_MIGRATED_TABLES = new Set([
   "insight_snapshots",
   "instagram_imports",
   "jobs",
+  "mac_requests",
   "messages",
   "plan_items",
   "post_comments",
@@ -106,7 +109,12 @@ export const KNOWN_MIGRATED_TABLES = new Set([
 export const ENCRYPTED_COLUMNS = {
   social_account_tokens: ["ciphertext", "iv"],
   ai_keys: ["ciphertext", "iv"],
-  publishing_settings: ["cloud_token_ciphertext", "cloud_token_iv"],
+  publishing_settings: [
+    "cloud_token_ciphertext",
+    "cloud_token_iv",
+    "mirror_token_ciphertext",
+    "mirror_token_iv",
+  ],
 };
 
 /**

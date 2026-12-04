@@ -9,6 +9,7 @@ import { nudgeOnSyncRequest } from "./lib/changes.ts";
 import { clientRunGuard } from "./lib/client-chat.ts";
 import { errorBody, handleError } from "./lib/errors.ts";
 import { hostComponents } from "./lib/health.ts";
+import { nudgeMirror } from "./lib/mirror/settings.ts";
 import { studioMode } from "./lib/mode.ts";
 import { meterRequests, requestMeter } from "./lib/request-meter.ts";
 import { createRouter } from "./lib/router.ts";
@@ -41,6 +42,7 @@ import { hubRoutes } from "./routes/hub.ts";
 import { insightRoutes } from "./routes/insights.ts";
 import { instagramImportRoutes } from "./routes/instagram-import.ts";
 import { createJob, hubStub, jobRoutes } from "./routes/jobs.ts";
+import { mirrorRoutes } from "./routes/mirror.ts";
 import { musicRoutes } from "./routes/music.ts";
 import { oauthFlowRoutes } from "./routes/oauth-flows.ts";
 import { planningRoutes } from "./routes/planning.ts";
@@ -54,6 +56,7 @@ import { templateRoutes } from "./routes/templates.ts";
 import { toolRoutes } from "./routes/tools.ts";
 import { userRoutes } from "./routes/users.ts";
 import { workerEngagementRoutes } from "./routes/worker-engagement.ts";
+import { workerMirrorRoutes } from "./routes/worker-mirror.ts";
 import { workerRunRoutes } from "./routes/worker-runs.ts";
 import { workerScheduleRoutes } from "./routes/worker-schedules.ts";
 import { workerTokenRoutes } from "./routes/worker-tokens.ts";
@@ -78,6 +81,8 @@ app.use("/api/*", clientRunGuard);
 app.use("/api/*", runScopeGuard);
 // A write that asked the worker for a cloud sync tells it at once (lib/changes.ts).
 app.use("/api/*", nudgeOnSyncRequest);
+// Local mode with mirroring on: a write tells the worker's mirror loop at once (lib/mirror).
+app.use("/api/*", nudgeMirror);
 
 // --- GET /api/health --------------------------------------------------------
 
@@ -179,6 +184,11 @@ app.route("/", seriesProfileRoutes); // /api/brands/{id}/series-* (Faz S)
 app.route("/", workerRunRoutes); // /api/worker/* (worker token)
 app.route("/", workerScheduleRoutes); // /api/worker/schedules/* (worker token)
 app.route("/", workerEngagementRoutes); // /api/worker/engagement/*, /api/worker/comments/* (N15, N16)
+
+// --- Mac → cloud mirroring (Aşama 4–5): cloud endpoints (mirror token) and the Mac's side --------
+
+app.route("/", mirrorRoutes); // /api/mirror/* (cloud, mirror token), /api/mirror-tokens* (owner)
+app.route("/", workerMirrorRoutes); // /api/publishing/mirror (Mac), /api/worker/mirror/* (worker)
 
 // --- Devices (L1): pairing and paired-device management --------------------------
 
