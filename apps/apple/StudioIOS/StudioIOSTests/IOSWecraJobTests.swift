@@ -70,6 +70,9 @@ final class IOSWecraJobTests: XCTestCase {
         XCTAssertEqual((created["editorDocument"] as? [String: Any])?["kind"] as? String, "wecra")
         XCTAssertTrue(server.jobs.contains { $0["type"] as? String == "content.check" })
         XCTAssertTrue(server.requests.allSatisfy { $0.authorization == "Bearer sus_test" })
+        // The renders and the document really went up (not WebKit's empty Blob body).
+        XCTAssertFalse(server.uploadSizes.isEmpty)
+        XCTAssertTrue(server.uploadSizes.allSatisfy { $0 > 0 }, "boş yükleme: \(server.uploadSizes)")
     }
 
     func testAStaleOperationChangesNothing() async throws {

@@ -41,8 +41,28 @@ import { captureDocument, encodeFrames } from "@renderer/features/post-editor/we
 import { readBrandFonts } from "./fonts.ts";
 import { fromBase64, HostError, toBase64 } from "./native.ts";
 
+/**
+ * WebKit gives a custom scheme's handler (the app's `studio-wecra://`) no body at all for a
+ * request whose body is a Blob or a FormData carrying files: an asset upload (`POST /api/assets`,
+ * multipart — the renders, the pictures, the document of a save) would reach the API empty. Such
+ * a body is turned into its bytes first, with the multipart encoding and boundary WebKit itself
+ * makes for it (`new Response(body)`), which the handler does receive.
+ */
+export async function withBytesBody(init?: RequestInit): Promise<RequestInit | undefined> {
+  const body = init?.body;
+  if (!(body instanceof FormData) && !(body instanceof Blob)) return init;
+  const encoded = new Response(body);
+  const headers = new Headers(init?.headers);
+  const type = encoded.headers.get("content-type");
+  if (type && !headers.has("content-type")) headers.set("content-type", type);
+  return { ...init, headers, body: new Uint8Array(await encoded.arrayBuffer()) };
+}
+
 /** The Studio API at the page's origin (the app forwards it with its session). */
-export const api: ApiClient = createApiClient({ baseUrl: "" });
+export const api: ApiClient = createApiClient({
+  baseUrl: "",
+  fetch: async (input, init) => fetch(input, await withBytesBody(init)),
+});
 
 export async function fetchAsset(assetId: string): Promise<Uint8Array> {
   const res = await fetch(api.assets.contentUrl(assetId));
