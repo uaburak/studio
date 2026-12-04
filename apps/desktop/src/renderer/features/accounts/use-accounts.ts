@@ -1,5 +1,6 @@
 // The connect flows' state from the main process (`window.studio.accounts`), the owner's app
-// credentials, and a browser stand-in (gallery, headless checks: connecting needs the app).
+// credentials, the web app's own flow on the cloud API (web-accounts.ts), and a browser stand-in
+// (gallery, headless checks: connecting needs the app).
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type {
@@ -8,8 +9,12 @@ import type {
   PublishingApps,
   SystemBridge,
 } from "../../../shared/accounts-ipc.ts";
+import { createStudioClient } from "../../lib/api.ts";
 import { bridge } from "../../lib/bridge.ts";
+import { isWeb } from "../../lib/platform.ts";
 import { queryKeys } from "../../state/studio.tsx";
+import { requestReauth } from "../cloud/store.ts";
+import { createWebAccounts, type WebAccountsBridge } from "./web-accounts.ts";
 
 const ONLY_IN_APP = "Hesap bağlama yalnızca Studio uygulamasında çalışır.";
 
@@ -46,10 +51,34 @@ export function createBrowserAccounts(): AccountsBridge {
 }
 
 let browserAccounts: AccountsBridge | undefined;
+let webAccountsBridge: WebAccountsBridge | undefined;
+
+/**
+ * The web app's accounts (null elsewhere): the cloud API's connect flow on the page's own origin,
+ * with the password dialog for a step-up and the session check on a 401, like the page's client.
+ */
+export function webAccounts(): WebAccountsBridge | null {
+  if (!isWeb()) return null;
+  webAccountsBridge ??= createWebAccounts({
+    api: createStudioClient(() => null, {
+      cloudUrl: () => window.location.origin,
+      reauth: requestReauth,
+      unauthorized: () => bridge().cloud?.sessionLost(),
+    }),
+  });
+  return webAccountsBridge;
+}
+
+/** Tests: a fresh web accounts bridge for the next page. */
+export function resetWebAccountsForTests(): void {
+  webAccountsBridge = undefined;
+}
 
 export function accountsBridge(): AccountsBridge {
   const own = bridge().accounts;
   if (own) return own;
+  const web = webAccounts();
+  if (web) return web;
   browserAccounts ??= createBrowserAccounts();
   return browserAccounts;
 }

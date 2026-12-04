@@ -102,11 +102,20 @@ describe("the web app's Worker", () => {
 
   it("leaves everything else to the static assets", async () => {
     const { api, assets, bindings } = env();
-    for (const path of ["/", "/index.html", "/assets/main.js", "/apiary", "/davet"]) {
+    // `/oauth-done`: the connect flow's way back (the API's 303), the single-page app's screen.
+    const paths = [
+      "/",
+      "/index.html",
+      "/assets/main.js",
+      "/apiary",
+      "/davet",
+      "/oauth-done?flow=f1&status=ready",
+    ];
+    for (const path of paths) {
       await worker.fetch(new Request(`${ORIGIN}${path}`), bindings);
     }
     expect(api).not.toHaveBeenCalled();
-    expect(assets).toHaveBeenCalledTimes(5);
+    expect(assets).toHaveBeenCalledTimes(paths.length);
     expect(isApiPath("/api")).toBe(true);
     expect(isApiPath("/api/")).toBe(true);
     expect(isApiPath("/apiary")).toBe(false);

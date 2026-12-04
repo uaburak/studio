@@ -3,15 +3,22 @@
 // - a customer (`client`) → the customer's own simple app (features/client);
 // - the owner and an Admin → the app (the Admin's sections trimmed inside it);
 // - an account whose Mac needs another start (the owner runs the worker here, others do not) →
-//   one line and a restart button.
+//   one line and a restart button;
+// - the web app opened on `/oauth-done` (back from Facebook Login / LinkedIn OAuth,
+//   lib/web-oauth-return.ts) → the connect result (features/accounts/oauth-done.tsx), once signed
+//   in, then Ayarlar → Hesaplar with the flow.
 // Ayarlar → Bulut can open the sign-in screen over the app too (local mode's setup).
 import { lazy, Suspense, useState } from "react";
 import { AccessWatcher, useAccess } from "../../features/access/use-access.tsx";
+import { OAuthDoneScreen } from "../../features/accounts/oauth-done.tsx";
+import { webAccounts } from "../../features/accounts/use-accounts.ts";
 import { AuthScreen } from "../../features/cloud/auth-screen.tsx";
 import { closeCloudLogin, useCloudPrompts } from "../../features/cloud/store.ts";
+import { openSettings } from "../../features/settings/store.ts";
 import { bridge } from "../../lib/bridge.ts";
 import { isWeb } from "../../lib/platform.ts";
 import { pendingWebInvite } from "../../lib/web-invite.ts";
+import { clearOAuthReturn, currentOAuthReturn } from "../../lib/web-oauth-return.ts";
 import { useHost } from "../../state/studio.tsx";
 import { Button, Spinner } from "../ui/controls.tsx";
 import { AppShell } from "./app-shell.tsx";
@@ -36,6 +43,8 @@ export function AppRoot() {
   const cloud = host?.cloud;
   // The web app (lib/web-invite.ts): an invite link it was opened with, read once.
   const [invite] = useState(() => (isWeb() ? pendingWebInvite() : null));
+  // The web app opened on `/oauth-done` (read once at start; the address is clean already).
+  const [oauthReturn, setOAuthReturn] = useState(() => (isWeb() ? currentOAuthReturn() : null));
 
   let body: React.ReactNode;
   if (cloud?.state === "auth_required") {
@@ -61,6 +70,20 @@ export function AppRoot() {
           Yeniden başlat
         </Button>
       </Centered>
+    );
+  } else if (oauthReturn && cloud && cloud.role !== "client" && access.role !== "client") {
+    body = (
+      <OAuthDoneScreen
+        value={oauthReturn}
+        onDone={(flow, view) => {
+          clearOAuthReturn();
+          setOAuthReturn(null);
+          const accounts = webAccounts();
+          if (accounts && flow) void accounts.resume(flow);
+          else if (accounts && view.tone === "error") accounts.report(view.lines[0] ?? view.title);
+          openSettings("accounts");
+        }}
+      />
     );
   } else if (cloud && access.role === "client") {
     body = (
