@@ -98,6 +98,8 @@ export interface MediaCacheOptions {
   maxBytes?: number;
   now?: () => number;
   log?: (message: string) => void;
+  /** A leftover file younger than this is a write going on, not a crash's (default 60 s). */
+  graceMs?: number;
 }
 
 /** What `serve` needs of a request (a `Request` has it). */
@@ -146,10 +148,18 @@ export class MediaCache {
   readonly maxBytes: number;
   private readonly now: () => number;
   private readonly log: (message: string) => void;
+  private readonly graceMs: number;
   private scope: string | null = null;
-  /** The scope's entries (read from disk on first use). */
+  /**
+   * The scope's entries, read from disk in the background on first use (until then a file is
+   * looked up by its own sidecar: a large cache never holds the first request back).
+   */
   private index: Map<string, Entry> | null = null;
   private loading: Promise<Map<string, Entry>> | null = null;
+  /** Entries stored while the index was being read (merged into it). */
+  private readonly late = new Map<string, Entry>();
+  /** The scope's folders exist. */
+  private prepared: Promise<void> | null = null;
   private total = 0;
   private readonly fills = new Map<string, Fill>();
   /** Bumped by every scope change: work of an earlier scope is dropped. */
@@ -161,6 +171,49 @@ export class MediaCache {
     this.maxBytes = options.maxBytes ?? DEFAULT_MEDIA_CACHE_BYTES;
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (() => {});
+    this.graceMs = options.graceMs ?? 60_000;
+  }
+
+  /** Forgets the scope's state (another scope, or none). */
+  private reset(): void {
+    this.generation++;
+    for (const fill of this.fills.values()) fill.controller.abort();
+    this.fills.clear();
+    this.index = null;
+    this.loading = null;
+    this.late.clear();
+    this.prepared = null;
+    this.total = 0;
+  }
+
+  /** The scope's folders, made once; the index is then read in the background. */
+  private prepare(): Promise<void> {
+    if (!this.prepared) {
+      const prepared = mkdir(join(this.dir(), "tmp"), { recursive: true }).then(() => {
+        void this.entries().catch(() => {});
+      });
+      prepared.catch(() => {
+        if (this.prepared === prepared) this.prepared = null;
+      });
+      this.prepared = prepared;
+    }
+    return this.prepared;
+  }
+
+  /** `key`'s entry: from the index once read, else from its sidecar on disk (null: none). */
+  private async lookup(key: string): Promise<Entry | null> {
+    if (this.index) return this.index.get(key) ?? null;
+    const late = this.late.get(key);
+    if (late) return late;
+    const dir = this.dir();
+    try {
+      const meta = JSON.parse(await readFile(join(dir, `${key}.json`), "utf8")) as Meta;
+      const body = await stat(join(dir, `${key}.bin`));
+      if (body.size !== meta.size) return null;
+      return { key, size: meta.size, used: this.now(), meta };
+    } catch {
+      return null;
+    }
   }
 
   /** The account whose files are kept (null: none, nothing is kept or served). */
@@ -185,24 +238,14 @@ export class MediaCache {
   async setScope(scope: string | null): Promise<boolean> {
     if (scope !== this.scope) {
       this.scope = scope;
-      this.generation++;
-      this.index = null;
-      this.loading = null;
-      this.total = 0;
-      for (const fill of this.fills.values()) fill.controller.abort();
-      this.fills.clear();
+      this.reset();
     }
     return this.removeOtherScopes(scope);
   }
 
   /** Everything removed (the session ended): no account's files stay on this Mac. */
   async clear(): Promise<void> {
-    this.generation++;
-    for (const fill of this.fills.values()) fill.controller.abort();
-    this.fills.clear();
-    this.index = null;
-    this.loading = null;
-    this.total = 0;
+    this.reset();
     await rm(this.root, { recursive: true, force: true }).catch(() => {});
   }
 
@@ -223,7 +266,16 @@ export class MediaCache {
     return others.length > 0;
   }
 
-  /** The scope's entries: the sidecars on disk whose files are there (leftovers removed). */
+  /** Whether a file was last written longer ago than the grace (not a write in progress). */
+  private async old(path: string): Promise<boolean> {
+    const s = await stat(path).catch(() => null);
+    return s !== null && (this.graceMs <= 0 || Date.now() - s.mtimeMs >= this.graceMs);
+  }
+
+  /**
+   * The scope's entries: the sidecars on disk whose files are there. Leftovers of writes that
+   * never finished (a crash) are removed — never a write going on now (the grace period).
+   */
   private entries(): Promise<Map<string, Entry>> {
     if (this.index) return Promise.resolve(this.index);
     if (this.loading) return this.loading;
@@ -232,32 +284,44 @@ export class MediaCache {
     this.loading = (async () => {
       const index = new Map<string, Entry>();
       let total = 0;
-      await rm(join(dir, "tmp"), { recursive: true, force: true }).catch(() => {});
-      await mkdir(join(dir, "tmp"), { recursive: true });
+      const tmp = join(dir, "tmp");
+      await mkdir(tmp, { recursive: true });
+      for (const name of await readdir(tmp).catch(() => [] as string[]))
+        if (await this.old(join(tmp, name))) await unlink(join(tmp, name)).catch(() => {});
       const names = await readdir(dir).catch(() => [] as string[]);
       const bodies = new Set(names.filter((n) => n.endsWith(".bin")).map((n) => n.slice(0, -4)));
       for (const name of names) {
         if (!name.endsWith(".json")) continue;
         const key = name.slice(0, -5);
+        bodies.delete(key);
         try {
           const meta = JSON.parse(await readFile(join(dir, name), "utf8")) as Meta;
           const body = await stat(join(dir, `${key}.bin`));
-          if (!bodies.has(key) || body.size !== meta.size) throw new Error("torn");
+          if (body.size !== meta.size) throw new Error("torn");
           const used = (await stat(join(dir, name))).mtimeMs;
           index.set(key, { key, size: meta.size, used, meta });
           total += meta.size;
-          bodies.delete(key);
         } catch {
+          if (!(await this.old(join(dir, name)))) continue;
           await unlink(join(dir, name)).catch(() => {});
           await unlink(join(dir, `${key}.bin`)).catch(() => {});
-          bodies.delete(key);
         }
       }
       // Bodies without a sidecar: a write that never finished.
-      for (const key of bodies) await unlink(join(dir, `${key}.bin`)).catch(() => {});
+      for (const key of bodies)
+        if (await this.old(join(dir, `${key}.bin`)))
+          await unlink(join(dir, `${key}.bin`)).catch(() => {});
       if (generation === this.generation) {
+        for (const [key, entry] of this.late) {
+          const previous = index.get(key);
+          if (previous) total -= previous.size;
+          index.set(key, entry);
+          total += entry.size;
+        }
+        this.late.clear();
         this.index = index;
         this.total = total;
+        this.scheduleEviction();
       }
       return index;
     })();
@@ -270,13 +334,14 @@ export class MediaCache {
   /** Whether the file of `url` is stored (prefetch skips it). */
   async has(url: string): Promise<boolean> {
     if (!this.scope) return false;
-    return (await this.entries()).has(mediaCacheKey(url));
+    await this.prepare().catch(() => {});
+    return (await this.lookup(mediaCacheKey(url))) !== null;
   }
 
   /** A stored file's bytes (null: not stored). */
   async read(url: string): Promise<Uint8Array | null> {
     if (!this.scope) return null;
-    const entry = (await this.entries()).get(mediaCacheKey(url));
+    const entry = await this.lookup(mediaCacheKey(url));
     if (!entry) return null;
     try {
       const bytes = await readFile(join(this.dir(), `${entry.key}.bin`));
@@ -300,15 +365,18 @@ export class MediaCache {
    */
   async serve(request: MediaRequest, upstream: Upstream): Promise<Response> {
     const key = mediaCacheKey(request.url);
-    const index = await this.entries().catch(() => null);
-    if (!index) {
+    const usable = await this.prepare().then(
+      () => true,
+      () => false,
+    );
+    if (!usable) {
       // The disk can't be used: the network answers, nothing is kept.
       return upstream({
         headers: forwardHeaders(request.headers, true),
         signal: neverAborted,
       });
     }
-    const hit = index.get(key);
+    const hit = await this.lookup(key);
     if (hit) {
       const answer = await this.answer(hit, request.headers);
       if (answer) return answer;
@@ -321,7 +389,7 @@ export class MediaCache {
       const stored = await pending.done.finally(() => {
         pending.clients--;
       });
-      const entry = stored ? this.index?.get(key) : undefined;
+      const entry = stored ? await this.lookup(key) : null;
       if (entry) {
         const answer = await this.answer(entry, request.headers);
         if (answer) return answer;
@@ -342,15 +410,24 @@ export class MediaCache {
   async prefetch(url: string, upstream: Upstream, signal?: AbortSignal): Promise<boolean> {
     if (!this.scope || !isCacheableMediaUrl(url) || signal?.aborted) return false;
     const key = mediaCacheKey(url);
-    if ((await this.entries()).has(key)) return true;
+    if (
+      !(await this.prepare().then(
+        () => true,
+        () => false,
+      ))
+    )
+      return false;
+    if (await this.lookup(key)) return true;
     const pending = this.fills.get(key);
     if (pending) return pending.done;
     const generation = this.generation;
-    const response = await this.download(key, url, upstream, { client: false, signal });
+    const downloading = this.download(key, url, upstream, { client: false, signal });
+    // (download registers its fill before it waits for anything.)
+    const fill = this.fills.get(key);
+    const response = await downloading;
     // The body is the disk's: nothing reads this branch.
     await response.body?.cancel().catch(() => {});
-    const fill = this.fills.get(key);
-    const stored = fill ? await fill.done : (this.index?.has(key) ?? false);
+    const stored = fill ? await fill.done : false;
     return stored && generation === this.generation;
   }
 
@@ -405,9 +482,11 @@ export class MediaCache {
 
   private drop(key: string): void {
     const entry = this.index?.get(key);
-    if (!entry) return;
-    this.index?.delete(key);
-    this.total -= entry.size;
+    if (entry) {
+      this.index?.delete(key);
+      this.total -= entry.size;
+    }
+    this.late.delete(key);
     const dir = this.dir();
     void unlink(join(dir, `${key}.json`)).catch(() => {});
     void unlink(join(dir, `${key}.bin`)).catch(() => {});
@@ -477,12 +556,14 @@ export class MediaCache {
     const tmp = join(dir, "tmp", `${randomUUID()}.part`);
     void (async () => {
       let written = 0;
+      let placed = false;
       try {
         await mkdir(join(dir, "tmp"), { recursive: true });
         written = await writeStream(toDisk, tmp);
         if (Number.isFinite(length) && written !== length) throw new Error("short");
         if (generation !== this.generation) throw new Error("scope changed");
         await rename(tmp, join(dir, `${key}.bin`));
+        placed = true;
         const meta: Meta = {
           url: new URL(url).pathname,
           size: written,
@@ -492,17 +573,23 @@ export class MediaCache {
         const metaTmp = join(dir, "tmp", `${randomUUID()}.json`);
         await writeFile(metaTmp, JSON.stringify(meta));
         await rename(metaTmp, join(dir, `${key}.json`));
-        if (generation !== this.generation || !this.index) throw new Error("scope changed");
-        const previous = this.index.get(key);
-        if (previous) this.total -= previous.size;
-        this.index.set(key, { key, size: written, used: this.now(), meta });
-        this.total += written;
+        if (generation !== this.generation) throw new Error("scope changed");
+        const entry: Entry = { key, size: written, used: this.now(), meta };
+        if (this.index) {
+          const previous = this.index.get(key);
+          if (previous) this.total -= previous.size;
+          this.index.set(key, entry);
+          this.total += written;
+        } else {
+          // The index is being read: it takes this one when it is.
+          this.late.set(key, entry);
+        }
         finish(true);
         this.scheduleEviction();
       } catch (error) {
         if (!toDisk.locked) await toDisk.cancel().catch(() => {});
         await unlink(tmp).catch(() => {});
-        if (generation === this.generation && !this.index?.has(key)) {
+        if (placed && generation === this.generation) {
           await unlink(join(dir, `${key}.bin`)).catch(() => {});
         }
         if ((error as Error).message !== "scope changed" && !controller.signal.aborted)

@@ -175,7 +175,11 @@ function traffic(col) {
 function table(results, before) {
   const cols = columns(results);
   const prev = before ? columns(before) : null;
-  const cell = (v, b) => (v === undefined ? "–" : b === undefined ? `${v}` : `${b} → ${v}`);
+  const cell = (v, b) => {
+    if (!prev) return v === undefined ? "–" : `${v}`;
+    if (v === undefined && b === undefined) return "–";
+    return `${b ?? "–"} → ${v ?? "–"}`;
+  };
   const lines = [`| aşama (ms, medyan) | ${cols.map((c) => c.name).join(" | ")} |`];
   lines.push(`|---|${cols.map(() => "---:").join("|")}|`);
   for (const stage of STAGES) {
@@ -198,6 +202,14 @@ function table(results, before) {
 }
 
 async function main() {
+  // `--tablo sonra.json [--karsilastir once.json]`: the table of runs already made, nothing run.
+  const saved = arg("--tablo", null);
+  if (saved) {
+    const before = arg("--karsilastir", null);
+    const load = (file) => JSON.parse(readFileSync(file, "utf8"));
+    console.log(table(load(saved), before ? load(before) : null));
+    return;
+  }
   mkdirSync(root, { recursive: true });
   if (!existsSync(join(outDir, "main/index.js")))
     throw new Error("Önce derle: pnpm --filter @studio/desktop build");

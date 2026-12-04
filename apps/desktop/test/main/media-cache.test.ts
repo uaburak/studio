@@ -329,14 +329,24 @@ describe("media cache: atomic writes", () => {
     );
     mkdirSync(join(dir, "tmp"), { recursive: true });
     writeFileSync(join(dir, "tmp", "yarim.part"), bytes(10));
-    const again = new MediaCache({ root });
+    // (No grace: the leftovers are old enough here; a running app leaves fresh writes alone.)
+    const again = new MediaCache({ root, graceMs: 0 });
     await again.setScope("hesap-1");
     expect(await again.has(URL_A)).toBe(true);
+    await again.evict(); // (waits for the folder to be read)
     const left = readdirSync(dir).sort();
     expect(left).toEqual(
       [`${mediaCacheKey(URL_A)}.bin`, `${mediaCacheKey(URL_A)}.json`, "tmp"].sort(),
     );
     expect(readdirSync(join(dir, "tmp"))).toEqual([]);
+    // A write going on now (another download of this run) is never taken for a leftover.
+    writeFileSync(join(dir, `${"d".repeat(64)}.bin`), bytes(10));
+    writeFileSync(join(dir, "tmp", "suruyor.part"), bytes(10));
+    const third = new MediaCache({ root });
+    await third.setScope("hesap-1");
+    await third.evict();
+    expect(readdirSync(dir)).toContain(`${"d".repeat(64)}.bin`);
+    expect(readdirSync(join(dir, "tmp"))).toEqual(["suruyor.part"]);
   });
 });
 
