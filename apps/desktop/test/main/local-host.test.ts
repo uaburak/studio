@@ -58,7 +58,10 @@ class Proc implements RunningProcess {
   end(code: number) {
     this.done(code);
   }
+  /** Asked to stop (the host stopped this child). */
+  terminated = false;
   async terminate() {
+    this.terminated = true;
     this.done(143);
   }
   signals: NodeJS.Signals[] = [];
@@ -787,6 +790,174 @@ describe("Remote Control tunnel", () => {
     await replacing;
     expect(strayStopped).toHaveBeenCalledTimes(1);
     expect(ctx.launcher.started.filter((p) => p.spec.name === "tunnel")).toHaveLength(2);
+  });
+});
+
+describe("Phone switches: Aynı Wi-Fi and Uzaktan erişim (Aşama 2)", () => {
+  const TOKEN = "eyJhIjoidHVubmVsLXRva2VuLXZhbHVlIn0";
+  /** A host whose switches the test flips (`conf`), with cloudflared and a tunnel token. */
+  function switchable(initial: { lanEnabled: boolean; remoteControlEnabled: boolean }) {
+    const conf = { ...config, ...initial };
+    const ctx = setup({
+      which: (tool) =>
+        tool === "node" ? "/n" : tool === "cloudflared" ? "/opt/homebrew/bin/cloudflared" : null,
+      readTunnelToken: async () => TOKEN,
+    });
+    const host = new LocalHost(ctx.deps, () => conf);
+    hosts.push(host);
+    const procs = (name: string) => ctx.launcher.started.filter((p) => p.spec.name === name);
+    const live = (name: string) => procs(name).filter((p) => !p.terminated);
+    return { ...ctx, host, conf, procs, live };
+  }
+
+  it("with both off nothing listens: no gateway, no Bonjour, no tunnel", async () => {
+    const ctx = switchable({ lanEnabled: false, remoteControlEnabled: false });
+    await ctx.host.start();
+    expect(ctx.host.status).toEqual({ kind: "running" });
+    expect(ctx.launcher.names()).toEqual(["migrate", "api", "worker"]);
+    expect(ctx.advertiser.starts).toEqual([]);
+    expect(ctx.advertiser.isAdvertising).toBe(false);
+    expect(ctx.host.lanPort).toBeNull();
+    expect(ctx.host.lanUrls).toEqual([]);
+    expect(ctx.host.tunnelUrl).toBeNull();
+    expect(ctx.host.tunnelState().state).toBe("off");
+    expect(ctx.host.routes()).toMatchObject({ lanPort: null, bonjourName: null, tunnelUrl: null });
+    // A network check (Wi-Fi change) does not start Bonjour either.
+    await ctx.host.networkChanged();
+    expect(ctx.advertiser.starts).toEqual([]);
+  });
+
+  it("Aynı Wi-Fi alone: the LAN gateway and Bonjour, no tunnel", async () => {
+    const ctx = switchable({ lanEnabled: true, remoteControlEnabled: false });
+    await ctx.host.start();
+    expect(ctx.launcher.names()).toEqual(["migrate", "api", "gateway", "worker"]);
+    expect(ctx.procs("gateway")[0]?.spec.env.STUDIO_GATEWAY_HOST).toBe("0.0.0.0");
+    expect(ctx.advertiser.isAdvertising).toBe(true);
+    expect(ctx.procs("tunnel")).toHaveLength(0);
+  });
+
+  it("Uzaktan erişim alone: a loopback gateway for the tunnel, no Bonjour", async () => {
+    const ctx = switchable({ lanEnabled: false, remoteControlEnabled: true });
+    await ctx.host.start();
+    expect(ctx.launcher.names()).toEqual(["migrate", "api", "gateway", "worker", "tunnel"]);
+    const gateway = ctx.procs("gateway")[0]?.spec;
+    expect(gateway?.env.STUDIO_GATEWAY_HOST).toBe("127.0.0.1");
+    expect(ctx.procs("tunnel")[0]?.spec.args.join(" ")).toContain(
+      `http://127.0.0.1:${gateway?.env.STUDIO_GATEWAY_PORT}`,
+    );
+    expect(ctx.advertiser.starts).toEqual([]);
+    expect(ctx.host.lanPort).toBeNull();
+  });
+
+  it("turning Aynı Wi-Fi on and off starts and stops only the gateway and Bonjour", async () => {
+    const ctx = switchable({ lanEnabled: false, remoteControlEnabled: false });
+    await ctx.host.start();
+    const api = ctx.procs("api")[0];
+    const worker = ctx.procs("worker")[0];
+
+    ctx.conf.lanEnabled = true;
+    await ctx.host.applyNetwork();
+    expect(ctx.launcher.names()).toEqual(["migrate", "api", "worker", "gateway"]);
+    expect(ctx.live("gateway")[0]?.spec.env.STUDIO_GATEWAY_HOST).toBe("0.0.0.0");
+    expect(ctx.advertiser.isAdvertising).toBe(true);
+    expect(ctx.host.lanPort).toBe(8791);
+    expect(ctx.procs("tunnel")).toHaveLength(0);
+    expect(ctx.routes.at(-1)).toMatchObject({ lanPort: 8791, bonjourName: "Deniz's MacBook Pro" });
+
+    ctx.conf.lanEnabled = false;
+    await ctx.host.applyNetwork();
+    expect(ctx.live("gateway")).toHaveLength(0);
+    expect(ctx.advertiser.isAdvertising).toBe(false);
+    expect(ctx.host.lanPort).toBeNull();
+    expect(ctx.host.snapshot().services.gateway).toBeUndefined();
+    expect(ctx.routes.at(-1)).toMatchObject({ lanPort: null, bonjourName: null });
+
+    // The API and the worker never restarted; the host kept running.
+    expect(api?.terminated).toBe(false);
+    expect(worker?.terminated).toBe(false);
+    expect(ctx.procs("api")).toHaveLength(1);
+    expect(ctx.procs("worker")).toHaveLength(1);
+    expect(ctx.host.status).toEqual({ kind: "running" });
+  });
+
+  it("turning Uzaktan erişim on and off starts and stops only the tunnel and its gateway", async () => {
+    const ctx = switchable({ lanEnabled: false, remoteControlEnabled: false });
+    await ctx.host.start();
+
+    ctx.conf.remoteControlEnabled = true;
+    await ctx.host.applyNetwork();
+    expect(ctx.launcher.names().slice(3)).toEqual(["gateway", "tunnel"]);
+    expect(ctx.live("gateway")[0]?.spec.env.STUDIO_GATEWAY_HOST).toBe("127.0.0.1");
+    expect(ctx.advertiser.starts).toEqual([]);
+    expect(ctx.host.tunnelUrl).toBe("https://social.example.com");
+    expect(ctx.routes.at(-1)?.tunnelUrl).toBe("https://social.example.com");
+
+    ctx.conf.remoteControlEnabled = false;
+    await ctx.host.applyNetwork();
+    expect(ctx.live("tunnel")).toHaveLength(0);
+    expect(ctx.live("gateway")).toHaveLength(0);
+    expect(ctx.host.tunnelUrl).toBeNull();
+    expect(ctx.host.tunnelState().state).toBe("off");
+    expect(ctx.routes.at(-1)?.tunnelUrl).toBeNull();
+    expect(ctx.procs("api")).toHaveLength(1);
+    expect(ctx.procs("worker")).toHaveLength(1);
+    expect(ctx.procs("api")[0]?.terminated).toBe(false);
+  });
+
+  it("with Wi-Fi on, the tunnel switch touches only the tunnel", async () => {
+    const ctx = switchable({ lanEnabled: true, remoteControlEnabled: false });
+    await ctx.host.start();
+    const gateway = ctx.live("gateway")[0];
+
+    ctx.conf.remoteControlEnabled = true;
+    await ctx.host.applyNetwork();
+    expect(ctx.launcher.names().at(-1)).toBe("tunnel");
+    expect(ctx.live("tunnel")[0]?.spec.args.join(" ")).toContain("http://127.0.0.1:8791");
+    ctx.conf.remoteControlEnabled = false;
+    await ctx.host.applyNetwork();
+    expect(ctx.live("tunnel")).toHaveLength(0);
+    // The LAN gateway and Bonjour stayed as they were.
+    expect(gateway?.terminated).toBe(false);
+    expect(ctx.procs("gateway")).toHaveLength(1);
+    expect(ctx.advertiser.starts).toHaveLength(1);
+    expect(ctx.advertiser.isAdvertising).toBe(true);
+  });
+
+  it("Wi-Fi off while the tunnel runs moves the tunnel to a loopback gateway", async () => {
+    const ctx = switchable({ lanEnabled: true, remoteControlEnabled: true });
+    await ctx.host.start();
+    ctx.conf.lanEnabled = false;
+    await ctx.host.applyNetwork();
+    const gateway = ctx.live("gateway");
+    expect(gateway).toHaveLength(1);
+    expect(gateway[0]?.spec.env.STUDIO_GATEWAY_HOST).toBe("127.0.0.1");
+    const tunnel = ctx.live("tunnel");
+    expect(tunnel).toHaveLength(1);
+    expect(tunnel[0]?.spec.args.join(" ")).toContain(
+      `http://127.0.0.1:${gateway[0]?.spec.env.STUDIO_GATEWAY_PORT}`,
+    );
+    expect(ctx.advertiser.isAdvertising).toBe(false);
+    expect(ctx.procs("api")).toHaveLength(1);
+  });
+
+  it("a new tunnel address restarts only the tunnel", async () => {
+    const ctx = switchable({ lanEnabled: false, remoteControlEnabled: true });
+    await ctx.host.start();
+    const before = ctx.launcher.names().length;
+    ctx.conf.remoteHostname = "studio.example.com";
+    await ctx.host.applyNetwork();
+    expect(ctx.launcher.names().slice(before)).toEqual(["tunnel"]);
+    expect(ctx.host.tunnelUrl).toBe("https://studio.example.com");
+    // Nothing changed: nothing restarts.
+    await ctx.host.applyNetwork();
+    expect(ctx.launcher.names()).toHaveLength(before + 1);
+  });
+
+  it("does nothing while the host is stopped (a start reads the switches itself)", async () => {
+    const ctx = switchable({ lanEnabled: false, remoteControlEnabled: false });
+    ctx.conf.lanEnabled = true;
+    await ctx.host.applyNetwork();
+    expect(ctx.launcher.started).toHaveLength(0);
   });
 });
 

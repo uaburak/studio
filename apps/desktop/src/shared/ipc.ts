@@ -74,9 +74,13 @@ export interface SessionState {
 export interface DesktopSettings {
   /** This app runs the API and worker itself (otherwise it only attaches). */
   hostEnabled: boolean;
-  /** LAN gateway + Bonjour ("Yerel ağdan erişim"). */
+  /**
+   * "Aynı Wi-Fi" (right panel): the LAN gateway + Bonjour, so paired phones on this network reach
+   * the Mac. Off by default.
+   */
   lanEnabled: boolean;
   repoPath: string;
+  /** "Uzaktan erişim" (right panel): the Cloudflare tunnel (with its own loopback gateway). Off by default. */
   remoteControlEnabled: boolean;
   remoteHostname: string;
   /** "Adın": the sidebar name ("" = the Claude account's name). */
@@ -85,6 +89,11 @@ export interface DesktopSettings {
   notificationsEnabled: boolean;
   /** "Mac'i uyanık tut": no idle sleep while jobs run or a schedule is due within the hour. */
   keepAwake: boolean;
+  /**
+   * "Mac uyumasın": no system sleep at all while Studio runs (the display may still sleep; closing
+   * the lid still sleeps). Off: `keepAwake`'s rule above.
+   */
+  alwaysAwake: boolean;
   agent: {
     last: AgentChoiceValue | null;
     conversations: Record<string, AgentChoiceValue>;

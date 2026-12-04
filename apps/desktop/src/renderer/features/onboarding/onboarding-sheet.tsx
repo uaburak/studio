@@ -602,7 +602,8 @@ function ServerStep({ hostUp, online }: { hostUp: boolean; online: boolean }) {
         : status?.kind === "error"
           ? { tone: "error", text: "Studio başlatılamadı", title: status.message }
           : { tone: "off", text: "Studio durdu" };
-  const lan = (host?.lanUrls.length ?? 0) > 0;
+  // Reachable from the phone: the LAN gateway runs ("Aynı Wi-Fi") or the tunnel has an address.
+  const lan = (host?.lanUrls.length ?? 0) > 0 || Boolean(host?.tunnelUrl);
   // Cloud mode: no pairing with this Mac and no LAN access (the phone signs in to the cloud).
   const cloudMode = isCloudMode(host);
   return (
@@ -635,7 +636,8 @@ function ServerStep({ hostUp, online }: { hostUp: boolean; online: boolean }) {
             )}
             {!lan && hostUp && !cloudMode && (
               <p className="text-footnote text-fg-2">
-                iPhone'un bağlanabilmesi için Ayarlar → Gelişmiş → Yerel ağdan erişim açık olmalı.
+                iPhone'un bağlanabilmesi için sağ paneldeki “Aynı Wi-Fi” ya da “Uzaktan erişim”
+                anahtarlarından en az biri açık olmalı.
               </p>
             )}
           </div>

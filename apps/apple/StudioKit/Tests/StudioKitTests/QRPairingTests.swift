@@ -46,6 +46,21 @@ struct PairingInviteTests {
         #expect(!same.url.absoluteString.contains("&b="))
     }
 
+    /// The links the Mac app's "Telefon eşle" card shows (apps/desktop pairing-invite.ts) for each
+    /// of its switches: "Aynı Wi-Fi" alone (LAN address + port), "Uzaktan erişim" alone (tunnel
+    /// only), both.
+    @Test func readsTheMacAppsLinkForEachConnectionSwitch() throws {
+        let base = "studio://pair?v=1&n=Mac&s=\(secret)&e=1794900000&i=m1"
+        let wifi = try PairingInvite.parse("\(base)&a=192.168.1.2&p=8791")
+        #expect(wifi.lanAddresses == ["192.168.1.2"] && wifi.lanPort == 8791 && wifi.tunnelURL == nil)
+        let remote = try PairingInvite.parse("\(base)&t=https://studio.example.com")
+        #expect(remote.lanAddresses.isEmpty && remote.lanPort == nil)
+        #expect(remote.tunnelURL?.absoluteString == "https://studio.example.com")
+        #expect(MacRoutePlanner.candidates(routes: remote.routes).map(\.kind) == [.tunnel])
+        let both = try PairingInvite.parse("\(base)&a=192.168.1.2&p=8791&t=https://studio.example.com")
+        #expect(MacRoutePlanner.candidates(routes: both.routes).map(\.kind) == [.lan, .tunnel])
+    }
+
     @Test func roundsTheExpiryToWholeSeconds() throws {
         let invite = PairingInvite(macName: "Mac", secret: secret, expiresAt: Date(timeIntervalSince1970: 1_794_900_000.75))
         #expect(invite.expiresAt == Date(timeIntervalSince1970: 1_794_900_000))

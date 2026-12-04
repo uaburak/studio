@@ -78,17 +78,32 @@ export function setLoginItem(enabled: boolean): LoginItemState {
 
 // --- keep awake -----------------------------------------------------------------------------------
 
+/**
+ * The blocker kept: macOS's "prevent idle system sleep" (`prevent-app-suspension`), never
+ * `prevent-display-sleep` — the display may sleep, the Mac (server, tunnel, jobs) does not.
+ */
+export const KEEP_AWAKE_BLOCKER = "prevent-app-suspension" as const;
+
+/** `reason` while "Mac uyumasın" holds the Mac awake. */
+export const ALWAYS_AWAKE_REASON = "“Mac uyumasın” açık";
+
 export interface KeepAwakeInput {
   /** Jobs running or waiting, and the earliest pending schedule (null: none). */
   busy(): Promise<{ jobs: number; nextScheduleAt: number | null } | null>;
+  /** "Mac'i uyanık tut": awake while there is work now or within the hour. */
   enabled(): boolean;
+  /** "Mac uyumasın": awake as long as Studio runs, work or not (absent: off). */
+  always?(): boolean;
   now?: () => number;
-  start?: () => number;
+  start?: (type: typeof KEEP_AWAKE_BLOCKER) => number;
   stop?: (id: number) => void;
   log?: (message: string) => void;
 }
 
-/** Holds a "prevent app suspension" blocker while there is work now or within the hour. */
+/**
+ * Holds a "prevent app suspension" blocker always ("Mac uyumasın"), or else while there is work now
+ * or within the hour ("Mac'i uyanık tut").
+ */
 export class KeepAwake {
   private id: number | null = null;
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -115,6 +130,7 @@ export class KeepAwake {
 
   /** Decides from the current work; exported for tests. */
   async check(): Promise<void> {
+    if (this.o.always?.()) return this.hold(ALWAYS_AWAKE_REASON);
     if (!this.o.enabled()) return this.release();
     const now = (this.o.now ?? Date.now)();
     let busy: Awaited<ReturnType<KeepAwakeInput["busy"]>> = null;
@@ -136,7 +152,7 @@ export class KeepAwake {
   private hold(reason: string): void {
     this.reason = reason;
     if (this.id !== null) return;
-    this.id = (this.o.start ?? (() => powerSaveBlocker.start("prevent-app-suspension")))();
+    this.id = (this.o.start ?? ((type) => powerSaveBlocker.start(type)))(KEEP_AWAKE_BLOCKER);
     this.o.log?.(`Mac uyanık tutuluyor: ${reason}`);
   }
 
@@ -261,6 +277,7 @@ export function setupSystemServices(input: SystemServicesInput): SystemServices 
   const source = new KeepAwakeSource({ isUp: () => host.isUp, getJson: ownerJson });
   const keepAwake = new KeepAwake({
     enabled: () => input.settings().keepAwake,
+    always: () => input.settings().alwaysAwake,
     log: (message) => input.log("info", message),
     busy: () => source.busy(),
   });

@@ -89,10 +89,10 @@ final class SettingsMacAdvancedViewController: SettingsTableViewController {
             ? (info.lanUrls.isEmpty ? "Telefonlar aynı ağda Bonjour ile bulur; eşleştirme gerekir." : "Telefonlar: \(info.lanUrls.joined(separator: ", ")) · Bonjour ile bulunur.")
             : "Kapalı: Mac'e yalnızca kendisinden ve uzaktan erişimle ulaşılır."
         sections.append(SettingsSection("Yerel ağ", footer: store.via == .lan ? "Bu iPhone şu an yerel ağdan bağlı." : nil, rows: [
-            .toggle("Yerel ağdan erişim", detail: lanDetail, isOn: values.lanEnabled, enabled: canChange) { [weak self] on in
+            .toggle("Aynı Wi-Fi", detail: lanDetail, isOn: values.lanEnabled, enabled: canChange) { [weak self] on in
                 self?.send(
                     HostSettingsChangeCreate(values: HostSettingsPatch(lanEnabled: on)),
-                    confirm: ("Yerel ağ erişimi \(on ? "açılsın" : "kapatılsın") mı?", "Studio sunucusu birkaç saniye yeniden başlar; çalışan işler kısa süre durur.", on ? "Aç" : "Kapat"))
+                    confirm: ("Aynı Wi-Fi \(on ? "açılsın" : "kapatılsın") mı?", on ? "Yalnızca yerel ağ bağlantısı açılır; Studio ve çalışan işler kesilmez." : "Aynı Wi-Fi'deki telefonlar Mac'e bağlanamaz. Studio ve çalışan işler kesilmez.", on ? "Aç" : "Kapat"))
             },
         ]))
 
@@ -105,7 +105,7 @@ final class SettingsMacAdvancedViewController: SettingsTableViewController {
             .toggle("Uzaktan erişim", detail: remoteDetail, isOn: values.remoteControlEnabled, enabled: canChange) { [weak self] on in
                 self?.send(
                     HostSettingsChangeCreate(values: HostSettingsPatch(remoteControlEnabled: on)),
-                    confirm: ("Uzaktan erişim \(on ? "açılsın" : "kapatılsın") mı?", on ? "Studio sunucusu birkaç saniye yeniden başlar." : "Ev dışındayken bu iPhone Mac'e bağlanamaz. Studio sunucusu birkaç saniye yeniden başlar.", on ? "Aç" : "Kapat"))
+                    confirm: ("Uzaktan erişim \(on ? "açılsın" : "kapatılsın") mı?", on ? "Yalnızca tünel açılır; Studio ve çalışan işler kesilmez." : "Ev dışındayken bu iPhone Mac'e bağlanamaz. Studio ve çalışan işler kesilmez.", on ? "Aç" : "Kapat"))
             },
             .navigate("Tünel adresi", value: values.remoteHostname.isEmpty ? "Yok" : values.remoteHostname, icon: "globe", enabled: canChange) { [weak self] in
                 self?.editHostname(values.remoteHostname)

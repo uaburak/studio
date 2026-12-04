@@ -9,13 +9,15 @@ import { IconCircleCheck, IconPhone, IconTablet } from "../../components/ui/icon
 import { QrCode } from "../../components/ui/qr-code.tsx";
 import { useApi } from "../../lib/api.ts";
 import { isCloudMode } from "../../lib/cloud-mode.ts";
-import { isHostUp, useHost } from "../../state/studio.tsx";
+import { isHostUp, useHost, useSettings } from "../../state/studio.tsx";
 import {
   activeDevices,
+  type ConnectionSwitches,
   codeSecondsLeft,
   countdown,
   deviceStatus,
   formatPairingCode,
+  PAIRING_STEPS,
   PairingController,
   type PairingSnapshot,
 } from "./pairing-controller.ts";
@@ -26,26 +28,39 @@ export function pairingApi(api: ApiClient) {
     routes: () => api.pairing.routes(),
     devices: async () => (await api.devices.list()).items,
     revoke: (id: string) => api.devices.revoke(id),
+    cancel: () => api.pairing.cancelCodes(),
   };
 }
 
-// One controller for the window (like the Mac's shared PhonePairingModel): reopening the pane
-// keeps the offer on screen instead of making a new one each time.
-let shared: { controller: PairingController; api: { current: ApiClient | null } } | null = null;
+// One controller for the window (like the Mac's shared PhonePairingModel). An offer lives only
+// while a QR card shows it: the last card closing withdraws it (PairingController.hide).
+let shared: {
+  controller: PairingController;
+  api: { current: ApiClient | null };
+  connection: { current: ConnectionSwitches | null };
+} | null = null;
 
 export function usePairingController(): PairingController {
   const api = useApi();
   const up = isHostUp(useHost());
+  const { settings } = useSettings();
   if (!shared) {
     const ref: { current: ApiClient | null } = { current: null };
+    const connection: { current: ConnectionSwitches | null } = { current: null };
     shared = {
       api: ref,
+      connection,
       controller: new PairingController({
         api: () => (ref.current ? pairingApi(ref.current) : null),
+        connection: () => connection.current,
       }),
     };
   }
   shared.api.current = up ? api : null;
+  shared.connection.current = {
+    lanEnabled: settings.lanEnabled,
+    remoteControlEnabled: settings.remoteControlEnabled,
+  };
   return shared.controller;
 }
 
@@ -93,12 +108,17 @@ export function PairingCard({
     </div>
   );
   let visual: React.ReactNode = null;
-  let title = "iPhone'u bağla";
-  let body: string = STEPS_SHORT;
+  let title = "Telefon eşle";
+  let body: string | null = STEPS_SHORT;
+  let steps = false;
   let action: { label: string; run: () => void } | null = null;
   switch (phase.kind) {
     case "unavailable":
       body = phase.message || "Studio hazırlanıyor…";
+      break;
+    case "needsConnection":
+      title = "Önce bağlantıyı aç";
+      body = phase.message;
       break;
     case "preparing":
       visual = qrBox(
@@ -106,7 +126,8 @@ export function PairingCard({
           <Spinner size={18} />
         </span>,
       );
-      title = "iPhone'unda Studio'yu aç ve bu kodu okut";
+      body = null;
+      steps = true;
       break;
     case "ready":
       visual = qrBox(
@@ -114,7 +135,8 @@ export function PairingCard({
           <QrCode text={snapshot.url} size={168} label="iPhone'u bağlamak için QR kod" />
         ) : null,
       );
-      title = "iPhone'unda Studio'yu aç ve bu kodu okut";
+      body = null;
+      steps = true;
       action = { label: "Yeni kod", run: () => void controller.renewOffer() };
       break;
     case "paired":
@@ -139,14 +161,26 @@ export function PairingCard({
     >
       {visual}
       <h3 className="text-body font-medium text-fg">{title}</h3>
-      <p
-        className={cn(
-          "max-w-[270px] text-footnote",
-          phase.kind === "failed" ? "text-danger" : "text-fg-2",
-        )}
-      >
-        {body}
-      </p>
+      {steps && (
+        <ol
+          aria-label="Eşleme adımları"
+          className="max-w-[270px] list-decimal pl-4 text-left text-footnote text-fg-2"
+        >
+          {PAIRING_STEPS.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ol>
+      )}
+      {body && (
+        <p
+          className={cn(
+            "max-w-[270px] text-footnote",
+            phase.kind === "failed" ? "text-danger" : "text-fg-2",
+          )}
+        >
+          {body}
+        </p>
+      )}
       {phase.kind === "ready" && snapshot.offer && (
         <p className="selectable text-footnote text-fg-3" data-testid="pairing-code">
           {seconds > 0

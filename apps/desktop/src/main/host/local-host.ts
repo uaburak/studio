@@ -329,6 +329,22 @@ interface TunnelTarget {
   path: string;
 }
 
+/**
+ * How the gateway runs (the two switches of the right panel, "Aynı Wi-Fi" and "Uzaktan erişim"):
+ * `lan` on 0.0.0.0 with Bonjour (the tunnel, when on, points at it too); `loopback` on 127.0.0.1
+ * for the tunnel alone (traffic sent straight to workerd could pass for the Mac itself); `off`
+ * with both switches off: no gateway, no Bonjour, no tunnel, so nothing outside this Mac reaches
+ * the API (not even `POST /api/pairing/claim`).
+ */
+export type GatewayMode = "off" | "lan" | "loopback";
+
+export function gatewayModeFor(
+  config: Pick<HostConfiguration, "lanEnabled" | "remoteControlEnabled">,
+): GatewayMode {
+  if (config.lanEnabled) return "lan";
+  return config.remoteControlEnabled ? "loopback" : "off";
+}
+
 export class LocalHost {
   private statusValue: HostStatus = { kind: "stopped" };
   apiPort: number | null = null;
@@ -355,7 +371,14 @@ export class LocalHost {
   private publishedRoutes: string | null = null;
   private advertisedAddresses: string | null = null;
   private tunnelTarget: TunnelTarget | null = null;
-  private tunnelChain: Promise<void> = Promise.resolve();
+  /** Tunnel restarts and switch changes, one at a time. */
+  private networkChain: Promise<void> = Promise.resolve();
+  /** How the gateway runs now (see `GatewayMode`). */
+  private gatewayMode: GatewayMode = "off";
+  /** The gateway's process spec from the last start (the switches start it again later). */
+  private gatewaySpec: ((host: string, port: number) => ProcessSpec) | null = null;
+  /** The address the running tunnel serves (a new one in the settings restarts it). */
+  private tunnelHost: string | null = null;
   private macName = "";
   private listeners = new Set<Listener>();
   private readonly redactor = new Redactor();
@@ -523,6 +546,9 @@ export class LocalHost {
     this.publishedRoutes = null;
     this.advertisedAddresses = null;
     this.tunnelTarget = null;
+    this.gatewayMode = "off";
+    this.gatewaySpec = null;
+    this.tunnelHost = null;
     this.deps.advertiser.stop();
     const first = [this.supervisors.tunnel, this.supervisors.worker].filter(
       (s): s is ServiceSupervisor => s !== undefined,
@@ -706,20 +732,12 @@ export class LocalHost {
       (await deps.isPortFree(config.preferredAPIPort, "0.0.0.0"));
     const apiPort = apiFree ? config.preferredAPIPort : await deps.freePort("127.0.0.1");
     if (apiPort === null) return this.fail("Boş port bulunamadı.");
-    let lan: number | null = null;
-    if (config.lanEnabled) {
-      lan =
-        config.preferredLANPort !== apiPort &&
-        (await deps.isPortFree(config.preferredLANPort, "0.0.0.0"))
-          ? config.preferredLANPort
-          : await deps.freePort("0.0.0.0");
-    }
     // Remote Control must always go through the gateway: traffic sent straight to workerd on
     // 127.0.0.1 could pass for the Mac itself. With LAN access off, run the gateway on loopback.
-    let tunnelGateway: number | null = null;
-    if (config.remoteControlEnabled && lan === null) {
-      tunnelGateway = await deps.freePort("127.0.0.1");
-    }
+    // Both switches off: no gateway at all.
+    const mode = gatewayModeFor(config);
+    const gatewayPort = await this.gatewayPortFor(mode, apiPort);
+    const lan = mode === "lan" ? gatewayPort : null;
     if (signal.aborted) return;
 
     for (const [name, value] of Object.entries(workerExtra)) {
@@ -820,19 +838,15 @@ export class LocalHost {
     if (!ready)
       return this.fail(`API ${Math.round(readyTimeout / 1000)} sn içinde yanıt vermedi.`, "api");
 
-    // 7. LAN gateway + Bonjour.
-    if (lan !== null) {
-      this.supervise("gateway", specs.gateway("0.0.0.0", lan));
-      this.advertise();
-    } else if (tunnelGateway !== null) {
-      this.supervise("gateway", specs.gateway("127.0.0.1", tunnelGateway));
-    }
+    // 7. LAN gateway + Bonjour ("Aynı Wi-Fi"), or the tunnel's loopback gateway, or nothing.
+    this.gatewaySpec = specs.gateway;
+    this.startGateway(mode, gatewayPort);
 
     // 8. Worker.
     this.supervise("worker", specs.worker);
 
     // 9. Remote Control Cloudflare Tunnel. Its trouble never stops the rest (it only sets a note).
-    this.tunnelTarget = { port: lan ?? tunnelGateway, path };
+    this.tunnelTarget = { port: gatewayPort, path };
     this.tunnelNote = null;
     if (config.remoteControlEnabled) await this.startTunnel(config);
 
@@ -1036,6 +1050,7 @@ export class LocalHost {
       cwd: this.deps.stateDir,
       logFile: this.logFile("tunnel"),
     });
+    this.tunnelHost = host;
     if (token) {
       this.supervise(
         "tunnel",
@@ -1059,9 +1074,117 @@ export class LocalHost {
    */
   restartTunnel(): Promise<void> {
     // One at a time: saving the address and the token together asks twice.
-    const next = this.tunnelChain.then(() => this.replaceTunnel());
-    this.tunnelChain = next.catch(() => undefined);
+    return this.enqueueNetwork(() => this.replaceTunnel());
+  }
+
+  /**
+   * The right panel's switches ("Aynı Wi-Fi", "Uzaktan erişim") or the tunnel address changed:
+   * starts or stops only the gateway, Bonjour and the tunnel to match the settings. The API and
+   * the worker keep running (running jobs are not touched). Does nothing unless this app runs
+   * the host (a start reads the settings itself).
+   */
+  applyNetwork(): Promise<void> {
+    return this.enqueueNetwork(() => this.reconcileNetwork());
+  }
+
+  private enqueueNetwork(task: () => Promise<void>): Promise<void> {
+    const next = this.networkChain.then(task);
+    this.networkChain = next.catch(() => undefined);
     return next;
+  }
+
+  /** A port for the gateway in `mode` (the preferred LAN port when free), null for `off`. */
+  private async gatewayPortFor(mode: GatewayMode, apiPort: number): Promise<number | null> {
+    const config = this.configuration();
+    if (mode === "lan") {
+      return config.preferredLANPort !== apiPort &&
+        (await this.deps.isPortFree(config.preferredLANPort, "0.0.0.0"))
+        ? config.preferredLANPort
+        : await this.deps.freePort("0.0.0.0");
+    }
+    if (mode === "loopback") return this.deps.freePort("127.0.0.1");
+    return null;
+  }
+
+  /** Runs the gateway for `mode` on `port` (and Bonjour for `lan`); records the mode. */
+  private startGateway(mode: GatewayMode, port: number | null): void {
+    this.lanPort = null;
+    this.gatewayMode = "off";
+    if (mode === "off" || port === null || !this.gatewaySpec) return;
+    if (mode === "lan") {
+      this.lanPort = port;
+      this.supervise("gateway", this.gatewaySpec("0.0.0.0", port));
+      this.advertise();
+    } else {
+      this.supervise("gateway", this.gatewaySpec("127.0.0.1", port));
+    }
+    this.gatewayMode = mode;
+  }
+
+  /** Stops one child and forgets it (its late phase reports are dropped). */
+  private async stopService(service: ServiceName): Promise<void> {
+    const supervisor = this.supervisors[service];
+    delete this.supervisors[service];
+    delete this.phases[service];
+    await supervisor?.stop();
+    if (!this.supervisors[service]) delete this.phases[service];
+  }
+
+  private forgetTunnel(): void {
+    this.tunnelHost = null;
+    this.tunnelUrl = null;
+    this.tunnelNote = null;
+    this.tunnelBeforeFailure = null;
+  }
+
+  private async reconcileNetwork(): Promise<void> {
+    if (this.statusValue.kind !== "running" || !this.tunnelTarget || this.apiPort === null) return;
+    const apiPort = this.apiPort;
+    const gen = this.lockGeneration;
+    const stale = () =>
+      gen !== this.lockGeneration || this.statusValue.kind !== "running" || !this.tunnelTarget;
+    const config = this.configuration();
+    const mode = gatewayModeFor(config);
+    const gatewayChanged = mode !== this.gatewayMode;
+    if (gatewayChanged) {
+      // The tunnel points at the gateway: it goes first, then Bonjour and the gateway.
+      await this.stopService("tunnel");
+      if (stale()) return;
+      this.forgetTunnel();
+      this.deps.advertiser.stop();
+      this.advertisedAddresses = null;
+      await this.stopService("gateway");
+      if (stale()) return;
+      this.lanPort = null;
+      this.gatewayMode = "off";
+      const port = await this.gatewayPortFor(mode, apiPort);
+      if (stale() || !this.tunnelTarget) return;
+      this.startGateway(mode, port);
+      this.tunnelTarget.port = this.gatewayMode === "off" ? null : port;
+      try {
+        secrets.writeHostFile(this.deps.stateDir, {
+          apiPort,
+          lanPort: this.lanPort,
+          pid: this.deps.ownPid,
+        });
+      } catch {
+        // host.json only helps another app attach; the switches work without it
+      }
+    }
+    if (config.remoteControlEnabled) {
+      const host = guards.normalizedHostname(config.remoteHostname);
+      if (gatewayChanged || !this.supervisors.tunnel || host !== this.tunnelHost) {
+        this.forgetTunnel();
+        await this.startTunnel(config);
+        if (stale()) return;
+      }
+    } else if (this.supervisors.tunnel || this.tunnelNote !== null || this.tunnelUrl !== null) {
+      await this.stopService("tunnel");
+      if (stale()) return;
+      this.forgetTunnel();
+    }
+    this.emit();
+    await this.publishRoutes();
   }
 
   private async replaceTunnel(): Promise<void> {

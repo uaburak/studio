@@ -10,6 +10,8 @@ import { EntityId, Timestamp } from "./common.ts";
  *
  *   Mac app:  POST /api/pairing/codes  -> { code, expiresAt, secret, secretExpiresAt }
  *                                                                          (127.0.0.1 only)
+ *   Mac app:  DELETE /api/pairing/codes  (127.0.0.1 only; the pairing window closed: the unused
+ *                                         offer stops working at once)
  *   phone:    POST /api/pairing/claim {code | secret, deviceName, platform}
  *                                      -> { device, token, routes }        (public, rate-limited)
  *   owner:    GET  /api/devices, POST /api/devices/{id}/revoke  (the Mac, a paired phone or an

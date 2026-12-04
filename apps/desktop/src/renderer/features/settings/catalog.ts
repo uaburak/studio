@@ -384,6 +384,13 @@ export const ITEMS = {
     "İşler sürerken ya da bir saat içinde zamanlanmış yayın varken Mac uykuya geçmez (ekran kapanabilir).",
     "uyku uyanık sleep enerji",
   ),
+  alwaysAwake: item(
+    "advanced.alwaysAwake",
+    "advanced",
+    "Mac uyumasın",
+    "Studio açık olduğu sürece Mac uykuya geçmez; telefon her an bağlanabilir (ekran kapanabilir). Kapak kapanınca macOS yine uyutur. Kapalıyken yukarıdaki kural geçerli.",
+    "uyku uyuma uyanık sleep enerji her zaman sürekli kapak",
+  ),
   tools: item(
     "advanced.tools",
     "advanced",
@@ -398,7 +405,13 @@ export const ITEMS = {
     "Worker'a verilen anahtarlar bu Mac'te şifreli saklanır; değişiklik sunucu yeniden başlayınca geçerli olur.",
     "elevenlabs gemini api anahtar env",
   ),
-  lan: item("advanced.lan", "advanced", "Yerel ağdan erişim", "", "lan bonjour wifi telefon"),
+  lan: item(
+    "advanced.lan",
+    "advanced",
+    "Aynı Wi-Fi",
+    "",
+    "lan bonjour wifi telefon yerel ağ erişim",
+  ),
   repo: item(
     "advanced.repo",
     "advanced",

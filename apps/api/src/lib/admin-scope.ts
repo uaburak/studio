@@ -567,6 +567,7 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "GET", path: "/api/conversations/{id}/runs", rule: p({ id: "conversation" }) },
   // --- devices / pairing / host / tools / workers / tokens / users = the owner's -----------------
   { method: "POST", path: "/api/pairing/codes", rule: OWNER },
+  { method: "DELETE", path: "/api/pairing/codes", rule: OWNER },
   { method: "GET", path: "/api/pairing/routes", rule: OWNER },
   { method: "PUT", path: "/api/pairing/routes", rule: OWNER },
   { method: "GET", path: "/api/devices", rule: OWNER },

@@ -31,7 +31,7 @@ export const defaultSession: DesktopSettings["session"] = {
 export function fallbackSettings(): DesktopSettings {
   return {
     hostEnabled: true,
-    lanEnabled: true,
+    lanEnabled: false,
     repoPath: "",
     remoteControlEnabled: false,
     remoteHostname: "",
@@ -39,6 +39,7 @@ export function fallbackSettings(): DesktopSettings {
     appearance: "system",
     notificationsEnabled: true,
     keepAwake: true,
+    alwaysAwake: false,
     agent: { last: null, conversations: {} },
     session: { ...defaultSession },
     settingsSection: "",

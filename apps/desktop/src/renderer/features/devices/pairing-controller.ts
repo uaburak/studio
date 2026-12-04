@@ -9,6 +9,8 @@ import { inviteFromOffer, inviteUrl, type PairingInvite } from "./pairing-invite
 export type PairingPhase =
   /** The Mac's own server is not running: nothing to pair with. */
   | { kind: "unavailable"; message: string }
+  /** "Aynı Wi-Fi" and "Uzaktan erişim" are both off: no phone could reach the Mac to pair. */
+  | { kind: "needsConnection"; message: string }
   /** Making a new offer. */
   | { kind: "preparing" }
   /** Showing the QR code and the code. */
@@ -22,7 +24,22 @@ export interface PairingApi {
   routes(): Promise<MacRoutes>;
   devices(): Promise<Device[]>;
   revoke(id: string): Promise<Device>;
+  /** Withdraw the unused offer (the pairing window closed); absent on older servers. */
+  cancel?(): Promise<void>;
 }
+
+/** What the card says while both connection switches are off. */
+export const NEEDS_CONNECTION_MESSAGE =
+  "Telefonu eşlemek için önce sağ paneldeki “Aynı Wi-Fi” ya da “Uzaktan erişim” anahtarlarından en az birini aç.";
+
+/** The connection switches as the pairing card needs them (DesktopSettings). */
+export interface ConnectionSwitches {
+  lanEnabled: boolean;
+  remoteControlEnabled: boolean;
+}
+
+/** How long after a switch changed the offer is made again (the Mac publishes its new routes). */
+export const ROUTES_SETTLE_MS = 2_500;
 
 export interface PairingSnapshot {
   phase: PairingPhase;
@@ -45,8 +62,12 @@ export const DEVICE_POLL_ROUNDS = 3;
 /** After a failure, rounds before the next attempt. */
 export const RETRY_ROUNDS = 10;
 
-export const PAIRING_STEPS =
-  "iPhone'da Studio'yu aç, “iPhone'u bağla”ya dokun ve bu kodu okut. iPhone'un Kamera uygulamasıyla da okutabilirsin.";
+/** The short steps under the QR code (the iPhone side: StudioIOS PairingScannerViewController). */
+export const PAIRING_STEPS = [
+  "iPhone'da Studio'yu aç.",
+  "“Mac'e eşleş”e dokunup bu QR kodu okut (iPhone'un Kamera'sıyla da olur).",
+  "iPhone sorarsa “Bağlan”a dokunarak onayla.",
+] as const;
 
 export function needsNewOffer(invite: PairingInvite | null, nowMs: number): boolean {
   if (!invite) return true;
@@ -133,6 +154,11 @@ export interface PairingControllerOptions {
   /** Off in tests: nothing runs by itself, `step()` is called by hand. */
   autoRefresh?: boolean;
   unavailableMessage?: string;
+  /**
+   * The connection switches ("Aynı Wi-Fi", "Uzaktan erişim"). Both off: no offer is made (no
+   * phone could reach the Mac) and the card says to turn one on. null / absent: not checked.
+   */
+  connection?: () => ConnectionSwitches | null;
 }
 
 export class PairingController {
@@ -151,6 +177,12 @@ export class PairingController {
   private offerMadeAt: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
+  /** The switches when the last round ran ("lan|remote"), to notice a change. */
+  private connectionKey: string | null = null;
+  /** Make a new offer at this time (a switch changed: the QR code should carry the new routes). */
+  private renewAt: number | null = null;
+  /** A withdrawal still on its way (a new offer waits for it, so it is never the one withdrawn). */
+  private cancelling: Promise<void> | null = null;
   private readonly options: PairingControllerOptions;
 
   constructor(options: PairingControllerOptions) {
@@ -185,9 +217,50 @@ export class PairingController {
     this.schedule(0);
   }
 
+  /**
+   * A QR card went away. The last one closing withdraws the offer on screen at once (its code and
+   * secret stop working; `DELETE /api/pairing/codes`): an offer only works while the window that
+   * shows it is open.
+   */
   hide() {
     this.viewers = Math.max(0, this.viewers - 1);
-    if (this.viewers === 0) this.stop();
+    if (this.viewers === 0) {
+      this.stop();
+      this.withdraw();
+    }
+  }
+
+  private withdraw() {
+    if (!this.snapshot.offer) return;
+    this.offerMadeAt = null;
+    this.renewAt = null;
+    const phase = this.snapshot.phase;
+    this.update({
+      offer: null,
+      invite: null,
+      url: null,
+      ...(phase.kind === "ready" ? { phase: { kind: "preparing" } as const } : {}),
+    });
+    const cancel = this.options.api()?.cancel?.();
+    if (!cancel) return;
+    const done: Promise<void> = cancel
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.cancelling === done) this.cancelling = null;
+      });
+    this.cancelling = done;
+  }
+
+  /** Why no offer can be made now (both switches off), else null. */
+  private connectionBlock(): string | null {
+    const switches = this.options.connection?.();
+    if (!switches) return null;
+    const key = `${switches.lanEnabled}|${switches.remoteControlEnabled}`;
+    if (this.connectionKey !== null && key !== this.connectionKey && this.snapshot.offer) {
+      this.renewAt = this.now() + ROUTES_SETTLE_MS;
+    }
+    this.connectionKey = key;
+    return switches.lanEnabled || switches.remoteControlEnabled ? null : NEEDS_CONNECTION_MESSAGE;
   }
 
   stop() {
@@ -237,22 +310,39 @@ export class PairingController {
     if (!showing || tick % DEVICE_POLL_ROUNDS === 1 || !this.snapshot.hasLoadedDevices) {
       await this.loadDevices(api);
     }
+    const blocked = this.connectionBlock();
+    if (blocked) {
+      // Nothing outside this Mac could claim it: no offer, and one on screen is withdrawn.
+      if (this.snapshot.offer) this.withdraw();
+      this.update({ phase: { kind: "needsConnection", message: blocked } });
+      return;
+    }
     const phase = this.snapshot.phase;
     if (phase.kind === "paired") return;
     if (phase.kind === "failed" && tick % RETRY_ROUNDS !== 0) return;
-    if (needsNewOffer(this.snapshot.invite, this.now())) await this.makeOffer(api);
+    const now = this.now();
+    if (
+      phase.kind === "needsConnection" ||
+      needsNewOffer(this.snapshot.invite, now) ||
+      (this.renewAt !== null && now >= this.renewAt)
+    ) {
+      await this.makeOffer(api);
+    }
   }
 
   /** "Yeni kod", "Tekrar dene", "Başka bir iPhone bağla". */
   async renewOffer(): Promise<void> {
     const api = this.options.api();
     if (!api) return;
+    if (this.connectionBlock()) return;
     if (this.snapshot.phase.kind === "paired") this.update({ phase: { kind: "ready" } });
     await this.makeOffer(api);
   }
 
   private async makeOffer(api: PairingApi) {
+    this.renewAt = null;
     if (!this.snapshot.offer) this.update({ phase: { kind: "preparing" } });
+    if (this.cancelling) await this.cancelling;
     try {
       const routes = await api.routes();
       const offer = await api.createCode();

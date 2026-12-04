@@ -84,7 +84,7 @@ struct IOSSettingsScreensTests {
         let (app, _) = await makeApp()
         let screen = SettingsMacAdvancedViewController(app: app)
         await show(screen)
-        for title in ["Mac'i uyanık tut", "Yerel ağdan erişim", "Uzaktan erişim", "Tünel adresi", "Tünel anahtarı", "Bağlantı ayrıntıları"] {
+        for title in ["Mac'i uyanık tut", "Aynı Wi-Fi", "Uzaktan erişim", "Tünel adresi", "Tünel anahtarı", "Bağlantı ayrıntıları"] {
             #expect(screen.rowTitles.contains(title), "\(title)")
         }
         #expect(screen.rowTitles.contains { $0.contains("ElevenLabs") })

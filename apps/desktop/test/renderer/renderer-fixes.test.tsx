@@ -338,9 +338,33 @@ describe("F1.6 — bridge().host.restart() and RightPanel Uzaktan erişim feedba
     await user.click(screen.getByRole("button", { name: "Yeniden başlat" }));
     expect(restart).toHaveBeenCalledTimes(2);
 
-    await user.click(screen.getByRole("switch", { name: "Uzaktan erişim" }));
+    // Two separate switches; turning one on never restarts the server.
+    const wifi = screen.getByRole("switch", { name: "Aynı Wi-Fi" });
+    const remote = screen.getByRole("switch", { name: "Uzaktan erişim" });
+    expect(wifi).not.toBeChecked();
+    expect(remote).not.toBeChecked();
+    await user.click(remote);
     expect(studioMock.updateSettings).toHaveBeenCalledWith({ remoteControlEnabled: true });
-    expect(useAppStore.getState().toasts.at(-1)?.message).toContain("Yerel ağdan erişim");
+    expect(useAppStore.getState().toasts.at(-1)?.message).toBe("Uzaktan erişim açılıyor…");
+    await user.click(wifi);
+    expect(studioMock.updateSettings).toHaveBeenCalledWith({ lanEnabled: true });
+    expect(useAppStore.getState().toasts.at(-1)?.message).toContain("Aynı Wi-Fi açıldı");
+    expect(restart).toHaveBeenCalledTimes(2);
+  });
+
+  it("Telefon eşle sits next to the switches and says to turn one on while both are off", async () => {
+    const user = userEvent.setup();
+    setBridge({ ...createFallbackBridge(), platform: "darwin" });
+    studioMock.settings = {
+      ...fallbackSettings(),
+      lanEnabled: false,
+      remoteControlEnabled: false,
+    };
+    useAppStore.setState({ panelPane: "details" });
+    wrap(<RightPanel width={360} />, { approvals: { list: async () => ({ items: [] }) } });
+    await user.click(screen.getByRole("button", { name: /Telefon eşle/ }));
+    expect(useAppStore.getState().toasts.at(-1)?.message).toContain("en az birini aç");
+    expect(useAppStore.getState().panelPane).toBe("phone");
   });
 });
 

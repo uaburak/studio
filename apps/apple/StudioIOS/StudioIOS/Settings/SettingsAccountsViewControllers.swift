@@ -332,7 +332,7 @@ final class SettingsDevicesViewController: SettingsTableViewController {
         guard let list = store.devices else { return [SettingsSection(rows: [.info("Okunuyor…")])] }
         let active = list.items.filter { !$0.isRevoked }
         let revoked = list.items.filter(\.isRevoked)
-        var sections = [SettingsSection("Eşleşmiş", footer: "Yeni bir iPhone'u bağlamak için Mac'te Ayarlar → Cihazlar'daki QR kodu okut.", rows: active.map { device in
+        var sections = [SettingsSection("Eşleşmiş", footer: "Yeni bir iPhone'u bağlamak için Mac'te sağ paneldeki “Telefon eşle”nin QR kodunu okut.", rows: active.map { device in
             let isThis = device.id == list.currentDeviceId
             let seen = device.lastSeenAt.map { "Son görülme \(AssistantStatus.relative($0))" } ?? "Hiç bağlanmadı"
             let detail = isThis ? "Bu iPhone · \(seen)" : seen

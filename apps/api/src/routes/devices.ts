@@ -138,6 +138,23 @@ deviceRoutes.openapi(
 
 deviceRoutes.openapi(
   createRoute({
+    method: "delete",
+    path: "/api/pairing/codes",
+    tags,
+    summary: "Withdraw the pairing offer on screen (Mac only)",
+    description:
+      "The Mac closed its pairing window: the unused offer's code and QR secret stop working at once instead of at their expiry. Idempotent.",
+    responses: { 204: { description: "No offer can be claimed any more." }, 403: forbidden },
+  }),
+  async (c) => {
+    const db = createDb(c.env.DB);
+    await db.update(pairingCodes).set({ usedAt: new Date() }).where(isNull(pairingCodes.usedAt));
+    return c.body(null, 204);
+  },
+);
+
+deviceRoutes.openapi(
+  createRoute({
     method: "post",
     path: "/api/pairing/claim",
     tags,
