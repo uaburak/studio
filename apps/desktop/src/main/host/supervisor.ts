@@ -112,6 +112,11 @@ export class ServiceSupervisor {
     return this.loop !== undefined;
   }
 
+  /** The child running now (none between a crash and its relaunch, or once stopped). */
+  get process(): RunningProcess | undefined {
+    return this.stopping ? undefined : this.current;
+  }
+
   start(): void {
     if (this.loop) return;
     this.stopping = false;

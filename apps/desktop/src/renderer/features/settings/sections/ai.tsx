@@ -52,6 +52,12 @@ import {
   useAiSpend,
 } from "../../../lib/spend.ts";
 import { usageMeters } from "../../../lib/usage.ts";
+import {
+  claudeControlFrom,
+  LOGOUT_CONFIRM,
+  localWorkerAuth,
+  providersControlFrom,
+} from "../../../lib/worker-auth.ts";
 import { isHostUp, useHost, useJobs, useSettings } from "../../../state/studio.tsx";
 import { ToolRequired } from "../../tools/tools.tsx";
 import { ITEMS, type SettingsItem } from "../catalog.ts";
@@ -183,9 +189,13 @@ export function AiSection() {
 function ClaudeRow() {
   const api = useApi();
   const queryClient = useQueryClient();
+  const confirm = useConfirm();
   const { presence } = useJobs();
   const fetched = useClaudeControl();
-  const cloudMode = isCloudMode(useHost());
+  const host = useHost();
+  const cloudMode = isCloudMode(host);
+  // Cloud mode on the Mac: the sign-in runs through this Mac's own worker, not the cloud API.
+  const local = localWorkerAuth(host);
   const [override, setOverride] = useState<ClaudeControl | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -230,6 +240,25 @@ function ClaudeRow() {
       setBusy(false);
     }
   };
+  /** Cloud mode: "Giriş yap" / "Çıkış yap" through this Mac's worker (lib/worker-auth.ts). */
+  const runLocal = async (action: "login" | "logout") => {
+    if (!local || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await local.run("claude", action);
+      const next = claudeControlFrom(result);
+      if (next) setOverride(next);
+      if (!result.ok) setError(result.message);
+      else if (action === "login" && next?.account?.loginUrl) {
+        void bridge().openExternal(next.account.loginUrl);
+      }
+    } catch (e) {
+      setError(describeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const decide = async (next: ClaudeLimitChoice) => {
     if (!limit || deciding) return;
     setDeciding(next);
@@ -249,7 +278,7 @@ function ClaudeRow() {
     lines.push(claudeLimitLine(limit));
     if (choice) lines.push(claudeLimitChoiceText(choice));
   }
-  if (cloudMode && status.canLogin) lines.push(cloudLoginNote("claude auth login"));
+  if (cloudMode && !local && status.canLogin) lines.push(cloudLoginNote("claude auth login"));
   if (error) lines.push(error);
   return (
     <Row
@@ -280,12 +309,29 @@ function ClaudeRow() {
       >
         Yenile
       </Button>
-      {!cloudMode && (
+      {local && account?.status === "signed_in" && (
+        <Button
+          disabled={busy}
+          onClick={() =>
+            confirm({
+              ...LOGOUT_CONFIRM.claude,
+              confirm: "Çıkış yap",
+              danger: true,
+              onConfirm: () => void runLocal("logout"),
+            })
+          }
+        >
+          Çıkış yap
+        </Button>
+      )}
+      {(!cloudMode || local) && (
         <Button
           variant={status.action.primary ? "primary" : "secondary"}
           disabled={!status.canLogin || busy}
           icon={busy ? <Spinner size={12} /> : undefined}
-          onClick={() => void run(() => api.workers.claudeLogin(), true)}
+          onClick={() =>
+            local ? void runLocal("login") : void run(() => api.workers.claudeLogin(), true)
+          }
         >
           {status.action.title}
         </Button>
@@ -604,9 +650,13 @@ function ProviderRow({
   item: SettingsItem;
 }) {
   const api = useApi();
+  const confirm = useConfirm();
   const { presence } = useJobs();
   const fetched = useProvidersControl();
-  const cloudMode = isCloudMode(useHost());
+  const host = useHost();
+  const cloudMode = isCloudMode(host);
+  // Cloud mode on the Mac: the sign-in / sign-out runs through this Mac's own worker.
+  const local = localWorkerAuth(host);
   const [override, setOverride] = useState<AiProvidersControl | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -643,9 +693,29 @@ function ProviderRow({
       setBusy(false);
     }
   };
+  /** Cloud mode: "Giriş yap" / "Çıkış yap" through this Mac's worker (lib/worker-auth.ts). */
+  const runLocal = async (action: "login" | "logout") => {
+    if (!local || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await local.run(provider, action);
+      const next = providersControlFrom(result);
+      if (next) setOverride(next);
+      if (!result.ok) setError(result.message);
+      else if (action === "login") {
+        const nextRow = next?.providers.find((p) => p.provider === provider);
+        if (nextRow?.loginUrl) void bridge().openExternal(nextRow.loginUrl);
+      }
+    } catch (e) {
+      setError(describeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const login = provider === "codex" ? api.workers.codexLogin : api.workers.antigravityLogin;
   const cloudNote =
-    cloudMode && status.canLogin
+    cloudMode && !local && status.canLogin
       ? cloudLoginNote(provider === "codex" ? "codex login" : "agy acp --login")
       : null;
   return (
@@ -665,12 +735,27 @@ function ProviderRow({
       >
         Yenile
       </Button>
-      {status.canLogin && !cloudMode && (
+      {local && row?.state === "ready" && (
+        <Button
+          disabled={busy}
+          onClick={() =>
+            confirm({
+              ...LOGOUT_CONFIRM[provider],
+              confirm: "Çıkış yap",
+              danger: true,
+              onConfirm: () => void runLocal("logout"),
+            })
+          }
+        >
+          Çıkış yap
+        </Button>
+      )}
+      {status.canLogin && (!cloudMode || local) && (
         <Button
           variant={row?.state === "signed_out" ? "primary" : "secondary"}
           disabled={!online || busy}
           icon={busy ? <Spinner size={12} /> : undefined}
-          onClick={() => void run(() => login(), true)}
+          onClick={() => (local ? void runLocal("login") : void run(() => login(), true))}
         >
           {row?.state === "ready" ? "Hesabı değiştir" : "Giriş yap"}
         </Button>

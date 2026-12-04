@@ -38,6 +38,7 @@ import {
   type SettingsPatch,
 } from "../shared/ipc.ts";
 import { SYSTEM_IPC } from "../shared/system-ipc.ts";
+import { WORKER_AUTH_IPC, type WorkerAuthResult } from "../shared/worker-auth-ipc.ts";
 import { validateTunnelToken } from "./accounts/ipc.ts";
 import type { AccountsService } from "./accounts/service.ts";
 import { createSecretStore, safeStorageCipher, setupAccounts } from "./accounts/setup.ts";
@@ -89,6 +90,13 @@ import {
 } from "./system-services.ts";
 import { setupWecraFiles } from "./wecra-files-ipc.ts";
 import { woff2ToSfnt } from "./woff2.ts";
+import {
+  fromAppWindow,
+  LOCAL_MODE_ONLY_API,
+  NOT_FROM_APP,
+  NOT_OWNER,
+  WorkerAuthClient,
+} from "./worker-auth.ts";
 
 export function startApp(): void {
   const isDev = !app.isPackaged && Boolean(process.env.ELECTRON_RENDERER_URL);
@@ -617,6 +625,7 @@ export function startApp(): void {
       canvasExecutor?.refresh();
     });
     registerCloudIpc();
+    registerWorkerAuthIpc();
     const accounts = setupAccounts({
       stateDir,
       logsDir: host.logsDir,
@@ -924,6 +933,40 @@ export function startApp(): void {
     });
   }
 
+  /**
+   * Cloud mode: the AI CLIs' sign-in and sign-out (Claude Code, Codex, Antigravity) from this
+   * app's own window, through the worker this app started (worker-auth.ts). Never the cloud API.
+   */
+  const workerAuth = new WorkerAuthClient({
+    process: () => host.workerProcess(),
+    log: (message) => mainLog.write("warn", message),
+  });
+
+  function registerWorkerAuthIpc(): void {
+    ipcMain.handle(
+      WORKER_AUTH_IPC.run,
+      async (event, provider: unknown, action: unknown): Promise<WorkerAuthResult> => {
+        const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+        const allowed = fromAppWindow(
+          { sender: event.sender, frame: event.senderFrame, frameUrl: event.senderFrame?.url },
+          window
+            ? { webContents: window.webContents, mainFrame: window.webContents.mainFrame }
+            : null,
+          appOrigins,
+        );
+        if (!allowed) {
+          mainLog.write("warn", "worker-auth: refused a call that is not from the app's window");
+          return { ok: false, message: NOT_FROM_APP };
+        }
+        // Local mode keeps its own path (this Mac's API, `requireMacHost`); an Admin's or a
+        // customer's Mac runs no worker.
+        if (!cloudUrl) return { ok: false, message: LOCAL_MODE_ONLY_API };
+        if (!cloudOwner) return { ok: false, message: NOT_OWNER };
+        return workerAuth.run(provider, action);
+      },
+    );
+  }
+
   // The canvas runner (S1): the chat agent's canvas jobs run in a hidden page with Wecra's engine,
   // also while no window has the post open (canvas/executor.ts, canvas/runner-window.ts).
   function startCanvasRunner(): void {
@@ -992,6 +1035,7 @@ export function startApp(): void {
     systemServices?.stop();
     hostSettingsBridge?.stop();
     cloudLink?.stop();
+    workerAuth.stop();
     stopCanvasRunner();
     activity.stop();
     try {

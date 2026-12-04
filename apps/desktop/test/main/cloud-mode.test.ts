@@ -835,6 +835,11 @@ describe("the host in cloud mode", () => {
     });
     // Secrets never reach the command line.
     expect(launcher.started[0]?.spec.args.join(" ")).not.toContain("swt_");
+    // The app's own channel to its worker (the AI CLIs' sign-ins, main/worker-auth.ts).
+    expect(launcher.started[0]?.spec.ipc).toBe(true);
+    expect(host.workerProcess()).toBe(launcher.started[0]);
+    await host.stop();
+    expect(host.workerProcess()).toBeNull();
   });
 
   it("an Admin's or a customer's Mac (no worker key) starts nothing and is not an error", async () => {
@@ -868,6 +873,8 @@ describe("the host in cloud mode", () => {
     expect(specs.worker.env.STUDIO_HUB_URL).toBe("ws://127.0.0.1:8790/api/hub");
     expect(specs.worker.env.STUDIO_API_URL).toBeUndefined();
     expect(specs.worker.env.STUDIO_WORKER_PROFILE).toBeUndefined();
+    // No IPC channel: local mode starts its worker exactly as before.
+    expect(specs.worker.ipc).toBeUndefined();
   });
 });
 
