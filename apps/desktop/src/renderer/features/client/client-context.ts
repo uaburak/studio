@@ -4,7 +4,15 @@ import type { ClientBrand } from "@studio/contract";
 import { createContext, useContext } from "react";
 import type { ClientPortalApi } from "./portal-api.ts";
 
-export type ClientPage = "profile" | "approvals" | "calendar" | "chat" | "account";
+export type ClientPage =
+  | "profile"
+  | "approvals"
+  | "calendar"
+  | "chat"
+  | "account"
+  // The web app's two more pages (the iPhone's Sonuçlar and Malzeme gönder).
+  | "results"
+  | "uploads";
 
 export interface ClientValue {
   api: ClientPortalApi;
@@ -32,4 +40,7 @@ export const clientKeys = {
   feedback: (id: string) => ["client", "feedback", id] as const,
   calendar: (brandId: string | null) => ["client", "calendar", brandId] as const,
   conversations: (brandId: string | null) => ["client", "conversations", brandId] as const,
+  performance: (brandId: string | null, days: number) =>
+    ["client", "performance", brandId, days] as const,
+  uploads: (brandId: string | null) => ["client", "uploads", brandId] as const,
 };

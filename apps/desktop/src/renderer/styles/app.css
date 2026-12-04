@@ -43,8 +43,10 @@
   --color-scrim: var(--overlay-scrim);
   --color-glass-stroke: var(--glass-stroke);
 
+  /* The Mac's own fonts first; the web app on other systems falls back to their UI fonts. */
   --font-sans:
-    -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", "Helvetica Neue", sans-serif;
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", "Helvetica Neue", system-ui,
+    "Segoe UI", Roboto, sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
 
   --text-caption: var(--type-caption-size);
@@ -259,4 +261,40 @@
 html[data-lightbox-open] :is(.glass, [class*="backdrop-blur"]):not([data-lightbox-root] *) {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+}
+
+/* The web app on a phone (lib/web-layout.ts, components/shell/mobile-shell.tsx): the iPhone app's
+   layout. The Mac app never sets `data-web-layout`. */
+:root[data-web-layout="mobile"] {
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+:root[data-web-layout="mobile"] body {
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}
+/* The visible screen, also while Safari's bars come and go. */
+:root[data-web-layout="mobile"] #root {
+  height: 100dvh;
+}
+/* 16 px fields: Safari on the iPhone does not zoom into them on focus. */
+:root[data-web-layout="mobile"] :is(input, textarea, select) {
+  font-size: max(16px, 1em);
+}
+/* No page wider than the screen. */
+:root[data-web-layout="mobile"] [data-mobile-shell] {
+  overflow-x: hidden;
+}
+.mobile-page {
+  transition:
+    transform 280ms var(--ease-out),
+    border-radius 280ms var(--ease-out);
+}
+.mobile-drawer {
+  visibility: hidden;
+  transition: visibility 0s linear 280ms;
+}
+[data-drawer-open] > .mobile-drawer {
+  visibility: visible;
+  transition-delay: 0s;
 }

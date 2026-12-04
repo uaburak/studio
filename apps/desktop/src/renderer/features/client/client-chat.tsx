@@ -157,7 +157,8 @@ function Bubble({ message }: { message: ClientMessage }) {
   );
 }
 
-function Transcript({ id }: { id: string }) {
+/** One conversation with the agency (also the web app's phone layout: client-mobile.tsx). */
+export function Transcript({ id }: { id: string }) {
   const { api, brandId } = useClient();
   const queryClient = useQueryClient();
   const { state, error, dispatch } = useClientConversation(id);

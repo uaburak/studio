@@ -1,7 +1,8 @@
 // The web app (apps/web) end to end in the renderer: the real providers and AppRoot on the web
-// platform (lib/web-platform.ts) over a fake cloud API at the HTTP level. Sign-in → the brand list
-// → a post's detail (no canvas editor: the Mac-only note), the password asked again for a
-// sensitive write, and the customer's own app.
+// platform (lib/web-platform.ts) over a fake cloud API at the HTTP level. An Admin's sign-in → the
+// brand list → a post's detail (no canvas editor: the Mac-only note), the password asked again for
+// a sensitive write, and the customer's own app. The owner's "Mac'e bağlı değil" surface and the
+// phone layouts: web-surfaces.test.tsx.
 import type { ApiClient, AuthMe, Brand, ContentVersion, WebSession } from "@studio/contract";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -23,14 +24,21 @@ const ORIGIN = window.location.origin;
 const CSRF = "w".repeat(43);
 const PASSWORD = "dogru-parola-123";
 
-type Role = "owner" | "client";
+type Role = "owner" | "member" | "client";
+
+const EMAIL: Record<Role, string> = {
+  owner: "sahip@example.com",
+  member: "admin@example.com",
+  client: "musteri@example.com",
+};
+const NAME: Record<Role, string> = { owner: "Sahip", member: "Admin", client: "Müşteri" };
 
 function user(role: Role, brandIds: string[] = []) {
   return {
     id: "00000000-0000-7000-8000-0000000000aa",
     tenantId: "00000000-0000-7000-8000-000000000001",
-    email: role === "owner" ? "sahip@example.com" : "musteri@example.com",
-    name: role === "owner" ? "Sahip" : "Müşteri",
+    email: EMAIL[role],
+    name: NAME[role],
     role,
     status: "active" as const,
     brandIds,
@@ -73,13 +81,21 @@ function me(role: Role, brands: Brand[]): AuthMe {
               "brand.spend.cap",
             ],
           }
-        : {
-            role,
-            roleLabel: "Müşteri",
-            allBrands: false,
-            brands: brands.map((b) => ({ id: b.id, name: b.name })),
-            capabilities: ["client"],
-          },
+        : role === "member"
+          ? {
+              role,
+              roleLabel: "Admin",
+              allBrands: false,
+              brands: brands.map((b) => ({ id: b.id, name: b.name })),
+              capabilities: ["studio", "brand.clients.manage", "brand.spend.read"],
+            }
+          : {
+              role,
+              roleLabel: "Müşteri",
+              allBrands: false,
+              brands: brands.map((b) => ({ id: b.id, name: b.name })),
+              capabilities: ["client"],
+            },
   };
 }
 
@@ -120,7 +136,7 @@ function fakeCloud(role: Role, extra: (c: Call) => Response | undefined = () => 
         });
       }
       signedIn = true;
-      return json(200, session(role, role === "client" ? ["b1"] : []));
+      return json(200, session(role, role === "owner" ? [] : ["b1"]));
     }
     if (!signedIn) return unauthorized();
     if (path === "/api/auth/web/session") return json(200, session(role));
@@ -185,10 +201,10 @@ afterEach(() => {
 });
 
 describe("web app: sign-in → brands → post detail", () => {
-  it("runs the owner's app on the cookie session, with the CSRF token on writes", async () => {
+  it("runs an Admin's app on the cookie session, with the CSRF token on writes", async () => {
     let version: ContentVersion | null = null;
     let approvedWith: { hash?: string; csrf: string | null } | null = null;
-    const cloud = fakeCloud("owner", (c) => {
+    const cloud = fakeCloud("member", (c) => {
       if (!version) return undefined;
       const content = contentFor(version, { brandId: "b1" });
       const path = c.path.split("?")[0];
@@ -240,9 +256,9 @@ describe("web app: sign-in → brands → post detail", () => {
     // 1. Signed out: the sign-in screen, the web's words, no "sign out of this Mac".
     expect(await screen.findByText("Hesabına giriş yap")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Bu Mac'ten çıkış yap" })).toBeNull();
-    await signIn("sahip@example.com");
+    await signIn("admin@example.com");
     const login = cloud.calls.find((c) => c.path === "/api/auth/web/login");
-    expect(login?.body).toMatchObject({ email: "sahip@example.com", platform: "web" });
+    expect(login?.body).toMatchObject({ email: "admin@example.com", platform: "web" });
 
     // 2. Signed in: the app; the live job stream on this origin (cookie, no token in the URL).
     await waitFor(() => expect(screen.queryByText("Hesabına giriş yap")).toBeNull());
@@ -383,7 +399,7 @@ describe("web app: back from Facebook Login (/oauth-done)", () => {
 
   it("shows the result read from the API, then the Page picker in Hesaplar", async () => {
     let confirmed: { body: unknown; csrf: string | null } | null = null;
-    const cloud = fakeCloud("owner", (c) => {
+    const cloud = fakeCloud("member", (c) => {
       const path = c.path.split("?")[0];
       if (path === `/api/social-accounts/oauth/${FLOW}` && c.method === "GET") {
         return json(200, readyFlow);
@@ -419,7 +435,7 @@ describe("web app: back from Facebook Login (/oauth-done)", () => {
     // The API's 303: only the flow's id and a status word in the address.
     window.history.replaceState(null, "", `/oauth-done?flow=${FLOW}&status=ready`);
     renderWebApp(cloud.network as unknown as typeof fetch);
-    await signIn("sahip@example.com");
+    await signIn("admin@example.com");
     // The address is clean (apps/web reads it before anything else: installWebPlatform).
     expect(window.location.pathname).toBe("/");
     expect(window.location.search).toBe("");
@@ -453,7 +469,7 @@ describe("web app: back from Facebook Login (/oauth-done)", () => {
   });
 
   it("a flow it cannot read says so and goes back to Hesaplar", async () => {
-    const cloud = fakeCloud("owner", (c) => {
+    const cloud = fakeCloud("member", (c) => {
       if (c.path.startsWith("/api/social-accounts/oauth/")) {
         return json(404, { error: { code: "not_found", message: "connect flow not found" } });
       }
@@ -461,7 +477,7 @@ describe("web app: back from Facebook Login (/oauth-done)", () => {
     });
     window.history.replaceState(null, "", `/oauth-done?flow=${FLOW}&status=failed`);
     renderWebApp(cloud.network as unknown as typeof fetch);
-    await signIn("sahip@example.com");
+    await signIn("admin@example.com");
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: "Bağlantı tamamlanamadı" })).toBeVisible(),
     );

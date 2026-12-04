@@ -29,6 +29,7 @@ import {
   SwipeDetector,
   swipeBlockedAt,
 } from "../../lib/nav-gestures.ts";
+import { useWebLayout } from "../../lib/web-layout.ts";
 import {
   DEFAULT_BRAND_TAB,
   PANEL_MAX_WIDTH,
@@ -288,14 +289,40 @@ export function AppShell() {
   const sidebarWidth = useAppStore((s) => s.sidebarWidth);
   const panelPresented = useAppStore((s) => s.panelPresented);
   const panelOwnWidth = useAppStore(panelWidthOf);
-  const panelWidth = panelPresented && route.kind !== "gallery" ? panelOwnWidth : null;
+  // The web app on a phone (an Admin's app, lib/web-layout.ts): the sidebar is a drawer over the
+  // page, closed at first and after each move, and there is no right panel. Never in the Mac app.
+  const mobile = useWebLayout() === "mobile";
+  useEffect(() => {
+    if (!mobile) return;
+    if (useAppStore.getState().sidebarPresented) useAppStore.getState().toggleSidebar();
+    return useAppStore.subscribe((s, prev) => {
+      if (s.route !== prev.route && s.sidebarPresented) s.toggleSidebar();
+    });
+  }, [mobile]);
+  const panelWidth = panelPresented && route.kind !== "gallery" && !mobile ? panelOwnWidth : null;
   // The other side and the centre's minimum bound how wide a panel may be dragged.
   const room = (other: number | null) =>
     Math.max(0, window.innerWidth - (other ?? 0) - MIN_CENTER_WIDTH);
 
   return (
     <div className="flex h-full w-full overflow-hidden">
-      {sidebarPresented && (
+      {sidebarPresented && mobile && (
+        <>
+          <button
+            type="button"
+            aria-label="Kenar çubuğunu kapat"
+            className="fixed inset-0 z-40 cursor-default bg-black/30"
+            onClick={() => useAppStore.getState().toggleSidebar()}
+          />
+          <div
+            className="fixed inset-y-0 left-0 z-50 flex bg-sidebar shadow-lg"
+            style={{ paddingTop: "env(safe-area-inset-top)" }}
+          >
+            <Sidebar width={Math.max(240, Math.min(window.innerWidth - 92, 360))} />
+          </div>
+        </>
+      )}
+      {sidebarPresented && !mobile && (
         <div className="relative flex h-full shrink-0">
           <Sidebar width={sidebarWidth} />
           <ResizeHandle
@@ -313,7 +340,17 @@ export function AppShell() {
           />
         </div>
       )}
-      <main className="relative flex min-w-0 flex-1 flex-col bg-page">
+      <main
+        className="relative flex min-w-0 flex-1 flex-col bg-page"
+        style={
+          mobile
+            ? {
+                paddingTop: "env(safe-area-inset-top)",
+                paddingBottom: "env(safe-area-inset-bottom)",
+              }
+            : undefined
+        }
+      >
         {panelWidth !== null && (
           <ResizeHandle
             edge="left"
