@@ -490,6 +490,10 @@ final class IOSAppModel {
     /// Bumped whenever the connection or the signed-in account's role / brands change: the root
     /// rebuilds its home and drawer for the new surface.
     private(set) var surfaceRevision = 0
+    /// Runs after every start over (`reconnect`: a sign-in, a sign-out, an ended session, another
+    /// role or other brands), with the new client and surface in place: what depends on the
+    /// account follows at once (the scene sets it: the phone's canvas worker).
+    @ObservationIgnored var onConnectionReset: (@MainActor (IOSAppModel) -> Void)?
     /// An invite code opened from a link (`studio://invite`, `studio-client://invite`), waiting
     /// for the sign-in screen's "Davet kodum var".
     var pendingInviteToken: String?
@@ -924,6 +928,7 @@ final class IOSAppModel {
         retryTask = nil
         linkFailures = 0
         linkPhase = .idle
+        onConnectionReset?(self)
         Task { await load() }
     }
 

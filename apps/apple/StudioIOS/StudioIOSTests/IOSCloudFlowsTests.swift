@@ -226,6 +226,35 @@ struct IOSCloudFlowsTests {
         #expect(app.surfaceRevision == before)
     }
 
+    // MARK: The canvas worker follows the account
+
+    /// Signing in or out while the app is open asks the canvas worker again at once (the
+    /// scene's `onConnectionReset`), not only when the app next comes to the front.
+    @Test func everyStartOverAsksTheCanvasWorkerAgain() async throws {
+        let (app, _, _) = await ClientTestKit.app(
+            session: nil, me: (ClientTestKit.user(role: .owner, id: "user-owner", brands: []), AccessInfo.fallback(role: .owner)))
+        var resets: [Bool] = []
+        // As the scene sets it (tests decide without starting a connection).
+        app.onConnectionReset = { resets.append(PhoneCanvasWorker.shared.mayRun($0)) }
+        let worker = PhoneCanvasWorker.shared
+        #expect(!worker.mayRun(app), "signed out: no worker")
+
+        // Signed in while the app is open (what `signIn` does once the server answered; a server
+        // that never answers: nothing leaves the simulator).
+        try app.settings.saveAccountSession(ClientTestKit.account(
+            role: .owner, access: AccessInfo.fallback(role: .owner), server: URL(string: "https://studio-api.invalid")!, userId: "user-owner"))
+        app.reconnect()
+        let eligible = WecraWebHost.isAvailable && worker.isEnabled && !worker.editorOpen
+        #expect(resets == [eligible], "the worker is asked at once with the new account")
+        #expect(app.isCloud && app.surface.isOwner)
+
+        // Signed out: asked again, and it may not run.
+        _ = await app.signOut(timeout: .milliseconds(200))
+        #expect(resets == [eligible, false])
+        #expect(!worker.mayRun(app))
+        #expect(!worker.isRunning)
+    }
+
     // MARK: Kontroller: "Görselden okuma" and what the phone does not know
 
     /// Saving the brand's check settings on the phone keeps what the Mac set that this build

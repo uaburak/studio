@@ -11,6 +11,11 @@ import UIKit
 /// finish; when it can't, it is handed back (`job.release`) and the hub queues it again at once —
 /// nothing is half saved (a version is only created at the job's very end). The canvas editor
 /// pauses it (one Wecra engine at a time on the phone). Ayarlar → Hakkında turns it off.
+///
+/// The account decides too, at once and not only when the scene comes to the front: every start
+/// over of the app (`IOSAppModel.onConnectionReset`: a sign-in, a sign-out, an ended session,
+/// another role) asks again — a connection of another account (another API client) is stopped
+/// first (its running job handed back), and the hidden page made for it is not reused.
 @MainActor
 final class PhoneCanvasWorker {
     static let shared = PhoneCanvasWorker()
@@ -23,9 +28,12 @@ final class PhoneCanvasWorker {
     private(set) var client: CanvasWorkerClient?
     private(set) var state: CanvasWorkerClient.State = .stopped
     private weak var app: IOSAppModel?
+    /// The API client (the account) the running connection and the hidden page were made with.
+    private var clientAPI: ObjectIdentifier?
+    private var hostAPI: ObjectIdentifier?
     private var host: WecraWebHost?
     private var progress: [String: @Sendable (Double, String?) -> Void] = [:]
-    private var editorOpen = false
+    private(set) var editorOpen = false
     private var idleTask: Task<Void, Never>?
     private var background: UIBackgroundTaskIdentifier = .invalid
 
@@ -44,15 +52,25 @@ final class PhoneCanvasWorker {
             && UIApplication.shared.applicationState != .background
     }
 
-    /// The app is in the foreground (again), or the account changed: connect or stay off.
+    /// The app is in the foreground (again), or the account changed (signed in, signed out,
+    /// another role): connect or stay off — now.
     func appActive(_ app: IOSAppModel) {
         self.app = app
+        if let running = client, clientAPI != ObjectIdentifier(app.client) {
+            // Another account's connection (or the same account on a new client): it goes first.
+            client = nil
+            clientAPI = nil
+            Task { await stop(running, reason: "account changed") }
+        }
         if mayRun(app) {
             start(app)
         } else if let client {
             Task { await stop(client, reason: "not eligible") }
         }
     }
+
+    /// A hub connection is up or being made.
+    var isRunning: Bool { client != nil }
 
     /// The app leaves the foreground (see the top).
     func appBackground() {
@@ -84,6 +102,7 @@ final class PhoneCanvasWorker {
     private func start(_ app: IOSAppModel) {
         guard client == nil else { return }
         let api = app.client
+        clientAPI = ObjectIdentifier(api)
         let id = UIDevice.current.identifierForVendor?.uuidString.prefix(8).lowercased() ?? "phone"
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let client = CanvasWorkerClient(
@@ -105,7 +124,10 @@ final class PhoneCanvasWorker {
 
     /// Stops `which` (only: a newer client started meanwhile keeps running).
     private func stop(_ which: CanvasWorkerClient, reason: String) async {
-        if client === which { client = nil }
+        if client === which {
+            client = nil
+            clientAPI = nil
+        }
         await which.stop(reason: reason)
         if client == nil { tearDownHost() }
         if background != .invalid {
@@ -117,9 +139,12 @@ final class PhoneCanvasWorker {
     // MARK: The hidden page
 
     private func page() async throws -> WecraWebHost {
-        if let host { return host }
         guard let app else { throw WecraWebHost.HostError.unavailable }
+        // The page forwards the API with its client's session: never another account's.
+        if let host, hostAPI == ObjectIdentifier(app.client) { return host }
+        tearDownHost()
         let host = try WecraWebHost(client: app.client)
+        hostAPI = ObjectIdentifier(app.client)
         host.onEvent = { [weak self] type, payload in
             guard type == "job.progress", let id = payload["jobId"] as? String else { return }
             self?.progress[id]?(payload["value"] as? Double ?? 0, payload["message"] as? String)
@@ -137,6 +162,7 @@ final class PhoneCanvasWorker {
         idleTask = nil
         host?.tearDown()
         host = nil
+        hostAPI = nil
     }
 
     /// One job in the page: its output (JSON), or its error.

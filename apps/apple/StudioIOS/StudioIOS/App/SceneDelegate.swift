@@ -33,6 +33,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             guard let win, let model else { return }
             win.overrideUserInterfaceStyle = model.settings.appearance.interfaceStyle
         }
+        // The canvas worker follows the account at once: a sign-in while the app is open starts
+        // it, a sign-out (or an ended session) stops it — not only the next time the app comes to
+        // the front.
+        if !AppDelegate.isUnderTest {
+            model.onConnectionReset = { PhoneCanvasWorker.shared.appActive($0) }
+        }
 
         if let response = connectionOptions.notificationResponse,
            let route = IOSNotifier.route(from: response.notification.request.content.userInfo) {
