@@ -14,7 +14,9 @@ import type {
 export function defaultSettings(repoPath: string): DesktopSettings {
   return {
     hostEnabled: true,
-    lanEnabled: true,
+    // "Aynı Wi-Fi" and "Uzaktan erişim" (right panel): off until the owner turns one on; with
+    // both off nothing outside this Mac reaches it (no gateway, Bonjour, tunnel or pairing).
+    lanEnabled: false,
     repoPath,
     remoteControlEnabled: false,
     // No default: the owner types the tunnel's public hostname in Ayarlar → Gelişmiş.
@@ -23,6 +25,7 @@ export function defaultSettings(repoPath: string): DesktopSettings {
     appearance: "system",
     notificationsEnabled: true,
     keepAwake: true,
+    alwaysAwake: false,
     agent: { last: null, conversations: {} },
     session: {
       sidebarPresented: true,
@@ -101,6 +104,7 @@ export function normalizeSettings(raw: unknown, defaults: DesktopSettings): Desk
     appearance,
     notificationsEnabled: bool(r.notificationsEnabled, defaults.notificationsEnabled),
     keepAwake: bool(r.keepAwake, defaults.keepAwake),
+    alwaysAwake: bool(r.alwaysAwake, defaults.alwaysAwake),
     agent: { last: choice(agentRaw.last), conversations },
     session,
     settingsSection: str(r.settingsSection, defaults.settingsSection),
@@ -118,6 +122,18 @@ function onboardingState(
     skipped: bool(o.skipped, fallback.skipped),
     step: str(o.step, fallback.step),
   };
+}
+
+/**
+ * One-time move to the phone switches of 2026-12-04 (Mac öncelikli plan, Aşama 2): a file written
+ * before them (no `alwaysAwake` yet) had "Yerel ağdan erişim" on by default. Both connection
+ * switches start off once; the owner turns on what he needs in the right panel.
+ */
+export function migrateSettings(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const r = raw as Record<string, unknown>;
+  if (Object.keys(r).length === 0 || "alwaysAwake" in r) return raw;
+  return { ...r, lanEnabled: false, remoteControlEnabled: false, alwaysAwake: false };
 }
 
 export function applyPatch(current: DesktopSettings, patch: SettingsPatch): DesktopSettings {
@@ -149,7 +165,15 @@ export class SettingsStore {
     } catch {
       raw = {};
     }
-    this.value = normalizeSettings(raw, defaults);
+    const migrated = migrateSettings(raw);
+    this.value = normalizeSettings(migrated, defaults);
+    if (migrated !== raw) {
+      try {
+        this.save();
+      } catch {
+        // read-only state folder: the migration runs again next time
+      }
+    }
   }
 
   get(): DesktopSettings {
@@ -171,7 +195,7 @@ export class SettingsStore {
     } catch {
       raw = {};
     }
-    this.value = normalizeSettings(raw, this.defaults);
+    this.value = normalizeSettings(migrateSettings(raw), this.defaults);
     for (const listener of this.listeners) listener(this.value);
     return this.value;
   }

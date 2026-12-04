@@ -272,13 +272,11 @@ export function AdvancedSection() {
                 : "Kapalı: API yalnızca bu Mac'ten (127.0.0.1) erişilebilir."
             }
           >
+            {/* Only the gateway and Bonjour follow (main: LocalHost.applyNetwork); no restart. */}
             <Switch
               label={ITEMS.lan.title}
               checked={settings.lanEnabled}
-              onChange={(on) => {
-                update({ lanEnabled: on });
-                restartHost();
-              }}
+              onChange={(on) => update({ lanEnabled: on })}
             />
           </Row>
           <Row
@@ -319,10 +317,7 @@ export function AdvancedSection() {
             <Switch
               label={ITEMS.remote.title}
               checked={settings.remoteControlEnabled}
-              onChange={(on) => {
-                update({ remoteControlEnabled: on });
-                restartHost();
-              }}
+              onChange={(on) => update({ remoteControlEnabled: on })}
             />
           </Row>
           <Row

@@ -52,6 +52,7 @@ export {
   Pencil as IconPencil,
   Play as IconPlay,
   Plus as IconPlus,
+  QrCode as IconQrCode,
   Redo2 as IconRedo,
   RefreshCw as IconRefresh,
   RotateCcw as IconRestore,
@@ -71,6 +72,7 @@ export {
   Type as IconType,
   Undo2 as IconUndo,
   Upload as IconUpload,
+  Wifi as IconWifi,
   X as IconClose,
 } from "lucide-react";
 

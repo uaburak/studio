@@ -730,13 +730,8 @@ export function startApp(): void {
       prevRemoteHostname = value.remoteHostname;
       // Cloud mode runs no gateway or tunnel: those switches change nothing here.
       if (suppressSettingsHostRestart || cloudUrl) return;
-      const action = settingsChangeRestart(
-        prev,
-        value,
-        host.snapshot().services.gateway?.kind === "running",
-      );
-      if (action === "host") void host.restart();
-      else if (action === "tunnel") void host.restartTunnel();
+      // "Aynı Wi-Fi" / "Uzaktan erişim": only the gateway, Bonjour and the tunnel follow.
+      if (settingsChangeRestart(prev, value) === "network") void host.applyNetwork();
     });
   }
 
@@ -815,6 +810,7 @@ export function startApp(): void {
       },
       restartHost: () => void host.restart(),
       restartTunnel: () => void host.restartTunnel(),
+      applyNetwork: () => void host.applyNetwork(),
       log: (message) => mainLog.write("warn", message),
     });
     hostSettingsBridge.start();

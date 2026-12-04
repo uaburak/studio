@@ -5,8 +5,9 @@
 // phone queued a change (the job stream's `studio.changed` host-settings nudge, app.ts), and
 // otherwise every `idleMs` (30 s) as a safety net; it used to POST every 3 s regardless. It applies each one here (desktop-settings.json, the login item,
 // the worker's keys, the tunnel token, the Meta / LinkedIn app credentials), reports the results
-// on the next sync, and only then restarts what has to restart (the host for local network or
-// remote access, the tunnel for its token), so a change is never applied twice.
+// on the next sync, and only then restarts what has to restart (the gateway, Bonjour and tunnel
+// for the local network / remote access switches, the tunnel for its token, the host when asked),
+// so a change is never applied twice.
 //
 // No Electron import: app.ts passes the real ports; tests pass fakes.
 import {
@@ -84,7 +85,7 @@ export interface HostSettingsPorts {
 }
 
 /** What a change needs restarted once its result was reported. */
-export type Restart = "host" | "tunnel" | null;
+export type Restart = "host" | "network" | "tunnel" | null;
 
 export interface ApplyOutcome {
   result: HostSettingsResult;
@@ -240,29 +241,19 @@ export function bridgeTarget(
 }
 
 /**
- * Decides whether a desktop settings change requires restarting the whole host (for LAN / gateway
- * changes) or only the `cloudflared` tunnel (when `lanEnabled` stays `true` or the gateway is
- * already up). Never asks for both.
+ * Whether a desktop settings change touches the phone connection: the "Aynı Wi-Fi" or
+ * "Uzaktan erişim" switch or the tunnel address. Those only start or stop the gateway, Bonjour and
+ * the tunnel (`LocalHost.applyNetwork`, "network"); the API and the worker keep running.
  */
 export function settingsChangeRestart(
   prev: Pick<DesktopSettings, "lanEnabled" | "remoteControlEnabled" | "remoteHostname">,
   next: Pick<DesktopSettings, "lanEnabled" | "remoteControlEnabled" | "remoteHostname">,
-  gatewayRunning: boolean,
 ): Restart {
   const lanChanged = next.lanEnabled !== prev.lanEnabled;
   const remoteChanged = next.remoteControlEnabled !== prev.remoteControlEnabled;
   const hostnameChanged = next.remoteHostname !== prev.remoteHostname;
-  if (
-    lanChanged ||
-    (remoteChanged && next.remoteControlEnabled && !next.lanEnabled && !gatewayRunning)
-  ) {
-    return "host";
-  }
-  if (
-    (remoteChanged || hostnameChanged) &&
-    ((next.lanEnabled && prev.lanEnabled) || gatewayRunning)
-  ) {
-    return "tunnel";
+  if (lanChanged || remoteChanged || (hostnameChanged && next.remoteControlEnabled)) {
+    return "network";
   }
   return null;
 }
@@ -362,19 +353,18 @@ export async function applyHostChange(
     remoteControlEnabled: v.remoteControlEnabled ?? before.remoteControlEnabled,
     remoteHostname: v.remoteHostname ?? before.remoteHostname,
   };
-  const gatewayRunning = ports.host.snapshot().services.gateway?.kind === "running";
-  const settingsRestart = settingsChangeRestart(before, nextSettings, gatewayRunning);
-  const needHostRestart = Boolean(v.restartHost) || settingsRestart === "host";
-  if (needHostRestart) {
+  const settingsRestart = settingsChangeRestart(before, nextSettings);
+  if (v.restartHost) {
     restart = "host";
     notes.push("Sunucu yeniden başlatılıyor.");
   } else {
     if (workerKeysChanged) {
       notes.push("Worker anahtarları sunucu yeniden başlayınca kullanılır.");
     }
-    if (settingsRestart === "tunnel" || tunnelTokenChanged) {
-      restart = "tunnel";
-    }
+    // The connection (gateway, Bonjour, tunnel) follows the switches; with a new tunnel token
+    // and nothing else, only the tunnel restarts.
+    if (settingsRestart === "network") restart = "network";
+    else if (tunnelTokenChanged) restart = "tunnel";
   }
 
   const ok = failures.length === 0;
@@ -395,6 +385,8 @@ export interface BridgeInput {
   target(): { port: number; ownerSecret: string } | null;
   restartHost(): void;
   restartTunnel(): void;
+  /** Start or stop only the gateway, Bonjour and the tunnel to match the switches. */
+  applyNetwork(): void;
   fetch?: typeof fetch;
   log?: (message: string) => void;
   /** How often the state is compared locally (no request unless it changed; default 3 s). */
@@ -531,6 +523,7 @@ export class HostSettingsBridge {
     // Report before anything restarts (the API goes away with the host).
     await this.post();
     if (restarts.has("host")) this.input.restartHost();
+    else if (restarts.has("network")) this.input.applyNetwork();
     else if (restarts.has("tunnel")) this.input.restartTunnel();
   }
 }

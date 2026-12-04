@@ -122,7 +122,12 @@ describe("host settings bridge: state", () => {
     const f = fakes();
     f.env.set("ELEVENLABS_API_KEY", "sk_secret_value");
     const state = await buildHostState(f.ports);
-    expect(state.values).toMatchObject({ lanEnabled: true, keepAwake: true, defaultModel: null });
+    expect(state.values).toMatchObject({
+      lanEnabled: false,
+      remoteControlEnabled: false,
+      keepAwake: true,
+      defaultModel: null,
+    });
     expect(state.info).toMatchObject({ macName: "Burak's Mac", apiPort: 8790, hostError: false });
     expect(state.keys.find((k) => k.name === "ELEVENLABS_API_KEY")).toMatchObject({
       saved: true,
@@ -154,23 +159,23 @@ describe("host settings bridge: applying a change", () => {
     expect(f.login()).toBe(true);
   });
 
-  it("restarts only the tunnel when remote access changes with LAN enabled, and full host when LAN changes or gateway is missing", async () => {
+  it("the Wi-Fi and remote access switches only touch the connection, never the whole host", async () => {
     const f = fakes();
-    expect((await applyHostChange(change({ lanEnabled: true }), f.ports)).restart).toBeNull();
+    // Unchanged (both start off): nothing to do.
+    expect((await applyHostChange(change({ lanEnabled: false }), f.ports)).restart).toBeNull();
+    const lanOn = await applyHostChange(change({ lanEnabled: true }), f.ports);
+    expect(lanOn.restart).toBe("network");
     const remoteOn = await applyHostChange(change({ remoteControlEnabled: true }), f.ports);
-    expect(remoteOn.restart).toBe("tunnel");
+    expect(remoteOn.restart).toBe("network");
     expect(f.settings.get().remoteControlEnabled).toBe(true);
-
-    // Changing `lanEnabled` restarts the full host (and never triggers a separate tunnel restart).
-    const lanOff = await applyHostChange(
+    const bothOff = await applyHostChange(
       change({ lanEnabled: false, remoteControlEnabled: false }),
       f.ports,
     );
-    expect(lanOff.restart).toBe("host");
-
-    // Enabling remote control while `lanEnabled === false` and gateway is not running restarts host.
-    const needsGateway = await applyHostChange(change({ remoteControlEnabled: true }), f.ports);
-    expect(needsGateway.restart).toBe("host");
+    expect(bothOff.restart).toBe("network");
+    expect(bothOff.result.message).not.toContain("Sunucu yeniden başlatılıyor");
+    // Only an explicit "restart the server" restarts the host.
+    expect((await applyHostChange(change({ restartHost: true }), f.ports)).restart).toBe("host");
   });
 
   it("writes CLOUDFLARE_TUNNEL_TOKEN before updating settings so listeners never see a missing token", async () => {
@@ -193,32 +198,22 @@ describe("host settings bridge: applying a change", () => {
       f.ports,
     );
     expect(out.result.ok).toBe(true);
-    expect(out.restart).toBe("tunnel");
+    // The switch turns the tunnel on (with the token saved first).
+    expect(out.restart).toBe("network");
     expect(order).toEqual(["token:true", "settings:true"]);
   });
 
-  it("computes desktop settings.onChange restart actions without firing both host and tunnel", () => {
+  it("computes desktop settings.onChange actions: the connection, never the whole host", () => {
     const base = { lanEnabled: true, remoteControlEnabled: false, remoteHostname: "" };
-    expect(settingsChangeRestart(base, { ...base, remoteControlEnabled: true }, true)).toBe(
-      "tunnel",
+    expect(settingsChangeRestart(base, { ...base, remoteControlEnabled: true })).toBe("network");
+    expect(settingsChangeRestart(base, { ...base, lanEnabled: false })).toBe("network");
+    // A new address matters only while the tunnel is on.
+    expect(settingsChangeRestart(base, { ...base, remoteHostname: "s.example.com" })).toBeNull();
+    const remote = { ...base, remoteControlEnabled: true };
+    expect(settingsChangeRestart(remote, { ...remote, remoteHostname: "s.example.com" })).toBe(
+      "network",
     );
-    expect(settingsChangeRestart(base, { ...base, remoteHostname: "s.example.com" }, true)).toBe(
-      "tunnel",
-    );
-    expect(
-      settingsChangeRestart(
-        base,
-        { lanEnabled: false, remoteControlEnabled: true, remoteHostname: "s.example.com" },
-        true,
-      ),
-    ).toBe("host");
-    expect(
-      settingsChangeRestart(
-        { lanEnabled: false, remoteControlEnabled: false, remoteHostname: "" },
-        { lanEnabled: false, remoteControlEnabled: true, remoteHostname: "s.example.com" },
-        false,
-      ),
-    ).toBe("host");
+    expect(settingsChangeRestart(base, { ...base })).toBeNull();
   });
 
   it("stores keys where they belong and restarts the tunnel for its token", async () => {
@@ -277,7 +272,7 @@ describe("host settings bridge: sync loop", () => {
           ? [
               {
                 id: "c1",
-                values: { lanEnabled: false },
+                values: { lanEnabled: true },
                 keys: [],
                 createdAt: new Date().toISOString(),
               },
@@ -294,11 +289,12 @@ describe("host settings bridge: sync loop", () => {
       target: () => ({ port: 8790, ownerSecret: "owner" }),
       restartHost: () => events.push("restart:host"),
       restartTunnel: () => events.push("restart:tunnel"),
+      applyNetwork: () => events.push("restart:network"),
       fetch: fakeFetch,
     });
     await bridge.sync();
-    expect(f.settings.get().lanEnabled).toBe(false);
-    expect(events).toEqual(["sync:0", "sync:1", "restart:host"]);
+    expect(f.settings.get().lanEnabled).toBe(true);
+    expect(events).toEqual(["sync:0", "sync:1", "restart:network"]);
     expect(bodies[1]?.results[0]).toMatchObject({ id: "c1", ok: true });
     await bridge.sync();
     expect(events.at(-1)).toBe("sync:0");
@@ -312,6 +308,7 @@ describe("host settings bridge: sync loop", () => {
       target: () => null,
       restartHost: () => undefined,
       restartTunnel: () => undefined,
+      applyNetwork: () => undefined,
       fetch: (async () => {
         calls++;
         return new Response("{}");
@@ -331,6 +328,7 @@ describe("host settings bridge: sync loop", () => {
       target: () => bridgeTarget(f.snapshot, "owner"),
       restartHost: () => undefined,
       restartTunnel: () => undefined,
+      applyNetwork: () => undefined,
       fetch: (async () => {
         calls++;
         return new Response(
@@ -357,6 +355,7 @@ describe("host settings bridge: sync loop", () => {
       target: () => ({ port: 8790, ownerSecret: "owner" }),
       restartHost: () => undefined,
       restartTunnel: () => undefined,
+      applyNetwork: () => undefined,
       fetch: (async () => {
         calls++;
         return new Response("{}");
@@ -375,6 +374,7 @@ describe("HostSettingsBridge: request budget", () => {
       target: () => ({ port: 8790, ownerSecret: "owner" }),
       restartHost: () => undefined,
       restartTunnel: () => undefined,
+      applyNetwork: () => undefined,
       now: () => clock.t,
       fetch: (async () => {
         posts.push(clock.t);

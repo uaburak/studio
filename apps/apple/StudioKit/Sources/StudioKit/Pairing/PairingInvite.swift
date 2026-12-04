@@ -147,7 +147,7 @@ public enum PairingInviteError: Error, Equatable, Sendable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .notStudioLink: "Bu bir Studio bağlantı kodu değil. Mac'te Ayarlar → Cihazlar'daki kodu okut."
+        case .notStudioLink: "Bu bir Studio bağlantı kodu değil. Mac'te sağ paneldeki “Telefon eşle”nin kodunu okut."
         case .unsupportedVersion: "Bu kod daha yeni bir Studio'dan geliyor. iPhone'daki Studio'yu güncelle."
         case .missingField, .invalidField: "Kod okunamadı. Mac'teki kodu yeniden okut."
         case .expired: "Bu kodun süresi doldu. Mac'te yeni kod göründüğünde yeniden okut."

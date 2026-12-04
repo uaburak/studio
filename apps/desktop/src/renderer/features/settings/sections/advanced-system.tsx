@@ -99,7 +99,7 @@ export function StartupRows() {
     enabled: p !== null,
   });
   const runtime = useQuery({
-    queryKey: ["runtime-info", settings.keepAwake],
+    queryKey: ["runtime-info", settings.keepAwake, settings.alwaysAwake],
     queryFn: () => p?.runtime() ?? Promise.resolve(null),
     enabled: p !== null,
     refetchInterval: 60_000,
@@ -138,6 +138,20 @@ export function StartupRows() {
           label={ITEMS.keepAwake.title}
           checked={settings.keepAwake}
           onChange={(on) => update({ keepAwake: on })}
+        />
+      </Row>
+      <Row
+        item={ITEMS.alwaysAwake}
+        detail={
+          settings.alwaysAwake && awake?.active
+            ? `${ITEMS.alwaysAwake.detail} Şu an uyanık.`
+            : ITEMS.alwaysAwake.detail
+        }
+      >
+        <Switch
+          label={ITEMS.alwaysAwake.title}
+          checked={settings.alwaysAwake}
+          onChange={(on) => update({ alwaysAwake: on })}
         />
       </Row>
     </>
@@ -284,7 +298,10 @@ export function SystemRows() {
   return (
     <>
       <HealthRows />
-      <Subheader title="Başlangıç ve uyku" ids={[ITEMS.loginItem.id, ITEMS.keepAwake.id]} />
+      <Subheader
+        title="Başlangıç ve uyku"
+        ids={[ITEMS.loginItem.id, ITEMS.keepAwake.id, ITEMS.alwaysAwake.id]}
+      />
       <StartupRows />
       <Subheader title="Araçlar" ids={[ITEMS.tools.id]} />
       <ToolsRows />

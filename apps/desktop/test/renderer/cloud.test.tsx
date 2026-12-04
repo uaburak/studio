@@ -303,7 +303,7 @@ describe("local-only parts are hidden in cloud mode", () => {
     expect(within(dialog).queryByRole("button", { name: "Cihazlar" })).toBeNull();
     expect(await within(dialog).findByRole("button", { name: "Çıkış yap" })).toBeInTheDocument();
     expect(within(dialog).getByText(/Bulut kipi · Bağlı/)).toBeInTheDocument();
-    for (const gone of ["Yerel ağdan erişim", "Uzaktan erişim", "Studio sunucusu"]) {
+    for (const gone of ["Aynı Wi-Fi", "Uzaktan erişim", "Studio sunucusu"]) {
       expect(within(dialog).queryByText(gone)).toBeNull();
     }
     expect(within(dialog).queryByRole("button", { name: "Yedekle" })).toBeNull();
@@ -571,7 +571,7 @@ describe("local-only parts are hidden in cloud mode", () => {
     const dialog = screen.getByRole("dialog", { name: "Ayarlar" });
     // The sheet focuses its search field on the next frame: let that happen first.
     await act(() => new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))));
-    expect(within(dialog).getByText("Yerel ağdan erişim")).toBeInTheDocument();
+    expect(within(dialog).getByText("Aynı Wi-Fi")).toBeInTheDocument();
     await userEvent.type(await within(dialog).findByLabelText("Bulut adresi"), CLOUD);
     await userEvent.type(within(dialog).getByLabelText("E-posta"), "sahip@example.com");
     await userEvent.type(within(dialog).getByLabelText("Parola"), "parola-uzun-1");

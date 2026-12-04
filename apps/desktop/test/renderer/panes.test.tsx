@@ -204,7 +204,13 @@ describe("iPhone pairing card", () => {
     controller.show();
     await controller.step();
     render(<PairingCard controller={controller} snapshot={controller.getSnapshot()} />);
-    expect(screen.getByText("iPhone'unda Studio'yu aç ve bu kodu okut")).toBeInTheDocument();
+    expect(screen.getByText("Telefon eşle")).toBeInTheDocument();
+    // The short steps: open Studio, scan the code, confirm.
+    const steps = screen.getByRole("list", { name: "Eşleme adımları" });
+    expect(steps.querySelectorAll("li")).toHaveLength(3);
+    expect(steps).toHaveTextContent("iPhone'da Studio'yu aç.");
+    expect(steps).toHaveTextContent("QR kodu okut");
+    expect(steps).toHaveTextContent("onayla");
     const qr = screen.getByRole("img", { name: "iPhone'u bağlamak için QR kod" });
     const url = controller.getSnapshot().url ?? "";
     expect(url).toMatch(/^studio:\/\/pair\?v=1&n=Mac&s=Q1w2/);
@@ -214,5 +220,109 @@ describe("iPhone pairing card", () => {
       "Kodu elle girmek için: 123 456 · 1:46",
     );
     expect(screen.getByRole("button", { name: "Yeni kod" })).toBeInTheDocument();
+  });
+
+  /** A controller over a fake API that counts offers and withdrawals. */
+  function pairingFixture(switches: { lanEnabled: boolean; remoteControlEnabled: boolean }) {
+    let clock = Date.now();
+    const calls = { offers: 0, cancels: 0 };
+    const routes: MacRoutes = {
+      macName: "Mac",
+      macId: "m1",
+      lanAddresses: ["192.168.1.2"],
+      lanPort: 8791,
+      bonjourName: null,
+      tunnelUrl: null,
+      updatedAt: T,
+    };
+    const conn = { ...switches };
+    const controller = new PairingController({
+      autoRefresh: false,
+      now: () => clock,
+      connection: () => conn,
+      api: () => ({
+        createCode: async () => {
+          calls.offers += 1;
+          return {
+            code: "123456",
+            expiresAt: new Date(clock + 120_000).toISOString(),
+            secret: `Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8L9z0X${calls.offers}`.slice(0, 43),
+            secretExpiresAt: new Date(clock + 600_000).toISOString(),
+          };
+        },
+        routes: async () => routes,
+        devices: async () => [],
+        revoke: async () => {
+          throw new Error("no");
+        },
+        cancel: async () => {
+          calls.cancels += 1;
+        },
+      }),
+    });
+    return { controller, calls, conn, tick: (ms: number) => (clock += ms) };
+  }
+
+  it("with both switches off makes no offer and says to turn one on", async () => {
+    const f = pairingFixture({ lanEnabled: false, remoteControlEnabled: false });
+    f.controller.show();
+    await f.controller.step();
+    const snap = f.controller.getSnapshot();
+    expect(snap.phase.kind).toBe("needsConnection");
+    expect(snap.offer).toBeNull();
+    expect(f.calls.offers).toBe(0);
+    render(<PairingCard controller={f.controller} snapshot={snap} />);
+    expect(screen.getByText("Önce bağlantıyı aç")).toBeInTheDocument();
+    expect(screen.getByText(/en az birini aç/)).toHaveTextContent("Aynı Wi-Fi");
+    expect(screen.getByText(/en az birini aç/)).toHaveTextContent("Uzaktan erişim");
+    expect(screen.queryByRole("img", { name: "iPhone'u bağlamak için QR kod" })).toBeNull();
+    // "Yeni kod" cannot sneak an offer out either.
+    await f.controller.renewOffer();
+    expect(f.calls.offers).toBe(0);
+
+    // A switch turned on: the next round shows a code.
+    f.conn.remoteControlEnabled = true;
+    await f.controller.step();
+    expect(f.controller.getSnapshot().phase.kind).toBe("ready");
+    expect(f.calls.offers).toBe(1);
+  });
+
+  it("closing the pairing window withdraws the offer; turning both switches off does too", async () => {
+    const f = pairingFixture({ lanEnabled: true, remoteControlEnabled: false });
+    f.controller.show();
+    await f.controller.step();
+    expect(f.controller.getSnapshot().phase.kind).toBe("ready");
+    expect(f.calls.offers).toBe(1);
+    f.controller.hide();
+    expect(f.calls.cancels).toBe(1);
+    expect(f.controller.getSnapshot().offer).toBeNull();
+    // Hidden with nothing on screen: nothing more to withdraw.
+    f.controller.show();
+    f.controller.hide();
+    expect(f.calls.cancels).toBe(1);
+
+    f.controller.show();
+    await f.controller.step();
+    expect(f.calls.offers).toBe(2);
+    f.conn.lanEnabled = false;
+    await f.controller.step();
+    expect(f.controller.getSnapshot().phase.kind).toBe("needsConnection");
+    expect(f.calls.cancels).toBe(2);
+    expect(f.controller.getSnapshot().url).toBeNull();
+  });
+
+  it("a switch change makes a new code with the new routes after a moment", async () => {
+    const f = pairingFixture({ lanEnabled: true, remoteControlEnabled: false });
+    f.controller.show();
+    await f.controller.step();
+    expect(f.calls.offers).toBe(1);
+    f.conn.remoteControlEnabled = true;
+    await f.controller.step();
+    expect(f.calls.offers).toBe(1);
+    f.tick(3_000);
+    await f.controller.step();
+    expect(f.calls.offers).toBe(2);
+    await f.controller.step();
+    expect(f.calls.offers).toBe(2);
   });
 });

@@ -19,7 +19,7 @@ final class PairingScannerViewController: UIViewController {
     private let frameGuide = UIView()
     private let titleLabel = UILabel.studio("Mac'teki QR kodu okut", size: 22, weight: .bold, lines: 0, style: .title2)
     private let hintLabel = UILabel.studio(
-        "Mac'te Studio → Ayarlar → Cihazlar'da görünür. Kod okununca iPhone hemen bağlanır.",
+        "Mac'te Studio'nun sağ panelindeki “Telefon eşle”ye tıklayınca görünür. Kod okununca iPhone hemen bağlanır.",
         size: 15, color: IOSTheme.textSecondary, lines: 0, style: .subheadline)
     private let statusLabel = UILabel.studio("", size: 15, weight: .semibold, color: IOSTheme.textPrimary, lines: 0, style: .subheadline)
     private let spinner = UIActivityIndicatorView(style: .medium)

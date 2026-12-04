@@ -77,6 +77,8 @@ import {
   IconFolder,
   IconLaptop,
   IconLink,
+  IconQrCode,
+  IconWifi,
   PlatformIcon,
 } from "../ui/icons.tsx";
 import { FinishedJobRow } from "./finished-job.tsx";
@@ -281,10 +283,8 @@ export function whenText(iso: string, now: Date = new Date()): string {
 
 function EnvironmentSection() {
   const host = useHost();
-  const { settings, update } = useSettings();
   const { presence } = useJobs();
   const brandId = usePanelBrandId();
-  const showToast = useAppStore((s) => s.showToast);
   const status = host?.status;
   const statusText =
     status?.kind === "running"
@@ -341,44 +341,89 @@ function EnvironmentSection() {
         tone={production.online ? "normal" : "muted"}
       />
       {brandId && <NextPostRow brandId={brandId} />}
-      {/* The tunnel is this Mac's: not in the web app (lib/platform.ts). */}
-      {platform().mac && (
-        <PanelRow
-          icon={<IconLink size={16} strokeWidth={1.5} />}
-          label="Uzaktan erişim"
-          trailing={
-            <Switch
-              label="Uzaktan erişim"
-              checked={settings.remoteControlEnabled}
-              onChange={(on) => {
-                update({ remoteControlEnabled: on });
-                if (bridge().platform === "browser") {
-                  showToast({
-                    message: "Uzaktan erişim yalnızca Studio uygulamasında etkinleşir.",
-                  });
-                } else if (!on) {
-                  showToast({ message: "Uzaktan erişim kapatıldı." });
-                } else if (!settings.lanEnabled) {
-                  showToast({
-                    message:
-                      "Uzaktan erişim için Ayarlar → Gelişmiş'te Yerel ağdan erişim de açık olmalı.",
-                  });
-                } else if (!settings.remoteHostname.trim()) {
-                  showToast({
-                    message: "Uzaktan erişim açıldı; tünel adresini Ayarlar → Gelişmiş'te kaydet.",
-                  });
-                } else {
-                  showToast({ message: "Uzaktan erişim yeniden başlatılıyor…" });
-                }
-              }}
-            />
-          }
-        />
-      )}
-      {host?.lanUrls[0] && (
-        <p className="pl-[26px] text-footnote text-fg-3">Yerel ağ: {host.lanUrls[0]}</p>
-      )}
+      {/*
+        The phone's way to this Mac (local mode, Mac app only: lib/platform.ts). Cloud mode runs
+        no gateway or tunnel, and the phone signs in to the cloud instead of pairing.
+      */}
+      {platform().mac && !cloud && <PhoneConnectionRows />}
     </PanelSection>
+  );
+}
+
+/** Toast text when "Telefon eşle" is chosen with both switches off. */
+export const PAIR_NEEDS_SWITCH =
+  "Telefonu eşlemek için “Aynı Wi-Fi” ya da “Uzaktan erişim” anahtarlarından en az birini aç.";
+
+/**
+ * "Aynı Wi-Fi" (LAN gateway + Bonjour), "Uzaktan erişim" (Cloudflare tunnel) and "Telefon eşle".
+ * Both switches start off; with both off nothing outside this Mac reaches it. A switch starts or
+ * stops only its own part (main: LocalHost.applyNetwork), never the whole server.
+ */
+function PhoneConnectionRows() {
+  const host = useHost();
+  const { settings, update } = useSettings();
+  const showToast = useAppStore((s) => s.showToast);
+  const showPanel = useAppStore((s) => s.showPanel);
+  const inBrowser = bridge().platform === "browser";
+  const say = (message: string) =>
+    showToast({
+      message: inBrowser ? "Telefon bağlantısı yalnızca Studio uygulamasında etkinleşir." : message,
+    });
+  const lanUrl = settings.lanEnabled ? host?.lanUrls[0] : undefined;
+  return (
+    <>
+      <PanelRow
+        icon={<IconWifi size={16} strokeWidth={1.5} />}
+        label="Aynı Wi-Fi"
+        trailing={
+          <Switch
+            label="Aynı Wi-Fi"
+            checked={settings.lanEnabled}
+            onChange={(on) => {
+              update({ lanEnabled: on });
+              say(
+                on
+                  ? "Aynı Wi-Fi açıldı: eşlenmiş telefonlar bu ağdan bağlanır."
+                  : "Aynı Wi-Fi kapatıldı.",
+              );
+            }}
+          />
+        }
+      />
+      {lanUrl && <p className="pl-[26px] text-footnote text-fg-3">Yerel ağ: {lanUrl}</p>}
+      <PanelRow
+        icon={<IconLink size={16} strokeWidth={1.5} />}
+        label="Uzaktan erişim"
+        trailing={
+          <Switch
+            label="Uzaktan erişim"
+            checked={settings.remoteControlEnabled}
+            onChange={(on) => {
+              update({ remoteControlEnabled: on });
+              say(
+                !on
+                  ? "Uzaktan erişim kapatıldı."
+                  : !settings.remoteHostname.trim()
+                    ? "Uzaktan erişim açıldı; tünel adresini Ayarlar → Gelişmiş'te kaydet."
+                    : "Uzaktan erişim açılıyor…",
+              );
+            }}
+          />
+        }
+      />
+      <PanelRow
+        icon={<IconQrCode size={16} strokeWidth={1.5} />}
+        label="Telefon eşle"
+        value="QR kod"
+        tone="action"
+        onClick={() => {
+          if (!settings.lanEnabled && !settings.remoteControlEnabled) {
+            showToast({ message: PAIR_NEEDS_SWITCH });
+          }
+          showPanel("phone");
+        }}
+      />
+    </>
   );
 }
 

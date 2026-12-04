@@ -1467,6 +1467,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
       /** New 6-digit code (the Mac itself only; invalidates the previous unused code). */
       createCode: (init?: RequestInit) =>
         call(PairingCode, "/api/pairing/codes", { method: "POST", init }),
+      /** The pairing window closed: the unused offer stops working now (the Mac itself only). */
+      cancelCodes: async (init?: RequestInit): Promise<void> => {
+        await send("/api/pairing/codes", { method: "DELETE", init });
+      },
       /** Phone side: trade a code or QR secret for a device token (public, rate-limited). */
       claim: (input: PairingClaim, init?: RequestInit) =>
         call(PairingResult, "/api/pairing/claim", { method: "POST", json: input, init }),
