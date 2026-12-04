@@ -6,10 +6,10 @@
 // dokunmaz: her koşu kendi geçici HOME'unda, sahte anahtar zinciriyle çalışır.
 //
 //   node apps/desktop/scripts/acilis-olcumu/run.mjs [--rtt 60] [--mbit 50] [--sunucu 30] \
-//     [--tekrar 3] [--cikti once.json] [--karsilastir once.json]
+//     [--tekrar 3] [--uygulama <out>] [--cikti once.json] [--karsilastir once.json]
 //
 // Senaryolar: (1) temiz profil, ilk açılış ("soğuk"), aynı oturumda kapatıp ikinci açılış;
-// (2) uygulama yeniden başlatılınca ilk açılış (profil ve önbellek aynı); (3) temiz profil, post
+// (2) uygulama ikinci kez yeniden başlatılınca ilk açılış (profil ve önbellekler aynı); (3) temiz profil, post
 // önce seçilir (önizleme), 2 sn sonra "Düzenle".
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -30,6 +30,8 @@ function arg(name, fallback) {
 
 const root = process.env.ACILIS_KOK ?? join(tmpdir(), "studio-acilis-olcumu");
 const fixture = join(root, "fikstur");
+/** The build measured (`--uygulama <out klasörü>`: a copy kept for a before / after). */
+const outDir = resolve(arg("--uygulama", join(desktop, "out")));
 const port = Number(arg("--port", "47990"));
 const net = {
   rttMs: Number(arg("--rtt", "60")),
@@ -94,7 +96,7 @@ async function profile(cloudUrl) {
 async function scenario(home, cloudUrl, steps, label) {
   const result = join(home, `sonuc-${label}.json`);
   const run = await electronRun(home, {
-    ACILIS_UYGULAMA: join(desktop, "out/main/index.js"),
+    ACILIS_UYGULAMA: join(outDir, "main/index.js"),
     ACILIS_BULUT: cloudUrl,
     ACILIS_ADIMLAR: JSON.stringify(steps),
     ACILIS_SONUC: result,
@@ -177,7 +179,10 @@ function table(results, before) {
   const lines = [`| aşama (ms, medyan) | ${cols.map((c) => c.name).join(" | ")} |`];
   lines.push(`|---|${cols.map(() => "---:").join("|")}|`);
   for (const stage of STAGES) {
-    if (cols.every((c) => value(c, stage) === undefined)) continue;
+    if (
+      cols.every((c, i) => value(c, stage) === undefined && value(prev?.[i], stage) === undefined)
+    )
+      continue;
     lines.push(
       `| ${LABEL[stage]} | ${cols
         .map((c, i) => cell(value(c, stage), prev ? value(prev[i], stage) : undefined))
@@ -194,7 +199,7 @@ function table(results, before) {
 
 async function main() {
   mkdirSync(root, { recursive: true });
-  if (!existsSync(join(desktop, "out/main/index.js")))
+  if (!existsSync(join(outDir, "main/index.js")))
     throw new Error("Önce derle: pnpm --filter @studio/desktop build");
   makeFixture();
   const cloud = await startFakeCloud({ fixture, port, ...net });
@@ -209,7 +214,9 @@ async function main() {
       const home = await profile(cloud.url);
       homes.push(home);
       const cold = await scenario(home, cloud.url, ["ac", "kapat", "ac"], "soguk");
-      const restart = await scenario(home, cloud.url, ["ac"], "yeniden");
+      // Two restarts: the second shows what is kept between starts (caches, compiled code).
+      await scenario(home, cloud.url, ["ac"], "yeniden-1");
+      const restart = await scenario(home, cloud.url, ["ac"], "yeniden-2");
       const home2 = await profile(cloud.url);
       homes.push(home2);
       const preview = await scenario(home2, cloud.url, ["sec"], "onizleme");

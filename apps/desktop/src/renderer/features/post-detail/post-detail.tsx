@@ -50,6 +50,7 @@ import { clientShareMenuEntries } from "../client-share/model.ts";
 import { clientShareHandlers } from "../client-share/store.ts";
 import { ClientShareChip, useContentGenerating } from "../client-share/tag.tsx";
 import { markEditorOpen } from "../post-editor/open-timing.ts";
+import { prefetchBrandKit, prefetchPostMedia } from "../post-editor/prefetch.ts";
 import { flushWorkspace } from "../post-editor/slots.tsx";
 import { WECRA_MISSING, wecraVendored } from "../post-editor/wecra/vendored.ts";
 import { usePostActions } from "../posts/actions.ts";
@@ -293,6 +294,14 @@ function Editor({ content, version }: { content: Content; version: ContentVersio
     void editor.load();
     return () => editor.dispose();
   }, [editor]);
+  // The canvas needs the brand's kit and the version's document: asked for now, while the
+  // editor's code loads (the editor's own requests then find them, or wait for them).
+  const canvasPost = content.type !== "reel" && platform().canvasEditor;
+  useEffect(() => {
+    if (!canvasPost) return;
+    prefetchBrandKit(queryClient, api, content.brandId);
+    prefetchPostMedia(version);
+  }, [canvasPost, queryClient, api, content.brandId, version]);
   // Sync external React Query cache updates (e.g. synchronous approvals.approve or external status change).
   const versionId = content.currentVersion?.id ?? null;
   useEffect(() => {

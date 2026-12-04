@@ -181,6 +181,9 @@ export function chooseEngine(o: {
   return newer ? o.last : o.target;
 }
 
+/** Wecra's engine compiled ahead of the first open (prefetch.ts; absent from the web build's stub). */
+export { warmEngine } from "./wecra/warm.ts";
+
 export function PostWorkspace(props: WorkspaceProps) {
   // A post of its own: its engines' sessions are made fresh for it.
   return <PostWorkspaceBody key={props.snapshot.content.id} {...props} />;
