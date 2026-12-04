@@ -163,8 +163,8 @@ export const User = z
     tenantId: EntityId,
     /** null: the account was opened with a username only (no e-mail). */
     email: z.string().nullable(),
-    /** Shown as typed; sign-in compares it in lower case. null: e-mail only (an older account). */
-    username: z.string().nullable().default(null),
+    /** Shown as typed; sign-in compares it in lower case. null (or absent: an older server): none. */
+    username: z.string().nullable().optional(),
     name: z.string(),
     role: UserRole,
     status: UserStatus,

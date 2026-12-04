@@ -912,17 +912,19 @@ export function startApp(): void {
       const input = (raw ?? {}) as Partial<CloudLoginInput>;
       if (
         typeof input.url !== "string" ||
-        typeof input.email !== "string" ||
+        typeof input.identifier !== "string" ||
         typeof input.password !== "string" ||
         input.url.length > 512 ||
-        input.email.length > 254 ||
+        input.identifier.length > 254 ||
         input.password.length > 128
       ) {
-        return { ok: false, message: "E-posta, parola ve adres gerekli." };
+        return { ok: false, message: "Kullanıcı adı, parola ve adres gerekli." };
       }
       // Cloud mode signs in again only to the cloud it runs against.
       const url = signInUrl(input.url);
-      return afterSignIn(await cloudAccount.login({ ...input, url } as CloudLoginInput));
+      return afterSignIn(
+        await cloudAccount.login({ url, identifier: input.identifier, password: input.password }),
+      );
     });
     ipcMain.handle(CLOUD_IPC.inviteInspect, async (_event, raw: unknown) => {
       const input = (raw ?? {}) as Partial<CloudInviteInput>;

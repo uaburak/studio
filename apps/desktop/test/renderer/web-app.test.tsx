@@ -162,7 +162,7 @@ function renderWebApp(network: typeof fetch) {
 
 async function signIn(email: string) {
   await screen.findByRole("heading", { name: "Studio" });
-  await userEvent.type(screen.getByLabelText("E-posta"), email);
+  await userEvent.type(screen.getByLabelText("Kullanıcı adı"), email);
   await userEvent.type(screen.getByLabelText("Şifre"), PASSWORD);
   await userEvent.click(screen.getByRole("button", { name: "Giriş Yap" }));
 }
@@ -242,7 +242,11 @@ describe("web app: sign-in → brands → post detail", () => {
     expect(screen.queryByRole("button", { name: "Bu Mac'ten çıkış yap" })).toBeNull();
     await signIn("sahip@example.com");
     const login = cloud.calls.find((c) => c.path === "/api/auth/web/login");
-    expect(login?.body).toMatchObject({ email: "sahip@example.com", platform: "web" });
+    expect(login?.body).toMatchObject({
+      identifier: "sahip@example.com",
+      email: "sahip@example.com",
+      platform: "web",
+    });
 
     // 2. Signed in: the app; the live job stream on this origin (cookie, no token in the URL).
     await waitFor(() => expect(screen.queryByText("Hesabına giriş yap")).toBeNull());
@@ -283,7 +287,7 @@ describe("web app: sign-in → brands → post detail", () => {
     const cloud = fakeCloud("owner");
     renderWebApp(cloud.network as unknown as typeof fetch);
     await screen.findByRole("heading", { name: "Studio" });
-    await userEvent.type(screen.getByLabelText("E-posta"), "sahip@example.com");
+    await userEvent.type(screen.getByLabelText("Kullanıcı adı"), "sahip@example.com");
     await userEvent.type(screen.getByLabelText("Şifre"), "yanlis-parola-1");
     await userEvent.click(screen.getByRole("button", { name: "Giriş Yap" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("E-posta ya da parola hatalı.");

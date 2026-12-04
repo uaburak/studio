@@ -29,7 +29,7 @@ export interface CloudStatus {
   /** `https://studio.example.com` (origin only). */
   url: string;
   state: CloudLinkState;
-  /** The signed-in account's e-mail ("" when unknown). */
+  /** The signed-in account's sign-in name: its username, else its e-mail ("" when unknown). */
   email: string;
   /** Last error, short and Turkish (shown under the state). */
   detail: string | null;
@@ -54,8 +54,18 @@ export interface CloudView {
 
 export interface CloudLoginInput {
   url: string;
-  email: string;
+  /** A username or, with `@`, an e-mail (the API's `identifier`). */
+  identifier: string;
   password: string;
+}
+
+/**
+ * The sign-in body for the API (contract `LoginRequest`): `identifier` always, and the older
+ * `email` too when it is an e-mail, so a cloud from before usernames still signs e-mail accounts in.
+ */
+export function loginBody(identifier: string): { identifier: string; email?: string } {
+  const value = identifier.trim();
+  return value.includes("@") ? { identifier: value, email: value } : { identifier: value };
 }
 
 export type CloudResult =

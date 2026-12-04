@@ -17,6 +17,7 @@ import {
   Sparkles,
   Tag,
   UserRound,
+  Users,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn, IconButton, SearchField } from "../../components/ui/controls.tsx";
@@ -32,6 +33,7 @@ import { useAccess } from "../access/use-access.tsx";
 import { AccountsSection } from "../accounts/accounts-section.tsx";
 import { accountRows, flowBusy } from "../accounts/model.ts";
 import { accountsBridge, usePublishingApps } from "../accounts/use-accounts.ts";
+import { canCreateAccounts } from "../users/credentials.ts";
 import {
   ALL_ITEMS,
   CLOUD_HIDDEN_SECTIONS,
@@ -59,6 +61,7 @@ import { BrandsSection, brandSearchText } from "./sections/brands.tsx";
 import { DevicesSection, deviceSearchText, useDevices } from "./sections/devices.tsx";
 import { AboutSection, AppearanceSection, NotificationsSection } from "./sections/general.tsx";
 import { PublishingSection } from "./sections/publishing.tsx";
+import { UsersSection, useAllUsers, userSearchText } from "./sections/users.tsx";
 import {
   useWorkerTokens,
   WorkerTokensSection,
@@ -72,6 +75,7 @@ export const SECTION_ICONS: Record<SectionId, LucideIcon> = {
   appearance: Palette,
   notifications: Bell,
   brands: Tag,
+  users: Users,
   accounts: Link2,
   publishing: CalendarClock,
   devices: Smartphone,
@@ -95,6 +99,8 @@ function SectionView({ id }: { id: SectionId }): ReactNode {
       return <NotificationsSection />;
     case "brands":
       return <BrandsSection />;
+    case "users":
+      return <UsersSection />;
     case "accounts":
       return <AccountsSection />;
     case "publishing":
@@ -120,6 +126,7 @@ function useDynamicRows(): SearchRow[] {
   const owner = isOwner(useAccess());
   const devices = useDevices(owner);
   const workerTokens = useWorkerTokens(owner);
+  const users = useAllUsers(owner && canCreateAccounts(useHost()));
   const { presence } = useJobs();
   return useMemo(() => {
     const rows: SearchRow[] = [];
@@ -149,6 +156,9 @@ function useDynamicRows(): SearchRow[] {
         text: workerTokenSearchText(token),
       });
     }
+    for (const user of users.data ?? []) {
+      rows.push({ id: `user:${user.id}`, section: "users", text: userSearchText(user) });
+    }
     for (const meter of usageMeters(presence?.usage)) {
       rows.push({
         id: `usage.claude.${meter.kind}`,
@@ -157,7 +167,15 @@ function useDynamicRows(): SearchRow[] {
       });
     }
     return rows;
-  }, [brands.data, accounts.data, apps.data, devices.data, workerTokens.data, presence?.usage]);
+  }, [
+    brands.data,
+    accounts.data,
+    apps.data,
+    devices.data,
+    workerTokens.data,
+    users.data,
+    presence?.usage,
+  ]);
 }
 
 export function SettingsSheet() {

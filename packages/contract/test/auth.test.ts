@@ -113,7 +113,7 @@ describe("account schemas (paket 1.1)", () => {
       email: null,
       username: "Burak1",
     });
-    expect(User.parse({ ...base, email: "a@b.co" }).username).toBeNull();
+    expect(User.parse({ ...base, email: "a@b.co" }).username ?? null).toBeNull();
   });
 
   it("enforces the password length (8) on accept, not on sign-in", () => {

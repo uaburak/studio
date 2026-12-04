@@ -9,6 +9,7 @@ export type SectionId =
   | "appearance"
   | "notifications"
   | "brands"
+  | "users"
   | "accounts"
   | "publishing"
   | "devices"
@@ -37,6 +38,12 @@ export const SECTIONS: SectionInfo[] = [
   { id: "appearance", title: "Görünüm", group: 1, keywords: "tema açık koyu karanlık mod" },
   { id: "notifications", title: "Bildirimler", group: 1, keywords: "bildirim uyarı" },
   { id: "brands", title: "Markalar", group: 2, keywords: "marka brand" },
+  {
+    id: "users",
+    title: "Kullanıcılar",
+    group: 2,
+    keywords: "kullanıcı adı hesap oluştur parola şifre admin müşteri süper",
+  },
   {
     id: "accounts",
     title: "Hesaplar",
@@ -81,7 +88,11 @@ export function isSectionId(value: unknown): value is SectionId {
  * Sections that make no sense in cloud mode (shared/cloud-ipc.ts): pairing an iPhone with this
  * Mac (the phone signs in to the cloud with its own account instead).
  */
-export const CLOUD_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>(["devices"]);
+export const CLOUD_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>([
+  "devices",
+  // Accounts belong to the Mac (Mac-first): one made in the cloud never comes back to it.
+  "users",
+]);
 
 /**
  * Sections the web app (lib/platform.ts) leaves out besides those: the notifications are the Mac
@@ -91,6 +102,7 @@ export const CLOUD_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>(
 export const WEB_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>([
   "devices",
   "notifications",
+  "users",
 ]);
 
 /** Sections split into sidebar groups, in order (`hidden` ones left out). */
@@ -474,6 +486,14 @@ export const ITEMS = {
     "Yedekten geri yükle",
     "Seçtiğin yedek şu anki verilerin yerine geçer. Şu anki veriler önce ayrıca saklanır.",
     "yedek geri yükle restore",
+  ),
+  // Kullanıcılar (the owner, on the Mac)
+  newUser: item(
+    "users.new",
+    "users",
+    "Yeni hesap",
+    "Kullanıcı adı ve parolayla hemen açılır; davet ya da e-posta gerekmez.",
+    "hesap oluştur ekle kullanıcı adı parola şifre",
   ),
   // Worker anahtarları (the owner)
   newWorkerToken: item(

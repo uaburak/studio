@@ -184,12 +184,16 @@ describe("CloudAccount sign-in", () => {
     const { account: a, secrets, stateDir } = account(cloud.fetch);
     const result = await a.login({
       url: "studio.example.com",
-      email: "sahip@example.com",
+      identifier: "sahip@example.com",
       password: "parola-uzun-1",
     });
     expect(result.ok).toBe(true);
     const login = cloud.calls.find((c) => c.url.endsWith("/api/auth/login"));
-    expect(login?.body).toMatchObject({ email: "sahip@example.com", platform: "macos" });
+    expect(login?.body).toMatchObject({
+      identifier: "sahip@example.com",
+      email: "sahip@example.com",
+      platform: "macos",
+    });
     const mints = cloud.calls.filter((c) => c.url.endsWith("/api/workers/tokens"));
     expect(mints.map((c) => (c.body as { name: string }).name)).toEqual([
       "Mac: Deniz'in MacBook'u",
@@ -234,7 +238,7 @@ describe("CloudAccount sign-in", () => {
         }),
     });
     const { account: a } = account(cloud.fetch);
-    expect((await a.login({ url: CLOUD, email: "a@b.co", password: "pw" })).ok).toBe(true);
+    expect((await a.login({ url: CLOUD, identifier: "a@b.co", password: "pw" })).ok).toBe(true);
     const reauth = cloud.calls.find((c) => c.url.endsWith("/api/auth/reauth"));
     expect(reauth?.body).toEqual({ password: "pw" });
     expect(reauth?.auth).toBe(`Bearer ${SESSION}`);
@@ -246,7 +250,7 @@ describe("CloudAccount sign-in", () => {
     );
     const r1 = await account(local.fetch).account.login({
       url: CLOUD,
-      email: "a@b.co",
+      identifier: "a@b.co",
       password: "x",
     });
     expect(r1).toMatchObject({ ok: false });
@@ -257,10 +261,10 @@ describe("CloudAccount sign-in", () => {
     );
     const r2 = await account(wrong.fetch).account.login({
       url: CLOUD,
-      email: "a@b.co",
+      identifier: "a@b.co",
       password: "x",
     });
-    expect(r2).toEqual({ ok: false, message: "E-posta ya da parola hatalı." });
+    expect(r2).toEqual({ ok: false, message: "Kullanıcı adı ya da parola hatalı." });
 
     const other = fakeCloud(
       standardRoutes({
@@ -273,7 +277,7 @@ describe("CloudAccount sign-in", () => {
       }),
     );
     const o = account(other.fetch);
-    const r3 = await o.account.login({ url: CLOUD, email: "a@b.co", password: "x" });
+    const r3 = await o.account.login({ url: CLOUD, identifier: "a@b.co", password: "x" });
     expect(r3.ok).toBe(false);
     // The session of another tenant is ended at once and nothing is kept.
     expect(other.calls.some((c) => c.url.endsWith("/api/auth/logout"))).toBe(true);
@@ -297,7 +301,7 @@ describe("CloudAccount sign-in", () => {
       const ctx = account(cloud.fetch);
       // Keys another account left here are forgotten.
       await ctx.secrets.save("cloud-worker-token", WORKER);
-      const result = await ctx.account.login({ url: CLOUD, email: "a@b.co", password: "x" });
+      const result = await ctx.account.login({ url: CLOUD, identifier: "a@b.co", password: "x" });
       expect(result).toMatchObject({ ok: true, role });
       expect(cloud.calls.some((c) => c.url.endsWith("/api/workers/tokens"))).toBe(false);
       expect(await ctx.secrets.load("cloud-session")).toBe(SESSION);
@@ -314,6 +318,33 @@ describe("CloudAccount sign-in", () => {
       expect(await ctx.account.probe()).toEqual({ kind: "connected", workerConnected: null });
       expect(cloud.calls.at(-1)?.url).toBe(`${CLOUD}/api/auth/me`);
     }
+  });
+
+  it("signs in with a username: `identifier` only, the username kept as the sign-in name", async () => {
+    const cloud = fakeCloud(
+      standardRoutes({
+        "POST /api/auth/login": () =>
+          json(200, {
+            token: SESSION,
+            expiresAt: "x",
+            user: { ...owner, id: "u-m", role: "member", email: null, username: "Burak1" },
+          }),
+      }),
+    );
+    const ctx = account(cloud.fetch);
+    const result = await ctx.account.login({ url: CLOUD, identifier: " Burak1 ", password: "x" });
+    expect(result).toMatchObject({ ok: true, role: "member" });
+    const login = cloud.calls.find((c) => c.url.endsWith("/api/auth/login"));
+    expect(login?.body).toEqual({
+      identifier: "Burak1",
+      password: "x",
+      deviceName: "Deniz'in MacBook'u",
+      platform: "macos",
+    });
+    expect(ctx.account.config()?.email).toBe("Burak1");
+    expect((await ctx.account.login({ url: CLOUD, identifier: " ", password: "x" })).ok).toBe(
+      false,
+    );
   });
 
   it("an invite code: who it is for, then the password and the session", async () => {
@@ -379,16 +410,16 @@ describe("CloudAccount sign-in", () => {
   it("signing in again on the same cloud keeps this Mac's worker keys", async () => {
     const cloud = fakeCloud(standardRoutes());
     const ctx = account(cloud.fetch);
-    await ctx.account.login({ url: CLOUD, email: "a@b.co", password: "x" });
+    await ctx.account.login({ url: CLOUD, identifier: "a@b.co", password: "x" });
     const cloud2 = fakeCloud(
       standardRoutes({
         "POST /api/auth/login": () => json(200, { token: SESSION2, expiresAt: "x", user: owner }),
       }),
     );
     const again = account(cloud2.fetch, ctx.stateDir, ctx.secrets);
-    expect((await again.account.login({ url: CLOUD, email: "a@b.co", password: "x" })).ok).toBe(
-      true,
-    );
+    expect(
+      (await again.account.login({ url: CLOUD, identifier: "a@b.co", password: "x" })).ok,
+    ).toBe(true);
     expect(cloud2.calls.some((c) => c.url.endsWith("/api/workers/tokens"))).toBe(false);
     expect(await ctx.secrets.load("cloud-session")).toBe(SESSION2);
     expect(await ctx.secrets.load("cloud-worker-token")).toBe(WORKER);
@@ -399,7 +430,7 @@ describe("CloudAccount sign-out", () => {
   it("revokes both worker keys, ends the session and forgets them here", async () => {
     const cloud = fakeCloud(standardRoutes());
     const ctx = account(cloud.fetch);
-    await ctx.account.login({ url: CLOUD, email: "a@b.co", password: "x" });
+    await ctx.account.login({ url: CLOUD, identifier: "a@b.co", password: "x" });
     cloud.calls.length = 0;
     const result = await ctx.account.logout();
     expect(result.ok).toBe(true);
@@ -421,7 +452,7 @@ describe("CloudAccount sign-out", () => {
   it("still forgets everything here when the cloud cannot be reached, and says so", async () => {
     const cloud = fakeCloud(standardRoutes());
     const ctx = account(cloud.fetch);
-    await ctx.account.login({ url: CLOUD, email: "a@b.co", password: "x" });
+    await ctx.account.login({ url: CLOUD, identifier: "a@b.co", password: "x" });
     const offline = account(
       vi.fn(async () => {
         throw new TypeError("fetch failed");
@@ -439,7 +470,7 @@ describe("CloudAccount sign-out", () => {
 describe("CloudAccount.probe", () => {
   async function signedIn(routes: Record<string, (call: Call) => Response>) {
     const ctx = account(fakeCloud(standardRoutes()).fetch);
-    await ctx.account.login({ url: CLOUD, email: "a@b.co", password: "x" });
+    await ctx.account.login({ url: CLOUD, identifier: "a@b.co", password: "x" });
     return account(fakeCloud(standardRoutes(routes)).fetch, ctx.stateDir, ctx.secrets).account;
   }
 

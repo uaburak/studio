@@ -193,14 +193,14 @@ describe("settings catalog", () => {
     expect(sectionGroups().map((g) => g.map((s) => s.title))).toEqual([
       ["Yapay zekâ", "Kullanım"],
       ["Görünüm", "Bildirimler"],
-      ["Markalar", "Hesaplar", "Yayın"],
+      ["Markalar", "Kullanıcılar", "Hesaplar", "Yayın"],
       ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hesap", "Hakkında"],
     ]);
     // The owner (and the Mac itself) has no "Hesap": Gelişmiş holds the cloud account.
     expect(sectionGroups(hiddenSections(LOCAL_ACCESS)).map((g) => g.map((s) => s.title))).toEqual([
       ["Yapay zekâ", "Kullanım"],
       ["Görünüm", "Bildirimler"],
-      ["Markalar", "Hesaplar", "Yayın"],
+      ["Markalar", "Kullanıcılar", "Hesaplar", "Yayın"],
       ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hakkında"],
     ]);
   });

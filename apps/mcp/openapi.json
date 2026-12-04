@@ -15508,8 +15508,7 @@
             "type": ["string", "null"]
           },
           "username": {
-            "type": ["string", "null"],
-            "default": null
+            "type": ["string", "null"]
           },
           "name": {
             "type": "string"
@@ -16040,8 +16039,7 @@
             "type": ["string", "null"]
           },
           "username": {
-            "type": ["string", "null"],
-            "default": null
+            "type": ["string", "null"]
           },
           "name": {
             "type": "string"

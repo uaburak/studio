@@ -32,6 +32,7 @@ import {
   type CloudRole,
   type CloudView,
   inviteTokenFrom,
+  loginBody,
 } from "../../shared/cloud-ipc.ts";
 import type {
   DesktopSettings,
@@ -262,7 +263,8 @@ export function createWebPlatform(options: WebPlatformOptions = {}): WebPlatform
 
   const adopt = (session: WebSession) => {
     csrf = session.csrfToken;
-    email = session.user.email;
+    // The account's sign-in name: its username, else its e-mail.
+    email = session.user.username ?? session.user.email ?? "";
     role = session.user.role;
     state = "connected";
     detail = null;
@@ -319,7 +321,7 @@ export function createWebPlatform(options: WebPlatformOptions = {}): WebPlatform
     login: async (input) => {
       try {
         const session = await api.auth.web.login({
-          email: input.email.trim(),
+          ...loginBody(input.identifier),
           password: input.password,
           deviceName,
           platform: "web",
