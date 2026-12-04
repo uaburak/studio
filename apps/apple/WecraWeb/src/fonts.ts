@@ -9,10 +9,19 @@
 //     same reader the Mac uses (main/sfnt.ts — pure functions), subset files of one face joined
 //     into one font (`mergeSubsets`), kept in memory by face id;
 //   - Wecra's bundled Inter (its own source: `defaultFontSource.read`);
-//   - nothing else: a text in a family neither has is "missing" (drawn in Inter), and, as on the
+//   - the Google Fonts catalog and its files, as the Mac's main process has them (Wecra's
+//     googleFonts.ts, with its pure parts `@shared/fonts/google`): the catalog of
+//     `fonts.google.com/metadata/fonts`, a family's METADATA.pb → `pickFile` → its TTF from the
+//     google/fonts repository (Google's download list when the repository has no folder for it),
+//     the picker's previews from css2. The page can't read those hosts itself (no CORS, and the
+//     web view keeps nothing between launches), so it asks the app: `/fonts-net/<host>/<path>`,
+//     fetched and kept on disk by WecraFontNet.swift (offline afterwards, as on the Mac). Same
+//     catalog, same face ids (`g:…`), same bytes: a post set in a Google family on the Mac draws
+//     in it on the phone;
+//   - nothing else: a text in a family none has is "missing" (drawn in Inter), and, as on the
 //     Mac, no version is made from it (missing-fonts.ts, the save's facts).
 //
-// The face ids are `b:<sha1 of the bytes, 16 hex>#<collection index>` (the Mac's stand-in ids).
+// The brand's face ids are `b:<sha1 of the bytes, 16 hex>#<collection index>` (the Mac's stand-in ids).
 import type {
   BrandFontFileInput,
   BrandFontsResult,
@@ -26,6 +35,22 @@ import {
   sfntFaces,
   sfntFlavor,
 } from "../../../desktop/src/main/sfnt.ts";
+import {
+  CATALOG_URL,
+  DOWNLOAD_LIST,
+  type FamilyFiles,
+  familyDir,
+  googleStyleName,
+  isSfnt,
+  LICENSE_DIRS,
+  metadataUrl,
+  PREVIEW_CSS,
+  parseCatalog,
+  parseGoogleFaceId,
+  parseMetadataPb,
+  pickFile,
+  repoFileUrl,
+} from "@shared/fonts/google";
 
 const MAX_BRAND_FONT_BYTES = 50 * 1024 * 1024;
 const MAX_BRAND_FONT_FILES = 64;
@@ -126,12 +151,179 @@ export async function readBrandFonts(input: readonly BrandFontFileInput[]): Prom
   return result;
 }
 
-/** Wecra's desktop font index: nothing installed on the phone, no Google catalog. */
+// ---- Google Fonts (through the app: WecraFontNet.swift) ---------------------------------------
+
+const GOOGLE_TIMEOUT_MS = 30_000;
+const CATALOG_RETRY_MS = 60_000;
+
+/** A Google address as the page asks the app for it (`/fonts-net/<host>/<path>?…`). */
+export function viaApp(url: string): string {
+  const u = new URL(url);
+  return `/fonts-net/${u.host}${u.pathname}${u.search}`;
+}
+
+async function google(url: string): Promise<Response> {
+  const signal =
+    typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
+      ? AbortSignal.timeout(GOOGLE_TIMEOUT_MS)
+      : undefined;
+  return fetch(viaApp(url), { signal });
+}
+
+let catalog: DesignerFontIndex["google"] | null = null;
+let catalogLoad: Promise<DesignerFontIndex["google"]> | null = null;
+let catalogRetry = false;
+
+async function fetchCatalog(): Promise<DesignerFontIndex["google"]> {
+  const res = await google(CATALOG_URL);
+  if (!res.ok) throw new Error(`google fonts: catalog ${res.status}`);
+  const families = parseCatalog(await res.text());
+  if (!families.length) throw new Error("google fonts: empty catalog");
+  return families as DesignerFontIndex["google"];
+}
+
+const changed = () => {
+  for (const l of listeners) l();
+};
+
+/** The catalog (kept by the app; offline with none kept: empty, asked again a minute later). */
+function googleCatalog(): Promise<DesignerFontIndex["google"]> {
+  if (catalog) return Promise.resolve(catalog);
+  catalogLoad ??= fetchCatalog().then(
+    (families) => (catalog = families),
+    () => {
+      catalogLoad = null;
+      if (!catalogRetry) {
+        catalogRetry = true;
+        setTimeout(() => {
+          catalogRetry = false;
+          void fetchCatalog().then((families) => {
+            if (catalog) return;
+            catalog = families;
+            changed();
+          }, () => {});
+        }, CATALOG_RETRY_MS);
+      }
+      return [];
+    },
+  );
+  return catalogLoad;
+}
+
+const familyFilesMemo = new Map<string, Promise<FamilyFiles | null>>();
+const googleReads = new Map<string, Promise<Uint8Array>>();
+
+/** Where a family is in the repository and its files (METADATA.pb). */
+function familyFiles(family: string): Promise<FamilyFiles | null> {
+  const dir = familyDir(family);
+  let p = familyFilesMemo.get(dir);
+  if (!p) {
+    p = (async () => {
+      for (const license of LICENSE_DIRS) {
+        const res = await google(metadataUrl(license, dir)).catch(() => null);
+        if (!res?.ok) continue;
+        const fonts = parseMetadataPb(await res.text());
+        if (fonts.length) return { license, dir, fonts };
+      }
+      return null;
+    })();
+    familyFilesMemo.set(dir, p);
+    void p.then(
+      (v) => v ?? familyFilesMemo.delete(dir),
+      () => familyFilesMemo.delete(dir),
+    );
+  }
+  return p;
+}
+
+/** Google's download list's file for a style (no folder in the repository), as main does. */
+async function fromDownloadList(
+  family: string,
+  weight: number,
+  italic: boolean,
+  variable: boolean,
+): Promise<Uint8Array | null> {
+  const res = await google(DOWNLOAD_LIST + encodeURIComponent(family));
+  if (!res.ok) return null;
+  const text = await res.text();
+  const data = JSON.parse(text.slice(text.indexOf("{"))) as {
+    manifest?: { fileRefs?: { filename: string; url: string }[] };
+  };
+  const refs = data.manifest?.fileRefs ?? [];
+  const isItalic = (n: string) => /italic/i.test(n.replace(/^static\//, ""));
+  let ref = variable
+    ? refs.find((r) => r.filename.includes("VariableFont") && isItalic(r.filename) === italic)
+    : undefined;
+  if (!ref) {
+    const want = googleStyleName(weight, italic).replace(/\s/g, "").toLowerCase();
+    ref = refs.find(
+      (r) =>
+        /\.(ttf|otf)$/i.test(r.filename) &&
+        r.filename
+          .replace(/^.*-/, "")
+          .replace(/\.\w+$/, "")
+          .toLowerCase() === want,
+    );
+  }
+  if (!ref) return null;
+  const file = await google(ref.url);
+  if (!file.ok) return null;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  return isSfnt(bytes) ? bytes : null;
+}
+
+/** A Google face's file (`g:…`): the repository's TTF, else the download list's. */
+export function readGoogle(id: string): Promise<Uint8Array> {
+  const face = parseGoogleFaceId(id);
+  if (!face) return Promise.reject(new Error(`google fonts: bad id ${id}`));
+  let p = googleReads.get(id);
+  if (!p) {
+    p = (async () => {
+      const files = await familyFiles(face.family).catch(() => null);
+      const file = files ? pickFile(files.fonts, face.weight, face.italic) : null;
+      if (files && file) {
+        const res = await google(repoFileUrl(files, file.filename)).catch(() => null);
+        if (res?.ok) {
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          if (isSfnt(bytes)) return bytes;
+        }
+      }
+      const alt = await fromDownloadList(face.family, face.weight, face.italic, face.variable).catch(
+        () => null,
+      );
+      if (!alt) {
+        throw new Error(`google fonts: no file for ${face.family} ${googleStyleName(face.weight, face.italic)}`);
+      }
+      return alt;
+    })();
+    googleReads.set(id, p);
+    p.catch(() => googleReads.delete(id));
+  }
+  return p;
+}
+
+/** The picker's row font: css2 subset to `text` (TrueType to the app's plain client name). */
+async function googlePreview(family: string, text: string): Promise<Uint8Array> {
+  const css = await google(
+    `${PREVIEW_CSS}?family=${encodeURIComponent(family)}&text=${encodeURIComponent(text)}`,
+  );
+  if (!css.ok) throw new Error(`google fonts: preview ${css.status}`);
+  const url = /url\((https:[^)]+)\)/.exec(await css.text())?.[1];
+  if (!url) throw new Error("google fonts: no preview");
+  const res = await google(url);
+  if (!res.ok) throw new Error(`google fonts: preview ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (!isSfnt(bytes)) throw new Error("google fonts: preview not a font");
+  return bytes;
+}
+
+/** Wecra's desktop font index: nothing installed on the phone; the Google catalog. */
 async function list(): Promise<DesignerFontIndex> {
-  return { version: 1, faces: [], google: [] };
+  return { version: 1, faces: [], google: await googleCatalog() };
 }
 
 async function read(id: string): Promise<Uint8Array> {
+  if (id.startsWith("g:")) return readGoogle(id);
   const bytes = files.get(id);
   if (!bytes) throw new Error(`fonts: no face ${id}`);
   return bytes;
@@ -148,9 +340,7 @@ export function installPhoneFonts(): void {
     fonts: {
       list,
       read,
-      preview: async () => {
-        throw new Error("fonts: önizleme yok");
-      },
+      preview: googlePreview,
       onChanged(listener: () => void) {
         listeners.add(listener);
         return () => listeners.delete(listener);

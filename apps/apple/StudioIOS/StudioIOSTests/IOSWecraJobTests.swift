@@ -18,7 +18,7 @@ final class IOSWecraJobTests: XCTestCase {
 
     private func page(_ server: WecraStubServer) async throws -> WecraWebHost {
         guard WecraWebHost.isAvailable else { throw XCTSkip("Uygulama Wecra'sız derlendi.") }
-        let host = try WecraWebHost(client: server.client)
+        let host = try WecraWebHost(client: server.client, fontNet: TestFontNet.offline())
         if let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.windows.first }).first {
             host.attachHidden(to: window)
         }

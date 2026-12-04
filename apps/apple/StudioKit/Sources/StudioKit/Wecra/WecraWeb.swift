@@ -7,6 +7,8 @@ import Foundation
 /// - the page's files from the app bundle (`index.html`, the scripts, the engine's Wasm, Inter);
 /// - `/api/…` forwarded to the Studio API the app talks to, with the app's own session or device
 ///   key added here — the page never holds a token (as the Mac's `studio://` protocol does);
+/// - `/fonts-net/<host>/…`: Google Fonts' catalog and files, fetched and kept on disk by the app
+///   (`WecraFontNet`: only Google's font hosts);
 /// - nothing else (no other host, no path outside the folder).
 public enum WecraWeb {
     public static let scheme = "studio-wecra"
@@ -43,6 +45,9 @@ public enum WecraWeb {
         case file(URL)
         /// The Studio API: path and query as the page asked (`/api/…?…`).
         case api(path: String, query: String?)
+        /// Google Fonts (`/fonts-net/<host>/<path>?…`): the upstream `https` address, fetched and
+        /// kept on disk by the app (`WecraFontNet`).
+        case fontNet(URL)
         case refused
     }
 
@@ -53,6 +58,11 @@ public enum WecraWeb {
         if path.hasPrefix("/api/") {
             let encoded = url.path(percentEncoded: true)
             return .api(path: encoded, query: url.query(percentEncoded: true))
+        }
+        if path.hasPrefix(WecraFontNet.prefix) {
+            guard let upstream = WecraFontNet.upstream(path: url.path(percentEncoded: true),
+                                                       query: url.query(percentEncoded: true)) else { return .refused }
+            return .fontNet(upstream)
         }
         let parts = path.split(separator: "/").map(String.init)
         guard !parts.isEmpty, !parts.contains(where: { $0 == ".." || $0 == "." || $0.isEmpty }) else {

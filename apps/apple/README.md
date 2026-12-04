@@ -176,11 +176,17 @@ paketlenir. Uygulama sayfayı `studio-wecra://app/` şemasından sunar (`WecraSc
   base64.
 
 Mac'in ana süreci yerine sayfa telefonda kendi köprülerini kurar: `window.designer.fonts` (yüklü font
-yok, Google kataloğu yok) ve `window.studio.fonts.brand` (markanın font dosyaları; yüzleri Mac'in
-okuyucusuyla, `main/sfnt.ts`, kendi tablolarından okunur, `latin` + `latin-ext` alt kümeleri tek fonta
-birleştirilir). Marka fontları buluttan, markanın medya kütüphanesindeki dosyalardan gelir (marka
-kitinin rolleri, `/api/assets/{id}/content`). Belgenin kullandığı bir aile ne markada ne Wecra'nın
-paketindeki Inter'de yoksa metin Inter'le çizilir ve Mac'teki kural geçer: o belgeden sürüm oluşmaz.
+yok; Google Fonts kataloğu ve dosyaları Mac'teki gibi) ve `window.studio.fonts.brand` (markanın font
+dosyaları; yüzleri Mac'in okuyucusuyla, `main/sfnt.ts`, kendi tablolarından okunur, `latin` +
+`latin-ext` alt kümeleri tek fonta birleştirilir). Marka fontları buluttan, markanın medya
+kütüphanesindeki dosyalardan gelir (marka kitinin rolleri, `/api/assets/{id}/content`). Google Fonts
+Mac'teki Wecra'nın yolundan gelir (`fonts.google.com/metadata/fonts` kataloğu, ailenin `METADATA.pb`'si
+ve google/fonts deposundaki TTF; depoda yoksa Google'ın indirme listesi): sayfa bu adreslere kendisi
+gidemez (CORS, kalıcı olmayan web veri deposu), uygulamaya sorar — `studio-wecra://app/fonts-net/<host>/…`
+yalnızca Google'ın font adreslerine gider ve `WecraFontNet` (StudioKit) yanıtı diske (Caches/WecraFonts)
+yazar: bir aile bir kez iner, sonra çevrimdışı da çalışır; katalog haftada bir arkada yenilenir.
+Belgenin kullandığı bir aile ne markada ne Google'da ne Wecra'nın paketindeki Inter'de varsa metin
+Inter'le çizilir ve Mac'teki kural geçer: o belgeden sürüm oluşmaz.
 
 Motor iOS'ta WebGPU'yu kendi platform kuralıyla kapatır (`gfx.ts`: "mobile") ve WebGL 2 ile çizer;
 Mac'te Electron WebGPU ile çizer. **Doğrulama (simülatör, iPhone 17 / iOS 27):** `probe` → WebGL 2

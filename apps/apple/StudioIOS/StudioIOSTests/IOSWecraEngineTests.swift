@@ -32,11 +32,12 @@ final class IOSWecraEngineTests: XCTestCase {
         host = nil
     }
 
-    private func makeHost() throws -> WecraWebHost {
+    /// `fontNet`: Google Fonts (none by default: nothing leaves the simulator).
+    private func makeHost(fontNet: WecraFontNet = TestFontNet.offline()) throws -> WecraWebHost {
         guard WecraWebHost.isAvailable else {
             throw XCTSkip("Uygulama Wecra'sız derlendi (Wecra'nın kopyası yok).")
         }
-        let host = try WecraWebHost(client: nil)
+        let host = try WecraWebHost(client: nil, fontNet: fontNet)
         let window = UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.windows.first }
             .first
@@ -136,6 +137,27 @@ final class IOSWecraEngineTests: XCTestCase {
         let answer = try await host.call("renderVersion", ["contentId": WecraStubServer.contentId])
         let result = try XCTUnwrap(answer as? [String: Any])
         XCTAssertEqual(result["missingFonts"] as? [String], ["Montserrat"])
+    }
+
+    /// A family the brand has no files of but Google Fonts has (Montserrat) is not missing on the
+    /// phone, as on the Mac: the catalog, METADATA.pb and the file come through the app
+    /// (`/fonts-net/…`, WecraFontNet) and are kept for the next time.
+    func testAGoogleFamilyComesFromGoogleFonts() async throws {
+        let ttf = try Data(contentsOf: Self.repo.appending(path: "spikes/video-bakeoff/shared-assets/Montserrat_600SemiBold.ttf"))
+        let asked = TestFontNet.Asked()
+        let net = TestFontNet.google(montserrat: ttf, asked: asked)
+        let server = try WecraStubServer.withFixture(brandFonts: false)
+        let host = try makeHost(fontNet: net)
+        host.setClient(server.client)
+        try await host.load()
+        let answer = try await host.call("renderVersion", ["contentId": WecraStubServer.contentId])
+        let result = try XCTUnwrap(answer as? [String: Any])
+        XCTAssertEqual(result["missingFonts"] as? [String], [], "Google'daki aile eksik sayıldı")
+        let urls = asked.urls
+        XCTAssertTrue(urls.contains("https://fonts.google.com/metadata/fonts"), "katalog istenmedi: \(urls)")
+        let file = try XCTUnwrap(URL(string: "https://raw.githubusercontent.com/google/fonts/main/ofl/montserrat/Montserrat%5Bwght%5D.ttf"))
+        let kept = await net.isKept(file)
+        XCTAssertTrue(kept, "Google dosyası indirilmedi ya da diskte tutulmadı: \(urls)")
     }
 }
 
