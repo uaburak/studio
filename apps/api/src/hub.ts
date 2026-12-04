@@ -73,11 +73,12 @@ import { loadKeyRow } from "./lib/ai-keys.ts";
 import { toClientFrame } from "./lib/client-chat.ts";
 import { toProblem } from "./lib/errors.ts";
 import { dueEngagementJobs, insertQueuedJob, nextEngagementDueAt } from "./lib/insights.ts";
-import { isCloud } from "./lib/mode.ts";
+import { apiPublishes, isCloud } from "./lib/mode.ts";
 import { sweepOAuthFlows } from "./lib/oauth-flows.ts";
 import { scopedPresence } from "./lib/presence-scope.ts";
 import { purgeTrash } from "./lib/purge.ts";
 import { insertSeriesProfileJob, SERIES_TRIGGER_JOB_TYPES } from "./lib/series-profile.ts";
+import { kickPublisher } from "./publisher/kick.ts";
 
 /** Per-socket state; survives hibernation (serializeAttachment, max 2 KB). */
 type WorkerAttachment = {
@@ -188,6 +189,13 @@ const PURGE_INTERVAL_MS = 60 * 60_000;
 const SWEEP_AT_KEY = "sweep:lastAt";
 /** The sweep interval the last alarm was planned with (ms; `scheduleAlarm`). */
 const SWEEP_PLAN_KEY = "sweep:planMs";
+/**
+ * When a connecting socket last woke the API publisher (ms). Pending schedules left with
+ * `publisher` NULL when `STUDIO_DIRECT_PUBLISH=1` was switched on would otherwise wait for one of
+ * them to change: an app, a worker or the Mac's mirror connecting wakes it, at most once an hour.
+ */
+const PUBLISHER_KICK_KEY = "publisher:kickedAt";
+export const PUBLISHER_KICK_INTERVAL_MS = 60 * 60_000;
 
 /**
  * Hub — the job dispatcher (one instance, "main").
@@ -257,6 +265,7 @@ export class Hub extends DurableObject<Env> {
         lastSeenAt: now,
         ...(workerTokenId ? { workerTokenId } : {}),
       } satisfies WorkerAttachment);
+      this.ctx.waitUntil(this.kickPublisherHourly(now));
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -287,6 +296,7 @@ export class Hub extends DurableObject<Env> {
         connectedAt: now,
         mirrorTokenId,
       } satisfies MirrorAttachment);
+      this.ctx.waitUntil(this.kickPublisherHourly(now));
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -315,6 +325,7 @@ export class Hub extends DurableObject<Env> {
           }
         }
       });
+      this.ctx.waitUntil(this.kickPublisherHourly(now));
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -414,6 +425,23 @@ export class Hub extends DurableObject<Env> {
    * A paired device was revoked: close its job and conversation streams, which authenticated
    * only when they were opened (G8). Returns how many were closed.
    */
+  /**
+   * An app, a worker or the mirror connected: wake the API publisher (cloud mode with
+   * `STUDIO_DIRECT_PUBLISH=1` only), at most once per `PUBLISHER_KICK_INTERVAL_MS`, so taking over
+   * pending schedules never waits for one of them to change. Never fatal.
+   */
+  private async kickPublisherHourly(now: number): Promise<void> {
+    if (!apiPublishes(this.env)) return;
+    try {
+      const last = (await this.ctx.storage.get<number>(PUBLISHER_KICK_KEY)) ?? 0;
+      if (now - last < PUBLISHER_KICK_INTERVAL_MS) return;
+      await this.ctx.storage.put(PUBLISHER_KICK_KEY, now);
+      await kickPublisher(this.env);
+    } catch (error) {
+      console.warn("hub: could not wake the publisher", error);
+    }
+  }
+
   async closeDeviceSockets(deviceId: string): Promise<number> {
     return this.closeTagged(`device:${deviceId}`, "device revoked");
   }
