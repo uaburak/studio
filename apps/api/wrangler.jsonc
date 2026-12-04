@@ -67,13 +67,16 @@
   "durable_objects": {
     "bindings": [
       { "name": "HUB", "class_name": "Hub" },
-      { "name": "PUBLISHER", "class_name": "Publisher" }
+      { "name": "PUBLISHER", "class_name": "Publisher" },
+      // Cloud mode's own runner (src/cloud-run); never used in local mode (the Mac is the worker).
+      { "name": "CLOUD_RUNNER", "class_name": "CloudRunner" }
     ]
   },
 
   // Declarative Durable Object provisioning (replaces legacy "migrations").
   "exports": {
     "Hub": { "type": "durable-object", "storage": "sqlite" },
-    "Publisher": { "type": "durable-object", "storage": "sqlite" }
+    "Publisher": { "type": "durable-object", "storage": "sqlite" },
+    "CloudRunner": { "type": "durable-object", "storage": "sqlite" }
   }
 }

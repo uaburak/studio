@@ -3,6 +3,8 @@ import {
   type AiProviderStatus,
   type AiProvidersControl,
   type ApprovalRequest,
+  CLOUD_API_WORKER_ID,
+  CLOUD_NO_GEMINI_KEY_NOTICE,
   type ClaudeAccount,
   type ClaudeCommand,
   type ClaudeControl,
@@ -32,6 +34,7 @@ import {
   KEEPALIVE_PING_FRAME,
   KEEPALIVE_PONG_FRAME,
   laneHasRoom,
+  macNeededNotice,
   PROTOCOL_VERSION,
   type ToolStatus,
   type ToolsControl,
@@ -44,6 +47,7 @@ import {
   waitingMessage,
   workerMeets,
 } from "@studio/contract";
+import { eq } from "drizzle-orm";
 import { conversationSnapshot, eventsAfter, requireConversation } from "./chat/read.ts";
 import {
   type ChatCommand,
@@ -52,8 +56,10 @@ import {
   newEffects,
   onJobChanged,
 } from "./chat/service.ts";
+import { type CloudRunContext, cloudApiVerdict } from "./cloud-run/eligibility.ts";
 import { createDb } from "./db/client.ts";
 import { type JobRow, toJob } from "./db/mappers.ts";
+import { agentRuns } from "./db/schema.ts";
 import {
   type CloudWakeReason,
   cloudWorkerBinding,
@@ -63,9 +69,11 @@ import {
 } from "./hub/cloud-wake.ts";
 import { CLOSE, HUB_TIMING, SNAPSHOT_LIMIT } from "./hub/config.ts";
 import { JobStore } from "./hub/store.ts";
+import { loadKeyRow } from "./lib/ai-keys.ts";
 import { toClientFrame } from "./lib/client-chat.ts";
 import { toProblem } from "./lib/errors.ts";
 import { dueEngagementJobs, insertQueuedJob, nextEngagementDueAt } from "./lib/insights.ts";
+import { isCloud } from "./lib/mode.ts";
 import { sweepOAuthFlows } from "./lib/oauth-flows.ts";
 import { scopedPresence } from "./lib/presence-scope.ts";
 import { purgeTrash } from "./lib/purge.ts";
@@ -125,6 +133,24 @@ type Attachment = WorkerAttachment | ClientAttachment | ConversationAttachment;
 interface WorkerSocket {
   ws: WebSocket;
   att: WorkerAttachment & { workerId: string };
+}
+
+/** The DO name of the API's one runner (src/cloud-run/runner.ts). */
+export const CLOUD_RUNNER_NAME = "cloud";
+
+/** The runner's RPC the Hub uses (structural, so hub.ts does not import the runner). */
+interface CloudRunnerPoke extends Rpc.DurableObjectBranded {
+  poke(): Promise<void>;
+}
+
+/** What the API's runner reports when a job ends (`Hub.cloudFinish`). */
+export interface CloudJobResult {
+  jobId: string;
+  status: "succeeded" | "failed" | "cancelled";
+  output?: Record<string, unknown> | null;
+  error?: string | null;
+  /** A failure worth another attempt (network, rate limit). */
+  retryable?: boolean;
 }
 
 /** Result of a chat command run inside the Hub (errors travel as data, not as thrown RPC errors). */
@@ -545,7 +571,9 @@ export class Hub extends DurableObject<Env> {
     const row = await this.store.get(jobId);
     if (row) await this.publish(row);
     await this.dispatchQueued();
-    if (row?.requirements?.length) await this.markWaiting();
+    // Cloud mode looks at every queued job: the API's own runner may take it, or it waits for the
+    // Mac with a reason and a chat notice (src/cloud-run).
+    if (row?.requirements?.length || isCloud(this.env)) await this.markWaiting();
     await this.broadcastPresence();
     if (row?.status === "queued") await this.wakeCloud("job");
   }
@@ -1108,12 +1136,25 @@ export class Hub extends DurableObject<Env> {
    * worker meets gets "Bekliyor: Mac'teki Studio açılınca üretilecek (Wecra motoru)"; once
    * some worker could take it, the Hub's own message is cleared (the dispatch clears it too).
    * Only jobs with requirements are looked at; failures never break dispatch.
+   *
+   * Cloud mode (src/cloud-run, 2026-12-04) looks at every queued job. One that no connected worker
+   * can take goes to the API's own runner when it can do it (chat turns, HTML posts with the
+   * Gemini key; `cloudApiVerdict`), which is poked here. Any other waits for the Mac: the reason
+   * on the job ("Bekliyor: Reels yalnızca Mac'te üretilebiliyor…") and, once, the same as a notice
+   * in its conversation, so nothing waits silently. While a worker can take the job none of this
+   * applies: today's dispatch is untouched.
    */
   private async markWaiting(): Promise<void> {
     try {
-      const rows = await this.store.queuedWithRequirements();
+      const cloudApi = isCloud(this.env);
+      const rows = cloudApi
+        ? await this.store.queuedForReview()
+        : await this.store.queuedWithRequirements();
       if (rows.length === 0) return;
       const pool = this.workerSockets().filter((w) => !w.att.draining);
+      const macThere = pool.some((w) => isMacAttachment(w.att));
+      let cloudCtx: CloudRunContext | null = null;
+      let cloudWork = false;
       const now = Date.now();
       for (const row of rows) {
         const candidates = pool.filter((w) => (w.att.capabilities ?? []).includes(row.type));
@@ -1124,18 +1165,190 @@ export class Hub extends DurableObject<Env> {
         const waits =
           effective === null || !candidates.some((w) => workerMeets(w.att.features, effective));
         const ours = row.progressMessage?.startsWith(WAITING_MESSAGE_PREFIX) ?? false;
-        const next = waits
-          ? waitingMessage(row.type, row.requirements ?? [])
-          : ours
-            ? null
-            : row.progressMessage;
+        const keep = ours ? null : row.progressMessage;
+        let next: string | null;
+        let notice: string | null = null;
+        if (!waits) {
+          next = keep;
+        } else if (!cloudApi) {
+          next = waitingMessage(row.type, row.requirements ?? []);
+        } else {
+          cloudCtx ??= await this.cloudContext();
+          const verdict = cloudApiVerdict(row, cloudCtx);
+          if (verdict.ok) {
+            cloudWork = true;
+            next = keep;
+          } else if (macThere) {
+            // A Mac is connected but cannot take it: as before (the reason only for a job with
+            // requirements, no notice).
+            next = row.requirements?.length ? waitingMessage(row.type, row.requirements) : keep;
+          } else if (verdict.why === "no-key") {
+            next = `${WAITING_MESSAGE_PREFIX} ${CLOUD_NO_GEMINI_KEY_NOTICE}`;
+            notice = CLOUD_NO_GEMINI_KEY_NOTICE;
+          } else {
+            next = waitingMessage(row.type, row.requirements ?? []);
+            notice = macNeededNotice(row.type, row.requirements ?? []);
+          }
+        }
         if (next === row.progressMessage) continue;
         const updated = await this.store.setQueuedMessage(row.id, next, now);
-        if (updated) await this.publish(updated);
+        if (!updated) continue;
+        await this.publish(updated);
+        if (notice && !ours) await this.postWaitingNotice(updated, notice);
       }
+      if (cloudWork) await this.pokeCloudRunner();
     } catch (error) {
       console.warn("hub: could not mark waiting jobs", error);
     }
+  }
+
+  // --- the API's own runner (src/cloud-run) --------------------------------------------
+
+  /** What the API's runner can do now (a Gemini key in the vault). */
+  private async cloudContext(): Promise<CloudRunContext> {
+    return { geminiReady: (await loadKeyRow(this.db, "gemini")) !== null };
+  }
+
+  /** Whether some connected (non-draining) worker may take the job, busy or not. */
+  private anyWorkerMayTake(row: JobRow, pool: WorkerSocket[]): boolean {
+    return pool.some(
+      (w) => (w.att.capabilities ?? []).includes(row.type) && this.workerMayRun(w.att, row, pool),
+    );
+  }
+
+  /** Wake the API's runner (it asks for its jobs with `cloudTake`). Never throws. */
+  private async pokeCloudRunner(): Promise<void> {
+    const ns = (this.env as { CLOUD_RUNNER?: DurableObjectNamespace<CloudRunnerPoke> })
+      .CLOUD_RUNNER;
+    if (!ns) return;
+    try {
+      await ns.get(ns.idFromName(CLOUD_RUNNER_NAME)).poke();
+    } catch (error) {
+      console.warn("hub: could not wake the cloud runner", error);
+    }
+  }
+
+  /** The conversation a waiting job reports into: its run's, or `payload.conversationId`. */
+  private async conversationOf(row: JobRow): Promise<string | null> {
+    if (row.type === "chat.turn") {
+      const run = await this.db.query.agentRuns.findFirst({
+        where: eq(agentRuns.jobId, row.id),
+        columns: { conversationId: true },
+      });
+      return run?.conversationId ?? null;
+    }
+    const id = (row.payload as { conversationId?: unknown } | null)?.conversationId;
+    return typeof id === "string" && id ? id : null;
+  }
+
+  /** Post a waiting notice into the job's conversation (once per wait). Never throws. */
+  private async postWaitingNotice(row: JobRow, text: string): Promise<void> {
+    try {
+      const conversationId = await this.conversationOf(row);
+      if (!conversationId) return;
+      const effects = newEffects();
+      await executeChat(this.db, { kind: "postNotice", conversationId, text }, effects);
+      await this.applyChatEffects(effects);
+    } catch (error) {
+      console.warn(`hub: could not post the waiting notice of job ${row.id}`, error);
+    }
+  }
+
+  /**
+   * The API's runner asks for its next job: the first queued one (priority, then FIFO) that no
+   * connected worker may take and the runner can do. Claimed and acknowledged at once under
+   * `CLOUD_API_WORKER_ID` with a lease the runner renews (`cloudTouch`); a runner that dies loses
+   * the job when the lease runs out, like any worker. Null: nothing for it.
+   */
+  async cloudTake(): Promise<{ job: Job; attempt: number } | null> {
+    return this.serial(async () => {
+      if (!isCloud(this.env)) return null;
+      const pool = this.workerSockets().filter((w) => !w.att.draining);
+      let ctx: CloudRunContext | null = null;
+      for (const row of await this.store.queuedForReview()) {
+        if (this.anyWorkerMayTake(row, pool)) continue;
+        ctx ??= await this.cloudContext();
+        if (!cloudApiVerdict(row, ctx).ok) continue;
+        const now = Date.now();
+        const claimed = await this.store.claim(
+          row.id,
+          CLOUD_API_WORKER_ID,
+          now,
+          now + HUB_TIMING.ackTimeoutMs,
+        );
+        if (!claimed) continue;
+        const held =
+          (await this.store.touch(row.id, CLOUD_API_WORKER_ID, now, now + HUB_TIMING.leaseTtlMs)) ??
+          claimed;
+        await this.ensureAlarmBy(now + HUB_TIMING.leaseTtlMs);
+        await this.publish(held);
+        await this.broadcastPresence();
+        return { job: toJob(held), attempt: held.attempts };
+      }
+      return null;
+    });
+  }
+
+  /**
+   * The runner still holds the job: renew its lease (and report progress). `held: false` when the
+   * job is no longer the runner's (lost lease, finished); `cancel` when the owner cancelled it.
+   */
+  async cloudTouch(
+    jobId: string,
+    progress?: { value: number; message?: string | null },
+  ): Promise<{ held: boolean; cancel: boolean }> {
+    return this.serial(async () => {
+      const now = Date.now();
+      const row = await this.store.touch(
+        jobId,
+        CLOUD_API_WORKER_ID,
+        now,
+        now + HUB_TIMING.leaseTtlMs,
+        progress
+          ? { value: Math.max(0, Math.min(1, progress.value)), message: progress.message ?? null }
+          : undefined,
+      );
+      if (!row) return { held: false, cancel: false };
+      if (progress) await this.publish(row);
+      return { held: true, cancel: !!row.cancelRequestedAt };
+    });
+  }
+
+  /** The runner's result: the same rules as a worker's `job.result` (retry while attempts remain). */
+  async cloudFinish(result: CloudJobResult): Promise<void> {
+    await this.serial(async () => {
+      const now = Date.now();
+      const row = await this.store.get(result.jobId);
+      if (row?.status === "running" && row.workerId === CLOUD_API_WORKER_ID) {
+        const retry =
+          result.status === "failed" &&
+          result.retryable === true &&
+          row.attempts < row.maxAttempts &&
+          !row.cancelRequestedAt;
+        const next = retry
+          ? await this.store.requeue(row.id, now, {
+              refundAttempt: false,
+              error: result.error ?? null,
+            })
+          : await this.store.finish(
+              row.id,
+              now,
+              result.status === "succeeded"
+                ? { status: "succeeded", output: result.output ?? null }
+                : result.status === "cancelled"
+                  ? { status: "cancelled", error: result.error ?? null }
+                  : { status: "failed", error: result.error ?? "job failed" },
+            );
+        if (next) {
+          await this.publish(next);
+          await this.broadcastPresence();
+          await this.queueSeriesAfter(next);
+        }
+      }
+      await this.dispatchQueued();
+      await this.markWaiting();
+      await this.scheduleAlarm();
+    });
   }
 
   /** Lease expiry and stale sockets. */

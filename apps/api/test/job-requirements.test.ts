@@ -200,7 +200,7 @@ describe("dispatch by requirements", () => {
     const waiting = await getJob(job.id);
     expect(waiting.status).toBe("queued");
     expect(waiting.progressMessage).toBe(
-      "Bekliyor: Mac'teki Studio açılınca üretilecek (Wecra motoru, Wecra tuvali)",
+      "Bekliyor: Bu tasarım Wecra ile yapılıyor; Wecra yalnızca Mac'te çalışıyor. Lütfen Mac'te Studio'yu aç; açılınca bu iş otomatik başlayacak.",
     );
 
     // An HTML job behind it still goes to the cloud worker.

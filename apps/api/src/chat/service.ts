@@ -184,6 +184,7 @@ type ChatCommandBody =
       input: z.output<typeof ConversationAliasUpdate>;
     }
   | { kind: "postApprovalMessage"; conversationId: string; approvalId: string; text: string }
+  | { kind: "postNotice"; conversationId: string; text: string }
   | {
       kind: "sendClientMessage";
       conversationId: string;
@@ -228,6 +229,8 @@ export interface ChatResults {
   failRun: AgentRun;
   renameAlias: ConversationAlias;
   postApprovalMessage: Message;
+  /** null: not posted (a customer conversation, or the conversation is gone). */
+  postNotice: Message | null;
   sendClientMessage: ClientSendResult;
   sendAgencyReply: Message;
   markClientRead: Conversation;
@@ -1154,6 +1157,8 @@ export async function executeChat(
       return renameAlias(change, command.conversationId, command.aliasId, command.input);
     case "postApprovalMessage":
       return postApprovalMessage(change, command.conversationId, command.approvalId, command.text);
+    case "postNotice":
+      return postNotice(change, command.conversationId, command.text);
     case "sendClientMessage":
       return sendClientMessage(change, command.conversationId, command.userId, command.input);
     case "sendAgencyReply":
@@ -1392,6 +1397,44 @@ async function postApprovalMessage(
   const parts: MessagePart[] = [];
   if (text.trim()) parts.push({ type: "text", text: text.trim() });
   parts.push({ type: "approval_request", approvalId });
+  const row: MessageRow = {
+    id: newId(),
+    conversationId,
+    role: "assistant",
+    status: "complete",
+    runId: null,
+    parts,
+    deltaSeqs: parts.map(() => 0),
+    mentions: null,
+    entityMentions: null,
+    clientMessageId: null,
+    authorKind: null,
+    authorUserId: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  persistMessage(change, row, true);
+  change.emit(conversationId, { type: "message.created", message: messageRowView(row) });
+  await change.commit();
+  return messageRowView(row);
+}
+
+/**
+ * A standalone assistant notice (no run): why a job waits ("Reels yalnızca Mac'te üretilebiliyor…").
+ * The cloud API's Hub posts it once per waiting job (hub.ts `markWaiting`). Never into a customer
+ * conversation, which must not see the agency's infrastructure.
+ */
+async function postNotice(
+  change: Change,
+  conversationId: string,
+  text: string,
+): Promise<Message | null> {
+  const { db, now } = change;
+  const target = await db.query.conversations.findFirst({
+    where: eq(conversations.id, conversationId),
+  });
+  if (!target || isClientConversation(target) || !text.trim()) return null;
+  const parts: MessagePart[] = [{ type: "text", text: text.trim() }];
   const row: MessageRow = {
     id: newId(),
     conversationId,

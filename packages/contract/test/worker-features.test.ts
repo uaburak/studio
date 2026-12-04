@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CLOUD_API_FEATURES,
   CLOUD_WORKER_FEATURES,
   ConnectedWorker,
   ContentGeneratePayload,
@@ -7,8 +8,12 @@ import {
   effectiveRequirements,
   encodeMessage,
   isMacOnlyFeature,
+  isReelGeneration,
   jobRequirementsFor,
   MAC_WORKER_FEATURES,
+  macNeededNotice,
+  REELS_NEED_MAC_NOTICE,
+  WECRA_NEEDS_MAC_NOTICE,
   waitingMessage,
   workerMeets,
 } from "../src/index.ts";
@@ -114,10 +119,43 @@ describe("job requirements", () => {
     expect(isMacOnlyFeature("engine:wecra")).toBe(true);
     expect(isMacOnlyFeature("engine:html")).toBe(false);
     expect(waitingMessage("content.generate", ["engine:wecra", "canvas"])).toBe(
-      "Bekliyor: Mac'teki Studio açılınca üretilecek (Wecra motoru, Wecra tuvali)",
+      `Bekliyor: ${WECRA_NEEDS_MAC_NOTICE}`,
     );
     expect(waitingMessage("chat.turn", ["ai:claude"])).toBe(
       "Bekliyor: Mac'teki Studio açılınca yanıtlanacak (Claude)",
+    );
+    expect(waitingMessage("content.render", [])).toBe(
+      "Bekliyor: Mac'teki Studio açılınca yapılacak",
+    );
+  });
+
+  it("Reels and Wecra posts wait for the Mac with the owner's words (2026-12-04)", () => {
+    for (const payload of [
+      { type: "reel" },
+      { reel: { recipe: "narration" } },
+      { repurpose: { sourceContentId: "c", sourceVersion: 1, target: "reel" } },
+    ]) {
+      expect(isReelGeneration(payload)).toBe(true);
+      expect(jobRequirementsFor("content.generate", payload)).toContain("host:mac");
+    }
+    expect(isReelGeneration({ type: "post" })).toBe(false);
+    expect(jobRequirementsFor("content.generate", { type: "post" })).toEqual([]);
+    // The Mac announces host:mac; the cloud API's runner and the container never do.
+    expect(MAC_WORKER_FEATURES).toContain("host:mac");
+    expect(CLOUD_API_FEATURES).not.toContain("host:mac");
+    expect(CLOUD_API_FEATURES).not.toContain("engine:wecra");
+    expect(waitingMessage("content.generate", ["host:mac"])).toBe(
+      `Bekliyor: ${REELS_NEED_MAC_NOTICE}`,
+    );
+    expect(macNeededNotice("content.generate", ["host:mac"])).toBe(
+      "Reels yalnızca Mac'te üretilebiliyor. Lütfen Mac'te Studio'yu aç; açılınca bu iş otomatik başlayacak.",
+    );
+    expect(macNeededNotice("content.generate", ["engine:wecra", "canvas"])).toBe(
+      "Bu tasarım Wecra ile yapılıyor; Wecra yalnızca Mac'te çalışıyor. Lütfen Mac'te Studio'yu aç; açılınca bu iş otomatik başlayacak.",
+    );
+    expect(macNeededNotice("content.generate", ["canvas"])).toBe(WECRA_NEEDS_MAC_NOTICE);
+    expect(macNeededNotice("chat.turn", ["ai:claude"])).toBe(
+      "Bu iş yalnızca Mac'te yapılabiliyor (Claude). Lütfen Mac'te Studio'yu aç; açılınca bu iş otomatik başlayacak.",
     );
   });
 });
