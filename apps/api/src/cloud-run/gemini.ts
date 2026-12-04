@@ -7,8 +7,8 @@ import {
 } from "@studio/contract";
 
 /*
- * The Gemini REST API for the API's own runner (src/cloud-run): one `generateContent` call at a
- * time, the owner's key from the vault (`GET /api/worker/ai/credentials`, the same as a worker
+ * The Gemini REST API for the API's own runner (src/cloud-run, chat turns only since 2026-12-04):
+ * one `generateContent` call at a time, the owner's key from the vault (`GET /api/worker/ai/credentials`, the same as a worker
  * reads), every call's tokens and price recorded like a worker's (`POST /api/worker/ai/usage`)
  * and the monthly AI budget honoured before every paid call (`GET /api/worker/ai/settings`).
  */
@@ -62,8 +62,6 @@ export const BUDGET_MESSAGE =
 /** Plain text / tool models the runner prefers, newest first (only priced ones: spend is known). */
 const TEXT_MODEL = /^gemini-(\d+)(?:\.(\d+))?-flash(?:-preview)?$/;
 export const DEFAULT_TEXT_MODEL = "gemini-2.5-flash";
-export const DEFAULT_IMAGE_MODEL = "gemini-2.5-flash-image";
-const IMAGE_MODELS = ["gemini-3.1-flash-image", "gemini-2.5-flash-image"];
 
 function bare(id: string): string {
   return id.replace(/^models\//, "").trim();
@@ -81,12 +79,6 @@ export function pickTextModel(listed: readonly string[]): string {
 function version(id: string): number {
   const m = TEXT_MODEL.exec(id);
   return m ? Number(m[1]) * 100 + Number(m[2] ?? 0) : 0;
-}
-
-/** Nano Banana: the first image model the key lists, else 2.5 Flash Image. */
-export function pickImageModel(listed: readonly string[]): string {
-  const have = new Set(listed.map(bare));
-  return IMAGE_MODELS.find((id) => have.has(id)) ?? DEFAULT_IMAGE_MODEL;
 }
 
 export interface GeminiKey {
@@ -112,7 +104,7 @@ export async function assertBudget(client: ApiClient, signal?: AbortSignal): Pro
 
 export interface UsageTarget {
   client: ApiClient;
-  kind: "chat" | "generate" | "image";
+  kind: "chat";
   jobId: string | null;
   runId: string | null;
 }

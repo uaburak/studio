@@ -5,17 +5,14 @@ import { hubStub } from "../routes/jobs.ts";
 import { inProcessClient, inProcessFetch } from "./api-client.ts";
 import { runCloudChatTurn } from "./chat.ts";
 import { OwnerFacingError, RetryableError } from "./gemini.ts";
-import { runCloudPost } from "./post.ts";
-import { BrowserQuota, BrowserRunRenderer, browserBinding, type SlideRenderer } from "./render.ts";
 import { type CloudJobDeps, type CloudJobOutput, JobStopped } from "./types.ts";
 
 /*
- * The API's own runner (cloud mode, 2026-12-04): does the jobs no connected worker can take and
- * that need nothing but HTTP (cloud-run/eligibility.ts), so posts get made while the Mac is off
- * without the paid container.
+ * The API's own runner (cloud mode, 2026-12-04): answers the chat turns no connected worker can
+ * take (cloud-run/eligibility.ts) while the Mac is off, with the owner's Gemini key. It makes
+ * nothing: every production job waits for the Mac (MAC-ONCELIKLI-PLAN.md, Aşama 1).
  *
- * - ONE instance (`idFromName("cloud")`), ONE job at a time: Browser Run never runs two browsers,
- *   Gemini sees one caller.
+ * - ONE instance (`idFromName("cloud")`), ONE job at a time: Gemini sees one caller.
  * - Woken by the Hub (`poke`, when `markWaiting` finds work for it): the alarm fires at once and
  *   asks the Hub for jobs (`cloudTake`) until there are none. Nothing runs on an idle day: no
  *   cron, no polling, no open socket (Durable Object duration only while a job runs).
@@ -31,7 +28,6 @@ const ROUND_MS = 10 * 60_000;
 /** Test seam: replaces Gemini (and anything else outbound). */
 export interface CloudRunnerOverrides {
   fetch?: typeof fetch;
-  renderer?: SlideRenderer | null;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -56,12 +52,6 @@ export class CloudRunner extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(Date.now() + 1_000);
   }
 
-  private renderer(): SlideRenderer | null {
-    if (this.overrides.renderer !== undefined) return this.overrides.renderer;
-    const browser = browserBinding(this.env);
-    return browser ? new BrowserRunRenderer(browser, new BrowserQuota(this.ctx.storage)) : null;
-  }
-
   /** Run one job and report its result to the Hub. Never throws. */
   async runOne(job: Job, attempt: number): Promise<CloudJobResult> {
     const hub = hubStub(this.env);
@@ -84,9 +74,7 @@ export class CloudRunner extends DurableObject<Env> {
       job,
       attempt,
       client: inProcessClient(apiFetch),
-      apiFetch,
       fetch: this.overrides.fetch ?? globalThis.fetch.bind(globalThis),
-      renderer: this.renderer(),
       signal: controller.signal,
       ...(this.overrides.sleep ? { sleep: this.overrides.sleep } : {}),
       touch: async (progress) => {
@@ -146,8 +134,6 @@ export async function runJob(deps: CloudJobDeps): Promise<CloudJobOutput> {
   switch (deps.job.type) {
     case "chat.turn":
       return runCloudChatTurn(deps);
-    case "content.generate":
-      return runCloudPost(deps);
     default:
       throw new OwnerFacingError(`Bulut bu iş türünü yapmıyor: ${deps.job.type}`);
   }

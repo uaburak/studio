@@ -1,14 +1,17 @@
 # Bulut worker'ı (Aşama 4) — dağıtım kılavuzu
 
-**Durum (2026-12-04): dağıtılmadı, dağıtılabilir.** Kod ve yapılandırma hazır, birim ve süreç
+> **EMEKLİ (2026-12-04, maliyet nedeniyle).** Konteyner bir daha kullanılmayacak
+> (`docs/raporlar/2026-12-04/MAC-ONCELIKLI-PLAN.md`, Aşama 1). Bulut API'sinde `CLOUD_WORKER`
+> servis bağlantısı yok; bağlantı olmadığında Hub'ın uyandırma kancası (`apps/api/src/hub/cloud-wake.ts`)
+> ilk satırında döner, hiçbir şey yapmaz, konteyner hiç başlamaz. Bulutta artık hiçbir üretim
+> yapılmıyor: API'nin kendi koşucusu (`apps/api/src/cloud-run`) yalnızca sohbet yanıtlar; post,
+> Reels, Wecra ve görsel işleri Mac'i bekler. Kod geçmiş için duruyor; aşağısı tarihî kayıttır.
+> Dağıtılmış `studio-cloud-worker` Worker'ının ve imajının kaldırılması yöneticinin işidir.
+
+**Durum (2026-12-04 öncesi): dağıtılmadı, dağıtılabilir.** Kod ve yapılandırma hazır, birim ve süreç
 testleri geçiyor. İmaj bu Mac'te derlenemez (Docker yok); ilk gerçek derleme ve duman sınaması
 aşağıdaki 4. adımda GitHub'da yapılır. Docker olmadan doğrulananlar ve hâlâ yalnızca gerçek
 derlemede anlaşılacaklar en altta.
-
-> **2026-12-04:** Konteyner kapalı (ek maliyet istenmiyor). Mac kapalıyken sohbet ve HTML postlarını
-> artık API'nin kendi koşucusu yapıyor (`apps/api/src/cloud-run`, konteynersiz, Browser Run'ın ücretsiz
-> saatleriyle). Reels (`host:mac` gereksinimi) ve Wecra yalnızca Mac'te; konteyner açılsa bile Reels
-> almaz. Aşağısı konteyner devreye alınırsa geçerli.
 
 ## Ne yapar
 

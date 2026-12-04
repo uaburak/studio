@@ -11,12 +11,10 @@ import {
 import {
   assertBudget,
   type GeminiContent,
-  type GeminiKey,
   type GeminiPart,
   geminiKey,
   generateContent,
   OwnerFacingError,
-  pickImageModel,
   pickTextModel,
   recordUsage,
   responseText,
@@ -25,19 +23,23 @@ import { type CloudJobDeps, type CloudJobOutput, JobStopped } from "./types.ts";
 
 /*
  * `chat.turn` in the cloud (src/cloud-run): the chat agent with the owner's Gemini API key while
- * the Mac is off. A smaller agent than the Mac's (apps/worker chat/turn.ts): it talks, plans
- * (`propose_plan`: the same plan card), starts posts (`generate_post`: a normal
- * `content.generate` job, which the cloud runner then makes as an HTML post) and Reels
- * (`generate_reel`: queued, it waits for the Mac and the chat says so), and makes a picture with
- * Nano Banana (`generate_ai_image`). It never waits for jobs (the runner does one job at a time,
- * so a post starts after the turn ends) and never asks consent cards.
+ * the Mac is off. A smaller agent than the Mac's (apps/worker chat/turn.ts) that makes nothing
+ * (2026-12-04, MAC-ONCELIKLI-PLAN.md Aşama 1): it talks, reads brands and posts, plans
+ * (`propose_plan`: the same plan card; an accepted plan's posts wait for the Mac) and queues a
+ * post or Reels for the Mac (`queue_for_mac`: a normal `content.generate` job, which the cloud
+ * runner never takes; the Hub marks it waiting and posts its notice into the chat). A customer
+ * conversation gets answers only, no tools. It never waits for jobs and never asks consent cards.
  */
 
 const MAX_ROUNDS = 8;
 const PLATFORMS: readonly Platform[] = ["instagram", "facebook", "linkedin"];
 
+/** What the cloud assistant says when it queues a production request for the Mac. */
+export const CLOUD_QUEUED_FOR_MAC =
+  "Bu iş Mac'te yapılıyor; Mac'te Studio açılınca (ya da erişilebilir olunca) otomatik başlayacak ve Postlar'da görünecek.";
+
 export const CLOUD_CHAT_NOTE =
-  "Mac kapalı olduğu için bu yanıtı bulut asistanı verdi (Gemini). Reels, Wecra ve ürün görseli gibi işler Mac açılınca yapılır.";
+  "Mac kapalı olduğu için bu yanıtı bulut asistanı verdi (Gemini). Bulutta hiçbir şey üretilmiyor; post, Reels ve görsel işleri Mac açılınca yapılır.";
 
 interface ToolDeclaration {
   name: string;
@@ -108,9 +110,9 @@ export const CLOUD_CHAT_TOOLS: readonly ToolDeclaration[] = [
     },
   },
   {
-    name: "generate_post",
+    name: "queue_for_mac",
     description:
-      "Bir post (tek görsel), karusel ya da hikâye üretimini başlatır; bulutta HTML tasarım olarak yapılır ve Postlar'da görünür. Bitmesini bekleme.",
+      "Bir post, karusel, hikâye ya da Reels isteğini Mac'in kuyruğuna bırakır. Bulut hiçbir şey üretmez: iş Mac'te Studio açılınca otomatik başlar ve Postlar'da görünür. Bitmesini bekleme.",
     parameters: {
       type: "OBJECT",
       required: ["brief"],
@@ -118,39 +120,9 @@ export const CLOUD_CHAT_TOOLS: readonly ToolDeclaration[] = [
         brandId: str("Marka id'si; boşsa sohbetin markası."),
         title: str("Kısa başlık."),
         brief: str("Postun ana mesajı ve içeriği."),
-        type: { type: "STRING", enum: ["post", "carousel", "story"] },
+        type: { type: "STRING", enum: ["post", "carousel", "story", "reel"] },
         instructions: str("Ek tasarım talimatı."),
         platforms: { type: "ARRAY", items: { type: "STRING", enum: [...PLATFORMS] } },
-      },
-    },
-  },
-  {
-    name: "generate_reel",
-    description:
-      "Reels üretimini sıraya alır. Reels yalnızca Mac'te üretilir: Mac açılınca otomatik başlar.",
-    parameters: {
-      type: "OBJECT",
-      required: ["brief"],
-      properties: {
-        brandId: str("Marka id'si; boşsa sohbetin markası."),
-        title: str("Kısa başlık."),
-        brief: str("Videonun ana mesajı."),
-        recipe: { type: "STRING", enum: ["motion_graphics", "footage_edit", "narration"] },
-        durationSec: { type: "NUMBER", description: "Hedef süre (3-90 sn)." },
-      },
-    },
-  },
-  {
-    name: "generate_ai_image",
-    description:
-      "Yapay zekâ ile bir görsel üretir (Nano Banana, ücretli) ve sohbete ekler. Yalnızca kullanıcı açıkça bir görsel isterse kullan. Ürün etiketi korunması gereken ürün görselleri için kullanma (onlar Mac'te yapılır).",
-    parameters: {
-      type: "OBJECT",
-      required: ["prompt"],
-      properties: {
-        brandId: str("Marka id'si; boşsa sohbetin markası."),
-        prompt: str("Görselin ayrıntılı tarifi."),
-        aspectRatio: { type: "STRING", enum: ["1:1", "4:5", "9:16", "16:9"] },
       },
     },
   },
@@ -161,9 +133,7 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   get_brand: ["Marka profili okunuyor", "Marka profili okundu"],
   list_contents: ["Postlar okunuyor", "Postlar okundu"],
   propose_plan: ["Plan hazırlanıyor", "Plan hazırlandı"],
-  generate_post: ["Post başlatılıyor", "Post başlatıldı"],
-  generate_reel: ["Reels sıraya alınıyor", "Reels sıraya alındı"],
-  generate_ai_image: ["Görsel üretiliyor", "Görsel üretildi"],
+  queue_for_mac: ["Mac kuyruğuna alınıyor", "Mac kuyruğuna alındı"],
 };
 
 /** The system prompt: who is answering, the brand, what the cloud can and cannot do. */
@@ -171,10 +141,9 @@ export function cloudSystemPrompt(ctx: TurnContext, now: Date): string {
   const lines = [
     "Sen Studio'nun sosyal medya içerik asistanısın. Türkçe, kısa ve net yaz.",
     `Bugün: ${now.toISOString().slice(0, 10)}.`,
-    "Şu an sahibin Mac'i kapalı; bulutta çalışıyorsun. Yapabildiklerin: sohbet, metin ve altyazı yazmak, içerik planı önermek (propose_plan), HTML post / karusel / hikâye üretimini başlatmak (generate_post), yapay zekâ görseli üretmek (generate_ai_image).",
-    `Reels istenirse generate_reel ile sıraya al ve şunu söyle: "${REELS_NEED_MAC_NOTICE}"`,
-    "Wecra tasarımı, kod motoru, ürün etiketini koruyan ürün görseli ve mevcut bir postun revizyonu da yalnızca Mac'te yapılır; istenirse bunu açıkça söyle ve Mac'te Studio'nun açılmasını öner.",
-    "Bir işi başlattıktan sonra bekleme; kullanıcıya postun Postlar'da hazırlanacağını söyle.",
+    "Şu an sahibin Mac'i kapalı; bulutta çalışıyorsun ve bulutta hiçbir şey üretilmiyor. Yapabildiklerin: sohbet, metin ve altyazı yazmak, markaları ve postları okumak, içerik planı önermek (propose_plan; kabul edilen planın postları Mac'te üretilir).",
+    `Post, karusel, hikâye, Reels ya da görsel istenirse queue_for_mac ile Mac'in kuyruğuna bırak ve şunu söyle: "${CLOUD_QUEUED_FOR_MAC}"`,
+    "Bir işi kuyruğa bıraktıktan sonra bekleme; Mac açılınca Postlar'da hazırlanacağını söyle.",
     "Rakam, fiyat, iddia uydurma; bilmediğin bilgiyi sor.",
   ];
   if (ctx.brand) {
@@ -256,11 +225,9 @@ interface ToolOutcome {
 }
 
 class CloudChatTools {
-  imageCost = 0;
   constructor(
     private readonly deps: CloudJobDeps,
     private readonly ctx: TurnContext,
-    private readonly key: GeminiKey,
     private readonly writer: TurnWriter,
   ) {}
 
@@ -312,12 +279,8 @@ class CloudChatTools {
       }
       case "propose_plan":
         return this.proposePlan(args);
-      case "generate_post":
-        return this.generatePost(args, false);
-      case "generate_reel":
-        return this.generatePost(args, true);
-      case "generate_ai_image":
-        return this.generateImage(args);
+      case "queue_for_mac":
+        return this.queueForMac(args);
       default:
         return {
           data: { ok: false, error: `bilinmeyen araç: ${name}` },
@@ -362,7 +325,11 @@ class CloudChatTools {
     };
   }
 
-  private async generatePost(args: Record<string, unknown>, reel: boolean): Promise<ToolOutcome> {
+  /**
+   * A post or Reels the owner asked for: a normal `content.generate` job that waits for the Mac
+   * (the cloud runner never takes one; the Hub marks it waiting and posts its notice).
+   */
+  private async queueForMac(args: Record<string, unknown>): Promise<ToolOutcome> {
     const { client } = this.deps;
     const brandId = this.brandOf(args);
     const brief = String(args.brief ?? "")
@@ -370,12 +337,10 @@ class CloudChatTools {
       .slice(0, 20_000);
     if (!brief) return { data: { ok: false, error: "brief gerekli" }, summary: "brief yok" };
     const title = (String(args.title ?? "").trim() || brief.slice(0, 60)).slice(0, 200);
-    const type = reel
-      ? "reel"
-      : ((["post", "carousel", "story"].includes(String(args.type)) ? args.type : "post") as
-          | "post"
-          | "carousel"
-          | "story");
+    const type = (
+      ["post", "carousel", "story", "reel"].includes(String(args.type)) ? args.type : "post"
+    ) as "post" | "carousel" | "story" | "reel";
+    const reel = type === "reel";
     const platforms = this.platforms(args.platforms);
     const content = await client.contents.create({
       brandId,
@@ -395,16 +360,7 @@ class CloudChatTools {
       ...(typeof args.instructions === "string" && args.instructions.trim()
         ? { instructions: args.instructions.slice(0, 4_000) }
         : {}),
-      ...(reel
-        ? {
-            reel: {
-              ...(typeof args.recipe === "string" ? { recipe: args.recipe } : {}),
-              ...(typeof args.durationSec === "number"
-                ? { durationSec: Math.min(Math.max(args.durationSec, 3), 90) }
-                : {}),
-            },
-          }
-        : {}),
+      ...(reel ? { reel: {} } : {}),
     } as ContentGeneratePayload;
     const job = await client.jobs.create({
       type: "content.generate",
@@ -416,76 +372,18 @@ class CloudChatTools {
       type: "content_ref",
       contentId: content.id,
       version: null,
-      note: reel ? "Reels Mac'i bekliyor" : "Üretiliyor",
+      note: "Mac'i bekliyor",
     });
-    return reel
-      ? {
-          data: {
-            ok: true,
-            contentId: content.id,
-            jobId: job.id,
-            waitsForMac: true,
-            tellUser: REELS_NEED_MAC_NOTICE,
-          },
-          summary: `${title} · Mac'i bekliyor`,
-        }
-      : {
-          data: {
-            ok: true,
-            contentId: content.id,
-            jobId: job.id,
-            note: "Post bu turdan sonra bulutta tasarlanır ve Postlar'da görünür; bekleme.",
-          },
-          summary: `${title} · 1 iş`,
-        };
-  }
-
-  private async generateImage(args: Record<string, unknown>): Promise<ToolOutcome> {
-    const { client } = this.deps;
-    const brandId = this.brandOf(args);
-    const prompt = String(args.prompt ?? "")
-      .trim()
-      .slice(0, 4_000);
-    if (!prompt) return { data: { ok: false, error: "prompt gerekli" }, summary: "tarif yok" };
-    const aspectRatio = ["1:1", "4:5", "9:16", "16:9"].includes(String(args.aspectRatio))
-      ? String(args.aspectRatio)
-      : "4:5";
-    await assertBudget(client, this.deps.signal);
-    const model = pickImageModel(this.key.models);
-    const res = await generateContent({
-      key: this.key,
-      model,
-      fetch: this.deps.fetch,
-      signal: this.deps.signal,
-      ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
-      body: {
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio } },
+    return {
+      data: {
+        ok: true,
+        contentId: content.id,
+        jobId: job.id,
+        waitsForMac: true,
+        tellUser: reel ? REELS_NEED_MAC_NOTICE : CLOUD_QUEUED_FOR_MAC,
       },
-    });
-    this.imageCost += await recordUsage(
-      { client, kind: "image", jobId: this.deps.job.id, runId: this.ctx.run.id },
-      model,
-      res,
-    );
-    const image = (res.candidates?.[0]?.content?.parts ?? []).find((p) => p.inlineData?.data);
-    if (!image?.inlineData) {
-      return {
-        data: { ok: false, error: "Model görsel döndürmedi.", text: responseText(res) },
-        summary: "görsel yok",
-      };
-    }
-    const bytes = Uint8Array.from(atob(image.inlineData.data), (c) => c.charCodeAt(0));
-    const mime = image.inlineData.mimeType || "image/png";
-    const asset = await client.assets.upload({
-      brandId,
-      kind: "image",
-      source: "generated",
-      file: new Blob([bytes], { type: mime }),
-      filename: `ai-gorsel.${mime.includes("jpeg") ? "jpg" : "png"}`,
-    });
-    await this.writer.append({ type: "attachment", assetId: asset.id });
-    return { data: { ok: true, assetId: asset.id }, summary: "1 görsel" };
+      summary: `${title} · Mac'i bekliyor`,
+    };
   }
 }
 
@@ -517,7 +415,7 @@ export async function runCloudChatTurn(deps: CloudJobDeps): Promise<CloudJobOutp
   try {
     const key = await geminiKey(client, deps.signal);
     model = pickTextModel(key.models);
-    const tools = new CloudChatTools(deps, ctx, key, writer);
+    const tools = new CloudChatTools(deps, ctx, writer);
     const isClient = ctx.conversation.audience === "client";
     const contents = cloudContents(ctx);
     const system = cloudSystemPrompt(ctx, new Date());
@@ -600,7 +498,6 @@ export async function runCloudChatTurn(deps: CloudJobDeps): Promise<CloudJobOutp
       }
       contents.push({ role: "user", parts: replies });
     }
-    cost += tools.imageCost;
     const answer = texts.join("\n\n").trim() || "Tamam.";
     await writer.append({ type: "text", text: answer });
     await client.workerTurns.complete(payload.runId, {
