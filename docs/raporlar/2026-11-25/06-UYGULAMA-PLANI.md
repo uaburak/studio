@@ -27,9 +27,9 @@ Aşağıdaki 26 Kasım notlarının yerine geçer. `gemini` ve `main` aynı comm
 - **Aşama 6, web arayüzü canlıda:** `https://app.burakkoc.net` (`apps/web`, Worker `studio-web`). Aynı renderer; HttpOnly çerezli oturum ve CSRF; tuval düzenleme ve hesap bağlama webde yok.
 - **Yayın bulut API'sinde (dağıtıldı, KAPALI):** `Publisher` Durable Object ile `studio-api` zamanı gelen zamanlamayı kendisi yayınlayabiliyor. Anahtar `STUDIO_DIRECT_PUBLISH` şu an `"0"`: canlıda 36 bekleyen zamanlama bulut yayıncıdan (`social.burakkoc.net`) geçmeye devam ediyor. `"1"` yapılması sahibin kararı; yeni yol gerçek Meta/LinkedIn ile hiç denenmedi. Açılana kadar Mac kapalıyken OLUŞTURULAN zamanlama yayınlanmaz.
 - **Aşama 4, bulut worker'ı:** imaj GitHub'da derlendi ve dört duman sınamasından geçti (`cloud-worker-image.yml`); cihaz çerçeveleri R2'de. Dağıtılmadı: Cloudflare API token'ı (GitHub sırrı) ve Studio worker anahtarı sahibince girilmeli (`apps/cloud-worker/README.md`).
-- **Aşama 7, telefonda Wecra:** sürüyor (ayrı dal).
+- **Aşama 7, telefonda Wecra:** birleşti. Motor iPhone uygulamasında `WKWebView` içinde (`apps/apple/WecraWeb`, özel kod derleme anında Mac kopyasından); tuvali açma ve 2x çıktı, telefonda düzenleme (taşıma, ölçek, metin, biçim, kit renkleri, medyadan görsel, güvenli alan), Mac bağlı değilken telefonun `canvas.*` işlerini alması (`GET /api/hub/canvas`). Yalnızca simülatörde sınandı; gerçek cihazda bellek, kare süresi, klavye ve arka plana geçiş denenmeli.
 - **Sahibinden bekleyenler:** Mac'te `claude auth login`; bulut worker'ının anahtarları; Meta paneline yeni dönüş adresi; doğrudan yayın anahtarının açılması ve gerçek hesapla ilk yayın denemesi; LinkedIn bağlama; yeni iPhone sürümünün telefona kurulması.
-- **Bilinen eksikler:** bulutta tanımlı Meta App ID'yi okuyan uç yok; bağlama dönüş sayfası uygulamaya geri yönlenmiyor; iPhone `visual.vision` ayarını tanımıyor; şablonla üretim brief kapısına bağlı değil; web girişinde hız sınırının gerçek istemci adresini gördüğü canlıda doğrulanmadı.
+- **Bilinen eksikler:** web arayüzünde `/oauth-done` dönüşünü karşılayan ekran yok; iPhone özel gün ayarlarını kaydederken tanımadığı etiketleri düşürüyor; web girişinde hız sınırının gerçek istemci adresini gördüğü canlıda doğrulanmadı; telefonda Google Fonts ve Mac'te yüklü fontlar yok (o fontlu belgede kayıt engellenir).
 
 ## Durum (2026-11-26)
 
