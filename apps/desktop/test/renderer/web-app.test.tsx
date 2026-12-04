@@ -8,9 +8,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoot } from "../../src/renderer/components/shell/app-root.tsx";
 import { LiveAccessProvider } from "../../src/renderer/features/access/use-access.tsx";
+import { resetWebAccountsForTests } from "../../src/renderer/features/accounts/use-accounts.ts";
 import { usePostsStore } from "../../src/renderer/features/posts/store.ts";
 import { setAssetSource, useApi } from "../../src/renderer/lib/api.ts";
 import { setBridge } from "../../src/renderer/lib/bridge.ts";
+import { resetOAuthReturnForTests } from "../../src/renderer/lib/web-oauth-return.ts";
 import { createWebPlatform } from "../../src/renderer/lib/web-platform.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
 import { StudioProvider } from "../../src/renderer/state/studio.tsx";
@@ -171,6 +173,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetOAuthReturnForTests();
+  resetWebAccountsForTests();
+  useAppStore.getState().setSettingsOpen(false);
+  window.history.replaceState(null, "", "/");
   usePostsStore.getState().close();
   setAssetSource("owner");
   setBridge(undefined);
@@ -349,5 +355,117 @@ describe("web app: the customer's view", () => {
     }
     expect(FakeSocket.find("/api/jobs/stream")).toBeUndefined();
     expect(screen.queryByRole("button", { name: "Yeni sohbet" })).toBeNull();
+  });
+});
+
+describe("web app: back from Facebook Login (/oauth-done)", () => {
+  const FLOW = "0193a5b2-7c1d-7e2f-8a3b-4c5d6e7f8a9b";
+  const readyFlow = {
+    id: FLOW,
+    platform: "meta",
+    brandId: "b1",
+    status: "ready",
+    expiresAt: "2027-01-03T10:00:00.000Z",
+    pages: [
+      {
+        pageId: "p1",
+        pageName: "Gituar",
+        canPublish: true,
+        tasks: ["CREATE_CONTENT"],
+        instagram: { igUserId: "ig1", username: "gituar" },
+      },
+    ],
+    missingScopes: ["instagram_manage_comments"],
+    longLived: true,
+    connectedAccounts: [],
+    error: null,
+  };
+
+  it("shows the result read from the API, then the Page picker in Hesaplar", async () => {
+    let confirmed: { body: unknown; csrf: string | null } | null = null;
+    const cloud = fakeCloud("owner", (c) => {
+      const path = c.path.split("?")[0];
+      if (path === `/api/social-accounts/oauth/${FLOW}` && c.method === "GET") {
+        return json(200, readyFlow);
+      }
+      if (path === "/api/social-accounts/oauth/config") {
+        return json(200, {
+          meta: { appId: "1688", secretConfigured: true },
+          linkedin: { clientId: null, secretConfigured: false },
+        });
+      }
+      if (path === `/api/social-accounts/oauth/${FLOW}/confirm`) {
+        confirmed = { body: c.body, csrf: c.headers.get("X-Studio-CSRF") };
+        return json(200, {
+          ...readyFlow,
+          status: "connected",
+          pages: [],
+          connectedAccounts: [
+            {
+              id: "a1",
+              brandId: "b1",
+              platform: "instagram",
+              handle: "@gituar",
+              externalId: "ig1",
+              status: "connected",
+              createdAt: T,
+              updatedAt: T,
+            },
+          ],
+        });
+      }
+      return undefined;
+    });
+    // The API's 303: only the flow's id and a status word in the address.
+    window.history.replaceState(null, "", `/oauth-done?flow=${FLOW}&status=ready`);
+    renderWebApp(cloud.network as unknown as typeof fetch);
+    await signIn("sahip@example.com");
+    // The address is clean (apps/web reads it before anything else: installWebPlatform).
+    expect(window.location.pathname).toBe("/");
+    expect(window.location.search).toBe("");
+
+    // (The app's providers settle on the new session first; the screen may mount twice.)
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Facebook girişi tamamlandı" })).toBeVisible(),
+    );
+    expect(screen.getByText(/1 Sayfa bulundu/)).toBeInTheDocument();
+    const missing = screen.getByRole("region", { name: "Verilmeyen izinler" });
+    expect(missing).toHaveTextContent("Instagram yorumlarını yönetme");
+    // Read from the API with the cookie session: no token anywhere in the requests.
+    const read = cloud.calls.find((c) => c.path === `/api/social-accounts/oauth/${FLOW}`);
+    expect(read?.method).toBe("GET");
+
+    await userEvent.click(screen.getByRole("button", { name: "Hesapları seç" }));
+    expect(
+      await screen.findByRole("heading", { name: "Gituar için bağlanacak hesapları seç" }),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Seçilenleri bağla/ }));
+    await waitFor(() => expect(confirmed).not.toBeNull());
+    expect(confirmed).toEqual({
+      body: { selections: [{ pageId: "p1", facebook: true, instagram: true }] },
+      csrf: CSRF,
+    });
+    expect(await screen.findByText("Bağlandı: Instagram · @gituar.")).toBeInTheDocument();
+    for (const call of cloud.calls) {
+      expect(call.headers.get("authorization")).toBeNull();
+      expect(call.path).not.toMatch(/code=|access_token|secret/i);
+    }
+  });
+
+  it("a flow it cannot read says so and goes back to Hesaplar", async () => {
+    const cloud = fakeCloud("owner", (c) => {
+      if (c.path.startsWith("/api/social-accounts/oauth/")) {
+        return json(404, { error: { code: "not_found", message: "connect flow not found" } });
+      }
+      return undefined;
+    });
+    window.history.replaceState(null, "", `/oauth-done?flow=${FLOW}&status=failed`);
+    renderWebApp(cloud.network as unknown as typeof fetch);
+    await signIn("sahip@example.com");
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Bağlantı tamamlanamadı" })).toBeVisible(),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Hesaplara dön" }));
+    await waitFor(() => expect(useAppStore.getState().settingsOpen).toBe(true));
   });
 });

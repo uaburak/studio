@@ -14,8 +14,10 @@
 //   and again only when a request says the session is gone (no polling).
 // - Settings (sidebar, panel, route, appearance, the agent choice): this browser's localStorage;
 //   nothing secret, and the session part (route, brand) is dropped on sign-out.
-// - What only the Mac app has (lib/platform.ts `mac`) is absent: no accounts flow, system,
-//   fonts, drafts, files, packaging bridges; the views hide those parts or say so.
+// - What only the Mac app has (lib/platform.ts `mac`) is absent: no system, fonts, drafts,
+//   files, packaging bridges; the views hide those parts or say so. Connecting social accounts
+//   runs on the cloud API's own flow instead (features/accounts/web-accounts.ts, back through
+//   `/oauth-done`: lib/web-oauth-return.ts).
 import {
   type ApiClient,
   createApiClient,
@@ -42,6 +44,7 @@ import { describeError } from "./api.ts";
 import { fallbackSettings, setBridge } from "./bridge.ts";
 import { WEB_PLATFORM } from "./platform.ts";
 import { readInviteFromLocation } from "./web-invite.ts";
+import { readOAuthReturnFromLocation } from "./web-oauth-return.ts";
 
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
@@ -448,8 +451,10 @@ export function createWebPlatform(options: WebPlatformOptions = {}): WebPlatform
  * renderer, and the session read. Called once, before the renderer's main.tsx (apps/web).
  */
 export function installWebPlatform(options: WebPlatformOptions = {}): WebPlatform {
-  // An invite link's token leaves the address bar before anything else runs.
+  // An invite link's token leaves the address bar before anything else runs; so does the
+  // connect flow's way back (`/oauth-done?flow=…`).
   readInviteFromLocation();
+  readOAuthReturnFromLocation();
   const web = createWebPlatform(options);
   globalThis.fetch = web.fetch;
   setBridge(web.bridge);

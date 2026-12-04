@@ -24,6 +24,7 @@ import {
 import { IconCheck, IconEllipsis, IconPlus, PlatformIcon } from "../../components/ui/icons.tsx";
 import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
 import { useApi } from "../../lib/api.ts";
+import { isWeb } from "../../lib/platform.ts";
 import { useAccounts, useBrands } from "../../state/studio.tsx";
 import { can, OWNER_CONNECT_NOTE } from "../access/access.ts";
 import { useAccess } from "../access/use-access.tsx";
@@ -51,6 +52,7 @@ import {
   platformKind,
 } from "./model.ts";
 import { accountsBridge, appsKey, useAccountsFlow, usePublishingApps } from "./use-accounts.ts";
+import { WEB_APPS_NOTE } from "./web-accounts.ts";
 
 type Tab = "accounts" | "apps";
 
@@ -546,7 +548,35 @@ function useSaveMessage() {
   return { message, setMessage };
 }
 
+/**
+ * The web app: the apps are the cloud's (web-accounts.ts); shown, not edited (no secret is typed
+ * into the page).
+ */
+function WebAppsRows({ apps }: { apps: PublishingApps | undefined }) {
+  const state = (id: string, secret: boolean) =>
+    !id
+      ? "Bulutta ayarlı değil."
+      : `Kimlik: ${id} · Gizli anahtar: ${secret ? "bulutta kayıtlı" : "yok (bağlamak için gerekir)"}`;
+  return (
+    <div className="flex flex-col">
+      <p data-web-apps-note="" className="py-2 text-footnote text-fg-2">
+        {WEB_APPS_NOTE}
+      </p>
+      <Row item={ITEMS.metaApp} detail={state(apps?.meta.appId ?? "", !!apps?.meta.hasSecret)} />
+      <Row
+        item={ITEMS.linkedInApp}
+        detail={state(apps?.linkedIn.clientId ?? "", !!apps?.linkedIn.hasSecret)}
+      />
+    </div>
+  );
+}
+
 function AppsRows({ apps }: { apps: PublishingApps | undefined }) {
+  if (isWeb()) return <WebAppsRows apps={apps} />;
+  return <NativeAppsRows apps={apps} />;
+}
+
+function NativeAppsRows({ apps }: { apps: PublishingApps | undefined }) {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const store = (value: PublishingApps) => queryClient.setQueryData(appsKey, value);

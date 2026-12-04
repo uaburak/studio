@@ -374,6 +374,11 @@ import {
   MetaDiscoverResult,
   type MetaExchangeInput,
   MetaExchangeResult,
+  OAuthAppConfig,
+  OAuthFlow,
+  type OAuthFlowConfirm,
+  type OAuthFlowStart,
+  OAuthFlowStarted,
   SocialAccount,
   type SocialAccountCheckInput,
   type SocialAccountCreate,
@@ -945,6 +950,42 @@ export function createApiClient(options: ApiClientOptions = {}) {
           json: input,
           init,
         }),
+      /** Delete the vaulted token and disable the account (owner; 409 with pending schedules). */
+      disconnect: (id: string, init?: RequestInit) =>
+        call(SocialAccount, `/api/social-accounts/${enc(id)}/disconnect`, {
+          method: "POST",
+          init,
+        }),
+      /**
+       * Cloud mode's connect flow (contract social-account.ts, "Cloud connect flow"): the login
+       * redirect returns to the API, which keeps the state and every token; the app starts the
+       * flow, follows it and sends the Meta Page pick. Owner session only; `start` and `confirm`
+       * need a recent password check (step-up).
+       */
+      oauth: {
+        /** The cloud's Meta App ID / LinkedIn Client ID and whether it holds their secrets. */
+        config: (init?: RequestInit) =>
+          call(OAuthAppConfig, "/api/social-accounts/oauth/config", { init }),
+        start: (input: OAuthFlowStart, init?: RequestInit) =>
+          call(OAuthFlowStarted, "/api/social-accounts/oauth/start", {
+            method: "POST",
+            json: input,
+            init,
+          }),
+        get: (id: string, init?: RequestInit) =>
+          call(OAuthFlow, `/api/social-accounts/oauth/${enc(id)}`, { init }),
+        confirm: (id: string, input: OAuthFlowConfirm, init?: RequestInit) =>
+          call(OAuthFlow, `/api/social-accounts/oauth/${enc(id)}/confirm`, {
+            method: "POST",
+            json: input,
+            init,
+          }),
+        cancel: (id: string, init?: RequestInit) =>
+          call(OAuthFlow, `/api/social-accounts/oauth/${enc(id)}/cancel`, {
+            method: "POST",
+            init,
+          }),
+      },
       /** Queue "Geçmiş paylaşımları çek" for an Instagram account (or get the running one). */
       importInstagramHistory: (id: string, init?: RequestInit) =>
         call(InstagramImportStart, `/api/social-accounts/${enc(id)}/instagram-import`, {
