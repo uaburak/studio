@@ -61,6 +61,7 @@ import {
   search,
   sectionGroups,
 } from "../../src/renderer/features/settings/catalog.ts";
+import { mirrorLine } from "../../src/renderer/features/settings/sections/publishing.tsx";
 import { SettingsSheet } from "../../src/renderer/features/settings/settings-sheet.tsx";
 import { openSettings } from "../../src/renderer/features/settings/store.ts";
 import { ApiContext } from "../../src/renderer/lib/api.ts";
@@ -520,5 +521,52 @@ describe("accounts table", () => {
     expect(accounts.bridge.saveMetaApp).toHaveBeenCalledWith({ appId: "123", secret: "TOPSECRET" });
     await vi.waitFor(() => expect(secret).toHaveValue(""));
     expect(await screen.findByText("Kaydedildi.")).toBeInTheDocument();
+  });
+});
+
+// --- Yayın: the mirror's read-only line ---------------------------------------------------------------
+
+describe("Bulutla eşitleme (read-only)", () => {
+  const NOW = new Date("2026-12-04T12:00:00.000Z");
+  const on = { enabled: true, url: "https://api.studio.test", lastOk: true, lastError: null };
+
+  it("says on and when, the error, or off; nothing without mirroring", () => {
+    expect(mirrorLine({ ...on, lastAt: "2026-12-04T11:58:00.000Z" }, NOW)).toEqual({
+      text: "açık · son: 2dk önce",
+      problem: false,
+    });
+    expect(
+      mirrorLine(
+        { ...on, lastAt: "2026-12-04T11:59:30.000Z", lastOk: false, lastError: "bağlantı yok" },
+        NOW,
+      ),
+    ).toEqual({ text: "açık · hata: bağlantı yok (şimdi)", problem: true });
+    expect(mirrorLine({ ...on, lastAt: null, lastOk: null }, NOW)?.text).toBe(
+      "açık · henüz eşitlenmedi",
+    );
+    expect(
+      mirrorLine({ enabled: false, url: null, lastAt: null, lastOk: null, lastError: null }, NOW)
+        ?.text,
+    ).toBe("kapalı");
+    expect(mirrorLine(undefined, NOW)).toBeNull();
+  });
+
+  it("shows the line in Ayarlar → Yayın with no switch", async () => {
+    const publishing = api.publishing as unknown as { status: () => Promise<object> };
+    const original = publishing.status;
+    publishing.status = async () => ({
+      ...(await original()),
+      mirror: { ...on, lastAt: new Date().toISOString(), lastOk: false, lastError: "401" },
+    });
+    try {
+      state.settings = { ...state.settings, settingsSection: "publishing" };
+      useAppStore.setState({ settingsOpen: true });
+      wrap(<SettingsSheet />);
+      expect(await screen.findByText("Bulutla eşitleme")).toBeInTheDocument();
+      expect(await screen.findByText(/^açık · hata: 401/)).toBeInTheDocument();
+      expect(screen.queryByRole("switch", { name: /eşitleme/i })).not.toBeInTheDocument();
+    } finally {
+      publishing.status = original;
+    }
   });
 });

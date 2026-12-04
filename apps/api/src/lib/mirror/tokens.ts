@@ -52,6 +52,20 @@ export async function resolveMirrorToken(
   return { mirrorTokenId: row.id, tenantId: row.tenantId, name: row.name };
 }
 
+/**
+ * A Mac mirrors to this cloud: a live mirror token that was used at least once (the Mac's loop
+ * touches `last_seen_at`). Production requests then go to `mac_requests`; before that (the Mac
+ * still connects as a worker) they stay `content.generate` jobs.
+ */
+export async function mirrorActive(db: D1Database): Promise<boolean> {
+  const row = await db
+    .prepare(
+      "SELECT 1 AS ok FROM mirror_tokens WHERE revoked_at IS NULL AND last_seen_at IS NOT NULL LIMIT 1",
+    )
+    .first();
+  return row !== null;
+}
+
 export async function mintMirrorToken(): Promise<{ token: string; tokenHash: string }> {
   const token = `${MIRROR_TOKEN_PREFIX}${randomToken(32)}`;
   return { token, tokenHash: await sha256Hex(token) };

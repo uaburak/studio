@@ -11,6 +11,8 @@ import {
   ClientRevisionResult,
   DEFAULT_TENANT_ID,
   EntityId,
+  MacRequestCreate,
+  MacRequestQueued,
   PlanProposalPut,
   PlanProposalResult,
   RunComplete,
@@ -25,14 +27,29 @@ import { and, eq } from "drizzle-orm";
 import { runChat } from "../chat/command.ts";
 import { turnContext, turnMessage, withBrandNotes } from "../chat/read.ts";
 import { createDb, type Db } from "../db/client.ts";
-import { agentRuns, clientFeedback, clientShares, users } from "../db/schema.ts";
+import {
+  agentRuns,
+  brands,
+  clientFeedback,
+  clientShares,
+  conversations,
+  users,
+} from "../db/schema.ts";
+import { outOfScope, runScope } from "../lib/admin-scope.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
 import { announceChange, clientShareChange } from "../lib/changes.ts";
-import { clientChatForbidden, clientConversationOfRun } from "../lib/client-chat.ts";
+import {
+  clientChatForbidden,
+  clientConversationOfRun,
+  isClientConversation,
+} from "../lib/client-chat.ts";
 import { CLIENT_DECISION, shareVersion, toClientContent } from "../lib/client-portal.ts";
 import { type ClientScope, loadVisibleContent } from "../lib/client-scope.ts";
-import { badRequest, invalidTransition, notFound } from "../lib/errors.ts";
+import { ApiProblem, badRequest, invalidTransition, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
+import { enqueueMacRequest } from "../lib/mirror/settings.ts";
+import { mirrorActive } from "../lib/mirror/tokens.ts";
+import { isCloud } from "../lib/mode.ts";
 import { createRouter, errors, json, jsonBody } from "../lib/router.ts";
 import { requireWorkerToken } from "../middleware/worker-auth.ts";
 import { listVisibleContents, visibleCalendar } from "./client.ts";
@@ -453,3 +470,98 @@ workerRunRoutes
       return c.json(ClientRevisionResult.parse({ kind, feedbackId }), 201);
     },
   );
+
+// --- production requests for the Mac (cloud chat, Aşama 8) -----------------------------------------
+//
+// The cloud makes nothing (MAC-ONCELIKLI-PLAN.md): a post the chat is asked for becomes a row of
+// `mac_requests`, which the Mac reads from the mirror's change feed, makes and reports back. The
+// brand is the run's, never the model's choice: a customer conversation's own brand, an Admin's
+// conversation brand (its scope), or for the owner the named brand / the conversation's brand.
+
+workerRunRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/worker/runs/{runId}/mac-requests",
+    tags,
+    security,
+    summary: "Queue a production request of the run's conversation for the Mac (cloud chat)",
+    description:
+      "Cloud mode only. Customer conversations: always queued (`mac_requests`) for the " +
+      "conversation's brand. Owner and Admin conversations: queued while a Mac mirrors to this " +
+      "cloud; otherwise nothing is written and the answer says `mirror_off` (the chat then queues " +
+      "a `content.generate` job for a Mac connected as a worker, so a request is never made " +
+      "twice). 409 when the run is no longer running.",
+    request: { params: RunParams, body: jsonBody(MacRequestCreate) },
+    responses: {
+      200: json(MacRequestQueued, "Not queued (`mirror_off`)."),
+      201: json(MacRequestQueued, "Queued."),
+      400: errors[400],
+      401: unauthorized,
+      404: errors[404],
+      409: errors[409],
+    },
+  }),
+  async (c) => {
+    if (!isCloud(c.env)) {
+      throw new ApiProblem("not_found", "Mac istekleri yalnızca bulutta tutulur.");
+    }
+    const db = createDb(c.env.DB);
+    const { runId } = c.req.valid("param");
+    const input = c.req.valid("json");
+    const run = await db.query.agentRuns.findFirst({ where: eq(agentRuns.id, runId) });
+    if (!run) throw notFound("agent run", runId);
+    if (run.status !== "running") {
+      throw invalidTransition(`run ${run.id} is ${run.status}; it accepts no more writes`);
+    }
+    const conversation = await db.query.conversations.findFirst({
+      where: eq(conversations.id, run.conversationId),
+    });
+    if (!conversation) throw notFound("conversation", run.conversationId);
+
+    let brandId: string;
+    let requestedBy: string | null;
+    let requestedByKind: "client" | "member" | "owner";
+    if (isClientConversation(conversation)) {
+      if (!conversation.brandId) throw clientChatForbidden();
+      brandId = conversation.brandId;
+      requestedBy = conversation.clientUserId;
+      requestedByKind = "client";
+    } else {
+      const scope = await runScope(db, runId);
+      const wanted = input.brandId ?? conversation.brandId;
+      if (!wanted)
+        throw badRequest("Önce bir marka seç.", [{ path: "brandId", message: "gerekli" }]);
+      if (scope !== null && scope !== "unknown") {
+        if (!scope.brandIds.includes(wanted)) throw outOfScope("Marka");
+        requestedBy = scope.scopeUserId;
+        requestedByKind = "member";
+      } else {
+        requestedBy = null;
+        requestedByKind = "owner";
+      }
+      const brand = await db.query.brands.findFirst({ where: eq(brands.id, wanted) });
+      if (!brand) throw notFound("brand", wanted);
+      brandId = wanted;
+      if (!(await mirrorActive(c.env.DB))) {
+        return c.json(
+          MacRequestQueued.parse({ queued: false, requestId: null, brandId, reason: "mirror_off" }),
+          200,
+        );
+      }
+    }
+    const requestId = await enqueueMacRequest(c.env, {
+      brandId,
+      payload: {
+        brief: input.brief,
+        type: input.type ?? "post",
+        targetPlatforms: input.targetPlatforms?.length ? input.targetPlatforms : ["instagram"],
+        ...(input.title ? { title: input.title } : {}),
+        ...(input.instructions ? { instructions: input.instructions } : {}),
+      },
+      requestedBy,
+      requestedByKind,
+      conversationId: conversation.id,
+    });
+    return c.json(MacRequestQueued.parse({ queued: true, requestId, brandId, reason: null }), 201);
+  },
+);

@@ -14,6 +14,11 @@ export interface CloudJobDeps {
   attempt: number;
   /** This API, called in-process as a worker (cloud-run/api-client.ts). */
   client: ApiClient;
+  /**
+   * The same API naming a chat run (`X-Studio-Run`): Admin turns get their brand scope, customer
+   * turns only their own turn API. Absent in tests that build deps by hand (then `client`).
+   */
+  forRun?(runId: string): ApiClient;
   /** Outbound requests (Gemini). */
   fetch: typeof fetch;
   /**

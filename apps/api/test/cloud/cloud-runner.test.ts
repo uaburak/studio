@@ -251,13 +251,18 @@ describe("cloud runner: the Mac is off", () => {
         why: "type",
       });
     }
-    // The owner's chat has read tools, the plan card and the Mac queue; no production tool.
+    // The owner's chat has read tools, the plan card, the Mac queue and the schedule tools that
+    // only ask for confirmation (cloud-chat-tools.test.ts); no production tool.
     expect(CLOUD_CHAT_TOOLS.map((t) => t.name)).toEqual([
       "list_brands",
       "get_brand",
       "list_contents",
       "propose_plan",
       "queue_for_mac",
+      "list_schedules",
+      "reschedule",
+      "cancel_schedule",
+      "approval_status",
     ]);
   });
 

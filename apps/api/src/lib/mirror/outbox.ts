@@ -5,6 +5,7 @@ import {
   readReelVersionInfo,
   type WorkerMirrorOutbox,
 } from "@studio/contract";
+import { readBrandKit } from "../../routes/brand-kits.ts";
 import { sha256Hex } from "../crypto.ts";
 import { PUSH_COLUMNS, type SqlValue, selectList, str } from "./columns.ts";
 import {
@@ -273,7 +274,9 @@ export async function refreshMacRequests(db: D1Database, now: number): Promise<v
 /** The small tables, whole, and their fingerprint. */
 async function smallTables(
   db: D1Database,
-): Promise<{ items: MirrorItem[]; userIds: string[]; hash: number }> {
+  media: R2Bucket | undefined,
+  now: number,
+): Promise<{ items: MirrorItem[]; userIds: string[]; logoAssetIds: string[]; hash: number }> {
   const all = async (sql: string) => (await db.prepare(sql).all<Row>()).results;
   const brands = await all(`SELECT ${selectList(PUSH_COLUMNS.brands)} FROM brands ORDER BY id`);
   const users = await all(
@@ -292,9 +295,21 @@ async function smallTables(
   const locations = await all(
     `SELECT ${selectList(PUSH_COLUMNS.publish_locations)} FROM publish_locations ORDER BY brand_id, location_id`,
   );
+  // Invites still good (an expired one cannot be accepted anyway), so a customer invited here
+  // accepts it in the cloud; a retired one (`used_at`) goes too.
+  const invites = (
+    await db
+      .prepare(
+        `SELECT ${selectList(PUSH_COLUMNS.user_invites, "i")} FROM user_invites i JOIN users u ON u.id = i.user_id ` +
+          "WHERE u.role IN ('client', 'member') AND i.expires_at > ? ORDER BY i.id",
+      )
+      .bind(now)
+      .all<Row>()
+  ).results;
   const items: MirrorItem[] = [];
   for (const row of brands) items.push({ op: "upsert", table: "brands", row });
   for (const row of users) items.push({ op: "upsert", table: "users", row });
+  for (const row of invites) items.push({ op: "upsert", table: "user_invites", row });
   for (const user of users) {
     const id = String(user.id);
     items.push({
@@ -315,10 +330,26 @@ async function smallTables(
       rows: locations.filter((r) => r.brand_id === id),
     });
   }
+  // What the customers see of each brand kit: its logos (their files go as assets) and palette.
+  // A kit never saved here is not sent (it would empty the cloud's).
+  const logoAssetIds: string[] = [];
+  for (const brand of media ? brands : []) {
+    const id = String(brand.id);
+    const kit = await readBrandKit(media as R2Bucket, id);
+    if (kit.updatedAt === null) continue;
+    const logos = kit.logos.map((l) => ({ assetId: l.assetId, background: l.background }));
+    logoAssetIds.push(...logos.map((l) => l.assetId));
+    items.push({
+      op: "upsert",
+      table: "brand_kits",
+      row: { brand_id: id, logos: JSON.stringify(logos), palette: JSON.stringify(kit.palette) },
+    });
+  }
   const digest = await sha256Hex(JSON.stringify(items));
   return {
     items,
     userIds: users.map((u) => String(u.id)),
+    logoAssetIds,
     hash: Number.parseInt(digest.slice(0, 12), 16),
   };
 }
@@ -346,17 +377,26 @@ async function deletions(db: D1Database): Promise<{ table: string; id: string }[
 
 export async function buildOutbox(
   db: D1Database,
-  options: { cursor: string | null; smallHash: number | null; now: number; maxItems?: number },
+  options: {
+    cursor: string | null;
+    smallHash: number | null;
+    now: number;
+    maxItems?: number;
+    /** The Mac's media bucket (brand kits); without it no kit is sent. */
+    media?: R2Bucket;
+  },
 ): Promise<WorkerMirrorOutbox> {
   const maxItems = Math.min(options.maxItems ?? MIRROR_PAGE_ITEMS, MIRROR_PAGE_ITEMS);
   await refreshMacRequests(db, options.now);
   const page = new Page(db);
 
-  const small = await smallTables(db);
+  const small = await smallTables(db, options.media, options.now);
   const smallChanged = small.hash !== options.smallHash;
   if (smallChanged) {
     page.items.push(...small.items);
     for (const id of small.userIds) page.marks.push({ table: "users", id });
+    // The kits' logo files, with their asset rows (the cloud writes the kit after them).
+    for (const id of small.logoAssetIds) await page.asset(id);
   }
 
   const sources: StampSource<Root>[] = [

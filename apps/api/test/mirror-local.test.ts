@@ -11,6 +11,7 @@
  */
 import { env, exports } from "cloudflare:workers";
 import {
+  type BrandUserWithInvite,
   type Content,
   type MirrorChange,
   PublishingStatus,
@@ -20,6 +21,7 @@ import {
   WorkerPublishingConfig,
 } from "@studio/contract";
 import { afterEach, describe, expect, it } from "vitest";
+import { sha256Hex } from "../src/lib/crypto.ts";
 import {
   api,
   approvedContent,
@@ -29,7 +31,9 @@ import {
   expectError,
   inOneHour,
   localFetch,
+  uniq,
 } from "./helpers.ts";
+import { solidPng, uploadFile } from "./lifecycle-helpers.ts";
 
 const AUTH = () => ({ Authorization: `Bearer ${env.WORKER_TOKEN}` });
 const TOKEN = `smt_${"a".repeat(43)}`;
@@ -292,6 +296,61 @@ describe("the outbox", () => {
   });
 });
 
+describe("the outbox: invites and the brand kit", () => {
+  it("sends a customer's invite (hash only) and the kit's logos and colours, never the rest", async () => {
+    const brand = await createBrand();
+    const invited = await api<BrandUserWithInvite>("POST", `/api/brands/${brand.id}/users`, {
+      name: "Müşteri",
+      email: `${uniq("musteri")}@example.com`,
+      role: "client",
+    });
+    expect(invited.status, JSON.stringify(invited.body)).toBe(201);
+    const logo = await uploadFile(brand.id, await solidPng(8, 8), "image/png", "logo.png");
+    const kit = await api("PUT", `/api/brands/${brand.id}/kit`, {
+      logos: [{ assetId: logo.id, background: "light" }],
+      palette: [{ name: "primary", hex: "#112233" }],
+      notes: "Ajansın iç notu",
+    });
+    expect(kit.status, JSON.stringify(kit.body)).toBe(200);
+    await enable();
+    const pushed = await drainOutbox();
+
+    const invite = pushed.find((i) => i.op === "upsert" && i.table === "user_invites");
+    expect(invite && invite.op === "upsert" ? invite.row : null).toMatchObject({
+      user_id: invited.body.user.id,
+      code_hash: await sha256Hex(invited.body.invite.token),
+      used_at: null,
+    });
+    expect(JSON.stringify(pushed)).not.toContain(invited.body.invite.token);
+
+    const kitItem = pushed.find((i) => i.op === "upsert" && i.table === "brand_kits");
+    expect(kitItem && kitItem.op === "upsert" ? kitItem.row : null).toEqual({
+      brand_id: brand.id,
+      logos: JSON.stringify([{ assetId: logo.id, background: "light" }]),
+      palette: JSON.stringify([{ name: "primary", hex: "#112233" }]),
+    });
+    expect(JSON.stringify(pushed)).not.toContain("Ajansın iç notu");
+    // The logo's asset row goes with it (its file is uploaded from the page's media list).
+    expect(
+      pushed.some((i) => i.op === "upsert" && i.table === "assets" && i.row.id === logo.id),
+    ).toBe(true);
+    // Nothing changed: the kit and the invite do not go again.
+    const quiet = await drainOutbox();
+    expect(
+      quiet.some(
+        (i) => i.op === "upsert" && (i.table === "brand_kits" || i.table === "user_invites"),
+      ),
+    ).toBe(false);
+    // A new colour: the kit goes again.
+    await api("PUT", `/api/brands/${brand.id}/kit`, {
+      logos: [{ assetId: logo.id, background: "light" }],
+      palette: [{ name: "primary", hex: "#445566" }],
+    });
+    const again = await drainOutbox();
+    expect(again.some((i) => i.op === "upsert" && i.table === "brand_kits")).toBe(true);
+  });
+});
+
 describe("applying the cloud's changes", () => {
   async function apply(items: MirrorChange[], cursor = "2:1:0:x") {
     const res = await worker<{ applied: number; skipped: number; jobs: string[] }>(
@@ -302,6 +361,49 @@ describe("applying the cloud's changes", () => {
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     return res.body;
   }
+
+  it("an account the cloud found signed out is marked here, unless it changed here since", async () => {
+    const { account } = await scheduledPost();
+    await enable();
+    const before = await env.DB.prepare("select updated_at from social_accounts where id = ?")
+      .bind(account.id)
+      .first<{ updated_at: number }>();
+    const at = (before?.updated_at ?? 0) + 1_000;
+    const signedOut: MirrorChange[] = [
+      { table: "social_accounts", row: { id: account.id, status: "needs_reauth", updated_at: at } },
+      {
+        table: "social_account_tokens",
+        row: { social_account_id: account.id, health: "invalid", checked_at: at, updated_at: at },
+      },
+    ];
+    // A token row to mark (the account was made without one).
+    await env.DB.prepare(
+      "insert into social_account_tokens (social_account_id, ciphertext, iv, health, created_at, updated_at) values (?, 'c', 'i', 'valid', ?, ?) on conflict do nothing",
+    )
+      .bind(account.id, before?.updated_at ?? 0, before?.updated_at ?? 0)
+      .run();
+    expect((await apply(signedOut)).applied).toBe(2);
+    const marked = await env.DB.prepare(
+      "select a.status, a.updated_at, t.health from social_accounts a join social_account_tokens t on t.social_account_id = a.id where a.id = ?",
+    )
+      .bind(account.id)
+      .first();
+    expect(marked).toEqual({ status: "needs_reauth", updated_at: at, health: "invalid" });
+    // Twice: nothing.
+    expect((await apply(signedOut)).applied).toBe(0);
+    // Reconnected here later: an older mark from the cloud does not undo it.
+    await env.DB.prepare(
+      "update social_accounts set status = 'connected', updated_at = ? where id = ?",
+    )
+      .bind(at + 5_000, account.id)
+      .run();
+    expect((await apply(signedOut)).applied).toBe(0);
+    expect(
+      await env.DB.prepare("select status from social_accounts where id = ?")
+        .bind(account.id)
+        .first(),
+    ).toEqual({ status: "connected" });
+  });
 
   it("a cancel from the cloud cancels here; a newer move is taken; the same page twice changes nothing", async () => {
     const a = await scheduledPost();

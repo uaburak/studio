@@ -1,4 +1,16 @@
-import type { MirrorBatchResult, MirrorItem, MirrorPushTable, MirrorRow } from "@studio/contract";
+import {
+  type BrandKit,
+  BrandKitColor,
+  BrandKitLogo,
+  MAX_KIT_COLORS,
+  MAX_KIT_LOGOS,
+  type MirrorBatchResult,
+  type MirrorItem,
+  type MirrorPushTable,
+  type MirrorRow,
+} from "@studio/contract";
+import { z } from "zod";
+import { brandKitKey, readBrandKit } from "../../routes/brand-kits.ts";
 import {
   num,
   PUSH_COLUMNS,
@@ -24,7 +36,10 @@ import {
  * - customer decisions and notes: the cloud (a share keeps its decision unless the Mac sent the
  *   post again or recorded a newer decision itself, e.g. a verbal approval);
  * - schedules (`decideSchedule`): a cancel is final on both sides, once the cloud started
- *   publishing its copy wins, otherwise the higher time revision (`rev`, `rev_at`) wins.
+ *   publishing its copy wins, otherwise the higher time revision (`rev`, `rev_at`) wins;
+ * - customer and Admin accounts: the Mac's, except a password set in the cloud (the customers sign
+ *   in there); their invites: the Mac's, except that one accepted in the cloud stays accepted;
+ * - brand kits: the Mac's logos and palette replace the cloud's (the rest of the kit stays).
  */
 
 export interface CloudApplyResult extends MirrorBatchResult {
@@ -53,6 +68,10 @@ const RANK: Record<MirrorPushTable, number> = {
   schedules: 12,
   post_insights: 13,
   mac_requests: 14,
+  // After the accounts they belong to.
+  user_invites: 2,
+  // After the logos' asset rows.
+  brand_kits: 15,
 };
 
 function rankOf(item: MirrorItem): number {
@@ -68,6 +87,7 @@ const NULLABLE_REFS: Partial<Record<MirrorPushTable, Record<string, string>>> = 
   client_feedback: { user_id: "users", version_id: "content_versions" },
   client_shares: { decided_by: "users" },
   content_version_slides: { rendered_asset_id: "assets" },
+  user_invites: { created_by: "users" },
 };
 
 /** Tables whose rows are newer by `updated_at` on either side (last writer wins). */
@@ -90,6 +110,8 @@ export async function applyMirrorBatch(
   db: D1Database,
   items: readonly MirrorItem[],
   now = Date.now(),
+  /** The cloud's media bucket (brand kits); without it a kit item is refused. */
+  media?: R2Bucket,
 ): Promise<CloudApplyResult> {
   const result: CloudApplyResult = {
     applied: 0,
@@ -104,7 +126,7 @@ export async function applyMirrorBatch(
   const refs: { index: number; row: MirrorRow }[] = [];
   for (const { item, index } of ordered) {
     try {
-      const outcome = await applyItem(db, item, now, result);
+      const outcome = await applyItem(db, item, now, result, media);
       if (outcome === "kept") result.kept++;
       else result.applied++;
       if (item.op === "upsert" && item.table === "contents") refs.push({ index, row: item.row });
@@ -135,6 +157,7 @@ async function applyItem(
   item: MirrorItem,
   now: number,
   result: CloudApplyResult,
+  media: R2Bucket | undefined,
 ): Promise<Outcome> {
   switch (item.op) {
     case "delete":
@@ -164,8 +187,18 @@ async function applyItem(
       if (role !== "client" && role !== "member") {
         throw new Refused("users: yalnızca müşteri ve Admin hesapları aynalanır");
       }
-      return run(upsertStatement(db, table, row));
+      // A password set in the cloud (an invite accepted there, a change of password) stays: the
+      // customers sign in to the cloud only, the Mac never sets their password.
+      return run(
+        upsertStatement(db, table, row, {
+          set: { password_hash: "coalesce(users.password_hash, excluded.password_hash)" },
+        }),
+      );
     }
+    case "user_invites":
+      return applyInvite(db, row);
+    case "brand_kits":
+      return applyBrandKit(db, media, row);
     case "content_version_slides":
     case "user_brands":
     case "publish_locations":
@@ -272,6 +305,92 @@ function macRequestStatement(db: D1Database, row: MirrorRow): D1PreparedStatemen
         "WHERE id = ?6 AND (status IS NOT ?1 OR job_id IS NOT ?2 OR content_id IS NOT ?3 OR error IS NOT ?4)",
     )
     .bind(v.status, v.job_id, v.content_id, v.error, v.updated_at ?? Date.now(), v.id);
+}
+
+// --- invites and brand kits ----------------------------------------------------------------------
+
+/**
+ * An invite made on the Mac (the code's hash only): a customer or an Admin accepts it in the cloud.
+ * Never for an account the cloud does not hold or for an owner. Accepting (or retiring) it in the
+ * cloud is final: `used_at` once set stays.
+ */
+async function applyInvite(db: D1Database, row: MirrorRow): Promise<Outcome> {
+  const owner = await db
+    .prepare("SELECT role FROM users WHERE id = ?")
+    .bind(str(row, "user_id"))
+    .first<{ role: string }>();
+  if (!owner) throw new Refused("user_invites: hesap bulutta yok");
+  if (owner.role !== "client" && owner.role !== "member") {
+    throw new Refused("user_invites: yalnızca müşteri ve Admin davetleri aynalanır");
+  }
+  if (!/^[0-9a-f]{64}$/.test(str(row, "code_hash") ?? "")) {
+    throw new Refused("user_invites: code_hash geçersiz");
+  }
+  return run(
+    upsertStatement(db, "user_invites", row, {
+      set: {
+        used_at: "coalesce(user_invites.used_at, excluded.used_at)",
+        // The account and the code of an invite never change.
+        user_id: "user_invites.user_id",
+        code_hash: "user_invites.code_hash",
+      },
+    }),
+  );
+}
+
+const KitLogos = z.array(BrandKitLogo).max(MAX_KIT_LOGOS);
+const KitPalette = z.array(BrandKitColor).max(MAX_KIT_COLORS);
+
+function parseJsonColumn<T extends z.ZodType>(row: MirrorRow, column: string, schema: T) {
+  try {
+    const parsed = schema.safeParse(JSON.parse(str(row, column) ?? "[]"));
+    if (parsed.success) return parsed.data as z.output<T>;
+  } catch {
+    // not JSON
+  }
+  throw new Refused(`brand_kits: ${column} okunamadı`);
+}
+
+/**
+ * The customer-visible part of a brand kit (logos, palette) into the cloud's `kit.json`. The rest
+ * of a kit the cloud already holds (fonts, samples, notes from before mirroring) is kept; a logo
+ * whose asset row is not here (or is another brand's) is left out.
+ */
+async function applyBrandKit(
+  db: D1Database,
+  media: R2Bucket | undefined,
+  row: MirrorRow,
+): Promise<Outcome> {
+  if (!media) throw new Refused("brand_kits: medya deposu yok");
+  const brandId = str(row, "brand_id") as string;
+  const brand = await db.prepare("SELECT id FROM brands WHERE id = ?").bind(brandId).first();
+  if (!brand) throw new Refused("brand_kits: marka bulutta yok");
+  const logos = parseJsonColumn(row, "logos", KitLogos);
+  const palette = parseJsonColumn(row, "palette", KitPalette);
+  const ids = logos.map((l) => l.assetId);
+  const known = new Set<string>();
+  if (ids.length > 0) {
+    const res = await db
+      .prepare(
+        "SELECT id FROM assets WHERE brand_id = ? AND deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))",
+      )
+      .bind(brandId, JSON.stringify(ids))
+      .all<{ id: string }>();
+    for (const r of res.results) known.add(r.id);
+  }
+  const current = await readBrandKit(media, brandId);
+  const next = { ...current, logos: logos.filter((l) => known.has(l.assetId)), palette };
+  if (
+    JSON.stringify(next.logos) === JSON.stringify(current.logos) &&
+    JSON.stringify(next.palette) === JSON.stringify(current.palette)
+  ) {
+    return "kept";
+  }
+  const stored: BrandKit = { ...next, updatedAt: new Date().toISOString() };
+  await media.put(brandKitKey(brandId), JSON.stringify(stored), {
+    httpMetadata: { contentType: "application/json" },
+  });
+  return "applied";
 }
 
 // --- whole child sets -------------------------------------------------------------------------

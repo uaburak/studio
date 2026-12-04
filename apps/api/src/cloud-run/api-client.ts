@@ -1,4 +1,4 @@
-import { type ApiClient, createApiClient } from "@studio/contract";
+import { type ApiClient, CLIENT_RUN_HEADER, createApiClient } from "@studio/contract";
 import { app } from "../app.ts";
 import { CLOUD_RUNNER_PROPS } from "../middleware/access.ts";
 
@@ -22,4 +22,18 @@ export function inProcessFetch(env: Env, waitUntil: (p: Promise<unknown>) => voi
 
 export function inProcessClient(apiFetch: typeof fetch): ApiClient {
   return createApiClient({ baseUrl: INTERNAL_BASE, fetch: apiFetch });
+}
+
+/**
+ * The same, naming a chat run on every call (`X-Studio-Run`), like the Mac's worker does: an
+ * Admin's turn then gets the Admin's brand scope (lib/admin-scope.ts `runScopeGuard`) and a
+ * customer's turn reaches only its own turn API (lib/client-chat.ts `clientRunGuard`).
+ */
+export function inProcessClientForRun(apiFetch: typeof fetch, runId: string): ApiClient {
+  const withRun: typeof fetch = (input, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set(CLIENT_RUN_HEADER, runId);
+    return apiFetch(input, { ...init, headers });
+  };
+  return inProcessClient(withRun);
 }

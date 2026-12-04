@@ -81,7 +81,13 @@ export async function enqueueMacRequest(
   env: Env,
   input: {
     brandId: string;
-    payload: { title?: string; brief: string; type?: string; targetPlatforms?: string[] };
+    payload: {
+      title?: string;
+      brief: string;
+      type?: string;
+      targetPlatforms?: string[];
+      instructions?: string;
+    };
     requestedBy: string | null;
     requestedByKind: "client" | "member" | "owner";
     conversationId?: string | null;

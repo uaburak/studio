@@ -288,6 +288,8 @@ import {
 } from "./job.ts";
 import { MentionCandidateList } from "./mention.ts";
 import {
+  type MacRequestCreate,
+  MacRequestQueued,
   type MirrorBatch,
   MirrorBatchResult,
   MirrorChanges,
@@ -2121,6 +2123,16 @@ export function createApiClient(options: ApiClientOptions = {}) {
             init: runInit(runId, init),
           }),
       },
+      /**
+       * A production request for the Mac (cloud chat, Aşama 8): `mac_requests`, or not queued
+       * (`mirror_off`) when no Mac mirrors yet. Names the run in `X-Studio-Run`.
+       */
+      macRequest: (runId: string, input: MacRequestCreate, init?: RequestInit) =>
+        call(MacRequestQueued, `/api/worker/runs/${enc(runId)}/mac-requests`, {
+          method: "POST",
+          json: input,
+          init: runInit(runId, init),
+        }),
     },
 
     workerSchedules: {

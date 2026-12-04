@@ -188,6 +188,10 @@ export const PUSH_COLUMNS: Record<MirrorPushTable, readonly string[]> = {
   ],
   // The Mac's state of a request the cloud made (the request itself is the cloud's).
   mac_requests: ["id", "status", "job_id", "content_id", "error", "updated_at"],
+  // Invites (the code's SHA-256 only) of customer and Admin accounts.
+  user_invites: ["id", "user_id", "code_hash", "created_by", "created_at", "expires_at", "used_at"],
+  // Not a table: the customer-visible part of `brands/{id}/kit.json` (logos, palette as JSON).
+  brand_kits: ["brand_id", "logos", "palette"],
 };
 
 /** Primary key column(s) per pushed table. */
@@ -207,6 +211,8 @@ export const PUSH_KEYS: Record<MirrorPushTable, readonly string[]> = {
   schedules: ["id"],
   post_insights: ["schedule_id"],
   mac_requests: ["id"],
+  user_invites: ["id"],
+  brand_kits: ["brand_id"],
 };
 
 /** The parent column of the tables sent as whole sets (`replace`). */
@@ -295,6 +301,8 @@ export const PULL_COLUMNS: Record<MirrorPullTable, readonly string[]> = {
     "created_at",
     "updated_at",
   ],
+  social_accounts: ["id", "status", "updated_at"],
+  social_account_tokens: ["social_account_id", "health", "checked_at", "updated_at"],
 };
 
 export type SqlValue = string | number | null;

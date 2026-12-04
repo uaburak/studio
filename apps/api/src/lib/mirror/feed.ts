@@ -6,7 +6,8 @@ import { collectSince, decodeCursor, encodeCursor, type StampSource } from "./st
  * GET /api/mirror/changes (cloud mode): what happened in the cloud that the Mac must know, after a
  * cursor: customer notes and decisions, schedules moved, cancelled or published here (with their
  * publish logs), files customers uploaded, customer conversations and their messages, production
- * requests for the Mac. Rows the Mac itself wrote come back too (applied as no-ops there): the
+ * requests for the Mac, accounts marked `needs_reauth` here. Rows the Mac itself wrote come back
+ * too (applied as no-ops there): the
  * feed does not tell writers apart, the Mac's apply compares.
  *
  * Every source reads by an indexed time column; nothing here writes.
@@ -121,6 +122,21 @@ export async function mirrorChanges(
       alias: "m",
     }),
     source(db, "mac_requests", { from: "mac_requests", stamp: "updated_at", key: "id" }),
+    // An account the cloud's publisher (or a statistics read) found signed out: the Mac shows
+    // "yeniden bağlan". Only that state travels back (a reconnect is made on the Mac and pushed).
+    // A few rows per brand: no index needed.
+    source(db, "social_accounts", {
+      from: "social_accounts",
+      stamp: "updated_at",
+      key: "id",
+      condition: "status = 'needs_reauth'",
+    }),
+    source(db, "social_account_tokens", {
+      from: "social_account_tokens",
+      stamp: "updated_at",
+      key: "social_account_id",
+      condition: "health = 'invalid'",
+    }),
   ];
   const page = await collectSince(sources, decodeCursor(since), limit, now);
   return {
