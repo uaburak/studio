@@ -51,7 +51,7 @@ import { draftEngineOf } from "../adapter/drafts.ts";
 import type { RenderKit } from "../model/brand-kit.ts";
 import { endEditorOpen, markEditorOpen } from "../open-timing.ts";
 import { assetIdOfUrl, linkKnownImages, rememberAsset } from "./assets.ts";
-import { BundleImages, type BundleSlide, encodeBundle, loadBundle } from "./bundle.ts";
+import { BundleImages, type BundleSlide, encodeBundle, openBundle } from "./bundle.ts";
 import type { ImportChange } from "./fidelity.ts";
 import {
   type CanvasFrame,
@@ -179,6 +179,10 @@ export interface WecraSessionDeps {
    */
   prepare?: (ed: EditorController) => Promise<void> | void;
 }
+
+/** Why no version is made while the opened document's pictures are still arriving. */
+export const PICTURES_LOADING =
+  "Görseller henüz yüklenmedi; sürüm onlarsız kaydedilmez. Birazdan yeniden dene.";
 
 /** A fresh session for new layers (Wecra makes ids `session:local`; each open gets its own). */
 const freshSession = () => 2 + (Math.floor(Date.now() / 1000) % 2_000_000_000);
@@ -447,24 +451,19 @@ export class WecraPostSession {
         const bytes = await this.fetch(version.editorDocument.assetId);
         if (ticket !== this.opening) return;
         markEditorOpen("bundle");
-        let bundle: Awaited<ReturnType<typeof loadBundle>>;
+        let bundle: ReturnType<typeof openBundle>;
         try {
-          bundle = await loadBundle(bytes, (id) => this.fetch(id));
+          // The canvas opens with the document; its pictures take their places as they arrive.
+          bundle = openBundle(bytes, (id) => this.fetch(id));
         } catch (e) {
           if (ticket === this.opening) await this.fallback(version, ticket, e);
           return;
         }
-        if (ticket !== this.opening) return;
-        markEditorOpen("images");
         this.sourceVersion = bundle.meta.sourceVersion ?? null;
         this.images = bundle.images;
         this.source = this.newSource(bundle.message);
-        this.set({
-          phase: "ready",
-          warnings: bundle.missing?.length
-            ? [`${bundle.missing.length} görsel medyada bulunamadı; yerleri boş görünür.`]
-            : [],
-        });
+        this.set({ phase: "ready", warnings: [] });
+        this.notePictures(bundle.pictures, ticket);
         markEditorOpen("document");
       } else {
         this.importHtml(version.slides, version.version);
@@ -475,6 +474,19 @@ export class WecraPostSession {
       this.set({ phase: "error", error: describe(e) });
       endEditorOpen("error");
     }
+  }
+
+  /** The pictures of the opened document arrived: the ones that could not be read are told. */
+  private notePictures(pictures: Promise<string[]>, ticket: number): void {
+    void pictures.then((missing) => {
+      if (ticket !== this.opening || missing.length === 0) return;
+      this.set({
+        warnings: [
+          ...this.state.warnings,
+          `${missing.length} görsel medyada bulunamadı; yerleri boş görünür.`,
+        ],
+      });
+    });
   }
 
   private importHtml(slides: ContentVersion["slides"], sourceVersion: number, warnings?: string[]) {
@@ -534,14 +546,13 @@ export class WecraPostSession {
     options: { baseHash: string | null; notice: boolean },
   ): Promise<void> {
     try {
-      const bundle = await loadBundle(draft.bundle, (id) => this.fetch(id));
-      if (ticket !== this.opening) return;
-      markEditorOpen("images");
+      const bundle = openBundle(draft.bundle, (id) => this.fetch(id));
       this.sourceVersion = bundle.meta.sourceVersion ?? null;
       this.images = bundle.images;
       this.restoring = { draft, baseHash: options.baseHash, notice: options.notice };
       this.source = this.newSource(bundle.message);
       this.set({ phase: "ready", origin: "document" });
+      this.notePictures(bundle.pictures, ticket);
       markEditorOpen("document");
     } catch (e) {
       // A draft that can't be read is no reason not to open the post: the version opens.
@@ -637,7 +648,11 @@ export class WecraPostSession {
     this.set({ blocker: this.frameBlocker(ed) });
     this.applyReadOnly();
     endEditorOpen("ready");
-    void picturesShown(ed).then(() => markEditorOpen("images-in"));
+    const images = this.images;
+    void images
+      .whenLoaded()
+      .then(() => picturesShown(ed))
+      .then(() => markEditorOpen("images-in"));
   };
 
   private async prepare(ed: EditorController): Promise<void> {
@@ -918,6 +933,12 @@ export class WecraPostSession {
       void this.storeDraft(ed.engine.encodeDocumentKiwi(), this.slides(), blocker);
       return blocker;
     }
+    if (closing && this.images.loading > 0) {
+      // The canvas opened before its pictures arrived (openBundle): a render now would miss them,
+      // so no version is made — the edits stay this Mac's draft.
+      void this.storeDraft(ed.engine.encodeDocumentKiwi(), this.slides(), null);
+      return PICTURES_LOADING;
+    }
     const capture = captureDocument(ed, closing);
     // A text drawn without its font would be published in the fallback (E9): the draft keeps it.
     const missing = missingFontMessage(missingFamilies(capture.facts));
@@ -943,6 +964,14 @@ export class WecraPostSession {
         return false;
       }
       clearTimeout(this.timer);
+      if (options.closing !== true && this.images.loading > 0) {
+        // The pictures are still arriving: the version is made with them, never without.
+        const ticket = this.opening;
+        this.set({ saving: true });
+        await this.images.whenLoaded();
+        this.set({ saving: false });
+        if (ticket !== this.opening) return false;
+      }
       const capture = this.captureSave(options.closing === true);
       if (typeof capture === "string") {
         this.set({ saveError: capture });
