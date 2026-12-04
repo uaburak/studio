@@ -62,8 +62,10 @@
   // POST /api/workers/tokens) and STUDIO_OWNER_SECRET (there is no "Mac itself").
   "secrets": { "required": ["TOKEN_ENCRYPTION_KEY", "STUDIO_BOOTSTRAP_TOKEN"] },
 
-  // Cloud worker (apps/cloud-worker): the Hub wakes it when no connected worker can take a job.
-  "services": [{ "binding": "CLOUD_WORKER", "service": "studio-cloud-worker" }],
+  // Cloud worker (apps/cloud-worker) is deployed but OFF: the owner does not want its extra cost
+  // (2026-12-04). To turn it on, add:
+  //   "services": [{ "binding": "CLOUD_WORKER", "service": "studio-cloud-worker" }],
+  // Without the binding the Hub never wakes it, so the container never starts (0 $).
 
   "d1_databases": [
     {
