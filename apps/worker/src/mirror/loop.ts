@@ -191,7 +191,11 @@ export class MirrorLoop {
       this.closeSocket();
       return;
     }
-    if (same && this.cloud) return;
+    if (same && this.cloud) {
+      // Read again (or first read before `start`): make sure the stream runs.
+      this.openSocket();
+      return;
+    }
     this.log.info(`mirror: on → ${next.url}`);
     this.cloud = createApiClient({
       baseUrl: next.url,
