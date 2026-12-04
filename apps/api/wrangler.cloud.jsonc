@@ -62,6 +62,9 @@
   // POST /api/workers/tokens) and STUDIO_OWNER_SECRET (there is no "Mac itself").
   "secrets": { "required": ["TOKEN_ENCRYPTION_KEY", "STUDIO_BOOTSTRAP_TOKEN"] },
 
+  // Cloud worker (apps/cloud-worker): the Hub wakes it when no connected worker can take a job.
+  "services": [{ "binding": "CLOUD_WORKER", "service": "studio-cloud-worker" }],
+
   "d1_databases": [
     {
       "binding": "DB",

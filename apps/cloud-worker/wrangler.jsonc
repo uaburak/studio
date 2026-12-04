@@ -44,11 +44,10 @@
       "class_name": "CloudWorkerHost",
       // Docker is not installed on the owner's Mac: build and push the image with the manual
       // GitHub Actions workflow (.github/workflows/cloud-worker-image.yml), then replace this with
-      // the registry reference it prints, e.g.
-      // "registry.cloudflare.com/<ACCOUNT_ID>/studio-cloud-worker:<git sha>".
-      // A Dockerfile path makes `wrangler deploy` build locally (needs Docker, linux/amd64).
-      "image": "../worker/Dockerfile.cloud",
-      "image_build_context": "../..",
+      // the registry reference it prints ("registry.cloudflare.com/<ACCOUNT_ID>/studio-cloud-worker:
+      // <git sha>"). A Dockerfile path ("../worker/Dockerfile.cloud" with "image_build_context":
+      // "../..") would make `wrangler deploy` build locally (needs Docker, linux/amd64).
+      "image": "registry.cloudflare.com/dd8b9e757657d35f82adff075509b048/studio-cloud-worker:16eac0c5772684e024e2718f427151b8810d2afb",
       // 1/2 vCPU, 4 GiB, 8 GB disk: headless Chromium + ffmpeg + Node. `basic` (1 GiB) is too
       // small for Chromium with Reels frames.
       "instance_type": "standard-1",
