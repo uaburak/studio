@@ -297,19 +297,37 @@ export const WEB_BINDING_PROPS = { via: "studio-web" } as const;
 /** The client's address as the web app's Worker writes it (believed only through its binding). */
 export const WEB_CLIENT_IP_HEADER = "X-Studio-Client-IP";
 
-/** The request came through the web app's service binding (`ctx.props`, never a header). */
-export function viaWebBinding(c: Context<AppEnv>): boolean {
+/**
+ * The `props` of the API's own runner (src/cloud-run): it calls this app in the same isolate
+ * (`app.fetch` with an execution context it builds), never over the network. No request from
+ * outside can carry them: a network request's `ctx.props` are empty, and a service binding's are
+ * fixed in the calling Worker's deployed configuration.
+ */
+export const CLOUD_RUNNER_PROPS = { via: "studio-cloud-runner" } as const;
+
+/** The audit log's name for what the API's own runner does. */
+export const CLOUD_RUNNER_NAME = "Bulut asistanı";
+
+function propsVia(c: Context<AppEnv>): unknown {
   let props: unknown;
   try {
     props = (c.executionCtx as { props?: unknown }).props;
   } catch {
-    return false; // no execution context (a direct `app.request` in tests)
+    return undefined; // no execution context (a direct `app.request` in tests)
   }
-  return (
-    typeof props === "object" &&
-    props !== null &&
-    (props as Record<string, unknown>).via === WEB_BINDING_PROPS.via
-  );
+  return typeof props === "object" && props !== null
+    ? (props as Record<string, unknown>).via
+    : undefined;
+}
+
+/** The request came through the web app's service binding (`ctx.props`, never a header). */
+export function viaWebBinding(c: Context<AppEnv>): boolean {
+  return propsVia(c) === WEB_BINDING_PROPS.via;
+}
+
+/** The request is the API's own runner calling in-process (`ctx.props`, never a header). */
+export function viaCloudRunner(c: Context<AppEnv>): boolean {
+  return propsVia(c) === CLOUD_RUNNER_PROPS.via;
 }
 
 /**
@@ -372,6 +390,15 @@ export async function isLocalRequest(c: Context<AppEnv>): Promise<boolean> {
 }
 
 export async function authenticate(c: Context<AppEnv>): Promise<Principal | null> {
+  // The API's own runner (src/cloud-run): a worker, like the Mac's, without a token.
+  if (viaCloudRunner(c)) {
+    return {
+      kind: "worker",
+      workerTokenId: null,
+      tenantId: DEFAULT_TENANT_ID,
+      name: CLOUD_RUNNER_NAME,
+    };
+  }
   if (await isLocalRequest(c)) return { kind: "local" };
   const authorization = c.req.header("Authorization");
   const token = bearerToken(authorization);
@@ -499,6 +526,8 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
  */
 function overRequestLimit(c: Context<AppEnv>, principal: Principal): number | null {
   if (c.req.header("Upgrade")?.toLowerCase() === "websocket") return null;
+  // The API's own runner: one job at a time, in-process (no network request to limit).
+  if (viaCloudRunner(c)) return null;
   let subject: string;
   if (principal.kind === "user") subject = `session:${principal.sessionId}`;
   else if (principal.kind === "worker") subject = `worker:${principal.workerTokenId ?? "shared"}`;

@@ -82,6 +82,17 @@ export const CLOUD_WORKER_FEATURES: readonly WorkerFeature[] = [
   "ai:openai",
 ];
 
+/**
+ * The API's own runner (apps/api src/cloud-run, 2026-12-04): what the cloud API does itself, with
+ * no container, while no connected worker can take a job: chat turns and HTML posts with the
+ * owner's Gemini API key (rendered with Cloudflare Browser Rendering while its free monthly hours
+ * last). Never Reels (`host:mac`), Wecra, the code engine, Claude or Apple Vision.
+ */
+export const CLOUD_API_FEATURES: readonly WorkerFeature[] = ["engine:html", "ai:gemini"];
+
+/** The worker id the API's own runner holds jobs under (`jobs.worker_id`). */
+export const CLOUD_API_WORKER_ID = "cloud-api";
+
 /** The features only the Mac has (never in `CLOUD_WORKER_FEATURES`). */
 export function isMacOnlyFeature(feature: string): boolean {
   return (
@@ -215,6 +226,9 @@ export function jobRequirementsFor(
         out.add("engine:code");
       }
       if (p.template && context.templateKind === "canvas") out.add("canvas");
+      // Reels need ffmpeg and the Mac's video line (2026-12-04: the owner wants them made only
+      // on the Mac, never in the cloud). Every Mac worker announces `host:mac`.
+      if (isReelGeneration(p)) out.add("host:mac");
       add(modelRequirement(p.model));
       break;
     }
@@ -243,6 +257,30 @@ export function jobRequirementsFor(
   return [...out];
 }
 
+/** A `content.generate` payload that makes a Reels (type, reel options or a repurpose to reel). */
+export function isReelGeneration(payload: Record<string, unknown> | null | undefined): boolean {
+  const p = asRecord(payload);
+  if (p.type === "reel") return true;
+  if (p.reel && typeof p.reel === "object") return true;
+  return asRecord(p.repurpose).target === "reel";
+}
+
+/** What the chat says when a Reels waits for the Mac (the owner's words, 2026-12-04). */
+export const REELS_NEED_MAC_NOTICE =
+  "Reels yalnızca Mac'te üretilebiliyor. Lütfen Mac'te Studio'yu aç; açılınca bu iş otomatik başlayacak.";
+
+/** What the chat says when a Wecra design waits for the Mac (Wecra's code never leaves the Mac). */
+export const WECRA_NEEDS_MAC_NOTICE =
+  "Bu tasarım Wecra ile yapılıyor; Wecra yalnızca Mac'te çalışıyor. Lütfen Mac'te Studio'yu aç; açılınca bu iş otomatik başlayacak.";
+
+/** Requirements whose first choice is the Wecra engine or canvas (an HTML fallback does not count). */
+function needsWecra(requirements: readonly string[]): boolean {
+  return requirements.some((clause) => {
+    const first = requirementAlternatives(clause)[0];
+    return first === "engine:wecra" || first === "canvas";
+  });
+}
+
 const MAC_WAIT_LABELS: Record<string, string> = {
   "engine:wecra": "Wecra motoru",
   canvas: "Wecra tuvali",
@@ -263,6 +301,12 @@ export const WAITING_MESSAGE_PREFIX = "Bekliyor:";
  * progress message: "Bekliyor: Mac'teki Studio açılınca üretilecek (Wecra motoru)".
  */
 export function waitingMessage(type: string, requirements: readonly string[]): string {
+  if (type === "content.generate" && requirements.includes("host:mac")) {
+    return `${WAITING_MESSAGE_PREFIX} ${REELS_NEED_MAC_NOTICE}`;
+  }
+  if (type === "content.generate" && needsWecra(requirements)) {
+    return `${WAITING_MESSAGE_PREFIX} ${WECRA_NEEDS_MAC_NOTICE}`;
+  }
   const verb =
     type === "content.generate" || type === "image.generate"
       ? "üretilecek"
@@ -272,6 +316,7 @@ export function waitingMessage(type: string, requirements: readonly string[]): s
   const firsts = requirements
     .map((c) => requirementAlternatives(c)[0])
     .filter((f): f is string => !!f);
+  if (firsts.length === 0) return `${WAITING_MESSAGE_PREFIX} Mac'teki Studio açılınca ${verb}`;
   const mac = firsts.filter(isMacOnlyFeature);
   if (mac.length > 0) {
     const labels = [...new Set(mac.map((f) => MAC_WAIT_LABELS[f] ?? f))].join(", ");
@@ -279,3 +324,28 @@ export function waitingMessage(type: string, requirements: readonly string[]): s
   }
   return `${WAITING_MESSAGE_PREFIX} bu işi yapabilecek bir worker bağlanınca ${verb} (${firsts.join(", ")})`;
 }
+
+/**
+ * The chat notice for a job that waits for the Mac (the cloud API's Hub posts it once into the
+ * job's conversation): the waiting reason as a sentence the owner can act on.
+ */
+export function macNeededNotice(type: string, requirements: readonly string[]): string {
+  if (type === "content.generate" && requirements.includes("host:mac")) {
+    return REELS_NEED_MAC_NOTICE;
+  }
+  if (needsWecra(requirements)) return WECRA_NEEDS_MAC_NOTICE;
+  const firsts = requirements
+    .map((c) => requirementAlternatives(c)[0])
+    .filter((f): f is string => !!f);
+  const labels = [
+    ...new Set(firsts.filter(isMacOnlyFeature).map((f) => MAC_WAIT_LABELS[f] ?? f)),
+  ].join(", ");
+  const what = labels
+    ? `Bu iş yalnızca Mac'te yapılabiliyor (${labels}).`
+    : "Bu iş şu an yalnızca Mac'te yapılabiliyor.";
+  return `${what} Lütfen Mac'te Studio'yu aç; açılınca bu iş otomatik başlayacak.`;
+}
+
+/** The waiting reason and chat notice when the cloud could do the job but has no Gemini key. */
+export const CLOUD_NO_GEMINI_KEY_NOTICE =
+  "Mac kapalı ve bulutta çalışmak için Gemini API anahtarı yok. Lütfen Mac'te Studio'yu aç ya da Ayarlar → Yapay zekâ'dan Gemini anahtarı ekle; açılınca bu iş otomatik başlayacak.";

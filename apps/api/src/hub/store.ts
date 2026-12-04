@@ -88,6 +88,16 @@ export class JobStore {
       .limit(limit);
   }
 
+  /** Every queued job, most urgent first (cloud mode: what the API runs itself, what waits). */
+  async queuedForReview(limit = QUEUE_SCAN_LIMIT): Promise<JobRow[]> {
+    return this.db
+      .select()
+      .from(jobs)
+      .where(eq(jobs.status, "queued"))
+      .orderBy(desc(jobs.priority), asc(jobs.id))
+      .limit(limit);
+  }
+
   /** A queued job's progress message (why it waits); `undefined` when it is no longer queued. */
   setQueuedMessage(id: string, message: string | null, now: number) {
     return this.one(

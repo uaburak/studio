@@ -94,11 +94,22 @@
   "durable_objects": {
     "bindings": [
       { "name": "HUB", "class_name": "Hub" },
-      { "name": "PUBLISHER", "class_name": "Publisher" }
+      { "name": "PUBLISHER", "class_name": "Publisher" },
+      // The API's own runner (src/cloud-run, 2026-12-04): chat turns and HTML posts with the
+      // owner's Gemini key while no worker (the Mac) can take them. Woken by the Hub only when
+      // such a job waits; no cron, no socket. Reels / Wecra / everything else waits for the Mac.
+      { "name": "CLOUD_RUNNER", "class_name": "CloudRunner" }
     ]
   },
+
+  // Cloudflare Browser Run (formerly Browser Rendering): renders the cloud runner's posts with
+  // Quick Actions. Workers Paid includes 10 browser hours a month; src/cloud-run/render.ts stops at
+  // 8 (counted in the runner's storage) and leaves the render to the Mac after that, so it never
+  // bills. Remove the binding to render every cloud post on the Mac instead.
+  "browser": { "binding": "BROWSER" },
   "exports": {
     "Hub": { "type": "durable-object", "storage": "sqlite" },
-    "Publisher": { "type": "durable-object", "storage": "sqlite" }
+    "Publisher": { "type": "durable-object", "storage": "sqlite" },
+    "CloudRunner": { "type": "durable-object", "storage": "sqlite" }
   }
 }

@@ -5,6 +5,11 @@ testleri geçiyor. İmaj bu Mac'te derlenemez (Docker yok); ilk gerçek derleme 
 aşağıdaki 4. adımda GitHub'da yapılır. Docker olmadan doğrulananlar ve hâlâ yalnızca gerçek
 derlemede anlaşılacaklar en altta.
 
+> **2026-12-04:** Konteyner kapalı (ek maliyet istenmiyor). Mac kapalıyken sohbet ve HTML postlarını
+> artık API'nin kendi koşucusu yapıyor (`apps/api/src/cloud-run`, konteynersiz, Browser Run'ın ücretsiz
+> saatleriyle). Reels (`host:mac` gereksinimi) ve Wecra yalnızca Mac'te; konteyner açılsa bile Reels
+> almaz. Aşağısı konteyner devreye alınırsa geçerli.
+
 ## Ne yapar
 
 Mac kapalıyken işleri bulutta yapar: sohbet ve planlama (Gemini API anahtarıyla), HTML ve SVG
