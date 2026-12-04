@@ -85,6 +85,15 @@ private func ownerApp() async -> IOSAppModel {
                             me: (ClientTestKit.user(role: .owner, id: "user-owner", brands: []), ownerAccess)).0
 }
 
+/// The owner on the Mac (sample data: the Mac's own services), every page.
+@MainActor
+private func ownerOnTheMacApp() async -> IOSAppModel {
+    let settings = IOSAppSettings(defaults: ClientTestKit.defaults(), tokenStore: InMemoryDeviceTokenStore(nil), useSampleData: true)
+    let app = IOSAppModel(settings: settings, notifier: IOSNotifier(delivering: .silent))
+    ClientTestKit.retained.append(app)
+    return app
+}
+
 @MainActor
 private func adminApp() async -> IOSAppModel {
     await ClientTestKit.app(session: ClientTestKit.account(role: .member, access: ClientTestKit.adminAccess),
@@ -114,7 +123,10 @@ struct IOSRoleTests {
         let ownerRows = DrawerViewController(app: owner).destinationRows
         let adminRows = DrawerViewController(app: admin).destinationRows
         let clientRows = DrawerViewController(app: client).destinationRows
-        #expect(ownerRows == [.posts, .calendar, .media, .products, .brands, .jobs])
+        // The owner on the cloud: the Mac is not connected, only the two cloud surfaces.
+        #expect(ownerRows == [.cloudSchedule, .cloudChat])
+        let macOwnerRows = DrawerViewController(app: await ownerOnTheMacApp()).destinationRows
+        #expect(macOwnerRows == [.posts, .calendar, .media, .products, .brands, .jobs])
         #expect(adminRows == [.posts, .calendar, .media, .products, .brands], "no Mac status for an Admin")
         #expect(clientRows == [.posts, .clientApprovals, .calendar, .clientResults, .clientUploads])
         #expect(clientRows.map(\.title) == ["Profil", "Onay bekleyenler", "Takvim", "Sonuçlar", "Malzeme gönder"])
@@ -128,9 +140,11 @@ struct IOSRoleTests {
     @Test func theHomeFollowsTheRole() async {
         let owner = await ownerApp()
         let client = await ClientTestKit.app().0
-        let ownerRoot = StudioRootViewController(app: owner)
+        let ownerRoot = StudioRootViewController(app: await ownerOnTheMacApp())
         let clientRoot = StudioRootViewController(app: client)
         #expect(ownerRoot.mainNav.viewControllers.first is IOSChatViewController, "the owner's home is the agent chat")
+        // The owner on the cloud (the Mac not connected): "Mac'e bağlı değil".
+        #expect(StudioRootViewController(app: owner).mainNav.viewControllers.first is MacGateViewController)
         #expect(clientRoot.mainNav.viewControllers.first is IOSPostsViewController, "a customer has no agent chat: its home is Profil")
         clientRoot.loadViewIfNeeded()
         clientRoot.follow(.clientConversation(nil))
@@ -301,7 +315,7 @@ struct IOSRoleTests {
     }
 
     @Test func theBrandPageHasAUsersTab() async throws {
-        let app = await ownerApp()
+        let app = await ownerOnTheMacApp()
         let fake = FakeBrandUsers()
         app.brandUsersOverride = fake
         await app.load()
@@ -339,7 +353,8 @@ struct IOSRoleTests {
     // MARK: The agency answers customers
 
     @Test func customerConversationsHaveTheirGroupBadgeAndAgencyReply() async throws {
-        let app = await ownerApp()
+        // An Admin on the cloud (the owner on the cloud sees none of the cloud's lists).
+        let app = await adminApp()
         let agency = FakeAgencyChat()
         app.agencyChat = agency
         await app.refreshClientConversations()

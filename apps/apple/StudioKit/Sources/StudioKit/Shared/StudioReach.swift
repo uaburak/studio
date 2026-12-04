@@ -15,8 +15,13 @@ public enum StudioReach {
         /// Whose interface the account has (the Mac pairing is the owner's). The extensions use
         /// the owner's routes: a customer gets nothing there (403), so they stay quiet for it.
         public var surface: AppSurface = .owner
-        /// The owner is on the cloud because the paired Mac did not answer ("Bulut · Mac kapalı").
+        /// The owner is on the cloud ("Mac kapalı"): the paired Mac did not answer, or the phone
+        /// is not paired. The cloud's copy of the owner's data is old: nothing of it is shown.
         public var macOff = false
+
+        /// Whether the widget and the share sheet may show (and send to) Studio's data through
+        /// this connection: the Mac, or the cloud for an Admin. Not the owner on the cloud.
+        public var showsStudioData: Bool { usesStudioRoutes && !macOff }
 
         /// Whether the widget, the share sheet and the background check may use Studio's
         /// owner / Admin routes (a customer's account reaches only `/api/client/*`).
@@ -70,7 +75,7 @@ public enum StudioReach {
     private static func cloud(_ account: AccountSession, accountStore: any AccountSessionStore, session: URLSession) -> Connection {
         let client = APIClient(baseURL: account.serverURL, auth: AccountSessionAuth(store: accountStore), session: session)
         let surface = RoleSurface(access: account.effectiveAccess).kind
-        return Connection(client: client, mode: .cloud, name: "Studio", surface: surface)
+        return Connection(client: client, mode: .cloud, name: "Studio", surface: surface, macOff: surface == .owner)
     }
 
     /// The everyday stores of every target.
@@ -80,6 +85,9 @@ public enum StudioReach {
             deviceStore: SharedDeviceTokenStore.standard(container: container),
             manual: manual)
     }
+
+    /// What the widget and the share sheet say while the owner's Mac is not connected.
+    public static let macOffMessage = "Mac'e bağlı değil."
 
     /// The refusal an extension shows after a 401 (session ended / phone removed).
     public static func rejectedMessage(_ mode: ConnectionMode) -> String {

@@ -385,7 +385,9 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
         let empty = model.messages.isEmpty && model.activeRun == nil
         home.isHidden = !empty
         guard empty else { return }
-        let brandTitle = app.currentBrand?.name ?? (app.brands.isEmpty ? "Marka yok" : "Marka seç")
+        // The "Mac kapalı" chat has no brand to pick (the brands are the Mac's).
+        let macOff = app.surface.isMacOff
+        let brandTitle = macOff ? MacGate.chatTitle : (app.currentBrand?.name ?? (app.brands.isEmpty ? "Marka yok" : "Marka seç"))
         var detail: String?
         var action: (title: String, primary: Bool, run: () -> Void)?
         let connection = app.connection
@@ -406,7 +408,7 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
         case .connected:
             if app.surface.isMacOff {
                 // The owner's Mac did not answer: the cloud chats; production waits for the Mac.
-                detail = "Mac kapalı: sohbet, takvim, tarih değiştirme ve iptal burada. Üretim Mac açılınca yapılacak."
+                detail = "Mac'e bağlı değil: Gemini ile buluttan sohbet. Yayın tarihini değiştirmeyi ya da iptali isteyebilirsin; üretim Mac açılınca yapılır."
             } else if app.isCloud {
                 // The Mac's worker, apart from the connection: off means Wecra work waits.
                 detail = app.presence?.online == false ? "Mac kapalı: Wecra işleri Mac açılınca üretilir." : nil
@@ -418,8 +420,8 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
         }
         home.configure(
             greeting: StudioGreeting.text(at: Date(), name: app.greetingName),
-            brandTitle: model.isNew ? brandTitle : (app.brand(model.brandId)?.name ?? brandTitle),
-            brandMenu: model.isNew ? UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            brandTitle: model.isNew || macOff ? brandTitle : (app.brand(model.brandId)?.name ?? brandTitle),
+            brandMenu: model.isNew && !macOff ? UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
                 guard let self else { return completion([]) }
                 completion(StudioMenus.brandSection(self.app, onPick: { self.app.selectBrand($0) }, onProfile: { self.app.open(.brand($0)) }))
             }]) : nil,

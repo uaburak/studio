@@ -25,6 +25,10 @@ public enum SurfaceSection: String, Sendable, CaseIterable {
     case results
     /// The customer's "Malzeme gönder".
     case uploads
+    /// "Yayın takvimi": the cloud's scheduled publishes, read live (the owner, Mac kapalı).
+    case cloudSchedule
+    /// "Bulut sohbeti": the one "Mac kapalı" chat with the cloud's Gemini (the owner, Mac kapalı).
+    case cloudChat
 }
 
 /// A row group of Ayarlar.
@@ -37,10 +41,10 @@ public enum SettingsArea: String, Sendable, CaseIterable {
 /// its own; this decides what is offered).
 public struct RoleSurface: Sendable, Equatable {
     public var access: AccessInfo
-    /// The owner works through the cloud because the paired Mac did not answer ("Mac kapalı"):
-    /// chat (the cloud's Gemini), the calendar and scheduled posts, approval states, moving a
-    /// publish date and cancelling a publish. Nothing is produced; production waits for the Mac.
-    /// Ignored for a customer (cloud only, unchanged).
+    /// The owner works through the cloud: the Mac did not answer, or the phone is not paired yet
+    /// ("Mac kapalı"). Studio's data lives on the Mac; the cloud copy is not shown. Two cloud
+    /// surfaces stay: the publish calendar (move a date, cancel) and one chat with the cloud's
+    /// Gemini. Nothing is produced. Ignored for a customer and an Admin (cloud only, unchanged).
     public var macOff: Bool
 
     public init(access: AccessInfo, macOff: Bool = false) {
@@ -53,8 +57,8 @@ public struct RoleSurface: Sendable, Equatable {
         RoleSurface(access: access, macOff: off)
     }
 
-    /// The "Mac kapalı" surface is in force (never for a customer).
-    public var isMacOff: Bool { macOff && kind != .client }
+    /// The "Mac kapalı" surface is in force (the owner only; never a customer or an Admin).
+    public var isMacOff: Bool { macOff && kind == .owner }
 
     /// The Mac pairing, sample data and every owner session.
     public static let owner = RoleSurface(access: .fallback(role: .owner))
@@ -78,9 +82,8 @@ public struct RoleSurface: Sendable, Equatable {
     // MARK: Pages
 
     public var drawerSections: [SurfaceSection] {
-        // Mac kapalı: the posts (with their approval states) and the calendar only; the media
-        // library, products and brand pages produce or need the Mac.
-        if isMacOff { return [.profile, .calendar] }
+        // Mac kapalı: the two cloud surfaces only (nothing of the Mac's data, not even a copy).
+        if isMacOff { return [.cloudSchedule, .cloudChat] }
         switch kind {
         case .owner: return [.profile, .calendar, .media, .products, .brands, .macStatus]
         case .admin: return [.profile, .calendar, .media, .products, .brands]

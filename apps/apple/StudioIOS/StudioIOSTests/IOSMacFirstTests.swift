@@ -99,12 +99,15 @@ struct IOSMacFirstTests {
         #expect(app.connection == .connected, "no warning: the cloud is connected")
         #expect(app.client.baseURL == ownerSession.serverURL)
         #expect(app.pathBadge?.text == "Bulut · Mac kapalı")
-        // "Mac kapalı": chat, calendar, schedules; nothing produced.
+        // "Mac kapalı": the calendar and the cloud chat only; nothing produced, nothing of the
+        // cloud's old copy shown.
         #expect(app.surface.isMacOff)
         #expect(!app.surface.canProduce)
         #expect(app.surface.productionNote == "Mac açılınca yapılacak")
-        #expect(app.surface.drawerSections == [.profile, .calendar])
+        #expect(app.surface.drawerSections == [.cloudSchedule, .cloudChat])
         #expect(app.surface.hasAgentChat)
+        #expect(app.macGate == .offline(cloud: true, refused: false))
+        #expect(app.brands.isEmpty && app.conversations.isEmpty)
         #expect(app.posts.permissions.contains(.schedule))
         #expect(!app.posts.permissions.contains(.create))
         #expect(mac.hosts.contains("192.168.1.40") && mac.hosts.contains("studio.ornek.net"), "LAN and tunnel were tried first")
@@ -119,6 +122,7 @@ struct IOSMacFirstTests {
         #expect(app.client.baseURL.host() == "192.168.1.40")
         #expect(app.pathBadge == .macLocal)
         #expect(!app.surface.isMacOff && app.surface.canProduce)
+        #expect(app.macGate == nil)
     }
 
     @Test func tekrarDeneOnTheCloudLooksForTheMacFirst() async {
@@ -146,11 +150,15 @@ struct IOSMacFirstTests {
         #expect(!app.surface.isMacOff)
     }
 
-    @Test func anOwnerWithoutAPairingKeepsTheFullCloudSurface() async {
+    @Test func anOwnerWithoutAPairingIsMacOffToo() async {
         let (app, mac) = makeOwnerApp(device: nil)
         await app.load()
         #expect(app.isCloud)
-        #expect(!app.surface.isMacOff, "today's cloud owner: unchanged until the phone is paired")
+        // The cloud's copy of the owner's data is old: the same "Mac'e bağlı değil" with the
+        // pairing steps and the two cloud surfaces (2026-12-04).
+        #expect(app.surface.isMacOff)
+        #expect(app.macGate?.offersCloud == true)
+        #expect(app.brands.isEmpty)
         #expect(app.pathBadge == nil)
         #expect(mac.hosts.isEmpty)
     }

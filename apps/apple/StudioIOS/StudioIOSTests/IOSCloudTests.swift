@@ -81,6 +81,20 @@ private func makeCloudApp(session: AccountSession? = cloudSession, device: Devic
     return (app, accounts, backend, calls)
 }
 
+/// An Admin on the cloud (the cloud is its only way; its data shows as before). The owner on
+/// the cloud sees none of the cloud's old copy (the Mac gate).
+@MainActor
+private func makeAdminCloudApp() async -> (IOSAppModel, InMemoryAccountSessionStore, SampleBackend, Calls) {
+    let brands = SampleData().brands.map { AccessBrand(id: $0.id, name: $0.name) }
+    let access = AccessInfo(role: .member, roleLabel: "Admin", allBrands: false, brands: brands, capabilities: [.studio, .brandSpendRead])
+    let session = AccountSession(
+        token: cloudToken, serverURL: cloudSession.serverURL, userId: "user-admin", email: "admin@ornek.com",
+        name: "Ece Demir", role: .member, expiresAt: cloudSession.expiresAt, access: access)
+    let made = makeCloudApp(session: session)
+    await made.2.setSampleAccount(ClientTestKit.user(role: .member, id: "user-admin", brands: brands.map(\.id)), access: access)
+    return made
+}
+
 /// Scripted answers to the password prompt.
 @MainActor
 private final class PromptScript {
@@ -116,7 +130,12 @@ struct IOSCloudTests {
         #expect(app.connection == .connected)
         #expect(app.connectionTitle == "Buluta bağlı")
         #expect(app.client.baseURL == cloudSession.serverURL)
-        #expect(app.brands.count == 4, "data loaded")
+        // The owner on the cloud: nothing of the cloud's old copy (the Mac gate).
+        #expect(app.brands.isEmpty)
+        #expect(app.macGate?.offersCloud == true)
+        let (admin, _, _, _) = await makeAdminCloudApp()
+        await admin.load()
+        #expect(admin.brands.count == 4, "an Admin's data loaded")
         // No route planner, no health probes, no Bonjour (no local network permission).
         #expect(calls.count("probe") == 0)
         #expect(calls.count("bonjour") == 0)
@@ -129,7 +148,7 @@ struct IOSCloudTests {
     }
 
     @Test func theMacWorkerIsShownApartFromTheConnection() async {
-        let (app, _, _, _) = makeCloudApp()
+        let (app, _, _, _) = await makeAdminCloudApp()
         await app.load()
         for _ in 0..<100 where app.presence == nil { try? await Task.sleep(for: .milliseconds(10)) }
         let line = app.macWorkerLine
@@ -266,7 +285,7 @@ struct IOSCloudTests {
     }
 
     @Test func studioChangedRefetchesTheListsInsteadOfPolling() async throws {
-        let (app, _, backend, _) = makeCloudApp()
+        let (app, _, backend, _) = await makeAdminCloudApp()
         await app.load()
         for _ in 0..<100 where app.jobBoard.state != .live { try? await Task.sleep(for: .milliseconds(10)) }
         let before = app.conversations.count
@@ -291,7 +310,7 @@ struct IOSCloudTests {
     }
 
     @Test func nothingPollsInTheBackground() async {
-        let (app, _, _, _) = makeCloudApp()
+        let (app, _, _, _) = await makeAdminCloudApp()
         await app.load()
         app.sceneDidEnterBackground()
         app.backgroundGraceEnded(expired: true)
@@ -308,9 +327,11 @@ struct IOSCloudTests {
         settings.loadViewIfNeeded()
         let titles = settings.rowTitles
         #expect(settings.accountRowTitles.first == "sahip@ornek.com")
-        for expected in ["Parolayı değiştir", "Açık oturumlar", "Çıkış yap", "Sunucu", "Mac durumu ve işler"] {
+        for expected in ["Parolayı değiştir", "Açık oturumlar", "Çıkış yap", "Sunucu", "iPhone'u Mac'e bağla"] {
             #expect(titles.contains(expected), "\(expected) missing")
         }
+        // The owner on the cloud (the Mac not connected): nothing of the Mac's, not its jobs.
+        #expect(!titles.contains("Mac durumu ve işler"))
         for hidden in ["Cihazlar", "Gelişmiş", "Araçlar", "Bağlantıyı kaldır", "Kodu elle gir", "iPhone'u bağla"] {
             #expect(!titles.contains(hidden), "\(hidden) shown in cloud mode")
         }

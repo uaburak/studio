@@ -179,7 +179,7 @@ struct StudioPathTests {
         #expect(off.productionNote == "Mac açılınca yapılacak")
         #expect(off.hasAgentChat, "the cloud's Gemini chat stays")
         #expect(off.canReschedule && off.canCancelPublish)
-        #expect(off.drawerSections == [.profile, .calendar])
+        #expect(off.drawerSections == [.cloudSchedule, .cloudChat], "only the two cloud surfaces")
         #expect(!off.settingsAreas(cloud: true).contains(.ai))
 
         // A customer's surface does not change.
@@ -189,5 +189,12 @@ struct StudioPathTests {
         #expect(clientOff.drawerSections == client.drawerSections)
         #expect(clientOff.settingsAreas(cloud: true) == client.settingsAreas(cloud: true))
         #expect(!clientOff.canReschedule && !clientOff.canProduce)
+
+        // An Admin's surface does not change either (cloud only, as before).
+        let admin = RoleSurface(access: .fallback(role: .member, brands: [AccessBrand(id: "b1", name: "G")]))
+        let adminOff = admin.withMacOff(true)
+        #expect(admin.isAdmin && !adminOff.isMacOff)
+        #expect(adminOff.drawerSections == admin.drawerSections)
+        #expect(adminOff.canProduce == admin.canProduce)
     }
 }

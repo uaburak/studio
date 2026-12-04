@@ -388,7 +388,10 @@ struct CloudAccountTests {
         let before = probes.count("probe")
         let only = try await StudioReach.connect(accountStore: accountStore, deviceStore: InMemoryDeviceTokenStore(), connector: connector)
         #expect(only.mode == .cloud)
-        #expect(!only.macOff)
+        // The owner on the cloud is "Mac kapalı" also without a pairing: the extensions show
+        // nothing of the cloud's old copy.
+        #expect(only.macOff)
+        #expect(!only.showsStudioData)
         #expect(probes.count("probe") == before, "no route search, no health probes")
 
         // Signed out: the paired Mac as before.

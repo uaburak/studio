@@ -167,13 +167,23 @@ struct IOSAccountTokenTests {
     }
 
     @Test func theAccountsRouteOpensAyarlarHesaplar() async {
-        let (owner, _, _) = await ClientTestKit.app(
-            session: ClientTestKit.account(role: .owner, access: ownerAccess, userId: "user-owner"),
-            me: (ClientTestKit.user(role: .owner, id: "user-owner", brands: []), ownerAccess))
+        // The owner on the Mac (sample data).
+        let settings = IOSAppSettings(defaults: ClientTestKit.defaults(), tokenStore: InMemoryDeviceTokenStore(nil), useSampleData: true)
+        let owner = IOSAppModel(settings: settings, notifier: IOSNotifier(delivering: .silent))
+        ClientTestKit.retained.append(owner)
         let root = StudioRootViewController(app: owner)
         root.loadViewIfNeeded()
         root.follow(.socialAccounts)
         #expect(root.mainNav.viewControllers.first is IOSSettingsViewController)
         #expect(root.mainNav.topViewController is SettingsAccountsViewController)
+
+        // The owner on the cloud: the Mac is not connected, the tap lands on the gate.
+        let (cloudOwner, _, _) = await ClientTestKit.app(
+            session: ClientTestKit.account(role: .owner, access: ownerAccess, userId: "user-owner"),
+            me: (ClientTestKit.user(role: .owner, id: "user-owner", brands: []), ownerAccess))
+        let cloudRoot = StudioRootViewController(app: cloudOwner)
+        cloudRoot.loadViewIfNeeded()
+        cloudRoot.follow(.socialAccounts)
+        #expect(cloudRoot.mainNav.viewControllers.first is MacGateViewController)
     }
 }
