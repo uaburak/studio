@@ -204,7 +204,7 @@ export class HubConnection {
             if (code === CLOSE_REVOKED) {
               this.authFailed(
                 `the hub closed the connection: the worker token was revoked (${reason || code}). ` +
-                  "Mint a new one (Ayarlar → Worker'lar) and set STUDIO_WORKER_TOKEN.",
+                  "Mint a new one (Ayarlar → Worker anahtarları) and set STUDIO_WORKER_TOKEN.",
               );
               return;
             }

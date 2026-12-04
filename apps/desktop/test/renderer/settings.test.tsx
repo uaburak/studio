@@ -193,14 +193,14 @@ describe("settings catalog", () => {
       ["Yapay zekâ", "Kullanım"],
       ["Görünüm", "Bildirimler"],
       ["Markalar", "Hesaplar", "Yayın"],
-      ["Cihazlar", "Gelişmiş", "Hesap", "Hakkında"],
+      ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hesap", "Hakkında"],
     ]);
     // The owner (and the Mac itself) has no "Hesap": Gelişmiş holds the cloud account.
     expect(sectionGroups(hiddenSections(LOCAL_ACCESS)).map((g) => g.map((s) => s.title))).toEqual([
       ["Yapay zekâ", "Kullanım"],
       ["Görünüm", "Bildirimler"],
       ["Markalar", "Hesaplar", "Yayın"],
-      ["Cihazlar", "Gelişmiş", "Hakkında"],
+      ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hakkında"],
     ]);
   });
 
@@ -233,8 +233,14 @@ describe("settings catalog", () => {
     expect(search("tema", rows)).toEqual([
       { section: "appearance", ids: ["appearance.theme", "appearance.name"] },
     ]);
-    // "anahtar" hits the AI (Gemini API key), accounts, advanced rows; in sidebar order.
-    expect(search("anahtar", rows).map((r) => r.section)).toEqual(["ai", "accounts", "advanced"]);
+    // "anahtar" hits the AI (Gemini API key), accounts, advanced rows and the worker tokens;
+    // in sidebar order.
+    expect(search("anahtar", rows).map((r) => r.section)).toEqual([
+      "ai",
+      "accounts",
+      "advanced",
+      "workerTokens",
+    ]);
     // A section's own words show every row of it.
     expect(search("bildirim", rows)).toEqual([
       { section: "notifications", ids: ["notifications.enabled"] },

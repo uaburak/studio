@@ -146,7 +146,8 @@ export function brandAllowed(access: Access, brandId: string | null | undefined)
 
 /**
  * Settings sections an Admin does not see: AI keys and preferences, the global budget, cloud
- * publishing, this Mac's devices and the host / worker / maintenance (Gelişmiş). "Hesap" (sign
+ * publishing, this Mac's devices, the host / worker / maintenance (Gelişmiş) and the workers'
+ * tokens. "Hesap" (sign
  * out, password) takes Gelişmiş's place for them.
  */
 export const ADMIN_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>([
@@ -155,6 +156,7 @@ export const ADMIN_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>(
   "publishing",
   "devices",
   "advanced",
+  "workerTokens",
 ]);
 
 /** Sections for the owner (Gelişmiş holds the cloud account) and the local Mac. */
