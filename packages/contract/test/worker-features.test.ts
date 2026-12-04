@@ -144,6 +144,8 @@ describe("job requirements", () => {
     expect(MAC_WORKER_FEATURES).toContain("host:mac");
     expect(CLOUD_API_FEATURES).not.toContain("host:mac");
     expect(CLOUD_API_FEATURES).not.toContain("engine:wecra");
+    // Since 2026-12-04 the cloud makes nothing: no design engine at all, chat only.
+    expect(CLOUD_API_FEATURES).toEqual(["ai:gemini"]);
     expect(waitingMessage("content.generate", ["host:mac"])).toBe(
       `Bekliyor: ${REELS_NEED_MAC_NOTICE}`,
     );

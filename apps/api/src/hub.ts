@@ -1138,10 +1138,10 @@ export class Hub extends DurableObject<Env> {
    * Only jobs with requirements are looked at; failures never break dispatch.
    *
    * Cloud mode (src/cloud-run, 2026-12-04) looks at every queued job. One that no connected worker
-   * can take goes to the API's own runner when it can do it (chat turns, HTML posts with the
-   * Gemini key; `cloudApiVerdict`), which is poked here. Any other waits for the Mac: the reason
-   * on the job ("Bekliyor: Reels yalnızca Mac'te üretilebiliyor…") and, once, the same as a notice
-   * in its conversation, so nothing waits silently. While a worker can take the job none of this
+   * can take goes to the API's own runner when it can do it (chat turns only, with the Gemini
+   * key; `cloudApiVerdict`), which is poked here. Any other (every production job) waits for the
+   * Mac: the reason on the job ("Bekliyor: Reels yalnızca Mac'te üretilebiliyor…") and, once, the
+   * same as a notice in its conversation, so nothing waits silently. While a worker can take the job none of this
    * applies: today's dispatch is untouched.
    */
   private async markWaiting(): Promise<void> {

@@ -62,10 +62,9 @@
   // POST /api/workers/tokens) and STUDIO_OWNER_SECRET (there is no "Mac itself").
   "secrets": { "required": ["TOKEN_ENCRYPTION_KEY", "STUDIO_BOOTSTRAP_TOKEN"] },
 
-  // Cloud worker (apps/cloud-worker) is deployed but OFF: the owner does not want its extra cost
-  // (2026-12-04). To turn it on, add:
-  //   "services": [{ "binding": "CLOUD_WORKER", "service": "studio-cloud-worker" }],
-  // Without the binding the Hub never wakes it, so the container never starts (0 $).
+  // Cloud worker (apps/cloud-worker) is RETIRED (2026-12-04, cost; see its README). No
+  // "services" binding to it: without CLOUD_WORKER the Hub never wakes it (src/hub/cloud-wake.ts
+  // is a no-op), so the container never starts (0 $).
 
   "d1_databases": [
     {
@@ -95,18 +94,14 @@
     "bindings": [
       { "name": "HUB", "class_name": "Hub" },
       { "name": "PUBLISHER", "class_name": "Publisher" },
-      // The API's own runner (src/cloud-run, 2026-12-04): chat turns and HTML posts with the
-      // owner's Gemini key while no worker (the Mac) can take them. Woken by the Hub only when
-      // such a job waits; no cron, no socket. Reels / Wecra / everything else waits for the Mac.
+      // The API's own runner (src/cloud-run, 2026-12-04): chat turns only, with the owner's
+      // Gemini key while no worker (the Mac) can take them. Woken by the Hub only when such a
+      // job waits; no cron, no socket. Every production job (posts, Reels, Wecra, images) waits
+      // for the Mac. The Browser Run binding that rendered cloud posts is gone (cost, Aşama 1).
       { "name": "CLOUD_RUNNER", "class_name": "CloudRunner" }
     ]
   },
 
-  // Cloudflare Browser Run (formerly Browser Rendering): renders the cloud runner's posts with
-  // Quick Actions. Workers Paid includes 10 browser hours a month; src/cloud-run/render.ts stops at
-  // 8 (counted in the runner's storage) and leaves the render to the Mac after that, so it never
-  // bills. Remove the binding to render every cloud post on the Mac instead.
-  "browser": { "binding": "BROWSER" },
   "exports": {
     "Hub": { "type": "durable-object", "storage": "sqlite" },
     "Publisher": { "type": "durable-object", "storage": "sqlite" },

@@ -74,6 +74,8 @@ export const MAC_WORKER_FEATURES: readonly WorkerFeature[] = [
 /**
  * What the cloud worker (`STUDIO_WORKER_PROFILE=cloud`, a Linux container) announces: AI only
  * through API keys, the HTML and SVG engines (Chromium); `tts:paid` only with an ElevenLabs key.
+ * The container is retired (2026-12-04, cost; apps/cloud-worker/README.md): nothing connects
+ * with this profile any more. Kept for `isMacOnlyFeature` and a possible return.
  */
 export const CLOUD_WORKER_FEATURES: readonly WorkerFeature[] = [
   "engine:html",
@@ -84,11 +86,11 @@ export const CLOUD_WORKER_FEATURES: readonly WorkerFeature[] = [
 
 /**
  * The API's own runner (apps/api src/cloud-run, 2026-12-04): what the cloud API does itself, with
- * no container, while no connected worker can take a job: chat turns and HTML posts with the
- * owner's Gemini API key (rendered with Cloudflare Browser Rendering while its free monthly hours
- * last). Never Reels (`host:mac`), Wecra, the code engine, Claude or Apple Vision.
+ * no container, while no connected worker can take a job: chat turns with the owner's Gemini API
+ * key, nothing else. It makes no posts (no design engine): every `content.generate`, Reels
+ * (`host:mac`), Wecra, the code engine, Claude and Apple Vision wait for the Mac.
  */
-export const CLOUD_API_FEATURES: readonly WorkerFeature[] = ["engine:html", "ai:gemini"];
+export const CLOUD_API_FEATURES: readonly WorkerFeature[] = ["ai:gemini"];
 
 /** The worker id the API's own runner holds jobs under (`jobs.worker_id`). */
 export const CLOUD_API_WORKER_ID = "cloud-api";

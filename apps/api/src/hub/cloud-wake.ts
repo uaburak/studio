@@ -11,6 +11,10 @@ import { jobs } from "../db/schema.ts";
 /*
  * Wake-on-demand for the cloud worker (apps/cloud-worker, Aşama 4).
  *
+ * RETIRED 2026-12-04 (cost; apps/cloud-worker/README.md): wrangler.cloud.jsonc has no
+ * `CLOUD_WORKER` binding, so `wakeCloudWorkerIfNeeded` returns "no-binding" at its first line and
+ * does nothing (no D1 read, no request). The code stays for a possible return.
+ *
  * The cloud worker is a container that runs only while there is work for it. The Hub wakes it
  * (`POST /wake` through the optional `CLOUD_WORKER` service binding) when a queued job waits that
  * NO connected worker can take — the Mac is off, or lacks nothing but is not there — and that the
