@@ -57,7 +57,7 @@ final class BrandProfileViewController: UIViewController, UIScrollViewDelegate, 
     /// The profile version picked in Profil (nil: the current one).
     var profileVersion: Int?
 
-    /// The brand's people and AI cap (cloud accounts; nil for the Mac pairing and sample data).
+    /// The brand's people and AI cap (nil for sample data and a customer).
     let accessModel: BrandAccessModel?
 
     init(app: IOSAppModel, brandId: EntityID, tab: BrandTab = .general) {
@@ -65,7 +65,9 @@ final class BrandProfileViewController: UIViewController, UIScrollViewDelegate, 
         self.brandId = brandId
         self.currentTab = tab
         self.model = BrandPageModel(app: app, brandId: brandId)
-        self.accessModel = app.brandUsersService.map { BrandAccessModel(brandId: brandId, service: $0, surface: app.surface) }
+        self.accessModel = app.brandUsersService.map {
+            BrandAccessModel(brandId: brandId, service: $0, surface: app.surface, canCreateAccounts: app.canCreateAccounts)
+        }
         super.init(nibName: nil, bundle: nil)
         if let accessModel { Task { await accessModel.load() } }
     }

@@ -27,9 +27,10 @@ enum SignInForm {
         case password(name: String?, email: String?)
     }
 
-    static func canSignIn(email: String, password: String) -> Bool {
-        let trimmed = email.trimmingCharacters(in: .whitespaces)
-        return trimmed.contains("@") && trimmed.contains(".") && !password.isEmpty
+    /// A username or, with `@`, an older account's e-mail; the server tells them apart.
+    static func canSignIn(identifier: String, password: String) -> Bool {
+        let trimmed = identifier.trimmingCharacters(in: .whitespaces)
+        return !trimmed.isEmpty && !password.isEmpty
     }
 
     static func canInspect(code: String) -> Bool { ClientInvite.token(from: code) != nil }
@@ -54,7 +55,7 @@ enum SignInForm {
 
     static let invalidInvite = "Bu davet geçersiz, kullanılmış ya da süresi dolmuş. Ajansından yeni bir davet iste."
     static let badCode = "Davet kodu \"sui_\" ile başlar. Ajansının gönderdiği kodu ya da bağlantıyı yapıştır."
-    static let forgotPassword = "Şifreni yenilemek için ajansından yeni bir davet iste. Yeni davetle şifreni yeniden belirlersin."
+    static let forgotPassword = "Şifreni yenilemek için ajansından yeni bir şifre ya da yeni bir davet iste. Eski hesaplar kullanıcı adı yerine e-postayla da girebilir."
 }
 
 /// The first screen when nobody is signed in: the same design as the owner's Gituar app's
@@ -85,14 +86,14 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     private let subtitleLabel = UILabel()
     let segmented = UISegmentedControl(items: SignInForm.Mode.allCases.map(\.title))
 
-    let emailField = SignInViewController.textField("E-posta", content: .username, keyboard: .emailAddress)
+    let identifierField = SignInViewController.textField("Kullanıcı adı", content: .username, keyboard: .asciiCapable)
     let passwordField = SignInViewController.textField("Şifre", content: .password, secure: true)
     let codeField = SignInViewController.textField("Davet kodu ya da bağlantısı", content: .oneTimeCode)
-    let newPasswordField = SignInViewController.textField("Yeni şifre (en az 10 karakter)", content: .newPassword, secure: true)
+    let newPasswordField = SignInViewController.textField("Yeni şifre (en az \(AccountRules.passwordMin) karakter)", content: .newPassword, secure: true)
     let repeatField = SignInViewController.textField("Şifreyi tekrar yaz", content: .newPassword, secure: true)
     let serverField = SignInViewController.textField(CloudServer.defaultURL.absoluteString, content: .URL, keyboard: .URL)
 
-    private lazy var emailCapsule = GlassFieldCapsule(field: emailField)
+    private lazy var identifierCapsule = GlassFieldCapsule(field: identifierField)
     private lazy var passwordCapsule = GlassFieldCapsule(field: passwordField)
     private lazy var codeCapsule = GlassFieldCapsule(field: codeField, trailing: pasteButton)
     private lazy var newPasswordCapsule = GlassFieldCapsule(field: newPasswordField)
@@ -117,7 +118,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     private let serverBlock = UIStackView()
     private let busyOverlay = UIView()
 
-    private lazy var signInGroup = UIStackView.v([emailCapsule, passwordCapsule], spacing: 12)
+    private lazy var signInGroup = UIStackView.v([identifierCapsule, passwordCapsule], spacing: 12)
     private lazy var inviteGroup = UIStackView.v([codeCapsule, greetingLabel, newPasswordCapsule, repeatCapsule], spacing: 12)
 
     /// The red line under the button (tests).
@@ -125,7 +126,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     /// Whether the large button can be used now (tests; the button fades otherwise).
     var canSubmit: Bool {
         switch (mode, inviteStage) {
-        case (.signIn, _): SignInForm.canSignIn(email: emailField.text ?? "", password: passwordField.text ?? "")
+        case (.signIn, _): SignInForm.canSignIn(identifier: identifierField.text ?? "", password: passwordField.text ?? "")
         case (.invite, .code): SignInForm.canInspect(code: codeField.text ?? "")
         case (.invite, .password): SignInForm.canAccept(password: newPasswordField.text ?? "", again: repeatField.text ?? "")
         }
@@ -202,17 +203,17 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         }, for: .valueChanged)
         segmented.translatesAutoresizingMaskIntoConstraints = false
 
-        for field in [emailField, passwordField, codeField, newPasswordField, repeatField, serverField] {
+        for field in [identifierField, passwordField, codeField, newPasswordField, repeatField, serverField] {
             field.delegate = self
             field.addAction(UIAction { [weak self] _ in self?.renderButton() }, for: .editingChanged)
         }
-        emailField.returnKeyType = .next
+        identifierField.returnKeyType = .next
         passwordField.returnKeyType = .go
         codeField.returnKeyType = .continue
         newPasswordField.returnKeyType = .next
         repeatField.returnKeyType = .go
         serverField.returnKeyType = .done
-        emailField.text = app.settings.lastCloudEmail
+        identifierField.text = app.settings.lastCloudEmail
         serverField.text = app.settings.cloudServerText
 
         // The large orange capsule.
@@ -418,7 +419,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         switch textField {
-        case emailField: passwordField.becomeFirstResponder()
+        case identifierField: passwordField.becomeFirstResponder()
         case newPasswordField: repeatField.becomeFirstResponder()
         case passwordField, codeField, repeatField: submit()
         default: textField.resignFirstResponder()
@@ -466,7 +467,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         setBusy(true)
         defer { setBusy(false) }
         do {
-            try await app.signIn(server: serverField.text ?? "", email: emailField.text ?? "", password: passwordField.text ?? "", session: urlSession)
+            try await app.signIn(server: serverField.text ?? "", identifier: identifierField.text ?? "", password: passwordField.text ?? "", session: urlSession)
             passwordField.text = ""
             Haptics.success()
             finish()
@@ -539,9 +540,9 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         let error = StudioAPIError.from(error)
         switch error {
         case .server(_, .unauthorized, let message, _) where !message.isEmpty: return message
-        case .server(401, _, _, _), .unauthorized(401): return "E-posta ya da şifre hatalı."
+        case .server(401, _, _, _), .unauthorized(401): return "Kullanıcı adı ya da şifre hatalı."
         case .server(_, .rateLimited, let message, _) where !message.isEmpty: return message
-        case .server(_, .validationError, let message, _): return message.isEmpty ? "E-posta ya da şifre geçersiz." : message
+        case .server(_, .validationError, let message, _): return message.isEmpty ? "Kullanıcı adı ya da şifre geçersiz." : message
         case .server(_, .notFound, _, _), .server(_, .conflict, _, _): return SignInForm.invalidInvite
         case .offline, .timedOut: return "Sunucuya ulaşılamıyor. İnternet bağlantını ve sunucu adresini kontrol et."
         case .unexpectedResponse, .decoding, .http: return "Bu adreste Studio sunucusu yanıt vermiyor. Sunucu adresini kontrol et."

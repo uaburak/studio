@@ -16,7 +16,8 @@ private final class SpendOnlyBrandUsers: BrandUsersService, @unchecked Sendable 
                              remainingUsd: 37.6, usedPercent: 24.8, warning: false, exhausted: false, dayStart: Date(), monthStart: Date())
 
     func brandUsers(brandId: EntityID) async throws -> [BrandUser] { [] }
-    func addBrandUser(brandId: EntityID, _ input: BrandUserCreate) async throws -> BrandUserWithInvite { throw StudioAPIError.http(status: 500) }
+    func addBrandUser(brandId: EntityID, _ input: BrandUserCreate) async throws -> BrandUserCreated { throw StudioAPIError.http(status: 500) }
+    func setBrandUserPassword(brandId: EntityID, userId: EntityID, password: String) async throws -> BrandUser { throw StudioAPIError.http(status: 500) }
     func changeBrandUserRole(brandId: EntityID, userId: EntityID, role: BrandUserRole) async throws -> BrandUser { throw StudioAPIError.http(status: 500) }
     func reinviteBrandUser(brandId: EntityID, userId: EntityID) async throws -> BrandUserWithInvite { throw StudioAPIError.http(status: 500) }
     func removeBrandUser(brandId: EntityID, userId: EntityID) async throws {}

@@ -23,10 +23,17 @@ private final class FakeBrandUsers: BrandUsersService, @unchecked Sendable {
     private func note(_ call: String) { lock.withLock { calls.append(call) } }
 
     func brandUsers(brandId: EntityID) async throws -> [BrandUser] { note("list"); return users }
-    func addBrandUser(brandId: EntityID, _ input: BrandUserCreate) async throws -> BrandUserWithInvite {
-        note("add-\(input.role.rawValue)")
-        let user = BrandUser(id: "u-new", email: input.email, name: input.name, role: input.role == .member ? .member : .client, status: .invited, brandIds: [brandId])
-        return BrandUserWithInvite(user: user, invite: Self.invite)
+    func addBrandUser(brandId: EntityID, _ input: BrandUserCreate) async throws -> BrandUserCreated {
+        note("add-\(input.role.rawValue)\(input.password == nil ? "" : "-password")")
+        let user = BrandUser(id: "u-new", email: input.email, username: input.username, name: input.name, role: input.role == .member ? .member : .client,
+                             status: input.password == nil ? .invited : .active, brandIds: [brandId])
+        return BrandUserCreated(user: user, invite: input.password == nil ? Self.invite : nil)
+    }
+    func setBrandUserPassword(brandId: EntityID, userId: EntityID, password: String) async throws -> BrandUser {
+        note("password-\(userId)")
+        var user = users.first { $0.id == userId }!
+        user.status = .active
+        return user
     }
     func changeBrandUserRole(brandId: EntityID, userId: EntityID, role: BrandUserRole) async throws -> BrandUser {
         note("role-\(role.rawValue)")
@@ -189,12 +196,12 @@ struct IOSRoleTests {
         #expect(screen.segmented.titleForSegment(at: 1) == "Davet kodum var")
         #expect(screen.mode == .signIn)
         #expect(screen.serverField.text == CloudServer.defaultURL.absoluteString)
-        screen.emailField.text = ""
+        screen.identifierField.text = ""
         screen.passwordField.text = ""
-        screen.emailField.sendActions(for: .editingChanged)
+        screen.identifierField.sendActions(for: .editingChanged)
         #expect(!screen.canSubmit)
         #expect(!screen.primaryButton.isEnabled)
-        screen.emailField.text = "ayse@musteri.com"
+        screen.identifierField.text = "ayse@musteri.com"
         screen.passwordField.text = "parola"
         screen.passwordField.sendActions(for: .editingChanged)
         #expect(screen.canSubmit)
@@ -278,7 +285,7 @@ struct IOSRoleTests {
 
     @Test func ownerAddsAdminsAndCustomersAndChangesRoles() async throws {
         let fake = FakeBrandUsers()
-        let access = BrandAccessModel(brandId: "b1", service: fake, surface: .owner)
+        let access = BrandAccessModel(brandId: "b1", service: fake, surface: .owner, canCreateAccounts: true)
         await access.load()
         #expect(access.users.count == 2)
         #expect(access.spend?.monthlyCapUsd == 50)
@@ -297,10 +304,32 @@ struct IOSRoleTests {
         #expect(access.users.count == 2, "the new admin and the customer stay")
     }
 
+    @Test func usernameAccountsAndPasswordsOnlyWhileWorkingWithTheMac() async throws {
+        let fake = FakeBrandUsers()
+        let access = BrandAccessModel(brandId: "b1", service: fake, surface: .owner, canCreateAccounts: true)
+        await access.load()
+        await #expect(throws: StudioAPIError.self) { _ = try await access.add(name: "Burak", username: "Şeker1", password: "1234567s", role: .client) }
+        await #expect(throws: StudioAPIError.self) { _ = try await access.add(name: "Burak", username: "Burak1", password: "1234567", role: .client) }
+        #expect(!fake.calls.contains("add-client-password"), "refused before any request")
+        let user = try await access.add(name: "Burak", username: " Burak1 ", password: "1234567s", role: .client)
+        #expect(fake.calls.contains("add-client-password"))
+        #expect(user.username == "Burak1" && user.email == nil && user.status == .active)
+        #expect(access.users.contains { $0.id == user.id })
+        try await access.setPassword(access.users[1], password: "yeni-parola")
+        #expect(fake.calls.contains("password-u-client"))
+        await #expect(throws: StudioAPIError.self) { try await access.setPassword(access.users[1], password: "kisa") }
+
+        // In the cloud (or not working with the Mac): nothing is created, no password is set.
+        let cloud = BrandAccessModel(brandId: "b1", service: fake, surface: .owner)
+        await #expect(throws: StudioAPIError.self) { _ = try await cloud.add(name: "Can", username: "Can1", password: "1234567s", role: .client) }
+        await #expect(throws: StudioAPIError.self) { _ = try await cloud.add(name: "Can", email: "can@ornek.com", role: .client) }
+        await #expect(throws: StudioAPIError.self) { try await cloud.setPassword(access.users[0], password: "yeni-parola") }
+    }
+
     @Test func adminManagesOnlyCustomersAndOnlySeesTheCap() async throws {
         let fake = FakeBrandUsers()
         let surface = RoleSurface(access: ClientTestKit.adminAccess)
-        let access = BrandAccessModel(brandId: "b1", service: fake, surface: surface)
+        let access = BrandAccessModel(brandId: "b1", service: fake, surface: surface, canCreateAccounts: true)
         await access.load()
         #expect(surface.addableBrandUserRoles == [.client])
         await #expect(throws: StudioAPIError.self) { _ = try await access.add(name: "Ece", email: "ece@ajans.com", role: .member) }
