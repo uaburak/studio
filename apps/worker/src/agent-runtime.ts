@@ -58,8 +58,9 @@ import { createInstagramImportHandler } from "./instagram/import.ts";
 import type { Logger } from "./log.ts";
 import { StudioMcpServer } from "./mcp/server.ts";
 import type { AntigravityProbe } from "./providers/antigravity.ts";
+import type { CmdRunner } from "./providers/cli.ts";
 import type { CodexProbe } from "./providers/codex.ts";
-import { ProvidersController } from "./providers/status.ts";
+import { type ProviderStepResult, ProvidersController } from "./providers/status.ts";
 import { createSchedulePublishHandler, type SchedulePublishDeps } from "./publish/handler.ts";
 import { SchedulePoller } from "./publish/poller.ts";
 import type { JobRegistry } from "./registry.ts";
@@ -117,6 +118,10 @@ export interface AgentRuntimeOptions {
   claudeProbe?: () => Promise<RawClaudeAuthInfo>;
   claudeLoginSpawn?: typeof nodeSpawn;
   claudeLoginTimeoutMs?: number;
+  /** Short CLI commands (`claude auth logout`, `codex logout`). */
+  cliExec?: CmdRunner;
+  /** Runs `/usr/bin/open -a Terminal <file>` (providers/terminal.ts). */
+  terminalRun?: (file: string, args: string[]) => Promise<void>;
   geminiHealthCheck?: () => Promise<GeminiAccount>;
   geminiFetch?: typeof globalThis.fetch;
   geminiCliSpawn?: typeof nodeSpawn;
@@ -301,6 +306,12 @@ export class AgentRuntime {
       parentEnv: settings.parentEnv,
       logger,
       ...(options.claudeLoginSpawn ? { spawn: options.claudeLoginSpawn } : {}),
+      ...(options.cliExec
+        ? {
+            exec: async (bin: string, args: string[], env: Record<string, string>, ms: number) =>
+              (options.cliExec as CmdRunner)(bin, args, { env, timeoutMs: ms }),
+          }
+        : {}),
       ...(options.claudeLoginTimeoutMs !== undefined
         ? { loginTimeoutMs: options.claudeLoginTimeoutMs }
         : {}),
@@ -401,6 +412,9 @@ export class AgentRuntime {
             }
           : {}),
       ...(options.providerLoginSpawn ? { loginSpawn: options.providerLoginSpawn } : {}),
+      ...(options.cliExec ? { exec: options.cliExec } : {}),
+      ...(options.terminalRun ? { terminalRun: options.terminalRun } : {}),
+      terminalDir: path.join(config.stateDir, "terminal"),
     });
 
     const inFlightSchedules = new Set<string>();
@@ -694,6 +708,24 @@ export class AgentRuntime {
   /** Handle `worker.command` `claude.login`. */
   startClaudeLogin(): ClaudeAccount {
     return this.claudeAuth.startLogin();
+  }
+
+  /**
+   * The Mac app's "Çıkış yap" (local-control.ts): `claude auth logout`, then the health check
+   * again, so the announced job types follow (as after a sign-in).
+   */
+  async claudeLogout(): Promise<{ ok: boolean; message: string; account: ClaudeAccount }> {
+    const result = await this.claudeAuth.logout();
+    await this.check();
+    return { ok: result.ok, message: result.message, account: this.claudeAccount() };
+  }
+
+  /** The Mac app's "Çıkış yap" for Codex: `codex logout`; the announced job types follow. */
+  async codexLogout(): Promise<ProviderStepResult> {
+    const before = this.chatAvailable();
+    const result = await this.providers.codexLogout();
+    if (before !== this.chatAvailable()) this.onChange?.();
+    return result;
   }
 
   /**

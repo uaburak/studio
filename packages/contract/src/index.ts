@@ -33,6 +33,7 @@ export * from "./host-settings.ts";
 export * from "./insights.ts";
 export * from "./instagram-import.ts";
 export * from "./job.ts";
+export * from "./local-control.ts";
 export * from "./mention.ts";
 export * from "./music.ts";
 export * from "./plan.ts";

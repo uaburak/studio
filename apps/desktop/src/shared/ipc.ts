@@ -8,6 +8,7 @@ import type { FontsBridge } from "./fonts.ts";
 import type { PostFilesBridge } from "./post-files.ts";
 import type { PackagingBridge } from "./system-ipc.ts";
 import type { WecraFilesBridge } from "./wecra-files.ts";
+import type { WorkerAuthBridge } from "./worker-auth-ipc.ts";
 
 export type ServiceName = "api" | "gateway" | "worker" | "tunnel";
 
@@ -207,4 +208,9 @@ export interface StudioBridge {
   packaging?: PackagingBridge;
   /** Cloud mode: sign in / out, the link's state (absent outside Electron and in an older app). */
   cloud?: CloudBridge;
+  /**
+   * Cloud mode: the AI CLIs' sign-in / sign-out through this Mac's own worker (absent outside
+   * Electron, in the web app and in an older app).
+   */
+  workerAuth?: WorkerAuthBridge;
 }

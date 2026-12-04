@@ -49,6 +49,7 @@ import {
   fallbackSettings,
   setBridge,
 } from "../../src/renderer/lib/bridge.ts";
+import { localWorkerAuth } from "../../src/renderer/lib/worker-auth.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
 
 const CLOUD = "https://studio.example.com";
@@ -335,7 +336,7 @@ describe("local-only parts are hidden in cloud mode", () => {
     expect(screen.queryByRole("button", { name: "Kaydet ve dene" })).toBeNull();
   });
 
-  it("Yapay zekâ: no CLI sign-in buttons in cloud mode (the cloud API has no such routes)", async () => {
+  it("Yapay zekâ: without this Mac's worker channel, no CLI sign-in buttons (the note)", async () => {
     state.settings = { ...state.settings, settingsSection: "ai" };
     setBridge({ ...createFallbackBridge(), cloud: fakeCloudBridge() });
     const at = new Date().toISOString();
@@ -390,6 +391,163 @@ describe("local-only parts are hidden in cloud mode", () => {
     expect(screen.queryByRole("button", { name: "Giriş yap" })).toBeNull();
     expect(claudeLogin).not.toHaveBeenCalled();
     expect(codexLogin).not.toHaveBeenCalled();
+  });
+
+  describe("Yapay zekâ on the Mac: sign-in and sign-out through this Mac's worker", () => {
+    const at = new Date().toISOString();
+    const claudeAccount = (status: "signed_in" | "signed_out" | "signing_in") => ({
+      status,
+      email: status === "signed_in" ? "sahip@example.com" : null,
+      plan: status === "signed_in" ? "Claude Max" : null,
+      cliVersion: "2.1.292",
+      loginUrl: null,
+      detail: null,
+      checkedAt: at,
+    });
+    const providerRow = (
+      provider: "codex" | "antigravity",
+      state: "ready" | "signed_out" | "signing_in",
+    ) => ({
+      provider,
+      state,
+      account: state === "ready" ? "ChatGPT hesabı" : null,
+      cliVersion: null,
+      defaultModel: null,
+      models: [],
+      loginUrl: null,
+      tools: provider === "codex",
+      detail: null,
+      checkedAt: at,
+    });
+    function setup(role?: "owner" | "member") {
+      state.settings = { ...state.settings, settingsSection: "ai" };
+      const base = cloudHost();
+      state.host = {
+        ...base,
+        cloud: { ...(base.cloud as NonNullable<HostSnapshot["cloud"]>), ...(role ? { role } : {}) },
+      };
+      const run = vi.fn(async (provider: string, action: string) => {
+        if (provider === "claude") {
+          return {
+            ok: true,
+            message: "ok",
+            claude: claudeAccount(action === "login" ? "signing_in" : "signed_out"),
+          };
+        }
+        return {
+          ok: true,
+          message: "ok",
+          providers: [
+            providerRow(
+              "codex",
+              provider === "codex" && action === "logout" ? "signed_out" : "ready",
+            ),
+            providerRow("antigravity", provider === "antigravity" ? "signing_in" : "signed_out"),
+          ],
+        };
+      });
+      setBridge({ ...createFallbackBridge(), cloud: fakeCloudBridge(), workerAuth: { run } });
+      const apiLogin = vi.fn();
+      const workers = {
+        claude: async () => ({ online: true, sent: 0, account: claudeAccount("signed_in") }),
+        providers: async () => ({
+          online: true,
+          sent: 0,
+          providers: [providerRow("codex", "ready"), providerRow("antigravity", "signed_out")],
+        }),
+        claudeLogin: apiLogin,
+        codexLogin: apiLogin,
+        antigravityLogin: apiLogin,
+      };
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      useAppStore.setState({ settingsOpen: true });
+      const view = render(
+        <ApiContext.Provider value={{ ...api, workers } as unknown as ApiClient}>
+          <QueryClientProvider client={client}>
+            <SettingsSheet />
+          </QueryClientProvider>
+        </ApiContext.Provider>,
+      );
+      const rowOf = (id: string) =>
+        view.container.querySelector(`[data-settings-row="${id}"]`) as HTMLElement;
+      return { run, apiLogin, rowOf };
+    }
+
+    it("Giriş yap / Hesabı değiştir / Çıkış yap ask the worker, never the cloud API", async () => {
+      const { run, apiLogin, rowOf } = setup();
+      // Claude: signed in → "Çıkış yap" (confirmed first) and "Hesabı değiştir".
+      await screen.findByText(/Giriş yapıldı: sahip@example.com/);
+      const claude = within(rowOf("ai.claude"));
+      expect(screen.queryByText(/`claude auth login` ile yapılır/)).toBeNull();
+      await userEvent.click(claude.getByRole("button", { name: "Çıkış yap" }));
+      const confirm = await screen.findByRole("alertdialog");
+      expect(confirm).toHaveTextContent("Claude Code'dan çıkılsın mı?");
+      await userEvent.click(within(confirm).getByRole("button", { name: "Çıkış yap" }));
+      expect(run).toHaveBeenLastCalledWith("claude", "logout");
+      expect(await claude.findByText(/Giriş yapılmadı/)).toBeInTheDocument();
+      await userEvent.click(claude.getByRole("button", { name: "Giriş yap" }));
+      expect(run).toHaveBeenLastCalledWith("claude", "login");
+      expect(await claude.findByText(/Tarayıcıda giriş bekleniyor…/)).toBeInTheDocument();
+
+      // Codex: ready → "Çıkış yap" after the confirmation.
+      const codex = within(rowOf("ai.codex"));
+      await userEvent.click(await codex.findByRole("button", { name: "Çıkış yap" }));
+      await userEvent.click(
+        within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Çıkış yap" }),
+      );
+      expect(run).toHaveBeenLastCalledWith("codex", "logout");
+
+      // Antigravity: signed out → "Giriş yap" opens its Terminal sign-in through the worker.
+      const agy = within(rowOf("ai.antigravity"));
+      expect(screen.queryByText(/`agy acp --login` ile yapılır/)).toBeNull();
+      await userEvent.click(await agy.findByRole("button", { name: "Giriş yap" }));
+      expect(run).toHaveBeenLastCalledWith("antigravity", "login");
+      expect(await agy.findByText(/Tarayıcıda giriş bekleniyor…/)).toBeInTheDocument();
+      expect(apiLogin).not.toHaveBeenCalled();
+    });
+
+    it("the worker's reason shows in the row; Vazgeç signs nothing out", async () => {
+      const { run, rowOf } = setup();
+      run.mockResolvedValueOnce({
+        ok: false,
+        message: "Bu Mac'in worker'ı çalışmıyor; Studio hazır olunca tekrar dene.",
+      } as never);
+      await screen.findByText(/Giriş yapıldı: sahip@example.com/);
+      const claude = within(rowOf("ai.claude"));
+      await userEvent.click(claude.getByRole("button", { name: "Çıkış yap" }));
+      await userEvent.click(
+        within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Vazgeç" }),
+      );
+      expect(run).not.toHaveBeenCalled();
+      await userEvent.click(claude.getByRole("button", { name: "Hesabı değiştir" }));
+      expect(await claude.findByText(/worker'ı çalışmıyor/)).toBeInTheDocument();
+    });
+
+    it("an Admin's or a customer's start (no worker on this Mac) gets none of it", async () => {
+      const { run, rowOf } = setup("member");
+      // Yapay zekâ is not among an Admin's sections at all (access.ts ADMIN_HIDDEN_SECTIONS)…
+      await screen.findByRole("dialog", { name: "Ayarlar" });
+      expect(rowOf("ai.claude")).toBeNull();
+      expect(rowOf("ai.codex")).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+      // …and the bridge is not offered to it anywhere else either.
+      expect(localWorkerAuth(state.host)).toBeNull();
+      const withRole = (role?: "owner" | "member" | "client"): HostSnapshot => {
+        const base = cloudHost();
+        const cloud = base.cloud as NonNullable<HostSnapshot["cloud"]>;
+        return { ...base, cloud: role ? { ...cloud, role } : cloud };
+      };
+      expect(localWorkerAuth(withRole("client"))).toBeNull();
+      expect(localWorkerAuth(withRole("member"))).toBeNull();
+      expect(localWorkerAuth(withRole("owner"))).not.toBeNull();
+      // Absent from an older main process: the owner.
+      expect(localWorkerAuth(withRole())).not.toBeNull();
+      // Local mode keeps its API path; the web app (no Mac under it) keeps the note.
+      const { cloud: _cloud, ...local } = cloudHost();
+      expect(localWorkerAuth(local)).toBeNull();
+      setBridge({ ...createFallbackBridge(), platform: "web", workerAuth: { run } });
+      expect(localWorkerAuth(withRole("owner"))).toBeNull();
+    });
   });
 
   it("the iPhone pane explains instead of offering a pairing code", () => {

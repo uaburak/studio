@@ -14,6 +14,7 @@ import { IPC, type StudioBridge } from "../shared/ipc.ts";
 import { POST_FILES_IPC } from "../shared/post-files.ts";
 import { SYSTEM_IPC as S } from "../shared/system-ipc.ts";
 import { WECRA_FILES_IPC } from "../shared/wecra-files.ts";
+import { WORKER_AUTH_IPC } from "../shared/worker-auth-ipc.ts";
 
 function subscribe<T>(channel: string, listener: (value: T) => void): () => void {
   const handler = (_event: IpcRendererEvent, value: T) => listener(value);
@@ -122,6 +123,11 @@ const bridge: StudioBridge = {
     reauthDone: (id, ok) => ipcRenderer.send(CLOUD_IPC.reauthDone, id, ok),
     inspectInvite: (input) => ipcRenderer.invoke(CLOUD_IPC.inviteInspect, input),
     acceptInvite: (input) => ipcRenderer.invoke(CLOUD_IPC.inviteAccept, input),
+  },
+  // Cloud mode: the AI CLIs' sign-in / sign-out through this Mac's worker (main/worker-auth.ts).
+  workerAuth: {
+    run: (provider, action) =>
+      ipcRenderer.invoke(WORKER_AUTH_IPC.run, String(provider), String(action)),
   },
 };
 

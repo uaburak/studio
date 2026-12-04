@@ -5,6 +5,7 @@ import { runStdioMcpBridgeFromEnv } from "./chat/mcp-bridge.ts";
 import { loadConfig } from "./config.ts";
 import { installCrashGuard } from "./crash-guard.ts";
 import { IdleExit } from "./idle-exit.ts";
+import { listenLocalControl } from "./local-control.ts";
 import { createLogger } from "./log.ts";
 import { runSelfTest, selfTestLines } from "./self-test.ts";
 import { usePathWithTools } from "./tools/paths.ts";
@@ -116,6 +117,10 @@ const tools = cloud
       },
     });
 worker = startWorker({ config, logger, tools, ...(agent ? { agent } : {}) });
+// The Mac app's own channel (its main process opened it when it started this worker): the AI
+// CLIs' sign-in and sign-out in cloud mode (local-control.ts). Nothing else can reach it; the
+// cloud worker has none.
+if (!cloud) listenLocalControl({ port: process, agent, logger });
 // The woken-on-demand cloud container (apps/cloud-worker) sets STUDIO_IDLE_EXIT_S: with nothing to
 // do for that long the worker exits in order, which stops (and stops billing) the container.
 if (config.idleExitMs) {

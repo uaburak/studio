@@ -7,14 +7,8 @@ import type { DesktopSettings, HostSnapshot } from "../../src/shared/ipc.ts";
 
 const T = "2026-11-17T10:00:00.000Z";
 
-const state = vi.hoisted(() => ({
-  settings: null as unknown as DesktopSettings,
-  update: (() => undefined) as (patch: Partial<DesktopSettings>) => void,
-  brands: [] as Brand[],
-}));
-
-vi.mock("../../src/renderer/state/studio.tsx", () => {
-  const host: HostSnapshot = {
+const state = vi.hoisted(() => {
+  const localHost: HostSnapshot = {
     status: { kind: "running" },
     apiPort: 8790,
     lanPort: null,
@@ -26,9 +20,19 @@ vi.mock("../../src/renderer/state/studio.tsx", () => {
     ownsChildren: true,
   };
   return {
+    settings: null as unknown as DesktopSettings,
+    update: (() => undefined) as (patch: Partial<DesktopSettings>) => void,
+    brands: [] as Brand[],
+    localHost,
+    host: localHost,
+  };
+});
+
+vi.mock("../../src/renderer/state/studio.tsx", () => {
+  return {
     queryKeys: { brands: ["brands"], conversations: ["conversations"], accounts: ["accounts"] },
     isHostUp: () => true,
-    useHost: () => host,
+    useHost: () => state.host,
     useSettings: () => ({ settings: state.settings, update: state.update }),
     useJobs: () => ({ jobs: [], presence: null, status: "open" }),
     useBrands: () => ({ data: state.brands, isSuccess: true, isLoading: false }),
@@ -57,7 +61,12 @@ import {
   useOnboardingSheet,
 } from "../../src/renderer/features/onboarding/store.ts";
 import { ApiContext } from "../../src/renderer/lib/api.ts";
-import { fallbackSettings } from "../../src/renderer/lib/bridge.ts";
+import {
+  createFallbackBridge,
+  fallbackSettings,
+  setBridge,
+} from "../../src/renderer/lib/bridge.ts";
+import type { WorkerAuthBridge } from "../../src/shared/worker-auth-ipc.ts";
 
 const ctx = {
   claudeReady: false,
@@ -191,6 +200,8 @@ describe("OnboardingSheet", () => {
   } as unknown as ApiClient;
 
   beforeEach(() => {
+    state.host = state.localHost;
+    setBridge(undefined);
     state.settings = fallbackSettings();
     state.update = vi.fn((patch) => {
       state.settings = { ...state.settings, ...patch } as DesktopSettings;
@@ -265,5 +276,64 @@ describe("OnboardingSheet", () => {
       onboarding: { completed: false, skipped: true, step: "server" },
     });
     expect(useOnboardingSheet.getState().open).toBe(false);
+  });
+
+  describe("cloud mode on the Mac: the Claude sign-in through this Mac's worker", () => {
+    function cloudMac(run: WorkerAuthBridge["run"]) {
+      state.host = {
+        ...state.localHost,
+        apiPort: null,
+        instance: null,
+        cloud: {
+          url: "https://studio.example.com",
+          state: "connected",
+          email: "sahip@example.com",
+          detail: null,
+        },
+      };
+      setBridge({ ...createFallbackBridge(), workerAuth: { run } });
+      state.settings = {
+        ...state.settings,
+        onboarding: { completed: false, skipped: false, step: "claude" },
+      };
+    }
+
+    it("asks the worker over the app's channel, never the cloud API", async () => {
+      const before = vi.mocked(api.workers.claudeLogin).mock.calls.length;
+      const run = vi.fn<WorkerAuthBridge["run"]>(async () => ({
+        ok: true,
+        message: "Tarayıcıda Claude girişi açılıyor…",
+        claude: {
+          status: "signing_in",
+          email: null,
+          plan: null,
+          cliVersion: "2.1.292",
+          loginUrl: null,
+          detail: "Tarayıcıda Claude girişi başlatılıyor…",
+          checkedAt: T,
+        },
+      }));
+      cloudMac(run);
+      openOnboarding();
+      show();
+      await userEvent.click(screen.getByRole("button", { name: "Claude'a giriş yap" }));
+      expect(run).toHaveBeenCalledWith("claude", "login");
+      expect(vi.mocked(api.workers.claudeLogin).mock.calls.length).toBe(before);
+      expect(await screen.findByRole("button", { name: "Beklemeyi bırak" })).toBeInTheDocument();
+      expect(screen.getByText("Tarayıcıda giriş bekleniyor…")).toBeInTheDocument();
+    });
+
+    it("shows the worker's Turkish reason when nothing started", async () => {
+      const run = vi.fn<WorkerAuthBridge["run"]>(async () => ({
+        ok: false,
+        message: "Bu Mac'in worker'ı çalışmıyor; Studio hazır olunca tekrar dene.",
+      }));
+      cloudMac(run);
+      openOnboarding();
+      show();
+      await userEvent.click(screen.getByRole("button", { name: "Claude'a giriş yap" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("worker'ı çalışmıyor");
+      expect(screen.getByRole("button", { name: "Claude'a giriş yap" })).toBeInTheDocument();
+    });
   });
 });

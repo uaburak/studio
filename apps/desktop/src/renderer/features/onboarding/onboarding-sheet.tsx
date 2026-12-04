@@ -11,6 +11,7 @@ import { Button, cn, Spinner } from "../../components/ui/controls.tsx";
 import { describeError, useApi } from "../../lib/api.ts";
 import { bridge, isElectron } from "../../lib/bridge.ts";
 import { cloudLoginNote, isCloudMode } from "../../lib/cloud-mode.ts";
+import { claudeControlFrom, localWorkerAuth } from "../../lib/worker-auth.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import {
   isHostUp,
@@ -167,6 +168,8 @@ function OnboardingPanel() {
     }
   }, [signingIn, account?.status, account?.detail]);
 
+  // Cloud mode on the Mac: the sign-in runs through this Mac's own worker, not the cloud API.
+  const local = localWorkerAuth(host);
   const startLogin = async () => {
     if (signingIn) {
       setSigningIn(false);
@@ -174,7 +177,19 @@ function OnboardingPanel() {
     }
     setClaudeError(null);
     try {
-      const control = await api.workers.claudeLogin();
+      let control: ClaudeControl;
+      if (local) {
+        const result = await local.run("claude", "login");
+        const next = claudeControlFrom(result);
+        if (!result.ok) {
+          if (next) setOverride(next);
+          setClaudeError(result.message);
+          return;
+        }
+        control = next ?? { account: null, online: true, sent: 1 };
+      } else {
+        control = await api.workers.claudeLogin();
+      }
       setOverride(control);
       if (control.account?.loginUrl) void bridge().openExternal(control.account.loginUrl);
       login.current = { saw: false, deadline: Date.now() + LOGIN_TIMEOUT_MS };

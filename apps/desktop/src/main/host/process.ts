@@ -4,7 +4,7 @@
 // appended to its log file, with exactly the environment the host built (nothing else is
 // inherited). When a child exits, whatever is left of its group (e.g. workerd under wrangler)
 // is killed so nothing outlives it.
-import { spawn } from "node:child_process";
+import { type Serializable, spawn } from "node:child_process";
 import { appendFileSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { constants } from "node:os";
 import { dirname } from "node:path";
@@ -19,6 +19,11 @@ export interface ProcessSpec {
   cwd: string;
   /** stdout and stderr are appended here. */
   logFile: string;
+  /**
+   * Open a Node IPC channel to the child (it must be a Node program): only this app holds the
+   * other end. The worker in cloud mode (its AI CLI sign-ins, worker-auth.ts).
+   */
+  ipc?: boolean;
 }
 
 export interface RunningProcess {
@@ -32,6 +37,13 @@ export interface RunningProcess {
    * to die and cannot wait). Nothing once the child has exited.
    */
   signalGroup?(signal: NodeJS.Signals): void;
+  /**
+   * A message over the IPC channel (`ProcessSpec.ipc`); false when there is none or it closed.
+   * A failed send is never an error of the process.
+   */
+  send?(message: unknown): boolean;
+  /** Messages from the child over the IPC channel; returns the unsubscribe. */
+  onMessage?(listener: (message: unknown) => void): () => void;
 }
 
 export interface ProcessLauncher {
@@ -75,7 +87,7 @@ export class SpawnLauncher implements ProcessLauncher {
         cwd: spec.cwd,
         env: spec.env,
         detached: true,
-        stdio: ["ignore", fd, fd],
+        stdio: spec.ipc ? ["ignore", fd, fd, "ipc"] : ["ignore", fd, fd],
       });
     } catch (error) {
       closeSync(fd);
@@ -98,7 +110,10 @@ class SpawnedProcess implements RunningProcess {
   private status: number | null = null;
   private readonly exited: Promise<number>;
 
-  constructor(child: ReturnType<typeof spawn>, spec: ProcessSpec) {
+  constructor(
+    private readonly child: ReturnType<typeof spawn>,
+    spec: ProcessSpec,
+  ) {
     this.pid = child.pid as number;
     this.exited = new Promise((resolve) => {
       let settled = false;
@@ -140,6 +155,26 @@ class SpawnedProcess implements RunningProcess {
     // Once exited (and its group killed), the pid may belong to someone else.
     if (this.status !== null) return;
     killGroup(this.pid, signal);
+  }
+
+  send(message: unknown): boolean {
+    if (this.status !== null || !this.child.connected || typeof this.child.send !== "function")
+      return false;
+    try {
+      // With a callback, a failed send is reported there: never as the child's "error" event,
+      // which would count as an exit.
+      return this.child.send(message as Serializable, () => undefined);
+    } catch {
+      return false;
+    }
+  }
+
+  onMessage(listener: (message: unknown) => void): () => void {
+    const handler = (message: unknown) => listener(message);
+    this.child.on("message", handler);
+    return () => {
+      this.child.off("message", handler);
+    };
   }
 }
 

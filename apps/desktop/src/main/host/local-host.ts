@@ -307,6 +307,9 @@ export function buildSpecs(input: {
     env: workerEnv,
     cwd: layout.workerCwd,
     logFile: join(logs, "worker.log"),
+    // Cloud mode: the app's own channel to the worker (the AI CLIs' sign-ins, worker-auth.ts);
+    // the cloud API has no Mac-only routes. Local mode starts the worker as before.
+    ...(input.cloudApiUrl ? { ipc: true } : {}),
   };
   return {
     migrate,
@@ -551,6 +554,14 @@ export class LocalHost {
     this.startAbort?.abort();
     this.deps.advertiser.stop();
     for (const supervisor of Object.values(this.supervisors)) supervisor?.killNow(signal);
+  }
+
+  /**
+   * The worker this app runs now (null: none, or between a crash and its relaunch). Cloud mode
+   * opens an IPC channel to it (`ProcessSpec.ipc`).
+   */
+  workerProcess(): RunningProcess | null {
+    return this.supervisors.worker?.process ?? null;
   }
 
   /** Removes host.json when it names this app (its children are gone or never started). */

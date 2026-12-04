@@ -40,7 +40,17 @@ export interface ClaudeAuthControllerOptions {
   /** Test seams. */
   probe?: () => Promise<RawClaudeAuthInfo>;
   spawn?: typeof nodeSpawn;
+  /** Runs a short CLI command (`claude auth logout`); default `execFile`. */
+  exec?: typeof execCmd;
   now?: () => Date;
+}
+
+/** What `logout()` did: `ok` false when the CLI still reports a sign-in afterwards. */
+export interface ClaudeLogoutResult {
+  ok: boolean;
+  /** Turkish one-liner. */
+  message: string;
+  account: ClaudeAccount;
 }
 
 function formatPlan(subscriptionType: string | null | undefined): string | null {
@@ -68,7 +78,7 @@ export function extractLoginUrl(text: string): string | null {
   return match[1].replace(/[.,;]+$/, "").slice(0, 2_000);
 }
 
-function execCmd(
+export function execCmd(
   bin: string,
   args: string[],
   env: Record<string, string>,
@@ -372,6 +382,33 @@ export class ClaudeAuthController {
     child.on("close", finalize);
 
     return this.current;
+  }
+
+  /**
+   * `claude auth logout` (the Mac app's "Çıkış yap"): a sign-in still waiting for the browser is
+   * ended first, then the status is read again (the listeners report it as usual).
+   */
+  async logout(): Promise<ClaudeLogoutResult> {
+    this.stop();
+    const bin = this.options.bin ?? "claude";
+    const env = buildClaudeEnv(this.options.parentEnv ?? process.env, this.options.env);
+    const res = await (this.options.exec ?? execCmd)(bin, ["auth", "logout"], env, 30_000);
+    if (res.notFound) {
+      const next = await this.refresh();
+      return { ok: false, message: "Bu Mac'te Claude Code kurulu değil.", account: next };
+    }
+    const next = await this.refresh();
+    if (next.status === "signed_in") {
+      const why = (res.stderr || res.stdout).replace(ANSI_ESCAPE, "").trim().slice(0, 200);
+      this.logger.warn(`claude auth logout: still signed in (exit ${res.code})`);
+      return {
+        ok: false,
+        message: `Claude Code oturumu kapatılamadı${why ? `: ${why}` : "."}`,
+        account: next,
+      };
+    }
+    this.logger.info("claude: signed out (claude auth logout)");
+    return { ok: true, message: "Claude Code oturumu kapatıldı.", account: next };
   }
 
   stop(): void {
