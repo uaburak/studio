@@ -88,13 +88,24 @@ extension SampleBackend {
 
     // MARK: Account connect flow
 
+    public func oauthAppConfig() async throws -> OAuthAppConfig {
+        cloudFlowLog.append("config")
+        return oauthConfig
+    }
+
+    /// Tests: the cloud's app settings as another setup has them.
+    public func setOAuthConfig(_ config: OAuthAppConfig) {
+        oauthConfig = config
+    }
+
     public func startOAuthFlow(_ input: OAuthFlowStart) async throws -> OAuthFlowStarted {
         cloudFlowLog.append("start-\(input.platform.rawValue)")
+        lastOAuthStart = input
         guard data.brands.contains(where: { $0.id == input.brandId }) else {
             throw StudioAPIError.server(status: 404, code: .notFound, message: "brand not found", issues: [])
         }
-        // As the API without its own secret for this App ID: the app must send it.
-        guard input.clientSecret != nil else {
+        // As the API: without its own secret for this very ID, the app must send one.
+        guard input.clientSecret != nil || oauthConfig.hasSecret(for: input.platform, clientId: input.clientId) else {
             let message = input.platform == .meta
                 ? "Bulutta Facebook girişi için Meta uygulamasının App Secret değeri gerekir."
                 : "LinkedIn girişi için uygulamanın Client Secret değeri gerekir."

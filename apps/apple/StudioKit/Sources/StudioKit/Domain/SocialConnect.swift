@@ -1,22 +1,26 @@
 import Foundation
 import Observation
 
-/// Where the login page of a connect flow opens (the app: `ASWebAuthenticationSession`; tests: a
-/// stand-in). `onClose` runs once when the person closes the page themselves, never after
-/// `close()`.
+/// Where the login page of a connect flow opens (the app: `ASWebAuthenticationSession` with the
+/// callback scheme `studio`; tests: a stand-in). `onEnd` runs once when the page ends by itself:
+/// with the URL it came back to the app with (`studio://oauth-done?flow=…&status=…`), or nil when
+/// the person closed it — never after `close()`.
 @MainActor
 public protocol OAuthBrowser: AnyObject {
-    func open(_ url: URL, onClose: @escaping @MainActor () -> Void)
+    func open(_ url: URL, onEnd: @escaping @MainActor (URL?) -> Void)
     func close()
 }
 
 /// Ayarlar → Hesaplar → "Bağla" in cloud mode (the owner): the login runs in the browser and
 /// comes back to the cloud API, which holds every token (contract social-account.ts, "Cloud
-/// connect flow"). The flow is started on the API (step-up: the password prompt comes from the
-/// client's session hooks), its login page opens, and the flow is looked at every few seconds
-/// ONLY while that page is open: nothing polls once it closes. Meta then lists the Pages to pick;
-/// LinkedIn is connected at the redirect. Closing the page early, "Vazgeç", a failure or the
-/// 5 minute limit cancel the flow on the API (it wipes what it held).
+/// connect flow"). The flow is started on the API with `returnTo: .app` (step-up: the password
+/// prompt comes from the client's session hooks) and its login page opens. When the redirect is
+/// done the API sends the browser on to `studio://oauth-done?flow=…&status=…`: the page closes by
+/// itself, and — only when that id is the flow this app started — the flow is read once and
+/// settles. Looking at the flow every few seconds stays as the fallback, ONLY while the page is
+/// open: nothing polls once it closes. Meta then lists the Pages to pick; LinkedIn is connected at
+/// the redirect. Closing the page early, "Vazgeç", a failure or the 5 minute limit cancel the
+/// flow on the API (it wipes what it held).
 @MainActor
 @Observable
 public final class SocialConnectFlow {
@@ -85,6 +89,9 @@ public final class SocialConnectFlow {
     /// asked for the IDs closes there).
     public func start(_ input: OAuthFlowStart, beforeOpening: (@MainActor () async -> Void)? = nil) async throws {
         guard !phase.isBusy else { return }
+        // The redirect comes back to this app (the login page then closes by itself).
+        var input = input
+        if input.returnTo == nil { input.returnTo = .app }
         phase = .starting(input.platform)
         let started: OAuthFlowStarted
         do {
@@ -102,11 +109,12 @@ public final class SocialConnectFlow {
         }
         flowId = started.flow.id
         phase = .waiting(input.platform)
-        browser.open(started.authorizeUrl) { [weak self] in self?.browserClosed() }
+        browser.open(started.authorizeUrl) { [weak self] back in self?.browserEnded(back) }
         followTask = Task { [weak self] in await self?.follow(started.flow) }
     }
 
-    /// Follow the flow while the login page is open.
+    /// Follow the flow while the login page is open (the fallback: the page normally comes back
+    /// to the app by itself, `browserEnded`).
     private func follow(_ first: OAuthFlow) async {
         var flow = first
         var misses = 0
@@ -135,6 +143,42 @@ public final class SocialConnectFlow {
         }
         browser.close()
         await settle(flow)
+    }
+
+    /// The login page ended by itself. Back to the app with this flow's id: the redirect is done,
+    /// the flow is read once. Anything else (the person closed it, a link of another flow): one
+    /// last look at this app's own flow.
+    private func browserEnded(_ back: URL?) {
+        guard case .waiting = phase, let id = flowId else { return }
+        if let back, let link = OAuthAppReturn(url: back), link.flowId == id {
+            returned(id)
+        } else {
+            browserClosed()
+        }
+    }
+
+    /// The redirect came back to the app for this flow: stop following and read it once (a
+    /// dropped request is tried again a couple of times, the page stays closed).
+    private func returned(_ id: EntityID) {
+        followTask?.cancel()
+        followTask = Task { [weak self] in
+            guard let self else { return }
+            var latest: OAuthFlow?
+            for attempt in 0..<3 {
+                if attempt > 0 { do { try await Task.sleep(for: self.pollInterval) } catch { return } }
+                if let flow = try? await self.service.oauthFlow(id), !flow.status.isFollowing {
+                    latest = flow
+                    break
+                }
+                guard !Task.isCancelled else { return }
+            }
+            guard !Task.isCancelled, case .waiting = self.phase, self.flowId == id else { return }
+            if let latest {
+                await self.settle(latest)
+            } else {
+                self.end(failure: "Giriş tamamlanamadı; yeniden dene.")
+            }
+        }
     }
 
     /// The person closed the login page: one last look (the redirect may just have come), else

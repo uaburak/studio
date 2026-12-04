@@ -6,6 +6,9 @@ extension StudioDataService {
     public func schedulePlan(_ planId: EntityID, _ input: PlanScheduleInput) async throws -> PlanScheduleResult {
         throw StudioAPIError.invalidConfiguration("Plan bu bağlantıda zamanlanamıyor.")
     }
+    public func oauthAppConfig() async throws -> OAuthAppConfig {
+        throw StudioAPIError.invalidConfiguration("Hesap bu bağlantıda bağlanamıyor.")
+    }
     public func startOAuthFlow(_ input: OAuthFlowStart) async throws -> OAuthFlowStarted {
         throw StudioAPIError.invalidConfiguration("Hesap bu bağlantıda bağlanamıyor.")
     }
@@ -25,6 +28,7 @@ extension RemoteStudioDataService {
     public func schedulePlan(_ planId: EntityID, _ input: PlanScheduleInput) async throws -> PlanScheduleResult {
         try await client.schedulePlan(planId, input)
     }
+    public func oauthAppConfig() async throws -> OAuthAppConfig { try await client.oauthAppConfig() }
     public func startOAuthFlow(_ input: OAuthFlowStart) async throws -> OAuthFlowStarted {
         try await client.startOAuthFlow(input)
     }

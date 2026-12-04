@@ -18,10 +18,17 @@ public actor SampleBackend: ConversationService, StudioDataService {
     public internal(set) var clientShareLog: [String] = []
     /// Connect flows (SampleBackend+CloudFlows.swift) and the calls made on them in order
     /// (`start-<platform>`, `follow-<id>`, `confirm-<id>`, `cancel-<id>`, `schedule-<plan>[-dry]`).
-    var oauthFlows: [EntityID: OAuthFlow] = [:]
+    public internal(set) var oauthFlows: [EntityID: OAuthFlow] = [:]
     public internal(set) var cloudFlowLog: [String] = []
     /// Looks at a flow that still answer `pending` before the sample "redirect" comes (tests).
     var oauthPendingLooks = 0
+    /// The cloud's app settings (`GET /api/social-accounts/oauth/config`): the sample cloud holds
+    /// the Meta App Secret of its own App ID; LinkedIn is not set up.
+    public internal(set) var oauthConfig = OAuthAppConfig(
+        meta: .init(appId: "4242424242", secretConfigured: true),
+        linkedin: .init(clientId: nil, secretConfigured: false))
+    /// The last start's body (tests: `returnTo`, the secret left out).
+    public internal(set) var lastOAuthStart: OAuthFlowStart?
     private var uploads: [EntityID: Data] = [:]
     private var versionHistory: [EntityID: [ContentVersion]] = [:]
     private var observers: [EntityID: [UUID: AsyncStream<ConversationFeedEvent>.Continuation]] = [:]
@@ -758,11 +765,18 @@ public actor SampleBackend: ConversationService, StudioDataService {
     }
 
     public func saveCheckSettings(brandId: EntityID, _ input: BrandCheckSettingsPut) async throws -> BrandCheckSettings {
+        // As a newer API that knows every field the body carries: what it was sent, it keeps.
         let saved = BrandCheckSettings(
             brandId: brandId, disabledChecks: input.disabledChecks, bannedWords: input.bannedWords,
-            strictness: input.strictness, autoFix: input.autoFix, updatedAt: now)
+            strictness: input.strictness, autoFix: input.autoFix, updatedAt: now,
+            unknownFields: input.unknownFields, unknownStrictness: input.unknownStrictness)
         checkSettingsByBrand[brandId] = saved
         return saved
+    }
+
+    /// Tests: the brand's check settings as a newer API (the Mac) left them.
+    public func setCheckSettings(_ settings: BrandCheckSettings) {
+        checkSettingsByBrand[settings.brandId] = settings
     }
 
     public func planningSettings(brandId: EntityID) async throws -> BrandPlanningSettings {

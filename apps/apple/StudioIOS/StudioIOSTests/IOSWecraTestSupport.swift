@@ -43,7 +43,14 @@ final class WecraStubServer: @unchecked Sendable {
         /// Bodies of the versions created and the jobs queued (JSON).
         var createdVersions: [Data] = []
         var jobs: [Data] = []
+        /// The document each created version carries (`editorDocument`, JSON), by version
+        /// number: a saved version opens again as it was saved.
+        var versionDocuments: [Int: Data] = [:]
+        /// The size of each uploaded file (multipart's `file` part).
+        var uploadSizes: [Int] = []
     }
+
+    var uploadSizes: [Int] { state.withLock { $0.uploadSizes } }
 
     var requests: [Request] { state.withLock { $0.requests } }
     var createdVersions: [[String: Any]] { state.withLock { $0.createdVersions }.compactMap(Self.object) }
@@ -105,12 +112,39 @@ final class WecraStubServer: @unchecked Sendable {
     }
 
     func version(_ number: Int) -> [String: Any] {
-        [
+        let saved = state.withLock { $0.versionDocuments[number] }
+        let document = saved.flatMap(Self.object) ?? ["kind": "wecra", "assetId": Self.documentAsset, "format": 2]
+        return [
             "id": "version-\(number)", "contentId": Self.contentId, "version": number, "origin": "manual_edit",
             "contentHash": Self.hash, "slideCount": 2, "note": NSNull(), "jobId": NSNull(),
             "createdAt": Self.now, "updatedAt": Self.now, "slides": [],
-            "editorDocument": ["kind": "wecra", "assetId": Self.documentAsset, "format": 2],
+            "editorDocument": document,
         ]
+    }
+
+    /// The `file` part of a multipart upload (the asset's bytes), else the body as it is.
+    static func uploadedBytes(_ body: Data, contentType: String?) -> Data {
+        guard let contentType, contentType.lowercased().hasPrefix("multipart/form-data"),
+              let boundary = contentType.components(separatedBy: "boundary=").last?
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\" ")), !boundary.isEmpty else { return body }
+        let separator = Data("--\(boundary)".utf8)
+        let headerEnd = Data("\r\n\r\n".utf8)
+        var cursor = body.startIndex
+        while let start = body.range(of: separator, in: cursor..<body.endIndex) {
+            guard let next = body.range(of: separator, in: start.upperBound..<body.endIndex) else { break }
+            let part = body[start.upperBound..<next.lowerBound]
+            if let headers = part.range(of: headerEnd) {
+                let head = String(decoding: part[part.startIndex..<headers.lowerBound], as: UTF8.self)
+                if head.contains("name=\"file\"") {
+                    var content = part[headers.upperBound..<part.endIndex]
+                    // The part ends with CRLF before the next boundary.
+                    if content.count >= 2, content.suffix(2) == Data("\r\n".utf8) { content = content.dropLast(2) }
+                    return Data(content)
+                }
+            }
+            cursor = next.lowerBound
+        }
+        return body
     }
 
     func profile() -> [String: Any]? {
@@ -155,10 +189,12 @@ final class WecraStubServer: @unchecked Sendable {
             return Reply(status: 200, body: data, contentType: "application/octet-stream")
         }
         if post, p == ["api", "assets"] {
+            let bytes = Self.uploadedBytes(request.body, contentType: request.contentType)
             let id = state.withLock { s -> String in
                 s.uploads += 1
+                s.uploadSizes.append(bytes.count)
                 let id = "asset-upload-\(s.uploads)"
-                s.assets[id] = request.body
+                s.assets[id] = bytes
                 return id
             }
             return Self.json([
@@ -180,14 +216,14 @@ final class WecraStubServer: @unchecked Sendable {
                 return Self.error(409, "conflict", "the post has a newer version")
             }
             let raw = request.body
+            let document = (body["editorDocument"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
             let number = state.withLock { s -> Int in
                 s.currentVersion += 1
                 s.createdVersions.append(raw)
+                if let document { s.versionDocuments[s.currentVersion] = document }
                 return s.currentVersion
             }
-            var created = version(number)
-            if let document = body["editorDocument"] { created["editorDocument"] = document }
-            return Self.json(created, status: 201)
+            return Self.json(version(number), status: 201)
         }
         if post, p == ["api", "jobs"] {
             let body = (try? JSONSerialization.jsonObject(with: request.body) as? [String: Any]) ?? [:]

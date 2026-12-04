@@ -236,7 +236,8 @@
     "accuracy.claims",
     "visual.resolution",
     "visual.distortion",
-    "visual.logo-legibility"
+    "visual.logo-legibility",
+    "visual.vision"
   ],
   "CheckSource": [
     "deterministic",
@@ -521,6 +522,10 @@
   "OAuthPlatform": [
     "meta",
     "linkedin"
+  ],
+  "OAuthReturnTo": [
+    "app",
+    "web"
   ],
   "PlanGenerateSkipReason": [
     "generating",

@@ -67,7 +67,7 @@ struct CloudFlowsTests {
                 : flow
             return .init(status: 200, body: Data(body.utf8))
         }
-        let started = try await api.startOAuthFlow(OAuthFlowStart(platform: .meta, brandId: "b1", clientId: " 1688 ", clientSecret: "  "))
+        let started = try await api.startOAuthFlow(OAuthFlowStart(platform: .meta, brandId: "b1", clientId: " 1688 ", clientSecret: "  ", returnTo: .app))
         #expect(started.authorizeUrl.host == "www.facebook.com")
         _ = try await api.oauthFlow("f1")
         _ = try await api.confirmOAuthFlow("f1", OAuthFlowConfirm(selections: [MetaPageSelection(pageId: "p1", facebook: true, instagram: false)]))
@@ -81,6 +81,9 @@ struct CloudFlowsTests {
         #expect(start["clientId"] as? String == "1688")
         #expect(start["clientSecret"] == nil, "a blank secret is left out (the API may have its own)")
         #expect(start["platform"] as? String == "meta")
+        #expect(start["returnTo"] as? String == "app")
+        let plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(OAuthFlowStart(platform: .linkedin, brandId: "b1", clientId: "x"))) as? [String: Any]
+        #expect(plain?["returnTo"] == nil, "no returnTo unless asked (the API's result page)")
         let confirm = try Self.json(recorded[2].1)
         let selections = try #require(confirm["selections"] as? [[String: Any]])
         #expect(selections.first?["pageId"] as? String == "p1")
@@ -166,25 +169,32 @@ struct CloudFlowsTests {
     final class FakeBrowser: OAuthBrowser {
         var opened: [URL] = []
         var closed = 0
-        private var onClose: (@MainActor () -> Void)?
+        private var onEnd: (@MainActor (URL?) -> Void)?
 
-        func open(_ url: URL, onClose: @escaping @MainActor () -> Void) {
+        func open(_ url: URL, onEnd: @escaping @MainActor (URL?) -> Void) {
             opened.append(url)
-            self.onClose = onClose
+            self.onEnd = onEnd
         }
 
         func close() {
             closed += 1
-            onClose = nil
+            onEnd = nil
         }
 
-        var isOpen: Bool { onClose != nil }
+        var isOpen: Bool { onEnd != nil }
 
         /// The person closes the login page.
         func userCloses() {
-            let close = onClose
-            onClose = nil
-            close?()
+            let end = onEnd
+            onEnd = nil
+            end?(nil)
+        }
+
+        /// The redirect sends the page back to the app (`studio://oauth-done?…`): it closes itself.
+        func comesBack(_ url: URL) {
+            let end = onEnd
+            onEnd = nil
+            end?(url)
         }
     }
 
@@ -209,6 +219,94 @@ struct CloudFlowsTests {
         #expect(flow.phase == .idle)
         #expect(browser.opened.isEmpty)
         #expect(!SocialConnectFlow.needsSecret(StudioAPIError.server(status: 400, code: .validationError, message: "x", issues: [])))
+    }
+
+    @MainActor
+    @Test func theCloudsOwnSecretIsNotAskedForItsAppId() async throws {
+        let backend = SampleBackend(data: SampleData(), uploadDelay: .zero)
+        let config = try await backend.oauthAppConfig()
+        #expect(config.clientId(for: .meta) == "4242424242")
+        #expect(config.hasSecret(for: .meta, clientId: " 4242424242 "))
+        #expect(!config.hasSecret(for: .meta, clientId: "1688"), "another App ID needs its own secret")
+        #expect(!config.hasSecret(for: .linkedin, clientId: "4242424242"))
+        #expect(config.clientId(for: .linkedin) == nil)
+        let browser = FakeBrowser()
+        let flow = SocialConnectFlow(service: backend, browser: browser, pollInterval: .milliseconds(5))
+        try await flow.start(OAuthFlowStart(platform: .meta, brandId: SampleData.mtm, clientId: "4242424242"))
+        #expect(flow.phase == .waiting(.meta))
+        let sent = try #require(await backend.lastOAuthStart)
+        #expect(sent.clientSecret == nil)
+        #expect(sent.returnTo == .app, "the redirect comes back to the app")
+        flow.cancel()
+
+        // The API's answer (OAuthAppConfig): a secret is only ever there or not.
+        let decoded = try StudioJSON.decoder().decode(OAuthAppConfig.self, from: Data(#"{"meta":{"appId":"1688702","secretConfigured":true},"linkedin":{"clientId":null,"secretConfigured":false}}"#.utf8))
+        #expect(decoded.clientId(for: .meta) == "1688702")
+        #expect(decoded.hasSecret(for: .meta, clientId: "1688702"))
+        #expect(!decoded.hasSecret(for: .linkedin, clientId: ""))
+    }
+
+    @Test func theReturnLinkIsOnlyTheFlowsWayBack() throws {
+        let back = try #require(OAuthAppReturn(url: URL(string: "studio://oauth-done?flow=oauth-7&status=ready")!))
+        #expect(back.flowId == "oauth-7")
+        #expect(back.status == .ready)
+        #expect(OAuthAppReturn(url: URL(string: "studio://oauth-done?flow=oauth-7&status=paused")!)?.status == .unknown)
+        #expect(OAuthAppReturn(url: URL(string: "studio://oauth-done?status=connected")!) == nil, "no flow id")
+        #expect(OAuthAppReturn(url: URL(string: "studio://oauth-done?flow=%20&status=connected")!) == nil)
+        #expect(OAuthAppReturn(url: URL(string: "studio://open/oauth-done?flow=a")!) == nil)
+        #expect(OAuthAppReturn(url: URL(string: "https://oauth-done/?flow=a")!) == nil)
+        // The app's other `studio://` links do not take it (and it takes none of theirs).
+        let link = URL(string: "studio://oauth-done?flow=oauth-7&status=connected")!
+        #expect(OAuthAppReturn.isReturnLink(link))
+        #expect(StudioLink(url: link) == nil)
+        #expect(!PairingInvite.isPairingLink(link))
+        #expect(!OAuthAppReturn.isReturnLink(StudioLink.post("p1").url))
+        #expect(!OAuthAppReturn.isReturnLink(URL(string: "studio://pair?v=1")!))
+        #expect(!OAuthAppReturn.isReturnLink(URL(string: "studio://invite?token=sui_x")!))
+    }
+
+    @MainActor
+    @Test func theLoginComesBackToTheAppAndTheFlowIsReadOnce() async throws {
+        let backend = SampleBackend(data: SampleData(), uploadDelay: .zero)
+        let browser = FakeBrowser()
+        // Following every 10 s: the way back comes long before the fallback's first look.
+        let flow = SocialConnectFlow(service: backend, browser: browser, pollInterval: .seconds(10))
+        try await flow.start(OAuthFlowStart(platform: .meta, brandId: SampleData.mtm, clientId: "1688", clientSecret: "s3cret"))
+        #expect(flow.phase == .waiting(.meta))
+        let id = try #require(await backend.oauthFlows.keys.first)
+        browser.comesBack(URL(string: "studio://oauth-done?flow=\(id)&status=ready")!)
+        await waitFor(flow) { if case .picking = $0 { true } else { false } }
+        guard case .picking(let pick) = flow.phase else {
+            Issue.record("expected the Page pick, got \(flow.phase)")
+            return
+        }
+        #expect(pick.flowId == id)
+        #expect(!browser.isOpen)
+        let log = await backend.cloudFlowLog
+        #expect(log.filter { $0 == "follow-\(id)" }.count == 1, "read once after the way back: \(log)")
+        flow.cancel()
+    }
+
+    @MainActor
+    @Test func aWayBackForAnotherFlowIsNotTaken() async throws {
+        let backend = SampleBackend(data: SampleData(), uploadDelay: .zero)
+        await backend.holdOAuthRedirect(looks: 1_000)
+        let browser = FakeBrowser()
+        let flow = SocialConnectFlow(service: backend, browser: browser, pollInterval: .seconds(10))
+        try await flow.start(OAuthFlowStart(platform: .linkedin, brandId: SampleData.mtm, clientId: "77abc", clientSecret: "s3cret"))
+        let id = try #require(await backend.oauthFlows.keys.first)
+        // A link naming another flow (anyone can open one): its status is not believed; this
+        // app's own flow gets its one last look, is still pending, and is given up.
+        browser.comesBack(URL(string: "studio://oauth-done?flow=oauth-baska&status=connected")!)
+        await waitFor(flow) { $0 == .idle }
+        #expect(flow.phase == .idle)
+        try await Task.sleep(for: .milliseconds(30))
+        let log = await backend.cloudFlowLog
+        #expect(!log.contains { $0.contains("oauth-baska") }, "another flow is never touched: \(log)")
+        #expect(log.contains("follow-\(id)"))
+        #expect(log.last == "cancel-\(id)")
+        let linkedIn = try await backend.socialAccounts(brandId: SampleData.mtm).first { $0.platform == .linkedin && $0.externalId == "urn:li:person:sample" }
+        #expect(linkedIn == nil, "nothing connected by the link")
     }
 
     @MainActor

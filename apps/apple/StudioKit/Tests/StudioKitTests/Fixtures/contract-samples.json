@@ -1310,6 +1310,72 @@
       "redirectUri": "https://example.com/a"
     }
   },
+  "OAuthAppConfig": {
+    "minimal": {
+      "meta": {
+        "appId": null,
+        "secretConfigured": false
+      },
+      "linkedin": {
+        "clientId": null,
+        "secretConfigured": false
+      }
+    },
+    "full": {
+      "meta": {
+        "appId": "x",
+        "secretConfigured": false
+      },
+      "linkedin": {
+        "clientId": "x",
+        "secretConfigured": false
+      }
+    },
+    "latest": {
+      "meta": {
+        "appId": "x",
+        "secretConfigured": false
+      },
+      "linkedin": {
+        "clientId": "x",
+        "secretConfigured": false
+      }
+    }
+  },
+  "BrandCheckSettings": {
+    "minimal": {
+      "brandId": "x",
+      "disabledChecks": [],
+      "bannedWords": [],
+      "strictness": "relaxed",
+      "autoFix": false,
+      "updatedAt": null
+    },
+    "full": {
+      "brandId": "x",
+      "disabledChecks": [
+        "x"
+      ],
+      "bannedWords": [
+        "x"
+      ],
+      "strictness": "relaxed",
+      "autoFix": false,
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    },
+    "latest": {
+      "brandId": "x",
+      "disabledChecks": [
+        "x"
+      ],
+      "bannedWords": [
+        "x"
+      ],
+      "strictness": "strict",
+      "autoFix": false,
+      "updatedAt": "2026-11-26T10:00:00.000Z"
+    }
+  },
   "PlanScheduleResult": {
     "minimal": {
       "planId": "x",

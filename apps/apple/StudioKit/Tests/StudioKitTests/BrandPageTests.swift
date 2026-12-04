@@ -71,8 +71,9 @@ struct BrandPageTests {
 
     @Test func settingsPutsAndBayramRows() async throws {
         let settings = BrandCheckSettings(brandId: "b", disabledChecks: ["text.hashtags", "eski.kontrol"], strictness: .unknown)
-        #expect(settings.put.disabledChecks == ["text.hashtags"])
-        #expect(settings.put.strictness == .standard)
+        // An id this build does not know stays switched off (the Mac's choice is kept).
+        #expect(settings.put.disabledChecks == ["text.hashtags", "eski.kontrol"])
+        #expect(settings.put.strictnessValue == "standard", "no name to send back: the default")
         #expect(CheckCatalog.addBannedWords(["Bedava"], typed: "bedava, garantili,  1 numara ") == ["Bedava", "garantili", "1 numara"])
         #expect(CheckCatalog.toggle(["a"], checks: ["a", "b"], on: false) == ["a", "b"])
         #expect(CheckCatalog.toggle(["a", "b", "c"], checks: ["a", "b"], on: true) == ["c"])

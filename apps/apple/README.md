@@ -122,13 +122,26 @@ dener (yerel ağ izni uygulamanınkidir; evin dışında tünel gerekir).
   sunucunun ön kontrolü (`POST /api/plans/{id}/schedule`, `dryRun`: her postun günü ve saati, kontrol
   sorunları, atlanan onaysız post sayısı), onaydan sonra zamanlama. Sahip ve kendi markasında Admin;
   müşteride yok.
-- **Hesap bağlama (bulut, sahip)**: Ayarlar → Hesaplar → "Hesap bağla": marka, App / Client ID (Mac'in
-  paylaştığı değer dolu gelir) ve secret (bir kez gönderilir, telefonda saklanmaz; Meta'da bulutta
-  tanımlıysa boş bırakılabilir) → `POST /api/social-accounts/oauth/start` (parola yeniden doğrulaması
-  oturum kancalarıyla) → giriş sayfası `ASWebAuthenticationSession`'da açılır, akış yalnızca sayfa
-  açıkken 2 sn'de bir izlenir (kapanınca son bir bakış, sonra iptal; 5 dakika sınırı) → Meta'da Sayfa
-  seçimi (`…/confirm`). Mac'e eşleşmiş telefonda bağlama Mac'te kalır; Admin'e "sahibin yapması
-  gerekiyor" notu.
+- **Hesap bağlama (bulut, sahip)**: Ayarlar → Hesaplar → "Hesap bağla": form açılınca bulutun
+  ayarı okunur (`GET /api/social-accounts/oauth/config`): App / Client ID buluttan dolu gelir (yoksa
+  Mac'in paylaştığı değer); bulut o ID'nin secret'ını tutuyorsa (`secretConfigured`) secret alanı
+  gösterilmez, istenmez, gönderilmez (başka bir ID yazılınca geri gelir); tutmuyorsa secret bir kez
+  gönderilir, telefonda saklanmaz → `POST /api/social-accounts/oauth/start` (`returnTo: "app"`;
+  parola yeniden doğrulaması oturum kancalarıyla) → giriş sayfası `ASWebAuthenticationSession`'da
+  (callback şeması `studio`) açılır; API kodu kendi tarafında takas edip tarayıcıyı 303 ile
+  `studio://oauth-done?flow=…&status=…`'a gönderir (kod / jeton taşımaz), sayfa kendiliğinden kapanır
+  ve **yalnızca bu uygulamanın başlattığı akışın kimliğiyse** akış bir kez okunur (bağlantıdaki durum
+  güvenilmez; başka kimlik: kendi akışına son bir bakış, sonra iptal). Sayfa açıkken 2 sn'lik izleme
+  yalnızca yedek (kapanınca hiçbir şey yoklanmaz; 5 dakika sınırı) → Meta'da Sayfa seçimi
+  (`…/confirm`). `studio://oauth-done` uygulamanın diğer bağlantılarıyla (`open`, `pair`, `invite`)
+  çakışmaz; dışarıdan açılırsa hiçbir şey yapmaz. Mac'e eşleşmiş telefonda bağlama Mac'te kalır;
+  Admin'e "sahibin yapması gerekiyor" notu.
+- **Kontroller**: marka ayarındaki kontrol listesi sözleşmenin kimliklerinin tamamı ("Görselden
+  okuma", `visual.vision` dahil). Ayarlar bütün olarak yazılır (PUT), bu yüzden telefon tanımadığı
+  kontrol kimliklerini, adlandıramadığı sıkılığı ve bilmediği alanları geldiği gibi geri gönderir: Mac'te
+  kapatılan bir kontrol telefondan kayıtla açılmaz. Postun Kontroller listesinde görselden okunan
+  bulgular (`evidence.rule: "vision"`) slaytı, görüldüğü yeri ("Slayt 1 · headline · başlık, sol üst")
+  ve "AI · görsel" etiketini gösterir.
 - **Takvim**: aylık ızgara, zamanlanmış postlar, iptal.
 - **Bildirimler**: biten işler, onay / soru bekleyen sohbetler, yayın sonuçları; arka planda yenileme
   önce yerel adresleri, sonra tünel adresini dener. Gerçek push yok (Apple Developer üyeliği bekliyor, S8).
@@ -154,7 +167,10 @@ paketlenir. Uygulama sayfayı `studio-wecra://app/` şemasından sunar (`WecraSc
 - sayfanın dosyaları uygulama paketindeki `WecraWeb/` klasöründen (Wasm `application/wasm` ile);
 - `/api/…` uygulamanın bağlı olduğu Studio API'sine iletilir, oturum / cihaz anahtarı **burada**
   eklenir; sayfa hiçbir jeton görmez (Mac'in `studio://` protokolünün yaptığı gibi). Sayfa API'yi
-  kendi kökeninden çağırdığı için CORS da yoktur; şema WebKit'te güvenli bağlamdır (`crypto.subtle`);
+  kendi kökeninden çağırdığı için CORS da yoktur; şema WebKit'te güvenli bağlamdır (`crypto.subtle`).
+  WebKit özel şema işleyicisine Blob ya da dosyalı FormData gövdesini hiç vermez: sayfanın API
+  istemcisi (`render.ts` `withBytesBody`) bunları WebKit'in kendi multipart kodlamasıyla baytlara
+  çevirip gönderir (yoksa kaydın renderları, görselleri ve paketi API'ye boş giderdi);
 - köprü: uygulama → sayfa `callAsyncJavaScript` ile `window.wecraHost.call(ad, parametreler)` (JSON
   yanıt), sayfa → uygulama `wecra` mesaj işleyicisi (hazır, ilerleme, düzenleyici durumu); baytlar
   base64.
@@ -180,8 +196,18 @@ müşteride yok) `WecraEditorViewController` açılır: ortada Wecra'nın kendi 
 dokun → seç, sürükle → taşı, tutamaçlar → ölçekle, iki parmak → yakınlaştır / kaydır), çevresi yerli
 UIKit: üstte Kapat · başlık ve durum · Kaydet; altta Geri al, Yinele, Katmanlar (sayfa: kareler ve
 katmanlar, dokun → seç ve yakınlaş, kaydır → gizle / göster, sil), Metni düzenle (seçili metin iOS
-klavyesiyle bir sayfada; tek geri alma adımı), Çoğalt, Sil; "…" menüsünde Sığdır, Seçime yakınlaş,
-Öne getir / Arkaya gönder, Göster / gizle ve "Kareleri PNG olarak paylaş" (2x). Kayıt modeli Mac'inkinin
+klavyesiyle bir sayfada; tek geri alma adımı), **Biçim**, Çoğalt, Sil; "…" menüsünde Sığdır, Seçime
+yakınlaş, Güvenli alanlar (aç / kapat), Öne getir / Arkaya gönder, Göster / gizle ve "Kareleri PNG
+olarak paylaş" (2x). **Biçim** menüsü açıldığı anda seçime göre kurulur: metinde Yazı boyutu (Büyüt /
+Küçült, boyut listesi, "Boyut gir…"), Hizalama (Sola, Ortaya, Sağa, İki yana) ve Yazı rengi; şekilde
+Dolgu rengi, karede Arka plan rengi; renkler markanın onaylı kitinden (dokümandaki "Marka/<token>"
+stiline `apply_style` ile bağlanır — Mac'in brand-styles.ts'i gibi —, stil yoksa düz `#RRGGBB`);
+"Markanın medyasından": seçili şekli / görsel katmanını görselle doldur ya da değiştir
+(`place_image`, dolgu görsel olur) veya görseli seçili katmanın karesine (yoksa görünen kareye)
+ortalanmış yeni katman olarak ekle (karenin en çok %60'ı, oranı korunur). Hepsi Wecra'nın kendi araç
+yüzeyiyle (`update_nodes`, `apply_style`, `place_image`; Mac'te yapay zekânın kullandığı araçlar),
+her biri tek geri alma adımı; motora yama yok. Güvenli alanlar Mac'in safe-areas.ts'i (motorun tuval
+süsü: katman değil, dışa aktarılmaz, kaydedilmez; hikâye ve Reels'te açık başlar). Kayıt modeli Mac'inkinin
 kendisidir (`WecraPostSession`, session.ts): her düzenleme önce bu iPhone'daki taslağa yazılır
 (`CanvasDraftStore`, hesap kapsamına özel `Application Support/WecraDrafts/<kapsam>`; API çağrısı
 yok), Kaydet ve değişiklikle Kapat `manual_edit` sürümü yapar (renderlar, görseller varlık olarak,
@@ -205,7 +231,10 @@ müşteri oturumu reddedilir, Admin'in telefonu yalnızca kendi markalarının i
 bitince soket kapanır. Arka plana geçerken süren iş 20 sn içinde bitmezse `job.release` ile bırakılır ve
 Hub onu hemen yeniden kuyruğa alır (sürüm işin en sonunda oluştuğu için yarım kayıt olmaz);
 `BGProcessingTask` kullanılmaz (WebKit arka planda askıya alınır). Tuval düzenleyici açıkken worker
-durur (telefonda tek Wecra motoru). Ayarlar → Hakkında → Wecra'dan kapatılabilir.
+durur (telefonda tek Wecra motoru). Ayarlar → Hakkında → Wecra'dan kapatılabilir. Hesap da hemen
+karar verir: uygulama açıkken giriş yapılınca worker başlar, çıkışta (ya da oturum düşünce, rol
+değişince) durur — her baştan bağlanmada (`IOSAppModel.onConnectionReset`) yeniden sorulur, başka
+hesabın bağlantısı (başka API istemcisi) önce durdurulur ve onun gizli sayfası yeniden kullanılmaz.
 
 **Paketleme (Wecra asla git'e girmez).** Wecra kapalı kaynaktır, bu depo herkese açıktır. Sayfa her
 derlemede Xcode'un "Wecra (iPhone)" aşamasında (`scripts/build-wecra-web.sh` →

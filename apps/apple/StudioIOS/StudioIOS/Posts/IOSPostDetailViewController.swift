@@ -643,7 +643,7 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
     private func checkRow(_ result: ContentCheckResult) -> UIView {
         let icon = Self.checkIcon(result.status, size: 13)
         var titleViews: [UIView] = [UILabel.studio(ContentChecks.label(result.checkId), size: 15, weight: .medium, lines: 0, style: .subheadline)]
-        if result.isModel { titleViews.append(Self.badge("AI", ink: false)) }
+        if let pill = ContentChecks.modelPill(result) { titleViews.append(Self.badge(pill, ink: false)) }
         titleViews.append(UIView.spacer())
         var texts: [UIView] = [UIStackView.h(titleViews, spacing: 6)]
         if !result.message.isEmpty {
@@ -651,10 +651,12 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
         }
         let place = ContentChecks.placeLabel(result)
         if let place {
-            texts.append(UILabel.studio(place, size: 12, color: IOSTheme.textTertiary, lines: 1, style: .caption1))
+            // A finding read from the picture says where it was seen as well: up to two lines.
+            texts.append(UILabel.studio(place, size: 12, color: IOSTheme.textTertiary, lines: result.isVision ? 2 : 1, style: .caption1))
         }
         let row = UIStackView.h([icon, UIStackView.v(texts, spacing: 2)], spacing: 10, alignment: .top)
-        let spoken = "\(result.status.label): \(ContentChecks.label(result.checkId)). \(result.message)\(place.map { ". \($0)" } ?? "")"
+        let seen = result.isVision ? " Görselden okundu." : ""
+        let spoken = "\(result.status.label): \(ContentChecks.label(result.checkId)). \(result.message)\(place.map { ". \($0)" } ?? "")\(seen)"
         guard let slide = result.refs.first(where: { $0.slide != nil })?.slide else {
             row.isAccessibilityElement = true
             row.accessibilityLabel = spoken
@@ -877,6 +879,21 @@ final class IOSPostDetailViewController: UIViewController, UITextViewDelegate {
         let editor = WecraEditorViewController.presented(client: app.client, drafts: drafts, target: target) { [weak self] in
             guard let self else { return }
             Task { await self.session.load() }
+        }
+        // Biçim → "Görsel ekle…": the brand's own pictures (the Medya grid).
+        let brandId = session.content.brandId
+        (editor.viewControllers.first as? WecraEditorViewController)?.pickImage = { [weak self] presenter, pick in
+            guard let self else { return }
+            weak var sheet: UINavigationController?
+            let picker = BrandMediaPickerViewController(app: self.app, brandId: brandId, selected: nil) { id in
+                sheet?.dismiss(animated: true) { pick(id) }
+            }
+            picker.navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Vazgeç", primaryAction: UIAction { _ in
+                sheet?.dismiss(animated: true)
+            })
+            let nav = UINavigationController(rootViewController: picker)
+            sheet = nav
+            presenter.present(nav, animated: true)
         }
         present(editor, animated: true)
     }
