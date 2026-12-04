@@ -116,7 +116,9 @@ const tools = cloud
         if (id === "gemini") await agent?.refreshGeminiStatus();
       },
     });
-worker = startWorker({ config, logger, tools, ...(agent ? { agent } : {}) });
+// The Mac's mirror loop to the cloud API (Aşama 5): idle until a cloud address and mirror token are
+// saved on the Mac (PUT /api/publishing/mirror). Never on the cloud worker.
+worker = startWorker({ config, logger, tools, mirror: !cloud, ...(agent ? { agent } : {}) });
 // The Mac app's own channel (its main process opened it when it started this worker): the AI
 // CLIs' sign-in and sign-out in cloud mode (local-control.ts). Nothing else can reach it; the
 // cloud worker has none.

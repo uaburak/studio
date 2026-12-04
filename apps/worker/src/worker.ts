@@ -1,7 +1,7 @@
 import path from "node:path";
 import { CLOUD_WORKER_FEATURES, MAC_WORKER_FEATURES, type WorkerCommand } from "@studio/contract";
 import { type AgentRuntime, AI_JOB_TYPES } from "./agent-runtime.ts";
-import { apiBaseFromHubUrl } from "./api.ts";
+import { apiBaseFromHubUrl, createStudioApi } from "./api.ts";
 import type { WorkerConfig, WorkerProfile } from "./config.ts";
 import {
   type ConnectionState,
@@ -12,6 +12,7 @@ import {
 } from "./connection.ts";
 import { demoEcho } from "./jobs/demo-echo.ts";
 import type { Logger } from "./log.ts";
+import { MirrorLoop } from "./mirror/loop.ts";
 import { FileOutbox, type Outbox } from "./outbox.ts";
 import { JobRegistry } from "./registry.ts";
 import { JobRunner } from "./runner.ts";
@@ -95,6 +96,12 @@ export interface StartWorkerOptions {
   /** The tool manager (main.ts: the real one, tools under STUDIO_TOOLS_DIR); absent: none. */
   tools?: ToolService | null;
   onStateChange?: (state: ConnectionState) => void;
+  /**
+   * The Mac's mirror loop (mirror/loop.ts): `true` makes one against this worker's API (main.ts
+   * on the Mac; it stays idle until mirroring is configured), a loop is used as given. Absent /
+   * false: none (the cloud worker, tests).
+   */
+  mirror?: boolean | MirrorLoop;
 }
 
 export interface RunningWorker {
@@ -123,6 +130,18 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
     options.outbox ?? new FileOutbox(path.join(config.stateDir, "outbox.json"), { logger });
   let connection: HubConnection | undefined;
   let usageUnsupported = false;
+  const mirror =
+    options.mirror instanceof MirrorLoop
+      ? options.mirror
+      : options.mirror && !cloud
+        ? new MirrorLoop({
+            api: createStudioApi({
+              baseUrl: config.apiUrl ?? apiBaseFromHubUrl(config.hubUrl),
+              workerToken: config.token,
+            }),
+            logger,
+          })
+        : undefined;
 
   /** Latest subscription usage to the hub (`worker.usage`), when the contract knows the frame. */
   // The presence reports (`worker.usage` / `claude` / `gemini` / `providers` / `tools`) describe
@@ -290,6 +309,7 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
     onMessage: (message) => {
       if (message.type === "hub.notify") {
         agent?.schedulePoller.notify(message.topics);
+        mirror?.notify(message.topics);
         return;
       }
       if (message.type === "worker.command") {
@@ -306,6 +326,7 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
   if (outbox.size > 0) logger.info(`${outbox.size} result(s) from a previous run will be resent`);
   runner.start();
   connection.start();
+  mirror?.start();
 
   const conn = connection;
   const unsubUsage = agent?.usage.onUpdate(() => sendUsage());
@@ -347,6 +368,7 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
       unsubProviders?.();
       await runner.shutdown(config.shutdownTimeoutMs);
       conn.stop();
+      await mirror?.stop();
       await agent?.stop();
     },
     stop() {
@@ -358,6 +380,7 @@ export function startWorker(options: StartWorkerOptions): RunningWorker {
       unsubProviders?.();
       runner.stop();
       conn.stop();
+      void mirror?.stop();
       void agent?.stop();
     },
   };
