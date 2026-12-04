@@ -120,6 +120,10 @@ async function run() {
         );
       }
       const clicked = Date.now();
+      // The editor warmed while idle (prefetch.ts): when, how long — before this click or not.
+      const warm = await js(
+        `(() => { const e = performance.getEntriesByName("studio:warm")[0]; return e ? { start: Math.round(e.startTime), ms: Math.round(e.duration), click: Math.round(performance.now()) } : { click: Math.round(performance.now()) }; })()`,
+      );
       await js(`${editButton}.click()`);
       opens++;
       await until(
@@ -136,6 +140,10 @@ async function run() {
       const entries = await js(
         `performance.getEntriesByType("measure").filter((e) => e.name.startsWith("studio:open:")).map((e) => ({ name: e.name.slice(12), ms: Math.round(e.duration) }))`,
       );
+      // The marks themselves (page time, ms), for a closer look at one open.
+      const marks = await js(
+        `performance.getEntriesByType("mark").filter((e) => /^(studio|tmp):/.test(e.name)).map((e) => ({ name: e.name, at: Math.round(e.startTime) }))`,
+      );
       const memory = await js(
         "performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null",
       );
@@ -146,6 +154,8 @@ async function run() {
         entries,
         network: await stats(false),
         jsHeapMb: memory,
+        warm,
+        marks,
       });
     }
   }

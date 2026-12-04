@@ -31,8 +31,13 @@ export function warmEditor(): void {
   if (warming || platformKind() !== "electron" || !wecraVendored) return;
   warming = new Promise<void>((resolve) => {
     idle(() => {
+      const started = performance.now();
       void import("./workspace.tsx")
         .then((m) => (m as { warmEngine?: () => Promise<void> }).warmEngine?.())
+        .then(() => {
+          // For a profiler or the benchmark (scripts/acilis-olcumu): when and how long.
+          performance.measure("studio:warm", { start: started, end: performance.now() });
+        })
         .catch(() => {
           // The first open loads them as before.
         })

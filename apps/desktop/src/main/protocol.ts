@@ -39,10 +39,6 @@ export function registerSchemePrivileges(): void {
         supportFetchAPI: true,
         corsEnabled: true,
         stream: true,
-        // V8 keeps the compiled code of the app's scripts (the editor's large chunks, Wecra's
-        // engine glue) between starts, as it does for http(s) pages: the first post opened after
-        // a start compiles less. Keyed by URL and the script's own hash: a new build recompiles.
-        codeCache: true,
       },
     },
   ]);
