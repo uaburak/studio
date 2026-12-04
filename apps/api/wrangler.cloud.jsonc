@@ -42,7 +42,7 @@
     // the token vault, studio-media); the Mac worker and the separate cloud publisher take no part.
     // "0": the earlier paths (the worker pushes to the cloud publisher). Turn on only after the
     // steps in README.md → "Bulut API'sinden doğrudan yayın"; turning it off again is the rollback.
-    "STUDIO_DIRECT_PUBLISH": "0",
+    "STUDIO_DIRECT_PUBLISH": "1",
     // This API's public origin: Instagram / Facebook download a post's media from signed,
     // short-lived URLs under it (/media/…). Must be the custom domain below.
     "STUDIO_PUBLIC_URL": "https://studio-api.burakkoc.net"
