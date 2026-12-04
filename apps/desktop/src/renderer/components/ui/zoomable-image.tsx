@@ -5,6 +5,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { useRef } from "react";
 import { imageUrl } from "../../lib/api.ts";
+import { decodeOnHover } from "../../lib/image-decode.ts";
 import type { LightboxImage } from "../../lib/lightbox.ts";
 import type { ChatImage } from "../../lib/transcript.ts";
 import { useAppStore } from "../../state/app-store.ts";
@@ -83,6 +84,8 @@ export function ZoomableImage({
       type="button"
       title={image.caption ?? undefined}
       aria-label={label ?? (image.caption ? `Görseli aç: ${image.caption}` : "Görseli aç")}
+      // Resting on it decodes the picture the viewer shows: a click zooms the full one at once.
+      {...decodeOnHover(imageUrl(image))}
       onClick={(event) => {
         event.stopPropagation();
         group.open(at, event.currentTarget);

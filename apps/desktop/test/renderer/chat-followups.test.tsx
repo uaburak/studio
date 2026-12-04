@@ -27,6 +27,7 @@ import { appendJobLog } from "../../src/renderer/state/jobs.ts";
 import { conversation, message, presence, state, text } from "./fixtures.ts";
 import { FakeSocket, renderLive, resetLive } from "./live-harness.tsx";
 import { contentFor, job, slide, T, version } from "./post-fixtures.ts";
+import { shownBox, stubAnimate } from "./waapi-stub.ts";
 
 beforeAll(() => {
   MotionGlobalConfig.skipAnimations = true;
@@ -660,10 +661,16 @@ describe("viewer source is the clicked element", () => {
     };
     place(panel, 700);
     place(page, 40);
-    fireEvent.click(page);
-    const frame = screen.getByTestId("lightbox-frame");
-    expect(frame.style.left).toBe("40px");
-    expect((page.querySelector("img") as HTMLElement).style.visibility).toBe("hidden");
-    expect((panel.querySelector("img") as HTMLElement).style.visibility).toBe("");
+    // The flight's first frame is the thumbnail's: kept there (jsdom would land it at once).
+    const waapi = stubAnimate();
+    try {
+      fireEvent.click(page);
+      const frame = screen.getByTestId("lightbox-frame");
+      expect(shownBox(frame).x).toBeCloseTo(40, 1);
+      expect((page.querySelector("img") as HTMLElement).style.visibility).toBe("hidden");
+      expect((panel.querySelector("img") as HTMLElement).style.visibility).toBe("");
+    } finally {
+      waapi.restore();
+    }
   });
 });

@@ -6,8 +6,9 @@ import type { ChatImage } from "./transcript.ts";
 
 /** An image of the viewer: a chat image plus what the viewer can show of it before and around it. */
 export interface LightboxImage extends ChatImage {
-  /** A small copy that is (likely) loaded already — the grid's thumbnail: shown scaled while
-   *  the full picture loads, then swapped for the sharp one in place. */
+  /** A small copy that is (likely) loaded already — the grid's thumbnail. Only a stand-in when
+   *  the full picture could not be decoded in time: the zoom then starts on it and the full
+   *  picture fades in over it (normally the zoom waits briefly and starts on the full one). */
   preview?: string | undefined;
   /** A video's cover (a Reels post): a play button over it runs the viewer's action. */
   playable?: boolean | undefined;
@@ -178,6 +179,63 @@ export function bakeTransform(frame: Frame, t: { x: number; y: number; scale: nu
     width,
     height,
     radius: frame.radius.map((r) => r * t.scale) as Corners,
+  };
+}
+
+/** Where the picture is drawn for a frame, as transforms on fixed layers (no layout change, no
+ *  resampling: the compositor only moves and scales them). */
+export interface FrameTransforms {
+  /** The clip box (laid out at `layout`, origin top left): moved and scaled — unevenly — onto
+   *  the frame's box. */
+  clip: string;
+  /** Its corner radii in its own (unscaled) units, "horizontal vertical", so they show round. */
+  radius: [string, string, string, string];
+  /** The picture inside it (laid out at `layout` too): scaled evenly by `scale` on screen,
+   *  covering the frame's box, centred on it. */
+  picture: string;
+  /** The picture's scale on screen. */
+  scale: number;
+  /** The frame's centre on screen (the play button sits on it). */
+  center: { x: number; y: number };
+}
+
+const n6 = (v: number) => Math.round(v * 1e6) / 1e6;
+
+/**
+ * The transforms that show `frame` (a box on screen with its corner radii) with the picture laid
+ * out at `layout` (its fitted box): the clip box covers `frame`; the picture covers the clip box
+ * (like `object-fit: cover`, centred), so the crop morphs from a thumbnail's to the whole picture
+ * without stretching it — the same look as animating the box itself, on two compositor layers.
+ */
+export function frameTransforms(layout: Rect, frame: Frame): FrameTransforms {
+  const sx = Math.max(frame.width, 1e-3) / Math.max(layout.width, 1e-3);
+  const sy = Math.max(frame.height, 1e-3) / Math.max(layout.height, 1e-3);
+  const scale = Math.max(sx, sy);
+  const cx = frame.x + frame.width / 2;
+  const cy = frame.y + frame.height / 2;
+  // The picture's top-left on screen, then in the clip box's own units.
+  const px = cx - (layout.width * scale) / 2;
+  const py = cy - (layout.height * scale) / 2;
+  const u = (px - frame.x) / sx;
+  const v = (py - frame.y) / sy;
+  return {
+    clip: `translate(${n6(frame.x - layout.x)}px, ${n6(frame.y - layout.y)}px) scale(${n6(sx)}, ${n6(sy)})`,
+    radius: frame.radius.map((r) => `${n6(r / sx)}px ${n6(r / sy)}px`) as FrameTransforms["radius"],
+    picture: `translate(${n6(u)}px, ${n6(v)}px) scale(${n6(scale / sx)}, ${n6(scale / sy)})`,
+    scale,
+    center: { x: cx, y: cy },
+  };
+}
+
+/** `a` → `b` at progress `p` (springs overshoot: p may leave 0…1). */
+export function mixFrame(a: Frame, b: Frame, p: number): Frame {
+  const m = (x: number, y: number) => x + (y - x) * p;
+  return {
+    x: m(a.x, b.x),
+    y: m(a.y, b.y),
+    width: m(a.width, b.width),
+    height: m(a.height, b.height),
+    radius: a.radius.map((r, i) => m(r, b.radius[i] ?? r)) as Corners,
   };
 }
 

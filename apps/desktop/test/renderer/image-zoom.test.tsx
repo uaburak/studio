@@ -17,6 +17,7 @@ import {
 } from "../../src/renderer/lib/lightbox.ts";
 import { measureSource, sourceImage } from "../../src/renderer/lib/zoom-source.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
+import { shownBox, stubAnimate } from "./waapi-stub.ts";
 
 const IMAGES = [
   { assetId: "a", url: "data:,a", caption: "@bir", width: 800, height: 1000 },
@@ -165,33 +166,44 @@ describe("image viewer", () => {
   });
 
   it("starts on the thumbnail: its place, size and corner radius", async () => {
-    render(
-      <>
-        <ZoomableImage
-          image={IMAGES[1] as (typeof IMAGES)[number]}
-          // jsdom only computes longhands.
-          style={{ overflowX: "hidden", overflowY: "hidden", borderTopLeftRadius: "8px" }}
-        />
-        <Lightbox />
-      </>,
-    );
-    const button = screen.getByRole("button", { name: "Görseli aç: @iki" });
-    const img = thumbnail("@iki");
-    button.getBoundingClientRect = () => rect(40, 60, 168, 112);
-    img.getBoundingClientRect = () => rect(40, 60, 168, 112);
-    // A synchronous click: the frame is read before the opening flight's first animation frame
-    // (userEvent's awaits let a busy run's animation frame move it already).
-    fireEvent.click(button);
-    const frame = screen.getByTestId("lightbox-frame");
-    expect(frame.style.left).toBe("40px");
-    expect(frame.style.top).toBe("60px");
-    expect(frame.style.width).toBe("168px");
-    expect(frame.style.height).toBe("112px");
-    expect(frame.style.borderTopLeftRadius).toBe("8px");
-    expect(frame.style.opacity).toBe("1");
-    fireEvent.keyDown(window, { key: "Escape" });
-    await gone();
-    expect(img.style.visibility).toBe("");
+    const waapi = stubAnimate();
+    try {
+      render(
+        <>
+          <ZoomableImage
+            image={IMAGES[1] as (typeof IMAGES)[number]}
+            // jsdom only computes longhands.
+            style={{ overflowX: "hidden", overflowY: "hidden", borderTopLeftRadius: "8px" }}
+          />
+          <Lightbox />
+        </>,
+      );
+      const button = screen.getByRole("button", { name: "Görseli aç: @iki" });
+      const img = thumbnail("@iki");
+      button.getBoundingClientRect = () => rect(40, 60, 168, 112);
+      img.getBoundingClientRect = () => rect(40, 60, 168, 112);
+      fireEvent.click(button);
+      const frame = screen.getByTestId("lightbox-frame");
+      // Laid out once at the fitted size, moved and scaled onto the thumbnail.
+      const box = shownBox(frame);
+      expect(box.x).toBeCloseTo(40, 1);
+      expect(box.y).toBeCloseTo(60, 1);
+      expect(box.width).toBeCloseTo(168, 1);
+      expect(box.height).toBeCloseTo(112, 1);
+      // The corner in the clip box's own units, round on screen: 8 px.
+      const sx = 168 / Number.parseFloat(frame.style.width);
+      expect(Number.parseFloat(frame.style.borderTopLeftRadius) * sx).toBeCloseTo(8, 1);
+      // The flight goes from there to the fitted frame, on the compositor.
+      const flight = waapi.calls.find((c) => c.el === frame && "transform" in (c.frames[0] ?? {}));
+      expect(flight?.frames[0]?.transform).toBe(frame.style.transform);
+      expect(flight?.frames.at(-1)?.transform).toBe("translate(0px, 0px) scale(1, 1)");
+      fireEvent.keyDown(window, { key: "Escape" });
+      await act(async () => waapi.finishAll());
+      await gone();
+      expect(img.style.visibility).toBe("");
+    } finally {
+      waapi.restore();
+    }
   });
 
   it("un-zooms on the first Escape, closes on a click outside", async () => {
