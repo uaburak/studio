@@ -6,7 +6,8 @@ import WebKit
 /// into the app bundle (`WecraWeb/`) when the Wecra copy was there at build time, in a
 /// `WKWebView` — WebKit's WebGL 2 and WebAssembly, the same engine and the same Studio code as the
 /// Mac's canvas — served from `studio-wecra://app/` (`WecraSchemeHandler`: the page's files, and
-/// `/api/…` forwarded with the app's session; the page never sees a token).
+/// `/api/…` forwarded with the app's session; the page never sees a token; `/fonts-net/…`:
+/// Google Fonts fetched and kept on disk by the app, `WecraFontNet`).
 ///
 /// - `call(_:_:)`: one of the page's handlers (`window.wecraHost.call`), its JSON answer;
 /// - `onEvent`: what the page tells (ready, logs, the editor's state).
@@ -61,10 +62,11 @@ final class WecraWebHost: NSObject {
     /// Where the canvas's drafts are kept (the editor; nil: the page keeps none).
     var drafts: CanvasDraftStore?
 
-    /// `client`: where `/api/…` goes (nil: the page has no API, e.g. the pixel test).
-    init(client: APIClient?) throws {
+    /// `client`: where `/api/…` goes (nil: the page has no API, e.g. the pixel test);
+    /// `fontNet`: where Google Fonts come from (the app's disk cache; tests their own).
+    init(client: APIClient?, fontNet: WecraFontNet = .shared) throws {
         guard let root = Self.bundleRoot else { throw HostError.unavailable }
-        schemeHandler = WecraSchemeHandler(root: root, client: client)
+        schemeHandler = WecraSchemeHandler(root: root, client: client, fontNet: fontNet)
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(schemeHandler, forURLScheme: WecraWeb.scheme)
         config.websiteDataStore = .nonPersistent()
@@ -267,12 +269,14 @@ private final class WeakReplyHandler: NSObject, WKScriptMessageHandlerWithReply 
 final class WecraSchemeHandler: NSObject, WKURLSchemeHandler {
     private let root: URL
     var client: APIClient?
+    private let fontNet: WecraFontNet
     /// Tasks WebKit has not stopped (answers to stopped ones are dropped).
     private var live: Set<ObjectIdentifier> = []
 
-    init(root: URL, client: APIClient?) {
+    init(root: URL, client: APIClient?, fontNet: WecraFontNet = .shared) {
         self.root = root
         self.client = client
+        self.fontNet = fontNet
     }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
@@ -282,8 +286,9 @@ final class WecraSchemeHandler: NSObject, WKURLSchemeHandler {
         let task = SchemeTask(urlSchemeTask)
         let root = root
         let client = client
+        let fontNet = fontNet
         Task.detached(priority: .userInitiated) {
-            let reply = await Self.answer(request, root: root, client: client)
+            let reply = await Self.answer(request, root: root, client: client, fontNet: fontNet)
             await MainActor.run { [weak self] in
                 guard let self, self.live.remove(id) != nil else { return }
                 task.finish(reply)
@@ -302,7 +307,8 @@ final class WecraSchemeHandler: NSObject, WKURLSchemeHandler {
         var body: Data
     }
 
-    nonisolated static func answer(_ request: URLRequest, root: URL, client: APIClient?) async -> Reply {
+    nonisolated static func answer(_ request: URLRequest, root: URL, client: APIClient?,
+                                   fontNet: WecraFontNet = .shared) async -> Reply {
         let url = request.url ?? WecraWeb.indexURL
         switch WecraWeb.route(url, root: root) {
         case .refused:
@@ -316,6 +322,14 @@ final class WecraSchemeHandler: NSObject, WKURLSchemeHandler {
                 "Content-Length": "\(data.count)",
                 "Cache-Control": "no-cache",
             ], body: data)
+        case .fontNet(let upstream):
+            // Google Fonts, kept on disk by the app (WecraFontNet): downloaded once, offline after.
+            let answer = await fontNet.answer(upstream)
+            return Reply(url: url, status: answer.status, headers: [
+                "Content-Type": answer.contentType,
+                "Content-Length": "\(answer.body.count)",
+                "Cache-Control": "no-store",
+            ], body: answer.body)
         case .api(let path, let query):
             guard let client else {
                 return Reply(url: url, status: 503, headers: ["Content-Type": "application/json"],

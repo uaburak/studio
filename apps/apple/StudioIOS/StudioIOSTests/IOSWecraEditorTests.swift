@@ -35,7 +35,7 @@ final class IOSWecraEditorTests: XCTestCase {
     /// `visible`: a phone-sized canvas (the touch test) instead of the one-point background one.
     private func open(_ server: WecraStubServer, readOnly: Bool = false, visible: Bool = false) async throws -> CanvasEditorState {
         guard WecraWebHost.isAvailable else { throw XCTSkip("Uygulama Wecra'sız derlendi.") }
-        let host = try WecraWebHost(client: server.client)
+        let host = try WecraWebHost(client: server.client, fontNet: TestFontNet.offline())
         host.drafts = drafts
         host.onEvent = { [weak self] type, payload in
             if type == "editor.state", let state = CanvasEditorState(object: payload) { self?.states.append(state) }

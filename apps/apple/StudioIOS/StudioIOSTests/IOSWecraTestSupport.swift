@@ -279,3 +279,56 @@ final class WecraStubProtocol: URLProtocol, @unchecked Sendable {
 
     override func stopLoading() {}
 }
+
+/// Google Fonts for the tests' Wecra pages (WecraFontNet): nothing leaves the simulator.
+enum TestFontNet {
+    private static func folder() -> URL {
+        FileManager.default.temporaryDirectory.appending(path: "wecra-fonts-test-\(UUID().uuidString)")
+    }
+
+    /// No network: no Google family (the page lists the brand's fonts and Inter only).
+    static func offline() -> WecraFontNet {
+        WecraFontNet(directory: folder(), fetch: { _ in throw URLError(.notConnectedToInternet) })
+    }
+
+    /// What was asked of the fake Google (upstream addresses).
+    final class Asked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _urls: [String] = []
+        var urls: [String] { lock.withLock { _urls } }
+        func add(_ url: String) { lock.withLock { _urls.append(url) } }
+    }
+
+    /// A Google with one family: Montserrat (variable, wght 100–900) in the catalog, its
+    /// METADATA.pb and its file (`ttf`: the bytes served as `Montserrat[wght].ttf`).
+    static func google(montserrat ttf: Data, asked: Asked) -> WecraFontNet {
+        let catalog = #"""
+        )]}'
+        {"familyMetadataList":[{"family":"Montserrat","category":"Sans Serif","popularity":10,
+          "axes":[{"tag":"wght","min":100,"max":900,"defaultValue":400}],
+          "fonts":{"100":{},"200":{},"300":{},"400":{},"500":{},"600":{},"700":{},"800":{},"900":{}}}]}
+        """#
+        let metadata = """
+        name: "Montserrat"
+        fonts {
+          name: "Montserrat"
+          style: "normal"
+          weight: 400
+          filename: "Montserrat[wght].ttf"
+        }
+        """
+        return WecraFontNet(directory: folder(), fetch: { request in
+            let url = request.url!
+            asked.add(url.absoluteString)
+            let path = url.path(percentEncoded: false)
+            let (status, body): (Int, Data) = switch (url.host ?? "", path) {
+            case ("fonts.google.com", "/metadata/fonts"): (200, Data(catalog.utf8))
+            case ("raw.githubusercontent.com", "/google/fonts/main/ofl/montserrat/METADATA.pb"): (200, Data(metadata.utf8))
+            case ("raw.githubusercontent.com", "/google/fonts/main/ofl/montserrat/Montserrat[wght].ttf"): (200, ttf)
+            default: (404, Data())
+            }
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: [:])!
+            return (body, response)
+        })
+    }
+}

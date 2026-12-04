@@ -473,15 +473,12 @@ final class BrandPageModel {
     }
 
     func changePlanning(tags: Set<SectorTag>, disabled: Set<SpecialDayCategory>) {
-        var next = planning ?? BrandPlanningSettings(brandId: brandId)
-        next.sectorTags = SectorTag.knownCases.filter { tags.contains($0) }
-        next.disabledCategories = SpecialDayCategory.knownCases.filter { disabled.contains($0) }
-        // Shown as the owner's from now on (the API stamps `updatedAt`).
-        next.updatedAt = next.updatedAt ?? Date()
-        planning = next
+        let current = planning ?? BrandPlanningSettings(brandId: brandId)
+        // Tags, categories and fields this build cannot name (set on the Mac) go back unchanged.
+        let put = current.put(tags: tags, disabled: disabled)
+        planning = current.choosing(tags: tags, disabled: disabled)
         settingsSave = .saving
         planningTask?.cancel()
-        let put = BrandPlanningSettingsPut(tags: tags, disabled: disabled)
         planningTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled, let self, let service = self.service else { return }
