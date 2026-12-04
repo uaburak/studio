@@ -57,8 +57,8 @@ struct StudioTimelineProvider: TimelineProvider {
             completion(.sample)
             return
         }
-        // The gallery and transitions: the cached numbers at once.
-        completion(StudioWidgetLoader.cached())
+        // Never the last numbers kept on disk: they are shown only right after Studio answered.
+        Task { completion(await StudioWidgetLoader.load()) }
     }
 
     func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<StudioEntry>) -> Void) {
@@ -78,8 +78,14 @@ enum StudioWidgetLoader {
         return StudioEntry(date: Date(), snapshot: snapshot, thumbnails: thumbnails(snapshot, cache), problem: problem)
     }
 
-    /// Ask Studio (the cloud account when signed in, else the paired Mac without Bonjour); on
-    /// failure, the last answer with the reason.
+    /// No connection: no numbers at all (not the old ones), only why. The kept snapshot goes.
+    static func unreachable(_ problem: String) -> StudioEntry {
+        WidgetSnapshotCache.standard(container: container).clear()
+        return StudioEntry(date: Date(), snapshot: nil, thumbnails: [:], problem: problem)
+    }
+
+    /// Ask Studio (the owner's paired Mac first; an Admin's cloud account). The owner's Mac not
+    /// connected (also when the cloud answered instead): no numbers, "Mac'e bağlı değil."
     static func load() async -> StudioEntry {
         let cache = WidgetSnapshotCache.standard(container: container)
         let manual = container.sharedDefaults.flatMap { SharedSettingsKeys.manualRemoteURL(in: $0) }
@@ -87,7 +93,11 @@ enum StudioWidgetLoader {
         do {
             connected = try await StudioReach.connect(container: container, manual: manual)
         } catch {
-            return cached(problem: error.message)
+            return unreachable(error == .notFound ? StudioReach.macOffMessage : error.message)
+        }
+        // The owner on the cloud: the cloud's copy of the owner's data is old; nothing of it.
+        if connected.macOff {
+            return unreachable(StudioReach.macOffMessage)
         }
         StudioAPIError.wording = connected.mode
         // A customer's account has no studio numbers (approvals, failures, the queue are the
@@ -106,9 +116,11 @@ enum StudioWidgetLoader {
             var rejected = apiError.isSessionRejected
             if case .unauthorized = apiError { rejected = true }
             if rejected {
-                return cached(problem: StudioReach.rejectedMessage(connected.mode))
+                return unreachable(StudioReach.rejectedMessage(connected.mode))
             }
-            return cached(problem: connected.mode == .cloud ? "Studio'dan okunamadı." : "Mac'ten okunamadı.")
+            // An Admin's cloud account keeps its last numbers (unchanged); the Mac's never.
+            if connected.mode == .cloud { return cached(problem: "Studio'dan okunamadı.") }
+            return unreachable("Mac'ten okunamadı.")
         }
     }
 

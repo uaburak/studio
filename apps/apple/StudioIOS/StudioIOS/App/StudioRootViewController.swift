@@ -51,16 +51,18 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
         self.mainNav = UINavigationController()
         super.init(nibName: nil, bundle: nil)
         mainNav.setViewControllers([makeHome()], animated: false)
-        shownScope = app.settings.cacheScope
+        shownScope = app.screenKey
     }
 
-    /// The account the screens were built for (server, user, role, brands): another one starts
-    /// the navigation over at its home.
+    /// The account the screens were built for (server, user, role, brands), or the Mac gate:
+    /// another one starts the navigation over at its home.
     private var shownScope: String?
 
     /// The home for the signed-in account's role: the agent chat (the owner and Admins), the
-    /// profile (a customer: it has no agent chat, only its conversations with the agency).
+    /// profile (a customer: it has no agent chat, only its conversations with the agency). The
+    /// owner while the Mac is not connected: "Mac'e bağlanıyor…" / "Mac'e bağlı değil".
     private func makeHome() -> UIViewController {
+        if app.macGate != nil { return sectionRoot(MacGateViewController(app: app)) }
         if app.clientModel != nil { return sectionRoot(IOSPostsViewController(app: app)) }
         let chat = IOSChatViewController(model: app.newConversationModel())
         chat.onOpenDrawer = { [weak self] in self?.setDrawer(open: true, animated: true) }
@@ -70,7 +72,7 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
     /// The signed-in account, its role or its brands changed (sign-in, sign-out, a new role from
     /// `/api/auth/me`): nothing of the old surface stays on screen.
     private func surfaceChanged() {
-        let scope = app.settings.cacheScope
+        let scope = app.screenKey
         guard scope != shownScope else { return }
         shownScope = scope
         setDrawer(open: false, animated: false)
@@ -173,6 +175,8 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
         surfaceObservation = observeIOS { [weak self] in
             guard let self else { return }
             _ = self.app.surfaceRevision
+            // The Mac gate comes or goes (connected, not connected, the cloud surfaces).
+            _ = self.app.screenKey
             Task { @MainActor in self.surfaceChanged() }
         }
         noticeObservation = observeIOS { [weak self] in
@@ -550,6 +554,10 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
         }
         if presentedViewController != nil { dismiss(animated: isOnScreen) }
         setDrawer(open: false, animated: true)
+        if let gate = app.macGate {
+            followGated(route, gate: gate)
+            return
+        }
         if let client = app.clientModel {
             followClient(route, client: client)
             return
@@ -587,7 +595,7 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
         case .socialAccounts:
             if mainNav.topViewController is SettingsAccountsViewController { return }
             replaceRoot(with: [sectionRoot(IOSSettingsViewController(app: app)), SettingsAccountsViewController(app: app)])
-        case .pair, .usage, .signIn:
+        case .pair, .usage, .signIn, .cloudSchedule, .macOffChat:
             break
         case .approvals(let contentId):
             showApprovals(contentId: contentId)
@@ -617,8 +625,50 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
             if let top = mainNav.topViewController as? ClientPostPageViewController, top.contentId == id { return }
             if !(mainNav.viewControllers.first is IOSPostsViewController) { show(.posts) }
             mainNav.pushViewController(ClientPostPageViewController(app: client, contentId: id, summary: client.post(id)), animated: isOnScreen)
-        case .conversation, .conversationMessage, .media, .products, .brands, .brand, .jobs, .pair, .usage, .signIn, .socialAccounts:
+        case .conversation, .conversationMessage, .media, .products, .brands, .brand, .jobs, .pair, .usage, .signIn, .socialAccounts,
+             .cloudSchedule, .macOffChat:
             break
+        }
+    }
+
+    /// The owner while the Mac is not connected: only the gate, Ayarlar and (on the cloud) the
+    /// two cloud surfaces open. Every other route (a notification, a widget link, a post) lands
+    /// on the gate: nothing of Studio's data is shown.
+    private func followGated(_ route: IOSRoute, gate: MacGate) {
+        switch route {
+        case .settings:
+            show(.settings)
+        case .cloudSchedule where gate.offersCloud, .calendar where gate.offersCloud:
+            show(.cloudSchedule)
+        case .macOffChat where gate.offersCloud:
+            showMacOffChat()
+        case .conversation(let id) where gate.offersCloud && id == app.macOffConversationId:
+            showMacOffChat()
+        default:
+            showGate()
+        }
+    }
+
+    /// The gate itself (the home while the Mac is not connected).
+    private func showGate() {
+        if let first = mainNav.viewControllers.first, first is MacGateViewController, mainNav.viewControllers.count == 1 { return }
+        replaceRoot(with: [sectionRoot(MacGateViewController(app: app))])
+    }
+
+    /// "Bulut sohbeti": find or make the one "Mac kapalı" chat, then show it.
+    private func showMacOffChat() {
+        if let chat, let id = chat.model.id, id == app.macOffConversationId {
+            mainNav.popToRootViewController(animated: isOnScreen)
+            return
+        }
+        Task {
+            do {
+                let id = try await app.openMacOffConversation()
+                guard app.macGate?.offersCloud == true else { return }
+                replaceChat(with: makeChat(app.conversationModel(id)))
+            } catch {
+                Toast.show(IOSAppModel.describe(error), in: view, isError: true)
+            }
         }
     }
 

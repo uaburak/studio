@@ -383,7 +383,11 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
 
     /// Rebuild the list (also when the conversation on screen changes).
     /// The pages for the account's role (a customer: Profil, Onay bekleyenler, Takvim, …).
-    var destinationRows: [IOSDestination] { IOSDestination.drawerRows(for: app.surface) }
+    /// While the owner's Mac is not connected: the two cloud surfaces on the cloud, nothing else.
+    var destinationRows: [IOSDestination] {
+        if let gate = app.macGate { return gate.offersCloud ? IOSDestination.drawerRows(for: app.surface) : [] }
+        return IOSDestination.drawerRows(for: app.surface)
+    }
 
     /// The customer's conversations with the agency (its "Sohbetler").
     private func clientHistory(_ client: IOSClientModel) -> [Item] {
@@ -410,8 +414,13 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
 
     func reload() {
         guard dataSource != nil else { return }
+        if let gate = app.macGate {
+            reloadGated(gate)
+            return
+        }
         let client = app.clientModel
         searchButton.isHidden = client != nil
+        newChatButton.isHidden = false
         let conversations = client == nil ? listedConversations : []
         rows = Dictionary(conversations.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
@@ -676,6 +685,8 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
         guard section >= 1 else { return nil }
         let title: String = if section == Self.clientSection {
             clientHeaderTitle
+        } else if app.macGate != nil {
+            "Durum"
         } else if isSearching {
             "Sonuçlar"
         } else {
@@ -718,6 +729,32 @@ final class DrawerViewController: UIViewController, UITableViewDelegate, UITextF
         tableView.deselectRow(at: indexPath, animated: true)
         guard let item = dataSource.itemIdentifier(for: indexPath) else { return }
         select(item)
+    }
+
+    /// The owner while the Mac is not connected: no brand, no history, no customer group (all
+    /// of it is the Mac's), only the cloud surfaces and the state.
+    private func reloadGated(_ gate: MacGate) {
+        if isSearching { setSearching(false) }
+        searchButton.isHidden = true
+        newChatButton.isHidden = true
+        rows = [:]
+        clientRows = [:]
+        var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
+        snapshot.appendSections([0, 1])
+        snapshot.appendItems(destinationRows.map(Item.destination), toSection: 0)
+        snapshot.appendItems([.placeholder(gate.title)], toSection: 1)
+        var newSignatures: [Item: Int] = [:]
+        for item in snapshot.itemIdentifiers {
+            var hasher = Hasher()
+            hasher.combine(item)
+            if case .destination(let destination) = item { hasher.combine(destination == activeDestination) }
+            newSignatures[item] = hasher.finalize()
+        }
+        let changed = snapshot.itemIdentifiers.filter { signatures[$0] != nil && signatures[$0] != newSignatures[$0] }
+        signatures = newSignatures
+        snapshot.reconfigureItems(changed)
+        dataSource.apply(snapshot, animatingDifferences: view.window != nil)
+        renderChrome()
     }
 
     /// What a tap on a row does (also used by tests).

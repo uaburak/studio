@@ -226,11 +226,17 @@ final class IOSAppSettings {
     /// nothing to keep (signed out, sample data).
     var cacheScope: String? {
         if useSampleData { return nil }
+        // The paired Mac (the owner's data): its own folder, read only while connected to it.
+        if connectionMode == .mac, let credential = savedCredential {
+            return StudioCacheScope.name(server: URL(string: "studio-mac://local")!, account: credential.macId ?? "mac")
+        }
         // The account, its role and (Admin, customer) its brands: another role or brand set
         // starts from an empty folder and the old one is deleted (`makeCaches`).
-        if let account = accountSession { return StudioCacheScope.name(server: account.serverURL, account: account.cacheAccount) }
-        if let credential = savedCredential {
-            return StudioCacheScope.name(server: URL(string: "studio-mac://local")!, account: credential.macId ?? "mac")
+        if let account = accountSession {
+            // The owner on the cloud keeps nothing: the cloud's copy is old, the two cloud
+            // surfaces read live.
+            if RoleSurface(access: account.effectiveAccess).isOwner { return nil }
+            return StudioCacheScope.name(server: account.serverURL, account: account.cacheAccount)
         }
         return nil
     }
@@ -334,6 +340,8 @@ enum IOSRoute: Equatable {
     case clientConversation(EntityID?)
     /// The customer's pages.
     case clientApprovals, clientResults, clientUploads
+    /// The owner while the Mac is not connected: "Yayın takvimi" and "Bulut sohbeti".
+    case cloudSchedule, macOffChat
 }
 
 /// Full pages pushed over the chat from the drawer (each former tab and more).
@@ -341,6 +349,9 @@ enum IOSDestination: String, CaseIterable {
     case posts, calendar, media, products, brands, jobs, settings
     /// The customer's "Onay bekleyenler", "Sonuçlar" and "Malzeme gönder".
     case clientApprovals, clientResults, clientUploads
+    /// The owner while the Mac is not connected: the cloud's publish calendar and the one
+    /// "Mac kapalı" chat (the root opens that chat itself).
+    case cloudSchedule, cloudChat
 
     /// Rows of the drawer's top list for the owner (Ayarlar is the avatar at the bottom).
     static let drawerRows: [IOSDestination] = drawerRows(for: .owner)
@@ -361,6 +372,8 @@ enum IOSDestination: String, CaseIterable {
         case .approvals: self = .clientApprovals
         case .results: self = .clientResults
         case .uploads: self = .clientUploads
+        case .cloudSchedule: self = .cloudSchedule
+        case .cloudChat: self = .cloudChat
         }
     }
 
@@ -376,6 +389,8 @@ enum IOSDestination: String, CaseIterable {
         case .clientApprovals: "Onay bekleyenler"
         case .clientResults: "Sonuçlar"
         case .clientUploads: "Malzeme gönder"
+        case .cloudSchedule: MacGate.scheduleTitle
+        case .cloudChat: MacGate.chatTitle
         }
     }
 
@@ -391,6 +406,8 @@ enum IOSDestination: String, CaseIterable {
         case .clientApprovals: "checkmark.seal"
         case .clientResults: "chart.bar"
         case .clientUploads: "tray.and.arrow.up"
+        case .cloudSchedule: "calendar.badge.clock"
+        case .cloudChat: "bubble.left.and.text.bubble.right"
         }
     }
 
@@ -406,6 +423,8 @@ enum IOSDestination: String, CaseIterable {
         case .clientApprovals: .clientApprovals
         case .clientResults: .clientResults
         case .clientUploads: .clientUploads
+        case .cloudSchedule: .cloudSchedule
+        case .cloudChat: .macOffChat
         }
     }
 
@@ -421,7 +440,7 @@ enum IOSDestination: String, CaseIterable {
             case .clientResults: return ClientResultsViewController(app: client)
             case .clientUploads: return ClientUploadsViewController(app: client)
             case .posts: return IOSPostsViewController(app: app)
-            case .media, .products, .brands, .jobs:
+            case .media, .products, .brands, .jobs, .cloudSchedule, .cloudChat:
                 // Not offered to a customer (the drawer does not list them).
                 return IOSPostsViewController(app: app)
             }
@@ -437,6 +456,10 @@ enum IOSDestination: String, CaseIterable {
         case .clientApprovals, .clientResults, .clientUploads:
             // Customer pages without a customer session: the profile.
             return IOSPostsViewController(app: app)
+        case .cloudSchedule: return CloudScheduleViewController(app: app)
+        case .cloudChat:
+            // The root opens the chat itself (it is made or found first); the gate meanwhile.
+            return MacGateViewController(app: app)
         }
     }
 
@@ -453,6 +476,8 @@ enum IOSDestination: String, CaseIterable {
         case .clientApprovals: controller is ClientInboxViewController
         case .clientResults: controller is ClientResultsViewController
         case .clientUploads: controller is ClientUploadsViewController
+        case .cloudSchedule: controller is CloudScheduleViewController
+        case .cloudChat: false
         }
     }
 }
@@ -656,8 +681,32 @@ final class IOSAppModel {
     /// data are the owner's.
     var surface: RoleSurface {
         guard !isSample, settings.connectionMode == .cloud, let session = settings.accountSession else { return .owner }
-        // The owner is on the cloud because the paired Mac did not answer: "Mac kapalı".
-        return RoleSurface(access: session.effectiveAccess, macOff: settings.pathPlan == .macThenCloud)
+        // The owner on the cloud (the paired Mac did not answer, or the phone is not paired):
+        // "Mac kapalı". A customer and an Admin are unchanged (`isMacOff` is the owner's only).
+        return RoleSurface(access: session.effectiveAccess, macOff: true)
+    }
+
+    /// What covers the owner's screens while the Mac is not connected: "Mac'e bağlanıyor…" or
+    /// "Mac'e bağlı değil" (with the two cloud surfaces on the cloud). nil: the screens show
+    /// Studio (the Mac is connected; a customer, an Admin, sample data).
+    var macGate: MacGate? {
+        guard !isSample else { return nil }
+        if connectionMode == .mac, settings.savedCredential == nil { return nil }
+        return MacGate.make(
+            isOwnerOnCloud: surface.isMacOff, mode: connectionMode, phase: linkPhase,
+            macWasConnected: macWasConnected, retrying: macSearchRetrying)
+    }
+
+    /// The Mac answered since the last start over (a quiet new search keeps the screens).
+    private(set) var macWasConnected = false
+    /// The Mac search failed and runs again by itself ("Mac'e bağlı değil" stays meanwhile).
+    private(set) var macSearchRetrying = false
+
+    /// The screens to build: the gate's (and which), else the cache scope's (another account,
+    /// role or brand set starts the navigation over).
+    var screenKey: String {
+        if let gate = macGate { return "\(gate.screenKey)|\(settings.accountSession?.userId ?? "")" }
+        return "scope|\(settings.cacheScope ?? "")"
     }
 
     /// The small line at the top for the owner with a pairing: "Mac'e bağlı · Aynı Wi-Fi",
@@ -705,6 +754,10 @@ final class IOSAppModel {
         }
         if surface.isClient {
             clientModel = IOSClientModel(app: self, backend: ClientService(client: client, media: mediaCache, store: localSync?.store))
+            agencyChat = nil
+        } else if surface.isMacOff {
+            // The owner on the cloud: the customer conversations are the Mac's (mirrored there).
+            clientModel = nil
             agencyChat = nil
         } else {
             clientModel = nil
@@ -961,6 +1014,8 @@ final class IOSAppModel {
         retryTask = nil
         linkFailures = 0
         linkPhase = .idle
+        macWasConnected = false
+        macSearchRetrying = false
         onConnectionReset?(self)
         Task { await load() }
     }
@@ -976,8 +1031,9 @@ final class IOSAppModel {
             hasLoaded = true
             return
         }
-        // Screens open on what the phone kept (also offline); the server's changes follow.
-        await fillFromDisk()
+        // Screens open on what the phone kept (also offline); the server's changes follow. The
+        // Mac's copy only while connected to the Mac: never "the last data" while looking for it.
+        if mayShowKeptData { await fillFromDisk() }
         if case .connected = linkPhase {
             await loadData()
         } else {
@@ -1124,6 +1180,8 @@ final class IOSAppModel {
         }
         linkPhase = phase
         linkFailures = 0
+        macWasConnected = true
+        macSearchRetrying = false
         await loadData()
         if case .connected = linkPhase, let routes = await fetchRoutes(client) {
             try? settings.pairingClient.updateRoutes(routes)
@@ -1163,6 +1221,7 @@ final class IOSAppModel {
         }
         guard autoRetry, isInForeground else { return }
         linkFailures += 1
+        macSearchRetrying = true
         let delay = retryBackoff.delay(afterFailures: linkFailures, random: Double.random(in: 0...1))
         retryTask?.cancel()
         retryTask = Task { [weak self] in
@@ -1177,6 +1236,7 @@ final class IOSAppModel {
     /// "Tekrar dene": search now (resets the backoff); on the cloud the owner's Mac first.
     func retryConnection() {
         linkFailures = 0
+        macSearchRetrying = false
         Task {
             if await lookForMac() { return }
             await connect(userInitiated: true)
@@ -1314,6 +1374,13 @@ final class IOSAppModel {
             await loadClientData(clientModel)
             return
         }
+        if surface.isMacOff {
+            // The owner on the cloud: none of the cloud's old copy (brands, chats, posts, the job
+            // feed). The calendar and the "Mac kapalı" chat read live on their own screens.
+            loadError = nil
+            hasLoaded = true
+            return
+        }
         isLoading = true
         defer {
             isLoading = false
@@ -1346,8 +1413,19 @@ final class IOSAppModel {
         if !isSample { await IOSShareInbox.deliverReady(app: self) }
     }
 
+    /// Whether what the disk kept may be shown now: a customer's and an Admin's copies (cloud
+    /// only, unchanged), the Mac's only while the Mac is connected. The owner on the cloud has
+    /// no copy at all.
+    var mayShowKeptData: Bool {
+        if isSample { return true }
+        if surface.isMacOff { return false }
+        if connectionMode == .mac, case .connected = linkPhase { return true }
+        return connectionMode == .cloud
+    }
+
     /// The last brands, chats and posts from disk, before any request (first launch: nothing).
     func fillFromDisk() async {
+        guard mayShowKeptData else { return }
         if let clientModel {
             await clientModel.fillFromDisk()
             await posts.fillFromDisk()
@@ -1974,8 +2052,9 @@ final class IOSAppModel {
             if surfaceRevision != revision { return }
         }
         await load()
-        // The customer's calendar is its own screen's (`/api/client/calendar`).
-        if clientModel == nil { await calendar.load() }
+        // The customer's calendar is its own screen's (`/api/client/calendar`); nothing of the
+        // owner's while the Mac is not connected.
+        if clientModel == nil, macGate == nil { await calendar.load() }
     }
 
     /// Open a screen (notification tap, content link in chat, empty-state buttons).

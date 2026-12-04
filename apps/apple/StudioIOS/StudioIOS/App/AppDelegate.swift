@@ -14,6 +14,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         if !Self.isUnderTest {
+            // A reinstalled app starts clean (no sign-in, no pairing): iOS keeps the Keychain
+            // items of a deleted app. Before anything (the model) reads them.
+            FreshInstallCleanup.standard().runIfNeeded()
             UNUserNotificationCenter.current().delegate = self
             IOSNotifier.registerBackgroundRefresh()
             PushRegistration.registerIfEnabled()

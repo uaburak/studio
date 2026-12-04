@@ -80,11 +80,8 @@ final class ShareModel {
     init() {
         workDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("studio-share-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: true)
-        if let defaults = container.sharedDefaults {
-            brands = SharedBrand.load(from: defaults)
-            let last = defaults.string(forKey: SharedSettingsKeys.lastBrand)
-            brandId = brands.contains { $0.id == last } ? last : brands.first?.id
-        }
+        // No brand list from the last time: the brands come from Studio once it answers (the
+        // owner's are the Mac's, shown only while connected to it).
     }
 
     deinit {
@@ -154,6 +151,14 @@ final class ShareModel {
                 changed()
                 return
             }
+            // The owner on the cloud: the Mac is not connected; nothing is listed or sent.
+            guard found.showsStudioData else {
+                brands = []
+                brandId = nil
+                connection = .failed(Self.macOffNote)
+                changed()
+                return
+            }
             if usesBackgroundUploads {
                 let transport = BackgroundUploadTransport(identifier: container.shareUploadSessionId, sharedContainerIdentifier: container.appGroupId)
                 // Uploads an earlier share left running finish here: record them for the app.
@@ -169,10 +174,15 @@ final class ShareModel {
             changed()
             await loadBrands()
         } catch {
-            connection = .failed(error.message)
+            brands = []
+            brandId = nil
+            connection = .failed(error == .notFound ? Self.macOffNote : error.message)
             changed()
         }
     }
+
+    /// What the share sheet says while the owner's Mac is not connected.
+    static let macOffNote = "Mac'e bağlı değil. Mac açık ve Studio çalışırken yeniden dene."
 
     /// What a customer's account sees in the share sheet.
     static let customerNote = "Müşteri hesabıyla buradan gönderilemiyor. Dosyalarını Studio'da Malzeme gönder'den iletebilirsin."
@@ -187,7 +197,10 @@ final class ShareModel {
         guard let loaded = try? await client.brands() else { return }
         brands = loaded.map { SharedBrand(id: $0.id, name: $0.name) }
         if let defaults = container.sharedDefaults { SharedBrand.save(brands, to: defaults) }
-        if brandId == nil || !brands.contains(where: { $0.id == brandId }) { brandId = brands.first?.id }
+        let last = container.sharedDefaults?.string(forKey: SharedSettingsKeys.lastBrand)
+        if brandId == nil || !brands.contains(where: { $0.id == brandId }) {
+            brandId = brands.contains { $0.id == last } ? last : brands.first?.id
+        }
         changed()
     }
 

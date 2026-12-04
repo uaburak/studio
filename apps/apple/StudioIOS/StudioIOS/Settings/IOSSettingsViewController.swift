@@ -317,13 +317,15 @@ final class IOSSettingsViewController: SettingsTableViewController {
         ]
         // Paired, the phone uses the Mac first (same Wi-Fi or the tunnel) and the cloud when the
         // Mac is off.
+        // Mac'e bağlı değil: nothing of the Mac's (its jobs either), only the pairing.
+        if app.surface.isMacOff { macRows = [] }
         if app.settings.savedCredential == nil {
             macRows.append(.navigate("iPhone'u Mac'e bağla", detail: "Mac açıkken önce Mac kullanılır", icon: "qrcode.viewfinder") { [weak self] in
                 self?.app.open(.pair)
             })
         }
         let footer = app.surface.isMacOff
-            ? "Mac kapalı: sohbet, takvim, onay durumları, tarih değiştirme ve iptal bulutta. Üretim Mac açılınca yapılacak."
+            ? "Mac'e bağlı değil: Studio'nun verisi Mac'te. Bulutta yalnızca yayın takvimi ve bulut sohbeti açık; üretim Mac açılınca yapılır."
             : "Mac kapalıyken bulut işleri sürer; Wecra ve Claude isteyen işler Mac açılınca üretilir."
         let mac = SettingsSection("Mac", footer: footer, rows: macRows)
         return [accountSection, mac]
