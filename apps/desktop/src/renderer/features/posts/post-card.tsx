@@ -11,6 +11,7 @@ import { forwardRef, memo } from "react";
 import { cn, IconButton, Spinner } from "../../components/ui/controls.tsx";
 import { IconCheck, IconPencil, IconRetry } from "../../components/ui/icons.tsx";
 import { InstaCarousel, InstaReels } from "../../components/ui/insta-icons.tsx";
+import { decodeOnHover } from "../../lib/image-decode.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { ClientShareTilePills } from "../client-share/tag.tsx";
 import {
@@ -23,7 +24,7 @@ import {
   STATE_LABEL,
 } from "./board.ts";
 import { failureText } from "./failure.ts";
-import { TILE_WIDTH } from "./post-lightbox.ts";
+import { TILE_WIDTH, viewerUrl } from "./post-lightbox.ts";
 import { coverAssetId, PLACEHOLDER_GRADIENTS, pictureLoading, stableIndex } from "./post-media.tsx";
 
 export interface PostCardActions {
@@ -148,6 +149,8 @@ const PostCardBody = forwardRef<
         aria-label={`Postu önizle: ${card.content.title}`}
         title={`${card.content.title}\n${meta} · ${card.stateText ?? STATE_LABEL[state]}${awaiting ? " · Onay bekliyor" : ""}`}
         onClick={(event) => actions.open(card, mediaRect(event.currentTarget), event)}
+        // Resting on the tile decodes the picture the viewer opens on (its first slide).
+        {...decodeOnHover(picture ? viewerUrl(picture) : null)}
         className="block w-full text-left"
       >
         <span data-media="" className="relative block w-full" style={{ aspectRatio: aspect }}>

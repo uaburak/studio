@@ -1,8 +1,9 @@
 // The Profil's image viewer (plain values): a click on a tile opens the viewer on that post among
 // the visible posts — every rendered slide of a carousel (paged inside, "2 / 5" in the caption),
 // a Reels post's cover with a play button (the viewer cannot play the reel; the button opens it),
-// one picture for a single post. Each image starts as the tile's thumbnail (`preview`, the very
-// URL the grid shows, so it is in the cache) until the full picture has loaded.
+// one picture for a single post. The viewer zooms the full picture (decoded on hover, see
+// post-card.tsx); the tile's thumbnail (`preview`, the very URL the grid shows) only stands in
+// when that decode is not done in time.
 import type { LightboxImage } from "../../lib/lightbox.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import type { PostCard } from "./board.ts";

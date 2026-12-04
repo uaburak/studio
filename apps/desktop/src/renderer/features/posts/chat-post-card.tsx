@@ -9,11 +9,13 @@ import { FollowLine, usePostJob } from "../../components/chat/job-follow.tsx";
 import { Spinner, TagPill } from "../../components/ui/controls.tsx";
 import { IconChevronRight, IconGrid, IconWarning } from "../../components/ui/icons.tsx";
 import { Card } from "../../components/ui/popover.tsx";
+import { decodeOnHover } from "../../lib/image-decode.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { useJobsSnapshot } from "../../state/studio.tsx";
 import { cardState, type PostCard, STATE_LABEL, STATE_TONE } from "./board.ts";
 import { ChatPostLightboxContext, postThumbId } from "./chat-post-lightbox.ts";
 import { useContent, useVersion } from "./data.ts";
+import { viewerUrl } from "./post-lightbox.ts";
 import { coverAssetId, PostMedia, pictureLoading } from "./post-media.tsx";
 import { openPostDetail } from "./store.ts";
 
@@ -76,6 +78,8 @@ export function ChatPostCard({
   const isReel = c.type === "reel";
   const slides = (v?.slides ?? []).slice(0, CHAT_MAX_SLIDES);
   const extra = (v?.slides.length ?? 0) - slides.length;
+  /** A reel's cover: the picture the viewer opens on (a post with no slides has none). */
+  const reelCover = isReel ? coverAssetId(v, true) : null;
   const open = () => openPostDetail(c.id);
   const openSlide = (slide: number, el: Element) => {
     if (!cardKey || !openImages?.(cardKey, slide, el)) open();
@@ -116,6 +120,7 @@ export function ChatPostCard({
           <button
             type="button"
             onClick={(event) => openSlide(0, event.currentTarget)}
+            {...decodeOnHover(reelCover ? viewerUrl(reelCover) : null)}
             aria-label="Postu aç"
             data-post-thumb={cardKey ? postThumbId(cardKey, 0) : undefined}
             className="overflow-hidden rounded-[8px]"
@@ -136,6 +141,8 @@ export function ChatPostCard({
               key={`${index}-${slide.renderedAssetId ?? ""}`}
               type="button"
               onClick={(event) => openSlide(index, event.currentTarget)}
+              // Resting on it decodes the picture the viewer opens on.
+              {...decodeOnHover(slide.renderedAssetId ? viewerUrl(slide.renderedAssetId) : null)}
               aria-label={`Slayt ${index + 1}`}
               data-post-thumb={cardKey ? postThumbId(cardKey, index) : undefined}
               className="relative h-[120px] w-[96px] overflow-hidden rounded-[8px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
