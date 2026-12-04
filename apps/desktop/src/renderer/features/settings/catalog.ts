@@ -13,6 +13,7 @@ export type SectionId =
   | "publishing"
   | "devices"
   | "advanced"
+  | "workerTokens"
   | "account"
   | "about";
 
@@ -49,6 +50,12 @@ export const SECTIONS: SectionInfo[] = [
     title: "Gelişmiş",
     group: 3,
     keywords: "mac sunucusu sunucu api worker ağ tünel adres port",
+  },
+  {
+    id: "workerTokens",
+    title: "Worker anahtarları",
+    group: 3,
+    keywords: "worker anahtar token swt bulut üret iptal",
   },
   {
     id: "account",
@@ -447,6 +454,14 @@ export const ITEMS = {
     "Yedekten geri yükle",
     "Seçtiğin yedek şu anki verilerin yerine geçer. Şu anki veriler önce ayrıca saklanır.",
     "yedek geri yükle restore",
+  ),
+  // Worker anahtarları (the owner)
+  newWorkerToken: item(
+    "workerTokens.new",
+    "workerTokens",
+    "Yeni anahtar",
+    "Bir worker'ın (ör. buluttaki worker) Studio'ya bağlanacağı anahtar. Değeri yalnızca üretildiğinde, bir kez görünür.",
+    "üret oluştur ekle token swt bulut",
   ),
   // Cihazlar
   pairPhone: item(

@@ -8,6 +8,7 @@ import {
   CalendarClock,
   Gauge,
   Info,
+  KeyRound,
   Link2,
   type LucideIcon,
   Palette,
@@ -58,6 +59,11 @@ import { BrandsSection, brandSearchText } from "./sections/brands.tsx";
 import { DevicesSection, deviceSearchText, useDevices } from "./sections/devices.tsx";
 import { AboutSection, AppearanceSection, NotificationsSection } from "./sections/general.tsx";
 import { PublishingSection } from "./sections/publishing.tsx";
+import {
+  useWorkerTokens,
+  WorkerTokensSection,
+  workerTokenSearchText,
+} from "./sections/worker-tokens.tsx";
 import { useSettingsSheet } from "./store.ts";
 
 export const SECTION_ICONS: Record<SectionId, LucideIcon> = {
@@ -70,6 +76,7 @@ export const SECTION_ICONS: Record<SectionId, LucideIcon> = {
   publishing: CalendarClock,
   devices: Smartphone,
   advanced: Settings2,
+  workerTokens: KeyRound,
   account: UserRound,
   about: Info,
 };
@@ -96,6 +103,8 @@ function SectionView({ id }: { id: SectionId }): ReactNode {
       return <DevicesSection />;
     case "advanced":
       return <AdvancedSection />;
+    case "workerTokens":
+      return <WorkerTokensSection />;
     case "account":
       return <AccountSection />;
     case "about":
@@ -108,7 +117,9 @@ function useDynamicRows(): SearchRow[] {
   const brands = useBrands();
   const accounts = useAccounts();
   const apps = usePublishingApps();
-  const devices = useDevices(isOwner(useAccess()));
+  const owner = isOwner(useAccess());
+  const devices = useDevices(owner);
+  const workerTokens = useWorkerTokens(owner);
   const { presence } = useJobs();
   return useMemo(() => {
     const rows: SearchRow[] = [];
@@ -131,6 +142,13 @@ function useDynamicRows(): SearchRow[] {
         });
       }
     }
+    for (const token of workerTokens.data ?? []) {
+      rows.push({
+        id: `worker-token:${token.id}`,
+        section: "workerTokens",
+        text: workerTokenSearchText(token),
+      });
+    }
     for (const meter of usageMeters(presence?.usage)) {
       rows.push({
         id: `usage.claude.${meter.kind}`,
@@ -139,7 +157,7 @@ function useDynamicRows(): SearchRow[] {
       });
     }
     return rows;
-  }, [brands.data, accounts.data, apps.data, devices.data, presence?.usage]);
+  }, [brands.data, accounts.data, apps.data, devices.data, workerTokens.data, presence?.usage]);
 }
 
 export function SettingsSheet() {
