@@ -14,6 +14,12 @@ extension APIClient {
 
     // MARK: Account connect flow (cloud mode; the owner)
 
+    /// `GET /api/social-accounts/oauth/config`: the IDs the cloud keeps and whether it holds
+    /// their secrets (never a secret's value).
+    public func oauthAppConfig() async throws(StudioAPIError) -> OAuthAppConfig {
+        try await get(OAuthAppConfig.self, "/api/social-accounts/oauth/config")
+    }
+
     /// `POST /api/social-accounts/oauth/start` (step-up: a `403 reauth_required` asks for the
     /// password through the session hooks). An older live flow of the owner is cancelled.
     public func startOAuthFlow(_ input: OAuthFlowStart) async throws(StudioAPIError) -> OAuthFlowStarted {

@@ -97,12 +97,18 @@ struct IOSCloudFlowsTests {
     @MainActor
     final class StandInBrowser: OAuthBrowser {
         var opened: [URL] = []
-        private var onClose: (@MainActor () -> Void)?
-        func open(_ url: URL, onClose: @escaping @MainActor () -> Void) {
+        private var onEnd: (@MainActor (URL?) -> Void)?
+        func open(_ url: URL, onEnd: @escaping @MainActor (URL?) -> Void) {
             opened.append(url)
-            self.onClose = onClose
+            self.onEnd = onEnd
         }
-        func close() { onClose = nil }
+        func close() { onEnd = nil }
+        /// The redirect sends the page back to the app; it closes by itself.
+        func comesBack(_ url: URL) {
+            let end = onEnd
+            onEnd = nil
+            end?(url)
+        }
     }
 
     @Test func theOwnerConnectsMetaFromTheAccountsScreen() async throws {
@@ -153,6 +159,71 @@ struct IOSCloudFlowsTests {
         linkedIn.loadViewIfNeeded()
         #expect(linkedIn.input == nil, "no Client ID yet")
         #expect(linkedIn.title == "LinkedIn bağla")
+    }
+
+    /// The form reads what the cloud keeps (`oauth/config`): its App ID comes filled in, and the
+    /// secret the cloud holds for that very ID is neither shown nor sent; another ID asks for one.
+    @Test func theFormTakesTheCloudsIdAndLeavesItsSecretThere() async throws {
+        let (app, backend) = await makeApp()
+        let flow = SocialConnectFlow(service: app.dataService, browser: StandInBrowser())
+        let meta = SocialConnectFormViewController(app: app, platform: .meta, flow: flow, brandId: SampleData.mtm, clientId: "1688")
+        meta.loadViewIfNeeded()
+        #expect(meta.cloud == .loading)
+        #expect(!meta.showsSecret, "nothing asked while the cloud is read")
+        #expect(meta.navigationItem.rightBarButtonItem?.isEnabled == false)
+        await meta.waitForConfig()
+        #expect(await backend.cloudFlowLog.contains("config"))
+        #expect(meta.clientIdText == "4242424242", "the cloud's App ID replaces the Mac's")
+        #expect(meta.cloudHasSecret && !meta.showsSecret)
+        #expect(meta.tableView(meta.tableView, numberOfRowsInSection: 2) == 0, "no secret row")
+        #expect(meta.input == OAuthFlowStart(platform: .meta, brandId: SampleData.mtm, clientId: "4242424242"))
+        #expect(meta.navigationItem.rightBarButtonItem?.isEnabled == true)
+
+        // Another App ID needs its own secret: the row comes back; the cloud's ID hides it again.
+        meta.type(clientId: "1688")
+        #expect(meta.showsSecret)
+        #expect(meta.tableView(meta.tableView, numberOfRowsInSection: 2) == 1)
+        meta.type(clientId: "4242424242")
+        #expect(!meta.showsSecret)
+
+        // LinkedIn: nothing in the cloud, so the Client ID and its secret are asked.
+        let linkedIn = SocialConnectFormViewController(app: app, platform: .linkedin, flow: flow, brandId: SampleData.mtm, clientId: nil)
+        linkedIn.loadViewIfNeeded()
+        await linkedIn.waitForConfig()
+        #expect(linkedIn.clientIdText.isEmpty)
+        #expect(linkedIn.showsSecret)
+
+        // The cloud could not be read: as before, the secret shown (Meta may leave it empty).
+        let offline = SocialConnectFormViewController(app: app, platform: .meta, flow: flow, brandId: SampleData.mtm, clientId: "1688")
+        offline.loadViewIfNeeded()
+        offline.apply(nil)
+        #expect(offline.showsSecret)
+        #expect(offline.clientIdText == "1688")
+    }
+
+    /// The login page comes back by itself (`studio://oauth-done`) and the flow moves on with one
+    /// read; the same link opened from outside the page does nothing in the app.
+    @Test func theWayBackClosesThePageAndOpensNothingElse() async throws {
+        let (app, backend) = await cloudOwnerApp()
+        let accounts = SettingsAccountsViewController(app: app)
+        let browser = StandInBrowser()
+        accounts.connect = SocialConnectFlow(service: backend, browser: browser, pollInterval: .seconds(10))
+        let nav = UINavigationController(rootViewController: accounts)
+        let window = ClientTestKit.host(nav)
+        defer { window.isHidden = true }
+        try await accounts.connect.start(OAuthFlowStart(platform: .linkedin, brandId: SampleData.mtm, clientId: "77abc", clientSecret: "s3cret"))
+        #expect(await backend.lastOAuthStart?.returnTo == .app)
+        let id = try #require(await backend.oauthFlows.keys.first)
+        browser.comesBack(URL(string: "studio://oauth-done?flow=\(id)&status=connected")!)
+        await waitUntil { accounts.rowTitles.contains("Bağlandı") }
+        #expect(accounts.rowTitles.contains("Bağlandı"))
+        #expect(await backend.cloudFlowLog.filter { $0 == "follow-\(id)" }.count == 1)
+
+        // From Safari, Messages, anywhere: taken by no other link handling, no screen opens.
+        let before = app.surfaceRevision
+        #expect(app.openLink(URL(string: "studio://oauth-done?flow=\(id)&status=connected")!))
+        #expect(app.pendingInvite == nil && app.pendingInviteToken == nil && app.linkNotice == nil)
+        #expect(app.surfaceRevision == before)
     }
 
     @Test func anAdminKeepsTheOwnerNoteAndAPairedPhoneConnectsOnTheMac() async {

@@ -300,6 +300,8 @@ public protocol StudioDataService: Sendable {
     // Defaults in CloudFlowServices.swift.
     /// "Onaylananları plana göre zamanla" (`dryRun`: the preflight only).
     func schedulePlan(_ planId: EntityID, _ input: PlanScheduleInput) async throws -> PlanScheduleResult
+    /// The IDs the cloud keeps for connecting accounts, and whether it holds their secrets.
+    func oauthAppConfig() async throws -> OAuthAppConfig
     /// Start connecting a Meta / LinkedIn account (cloud mode, the owner; step-up).
     func startOAuthFlow(_ input: OAuthFlowStart) async throws -> OAuthFlowStarted
     /// Where a connect flow stands (followed only while its login page is open).

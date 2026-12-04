@@ -1294,6 +1294,10 @@ final class IOSAppModel {
     /// `studio://open/...` link (the widget, a finished share): go there.
     @discardableResult
     func openLink(_ url: URL) -> Bool {
+        // `studio://oauth-done?flow=…`: the connect flow's way back, taken only by the login page's
+        // own session (WebAuthenticationBrowser) for the flow this app started. Opened from
+        // anywhere else (anyone can send such a link) it does nothing.
+        if OAuthAppReturn.isReturnLink(url) { return true }
         if let token = Self.inviteToken(in: url) {
             pendingInviteToken = token
             if settings.accountSession != nil || isSample {

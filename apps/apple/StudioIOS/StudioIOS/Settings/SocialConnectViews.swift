@@ -3,52 +3,57 @@ import StudioKit
 import UIKit
 
 /// The login page of a connect flow in `ASWebAuthenticationSession` (it shares Safari's
-/// sign-ins, so a Facebook already signed in there needs no password). The redirect goes to the
-/// cloud API, never back to the app: the session ends when the flow moved on (`close()`) or when
-/// the person closes it (`onClose`).
+/// sign-ins, so a Facebook already signed in there needs no password). The code exchange happens
+/// on the cloud API; once it is done the API sends the browser on to `studio://oauth-done?flow=…`
+/// (`returnTo: "app"`), the session's callback scheme, so the page closes by itself and hands that
+/// URL over (`onEnd(url)`). It also ends when the flow moved on (`close()`) or when the person
+/// closes it (`onEnd(nil)`).
 @MainActor
 final class WebAuthenticationBrowser: NSObject, OAuthBrowser, ASWebAuthenticationPresentationContextProviding {
+    /// The redirect's way back (`OAuthAppReturn`): only this session sees it, the app's own link
+    /// handling never does.
+    static let callbackScheme = OAuthAppReturn.scheme
+
     private let anchor: () -> UIWindow?
     private var session: ASWebAuthenticationSession?
     private var window: UIWindow?
-    private var onClose: (@MainActor () -> Void)?
+    private var onEnd: (@MainActor (URL?) -> Void)?
 
     init(anchor: @escaping () -> UIWindow?) {
         self.anchor = anchor
     }
 
-    func open(_ url: URL, onClose: @escaping @MainActor () -> Void) {
+    func open(_ url: URL, onEnd: @escaping @MainActor (URL?) -> Void) {
         close()
-        self.onClose = onClose
+        self.onEnd = onEnd
         guard let window = anchor() ?? IOSPasswordPrompt.topController()?.view.window else {
-            closedByPerson()
+            ended(nil)
             return
         }
         self.window = window
-        let session = ASWebAuthenticationSession(url: url, callback: .customScheme("studio")) { [weak self] _, _ in
-            // Only "Vazgeç" (or a page that could not open) ends up here: the login itself comes
-            // back to the cloud API.
-            Task { @MainActor in self?.closedByPerson() }
+        let session = ASWebAuthenticationSession(url: url, callback: .customScheme(Self.callbackScheme)) { [weak self] callbackURL, _ in
+            // Back to the app (`studio://oauth-done?…`), or "Vazgeç" / a page that could not open.
+            Task { @MainActor in self?.ended(callbackURL) }
         }
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = false
         self.session = session
-        if !session.start() { closedByPerson() }
+        if !session.start() { ended(nil) }
     }
 
     func close() {
-        onClose = nil
+        onEnd = nil
         session?.cancel()
         session = nil
         window = nil
     }
 
-    private func closedByPerson() {
+    private func ended(_ callbackURL: URL?) {
         session = nil
         window = nil
-        let close = onClose
-        onClose = nil
-        close?()
+        let end = onEnd
+        onEnd = nil
+        end?(callbackURL)
     }
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
@@ -61,10 +66,20 @@ final class WebAuthenticationBrowser: NSObject, OAuthBrowser, ASWebAuthenticatio
     }
 }
 
-/// "Instagram ve Facebook bağla" / "LinkedIn bağla": the brand, the app's ID (the Mac's, when it
-/// shared it) and its secret. The secret is sent once, sealed on the flow and wiped after the
-/// login; the phone never keeps it. Meta may leave it empty when the cloud has its own.
+/// "Instagram ve Facebook bağla" / "LinkedIn bağla": the brand, the app's ID and — only when the
+/// cloud does not hold it — its secret. When the form opens it reads what the cloud keeps
+/// (`GET /api/social-accounts/oauth/config`): its App / Client ID comes filled in (else the one the
+/// Mac shared), and when the cloud has the secret for that very ID the secret is neither shown nor
+/// asked for (typing another ID brings it back). A secret typed here is sent once, sealed on the
+/// flow and wiped after the login; the phone never keeps it.
 final class SocialConnectFormViewController: UITableViewController, UITextFieldDelegate {
+    /// What the cloud keeps: still being read, or read (nil: it could not be read — the form asks
+    /// as before, the secret shown).
+    enum CloudConfig: Equatable {
+        case loading
+        case loaded(OAuthAppConfig?)
+    }
+
     private let app: IOSAppModel
     private let platform: OAuthPlatform
     private let flow: SocialConnectFlow
@@ -73,6 +88,12 @@ final class SocialConnectFormViewController: UITableViewController, UITextFieldD
     private let secretField = UITextField()
     private var errorText: String?
     private var starting = false
+    /// The person typed in the ID field (the cloud's value no longer replaces it).
+    private var idEdited = false
+    /// The API said the secret is needed after all (`needsSecret`).
+    private var secretAsked = false
+    private(set) var cloud: CloudConfig = .loading
+    private var configTask: Task<Void, Never>?
 
     init(app: IOSAppModel, platform: OAuthPlatform, flow: SocialConnectFlow, brandId: EntityID?, clientId: String?) {
         self.app = app
@@ -82,7 +103,8 @@ final class SocialConnectFormViewController: UITableViewController, UITextFieldD
         self.brandId = brands.contains { $0.id == brandId } ? brandId : brands.first?.id
         super.init(style: .insetGrouped)
         title = platform == .linkedin ? "LinkedIn bağla" : "Instagram ve Facebook bağla"
-        idField.text = clientId
+        // The Mac's shared value until the cloud's arrives.
+        idField.text = clientId?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -93,6 +115,29 @@ final class SocialConnectFormViewController: UITableViewController, UITextFieldD
 
     private var idTitle: String { platform == .linkedin ? "Client ID" : "App ID" }
     private var secretTitle: String { platform == .linkedin ? "Client Secret" : "App Secret" }
+
+    private var typedId: String { (idField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// The cloud's settings, once read.
+    private var config: OAuthAppConfig? {
+        if case .loaded(let config) = cloud { return config }
+        return nil
+    }
+
+    /// The cloud holds the secret for the ID in the field: nothing to ask.
+    var cloudHasSecret: Bool { !secretAsked && config?.hasSecret(for: platform, clientId: typedId) == true }
+
+    /// The secret row is on the form (not while the cloud is read, nor when it holds the secret).
+    var showsSecret: Bool { cloud != .loading && !cloudHasSecret }
+
+    /// The ID in the field (tests).
+    var clientIdText: String { typedId }
+
+    /// Tests: the person types an ID.
+    func type(clientId: String) {
+        idField.text = clientId
+        idChanged()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -116,20 +161,86 @@ final class SocialConnectFormViewController: UITableViewController, UITextFieldD
         idField.keyboardType = platform == .linkedin ? .asciiCapable : .numberPad
         idField.accessibilityLabel = idTitle
         idField.returnKeyType = .next
-        secretField.placeholder = platform == .meta ? "Bulutta tanımlıysa boş bırak" : secretTitle
+        idField.addAction(UIAction { [weak self] _ in self?.idChanged() }, for: .editingChanged)
         secretField.isSecureTextEntry = true
         secretField.textContentType = .password
         secretField.accessibilityLabel = secretTitle
         secretField.returnKeyType = .go
+        updateSecretPlaceholder()
+        updateButton()
+        loadConfig()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        ((idField.text ?? "").isEmpty ? idField : secretField).becomeFirstResponder()
+        focusFirstEmpty()
+    }
+
+    /// The ID field when it is empty, else the secret when it is asked for; nothing when the form
+    /// is complete (no keyboard over a "Bağla" ready to tap).
+    private func focusFirstEmpty() {
+        guard viewIfLoaded?.window != nil, !starting else { return }
+        if typedId.isEmpty {
+            idField.becomeFirstResponder()
+        } else if showsSecret, (secretField.text ?? "").isEmpty {
+            secretField.becomeFirstResponder()
+        }
+    }
+
+    /// Reads what the cloud keeps (once; the form works without it).
+    private func loadConfig() {
+        let service = app.dataService
+        configTask = Task { [weak self] in
+            let config = try? await service.oauthAppConfig()
+            guard !Task.isCancelled else { return }
+            self?.apply(config)
+        }
+    }
+
+    /// The cloud's settings arrived (nil: they could not be read).
+    func apply(_ config: OAuthAppConfig?) {
+        let before = showsSecret
+        cloud = .loaded(config)
+        if !idEdited, let id = config?.clientId(for: platform) { idField.text = id }
+        updateSecretPlaceholder()
+        updateButton()
+        guard isViewLoaded else { return }
+        // Section 2 only (the secret row and the footer): the ID field keeps its keyboard.
+        tableView.reloadSections(IndexSet(integer: 2), with: before != showsSecret ? .fade : .none)
+        focusFirstEmpty()
+    }
+
+    /// Tests: the cloud's settings have been read.
+    func waitForConfig() async {
+        await configTask?.value
+    }
+
+    private func idChanged() {
+        idEdited = true
+        let before = showsSecret
+        // `showsSecret` follows the typed ID: another ID than the cloud's needs its own secret.
+        if before != showsSecret { secretRowChanged(was: before) }
+    }
+
+    /// The secret row comes or goes (with its footer); only section 2 reloads, so the ID field
+    /// keeps its keyboard.
+    private func secretRowChanged(was before: Bool) {
+        guard isViewLoaded, before != showsSecret else { return }
+        tableView.reloadSections(IndexSet(integer: 2), with: .fade)
+    }
+
+    private func updateSecretPlaceholder() {
+        // Unknown (the cloud could not be read): Meta may still leave it to the cloud.
+        secretField.placeholder = platform == .meta && config == nil ? "Bulutta tanımlıysa boş bırak" : secretTitle
+    }
+
+    private func updateButton() {
+        guard isViewLoaded else { return }
+        navigationItem.rightBarButtonItem?.isEnabled = !starting && cloud != .loading
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        if textField === idField {
+        if textField === idField, showsSecret {
             secretField.becomeFirstResponder()
         } else {
             connect()
@@ -137,27 +248,28 @@ final class SocialConnectFormViewController: UITableViewController, UITextFieldD
         return false
     }
 
-    /// The values the form would send (tests).
+    /// The values the form would send (tests). No secret when the cloud holds it for this ID.
     var input: OAuthFlowStart? {
         guard let brandId else { return nil }
-        let id = (idField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = typedId
         guard !id.isEmpty else { return nil }
-        return OAuthFlowStart(platform: platform, brandId: brandId, clientId: id, clientSecret: secretField.text)
+        return OAuthFlowStart(platform: platform, brandId: brandId, clientId: id, clientSecret: showsSecret ? secretField.text : nil)
     }
 
     private func connect() {
-        guard !starting else { return }
+        guard !starting, cloud != .loading else { return }
         guard let input else {
             show(error: brandId == nil ? "Önce bir marka oluştur." : "\(idTitle) gerekli.")
             return
         }
-        if platform == .linkedin, input.clientSecret == nil {
-            show(error: "LinkedIn girişi için \(secretTitle) gerekli.")
+        // Known not to be in the cloud (LinkedIn: unless the cloud said it has it): asked here.
+        if input.clientSecret == nil, showsSecret, platform == .linkedin || config != nil {
+            show(error: "Bulutta bu \(idTitle) için \(secretTitle) yok; \(secretTitle) değerini gir.")
             secretField.becomeFirstResponder()
             return
         }
         starting = true
-        navigationItem.rightBarButtonItem?.isEnabled = false
+        updateButton()
         view.endEditing(true)
         Task {
             do {
@@ -168,9 +280,12 @@ final class SocialConnectFormViewController: UITableViewController, UITextFieldD
                 }
             } catch {
                 starting = false
-                navigationItem.rightBarButtonItem?.isEnabled = true
+                updateButton()
                 Haptics.error()
                 if SocialConnectFlow.needsSecret(error) {
+                    let before = showsSecret
+                    secretAsked = true
+                    if before != showsSecret { secretRowChanged(was: before) }
                     show(error: "Bulutta bu \(idTitle) için \(secretTitle) yok; \(secretTitle) değerini gir.")
                     secretField.becomeFirstResponder()
                 } else if case .server(_, .validationError, let message, _) = StudioAPIError.from(error), !message.isEmpty {
@@ -191,7 +306,10 @@ final class SocialConnectFormViewController: UITableViewController, UITextFieldD
     // MARK: Table
 
     override func numberOfSections(in tableView: UITableView) -> Int { 3 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 1 }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 2 ? (showsSecret ? 1 : 0) : 1
+    }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
@@ -202,9 +320,17 @@ final class SocialConnectFormViewController: UITableViewController, UITextFieldD
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         guard section == 2 else { return nil }
-        let note = platform == .meta
-            ? "Giriş sayfası açılır; dönüş doğrudan buluta gelir, erişim anahtarları telefona hiç gelmez. App Secret bir kez gönderilir, giriş bitince silinir; bulutta bu App ID için tanımlıysa boş bırakılabilir."
-            : "Giriş sayfası açılır; dönüş doğrudan buluta gelir, erişim anahtarı telefona hiç gelmez. Client Secret bir kez gönderilir ve giriş bitince silinir."
+        let opens = "Giriş sayfası açılır; bitince kendiliğinden kapanır ve buraya dönülür. Erişim anahtarları telefona hiç gelmez."
+        let note: String = switch cloud {
+        case .loading:
+            "Bulut ayarları okunuyor…"
+        case .loaded where cloudHasSecret:
+            "\(opens) \(secretTitle) bulutta tanımlı; telefondan gönderilmez."
+        case .loaded(let config) where config == nil && platform == .meta:
+            "\(opens) \(secretTitle) bir kez gönderilir, giriş bitince silinir; bulutta bu App ID için tanımlıysa boş bırakılabilir."
+        case .loaded:
+            "\(opens) \(secretTitle) bir kez gönderilir ve giriş bitince silinir."
+        }
         return [errorText, note].compactMap { $0 }.joined(separator: "\n\n")
     }
 
