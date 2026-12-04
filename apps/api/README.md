@@ -983,6 +983,45 @@ komutlar; ilk SQL dosyasından sonra `verify --apply --only d1`; R2 için önce 
 nesneyle S3 yolunun denenmesi. Testler: `pnpm --filter @studio/api test:migrate` (geçici klasörlerde sahte veriyle; gerçek
 uzak çağrı yok, wrangler yerine sahte çalıştırıcı).
 
+## Veriyi Mac'e geri alma (sahibi yapar)
+
+Buluttaki D1 ve R2'yi Mac'in yerel D1 / R2'sine (wrangler dev'in Miniflare klasörü,
+`~/Library/Application Support/Studio/api/state`) indiren ters araç: `scripts/cloud-migrate/local-cli.mjs`. Bulut yalnızca
+okunur (SELECT, R2 listeleme / GET). Mac'in canlı klasörüne yalnızca `apply --apply --target live` yazar, o da önce
+D1 ve R2 klasörlerinin yedeğini alıp doğruladıktan sonra ve Studio kapalıyken (`host.lock` yokken).
+
+```sh
+pnpm --filter @studio/api migrate:local -- plan                       # sayılar, alınmayanlar, kasa denetimi
+pnpm --filter @studio/api migrate:local -- export                     # ~/Studio-yerele-alma: bulut kopyası + medya
+pnpm --filter @studio/api migrate:local -- apply --apply              # prova klasörüne (<out>/prova)
+pnpm --filter @studio/api migrate:local -- verify --vault-keychain    # prova ↔ bulut, medya, kasa evet/hayır
+```
+
+- **Şema:** hedef `wrangler d1 migrations apply studio --local --persist-to <klasör> -c wrangler.jsonc` ile en son göçe
+  gelir (Mac'in kendi yapılandırması: D1 dosya adı Studio'nunkiyle aynı). Bulutun göç kümesi bu kodunkiyle aynı değilse
+  export durur.
+- **Veri:** tablo tablo, birincil anahtar sırasıyla sayfa sayfa `SELECT quote(…)` (SQLite'ın kendi değişmezleri: tür ve
+  bayt kaybı yok, şifreli sütunlar bayt bayt). Alınmayanlar: `user_sessions`, `worker_tokens`, `oauth_flows`,
+  `rate_limits` ve Mac'in kendi eşleme tabloları (`devices`, `pairing_*`, `host_settings_changes`). `users` ve
+  `user_brands` alınır. `jobs`: yalnızca biten işler (Mac'teki eski kuyruk silinir); `app_meta`: `mac_routes` ve
+  `host_settings_state` Mac'te kalır. Alınan her tablo **aynalanır**: Mac'teki satırlar silinip buluttakiler yazılır, tek
+  işlemde. Alınmayan bir satıra bağlantı (ör. kuyruktaki iş) şemanın dediği gibi NULL yapılır ya da satır bırakılır;
+  sayılır ve `verify` bunları "bilinçli fark" olarak ayırır.
+- **Medya:** `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` varsa S3 listeleme + GET (her şey, `thumbs/`
+  dahil; `--skip-thumbnails`). Yoksa anahtarlar D1'den (her varlık dosyası + marka kitleri) ve `wrangler r2 object get
+  --remote`; küçük resimler ve yayın kopyaları Mac'te yeniden üretilir. Mac'in medya önbelleği
+  (`desktop/media-cache`) özeti tutan dosyalar için hızlandırıcıdır; esas R2'dir. Mac'e `wrangler r2 object put --local`
+  ile tek tek yazılır (aynı MD5'li olan atlanır). wrangler özel meta veriyi (`assetId`, `brandId`) yazamaz; uygulama
+  bunları okumuyor. `--limit <n>`: prova için eşit aralıklı örneklem.
+- **Kasa denetimi:** bir `social_account_tokens` satırı Mac'in kasa anahtarıyla açılıyor mu: yalnızca EVET / HAYIR.
+  Anahtar sırası: `TOKEN_ENCRYPTION_KEY` ortam değişkeni, `vault-key` dosyası, `host-secrets.json` (Electron safeStorage;
+  `--vault-keychain` ile Anahtar Zinciri'nden "Studio Safe Storage" okunur, macOS izin sorar). Anahtar ve token hiç
+  yazdırılmaz. HAYIR ise bulutun anahtarı farklıdır: hesaplar Mac'te yeniden bağlanır.
+- **Canlı geçiş:** Studio'dan çıkın → `export` → `apply --apply --target live` (yedek `<out>/yedek-<zaman>`, geri dönüş
+  komutu çıktıda) → `verify --target live --vault-keychain`. Export ile apply arasında bulut değişirse verify farkı
+  "bulutla FARKLI, kopyayla aynı" diye gösterir: export'u yenileyin.
+- Testler `test:migrate` içinde (`test/local.test.mjs`, sahte wrangler / S3; gerçek uzak çağrı yok).
+
 ## Test
 
 ```sh

@@ -1,7 +1,7 @@
 // Shared helpers of the cloud migration tool: SQL literals, hashing, JSONC, Turkish output.
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 
 /** A user-facing failure: printed without a stack trace, exit code 1. */
 export class MigrationError extends Error {}
@@ -130,6 +130,45 @@ export function textTable(headers, rows, align = []) {
     widths.map((w) => "-".repeat(w)).join("  "),
     ...all.slice(1).map(line),
   ].join("\n");
+}
+
+/**
+ * Parses `<command> [--flag] [--name value | --name=value]`. `flags`: option → boolean key;
+ * `values`: option → [key, kind] where kind is "path" (resolved), "int" (positive), "text" or an
+ * array of allowed values. Returns `{ command, options }`; `command` is "help" for -h / --help.
+ */
+export function parseCommandLine(argv, { flags, values, defaults }) {
+  const args = argv.filter((a) => a !== "--");
+  const options = defaults;
+  let command = null;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const [name, inline] =
+      arg.startsWith("--") && arg.includes("=") ? arg.split(/=(.*)/s) : [arg, undefined];
+    if (name === "-h" || name === "--help") return { command: "help", options };
+    if (flags[name]) {
+      options[flags[name]] = true;
+    } else if (values[name]) {
+      const [key, kind] = values[name];
+      const value = inline ?? args[++i];
+      if (value === undefined) throw new MigrationError(`${name} bir değer ister.`);
+      if (kind === "path") options[key] = resolve(value);
+      else if (kind === "int") {
+        const n = Number(value);
+        if (!Number.isInteger(n) || n <= 0)
+          throw new MigrationError(`${name}: pozitif tam sayı olmalı.`);
+        options[key] = n;
+      } else if (Array.isArray(kind)) {
+        if (!kind.includes(value)) throw new MigrationError(`${name}: ${kind.join(" | ")} olmalı.`);
+        options[key] = value;
+      } else options[key] = value;
+    } else if (!name.startsWith("-") && !command) {
+      command = name;
+    } else {
+      throw new MigrationError(`Bilinmeyen seçenek: ${arg} (yardım: --help)`);
+    }
+  }
+  return { command: command ?? "help", options };
 }
 
 /** Quotes one argument for a POSIX shell script (the generated apply scripts). */

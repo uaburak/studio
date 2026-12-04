@@ -163,6 +163,44 @@ export class S3Bucket {
     return (res.headers.get("etag") ?? "").replaceAll('"', "");
   }
 
+  /**
+   * One object's bytes and metadata, or null when it does not exist:
+   * { bytes, size, etag, httpMetadata: { contentType, … }, customMetadata }.
+   */
+  async get(key) {
+    const res = await this.request("GET", key);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new MigrationError(`R2 GET ${key}: HTTP ${res.status}`);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const length = res.headers.get("content-length");
+    if (length !== null && Number(length) !== bytes.length) {
+      throw new MigrationError(`R2 GET ${key}: eksik indirme (${bytes.length}/${length} bayt)`);
+    }
+    const httpMetadata = {};
+    const map = [
+      ["content-type", "contentType"],
+      ["content-language", "contentLanguage"],
+      ["content-disposition", "contentDisposition"],
+      ["content-encoding", "contentEncoding"],
+      ["cache-control", "cacheControl"],
+    ];
+    for (const [header, field] of map) {
+      const value = res.headers.get(header);
+      if (value) httpMetadata[field] = value;
+    }
+    const customMetadata = {};
+    for (const [name, value] of res.headers) {
+      if (name.startsWith("x-amz-meta-")) customMetadata[name.slice("x-amz-meta-".length)] = value;
+    }
+    return {
+      bytes,
+      size: bytes.length,
+      etag: (res.headers.get("etag") ?? "").replaceAll('"', ""),
+      httpMetadata,
+      customMetadata,
+    };
+  }
+
   async delete(key) {
     const res = await this.request("DELETE", key);
     if (!res.ok && res.status !== 404)
