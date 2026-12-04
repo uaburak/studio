@@ -2,7 +2,9 @@ import Foundation
 
 // auth.ts (brand users, marka ayrıntısı → "Kullanıcılar") and ai.ts (BRAND CAP). The owner adds
 // Admins and customers to a brand; an Admin of the brand adds, re-invites and removes customers
-// only. Invite tokens (`sui_…`) come back in these answers alone and are never kept.
+// only. Since 2026-12-04 an account is added with a username and a password (active at once) by
+// default; the e-mail invite stays as the other way. Invite tokens (`sui_…`) and passwords come
+// back in no answer but the invite's own and are never kept.
 
 /// `BrandUserRole`: what a brand's users tab can add.
 public enum BrandUserRole: String, OpenEnum {
@@ -23,7 +25,9 @@ public enum BrandUserRole: String, OpenEnum {
 public struct BrandUser: Codable, Sendable, Hashable, Identifiable {
     public var id: EntityID
     public var tenantId: EntityID
-    public var email: String
+    /// nil: an account opened with a username only.
+    public var email: String?
+    public var username: String?
     public var name: String
     public var role: UserRole
     public var status: UserStatus
@@ -33,12 +37,14 @@ public struct BrandUser: Codable, Sendable, Hashable, Identifiable {
     public var updatedAt: Date
 
     public init(
-        id: EntityID, tenantId: EntityID = "", email: String, name: String, role: UserRole, status: UserStatus = .active,
-        brandIds: [EntityID] = [], roleLabel: String? = nil, createdAt: Date = Date(), updatedAt: Date = Date()
+        id: EntityID, tenantId: EntityID = "", email: String?, username: String? = nil, name: String, role: UserRole,
+        status: UserStatus = .active, brandIds: [EntityID] = [], roleLabel: String? = nil, createdAt: Date = Date(),
+        updatedAt: Date = Date()
     ) {
         self.id = id
         self.tenantId = tenantId
         self.email = email
+        self.username = username
         self.name = name
         self.role = role
         self.status = status
@@ -47,6 +53,12 @@ public struct BrandUser: Codable, Sendable, Hashable, Identifiable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
+
+    /// What the account signs in with: its username, else its e-mail.
+    public var signInName: String { username ?? email ?? "" }
+
+    /// "Burak1 · burak@ornek.com" (both when there are both).
+    public var accountLine: String { [username, email].compactMap { $0 }.joined(separator: " · ") }
 
     /// "Davet bekliyor" / "Etkin" / "Devre dışı".
     public var statusLabel: String {
@@ -67,16 +79,38 @@ public struct BrandUserList: Codable, Sendable, Equatable {
     }
 }
 
-/// `BrandUserCreate`.
+/// `BrandUserCreate`: a username and a password (active at once), or an e-mail (an invite).
 public struct BrandUserCreate: Codable, Sendable, Equatable {
     public var name: String
-    public var email: String
+    public var username: String?
+    public var email: String?
+    public var password: String?
     public var role: BrandUserRole
 
+    /// The invite way: the account sets its password with the code.
     public init(name: String, email: String, role: BrandUserRole) {
         self.name = name
+        self.username = nil
         self.email = email
+        self.password = nil
         self.role = role
+    }
+
+    /// The default way: active at once, whoever knows the username and the password signs in.
+    public init(name: String, username: String, password: String, role: BrandUserRole) {
+        self.name = name
+        self.username = username
+        self.email = nil
+        self.password = password
+        self.role = role
+    }
+
+    /// Why the username form cannot be sent yet (nil: it can).
+    public static func problem(name: String, username: String, password: String) -> String? {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedName.isEmpty { return "Adı yaz." }
+        if trimmedName.count > 120 { return "Ad en çok 120 karakter olabilir." }
+        return AccountRules.usernameProblem(username) ?? AccountRules.passwordProblem(password)
     }
 
     /// Why the form cannot be sent yet (nil: it can).
@@ -140,6 +174,20 @@ public struct BrandUserWithInvite: Codable, Sendable, Equatable {
         self.user = user
         self.invite = invite
     }
+}
+
+/// `BrandUserCreated`: the account, and its invite when it was opened without a password.
+public struct BrandUserCreated: Codable, Sendable, Equatable {
+    public var user: BrandUser
+    public var invite: InviteIssued?
+
+    public init(user: BrandUser, invite: InviteIssued? = nil) {
+        self.user = user
+        self.invite = invite
+    }
+
+    /// The invite to show once, when there is one.
+    public var withInvite: BrandUserWithInvite? { invite.map { BrandUserWithInvite(user: user, invite: $0) } }
 }
 
 // MARK: - Brand AI cap (ai.ts)
@@ -242,10 +290,12 @@ public enum BrandCapInputError: Error, Equatable, Sendable {
 /// What the brand users tab and the brand cap need (tests inject a stand-in).
 public protocol BrandUsersService: Sendable {
     func brandUsers(brandId: EntityID) async throws -> [BrandUser]
-    func addBrandUser(brandId: EntityID, _ input: BrandUserCreate) async throws -> BrandUserWithInvite
+    func addBrandUser(brandId: EntityID, _ input: BrandUserCreate) async throws -> BrandUserCreated
     func changeBrandUserRole(brandId: EntityID, userId: EntityID, role: BrandUserRole) async throws -> BrandUser
     func reinviteBrandUser(brandId: EntityID, userId: EntityID) async throws -> BrandUserWithInvite
     func removeBrandUser(brandId: EntityID, userId: EntityID) async throws
+    /// A new password for the account (its sessions end). Mac-connected phones only.
+    func setBrandUserPassword(brandId: EntityID, userId: EntityID, password: String) async throws -> BrandUser
     func brandAiSpend(brandId: EntityID) async throws -> BrandAiSpend
     func setBrandAiCap(brandId: EntityID, monthlyUsd: Double?) async throws -> BrandAiSpend
 }
@@ -255,8 +305,14 @@ extension APIClient: BrandUsersService {
         try await get(BrandUserList.self, "/api/brands/\(Self.enc(brandId))/users").items
     }
 
-    public func addBrandUser(brandId: EntityID, _ input: BrandUserCreate) async throws -> BrandUserWithInvite {
-        try await send(BrandUserWithInvite.self, .post, "/api/brands/\(Self.enc(brandId))/users", body: input)
+    public func addBrandUser(brandId: EntityID, _ input: BrandUserCreate) async throws -> BrandUserCreated {
+        try await send(BrandUserCreated.self, .post, "/api/brands/\(Self.enc(brandId))/users", body: input)
+    }
+
+    public func setBrandUserPassword(brandId: EntityID, userId: EntityID, password: String) async throws -> BrandUser {
+        try await send(
+            BrandUser.self, .post, "/api/brands/\(Self.enc(brandId))/users/\(Self.enc(userId))/password",
+            body: UserPasswordSet(password: password))
     }
 
     public func changeBrandUserRole(brandId: EntityID, userId: EntityID, role: BrandUserRole) async throws -> BrandUser {

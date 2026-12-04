@@ -464,6 +464,11 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
     path: "/api/brands/{id}/users/{userId}/invite",
     rule: { kind: "handler", why: "rol kuralı işleyicide" },
   },
+  {
+    method: "POST",
+    path: "/api/brands/{id}/users/{userId}/password",
+    rule: { kind: "handler", why: "rol kuralı işleyicide (admin yalnızca kendi müşterisine)" },
+  },
   // --- bulk / maintenance -----------------------------------------------------------------------
   { method: "POST", path: "/api/contents/revise", rule: { kind: "scoped" } },
   { method: "POST", path: "/api/jobs/{id}/retry", rule: p({ id: "job" }) },
@@ -622,6 +627,7 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "POST", path: "/api/users", rule: OWNER },
   { method: "PATCH", path: "/api/users/{id}", rule: OWNER },
   { method: "POST", path: "/api/users/{id}/invite", rule: OWNER },
+  { method: "POST", path: "/api/users/{id}/password", rule: OWNER },
   { method: "DELETE", path: "/api/users/{id}", rule: OWNER },
   // --- insights ---------------------------------------------------------------------------------
   { method: "GET", path: "/api/contents/{id}/performance", rule: p({ id: "content" }) },

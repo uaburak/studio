@@ -7,6 +7,10 @@ import {
   type AuthSession,
   DEFAULT_TENANT_ID,
   INVITE_TOKEN_PREFIX,
+  isPlaceholderEmail,
+  normalizeLoginIdentifier,
+  normalizeUsername,
+  placeholderEmail,
   SESSION_TOKEN_PREFIX,
   SESSION_TOKEN_RE,
   type SessionPlatform,
@@ -18,7 +22,9 @@ import { and, asc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm"
 import type { Db } from "../db/client.ts";
 import { brands, userBrands, userInvites, userSessions, users } from "../db/schema.ts";
 import { randomToken, sha256Hex } from "./crypto.ts";
+import { conflict } from "./errors.ts";
 import { newId } from "./ids.ts";
+import { hashPassword } from "./passwords.ts";
 
 /*
  * Accounts, sessions and invites (paket 1.1). Carried over from the customer panel branch
@@ -41,7 +47,8 @@ export function toUser(row: UserRow, brandIds: string[]): User {
   return {
     id: row.id,
     tenantId: row.tenantId,
-    email: row.email,
+    email: isPlaceholderEmail(row.email) ? null : row.email,
+    username: row.username ?? null,
     name: row.name,
     role: row.role,
     status: userStatus(row),
@@ -90,6 +97,112 @@ export async function withBrands(db: Db, rows: UserRow[]): Promise<User[]> {
     byUser.set(link.userId, list);
   }
   return rows.map((r) => toUser(r, byUser.get(r.id) ?? []));
+}
+
+// --- usernames and sign-in identifiers (2026-12-04) ---------------------------------------------
+
+/** SQL: the account whose username is `username` (any case); uses `users_username_unique`. */
+export function usernameIs(username: string) {
+  return sql`lower(${users.username}) = ${normalizeUsername(username)}`;
+}
+
+/** Another account (not `exceptId`) already signs in with this username (any case). */
+export async function usernameTaken(db: Db, username: string, exceptId?: string): Promise<boolean> {
+  const row = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(usernameIs(username), exceptId ? ne(users.id, exceptId) : undefined))
+    .limit(1);
+  return row.length > 0;
+}
+
+/**
+ * The account a sign-in identifier names (a username, or an e-mail when it has `@`), and the
+ * subject of its failure counter: the account's id when there is one (so the username and the
+ * e-mail of one account share a counter), otherwise the normalized identifier. A placeholder
+ * e-mail never names an account.
+ */
+export async function accountForIdentifier(
+  db: Db,
+  raw: string,
+): Promise<{ user: UserRow | undefined; subject: string }> {
+  const ident = normalizeLoginIdentifier(raw);
+  let user: UserRow | undefined;
+  if (ident.kind === "email") {
+    if (!isPlaceholderEmail(ident.value)) {
+      user = await db.query.users.findFirst({ where: eq(users.email, ident.value) });
+    }
+  } else if (ident.value.length > 0) {
+    user = await db.query.users.findFirst({ where: usernameIs(ident.value) });
+  }
+  return { user, subject: user ? accountSubject(user.id) : `${ident.kind}:${ident.value}` };
+}
+
+/** The failure counter's subject of an existing account (sign-in, password checks). */
+export function accountSubject(userId: string): string {
+  return `user:${userId}`;
+}
+
+export const USERNAME_TAKEN_MESSAGE = "Bu kullanıcı adı zaten kullanılıyor.";
+export const EMAIL_TAKEN_MESSAGE = "Bu e-posta ile bir hesap zaten var.";
+
+/**
+ * The row of a new account (`POST /api/users`, `POST /api/brands/{id}/users`). With a password it
+ * is `active` at once; without one it waits for its invite. A username-only account gets the
+ * placeholder e-mail. 409 when the e-mail or the username (any case) is taken; a concurrent
+ * duplicate is stopped by the UNIQUE indexes (also 409, lib/errors.ts).
+ */
+export async function newAccountRow(
+  db: Db,
+  id: string,
+  input: {
+    name: string;
+    role: UserRole;
+    username?: string | undefined;
+    email?: string | undefined;
+    password?: string | undefined;
+  },
+  now: number,
+): Promise<typeof users.$inferInsert> {
+  if (input.email !== undefined) {
+    const taken = await db.query.users.findFirst({
+      columns: { id: true },
+      where: eq(users.email, input.email),
+    });
+    if (taken) throw conflict(EMAIL_TAKEN_MESSAGE);
+  }
+  if (input.username !== undefined && (await usernameTaken(db, input.username))) {
+    throw conflict(USERNAME_TAKEN_MESSAGE);
+  }
+  const passwordHash = input.password !== undefined ? await hashPassword(input.password) : null;
+  return {
+    id,
+    tenantId: DEFAULT_TENANT_ID,
+    email: input.email ?? placeholderEmail(id),
+    username: input.username ?? null,
+    name: input.name,
+    role: input.role,
+    passwordHash,
+    passwordSetAt: passwordHash ? new Date(now) : null,
+    createdAt: new Date(now),
+    updatedAt: new Date(now),
+  };
+}
+
+/**
+ * Statements that give an account a new password set by someone else (the owner, a brand's
+ * Admin): every session ends and open invites stop working, so only the new password signs in.
+ */
+export async function setPasswordStatements(db: Db, userId: string, password: string, now: number) {
+  const passwordHash = await hashPassword(password);
+  return [
+    db
+      .update(users)
+      .set({ passwordHash, passwordSetAt: new Date(now), updatedAt: new Date(now) })
+      .where(eq(users.id, userId)),
+    revokeSessions(db, userId, now),
+    retireInvites(db, userId, now),
+  ] as const;
 }
 
 // --- what the account may do (`AuthMe.access`) --------------------------------------------------

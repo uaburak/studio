@@ -387,11 +387,11 @@ struct IOSCloudTests {
         #expect(screen.serverField.text == CloudServer.defaultURL.absoluteString, "the cloud is the default")
         #expect(screen.passwordField.isSecureTextEntry)
         #expect(screen.passwordField.textContentType == .password)
-        #expect(screen.emailField.textContentType == .username)
+        #expect(screen.identifierField.textContentType == .username)
 
         // Only https.
         screen.serverField.text = "http://\(host)"
-        screen.emailField.text = "sahip@ornek.com"
+        screen.identifierField.text = "sahip@ornek.com"
         screen.passwordField.text = "gizli-parola-123"
         await screen.performSignIn()
         #expect(screen.statusText == "Sunucu adresi https:// ile başlamalı.")
@@ -420,7 +420,7 @@ struct IOSCloudTests {
         screen.urlSession = stub
         screen.loadViewIfNeeded()
         screen.serverField.text = host
-        screen.emailField.text = "sahip@ornek.com"
+        screen.identifierField.text = "sahip@ornek.com"
         screen.passwordField.text = "yanlis"
         await screen.performSignIn()
         #expect(screen.statusText == "E-posta ya da parola hatalı.")

@@ -6,7 +6,9 @@ import { EntityId, Timestamp } from "./common.ts";
  * itself (`local`) and paired phones (`device`). This adds people with accounts, so the same API
  * can later run in the cloud and serve the Mac, the iPhone, the web and a separate customer app.
  *
- *   public:  POST /api/auth/login               {email, password, deviceName, platform}
+ *   public:  POST /api/auth/login               {identifier, password, deviceName, platform}
+ *                                                (`identifier`: a username or an e-mail; older
+ *                                                clients send `email`, still accepted)
  *                                                -> { token, expiresAt, user }   (rate-limited)
  *            POST /api/auth/invites/inspect     {token} -> { valid, name, email (masked) }
  *            POST /api/auth/invites/accept      {token, password, deviceName, platform}
@@ -33,13 +35,17 @@ export const INVITE_TOKEN_PREFIX = "sui_";
 export const AUTH_SESSION_TTL_MS = 30 * 24 * 3600_000;
 export const AUTH_SESSION_SLIDE_MS = 3600_000;
 export const AUTH_INVITE_TTL_MS = 72 * 3600_000;
-export const AUTH_PASSWORD_MIN = 10;
+export const AUTH_PASSWORD_MIN = 8;
 export const AUTH_PASSWORD_MAX = 128;
 
 /** Fixed window of the failure counters below. */
 export const AUTH_RATE_WINDOW_MS = 15 * 60_000;
-/** Failed sign-ins (or password checks) allowed per e-mail address in a window. */
-export const AUTH_MAX_FAILURES_PER_EMAIL = 10;
+/**
+ * Failed sign-ins (or password checks) allowed per account in a window. The counter is keyed by
+ * the account found (its id), so a username and an e-mail of the same account share it; an
+ * identifier that matches no account is counted by its normalized form.
+ */
+export const AUTH_MAX_FAILURES_PER_ACCOUNT = 10;
 /** Failed sign-ins allowed per client address in a window (offices share one address). */
 export const AUTH_MAX_FAILURES_PER_CLIENT = 30;
 /** Unknown, used or expired invite tokens allowed per client address in a window. */
@@ -82,11 +88,83 @@ export const Password = z
 
 const DeviceName = z.string().trim().min(1).max(80);
 
+// --- usernames (2026-12-04) ---------------------------------------------------------------------
+
+/*
+ * USERNAMES. The owner creates accounts with a username and a password (no invite, no e-mail),
+ * e.g. `Burak1` / `1234567s`; whoever knows them signs in. A username is shown as it was typed and
+ * compared in lower case: `Burak1` and `burak1` are the same account, and only one may exist.
+ * Allowed: ASCII letters, digits, `.`, `_`, `-`, 3–40 characters; never `@` (an identifier with
+ * `@` is an e-mail). Turkish letters are refused with a clear message: lower-casing `İ` / `I` is
+ * locale dependent (JavaScript, SQLite and Swift disagree), so only ASCII is case-folded.
+ *
+ * `users.email` is NOT NULL and unique in the database. An account opened with a username only
+ * stores a reserved placeholder there (`<id>@kullanici-adi.invalid`, RFC 2606 `.invalid`); the API
+ * answers `email: null` for it and never signs anyone in through it.
+ */
+export const USERNAME_MIN = 3;
+export const USERNAME_MAX = 40;
+export const USERNAME_RE = /^[A-Za-z0-9._-]+$/;
+const TURKISH_LETTERS_RE = /[çÇğĞıİöÖşŞüÜ]/;
+export const USERNAME_CHARSET_MESSAGE =
+  "Kullanıcı adında yalnızca İngilizce harfler (a–z), rakamlar, nokta, alt çizgi ve tire olabilir.";
+export const USERNAME_TURKISH_MESSAGE =
+  "Kullanıcı adında Türkçe karakter (ç, ğ, ı, İ, ö, ş, ü) kullanılamaz; örneğin ş yerine s yazın.";
+
+export const Username = z
+  .string()
+  .trim()
+  .min(USERNAME_MIN, `kullanıcı adı en az ${USERNAME_MIN} karakter olmalı`)
+  .max(USERNAME_MAX, `kullanıcı adı en çok ${USERNAME_MAX} karakter olabilir`)
+  .superRefine((value, ctx) => {
+    if (USERNAME_RE.test(value)) return;
+    ctx.addIssue({
+      code: "custom",
+      message: TURKISH_LETTERS_RE.test(value) ? USERNAME_TURKISH_MESSAGE : USERNAME_CHARSET_MESSAGE,
+    });
+  })
+  .meta({ id: "Username" });
+
+/** The form a username is compared in (ASCII lower case). */
+export function normalizeUsername(username: string): string {
+  // Only ASCII is allowed, so this is locale independent (no `İ` / `ı` surprises).
+  return username.trim().replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+}
+
+/** The reserved domain of the placeholder e-mail of a username-only account. */
+export const PLACEHOLDER_EMAIL_DOMAIN = "kullanici-adi.invalid";
+
+/** `users.email` of an account opened with a username only. */
+export function placeholderEmail(userId: string): string {
+  return `${userId.toLowerCase()}@${PLACEHOLDER_EMAIL_DOMAIN}`;
+}
+
+export function isPlaceholderEmail(email: string): boolean {
+  return email.toLowerCase().endsWith(`@${PLACEHOLDER_EMAIL_DOMAIN}`);
+}
+
+/**
+ * What a sign-in form typed, normalized: with `@` an e-mail (trimmed, lower case), otherwise a
+ * username (trimmed, ASCII lower case). Never fails: something that cannot be an account simply
+ * matches none (the same "wrong username or password" answer).
+ */
+export function normalizeLoginIdentifier(raw: string): {
+  kind: "email" | "username";
+  value: string;
+} {
+  const trimmed = raw.trim();
+  if (trimmed.includes("@")) return { kind: "email", value: trimmed.toLowerCase() };
+  return { kind: "username", value: normalizeUsername(trimmed) };
+}
+
 export const User = z
   .object({
     id: EntityId,
     tenantId: EntityId,
-    email: z.string(),
+    /** null: the account was opened with a username only (no e-mail). */
+    email: z.string().nullable(),
+    /** Shown as typed; sign-in compares it in lower case. null (or absent: an older server): none. */
+    username: z.string().nullable().optional(),
     name: z.string(),
     role: UserRole,
     status: UserStatus,
@@ -108,15 +186,48 @@ export const UserListQuery = z.object({
 });
 export type UserListQuery = z.input<typeof UserListQuery>;
 
+/**
+ * How a new account can sign in: a password now (active at once; needs a username or an e-mail),
+ * or no password and an e-mail (an invite, as before).
+ */
+function credentialsCheck(
+  value: {
+    username?: string | undefined;
+    email?: string | undefined;
+    password?: string | undefined;
+  },
+  ctx: z.RefinementCtx,
+) {
+  if (value.username === undefined && value.email === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["username"],
+      message: "kullanıcı adı ya da e-posta gerekli",
+    });
+  } else if (value.password === undefined && value.email === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["password"],
+      message: "kullanıcı adıyla açılan hesaba parola gerekli (davet yalnızca e-postayla)",
+    });
+  }
+}
+
 export const UserCreate = z
   .object({
     name: z.string().trim().min(1).max(120),
-    email: Email,
+    /** Sign-in name (unique, case-insensitive). With `password`: no e-mail needed. */
+    username: Username.optional(),
+    /** Without `password`: required, and the account gets an invite. */
+    email: Email.optional(),
+    /** Given: the account is `active` at once, no invite. Never echoed or logged. */
+    password: Password.optional(),
     /** `owner` only from the Mac itself. */
     role: UserRole,
     /** Ignored for `owner`. */
     brandIds: z.array(EntityId).max(500).default([]),
   })
+  .superRefine(credentialsCheck)
   .meta({ id: "UserCreate" });
 export type UserCreate = z.input<typeof UserCreate>;
 
@@ -129,6 +240,8 @@ export const UserUpdate = z
     brandIds: z.array(EntityId).max(500).optional(),
     /** true: cannot sign in, every session ends, open invites stop working. */
     disabled: z.boolean().optional(),
+    /** Give or change the sign-in name; null removes it (only from an account with an e-mail). */
+    username: Username.nullable().optional(),
   })
   .meta({ id: "UserUpdate" });
 export type UserUpdate = z.input<typeof UserUpdate>;
@@ -147,14 +260,50 @@ export const UserWithInvite = z
   .meta({ id: "UserWithInvite" });
 export type UserWithInvite = z.infer<typeof UserWithInvite>;
 
+/** `POST /api/users`: the account, and its invite when it was opened without a password. */
+export const UserCreated = z
+  .object({ user: User, invite: InviteIssued.nullable() })
+  .meta({ id: "UserCreated" });
+export type UserCreated = z.infer<typeof UserCreated>;
+
+/**
+ * `POST /api/users/{id}/password` (and the brand tab's): the owner (or a brand's Admin, for its
+ * customers) sets a new password. The account becomes `active`, its sessions end and its open
+ * invites stop working.
+ */
+export const UserPasswordSet = z.object({ password: Password }).meta({ id: "UserPasswordSet" });
+export type UserPasswordSet = z.input<typeof UserPasswordSet>;
+
+const LoginIdentifier = z.string().trim().min(1).max(254);
+
 export const LoginRequest = z
   .object({
-    email: Email,
+    /** A username or an e-mail (with `@`). */
+    identifier: LoginIdentifier.optional(),
+    /** Older clients: the e-mail. Used when `identifier` is absent (a username works here too). */
+    email: LoginIdentifier.optional(),
     password: z.string().min(1).max(AUTH_PASSWORD_MAX),
     deviceName: DeviceName,
     platform: SessionPlatform.default("other"),
   })
+  .superRefine((value, ctx) => {
+    if (value.identifier === undefined && value.email === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["identifier"],
+        message: "kullanıcı adı ya da e-posta gerekli",
+      });
+    }
+  })
   .meta({ id: "LoginRequest" });
+
+/** The identifier a sign-in request carries (`identifier`, else the older `email`). */
+export function loginIdentifierOf(input: {
+  identifier?: string | undefined;
+  email?: string | undefined;
+}): string {
+  return input.identifier ?? input.email ?? "";
+}
 export type LoginRequest = z.input<typeof LoginRequest>;
 
 export const SessionIssued = z
@@ -299,9 +448,15 @@ export type BrandUserList = z.infer<typeof BrandUserList>;
 export const BrandUserCreate = z
   .object({
     name: z.string().trim().min(1).max(120),
-    email: Email,
+    /** Sign-in name (unique, case-insensitive). With `password`: no e-mail needed. */
+    username: Username.optional(),
+    /** Without `password`: required, and the account gets an invite. */
+    email: Email.optional(),
+    /** Given: the account is `active` at once, no invite. Never echoed or logged. */
+    password: Password.optional(),
     role: BrandUserRole,
   })
+  .superRefine(credentialsCheck)
   .meta({ id: "BrandUserCreate" });
 export type BrandUserCreate = z.input<typeof BrandUserCreate>;
 
@@ -312,6 +467,12 @@ export const BrandUserWithInvite = z
   .object({ user: BrandUser, invite: InviteIssued })
   .meta({ id: "BrandUserWithInvite" });
 export type BrandUserWithInvite = z.infer<typeof BrandUserWithInvite>;
+
+/** `POST /api/brands/{id}/users`: the account, and its invite when opened without a password. */
+export const BrandUserCreated = z
+  .object({ user: BrandUser, invite: InviteIssued.nullable() })
+  .meta({ id: "BrandUserCreated" });
+export type BrandUserCreated = z.infer<typeof BrandUserCreated>;
 
 export const PasswordChange = z
   .object({
@@ -372,7 +533,7 @@ export type BootstrapRequest = z.input<typeof BootstrapRequest>;
  * CORS). The page gets a CSRF token instead (derived from the session token, worthless without the
  * cookie) and sends it as `X-Studio-CSRF` with every unsafe request.
  *
- *   public:  POST /api/auth/web/login           {email, password, deviceName}
+ *   public:  POST /api/auth/web/login           {identifier, password, deviceName}
  *                                                -> Set-Cookie + { csrfToken, expiresAt, user }
  *            POST /api/auth/web/invites/accept  {token, password, deviceName}   -> the same
  *   session: GET  /api/auth/web/session  -> { csrfToken, expiresAt, user } (refreshes the cookie)

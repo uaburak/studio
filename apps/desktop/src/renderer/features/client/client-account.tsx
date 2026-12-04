@@ -52,7 +52,7 @@ export function ClientAccount() {
         </header>
         <section className="flex flex-col gap-0.5 border-b border-hairline pb-4">
           <div className="text-body-lg text-fg">{user?.name ?? "…"}</div>
-          <div className="text-body text-fg-2">{user?.email ?? ""}</div>
+          <div className="text-body text-fg-2">{user?.username ?? user?.email ?? ""}</div>
           <div className="text-footnote text-fg-3">
             {`${me.data?.access?.roleLabel ?? "Müşteri"} · ${brands.map((b) => b.name).join(", ") || "Marka yok"}`}
           </div>
@@ -71,7 +71,7 @@ export function ClientAccount() {
             aria-label="Yeni şifre"
             type="password"
             autoComplete="new-password"
-            placeholder="Yeni şifre (en az 10 karakter)"
+            placeholder="Yeni şifre (en az 8 karakter)"
             value={next}
             onChange={(e) => setNext(e.target.value)}
           />

@@ -120,7 +120,7 @@ final class ClientAccountViewController: UITableViewController {
 final class ClientPasswordChangeViewController: UIViewController {
     let app: IOSClientModel
     let current = ClientFields.field("Şu anki parola", content: .password, secure: true)
-    let new = ClientFields.field("Yeni parola (en az 10 karakter)", content: .newPassword, secure: true)
+    let new = ClientFields.field("Yeni parola (en az \(AccountRules.passwordMin) karakter)", content: .newPassword, secure: true)
     let again = ClientFields.field("Yeni parolayı tekrar yaz", content: .newPassword, secure: true)
     private lazy var save = UIButton.studioPill(title: "Parolayı değiştir", kind: .primary) { [weak self] in self?.submit() }
 

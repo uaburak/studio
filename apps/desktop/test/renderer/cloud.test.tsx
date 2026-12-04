@@ -573,12 +573,12 @@ describe("local-only parts are hidden in cloud mode", () => {
     await act(() => new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))));
     expect(within(dialog).getByText("Aynı Wi-Fi")).toBeInTheDocument();
     await userEvent.type(await within(dialog).findByLabelText("Bulut adresi"), CLOUD);
-    await userEvent.type(within(dialog).getByLabelText("E-posta"), "sahip@example.com");
+    await userEvent.type(within(dialog).getByLabelText("Kullanıcı adı"), "sahip@example.com");
     await userEvent.type(within(dialog).getByLabelText("Parola"), "parola-uzun-1");
     await userEvent.click(within(dialog).getByRole("button", { name: "Giriş yap" }));
     expect(cloud.login).toHaveBeenCalledWith({
       url: CLOUD,
-      email: "sahip@example.com",
+      identifier: "sahip@example.com",
       password: "parola-uzun-1",
     });
     expect(

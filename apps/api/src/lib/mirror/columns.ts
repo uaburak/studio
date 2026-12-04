@@ -28,6 +28,10 @@ export const PUSH_COLUMNS: Record<MirrorPushTable, readonly string[]> = {
     "disabled_at",
     "created_at",
     "updated_at",
+    // 0140: the sign-in name and when the password was set (the newer password wins in the
+    // cloud). An older cloud ignores both (it reads its own list only).
+    "username",
+    "password_set_at",
   ],
   user_brands: ["user_id", "brand_id", "created_at"],
   social_accounts: [

@@ -70,7 +70,7 @@ export function AccountSection() {
                   aria-label="Yeni şifre"
                   type="password"
                   autoComplete="new-password"
-                  placeholder="Yeni şifre (en az 10 karakter)"
+                  placeholder="Yeni şifre (en az 8 karakter)"
                   value={next}
                   onChange={(e) => setNext(e.target.value)}
                 />

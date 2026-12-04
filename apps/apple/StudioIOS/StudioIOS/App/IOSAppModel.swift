@@ -723,11 +723,29 @@ final class IOSAppModel {
     /// Test seam for the brand users tab and the brand cap.
     @ObservationIgnored var brandUsersOverride: (any BrandUsersService)?
 
-    /// Brand users and the brand cap (`/api/brands/{id}/users`, `/ai-spend`): cloud accounts
-    /// of the owner and Admins only.
+    /// Brand users and the brand cap (`/api/brands/{id}/users`, `/ai-spend`): the owner (on the
+    /// Mac, or a cloud owner session) and Admins; not on the "Mac kapalı" surface.
     var brandUsersService: (any BrandUsersService)? {
         if let brandUsersOverride { return brandUsersOverride }
-        guard !isSample, isCloud, !surface.isClient, dataService is RemoteStudioDataService else { return nil }
+        guard !isSample, !surface.isClient, !surface.isMacOff, dataService is RemoteStudioDataService else { return nil }
+        return client
+    }
+
+    /// Accounts are created (and their passwords set) only while the phone works with the Mac:
+    /// they belong to the Mac, and one made in the cloud never comes back to it (Mac-first).
+    var canCreateAccounts: Bool {
+        if let canCreateAccountsOverride { return canCreateAccountsOverride }
+        return !isSample && connectionMode == .mac && surface.isOwner
+    }
+
+    /// Test seam for `canCreateAccounts` and Ayarlar → Kullanıcılar.
+    @ObservationIgnored var canCreateAccountsOverride: Bool?
+    @ObservationIgnored var usersOverride: (any UsersService)?
+
+    /// Every account (Ayarlar → Kullanıcılar): the owner on the Mac only.
+    var usersService: (any UsersService)? {
+        if let usersOverride { return usersOverride }
+        guard canCreateAccounts, dataService is RemoteStudioDataService else { return nil }
         return client
     }
 
@@ -1693,10 +1711,11 @@ final class IOSAppModel {
     /// Sign in to the cloud (the sign-in screen). The password goes into this one request; only
     /// the session token is kept. Then the app connects and loads as usual, with the interface of
     /// the account's role.
-    func signIn(server: String, email: String, password: String, session: URLSession = .shared) async throws(StudioAPIError) {
+    /// `identifier`: a username or, with `@`, an older account's e-mail.
+    func signIn(server: String, identifier: String, password: String, session: URLSession = .shared) async throws(StudioAPIError) {
         let url = try CloudServer.normalize(server)
         let account = try await AccountSignIn.signIn(
-            server: url, email: email, password: password, deviceName: UIDevice.current.name, platform: .ios, session: session)
+            server: url, identifier: identifier, password: password, deviceName: UIDevice.current.name, platform: .ios, session: session)
         try adoptSignedIn(account)
     }
 
@@ -1706,7 +1725,7 @@ final class IOSAppModel {
         return try await ClientSignIn.inspect(server: url, token: token, session: session)
     }
 
-    /// The invite with a new password (at least 10 characters): the account's session.
+    /// The invite with a new password (at least 8 characters): the account's session.
     func acceptInvite(server: String, token: String, password: String, session: URLSession = .shared) async throws(StudioAPIError) {
         let url = try CloudServer.normalize(server)
         let account = try await ClientSignIn.accept(server: url, token: token, password: password, deviceName: UIDevice.current.name, session: session)

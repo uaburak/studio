@@ -1,14 +1,16 @@
 // The cloud sign-in screen (the logic of the owner's Gituar iOS AuthView, in Studio's own look):
-// the logo, "Studio" and a line under it; "Giriş Yap / Davet kodum var"; round glass fields; the
-// big orange capsule; the error under it; "Şifremi unuttum" explains that a new invite from the
-// agency resets the password (there is no e-mail service). No Apple / Google, no guest, no
-// sign-up: every account is opened by the agency. The server address hides behind "Sunucu"
-// (the default cloud otherwise).
+// the logo, "Studio" and a line under it; "Giriş Yap / Davet kodum var"; round glass fields
+// ("Kullanıcı adı" takes a username or, with `@`, the e-mail of an older account); the big orange
+// capsule; the error under it; "Şifremi unuttum" explains that the agency sets a new password
+// (there is no e-mail service). No Apple / Google, no guest, no sign-up: every account is opened
+// by the agency. The server address hides behind "Sunucu" (the default cloud otherwise). On the
+// web the same column fits a phone's width (no title bar strip, safe-area padding).
 //
 // Shown full-window when cloud mode's session ended (`auth_required`), and over the app when
 // the owner opens it from Ayarlar → Gelişmiş → Bulut in local mode (then a restart follows).
 // Passwords and codes go to the main process (shared/cloud-ipc.ts), which talks to the cloud and
 // keeps the session; the page never sees a token.
+import { AUTH_PASSWORD_MIN } from "@studio/contract";
 import { forwardRef, useEffect, useId, useRef, useState } from "react";
 import {
   type CloudInviteInspectResult,
@@ -20,7 +22,7 @@ import { bridge } from "../../lib/bridge.ts";
 import { isWeb } from "../../lib/platform.ts";
 
 /** packages/contract AUTH_PASSWORD_MIN. */
-export const PASSWORD_MIN = 10;
+export const PASSWORD_MIN = AUTH_PASSWORD_MIN;
 
 type Tab = "login" | "invite";
 
@@ -104,10 +106,8 @@ function PrimaryCapsule({
   );
 }
 
-const looksLikeEmail = (value: string) => {
-  const t = value.trim();
-  return t.includes("@") && t.includes(".");
-};
+/** A username, or an e-mail with `@` (the API tells them apart). */
+const hasIdentifier = (value: string) => value.trim().length > 0;
 
 export interface AuthScreenProps {
   /**
@@ -117,7 +117,7 @@ export interface AuthScreenProps {
   mode: "relogin" | "setup";
   /** The running cloud's address (relogin) or the saved one (setup). */
   url?: string;
-  /** The e-mail to start with (the last signed-in account). */
+  /** The sign-in name to start with (the last signed-in account's username or e-mail). */
   email?: string;
   /** An invite code to start with ("Davet kodum var"; the web app's `/davet#sui_…` link). */
   inviteCode?: string | null;
@@ -135,7 +135,7 @@ export function AuthScreen({
   // The web app (lib/platform.ts): the page is the client, there is no Mac to sign out of.
   const web = isWeb();
   const [tab, setTab] = useState<Tab>(inviteCode ? "invite" : "login");
-  const [email, setEmail] = useState(startEmail);
+  const [identifier, setIdentifier] = useState(startEmail);
   const [password, setPassword] = useState("");
   const [server, setServer] = useState(url || DEFAULT_CLOUD_URL);
   const [serverOpen, setServerOpen] = useState(false);
@@ -152,13 +152,13 @@ export function AuthScreen({
   const [newPassword, setNewPassword] = useState("");
   const [repeat, setRepeat] = useState("");
   const headingId = useId();
-  const emailRef = useRef<HTMLInputElement | null>(null);
+  const identifierRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setError(null);
   }, [tab]);
   useEffect(() => {
-    if (tab === "login") emailRef.current?.focus();
+    if (tab === "login") identifierRef.current?.focus();
   }, [tab]);
 
   const target = mode === "relogin" ? (url ?? server) : server.trim() || DEFAULT_CLOUD_URL;
@@ -184,14 +184,14 @@ export function AuthScreen({
 
   const login = async () => {
     if (!cloud) return;
-    if (!looksLikeEmail(email) || !password) {
-      setError("E-posta ve şifreni yaz.");
+    if (!hasIdentifier(identifier) || !password) {
+      setError("Kullanıcı adını ve şifreni yaz.");
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      await finish(await cloud.login({ url: target, email: email.trim(), password }));
+      await finish(await cloud.login({ url: target, identifier: identifier.trim(), password }));
     } finally {
       setBusy(false);
     }
@@ -275,8 +275,8 @@ export function AuthScreen({
       aria-labelledby={headingId}
       className="fixed inset-0 z-[96] flex flex-col bg-page"
     >
-      {/* The window's title bar stays draggable above the form. */}
-      <div className="drag h-11 shrink-0" />
+      {/* The window's title bar stays draggable above the form (the Mac app only). */}
+      {!web && <div className="drag h-11 shrink-0" />}
       {mode === "setup" && onClose && (
         <button
           type="button"
@@ -288,10 +288,15 @@ export function AuthScreen({
       )}
       <div className="scroll-area min-h-0 flex-1">
         <form
-          className="mx-auto flex w-full max-w-[400px] flex-col px-6 pt-10 pb-10"
+          className={cn(
+            "mx-auto flex w-full max-w-[400px] flex-col px-6 pt-10 pb-10",
+            // A phone's browser: a little less air, clear of the notch and the home bar.
+            web &&
+              "min-h-full justify-center px-5 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] sm:justify-start sm:pt-16",
+          )}
           onSubmit={(event) => event.preventDefault()}
         >
-          <div className="flex flex-col items-center gap-3 pb-10">
+          <div className={cn("flex flex-col items-center gap-3 pb-10", web && "pb-8")}>
             <StudioLogo />
             <h1 id={headingId} className="text-[34px] leading-tight font-bold text-fg">
               Studio
@@ -334,12 +339,16 @@ export function AuthScreen({
               {tab === "login" ? (
                 <>
                   <GlassField
-                    ref={emailRef}
-                    label="E-posta"
-                    type="email"
+                    ref={identifierRef}
+                    label="Kullanıcı adı"
+                    type="text"
                     autoComplete="username"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    enterKeyHint="next"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
                   />
                   <GlassField
                     label="Şifre"
@@ -352,7 +361,7 @@ export function AuthScreen({
                     }}
                   />
                   <PrimaryCapsule
-                    disabled={!cloud || !looksLikeEmail(email) || !password}
+                    disabled={!cloud || !hasIdentifier(identifier) || !password}
                     busy={busy}
                     onClick={() => void login()}
                   >
@@ -443,8 +452,9 @@ export function AuthScreen({
                   </button>
                   {forgotOpen && (
                     <p className="mt-2 text-center text-footnote text-fg-2">
-                      Studio e-posta göndermez. Ajansından yeni bir davet iste: yeni davet kodu
-                      şifreni sıfırlar, sonra “Davet kodum var” ile yeni şifreni belirlersin.
+                      Studio e-posta göndermez. Ajansından yeni bir şifre iste; ya da yeni bir davet
+                      kodu al ve “Davet kodum var” ile şifreni kendin belirle. Eski hesaplar
+                      kullanıcı adı yerine e-postayla da girebilir.
                     </p>
                   )}
                 </div>

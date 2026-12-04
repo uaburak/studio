@@ -1,17 +1,37 @@
-// Marka → Kullanıcılar: the brand's Admin and customer accounts (name, e-mail, role, state),
-// "Kullanıcı ekle" (an Admin adds customers only), the one-time invite code (copy + QR, with its
-// expiry), a new invite, the role (the owner only) and removing someone from the brand (asked
-// first). A step-up (`reauth_required`) is the app's own password dialog (lib/api.ts), then the
-// call goes again. Also the brand's monthly AI cap (`BrandCapSection`, shown in Genel).
-import type { Brand, BrandUser, BrandUserRole, BrandUserWithInvite } from "@studio/contract";
+// Marka → Kullanıcılar: the brand's Admin and customer accounts (name, username / e-mail, role,
+// state), "Kullanıcı ekle" (an Admin adds customers only): by default with a username and a
+// password (active at once), or with an e-mail and a one-time invite code (copy + QR, with its
+// expiry); a new invite, a new password, the role (the owner only) and removing someone from the
+// brand (asked first). A step-up (`reauth_required`) is the app's own password dialog
+// (lib/api.ts), then the call goes again. Also the brand's monthly AI cap (`BrandCapSection`,
+// shown in Genel).
+//
+// Mac-first: accounts belong to the Mac, so adding one and setting a password are offered only
+// on the Mac in local mode (features/users/credentials.ts), never on the web or in cloud mode.
+import type {
+  Brand,
+  BrandUser,
+  BrandUserCreate,
+  BrandUserCreated,
+  BrandUserRole,
+  BrandUserWithInvite,
+} from "@studio/contract";
 import { useState } from "react";
 import { Button, SegmentedControl, TagPill, TextField } from "../../components/ui/controls.tsx";
 import { ConfirmDialog, Dialog } from "../../components/ui/dialog.tsx";
 import { QrCode } from "../../components/ui/qr-code.tsx";
 import { describeError } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
+import { useHost } from "../../state/studio.tsx";
 import { can } from "../access/access.ts";
 import { useAccess } from "../access/use-access.tsx";
+import {
+  accountLine,
+  canCreateAccounts,
+  PASSWORD_MIN,
+  passwordProblem,
+  usernameProblem,
+} from "../users/credentials.ts";
 import {
   addableRoles,
   BRAND_ROLE_LABEL,
@@ -86,6 +106,20 @@ export function InviteDialog({
   );
 }
 
+type AddMethod = "username" | "email";
+
+/** The add form's own checks: the message to show, or null when it can be sent. */
+export function addProblem(
+  method: AddMethod,
+  input: { name: string; username: string; password: string; email: string },
+): string | null {
+  if (!input.name.trim()) return "Ad yaz.";
+  if (method === "email") {
+    return /\S+@\S+\.\S+/.test(input.email.trim()) ? null : "Geçerli bir e-posta yaz.";
+  }
+  return usernameProblem(input.username) ?? passwordProblem(input.password);
+}
+
 function AddUserDialog({
   open,
   roles,
@@ -95,27 +129,39 @@ function AddUserDialog({
   open: boolean;
   roles: BrandUserRole[];
   onClose(): void;
-  onAdd(input: { name: string; email: string; role: BrandUserRole }): Promise<string | null>;
+  onAdd(input: BrandUserCreate): Promise<string | null>;
 }) {
+  const [method, setMethod] = useState<AddMethod>("username");
   const [name, setName] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<BrandUserRole>("client");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const chosen = roles.includes(role) ? role : "client";
-  const valid = name.trim().length > 0 && /\S+@\S+\.\S+/.test(email.trim());
+  const filled =
+    name.trim().length > 0 &&
+    (method === "email" ? email.trim().length > 0 : username.trim().length > 0 && password !== "");
   const submit = async () => {
-    if (!valid) {
-      setError("Ad ve geçerli bir e-posta yaz.");
+    const problem = addProblem(method, { name, username, password, email });
+    if (problem) {
+      setError(problem);
       return;
     }
     setBusy(true);
     setError(null);
-    const problem = await onAdd({ name: name.trim(), email: email.trim(), role: chosen });
+    const input: BrandUserCreate =
+      method === "email"
+        ? { name: name.trim(), email: email.trim(), role: chosen }
+        : { name: name.trim(), username: username.trim(), password, role: chosen };
+    const failed = await onAdd(input);
     setBusy(false);
-    if (problem) setError(problem);
+    if (failed) setError(failed);
     else {
       setName("");
+      setUsername("");
+      setPassword("");
       setEmail("");
     }
   };
@@ -130,8 +176,8 @@ function AddUserDialog({
           <Button variant="secondary" disabled={busy} onClick={onClose}>
             Vazgeç
           </Button>
-          <Button variant="primary" disabled={busy || !valid} onClick={() => void submit()}>
-            Ekle ve davet et
+          <Button variant="primary" disabled={busy || !filled} onClick={() => void submit()}>
+            {method === "email" ? "Ekle ve davet et" : "Hesabı aç"}
           </Button>
         </>
       }
@@ -144,13 +190,46 @@ function AddUserDialog({
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <TextField
-          aria-label="E-posta"
-          type="email"
-          placeholder="E-posta"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
+        <SegmentedControl<AddMethod>
+          label="Giriş bilgisi"
+          value={method}
+          onChange={(next) => {
+            setMethod(next);
+            setError(null);
+          }}
+          options={[
+            { value: "username", label: "Kullanıcı adı ve parola" },
+            { value: "email", label: "E-posta daveti" },
+          ]}
         />
+        {method === "username" ? (
+          <>
+            <TextField
+              aria-label="Kullanıcı adı"
+              placeholder="Kullanıcı adı (ör. Burak1)"
+              autoComplete="off"
+              spellCheck={false}
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+            />
+            <TextField
+              aria-label="Parola"
+              type="password"
+              autoComplete="new-password"
+              placeholder={`Parola (en az ${PASSWORD_MIN} karakter)`}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </>
+        ) : (
+          <TextField
+            aria-label="E-posta"
+            type="email"
+            placeholder="E-posta"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        )}
         {roles.length > 1 ? (
           <SegmentedControl<BrandUserRole>
             label="Rol"
@@ -166,6 +245,90 @@ function AddUserDialog({
             ? "Admin bu markada sohbet, içerik, onay, zamanlama ve yayın dahil her şeyi yapar; genel ayarları göremez."
             : "Müşteri kendisine gönderilen postları görür, onaylar ya da revize ister ve ajansla yazışır."}
         </p>
+        <p className="text-footnote text-fg-3">
+          {method === "username"
+            ? "Hesap hemen açılır; kullanıcı adı ve parolayı bilen herkes giriş yapabilir."
+            : "Hesaba tek kullanımlık bir davet kodu verilir; parolasını kendisi belirler."}
+        </p>
+        {error && (
+          <p role="alert" className="text-footnote text-danger">
+            {error}
+          </p>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+/** "Parola belirle": a new password for an account of the brand (its sessions end). */
+function PasswordDialog({
+  user,
+  onClose,
+  onSave,
+}: {
+  user: BrandUser | null;
+  onClose(): void;
+  onSave(user: BrandUser, password: string): Promise<string | null>;
+}) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!user) return null;
+  const close = () => {
+    setPassword("");
+    setError(null);
+    onClose();
+  };
+  const submit = async () => {
+    const problem = passwordProblem(password);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const failed = await onSave(user, password);
+    setBusy(false);
+    if (failed) setError(failed);
+    else close();
+  };
+  return (
+    <Dialog
+      open
+      title="Parola belirle"
+      onClose={close}
+      width={420}
+      footer={
+        <>
+          <Button variant="secondary" disabled={busy} onClick={close}>
+            Vazgeç
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy || password === ""}
+            onClick={() => void submit()}
+          >
+            Kaydet
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <p className="text-body text-fg-2">
+          {`${user.name} bundan sonra bu parolayla giriş yapar; açık oturumları kapanır.`}
+        </p>
+        <TextField
+          aria-label="Yeni parola"
+          type="password"
+          autoComplete="new-password"
+          data-autofocus=""
+          placeholder={`En az ${PASSWORD_MIN} karakter`}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void submit();
+          }}
+        />
         {error && (
           <p role="alert" className="text-footnote text-danger">
             {error}
@@ -179,12 +342,16 @@ function AddUserDialog({
 function UserRow({
   user,
   brandId,
+  canSetPassword,
   onInvite,
+  onPassword,
   onRemove,
 }: {
   user: BrandUser;
   brandId: string;
+  canSetPassword: boolean;
   onInvite(user: BrandUser): void;
+  onPassword(user: BrandUser): void;
   onRemove(user: BrandUser): void;
 }) {
   const access = useAccess();
@@ -199,7 +366,7 @@ function UserRow({
     >
       <div className="min-w-0 flex-1">
         <div className="truncate text-body-lg text-fg">{user.name}</div>
-        <div className="truncate text-body text-fg-2">{user.email}</div>
+        <div className="truncate text-body text-fg-2">{accountLine(user)}</div>
       </div>
       {roleEditable ? (
         <select
@@ -224,6 +391,11 @@ function UserRow({
       <TagPill tone={USER_STATUS_TONE[user.status]}>{USER_STATUS_LABEL[user.status]}</TagPill>
       {manage && (
         <span className="flex shrink-0 items-center gap-1.5">
+          {canSetPassword && (
+            <Button size="sm" onClick={() => onPassword(user)}>
+              Parola belirle
+            </Button>
+          )}
           <Button size="sm" onClick={() => onInvite(user)}>
             {user.status === "invited" ? "Yeniden davet" : "Yeni davet"}
           </Button>
@@ -244,9 +416,20 @@ export function UsersTab({ brand }: { brand: Brand }) {
   const [adding, setAdding] = useState(false);
   const [issued, setIssued] = useState<BrandUserWithInvite | null>(null);
   const [removing, setRemoving] = useState<BrandUser | null>(null);
+  const [passwordFor, setPasswordFor] = useState<BrandUser | null>(null);
   const [busy, setBusy] = useState(false);
   const roles = addableRoles(access);
   const list = users.data ?? [];
+  // Accounts are made (and their passwords set) on the Mac only (Mac-first).
+  const creating = canCreateAccounts(useHost());
+
+  const added = (result: BrandUserCreated) => {
+    if (result.invite) setIssued({ user: result.user, invite: result.invite });
+    else {
+      const who = result.user.username ?? result.user.name;
+      showToast({ message: `Hesap açıldı: ${who}. Kullanıcı adı ve parolayla giriş yapabilir.` });
+    }
+  };
 
   const reinvite = async (user: BrandUser) => {
     try {
@@ -262,14 +445,18 @@ export function UsersTab({ brand }: { brand: Brand }) {
         <div className="min-w-0 flex-1">
           <div className="text-body-lg text-fg">Kullanıcılar</div>
           <div className="text-body text-fg-2">
-            {roles.includes("member")
-              ? "Bu markanın Admin ve müşteri hesapları. Yeni hesaba tek kullanımlık bir davet kodu verilir."
-              : "Bu markanın müşteri hesapları. Yeni müşteriye tek kullanımlık bir davet kodu verilir."}
+            {`${roles.includes("member") ? "Bu markanın Admin ve müşteri hesapları." : "Bu markanın müşteri hesapları."} ${
+              creating
+                ? "Yeni hesap kullanıcı adı ve parolayla hemen açılır."
+                : "Yeni hesaplar Studio'nun çalıştığı Mac'ten açılır."
+            }`}
           </div>
         </div>
-        <Button variant="primary" onClick={() => setAdding(true)}>
-          Kullanıcı ekle
-        </Button>
+        {creating && (
+          <Button variant="primary" onClick={() => setAdding(true)}>
+            Kullanıcı ekle
+          </Button>
+        )}
       </div>
       {users.isLoading ? (
         <p className="py-4 text-body text-fg-3">Yükleniyor…</p>
@@ -286,7 +473,9 @@ export function UsersTab({ brand }: { brand: Brand }) {
               key={user.id}
               user={user}
               brandId={brand.id}
+              canSetPassword={creating}
               onInvite={(u) => void reinvite(u)}
+              onPassword={setPasswordFor}
               onRemove={setRemoving}
             />
           ))}
@@ -300,7 +489,7 @@ export function UsersTab({ brand }: { brand: Brand }) {
           try {
             const result = await actions.add(input);
             setAdding(false);
-            setIssued(result);
+            added(result);
             return null;
           } catch (error) {
             return describeError(error);
@@ -308,6 +497,19 @@ export function UsersTab({ brand }: { brand: Brand }) {
         }}
       />
       <InviteDialog issued={issued} onClose={() => setIssued(null)} />
+      <PasswordDialog
+        user={passwordFor}
+        onClose={() => setPasswordFor(null)}
+        onSave={async (user, password) => {
+          try {
+            await actions.setPassword(user.id, password);
+            showToast({ message: `${user.name} için yeni parola kaydedildi.` });
+            return null;
+          } catch (error) {
+            return describeError(error);
+          }
+        }}
+      />
       <ConfirmDialog
         open={removing !== null}
         title="Markadan çıkarılsın mı?"

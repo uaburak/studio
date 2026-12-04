@@ -12,6 +12,7 @@ import type {
   ClientContentSummary,
   ClientMessage,
   Conversation,
+  User,
 } from "@studio/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -69,6 +70,11 @@ import { waitingIds } from "../../src/renderer/features/client-chat/owner-client
 import { AuthScreen } from "../../src/renderer/features/cloud/auth-screen.tsx";
 import { ReauthDialog } from "../../src/renderer/features/cloud/prompts.tsx";
 import { requestReauth, useCloudPrompts } from "../../src/renderer/features/cloud/store.ts";
+import {
+  CLOUD_HIDDEN_SECTIONS,
+  WEB_HIDDEN_SECTIONS,
+} from "../../src/renderer/features/settings/catalog.ts";
+import { UsersSection } from "../../src/renderer/features/settings/sections/users.tsx";
 import { SettingsSheet } from "../../src/renderer/features/settings/settings-sheet.tsx";
 import { ApiContext, createStudioClient, setAssetSource } from "../../src/renderer/lib/api.ts";
 import {
@@ -104,6 +110,12 @@ function cloudHost(role: "owner" | "member" | "client" = "owner"): HostSnapshot 
     ownsChildren: true,
     cloud: { url: CLOUD, state: "connected", email: "a@example.com", detail: null, role },
   };
+}
+
+/** The Mac in local mode (no `cloud`): where accounts are created. */
+function localHost(): HostSnapshot {
+  const { cloud: _cloud, ...rest } = cloudHost();
+  return { ...rest, apiPort: 8787 };
 }
 
 function me(role: "owner" | "member" | "client", capabilities: string[]): AuthMe {
@@ -223,7 +235,7 @@ describe("access", () => {
 
   it("an Admin's settings: no AI, usage, publishing, devices or Gelişmiş; Hesap instead", () => {
     expect([...hiddenSections(ADMIN)].sort()).toEqual(
-      ["advanced", "ai", "devices", "publishing", "usage", "workerTokens"].sort(),
+      ["advanced", "ai", "devices", "publishing", "usage", "users", "workerTokens"].sort(),
     );
     expect([...hiddenSections(OWNER)]).toEqual(["account"]);
   });
@@ -273,6 +285,7 @@ describe("the brand's users tab", () => {
   }
 
   it("lists name, e-mail, role and state; the owner changes roles and adds Admins", async () => {
+    state.host = localHost();
     const api = usersApi();
     wrap(<UsersTab brand={brand as never} />, api, OWNER);
     const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
@@ -288,6 +301,7 @@ describe("the brand's users tab", () => {
   });
 
   it("an Admin adds customers only, changes no roles and manages no Admins", async () => {
+    state.host = localHost();
     const api = usersApi();
     wrap(<UsersTab brand={brand as never} />, api, ADMIN);
     const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
@@ -300,7 +314,78 @@ describe("the brand's users tab", () => {
     expect(within(dialog).getByText("Rol: Müşteri")).toBeInTheDocument();
   });
 
-  it("adding shows the one-time code with copy, a QR code and its expiry", async () => {
+  it("adds with a username and a password by default: active at once, no invite code", async () => {
+    state.host = localHost();
+    const api = usersApi({
+      create: vi.fn(async (_b: string, input: { name: string; username: string }) => ({
+        user: brandUser({
+          id: "u9",
+          name: input.name,
+          email: null,
+          username: input.username,
+          status: "active",
+        }),
+        invite: null,
+      })),
+    });
+    wrap(<UsersTab brand={brand as never} />, api, ADMIN);
+    await screen.findByRole("list", { name: "Marka kullanıcıları" });
+    await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
+    const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
+    expect(within(dialog).getByRole("radio", { name: "Kullanıcı adı ve parola" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await userEvent.type(within(dialog).getByLabelText("Ad"), "Burak");
+    await userEvent.type(within(dialog).getByLabelText("Kullanıcı adı"), "Şeker1");
+    await userEvent.type(within(dialog).getByLabelText("Parola"), "1234567");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Hesabı aç" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Türkçe karakter");
+    await userEvent.clear(within(dialog).getByLabelText("Kullanıcı adı"));
+    await userEvent.type(within(dialog).getByLabelText("Kullanıcı adı"), "Burak1");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Hesabı aç" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("en az 8 karakter");
+    await userEvent.type(within(dialog).getByLabelText("Parola"), "s");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Hesabı aç" }));
+    expect(api.brandUsers.create).toHaveBeenCalledWith("b1", {
+      name: "Burak",
+      username: "Burak1",
+      password: "1234567s",
+      role: "client",
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Kullanıcı ekle" })).toBeNull(),
+    );
+    expect(screen.queryByRole("dialog", { name: "Davet kodu" })).toBeNull();
+    expect(useAppStore.getState().toasts.at(-1)?.message).toMatch(/Hesap açıldı: Burak1/);
+  });
+
+  it("sets a new password from the row; in cloud mode adding and passwords are not offered", async () => {
+    state.host = localHost();
+    const setPassword = vi.fn(async () => undefined);
+    const api = usersApi({ setPassword });
+    const view = wrap(<UsersTab brand={brand as never} />, api, OWNER);
+    const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
+    const cem = within(list).getByText("Cem").closest("li") as HTMLElement;
+    await userEvent.click(within(cem).getByRole("button", { name: "Parola belirle" }));
+    const dialog = screen.getByRole("dialog", { name: "Parola belirle" });
+    await userEvent.type(within(dialog).getByLabelText("Yeni parola"), "yeni-parola");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Kaydet" }));
+    await waitFor(() =>
+      expect(setPassword).toHaveBeenCalledWith("b1", "u2", { password: "yeni-parola" }),
+    );
+    view.unmount();
+
+    state.host = cloudHost();
+    wrap(<UsersTab brand={brand as never} />, usersApi(), OWNER);
+    const cloudList = await screen.findByRole("list", { name: "Marka kullanıcıları" });
+    expect(screen.queryByRole("button", { name: "Kullanıcı ekle" })).toBeNull();
+    expect(within(cloudList).queryByRole("button", { name: "Parola belirle" })).toBeNull();
+    expect(within(cloudList).getAllByRole("button", { name: /davet/ }).length).toBeGreaterThan(0);
+  });
+
+  it("adding by e-mail shows the one-time code with copy, a QR code and its expiry", async () => {
+    state.host = localHost();
     const api = usersApi();
     const writeText = vi.fn(async () => undefined);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
@@ -308,6 +393,7 @@ describe("the brand's users tab", () => {
     await screen.findByRole("list", { name: "Marka kullanıcıları" });
     await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
     const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
+    await userEvent.click(within(dialog).getByRole("radio", { name: "E-posta daveti" }));
     await userEvent.type(within(dialog).getByLabelText("Ad"), "Deniz");
     await userEvent.type(within(dialog).getByLabelText("E-posta"), "deniz@example.com");
     await userEvent.click(within(dialog).getByRole("button", { name: "Ekle ve davet et" }));
@@ -392,6 +478,117 @@ describe("the brand's users tab", () => {
       "POST /api/brands/b1/users/u2/invite",
       "GET /api/brands/b1/users",
     ]);
+  });
+});
+
+// --- Ayarlar → Kullanıcılar ---------------------------------------------------------------------
+
+describe("Ayarlar → Kullanıcılar (the owner on the Mac)", () => {
+  const account = (over: Partial<User> = {}): User => ({
+    id: "u1",
+    tenantId: "00000000-0000-7000-8000-000000000001",
+    email: null,
+    username: "Burak1",
+    name: "Burak",
+    role: "member",
+    status: "active",
+    brandIds: ["b1"],
+    createdAt: T,
+    updatedAt: T,
+    ...over,
+  });
+
+  function usersApi(over: Record<string, unknown> = {}) {
+    return {
+      users: {
+        list: vi.fn(async () => ({
+          items: [
+            account(),
+            account({
+              id: "u2",
+              name: "Eski Hesap",
+              username: null,
+              email: "eski@example.com",
+              role: "client",
+            }),
+          ],
+        })),
+        create: vi.fn(async (input: { name: string; username: string }) => ({
+          user: account({ id: "u9", name: input.name, username: input.username }),
+          invite: null,
+        })),
+        update: vi.fn(async () => account()),
+        setPassword: vi.fn(async () => account()),
+        ...over,
+      },
+    };
+  }
+
+  it("is the owner's, on the Mac only: hidden for an Admin, in cloud mode and on the web", () => {
+    expect(hiddenSections(ADMIN).has("users")).toBe(true);
+    expect(hiddenSections(OWNER).has("users")).toBe(false);
+    expect(CLOUD_HIDDEN_SECTIONS.has("users")).toBe(true);
+    expect(WEB_HIDDEN_SECTIONS.has("users")).toBe(true);
+    state.host = cloudHost();
+    const { container } = wrap(<UsersSection />, usersApi(), OWNER);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("lists accounts with their sign-in names and creates one with a username and a password", async () => {
+    state.host = localHost();
+    const api = usersApi();
+    wrap(<UsersSection />, api, OWNER);
+    const pane = await screen.findByRole("region", { name: "Kullanıcılar" });
+    await within(pane).findByText("Burak");
+    const row = (id: string) => pane.querySelector(`[data-settings-row="user:${id}"]`);
+    expect(row("u1")?.textContent).toContain("Burak1");
+    expect(row("u1")?.textContent).toContain("MTM Agro");
+    expect(row("u1")?.textContent).toContain("Admin");
+    expect(row("u2")?.textContent).toContain("eski@example.com");
+
+    await userEvent.click(within(pane).getByRole("button", { name: "Hesap oluştur" }));
+    const dialog = screen.getByRole("dialog", { name: "Hesap oluştur" });
+    await userEvent.type(within(dialog).getByLabelText("Ad"), "Burak");
+    await userEvent.type(within(dialog).getByLabelText("Kullanıcı adı"), "Burak1");
+    await userEvent.type(within(dialog).getByLabelText("Parola"), "1234567s");
+    await userEvent.click(within(dialog).getByRole("radio", { name: "Müşteri" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Oluştur" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("en az bir markaya");
+    await userEvent.click(within(dialog).getByRole("checkbox"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Oluştur" }));
+    expect(api.users.create).toHaveBeenCalledWith({
+      name: "Burak",
+      username: "Burak1",
+      password: "1234567s",
+      role: "client",
+      brandIds: ["b1"],
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Hesap oluştur" })).toBeNull());
+  });
+
+  it("gives an older account a username, sets a new password and turns an account off", async () => {
+    state.host = localHost();
+    const api = usersApi();
+    wrap(<UsersSection />, api, OWNER);
+    const pane = await screen.findByRole("region", { name: "Kullanıcılar" });
+    await userEvent.click(await within(pane).findByRole("button", { name: "Eski Hesap: düzenle" }));
+    const dialog = screen.getByRole("dialog", { name: "Eski Hesap" });
+    await userEvent.type(within(dialog).getByLabelText("Kullanıcı adı"), "eski.hesap");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Kaydet" }));
+    await waitFor(() =>
+      expect(api.users.update).toHaveBeenCalledWith("u2", { username: "eski.hesap" }),
+    );
+    await userEvent.type(within(dialog).getByLabelText("Yeni parola"), "kisa");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Parolayı değiştir" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("en az 8 karakter");
+    expect(api.users.setPassword).not.toHaveBeenCalled();
+    await userEvent.type(within(dialog).getByLabelText("Yeni parola"), "-ama-uzun");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Parolayı değiştir" }));
+    await waitFor(() =>
+      expect(api.users.setPassword).toHaveBeenCalledWith("u2", { password: "kisa-ama-uzun" }),
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Devre dışı bırak" }));
+    await waitFor(() => expect(api.users.update).toHaveBeenCalledWith("u2", { disabled: true }));
   });
 });
 
@@ -720,13 +917,17 @@ describe("the sign-in screen", () => {
     for (const gone of [/Apple/, /Google/, /Misafir/, /Hesap Oluştur/]) {
       expect(screen.queryByRole("button", { name: gone })).toBeNull();
     }
-    await userEvent.type(screen.getByLabelText("E-posta"), "ece@example.com");
-    await userEvent.type(screen.getByLabelText("Şifre"), "parola-uzun-1");
+    const field = screen.getByLabelText("Kullanıcı adı");
+    expect(field).toHaveAttribute("type", "text");
+    expect(field).toHaveAttribute("autocomplete", "username");
+    expect(field).toHaveAttribute("autocapitalize", "none");
+    await userEvent.type(field, " Burak1 ");
+    await userEvent.type(screen.getByLabelText("Şifre"), "1234567s");
     await userEvent.click(screen.getByRole("button", { name: "Giriş Yap" }));
     expect(cloud.login).toHaveBeenCalledWith({
       url: "https://studio-api.burakkoc.net",
-      email: "ece@example.com",
-      password: "parola-uzun-1",
+      identifier: "Burak1",
+      password: "1234567s",
     });
     // Local mode: a restart into cloud mode follows.
     expect(
@@ -738,13 +939,13 @@ describe("the sign-in screen", () => {
     setBridge({ ...createFallbackBridge(), cloud: cloudBridge() });
     render(<AuthScreen mode="setup" onClose={vi.fn()} />);
     await userEvent.click(screen.getByRole("button", { name: "Şifremi unuttum" }));
-    expect(screen.getByText(/Ajansından yeni bir davet iste/)).toBeInTheDocument();
+    expect(screen.getByText(/Ajansından yeni bir şifre iste/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Sunucu adresi")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Sunucu" }));
     expect(screen.getByLabelText("Sunucu adresi")).toHaveValue("https://studio-api.burakkoc.net");
   });
 
-  it("Davet kodum var: the code, the name it is for, a new password (10+), then signed in", async () => {
+  it("Davet kodum var: the code, the name it is for, a new password (8+), then signed in", async () => {
     const cloud = cloudBridge();
     setBridge({ ...createFallbackBridge(), cloud });
     render(<AuthScreen mode="relogin" url={CLOUD} />);
@@ -761,10 +962,10 @@ describe("the sign-in screen", () => {
     expect(await screen.findByText("Deniz")).toBeInTheDocument();
     expect(screen.getByText("d***@example.com")).toBeInTheDocument();
     const activate = screen.getByRole("button", { name: "Hesabı etkinleştir" });
-    await userEvent.type(screen.getByLabelText(/Yeni şifre \(en az 10/), "kisa");
+    await userEvent.type(screen.getByLabelText(/Yeni şifre \(en az 8/), "kisa");
     await userEvent.type(screen.getByLabelText("Yeni şifre (tekrar)"), "kisa");
     expect(activate).toBeDisabled();
-    await userEvent.type(screen.getByLabelText(/Yeni şifre \(en az 10/), "-ama-uzun");
+    await userEvent.type(screen.getByLabelText(/Yeni şifre \(en az 8/), "-ama-uzun");
     await userEvent.type(screen.getByLabelText("Yeni şifre (tekrar)"), "-ama-uzun");
     await userEvent.click(activate);
     expect(cloud.acceptInvite).toHaveBeenCalledWith({
@@ -774,15 +975,26 @@ describe("the sign-in screen", () => {
     });
   });
 
-  it("a wrong password shows the main process's message", async () => {
+  it("a wrong password shows the main process's message; an older account's e-mail still goes", async () => {
     const cloud = cloudBridge({
-      login: vi.fn(async () => ({ ok: false as const, message: "E-posta ya da parola hatalı." })),
+      login: vi.fn(async () => ({
+        ok: false as const,
+        message: "Kullanıcı adı ya da parola hatalı.",
+      })),
     });
     setBridge({ ...createFallbackBridge(), cloud });
     render(<AuthScreen mode="relogin" url={CLOUD} email="ece@example.com" />);
+    expect(screen.getByLabelText("Kullanıcı adı")).toHaveValue("ece@example.com");
     await userEvent.type(screen.getByLabelText("Şifre"), "yanlış");
     await userEvent.click(screen.getByRole("button", { name: "Giriş Yap" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("E-posta ya da parola hatalı.");
+    expect(cloud.login).toHaveBeenCalledWith({
+      url: CLOUD,
+      identifier: "ece@example.com",
+      password: "yanlış",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Kullanıcı adı ya da parola hatalı.",
+    );
   });
 });
 

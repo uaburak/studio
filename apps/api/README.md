@@ -798,7 +798,7 @@ Bu bölümdeki komutları **yalnızca sahip**, kendi Cloudflare hesabında çal�
    ```sh
    curl -s https://<api-adresi>/api/auth/bootstrap -H 'content-type: application/json' -d '{
      "bootstrapToken": "<6. adımdaki STUDIO_BOOTSTRAP_TOKEN>",
-     "email": "<e-posta>", "name": "<ad>", "password": "<en az 10 karakter>",
+     "email": "<e-posta>", "name": "<ad>", "password": "<en az 8 karakter>",
      "deviceName": "Kurulum", "platform": "macos" }'
    ```
 

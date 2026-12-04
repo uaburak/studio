@@ -41,7 +41,7 @@ struct CloudAccountTests {
         let host = uniqueHost()
         let stub = StubURLProtocol.session(host: host) { _, _ in .init(status: 200, body: Data(issuedJSON.utf8)) }
         let account = try await AccountSignIn.signIn(
-            server: URL(string: "https://\(host)/ignored/path")!, email: " Sahip@Ornek.com ", password: "gizli-parola-123",
+            server: URL(string: "https://\(host)/ignored/path")!, identifier: " Sahip@Ornek.com ", password: "gizli-parola-123",
             deviceName: "Deniz'in iPhone'u", session: stub)
         #expect(account.token == token)
         #expect(account.serverURL.absoluteString == "https://\(host)")
@@ -53,7 +53,8 @@ struct CloudAccountTests {
         #expect(request.httpMethod == "POST")
         #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
         let sent = try JSONDecoder().decode([String: String].self, from: body)
-        #expect(sent["email"] == "sahip@ornek.com")
+        #expect(sent["identifier"] == "sahip@ornek.com")
+        #expect(sent["email"] == "sahip@ornek.com", "an e-mail also goes as the older field")
         #expect(sent["password"] == "gizli-parola-123")
         #expect(sent["deviceName"] == "Deniz'in iPhone'u")
         #expect(sent["platform"] == "ios")
@@ -77,14 +78,14 @@ struct CloudAccountTests {
         }
         let server = URL(string: "https://\(host)")!
         do throws(StudioAPIError) {
-            _ = try await AccountSignIn.signIn(server: server, email: "a@b.co", password: "x", deviceName: "iPhone", session: stub)
+            _ = try await AccountSignIn.signIn(server: server, identifier: "a@b.co", password: "x", deviceName: "iPhone", session: stub)
             Issue.record("expected 401")
         } catch {
             #expect(error == .server(status: 401, code: .unauthorized, message: "E-posta ya da parola hatalı.", issues: []))
             #expect(error.isSessionRejected, "a 401 by status; the hooks tell sign-in apart by path")
         }
         do throws(StudioAPIError) {
-            _ = try await AccountSignIn.signIn(server: server, email: "a@b.co", password: "x", deviceName: "iPhone", session: stub)
+            _ = try await AccountSignIn.signIn(server: server, identifier: "a@b.co", password: "x", deviceName: "iPhone", session: stub)
             Issue.record("expected 429")
         } catch {
             #expect(error.code == .rateLimited)

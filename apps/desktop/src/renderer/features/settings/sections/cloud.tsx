@@ -88,7 +88,7 @@ export function CloudRows() {
     try {
       const result = await cloud.login({
         url: url.trim(),
-        email: email.trim(),
+        identifier: email.trim(),
         password: password.current?.value ?? "",
       });
       setMessage({ text: result.message, error: !result.ok });
@@ -168,10 +168,12 @@ export function CloudRows() {
                     onChange={(e) => setUrl(e.target.value)}
                   />
                   <TextField
-                    aria-label="E-posta"
-                    type="email"
+                    aria-label="Kullanıcı adı"
+                    type="text"
                     autoComplete="username"
-                    placeholder="E-posta"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    placeholder="Kullanıcı adı (ya da e-posta)"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                   />

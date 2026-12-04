@@ -1,8 +1,10 @@
 import Foundation
 
-// auth.ts (accounts, paket 1.1 + cloud mode step-up). The phone signs in to the cloud API with an
-// e-mail and a password and keeps only the session token it gets back (`sus_…`); the password is
-// never stored.
+// auth.ts (accounts, paket 1.1 + cloud mode step-up). The phone signs in to the cloud API with a
+// username (or, for an older account, its e-mail) and a password and keeps only the session token
+// it gets back (`sus_…`); the password is never stored. Since 2026-12-04 the owner opens accounts
+// with a username and a password (`UserCreate`); such an account has no e-mail (`email` is nil).
+
 
 /// `UserRole`: owner sees every brand; member and client only the brands they are given.
 public enum UserRole: String, OpenEnum {
@@ -43,10 +45,13 @@ public enum SessionPlatform: String, OpenEnum {
 }
 
 /// `User`: an account (never its password).
-public struct AccountUser: Codable, Sendable, Equatable {
+public struct AccountUser: Codable, Sendable, Equatable, Identifiable {
     public var id: EntityID
     public var tenantId: EntityID
-    public var email: String
+    /// nil: an account opened with a username only.
+    public var email: String?
+    /// Shown as typed; sign-in compares it in lower case. nil: e-mail only (or an older server).
+    public var username: String?
     public var name: String
     public var role: UserRole
     public var status: UserStatus
@@ -55,12 +60,13 @@ public struct AccountUser: Codable, Sendable, Equatable {
     public var updatedAt: Date
 
     public init(
-        id: EntityID, tenantId: EntityID, email: String, name: String, role: UserRole, status: UserStatus = .active,
-        brandIds: [EntityID] = [], createdAt: Date, updatedAt: Date
+        id: EntityID, tenantId: EntityID, email: String?, username: String? = nil, name: String, role: UserRole,
+        status: UserStatus = .active, brandIds: [EntityID] = [], createdAt: Date, updatedAt: Date
     ) {
         self.id = id
         self.tenantId = tenantId
         self.email = email
+        self.username = username
         self.name = name
         self.role = role
         self.status = status
@@ -68,6 +74,12 @@ public struct AccountUser: Codable, Sendable, Equatable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
+
+    /// What the account signs in with: its username, else its e-mail.
+    public var signInName: String { username ?? email ?? "" }
+
+    /// "Burak1 · burak@ornek.com" (both when there are both).
+    public var accountLine: String { [username, email].compactMap { $0 }.joined(separator: " · ") }
 }
 
 /// `SessionIssued`: `POST /api/auth/login` (and invite accept).
@@ -213,18 +225,100 @@ public struct ReauthResult: Codable, Sendable, Equatable {
     }
 }
 
-/// `LoginRequest`.
+/// `LoginRequest`: `identifier` is a username or, with `@`, an e-mail. An e-mail also goes as the
+/// older `email` field, so a server from before usernames still signs e-mail accounts in.
 public struct LoginRequest: Codable, Sendable, Equatable {
-    public var email: String
+    public var identifier: String
+    /// Only for an e-mail (absent from the body otherwise).
+    public var email: String?
     public var password: String
     public var deviceName: String
     public var platform: SessionPlatform
 
-    public init(email: String, password: String, deviceName: String, platform: SessionPlatform = .ios) {
-        self.email = email
+    public init(identifier: String, password: String, deviceName: String, platform: SessionPlatform = .ios) {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isEmail = trimmed.contains("@")
+        self.identifier = isEmail ? trimmed.lowercased() : trimmed
+        self.email = isEmail ? trimmed.lowercased() : nil
         self.password = password
         self.deviceName = deviceName
         self.platform = platform
+    }
+
+    /// An older account's e-mail (the same body as `init(identifier:)` with an e-mail).
+    public init(email: String, password: String, deviceName: String, platform: SessionPlatform = .ios) {
+        self.init(identifier: email, password: password, deviceName: deviceName, platform: platform)
+    }
+}
+
+/// `UserCreate` (the owner, on the Mac or a phone connected to it): with a username and a
+/// password the account is active at once (no invite).
+public struct UserCreate: Codable, Sendable, Equatable {
+    public var name: String
+    public var username: String?
+    public var email: String?
+    public var password: String?
+    public var role: UserRole
+    public var brandIds: [EntityID]
+
+    public init(name: String, username: String, password: String, role: UserRole, brandIds: [EntityID] = []) {
+        self.name = name
+        self.username = username
+        self.email = nil
+        self.password = password
+        self.role = role
+        self.brandIds = role == .owner ? [] : brandIds
+    }
+
+    /// Why the form cannot be sent yet (nil: it can).
+    public static func problem(name: String, username: String, password: String, role: UserRole, brandIds: [EntityID]) -> String? {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedName.isEmpty { return "Adı yaz." }
+        if trimmedName.count > 120 { return "Ad en çok 120 karakter olabilir." }
+        if let problem = AccountRules.usernameProblem(username) { return problem }
+        if let problem = AccountRules.passwordProblem(password) { return problem }
+        if role == .client && brandIds.isEmpty { return "Müşteri hesabı en az bir markaya bağlı olmalı." }
+        return nil
+    }
+}
+
+/// `UserUpdate`: what the phone changes (the username, on / off). Absent fields stay.
+public struct UserUpdate: Codable, Sendable, Equatable {
+    public var username: String?
+    public var disabled: Bool?
+
+    public init(username: String? = nil, disabled: Bool? = nil) {
+        self.username = username
+        self.disabled = disabled
+    }
+}
+
+/// `UserPasswordSet`: a new password set by the owner (or a brand's Admin, for its customers).
+public struct UserPasswordSet: Codable, Sendable, Equatable {
+    public var password: String
+
+    public init(password: String) {
+        self.password = password
+    }
+}
+
+/// `UserCreated`: the account, and its invite when it was opened without a password.
+public struct UserCreated: Codable, Sendable, Equatable {
+    public var user: AccountUser
+    public var invite: InviteIssued?
+
+    public init(user: AccountUser, invite: InviteIssued? = nil) {
+        self.user = user
+        self.invite = invite
+    }
+}
+
+/// `UserList`.
+public struct AccountUserList: Codable, Sendable, Equatable {
+    public var items: [AccountUser]
+
+    public init(items: [AccountUser]) {
+        self.items = items
     }
 }
 
@@ -239,10 +333,37 @@ public struct PasswordChange: Codable, Sendable, Equatable {
     }
 }
 
-/// Limits from auth.ts (`AUTH_PASSWORD_MIN`, `AUTH_PASSWORD_MAX`).
+/// Limits from auth.ts (`AUTH_PASSWORD_MIN`, `AUTH_PASSWORD_MAX`, `Username`).
 public enum AccountRules {
-    public static let passwordMin = 10
+    public static let passwordMin = 8
     public static let passwordMax = 128
+    public static let usernameMin = 3
+    public static let usernameMax = 40
+
+    /// Why a typed username is refused (contract `Username`: ASCII letters, digits, `.`, `_`, `-`,
+    /// 3–40), or nil. Turkish letters get their own message: lower-casing `İ` / `ı` is locale
+    /// dependent, so only ASCII is allowed (and folded) in usernames.
+    public static func usernameProblem(_ raw: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty { return "Kullanıcı adı yaz." }
+        if value.count < usernameMin { return "Kullanıcı adı en az \(usernameMin) karakter olmalı." }
+        if value.count > usernameMax { return "Kullanıcı adı en çok \(usernameMax) karakter olabilir." }
+        let allowed = value.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "._-".unicodeScalars.contains(scalar))
+        }
+        if allowed { return nil }
+        if value.contains(where: { "çÇğĞıİöÖşŞüÜ".contains($0) }) {
+            return "Kullanıcı adında Türkçe karakter (ç, ğ, ı, İ, ö, ş, ü) kullanılamaz; örneğin ş yerine s yazın."
+        }
+        return "Kullanıcı adında yalnızca İngilizce harfler (a–z), rakamlar, nokta, alt çizgi ve tire olabilir."
+    }
+
+    /// Why a new password is refused, or nil.
+    public static func passwordProblem(_ password: String) -> String? {
+        if password.count < passwordMin { return "Parola en az \(passwordMin) karakter olmalı." }
+        if password.count > passwordMax { return "Parola en çok \(passwordMax) karakter olabilir." }
+        return nil
+    }
     /// `AUTH_REAUTH_WINDOW_MS`.
     public static let reauthWindow: TimeInterval = 10 * 60
     public static let sessionTokenPrefix = "sus_"

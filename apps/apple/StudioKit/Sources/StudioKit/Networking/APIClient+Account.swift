@@ -3,7 +3,7 @@ import Foundation
 /// Accounts (auth.ts): sign in, the session, step-up. `login` is public; the rest need the
 /// session's bearer (`AccountSessionAuth`).
 extension APIClient {
-    /// `POST /api/auth/login`: 401 `unauthorized` ("E-posta ya da parola hatalı."), 429 `rate_limited`.
+    /// `POST /api/auth/login`: 401 `unauthorized` ("Kullanıcı adı ya da parola hatalı."), 429 `rate_limited`.
     public func login(_ input: LoginRequest) async throws(StudioAPIError) -> SessionIssued {
         try await send(SessionIssued.self, .post, "/api/auth/login", body: input)
     }
@@ -38,5 +38,35 @@ extension APIClient {
     public func reauth(password: String) async throws(StudioAPIError) -> ReauthResult {
         struct Body: Encodable { var password: String }
         return try await send(ReauthResult.self, .post, "/api/auth/reauth", body: Body(password: password))
+    }
+}
+
+// MARK: - The owner's accounts (Ayarlar → Kullanıcılar)
+
+/// Every account (`/api/users`): the owner, on the Mac or a phone connected to it (accounts
+/// belong to the Mac; tests inject a stand-in). `owner` accounts are the Mac's alone (403 here).
+public protocol UsersService: Sendable {
+    func users() async throws -> [AccountUser]
+    func createUser(_ input: UserCreate) async throws -> UserCreated
+    func updateUser(id: EntityID, _ input: UserUpdate) async throws -> AccountUser
+    func setUserPassword(id: EntityID, password: String) async throws -> AccountUser
+}
+
+extension APIClient: UsersService {
+    public func users() async throws -> [AccountUser] {
+        try await get(AccountUserList.self, "/api/users").items
+    }
+
+    public func createUser(_ input: UserCreate) async throws -> UserCreated {
+        try await send(UserCreated.self, .post, "/api/users", body: input)
+    }
+
+    public func updateUser(id: EntityID, _ input: UserUpdate) async throws -> AccountUser {
+        try await send(AccountUser.self, .patch, "/api/users/\(Self.enc(id))", body: input)
+    }
+
+    /// `POST /api/users/{id}/password`: the account's sessions end; the password is never kept.
+    public func setUserPassword(id: EntityID, password: String) async throws -> AccountUser {
+        try await send(AccountUser.self, .post, "/api/users/\(Self.enc(id))/password", body: UserPasswordSet(password: password))
     }
 }

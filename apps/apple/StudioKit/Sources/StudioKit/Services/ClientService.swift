@@ -343,12 +343,13 @@ public enum ClientSignIn {
         return name.isEmpty ? "iPhone" : name
     }
 
-    public static func signIn(server: URL, email: String, password: String, deviceName: String, session: URLSession = .shared) async throws(StudioAPIError) -> AccountSession {
-        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard trimmedEmail.contains("@") else { throw .invalidConfiguration("E-posta adresini gir.") }
+    /// `identifier`: a username or, with `@`, an older account's e-mail.
+    public static func signIn(server: URL, identifier: String, password: String, deviceName: String, session: URLSession = .shared) async throws(StudioAPIError) -> AccountSession {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw .invalidConfiguration("Kullanıcı adını gir.") }
         guard !password.isEmpty else { throw .invalidConfiguration("Parolanı gir.") }
         let client = APIClient(baseURL: server, auth: NoAuth(), session: session)
-        let issued = try await client.login(LoginRequest(email: trimmedEmail, password: password, deviceName: Self.deviceName(deviceName), platform: .ios))
+        let issued = try await client.login(LoginRequest(identifier: trimmed, password: password, deviceName: Self.deviceName(deviceName), platform: .ios))
         return AccountSession(issued: issued, serverURL: server)
     }
 

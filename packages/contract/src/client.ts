@@ -55,6 +55,7 @@ import {
   type BootstrapRequest,
   BrandUser,
   type BrandUserCreate,
+  BrandUserCreated,
   BrandUserList,
   type BrandUserUpdate,
   BrandUserWithInvite,
@@ -68,7 +69,9 @@ import {
   SessionIssued,
   User,
   type UserCreate,
+  UserCreated,
   UserList,
+  type UserPasswordSet,
   type UserUpdate,
   UserWithInvite,
   WebSession,
@@ -1727,9 +1730,15 @@ export function createApiClient(options: ApiClientOptions = {}) {
     /** Account management (the owner: the Mac or a paired phone; `owner` accounts: the Mac only). */
     users: {
       list: (init?: RequestInit) => call(UserList, "/api/users", { init }),
-      /** The invite token is returned only here, once. */
+      /**
+       * With a password: active at once (`invite: null`). Without: the invite token is returned
+       * only here, once.
+       */
       create: (input: UserCreate, init?: RequestInit) =>
-        call(UserWithInvite, "/api/users", { method: "POST", json: input, init }),
+        call(UserCreated, "/api/users", { method: "POST", json: input, init }),
+      /** Sets a new password: the account's sessions end, open invites stop working. */
+      setPassword: (id: string, input: UserPasswordSet, init?: RequestInit) =>
+        call(User, `/api/users/${enc(id)}/password`, { method: "POST", json: input, init }),
       update: (id: string, input: UserUpdate, init?: RequestInit) =>
         call(User, `/api/users/${enc(id)}`, { method: "PATCH", json: input, init }),
       /** A new invite (also a password reset); earlier unused invites stop working. */
@@ -1786,7 +1795,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
       list: (brandId: string, init?: RequestInit) =>
         call(BrandUserList, `/api/brands/${enc(brandId)}/users`, { init }),
       create: (brandId: string, input: BrandUserCreate, init?: RequestInit) =>
-        call(BrandUserWithInvite, `/api/brands/${enc(brandId)}/users`, {
+        call(BrandUserCreated, `/api/brands/${enc(brandId)}/users`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      /** Sets a new password (the Admin: its own customers only; a recent password check). */
+      setPassword: (brandId: string, userId: string, input: UserPasswordSet, init?: RequestInit) =>
+        call(BrandUser, `/api/brands/${enc(brandId)}/users/${enc(userId)}/password`, {
           method: "POST",
           json: input,
           init,

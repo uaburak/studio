@@ -180,12 +180,14 @@ describe("platform: the web app", () => {
     await web.start();
     const result = await web.bridge.cloud?.login({
       url: "ignored",
-      email: " sahip@example.com ",
+      identifier: " sahip@example.com ",
       password: "dogru-parola-123",
     });
     expect(result).toEqual({ ok: true, message: "Giriş yapıldı.", role: "client" });
     const login = net.calls.find((c) => c.path === "/api/auth/web/login");
+    // An e-mail goes as `identifier` and, for a cloud from before usernames, as `email` too.
     expect(login?.body).toEqual({
+      identifier: "sahip@example.com",
       email: "sahip@example.com",
       password: "dogru-parola-123",
       deviceName: "Safari",
@@ -199,6 +201,15 @@ describe("platform: the web app", () => {
       email: "sahip@example.com",
     });
     expect(web.csrfToken()).toBe(CSRF);
+    // A username goes as `identifier` only.
+    await web.bridge.cloud?.login({ url: "", identifier: " Burak1 ", password: "1234567s" });
+    const byName = net.calls.filter((c) => c.path === "/api/auth/web/login").at(-1);
+    expect(byName?.body).toEqual({
+      identifier: "Burak1",
+      password: "1234567s",
+      deviceName: "Safari",
+      platform: "web",
+    });
     // Nothing about the session in storage (only plain settings, if any).
     for (const value of storage.items.values()) {
       expect(value).not.toContain(CSRF);
@@ -210,19 +221,22 @@ describe("platform: the web app", () => {
   it("says why a sign-in failed, in Turkish", async () => {
     const net = fakeNetwork((c) =>
       c.path === "/api/auth/web/login"
-        ? json(401, { error: { code: "unauthorized", message: "E-posta ya da parola hatalı." } })
+        ? json(401, {
+            error: { code: "unauthorized", message: "Kullanıcı adı ya da parola hatalı." },
+          })
         : unauthorized(),
     );
     const web = createWebPlatform({ origin: ORIGIN, fetch: net.fetch, storage });
-    const wrong = await web.bridge.cloud?.login({ url: "", email: "a@b.co", password: "x" });
-    expect(wrong).toEqual({ ok: false, message: "E-posta ya da parola hatalı." });
+    const wrong = await web.bridge.cloud?.login({ url: "", identifier: "Burak1", password: "x" });
+    expect(wrong).toEqual({ ok: false, message: "Kullanıcı adı ya da parola hatalı." });
     const limited = createWebPlatform({
       origin: ORIGIN,
       fetch: fakeNetwork(() => json(429, { error: { code: "rate_limited", message: "x" } })).fetch,
       storage,
     });
     expect(
-      (await limited.bridge.cloud?.login({ url: "", email: "a@b.co", password: "x" }))?.message,
+      (await limited.bridge.cloud?.login({ url: "", identifier: "a@b.co", password: "x" }))
+        ?.message,
     ).toMatch(/Çok fazla deneme/);
     const offline = createWebPlatform({
       origin: ORIGIN,

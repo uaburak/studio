@@ -12,7 +12,9 @@ import {
   InviteAcceptRequest,
   InviteInspection,
   InviteInspectRequest,
+  isPlaceholderEmail,
   LoginRequest,
+  loginIdentifierOf,
   maskEmail,
   PasswordChange,
   ReauthRequest,
@@ -27,6 +29,8 @@ import { userInvites, userSessions, users } from "../db/schema.ts";
 import { tokensMatch } from "../hub/auth.ts";
 import {
   accessInfo,
+  accountForIdentifier,
+  accountSubject,
   brandIdsOf,
   findLiveInvite,
   newSession,
@@ -58,14 +62,16 @@ import { closeAccountStreams } from "./jobs.ts";
  * Sign-in, invites and the caller's own sessions (paket 1.1). The native clients (Mac, iPhone,
  * the customer app) use a bearer token (`sus_…`), not a cookie. The web app (cloud mode, Aşama 6)
  * signs in through `/api/auth/web/*` at the end of this file: the same session, kept in an
- * HttpOnly cookie with a CSRF token (lib/web-session.ts). Every failed sign-in looks the same ("e-posta ya da parola hatalı"),
- * whether the account exists, has no password yet, is disabled or the password is wrong, and
- * costs the same PBKDF2 work. Rate limits: src/lib/rate-limit.ts.
+ * HttpOnly cookie with a CSRF token (lib/web-session.ts). Sign-in takes a username or an e-mail
+ * (`identifier`; older clients send `email`). Every failed sign-in looks the same ("Kullanıcı adı
+ * ya da parola hatalı."), whether the account exists, has no password yet, is disabled or the
+ * password is wrong, and costs the same PBKDF2 work. Rate limits: src/lib/rate-limit.ts (per
+ * client address, and per account: the username and the e-mail of one account share a counter).
  */
 
 const tags = ["Accounts"];
 
-const WRONG_LOGIN = "E-posta ya da parola hatalı.";
+const WRONG_LOGIN = "Kullanıcı adı ya da parola hatalı.";
 const BAD_INVITE = "Davet bağlantısı geçersiz, kullanılmış ya da süresi dolmuş.";
 const TOO_MANY = "Çok fazla başarısız deneme. Biraz bekleyip yeniden deneyin.";
 
@@ -111,7 +117,7 @@ function failedSignIn(c: Context<AppEnv>, f: SignInFailure) {
   return c.json(errorBody("unauthorized", f.message), 401);
 }
 
-/** E-mail and password: the session, or why not (401, 429). */
+/** Username (or e-mail) and password: the session, or why not (401, 429). */
 async function passwordSignIn(
   c: Context<AppEnv>,
   input: z.infer<typeof LoginRequest>,
@@ -123,13 +129,14 @@ async function passwordSignIn(
   const byClient = await reserve(db, RULES.loginClient, ip, now);
   if (!byClient.ok)
     return { failure: "rate_limited", retryAfterSeconds: byClient.retryAfterSeconds };
-  const byEmail = await reserve(db, RULES.loginEmail, input.email, now);
-  if (!byEmail.ok) {
+  // The account is looked up first, so its counter is one whichever name was typed.
+  const { user, subject } = await accountForIdentifier(db, loginIdentifierOf(input));
+  const byAccount = await reserve(db, RULES.loginAccount, subject, now);
+  if (!byAccount.ok) {
     await release(db, RULES.loginClient, ip);
-    return { failure: "rate_limited", retryAfterSeconds: byEmail.retryAfterSeconds };
+    return { failure: "rate_limited", retryAfterSeconds: byAccount.retryAfterSeconds };
   }
 
-  const user = await db.query.users.findFirst({ where: eq(users.email, input.email) });
   const usable = user?.passwordHash && !user.disabledAt ? user : null;
   // Same PBKDF2 cost for unknown, uninvited, disabled and real accounts.
   const ok = await verifyPassword(
@@ -141,7 +148,7 @@ async function passwordSignIn(
     return { failure: "unauthorized", message: WRONG_LOGIN };
   }
 
-  await Promise.all([clear(db, RULES.loginEmail, input.email), release(db, RULES.loginClient, ip)]);
+  await Promise.all([clear(db, RULES.loginAccount, subject), release(db, RULES.loginClient, ip)]);
   const session = await newSession(db, usable.id, input, now);
   await db.batch([session.sweep, session.insert]);
   return { user: usable, token: session.issued.token, expiresAt: session.issued.expiresAt };
@@ -186,7 +193,7 @@ async function inviteSignIn(
   await db.batch([
     db
       .update(users)
-      .set({ passwordHash, updatedAt: new Date(now) })
+      .set({ passwordHash, passwordSetAt: new Date(now), updatedAt: new Date(now) })
       .where(eq(users.id, userId)),
     revokeSessions(db, userId, now),
     session.sweep,
@@ -242,9 +249,9 @@ authRoutes.openapi(
     method: "post",
     path: "/api/auth/login",
     tags,
-    summary: "Sign in with e-mail and password (public, rate-limited)",
+    summary: "Sign in with a username (or e-mail) and password (public, rate-limited)",
     description:
-      "Returns a session token (`sus_…`, shown only here) for `Authorization: Bearer`. 30 days, sliding. A wrong password, an unknown e-mail, an account without a password and a disabled account all answer the same 401. Only failed attempts count towards the limits (per e-mail and per client address); a successful sign-in clears the e-mail's counter.",
+      "`identifier` is a username (compared in lower case) or, with `@`, an e-mail; older clients send `email` instead (a username works there too). Returns a session token (`sus_…`, shown only here) for `Authorization: Bearer`. 30 days, sliding. A wrong password, an unknown account, an account without a password and a disabled account all answer the same 401. Only failed attempts count towards the limits (per account and per client address; the username and the e-mail of one account share its counter); a successful sign-in clears the account's counter.",
     request: { body: jsonBody(LoginRequest) },
     responses: {
       200: json(SessionIssued, "Signed in."),
@@ -298,7 +305,7 @@ authRoutes.openapi(
       InviteInspection.parse({
         valid: true,
         name: live.user.name,
-        email: maskEmail(live.user.email),
+        email: isPlaceholderEmail(live.user.email) ? null : maskEmail(live.user.email),
         expiresAt: live.invite.expiresAt.toISOString(),
       }),
       200,
@@ -457,12 +464,12 @@ authRoutes.openapi(
     const user = await db.query.users.findFirst({ where: eq(users.id, principal.userId) });
     if (!user?.passwordHash) throw notFound("user", principal.userId);
     // A stolen session must not become a way to guess the password: same counter as sign-in.
-    const slot = await reserve(db, RULES.loginEmail, user.email, now);
+    const slot = await reserve(db, RULES.loginAccount, accountSubject(user.id), now);
     if (!slot.ok) return tooMany(c, slot.retryAfterSeconds);
     if (!(await verifyPassword(input.currentPassword, user.passwordHash))) {
       return c.json(errorBody("unauthorized", "Mevcut parola hatalı."), 401);
     }
-    await clear(db, RULES.loginEmail, user.email);
+    await clear(db, RULES.loginAccount, accountSubject(user.id));
     const ending = await db
       .select({ id: userSessions.id })
       .from(userSessions)
@@ -476,7 +483,11 @@ authRoutes.openapi(
     await db.batch([
       db
         .update(users)
-        .set({ passwordHash: await hashPassword(input.newPassword), updatedAt: new Date(now) })
+        .set({
+          passwordHash: await hashPassword(input.newPassword),
+          passwordSetAt: new Date(now),
+          updatedAt: new Date(now),
+        })
         .where(eq(users.id, user.id)),
       revokeSessions(db, user.id, now, principal.sessionId),
     ]);
@@ -510,12 +521,12 @@ authRoutes.openapi(
     const user = await db.query.users.findFirst({ where: eq(users.id, principal.userId) });
     if (!user?.passwordHash) throw notFound("user", principal.userId);
     // A stolen session must not become a way to guess the password: same counter as sign-in.
-    const slot = await reserve(db, RULES.loginEmail, user.email, now);
+    const slot = await reserve(db, RULES.loginAccount, accountSubject(user.id), now);
     if (!slot.ok) return tooMany(c, slot.retryAfterSeconds);
     if (!(await verifyPassword(password, user.passwordHash))) {
       return c.json(errorBody("unauthorized", "Parola hatalı."), 401);
     }
-    await clear(db, RULES.loginEmail, user.email);
+    await clear(db, RULES.loginAccount, accountSubject(user.id));
     await db
       .update(userSessions)
       .set({ reauthedAt: new Date(now) })
@@ -556,12 +567,12 @@ authRoutes.openapi(
     const user = await db.query.users.findFirst({ where: eq(users.id, principal.userId) });
     if (!user?.passwordHash) throw notFound("user", principal.userId);
     // A stolen session must not become a way to guess the password: same counter as sign-in.
-    const slot = await reserve(db, RULES.loginEmail, user.email, now);
+    const slot = await reserve(db, RULES.loginAccount, accountSubject(user.id), now);
     if (!slot.ok) return tooMany(c, slot.retryAfterSeconds);
     if (!(await verifyPassword(password, user.passwordHash))) {
       return c.json(errorBody("unauthorized", "Parola hatalı."), 401);
     }
-    await clear(db, RULES.loginEmail, user.email);
+    await clear(db, RULES.loginAccount, accountSubject(user.id));
     const actor = {
       kind: "user" as const,
       id: user.id,
@@ -656,8 +667,9 @@ authRoutes.openapi(
     // concurrent bootstraps only one creates an account; its audit entry follows only then.
     await db.batch([
       db.insert(users).select(
+        // Every column of `users`, in the table's order (username, password_set_at last).
         sql`select ${id}, ${DEFAULT_TENANT_ID}, ${input.email}, ${input.name}, 'owner',
-          ${passwordHash}, null, ${now}, ${now}
+          ${passwordHash}, null, ${now}, ${now}, null, ${now}
         where not exists (select 1 from ${users} where ${users.role} = 'owner')`,
       ),
       auditStatement(

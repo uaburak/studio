@@ -101,7 +101,8 @@ export function accessOf(me: AuthMe | null | undefined, startRole: CloudRole | u
     roleLabel: info?.roleLabel || ROLE_LABELS[role],
     userId: me.user.id,
     name: me.user.name,
-    email: me.user.email,
+    // What the account signs in with: its username, else its e-mail.
+    email: me.user.username ?? me.user.email ?? "",
     allBrands: info?.allBrands ?? role === "owner",
     brandIds: info ? brands.map((b) => b.id) : me.user.brandIds,
     brands,
@@ -157,6 +158,8 @@ export const ADMIN_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>(
   "devices",
   "advanced",
   "workerTokens",
+  // Every account of every brand: the owner's (an Admin adds customers in Marka → Kullanıcılar).
+  "users",
 ]);
 
 /** Sections for the owner (Gelişmiş holds the cloud account) and the local Mac. */

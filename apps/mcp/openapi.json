@@ -7427,9 +7427,34 @@
           },
           "apiPublishes": {
             "type": "boolean"
+          },
+          "mirror": {
+            "$ref": "#/components/schemas/MirrorStatus"
           }
         },
         "required": ["mode", "cloud", "vaultReady"]
+      },
+      "MirrorStatus": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": ["string", "null"]
+          },
+          "lastAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "lastOk": {
+            "type": ["boolean", "null"]
+          },
+          "lastError": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["enabled", "url", "lastAt", "lastOk", "lastError"]
       },
       "PublishingCloudPut": {
         "type": "object",
@@ -13843,6 +13868,65 @@
         },
         "required": ["contentId", "body"]
       },
+      "MacRequestQueued": {
+        "type": "object",
+        "properties": {
+          "queued": {
+            "type": "boolean"
+          },
+          "requestId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "brandId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "reason": {
+            "type": ["string", "null"],
+            "enum": ["mirror_off", null]
+          }
+        },
+        "required": ["queued", "requestId", "brandId", "reason"]
+      },
+      "MacRequestCreate": {
+        "type": "object",
+        "properties": {
+          "brandId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "brief": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000
+          },
+          "type": {
+            "type": "string",
+            "enum": ["post", "carousel", "story", "reel"]
+          },
+          "targetPlatforms": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["instagram", "facebook", "linkedin"]
+            },
+            "maxItems": 3
+          },
+          "instructions": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        "required": ["brief"]
+      },
       "WorkerDueSchedules": {
         "type": "object",
         "properties": {
@@ -14469,6 +14553,676 @@
         },
         "required": ["text"]
       },
+      "MirrorMediaMissing": {
+        "type": "object",
+        "properties": {
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["missing"]
+      },
+      "MirrorMediaCheck": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": ["key", "sha256", "bytes"]
+            },
+            "maxItems": 500
+          }
+        },
+        "required": ["items"]
+      },
+      "MirrorBatchResult": {
+        "type": "object",
+        "properties": {
+          "applied": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "kept": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rejected": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "error": {
+                  "type": "string"
+                }
+              },
+              "required": ["index", "error"]
+            }
+          }
+        },
+        "required": ["applied", "kept", "rejected"]
+      },
+      "MirrorBatch": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "enum": ["upsert"]
+                    },
+                    "table": {
+                      "type": "string",
+                      "enum": [
+                        "brands",
+                        "users",
+                        "user_brands",
+                        "social_accounts",
+                        "social_account_tokens",
+                        "publish_locations",
+                        "assets",
+                        "contents",
+                        "content_versions",
+                        "content_version_slides",
+                        "client_shares",
+                        "client_feedback",
+                        "schedules",
+                        "post_insights",
+                        "mac_requests",
+                        "user_invites",
+                        "brand_kits"
+                      ]
+                    },
+                    "row": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "maxLength": 2000000
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "required": ["op", "table", "row"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "enum": ["replace"]
+                    },
+                    "table": {
+                      "type": "string",
+                      "enum": ["content_version_slides", "user_brands", "publish_locations"]
+                    },
+                    "parentId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "maxLength": 2000000
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "maxItems": 200
+                    }
+                  },
+                  "required": ["op", "table", "parentId", "rows"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "enum": ["delete"]
+                    },
+                    "table": {
+                      "type": "string",
+                      "enum": ["contents", "client_shares", "schedules", "users"]
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    }
+                  },
+                  "required": ["op", "table", "id"]
+                }
+              ]
+            },
+            "maxItems": 250
+          }
+        },
+        "required": ["items"]
+      },
+      "MirrorChanges": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string",
+                  "enum": [
+                    "assets",
+                    "client_feedback",
+                    "client_shares",
+                    "schedules",
+                    "publish_logs",
+                    "client_uploads",
+                    "conversations",
+                    "messages",
+                    "mac_requests",
+                    "social_accounts",
+                    "social_account_tokens"
+                  ]
+                },
+                "row": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 2000000
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              },
+              "required": ["table", "row"]
+            }
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "more": {
+            "type": "boolean"
+          }
+        },
+        "required": ["items", "cursor", "more"]
+      },
+      "MirrorTokenList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MirrorToken"
+            }
+          }
+        },
+        "required": ["items"]
+      },
+      "MirrorToken": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "name": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": ["string", "null"]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastSeenAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "revokedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          }
+        },
+        "required": ["id", "name", "createdBy", "createdAt", "lastSeenAt", "revokedAt"],
+        "description": "A mirror credential (never the token itself)."
+      },
+      "MirrorTokenIssued": {
+        "type": "object",
+        "properties": {
+          "mirror": {
+            "$ref": "#/components/schemas/MirrorToken"
+          },
+          "token": {
+            "$ref": "#/components/schemas/MirrorTokenSecret"
+          }
+        },
+        "required": ["mirror", "token"]
+      },
+      "MirrorTokenSecret": {
+        "type": "string",
+        "pattern": "^smt_[A-Za-z0-9_-]{43}$"
+      },
+      "MirrorTokenCreate": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "required": ["name"]
+      },
+      "MirrorSettingsPut": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "token": {
+            "$ref": "#/components/schemas/MirrorTokenSecret"
+          }
+        },
+        "required": ["url", "token"]
+      },
+      "WorkerMirrorConfig": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": ["string", "null"]
+          },
+          "token": {
+            "type": ["string", "null"]
+          },
+          "pullCursor": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["enabled", "url", "token", "pullCursor"]
+      },
+      "WorkerMirrorOutbox": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "enum": ["upsert"]
+                    },
+                    "table": {
+                      "type": "string",
+                      "enum": [
+                        "brands",
+                        "users",
+                        "user_brands",
+                        "social_accounts",
+                        "social_account_tokens",
+                        "publish_locations",
+                        "assets",
+                        "contents",
+                        "content_versions",
+                        "content_version_slides",
+                        "client_shares",
+                        "client_feedback",
+                        "schedules",
+                        "post_insights",
+                        "mac_requests",
+                        "user_invites",
+                        "brand_kits"
+                      ]
+                    },
+                    "row": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "maxLength": 2000000
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "required": ["op", "table", "row"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "enum": ["replace"]
+                    },
+                    "table": {
+                      "type": "string",
+                      "enum": ["content_version_slides", "user_brands", "publish_locations"]
+                    },
+                    "parentId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "maxLength": 2000000
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "maxItems": 200
+                    }
+                  },
+                  "required": ["op", "table", "parentId", "rows"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "enum": ["delete"]
+                    },
+                    "table": {
+                      "type": "string",
+                      "enum": ["contents", "client_shares", "schedules", "users"]
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    }
+                  },
+                  "required": ["op", "table", "id"]
+                }
+              ]
+            }
+          },
+          "media": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "assetId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": ["key", "sha256", "bytes", "assetId"]
+            }
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "marks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                "id": {
+                  "type": "string",
+                  "maxLength": 128
+                }
+              },
+              "required": ["table", "id"]
+            }
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                "id": {
+                  "type": "string",
+                  "maxLength": 128
+                }
+              },
+              "required": ["table", "id"]
+            }
+          },
+          "smallHash": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "more": {
+            "type": "boolean"
+          }
+        },
+        "required": ["items", "media", "cursor", "marks", "deleted", "smallHash", "more"]
+      },
+      "WorkerMirrorAck": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "marks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                "id": {
+                  "type": "string",
+                  "maxLength": 128
+                }
+              },
+              "required": ["table", "id"]
+            },
+            "maxItems": 2000
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                "id": {
+                  "type": "string",
+                  "maxLength": 128
+                }
+              },
+              "required": ["table", "id"]
+            },
+            "maxItems": 2000
+          },
+          "smallHash": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": ["string", "null"],
+            "maxLength": 2000
+          }
+        }
+      },
+      "WorkerMirrorApplied": {
+        "type": "object",
+        "properties": {
+          "applied": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["applied", "skipped", "jobs"]
+      },
+      "WorkerMirrorApply": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string",
+                  "enum": [
+                    "assets",
+                    "client_feedback",
+                    "client_shares",
+                    "schedules",
+                    "publish_logs",
+                    "client_uploads",
+                    "conversations",
+                    "messages",
+                    "mac_requests",
+                    "social_accounts",
+                    "social_account_tokens"
+                  ]
+                },
+                "row": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 2000000
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              },
+              "required": ["table", "row"]
+            },
+            "maxItems": 1000
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "required": ["items", "cursor"]
+      },
       "PairingCode": {
         "type": "object",
         "properties": {
@@ -14751,7 +15505,10 @@
             "maxLength": 128
           },
           "email": {
-            "type": "string"
+            "type": ["string", "null"]
+          },
+          "username": {
+            "type": ["string", "null"]
           },
           "name": {
             "type": "string"
@@ -14803,8 +15560,15 @@
       "LoginRequest": {
         "type": "object",
         "properties": {
+          "identifier": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 254
+          },
           "email": {
-            "$ref": "#/components/schemas/Email"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 254
           },
           "password": {
             "type": "string",
@@ -14820,11 +15584,7 @@
             "$ref": "#/components/schemas/SessionPlatform"
           }
         },
-        "required": ["email", "password", "deviceName"]
-      },
-      "Email": {
-        "type": "string",
-        "maxLength": 254
+        "required": ["password", "deviceName"]
       },
       "SessionPlatform": {
         "type": "string",
@@ -14885,7 +15645,7 @@
       },
       "Password": {
         "type": "string",
-        "minLength": 10,
+        "minLength": 8,
         "maxLength": 128
       },
       "AuthMe": {
@@ -15092,6 +15852,10 @@
         },
         "required": ["bootstrapToken", "email", "name", "password", "deviceName"]
       },
+      "Email": {
+        "type": "string",
+        "maxLength": 254
+      },
       "WebSession": {
         "type": "object",
         "properties": {
@@ -15122,7 +15886,7 @@
         },
         "required": ["items"]
       },
-      "UserWithInvite": {
+      "UserCreated": {
         "type": "object",
         "properties": {
           "user": {
@@ -15135,7 +15899,7 @@
         "required": ["user", "invite"]
       },
       "InviteIssued": {
-        "type": "object",
+        "type": ["object", "null"],
         "properties": {
           "token": {
             "$ref": "#/components/schemas/InviteToken"
@@ -15159,8 +15923,14 @@
             "minLength": 1,
             "maxLength": 120
           },
+          "username": {
+            "$ref": "#/components/schemas/Username"
+          },
           "email": {
             "$ref": "#/components/schemas/Email"
+          },
+          "password": {
+            "$ref": "#/components/schemas/Password"
           },
           "role": {
             "$ref": "#/components/schemas/UserRole"
@@ -15176,7 +15946,12 @@
             "default": []
           }
         },
-        "required": ["name", "email", "role"]
+        "required": ["name", "role"]
+      },
+      "Username": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 40
       },
       "UserUpdate": {
         "type": "object",
@@ -15200,8 +15975,39 @@
           },
           "disabled": {
             "type": "boolean"
+          },
+          "username": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Username"
+              },
+              {
+                "type": ["string", "null"]
+              }
+            ]
           }
         }
+      },
+      "UserWithInvite": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/User"
+          },
+          "invite": {
+            "$ref": "#/components/schemas/InviteIssued"
+          }
+        },
+        "required": ["user", "invite"]
+      },
+      "UserPasswordSet": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "$ref": "#/components/schemas/Password"
+          }
+        },
+        "required": ["password"]
       },
       "BrandUserList": {
         "type": "object",
@@ -15230,7 +16036,10 @@
             "maxLength": 128
           },
           "email": {
-            "type": "string"
+            "type": ["string", "null"]
+          },
+          "username": {
+            "type": ["string", "null"]
           },
           "name": {
             "type": "string"
@@ -15274,7 +16083,7 @@
           "roleLabel"
         ]
       },
-      "BrandUserWithInvite": {
+      "BrandUserCreated": {
         "type": "object",
         "properties": {
           "user": {
@@ -15294,14 +16103,20 @@
             "minLength": 1,
             "maxLength": 120
           },
+          "username": {
+            "$ref": "#/components/schemas/Username"
+          },
           "email": {
             "$ref": "#/components/schemas/Email"
+          },
+          "password": {
+            "$ref": "#/components/schemas/Password"
           },
           "role": {
             "$ref": "#/components/schemas/BrandUserRole"
           }
         },
-        "required": ["name", "email", "role"]
+        "required": ["name", "role"]
       },
       "BrandUserRole": {
         "type": "string",
@@ -15315,6 +16130,18 @@
           }
         },
         "required": ["role"]
+      },
+      "BrandUserWithInvite": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/BrandUser"
+          },
+          "invite": {
+            "$ref": "#/components/schemas/InviteIssued"
+          }
+        },
+        "required": ["user", "invite"]
       },
       "BrandAiSpend": {
         "type": "object",
@@ -15494,6 +16321,7 @@
           "user.delete",
           "user.invite",
           "user.invite_accept",
+          "user.password_set",
           "user.self_delete",
           "user.brand_remove",
           "device.pair",
@@ -29665,6 +30493,95 @@
         }
       }
     },
+    "/api/worker/runs/{runId}/mac-requests": {
+      "post": {
+        "tags": ["Worker turn"],
+        "security": [
+          {
+            "workerToken": []
+          }
+        ],
+        "summary": "Queue a production request of the run's conversation for the Mac (cloud chat)",
+        "description": "Cloud mode only. Customer conversations: always queued (`mac_requests`) for the conversation's brand. Owner and Admin conversations: queued while a Mac mirrors to this cloud; otherwise nothing is written and the answer says `mirror_off` (the chat then queues a `content.generate` job for a Mac connected as a worker, so a request is never made twice). 409 when the run is no longer running.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "runId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MacRequestCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Not queued (`mirror_off`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MacRequestQueued"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MacRequestQueued"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong worker token (plain text)."
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/worker/schedules/due": {
       "get": {
         "tags": ["Worker schedules"],
@@ -30550,6 +31467,494 @@
         }
       }
     },
+    "/api/mirror/media/check": {
+      "post": {
+        "tags": ["Mirror"],
+        "summary": "Which media files the cloud does not hold yet (by hash, else by size)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorMediaCheck"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Keys to upload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorMediaMissing"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirror/batch": {
+      "post": {
+        "tags": ["Mirror"],
+        "summary": "The Mac's rows: idempotent upserts, whole child sets and deletions",
+        "description": "Whitelisted tables and columns only (contract mirror.ts). Each item is written on its own; one that cannot be written is listed in `rejected` and the rest still go in. Conflict rules: the Mac owns posts, versions and slides; the cloud owns customer decisions, notes and publish results; a schedule's time goes by its revision, a cancel is final and a publish under way keeps the cloud's record.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorBatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Applied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorBatchResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirror/changes": {
+      "get": {
+        "tags": ["Mirror"],
+        "summary": "What changed in the cloud since a cursor (for the Mac)",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "required": false,
+            "name": "since",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of changes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorChanges"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirror-tokens": {
+      "get": {
+        "tags": ["Mirror"],
+        "summary": "List mirror tokens (owner, cloud mode)",
+        "responses": {
+          "200": {
+            "description": "Newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorTokenList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the owner (`forbidden`, `reauth_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Mirror"],
+        "summary": "Mint a mirror token (owner after a password check, cloud mode)",
+        "description": "The token (`smt_…`) is returned only here; the cloud keeps its SHA-256. It reaches /api/mirror/* and nothing else. Save it on the Mac (PUT /api/publishing/mirror there).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorTokenCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Minted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorTokenIssued"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the owner (`forbidden`, `reauth_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mirror-tokens/{id}": {
+      "delete": {
+        "tags": ["Mirror"],
+        "summary": "Revoke a mirror token (owner, cloud mode)",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked."
+          },
+          "403": {
+            "description": "Not the owner (`forbidden`, `reauth_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/publishing/mirror": {
+      "put": {
+        "tags": ["Mirror"],
+        "summary": "Turn mirroring to the cloud API on (the Mac itself, local mode)",
+        "description": "Saves the cloud API's address and the mirror token (sealed). From then on the cloud publishes every schedule and this Mac publishes none. Refused (409) while a separate cloud publisher is set or a local publish is under way. A token the cloud refuses is 400; an unreachable cloud is saved anyway (the loop retries) with the reason in `lastError`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorSettingsPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishingStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the Mac itself (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Mirror"],
+        "summary": "Turn mirroring off (the Mac itself, local mode)",
+        "description": "Refused (409) while schedules this Mac mirrored are pending or publishing: the cloud holds them and would publish them while the Mac did too. With `force=true` it is turned off anyway; those schedules stay the cloud's (marked `delivery = cloud`, never published here).",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "name": "force",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishingStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the Mac itself (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/mirror/config": {
+      "get": {
+        "tags": ["Mirror"],
+        "summary": "Mirroring on (the cloud and its token) or off",
+        "responses": {
+          "200": {
+            "description": "Config.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerMirrorConfig"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/mirror/outbox": {
+      "get": {
+        "tags": ["Mirror"],
+        "summary": "The next page to push to the cloud (nothing is saved until the ack)",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 200
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerMirrorOutbox"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/mirror/outbox/ack": {
+      "post": {
+        "tags": ["Mirror"],
+        "summary": "The cloud took a page (cursor, marks, fingerprint saved) or a round's result",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerMirrorAck"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Saved."
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/mirror/apply": {
+      "post": {
+        "tags": ["Mirror"],
+        "summary": "Write the cloud's changes here and save the feed's cursor",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerMirrorApply"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Applied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerMirrorApplied"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/pairing/codes": {
       "post": {
         "tags": ["Devices"],
@@ -30565,6 +31970,26 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Not called from the Mac itself (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Devices"],
+        "summary": "Withdraw the pairing offer on screen (Mac only)",
+        "description": "The Mac closed its pairing window: the unused offer's code and QR secret stop working at once instead of at their expiry. Idempotent.",
+        "responses": {
+          "204": {
+            "description": "No offer can be claimed any more."
           },
           "403": {
             "description": "Not called from the Mac itself (`forbidden`).",
@@ -30834,8 +32259,8 @@
     "/api/auth/login": {
       "post": {
         "tags": ["Accounts"],
-        "summary": "Sign in with e-mail and password (public, rate-limited)",
-        "description": "Returns a session token (`sus_…`, shown only here) for `Authorization: Bearer`. 30 days, sliding. A wrong password, an unknown e-mail, an account without a password and a disabled account all answer the same 401. Only failed attempts count towards the limits (per e-mail and per client address); a successful sign-in clears the e-mail's counter.",
+        "summary": "Sign in with a username (or e-mail) and password (public, rate-limited)",
+        "description": "`identifier` is a username (compared in lower case) or, with `@`, an e-mail; older clients send `email` instead (a username works there too). Returns a session token (`sus_…`, shown only here) for `Authorization: Bearer`. 30 days, sliding. A wrong password, an unknown account, an account without a password and a disabled account all answer the same 401. Only failed attempts count towards the limits (per account and per client address; the username and the e-mail of one account share its counter); a successful sign-in clears the account's counter.",
         "requestBody": {
           "required": true,
           "content": {
@@ -31689,8 +33114,8 @@
       },
       "post": {
         "tags": ["Accounts"],
-        "summary": "Create an account and its invite (owner)",
-        "description": "The account has no password until the invite is accepted. The invite token (`sui_…`, 72 hours, single use) is returned only in this response. `owner` accounts: the Mac itself only.",
+        "summary": "Create an account: with a username and password, or with an invite (owner)",
+        "description": "With `password` (and a `username` or an `email`) the account is `active` at once and `invite` is null. Without a password it needs an `email` and gets an invite: no password until it is accepted; the invite token (`sui_…`, 72 hours, single use) is returned only in this response. A taken e-mail or username (any case): 409. `owner` accounts: the Mac itself only.",
         "requestBody": {
           "required": true,
           "content": {
@@ -31707,7 +33132,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UserWithInvite"
+                  "$ref": "#/components/schemas/UserCreated"
                 }
               }
             }
@@ -31749,7 +33174,7 @@
       "patch": {
         "tags": ["Accounts"],
         "summary": "Change an account (owner)",
-        "description": "Name, role, brands (replaces the set) and disabled. Disabling ends every session and open invite of the account at once. Anything about an `owner` account, or making one: the Mac itself only. The last enabled owner keeps its role and stays enabled (409).",
+        "description": "Name, username, role, brands (replaces the set) and disabled. A username taken by another account (any case): 409; removing it (null) only from an account with an e-mail (400). Disabling ends every session and open invite of the account at once. Anything about an `owner` account, or making one: the Mac itself only. The last enabled owner keeps its role and stays enabled (409).",
         "parameters": [
           {
             "schema": {
@@ -31939,6 +33364,87 @@
         }
       }
     },
+    "/api/users/{id}/password": {
+      "post": {
+        "tags": ["Accounts"],
+        "summary": "Set an account's password (owner)",
+        "description": "The owner sets a new password (at least 8 characters): the account becomes `active`, every session of it ends and its open invites stop working. The password is never returned or recorded. `owner` accounts: the Mac itself only; cloud mode: a recent password check (`403 reauth_required`). Disabled account: 409.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserPasswordSet"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the owner, or an `owner` account from a phone.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/brands/{id}/users": {
       "get": {
         "tags": ["Accounts"],
@@ -31990,8 +33496,8 @@
       },
       "post": {
         "tags": ["Accounts"],
-        "summary": "Add an Admin or a customer to the brand, with a one-time invite",
-        "description": "The owner adds `member` (Admin) or `client` (Müşteri); an Admin of the brand adds customers only. The account is created without a password; the invite token (`sui_…`, single use) is returned only here. An e-mail that already has an account: 409.",
+        "summary": "Add an Admin or a customer to the brand (username and password, or an invite)",
+        "description": "The owner adds `member` (Admin) or `client` (Müşteri); an Admin of the brand adds customers only. With `password` (and a `username` or an `email`) the account is `active` at once and `invite` is null. Without one it needs an `email` and is created without a password; the invite token (`sui_…`, single use) is returned only here. A taken e-mail or username (any case): 409.",
         "parameters": [
           {
             "schema": {
@@ -32020,7 +33526,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BrandUserWithInvite"
+                  "$ref": "#/components/schemas/BrandUserCreated"
                 }
               }
             }
@@ -32235,6 +33741,97 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BrandUserWithInvite"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the owner or an Admin of the brand.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (`conflict`, `invalid_transition`, `hash_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/brands/{id}/users/{userId}/password": {
+      "post": {
+        "tags": ["Accounts"],
+        "summary": "Set a new password for an account of the brand",
+        "description": "The same rules as a new invite: an Admin sets customers' passwords only, and only of customers whose every brand is one of the admin's; a recent password check (403 `reauth_required`); a disabled account: 409. The account becomes `active`, its sessions end and its open invites stop working. The password is never returned or recorded.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "userId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserPasswordSet"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandUser"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
                 }
               }
             }

@@ -5,8 +5,9 @@
 import type {
   BrandAiSpend,
   BrandUser,
+  BrandUserCreate,
+  BrandUserCreated,
   BrandUserRole,
-  BrandUserWithInvite,
   UserStatus,
 } from "@studio/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -95,10 +96,16 @@ export function useBrandUserActions(brandId: string) {
   const queryClient = useQueryClient();
   const refresh = () => queryClient.invalidateQueries({ queryKey: brandUserKeys.list(brandId) });
   return {
-    async add(input: { name: string; email: string; role: BrandUserRole }) {
-      const result: BrandUserWithInvite = await api.brandUsers.create(brandId, input);
+    /** With a username and password: active at once (`invite: null`); with an e-mail: invited. */
+    async add(input: BrandUserCreate): Promise<BrandUserCreated> {
+      const result = await api.brandUsers.create(brandId, input);
       void refresh();
       return result;
+    },
+    /** A new password set for the account: its sessions end. */
+    async setPassword(userId: string, password: string) {
+      await api.brandUsers.setPassword(brandId, userId, { password });
+      await refresh();
     },
     async reinvite(userId: string) {
       const result = await api.brandUsers.invite(brandId, userId);

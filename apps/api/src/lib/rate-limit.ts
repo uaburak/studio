@@ -1,6 +1,6 @@
 import {
+  AUTH_MAX_FAILURES_PER_ACCOUNT,
   AUTH_MAX_FAILURES_PER_CLIENT,
-  AUTH_MAX_FAILURES_PER_EMAIL,
   AUTH_MAX_INVITE_FAILURES_PER_CLIENT,
   AUTH_RATE_WINDOW_MS,
 } from "@studio/contract";
@@ -22,9 +22,9 @@ import { sha256Hex } from "./crypto.ts";
  *   3. a success gives the attempt back (`release`: the e-mail's counter is cleared, the
  *      address's goes down by one); a failure keeps it.
  *
- * The address and the e-mail have separate counters, so an attacker spraying many e-mails from
- * one address and one guessing a single e-mail from many addresses are both stopped. Keys are
- * `<rule>:<sha256(subject)>`: no raw e-mail or address is stored.
+ * The address and the account have separate counters, so an attacker spraying many accounts from
+ * one address and one guessing a single account from many addresses are both stopped. Keys are
+ * `<rule>:<sha256(subject)>`: no raw username, e-mail or address is stored.
  */
 
 export interface RateRule {
@@ -34,9 +34,14 @@ export interface RateRule {
 }
 
 export const RULES = {
-  loginEmail: {
-    name: "login:email",
-    limit: AUTH_MAX_FAILURES_PER_EMAIL,
+  /**
+   * Per account: the subject is the account found (`user:<id>`, lib/accounts.ts
+   * `accountForIdentifier`), so its username and e-mail share one counter; an identifier that
+   * names no account is counted by its normalized form.
+   */
+  loginAccount: {
+    name: "login:account",
+    limit: AUTH_MAX_FAILURES_PER_ACCOUNT,
     windowMs: AUTH_RATE_WINDOW_MS,
   },
   loginClient: {
@@ -176,7 +181,7 @@ export async function release(db: Db, rule: RateRule, subject: string): Promise<
   await db.run(sql`update ${rateLimits} set count = max(count - 1, 0) where key = ${key}`);
 }
 
-/** Forgets the subject's counter (the e-mail's after a successful sign-in). */
+/** Forgets the subject's counter (the account's after a successful sign-in). */
 export async function clear(db: Db, rule: RateRule, subject: string): Promise<void> {
   const key = await keyFor(rule, subject);
   await db.run(sql`delete from ${rateLimits} where key = ${key}`);

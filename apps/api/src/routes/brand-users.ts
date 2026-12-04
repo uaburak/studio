@@ -7,6 +7,7 @@ import {
   BrandAiSpend,
   BrandUser,
   BrandUserCreate,
+  BrandUserCreated,
   BrandUserList,
   BrandUserUpdate,
   BrandUserWithInvite,
@@ -14,6 +15,7 @@ import {
   EntityId,
   USER_ROLE_LABELS,
   type User,
+  UserPasswordSet,
 } from "@studio/contract";
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import type { Context } from "hono";
@@ -21,9 +23,11 @@ import { createDb, type Db } from "../db/client.ts";
 import { brands, userBrands, users } from "../db/schema.ts";
 import {
   brandIdsOf,
+  newAccountRow,
   newInvite,
   retireInvites,
   revokeSessions,
+  setPasswordStatements,
   type UserRow,
   withBrands,
 } from "../lib/accounts.ts";
@@ -46,6 +50,7 @@ import { closeAccountStreams } from "./jobs.ts";
  *   DELETE /api/brands/{id}/users/{userId}         takes the account off the brand; an account
  *                                                  left without brands is disabled
  *   POST   /api/brands/{id}/users/{userId}/invite  new one-time invite (also a password reset)
+ *   POST   /api/brands/{id}/users/{userId}/password  set a new password (same rules as invite)
  *   GET    /api/brands/{id}/ai-spend               owner, or an Admin of the brand (read only)
  *   PUT    /api/brands/{id}/ai-cap                 owner only
  *
@@ -57,6 +62,9 @@ import { closeAccountStreams } from "./jobs.ts";
  * Admin (`403 reauth_required`, then POST /api/auth/reauth).
  *
  * The owner's own /api/users stays as it was (every account, every brand).
+ *
+ * Since 2026-12-04 an account is usually added with a username and a password (`active` at once,
+ * no invite); the invite (e-mail) stays as the other way.
  */
 
 const tags = ["Accounts"];
@@ -137,7 +145,22 @@ function assertManageable(actor: Actor, target: UserRow): void {
   }
 }
 
-/** Re-invite / remove: a recent password check (see the header). */
+/**
+ * Re-invite / new password (whoever holds it takes the account over): an Admin only for customers
+ * whose every brand is one of the admin's.
+ */
+async function assertAdminOwnsAllBrands(db: Db, actor: Actor, userId: string): Promise<void> {
+  if (actor.kind !== "admin") return;
+  const theirs = await brandIdsOf(db, userId);
+  if (theirs.some((b) => !actor.brandIds.includes(b))) {
+    throw new ApiProblem(
+      "forbidden",
+      "Bu müşteri başka markalara da bağlı; bunu yalnızca süper admin yapabilir.",
+    );
+  }
+}
+
+/** Re-invite / new password / remove: a recent password check (see the header). */
 function stepUpRefused(c: Context<AppEnv>, actor: Actor, now = Date.now()) {
   const principal = c.get("principal") as Principal | undefined;
   if (actor.kind === "owner") {
@@ -197,14 +220,16 @@ brandUserRoutes.openapi(
     method: "post",
     path: "/api/brands/{id}/users",
     tags,
-    summary: "Add an Admin or a customer to the brand, with a one-time invite",
+    summary: "Add an Admin or a customer to the brand (username and password, or an invite)",
     description:
       "The owner adds `member` (Admin) or `client` (Müşteri); an Admin of the brand adds customers " +
-      "only. The account is created without a password; the invite token (`sui_…`, single use) is " +
-      "returned only here. An e-mail that already has an account: 409.",
+      "only. With `password` (and a `username` or an `email`) the account is `active` at once and " +
+      "`invite` is null. Without one it needs an `email` and is created without a password; the " +
+      "invite token (`sui_…`, single use) is returned only here. A taken e-mail or username (any " +
+      "case): 409.",
     request: { params: BrandParams, body: jsonBody(BrandUserCreate) },
     responses: {
-      201: json(BrandUserWithInvite, "Created."),
+      201: json(BrandUserCreated, "Created."),
       400: errors[400],
       403: forbidden,
       404: errors[404],
@@ -223,24 +248,18 @@ brandUserRoutes.openapi(
     }
     const db = createDb(c.env.DB);
     await requireBrandRow(db, actor, brandId);
-    const taken = await db.query.users.findFirst({ where: eq(users.email, input.email) });
-    if (taken) throw conflict("Bu e-posta ile bir hesap zaten var.");
     const now = Date.now();
     const userId = newId();
+    const values = await newAccountRow(db, userId, input, now);
     const actorRow = await auditActor(db, c.get("principal"));
-    const invite = await newInvite(db, userId, actor.kind === "admin" ? actor.userId : null, now);
+    // A password now: active at once. Otherwise the invite sets it (e-mail accounts only).
+    const invite = values.passwordHash
+      ? null
+      : await newInvite(db, userId, actor.kind === "admin" ? actor.userId : null, now);
     await db.batch([
-      db.insert(users).values({
-        id: userId,
-        tenantId: DEFAULT_TENANT_ID,
-        email: input.email,
-        name: input.name,
-        role: input.role,
-        createdAt: new Date(now),
-        updatedAt: new Date(now),
-      }),
+      db.insert(users).values(values),
       db.insert(userBrands).values({ userId, brandId, createdAt: new Date(now) }),
-      invite.insert,
+      ...(invite ? [invite.insert] : []),
       auditStatement(
         db,
         actorRow,
@@ -249,7 +268,13 @@ brandUserRoutes.openapi(
           entityType: "user",
           entityId: userId,
           brandId,
-          detail: { name: input.name, role: input.role, brandIds: [brandId] },
+          detail: {
+            name: input.name,
+            role: input.role,
+            brandIds: [brandId],
+            ...(input.username !== undefined ? { username: input.username } : {}),
+            via: invite ? "invite" : "password",
+          },
         },
         { at: new Date(now) },
       ),
@@ -257,9 +282,9 @@ brandUserRoutes.openapi(
     const row = await db.query.users.findFirst({ where: eq(users.id, userId) });
     if (!row) throw notFoundUser();
     return c.json(
-      BrandUserWithInvite.parse({
+      BrandUserCreated.parse({
         user: await oneView(db, row, actor),
-        invite: { token: invite.token, expiresAt: invite.expiresAt.toISOString() },
+        invite: invite ? { token: invite.token, expiresAt: invite.expiresAt.toISOString() } : null,
       }),
       201,
     );
@@ -404,15 +429,7 @@ brandUserRoutes.openapi(
     await requireBrandRow(db, actor, brandId);
     const current = await requireBrandUser(db, brandId, userId);
     assertManageable(actor, current);
-    if (actor.kind === "admin") {
-      const theirs = await brandIdsOf(db, userId);
-      if (theirs.some((b) => !actor.brandIds.includes(b))) {
-        throw new ApiProblem(
-          "forbidden",
-          "Bu müşteri başka markalara da bağlı; yeniden daveti süper admin yapabilir.",
-        );
-      }
-    }
+    await assertAdminOwnsAllBrands(db, actor, userId);
     const refused = stepUpRefused(c, actor);
     if (refused) return refused;
     if (current.disabledAt) throw conflict("Hesap devre dışı; önce etkinleştirilmesi gerekir.");
@@ -436,6 +453,62 @@ brandUserRoutes.openapi(
       }),
       201,
     );
+  },
+);
+
+brandUserRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/brands/{id}/users/{userId}/password",
+    tags,
+    summary: "Set a new password for an account of the brand",
+    description:
+      "The same rules as a new invite: an Admin sets customers' passwords only, and only of " +
+      "customers whose every brand is one of the admin's; a recent password check (403 " +
+      "`reauth_required`); a disabled account: 409. The account becomes `active`, its sessions end " +
+      "and its open invites stop working. The password is never returned or recorded.",
+    request: { params: BrandUserParams, body: jsonBody(UserPasswordSet) },
+    responses: {
+      200: json(BrandUser, "The account."),
+      400: errors[400],
+      403: forbidden,
+      404: errors[404],
+      409: errors[409],
+    },
+  }),
+  async (c) => {
+    const actor = actorOf(c);
+    const { id: brandId, userId } = c.req.valid("param");
+    const { password } = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    await requireBrandRow(db, actor, brandId);
+    const current = await requireBrandUser(db, brandId, userId);
+    assertManageable(actor, current);
+    await assertAdminOwnsAllBrands(db, actor, userId);
+    const refused = stepUpRefused(c, actor);
+    if (refused) return refused;
+    if (current.disabledAt) throw conflict("Hesap devre dışı; önce etkinleştirilmesi gerekir.");
+    const now = Date.now();
+    const actorRow = await auditActor(db, c.get("principal"));
+    await db.batch([
+      ...(await setPasswordStatements(db, userId, password, now)),
+      auditStatement(
+        db,
+        actorRow,
+        {
+          action: "user.password_set",
+          entityType: "user",
+          entityId: userId,
+          brandId,
+          detail: { name: current.name, role: current.role },
+        },
+        { at: new Date(now) },
+      ),
+    ]);
+    await closeAccountStreams(c.env, { userId });
+    const row = await db.query.users.findFirst({ where: eq(users.id, userId) });
+    if (!row) throw notFoundUser();
+    return c.json(await oneView(db, row, actor), 200);
   },
 );
 

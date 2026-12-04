@@ -28,6 +28,7 @@ import {
   type CloudResult,
   type CloudRole,
   inviteTokenFrom,
+  loginBody,
 } from "../../shared/cloud-ipc.ts";
 import type { SecretStore } from "../accounts/secrets.ts";
 import { normalizeCloudUrl } from "./url.ts";
@@ -38,7 +39,7 @@ const SESSION_RE = /^sus_[A-Za-z0-9_-]{43}$/;
 const WORKER_RE = /^swt_[A-Za-z0-9_-]{43}$/;
 const ROLES: readonly CloudRole[] = ["owner", "member", "client"];
 /** packages/contract AUTH_PASSWORD_MIN. */
-const PASSWORD_MIN = 10;
+const PASSWORD_MIN = 8;
 
 export interface CloudAccountConfig {
   url: string;
@@ -228,17 +229,22 @@ export class CloudAccount {
 
   // --- sign in / out -------------------------------------------------------------------------
 
-  /** Sign in with e-mail and password and store what cloud mode needs (`adopt`). */
-  async login(input: { url: string; email: string; password: string }): Promise<CloudResult> {
-    const email = input.email.trim();
-    if (!email || !input.password) return { ok: false, message: "E-posta ve parola gerekli." };
+  /**
+   * Sign in with a username (or an e-mail) and password and store what cloud mode needs
+   * (`adopt`).
+   */
+  async login(input: { url: string; identifier: string; password: string }): Promise<CloudResult> {
+    const identifier = input.identifier.trim();
+    if (!identifier || !input.password) {
+      return { ok: false, message: "Kullanıcı adı ve parola gerekli." };
+    }
     const checked = await this.checkServer(input.url);
     if (!checked.ok) return checked;
     let issued: SessionIssued;
     try {
       issued = await this.request<SessionIssued>(checked.url, "POST", "/api/auth/login", {
         body: {
-          email,
+          ...loginBody(identifier),
           password: input.password,
           deviceName: await this.deviceName(),
           platform: "macos",
@@ -246,11 +252,13 @@ export class CloudAccount {
       });
     } catch (error) {
       const failure = error as HttpFailure;
-      if (failure.status === 401) return { ok: false, message: "E-posta ya da parola hatalı." };
+      if (failure.status === 401) {
+        return { ok: false, message: "Kullanıcı adı ya da parola hatalı." };
+      }
       if (failure.status === 429) return { ok: false, message: TOO_MANY };
       return { ok: false, message: failure.message };
     }
-    return this.adopt(checked.url, issued, input.password, email);
+    return this.adopt(checked.url, issued, input.password, identifier);
   }
 
   /** `POST /api/auth/invites/inspect`: who an invite code is for (name, masked e-mail). */
@@ -313,7 +321,7 @@ export class CloudAccount {
       }
       return { ok: false, message: failure.message };
     }
-    return this.adopt(checked.url, issued, input.password, issued?.user?.email ?? "");
+    return this.adopt(checked.url, issued, input.password, "");
   }
 
   /**
@@ -326,8 +334,10 @@ export class CloudAccount {
     url: string,
     issued: SessionIssued,
     password: string,
-    email: string,
+    typedName: string,
   ): Promise<CloudResult> {
+    // What the app shows as the signed-in account: its username, else its e-mail.
+    const signInName = issued?.user?.username ?? issued?.user?.email ?? typedName;
     const session = issued?.token;
     if (typeof session !== "string" || !SESSION_RE.test(session)) {
       return { ok: false, message: "Sunucunun yanıtı beklenen biçimde değil." };
@@ -350,7 +360,7 @@ export class CloudAccount {
         }
         this.writeConfig({
           url,
-          email: issued.user.email ?? email,
+          email: signInName,
           role,
           userId: issued.user.id ?? null,
           workerTokenId: null,
@@ -419,7 +429,7 @@ export class CloudAccount {
       }
       this.writeConfig({
         url,
-        email: issued.user.email ?? email,
+        email: signInName,
         role: "owner",
         userId: issued.user.id ?? null,
         workerTokenId: worker?.id ?? previous?.workerTokenId ?? null,

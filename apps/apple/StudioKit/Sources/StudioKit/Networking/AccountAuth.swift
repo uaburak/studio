@@ -20,6 +20,8 @@ public struct AccountSession: Codable, Sendable, Equatable {
     /// The API's https address (`https://studio-api.burakkoc.net`).
     public var serverURL: URL
     public var userId: EntityID
+    /// What the account signs in with: its username, else its e-mail (the field keeps its name
+    /// so records kept before usernames still read).
     public var email: String
     public var name: String
     public var role: UserRole
@@ -42,7 +44,7 @@ public struct AccountSession: Codable, Sendable, Equatable {
     /// The record for a fresh sign-in (the brand names follow with `GET /api/auth/me`).
     public init(issued: SessionIssued, serverURL: URL) {
         self.init(
-            token: issued.token, serverURL: serverURL, userId: issued.user.id, email: issued.user.email,
+            token: issued.token, serverURL: serverURL, userId: issued.user.id, email: issued.user.signInName,
             name: issued.user.name, role: issued.user.role, expiresAt: issued.expiresAt,
             access: .fallback(role: issued.user.role, brands: issued.user.brandIds.map { AccessBrand(id: $0, name: "") }))
     }
@@ -50,7 +52,7 @@ public struct AccountSession: Codable, Sendable, Equatable {
     /// The account's latest name / e-mail / role (`GET /api/auth/me`), same token.
     public func updated(with user: AccountUser, expiresAt: Date? = nil) -> AccountSession {
         var copy = self
-        copy.email = user.email
+        copy.email = user.signInName.isEmpty ? email : user.signInName
         copy.name = user.name
         copy.role = user.role
         if let expiresAt { copy.expiresAt = expiresAt }
@@ -309,21 +311,21 @@ public struct AccountSessionHooks: Sendable {
     }
 }
 
-/// Sign in to the cloud API (`POST /api/auth/login`): the session record to keep. The password
-/// goes into this one request only.
+/// Sign in to the cloud API (`POST /api/auth/login`) with a username (or an older account's
+/// e-mail): the session record to keep. The password goes into this one request only.
 public enum AccountSignIn {
     public static func signIn(
-        server: URL, email: String, password: String, deviceName: String, platform: SessionPlatform = .ios,
+        server: URL, identifier: String, password: String, deviceName: String, platform: SessionPlatform = .ios,
         session: URLSession = .shared
     ) async throws(StudioAPIError) -> AccountSession {
         let normalized = try CloudServer.normalize(server.absoluteString)
-        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard trimmedEmail.contains("@") else { throw .invalidConfiguration("E-posta adresini gir.") }
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw .invalidConfiguration("Kullanıcı adını gir.") }
         guard !password.isEmpty else { throw .invalidConfiguration("Parolanı gir.") }
         let name = String(deviceName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
         let client = APIClient(baseURL: normalized, auth: NoAuth(), session: session)
         let issued = try await client.login(LoginRequest(
-            email: trimmedEmail, password: password, deviceName: name.isEmpty ? "iPhone" : name, platform: platform))
+            identifier: trimmed, password: password, deviceName: name.isEmpty ? "iPhone" : name, platform: platform))
         return AccountSession(issued: issued, serverURL: normalized)
     }
 }

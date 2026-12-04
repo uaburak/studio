@@ -7,12 +7,19 @@ import UIKit
 /// the owner adds Admins and customers, changes roles, sets the monthly cap; an Admin of the
 /// brand adds, re-invites and removes customers and sees the cap. A sensitive step that needs the
 /// password again (`403 reauth_required`) asks for it through the app's session hooks.
+///
+/// Adding an account (by default with a username and a password, active at once; an e-mail
+/// invite is the other way) and setting a password are offered only while the phone works with
+/// the Mac (`canCreateAccounts`): accounts belong to the Mac, one made in the cloud never comes
+/// back to it.
 @MainActor
 @Observable
 final class BrandAccessModel {
     let brandId: EntityID
     @ObservationIgnored let service: any BrandUsersService
     let surface: RoleSurface
+    /// The phone works with the Mac (not the cloud): accounts may be added, passwords set.
+    let canCreateAccounts: Bool
 
     private(set) var users: [BrandUser] = []
     private(set) var hasLoaded = false
@@ -21,10 +28,11 @@ final class BrandAccessModel {
     private(set) var spend: BrandAiSpend?
     private(set) var spendError: String?
 
-    init(brandId: EntityID, service: any BrandUsersService, surface: RoleSurface) {
+    init(brandId: EntityID, service: any BrandUsersService, surface: RoleSurface, canCreateAccounts: Bool = false) {
         self.brandId = brandId
         self.service = service
         self.surface = surface
+        self.canCreateAccounts = canCreateAccounts
     }
 
     func load() async {
@@ -54,17 +62,48 @@ final class BrandAccessModel {
         }
     }
 
-    /// "Ekle": the account and its single-use invite (shown once).
+    /// "Ekle" with a username and a password: the account is active at once (no invite).
+    func add(name: String, username: String, password: String, role: BrandUserRole) async throws -> BrandUser {
+        if let problem = BrandUserCreate.problem(name: name, username: username, password: password) {
+            throw StudioAPIError.invalidConfiguration(problem)
+        }
+        try checkAdd(role)
+        let created = try await service.addBrandUser(brandId: brandId, BrandUserCreate(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password, role: role))
+        keep(created.user)
+        return created.user
+    }
+
+    /// "E-posta daveti": the account and its single-use invite (shown once).
     func add(name: String, email: String, role: BrandUserRole) async throws -> BrandUserWithInvite {
         if let problem = BrandUserCreate.problem(name: name, email: email) { throw StudioAPIError.invalidConfiguration(problem) }
+        try checkAdd(role)
+        let created = try await service.addBrandUser(brandId: brandId, BrandUserCreate(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines), email: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), role: role))
+        keep(created.user)
+        guard let issued = created.withInvite else { throw StudioAPIError.decoding("davet kodu gelmedi") }
+        return issued
+    }
+
+    /// "Parola belirle": a new password (the account's sessions end).
+    func setPassword(_ user: BrandUser, password: String) async throws {
+        guard canCreateAccounts else { throw StudioAPIError.invalidConfiguration(Self.macOnly) }
+        if let problem = AccountRules.passwordProblem(password) { throw StudioAPIError.invalidConfiguration(problem) }
+        keep(try await service.setBrandUserPassword(brandId: brandId, userId: user.id, password: password))
+    }
+
+    static let macOnly = "Hesaplar Mac'e bağlıyken açılır ve değiştirilir."
+
+    private func checkAdd(_ role: BrandUserRole) throws {
+        guard canCreateAccounts else { throw StudioAPIError.invalidConfiguration(Self.macOnly) }
         guard surface.addableBrandUserRoles.contains(role) else {
             throw StudioAPIError.invalidConfiguration("Bu rolü yalnızca süper admin ekleyebilir.")
         }
-        let created = try await service.addBrandUser(brandId: brandId, BrandUserCreate(
-            name: name.trimmingCharacters(in: .whitespacesAndNewlines), email: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), role: role))
-        users.removeAll { $0.id == created.user.id }
-        users.append(created.user)
-        return created
+    }
+
+    private func keep(_ user: BrandUser) {
+        if let index = users.firstIndex(where: { $0.id == user.id }) { users[index] = user } else { users.append(user) }
     }
 
     /// "Rol değiştir" (the owner only).
@@ -102,11 +141,12 @@ extension BrandProfileViewController {
 
     func buildUsers() {
         guard let access = accessModel else {
-            addBlock([BrandUI.footnote("Kullanıcılar bulut hesabıyla yönetilir.", color: IOSTheme.textTertiary)])
+            addBlock([BrandUI.footnote("Kullanıcılar Mac'e bağlıyken yönetilir.", color: IOSTheme.textTertiary)])
             return
         }
         if !access.hasLoaded, !access.isLoading { Task { await access.load() } }
-        let roles = access.surface.addableBrandUserRoles
+        // Accounts are added on the Mac (or a phone working with it), never from the cloud.
+        let roles = access.canCreateAccounts ? access.surface.addableBrandUserRoles : []
         let add: UIView? = roles.isEmpty ? nil : BrandUI.menuPill("Ekle", menu: UIMenu(children: roles.map { role in
             UIAction(title: role.label, image: UIImage(systemName: role == .member ? "person.badge.key" : "person")) { [weak self] _ in
                 self?.askNewUser(role: role)
@@ -121,12 +161,15 @@ extension BrandProfileViewController {
             return
         }
         if access.users.isEmpty {
-            addBlock([BrandUI.footnote(access.hasLoaded ? "Bu markada henüz kullanıcı yok. “Ekle” ile davet oluştur; kodu kişiye sen iletirsin (e-posta gitmez)." : "Yükleniyor…", color: IOSTheme.textTertiary)], top: 0)
+            let empty = access.canCreateAccounts
+                ? "Bu markada henüz kullanıcı yok. “Ekle” ile kullanıcı adı ve parolayla hesap aç; bilgileri kişiye sen iletirsin."
+                : "Bu markada henüz kullanıcı yok. Hesaplar Mac'e bağlıyken açılır."
+            addBlock([BrandUI.footnote(access.hasLoaded ? empty : "Yükleniyor…", color: IOSTheme.textTertiary)], top: 0)
             return
         }
         addHairline()
         addRows(access.users.map { user in
-            let row = BrandRowView(title: user.name, detail: "\(user.email) · \(user.roleLabel) · \(user.statusLabel)",
+            let row = BrandRowView(title: user.name, detail: [user.accountLine, user.roleLabel, user.statusLabel].filter { !$0.isEmpty }.joined(separator: " · "),
                                    value: nil, leading: nil, menu: userMenu(user, access: access))
             row.accessibilityLabel = "\(user.name), \(user.roleLabel), \(user.statusLabel)"
             return row
@@ -136,7 +179,13 @@ extension BrandProfileViewController {
     /// A user's actions: re-invite, the role (the owner), remove.
     func userMenu(_ user: BrandUser, access: BrandAccessModel) -> UIMenu? {
         guard access.surface.canManage(user) else { return nil }
-        var actions: [UIMenuElement] = [
+        var actions: [UIMenuElement] = []
+        if access.canCreateAccounts {
+            actions.append(UIAction(title: "Parola belirle…", subtitle: "Açık oturumları kapanır", image: UIImage(systemName: "key")) { [weak self] _ in
+                self?.askPassword(for: user)
+            })
+        }
+        actions += [
             UIAction(title: "Yeniden davet et", subtitle: "Şifreyi sıfırlar; yeni kod 72 saat geçerli", image: UIImage(systemName: "envelope.arrow.triangle.branch")) { [weak self] _ in
                 guard let self else { return }
                 Task {
@@ -179,13 +228,92 @@ extension BrandProfileViewController {
                 }
             }
         }
-        return UIMenu(title: user.email, children: [UIMenu(options: .displayInline, children: actions), UIMenu(options: .displayInline, children: [remove])])
+        return UIMenu(title: user.signInName, children: [UIMenu(options: .displayInline, children: actions), UIMenu(options: .displayInline, children: [remove])])
     }
 
-    /// Name and e-mail for a new account of `role`.
+    /// Name, username and password for a new account of `role` (active at once); "E-posta daveti"
+    /// is the other way.
     func askNewUser(role: BrandUserRole) {
         guard let access = accessModel else { return }
-        let alert = UIAlertController(title: "\(role.label) ekle", message: "Davet kodu oluşur; kişiye sen iletirsin.", preferredStyle: .alert)
+        let alert = UIAlertController(
+            title: "\(role.label) ekle",
+            message: "Hesap hemen açılır. Kullanıcı adı ve parolayı kişiye sen iletirsin. Parola en az \(AccountRules.passwordMin) karakter.",
+            preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = "Ad"
+            field.autocapitalizationType = .words
+            field.textContentType = .name
+        }
+        alert.addTextField { field in
+            field.placeholder = "Kullanıcı adı (ör. Burak1)"
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.spellCheckingType = .no
+            field.textContentType = .username
+        }
+        alert.addTextField { field in
+            field.placeholder = "Parola"
+            field.isSecureTextEntry = true
+            field.textContentType = .newPassword
+        }
+        alert.addAction(UIAlertAction(title: "Vazgeç", style: .cancel))
+        alert.addAction(UIAlertAction(title: "E-posta daveti…", style: .default) { [weak self] _ in
+            self?.askInvitedUser(role: role)
+        })
+        let create = UIAlertAction(title: "Hesabı aç", style: .default) { [weak self, weak alert] _ in
+            guard let self else { return }
+            let fields = alert?.textFields ?? []
+            let name = fields.first?.text ?? ""
+            let username = fields.count > 1 ? fields[1].text ?? "" : ""
+            let password = fields.last?.text ?? ""
+            Task {
+                do {
+                    let user = try await access.add(name: name, username: username, password: password, role: role)
+                    Haptics.success()
+                    Toast.show("Hesap açıldı: \(user.signInName)", in: self.view)
+                } catch {
+                    self.presentError(IOSAppModel.describe(error))
+                }
+            }
+        }
+        alert.addAction(create)
+        alert.preferredAction = create
+        present(alert, animated: true)
+    }
+
+    /// "Parola belirle": a new password for the account.
+    func askPassword(for user: BrandUser) {
+        guard let access = accessModel else { return }
+        let alert = UIAlertController(
+            title: "Parola belirle", message: "\(user.name) bundan sonra bu parolayla girer; açık oturumları kapanır.", preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = "Yeni parola (en az \(AccountRules.passwordMin) karakter)"
+            field.isSecureTextEntry = true
+            field.textContentType = .newPassword
+        }
+        alert.addAction(UIAlertAction(title: "Vazgeç", style: .cancel))
+        let save = UIAlertAction(title: "Kaydet", style: .default) { [weak self, weak alert] _ in
+            guard let self else { return }
+            let password = alert?.textFields?.first?.text ?? ""
+            Task {
+                do {
+                    try await access.setPassword(user, password: password)
+                    Haptics.success()
+                    Toast.show("Yeni parola kaydedildi", in: self.view)
+                } catch {
+                    self.presentError(IOSAppModel.describe(error))
+                }
+            }
+        }
+        alert.addAction(save)
+        alert.preferredAction = save
+        present(alert, animated: true)
+    }
+
+    /// Name and e-mail for a new account of `role` (the invite way).
+    func askInvitedUser(role: BrandUserRole) {
+        guard let access = accessModel else { return }
+        let alert = UIAlertController(title: "\(role.label) davet et", message: "Davet kodu oluşur; kişiye sen iletirsin.", preferredStyle: .alert)
         alert.addTextField { field in
             field.placeholder = "Ad"
             field.autocapitalizationType = .words

@@ -291,7 +291,7 @@ arayüzünü kurar (`GET /api/auth/me` → `access`; StudioKit `RoleSurface`, `A
 "Giriş Yap / Davet kodum var", cam kapsül alanlar, turuncu kapsül düğme, "Şifremi unuttum" (ajanstan yeni
 davet), altta "Sunucu" bağlantısı. Davet: kod ya da `studio://invite?token=sui_…` /
 `studio-client://invite?token=…` bağlantısı (yapıştırma ya da URL şemasıyla açılış) →
-`/api/auth/invites/inspect` → yeni şifre (en az 10) → `/api/auth/invites/accept`.
+`/api/auth/invites/inspect` → yeni şifre (en az 8) → `/api/auth/invites/accept`.
 
 Yalnızca Debug derlemesinde: `-StudioDebugServerURL <url> -StudioDebugSessionToken <sus_…>` (ya da
 `STUDIO_DEBUG_SERVER_URL` / `STUDIO_DEBUG_SESSION_TOKEN`) uygulamayı o oturumla (sahip, Admin ya da müşteri)
@@ -300,7 +300,8 @@ girmiş açar (`GET /api/auth/me` ile); Release'te bu kod hiç derlenmez.
 ## Buluta bağlanma (birincil yol)
 
 API bulutta (`https://studio-api.burakkoc.net`, `STUDIO_MODE=cloud`). Hiçbir kayıt yoksa ilk ekran
-**bulut girişi**: sunucu adresi (varsayılan bulut, yalnızca https), e-posta, parola (AutoFill uyumlu).
+**bulut girişi**: sunucu adresi (varsayılan bulut, yalnızca https), kullanıcı adı (eski hesaplarda e-posta da
+olur), parola (AutoFill uyumlu).
 `POST /api/auth/login` dönen `sus_…` oturumu ve sunucu / e-posta / ad / rol / bitiş tek bir Anahtar
 Zinciri kaydında durur (`SharedAccountSessionStore`: cihaz anahtarıyla aynı paylaşılan grup ve erişim
 sınıfı; widget, paylaşım uzantısı ve arka plan denetimi aynı kaydı okur). Parola hiçbir yerde saklanmaz.
