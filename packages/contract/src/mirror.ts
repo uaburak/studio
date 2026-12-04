@@ -77,6 +77,13 @@ export const MIRROR_PUSH_TABLES = [
   "schedules",
   "post_insights",
   "mac_requests",
+  /** Invites of customer and Admin accounts made on the Mac (hash only): accepted in the cloud. */
+  "user_invites",
+  /**
+   * The customer-visible part of a brand kit (`brand_id`, `logos` and `palette` as JSON text):
+   * written into the cloud's `brands/{id}/kit.json`, the logo files travel as assets.
+   */
+  "brand_kits",
 ] as const;
 export const MirrorPushTable = z.enum(MIRROR_PUSH_TABLES);
 export type MirrorPushTable = z.infer<typeof MirrorPushTable>;
@@ -93,6 +100,10 @@ export const MIRROR_PULL_TABLES = [
   "conversations",
   "messages",
   "mac_requests",
+  /** An account the cloud's publisher marked (`needs_reauth`): its status only. */
+  "social_accounts",
+  /** Its token's health (`invalid`) only; the sealed token never comes back. */
+  "social_account_tokens",
 ] as const;
 export const MirrorPullTable = z.enum(MIRROR_PULL_TABLES);
 export type MirrorPullTable = z.infer<typeof MirrorPullTable>;

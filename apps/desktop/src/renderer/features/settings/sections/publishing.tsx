@@ -1,7 +1,8 @@
 // Ayarlar → Yayın: who publishes (the cloud publisher or this Mac), the cloud publisher's address
 // and token (the token goes straight to the API's vault and is never shown again), last sync,
 // and removing it. Cloud mode (shared/cloud-ipc.ts): the cloud publisher's setup is hidden (it is
-// handled separately for a cloud API); who publishes and the last sync stay.
+// handled separately for a cloud API); who publishes and the last sync stay. Local mode with
+// mirroring (Aşama 5): a read-only "Bulutla eşitleme" line (on / last round / error), no switch.
 import type { PublishingStatus } from "@studio/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -9,6 +10,7 @@ import { SETUP_GUIDE } from "../../../../shared/accounts-ipc.ts";
 import { Button, Spinner, TextField } from "../../../components/ui/controls.tsx";
 import { describeError, useApi } from "../../../lib/api.ts";
 import { isCloudMode } from "../../../lib/cloud-mode.ts";
+import { formatAgo } from "../../../lib/format.ts";
 import { isHostUp, useHost } from "../../../state/studio.tsx";
 import { numbered } from "../../accounts/model.ts";
 import { ITEMS } from "../catalog.ts";
@@ -39,6 +41,24 @@ export function syncLines(status: PublishingStatus | undefined, error: string | 
   }
   if (error) lines.push(error);
   return lines;
+}
+
+/**
+ * "Bulutla eşitleme" (Mac → bulut aynalaması, read-only): "açık · son: 2dk önce", "açık · hata: …"
+ * or "kapalı"; null when the API reports no mirroring (cloud mode, older API): the row hides.
+ */
+export function mirrorLine(
+  mirror: PublishingStatus["mirror"],
+  now: Date = new Date(),
+): { text: string; problem: boolean } | null {
+  if (!mirror) return null;
+  if (!mirror.enabled) return { text: "kapalı", problem: false };
+  if (mirror.lastOk === false) {
+    const when = mirror.lastAt ? ` (${formatAgo(mirror.lastAt, now)})` : "";
+    return { text: `açık · hata: ${mirror.lastError ?? "bilinmiyor"}${when}`, problem: true };
+  }
+  if (!mirror.lastAt) return { text: "açık · henüz eşitlenmedi", problem: false };
+  return { text: `açık · son: ${formatAgo(mirror.lastAt, now)}`, problem: false };
 }
 
 export function PublishingSection() {
@@ -89,6 +109,7 @@ export function PublishingSection() {
   };
 
   const sync = syncLines(status.data, status.isError ? describeError(status.error) : null);
+  const mirror = mirrorLine(status.data?.mirror);
   const syncProblem =
     status.data?.cloud.lastSyncOk === false || status.data?.vaultReady === false || status.isError;
 
@@ -106,6 +127,13 @@ export function PublishingSection() {
           {status.isLoading ? <Spinner size={12} /> : cloud ? "Bulut yayıncı" : "Bu Mac"}
         </span>
       </Row>
+      {mirror && (
+        <Row
+          item={ITEMS.mirror}
+          detail={mirror.text}
+          detailTone={mirror.problem ? "accent" : "default"}
+        />
+      )}
       {sync.length > 0 && (
         <Row
           item={ITEMS.lastSync}

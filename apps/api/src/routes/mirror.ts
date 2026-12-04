@@ -178,7 +178,7 @@ mirrorRoutes.openapi(
   }),
   async (c) => {
     const { items } = c.req.valid("json");
-    const result = await applyMirrorBatch(c.env.DB, items);
+    const result = await applyMirrorBatch(c.env.DB, items, Date.now(), c.env.MEDIA);
     // The cloud's apps refresh; the mirror itself is not told about its own writes.
     for (const brandId of result.scheduleBrands) {
       await announceChange(c.env, { clients: ["schedules"], brandId, mirror: false });

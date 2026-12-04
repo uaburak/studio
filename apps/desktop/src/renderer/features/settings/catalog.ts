@@ -333,6 +333,13 @@ export const ITEMS = {
   // Yayın
   publisher: item("publishing.mode", "publishing", "Yayını yapan", "", "mac bulut"),
   lastSync: item("publishing.sync", "publishing", "Son eşitleme", "", "eşitleme hata kasa"),
+  mirror: item(
+    "publishing.mirror",
+    "publishing",
+    "Bulutla eşitleme",
+    "",
+    "aynalama eşitleme bulut müşteri",
+  ),
   cloudPublisher: item(
     "publishing.cloud",
     "publishing",

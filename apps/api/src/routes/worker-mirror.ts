@@ -271,6 +271,7 @@ workerMirrorRoutes.openapi(
       cursor: row?.mirrorPushCursor ?? null,
       smallHash: await smallHashOf(c.env.DB),
       now: Date.now(),
+      media: c.env.MEDIA,
       ...(limit ? { maxItems: limit } : {}),
     });
     return c.json(WorkerMirrorOutbox.parse(page), 200);
@@ -357,7 +358,10 @@ workerMirrorRoutes.openapi(
     const result = await applyMirrorChanges(c.env, input.items);
     await publishingSettingsStatement(db, { mirrorPullCursor: input.cursor });
     // The Mac's own apps refresh what changed (no worker nudge: nothing to push back).
-    const clients = new Set<"schedules" | "client-shares" | "conversations">();
+    const clients = new Set<"schedules" | "client-shares" | "conversations" | "publishing">();
+    if (result.tables.has("social_accounts") || result.tables.has("social_account_tokens")) {
+      clients.add("publishing");
+    }
     if (result.tables.has("schedules") || result.tables.has("publish_logs"))
       clients.add("schedules");
     if (result.tables.has("client_shares") || result.tables.has("client_feedback")) {

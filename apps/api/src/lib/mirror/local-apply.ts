@@ -28,6 +28,8 @@ import { num, PULL_COLUMNS, pick, type SqlValue, selectList, str } from "./colum
  *   move from the cloud is taken when its revision is newer.
  * - A production request (`mac_requests`) becomes a draft post and a local `content.generate`
  *   job; its state goes back to the cloud with the next push.
+ * - An account the cloud found signed out (`needs_reauth`, token `invalid`): marked here too,
+ *   unless it changed here since (a reconnect).
  *
  * A change about something the Mac does not have (a post deleted here, a schedule the cloud made
  * on its own) is skipped. Every write compares first, so applying the same page twice (or the
@@ -52,6 +54,8 @@ const ORDER: Record<MirrorPullTable, number> = {
   schedules: 6,
   publish_logs: 7,
   mac_requests: 8,
+  social_accounts: 9,
+  social_account_tokens: 10,
 };
 
 type Row = Record<string, SqlValue>;
@@ -151,6 +155,29 @@ async function applyOne(
       return applyMessage(db, row);
     case "mac_requests":
       return applyRequest(env, row, now, jobs);
+    case "social_accounts":
+      // Signed out in the cloud: shown here as "yeniden bağlan" (never a disabled account, never
+      // over a newer change made here, e.g. the reconnect itself). The cloud's time is kept, so
+      // the row pushed back is equal and the cloud keeps it.
+      if (row.status !== "needs_reauth") return "skipped";
+      return changed(
+        db
+          .prepare(
+            "UPDATE social_accounts SET status = 'needs_reauth', updated_at = ?1 " +
+              "WHERE id = ?2 AND status NOT IN ('needs_reauth', 'disabled') AND updated_at < ?1",
+          )
+          .bind(row.updated_at, row.id),
+      );
+    case "social_account_tokens":
+      if (row.health !== "invalid") return "skipped";
+      return changed(
+        db
+          .prepare(
+            "UPDATE social_account_tokens SET health = 'invalid', checked_at = ?1, updated_at = ?2 " +
+              "WHERE social_account_id = ?3 AND health <> 'invalid' AND updated_at < ?2",
+          )
+          .bind(row.checked_at, row.updated_at, row.social_account_id),
+      );
   }
 }
 
