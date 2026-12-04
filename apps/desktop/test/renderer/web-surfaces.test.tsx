@@ -173,7 +173,7 @@ function renderWebApp(network: typeof fetch) {
 
 async function signIn(email: string) {
   await screen.findByRole("heading", { name: "Studio" });
-  await userEvent.type(screen.getByLabelText("E-posta"), email);
+  await userEvent.type(screen.getByLabelText("Kullanıcı adı"), email);
   await userEvent.type(screen.getByLabelText("Şifre"), PASSWORD);
   await userEvent.click(screen.getByRole("button", { name: "Giriş Yap" }));
   await waitFor(() => expect(screen.queryByText("Hesabına giriş yap")).toBeNull());
