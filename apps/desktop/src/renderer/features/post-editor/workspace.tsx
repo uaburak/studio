@@ -72,6 +72,7 @@ import {
   unlockWarning,
 } from "./edit-lock.ts";
 import { useHtmlAdapter } from "./html/adapter.tsx";
+import { markEditorOpen } from "./open-timing.ts";
 import { InSlot, registerWorkspaceFlush } from "./slots.tsx";
 import { useSvgAdapter } from "./svg/adapter.tsx";
 import { CaptionPanel } from "./ui/caption-panel.tsx";
@@ -367,6 +368,7 @@ function PostWorkspaceShell({
 
   // The shell shows the post: its title in the top bar, its panel on the right.
   useEffect(() => {
+    markEditorOpen("workspace");
     useWorkspaceStore.getState().setActive(content.id);
     useAppStore.getState().showPostPanel();
     return () => {
@@ -435,7 +437,9 @@ function PostWorkspaceShell({
   }, [session, readOnly]);
 
   useEffect(() => {
-    if (version && kitReady) void session.open(version);
+    if (!version || !kitReady) return;
+    markEditorOpen("open");
+    void session.open(version);
   }, [session, version, kitReady]);
 
   const unlock = useCallback(

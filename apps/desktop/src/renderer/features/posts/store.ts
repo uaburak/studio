@@ -5,6 +5,7 @@ import type { Content } from "@studio/contract";
 import { create } from "zustand";
 import { refuseDemoId } from "../../lib/demo-ids.ts";
 import { useAppStore } from "../../state/app-store.ts";
+import { beginEditorOpen } from "../post-editor/open-timing.ts";
 import type { PostFilter, ProfileTab } from "./board.ts";
 import type { MonthKey } from "./dates.ts";
 
@@ -121,6 +122,7 @@ export const usePostsStore = create<PostsState>((set, get) => ({
     set({ selectedId });
   },
   open(contentId, options = {}) {
+    beginEditorOpen(contentId);
     set({
       opened: { contentId, tab: options.tab ?? "post", origin: options.origin ?? null },
       selectedId: get().selectedId ?? contentId,

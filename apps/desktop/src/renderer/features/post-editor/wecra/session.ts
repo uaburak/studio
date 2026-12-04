@@ -49,6 +49,7 @@ import type { Message } from "@/engine/codec";
 import type { Draft, DraftsBridge } from "../../../../shared/drafts.ts";
 import { draftEngineOf } from "../adapter/drafts.ts";
 import type { RenderKit } from "../model/brand-kit.ts";
+import { endEditorOpen, markEditorOpen } from "../open-timing.ts";
 import { assetIdOfUrl, linkKnownImages, rememberAsset } from "./assets.ts";
 import { BundleImages, type BundleSlide, encodeBundle, loadBundle } from "./bundle.ts";
 import type { ImportChange } from "./fidelity.ts";
@@ -395,6 +396,7 @@ export class WecraPostSession {
     });
     const draft = options.skipDraft ? null : await this.readDraft();
     if (ticket !== this.opening) return;
+    markEditorOpen("draft");
     const foreign = draft ? draftEngineOf(draft.bundle) : "wecra";
     if (draft && foreign !== "wecra") {
       // Another editor's (HTML, SVG, code): offered, opened there, never read or overwritten here.
@@ -444,6 +446,7 @@ export class WecraPostSession {
       if (version.editorDocument) {
         const bytes = await this.fetch(version.editorDocument.assetId);
         if (ticket !== this.opening) return;
+        markEditorOpen("bundle");
         let bundle: Awaited<ReturnType<typeof loadBundle>>;
         try {
           bundle = await loadBundle(bytes, (id) => this.fetch(id));
@@ -452,6 +455,7 @@ export class WecraPostSession {
           return;
         }
         if (ticket !== this.opening) return;
+        markEditorOpen("images");
         this.sourceVersion = bundle.meta.sourceVersion ?? null;
         this.images = bundle.images;
         this.source = this.newSource(bundle.message);
@@ -461,12 +465,15 @@ export class WecraPostSession {
             ? [`${bundle.missing.length} görsel medyada bulunamadı; yerleri boş görünür.`]
             : [],
         });
+        markEditorOpen("document");
       } else {
         this.importHtml(version.slides, version.version);
+        markEditorOpen("document");
       }
     } catch (e) {
       if (ticket !== this.opening) return;
       this.set({ phase: "error", error: describe(e) });
+      endEditorOpen("error");
     }
   }
 
@@ -500,6 +507,7 @@ export class WecraPostSession {
         if (ticket !== this.opening) return;
       }
     }
+    endEditorOpen("fallback");
     this.set({
       phase: "fallback",
       fallback: {
@@ -528,11 +536,13 @@ export class WecraPostSession {
     try {
       const bundle = await loadBundle(draft.bundle, (id) => this.fetch(id));
       if (ticket !== this.opening) return;
+      markEditorOpen("images");
       this.sourceVersion = bundle.meta.sourceVersion ?? null;
       this.images = bundle.images;
       this.restoring = { draft, baseHash: options.baseHash, notice: options.notice };
       this.source = this.newSource(bundle.message);
       this.set({ phase: "ready", origin: "document" });
+      markEditorOpen("document");
     } catch (e) {
       // A draft that can't be read is no reason not to open the post: the version opens.
       if (ticket !== this.opening) return;
@@ -546,6 +556,7 @@ export class WecraPostSession {
   /** The editor is up on `source` (EditorApp's onReady): imports the slides when needed. */
   attach = async (ed: EditorController): Promise<void> => {
     if (ed.source !== this.source) return;
+    markEditorOpen("engine");
     const ticket = this.opening;
     const slides = this.pendingImport;
     const suppressReport = this.suppressImportReport;
@@ -569,6 +580,7 @@ export class WecraPostSession {
         });
         if (ticket !== this.opening || ed.engine.destroyed) return;
         await importSlides(ed, captured);
+        markEditorOpen("import");
         await this.prepare(ed);
         await Promise.all(remembered);
         await linkKnownImages(this.images);
@@ -587,6 +599,7 @@ export class WecraPostSession {
       } catch (e) {
         if (ticket !== this.opening) return;
         this.set({ phase: "error", error: `İçe aktarılamadı: ${describe(e)}` });
+        endEditorOpen("error");
         return;
       }
     } else if (!ed.engine.destroyed) {
@@ -623,6 +636,8 @@ export class WecraPostSession {
     }
     this.set({ blocker: this.frameBlocker(ed) });
     this.applyReadOnly();
+    endEditorOpen("ready");
+    void picturesShown(ed).then(() => markEditorOpen("images-in"));
   };
 
   private async prepare(ed: EditorController): Promise<void> {
@@ -632,6 +647,7 @@ export class WecraPostSession {
     } catch {
       // The document opens without it.
     }
+    markEditorOpen("styles");
   }
 
   // --- read only --------------------------------------------------------------------------------
@@ -1079,6 +1095,20 @@ function fetchAsset(api: Pick<ApiClient, "assets">) {
 
 function describe(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+const nextFrame = () =>
+  new Promise<void>((resolve) =>
+    typeof requestAnimationFrame === "function"
+      ? requestAnimationFrame(() => resolve())
+      : setTimeout(resolve, 16),
+  );
+
+/** The pictures the canvas asked for are drawn (its first frames have asked for them). */
+async function picturesShown(ed: EditorController): Promise<void> {
+  await nextFrame();
+  await nextFrame();
+  if (!ed.engine.destroyed) await ed.images?.settled?.().catch(() => {});
 }
 
 // A gesture on the canvas is not interrupted by writing the draft.

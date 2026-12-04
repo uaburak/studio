@@ -49,6 +49,7 @@ import { ClientShareDialogs } from "../client-share/dialogs.tsx";
 import { clientShareMenuEntries } from "../client-share/model.ts";
 import { clientShareHandlers } from "../client-share/store.ts";
 import { ClientShareChip, useContentGenerating } from "../client-share/tag.tsx";
+import { markEditorOpen } from "../post-editor/open-timing.ts";
 import { flushWorkspace } from "../post-editor/slots.tsx";
 import { WECRA_MISSING, wecraVendored } from "../post-editor/wecra/vendored.ts";
 import { usePostActions } from "../posts/actions.ts";
@@ -287,6 +288,7 @@ function Editor({ content, version }: { content: Content; version: ContentVersio
   );
   const snapshot = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
   useEffect(() => {
+    markEditorOpen("detail");
     editor.activate();
     void editor.load();
     return () => editor.dispose();
