@@ -171,9 +171,18 @@ export interface CliLoginOptions {
   label: string;
 }
 
-/** Runs a CLI's browser sign-in in the background (`codex login`, `agy acp --login`). */
+/** Opens `bin args` in a Terminal window of this Mac (terminal.ts `terminalOpener`). */
+export type TerminalOpener = (command: { bin: string; args: string[] }) => Promise<void>;
+
+/**
+ * Runs a CLI's browser sign-in in the background (`codex login`, `agy acp --login`), or — for a
+ * CLI that needs a terminal — in a Terminal window (`startInTerminal`). Either way the same poll
+ * ends it once `probe` says done, and the same time limit (10 minutes) gives up.
+ */
 export class CliLoginController {
   private child: ChildProcess | undefined;
+  /** A Terminal flow is running (there is no child of ours to wait for). */
+  private terminalRun: object | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private poll: ReturnType<typeof setInterval> | undefined;
   private state: LoginState = { running: false, url: null, outcome: null };
@@ -184,8 +193,68 @@ export class CliLoginController {
     return this.state;
   }
 
+  /**
+   * The same sign-in (or another interactive step, e.g. `agy -i /logout`) in a Terminal window:
+   * the owner types nothing there but what the CLI itself asks. Done when `probe` says so; gives
+   * up after the time limit. No-op while a flow runs.
+   */
+  startInTerminal(open: TerminalOpener): Promise<LoginState> {
+    if (this.child || this.terminalRun) return Promise.resolve(this.state);
+    const logger = this.options.logger ?? silentLogger;
+    const run = {};
+    this.terminalRun = run;
+    this.set({ running: true, url: null, outcome: null });
+    const end = (outcome: string | null) => {
+      if (this.terminalRun !== run) return;
+      clearTimeout(this.timer);
+      clearInterval(this.poll);
+      this.terminalRun = undefined;
+      this.set({ running: false, url: null, outcome });
+      void Promise.resolve(this.options.onDone()).catch(() => undefined);
+    };
+    return open({ bin: this.options.bin, args: this.options.args }).then(
+      () => {
+        if (this.terminalRun !== run) return this.state;
+        this.poll = setInterval(() => {
+          if (this.terminalRun !== run) return;
+          void this.options
+            .probe()
+            .then((done) => {
+              if (done && this.terminalRun === run) {
+                logger.info(`${this.options.label}: done in Terminal`);
+                end(null);
+              }
+            })
+            .catch(() => undefined);
+        }, this.options.pollMs ?? 3_000);
+        this.poll.unref?.();
+        this.timer = setTimeout(
+          () => {
+            if (this.terminalRun !== run) return;
+            logger.warn(`${this.options.label}: Terminal step timed out`);
+            end("Süre doldu; tekrar deneyebilirsiniz.");
+          },
+          this.options.timeoutMs ?? 10 * 60_000,
+        );
+        this.timer.unref?.();
+        return this.state;
+      },
+      (error: unknown) => {
+        end(`Terminal açılamadı: ${(error as Error).message}`.slice(0, 300));
+        return this.state;
+      },
+    );
+  }
+
+  /** Ends a running flow now (its process too) and says so; nothing while none runs. */
+  cancel(outcome: string | null = null): void {
+    if (!this.child && !this.terminalRun) return;
+    this.stop();
+    this.set({ running: false, url: null, outcome });
+  }
+
   start(): LoginState {
-    if (this.child) return this.state;
+    if (this.child || this.terminalRun) return this.state;
     const logger = this.options.logger ?? silentLogger;
     const spawn = this.options.spawn ?? nodeSpawn;
     let child: ChildProcess;
@@ -263,6 +332,7 @@ export class CliLoginController {
   stop(): void {
     clearTimeout(this.timer);
     clearInterval(this.poll);
+    this.terminalRun = undefined;
     const child = this.child;
     this.child = undefined;
     if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
