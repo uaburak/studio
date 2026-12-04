@@ -138,6 +138,7 @@
     "user.delete",
     "user.invite",
     "user.invite_accept",
+    "user.password_set",
     "user.self_delete",
     "user.brand_remove",
     "device.pair",

@@ -37,8 +37,9 @@ import {
  *   post again or recorded a newer decision itself, e.g. a verbal approval);
  * - schedules (`decideSchedule`): a cancel is final on both sides, once the cloud started
  *   publishing its copy wins, otherwise the higher time revision (`rev`, `rev_at`) wins;
- * - customer and Admin accounts: the Mac's, except a password set in the cloud (the customers sign
- *   in there); their invites: the Mac's, except that one accepted in the cloud stays accepted;
+ * - customer and Admin accounts: the Mac's (username included), except that the newer password of
+ *   the two sides stays (`password_set_at`); their invites: the Mac's, except that one accepted in
+ *   the cloud stays accepted;
  * - brand kits: the Mac's logos and palette replace the cloud's (the rest of the kit stays).
  */
 
@@ -187,11 +188,21 @@ async function applyItem(
       if (role !== "client" && role !== "member") {
         throw new Refused("users: yalnızca müşteri ve Admin hesapları aynalanır");
       }
-      // A password set in the cloud (an invite accepted there, a change of password) stays: the
-      // customers sign in to the cloud only, the Mac never sets their password.
+      // The newer password of the two sides stays (`password_set_at`, 0140): one set in the
+      // cloud (an invite accepted there, a change of password) is not overwritten by the Mac's
+      // older one, and one the owner set on the Mac (a new account, a reset) reaches the cloud.
+      // With no time on either side (rows from before 0140) the cloud's stays, as before.
+      // SQLite evaluates both expressions against the old row.
+      const newer =
+        "users.password_hash IS NULL OR " +
+        "(excluded.password_hash IS NOT NULL AND " +
+        "coalesce(excluded.password_set_at, 0) > coalesce(users.password_set_at, 0))";
       return run(
         upsertStatement(db, table, row, {
-          set: { password_hash: "coalesce(users.password_hash, excluded.password_hash)" },
+          set: {
+            password_hash: `CASE WHEN ${newer} THEN excluded.password_hash ELSE users.password_hash END`,
+            password_set_at: `CASE WHEN ${newer} THEN excluded.password_set_at ELSE users.password_set_at END`,
+          },
         }),
       );
     }

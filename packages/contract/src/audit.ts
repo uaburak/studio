@@ -40,6 +40,8 @@ export const AUDIT_ACTIONS = [
   "user.delete",
   "user.invite",
   "user.invite_accept",
+  /** The owner (or a brand's Admin) set an account's password; never the password itself. */
+  "user.password_set",
   "user.self_delete",
   /** An account taken off one brand (marka → Kullanıcılar → Kaldır). */
   "user.brand_remove",

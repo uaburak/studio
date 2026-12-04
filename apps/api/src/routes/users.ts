@@ -2,10 +2,13 @@ import { createRoute } from "@hono/zod-openapi";
 import {
   ApiErrorBody,
   DEFAULT_TENANT_ID,
+  isPlaceholderEmail,
   User,
   UserCreate,
+  UserCreated,
   UserList,
   UserListQuery,
+  UserPasswordSet,
   type UserRole,
   UserUpdate,
   UserWithInvite,
@@ -19,11 +22,15 @@ import {
   hasOtherEnabledOwner,
   isLastEnabledOwner,
   LAST_OWNER_MESSAGE,
+  newAccountRow,
   newInvite,
   otherEnabledOwnerExists,
   retireInvites,
   revokeSessions,
+  setPasswordStatements,
+  USERNAME_TAKEN_MESSAGE,
   type UserRow,
+  usernameTaken,
   withBrands,
 } from "../lib/accounts.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
@@ -41,7 +48,11 @@ import { closeAccountStreams } from "./jobs.ts";
  * itself: a paired phone or an account session must not be able to mint or take over an owner. (The customer panel branch let any
  * admin reset another admin; that is the flaw this rule closes.)
  *
- * There is no e-mail yet: the owner passes the invite token (shown once) on as an app link.
+ * There is no e-mail yet: the owner passes the invite token (shown once) on as an app link. Since
+ * 2026-12-04 the usual way is a username and a password instead (`active` at once, no invite;
+ * `POST /api/users/{id}/password` sets a new one). Mac-first (MAC-ONCELIKLI-PLAN.md): the apps
+ * offer this on the Mac (and a phone connected to it) only; the routes behave the same in cloud
+ * mode as before.
  */
 
 const tags = ["Accounts"];
@@ -166,12 +177,12 @@ userRoutes.openapi(
     method: "post",
     path: "/api/users",
     tags,
-    summary: "Create an account and its invite (owner)",
+    summary: "Create an account: with a username and password, or with an invite (owner)",
     description:
-      "The account has no password until the invite is accepted. The invite token (`sui_…`, 72 hours, single use) is returned only in this response. `owner` accounts: the Mac itself only.",
+      "With `password` (and a `username` or an `email`) the account is `active` at once and `invite` is null. Without a password it needs an `email` and gets an invite: no password until it is accepted; the invite token (`sui_…`, 72 hours, single use) is returned only in this response. A taken e-mail or username (any case): 409. `owner` accounts: the Mac itself only.",
     request: { body: jsonBody(UserCreate) },
     responses: {
-      201: json(UserWithInvite, "Created."),
+      201: json(UserCreated, "Created."),
       400: errors[400],
       403: forbidden,
       409: errors[409],
@@ -183,25 +194,17 @@ userRoutes.openapi(
     if (refused) return refused;
     const db = createDb(c.env.DB);
     const now = Date.now();
-    const taken = await db.query.users.findFirst({ where: eq(users.email, input.email) });
-    if (taken) throw conflict("Bu e-posta ile bir hesap zaten var.");
+    const id = newId();
+    const row = await newAccountRow(db, id, input, now);
     assertClientBrands(input.role, input.brandIds);
     const brandIds = input.role === "owner" ? [] : await assertBrands(db, input.brandIds);
-    const id = newId();
-    const invite = await newInvite(db, id, null, now);
+    // A password now: active at once. Otherwise the invite sets it (e-mail accounts only).
+    const invite = row.passwordHash ? null : await newInvite(db, id, null, now);
     const actor = await auditActor(db, c.get("principal"));
     await db.batch([
-      db.insert(users).values({
-        id,
-        tenantId: DEFAULT_TENANT_ID,
-        email: input.email,
-        name: input.name,
-        role: input.role,
-        createdAt: new Date(now),
-        updatedAt: new Date(now),
-      }),
+      db.insert(users).values(row),
       ...brandLinks(db, id, brandIds, now),
-      invite.insert,
+      ...(invite ? [invite.insert] : []),
       auditStatement(
         db,
         actor,
@@ -209,15 +212,21 @@ userRoutes.openapi(
           action: "user.create",
           entityType: "user",
           entityId: id,
-          detail: { name: input.name, role: input.role, brandIds },
+          detail: {
+            name: input.name,
+            role: input.role,
+            brandIds,
+            ...(input.username !== undefined ? { username: input.username } : {}),
+            via: invite ? "invite" : "password",
+          },
         },
         { at: new Date(now) },
       ),
     ]);
     return c.json(
-      UserWithInvite.parse({
+      UserCreated.parse({
         user: await one(db, id),
-        invite: { token: invite.token, expiresAt: invite.expiresAt.toISOString() },
+        invite: invite ? { token: invite.token, expiresAt: invite.expiresAt.toISOString() } : null,
       }),
       201,
     );
@@ -231,7 +240,7 @@ userRoutes.openapi(
     tags,
     summary: "Change an account (owner)",
     description:
-      "Name, role, brands (replaces the set) and disabled. Disabling ends every session and open invite of the account at once. Anything about an `owner` account, or making one: the Mac itself only. The last enabled owner keeps its role and stays enabled (409).",
+      "Name, username, role, brands (replaces the set) and disabled. A username taken by another account (any case): 409; removing it (null) only from an account with an e-mail (400). Disabling ends every session and open invite of the account at once. Anything about an `owner` account, or making one: the Mac itself only. The last enabled owner keeps its role and stays enabled (409).",
     request: { params: IdParams, body: jsonBody(UserUpdate) },
     responses: {
       200: json(User, "The account."),
@@ -272,12 +281,29 @@ userRoutes.openapi(
       throw conflict(LAST_OWNER_MESSAGE);
     }
 
+    // The username: given, changed (another account's, any case: 409) or removed (only when the
+    // account has a real e-mail to sign in with).
+    const username = input.username === undefined ? current.username : input.username;
+    if (username !== current.username) {
+      if (username === null && isPlaceholderEmail(current.email)) {
+        throw badRequest("E-postası olmayan hesabın kullanıcı adı kaldırılamaz.", [
+          { path: "username", message: "the account signs in with its username only" },
+        ]);
+      }
+      if (username !== null && (await usernameTaken(db, username, id))) {
+        throw conflict(USERNAME_TAKEN_MESSAGE);
+      }
+    }
+
     // What the audit log records: changed fields only (the e-mail and secrets never).
     const actor = await auditActor(db, c.get("principal"));
     const at = new Date(now);
     const changes: Record<string, unknown> = {};
     if (input.name !== undefined && input.name !== current.name) {
       changes.name = { from: current.name, to: input.name };
+    }
+    if (username !== current.username) {
+      changes.username = { from: current.username, to: username };
     }
     if (role !== current.role) changes.role = { from: current.role, to: role };
     if (brandIds !== undefined) {
@@ -306,6 +332,7 @@ userRoutes.openapi(
         .update(users)
         .set({
           ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(username !== current.username ? { username } : {}),
           role,
           ...(disable ? { disabledAt: new Date(now) } : {}),
           ...(enable ? { disabledAt: null } : {}),
@@ -384,6 +411,52 @@ userRoutes.openapi(
       }),
       201,
     );
+  },
+);
+
+userRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/users/{id}/password",
+    tags,
+    summary: "Set an account's password (owner)",
+    description:
+      "The owner sets a new password (at least 8 characters): the account becomes `active`, every session of it ends and its open invites stop working. The password is never returned or recorded. `owner` accounts: the Mac itself only; cloud mode: a recent password check (`403 reauth_required`). Disabled account: 409.",
+    request: { params: IdParams, body: jsonBody(UserPasswordSet) },
+    responses: {
+      200: json(User, "The account."),
+      400: errors[400],
+      403: forbidden,
+      404: errors[404],
+      409: errors[409],
+    },
+  }),
+  async (c) => {
+    const { id } = c.req.valid("param");
+    const { password } = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const current = await requireUserRow(db, id);
+    const refused = ownerAccountRefused(c, current.role) ?? cloudStepUpRefused(c);
+    if (refused) return refused;
+    if (current.disabledAt) throw conflict("Hesap devre dışı; önce etkinleştirin.");
+    const now = Date.now();
+    const actor = await auditActor(db, c.get("principal"));
+    await db.batch([
+      ...(await setPasswordStatements(db, id, password, now)),
+      auditStatement(
+        db,
+        actor,
+        {
+          action: "user.password_set",
+          entityType: "user",
+          entityId: id,
+          detail: { name: current.name, role: current.role },
+        },
+        { at: new Date(now) },
+      ),
+    ]);
+    await closeAccountStreams(c.env, { userId: id });
+    return c.json(await one(db, id), 200);
   },
 );
 

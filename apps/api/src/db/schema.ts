@@ -1881,9 +1881,21 @@ export const users = sqliteTable(
     disabledAt: integer("disabled_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
+    /**
+     * Sign-in name, as typed (0140). Unique in lower case (`users_username_unique`); null for an
+     * e-mail-only account. A username-only account stores a placeholder e-mail
+     * (`<id>@kullanici-adi.invalid`, contract `placeholderEmail`) in the NOT NULL `email`.
+     */
+    username: text("username"),
+    /**
+     * When `password_hash` was last set (0140). The mirror keeps the newer password of the two
+     * sides (cloud-apply.ts): a reset on the Mac reaches the cloud, a change in the cloud stays.
+     */
+    passwordSetAt: integer("password_set_at", { mode: "timestamp_ms" }),
   },
   (t) => [
     uniqueIndex("users_email_unique").on(t.email),
+    uniqueIndex("users_username_unique").on(sql`lower(${t.username})`),
     index("users_tenant_idx").on(t.tenantId, t.id),
     check("users_role_check", oneOf(t.role, ENUMS.userRole)),
   ],

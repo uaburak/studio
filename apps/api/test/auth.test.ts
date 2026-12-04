@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import {
+  AUTH_MAX_FAILURES_PER_ACCOUNT,
   AUTH_MAX_FAILURES_PER_CLIENT,
-  AUTH_MAX_FAILURES_PER_EMAIL,
   AUTH_MAX_INVITE_FAILURES_PER_CLIENT,
   AUTH_RATE_WINDOW_MS,
   AUTH_SESSION_TTL_MS,
@@ -99,9 +99,10 @@ function accept(token: string, password = PASSWORD, client = lan()) {
   });
 }
 
-function login(address: string, password = PASSWORD, client = lan()) {
+/** The older clients' sign-in body (`email`): still accepted. */
+function login(address: string | null, password = PASSWORD, client = lan()) {
   return call<SessionIssued>("POST", "/api/auth/login", client, {
-    email: address,
+    email: address ?? "",
     password,
     deviceName: "Mac",
     platform: "macos",
@@ -360,13 +361,13 @@ describe("sign-in", () => {
       expect(res.body).toEqual(answers[0]?.body);
     }
     const first = answers[0]?.body as unknown as { error: { message: string } } | undefined;
-    expect(first?.error.message).toBe("E-posta ya da parola hatalı.");
+    expect(first?.error.message).toBe("Kullanıcı adı ya da parola hatalı.");
   });
 
   it("does not count successful sign-ins (no lockout from normal use)", async () => {
     const { user } = await signedIn();
     const client = lan();
-    for (let i = 0; i < AUTH_MAX_FAILURES_PER_EMAIL + 3; i++) {
+    for (let i = 0; i < AUTH_MAX_FAILURES_PER_ACCOUNT + 3; i++) {
       const res = await login(user.email, PASSWORD, client);
       expect(res.status, `sign-in ${i + 1}`).toBe(200);
     }
@@ -374,11 +375,11 @@ describe("sign-in", () => {
 
   it("clears the e-mail's failures on success", async () => {
     const { user } = await signedIn();
-    for (let i = 0; i < AUTH_MAX_FAILURES_PER_EMAIL - 1; i++) {
+    for (let i = 0; i < AUTH_MAX_FAILURES_PER_ACCOUNT - 1; i++) {
       expectCode(await login(user.email, "yanlis-parola-1"), 401, "unauthorized");
     }
     expect((await login(user.email)).status).toBe(200);
-    for (let i = 0; i < AUTH_MAX_FAILURES_PER_EMAIL - 1; i++) {
+    for (let i = 0; i < AUTH_MAX_FAILURES_PER_ACCOUNT - 1; i++) {
       expectCode(await login(user.email, "yanlis-parola-1"), 401, "unauthorized");
     }
     expect((await login(user.email)).status).toBe(200);
@@ -386,7 +387,7 @@ describe("sign-in", () => {
 
   it("locks an e-mail after too many failures from anywhere, until the window passes", async () => {
     const { user } = await signedIn();
-    for (let i = 0; i < AUTH_MAX_FAILURES_PER_EMAIL; i++) {
+    for (let i = 0; i < AUTH_MAX_FAILURES_PER_ACCOUNT; i++) {
       expectCode(await login(user.email, "yanlis-parola-1"), 401, "unauthorized");
     }
     // Even the right password is not checked now: guessing must stop.
@@ -419,13 +420,13 @@ describe("sign-in", () => {
   it("never lets a concurrent burst of guesses past the limit", async () => {
     const { user } = await signedIn();
     const burst = await Promise.all(
-      Array.from({ length: AUTH_MAX_FAILURES_PER_EMAIL + 5 }, () =>
+      Array.from({ length: AUTH_MAX_FAILURES_PER_ACCOUNT + 5 }, () =>
         login(user.email, "yanlis-parola-1"),
       ),
     );
     const checked = burst.filter((r) => r.status === 401).length;
     const refused = burst.filter((r) => r.status === 429).length;
-    expect(checked).toBe(AUTH_MAX_FAILURES_PER_EMAIL);
+    expect(checked).toBe(AUTH_MAX_FAILURES_PER_ACCOUNT);
     expect(refused).toBe(5);
   });
 });
