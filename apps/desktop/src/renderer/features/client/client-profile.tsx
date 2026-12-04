@@ -299,8 +299,9 @@ export function ClientPostSheet({ id, onClose }: { id: string | null; onClose():
           {content.isError ? describeError(content.error) : <Spinner />}
         </p>
       ) : (
-        <div className="flex gap-5">
-          <div className="scroll-area flex max-h-[60vh] w-[360px] shrink-0 flex-col gap-2">
+        // A phone (the web app): the slides above the decision, full width.
+        <div className="flex gap-5 max-sm:flex-col">
+          <div className="scroll-area flex max-h-[60vh] w-[360px] shrink-0 flex-col gap-2 max-sm:max-h-none max-sm:w-full">
             {slides.map((slide) =>
               slide.videoAssetId ? (
                 // biome-ignore lint/a11y/useMediaCaption: the customer's own reel, no captions file

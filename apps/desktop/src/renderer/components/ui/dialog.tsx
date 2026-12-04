@@ -51,7 +51,8 @@ export function Dialog({
         aria-label={label ?? (typeof title === "string" ? title : undefined)}
         tabIndex={-1}
         className={cn(
-          "flex max-h-[86vh] animate-pop-in flex-col rounded-[14px] bg-popover text-body text-fg shadow-popover outline-none",
+          // Never wider than the screen (the web app on a phone).
+          "flex max-h-[86vh] max-w-[calc(100vw-24px)] animate-pop-in flex-col rounded-[14px] bg-popover text-body text-fg shadow-popover outline-none",
           className,
         )}
         style={{ width }}

@@ -2,6 +2,10 @@
 // - cloud mode's session ended → the sign-in screen, full window (nothing of the last account);
 // - a customer (`client`) → the customer's own simple app (features/client);
 // - the owner and an Admin → the app (the Admin's sections trimmed inside it);
+// - the owner in the web app → only the "Mac'e bağlı değil" surface (features/mac-off): the cloud's
+//   publish calendar and one cloud chat, as on the iPhone while the Mac is off (Mac-first plan of
+//   2026-12-04: Studio's data is on the Mac, the cloud's copy is not shown). An Admin keeps the
+//   app, as on the iPhone. The Mac app never shows it;
 // - an account whose Mac needs another start (the owner runs the worker here, others do not) →
 //   one line and a restart button;
 // - the web app opened on `/oauth-done` (back from Facebook Login / LinkedIn OAuth,
@@ -18,12 +22,19 @@ import { openSettings } from "../../features/settings/store.ts";
 import { bridge } from "../../lib/bridge.ts";
 import { isWeb } from "../../lib/platform.ts";
 import { pendingWebInvite } from "../../lib/web-invite.ts";
+import { useWebLayout } from "../../lib/web-layout.ts";
 import { clearOAuthReturn, currentOAuthReturn } from "../../lib/web-oauth-return.ts";
 import { useHost } from "../../state/studio.tsx";
 import { Button, Spinner } from "../ui/controls.tsx";
 import { AppShell } from "./app-shell.tsx";
 
 const ClientApp = lazy(() => import("../../features/client/client-app.tsx"));
+const OwnerWebApp = lazy(() => import("../../features/mac-off/owner-web-app.tsx"));
+
+/** The owner in the web app gets the "Mac'e bağlı değil" surface instead of the app. */
+export function showsMacOffSurface(web: boolean, role: string | undefined): boolean {
+  return web && role === "owner";
+}
 
 function Centered({ children }: { children: React.ReactNode }) {
   return (
@@ -41,6 +52,8 @@ export function AppRoot() {
   const access = useAccess();
   const loginOpen = useCloudPrompts((s) => s.loginOpen);
   const cloud = host?.cloud;
+  // The web app's layout (desktop / phone) on the root element for the stylesheet.
+  useWebLayout();
   // The web app (lib/web-invite.ts): an invite link it was opened with, read once.
   const [invite] = useState(() => (isWeb() ? pendingWebInvite() : null));
   // The web app opened on `/oauth-done` (read once at start; the address is clean already).
@@ -70,6 +83,18 @@ export function AppRoot() {
           Yeniden başlat
         </Button>
       </Centered>
+    );
+  } else if (cloud && showsMacOffSurface(isWeb(), access.role)) {
+    body = (
+      <Suspense
+        fallback={
+          <Centered>
+            <Spinner />
+          </Centered>
+        }
+      >
+        <OwnerWebApp />
+      </Suspense>
     );
   } else if (oauthReturn && cloud && cloud.role !== "client" && access.role !== "client") {
     body = (
