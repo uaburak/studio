@@ -788,7 +788,8 @@ public actor SampleBackend: ConversationService, StudioDataService {
         seedBrandPage()
         let saved = BrandPlanningSettings(
             brandId: brandId, sectorTags: input.sectorTags, disabledCategories: input.disabledCategories,
-            suggestedTags: planningByBrand[brandId]?.suggestedTags ?? [], updatedAt: now)
+            suggestedTags: planningByBrand[brandId]?.suggestedTags ?? [], updatedAt: now,
+            unknownSectorTags: input.unknownSectorTags, unknownDisabledCategories: input.unknownDisabledCategories)
         planningByBrand[brandId] = saved
         return saved
     }

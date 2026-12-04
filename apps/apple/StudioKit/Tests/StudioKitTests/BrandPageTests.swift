@@ -97,6 +97,58 @@ struct BrandPageTests {
         #expect(encoded.contains(#""kurbanBayrami":null"#))
     }
 
+    /// A tag, category or field the Mac / API knows but this build does not survives the phone's save.
+    @Test func specialDaySettingsKeepWhatThisBuildDoesNotKnow() throws {
+        let json = #"""
+        {"brandId":"b","sectorTags":["tarim","denizcilik"],"disabledCategories":["ticari","yerel"],
+         "suggestedTags":["gida"],"updatedAt":"2026-11-30T10:00:00.000Z","regions":["ege"]}
+        """#
+        let decoder = StudioJSON.decoder()
+        let settings = try decoder.decode(BrandPlanningSettings.self, from: Data(json.utf8))
+        #expect(settings.sectorTags == [.tarim])
+        #expect(settings.unknownSectorTags == ["denizcilik"])
+        #expect(settings.disabledCategories == [.ticari])
+        #expect(settings.unknownDisabledCategories == ["yerel"])
+        #expect(settings.unknownFields["regions"] == .array([.string("ege")]))
+
+        // The owner adds Gıda and switches Anma off on the phone.
+        let put = settings.put(tags: [.tarim, .gida], disabled: [.ticari, .anma])
+        let body = try JSONSerialization.jsonObject(with: try StudioJSON.encoder().encode(put)) as? [String: Any]
+        #expect(body?["sectorTags"] as? [String] == ["tarim", "gida", "denizcilik"])
+        #expect(body?["disabledCategories"] as? [String] == ["anma", "ticari", "yerel"])
+        #expect(body?["regions"] as? [String] == ["ege"])
+        #expect(body?["brandId"] == nil && body?["updatedAt"] == nil && body?["suggestedTags"] == nil)
+
+        // The local row shown before the API answers keeps them too, and so does the next change.
+        let shown = settings.choosing(tags: [.gida], disabled: [])
+        #expect(shown.unknownSectorTags == ["denizcilik"])
+        #expect(shown.put(tags: [.gida], disabled: []).sectorTagValues == ["gida", "denizcilik"])
+        #expect(shown.put(tags: [.gida], disabled: []).disabledCategoryValues == ["yerel"])
+
+        // Never saved: an unknown suggested tag is in effect and goes into the first save.
+        let suggested = BrandPlanningSettings(brandId: "b", suggestedTags: [.gida], unknownSuggestedTags: ["denizcilik"])
+        #expect(suggested.isSuggestion)
+        #expect(suggested.put(tags: [.gida], disabled: []).sectorTagValues == ["gida", "denizcilik"])
+
+        // Gidiş-dönüş: the row encodes back with the unknown values in place.
+        let again = try decoder.decode(BrandPlanningSettings.self, from: try StudioJSON.encoder().encode(settings))
+        #expect(again.unknownSectorTags == ["denizcilik"] && again.unknownDisabledCategories == ["yerel"])
+        #expect(again.unknownFields == settings.unknownFields)
+
+        // Bayram corrections: a field of a newer API (another day's correction) survives a change.
+        let rows = try decoder.decode(SpecialDayOverrides.self, from: Data(#"""
+        {"overrides":[{"year":2027,"ramazanBayrami":null,"kurbanBayrami":"2027-05-17","kadirGecesi":"2027-03-04"},
+                      {"year":2028,"ramazanBayrami":"2028-02-27","kurbanBayrami":null,"note":"Diyanet"}],"updatedAt":null}
+        """#.utf8))
+        let changed = BayramYear.setting(.kurban, of: 2027, to: nil, in: rows.overrides)
+        #expect(changed.count == 2, "the 2027 row still corrects a day this build cannot name")
+        let sent = try JSONSerialization.jsonObject(with: try StudioJSON.encoder().encode(changed)) as? [[String: Any]]
+        #expect(sent?[0]["kadirGecesi"] as? String == "2027-03-04")
+        #expect(sent?[0]["kurbanBayrami"] is NSNull)
+        #expect(sent?[1]["note"] as? String == "Diyanet")
+        #expect(sent?[1]["ramazanBayrami"] as? String == "2028-02-27")
+    }
+
     @Test func overviewAndTokenRows() {
         let now = Date()
         let brand = Brand(id: "b", name: "MTM Agro", slug: "mtm-agro", createdAt: now, updatedAt: now)

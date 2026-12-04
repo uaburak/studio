@@ -317,6 +317,11 @@ public enum SectorTag: String, OpenEnum {
 }
 
 /// `GET /api/brands/{id}/planning-settings` (defaults with `updatedAt: nil` until saved once).
+///
+/// Saved as a whole (PUT replaces the row), so what this build does not know is kept and sent
+/// back as it came: a sector tag or category of a newer API (a tag chosen on the Mac stays chosen
+/// when the phone saves) and any field it has no property for. The typed lists hold only the
+/// values this build can name; the others are in the `unknown…` lists, raw.
 public struct BrandPlanningSettings: Codable, Sendable, Hashable {
     public var brandId: EntityID
     public var sectorTags: [SectorTag]
@@ -324,51 +329,210 @@ public struct BrandPlanningSettings: Codable, Sendable, Hashable {
     /// Tags guessed from the brand profile and products.
     public var suggestedTags: [SectorTag]
     public var updatedAt: Date?
+    /// Sector tags of a newer API this build cannot name, as they came.
+    public var unknownSectorTags: [String]
+    /// Switched-off categories of a newer API this build cannot name, as they came.
+    public var unknownDisabledCategories: [String]
+    /// Suggested tags of a newer API this build cannot name, as they came.
+    public var unknownSuggestedTags: [String]
+    /// Fields of a newer API this build has no property for, as they came.
+    public var unknownFields: JSONObject
 
-    public init(brandId: EntityID, sectorTags: [SectorTag] = [], disabledCategories: [SpecialDayCategory] = [], suggestedTags: [SectorTag] = [], updatedAt: Date? = nil) {
+    public init(brandId: EntityID, sectorTags: [SectorTag] = [], disabledCategories: [SpecialDayCategory] = [], suggestedTags: [SectorTag] = [], updatedAt: Date? = nil,
+                unknownSectorTags: [String] = [], unknownDisabledCategories: [String] = [], unknownSuggestedTags: [String] = [], unknownFields: JSONObject = [:]) {
         self.brandId = brandId
         self.sectorTags = sectorTags
         self.disabledCategories = disabledCategories
         self.suggestedTags = suggestedTags
         self.updatedAt = updatedAt
+        self.unknownSectorTags = unknownSectorTags
+        self.unknownDisabledCategories = unknownDisabledCategories
+        self.unknownSuggestedTags = unknownSuggestedTags
+        self.unknownFields = unknownFields
+    }
+
+    static let knownKeys: Set<String> = ["brandId", "sectorTags", "disabledCategories", "suggestedTags", "updatedAt"]
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyCodingKey.self)
+        brandId = try c.decode(EntityID.self, forKey: AnyCodingKey("brandId"))
+        (sectorTags, unknownSectorTags) = OpenEnumList.split(try c.decodeIfPresent([String].self, forKey: AnyCodingKey("sectorTags")) ?? [])
+        (disabledCategories, unknownDisabledCategories) = OpenEnumList.split(try c.decodeIfPresent([String].self, forKey: AnyCodingKey("disabledCategories")) ?? [])
+        (suggestedTags, unknownSuggestedTags) = OpenEnumList.split(try c.decodeIfPresent([String].self, forKey: AnyCodingKey("suggestedTags")) ?? [])
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: AnyCodingKey("updatedAt"))
+        var unknown: JSONObject = [:]
+        for key in c.allKeys where !Self.knownKeys.contains(key.stringValue) {
+            unknown[key.stringValue] = try c.decode(JSONValue.self, forKey: key)
+        }
+        unknownFields = unknown
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: AnyCodingKey.self)
+        for (key, value) in unknownFields where !Self.knownKeys.contains(key) {
+            try c.encode(value, forKey: AnyCodingKey(key))
+        }
+        try c.encode(brandId, forKey: AnyCodingKey("brandId"))
+        try c.encode(OpenEnumList.join(sectorTags, unknownSectorTags), forKey: AnyCodingKey("sectorTags"))
+        try c.encode(OpenEnumList.join(disabledCategories, unknownDisabledCategories), forKey: AnyCodingKey("disabledCategories"))
+        try c.encode(OpenEnumList.join(suggestedTags, unknownSuggestedTags), forKey: AnyCodingKey("suggestedTags"))
+        try c.encode(updatedAt, forKey: AnyCodingKey("updatedAt"))
     }
 
     /// The tags in effect: the owner's once saved, the suggestion before (`effectiveSectorTags`).
     public var effectiveTags: [SectorTag] { updatedAt == nil ? suggestedTags : sectorTags }
 
+    /// The tags in effect that this build cannot name (kept and sent back with a save).
+    public var effectiveUnknownTags: [String] { updatedAt == nil ? unknownSuggestedTags : unknownSectorTags }
+
     /// The tags are the profile's suggestion, never saved yet.
-    public var isSuggestion: Bool { updatedAt == nil && !suggestedTags.isEmpty }
+    public var isSuggestion: Bool { updatedAt == nil && !(suggestedTags.isEmpty && unknownSuggestedTags.isEmpty) }
+
+    /// The PUT body for the owner's choice: the chosen tags and switched-off categories, plus the
+    /// tags and categories in effect that this build cannot name (and unknown fields), unchanged.
+    public func put(tags: Set<SectorTag>, disabled: Set<SpecialDayCategory>) -> BrandPlanningSettingsPut {
+        BrandPlanningSettingsPut(tags: tags, disabled: disabled,
+                                 unknownSectorTags: effectiveUnknownTags,
+                                 unknownDisabledCategories: unknownDisabledCategories,
+                                 unknownFields: unknownFields)
+    }
+
+    /// The row as it reads after the owner's choice (before the API answers): the chosen tags and
+    /// categories, with what this build cannot name carried over.
+    public func choosing(tags: Set<SectorTag>, disabled: Set<SpecialDayCategory>, at date: Date = Date()) -> BrandPlanningSettings {
+        var next = self
+        next.unknownSectorTags = effectiveUnknownTags
+        next.sectorTags = SectorTag.knownCases.filter { tags.contains($0) }
+        next.disabledCategories = SpecialDayCategory.knownCases.filter { disabled.contains($0) }
+        // Shown as the owner's from now on (the API stamps `updatedAt`).
+        next.updatedAt = updatedAt ?? date
+        return next
+    }
 }
 
-/// `PUT /api/brands/{id}/planning-settings` (in catalogue order).
+/// `PUT /api/brands/{id}/planning-settings` (in catalogue order; the values this build cannot
+/// name follow, as they came).
 public struct BrandPlanningSettingsPut: Codable, Sendable, Equatable {
     public var sectorTags: [SectorTag]
     public var disabledCategories: [SpecialDayCategory]
+    /// Tags of a newer API, sent back as they came.
+    public var unknownSectorTags: [String]
+    /// Categories of a newer API, sent back as they came.
+    public var unknownDisabledCategories: [String]
+    /// Fields of a newer API, sent back as they came (`BrandPlanningSettings.unknownFields`).
+    public var unknownFields: JSONObject
 
-    public init(tags: Set<SectorTag>, disabled: Set<SpecialDayCategory>) {
+    public init(tags: Set<SectorTag>, disabled: Set<SpecialDayCategory>,
+                unknownSectorTags: [String] = [], unknownDisabledCategories: [String] = [], unknownFields: JSONObject = [:]) {
         sectorTags = SectorTag.knownCases.filter { tags.contains($0) }
         disabledCategories = SpecialDayCategory.knownCases.filter { disabled.contains($0) }
+        let tagSplit: ([SectorTag], [String]) = OpenEnumList.split(unknownSectorTags)
+        let categorySplit: ([SpecialDayCategory], [String]) = OpenEnumList.split(unknownDisabledCategories)
+        self.unknownSectorTags = tagSplit.1
+        self.unknownDisabledCategories = categorySplit.1
+        self.unknownFields = unknownFields
+    }
+
+    /// The fields of the settings row that never go into a PUT (the API sets them).
+    static let serverKeys: Set<String> = ["brandId", "suggestedTags", "updatedAt"]
+    static let knownKeys: Set<String> = ["sectorTags", "disabledCategories"]
+
+    /// What the body sends as `sectorTags` and `disabledCategories`.
+    public var sectorTagValues: [String] { OpenEnumList.join(sectorTags, unknownSectorTags) }
+    public var disabledCategoryValues: [String] { OpenEnumList.join(disabledCategories, unknownDisabledCategories) }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyCodingKey.self)
+        (sectorTags, unknownSectorTags) = OpenEnumList.split(try c.decodeIfPresent([String].self, forKey: AnyCodingKey("sectorTags")) ?? [])
+        (disabledCategories, unknownDisabledCategories) = OpenEnumList.split(try c.decodeIfPresent([String].self, forKey: AnyCodingKey("disabledCategories")) ?? [])
+        var unknown: JSONObject = [:]
+        for key in c.allKeys where !Self.knownKeys.contains(key.stringValue) {
+            unknown[key.stringValue] = try c.decode(JSONValue.self, forKey: key)
+        }
+        unknownFields = unknown
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: AnyCodingKey.self)
+        for (key, value) in unknownFields where !Self.knownKeys.contains(key) && !Self.serverKeys.contains(key) {
+            try c.encode(value, forKey: AnyCodingKey(key))
+        }
+        try c.encode(sectorTagValues, forKey: AnyCodingKey("sectorTags"))
+        try c.encode(disabledCategoryValues, forKey: AnyCodingKey("disabledCategories"))
+    }
+}
+
+/// Lists of an open enum that keep the values this build cannot name (raw, in order).
+enum OpenEnumList {
+    /// The known values (typed) and the others (raw, once each).
+    static func split<E: OpenEnum>(_ raw: [String]) -> ([E], [String]) {
+        var known: [E] = []
+        var unknown: [String] = []
+        for value in raw {
+            if let item = E(rawValue: value), item != E.unknown {
+                if !known.contains(item) { known.append(item) }
+            } else if !unknown.contains(value) {
+                unknown.append(value)
+            }
+        }
+        return (known, unknown)
+    }
+
+    /// The known values (`.unknown` left out) then the raw ones, once each.
+    static func join<E: OpenEnum>(_ known: [E], _ unknown: [String]) -> [String] {
+        var out: [String] = []
+        for item in known where item != E.unknown && !out.contains(item.rawValue) { out.append(item.rawValue) }
+        for value in unknown where !out.contains(value) { out.append(value) }
+        return out
     }
 }
 
 /// An owner's correction of a year's bayram first days (`YYYY-MM-DD`; nil = the computed one).
+///
+/// The list is saved as a whole (PUT replaces it), so a field of a newer API this build has no
+/// property for (another day's correction made on the Mac) is kept and sent back as it came.
 public struct ReligiousDayOverride: Codable, Sendable, Hashable {
     public var year: Int
     public var ramazanBayrami: String?
     public var kurbanBayrami: String?
+    /// Fields of a newer API this build has no property for, as they came.
+    public var unknownFields: JSONObject
 
-    public init(year: Int, ramazanBayrami: String? = nil, kurbanBayrami: String? = nil) {
+    public init(year: Int, ramazanBayrami: String? = nil, kurbanBayrami: String? = nil, unknownFields: JSONObject = [:]) {
         self.year = year
         self.ramazanBayrami = ramazanBayrami
         self.kurbanBayrami = kurbanBayrami
+        self.unknownFields = unknownFields
     }
 
-    /// Encodes nils as `null` (the contract's shape).
+    static let knownKeys: Set<String> = ["year", "ramazanBayrami", "kurbanBayrami"]
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyCodingKey.self)
+        year = try c.decode(Int.self, forKey: AnyCodingKey("year"))
+        ramazanBayrami = try c.decodeIfPresent(String.self, forKey: AnyCodingKey("ramazanBayrami"))
+        kurbanBayrami = try c.decodeIfPresent(String.self, forKey: AnyCodingKey("kurbanBayrami"))
+        var unknown: JSONObject = [:]
+        for key in c.allKeys where !Self.knownKeys.contains(key.stringValue) {
+            unknown[key.stringValue] = try c.decode(JSONValue.self, forKey: key)
+        }
+        unknownFields = unknown
+    }
+
+    /// Encodes nils as `null` (the contract's shape); unknown fields go back as they came.
     public func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(year, forKey: .year)
-        try c.encode(ramazanBayrami, forKey: .ramazanBayrami)
-        try c.encode(kurbanBayrami, forKey: .kurbanBayrami)
+        var c = encoder.container(keyedBy: AnyCodingKey.self)
+        for (key, value) in unknownFields where !Self.knownKeys.contains(key) {
+            try c.encode(value, forKey: AnyCodingKey(key))
+        }
+        try c.encode(year, forKey: AnyCodingKey("year"))
+        try c.encode(ramazanBayrami, forKey: AnyCodingKey("ramazanBayrami"))
+        try c.encode(kurbanBayrami, forKey: AnyCodingKey("kurbanBayrami"))
+    }
+
+    /// The row still corrects something: a bayram date, or a field this build cannot name.
+    public var hasCorrection: Bool {
+        ramazanBayrami != nil || kurbanBayrami != nil || unknownFields.values.contains { $0 != .null }
     }
 }
 
@@ -457,12 +621,13 @@ public struct BayramYear: Sendable, Hashable {
     }
 
     /// The overrides with one first day set (a date) or cleared (nil: back to the computed one);
-    /// a year left with no correction drops out.
+    /// a year left with no correction drops out. Every other row, and the fields of the changed
+    /// row this build cannot name, stay as they came.
     public static func setting(_ which: Which, of year: Int, to date: String?, in overrides: [ReligiousDayOverride]) -> [ReligiousDayOverride] {
         var row = overrides.first { $0.year == year } ?? ReligiousDayOverride(year: year)
         if which == .ramazan { row.ramazanBayrami = date } else { row.kurbanBayrami = date }
         var out = overrides.filter { $0.year != year }
-        if row.ramazanBayrami != nil || row.kurbanBayrami != nil { out.append(row) }
+        if row.hasCorrection { out.append(row) }
         return out.sorted { $0.year < $1.year }
     }
 }
