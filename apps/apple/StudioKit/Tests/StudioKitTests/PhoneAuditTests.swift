@@ -291,6 +291,43 @@ struct PhoneAuditTests {
         #expect((json?["payload"] as? [String: Any])?["version"] as? Int == 3)
     }
 
+    /// "Görselden okuma" (`visual.vision`): its findings are filed under the check they concern
+    /// with `evidence.rule: "vision"`; the list shows the slide, where it was seen and "AI · görsel".
+    @Test func visionFindingsSayWhereTheyWereSeen() throws {
+        let body = #"""
+        {"id":"r2","contentId":"c1","brandId":"b1","version":4,"versionId":"v4","trigger":"manual","jobId":null,
+         "strictness":"standard","summary":{"pass":1,"warn":1,"fail":1,"fixed":0,"skipped":0},"blocking":1,
+         "results":[
+           {"checkId":"layout.overflow","category":"layout","status":"fail","message":"Başlık kesilmiş görünüyor.","refs":[{"slide":0,"layer":"headline"}],"evidence":{"rule":"vision","issue":"text-cut","where":" başlık, sol üst "},"source":"model","fixable":false},
+           {"checkId":"text.language","category":"text","status":"warn","message":"Görselde yazım hatası: “Hasad”.","refs":[{"slide":1,"layer":null}],"evidence":{"rule":"vision","issue":"typo","where":"alt bant"},"source":"model","fixable":false},
+           {"checkId":"visual.vision","category":"visual","status":"pass","message":"Görsel okundu (2 slayt).","refs":[],"evidence":{"cached":true,"model":"gemini","issues":[1,"x",{"a":null}]},"source":"model","fixable":false},
+           {"checkId":"text.hashtags","category":"text","status":"pass","message":"","refs":[],"evidence":{"rule":"count"},"source":"deterministic","fixable":false}],
+         "model":"haiku","fromVersion":null,"fixedVersion":null,"note":"","createdAt":"2026-12-04T10:00:00.000Z"}
+        """#
+        let run = try StudioJSON.decoder().decode(ContentCheckRun.self, from: Data(body.utf8))
+        let cut = run.results[0]
+        #expect(cut.isVision)
+        #expect(ContentChecks.placeLabel(cut) == "Slayt 1 · headline · başlık, sol üst")
+        #expect(ContentChecks.modelPill(cut) == "AI · görsel")
+        #expect(ContentChecks.placeLabel(run.results[1]) == "Slayt 2 · alt bant")
+        let row = run.results[2]
+        #expect(!row.isVision, "the pass's own row is not a finding read from the picture")
+        #expect(ContentChecks.label(row.checkId) == "Görselden okuma")
+        #expect(ContentChecks.modelPill(row) == "AI")
+        #expect(row.evidence?["cached"] == .bool(true))
+        #expect(ContentChecks.modelPill(run.results[3]) == nil, "a rule's finding has no pill")
+        #expect(ContentChecks.placeLabel(run.results[3]) == "Açıklama")
+        // A vision finding off the slides: where it was seen is the place.
+        var off = cut
+        off.refs = []
+        #expect(ContentChecks.placeLabel(off) == "başlık, sol üst")
+        // The disk copy keeps the evidence; an evidence of another shape never loses the result.
+        let stored = try StudioJSON.decoder().decode(ContentCheckRun.self, from: StudioJSON.encoder().encode(run))
+        #expect(stored.results[0].isVision && stored.results[0].visionWhere == "başlık, sol üst")
+        let odd = try StudioJSON.decoder().decode(ContentCheckResult.self, from: Data(#"{"checkId":"layout.overflow","category":"layout","status":"warn","message":"x","refs":[],"evidence":[1,2],"source":"model","fixable":false}"#.utf8))
+        #expect(odd.evidence == nil && !odd.isVision)
+    }
+
     @Test func approvalGateAsksBeforeApprovingProblems() {
         let fail = ContentCheckResult(checkId: "layout.overflow", category: .layout, status: .fail, message: "Taşıyor.")
         let warn = ContentCheckResult(checkId: "text.language", category: .text, status: .warn, message: "Yazım.")

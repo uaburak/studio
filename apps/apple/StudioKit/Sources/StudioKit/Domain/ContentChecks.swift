@@ -24,7 +24,13 @@ public enum ContentChecks {
         "visual.resolution": "Çözünürlük",
         "visual.distortion": "Bozulma",
         "visual.logo-legibility": "Logo okunurluğu",
+        visionCheckId: "Görselden okuma",
     ]
+
+    /// `VISION_CHECK_ID`: one vision pass over the rendered slides ("Görselden okuma"). Its
+    /// findings are filed under the check they concern (`evidence.rule: "vision"`); its own row
+    /// says whether the pass ran or was skipped.
+    public static let visionCheckId = "visual.vision"
 
     /// "Metin taşması" (an id from a newer worker: the id itself).
     public static func label(_ checkId: String) -> String { labels[checkId] ?? checkId }
@@ -98,17 +104,31 @@ public enum ContentChecks {
         return .skipped
     }
 
-    /// "Slayt 2 · headline", "Slayt 1", "Açıklama", "Brief" (nil: the whole post).
+    /// "Slayt 2 · headline", "Slayt 1", "Açıklama", "Brief" (nil: the whole post). A finding read
+    /// from the picture ("Görselden okuma") adds where it was seen: "Slayt 1 · headline · başlık,
+    /// sol üst" (the desktop's `placeLabel`).
     public static func placeLabel(_ result: ContentCheckResult) -> String? {
+        let seen = result.isVision ? result.visionWhere : nil
         if let ref = result.refs.first {
+            var onSlide: String?
             if let slide = ref.slide {
-                return ref.layer.map { "Slayt \(slide + 1) · \($0)" } ?? "Slayt \(slide + 1)"
+                onSlide = ref.layer.map { "Slayt \(slide + 1) · \($0)" } ?? "Slayt \(slide + 1)"
+            } else if let layer = ref.layer {
+                onSlide = layer
             }
-            if let layer = ref.layer { return layer }
+            if let onSlide { return seen.map { "\(onSlide) · \($0)" } ?? onSlide }
         }
+        if let seen { return seen }
         if result.checkId.hasPrefix("text.") { return "Açıklama" }
         if result.checkId.hasPrefix("brief.") { return "Brief" }
         return nil
+    }
+
+    /// The pill of a model finding: "AI", or "AI · görsel" when read from the picture (nil for a
+    /// rule's finding; the desktop's `modelPill`).
+    public static func modelPill(_ result: ContentCheckResult) -> String? {
+        guard result.isModel else { return nil }
+        return result.isVision ? "AI · görsel" : "AI"
     }
 
     /// "Metin taşması: Başlık kutusuna sığmıyor." for the results that hold approval back.

@@ -41,6 +41,8 @@ const MODELS = [
   "SocialAccount",
   "OAuthFlow",
   "OAuthFlowStarted",
+  "OAuthAppConfig",
+  "BrandCheckSettings",
   "PlanScheduleResult",
   "MusicTrack",
   "MusicTrackList",

@@ -83,8 +83,11 @@ public struct ContentCheckResult: Codable, Sendable, Hashable {
     public var source: String
     /// "Düzelt" can fix it automatically (on the Mac).
     public var fixable: Bool
+    /// Measured facts (ratio, px, the quoted text …); a finding read from the picture has
+    /// `rule: "vision"` and where it was seen (`where`).
+    public var evidence: JSONObject?
 
-    public init(checkId: String, category: CheckCategory, status: CheckStatus, message: String, refs: [CheckRef] = [], source: String = "deterministic", fixable: Bool = false) {
+    public init(checkId: String, category: CheckCategory, status: CheckStatus, message: String, refs: [CheckRef] = [], source: String = "deterministic", fixable: Bool = false, evidence: JSONObject? = nil) {
         self.checkId = checkId
         self.category = category
         self.status = status
@@ -92,9 +95,10 @@ public struct ContentCheckResult: Codable, Sendable, Hashable {
         self.refs = refs
         self.source = source
         self.fixable = fixable
+        self.evidence = evidence
     }
 
-    private enum CodingKeys: String, CodingKey { case checkId, category, status, message, refs, source, fixable }
+    private enum CodingKeys: String, CodingKey { case checkId, category, status, message, refs, source, fixable, evidence }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -105,10 +109,21 @@ public struct ContentCheckResult: Codable, Sendable, Hashable {
         refs = (try? c.decodeIfPresent([CheckRef].self, forKey: .refs)) ?? []
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? "deterministic"
         fixable = try c.decodeIfPresent(Bool.self, forKey: .fixable) ?? false
+        // Free-form: a shape this build cannot read never loses the result.
+        evidence = (try? c.decodeIfPresent(JSONObject.self, forKey: .evidence)) ?? nil
     }
 
     /// From the model pass ("AI").
     public var isModel: Bool { source == "model" }
+
+    /// Read from the rendered picture by the vision pass ("Görselden okuma", `isVisionResult`).
+    public var isVision: Bool { evidence?["rule"]?.stringValue == "vision" }
+
+    /// Where the vision pass saw it ("başlık, sol üst"), when it said.
+    public var visionWhere: String? {
+        guard let text = evidence?["where"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
 }
 
 public struct CheckSummary: Codable, Sendable, Hashable {

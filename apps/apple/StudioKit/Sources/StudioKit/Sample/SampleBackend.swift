@@ -765,11 +765,18 @@ public actor SampleBackend: ConversationService, StudioDataService {
     }
 
     public func saveCheckSettings(brandId: EntityID, _ input: BrandCheckSettingsPut) async throws -> BrandCheckSettings {
+        // As a newer API that knows every field the body carries: what it was sent, it keeps.
         let saved = BrandCheckSettings(
             brandId: brandId, disabledChecks: input.disabledChecks, bannedWords: input.bannedWords,
-            strictness: input.strictness, autoFix: input.autoFix, updatedAt: now)
+            strictness: input.strictness, autoFix: input.autoFix, updatedAt: now,
+            unknownFields: input.unknownFields, unknownStrictness: input.unknownStrictness)
         checkSettingsByBrand[brandId] = saved
         return saved
+    }
+
+    /// Tests: the brand's check settings as a newer API (the Mac) left them.
+    public func setCheckSettings(_ settings: BrandCheckSettings) {
+        checkSettingsByBrand[settings.brandId] = settings
     }
 
     public func planningSettings(brandId: EntityID) async throws -> BrandPlanningSettings {

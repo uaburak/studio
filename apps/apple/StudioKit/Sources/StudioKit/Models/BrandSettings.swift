@@ -10,9 +10,14 @@ import Foundation
 // MARK: - Checks
 
 /// `GET /api/brands/{id}/check-settings` (defaults with `updatedAt: nil` until saved once).
+///
+/// Saved as a whole (PUT replaces the row), so what this build does not know is kept and sent
+/// back as it came: a check id of a newer API (a check switched off on the Mac stays off when the
+/// phone saves), a strictness it cannot name, and any field it has no property for
+/// (`unknownFields`). Saving from the phone never resets what the Mac set.
 public struct BrandCheckSettings: Codable, Sendable, Hashable {
     public var brandId: EntityID
-    /// Switched-off checks (every other check runs).
+    /// Switched-off checks (every other check runs), ids this build does not know included.
     public var disabledChecks: [String]
     /// Words that must not appear in the caption or slide texts.
     public var bannedWords: [String]
@@ -20,23 +25,68 @@ public struct BrandCheckSettings: Codable, Sendable, Hashable {
     /// Fix fixable findings right after a generation (a new version).
     public var autoFix: Bool
     public var updatedAt: Date?
+    /// Fields of a newer API this build has no property for, as they came.
+    public var unknownFields: JSONObject
+    /// The strictness as the API named it when this build cannot (`strictness == .unknown`).
+    public var unknownStrictness: String?
 
-    public init(brandId: EntityID, disabledChecks: [String] = [], bannedWords: [String] = [], strictness: CheckStrictness = .standard, autoFix: Bool = true, updatedAt: Date? = nil) {
+    public init(brandId: EntityID, disabledChecks: [String] = [], bannedWords: [String] = [], strictness: CheckStrictness = .standard, autoFix: Bool = true, updatedAt: Date? = nil, unknownFields: JSONObject = [:], unknownStrictness: String? = nil) {
         self.brandId = brandId
         self.disabledChecks = disabledChecks
         self.bannedWords = bannedWords
         self.strictness = strictness
         self.autoFix = autoFix
         self.updatedAt = updatedAt
+        self.unknownFields = unknownFields
+        self.unknownStrictness = unknownStrictness
     }
 
-    /// The PUT body (unknown check ids and strictness are not sent back).
+    static let knownKeys: Set<String> = ["brandId", "disabledChecks", "bannedWords", "strictness", "autoFix", "updatedAt"]
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyCodingKey.self)
+        brandId = try c.decode(EntityID.self, forKey: AnyCodingKey("brandId"))
+        disabledChecks = try c.decodeIfPresent([String].self, forKey: AnyCodingKey("disabledChecks")) ?? []
+        bannedWords = try c.decodeIfPresent([String].self, forKey: AnyCodingKey("bannedWords")) ?? []
+        let rawStrictness = try c.decodeIfPresent(String.self, forKey: AnyCodingKey("strictness"))
+        strictness = rawStrictness.map { CheckStrictness(rawValue: $0) ?? .unknown } ?? .standard
+        unknownStrictness = strictness == .unknown ? rawStrictness : nil
+        autoFix = try c.decodeIfPresent(Bool.self, forKey: AnyCodingKey("autoFix")) ?? true
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: AnyCodingKey("updatedAt"))
+        var unknown: JSONObject = [:]
+        for key in c.allKeys where !Self.knownKeys.contains(key.stringValue) {
+            unknown[key.stringValue] = try c.decode(JSONValue.self, forKey: key)
+        }
+        unknownFields = unknown
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: AnyCodingKey.self)
+        for (key, value) in unknownFields where !Self.knownKeys.contains(key) {
+            try c.encode(value, forKey: AnyCodingKey(key))
+        }
+        try c.encode(brandId, forKey: AnyCodingKey("brandId"))
+        try c.encode(disabledChecks, forKey: AnyCodingKey("disabledChecks"))
+        try c.encode(bannedWords, forKey: AnyCodingKey("bannedWords"))
+        try c.encode(strictness == .unknown ? (unknownStrictness ?? CheckStrictness.standard.rawValue) : strictness.rawValue, forKey: AnyCodingKey("strictness"))
+        try c.encode(autoFix, forKey: AnyCodingKey("autoFix"))
+        try c.encodeIfPresent(updatedAt, forKey: AnyCodingKey("updatedAt"))
+    }
+
+    /// The PUT body: the known checks in catalog order (as the Mac sends them), then the ids this
+    /// build does not know as they came; an unnamed strictness and unknown fields go back as
+    /// they came.
     public var put: BrandCheckSettingsPut {
-        BrandCheckSettingsPut(
-            disabledChecks: CheckCatalog.ids.filter { disabledChecks.contains($0) },
+        let known = CheckCatalog.ids.filter { disabledChecks.contains($0) }
+        var unknown: [String] = []
+        for id in disabledChecks where !CheckCatalog.ids.contains(id) && !unknown.contains(id) { unknown.append(id) }
+        return BrandCheckSettingsPut(
+            disabledChecks: known + unknown,
             bannedWords: bannedWords,
-            strictness: strictness == .unknown ? .standard : strictness,
-            autoFix: autoFix)
+            strictness: strictness,
+            autoFix: autoFix,
+            unknownStrictness: strictness == .unknown ? unknownStrictness : nil,
+            unknownFields: unknownFields)
     }
 
     public func isEnabled(_ id: String) -> Bool { !disabledChecks.contains(id) }
@@ -47,13 +97,65 @@ public struct BrandCheckSettingsPut: Codable, Sendable, Equatable {
     public var bannedWords: [String]
     public var strictness: CheckStrictness
     public var autoFix: Bool
+    /// The strictness as the API named it, when this build cannot (sent back unchanged).
+    public var unknownStrictness: String?
+    /// Fields of a newer API, sent back as they came (`BrandCheckSettings.unknownFields`).
+    public var unknownFields: JSONObject
 
-    public init(disabledChecks: [String], bannedWords: [String], strictness: CheckStrictness, autoFix: Bool) {
+    public init(disabledChecks: [String], bannedWords: [String], strictness: CheckStrictness, autoFix: Bool,
+                unknownStrictness: String? = nil, unknownFields: JSONObject = [:]) {
         self.disabledChecks = disabledChecks
         self.bannedWords = bannedWords
         self.strictness = strictness
         self.autoFix = autoFix
+        self.unknownStrictness = unknownStrictness
+        self.unknownFields = unknownFields
     }
+
+    /// The fields of the settings row that never go into a PUT (the API sets them).
+    static let serverKeys: Set<String> = ["brandId", "updatedAt"]
+    static let knownKeys: Set<String> = ["disabledChecks", "bannedWords", "strictness", "autoFix"]
+
+    /// What strictness the body sends: a known one, else the API's own unnamed value, else the default.
+    public var strictnessValue: String {
+        strictness != .unknown ? strictness.rawValue : (unknownStrictness ?? CheckStrictness.standard.rawValue)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: AnyCodingKey.self)
+        disabledChecks = try c.decodeIfPresent([String].self, forKey: AnyCodingKey("disabledChecks")) ?? []
+        bannedWords = try c.decodeIfPresent([String].self, forKey: AnyCodingKey("bannedWords")) ?? []
+        let raw = try c.decodeIfPresent(String.self, forKey: AnyCodingKey("strictness"))
+        strictness = raw.map { CheckStrictness(rawValue: $0) ?? .unknown } ?? .standard
+        unknownStrictness = strictness == .unknown ? raw : nil
+        autoFix = try c.decodeIfPresent(Bool.self, forKey: AnyCodingKey("autoFix")) ?? true
+        var unknown: JSONObject = [:]
+        for key in c.allKeys where !Self.knownKeys.contains(key.stringValue) {
+            unknown[key.stringValue] = try c.decode(JSONValue.self, forKey: key)
+        }
+        unknownFields = unknown
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: AnyCodingKey.self)
+        for (key, value) in unknownFields where !Self.knownKeys.contains(key) && !Self.serverKeys.contains(key) {
+            try c.encode(value, forKey: AnyCodingKey(key))
+        }
+        try c.encode(disabledChecks, forKey: AnyCodingKey("disabledChecks"))
+        try c.encode(bannedWords, forKey: AnyCodingKey("bannedWords"))
+        try c.encode(strictnessValue, forKey: AnyCodingKey("strictness"))
+        try c.encode(autoFix, forKey: AnyCodingKey("autoFix"))
+    }
+}
+
+/// A coding key for any name (models that keep the fields they do not know).
+public struct AnyCodingKey: CodingKey, Hashable, Sendable {
+    public var stringValue: String
+    public var intValue: Int? { nil }
+
+    public init(_ name: String) { stringValue = name }
+    public init?(stringValue: String) { self.stringValue = stringValue }
+    public init?(intValue: Int) { nil }
 }
 
 extension CheckStrictness {
@@ -120,6 +222,7 @@ public enum CheckCatalog {
         Check(id: "visual.resolution", category: .visual, label: "Çözünürlük", description: "Görseller yeterli çözünürlükte, yükleniyor ve dosya platform sınırında.", source: "deterministic", fixable: false),
         Check(id: "visual.distortion", category: .visual, label: "Bozulma", description: "Görseller esnetilmemiş, yuvalar oranlarına uygun.", source: "deterministic", fixable: false),
         Check(id: "visual.logo-legibility", category: .visual, label: "Logo okunurluğu", description: "Logo okunacak büyüklükte.", source: "deterministic", fixable: false),
+        Check(id: ContentChecks.visionCheckId, category: .visual, label: "Görselden okuma", description: "Render edilmiş görsel yapay zekâyla okunur (sürüm başına bir kez, ücretli): kesilen ya da okunaksız metin, kontrast, görseldeki yazım hatası, logo, marka renk/font ve güvenli alan. Bulgular ilgili kontrollerde görünür.", source: "model", fixable: false),
     ]
 
     public static var ids: [String] { all.map(\.id) }

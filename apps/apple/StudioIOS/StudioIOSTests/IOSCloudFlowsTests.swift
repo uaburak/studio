@@ -226,6 +226,46 @@ struct IOSCloudFlowsTests {
         #expect(app.surfaceRevision == before)
     }
 
+    // MARK: Kontroller: "Görselden okuma" and what the phone does not know
+
+    /// Saving the brand's check settings on the phone keeps what the Mac set that this build
+    /// cannot name (a check, a field), and "Görselden okuma" has its switch.
+    @Test func savingChecksOnThePhoneKeepsWhatTheMacSet() async throws {
+        let (app, backend) = await makeApp()
+        await backend.setCheckSettings(BrandCheckSettings(
+            brandId: SampleData.mtm, disabledChecks: ["visual.vision", "layout.motion"], strictness: .unknown,
+            unknownFields: ["visionBudget": .object(["perMonth": .number(25)])], unknownStrictness: "paranoid"))
+        let model = BrandPageModel(app: app, brandId: SampleData.mtm)
+        await model.load()
+        let screen = BrandChecksViewController(model: model)
+        let nav = UINavigationController(rootViewController: screen)
+        let window = ClientTestKit.host(nav)
+        defer { window.isHidden = true }
+        await waitUntil { texts(in: screen.view).contains("Görselden okuma") }
+        #expect(texts(in: screen.view).contains("Görselden okuma"))
+        #expect(model.checks?.isEnabled("visual.vision") == false, "switched off on the Mac")
+
+        model.changeChecks { $0.bannedWords.append("bedava") }
+        await waitUntil { model.settingsSave == .saved }
+        let saved = try await backend.checkSettings(brandId: SampleData.mtm)
+        #expect(saved.bannedWords == ["bedava"])
+        #expect(saved.disabledChecks == ["visual.vision", "layout.motion"], "still off after the phone's save")
+        #expect(saved.unknownStrictness == "paranoid")
+        #expect(saved.unknownFields["visionBudget"] == .object(["perMonth": .number(25)]))
+    }
+
+    /// The Kontroller list of a post: a finding read from the picture says where it was seen and
+    /// carries "AI · görsel".
+    @Test func aVisionFindingShowsItsPlaceAndPill() async throws {
+        let result = ContentCheckResult(
+            checkId: "layout.overflow", category: .layout, status: .fail, message: "Başlık kesilmiş.",
+            refs: [CheckRef(slide: 0, layer: "headline")], source: "model",
+            evidence: ["rule": .string("vision"), "where": .string("başlık, sol üst")])
+        #expect(ContentChecks.placeLabel(result) == "Slayt 1 · headline · başlık, sol üst")
+        #expect(ContentChecks.modelPill(result) == "AI · görsel")
+        #expect(ContentChecks.label("visual.vision") == "Görselden okuma")
+    }
+
     @Test func anAdminKeepsTheOwnerNoteAndAPairedPhoneConnectsOnTheMac() async {
         let admin = await ClientTestKit.app(session: ClientTestKit.account(role: .member, access: ClientTestKit.adminAccess),
                                             me: (ClientTestKit.user(role: .member, brands: ["b1"]), ClientTestKit.adminAccess)).0
