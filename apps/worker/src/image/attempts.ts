@@ -27,6 +27,9 @@ import type { LabelCheck } from "./label-check.ts";
 import { reportSummary } from "./verify.ts";
 import type { ZoneFinding } from "./zone.ts";
 
+/** How a try's placement was measured (zone.ts; handler `zoneOf`). */
+export type ZoneMeasuredBy = "vision" | "model" | "vision_top" | null;
+
 export type ProblemCode =
   | "label"
   | "shape"
@@ -46,6 +49,8 @@ export interface AttemptProblem {
   fix?: string;
   /** How far off (0…1; zone fit): added to the penalty so the closest try wins. */
   severity?: number;
+  /** Zone fit: > 0 the product stood too high by this share of the frame, < 0 too low. */
+  vertical?: number;
 }
 
 export interface AttemptEvaluation {
@@ -62,7 +67,21 @@ export interface AttemptEvaluation {
    * or the real product's own label in a composite): shown as fine in the report.
    */
   forgiven: string[];
+  /**
+   * The layout's placement could not be measured on this try (zone.ts: neither a fitting Vision
+   * box nor the product's own box): not a fault, but not a fit either. `penalty` carries
+   * `UNMEASURED_PLACEMENT_PENALTY` so such a try never beats a measured try with a small deviation
+   * just because nothing was measured.
+   */
+  placementUncertain?: boolean;
 }
+
+/**
+ * The penalty of a try whose placement could not be measured: as much as a placement fault of
+ * medium size (weight 3 + one note 0.1 + severity 0.5). A measured try off by a little (severity
+ * under 0.5, i.e. a few percent of the frame) still wins; one far off loses.
+ */
+export const UNMEASURED_PLACEMENT_PENALTY = 3.6;
 
 /** How much a problem weighs when choosing the best try. */
 export const PROBLEM_WEIGHT: Record<ProblemCode, number> = {
@@ -140,6 +159,8 @@ export function evaluateAttempt(input: {
   strayText?: readonly string[];
   /** The zone checks (zone.ts): the product's box against the layout, blank overlay bands. */
   zone?: readonly ZoneFinding[];
+  /** The zone's placement could not be (fully) measured: penalised as uncertain, not a fault. */
+  zoneUncertain?: boolean;
 }): AttemptEvaluation {
   const problems: AttemptProblem[] = [];
   let looked = false;
@@ -203,6 +224,7 @@ export function evaluateAttempt(input: {
       note: finding.note,
       fix: finding.fix,
       severity: finding.severity,
+      ...(finding.vertical !== undefined ? { vertical: finding.vertical } : {}),
     });
   }
 
@@ -222,7 +244,8 @@ export function evaluateAttempt(input: {
   const penalty =
     [...codes].reduce((sum, c) => sum + PROBLEM_WEIGHT[c], 0) +
     problems.length * 0.1 +
-    problems.reduce((sum, p) => sum + Math.max(0, Math.min(1, p.severity ?? 0)), 0);
+    problems.reduce((sum, p) => sum + Math.max(0, Math.min(1, p.severity ?? 0)), 0) +
+    (input.zoneUncertain ? UNMEASURED_PLACEMENT_PENALTY : 0);
   return {
     passed: looked && !blind && problems.length === 0,
     verifiable: looked && !blind,
@@ -230,6 +253,7 @@ export function evaluateAttempt(input: {
     penalty: Math.round(penalty * 100) / 100,
     labelScore,
     forgiven,
+    ...(input.zoneUncertain ? { placementUncertain: true } : {}),
   };
 }
 
@@ -302,16 +326,67 @@ const DEFAULT_FIX: Record<ProblemCode, string> = {
     "Make it look like a real professional photograph: sharp, natural light and shadows, no melted letters or warped edges.",
 };
 
+/** The vertical drift of one try (the largest by size; > 0 too high), 0 when none measured. */
+export function verticalDrift(problems: readonly AttemptProblem[]): number {
+  let drift = 0;
+  for (const p of problems) {
+    if (p.vertical !== undefined && Math.abs(p.vertical) > Math.abs(drift)) drift = p.vertical;
+  }
+  return drift;
+}
+
+function pctOf(share: number): string {
+  return `${Math.max(1, Math.round(Math.abs(share) * 100))}%`;
+}
+
+/**
+ * The placement line that leads the correction when the product drifted up or down: its size,
+ * and when the tries before drifted the SAME way, all of them and a stronger push each time
+ * (the first real try, 2026-12-06: three tries, the product too high every time; the same
+ * sentence repeated did not move it). "" when the last try had no vertical drift.
+ */
+export function placementEscalation(history: readonly (readonly AttemptProblem[])[]): string {
+  const drifts = history.map(verticalDrift);
+  const last = drifts[drifts.length - 1] ?? 0;
+  if (Math.abs(last) < 0.01) return "";
+  const high = last > 0;
+  // The run of tries (ending with the last) that drifted the same way.
+  const run: number[] = [];
+  for (let i = drifts.length - 1; i >= 0; i--) {
+    const d = drifts[i] ?? 0;
+    if (Math.abs(d) < 0.01 || d > 0 !== high) break;
+    run.unshift(d);
+  }
+  const n = run.length;
+  // Models under-correct: ask for a bigger move each time the same drift repeats.
+  const move = Math.abs(last) * (1 + 0.5 * (n - 1));
+  if (high) {
+    if (n === 1) {
+      return `- PLACEMENT FIRST: the product stood about ${pctOf(last)} of the frame height too HIGH. Place it lower by about ${pctOf(move)} of the frame height: its base down on the ground line, standing directly on the ground or a low flat surface (nothing under it), camera level with it.`;
+    }
+    return `- PLACEMENT FIRST (most important): in each of the last ${n} tries the product stood too HIGH (about ${run.map(pctOf).join(", ")} of the frame height). Lowering it a little was not enough. This time place it CLEARLY lower — move it down by about ${pctOf(move)} of the frame height, lower than feels natural: its base on the ground line just above the bottom area, standing directly on the ground (no crate, box, table, stool, plinth or pedestal under it; lower the surface it stands on), the camera lower and level with the product, its top well below the headline area.`;
+  }
+  if (n === 1) {
+    return `- PLACEMENT FIRST: the product stood about ${pctOf(last)} of the frame height too LOW. Place it higher by about ${pctOf(move)} of the frame height so its base sits on the ground line and the ground continues below it.`;
+  }
+  return `- PLACEMENT FIRST (most important): in each of the last ${n} tries the product stood too LOW (about ${run.map(pctOf).join(", ")} of the frame height). This time place it CLEARLY higher — move it up by about ${pctOf(move)} of the frame height: its base on the ground line, the ground continuing calmly below it under the logos.`;
+}
+
 /**
  * The corrective part of the next try's prompt: the previous picture was rejected, here is what
- * broke and how to fix it (one line per problem, deduplicated).
+ * broke and how to fix it (one line per problem, deduplicated). `history` holds the problems of
+ * every try so far, the last one included: a vertical drift is then named with its direction and
+ * size across the tries, first, and pushed harder when it repeats (`placementEscalation`).
  */
 export function correctiveInstructions(
   attempt: number,
   problems: readonly AttemptProblem[],
+  history: readonly (readonly AttemptProblem[])[] = [problems],
 ): string {
   if (problems.length === 0) return "";
   const lines = new Set<string>();
+  const placement = placementEscalation(history.length > 0 ? history : [problems]);
+  if (placement) lines.add(placement);
   for (const p of problems) {
     lines.add(`- ${p.fix ?? DEFAULT_FIX[p.code]} (Found: ${p.note})`);
   }
@@ -390,18 +465,37 @@ export function attemptsLineFromEntries(entries: readonly ApprovalAttempt[]): st
  */
 export function withZoneNote(
   report: ApprovalCheckReport | null,
-  zone: { findings: readonly ZoneFinding[]; measuredBy: "vision" | "model" | null } | null,
+  zone: {
+    findings: readonly ZoneFinding[];
+    /**
+     * How the placement was measured: Vision's fitting box, the model's box of the product alone,
+     * only the top edge of Vision's box (`vision_top`: the product's own box could not be read),
+     * or not at all.
+     */
+    measuredBy: ZoneMeasuredBy;
+    /** The shape (box ratio) check could not use a box of the product alone (not a fault). */
+    shapeUnmeasured?: boolean;
+  } | null,
 ): ApprovalCheckReport | null {
   if (!report || !zone) return report;
+  const shapeNote = zone.shapeUnmeasured
+    ? " Ürünün oranı ölçülemedi (Apple Vision kutusu ürünün durduğu yüzeyi de kapsıyor, ürünün kendi kutusu okunamadı; oran hata sayılmadı)."
+    : "";
+  const addSummary = (text: string): ApprovalCheckReport => ({
+    ...report,
+    summary: clip(`${report.summary ? `${report.summary} ` : ""}${text}`.trim(), 2_000),
+  });
   if (!zone.measuredBy) {
-    return {
-      ...report,
-      summary: clip(
-        `${report.summary ? `${report.summary} ` : ""}Ürünün yeri ölçülemedi (yalnızca ürünün kutusu okunamadı; yerleşim hata sayılmadı); yerleşime elle bakın.`,
-        2_000,
-      ),
-    };
+    return addSummary(
+      `Ürünün yeri ölçülemedi (yalnızca ürünün kutusu okunamadı; yerleşim hata sayılmadı); yerleşime elle bakın.${shapeNote}`,
+    );
   }
+  if (zone.measuredBy === "vision_top") {
+    return addSummary(
+      `Ürünün kendi kutusu okunamadı: yalnızca üst kenarı (Apple Vision) denetlendi, tabanı ve yanları ölçülemedi; yerleşime elle bakın.${shapeNote}`,
+    );
+  }
+  if (shapeNote) return withZoneNote(addSummary(shapeNote), { ...zone, shapeUnmeasured: false });
   if (zone.findings.some((f) => f.code === "placement")) return report;
   const by = zone.measuredBy === "vision" ? "Apple Vision" : "yapay zekâ";
   return {

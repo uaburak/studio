@@ -149,6 +149,13 @@ function mainColor(m: ProductMeasure | null): string | null {
 export function compareGeometry(
   reference: ProductMeasure | null,
   generated: GeneratedMeasure,
+  options: {
+    /**
+     * The box may include the ground the product stands on (a zone's layout lets it run down to
+     * the bottom edge): touching the bottom edge is not a cut.
+     */
+    bottomEdgeIsGround?: boolean;
+  } = {},
 ): GeometryFinding[] {
   const out: GeometryFinding[] = [];
   const { box } = generated;
@@ -156,7 +163,7 @@ export function compareGeometry(
     box.x <= EDGE_MARGIN ? "sol" : "",
     box.y <= EDGE_MARGIN ? "üst" : "",
     box.x + box.width >= 1 - EDGE_MARGIN ? "sağ" : "",
-    box.y + box.height >= 1 - EDGE_MARGIN ? "alt" : "",
+    !options.bottomEdgeIsGround && box.y + box.height >= 1 - EDGE_MARGIN ? "alt" : "",
   ].filter(Boolean);
   if (touches.length > 0) {
     out.push({

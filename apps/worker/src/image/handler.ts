@@ -59,6 +59,7 @@ import {
   pickBest,
   problemsTr,
   withZoneNote,
+  type ZoneMeasuredBy,
 } from "./attempts.ts";
 import { cutoutProduct, removeDir, visionWorkDir, writeUpright } from "./compose.ts";
 import {
@@ -107,6 +108,7 @@ import {
   zoneCompositionRule,
   zoneFitFindings,
   zoneGuideEnabled,
+  zoneTopFindings,
 } from "./zone.ts";
 
 /** The most pictures one image call gets (the request's own limit, `referenceAssetIds`). */
@@ -816,43 +818,66 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             bytes: Uint8Array,
             visionBox: NormBox | null,
             frame: { width: number; height: number },
-          ): Promise<{ findings: ZoneFinding[]; measuredBy: "vision" | "model" | null }> => {
-            if (!zone || !productMode) return { findings: [], measuredBy: null };
+          ): Promise<{
+            findings: ZoneFinding[];
+            measuredBy: ZoneMeasuredBy;
+            /** The product's own box (no surface under it), when known: the shape check's. */
+            productBox: NormBox | null;
+          }> => {
+            if (!zone || !productMode) return { findings: [], measuredBy: null, productBox: null };
+            let whyNoBox = "";
             const located = async (): Promise<NormBox | null> => {
               const model = visionCaller("verify");
-              if (!model) return null;
+              if (!model) {
+                whyNoBox = "görsel okuyabilen model yok";
+                return null;
+              }
               try {
-                return await locateProductWithModel(
+                const res = await locateProductWithModel(
                   model,
                   bytes,
                   products.map((p) => p.name),
                   signal,
                 );
+                if (!res.box) {
+                  whyNoBox = res.failure ?? "bilinmeyen neden";
+                  deps.logger.info(
+                    `[job ${ctx.jobId}] product box not read: ${whyNoBox}${res.raw ? ` (answer: ${res.raw})` : ""}`,
+                  );
+                }
+                return res.box;
               } catch (error) {
                 if (signal.aborted) throw error;
+                whyNoBox = `çağrı hatası: ${(error as Error).message}`;
                 deps.logger.warn(
                   `[job ${ctx.jobId}] locating the product failed: ${(error as Error).message}`,
                 );
                 return null;
               }
             };
-            // Vision's foreground mask covers everything in front: the stone or plinth the
-            // product stands on (the usual case) reads as "spilling out". Its "fits" is trusted;
-            // its "does not fit" is only a reason to ask the model for the product's own box,
-            // and without that box the placement is reported as not measured, never a fault.
+            // Vision's foreground mask covers everything in front: the stone or crate the
+            // product stands on reads as "spilling out". Its "fits" is trusted; its "does not
+            // fit" is only a reason to ask the model for the product's own box. Without that
+            // box only Vision's TOP edge is judged (nothing under the product reaches above
+            // it); the rest is "not measured", never a fault.
             let placement: ZoneFinding[] = [];
-            let measuredBy: "vision" | "model" | null = null;
+            let measuredBy: ZoneMeasuredBy = null;
+            let productBox: NormBox | null = null;
             const visionFindings = visionBox ? zoneFitFindings(zone, visionBox) : null;
-            if (visionFindings && visionFindings.length === 0) {
+            if (visionBox && visionFindings && visionFindings.length === 0) {
               measuredBy = "vision";
+              productBox = visionBox;
             } else {
               const box = await located();
               if (box) {
                 placement = zoneFitFindings(zone, box);
                 measuredBy = "model";
-              } else if (visionFindings) {
+                productBox = box;
+              } else if (visionBox && visionFindings) {
+                placement = zoneTopFindings(zone, visionBox);
+                measuredBy = "vision_top";
                 deps.logger.info(
-                  `[job ${ctx.jobId}] placement not judged: Vision box does not fit (${visionFindings.map((f) => f.note).join("; ")}) and the model gave no product box`,
+                  `[job ${ctx.jobId}] placement judged on Vision's top edge only: Vision box does not fit (${visionFindings.map((f) => f.note).join("; ")}) and the model gave no product box (${whyNoBox})${placement.length > 0 ? `; top: ${placement.map((f) => f.note).join("; ")}` : ""}`,
                 );
               }
             }
@@ -861,7 +886,42 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               ...placement,
               ...(await bandFindings(bytes, zone)),
             ];
-            return { findings, measuredBy };
+            return { findings, measuredBy, productBox };
+          };
+
+          /**
+           * With a zone the shape (box ratio) and cut-edge checks use the product's own box:
+           * Vision's mask also covers the crate or stone under it (its ratio came out 0.48 for
+           * a bottle of 0.36 on the first real try). Without that box the ratio is not judged
+           * ("ölçülemedi") and only the cut edges other than the bottom (where the ground runs
+           * on) are kept. Without a zone nothing changes.
+           */
+          const zoneGeometry = (
+            findings: GeometryFinding[],
+            visionBox: NormBox | null,
+            productBox: NormBox | null,
+            frame: { width: number; height: number },
+          ): { findings: GeometryFinding[]; shapeUnmeasured: boolean } => {
+            if (!zone || !productMode) return { findings, shapeUnmeasured: false };
+            const kept = findings.filter((f) => f.code !== "shape" && f.code !== "cropped");
+            const single = products.length <= 1;
+            const box = productBox ?? visionBox;
+            if (!box) return { findings: kept, shapeUnmeasured: false };
+            const own = compareGeometry(
+              productBox && single ? referenceMeasure : null,
+              {
+                box,
+                frameWidth: frame.width,
+                frameHeight: frame.height,
+                instanceAreas: [],
+                measure: null,
+              },
+              { bottomEdgeIsGround: !productBox },
+            );
+            return {
+              findings: [...kept, ...own],
+              shapeUnmeasured: !productBox && single && referenceMeasure !== null,
+            };
           };
 
           /** One try: prompt, paid call, checks. */
@@ -934,8 +994,15 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             }
             const width = meta.width ?? 1080;
             const height = meta.height ?? 1350;
-            const geometry = await geometryOf(raw.bytes);
-            const zoneCheck = await zoneOf(raw.bytes, geometry.box, { width, height });
+            const geometryRaw = await geometryOf(raw.bytes);
+            const zoneCheck = await zoneOf(raw.bytes, geometryRaw.box, { width, height });
+            const shape = zoneGeometry(
+              geometryRaw.findings,
+              geometryRaw.box,
+              zoneCheck.productBox,
+              { width, height },
+            );
+            const geometry = { findings: shape.findings };
             return {
               bytes: raw.bytes,
               mimeType,
@@ -947,7 +1014,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               labelCheck: undefined as LabelCheck | undefined,
               strayText: [] as string[],
               geometry: geometry.findings,
-              zone: zoneCheck,
+              zone: { ...zoneCheck, shapeUnmeasured: shape.shapeUnmeasured },
               checkReport: await check(raw.bytes),
             };
           };
@@ -977,6 +1044,10 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               geometry: result.geometry,
               strayText: result.strayText,
               zone: result.zone.findings,
+              // Placement not (fully) measured: uncertain, never better than a small miss.
+              zoneUncertain:
+                Boolean(zone) &&
+                (result.zone.measuredBy === null || result.zone.measuredBy === "vision_top"),
             });
             results.push(result);
             records.push({ attempt, strategy: strategyChoice.strategy, evaluation });
@@ -994,7 +1065,11 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               0.2,
               `Deneme ${attempt}: ${problemsTr(evaluation.problems).slice(0, 160)} → yeniden üretilecek`,
             );
-            correction = correctiveInstructions(attempt, evaluation.problems);
+            correction = correctiveInstructions(
+              attempt,
+              evaluation.problems,
+              records.map((r) => r.evaluation.problems),
+            );
           }
           const chosen = Math.max(0, pickBest(records.map((r) => r.evaluation)));
           const best = results[chosen] as AttemptResult;
