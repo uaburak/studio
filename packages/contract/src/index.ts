@@ -30,6 +30,7 @@ export * from "./generation.ts";
 export * from "./health.ts";
 export * from "./hijri.ts";
 export * from "./host-settings.ts";
+export * from "./image-zone.ts";
 export * from "./insights.ts";
 export * from "./instagram-import.ts";
 export * from "./job.ts";

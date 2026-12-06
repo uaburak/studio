@@ -3,6 +3,7 @@ import { ClaudeAccount, GeminiAccount } from "./agent.ts";
 import { AiProviderStatus } from "./ai.ts";
 import { MediaAnalyzePayload } from "./asset-analysis.ts";
 import { BrandSkillDraftPayload } from "./brand-skill.ts";
+import { ImageZone } from "./image-zone.ts";
 import {
   AgentEffort,
   AgentModel,
@@ -500,6 +501,12 @@ export const ImageGeneratePayload = z
     productPosition: ProductPosition.optional(),
     /** Label preservation (U9): the product's height as a share of the picture's (0.2…0.9). */
     productScale: z.number().min(0.2).max(0.9).optional(),
+    /**
+     * The post's layout the picture has to fit (see `ImageZone`): the box the product fills and
+     * the bands the text and logo layers cover. The picture is generated to fit it and checked
+     * against it; it is never scaled or shifted afterwards.
+     */
+    zone: ImageZone.optional(),
     /**
      * Label preservation (U9): the label's exact text when the owner has it (more reliable than
      * reading the photo); checked against the final picture.
