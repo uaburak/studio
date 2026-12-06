@@ -3,9 +3,10 @@
  * one tiny structured call. The result decides whether the worker announces the
  * Claude-backed job types to the hub; jobs then wait in the queue instead of failing.
  */
-import { execFile } from "node:child_process";
+
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { execFileCommand } from "../tools/platform.ts";
 import { buildClaudeEnv, type ClaudeEnvOptions } from "./args.ts";
 import { ClaudeError, ClaudeUsageLimitError } from "./errors.ts";
 import type { ClaudeRunner } from "./runner.ts";
@@ -66,7 +67,7 @@ function run(
   timeoutMs: number,
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve) => {
-    execFile(
+    execFileCommand(
       bin,
       args,
       { env, timeout: timeoutMs, maxBuffer: 1_000_000 },

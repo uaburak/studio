@@ -11,6 +11,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import {
   chmod,
+  copyFile,
+  link,
   lstat,
   mkdir,
   readdir,
@@ -24,16 +26,21 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import {
+  type HostPlatform,
+  hostPlatform,
   TOOL_MANIFEST,
   type ToolArch,
   type ToolId,
   type ToolManifestEntry,
   type ToolStatus,
+  type ToolTarget,
   toolsBinDir,
+  toolTarget,
 } from "@studio/contract";
 import { execFileCapped } from "../generate/code/runtime.ts";
 import { downloadVerified, ToolVerifyError } from "./download.ts";
 import { findSystemExecutable, isExecutableFile } from "./paths.ts";
+import { minimalEnv, systemTar } from "./platform.ts";
 
 export { ToolVerifyError };
 
@@ -98,6 +105,8 @@ export interface WhisperHooks {
 export interface ToolManagerOptions {
   toolsDir: string;
   arch?: ToolArch;
+  /** `process.platform` (tests pass "win32" to run the Windows branches on a Mac). */
+  platform?: string;
   fetch?: typeof globalThis.fetch;
   exec?: ExecFn;
   env?: NodeJS.ProcessEnv;
@@ -177,6 +186,9 @@ function extractNodeShim(node: {
 export class ToolManager {
   readonly toolsDir: string;
   private readonly arch: ToolArch;
+  private readonly platform: HostPlatform;
+  /** The manifest key of this machine (null: no pinned builds for it). */
+  private readonly target: ToolTarget | null;
   private readonly fetch: typeof globalThis.fetch;
   private readonly exec: ExecFn;
   private readonly env: NodeJS.ProcessEnv;
@@ -191,6 +203,8 @@ export class ToolManager {
   constructor(private readonly o: ToolManagerOptions) {
     this.toolsDir = o.toolsDir;
     this.arch = o.arch ?? (process.arch === "arm64" ? "arm64" : "x64");
+    this.platform = hostPlatform(o.platform ?? process.platform);
+    this.target = toolTarget(this.platform, this.arch);
     this.fetch = o.fetch ?? globalThis.fetch.bind(globalThis);
     this.exec = o.exec ?? execFileCapped;
     this.env = o.env ?? process.env;
@@ -242,13 +256,13 @@ export class ToolManager {
       const r = JSON.parse(readFileSync(this.recordFile(id), "utf8")) as InstallRecord;
       if (r.id !== id || typeof r.version !== "string" || !Array.isArray(r.binaries)) return null;
       for (const [rel] of r.binaries) {
-        if (!isExecutableFile(path.join(r.dir, rel))) return null;
+        if (!isExecutableFile(path.join(r.dir, rel), this.platform)) return null;
       }
       for (const f of r.files ?? []) if (!existsSync(f)) return null;
       const manifestEntry = this.manifest.find((m) => m.id === id);
       if (manifestEntry?.kind === "npm") {
         const nodeBin = this.resolvedNpmNode(r);
-        if (!nodeBin || !isExecutableFile(nodeBin)) return null;
+        if (!nodeBin || !isExecutableFile(nodeBin, this.platform)) return null;
       }
       return r;
     } catch {
@@ -263,7 +277,7 @@ export class ToolManager {
       const r = JSON.parse(readFileSync(this.recordFile(id), "utf8")) as InstallRecord;
       if (r.id !== id || typeof r.version !== "string" || !Array.isArray(r.binaries)) return null;
       const nodeBin = this.resolvedNpmNode(r);
-      if (!nodeBin || !isExecutableFile(nodeBin)) {
+      if (!nodeBin || !isExecutableFile(nodeBin, this.platform)) {
         return `Başlatıcı Node çalışma zamanı bulunamadı (${nodeBin ?? "bilinmiyor"}); aracı yeniden kurun.`;
       }
       return null;
@@ -295,7 +309,10 @@ export class ToolManager {
     try {
       const res = await this.exec(bin, args, {
         timeoutMs: 8_000,
-        env: { PATH: this.env.PATH ?? "/usr/bin:/bin", HOME: this.env.HOME ?? "/tmp" },
+        env:
+          this.platform === "win32"
+            ? minimalEnv(this.env, this.platform, this.env.PATH ? { PATH: this.env.PATH } : {})
+            : { PATH: this.env.PATH ?? "/usr/bin:/bin", HOME: this.env.HOME ?? "/tmp" },
       });
       const text = `${res.stdout}\n${res.stderr}`;
       version = /(\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.]+)?)/.exec(text)?.[1] ?? null;
@@ -363,6 +380,19 @@ export class ToolManager {
       });
     }
 
+    const unsupported = e.unsupported?.[this.platform];
+    if (unsupported) {
+      return finish({
+        state: "missing",
+        version: null,
+        path: null,
+        location: null,
+        installable: false,
+        removable: false,
+        note: unsupported,
+      });
+    }
+
     if (id === "python") {
       const rec = this.record(id);
       const managedPython = rec ? path.join(rec.dir, rec.binaries[0]?.[0] ?? "") : null;
@@ -385,7 +415,8 @@ export class ToolManager {
     }
 
     if (id === "whisper") {
-      const bin = this.o.whisper?.binary() ?? findSystemExecutable(e.commands, this.env);
+      const bin =
+        this.o.whisper?.binary() ?? findSystemExecutable(e.commands, this.env, this.platform);
       const rec = this.record(id);
       const model = rec?.files?.[0] ?? this.o.whisper?.model() ?? null;
       return finish({
@@ -417,7 +448,7 @@ export class ToolManager {
         note: null,
       });
     }
-    const system = findSystemExecutable(e.commands, this.env);
+    const system = findSystemExecutable(e.commands, this.env, this.platform);
     if (system) {
       return finish({
         state: "installed",
@@ -441,13 +472,14 @@ export class ToolManager {
   }
 
   private installableHere(e: ToolManifestEntry): boolean {
-    if (e.kind === "pinned") return Boolean(e.artifacts?.[this.arch]);
+    if (e.kind === "pinned") return Boolean(this.target && e.artifacts?.[this.target]);
     if (e.kind === "npm") return Boolean(this.o.node);
     return true;
   }
 
   private sizeOf(e: ToolManifestEntry): number | null {
-    if (e.kind === "pinned") return e.artifacts?.[this.arch]?.size ?? e.sizeBytes;
+    if (e.kind === "pinned")
+      return (this.target ? e.artifacts?.[this.target]?.size : undefined) ?? e.sizeBytes;
     if (e.id === "whisper") return e.extra?.size ?? e.sizeBytes;
     return e.sizeBytes;
   }
@@ -551,8 +583,9 @@ export class ToolManager {
 
   private async extract(archive: string, into: string, signal: AbortSignal): Promise<void> {
     await mkdir(into, { recursive: true });
-    // bsdtar (macOS' own /usr/bin/tar) reads zip and tar.gz alike; never a shell.
-    const res = await this.exec("/usr/bin/tar", ["-xf", archive, "-C", into], {
+    // bsdtar (macOS' own /usr/bin/tar, Windows' own System32\tar.exe) reads zip and tar.gz
+    // alike; never a shell.
+    const res = await this.exec(systemTar(this.platform, this.env), ["-xf", archive, "-C", into], {
       timeoutMs: 300_000,
       signal,
     });
@@ -562,6 +595,8 @@ export class ToolManager {
   /** Apple Developer ID check of a downloaded binary: valid Apple-anchored signature of the expected team. */
   private async checkSignature(file: string, teamId: string | undefined): Promise<void> {
     if (this.o.skipSignatureCheck) return;
+    // No `codesign` on Windows: a Windows download is verified by its pinned / published SHA-256.
+    if (this.platform === "win32") return;
     if (teamId && !/^[A-Z0-9]{10}$/.test(teamId)) {
       throw new ToolVerifyError(`geçersiz Apple Team ID (${teamId}); kurulmadı`);
     }
@@ -582,6 +617,7 @@ export class ToolManager {
 
   /** Drop the quarantine flag of what we downloaded and verified ourselves (best effort). */
   private async unquarantine(dir: string): Promise<void> {
+    if (this.platform === "win32") return;
     try {
       await this.exec("/usr/bin/xattr", ["-dr", "com.apple.quarantine", dir], {
         timeoutMs: 60_000,
@@ -596,7 +632,7 @@ export class ToolManager {
     if (args.length === 0) return;
     const res = await this.exec(bin, args, {
       timeoutMs: 60_000,
-      env: env ?? { PATH: "/usr/bin:/bin", HOME: this.env.HOME ?? "/tmp" },
+      env: env ?? minimalEnv(this.env, this.platform),
     });
     if (res.code !== 0) {
       throw new Error(
@@ -628,10 +664,20 @@ export class ToolManager {
     await rename(built, dir);
     await mkdir(this.binDir, { recursive: true });
     for (const [rel, name] of binaries) {
-      const link = path.join(this.binDir, name);
-      const tmpLink = `${link}.tmp-${randomBytes(4).toString("hex")}`;
-      await symlink(path.join(dir, rel), tmpLink);
-      await rename(tmpLink, link);
+      const target = path.join(this.binDir, name);
+      const tmpLink = `${target}.tmp-${randomBytes(4).toString("hex")}`;
+      if (this.platform === "win32") {
+        // Symlinks need Developer Mode or admin rights on Windows: a hard link (same volume),
+        // else a copy. `removeLinksInto` finds them by the record's binary names.
+        try {
+          await link(path.join(dir, rel), tmpLink);
+        } catch {
+          await copyFile(path.join(dir, rel), tmpLink);
+        }
+      } else {
+        await symlink(path.join(dir, rel), tmpLink);
+      }
+      await rename(tmpLink, target);
     }
     // A binary the previous version had and this one does not.
     for (const [, name] of previous?.binaries ?? []) {
@@ -668,8 +714,14 @@ export class ToolManager {
     ctx: InstallContext,
     last = true,
   ): Promise<string> {
-    const artifact = e.artifacts?.[this.arch];
-    if (!artifact || !e.version) throw new Error(`${e.label} bu Mac (${this.arch}) için yok.`);
+    const artifact = this.target ? e.artifacts?.[this.target] : undefined;
+    if (!artifact || !e.version) {
+      const where =
+        this.platform === "win32"
+          ? `bu bilgisayar (${this.target ?? this.arch})`
+          : `bu Mac (${this.arch})`;
+      throw new Error(`${e.label} ${where} için yok.`);
+    }
     const file = path.join(tmp, `download.${artifact.archive}`);
     this.log(`${e.id}: ${artifact.url}`);
     await downloadVerified(
@@ -684,13 +736,22 @@ export class ToolManager {
     );
     this.report(e.id, ctx, 0.82, "Doğrulandı, açılıyor…");
     const root = path.join(tmp, "root");
-    await this.extract(file, root, ctx.signal);
     const binaries: [string, string][] = artifact.binaries.map(([a, b]) => [a, b]);
+    if (artifact.archive === "exe") {
+      // A bare program (cloudflared on Windows): the download is the first binary itself.
+      const first = binaries[0]?.[0];
+      if (!first) throw new Error(`${e.label}: çalıştırılacak dosya tanımlı değil`);
+      await mkdir(path.dirname(path.join(root, first)), { recursive: true });
+      await rename(file, path.join(root, first));
+    } else {
+      await this.extract(file, root, ctx.signal);
+    }
+    const teamId = this.target ? e.teamId?.[this.target] : undefined;
     for (const [rel] of binaries) {
       const bin = path.join(root, rel);
-      if (!isExecutableFile(bin) && existsSync(bin)) await chmod(bin, 0o755);
-      if (!isExecutableFile(bin)) throw new Error(`arşivde ${rel} yok`);
-      if (e.teamId?.[this.arch]) await this.checkSignature(bin, e.teamId[this.arch]);
+      if (!isExecutableFile(bin, this.platform) && existsSync(bin)) await chmod(bin, 0o755);
+      if (!isExecutableFile(bin, this.platform)) throw new Error(`arşivde ${rel} yok`);
+      if (teamId) await this.checkSignature(bin, teamId);
     }
     await this.unquarantine(root);
     this.report(e.id, ctx, 0.9, "Deneniyor…");
@@ -761,7 +822,10 @@ export class ToolManager {
     const version = await this.getText(`${base}/stable`, ctx.signal);
     if (!SEMVER.test(version))
       throw new ToolVerifyError("Claude Code kanalı geçersiz sürüm döndü.");
-    const platform = `darwin-${this.arch}`;
+    // Anthropic's channel names its builds like the manifest keys (darwin-arm64, win32-x64 …).
+    const platform = this.target;
+    if (!platform) throw new Error(`Claude Code bu bilgisayar (${this.arch}) için yok.`);
+    const exe = this.platform === "win32" ? "claude.exe" : "claude";
     const manifest = (await this.getJson(`${base}/${version}/manifest.json`, ctx.signal)) as {
       platforms?: Record<string, { checksum?: unknown; size?: unknown }>;
     };
@@ -773,8 +837,8 @@ export class ToolManager {
     }
     const root = path.join(tmp, "root");
     await mkdir(root, { recursive: true });
-    const bin = path.join(root, "claude");
-    const url = `${base}/${version}/${platform}/claude`;
+    const bin = path.join(root, exe);
+    const url = `${base}/${version}/${platform}/${exe}`;
     this.log(`claude: ${url}`);
     await downloadVerified(
       url,
@@ -788,14 +852,16 @@ export class ToolManager {
     );
     await chmod(bin, 0o755);
     this.report("claude", ctx, 0.85, "İmza doğrulanıyor…");
-    await this.checkSignature(bin, e.teamId?.[this.arch]);
+    await this.checkSignature(bin, e.teamId?.[platform]);
     await this.unquarantine(root);
-    await this.smoke(bin, e.versionArgs, {
-      PATH: "/usr/bin:/bin",
-      HOME: this.env.HOME ?? "/tmp",
-      DISABLE_AUTOUPDATER: "1",
-    });
-    await this.commit("claude", version, root, [["claude", "claude"]], {
+    await this.smoke(
+      bin,
+      e.versionArgs,
+      this.platform === "win32"
+        ? minimalEnv(this.env, this.platform, { DISABLE_AUTOUPDATER: "1" })
+        : { PATH: "/usr/bin:/bin", HOME: this.env.HOME ?? "/tmp", DISABLE_AUTOUPDATER: "1" },
+    );
+    await this.commit("claude", version, root, [[exe, exe]], {
       source: url,
       sha256: checksum,
     });
@@ -873,11 +939,14 @@ export class ToolManager {
       throw new ToolVerifyError(`${e.label}: çalıştırılacak dosya paket dizininin dışına çıkıyor.`);
     }
     const cleanRel = path.relative(realPkgDir, realEntry);
-    const smokeEnv = {
-      PATH: "/usr/bin:/bin",
-      HOME: tmp,
-      ...node.env,
-    };
+    const smokeEnv =
+      this.platform === "win32"
+        ? { ...minimalEnv(this.env, this.platform), HOME: tmp, ...node.env }
+        : {
+            PATH: "/usr/bin:/bin",
+            HOME: tmp,
+            ...node.env,
+          };
     await this.smoke(node.executable, [...node.args, realEntry, ...e.versionArgs], smokeEnv);
     // The launcher runs the bundle with Studio's current Node (resolved dynamically via env if Studio.app moved).
     const finalEntry = path.join(this.toolsDir, e.id, version, "package", cleanRel);
@@ -902,6 +971,30 @@ export class ToolManager {
       `exec "$NODE_BIN"${extraArgTokens} ${q(finalEntry)} "$@"`,
       "",
     ].join("\n");
+    if (this.platform === "win32") {
+      // Windows: a `.cmd` launcher. Studio never runs it through cmd.exe: the worker reads the
+      // quoted entry out of it and runs that with its own Node (tools/platform.ts); the Node
+      // line is for a terminal. Absolute paths, so the hard link / copy in tools/bin works.
+      const name = `${command}.cmd`;
+      const shimArgs = [...(fallbackShim ? ["--require", fallbackShim] : []), ...extraArgs];
+      const quote = (s: string) => `"${s.replaceAll('"', "")}"`;
+      const cmd = [
+        "@echo off",
+        `rem Studio: ${e.npmPackage}@${version} (${tarball})`,
+        ...Object.entries(node.env)
+          .filter(([k]) => /^[A-Z0-9_]+$/.test(k))
+          .map(([k, v]) => `set "${k}=${v.replaceAll('"', "")}"`),
+        `${[quote(fallbackExec), ...shimArgs.map(quote), quote(finalEntry)].join(" ")} %*`,
+        "",
+      ].join("\r\n");
+      await writeFile(path.join(root, name), cmd);
+      await this.commit(e.id, version, root, [[name, name]], {
+        source: tarball,
+        nodeExecutable: fallbackExec,
+      });
+      this.report(e.id, ctx, 1, "Kuruldu");
+      return `${e.label} ${version} kuruldu.`;
+    }
     await writeFile(path.join(root, command), launcher, { mode: 0o755 });
     await this.commit(e.id, version, root, [[command, command]], {
       source: tarball,
@@ -937,7 +1030,8 @@ export class ToolManager {
   ): Promise<string> {
     const extra = e.extra;
     if (!extra) throw new Error(e.note ?? "whisper.cpp kurulamaz.");
-    const bin = this.o.whisper?.binary() ?? findSystemExecutable(e.commands, this.env);
+    const bin =
+      this.o.whisper?.binary() ?? findSystemExecutable(e.commands, this.env, this.platform);
     if (!bin) throw new Error(e.note ?? "whisper.cpp kurulamaz.");
     const root = path.join(tmp, "root");
     await mkdir(path.join(root, "models"), { recursive: true });
@@ -980,7 +1074,7 @@ export class ToolManager {
         const root = path.join(this.toolsDir, id);
         if (!rec && !existsSync(root)) throw new Error(`Studio'nun kendi ${label} kopyası yok.`);
         if (id === "python") await this.o.python?.remove();
-        await this.removeLinksInto(root);
+        await this.removeLinksInto(root, rec);
         const aside = path.join(
           this.toolsDir,
           ".tmp",
@@ -1004,8 +1098,16 @@ export class ToolManager {
   }
 
   /** Remove every `tools/bin` symlink that points into `root`. */
-  private async removeLinksInto(root: string): Promise<void> {
+  private async removeLinksInto(root: string, rec: InstallRecord | null = null): Promise<void> {
+    if (this.platform === "win32") {
+      // Hard links / copies (see `commit`): the record names them.
+      for (const [, name] of rec?.binaries ?? []) {
+        await rm(path.join(this.binDir, name), { force: true });
+      }
+      return;
+    }
     let names: string[] = [];
+
     try {
       names = await readdir(this.binDir);
     } catch {

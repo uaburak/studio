@@ -5,12 +5,23 @@
 // 8790 is taken by something else sometimes) and falls back to 8790.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 
 export const DEFAULT_API_PORT = 8790;
 
-/** `~/Library/Application Support/Studio` (apps/desktop/src/main/host/environment.ts). */
-export function stateDirectory(home = homedir()): string {
+/**
+ * `~/Library/Application Support/Studio`; Windows `%APPDATA%\Studio`
+ * (apps/desktop/src/main/host/environment.ts, contract `studioStateDir`).
+ */
+export function stateDirectory(
+  home = homedir(),
+  platform: string = process.platform,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  if (platform === "win32") {
+    const appData = env.APPDATA?.trim() || win32.join(home, "AppData", "Roaming");
+    return win32.join(appData, "Studio");
+  }
   return join(home, "Library", "Application Support", "Studio");
 }
 

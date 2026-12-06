@@ -19,9 +19,15 @@ import { silentLogger } from "../log.ts";
 
 export const VISION_HELPER_NAME = "studio-vision";
 
+/** The helper is Swift (Apple's Vision framework): it exists on macOS only. */
+export const VISION_HELPER_UNAVAILABLE_WINDOWS =
+  "Görsel yardımcı aracı (Apple Vision) Windows'ta kullanılamıyor: etiket ve yazı okunmaz; açıklama, açıksa Gemini ile yazılır.";
+
 /** What a feature says when the helper is not there. */
 export const VISION_HELPER_MISSING =
-  "Görsel yardımcı aracı (studio-vision) bulunamadı. Geliştirmede `swift build -c release --package-path apps/vision-helper` ile derleyin; paketli uygulamada Studio'yu yeniden kurun.";
+  process.platform === "win32"
+    ? VISION_HELPER_UNAVAILABLE_WINDOWS
+    : "Görsel yardımcı aracı (studio-vision) bulunamadı. Geliştirmede `swift build -c release --package-path apps/vision-helper` ile derleyin; paketli uygulamada Studio'yu yeniden kurun.";
 
 export interface Box {
   x: number;
@@ -158,7 +164,10 @@ function isExecutable(file: string): boolean {
 export function findVisionHelper(
   env: Record<string, string | undefined> = process.env,
   moduleDir: string = path.dirname(fileURLToPath(import.meta.url)),
+  platform: string = process.platform,
 ): string | null {
+  // Windows: no Swift helper; callers take the "missing" path (Gemini only, never a crash).
+  if (platform === "win32") return null;
   const explicit = env.STUDIO_VISION_HELPER?.trim();
   if (explicit) return isExecutable(explicit) ? explicit : null;
   const candidates: string[] = [];

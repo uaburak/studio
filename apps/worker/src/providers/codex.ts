@@ -22,6 +22,7 @@ import { type McpBridge, nodeModeEnv } from "../chat/mcp-bridge.ts";
 import type { Effort } from "../claude/models.ts";
 import { LineSplitter } from "../claude/stream.ts";
 import { startTurnTimer, type TurnWaits } from "../claude/turn-waits.ts";
+import { spawnCommand } from "../tools/platform.ts";
 import {
   buildCliEnv,
   type CmdRunner,
@@ -215,7 +216,11 @@ export function runCodexTurn(options: CodexTurnOptions): Promise<CodexTurnResult
   return new Promise<CodexTurnResult>((resolve, reject) => {
     let child: ChildProcess;
     try {
-      child = spawn(options.bin, args, { cwd: options.cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+      child = spawnCommand(spawn, options.bin, args, {
+        cwd: options.cwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
     } catch (error) {
       reject(new ProviderError("codex", "spawn", (error as Error).message));
       return;

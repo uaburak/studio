@@ -19,12 +19,28 @@ import {
   truncateSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { homedir, networkInterfaces, userInfo } from "node:os";
-import { join } from "node:path";
+import { homedir, hostname, networkInterfaces, userInfo } from "node:os";
+import { join, win32 } from "node:path";
+import {
+  addPlatformEnv,
+  executableNames,
+  hostPlatform,
+  pathDelimiter,
+  studioStateDir,
+} from "@studio/contract";
 import { findRepo } from "./layout.ts";
 
-/** `~/Library/Application Support/Studio`. */
-export function stateDirectory(home = homedir()): string {
+/**
+ * `~/Library/Application Support/Studio`; Windows `%APPDATA%\Studio` (what Electron's
+ * `app.getPath("appData")` + "Studio" gives; `userData` is moved inside this folder by
+ * index.ts, so it cannot be the source).
+ */
+export function stateDirectory(
+  home = homedir(),
+  platform: string = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (hostPlatform(platform) === "win32") return studioStateDir(home, platform, env.APPDATA);
   return join(home, "Library", "Application Support", "Studio");
 }
 
@@ -57,7 +73,19 @@ export function parseShellPath(output: string): string | null {
 }
 
 /** Login PATH with the common tool folders appended (no duplicates). */
-export function mergePath(path: string | null, home = homedir()): string {
+export function mergePath(
+  path: string | null,
+  home = homedir(),
+  platform: string = process.platform,
+): string {
+  if (hostPlatform(platform) === "win32") {
+    // Windows apps inherit the user's full PATH; add the folder Claude Code's installer uses.
+    const parts = (path ?? "").split(";").filter(Boolean);
+    const lower = parts.map((p) => p.toLowerCase());
+    const extra = win32.join(home, ".local", "bin");
+    if (!lower.includes(extra.toLowerCase())) parts.push(extra);
+    return parts.join(";");
+  }
   const parts = (path ?? "").split(":").filter(Boolean);
   const extras = [
     "/opt/homebrew/bin",
@@ -97,6 +125,11 @@ let cachedPath: Promise<string> | undefined;
 
 /** PATH of the user's login shell (read once, in the background), with tool folders appended. */
 export function loginShellPath(): Promise<string> {
+  // Windows has no login shell: a desktop app already inherits the user's whole PATH.
+  if (process.platform === "win32") {
+    cachedPath ??= Promise.resolve(mergePath(process.env.PATH ?? process.env.Path ?? null));
+    return cachedPath;
+  }
   cachedPath ??= (async () => {
     const shell = process.env.SHELL || "/bin/zsh";
     // -l and -i: PATH is often set in .zshrc (interactive) as well as .zprofile.
@@ -110,8 +143,31 @@ export function loginShellPath(): Promise<string> {
   return cachedPath;
 }
 
-/** First executable named `tool` on `path`. */
-export function which(tool: string, path: string): string | null {
+/**
+ * First executable named `tool` on `path` (Windows: `;`-separated, PATHEXT names, `node` →
+ * `node.exe`; any file counts, there is no executable bit).
+ */
+export function which(
+  tool: string,
+  path: string,
+  platform: string = process.platform,
+  pathext: string | undefined = process.env.PATHEXT,
+  isFile: (file: string) => boolean = (file) => statSync(file).isFile(),
+): string | null {
+  if (hostPlatform(platform) === "win32") {
+    for (const dir of path.split(pathDelimiter(platform))) {
+      if (!dir) continue;
+      for (const name of executableNames(tool, platform, pathext)) {
+        const candidate = win32.join(dir, name);
+        try {
+          if (isFile(candidate)) return candidate;
+        } catch {
+          // not here
+        }
+      }
+    }
+    return null;
+  }
   for (const dir of path.split(":")) {
     if (!dir) continue;
     const candidate = join(dir, tool);
@@ -125,11 +181,15 @@ export function which(tool: string, path: string): string | null {
   return null;
 }
 
-/** Environment shared by every child: login PATH and the user's basics only. */
+/**
+ * Environment shared by every child: login PATH and the user's basics only. Windows also gets
+ * the system variables a program needs to start at all (contract `WINDOWS_ENV_KEYS`).
+ */
 export function baseEnvironment(
   path: string,
   inherited: NodeJS.ProcessEnv = process.env,
   home = homedir(),
+  platform: string = process.platform,
 ): Record<string, string> {
   const env: Record<string, string> = {
     PATH: path,
@@ -156,6 +216,7 @@ export function baseEnvironment(
       // keep it unset
     }
   }
+  addPlatformEnv(env, inherited, platform);
   return env;
 }
 
@@ -259,6 +320,8 @@ export function rotateInPlace(file: string, limit = 5_000_000): boolean {
 
 /** The Mac's user-visible name ("Deniz's MacBook Pro"), read in the background. */
 export async function computerName(): Promise<string> {
+  // Windows: the PC name (no `scutil`).
+  if (process.platform === "win32") return hostname() || process.env.COMPUTERNAME || "PC";
   const name = (await commandOutput("/usr/sbin/scutil", ["--get", "ComputerName"], 2_000)).trim();
   return name || process.env.HOST || "Mac";
 }
@@ -268,7 +331,12 @@ let cachedUserName: Promise<string> | undefined;
 /** The Mac user's full name ("Deniz Yılmaz"; the short login name when there is none). */
 export function macUserName(): Promise<string> {
   cachedUserName ??= (async () => {
-    const full = (await commandOutput("/usr/bin/id", ["-F"], 2_000)).trim();
+    // Windows: no `id -F`; the login name.
+    const full =
+      process.platform === "win32"
+        ? ""
+        : (await commandOutput("/usr/bin/id", ["-F"], 2_000)).trim();
+
     if (full) return full;
     try {
       return userInfo().username;

@@ -566,14 +566,225 @@ export class MacSayTtsProvider implements TtsProvider {
   }
 }
 
+// --- Windows: SAPI through PowerShell (System.Speech) ------------------------------------------
+
+export const WINDOWS_TURKISH_VOICE_MISSING =
+  "Türkçe seslendirme için bu bilgisayarda Türkçe bir Windows sesi yüklü değil. Ayarlar → Saat ve dil → Konuşma → Ses ekle bölümünden Türkçe sesi (ör. Microsoft Tolga) yükleyip yeniden deneyin; ya da ELEVENLABS_API_KEY tanımlayın.";
+
+/**
+ * The PowerShell program (fixed text; every input travels in the environment, never in the
+ * command line): `STUDIO_TTS_MODE=list` prints `name<TAB>culture` per installed voice, else it
+ * speaks the UTF-8 file `STUDIO_TTS_TEXT` into the WAV file `STUDIO_TTS_OUT` with
+ * `STUDIO_TTS_VOICE` (when set).
+ */
+export const SAPI_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+  "Add-Type -AssemblyName System.Speech",
+  "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer",
+  "try {",
+  "  if ($env:STUDIO_TTS_MODE -eq 'list') {",
+  '    foreach ($v in $s.GetInstalledVoices()) { if ($v.Enabled) { $i = $v.VoiceInfo; [Console]::Out.WriteLine($i.Name + "`t" + $i.Culture.Name) } }',
+  "    exit 0",
+  "  }",
+  "  if ($env:STUDIO_TTS_VOICE) { $s.SelectVoice($env:STUDIO_TTS_VOICE) }",
+  "  $s.SetOutputToWaveFile($env:STUDIO_TTS_OUT)",
+  "  $s.Speak([IO.File]::ReadAllText($env:STUDIO_TTS_TEXT, [Text.Encoding]::UTF8))",
+  "} finally { $s.Dispose() }",
+].join("\n");
+
+/** `powershell.exe` arguments for `SAPI_SCRIPT` (`-EncodedCommand`: UTF-16LE base64, no quoting). */
+export function sapiPowerShellArgs(): string[] {
+  return [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-EncodedCommand",
+    Buffer.from(SAPI_SCRIPT, "utf16le").toString("base64"),
+  ];
+}
+
+/** `name<TAB>culture` lines → voices (`Microsoft Tolga Desktop` / `tr-TR` → `tr_TR`). */
+export function parseSapiVoices(stdout: string): SystemVoice[] {
+  const voices: SystemVoice[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const [name, culture] = line.split("\t");
+    if (name?.trim() && culture?.trim())
+      voices.push({ name: name.trim(), locale: culture.trim().replace("-", "_") });
+  }
+  return voices;
+}
+
+export type SapiRunner = (
+  env: Record<string, string>,
+  options?: { signal?: AbortSignal },
+) => Promise<{ stdout: string; stderr: string }>;
+
+/** `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`. */
+export function windowsPowerShell(env: NodeJS.ProcessEnv = process.env): string {
+  const root = env.SystemRoot || env.windir || "C:\\Windows";
+  return path.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
+/**
+ * Offline Windows voice-over (SAPI, the voices of Ayarlar → Konuşma). Same contract as
+ * `MacSayTtsProvider`: Turkish text gets a Turkish voice or a clear error, sentences are measured
+ * one by one for the caption rhythm.
+ */
+export class WindowsSapiTtsProvider implements TtsProvider {
+  readonly name = "windows-sapi";
+  private readonly run: SapiRunner;
+  private readonly logger: Logger;
+  private voices: Promise<SystemVoice[] | null> | undefined;
+
+  constructor(
+    private readonly options: {
+      ffmpeg: FfmpegRunner;
+      voice?: string;
+      exec?: SapiRunner;
+      logger?: Logger;
+    },
+  ) {
+    this.logger = options.logger ?? silentLogger;
+    this.run =
+      options.exec ??
+      (async (extra, opts) => {
+        const r = await execFileAsync(windowsPowerShell(), sapiPowerShellArgs(), {
+          env: { ...buildToolEnv(), ...extra },
+          windowsHide: true,
+          maxBuffer: 1_000_000,
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        });
+        return { stdout: String(r.stdout), stderr: String(r.stderr) };
+      });
+  }
+
+  private systemVoices(signal?: AbortSignal): Promise<SystemVoice[] | null> {
+    this.voices ??= this.run({ STUDIO_TTS_MODE: "list" }, signal ? { signal } : {}).then(
+      (r) => {
+        const list = parseSapiVoices(r.stdout);
+        return list.length > 0 ? list : null;
+      },
+      (error: unknown) => {
+        this.logger.warn(`sapi: voices not listed (${(error as Error).message})`);
+        return null;
+      },
+    );
+    return this.voices;
+  }
+
+  private async chooseVoice(
+    wanted: string | undefined,
+    turkish: boolean,
+    signal?: AbortSignal,
+  ): Promise<{ voice: string | undefined; note?: string }> {
+    const voices = await this.systemVoices(signal);
+    signal?.throwIfAborted();
+    if (!voices) {
+      if (turkish) throw new Error(WINDOWS_TURKISH_VOICE_MISSING);
+      return { voice: undefined };
+    }
+    const installed = wanted ? findSystemVoice(voices, wanted) : undefined;
+    if (installed && (!turkish || installed.locale.toLowerCase().startsWith("tr")))
+      return { voice: installed.name };
+    if (turkish) {
+      const pick = voices.find((v) => v.locale.toLowerCase().startsWith("tr"));
+      if (!pick) throw new Error(WINDOWS_TURKISH_VOICE_MISSING);
+      return {
+        voice: pick.name,
+        ...(wanted ? { note: `“${wanted}” sesi kullanılamadı; ${pick.name} kullanıldı.` } : {}),
+      };
+    }
+    if (!wanted) return { voice: undefined };
+    return {
+      voice: undefined,
+      note: `“${wanted}” sesi bu bilgisayarda yüklü değil; sistem sesi kullanıldı.`,
+    };
+  }
+
+  private async speak(
+    text: string,
+    out: string,
+    voice: string | undefined,
+    workDir: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const textFile = `${out}.txt`;
+    await writeFile(textFile, text, "utf8");
+    await this.run(
+      {
+        STUDIO_TTS_TEXT: path.resolve(workDir, textFile),
+        STUDIO_TTS_OUT: path.resolve(workDir, out),
+        ...(voice ? { STUDIO_TTS_VOICE: voice } : {}),
+      },
+      signal ? { signal } : {},
+    );
+  }
+
+  async synthesize(input: TtsSynthesizeInput): Promise<TtsSynthesisResult> {
+    const signal = input.signal;
+    const turkish = languageCode(input.language) === "tr";
+    const { voice, note } = await this.chooseVoice(
+      input.voice ?? this.options.voice,
+      turkish,
+      signal,
+    );
+    const wav = path.join(input.workDir, "voice.wav");
+    await this.speak(input.text, wav, voice, input.workDir, signal);
+    const audioPath = path.join(input.workDir, "voice.m4a");
+    await transcodeAudioToAac({
+      ffmpeg: this.options.ffmpeg,
+      inPath: wav,
+      outPath: audioPath,
+      ...(signal ? { signal } : {}),
+    });
+    const probe = await probeMedia(this.options.ffmpeg, audioPath, signal);
+    const totalMs = probe.durationMs ?? Math.max(2000, input.text.trim().split(/\s+/).length * 430);
+    const sentences = splitSentences(input.text);
+    let words = estimateWordTimestamps(input.text, totalMs);
+    if (sentences.length > 1) {
+      const lengths: number[] = [];
+      for (const [i, sentence] of sentences.entries()) {
+        const part = path.join(input.workDir, `sentence-${i}.wav`);
+        await this.speak(sentence, part, voice, input.workDir, signal);
+        lengths.push((await probeMedia(this.options.ffmpeg, part, signal)).durationMs ?? 0);
+      }
+      const sum = lengths.reduce((a, b) => a + b, 0);
+      if (sum > 0) {
+        const scale = totalMs / sum;
+        words = [];
+        let cursor = 0;
+        for (const [i, sentence] of sentences.entries()) {
+          const len = (lengths[i] ?? 0) * scale;
+          words.push(...estimateWordTimestamps(sentence, len, Math.round(cursor)));
+          cursor += len;
+        }
+      }
+    }
+    return {
+      audioPath,
+      durationMs: totalMs,
+      words,
+      provider: `${this.name}${voice ? `:${voice}` : ""}`,
+      ...(note ? { note } : {}),
+    };
+  }
+}
+
 export function selectTtsProvider(options: {
   elevenLabsApiKey?: string | undefined;
   elevenLabsVoiceId?: string | undefined;
   ffmpeg: FfmpegRunner;
   fetch?: typeof globalThis.fetch;
   sayExec?: SayCommandRunner;
+  /** Windows' SAPI runner (tests). */
+  sapiExec?: SapiRunner;
+  /** `process.platform` (tests). */
+  platform?: string;
   logger?: Logger;
 }): TtsProvider | null {
+  const platform = options.platform ?? process.platform;
   if (options.elevenLabsApiKey?.trim()) {
     return new ElevenLabsTtsProvider({
       apiKey: options.elevenLabsApiKey,
@@ -582,10 +793,17 @@ export function selectTtsProvider(options: {
       ...(options.logger ? { logger: options.logger } : {}),
     });
   }
-  if (process.platform === "darwin" || options.sayExec) {
+  if (platform === "darwin" || options.sayExec) {
     return new MacSayTtsProvider({
       ffmpeg: options.ffmpeg,
       ...(options.sayExec ? { exec: options.sayExec } : {}),
+      ...(options.logger ? { logger: options.logger } : {}),
+    });
+  }
+  if (platform === "win32" || options.sapiExec) {
+    return new WindowsSapiTtsProvider({
+      ffmpeg: options.ffmpeg,
+      ...(options.sapiExec ? { exec: options.sapiExec } : {}),
       ...(options.logger ? { logger: options.logger } : {}),
     });
   }

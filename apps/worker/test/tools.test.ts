@@ -81,7 +81,7 @@ function demoEntry(
     version: "1.0.0",
     sizeBytes: over.size,
     artifacts: {
-      arm64: {
+      "darwin-arm64": {
         url: "https://example.com/demo.tgz",
         sha256: over.sha,
         size: over.size,
@@ -118,7 +118,7 @@ describe("the tool manifest", () => {
           expect(a.size, t.id).toBeGreaterThan(0);
           expect(a.binaries.length, t.id).toBeGreaterThan(0);
         }
-        expect(t.artifacts?.arm64, `${t.id} arm64`).toBeTruthy();
+        expect(t.artifacts?.["darwin-arm64"], `${t.id} darwin-arm64`).toBeTruthy();
       }
       if (t.extra) expect(t.extra.sha256).toMatch(/^[a-f0-9]{64}$/);
     }
@@ -285,8 +285,11 @@ describe("install / uninstall jobs (fake downloads)", () => {
     files["https://example.com/demo.tgz"] = v2;
     entry = { ...entry, version: "2.0.0" };
     entry.artifacts = {
-      arm64: {
-        ...(entry.artifacts?.arm64 as NonNullable<typeof entry.artifacts>["arm64"] & object),
+      "darwin-arm64": {
+        ...(entry.artifacts?.["darwin-arm64"] as NonNullable<
+          typeof entry.artifacts
+        >["darwin-arm64"] &
+          object),
         sha256: sha256(v2),
         size: v2.length,
       },
@@ -407,7 +410,7 @@ describe("install / uninstall jobs (fake downloads)", () => {
         demoEntry({
           sha: sha256(archive),
           size: archive.length,
-          teamId: { arm64: "TEAM123456" },
+          teamId: { "darwin-arm64": "TEAM123456" },
         }),
       ],
     });

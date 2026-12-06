@@ -4,10 +4,16 @@
 // appended to its log file, with exactly the environment the host built (nothing else is
 // inherited). When a child exits, whatever is left of its group (e.g. workerd under wrangler)
 // is killed so nothing outlives it.
+//
+// Windows has no process groups: a child is not `detached` (that would give it its own console),
+// it runs hidden (`windowsHide`), and its tree is ended with `taskkill /T` (host/platform.ts).
+// A tree can only be found while its root is alive, so leftovers of a child that died first are
+// not reachable there.
 import { type Serializable, spawn } from "node:child_process";
 import { appendFileSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { constants } from "node:os";
 import { dirname } from "node:path";
+import { killTreeWindows, killTreeWindowsSync } from "./platform.ts";
 import { redactSecrets } from "./redact.ts";
 
 export interface ProcessSpec {
@@ -63,12 +69,32 @@ function stamp(): string {
   return new Date().toISOString();
 }
 
-function killGroup(pid: number, signal: NodeJS.Signals): void {
+function killGroup(pid: number, signal: NodeJS.Signals, platform = process.platform): void {
+  if (platform === "win32") {
+    // SIGKILL → forced; anything else asks first (taskkill without /F).
+    killTreeWindows(pid, signal === "SIGKILL");
+    return;
+  }
   try {
     process.kill(-pid, signal);
   } catch {
     // group already gone
   }
+}
+
+/** `spawn` options of a host child: its own process group on macOS, hidden on Windows. */
+export function childSpawnOptions(
+  spec: Pick<ProcessSpec, "cwd" | "env" | "ipc">,
+  fd: number,
+  platform: string = process.platform,
+): Parameters<typeof spawn>[2] {
+  const stdio: ("ignore" | number | "ipc")[] = spec.ipc
+    ? ["ignore", fd, fd, "ipc"]
+    : ["ignore", fd, fd];
+  if (platform === "win32") {
+    return { cwd: spec.cwd, env: spec.env, windowsHide: true, stdio };
+  }
+  return { cwd: spec.cwd, env: spec.env, detached: true, stdio };
 }
 
 /** The header line of a child's log: never the secrets (they travel in the environment). */
@@ -83,12 +109,7 @@ export class SpawnLauncher implements ProcessLauncher {
     const fd = openSync(spec.logFile, "a");
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(spec.executable, spec.args, {
-        cwd: spec.cwd,
-        env: spec.env,
-        detached: true,
-        stdio: spec.ipc ? ["ignore", fd, fd, "ipc"] : ["ignore", fd, fd],
-      });
+      child = spawn(spec.executable, spec.args, childSpawnOptions(spec, fd));
     } catch (error) {
       closeSync(fd);
       throw new LaunchError(`${spec.name} başlatılamadı: ${(error as Error).message}`);
@@ -120,8 +141,9 @@ class SpawnedProcess implements RunningProcess {
       const finish = (code: number) => {
         if (settled) return;
         settled = true;
-        // Leftovers of the group (children of the child) must not outlive it.
-        killGroup(this.pid, "SIGKILL");
+        // Leftovers of the group (children of the child) must not outlive it. (Windows: the
+        // tree is gone with its root; nothing to do.)
+        if (process.platform !== "win32") killGroup(this.pid, "SIGKILL");
         try {
           appendFileSync(spec.logFile, `=== ${stamp()} ${spec.name} bitti (çıkış kodu ${code})\n`);
         } catch {
@@ -141,10 +163,15 @@ class SpawnedProcess implements RunningProcess {
 
   async terminate(graceMs: number): Promise<void> {
     if (this.status !== null) return;
-    try {
-      process.kill(this.pid, "SIGTERM");
-    } catch {
-      // already gone
+    if (process.platform === "win32") {
+      // No SIGTERM on Windows (it is TerminateProcess): ask the whole tree, force it later.
+      killTreeWindows(this.pid, false);
+    } else {
+      try {
+        process.kill(this.pid, "SIGTERM");
+      } catch {
+        // already gone
+      }
     }
     const killer = setTimeout(() => killGroup(this.pid, "SIGKILL"), graceMs);
     await this.exited;
@@ -154,6 +181,11 @@ class SpawnedProcess implements RunningProcess {
   signalGroup(signal: NodeJS.Signals): void {
     // Once exited (and its group killed), the pid may belong to someone else.
     if (this.status !== null) return;
+    if (process.platform === "win32") {
+      // The app is about to quit: wait for taskkill (it cannot finish after we are gone).
+      killTreeWindowsSync(this.pid, true);
+      return;
+    }
     killGroup(this.pid, signal);
   }
 

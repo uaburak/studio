@@ -30,8 +30,15 @@ export const WORKER_VERSION = "0.1.0";
 export function workerFeatures(
   profile: WorkerProfile,
   env: NodeJS.ProcessEnv = process.env,
+  platform: string = process.platform,
 ): string[] {
-  if (profile === "mac") return [...MAC_WORKER_FEATURES];
+  if (profile === "mac") {
+    // The desktop host on Windows: everything but the macOS-only parts (the code engine's
+    // `sandbox-exec`, Apple Vision), so the hub never routes those jobs to it.
+    if (platform === "win32")
+      return MAC_WORKER_FEATURES.filter((f) => f !== "engine:code" && f !== "vision:apple");
+    return [...MAC_WORKER_FEATURES];
+  }
   const out: string[] = [...CLOUD_WORKER_FEATURES];
   if (env.ELEVENLABS_API_KEY?.trim()) out.push("tts:paid");
   return out;

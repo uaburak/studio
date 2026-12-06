@@ -24,7 +24,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
+import { system32 } from "./platform.ts";
 import { type Cipher, writeSecretFile } from "./secrets.ts";
 
 export const BACKUP_FORMAT_VERSION = 2;
@@ -55,7 +56,7 @@ export interface BackupManifest {
   version: string;
 }
 
-/** Zip in / out (macOS `ditto` in the app; a folder copy in tests). */
+/** Zip in / out (macOS `ditto` / Windows `tar.exe` in the app; a folder copy in tests). */
 export interface Archiver {
   pack(folder: string, zip: string): Promise<void>;
   unpack(zip: string, into: string): Promise<void>;
@@ -70,10 +71,44 @@ function ditto(args: string[]): Promise<void> {
   });
 }
 
-export const dittoArchiver: Archiver = {
+export const macDittoArchiver: Archiver = {
   pack: (folder, zip) => ditto(["-c", "-k", "--sequesterRsrc", "--keepParent", folder, zip]),
   unpack: (zip, into) => ditto(["-x", "-k", zip, into]),
 };
+
+/**
+ * Windows' own `tar.exe` (bsdtar, in System32 since Windows 10 1803) arguments: `-a` picks the
+ * zip format from the `.zip` name; the folder itself is the zip's root, like ditto's
+ * `--keepParent`.
+ */
+export function windowsTarArgs(op: "pack" | "unpack", a: string, b: string): string[] {
+  return op === "pack"
+    ? ["-a", "-c", "-f", b, "-C", win32.dirname(a), win32.basename(a)]
+    : ["-x", "-f", a, "-C", b];
+}
+
+function windowsTar(args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      system32("tar.exe"),
+      args,
+      { timeout: 10 * 60_000, windowsHide: true },
+      (error, _stdout, stderr) => {
+        if (error) reject(new BackupError(`tar: ${String(stderr || error.message).trim()}`));
+        else resolve();
+      },
+    );
+  });
+}
+
+export const windowsTarArchiver: Archiver = {
+  pack: (folder, zip) => windowsTar(windowsTarArgs("pack", folder, zip)),
+  unpack: (zip, into) => windowsTar(windowsTarArgs("unpack", zip, into)),
+};
+
+/** The platform's zip tool: macOS `ditto` (as before), Windows `tar.exe`. */
+export const dittoArchiver: Archiver =
+  process.platform === "win32" ? windowsTarArchiver : macDittoArchiver;
 
 /** wrangler's `--persist-to` folder (v3 layout). */
 export function persistedState(stateDir: string): string {

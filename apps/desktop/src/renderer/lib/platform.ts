@@ -39,6 +39,21 @@ export function platform(): PlatformCapabilities {
   return { kind, mac: !web, canvasEditor: !web };
 }
 
+/** Width Windows' caption buttons take at the top right (`titleBarOverlay`, main/window-chrome.ts). */
+export const WINDOWS_CAPTION_WIDTH = 138;
+
+/**
+ * Room the window's own controls need in the top bar: macOS' traffic lights on the left (94 px,
+ * as before; also the web app and the gallery), Windows' caption buttons on the right.
+ */
+export function windowChrome(os: string = bridge().platform): {
+  leftInset: number;
+  rightInset: number;
+} {
+  if (os === "win32") return { leftInset: 12, rightInset: WINDOWS_CAPTION_WIDTH };
+  return { leftInset: 94, rightInset: 0 };
+}
+
 /** The web app (apps/web). */
 export function isWeb(): boolean {
   return platformKind() === "web";

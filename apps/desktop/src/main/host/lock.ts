@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { windowsProcessStartedAt } from "./platform.ts";
 
 export const LOCK_FILE = "host.lock";
 
@@ -49,6 +50,8 @@ export function parseLstart(text: string): number | null {
 
 export function processStartedAt(pid: number): number | null {
   if (!(pid > 0)) return null;
+  // Windows: no `ps`; the process's creation time from CIM (exact to the millisecond).
+  if (process.platform === "win32") return windowsProcessStartedAt(pid);
   try {
     const out = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",

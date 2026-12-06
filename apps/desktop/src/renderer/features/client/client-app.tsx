@@ -23,7 +23,7 @@ import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
 import { ToastHost } from "../../components/ui/popover.tsx";
 import { cloudAwareFetch, describeError, setAssetSource } from "../../lib/api.ts";
 import { bridge } from "../../lib/bridge.ts";
-import { isWeb } from "../../lib/platform.ts";
+import { isWeb, windowChrome } from "../../lib/platform.ts";
 import { useWebLayout } from "../../lib/web-layout.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { useAccess } from "../access/use-access.tsx";
@@ -93,7 +93,10 @@ function ClientSidebar() {
       aria-label="Kenar çubuğu"
       className="sidebar-surface flex h-full w-[232px] shrink-0 flex-col border-r border-hairline"
     >
-      <div className="drag h-11 shrink-0" style={{ paddingLeft: fullScreen ? 12 : 94 }} />
+      <div
+        className="drag h-11 shrink-0"
+        style={{ paddingLeft: fullScreen ? 12 : windowChrome().leftInset }}
+      />
       <nav aria-label="Bölümler" className="flex flex-col pt-0.5">
         {(isWeb() ? WEB_PAGES : PAGES).map((p) => (
           // biome-ignore lint/a11y/useSemanticElements: same row look as the owner's sidebar

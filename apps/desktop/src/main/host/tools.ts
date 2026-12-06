@@ -10,9 +10,10 @@
 //   Homebrew's folders (the same order as the worker, contract `pathWithTools`).
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { studioStateDir, studioToolsDir, toolsBinDir } from "@studio/contract";
+import { join, win32 } from "node:path";
+import { pathDelimiter, studioToolsDir, toolsBinDir } from "@studio/contract";
 import type { ChromiumStatus, ToolInfo } from "../../shared/system-ipc.ts";
+import { stateDirectory } from "./environment.ts";
 import type { ChildLayout } from "./layout.ts";
 
 export type { ChromiumStatus, ToolInfo };
@@ -41,7 +42,14 @@ export function stateBrowsersDir(stateDir: string): string {
   return join(stateDir, "browsers");
 }
 
-export function playwrightCacheDir(home = homedir()): string {
+export function playwrightCacheDir(
+  home = homedir(),
+  platform: string = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  // Windows: Playwright's default `%LOCALAPPDATA%\ms-playwright`.
+  if (platform === "win32")
+    return win32.join(env.LOCALAPPDATA || win32.join(home, "AppData", "Local"), "ms-playwright");
   return join(home, "Library", "Caches", "ms-playwright");
 }
 
@@ -99,9 +107,21 @@ export function chromiumEnv(layout: ChildLayout, stateDir: string): Record<strin
 export function toolDirs(
   path: string,
   home = homedir(),
-  stateDir = studioStateDir(home),
+  stateDir = stateDirectory(home),
+  platform: string = process.platform,
 ): string[] {
   const own = toolsBinDir(studioToolsDir(stateDir));
+  if (platform === "win32") {
+    const dirs = [
+      own,
+      ...path.split(";").filter((d) => d && d.toLowerCase() !== own.toLowerCase()),
+    ];
+    for (const extra of [win32.join(home, ".local", "bin"), win32.join(home, ".studio", "bin")]) {
+      if (!dirs.some((d) => d.toLowerCase() === extra.toLowerCase())) dirs.push(extra);
+    }
+    if (process.env.APPDATA) dirs.push(win32.join(process.env.APPDATA, "npm"));
+    return dirs;
+  }
   const dirs = [own, ...path.split(":").filter((d) => d && d !== own)];
   for (const extra of [
     "/opt/homebrew/bin",
@@ -115,7 +135,7 @@ export function toolDirs(
 }
 
 /** A whisper.cpp ggml model in the folders the worker searches (transcribe.ts). */
-export function findWhisperModel(home = homedir(), stateDir = studioStateDir(home)): string | null {
+export function findWhisperModel(home = homedir(), stateDir = stateDirectory(home)): string | null {
   const dirs = [
     join(stateDir, "tools", "whisper", "models-v1", "models"),
     join(home, ".studio", "models"),
@@ -144,9 +164,11 @@ export function detectTools(
   path: string,
   which: (tool: string, path: string) => string | null,
   home = homedir(),
-  stateDir = studioStateDir(home),
+  stateDir = stateDirectory(home),
+  platform: string = process.platform,
 ): ToolInfo[] {
-  const search = toolDirs(path, home, stateDir).join(":");
+  const search = toolDirs(path, home, stateDir, platform).join(pathDelimiter(platform));
+
   const find = (...names: string[]) => {
     for (const name of names) {
       const hit = which(name, search);
@@ -214,7 +236,7 @@ export function detectTools(
       find("codex"),
       "Codex CLI hazır.",
       "İsteğe bağlı. Kurmak için:",
-      "brew install codex",
+      platform === "win32" ? "npm install -g @openai/codex" : "brew install codex",
     ),
     tool(
       "cloudflared",

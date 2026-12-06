@@ -6,7 +6,8 @@ import { spawn } from "node:child_process";
 import { accessSync, constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { systemToolDirs, workerToolsBin } from "../tools/paths.ts";
+import { addPlatformEnv, executableNames } from "@studio/contract";
+import { isExecutableFile, systemToolDirs, workerToolsBin } from "../tools/paths.ts";
 
 /** Encoded video size budget: the API stores video assets up to 50 MiB. */
 export const REEL_MAX_FILE_BYTES = 44 * 1024 * 1024;
@@ -104,6 +105,7 @@ export type FfmpegRunner = (
 ) => Promise<FfmpegRunResult>;
 
 function isExecutable(filePath: string): boolean {
+  if (process.platform === "win32") return isExecutableFile(filePath, "win32");
   try {
     accessSync(filePath, fsConstants.X_OK);
     return true;
@@ -132,8 +134,11 @@ export function findExecutable(
   ];
   for (const dir of dirs) {
     for (const name of names) {
-      const candidate = path.join(dir, name);
-      if (isExecutable(candidate)) return candidate;
+      // Windows: `ffmpeg` → `ffmpeg.exe` (PATHEXT); macOS: the name itself.
+      for (const file of executableNames(name, process.platform, env.PATHEXT)) {
+        const candidate = path.join(dir, file);
+        if (isExecutable(candidate)) return candidate;
+      }
     }
   }
   return null;
@@ -217,6 +222,8 @@ export function buildToolEnv(parent: NodeJS.ProcessEnv = process.env): Record<st
     if (key.startsWith("GGML_") && value) env[key] = value;
   }
   env.LANG ??= "en_US.UTF-8";
+  // Windows: SystemRoot, TEMP … (nothing is added on macOS).
+  addPlatformEnv(env, parent, process.platform);
   return env;
 }
 
@@ -227,7 +234,11 @@ export function createNodeFfmpegRunner(
   return async (args, options = {}) => {
     options.signal?.throwIfAborted();
     return new Promise<FfmpegRunResult>((resolve, reject) => {
-      const child = spawn(bin, [...args], { env, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(bin, [...args], {
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       let stderrBytes = 0;

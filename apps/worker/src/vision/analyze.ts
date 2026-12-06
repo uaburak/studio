@@ -278,6 +278,18 @@ export async function analyzePicture(
     isLogoLike: looksLikeLogo(facts, ""),
   };
   if (!(await deps.vision.available())) {
+    // Windows has no Apple Vision: the Gemini caption (the same opt-in call as on the Mac) is
+    // the fallback there. macOS keeps its behaviour: a missing helper means no AI call.
+    if (process.platform === "win32") {
+      let caption: string | null = null;
+      try {
+        caption = await aiCaption(deps, bytes, { tags: [], text: "" }, options);
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        deps.logger.warn(`media caption failed: ${(error as Error).message}`);
+      }
+      return { ...base, caption, note: VISION_HELPER_MISSING };
+    }
     return { ...base, note: `Etiket ve yazı okunamadı: ${VISION_HELPER_MISSING}` };
   }
 

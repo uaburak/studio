@@ -4,7 +4,7 @@
 // secure settings, the Chromium folder).
 import { join } from "node:path";
 import type { Advertiser } from "./bonjour.ts";
-import { DnsSdAdvertiser } from "./bonjour.ts";
+import { platformAdvertiser } from "./bonjour.ts";
 import * as env from "./environment.ts";
 import * as guards from "./guards.ts";
 import {
@@ -93,7 +93,7 @@ export function createHost(input: CreateHostInput): CreatedHost {
       ...defaultHostDeps({
         stateDir: input.stateDir,
         launcher: input.launcher ?? new SpawnLauncher(),
-        advertiser: input.advertiser ?? new DnsSdAdvertiser(),
+        advertiser: input.advertiser ?? platformAdvertiser(),
         cipher: input.cipher,
         ownerSecret: input.ownerSecret,
       }),

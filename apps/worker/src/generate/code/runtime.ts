@@ -97,6 +97,7 @@ export function execFileCapped(
       stdio: ["ignore", "pipe", "pipe"],
       env: options.env ?? { PATH: "/usr/bin:/bin" },
       ...(options.cwd ? { cwd: options.cwd } : {}),
+      windowsHide: true,
     });
     let stdout = "";
     let stderr = "";

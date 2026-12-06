@@ -2,7 +2,8 @@
 import { execFile, spawn } from "node:child_process";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
+import { commandMentions, killTreeWindows, listWindowsProcesses } from "./platform.ts";
 
 // --- repo access (macOS privacy protection) --------------------------------------------------
 //
@@ -143,11 +144,14 @@ function output(tool: string, args: string[]): Promise<string> {
 }
 
 /** `pkill -f` patterns that match only this repo's API and gateway processes. */
-export function leftoverPatterns(repoPath: string): string[] {
+export function leftoverPatterns(repoPath: string, platform: string = process.platform): string[] {
+  // Windows: the same paths with its separator (they are matched in the command line).
+  const sep = platform === "win32" ? "\\" : "/";
+  const p = (...parts: string[]) => [repoPath, ...parts].join(sep);
   return [
-    `${repoPath}/apps/api/node_modules/wrangler`,
-    `${repoPath}/node_modules/.pnpm/wrangler`,
-    `${repoPath}/apps/api/scripts/lan-gateway.mjs`,
+    p("apps", "api", "node_modules", "wrangler"),
+    p("node_modules", ".pnpm", "wrangler"),
+    p("apps", "api", "scripts", "lan-gateway.mjs"),
   ];
 }
 
@@ -222,8 +226,36 @@ export interface LeftoverTargets {
  * their full paths inside the repo or the app, so nothing else is touched), and the app's
  * orphaned `dns-sd` and `cloudflared` (see `orphanedHelpers`).
  */
+/**
+ * Windows' part of `stopLeftovers`: the processes whose command line holds one of the layout's
+ * full paths (the API and gateway patterns, and the worker's pattern when it is an absolute
+ * path: the packaged `worker/main.js`). Windows cannot read another process's working folder,
+ * so the dev worker (`tsx src/main.ts`, a relative pattern) and orphaned `cloudflared` (only
+ * recognisable by its folder) are left alone rather than risk the owner's own processes.
+ */
+export function windowsLeftovers(
+  processes: readonly { pid: number; command: string }[],
+  targets: LeftoverTargets,
+  ownPid: number,
+): number[] {
+  const patterns = [...targets.leftoverPatterns];
+  if (win32.isAbsolute(targets.workerLeftover.pattern))
+    patterns.push(targets.workerLeftover.pattern);
+  return processes
+    .filter((p) => p.pid > 0 && p.pid !== ownPid)
+    .filter((p) => patterns.some((pattern) => commandMentions(p.command, pattern)))
+    .map((p) => p.pid);
+}
+
 export async function stopLeftovers(targets: LeftoverTargets, stateDir: string): Promise<void> {
+  if (process.platform === "win32") {
+    const pids = windowsLeftovers(await listWindowsProcesses(), targets, process.pid);
+    for (const pid of pids) killTreeWindows(pid, true);
+    if (pids.length > 0) await new Promise((resolve) => setTimeout(resolve, 1_500));
+    return;
+  }
   const workerDir = targets.workerLeftover.cwd;
+
   // Match the worker's command and its working directory.
   const pids = (await output("/usr/bin/pgrep", ["-f", targets.workerLeftover.pattern]))
     .split("\n")
