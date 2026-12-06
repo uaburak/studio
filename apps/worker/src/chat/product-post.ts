@@ -12,7 +12,7 @@
 
 /** The scene the AI picture shows when the agent wrote none. */
 export const PRODUCT_SCENE_IMAGE_BRIEF =
-  "Ürün, markanın önceki ürün postlarındaki gibi kendi ortamında (ör. sera, tarla) alçak bir yüzeyde (zemin, alçak bir taş) gerçek ölçekte fotoğraflanmış; sahne tüm görseli kaplar, etiket bozulmadan okunur; görselde yazı yok.";
+  "Ürün, markanın önceki ürün postlarındaki gibi kendi ortamında (ör. sera, tarla) doğrudan zeminde (toprak, sera zemini) gerçek ölçekte fotoğraflanmış; altında kasa, palet, taş ya da kaide yok; sahne tüm görseli kaplar, etiket bozulmadan okunur; görselde yazı yok.";
 
 export interface ProductSlotInput {
   imageSlot?: "none" | "user_upload" | "ai_generate" | undefined;

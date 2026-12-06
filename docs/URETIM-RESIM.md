@@ -668,14 +668,41 @@ hesabı ya da sunucusu gerekmez; Claude CLI de gerekmez (içerik planı Claude y
    blokları + ürünün kapak fotoğrafları): düzen, metinler, alt şerit logoları (kitteki logolardan),
    tema (açık/koyu), sahne (İngilizce 2–4 cümle), açıklama ve etiketler. `readContentPlan` cevabı
    denetler: metinler karakter sınırına kelime ortasından bölmeden kesilir, büyük harf Türkçe
-   kurallarıyla, bilinmeyen logo düşer, aynı logo iki kez kullanılmaz, alt şeritte aynı ailenin koyu
-   zemin sürümü seçilir, başlıksız kampanya ürün düzenine, adsız ürün düzeni metinsize döner, sol
-   logo boş kalırsa markanın logosu konur. Plan işin defterine yazılır
+   kurallarıyla, bilinmeyen logo düşer, aynı logo (ya da aynı logonun iki sürümü) iki kez
+   kullanılmaz, alt şeritte aynı ailenin koyu zemin sürümü seçilir, başlıksız kampanya ürün düzenine,
+   adsız ürün düzeni metinsize döner. Plan işin defterine yazılır
    (`stateDir/post-template/<jobId>.json`): yeniden denemede ikinci model çağrısı yok.
+   **Alt şerit sırası kodla** (`orderFooterLogos`, 2026-12-06): plan yalnızca hangi logoların
+   olacağını seçer; sıra planın yazdığı sıra değildir. Kitin sabit yuvaları (`postLayout.footer
+   .slots[].assetId`) her zaman yerindedir; solda markanın kendi logosu (ailesi marka adı olan logo;
+   plan yazmasa da konur); planın seçtiği öteki logolar kitteki sıraya göre (aynı logonun beyaz/siyah
+   sürümleri tek sıra) önce ortaya, sonra sağa. Partner Agro kitinin bugünkü sırasıyla sonuç her
+   postta "Partner Agro | Corteva Biologicals | Corteva Agriscience"dir; başka sıra isteniyorsa kitteki
+   logo sırası değiştirilir ya da yuvalar `postLayout`ta sabitlenir. Plan marka logosundan başka logo
+   seçmezse (kitte başka şirket logosu varken) iş çıktısı uyarır ve yuvaları kitte sabitlemeyi önerir;
+   kod kendiliğinden logo eklemez (sahibin "yalnızca şu logolar" isteği bozulmasın).
+   **Profil karesi kullanılmaz** (`isProfileLogo`): etiketi "profil / kare / avatar / ikon" diyen ya
+   da kare (oran 0,8–1,25) raster logo, aynı ailenin yatay sürümü varken ne üst logoda ne alt şeritte
+   seçilir (`logoFor`; aynı zemin için SVG sürüm rasterden önce gelir). Kök neden (5. post): plan
+   metinsiz düzenin üst logosuna Partner Agro'nun "profil (kare)" PNG'sini (1:1, %93 beyaz)
+   yazmıştı; 540×104 yuvaya FIT ile 104×104 kare olarak sığdı, içindeki logo ~50 px kaldı. Sığdırma
+   doğruydu; yanlış olan dosya seçimiydi. Kitte başka sürüm yoksa kare kalır ve çıktı uyarır; JPEG
+   logo (şeffaf olamaz) da uyarılır. Logonun zemini kodla silinmez. Kit tabanlı bağlamda logonun
+   oranı varlık analizinden (`analysis.aspectRatio`) belirteçlere (`aspect`) taşınır.
    Sahne kuralı (sahibin): metin ve logo bantları boş ya da beyaz alan değildir, sahne orada da sürer
    (bulanık sera, bitkiler, zemin). Plan istemi sahnede yalnızca mekânı, ışığı, atmosferi ve ürünün
-   üzerinde durduğu ALÇAK yüzeyi (doğrudan zemin, alçak taş, düz yüzey; yüksek kasa/kaide değil)
-   ister; boş/beyaz/parlak alan, ürünün kadrajdaki yeri ve boyutu istenmez (onu `zone` belirler).
+   durduğu zemini (doğrudan toprak, sera zemini, çim, tezgâh; en fazla zeminle aynı hizada ince düz
+   taş plaka) ister; kasa, palet, sandık, kutu, kütük, iri taş, kaide, raf, tabure, masa yasaktır
+   (kit notu ya da brief anlatsa da). Gerçek üretimde (6 post) sohbet ajanı 3'ünde "alçak ahşap bir
+   kasa/palet", ötekilerde "alçak düz bir taş" yazmıştı; kaide ürünün tabanını kutusunun altından
+   %7–9 yukarı itti. Kaynaklardan biri Partner Agro kit notudur ("bir taş veya ahşap kasa üzerinde
+   durur"): şablon yolunda not marka bloğuyla plan modeline gider. Güvence kodda
+   (`groundedScene`): planın sahnesi, `imageBrief`'in ortam ipucu (`settingHint`) ve izin kartının
+   sahnesi (`slotImage.prompt`) görsel işine gitmeden önce yükseltici kaide ifadelerinden arındırılır
+   ("on a low wooden crate" → "directly on the ground", "alçak ahşap bir kasanın üstünde" → "doğrudan
+   zeminde"; Türkçe ekleriyle: kasanın, paletin, sandığın, kütüğün, kasalarda …); taş plaka, taş
+   zemin, toprak, tezgâh ve olumsuz cümleler ("never on a crate", "kasanın üstünde değil") kalır.
+   Boş/beyaz/parlak alan, ürünün kadrajdaki yeri ve boyutu istenmez (onu `zone` belirler).
    Brief'teki düzen tarifleri yok sayılır; `imageBrief` plana yalnızca ortam ipucu olarak girer
    (`settingHint`: konum ve boş alan cümleleri atılır). Tema "açık tonlu / koyu tonlu sahne"dir.
    Alt şerit her zaman koyudur: kitte bir logonun koyu zemin sürümü yoksa (üst logo için temanın
@@ -684,7 +711,14 @@ hesabı ya da sunucusu gerekmez; Claude CLI de gerekmez (içerik planı Claude y
 3. **Tuvalde kurulum** (tuval oturumu: `open` → tek `create_nodes` → `check` → `update_nodes` …
    → `commit`): `Picture` boş (gri) kurulur. Metinler Wecra'nın gerçek satırlarına göre sığdırılır
    (`fitPostTexts`): stilin satır sınırını aşan metin %10 küçültülür (en küçük boyuta kadar), sonra
-   son kelimesi atılır; hepsi sığınca gerçek yükseklikleriyle üstten dizilir (en çok 8 tur). `Fade`
+   son kelimesi atılır. **Öksüz kelime** (2026-12-06; önceki üretimde alt başlığın son satırında tek
+   "%1,5" kalmıştı): Mac'teki `check` her çok satırlı metnin son satırını ve satır genişliklerini
+   verir (`review.ts` `lineFacts`: `lastLine`, `lineWidths`); son satırda tek kısa kelime kalırsa
+   (`hasOrphan`, tuval denetiminin `widow` kuralı) metin kutusu sütunda ortalı kalarak daraltılır —
+   önce satırların ortalama genişliği +%10, sonra deneme başına %8, sütunun yarısından dar değil, en
+   çok 4 deneme; satır sınırı aşılırsa sütuna doğru yarı yarıya geri genişler, denemeler bitince
+   sütun genişliğine döner. Çıktıdaki `fitted` notu daraltmayı söyler. Hepsi sığınca gerçek
+   yükseklikleriyle üstten dizilir (en çok 14 tur). `Fade`
    bloğun gerçek altına göre güncellenir. Kayıt notu: "Ürün postu şablonuyla kuruldu (…)".
 4. **Dinamik bölge** (`postImageZone`): ürün kutusunun üstü = üstteki en alt katmanın altı +
    `gapTop` (120), altı = logo şeridinin üstü − `gapBottom` (61), yanlar 60 px içeride; üstte bir şey

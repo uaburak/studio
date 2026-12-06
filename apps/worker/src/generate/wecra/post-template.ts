@@ -92,6 +92,10 @@ export interface TemplateLogo {
   width: number | null;
   height: number | null;
   svg: boolean;
+  /** Width / height when known (the profile's tokens, the kit asset's analysis). */
+  aspect?: number | null;
+  /** A JPEG: a raster that always has its own (opaque) background. */
+  opaque?: boolean;
 }
 
 /** The brand's logos with their asset ids (the profile's, else the kit's). */
@@ -108,13 +112,31 @@ export function templateLogos(brand: BrandContext): TemplateLogo[] {
       width: l.width,
       height: l.height,
       svg: /\.svg$/i.test(l.path),
+      aspect: l.aspect,
+      opaque: /\.jpe?g$/i.test(l.path),
     });
   }
   return out;
 }
 
 const VARIANT_WORDS =
-  /\b(açık|acik|koyu|beyaz|siyah|negatif|pozitif|renkli|light|dark|white|black|negative|positive|color|colour|mono|logo|logosu|versiyon|version|zemin|için|on|for|bg)\b/giu;
+  /\b(açık|acik|koyu|beyaz|siyah|negatif|pozitif|renkli|light|dark|white|black|negative|positive|color|colour|mono|logo|logosu|versiyon|version|zemin|için|on|for|bg|profil|profile|kare|square|avatar|favicon|ikon|icon)\b/giu;
+
+/** A logo's label naming a profile picture / app icon version (square, on its own fill). */
+const PROFILE_WORDS = /\b(profil|profile|kare|square|avatar|favicon|ikon|icon)\b/iu;
+
+/**
+ * A profile picture version of a logo (the label says so, or a raster about as tall as wide):
+ * a square with its own background and margins around a small mark — fitted into a wide logo
+ * slot it shows as a small filled square (2026-12-06: Partner Agro's "profil (kare)" PNG, 93 %
+ * white, came out ~50 px wide in the textless post's 540×104 top slot). Never chosen for the
+ * template while the kit has another version of the same logo.
+ */
+export function isProfileLogo(logo: Pick<TemplateLogo, "label" | "svg" | "aspect">): boolean {
+  if (PROFILE_WORDS.test(logo.label.replace(/[-_.]+/g, " "))) return true;
+  const aspect = logo.aspect ?? null;
+  return !logo.svg && aspect !== null && aspect > 0.8 && aspect < 1.25;
+}
 
 /** A logo's family name without its version words ("Partner Agro (beyaz)" → "partner agro"). */
 export function logoFamily(label: string): string {
@@ -128,8 +150,12 @@ export function logoFamily(label: string): string {
 }
 
 /**
- * The version of a logo made for `background` (the same family, by its label), else the logo
- * itself: the footer sits on the black fade (white logos), the top logo on the theme's colour.
+ * The version of a logo the template shows on `background` (the same family, by its label): the
+ * footer sits on the black fade (white logos), the top logo on the theme's colour. Among the
+ * family's versions made for that background (or for any), an SVG before a raster, the asked one
+ * before the others; a profile picture version (`isProfileLogo`) only when the family has no other.
+ * Without a version for that background: the logo itself (`logoWarnings` says so) — or, for a
+ * profile picture, the family's other version.
  */
 export function logoFor(
   logos: readonly TemplateLogo[],
@@ -137,12 +163,35 @@ export function logoFor(
   background: "light" | "dark",
 ): string {
   const logo = logos.find((l) => l.assetId === assetId);
-  if (!logo || logo.on === background || logo.on === "any") return assetId;
+  if (!logo) return assetId;
   const family = logoFamily(logo.label);
-  const sibling = logos.find(
-    (l) => l.assetId !== assetId && l.on === background && logoFamily(l.label) === family,
-  );
-  return sibling?.assetId ?? assetId;
+  const kin = logos.filter((l) => logoFamily(l.label) === family && !isProfileLogo(l));
+  const rank = (l: TemplateLogo) => (l.svg ? 0 : 2) + (l.assetId === assetId ? 0 : 1);
+  const best = (list: TemplateLogo[]) =>
+    [...list].sort((a, b) => rank(a) - rank(b) || logos.indexOf(a) - logos.indexOf(b))[0];
+  const fitting = best(kin.filter((l) => l.on === background || l.on === "any"));
+  if (fitting) return fitting.assetId;
+  if (isProfileLogo(logo)) return best(kin)?.assetId ?? assetId;
+  return assetId;
+}
+
+/**
+ * The logos' order in the kit, by family: the first version of a family in the kit's list stands
+ * for the family (a white and a black version of one logo are one place in the order).
+ */
+function familyIndex(logos: readonly TemplateLogo[], assetId: string): number {
+  const logo = logos.find((l) => l.assetId === assetId);
+  if (!logo) return Number.MAX_SAFE_INTEGER;
+  const family = logoFamily(logo.label);
+  return logos.findIndex((l) => logoFamily(l.label) === family);
+}
+
+/** Whether a logo is the brand's own (its family is the brand's name). */
+function isBrandLogo(logo: TemplateLogo | undefined, brandName: string | undefined): boolean {
+  const brand = brandName ? logoFamily(brandName) : "";
+  if (!logo || !brand) return false;
+  const family = logoFamily(logo.label);
+  return family === brand || family.startsWith(`${brand} `);
 }
 
 /**
@@ -153,19 +202,47 @@ export function logoFor(
 export function logoWarnings(
   plan: Pick<PostContentPlan, "logos" | "topLogo" | "theme">,
   logos: readonly TemplateLogo[],
+  brandName?: string,
 ): string[] {
   const out: string[] = [];
-  const say = (assetId: string, background: "light" | "dark", where: string) => {
+  const say = (assetId: string, background: "light" | "dark", where: string, of: string) => {
     const logo = logos.find((l) => l.assetId === assetId);
-    if (!logo || logo.on === "any" || logo.on === background) return;
+    if (!logo) return;
+    if (isProfileLogo(logo)) {
+      out.push(
+        `${logo.label}: ${where} kare profil görseli (kendi zeminli) kullanıldı; geniş yuvada küçük, dolgulu bir kare olarak görünür. Marka kitine bu logonun yatay sürümünü (SVG ya da şeffaf PNG) ekleyin.`,
+      );
+    } else if (logo.opaque) {
+      out.push(
+        `${logo.label}: ${where} JPEG logo kullanıldı; JPEG şeffaf olamaz, logo kendi zemin rengiyle bir dikdörtgen olarak görünür. Marka kitine bu logonun SVG ya da şeffaf PNG sürümünü ekleyin.`,
+      );
+    }
+    if (logo.on === "any" || logo.on === background) return;
     const want = background === "dark" ? "koyu zemin (açık renkli)" : "açık zemin (koyu renkli)";
     const zemin = background === "dark" ? "koyu" : "açık";
     out.push(
-      `${logo.label}: kitte ${want} sürümü yok; ${where} ${zemin} zemininde ${logo.on === "dark" ? "koyu" : "açık"} zemin sürümü kullanıldı, logonun bazı kısımları görünmeyebilir. Marka kitine ${want} sürümünü ekleyin.`,
+      `${logo.label}: kitte ${want} sürümü yok; ${of} ${zemin} zemininde ${logo.on === "dark" ? "koyu" : "açık"} zemin sürümü kullanıldı, logonun bazı kısımları görünmeyebilir. Marka kitine ${want} sürümünü ekleyin.`,
     );
   };
-  for (const id of Object.values(plan.logos)) if (id) say(id, "dark", "alt şeridin");
-  if (plan.topLogo) say(plan.topLogo, plan.theme, "üst logonun");
+  for (const id of Object.values(plan.logos)) if (id) say(id, "dark", "alt şeritte", "alt şeridin");
+  if (plan.topLogo) say(plan.topLogo, plan.theme, "üst logoda", "üst logonun");
+  // The plan chose only the brand's own logo while the kit has other companies' logos.
+  const footer = Object.values(plan.logos).filter((id): id is string => Boolean(id));
+  const own = (id: string) =>
+    isBrandLogo(
+      logos.find((l) => l.assetId === id),
+      brandName,
+    );
+  if (
+    brandName &&
+    footer.length > 0 &&
+    footer.every(own) &&
+    logos.some((l) => !isBrandLogo(l, brandName) && !isProfileLogo(l))
+  ) {
+    out.push(
+      "Alt şeritte yalnızca markanın kendi logosu var (plan üretici ya da iş ortağı logosu seçmedi). Her ürün postunda aynı logolar isteniyorsa marka kitinin post şablonunda alt şerit logolarını sabitleyin (postLayout.footer.slots[].assetId).",
+    );
+  }
   return out;
 }
 
@@ -281,10 +358,13 @@ export function contentPlanPrompt(input: ContentPlanInput): string {
     "",
     "Logos you may use (assetId, label, the background it is made for):",
     ...(input.logos.length
-      ? input.logos.map((l) => `- ${l.assetId}: ${asData(l.label)} (${l.on})`)
+      ? input.logos.map(
+          (l) =>
+            `- ${l.assetId}: ${asData(l.label)} (${l.on}${isProfileLogo(l) ? "; a square profile picture: not for the post" : ""})`,
+        )
       : ["- (none)"]),
     "The footer sits on a black fade, so use the versions made for dark backgrounds where there are two:",
-    "`logos.left` the brand's own logo, `logos.center` the product's manufacturer (when it is another company and its logo is listed), `logos.right` a partner's logo (when listed and it belongs to this product). Leave a slot empty (\"\") when it does not apply; never use the same logo twice.",
+    "`logos.left` the brand's own logo, `logos.center` the product's manufacturer (when it is another company and its logo is listed), `logos.right` a partner's logo (when listed and it belongs to this product). Leave a slot empty (\"\") when it does not apply; never use the same logo twice. Which logos you pick matters, not their order: the brand's own logo is always placed on the left and the others in the kit's order.",
     ...(fixed.length
       ? [
           `The template fixes these slots (they are placed whatever you write): ${fixed.map((f) => `${f.slot} = ${f.assetId}`).join(", ")}.`,
@@ -293,7 +373,7 @@ export function contentPlanPrompt(input: ContentPlanInput): string {
     "",
     'Theme (`theme`): "light" = a light-toned, bright scene (daylight, sky, a bright greenhouse) — the texts are black; "dark" = a dark-toned, deep scene (dense foliage, soil, dusk, a dark studio) — the texts are white. The photograph is made in that tone.',
     "",
-    'Scene (`scene`, 2–4 sentences in English): only the place, the light, the atmosphere and what the product stands on, for this product (where it is used: greenhouse, field, orchard …). The scene itself fills the whole frame, top to bottom: behind the texts and the logos the setting simply continues (a softly blurred greenhouse, plants, the ground) — never ask for an empty, blank, white, plain or glowing area, a backdrop for text or copy space anywhere. The product stands on something LOW: preferably directly on the ground or soil, a low flat stone or another flat, low surface — never a tall crate, box, pedestal, plinth, stand or table that lifts it up. The product\'s look, its size and its place in the frame are handled elsewhere: do not describe them (no "in the lower half", "centred", "in the foreground"), add no people, no text, no logos.',
+    'Scene (`scene`, 2–4 sentences in English): only the place, the light, the atmosphere and what the product stands on, for this product (where it is used: greenhouse, field, orchard …). The scene itself fills the whole frame, top to bottom: behind the texts and the logos the setting simply continues (a softly blurred greenhouse, plants, the ground) — never ask for an empty, blank, white, plain or glowing area, a backdrop for text or copy space anywhere. The product stands LOW: directly on the ground (the soil, the greenhouse floor, grass, a bench or counter top) or at most on something thin and level with the ground (a flat stone slab flush with the soil) — never on anything that lifts it: no crate, pallet, box, chest, log or stump, tall or chunky stone or rock, pedestal, plinth, stand, shelf, stool or table, even when the brand notes or the brief mention one. The product\'s look, its size and its place in the frame are handled elsewhere: do not describe them (no "in the lower half", "centred", "in the foreground"), add no people, no text, no logos.',
     "",
     "Also `caption` (the post caption in the brand voice, WITHOUT hashtags), `hashtags` (3–8 unless VOICE says otherwise) and `rationale` (one short sentence).",
   ]
@@ -325,12 +405,65 @@ export function settingHint(text: string): string {
         .join(", "),
     )
     .filter(Boolean);
-  return sentences
-    .map((sentence) => `${sentence}.`)
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 1_500);
+  return groundedScene(
+    sentences
+      .map((sentence) => `${sentence}.`)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  ).slice(0, 1_500);
+}
+
+// --- what the product stands on --------------------------------------------------------------------
+
+/** Words that may come before the object the product would stand on (English). */
+const EN_MODS =
+  "(?:a|an|the|some|low|small|short|tall|high|flat|wooden|wood|old|weathered|rustic|rough|simple|natural|plain|stone|concrete|metal|upturned|overturned|sturdy|little|large|big|raised|grey|gray|brown|dark|light|mossy|smooth|stacked|pair\\s+of|couple\\s+of|few)";
+/** Objects that lift the product above the ground (English). */
+const EN_LIFTERS =
+  "(?:wooden\\s+box(?:es)?|tree\\s+stumps?|tree\\s+trunks?|hay\\s+bales?|straw\\s+bales?|cinder\\s+blocks?|crates?|pallets?|box(?:es)?|chests?|pedestals?|plinths?|stands?|tables?|shelf|shelves|stumps?|logs?|trunks?|barrels?|blocks?|podiums?|platforms?|rocks?|boulders?|stones?|stools?|risers?|bricks?|bales?)";
+/**
+ * "on (top of) [a low wooden] crate" (not after "never", "not", "without" …) — not a stone slab,
+ * a stone floor, a stone path, the ground: those are the ground.
+ */
+const EN_LIFT = new RegExp(
+  `(?<!\\b(?:not|never|nor|no|without|instead\\s+of|rather\\s+than)\\s+(?:\\p{L}+\\s+)?)\\b(?:on\\s+top\\s+of|on|upon|atop)\\s+(?:${EN_MODS}\\s+){0,4}${EN_LIFTERS}(?:\\s*(?:\\/|,|or|and)\\s*(?:${EN_MODS}\\s+){0,2}${EN_LIFTERS})*(?![\\p{L}-])(?!\\s+(?:slabs?|floor|ground|path|paving|tiles?|soil|surface)\\b)`,
+  "giu",
+);
+/** Words that may come before the object the product would stand on (Turkish). */
+const TR_MODS =
+  "(?:bir|alçak|yüksek|ahşap|tahta|eski|yıpranmış|rustik|düz|küçük|büyük|geniş|ters\\s+çevrilmiş|ters|çevrilmiş|yassı|taş|beton|metal|plastik|kahverengi|gri|doğal|sade|basit|kısa|kalın|yosunlu|kaba|üst\\s+üste|istiflenmiş|devrilmiş|ağaç|kesilmiş)";
+/** Objects that lift the product above the ground (Turkish stems: kasanın, sandığın, bloğun …). */
+const TR_LIFTERS =
+  "(?:kasa|palet|sandı[kğ]|kütü[kğ]|kaide|sehpa|masa|raf|tabure|fıçı|varil|kutu|taş|kaya|blo[kğ]|platform|stand|podyum|kürsü|balya|tuğla|gövde)";
+/** "alçak ahşap bir kasanın üstünde / üzerine / tepesinde". */
+const TR_LIFT_ON = new RegExp(
+  `(?<![\\p{L}])(?:${TR_MODS}\\s+){0,4}${TR_LIFTERS}\\p{L}*(?:\\s*(?:\\/|,|ya\\s+da|veya|ve)\\s*${TR_LIFTERS}\\p{L}*)*\\s+(?:üstü|üzeri|tepesi)n(de|e)(?![\\p{L}])(?!\\s+(?:değil|olmadan|olmasın))`,
+  "giu",
+);
+/** "bir kasada duruyor / oturuyor / yerleştirilmiş". */
+const TR_LIFT_AT = new RegExp(
+  `(?<![\\p{L}])(?:${TR_MODS}\\s+){0,4}${TR_LIFTERS}(?:lar|ler)?(?:da|de|ta|te)(?=\\s+(?:dur|otur|yer\\s+al|konumlan|yerleştiril|kon))`,
+  "giu",
+);
+
+/**
+ * The scene with the product on the ground: whatever would lift it (a crate, a pallet, a log, a
+ * tall stone, a table, a pedestal …; Turkish with its suffixes: kasanın, paletin, sandığın …) is
+ * turned into the ground ("directly on the ground" / "doğrudan zeminde"). Measured on real posts
+ * (2026-12-06): on a crate or a pallet the product's base stood 7–9 % of the frame above its box,
+ * the product ran out of its zone at the top. A flat stone slab, a stone floor, the soil, a bench
+ * or a counter top stay (they are the ground).
+ */
+export function groundedScene(text: string): string {
+  return text
+    .replace(EN_LIFT, "directly on the ground")
+    .replace(TR_LIFT_ON, (_m, ending: string) =>
+      ending.toLocaleLowerCase("tr") === "e" ? "doğrudan zemine" : "doğrudan zeminde",
+    )
+    .replace(TR_LIFT_AT, "doğrudan zeminde")
+    .replace(/\b(directly on the ground)(?:\s*,?\s*directly on the ground)+/giu, "$1")
+    .replace(/[ \t]{2,}/g, " ");
 }
 
 /** Whitespace collapsed; over `max`, cut at the last word that fits (a word alone: cut hard). */
@@ -353,10 +486,94 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
+/**
+ * The footer's logos by slot, the same whatever order the plan wrote them in: the template's fixed
+ * slots (`PostLogoSlot.assetId`) stay as the kit sets them; the brand's own logo (its family is
+ * the brand's name; else the plan's left one; else the kit's first logo for a dark background) goes
+ * on the left; the other logos the plan chose follow in the kit's order (by family) into the free
+ * centre, then right slot. Every logo is the version for the dark strip (`logoFor`); unknown ids,
+ * a logo twice and two versions of one logo are dropped. Nothing the plan did not choose is added
+ * but the brand's own logo.
+ */
+export function orderFooterLogos(
+  layout: PostLayout,
+  logos: readonly TemplateLogo[],
+  wanted: Partial<Record<PostLogoSlotName, string>>,
+  brandName?: string,
+): Partial<Record<PostLogoSlotName, string>> {
+  const known = new Set(logos.map((l) => l.assetId));
+  const byId = (id: string) => logos.find((l) => l.assetId === id);
+  const family = (id: string) => {
+    const l = byId(id);
+    return l ? logoFamily(l.label) : `#${id}`;
+  };
+  const slots = layout.footer.slots;
+  const has = (name: PostLogoSlotName) => slots.some((s) => s.slot === name);
+  const out: Partial<Record<PostLogoSlotName, string>> = {};
+  const used = new Set<string>();
+  const usedFamilies = new Set<string>();
+  const take = (name: PostLogoSlotName, id: string) => {
+    out[name] = id;
+    used.add(id);
+    usedFamilies.add(family(id));
+  };
+  const fresh = (id: string) => !used.has(id) && !usedFamilies.has(family(id));
+  const dark = (id: string) => (known.has(id) ? logoFor(logos, id, "dark") : id);
+
+  // 1. The template's fixed slots.
+  for (const s of slots) {
+    if (!s.assetId || out[s.slot]) continue;
+    const id = dark(s.assetId);
+    if (fresh(id)) take(s.slot, id);
+  }
+
+  // 2. The plan's choice (known logos, the dark strip's version, each family once).
+  const picked: string[] = [];
+  for (const name of POST_LOGO_SLOTS) {
+    const w = wanted[name];
+    if (!w || !known.has(w)) continue;
+    const id = dark(w);
+    if (!picked.some((p) => p === id || family(p) === family(id))) picked.push(id);
+  }
+
+  // 3. The brand's own logo on the left (even when the plan left it out).
+  if (has("left") && !out.left) {
+    const own = (id: string) => isBrandLogo(byId(id), brandName);
+    const kitOwn = logos.find((l) => isBrandLogo(l, brandName));
+    const planLeft = wanted.left && known.has(wanted.left) ? dark(wanted.left) : undefined;
+    const fallback =
+      logos.find((l) => l.on === "dark" && !isProfileLogo(l) && fresh(l.assetId)) ??
+      logos.find((l) => l.on === "any" && !isProfileLogo(l) && fresh(l.assetId)) ??
+      logos.find((l) => fresh(l.assetId));
+    const brand =
+      picked.find(own) ??
+      (kitOwn ? dark(kitOwn.assetId) : undefined) ??
+      planLeft ??
+      (fallback ? dark(fallback.assetId) : undefined);
+    if (brand && fresh(brand)) take("left", brand);
+  }
+
+  // 4. The others in the kit's order: the centre slot first, then the right one.
+  const others = picked.filter(fresh).sort((a, b) => familyIndex(logos, a) - familyIndex(logos, b));
+  for (const name of ["center", "right"] as const) {
+    if (!has(name) || out[name]) continue;
+    const id = others.shift();
+    if (!id) break;
+    take(name, id);
+  }
+  return out;
+}
+
 /** The model's answer checked: a known layout and theme, the texts clipped, real logos only. */
 export function readContentPlan(
   raw: unknown,
-  input: { layout: PostLayout; logos: readonly TemplateLogo[]; productNames: readonly string[] },
+  input: {
+    layout: PostLayout;
+    logos: readonly TemplateLogo[];
+    productNames: readonly string[];
+    /** The brand's name: its own logo (the family of that name) always goes on the left. */
+    brandName?: string;
+  },
 ): PostContentPlan {
   const out = isRecord(raw) ? raw : {};
   const { layout } = input;
@@ -380,27 +597,12 @@ export function readContentPlan(
 
   const known = new Set(input.logos.map((l) => l.assetId));
   const rawLogos = isRecord(out.logos) ? out.logos : {};
-  const logos: Partial<Record<PostLogoSlotName, string>> = {};
-  const used = new Set<string>();
-  const slots = layout.footer.slots;
-  for (const name of POST_LOGO_SLOTS) {
-    const slot = slots.find((s) => s.slot === name);
-    if (!slot) continue;
-    const wanted = slot.assetId ?? str(rawLogos[name]);
-    if (!wanted || (!known.has(wanted) && !slot.assetId)) continue;
-    const id = known.has(wanted) ? logoFor(input.logos, wanted, "dark") : wanted;
-    if (used.has(id)) continue;
-    used.add(id);
-    logos[name] = id;
-  }
-  // The brand's own logo on the left even when the plan left it out.
-  if (!logos.left && slots.some((s) => s.slot === "left")) {
-    const brandLogo =
-      input.logos.find((l) => l.on === "dark" && !used.has(l.assetId)) ??
-      input.logos.find((l) => l.on === "any" && !used.has(l.assetId)) ??
-      input.logos.find((l) => !used.has(l.assetId));
-    if (brandLogo) logos.left = logoFor(input.logos, brandLogo.assetId, "dark");
-  }
+  const logos = orderFooterLogos(
+    layout,
+    input.logos,
+    Object.fromEntries(POST_LOGO_SLOTS.map((name) => [name, str(rawLogos[name])])),
+    input.brandName,
+  );
   const top = str(rawLogos.top);
   const topLogo = kind === "textless" && known.has(top) ? logoFor(input.logos, top, theme) : null;
   const hashtags = normalizeHashtags(out.hashtags);
@@ -410,7 +612,7 @@ export function readContentPlan(
     texts,
     logos,
     topLogo,
-    scene: str(out.scene).slice(0, 1_500),
+    scene: groundedScene(str(out.scene)).slice(0, 1_500),
     caption: str(out.caption).slice(0, 2_200),
     hashtags,
     rationale: str(out.rationale).slice(0, 500),
@@ -559,6 +761,9 @@ export interface SeenLayer {
   lines: number | null;
   fontSize: number | null;
   color: string | null;
+  /** Text of two lines or more: its last line and each line's width (the Mac app's review). */
+  lastLine?: string | null;
+  lineWidths?: number[] | null;
 }
 
 /** A slide's layers as the review (`check`) or a version's outline lists them. */
@@ -577,6 +782,13 @@ export function seenLayers(layers: readonly unknown[]): SeenLayer[] {
       lines: typeof text?.lines === "number" ? text.lines : null,
       fontSize: typeof text?.size === "number" ? text.size : null,
       color: typeof text?.color === "string" ? text.color : null,
+      lastLine: typeof text?.lastLine === "string" ? text.lastLine : null,
+      lineWidths:
+        Array.isArray(text?.lineWidths) &&
+        text.lineWidths.length > 0 &&
+        text.lineWidths.every((w) => typeof w === "number" && Number.isFinite(w))
+          ? (text.lineWidths as number[])
+          : null,
     });
   }
   return out;
@@ -627,6 +839,10 @@ export interface TextState {
   nodeId: string;
   characters: string;
   fontSize: number;
+  /** The text box's width when narrowed to balance its lines (absent: the layout's column). */
+  width?: number;
+  /** Balancing tries made (a lone short word on the last line). */
+  balance?: number;
 }
 
 const dropLastWord = (text: string) => {
@@ -634,11 +850,41 @@ const dropLastWord = (text: string) => {
   return at > 0 ? text.slice(0, at).replace(/[\s,;:–-]+$/u, "") : text;
 };
 
+/** Most narrowing tries for a text whose last line is a lone short word. */
+export const MAX_BALANCE_TRIES = 4;
+/** A balanced text is never narrower than this share of the layout's column. */
+const MIN_BALANCE_SHARE = 0.5;
+
 /**
- * The next fix of the text block, from the texts as the canvas laid them out: a text with more
- * lines than its style allows is made 10 % smaller (down to its minimum size), then shortened by
- * its last word; when every text fits, they are stacked on their real heights (the first at the
- * layout's top, each next `gapBefore` under the one before). No updates: the block is done.
+ * A lone short word on a text's last line (an orphan, e.g. "%1,5" under a full line): two lines
+ * or more, the last one a single word that is short — narrower than 40 % of the widest line when
+ * the widths are known, else at most 8 characters — and the text has more than one word. The same
+ * rule as the canvas lint's `widow` (design-kit canvas/lint.ts).
+ */
+export function hasOrphan(seen: Pick<SeenLayer, "lines" | "lastLine" | "lineWidths">): boolean {
+  const last = seen.lastLine?.trim();
+  if (!last || (seen.lines ?? 0) < 2) return false;
+  const widths = seen.lineWidths ?? [];
+  const lastWidth = widths.at(-1);
+  const widest = widths.length ? Math.max(...widths) : 0;
+  if (lastWidth !== undefined && widest > 0 && lastWidth < widest * 0.22) return true;
+  if (/\s/.test(last)) return false;
+  return lastWidth !== undefined && widest > 0 ? lastWidth < widest * 0.4 : last.length <= 8;
+}
+
+const px2 = (v: number) => Math.round(v * 100) / 100;
+
+/**
+ * The next fix of the text block, from the texts as the canvas laid them out:
+ * 1. a text with more lines than its style allows is made 10 % smaller (down to its minimum
+ *    size), then shortened by its last word — unless it was narrowed to balance its lines: then
+ *    the box goes back halfway to the column (the column itself after the last try);
+ * 2. a text that fits but leaves a lone short word on its last line (`hasOrphan`) is balanced:
+ *    its box (centred on the column) is narrowed — first to its lines' mean width + 10 %, then
+ *    8 % a try — so the line above gives a word to the last one (at most `MAX_BALANCE_TRIES`, never
+ *    under half the column; still alone after them: back to the column);
+ * 3. when every text fits, they are stacked on their real heights (the first at the layout's top,
+ *    each next `gapBefore` under the one before). No updates: the block is done.
  */
 export function fitPostTexts(
   layout: PostLayout,
@@ -648,16 +894,32 @@ export function fitPostTexts(
 ): { updates: Node[]; state: Partial<Record<PostTextRole, TextState>> } {
   if (kind === "textless") return { updates: [], state };
   const blocks = layout.layouts[kind].blocks.filter((b) => seen[b.role] && state[b.role]);
+  const column = layout.text.width;
+  const boxAt = (width: number) => ({ width, x: px2(layout.text.x + (column - width) / 2) });
   const next = { ...state };
   const updates: Node[] = [];
+  const linesOf = (role: PostTextRole) => {
+    const s = seen[role] as SeenLayer;
+    const cur = state[role] as TextState;
+    const lineHeight = (cur.fontSize * layout.styles[role].lineHeight) / 100;
+    return s.lines ?? Math.max(1, Math.round(s.box.height / lineHeight));
+  };
   for (const b of blocks) {
-    const s = seen[b.role] as SeenLayer;
     const cur = state[b.role] as TextState;
     const style = layout.styles[b.role];
-    const lineHeight = (cur.fontSize * style.lineHeight) / 100;
-    const lines = s.lines ?? Math.max(1, Math.round(s.box.height / lineHeight));
-    if (lines <= style.maxLines) continue;
-    if (cur.fontSize > style.minFontSize) {
+    if (linesOf(b.role) <= style.maxLines) continue;
+    const width = cur.width ?? column;
+    if (width < column) {
+      // Narrowed too far to balance: back towards the column.
+      const tries = (cur.balance ?? 0) + 1;
+      const wider = tries >= MAX_BALANCE_TRIES ? column : Math.round((width + column) / 2);
+      next[b.role] = {
+        ...cur,
+        width: wider,
+        balance: Math.min(tries, MAX_BALANCE_TRIES),
+      };
+      updates.push({ nodeId: cur.nodeId, ...boxAt(wider) });
+    } else if (cur.fontSize > style.minFontSize) {
       const fontSize = Math.max(style.minFontSize, Math.floor(cur.fontSize * 0.9));
       next[b.role] = { ...cur, fontSize };
       updates.push({ nodeId: cur.nodeId, fontSize });
@@ -670,6 +932,34 @@ export function fitPostTexts(
     }
   }
   if (updates.length) return { updates, state: next };
+
+  for (const b of blocks) {
+    const s = seen[b.role] as SeenLayer;
+    const cur = state[b.role] as TextState;
+    const tries = cur.balance ?? 0;
+    const width = cur.width ?? column;
+    if (!/\s/.test(cur.characters.trim()) || !hasOrphan(s)) continue;
+    if (tries >= MAX_BALANCE_TRIES) {
+      // Still alone after every try: the column again (once), as the layout has it.
+      if (width < column) {
+        next[b.role] = { ...cur, width: column, balance: MAX_BALANCE_TRIES + 1 };
+        updates.push({ nodeId: cur.nodeId, ...boxAt(column) });
+      }
+      continue;
+    }
+    const widths = s.lineWidths ?? [];
+    const mean = widths.length ? widths.reduce((a, w) => a + w, 0) / widths.length : null;
+    let target = tries === 0 && mean ? mean * 1.1 : width * 0.92;
+    target = Math.round(Math.max(column * MIN_BALANCE_SHARE, Math.min(target, width - 1)));
+    if (target >= width) {
+      next[b.role] = { ...cur, balance: MAX_BALANCE_TRIES };
+      continue;
+    }
+    next[b.role] = { ...cur, width: target, balance: tries + 1 };
+    updates.push({ nodeId: cur.nodeId, ...boxAt(target) });
+  }
+  if (updates.length) return { updates, state: next };
+
   let y = layout.layouts[kind].top;
   for (const [i, b] of blocks.entries()) {
     const s = seen[b.role] as SeenLayer;
@@ -678,7 +968,7 @@ export function fitPostTexts(
       updates.push({ nodeId: (state[b.role] as TextState).nodeId, y: Math.round(y * 100) / 100 });
     y += s.box.height;
   }
-  return { updates, state };
+  return { updates, state: next };
 }
 
 // --- the plan's ledger -----------------------------------------------------------------------------
@@ -770,7 +1060,7 @@ export interface PostTemplateResult {
 }
 
 /** Most passes of the text fitting (each a canvas read and an update). */
-const MAX_FIT_PASSES = 8;
+const MAX_FIT_PASSES = 14;
 
 /** The template post on the canvas (see the top), stored as the post's generated version. */
 export async function buildTemplatePost(input: PostTemplateInput): Promise<PostTemplateResult> {
@@ -812,7 +1102,12 @@ export async function buildTemplatePost(input: PostTemplateInput): Promise<PostT
       ],
       contentPlanSchema,
     );
-    plan = readContentPlan(raw, { layout, logos, productNames: products.map((p) => p.name) });
+    plan = readContentPlan(raw, {
+      layout,
+      logos,
+      productNames: products.map((p) => p.name),
+      brandName: brand.brand.name,
+    });
     await writePlanLedger(deps.stateDir, ctx.jobId, plan);
   }
   const finished = finishCaption(brand, captionWithHashtags(plan.caption, plan.hashtags)).caption;
@@ -878,6 +1173,10 @@ export async function buildTemplatePost(input: PostTemplateInput): Promise<PostT
       if (s.fontSize < layout.styles[role].fontSize)
         notes.push(`${POST_LAYER.text[role]} ${s.fontSize} px'e küçültüldü`);
       if (s.characters !== text) notes.push(`${POST_LAYER.text[role]} kısaltıldı`);
+      if (s.width !== undefined && s.width < layout.text.width)
+        notes.push(
+          `${POST_LAYER.text[role]} son satırda tek kelime kalmasın diye ${s.width} px genişliğe daraltıldı`,
+        );
       return notes;
     });
 
@@ -915,7 +1214,7 @@ export async function buildTemplatePost(input: PostTemplateInput): Promise<PostT
       zone,
       pictureId: picture.id,
       fitted,
-      warnings: logoWarnings(plan, logos),
+      warnings: logoWarnings(plan, logos, brand.brand.name),
       canvasJobId: session.openJobId,
       problems,
     };
@@ -978,16 +1277,21 @@ export async function queueTemplatePicture(
   // setting it names — never its placement or empty-space sentences.
   const hint = input.payload.imageBrief ? settingHint(input.payload.imageBrief) : "";
   const { imageBrief: _brief, ...rest } = input.payload;
+  // The consent's own scene (the agent's, it comes first) stands the product on the ground too.
+  const slotImage = rest.slotImage?.prompt
+    ? { ...rest.slotImage, prompt: groundedScene(rest.slotImage.prompt) }
+    : rest.slotImage;
+  const payload = slotImage ? { ...rest, slotImage } : rest;
   return queueSlotImageJobs(deps, {
     jobId: input.jobId,
-    payload: hint ? { ...rest, imageBrief: hint } : rest,
+    payload: hint ? { ...payload, imageBrief: hint } : payload,
     slides: [],
     slots: [input.slot],
     imageSlot: "ai_generate",
     picture: {
       zone: input.zone,
       aspectRatio: aspectRatioForSlot({ w: input.layout.width, h: input.layout.height }),
-      ...(input.plan?.scene ? { scene: input.plan.scene } : {}),
+      ...(input.plan?.scene ? { scene: groundedScene(input.plan.scene) } : {}),
       ...(tone ? { tone } : {}),
     },
     signal: input.signal,
