@@ -1,6 +1,6 @@
 /**
  * A product post's picture is an AI scene (the product photographed at real scale in its setting,
- * full frame, calm space on top for the headline), never the product's own photo pasted on a
+ * the scene filling the whole frame), never the product's own photo pasted on a
  * white template (2026-11-30: three Partner Agro posts planned with `imageSlot: "none"` came out
  * as a small cut-out on white). The chat tools apply this by code — `propose_plan` items and
  * `generate_post` calls that name a product get the "AI görsel" slot — so the agent cannot fall
@@ -12,7 +12,7 @@
 
 /** The scene the AI picture shows when the agent wrote none. */
 export const PRODUCT_SCENE_IMAGE_BRIEF =
-  "Ürün, markanın önceki ürün postlarındaki gibi kendi ortamında (ör. sera, tarla) gerçek ölçekte fotoğraflanmış; tam kadraj sahne, etiket bozulmadan okunur; üstte başlık için sakin alan, görselde yazı yok.";
+  "Ürün, markanın önceki ürün postlarındaki gibi kendi ortamında (ör. sera, tarla) alçak bir yüzeyde (zemin, alçak bir taş) gerçek ölçekte fotoğraflanmış; sahne tüm görseli kaplar, etiket bozulmadan okunur; görselde yazı yok.";
 
 export interface ProductSlotInput {
   imageSlot?: "none" | "user_upload" | "ai_generate" | undefined;

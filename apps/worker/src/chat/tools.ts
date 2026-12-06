@@ -67,6 +67,7 @@ import { z } from "zod";
 import { isTransientApiError, type StudioApi } from "../api.ts";
 import { abortableSleep } from "../claude/gate.ts";
 import type { TurnWaits } from "../claude/turn-waits.ts";
+import { usesPostTemplate } from "../generate/wecra/post-template.ts";
 import { assessPhotoQuality, type PhotoQuality } from "../image/photo-quality.ts";
 import { type ProductPhotoRef, selectProductReferences } from "../image/references.ts";
 import type { Logger } from "../log.ts";
@@ -3487,6 +3488,12 @@ export class StudioToolExecutor {
     }
     // The "AI görsel" slot: one paid-consent card for every variant's picture (asked with the
     // post request); declined, the posts are made with the slot left empty.
+    // A product post on Wecra is built from the brand's post template (3:4, its picture 3:4 too).
+    const templatePost = usesPostTemplate(
+      { engine, imageSlot: input.imageSlot, baseVersion: undefined, template: undefined },
+      input.type,
+      productIds,
+    );
     const slot =
       input.imageSlot === "ai_generate" && input.aiImage
         ? await this.slotImageConsent(stepId, {
@@ -3497,6 +3504,7 @@ export class StudioToolExecutor {
             products: namedProduct ? [...input.products, namedProduct] : input.products,
             view: input.imageView,
             style: input.imageStyle,
+            ...(templatePost ? { aspectRatio: "3:4" } : {}),
           })
         : null;
     // A product post is made only with its AI scene picture (product-post.ts): no consent, no post
@@ -3598,6 +3606,8 @@ export class StudioToolExecutor {
       products: readonly string[];
       view?: string | undefined;
       style?: string | undefined;
+      /** The picture's ratio on the card (default 4:5; a template product post: 3:4). */
+      aspectRatio?: string | undefined;
     },
     tool: "generate_post" | "generate_from_template" = "generate_post",
   ): Promise<{
@@ -3634,6 +3644,7 @@ export class StudioToolExecutor {
         products: shown.map((p) => p.name),
         prompt: input.imageBrief || input.title,
         references: shown.reduce((n, p) => n + Math.min(3, p.imageAssetIds.length), 0),
+        ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
       }),
       stepId: id,
       stepIndex,
@@ -5782,6 +5793,8 @@ export function slotImageConsentDetail(input: {
   references: number;
   /** Product pictures: the most tries per picture (default: 3 with products, 1 without). */
   attempts?: number;
+  /** The picture's ratio (default 4:5; the product post template's: 3:4). */
+  aspectRatio?: string;
 }): string {
   const count = Math.max(1, input.posts);
   const head =
@@ -5793,7 +5806,7 @@ export function slotImageConsentDetail(input: {
     aiImageConsentDetail({
       model: input.model,
       prompt: input.prompt,
-      aspectRatio: "4:5",
+      aspectRatio: input.aspectRatio ?? "4:5",
       imageSize: "2K",
       references: input.references,
       preserveLabel: false,

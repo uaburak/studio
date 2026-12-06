@@ -14,29 +14,37 @@ import {
   type BrandProduct,
   type Content,
   DEFAULT_POST_LAYOUT,
+  fitLogoBox,
   type Job,
   type JobCreate,
+  type PostBox,
 } from "@studio/contract";
 import { type CanvasNode, canvasSlideHtml } from "@studio/design-kit/canvas";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { canvasFacts, textOf } from "../../../packages/design-kit/test/canvas-fixture.ts";
 import { loadAgentSettings } from "../src/agent.ts";
+import { slotImageConsentDetail } from "../src/chat/tools.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import type { ClaudeCallOptions, ClaudeCallResult, ClaudeRunner } from "../src/claude/runner.ts";
 import { type ContentGenerateDeps, createContentGenerateHandler } from "../src/generate/handler.ts";
 import type { SlideRenderer } from "../src/generate/pipeline.ts";
+import { slotImagePrompt } from "../src/generate/slot-images.ts";
 import {
   clipText,
+  contentPlanPrompt,
   fitPostTexts,
   footerLogoBoxes,
   logoFamily,
   logoFor,
+  logoWarnings,
   postLayerNodes,
   readContentPlan,
   type SeenLayer,
+  settingHint,
   type TemplateLogo,
   templatePictureOf,
+  topLogoBox,
   usesPostTemplate,
 } from "../src/generate/wecra/post-template.ts";
 import { silentLogger } from "../src/log.ts";
@@ -189,15 +197,160 @@ describe("katmanlar", () => {
     expect(nodes[4]).toMatchObject({ x: 59, y: 1309, width: 961, height: 65 });
     const children = nodes[4]?.children as Record<string, unknown>[];
     expect(children.map((c) => c.name)).toEqual(["Brand logo", "Manufacturer logo"]);
-    expect(children[0]).toMatchObject({ image: { assetId: "logo_partner", scaleMode: "FIT" } });
+    expect(children[0]).toMatchObject({
+      image: { assetId: "logo_partner", scaleMode: "FIT", fitLayer: "left" },
+    });
+    expect(children[1]).toMatchObject({ image: { fitLayer: "center" } });
+    // No clipping wrapper: the strip itself never cuts a logo.
+    expect(nodes[4]).toMatchObject({ clipsContent: false });
   });
 
   it("tek logo ortada; logo yoksa Footer ve alt geçiş yok", () => {
-    expect(footerLogoBoxes(L, { right: "x" })[0]?.box.x).toBe((961 - 154) / 2);
+    const [alone] = footerLogoBoxes(L, { right: "x" });
+    expect(alone?.align).toBe("center");
+    expect((alone?.box.x ?? 0) + (alone?.box.width ?? 0) / 2).toBe(961 / 2);
     const bare = postLayerNodes(L, { ...plan, logos: {} }, { fontFamily: "Matter", logos: LOGOS });
     expect(bare.map((n) => n.name)).not.toContain("Footer");
     const fade = bare.find((n) => n.name === "Fade") as { fills: { stops: unknown[] }[] };
     expect(fade.fills[0]?.stops).toHaveLength(2);
+  });
+});
+
+// The logos of the first real run (Partner Agro, B-Forge): the SVGs' own sizes.
+const PARTNER = { width: 283.82, height: 93.15 };
+const CORTEVA = { width: 449.29, height: 89.95 };
+const inside = (b: PostBox, box: PostBox) =>
+  b.x >= box.x - 0.01 &&
+  b.y >= box.y - 0.01 &&
+  b.x + b.width <= box.x + box.width + 0.01 &&
+  b.y + b.height <= box.y + box.height + 0.01;
+
+describe("logolar yuvalarına sığar (kesilmez)", () => {
+  it("her logo oranıyla yuvasının içinde: yükseklik sabit, genişlik oranına göre, komşuyla çakışmaz", () => {
+    const boxes = footerLogoBoxes(L, { left: "partner", center: "x", right: "corteva" });
+    expect(boxes.map((b) => b.align)).toEqual(["left", "center", "right"]);
+    const natural = { left: PARTNER, center: { width: 196, height: 65 }, right: CORTEVA };
+    const placed = boxes.map((b) => ({ ...b, at: fitLogoBox(natural[b.slot], b.box, b.align) }));
+    for (const p of placed) {
+      // Inside its box and inside the footer.
+      expect(inside(p.at, p.box)).toBe(true);
+      expect(inside(p.at, { x: 0, y: 0, width: L.footer.width, height: L.footer.height })).toBe(
+        true,
+      );
+      // At the source's proportions.
+      const src = natural[p.slot];
+      expect(p.at.width / p.at.height).toBeCloseTo(src.width / src.height, 2);
+    }
+    const [left, center, right] = placed.map((p) => p.at) as [PostBox, PostBox, PostBox];
+    // Left at the left edge, right at the right edge, centre in the middle; never touching.
+    expect(left.x).toBe(0);
+    expect(right.x + right.width).toBeCloseTo(L.footer.width, 1);
+    expect(center.x + center.width / 2).toBeCloseTo(L.footer.width / 2, 1);
+    expect(left.x + left.width).toBeLessThan(center.x);
+    expect(center.x + center.width).toBeLessThan(right.x);
+    // Partner Agro keeps the slot's height (64), wider than its Figma sample; Corteva (5:1) is
+    // as wide as its third allows, its whole word visible.
+    expect(left.height).toBe(64);
+    expect(left.width).toBeCloseTo((64 * PARTNER.width) / PARTNER.height, 1);
+    expect(right.width).toBeLessThanOrEqual(boxes[2]?.box.width ?? 0);
+    expect(right.width).toBeGreaterThan(L.footer.slots[2]?.width ?? 0);
+  });
+
+  it("metinsiz düzendeki üst logo da oranıyla sığar, ortalanır", () => {
+    const box = topLogoBox(L);
+    expect(box.height).toBe(L.topLogo.height);
+    expect(box.x + box.width / 2).toBe(L.width / 2);
+    const at = fitLogoBox(CORTEVA, box, "center");
+    expect(inside(at, box)).toBe(true);
+    expect(at.width / at.height).toBeCloseTo(CORTEVA.width / CORTEVA.height, 2);
+    expect(at.x + at.width / 2).toBeCloseTo(L.width / 2, 1);
+    const textless = readContentPlan(
+      { layout: "textless", theme: "dark", logos: { top: "logo_corteva_w" } },
+      { layout: L, logos: LOGOS, productNames: ["Sett"] },
+    );
+    const nodes = postLayerNodes(L, textless, { fontFamily: "Matter", logos: LOGOS });
+    expect(nodes.find((n) => n.name === "Logo")).toMatchObject({
+      ...box,
+      image: { assetId: "logo_corteva_w", scaleMode: "FIT", fitLayer: "center" },
+    });
+  });
+});
+
+describe("koyu şeritte açık zemin logosu", () => {
+  it("kitte koyu sürüm yoksa uyarır (logoyu renklendirmez); koyu sürüm varsa sessiz", () => {
+    const warn = logoWarnings(
+      { logos: { left: "logo_partner", center: "logo_corteva_w" }, topLogo: null, theme: "dark" },
+      LOGOS,
+    );
+    expect(warn).toHaveLength(1);
+    expect(warn[0]).toContain("Partner Agro");
+    expect(warn[0]).toContain("koyu zemin");
+    expect(
+      logoWarnings({ logos: { left: "logo_corteva_w" }, topLogo: null, theme: "dark" }, LOGOS),
+    ).toEqual([]);
+  });
+});
+
+describe("sahne tarifi: bantlar boş alan değil, ürünün yeri şablonun", () => {
+  it("içerik planı istemi beyaz/boş alan istemez, alçak yüzey ister, konum tarif ettirmez", () => {
+    const prompt = contentPlanPrompt({
+      title: "Sett",
+      brief: "Ürün karenin alt yarısında, üst kısımda başlık için sakin alan.",
+      imageBrief:
+        "Sabah ışığında bir domates serası. Ürün karenin alt yarısında; üstte başlık için sakin, beyaz alan.",
+      instructions: null,
+      language: "tr",
+      layout: L,
+      products: [{ name: "Sett", description: "", category: "" }],
+      logos: LOGOS,
+    });
+    expect(prompt).toContain("Setting hint");
+    expect(prompt).toContain("Sabah ışığında bir domates serası.");
+    expect(prompt).not.toContain("sakin, beyaz alan");
+    expect(prompt).toContain("LOW");
+    expect(prompt).toContain("never ask for an empty, blank, white");
+    expect(prompt).toContain("ignore all of that, the template decides the layout");
+    expect(prompt).not.toContain("matching the theme at the top of the frame");
+    expect(prompt).not.toContain("white fade at the top");
+  });
+
+  it("imageBrief'ten konum ve boş alan cümleleri düşer, mekân ve ışık kalır", () => {
+    expect(
+      settingHint(
+        "Ürün, markanın önceki ürün postlarındaki gibi kendi ortamında (ör. sera, tarla) gerçek ölçekte fotoğraflanmış; tam kadraj sahne, etiket bozulmadan okunur; üstte başlık için sakin alan, görselde yazı yok.",
+      ),
+    ).not.toMatch(/sakin alan|kadraj/);
+    expect(
+      settingHint(
+        "A bright greenhouse in the morning. The product in the lower half of the frame, with copy space on top.",
+      ),
+    ).toBe("A bright greenhouse in the morning.");
+    expect(settingHint("Üst kısım boş kalsın.")).toBe("");
+  });
+
+  it("ton satırı yalnızca açık/koyu tonlu sahne der; beyaz ya da boş alan demez", () => {
+    for (const tone of ["light", "dark"] as const) {
+      const p = slotImagePrompt({
+        request: { consented: true },
+        productNames: ["Sett"],
+        scene: "A greenhouse.",
+        tone,
+      });
+      expect(p).toContain(tone === "light" ? "Ton: açık tonlu" : "Ton: koyu tonlu");
+      expect(p).not.toMatch(/üst bölüm|beyaz|boş alan|başlığı oraya/);
+    }
+  });
+
+  it("izin kartı şablon yolunda gerçek oranı (3:4) gösterir", () => {
+    const base = {
+      model: "gemini-nano-banana-2.1",
+      posts: 1,
+      products: ["Sett"],
+      prompt: "x",
+      references: 2,
+    };
+    expect(slotImageConsentDetail({ ...base, aspectRatio: "3:4" })).toContain("· 3:4 ·");
+    expect(slotImageConsentDetail(base)).toContain("· 4:5 ·");
   });
 });
 
@@ -707,8 +860,8 @@ describe("ürün postu şablonu: bütün iş (content.generate, engine wecra)", 
     expect(made[2]).toMatchObject({ characters: "SETT KALSİYUM BOR KOMPLEKS", fills: "#FFFFFF" });
     const footer = ((made[4]?.children ?? []) as Record<string, unknown>[]).map((c) => c.image);
     expect(footer).toEqual([
-      { assetId: "logo_partner", scaleMode: "FIT" },
-      { assetId: "logo_corteva_w", scaleMode: "FIT" },
+      { assetId: "logo_partner", scaleMode: "FIT", fitLayer: "left" },
+      { assetId: "logo_corteva_w", scaleMode: "FIT", fitLayer: "center" },
     ]);
 
     // The two-line name pushes the type down; the fade follows the block's real bottom.
@@ -751,6 +904,12 @@ describe("ürün postu şablonu: bütün iş (content.generate, engine wecra)", 
       caption: expect.stringContaining("Sett ile güçlü doku."),
     });
     expect(state.contents.get("content_1")?.caption).toContain("#sett");
+    // Partner Agro has only its light-background version: said, never recoloured.
+    const warnings = out.warnings as string[];
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/partner/i);
+    expect(warnings[0]).toContain("koyu zemin");
+    expect(out.rationale).toContain(`Uyarı: ${warnings[0]}`);
   });
 
   it("yeniden deneme: kayıtlı sürüm yeniden kurulmaz, görsel işi ikinci kez açılmaz", async () => {

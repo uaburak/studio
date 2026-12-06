@@ -103,7 +103,7 @@ export function slotImagePrompt(input: {
   productNames: readonly string[];
   /** The content plan's scene (a template post, wecra/post-template.ts): after the owner's own. */
   scene?: string | null | undefined;
-  /** The post's theme: the picture's top (behind the text block) is light or dark. */
+  /** The post's theme: a light-toned or a dark-toned scene (never an empty or white band). */
   tone?: PostTheme | null | undefined;
 }): string {
   const scene =
@@ -123,9 +123,9 @@ export function slotImagePrompt(input: {
       : "görsele yazı, logo ya da metin ekleme.");
   const tone =
     input.tone === "light"
-      ? "Ton: aydınlık, ferah bir sahne; üst bölüm açık tonlu (postun siyah başlığı oraya gelecek)."
+      ? "Ton: açık tonlu, aydınlık bir sahne."
       : input.tone === "dark"
-        ? "Ton: koyu, derin bir sahne; üst bölüm koyu tonlu (postun beyaz başlığı oraya gelecek)."
+        ? "Ton: koyu tonlu, derin bir sahne."
         : null;
   return [scene.slice(0, 3_000), subject, usage, tone]
     .filter((l): l is string => Boolean(l))

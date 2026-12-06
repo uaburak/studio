@@ -352,6 +352,81 @@ export interface PostBox {
   height: number;
 }
 
+/** How a logo sits in its box across (down it is always centred). */
+export type PostLogoAlign = "left" | "center" | "right";
+
+const px2 = (v: number) => Math.round(v * 100) / 100;
+
+/**
+ * A logo of `natural` size inside `box` at its own proportions (FIT: as tall as the box unless the
+ * box is too narrow for it), aligned across by `align`, centred down. The template's logo boxes
+ * are filled this way on the canvas (the Mac app's create_nodes `image.fitLayer`), so the layer is
+ * the logo's own size and nothing of it is cut.
+ */
+export function fitLogoBox(
+  natural: { width: number; height: number },
+  box: PostBox,
+  align: PostLogoAlign = "center",
+): PostBox {
+  if (!(natural.width > 0 && natural.height > 0) || !(box.width > 0 && box.height > 0))
+    return { ...box };
+  const scale = Math.min(box.width / natural.width, box.height / natural.height);
+  const width = px2(natural.width * scale);
+  const height = px2(natural.height * scale);
+  const x =
+    align === "left"
+      ? box.x
+      : align === "right"
+        ? box.x + box.width - width
+        : box.x + (box.width - width) / 2;
+  return { x: px2(x), y: px2(box.y + (box.height - height) / 2), width, height };
+}
+
+/** Space kept between two logos of the strip (px). */
+export const POST_FOOTER_LOGO_GAP = 24;
+
+/**
+ * The footer's logo boxes inside the footer (footer px): each as tall as its slot (the owner's
+ * Figma values) and as wide as a third of the strip — the slots' widths were the Figma sample
+ * logos'; a wider or narrower logo keeps the height and takes its own width, up to that third —
+ * the left one at the left edge, the right one at the right edge, the centre one (or a logo alone)
+ * in the middle: three thirds with a gap between them, so two logos never meet whatever their
+ * proportions.
+ */
+export function postFooterLogoBoxes(
+  layout: PostLayout,
+  logos: Partial<Record<PostLogoSlotName, string>>,
+): { slot: PostLogoSlotName; assetId: string; box: PostBox; align: PostLogoAlign }[] {
+  const f = layout.footer;
+  const used = f.slots.filter((s) => logos[s.slot]);
+  const width = Math.max(1, Math.floor((f.width - 2 * POST_FOOTER_LOGO_GAP) / 3));
+  return used.map((s) => {
+    const align: PostLogoAlign = used.length === 1 ? "center" : s.slot;
+    const x = align === "center" ? (f.width - width) / 2 : align === "left" ? 0 : f.width - width;
+    const height = Math.min(s.height, f.height);
+    return {
+      slot: s.slot,
+      assetId: logos[s.slot] as string,
+      box: { x, y: (f.height - height) / 2, width, height },
+      align,
+    };
+  });
+}
+
+/** The textless layout's top logo box (frame px): its height, up to half the frame wide, centred. */
+export function postTopLogoBox(layout: PostLayout): PostBox {
+  const width = Math.min(
+    layout.width,
+    Math.max(layout.topLogo.width, Math.round(layout.width / 2)),
+  );
+  return {
+    x: (layout.width - width) / 2,
+    y: layout.topLogo.y,
+    width,
+    height: layout.topLogo.height,
+  };
+}
+
 export interface MeasuredPostLayers {
   /** The text layers' real boxes (read back from the canvas). */
   texts: readonly PostBox[];

@@ -590,11 +590,22 @@ hesabı ya da sunucusu gerekmez; Claude CLI de gerekmez (içerik planı Claude y
    → 0.38 beyaz α0 → 0.82 siyah α0 → 1 siyah α0.9; üst geçişin ucu metin bloğunun gerçek altını
    izler; üstte bir şey yoksa üst geçiş, logo yoksa alt geçiş yok, ikisi de yoksa katman yok),
    metinler (markanın görüntü fontu, x60 w960 ortalı; açık temada #000, koyuda #FFF), `Footer`
-   (x59 y1309 961×65; sol marka 195×64, orta üretici 196×65, sağ partner 154×65; tek logo ortada; FIT).
+   (x59 y1309 961×65, kırpmaz; sol marka yüksekliği 64, orta üretici 65, sağ partner 65). Logo
+   yuvaları (`postFooterLogoBoxes`): yükseklik yuvanınki, genişlik şeridin üçte biri (24 px
+   aralıkla), sol yuva sola, sağ yuva sağa, orta yuva (ya da tek logo) ortaya yaslı. Figma'daki
+   genişlikler örnek logolarındı: farklı orandaki logo yüksekliği korur, genişliği oranından alır
+   (üst sınır üçte bir; sığmazsa yükseklik küçülür). Logo katmanları `image: {assetId, scaleMode:
+   "FIT", fitLayer: "left" | "center" | "right"}` ile kurulur: Mac'teki tuval yürütücüsü
+   (`canvas-runner/operations.ts`) logoyu kendi oranıyla kutuya sığdırır (`fitLogoBox`) ve katmanı
+   logonun boyutuna getirir — SVG'nin vektörleri o boyutta çizilir (kök `width`/`height`, viewBox
+   korunur ya da eklenir; çerçeve kırpmaz), raster logonun boyutu dosya başlığından okunur. Bir SVG
+   create_nodes'a `width`/`height` ile verildiğinde vektörleri her zaman o boyutta çizilir (eskiden
+   dosyanın kendi boyutunda kalıp çerçevesince kesiliyordu: ilk gerçek denemede Partner Agro
+   283.82×93.15, Corteva 449.29×89.95).
    Düzenler: **ürün** (`Product name` Bold 92 büyük harf y150, `Product type` Medium 48 y282),
    **kampanya** (`Product names` Medium 48 y66, `Headline` Bold 92 büyük harf 1–2 satır y144,
-   `Subline` Medium 48 altında), **metinsiz** (metin yok; isteğe bağlı ortalı marka logosu ~317×104
-   y92).
+   `Subline` Medium 48 altında), **metinsiz** (metin yok; isteğe bağlı ortalı marka logosu y92,
+   yüksekliği 104, en çok karenin yarısı genişliğinde, aynı sığdırmayla: `postTopLogoBox`).
 2. **İçerik planı** (tek yapılandırılmış model cevabı, `contentPlanPrompt` + markanın ses/olgu
    blokları + ürünün kapak fotoğrafları): düzen, metinler, alt şerit logoları (kitteki logolardan),
    tema (açık/koyu), sahne (İngilizce 2–4 cümle), açıklama ve etiketler. `readContentPlan` cevabı
@@ -603,6 +614,15 @@ hesabı ya da sunucusu gerekmez; Claude CLI de gerekmez (içerik planı Claude y
    zemin sürümü seçilir, başlıksız kampanya ürün düzenine, adsız ürün düzeni metinsize döner, sol
    logo boş kalırsa markanın logosu konur. Plan işin defterine yazılır
    (`stateDir/post-template/<jobId>.json`): yeniden denemede ikinci model çağrısı yok.
+   Sahne kuralı (sahibin): metin ve logo bantları boş ya da beyaz alan değildir, sahne orada da sürer
+   (bulanık sera, bitkiler, zemin). Plan istemi sahnede yalnızca mekânı, ışığı, atmosferi ve ürünün
+   üzerinde durduğu ALÇAK yüzeyi (doğrudan zemin, alçak taş, düz yüzey; yüksek kasa/kaide değil)
+   ister; boş/beyaz/parlak alan, ürünün kadrajdaki yeri ve boyutu istenmez (onu `zone` belirler).
+   Brief'teki düzen tarifleri yok sayılır; `imageBrief` plana yalnızca ortam ipucu olarak girer
+   (`settingHint`: konum ve boş alan cümleleri atılır). Tema "açık tonlu / koyu tonlu sahne"dir.
+   Alt şerit her zaman koyudur: kitte bir logonun koyu zemin sürümü yoksa (üst logo için temanın
+   zemini) iş çıktısı `warnings` ve `rationale`'da ("Uyarı: …") bunu söyler; logo kodla
+   renklendirilmez ya da ters çevrilmez.
 3. **Tuvalde kurulum** (tuval oturumu: `open` → tek `create_nodes` → `check` → `update_nodes` …
    → `commit`): `Picture` boş (gri) kurulur. Metinler Wecra'nın gerçek satırlarına göre sığdırılır
    (`fitPostTexts`): stilin satır sınırını aşan metin %10 küçültülür (en küçük boyuta kadar), sonra
@@ -614,8 +634,9 @@ hesabı ya da sunucusu gerekmez; Claude CLI de gerekmez (içerik planı Claude y
    satırlık ürün düzeninde kutu y460–1248. Bölge kutuları gerçek katman sınırlarından ölçülür;
    `overlays` = metin bandı (`text`) + logo şeridi (`logo`), tam genişlik.
 5. **Görsel işi**: mevcut yuva hattı (`queueSlotImageJobs`, tek izin kartı, defterle tek iş) şablonun
-   `Picture` katmanı için `zone`, `aspectRatio: "3:4"`, planın sahnesi ve tonuyla ("Ton: koyu/aydınlık
-   …, üst bölüm …") açılır; onaylanınca `place_image` (FILL) `Picture`'a yerleştirir. Yeniden
+   `Picture` katmanı için `zone`, `aspectRatio: "3:4"`, planın sahnesi ve tonuyla ("Ton: açık tonlu, aydınlık bir
+   sahne." / "Ton: koyu tonlu, derin bir sahne.") açılır (plan sahne yazmadıysa `imageBrief`'in
+   ortam ipucu); onaylanınca `place_image` (FILL) `Picture`'a yerleştirir. Yeniden
    denenen bir iş kayıtlı sürümü yeniden kurmaz; `Picture` boşsa bölgeyi sürümün katmanlarından okur.
 6. **Tema düzeltmesi** (`apps/desktop/src/renderer/features/canvas-runner/post-theme.ts`): Mac'teki
    tuval yürütücüsü `Picture`'a bir `place_image` uyguladığında görselin metin bloğunun arkasındaki
@@ -625,6 +646,11 @@ hesabı ya da sunucusu gerekmez; Claude CLI de gerekmez (içerik planı Claude y
    özetle). Şablon katmanı olmayan postlara dokunulmaz.
 7. **Kit notuyla çatışma**: kitteki "Ürün postu düzeni" notu şablon yolunda tasarım talimatına
    eklenmez; şablon kazanır (not HTML/SVG/kod motorlarında ve eski Wecra yolunda geçerli kalır).
+8. **Sohbet tarafı**: sohbet istemi (kural 9) ve `agent/skills/urun-postu` ajanın brief'e yalnızca
+   içerik yazmasını (ürün, metin önerisi, sahnenin ortamı), düzen/konum/boş alan/kit notu
+   yazmamasını, şablonla kurulan postun katmanlarını yeniden kurmamasını ister. `generate_post`'un
+   izin kartı şablon yolunda görselin gerçek oranını (3:4) gösterir; varsayılan sahne tarifi
+   (`PRODUCT_SCENE_IMAGE_BRIEF`) boş alan istemez.
 
 Sınırlar: tema düzeltmesi varsayılan metin renklerini kullanır (kitte özel `textColor` verilse de);
 iPhone'daki tuval yürütücüsü (WecraWeb) temayı çevirmez; metinsiz düzendeki üst logo tema çevrilince
