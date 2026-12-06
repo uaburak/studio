@@ -158,13 +158,21 @@ export function typicalHeightCm(
 export function scaleHint(input: {
   packaging?: string | undefined;
   netQuantity?: string | undefined;
+  /**
+   * A zone's layout: the product stands LOW (on the ground or a low flat surface), so the
+   * examples name no bench or table (those lifted the product above its place, 2026-12-06).
+   */
+  lowSurface?: boolean;
 }): string {
   const what = input.packaging ? PACKAGING_WORDS[input.packaging] : undefined;
   const qty = input.netQuantity?.trim();
   if (!what && !qty) return "";
   const cm = typicalHeightCm(input.packaging, qty);
   const thing = [qty, what ?? "container"].filter(Boolean).join(" ");
-  return `SCALE: the product is a ${thing}${cm ? `, about ${cm} cm tall` : ""}. Show it at its true real-world size relative to the surroundings (e.g. standing on a bench, a table, a stone or the soil, plants and objects around it in natural proportion) — never miniature, never giant, never held as if it were tiny.`;
+  const standing = input.lowSurface
+    ? "standing on the soil, the grass or a flat stone slab on the ground"
+    : "standing on a bench, a table, a stone or the soil";
+  return `SCALE: the product is a ${thing}${cm ? `, about ${cm} cm tall` : ""}. Show it at its true real-world size relative to the surroundings (e.g. ${standing}, plants and objects around it in natural proportion) — never miniature, never giant, never held as if it were tiny.`;
 }
 
 export interface ProductPromptExtras {
@@ -236,7 +244,11 @@ export function buildProductImagePrompt(input: {
     // the main label text to reproduce exactly.
     const first = input.products[0]?.product;
     const name = first?.name ?? "";
-    const size = scaleHint({ packaging: extras.packaging, netQuantity: extras.netQuantity });
+    const size = scaleHint({
+      packaging: extras.packaging,
+      netQuantity: extras.netQuantity,
+      lowSurface: Boolean(extras.zone),
+    });
     const what = [
       name ? `"${name}"` : "the product",
       extras.packaging && PACKAGING_WORDS[extras.packaging]

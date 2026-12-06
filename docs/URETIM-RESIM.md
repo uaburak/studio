@@ -541,8 +541,9 @@ katmanlarının kapladığı bantlar (karenin 0–1 oranları). Resim bu düzene
   güvenilir; "oturmuyor" derse hüküm verilmeden doğrulama modelinden **yalnızca ürünün / ürün
   grubunun** sınır kutusu istenir (`locateProductWithModel`; taş, kaide, gölge, zemin hariç; alt
   kenar ürünün tabanı) ve karar ona göre verilir. Vision yoksa da aynı model kutusu kullanılır.
-  Model kutusu da alınamazsa (model yok ya da çağrı başarısız) yerleşim "ölçülemedi" diye raporlanır,
-  hata sayılmaz ve yeniden üretilmez. Vision örnekleri ayrı ayrı kutu vermediği (yalnızca alanlar)
+  Model kutusu da alınamazsa (model yok ya da çağrı başarısız) yalnızca Vision kutusunun üst kenarı
+  denetlenir, gerisi "ölçülemedi" diye raporlanır ve belirsizlik cezası alır (aşağıda "İlk gerçek
+  deneme ve düzeltmeler"). Vision örnekleri ayrı ayrı kutu vermediği (yalnızca alanlar)
   için kutuyu ondan daraltmak mümkün değil. Alt taşmada ölçülen ürünün tabanıdır; istem de "ürünün
   durduğu yüzey alt banda doğru devam eder, yalnızca ürünün tabanı yerinin altına oturur" der.
   Toleranslar (karenin oranı):
@@ -570,6 +571,63 @@ katmanlarının kapladığı bantlar (karenin 0–1 oranları). Resim bu düzene
   düzeni kuran taraf `aspectRatio`'yu tuvalle aynı vermelidir.
 - Ürünsüz (yalnızca sahne) işlerde `zone` istemi ve kılavuzu kullanılır ("the main subject"), ölçüm ve
   yeniden deneme yoktur (ürünsüz işler tek denemedir).
+
+#### İlk gerçek deneme ve düzeltmeler (2026-12-06)
+
+İlk ücretli deneme (Gemini Nano Banana, 3:4 2K, 1 L beyaz şişe; kutu y 0,426–0,867, metin bandı
+0,046–0,342, logo bandı 0,909–0,954): 3 denemenin üçünde de ürün **yüksekte** kaldı (gözle: şişe
+~0,30–0,75, yüksek bir ahşap kasanın üstünde; kapak metin bandına giriyor, tabanı kutunun altından
+~%12 yukarıda). Bantlarda sahnenin devam etmesi doğru çalıştı; o kural aynen kaldı.
+
+- **Model kutusu neden gelmedi** (2. deneme, worker.log: "the model gave no product box"): kayıtta
+  "locating the product failed" ya da "Gemini failed, using Claude" uyarısı yok, yani çağrı başarılı
+  döndü ve kutuyu **ayrıştırıcı** düşürdü; eski kod nedenini kaydetmiyordu. Eski ayrıştırıcı 1,5'ten
+  büyük her değeri yüzde sayıp 100'e bölüyordu: Gemini'nin alıştığı 0–1000 ölçeğindeki bir yanıt
+  (üst 300, alt 750) 3 ve 7,5 olup 1'e kırpılıyor, yüksekliği sıfır kutu "kutu yok" oluyordu (ya da
+  model `found: false` dedi; ham yanıt kaydedilmediği için ikisi ayırt edilemiyor). Şimdi
+  (`locateProductWithModel` / `readLocatedBox`): istem ve şema Gemini'nin kendi biçimini ister
+  (`box_2d: [ymin, xmin, ymax, xmax]`, 0–1000; kasa, sandık, kaide, masa hariç); ayrıştırıcı nesne ya
+  da metin (``` içinde, çevresinde sözcüklerle), tespit listesi, `box_2d` / `box` / `bbox`, adlı
+  kenarlar (`top…`, `ymin…`, `x/y/width/height`) okur; ölçek en büyük değerden: ≤ 1,5 oran, ≤ 100
+  yüzde, ≤ 1000 binde, üstü modele giden resmin pikseli. Kutu yoksa kayda neden ve ham yanıtın ilk
+  200 karakteri yazılır: `product box not read: model ürünü bulamadığını söyledi (found=false)
+  (answer: …)`.
+- **Şekil/oran denetimi `zone`'lu işte ürünün kendi kutusuyla.** Vision maskesi kasayı da kapsadığı
+  için oran 0,48 (referans 0,36) çıkıp boşuna yeniden üretiliyordu. `zone` varken oran ve kesik
+  kenar denetimi yalnızca ürünün kutusuyla yapılır (modelin kutusu, ya da yerine oturan Vision
+  kutusu); o yoksa oran hata sayılmaz, rapor özeti "Ürünün oranı ölçülemedi …" der, kesik kenarda
+  alt kenar (zemin oraya iner) sayılmaz. `zone` yokken davranış aynıdır.
+- **Yalnızca üst kenar** (`zoneTopFindings`): model kutusu da yoksa Vision kutusunun **üst kenarı**
+  yine güvenilirdir (ürünün altındaki kasa kutuyu yalnızca aşağı ve yana büyütür). Üst kenar metin
+  bandına giriyor ya da kutunun üstünden taşıyorsa bu gerçek "yerleşim hatası"dır ("… (Apple
+  Vision'ın üst kenarından ölçüldü)"); taban ve yanlar ölçülmemiş sayılır, özet "yalnızca üst kenarı
+  (Apple Vision) denetlendi … yerleşime elle bakın" der.
+- **Aday seçimi**: yerleşimi ölçülemeyen (ya da yalnızca üst kenarı ölçülen) deneme belirsiz sayılır
+  ve cezasına `UNMEASURED_PLACEMENT_PENALTY` (3,6: orta boy bir yerleşim hatası kadar) eklenir; hata
+  sayılmaz, tek başına yeniden üretmez. Hiçbiri geçmeyince ölçülüp az sapan deneme (ör. bantta %2)
+  ölçülemeyenden iyi, çok sapan (bantta %16) kötü sayılır.
+- **İstem güçlendirildi** (`zoneCompositionRule`): ilk satır **taban çizgisi** ("MOST IMPORTANT —
+  the base line: … base stands LOW in the frame, only about an eighth … (just above the bottom
+  eighth of the frame), right above the area for the logos. Image models tend to place the product
+  too high…"); sonra alçak zemin ("directly on the ground or on a LOW, flat surface … Never on a
+  tall crate, box, stool, table, pedestal, plinth…"); üst sınır ("its top (cap, closure…) ends …
+  clearly below the area for the headline text with a gap of about a tenth"); kamera ("level with
+  the product's middle (not looking down on it), just close enough that the product fills … neither
+  smaller nor larger"). Alt bant cümlesi kaide/masa önermez (toprak, çim, düz taş). `zone`'lu işte
+  `SCALE` cümlesi de "bench, table" yerine "the soil, the grass or a flat stone slab" der.
+- **Düzeltme notu sapmanın yönünü ve miktarını denemeler boyunca verir** (`placementEscalation`):
+  her yerleşim bulgusu dikey sapma taşır (`vertical`: + yüksek, − alçak). Düzeltmenin ilk satırı
+  "PLACEMENT FIRST: the product stood about 11% of the frame height too HIGH. Place it lower by about
+  11% …"; aynı yönde tekrar ederse "in each of the last 2 tries the product stood too HIGH (about
+  11%, 9% …). Lowering it a little was not enough … move it down by about 13% …" (istenen kayma her
+  tekrarda ×1,5, ×2 … büyür; modeller az düzeltir). Ters yöne dönen deneme diziyi keser.
+- **Kılavuz**: macenta kutunun alt kenarında kutudan biraz geniş, kalın beyaz **zemin çizgisi**
+  (`GUIDE_COLORS.ground`) ve kutunun içinde ürünün dolduracağı koyu mor çerçeve
+  (`GUIDE_COLORS.outline`); istem ikisini de adlandırır ("the white line … is the GROUND LINE").
+  Bu denemede kılavuz renkleri sonuca sızmadı; `STUDIO_IMAGE_ZONE_GUIDE=0` anahtarı duruyor.
+- Doğrulanamayan: istem ve kılavuz değişikliğinin ürünü gerçekten aşağı indirip indirmediği ücretli
+  deneme yapılmadan bilinemez; testler yalnızca metni, kılavuz piksellerini, ayrıştırıcıyı ve karar
+  mantığını sahte yanıtlarla doğrular.
 
 ## Bölge şablonu (2026-12-06; ürün postu, Wecra)
 

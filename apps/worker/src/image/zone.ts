@@ -37,6 +37,11 @@ export interface ZoneFinding {
   fix: string;
   /** How far off (0…1, share of the frame); the closest try wins when none fits. */
   severity: number;
+  /**
+   * Vertical drift (share of the frame height): > 0 the product stands too HIGH, < 0 too low.
+   * The next try's correction compares it across tries (attempts.ts `correctiveInstructions`).
+   */
+  vertical?: number;
 }
 
 // --- tolerances (shares of the frame) -------------------------------------------------------------
@@ -122,17 +127,48 @@ const OVERLAY_WORDS: Record<ImageOverlayKind, string> = {
   logo: "the logos",
 };
 
-/** Colours of the layout guide (flat, far from any scene colour). */
+/**
+ * Colours of the layout guide (flat, far from any scene colour): the scene, the product's box,
+ * the bands, the ground line under the box (where the product's base stands) and the outline
+ * inside the box (the size the product fills).
+ */
 export const GUIDE_COLORS = {
   scene: [128, 128, 128],
   product: [255, 0, 255],
   text: [0, 90, 255],
   logo: [255, 140, 0],
+  ground: [255, 255, 255],
+  outline: [110, 0, 110],
 } as const;
+
+/** "a fifth" → "fifth": the bottom part of the frame the base stands just above. */
+const BOTTOM_PARTS: [number, string][] = [
+  [1 / 10, "tenth"],
+  [1 / 8, "eighth"],
+  [1 / 6, "sixth"],
+  [1 / 5, "fifth"],
+  [1 / 4, "quarter"],
+  [1 / 3, "third"],
+];
+
+/** 0.13 → "just above the bottom eighth of the frame"; "" when the base is not low (≥ 0.4). */
+export function bottomPartWords(share: number): string {
+  if (share < 0.04 || share >= 0.4) return "";
+  let best = BOTTOM_PARTS[0] as [number, string];
+  for (const f of BOTTOM_PARTS) {
+    if (Math.abs(f[0] - share) < Math.abs(best[0] - share)) best = f;
+  }
+  return `just above the bottom ${best[1]} of the frame`;
+}
 
 /**
  * The composition paragraph for a zone (scene mode; replaces `HEADROOM_RULE`). `guideImage` is
  * the 1-based number of the layout guide among the attached pictures (absent: no guide sent).
+ *
+ * The first real try (2026-12-06, a 1 L bottle, 3 paid tries) put the product too high every
+ * time: on a tall wooden crate, its cap in the headline band, its base well above its place. So
+ * the BASE LINE is the first and strongest instruction, the surface is low and level with it,
+ * the top is bounded by the headline band, and the camera is level with the product.
  */
 export function zoneCompositionRule(input: {
   zone: ImageZone;
@@ -149,21 +185,39 @@ export function zoneCompositionRule(input: {
   // What fills the box: the product, the group of products, or (no product) the main subject.
   const subject = group ? "the product group" : count === 0 ? "the main subject" : "the product";
   const Subject = subject.charAt(0).toUpperCase() + subject.slice(1);
+  const overlays = input.zone.overlays ?? [];
+  const productMid = (p.top + p.bottom) / 2;
+  const mid = (o: { box: ImageZoneBox }) => (o.box.top + o.box.bottom) / 2;
+  // The nearest band above (its bottom edge bounds the product's top) and below (the base line
+  // sits just above it).
+  const bandAbove = overlays
+    .filter((o) => mid(o) < productMid)
+    .sort((a, b) => b.box.bottom - a.box.bottom)[0];
+  const bandBelow = overlays
+    .filter((o) => mid(o) >= productMid)
+    .sort((a, b) => a.box.top - b.box.top)[0];
+  const baseGap = 1 - p.bottom;
+  const part = bottomPartWords(baseGap);
+  const topGap = bandAbove ? p.top - bandAbove.box.bottom : 0;
   const lines: string[] = [
     `COMPOSITION — this photo is used exactly as generated in a post layout (aspect ratio ${input.aspectRatio}); it will NOT be cropped, scaled or moved afterwards, so frame it right in camera:`,
-    `- Camera: ${cameraDistance(h)}. ${group ? "The products stand side by side as one group; together they fill" : `${Subject} fills`} ${shareWords(h)} of the frame's height${w < 0.9 ? ` and at most ${shareWords(w)} of its width` : ""}: neither smaller nor larger.`,
+    baseGap >= 0.04
+      ? `- MOST IMPORTANT — the base line: ${subject}'s base (where it touches the ground) stands LOW in the frame, only ${shareWords(baseGap)} of the frame's height above the bottom edge${part ? ` (${part})` : ""}${bandBelow ? `, right above the area for ${OVERLAY_WORDS[bandBelow.kind]}` : ""}. Image models tend to place the product too high: put its base down on this line, never higher.`
+      : `- MOST IMPORTANT — the base line: ${subject}'s base is near the bottom edge of the frame.`,
+    `- ${Subject} stands directly on the ground or on a LOW, flat surface (soil, grass, a flat stone slab, a low board) whose top is level with that base line. Never on a tall crate, box, stool, table, pedestal, plinth, stack or raised shelf: anything under ${subject} lifts it up in the frame.`,
     p.top >= 0.04
-      ? `- Above ${subject} there is breathing room of ${shareWords(p.top)} of the frame's height (its top is that far down from the top edge).`
+      ? `- Above ${subject} there is breathing room of ${shareWords(p.top)} of the frame's height: its top (cap, closure, highest leaf) ends that far down from the top edge${bandAbove ? `, clearly below the area for ${OVERLAY_WORDS[bandAbove.kind]}${topGap >= 0.04 ? ` with a gap of ${shareWords(topGap)} of the frame's height between them` : " with a little air between them"}` : ""}; no part of ${subject} reaches higher.`
       : `- ${Subject} reaches almost to the top edge of the frame.`,
-    1 - p.bottom >= 0.04
-      ? `- ${Subject}'s base stands ${shareWords(1 - p.bottom)} of the frame's height above the bottom edge; below it the ground or surface it stands on continues.`
-      : `- ${Subject}'s base is near the bottom edge of the frame.`,
+    `- Camera: ${cameraDistance(h)}, level with ${subject}'s middle (not looking down on it), just close enough that ${subject} fills ${shareWords(h)} of the frame's height from the base line up${w < 0.9 ? ` and at most ${shareWords(w)} of its width` : ""}: neither smaller (camera too far) nor larger (spilling out of its place).`,
+    ...(group
+      ? [
+          "- The products stand side by side as one group, on the same base line; the group together fills the place described here.",
+        ]
+      : []),
     Math.abs(cx - 0.5) <= 0.05
       ? "- Left to right it is centred."
       : `- Left to right it sits in the ${cx < 0.5 ? "left" : "right"} part of the frame, its centre ${shareWords(cx)} of the width from the left edge.`,
   ];
-  const overlays = input.zone.overlays ?? [];
-  const productMid = (p.top + p.bottom) / 2;
   for (const o of overlays) {
     const b = boxOf(o.box);
     const above = (b.top + b.bottom) / 2 < productMid;
@@ -175,7 +229,7 @@ export function zoneCompositionRule(input: {
           : `A band of ${shareWords(b.bottom - b.top)} of the frame ${above ? "above" : "below"} ${subject}`;
     const continues = above
       ? "the scene's own background (sky, greenhouse, plants, field), softly out of focus by depth of field"
-      : `the ground or surface ${subject} stands on (stone, plinth, soil, table) runs on down into this band, softly out of focus; that is right: only the base of ${subject} itself sits at the bottom of its place, the surface under it continues below`;
+      : `the ground ${subject} stands on (soil, grass, a flat stone slab) runs on down into this band, softly out of focus; that is right: only the base of ${subject} itself sits on the base line, the ground under it continues below`;
     lines.push(
       `- ${where} will carry ${OVERLAY_WORDS[o.kind]} later. The SAME photograph continues there: ${continues}. Keep it calm and low-contrast so ${OVERLAY_WORDS[o.kind]} stay readable: no part of ${subject} and no sharp, busy or high-contrast object reaches into it.`,
     );
@@ -196,7 +250,7 @@ export function zoneCompositionRule(input: {
       overlays.some((o) => o.kind === "logo") ? "the orange band marks where the logos go" : "",
     ].filter(Boolean);
     lines.push(
-      `- Image ${input.guideImage} is a LAYOUT GUIDE, not a photo: the magenta box marks where ${subject} goes and how big it is${bands.length > 0 ? `; ${bands.join(", ")}` : ""}; grey is the rest of the scene. Match the position and size of ${subject} to the magenta box. The guide's flat colours, boxes and straight edges must NOT appear in the photo: the scene continues naturally through every band.`,
+      `- Image ${input.guideImage} is a LAYOUT GUIDE, not a photo: the magenta box marks where ${subject} goes and how big it is (the dark outline inside it is the size ${subject} fills); the white line along the magenta box's bottom edge is the GROUND LINE: ${subject}'s base stands exactly on it and the ground is level with it${bands.length > 0 ? `; ${bands.join(", ")}` : ""}; grey is the rest of the scene. Match the position and size of ${subject} to the magenta box. The guide's flat colours, lines, boxes and straight edges must NOT appear in the photo: the scene continues naturally through every band.`,
     );
   }
   return lines.join("\n");
@@ -240,7 +294,29 @@ export async function renderZoneGuide(
   };
   paint({ top: 0, bottom: 1, left: 0, right: 1 }, GUIDE_COLORS.scene);
   for (const o of zone.overlays ?? []) paint(o.box, GUIDE_COLORS[o.kind]);
+  const p = boxOf(zone.product);
   paint(zone.product, GUIDE_COLORS.product);
+  // The outline the product fills: a frame inset a little inside the box.
+  const pw = p.right - p.left;
+  const ph = p.bottom - p.top;
+  const line = 4 / height;
+  const lineX = 4 / width;
+  const inset = { top: p.top + ph * 0.03, bottom: p.bottom, left: p.left + pw * 0.06 };
+  const insetRight = p.right - pw * 0.06;
+  paint({ ...inset, right: insetRight, bottom: inset.top + line }, GUIDE_COLORS.outline);
+  paint({ ...inset, right: inset.left + lineX }, GUIDE_COLORS.outline);
+  paint({ ...inset, left: insetRight - lineX, right: insetRight }, GUIDE_COLORS.outline);
+  // The ground line: a bold white line along the box's bottom edge, a little wider than the box.
+  const ground = Math.max(3, Math.round(height * 0.008)) / height;
+  paint(
+    {
+      top: p.bottom - ground,
+      bottom: p.bottom + ground,
+      left: Math.max(0, p.left - 0.05),
+      right: Math.min(1, p.right + 0.05),
+    },
+    GUIDE_COLORS.ground,
+  );
   const png = await sharp(data, { raw: { width, height, channels: 3 } })
     .png()
     .toBuffer();
@@ -316,6 +392,7 @@ export function zoneFitFindings(
         ? `The product reaches up into the ${o.kind === "text" ? "headline" : "logo"} area at the top (by about ${pn(iy)}% of the frame height). Pull the camera back and/or lower the product so its top stays clearly below that area; keep the scene continuing calmly above it.`
         : `The product reaches down into the ${o.kind === "text" ? "text" : "logo"} area at the bottom (by about ${pn(iy)}% of the frame height). Raise the product (its base higher in the frame) or pull the camera back so the ground continues below it, calm, under the ${o.kind === "text" ? "text" : "logos"}.`,
       severity: Math.min(1, iy * 4),
+      vertical: above ? iy : -iy,
     });
   }
 
@@ -330,8 +407,9 @@ export function zoneFitFindings(
     out.push({
       code: "placement",
       note: `ürün kutusunun üstünden ${pct(spill.top)} yukarı taşıyor`,
-      fix: `The product is too high / too big: its top is about ${pn(spill.top)}% of the frame above where it should be. Pull the camera back or lower the product.`,
+      fix: `The product is too high / too big: its top is about ${pn(spill.top)}% of the frame above where it should be. Pull the camera back or lower the product (stand it directly on the ground, nothing under it).`,
       severity: Math.min(1, spill.top * 3),
+      vertical: spill.top,
     });
   }
   if (!into.below && spill.bottom > BOX_OVERFLOW) {
@@ -340,6 +418,7 @@ export function zoneFitFindings(
       note: `ürün kutusunun altından ${pct(spill.bottom)} aşağı taşıyor`,
       fix: `The product stands too low: its base is about ${pn(spill.bottom)}% of the frame below where it should be. Raise it in the frame so the ground continues below it.`,
       severity: Math.min(1, spill.bottom * 3),
+      vertical: -spill.bottom,
     });
   }
   for (const side of ["left", "right"] as const) {
@@ -383,11 +462,32 @@ export function zoneFitFindings(
     out.push({
       code: "placement",
       note: `ürünün tabanı kutunun altından ${pct(lift)} yukarıda kalmış`,
-      fix: `The product stands too high: its base is about ${pn(lift)}% of the frame above where it should stand. Lower the product (or tilt the camera up) so its base sits lower in the frame.`,
+      fix: `The product stands too high: its base is about ${pn(lift)}% of the frame above where it should stand. Lower the product so its base sits on the ground line: stand it directly on the ground or a low flat surface (no crate, box, table or plinth under it), camera level with it.`,
       severity: Math.min(1, lift * 3),
+      vertical: lift,
     });
   }
   return out;
+}
+
+/**
+ * What Apple Vision's box says reliably when it does not fit and the product's own box could not
+ * be read: its TOP edge. The surface the product stands on (a crate, a stone) only widens the box
+ * downwards and sideways; nothing of it reaches above the product. So a top reaching into the
+ * headline band, or above the product's place, is the product's own (the cap). Only those
+ * findings (`vertical` > 0) are returned, marked as measured on Vision's top edge.
+ */
+export function zoneTopFindings(zone: ImageZone, visionBox: NormBox): ZoneFinding[] {
+  const z = boxOf(zone.product);
+  if (visionBox.y >= z.top) return [];
+  const left = Math.max(z.left, visionBox.x);
+  const right = Math.min(z.right, visionBox.x + visionBox.width);
+  const [l, r] = right - left > 0.01 ? [left, right] : [z.left, z.right];
+  // The product's top from Vision; its bottom and sides as if it fitted (unknown, not judged).
+  const probe = { x: l, y: visionBox.y, width: r - l, height: z.bottom - visionBox.y };
+  return zoneFitFindings(zone, probe)
+    .filter((f) => (f.vertical ?? 0) > 0)
+    .map((f) => ({ ...f, note: `${f.note} (Apple Vision'ın üst kenarından ölçüldü)` }));
 }
 
 // --- the band check ---------------------------------------------------------------------------------
@@ -478,28 +578,53 @@ export async function bandFindings(bytes: Uint8Array, zone: ImageZone): Promise<
 
 // --- the product's box without Apple Vision -------------------------------------------------------
 
+/*
+ * Gemini's vision models are trained to answer boxes as `box_2d: [ymin, xmin, ymax, xmax]` on a
+ * 0–1000 scale and slip into that scale even when asked for 0–1 fractions. The old reader took
+ * any value above 1.5 for a percentage: a 0–1000 answer (top 300, bottom 750) became 3 and 7.5,
+ * both clamped to 1, a box of no height → "no product box", and nothing in the log said why
+ * (first real try, 2026-12-06, try 2). Now the prompt asks for Gemini's own format, the reader
+ * accepts the usual shapes and scales, and every failure says why (with the raw answer).
+ */
 const LOCATE_SYSTEM =
-  "Bir ürün fotoğrafında ürünün (birden çok ürün varsa ürün grubunun tamamının) sınır kutusunu bul. Kutunun kenarlarını görselin genişliğine/yüksekliğine oranla ver (0 = sol/üst kenar, 1 = sağ/alt kenar). Yalnızca ürünün kendisini (ambalaj, kapak, sap dahil) kapsa; gölgesini, üstünde durduğu taşı, kaideyi, zemini ve sahnedeki diğer nesneleri kapsama (kutunun alt kenarı ürünün tabanıdır). Ürün görünmüyorsa found=false ver. Yalnızca JSON döndür.";
+  "Bir ürün fotoğrafında ürünün (birden çok ürün varsa ürün grubunun tamamının) sınır kutusunu bul. Kutuyu box_2d olarak ver: [ymin, xmin, ymax, xmax], tamsayı, 0–1000 ölçeğinde (0 = üst/sol kenar, 1000 = alt/sağ kenar). Yalnızca ürünün kendisini (ambalaj, kapak, sap dahil) kapsa; gölgesini, üstünde durduğu kasayı, sandığı, taşı, kaideyi, masayı, zemini ve sahnedeki diğer nesneleri kapsama (ymax ürünün tabanıdır, altındaki yüzey değil). Ürün görünmüyorsa found=false ver. Yalnızca JSON döndür.";
 
 const LOCATE_SCHEMA = {
   type: "object",
   properties: {
     found: { type: "boolean" },
-    top: { type: "number" },
-    bottom: { type: "number" },
-    left: { type: "number" },
-    right: { type: "number" },
+    box_2d: {
+      type: "array",
+      items: { type: "number" },
+      description: "[ymin, xmin, ymax, xmax], 0–1000",
+    },
   },
-  required: ["found", "top", "bottom", "left", "right"],
+  required: ["found", "box_2d"],
 };
 
-/** The product's box as the vision model sees it (used when Apple Vision cannot run). */
+/** What the vision model's answer gave: the box, or why there is none (Turkish, for the log). */
+export interface LocateResult {
+  box: NormBox | null;
+  /** Why no box: empty answer, not JSON, found=false, no box field, scale, empty box… */
+  failure?: string;
+  /** The raw answer, shortened (for the log when there is no box). */
+  raw?: string;
+}
+
+/** The product's box as the vision model sees it (used when Apple Vision's box does not fit). */
 export async function locateProductWithModel(
   model: VisionModelCaller,
   bytes: Uint8Array,
   names: readonly string[],
   signal: AbortSignal,
-): Promise<NormBox | null> {
+): Promise<LocateResult> {
+  const picture = await modelPicture(bytes);
+  // The size of the picture the model sees (an answer in pixels refers to it).
+  let frame: { width: number; height: number } | undefined;
+  if (picture.type === "image") {
+    const meta = await sharp(picture.data).metadata();
+    if (meta.width && meta.height) frame = { width: meta.width, height: meta.height };
+  }
   const res = await model({
     label: "locate product box",
     system: LOCATE_SYSTEM,
@@ -508,27 +633,184 @@ export async function locateProductWithModel(
         type: "text",
         text: `Ürün${names.length > 1 ? "ler" : ""}: ${names.join(", ") || "görseldeki ürün"}.`,
       },
-      await modelPicture(bytes),
+      picture,
     ],
     schema: LOCATE_SCHEMA,
     signal,
   });
-  return parseLocatedBox(res.output);
+  return readLocatedBox(res.output, frame);
 }
 
 /** The model's answer as a box (null: not found or nonsense). */
-export function parseLocatedBox(output: unknown): NormBox | null {
-  const o = (output ?? {}) as Record<string, unknown>;
-  if (o.found !== true) return null;
-  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : Number.NaN);
-  let [top, bottom, left, right] = [n(o.top), n(o.bottom), n(o.left), n(o.right)];
-  // Some answers come in percent.
-  if ([top, bottom, left, right].some((v) => v > 1.5)) {
-    [top, bottom, left, right] = [top / 100, bottom / 100, left / 100, right / 100];
+export function parseLocatedBox(
+  output: unknown,
+  frame?: { width: number; height: number },
+): NormBox | null {
+  return readLocatedBox(output, frame).box;
+}
+
+function shortRaw(output: unknown): string {
+  let text: string;
+  try {
+    text = typeof output === "string" ? output : (JSON.stringify(output) ?? String(output));
+  } catch {
+    text = String(output);
   }
+  text = text.replace(/\s+/g, " ").trim();
+  return text.length > 200 ? `${text.slice(0, 199)}…` : text;
+}
+
+/** JSON out of a text answer: plain, in a ``` block, or the first {…} / […] in it. */
+function jsonOf(text: string): unknown {
+  const t = text.trim();
+  const tries = [t];
+  const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(t);
+  if (fenced?.[1]) tries.push(fenced[1]);
+  for (const [open, close] of [
+    ["{", "}"],
+    ["[", "]"],
+  ] as const) {
+    const a = t.indexOf(open);
+    const b = t.lastIndexOf(close);
+    if (a !== -1 && b > a) tries.push(t.slice(a, b + 1));
+  }
+  for (const candidate of tries) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // the next form
+    }
+  }
+  return undefined;
+}
+
+function num(v: unknown): number {
+  if (typeof v === "number") return Number.isFinite(v) ? v : Number.NaN;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v.trim().replace(/%$/, ""));
+    return Number.isFinite(n) ? n : Number.NaN;
+  }
+  return Number.NaN;
+}
+
+const BOX_KEYS = [
+  "box_2d",
+  "box2d",
+  "box",
+  "bbox",
+  "bounding_box",
+  "boundingBox",
+  "product_box",
+  "productBox",
+] as const;
+
+type Edges = { top: number; bottom: number; left: number; right: number };
+
+/** [ymin, xmin, ymax, xmax] (Gemini's order) or named edges, unscaled; null when absent. */
+function rawEdges(value: unknown): Edges | null {
+  if (Array.isArray(value)) {
+    if (value.length !== 4) return null;
+    const [ymin, xmin, ymax, xmax] = value.map(num) as [number, number, number, number];
+    return { top: ymin, left: xmin, bottom: ymax, right: xmax };
+  }
+  if (!value || typeof value !== "object") return null;
+  const o = value as Record<string, unknown>;
+  const has = (k: string) => o[k] !== undefined && o[k] !== null;
+  if (has("top") && has("bottom") && has("left") && has("right")) {
+    return { top: num(o.top), bottom: num(o.bottom), left: num(o.left), right: num(o.right) };
+  }
+  for (const [y0, x0, y1, x1] of [
+    ["ymin", "xmin", "ymax", "xmax"],
+    ["y_min", "x_min", "y_max", "x_max"],
+  ] as const) {
+    if (has(y0) && has(x0) && has(y1) && has(x1)) {
+      return { top: num(o[y0]), left: num(o[x0]), bottom: num(o[y1]), right: num(o[x1]) };
+    }
+  }
+  if (has("x") && has("y") && has("width") && has("height")) {
+    const x = num(o.x);
+    const y = num(o.y);
+    return { top: y, left: x, bottom: y + num(o.height), right: x + num(o.width) };
+  }
+  return null;
+}
+
+/** Is this one detection (an object, not found=false)? */
+function isDetection(v: unknown): boolean {
+  return (
+    Boolean(v) &&
+    typeof v === "object" &&
+    !Array.isArray(v) &&
+    (v as Record<string, unknown>).found !== false
+  );
+}
+
+/**
+ * The model's answer as a box, or why not. Accepts an object or a JSON text (also in a ``` block
+ * or with words around it), a list of detections (the first one), `box_2d` / `box` / `bbox` as
+ * `[ymin, xmin, ymax, xmax]` or with named edges, `top/bottom/left/right`, `ymin…xmax`,
+ * `x/y/width/height`. The scale follows the largest value: ≤ 1.5 fractions, ≤ 100 percent,
+ * ≤ 1000 Gemini's 0–1000, above that pixels of `frame` (the picture the model saw). `found` may be
+ * missing (a box is enough) or a string; `found: false` is no box.
+ */
+export function readLocatedBox(
+  output: unknown,
+  frame?: { width: number; height: number },
+): LocateResult {
+  const raw = shortRaw(output);
+  const fail = (failure: string): LocateResult => ({ box: null, failure, raw });
+  let value: unknown = output;
+  if (value === null || value === undefined || (typeof value === "string" && !value.trim())) {
+    return fail("model boş yanıt verdi");
+  }
+  if (typeof value === "string") {
+    value = jsonOf(value);
+    if (value === undefined) return fail("yanıt JSON olarak ayrıştırılamadı");
+  }
+  // A bare [ymin, xmin, ymax, xmax] stays; a list of detections gives its first one.
+  if (Array.isArray(value) && !(value.length === 4 && value.every((v) => !Number.isNaN(num(v))))) {
+    value = value.find(isDetection) ?? value[0];
+  }
+  let edges: Edges | null = null;
+  if (Array.isArray(value)) {
+    edges = rawEdges(value);
+  } else if (value && typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    const found = typeof o.found === "string" ? o.found.trim().toLowerCase() : o.found;
+    if (found === false || found === "false") {
+      return fail("model ürünü bulamadığını söyledi (found=false)");
+    }
+    for (const key of BOX_KEYS) {
+      edges = rawEdges(o[key]);
+      if (edges) break;
+    }
+    edges ??= rawEdges(o);
+  }
+  if (!edges) return fail("yanıtta kutu alanı yok");
+  let { top, bottom, left, right } = edges;
+  if ([top, bottom, left, right].some(Number.isNaN)) return fail("kutu değerleri sayı değil");
+  if ([top, bottom, left, right].some((v) => v < -0.5)) return fail("kutu değerleri eksi");
+  const max = Math.max(top, bottom, left, right);
+  if (max <= 1.5) {
+    // already fractions
+  } else if (max <= 100) {
+    [top, bottom, left, right] = [top / 100, bottom / 100, left / 100, right / 100];
+  } else if (max <= 1000) {
+    [top, bottom, left, right] = [top / 1000, bottom / 1000, left / 1000, right / 1000];
+  } else if (frame && frame.width > 0 && frame.height > 0) {
+    [top, bottom] = [top / frame.height, bottom / frame.height];
+    [left, right] = [left / frame.width, right / frame.width];
+  } else {
+    return fail(
+      `ölçek anlaşılamadı (en büyük değer ${Math.round(max)}; piksel ama kare boyutu yok)`,
+    );
+  }
+  if (top > bottom) [top, bottom] = [bottom, top];
+  if (left > right) [left, right] = [right, left];
   const clamp = (v: number) => Math.max(0, Math.min(1, v));
-  if ([top, bottom, left, right].some(Number.isNaN)) return null;
   [top, bottom, left, right] = [clamp(top), clamp(bottom), clamp(left), clamp(right)];
-  if (bottom - top < 0.01 || right - left < 0.01) return null;
-  return { x: left, y: top, width: right - left, height: bottom - top };
+  if (bottom - top < 0.01 || right - left < 0.01) {
+    return fail("kutunun yüksekliği ya da genişliği yok");
+  }
+  return { box: { x: left, y: top, width: right - left, height: bottom - top } };
 }

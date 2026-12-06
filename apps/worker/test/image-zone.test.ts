@@ -17,6 +17,8 @@ import {
   evaluateAttempt,
   finalReport,
   pickBest,
+  UNMEASURED_PLACEMENT_PENALTY,
+  verticalDrift,
   withZoneNote,
 } from "../src/image/attempts.ts";
 import { createImageGenerateHandler, type ImageGenerateDeps } from "../src/image/handler.ts";
@@ -32,14 +34,17 @@ import {
   BAND_WHITE_SHARE,
   bandFindings,
   bandIsBlank,
+  bottomPartWords,
   GUIDE_COLORS,
   parseLocatedBox,
   readBand,
+  readLocatedBox,
   renderZoneGuide,
   shareWords,
   zoneCompositionRule,
   zoneFitFindings,
   zoneGuideEnabled,
+  zoneTopFindings,
 } from "../src/image/zone.ts";
 import { silentLogger } from "../src/log.ts";
 import type { JobContext } from "../src/registry.ts";
@@ -85,7 +90,9 @@ describe("zone: composition prompt", () => {
     expect(rule).toContain("Camera: a medium shot");
     expect(rule).toContain("a little more than half of the frame's height");
     expect(rule).toContain("breathing room of about a third");
-    expect(rule).toContain("base stands about an eighth of the frame's height above the bottom");
+    expect(rule).toContain(
+      "base (where it touches the ground) stands LOW in the frame, only about an eighth of the frame's height above the bottom edge (just above the bottom eighth of the frame), right above the area for the logos",
+    );
     expect(rule).toContain("will carry the headline text later");
     expect(rule).toContain("will carry the logos later");
     expect(rule).toContain("The SAME photograph continues there");
@@ -96,6 +103,63 @@ describe("zone: composition prompt", () => {
     // Light or dark is the request's: the rule never forces a bright sky.
     expect(rule).not.toMatch(/bright/i);
     expect(rule).toContain("light or dark tone the scene request asks for");
+  });
+
+  it("puts the base line first, keeps the surface low, bounds the top by the headline band", () => {
+    // The first real try's layout (1 L bottle, 3:4): three tries, the product too high each time.
+    const zone = ImageZone.parse({
+      product: { top: 0.4257, bottom: 0.8667, left: 0.0556, right: 0.9444 },
+      overlays: [
+        { kind: "text", box: { top: 0.0458, bottom: 0.3424 } },
+        { kind: "logo", box: { top: 0.909, bottom: 0.9542 } },
+      ],
+    });
+    const rule = zoneCompositionRule({ zone, aspectRatio: "3:4", guideImage: 2 });
+    const lines = rule.split("\n");
+    // The base line is the first instruction after the header.
+    expect(lines[1]).toMatch(/^- MOST IMPORTANT — the base line: the product's base/);
+    expect(lines[1]).toContain("tend to place the product too high");
+    expect(lines[2]).toContain("directly on the ground or on a LOW, flat surface");
+    expect(lines[2]).toContain("Never on a tall crate, box, stool, table, pedestal, plinth");
+    // The top ends below the headline band with a gap; the camera is level and close enough.
+    expect(rule).toContain(
+      "its top (cap, closure, highest leaf) ends that far down from the top edge, clearly below the area for the headline text with a gap of about a tenth of the frame's height between them; no part of the product reaches higher",
+    );
+    expect(rule).toContain("level with the product's middle (not looking down on it)");
+    expect(rule).toContain("neither smaller (camera too far) nor larger (spilling out");
+    // The ground under it continues into the logo band; no plinth or table suggested there.
+    expect(rule).toContain("runs on down into this band");
+    expect(rule).not.toMatch(/plinth, soil|stone, plinth/);
+    // The guide's ground line and outline are named.
+    expect(rule).toContain("the white line along the magenta box's bottom edge is the GROUND LINE");
+    expect(rule).toContain("the dark outline inside it is the size the product fills");
+    // The bands still carry the same scene (this part worked on the real try).
+    expect(rule).toContain("The SAME photograph continues there");
+    expect(rule).toContain("never blank");
+    expect(rule).not.toMatch(/\d+\s*%/);
+    expect(bottomPartWords(0.2)).toBe("just above the bottom fifth of the frame");
+    expect(bottomPartWords(0.6)).toBe("");
+  });
+
+  it("the scale hint names a low surface when a zone is given", () => {
+    const base = {
+      request: "Serada",
+      mode: "scene" as const,
+      products: [{ product, descriptions: [] }],
+      style: "",
+      aspectRatio: "3:4",
+    };
+    const withZone = buildProductImagePrompt({
+      ...base,
+      extras: { packaging: "bottle", netQuantity: "1 L", zone: POST_ZONE },
+    });
+    expect(withZone).toContain("standing on the soil, the grass or a flat stone slab");
+    expect(withZone).not.toContain("standing on a bench, a table");
+    const without = buildProductImagePrompt({
+      ...base,
+      extras: { packaging: "bottle", netQuantity: "1 L" },
+    });
+    expect(without).toContain("standing on a bench, a table");
   });
 
   it("a post without a headline: no top band, no empty sky asked for", () => {
@@ -185,6 +249,17 @@ describe("zone: layout guide", () => {
     // Beside the product (scene) and between the bands.
     expect(await pixel(guide.bytes, 40, 600)).toEqual([...GUIDE_COLORS.scene]);
     expect(await pixel(guide.bytes, 384, 10)).toEqual([...GUIDE_COLORS.scene]);
+  });
+
+  it("draws a ground line on the box's bottom edge and the outline the product fills", async () => {
+    // Box: x 154–614, y 327–888 on 768×1024.
+    const guide = await renderZoneGuide(POST_ZONE, "3:4");
+    expect(await pixel(guide.bytes, 384, 887)).toEqual([...GUIDE_COLORS.ground]);
+    expect(await pixel(guide.bytes, 125, 887)).toEqual([...GUIDE_COLORS.ground]);
+    expect(await pixel(guide.bytes, 40, 887)).toEqual([...GUIDE_COLORS.scene]);
+    expect(await pixel(guide.bytes, 384, 346)).toEqual([...GUIDE_COLORS.outline]);
+    expect(await pixel(guide.bytes, 183, 600)).toEqual([...GUIDE_COLORS.outline]);
+    expect(await pixel(guide.bytes, 160, 600)).toEqual([...GUIDE_COLORS.product]);
   });
 
   it("follows wide ratios too", async () => {
@@ -299,6 +374,79 @@ describe("zone: fit check and tolerances", () => {
     expect(correction).toContain("ürün üstteki metin bandına giriyor");
   });
 
+  it("an unmeasured try is uncertain: a measured small miss wins, a large one loses", () => {
+    const unmeasured = evaluateAttempt({
+      strategy: "full",
+      checkReport: null,
+      zoneUncertain: true,
+    });
+    expect(unmeasured.placementUncertain).toBe(true);
+    expect(unmeasured.penalty).toBe(UNMEASURED_PLACEMENT_PENALTY);
+    const small = evaluateAttempt({
+      strategy: "full",
+      checkReport: null,
+      // 2 % into the headline band.
+      zone: zoneFitFindings(POST_ZONE, box(0.26, z.bottom, 0.3, 0.7), FRAME),
+    });
+    const large = evaluateAttempt({
+      strategy: "full",
+      checkReport: null,
+      zone: zoneFitFindings(POST_ZONE, box(0.12, z.bottom, 0.3, 0.7), FRAME),
+    });
+    // Both fail on another problem (a label), so none passed: the choice is by penalty.
+    const label = { code: "label" as const, note: "etiket farklı" };
+    const withLabel = (e: typeof small) => ({
+      ...e,
+      passed: false,
+      penalty: e.penalty + 5,
+      problems: [...e.problems, label],
+    });
+    expect(pickBest([withLabel(unmeasured), withLabel(small)])).toBe(1);
+    expect(pickBest([withLabel(unmeasured), withLabel(large)])).toBe(0);
+  });
+
+  it("the correction names the drift across tries and pushes harder when it repeats", () => {
+    const first = evaluateAttempt({
+      strategy: "full",
+      checkReport: null,
+      zone: zoneFitFindings(POST_ZONE, box(0.24, 0.76, 0.4, 0.6), FRAME),
+    });
+    expect(verticalDrift(first.problems)).toBeCloseTo(0.1067, 3);
+    const once = correctiveInstructions(1, first.problems, [first.problems]);
+    expect(once.split("\n")[1]).toBe(
+      "- PLACEMENT FIRST: the product stood about 11% of the frame height too HIGH. Place it lower by about 11% of the frame height: its base down on the ground line, standing directly on the ground or a low flat surface (nothing under it), camera level with it.",
+    );
+    const second = evaluateAttempt({
+      strategy: "full",
+      checkReport: null,
+      zone: zoneFitFindings(POST_ZONE, box(0.25, 0.78, 0.4, 0.6), FRAME),
+    });
+    const twice = correctiveInstructions(2, second.problems, [first.problems, second.problems]);
+    expect(twice).toContain("CORRECTION — try 3");
+    expect(twice.split("\n")[1]).toContain(
+      "in each of the last 2 tries the product stood too HIGH (about 11%, 9% of the frame height)",
+    );
+    // A bigger move than the last miss (models under-correct): 9 % × 1.5.
+    expect(twice).toContain("move it down by about 13% of the frame height");
+    expect(twice).toContain("no crate, box, table, stool, plinth or pedestal under it");
+    // A try that drifted the other way breaks the run.
+    const low = evaluateAttempt({
+      strategy: "full",
+      checkReport: null,
+      zone: zoneFitFindings(POST_ZONE, box(0.4, 0.95, 0.3, 0.7), FRAME),
+    });
+    const flipped = correctiveInstructions(3, low.problems, [
+      first.problems,
+      second.problems,
+      low.problems,
+    ]);
+    expect(flipped.split("\n")[1]).toMatch(
+      /^- PLACEMENT FIRST: the product stood about \d+% of the frame height too LOW/,
+    );
+    // No drift (a label only): no placement line.
+    expect(correctiveInstructions(1, [{ code: "label", note: "x" }])).not.toContain("PLACEMENT");
+  });
+
   it("reads the vision model's box (fractions or percent)", () => {
     expect(parseLocatedBox({ found: true, top: 0.3, bottom: 0.9, left: 0.2, right: 0.8 })).toEqual({
       x: 0.2,
@@ -309,6 +457,73 @@ describe("zone: fit check and tolerances", () => {
     expect(parseLocatedBox({ found: true, top: 30, bottom: 90, left: 20, right: 80 })?.y).toBe(0.3);
     expect(parseLocatedBox({ found: false, top: 0, bottom: 1, left: 0, right: 1 })).toBeNull();
     expect(parseLocatedBox({ found: true, top: 0.5, bottom: 0.5, left: 0, right: 1 })).toBeNull();
+  });
+
+  it("reads Gemini's box_2d on 0–1000 and the other usual shapes", () => {
+    const expected = { x: 0.4, y: 0.3, width: 0.2, height: 0.45 };
+    const close = (b: ReturnType<typeof parseLocatedBox>) => {
+      expect(b).not.toBeNull();
+      for (const k of ["x", "y", "width", "height"] as const) {
+        expect(b?.[k]).toBeCloseTo(expected[k], 3);
+      }
+    };
+    // Gemini's own format.
+    close(parseLocatedBox({ found: true, box_2d: [300, 400, 750, 600] }));
+    // The regression of the first real try: 0–1000 values in the old named fields were read as
+    // percent (3, 7.5 → clamped to 1 → no height → "no product box").
+    close(parseLocatedBox({ found: true, top: 300, bottom: 750, left: 400, right: 600 }));
+    // Fractions and percent in box_2d, found missing or a string.
+    close(parseLocatedBox({ box_2d: [0.3, 0.4, 0.75, 0.6] }));
+    close(parseLocatedBox({ found: "true", box_2d: [30, 40, 75, 60] }));
+    // A list of detections, a bare array, other key names, swapped edges.
+    close(parseLocatedBox([{ box_2d: [300, 400, 750, 600], label: "bottle" }]));
+    close(parseLocatedBox([300, 400, 750, 600]));
+    close(parseLocatedBox({ bbox: { ymin: 300, xmin: 400, ymax: 750, xmax: 600 } }));
+    close(parseLocatedBox({ box: { x: 0.4, y: 0.3, width: 0.2, height: 0.45 } }));
+    close(parseLocatedBox({ found: true, box_2d: [750, 600, 300, 400] }));
+    // Text answers: JSON in a code block, or with words around it.
+    close(parseLocatedBox('```json\n{"found": true, "box_2d": [300, 400, 750, 600]}\n```'));
+    close(parseLocatedBox('Here it is: {"box_2d": [300, 400, 750, 600]} done'));
+    // Pixels of the picture the model saw (1152×1536).
+    close(parseLocatedBox({ box_2d: [461, 461, 1152, 691] }, { width: 1152, height: 1536 }));
+  });
+
+  it("says why there is no box (for the log), with the raw answer", () => {
+    expect(readLocatedBox(null)).toMatchObject({ box: null, failure: "model boş yanıt verdi" });
+    expect(readLocatedBox("not json at all")).toMatchObject({
+      box: null,
+      failure: "yanıt JSON olarak ayrıştırılamadı",
+      raw: "not json at all",
+    });
+    expect(readLocatedBox({ found: false, box_2d: [0, 0, 0, 0] }).failure).toBe(
+      "model ürünü bulamadığını söyledi (found=false)",
+    );
+    expect(readLocatedBox({ found: true, label: "bottle" }).failure).toBe("yanıtta kutu alanı yok");
+    expect(readLocatedBox({ box_2d: ["a", "b", "c", "d"] }).failure).toBe(
+      "kutu değerleri sayı değil",
+    );
+    expect(readLocatedBox({ box_2d: [461, 461, 1152, 691] }).failure).toContain(
+      "ölçek anlaşılamadı",
+    );
+    expect(readLocatedBox({ box_2d: [500, 400, 500, 600] }).failure).toBe(
+      "kutunun yüksekliği ya da genişliği yok",
+    );
+    const long = readLocatedBox({ found: false, note: "x".repeat(400) });
+    expect(long.raw?.length).toBeLessThanOrEqual(200);
+  });
+
+  it("Vision's top edge alone: a cap in the headline band counts, the crate below does not", () => {
+    const z = POST_ZONE.product;
+    // Bottle + tall crate: the box reaches into the headline band at the top and into the logo
+    // band at the bottom, wider than the bottle.
+    const crate = box(0.24, 0.95, 0.15, 0.85);
+    const top = zoneTopFindings(POST_ZONE, crate);
+    expect(top.map((f) => f.note)).toEqual([
+      "ürün üstteki metin bandına giriyor (kadraj yüksekliğinin %4 kadarı) (Apple Vision'ın üst kenarından ölçüldü)",
+    ]);
+    expect(top[0]?.vertical).toBeCloseTo(0.04, 5);
+    // Its top in place: nothing to say (the bottom and the sides are not judged).
+    expect(zoneTopFindings(POST_ZONE, box(z.top, 0.97, 0.1, 0.9))).toEqual([]);
   });
 });
 
@@ -858,8 +1073,102 @@ describe("image.generate with a zone", () => {
     expect(gemini.prompts).toHaveLength(1);
     expect(result).toMatchObject({ checkReport: { passed: true } });
     const report = state.approvalCreates[0]?.checkReport;
-    expect(report?.summary).toContain("Ürünün yeri ölçülemedi");
+    // Vision's top edge is in place: only the bottom and sides are unknown.
+    expect(report?.summary).toContain(
+      "Ürünün kendi kutusu okunamadı: yalnızca üst kenarı (Apple Vision) denetlendi",
+    );
     expect(report?.items?.some((i) => i.aspect === "yerleşim hatası")).toBe(false);
+  });
+
+  it("a bottle on a tall crate: the shape check uses the model's box of the bottle alone (no false ratio alarm)", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    state.products.push(product());
+    const scene = await scenePicture();
+    seedAsset(state, "asset_cover", scene);
+    const gemini = geminiImage(scene);
+    const z = ZONE_PAYLOAD.product;
+    // Vision: bottle + crate, far wider than the bottle (ratio ≈ 0.95 against 0.67), into the
+    // logo band. Before: "şekil/oran hatası" → a paid retry.
+    const crate = { x: 0.1, y: z.top, width: 0.8, height: 0.95 - z.top };
+    const model = fakeModel([
+      // Gemini's own format on 0–1000.
+      (() => {
+        const b = productBox(z.top, z.bottom);
+        return {
+          found: true,
+          box_2d: [b.y, b.x, b.y + b.height, b.x + b.width].map((v) => Math.round(v * 1000)),
+        };
+      })(),
+    ]);
+    const d = deps(api, gemini.fetchFn, {
+      generatedBoxes: [crate],
+      productVision: model.productVision,
+    });
+    const result = await runImage(d, "job_zone_crate", {
+      prompt: "Serada",
+      aspectRatio: "3:4",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+      zone: ZONE_PAYLOAD,
+    });
+    expect(gemini.prompts).toHaveLength(1);
+    expect(result).toMatchObject({ checkReport: { passed: true } });
+    const report = state.approvalCreates[0]?.checkReport;
+    expect(report?.items?.some((i) => i.aspect === "şekil/oran hatası")).toBe(false);
+    expect(report?.items).toContainEqual({
+      aspect: "Yerleşim",
+      ok: true,
+      note: "Ürün bölgesine oturdu (ölçüm: yapay zekâ).",
+    });
+  });
+
+  it("no product box from the model: the ratio is not judged, Vision's top edge is, and the log says why", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    state.products.push(product());
+    const scene = await scenePicture();
+    seedAsset(state, "asset_cover", scene);
+    const gemini = geminiImage(scene);
+    const z = ZONE_PAYLOAD.product;
+    // Try 1: the cap 4 % into the headline band (the crate below makes the box wide and long).
+    // Try 2: the top in place.
+    const boxes = [
+      { x: 0.1, y: 0.24, width: 0.8, height: 0.95 - 0.24 },
+      { x: 0.1, y: z.top, width: 0.8, height: 0.95 - z.top },
+    ];
+    const logs: string[] = [];
+    const d = deps(api, gemini.fetchFn, {
+      generatedBoxes: boxes,
+      productVision: fakeModel([{ found: false, box_2d: [0, 0, 0, 0] }]).productVision,
+    });
+    d.logger = { ...silentLogger, info: (m: string) => logs.push(m) };
+    await runImage(d, "job_zone_nobox", {
+      prompt: "Serada",
+      aspectRatio: "3:4",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+      zone: ZONE_PAYLOAD,
+      maxAttempts: 2,
+    });
+    expect(gemini.prompts).toHaveLength(2);
+    expect(
+      logs.some((l) =>
+        l.includes("product box not read: model ürünü bulamadığını söyledi (found=false)"),
+      ),
+    ).toBe(true);
+    expect(logs.some((l) => l.includes("placement judged on Vision's top edge only"))).toBe(true);
+    // The retry names the drift first.
+    expect(gemini.prompts[1]).toContain(
+      "PLACEMENT FIRST: the product stood about 4% of the frame height too HIGH",
+    );
+    const report = state.approvalCreates[0]?.checkReport;
+    expect(report?.attempts?.map((a) => [a.attempt, a.passed, a.outcome])).toEqual([
+      [1, false, "retried"],
+      [2, true, "chosen"],
+    ]);
+    expect(report?.attempts?.[0]?.problems).toEqual([
+      "yerleşim hatası: ürün üstteki metin bandına giriyor (kadraj yüksekliğinin %4 kadarı) (Apple Vision'ın üst kenarından ölçüldü)",
+    ]);
+    expect(report?.summary).toContain("Ürünün oranı ölçülemedi");
   });
 
   it("without Apple Vision asks the vision model for the product's box", async () => {
