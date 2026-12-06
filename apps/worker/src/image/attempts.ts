@@ -397,7 +397,7 @@ export function withZoneNote(
     return {
       ...report,
       summary: clip(
-        `${report.summary ? `${report.summary} ` : ""}Ürünün yeri ölçülemedi (Apple Vision ve görsel okuyabilen model yok); yerleşime elle bakın.`,
+        `${report.summary ? `${report.summary} ` : ""}Ürünün yeri ölçülemedi (yalnızca ürünün kutusu okunamadı; yerleşim hata sayılmadı); yerleşime elle bakın.`,
         2_000,
       ),
     };

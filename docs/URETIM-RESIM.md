@@ -535,8 +535,17 @@ katmanlarının kapladığı bantlar (karenin 0–1 oranları). Resim bu düzene
   çağrı yapılmadan doğrulanamadı: `STUDIO_IMAGE_ZONE_GUIDE=0` (ya da `false` / `off` / `no`) kılavuzu
   kapatır, kompozisyon cümleleri kalır.
 - **Ölçüm ve yeniden deneme** (`zoneFitFindings`, yalnızca ürünlü işler): ürünün (grubun) kutusu Apple
-  Vision ön plan maskesinden (`instances: all`) okunur; Vision yoksa görsel doğrulama modeline
-  "ürünün sınır kutusu" ayrıca sorulur (`locateProductWithModel`). Toleranslar (karenin oranı):
+  Vision ön plan maskesinden (`instances: all`) okunur. Maske önde duran her şeyi kapsar: ürünün
+  üstünde durduğu taş ya da beton kaide (sahibin postlarında olağan hal; zemin logo bandına kadar
+  iner, bu doğrudur) kutuyu aşağı ve yana büyütür. Bu yüzden Vision'ın yalnızca "oturuyor" hükmüne
+  güvenilir; "oturmuyor" derse hüküm verilmeden doğrulama modelinden **yalnızca ürünün / ürün
+  grubunun** sınır kutusu istenir (`locateProductWithModel`; taş, kaide, gölge, zemin hariç; alt
+  kenar ürünün tabanı) ve karar ona göre verilir. Vision yoksa da aynı model kutusu kullanılır.
+  Model kutusu da alınamazsa (model yok ya da çağrı başarısız) yerleşim "ölçülemedi" diye raporlanır,
+  hata sayılmaz ve yeniden üretilmez. Vision örnekleri ayrı ayrı kutu vermediği (yalnızca alanlar)
+  için kutuyu ondan daraltmak mümkün değil. Alt taşmada ölçülen ürünün tabanıdır; istem de "ürünün
+  durduğu yüzey alt banda doğru devam eder, yalnızca ürünün tabanı yerinin altına oturur" der.
+  Toleranslar (karenin oranı):
   bir overlay bandına en çok 0,015 girebilir (yaprak ucu, kapak kenarı); kutusunun dışına her yönde
   en çok 0,04 taşabilir; kutuyu yükseklikte ya da genişlikte en az %80 doldurmalı; merkezi yatayda
   en çok 0,06 kayabilir; tabanı kutunun altından en çok 0,05 yukarıda kalabilir; görselin oranı

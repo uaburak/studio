@@ -175,7 +175,7 @@ export function zoneCompositionRule(input: {
           : `A band of ${shareWords(b.bottom - b.top)} of the frame ${above ? "above" : "below"} ${subject}`;
     const continues = above
       ? "the scene's own background (sky, greenhouse, plants, field), softly out of focus by depth of field"
-      : `the ground or surface ${subject} stands on (stone, soil, table), softly out of focus`;
+      : `the ground or surface ${subject} stands on (stone, plinth, soil, table) runs on down into this band, softly out of focus; that is right: only the base of ${subject} itself sits at the bottom of its place, the surface under it continues below`;
     lines.push(
       `- ${where} will carry ${OVERLAY_WORDS[o.kind]} later. The SAME photograph continues there: ${continues}. Keep it calm and low-contrast so ${OVERLAY_WORDS[o.kind]} stay readable: no part of ${subject} and no sharp, busy or high-contrast object reaches into it.`,
     );
@@ -262,8 +262,29 @@ function pct(share: number): string {
   return `%${pn(share)}`;
 }
 
+/** The picture's own ratio against the target (needs no measuring of the product). */
+export function frameAspectFindings(frame: {
+  width: number;
+  height: number;
+  aspectRatio: string;
+}): ZoneFinding[] {
+  const target = aspectValue(frame.aspectRatio);
+  const actual = frame.width / Math.max(1, frame.height);
+  if (!target || Math.abs(actual - target) / target <= ASPECT_SLACK) return [];
+  return [
+    {
+      code: "placement",
+      note: `görselin oranı hedef kareyle aynı değil (${frame.width}×${frame.height}, beklenen ${frame.aspectRatio})`,
+      fix: `The picture must have the aspect ratio ${frame.aspectRatio} exactly.`,
+      severity: 1,
+    },
+  ];
+}
+
 /**
- * The product's measured box (`measured`, normalized) against the zone. Returns the clear misfits
+ * The product's measured box (`measured`, normalized) against the zone. The box must be the
+ * product's own (its base is its lowest point): the stone or plinth it stands on may run down
+ * into the logo band, that is right. Returns the clear misfits
  * with a Turkish note and an English fix for the next try; [] when it fits within the tolerances.
  */
 export function zoneFitFindings(
@@ -271,19 +292,7 @@ export function zoneFitFindings(
   measured: NormBox,
   frame?: { width: number; height: number; aspectRatio: string },
 ): ZoneFinding[] {
-  const out: ZoneFinding[] = [];
-  if (frame) {
-    const target = aspectValue(frame.aspectRatio);
-    const actual = frame.width / Math.max(1, frame.height);
-    if (target && Math.abs(actual - target) / target > ASPECT_SLACK) {
-      out.push({
-        code: "placement",
-        note: `görselin oranı hedef kareyle aynı değil (${frame.width}×${frame.height}, beklenen ${frame.aspectRatio})`,
-        fix: `The picture must have the aspect ratio ${frame.aspectRatio} exactly.`,
-        severity: 1,
-      });
-    }
-  }
+  const out: ZoneFinding[] = frame ? frameAspectFindings(frame) : [];
   const z = boxOf(zone.product);
   const top = measured.y;
   const bottom = measured.y + measured.height;
@@ -470,7 +479,7 @@ export async function bandFindings(bytes: Uint8Array, zone: ImageZone): Promise<
 // --- the product's box without Apple Vision -------------------------------------------------------
 
 const LOCATE_SYSTEM =
-  "Bir ürün fotoğrafında ürünün (birden çok ürün varsa ürün grubunun tamamının) sınır kutusunu bul. Kutunun kenarlarını görselin genişliğine/yüksekliğine oranla ver (0 = sol/üst kenar, 1 = sağ/alt kenar). Yalnızca ürünün kendisini (ambalaj, kapak, sap dahil) kapsa; gölgesini, zemini ve sahnedeki diğer nesneleri kapsama. Ürün görünmüyorsa found=false ver. Yalnızca JSON döndür.";
+  "Bir ürün fotoğrafında ürünün (birden çok ürün varsa ürün grubunun tamamının) sınır kutusunu bul. Kutunun kenarlarını görselin genişliğine/yüksekliğine oranla ver (0 = sol/üst kenar, 1 = sağ/alt kenar). Yalnızca ürünün kendisini (ambalaj, kapak, sap dahil) kapsa; gölgesini, üstünde durduğu taşı, kaideyi, zemini ve sahnedeki diğer nesneleri kapsama (kutunun alt kenarı ürünün tabanıdır). Ürün görünmüyorsa found=false ver. Yalnızca JSON döndür.";
 
 const LOCATE_SCHEMA = {
   type: "object",

@@ -556,6 +556,7 @@ function fakeModel(located: unknown[] = []) {
       if (req.label === "locate product box") {
         const out = located[Math.min(locates, located.length - 1)];
         locates++;
+        if (out instanceof Error) throw out;
         return { output: out, model: "fake" };
       }
       return { output: allOk(), model: "fake" };
@@ -704,6 +705,11 @@ function productBox(top: number, bottom: number) {
   return { x: 0.5 - width / 2, y: top, width, height };
 }
 
+/** A box as the vision model answers it. */
+function located(b: { x: number; y: number; width: number; height: number }) {
+  return { found: true, top: b.y, bottom: b.y + b.height, left: b.x, right: b.x + b.width };
+}
+
 const ZONE_PAYLOAD = {
   product: { top: 460 / 1440, bottom: 1248 / 1440, left: 0.2, right: 0.8 },
   overlays: [
@@ -720,8 +726,12 @@ describe("image.generate with a zone", () => {
     seedAsset(state, "asset_cover", scene);
     const gemini = geminiImage(scene);
     const z = ZONE_PAYLOAD.product;
+    // Vision's box does not fit on try 1, so the model is asked: it confirms (the product
+    // itself reaches into the headline band). Try 2 fits by Vision: no model call.
+    const model = fakeModel([located(productBox(0.2, z.bottom))]);
     const d = deps(api, gemini.fetchFn, {
       generatedBoxes: [productBox(0.2, z.bottom), productBox(z.top, z.bottom)],
+      productVision: model.productVision,
     });
     const result = await runImage(d, "job_zone_a", {
       prompt: "Serada sabah, taş zemin",
@@ -732,6 +742,7 @@ describe("image.generate with a zone", () => {
       zone: ZONE_PAYLOAD,
     });
     expect(gemini.prompts).toHaveLength(2);
+    expect(model.labels.filter((l) => l === "locate product box")).toHaveLength(1);
     expect(gemini.configs[0]).toEqual({ aspectRatio: "3:4", imageSize: "2K" });
     // Image 1 the product photo, Image 2 the layout guide (last), in the target ratio.
     expect(gemini.images[0]).toHaveLength(2);
@@ -764,12 +775,14 @@ describe("image.generate with a zone", () => {
     seedAsset(state, "asset_cover", scene);
     const gemini = geminiImage(scene);
     const z = ZONE_PAYLOAD.product;
+    const boxes = [
+      productBox(0.1, z.bottom),
+      productBox(0.24, z.bottom),
+      productBox(0.15, z.bottom),
+    ];
     const d = deps(api, gemini.fetchFn, {
-      generatedBoxes: [
-        productBox(0.1, z.bottom),
-        productBox(0.24, z.bottom),
-        productBox(0.15, z.bottom),
-      ],
+      generatedBoxes: boxes,
+      productVision: fakeModel(boxes.map(located)).productVision,
     });
     await runImage(d, "job_zone_b", {
       prompt: "Serada",
@@ -786,6 +799,67 @@ describe("image.generate with a zone", () => {
     expect(report?.items?.find((i) => i.aspect === "yerleşim hatası")?.note).toBe(
       "ürün üstteki metin bandına giriyor (kadraj yüksekliğinin %4 kadarı)",
     );
+  });
+
+  it("the stone under the product runs into the logo band: Vision's box is not the product's, the model's decides (no retry)", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    state.products.push(product());
+    const scene = await scenePicture();
+    seedAsset(state, "asset_cover", scene);
+    const gemini = geminiImage(scene);
+    const z = ZONE_PAYLOAD.product;
+    // Vision: product + the stone it stands on, down to 0.97 and wider than the product.
+    // (Its ratio stays within the shape check's ±20 %, so only the placement is in question.)
+    const withStone = { x: 0.19, y: z.top, width: 0.62, height: 0.97 - z.top };
+    expect(zoneFitFindings(ImageZone.parse(ZONE_PAYLOAD), withStone).length).toBeGreaterThan(0);
+    // The model: the product alone, its base on the box's bottom.
+    const model = fakeModel([located(productBox(z.top, z.bottom))]);
+    const d = deps(api, gemini.fetchFn, {
+      generatedBoxes: [withStone],
+      productVision: model.productVision,
+    });
+    const result = await runImage(d, "job_zone_stone", {
+      prompt: "Taş kaide üstünde, serada",
+      aspectRatio: "3:4",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+      zone: ZONE_PAYLOAD,
+    });
+    expect(gemini.prompts).toHaveLength(1);
+    expect(model.labels.filter((l) => l === "locate product box")).toHaveLength(1);
+    // The prompt says the surface continues down into the logo band.
+    expect(gemini.prompts[0]).toContain("runs on down into this band");
+    expect(result).toMatchObject({ checkReport: { passed: true } });
+    expect(state.approvalCreates[0]?.checkReport?.items).toContainEqual({
+      aspect: "Yerleşim",
+      ok: true,
+      note: "Ürün bölgesine oturdu (ölçüm: yapay zekâ).",
+    });
+  });
+
+  it("Vision does not fit and the model call fails: placement not measured, no fault, no retry", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    state.products.push(product());
+    const scene = await scenePicture();
+    seedAsset(state, "asset_cover", scene);
+    const gemini = geminiImage(scene);
+    const z = ZONE_PAYLOAD.product;
+    const d = deps(api, gemini.fetchFn, {
+      generatedBoxes: [{ x: 0.19, y: z.top, width: 0.62, height: 0.97 - z.top }],
+      productVision: fakeModel([new Error("model down")]).productVision,
+    });
+    const result = await runImage(d, "job_zone_nomodel", {
+      prompt: "Serada",
+      aspectRatio: "3:4",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+      zone: ZONE_PAYLOAD,
+    });
+    expect(gemini.prompts).toHaveLength(1);
+    expect(result).toMatchObject({ checkReport: { passed: true } });
+    const report = state.approvalCreates[0]?.checkReport;
+    expect(report?.summary).toContain("Ürünün yeri ölçülemedi");
+    expect(report?.items?.some((i) => i.aspect === "yerleşim hatası")).toBe(false);
   });
 
   it("without Apple Vision asks the vision model for the product's box", async () => {

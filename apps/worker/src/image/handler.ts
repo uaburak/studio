@@ -99,6 +99,7 @@ import { verifyProductImage } from "./verify.ts";
 import { productVisionCaller, type VisionModelCaller } from "./vision-model.ts";
 import {
   bandFindings,
+  frameAspectFindings,
   locateProductWithModel,
   type NormBox,
   renderZoneGuide,
@@ -817,31 +818,47 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             frame: { width: number; height: number },
           ): Promise<{ findings: ZoneFinding[]; measuredBy: "vision" | "model" | null }> => {
             if (!zone || !productMode) return { findings: [], measuredBy: null };
-            let box = visionBox;
-            let measuredBy: "vision" | "model" | null = box ? "vision" : null;
-            if (!box) {
+            const located = async (): Promise<NormBox | null> => {
               const model = visionCaller("verify");
-              if (model) {
-                try {
-                  box = await locateProductWithModel(
-                    model,
-                    bytes,
-                    products.map((p) => p.name),
-                    signal,
-                  );
-                  measuredBy = box ? "model" : null;
-                } catch (error) {
-                  if (signal.aborted) throw error;
-                  deps.logger.warn(
-                    `[job ${ctx.jobId}] locating the product failed: ${(error as Error).message}`,
-                  );
-                }
+              if (!model) return null;
+              try {
+                return await locateProductWithModel(
+                  model,
+                  bytes,
+                  products.map((p) => p.name),
+                  signal,
+                );
+              } catch (error) {
+                if (signal.aborted) throw error;
+                deps.logger.warn(
+                  `[job ${ctx.jobId}] locating the product failed: ${(error as Error).message}`,
+                );
+                return null;
+              }
+            };
+            // Vision's foreground mask covers everything in front: the stone or plinth the
+            // product stands on (the usual case) reads as "spilling out". Its "fits" is trusted;
+            // its "does not fit" is only a reason to ask the model for the product's own box,
+            // and without that box the placement is reported as not measured, never a fault.
+            let placement: ZoneFinding[] = [];
+            let measuredBy: "vision" | "model" | null = null;
+            const visionFindings = visionBox ? zoneFitFindings(zone, visionBox) : null;
+            if (visionFindings && visionFindings.length === 0) {
+              measuredBy = "vision";
+            } else {
+              const box = await located();
+              if (box) {
+                placement = zoneFitFindings(zone, box);
+                measuredBy = "model";
+              } else if (visionFindings) {
+                deps.logger.info(
+                  `[job ${ctx.jobId}] placement not judged: Vision box does not fit (${visionFindings.map((f) => f.note).join("; ")}) and the model gave no product box`,
+                );
               }
             }
             const findings = [
-              ...(box
-                ? zoneFitFindings(zone, box, { ...frame, aspectRatio: payload.aspectRatio })
-                : []),
+              ...frameAspectFindings({ ...frame, aspectRatio: payload.aspectRatio }),
+              ...placement,
               ...(await bandFindings(bytes, zone)),
             ];
             return { findings, measuredBy };
