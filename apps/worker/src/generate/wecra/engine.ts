@@ -854,7 +854,10 @@ async function designFromTemplate(
     },
     notApplied: built.problems.slice(0, 12),
     critique: [],
-    rationale: built.plan.rationale,
+    ...(built.warnings.length ? { warnings: built.warnings } : {}),
+    rationale: [built.plan.rationale, ...built.warnings.map((w) => `Uyarı: ${w}`)]
+      .filter(Boolean)
+      .join(" "),
     caption: caption.caption || null,
     ...(caption.note ? { captionTone: caption.note } : {}),
     ...(slotImages ? { slotImages } : {}),

@@ -37,13 +37,16 @@ import {
   type PostBox,
   type PostLayout,
   type PostLayoutKind,
+  type PostLogoAlign,
   type PostLogoSlotName,
   type PostTextRole,
   type PostTheme,
   postFadePaint,
   postFadeStops,
+  postFooterLogoBoxes,
   postImageZone,
   postThemeOfTextColor,
+  postTopLogoBox,
   resolvePostLayout,
 } from "@studio/contract";
 import type { ClaudeContentBlock } from "../../claude/runner.ts";
@@ -142,6 +145,30 @@ export function logoFor(
   return sibling?.assetId ?? assetId;
 }
 
+/**
+ * The logos the post shows on a background they are not made for (the kit has no version for it):
+ * said in the job's output for the owner — the logo is never recoloured or inverted here. The
+ * footer is always dark; the top logo sits on the theme's colour.
+ */
+export function logoWarnings(
+  plan: Pick<PostContentPlan, "logos" | "topLogo" | "theme">,
+  logos: readonly TemplateLogo[],
+): string[] {
+  const out: string[] = [];
+  const say = (assetId: string, background: "light" | "dark", where: string) => {
+    const logo = logos.find((l) => l.assetId === assetId);
+    if (!logo || logo.on === "any" || logo.on === background) return;
+    const want = background === "dark" ? "koyu zemin (açık renkli)" : "açık zemin (koyu renkli)";
+    const zemin = background === "dark" ? "koyu" : "açık";
+    out.push(
+      `${logo.label}: kitte ${want} sürümü yok; ${where} ${zemin} zemininde ${logo.on === "dark" ? "koyu" : "açık"} zemin sürümü kullanıldı, logonun bazı kısımları görünmeyebilir. Marka kitine ${want} sürümünü ekleyin.`,
+    );
+  };
+  for (const id of Object.values(plan.logos)) if (id) say(id, "dark", "alt şeridin");
+  if (plan.topLogo) say(plan.topLogo, plan.theme, "üst logonun");
+  return out;
+}
+
 // --- the content plan --------------------------------------------------------------------------------
 
 export interface PostContentPlan {
@@ -231,11 +258,14 @@ export function contentPlanPrompt(input: ContentPlanInput): string {
     "",
     `- Title: ${field(input.title)}`,
     `- Brief: ${input.brief ? field(input.brief) : "(empty: derive it from the title)"}`,
-    input.imageBrief ? `- Image brief: ${field(input.imageBrief)}` : null,
+    input.imageBrief && settingHint(input.imageBrief)
+      ? `- Setting hint (where and in what light the product is shown; nothing else of it applies): ${field(settingHint(input.imageBrief))}`
+      : null,
     input.instructions
       ? `- Extra instructions: ${field(input.instructions).slice(0, 3_000)}`
       : null,
     `- Language: ${input.language}`,
+    "The brief may describe a layout (where the product sits, its size, an empty or calm area for the title, pixel values): ignore all of that, the template decides the layout; take only the content from it.",
     "",
     "Products:",
     ...input.products.map(
@@ -261,14 +291,46 @@ export function contentPlanPrompt(input: ContentPlanInput): string {
         ]
       : []),
     "",
-    'Theme (`theme`): "light" = black text over a white fade at the top (a bright scene: sky, light greenhouse, daylight); "dark" = white text over a black fade (a deep scene: dense foliage, soil, dusk, a dark studio). The photograph is made to match it.',
+    'Theme (`theme`): "light" = a light-toned, bright scene (daylight, sky, a bright greenhouse) — the texts are black; "dark" = a dark-toned, deep scene (dense foliage, soil, dusk, a dark studio) — the texts are white. The photograph is made in that tone.',
     "",
-    "Scene (`scene`, 2–4 sentences in English): the photograph's setting, light and mood for this product (where it is used: greenhouse, field, orchard …), matching the theme at the top of the frame. The product itself, its size and its place in the frame are handled elsewhere: do not describe the product's look, add no people, no text, no logos.",
+    'Scene (`scene`, 2–4 sentences in English): only the place, the light, the atmosphere and what the product stands on, for this product (where it is used: greenhouse, field, orchard …). The scene itself fills the whole frame, top to bottom: behind the texts and the logos the setting simply continues (a softly blurred greenhouse, plants, the ground) — never ask for an empty, blank, white, plain or glowing area, a backdrop for text or copy space anywhere. The product stands on something LOW: preferably directly on the ground or soil, a low flat stone or another flat, low surface — never a tall crate, box, pedestal, plinth, stand or table that lifts it up. The product\'s look, its size and its place in the frame are handled elsewhere: do not describe them (no "in the lower half", "centred", "in the foreground"), add no people, no text, no logos.',
     "",
     "Also `caption` (the post caption in the brand voice, WITHOUT hashtags), `hashtags` (3–8 unless VOICE says otherwise) and `rationale` (one short sentence).",
   ]
     .filter((l): l is string => l !== null)
     .join("\n");
+}
+
+/**
+ * The words of a brief that place the product in the frame or ask for an empty area (its half,
+ * its middle, a calm / blank / white space for the headline, fixed px …): the template's zone
+ * decides those, and the owner's rule is that the scene goes on behind the texts and the logos.
+ */
+const PLACEMENT =
+  /(alt yar|üst yar|üst kısm|üst kısım|üst bölüm|alt kısım|alt bölüm|üstte|altta|ortada|ortalı|kadraj|karenin|boş alan|boşluk|sakin (bir )?alan|beyaz alan|açık alan|başlık için|yazı için|metin için|logo için|ön planda|negative space|empty|blank|copy ?space|white space|space for|room for|upper (part|half|third)|lower (part|half|third)|bottom (half|third)|top (half|third|of the frame)|in the (centre|center|middle)|centred|centered|foreground|\by\s*=?\s*\d|\d+\s*px)/iu;
+
+/**
+ * An image brief as a setting hint: its sentences (or clauses) that place the product or ask for
+ * an empty area are left out, the place, the light and the mood stay. Empty when nothing is left.
+ */
+export function settingHint(text: string): string {
+  const sentences = text
+    .split(/(?<=[.!?])\s+(?=[\p{Lu}"“])|\n+/u)
+    .map((sentence) =>
+      sentence
+        .replace(/[.!?]+$/u, "")
+        .split(/\s*[;,]\s+|\s+[—–]\s+/u)
+        .map((part) => part.trim())
+        .filter((part) => part && !PLACEMENT.test(part))
+        .join(", "),
+    )
+    .filter(Boolean);
+  return sentences
+    .map((sentence) => `${sentence}.`)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 1_500);
 }
 
 /** Whitespace collapsed; over `max`, cut at the last word that fits (a word alone: cut hard). */
@@ -359,59 +421,28 @@ export function readContentPlan(
 
 type Node = Record<string, unknown>;
 
-/** A logo's box inside `box`, at its own proportions (FIT), centred. */
-function fitBox(
-  logo: TemplateLogo | undefined,
-  box: { x: number; y: number; width: number; height: number },
-) {
-  if (!logo?.width || !logo.height) return box;
-  const scale = Math.min(box.width / logo.width, box.height / logo.height);
-  const width = Math.round(logo.width * scale * 100) / 100;
-  const height = Math.round(logo.height * scale * 100) / 100;
-  return {
-    x: Math.round((box.x + (box.width - width) / 2) * 100) / 100,
-    y: Math.round((box.y + (box.height - height) / 2) * 100) / 100,
-    width,
-    height,
-  };
-}
-
-function logoNode(name: string, assetId: string, logo: TemplateLogo | undefined, box: PostBox) {
-  // An SVG logo becomes vector layers the size given (kept at its proportions); a raster one is a
-  // rectangle the slot's size with the picture FIT inside.
-  const at = logo?.svg ? fitBox(logo, box) : box;
+/**
+ * A logo layer: the box is the most the logo may take, `align` where it sits across. The Mac app
+ * fits the logo into it at its own proportions (create_nodes `image.fitLayer`, the same for an SVG
+ * — its vectors drawn at that size — and a raster picture): the layer ends up the logo's own size,
+ * as tall as the box unless the box is too narrow for it, and nothing of it is cut.
+ */
+function logoNode(name: string, assetId: string, box: PostBox, align: PostLogoAlign) {
   return {
     type: "RECTANGLE",
     name,
-    x: at.x,
-    y: at.y,
-    width: at.width,
-    height: at.height,
-    image: { assetId, scaleMode: "FIT" },
+    x: box.x,
+    y: box.y,
+    width: box.width,
+    height: box.height,
+    image: { assetId, scaleMode: "FIT", fitLayer: align },
   };
 }
 
-/** The footer's logo boxes inside the footer (one logo alone: centred). */
-export function footerLogoBoxes(
-  layout: PostLayout,
-  logos: Partial<Record<PostLogoSlotName, string>>,
-): { slot: PostLogoSlotName; assetId: string; box: PostBox }[] {
-  const f = layout.footer;
-  const used = f.slots.filter((s) => logos[s.slot]);
-  return used.map((s) => {
-    const x =
-      used.length === 1 || s.slot === "center"
-        ? (f.width - s.width) / 2
-        : s.slot === "left"
-          ? 0
-          : f.width - s.width;
-    return {
-      slot: s.slot,
-      assetId: logos[s.slot] as string,
-      box: { x, y: (f.height - s.height) / 2, width: s.width, height: s.height },
-    };
-  });
-}
+/** The footer's logo boxes (contract `postFooterLogoBoxes`: thirds of the strip, aligned). */
+export const footerLogoBoxes = postFooterLogoBoxes;
+/** The textless layout's top logo box (contract `postTopLogoBox`). */
+export const topLogoBox = postTopLogoBox;
 
 /** The texts' first boxes: stacked from the layout's top, one line each (refitted after). */
 export function estimatedTextBoxes(
@@ -449,7 +480,6 @@ export function postLayerNodes(
 ): Node[] {
   const { width: W, height: H } = layout;
   const color = layout.textColor[plan.theme];
-  const logoOf = (id: string) => options.logos.find((l) => l.assetId === id);
   const nodes: Node[] = [
     {
       type: "RECTANGLE",
@@ -500,13 +530,7 @@ export function postLayerNodes(
     });
   }
   if (plan.layout === "textless" && plan.topLogo) {
-    const box = {
-      x: (W - layout.topLogo.width) / 2,
-      y: layout.topLogo.y,
-      width: layout.topLogo.width,
-      height: layout.topLogo.height,
-    };
-    nodes.push(logoNode(POST_LAYER.topLogo, plan.topLogo, logoOf(plan.topLogo), box));
+    nodes.push(logoNode(POST_LAYER.topLogo, plan.topLogo, topLogoBox(layout), "center"));
   }
   const footer = footerLogoBoxes(layout, plan.logos);
   if (footer.length)
@@ -519,9 +543,7 @@ export function postLayerNodes(
       height: layout.footer.height,
       fills: [],
       clipsContent: false,
-      children: footer.map((f) =>
-        logoNode(POST_LAYER.logo[f.slot], f.assetId, logoOf(f.assetId), f.box),
-      ),
+      children: footer.map((f) => logoNode(POST_LAYER.logo[f.slot], f.assetId, f.box, f.align)),
     });
   return nodes;
 }
@@ -741,6 +763,8 @@ export interface PostTemplateResult {
   pictureId: string;
   /** Texts shrunk or shortened to fit, said in the output. */
   fitted: string[];
+  /** Logos on a background the kit has no version of theirs for (`logoWarnings`). */
+  warnings: string[];
   canvasJobId: string;
   problems: string[];
 }
@@ -891,6 +915,7 @@ export async function buildTemplatePost(input: PostTemplateInput): Promise<PostT
       zone,
       pictureId: picture.id,
       fitted,
+      warnings: logoWarnings(plan, logos),
       canvasJobId: session.openJobId,
       problems,
     };
@@ -949,9 +974,13 @@ export async function queueTemplatePicture(
   },
 ) {
   const tone = input.plan?.theme ?? input.theme ?? undefined;
+  // The scene is the plan's; the image brief (a fallback when the plan has none) only as the
+  // setting it names — never its placement or empty-space sentences.
+  const hint = input.payload.imageBrief ? settingHint(input.payload.imageBrief) : "";
+  const { imageBrief: _brief, ...rest } = input.payload;
   return queueSlotImageJobs(deps, {
     jobId: input.jobId,
-    payload: input.payload,
+    payload: hint ? { ...rest, imageBrief: hint } : rest,
     slides: [],
     slots: [input.slot],
     imageSlot: "ai_generate",

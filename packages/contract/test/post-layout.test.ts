@@ -1,16 +1,20 @@
 import { describe, expect, it } from "vitest";
+import type { PostBox } from "../src/index.ts";
 import {
   BrandKit,
   BrandKitPut,
   bandLuminance,
   DEFAULT_POST_LAYOUT,
+  fitLogoBox,
   flipFadeStops,
   ImageZone,
   PostLayoutTemplate,
   postFadeStops,
+  postFooterLogoBoxes,
   postImageZone,
   postThemeFlip,
   postThemeOfTextColor,
+  postTopLogoBox,
   resolvePostLayout,
 } from "../src/index.ts";
 
@@ -189,5 +193,34 @@ describe("resim yerleştikten sonra tema", () => {
       "#000000FF",
     ]);
     expect(flipped.map((s) => s.position)).toEqual(dark.map((s) => s.position));
+  });
+});
+
+describe("logo yuvaları ve sığdırma", () => {
+  it("logo oranıyla sığar: yükseklik kutununki, dar kutuda genişlik; hizaya yaslı", () => {
+    const box = { x: 0, y: 0, width: 304, height: 64 };
+    const partner = fitLogoBox({ width: 283.82, height: 93.15 }, box, "left");
+    expect(partner).toMatchObject({ x: 0, height: 64 });
+    expect(partner.width).toBeCloseTo((64 * 283.82) / 93.15, 1);
+    const corteva = fitLogoBox({ width: 449.29, height: 89.95 }, box, "right");
+    expect(corteva.width).toBe(304);
+    expect(corteva.x + corteva.width).toBe(304);
+    expect(corteva.y + corteva.height / 2).toBeCloseTo(32, 2);
+    expect(fitLogoBox({ width: 0, height: 0 }, box)).toEqual(box);
+  });
+
+  it("alt şerit üçe bölünür, logolar çakışmaz; tek logo ortada; üst logo ortalı", () => {
+    const all = postFooterLogoBoxes(L, { left: "a", center: "b", right: "c" });
+    expect(all.map((b) => b.align)).toEqual(["left", "center", "right"]);
+    const [a, b, c] = all.map((x) => x.box) as [PostBox, PostBox, PostBox];
+    expect(a.x).toBe(0);
+    expect(c.x + c.width).toBe(L.footer.width);
+    expect(a.x + a.width).toBeLessThan(b.x);
+    expect(b.x + b.width).toBeLessThan(c.x);
+    expect(all.map((x) => x.box.height)).toEqual([64, 65, 65]);
+    const [alone] = postFooterLogoBoxes(L, { right: "c" });
+    expect(alone?.align).toBe("center");
+    const top = postTopLogoBox(L);
+    expect(top).toMatchObject({ y: L.topLogo.y, height: L.topLogo.height, width: 540, x: 270 });
   });
 });

@@ -12,6 +12,7 @@ import {
   CANVAS_EDIT_TOOLS,
   type CanvasOperation,
   type CanvasOperationResult,
+  fitLogoBox,
 } from "@studio/contract";
 import { runTool, type ToolEnv } from "@/editor/agents/mcpTools";
 import { AgentTurns } from "@/editor/agents/turns";
@@ -51,23 +52,164 @@ export function svgText(bytes: Uint8Array): string | null {
   return /<svg[\s>]/i.test(text) ? text : null;
 }
 
+type Size = { width: number; height: number };
+const px2 = (v: number) => Math.round(v * 100) / 100;
+
+/** A raster picture's pixel size from its header (PNG, JPEG, GIF, WebP), else null. */
+export function rasterSize(b: Uint8Array): Size | null {
+  const u16 = (i: number) => ((b[i] ?? 0) << 8) | (b[i + 1] ?? 0);
+  const le16 = (i: number) => (b[i] ?? 0) | ((b[i + 1] ?? 0) << 8);
+  const u32 = (i: number) => u16(i) * 65_536 + u16(i + 2);
+  const ok = (s: Size) => (s.width > 0 && s.height > 0 ? s : null);
+  if (b.length >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47)
+    return ok({ width: u32(16), height: u32(20) });
+  if (b.length >= 10 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46)
+    return ok({ width: le16(6), height: le16(8) });
+  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) {
+        i++;
+        continue;
+      }
+      const marker = b[i + 1] ?? 0;
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        i += 2;
+        continue;
+      }
+      // SOF0–SOF15 but DHT (C4), JPG (C8), DAC (CC): height, then width.
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc)
+        return ok({ width: u16(i + 7), height: u16(i + 5) });
+      i += 2 + u16(i + 2);
+    }
+    return null;
+  }
+  const tag = (i: number, s: string) => [...s].every((c, k) => b[i + k] === c.charCodeAt(0));
+  if (b.length >= 30 && tag(0, "RIFF") && tag(8, "WEBP")) {
+    if (tag(12, "VP8X"))
+      return ok({
+        width: 1 + (b[24] ?? 0) + ((b[25] ?? 0) << 8) + ((b[26] ?? 0) << 16),
+        height: 1 + (b[27] ?? 0) + ((b[28] ?? 0) << 8) + ((b[29] ?? 0) << 16),
+      });
+    if (tag(12, "VP8L")) {
+      const v = (b[21] ?? 0) | ((b[22] ?? 0) << 8) | ((b[23] ?? 0) << 16) | ((b[24] ?? 0) << 24);
+      return ok({ width: 1 + (v & 0x3fff), height: 1 + ((v >>> 14) & 0x3fff) });
+    }
+    if (tag(12, "VP8 ")) return ok({ width: le16(26) & 0x3fff, height: le16(28) & 0x3fff });
+  }
+  return null;
+}
+
+const SVG_ROOT = /<svg\b[^>]*>/i;
+const attrOf = (tag: string, name: string) =>
+  new RegExp(`\\s${name}\\s*=\\s*(["'])(.*?)\\1`, "i").exec(tag)?.[2];
+/** A length in px (unitless or `px`); a percentage or another unit is no size. */
+const pxLength = (v: string | undefined) => {
+  const m = v ? /^\s*([0-9.]+)\s*(px)?\s*$/i.exec(v) : null;
+  const n = m ? Number(m[1]) : Number.NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+/** An SVG's own size: its root's width / height in px, else its viewBox's. */
+export function svgSize(svg: string): Size | null {
+  const root = SVG_ROOT.exec(svg)?.[0];
+  if (!root) return null;
+  const vb = (attrOf(root, "viewBox") ?? "")
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  const [, , vw = 0, vh = 0] = vb;
+  const box = vb.length === 4 && vw > 0 && vh > 0 ? { width: vw, height: vh } : null;
+  const w = pxLength(attrOf(root, "width"));
+  const h = pxLength(attrOf(root, "height"));
+  if (w && h) return { width: w, height: h };
+  if (box && w) return { width: w, height: (w * box.height) / box.width };
+  if (box && h) return { width: (h * box.width) / box.height, height: h };
+  return box;
+}
+
+/**
+ * The SVG drawn at `size` (its root's width / height, a viewBox added when it had none): Wecra's
+ * import bakes the root's viewBox scale into the vectors (Figma's createNodeFromSvg), so the
+ * logo's layers are drawn at that size instead of at the file's own and cut by the frame.
+ */
+export function sizedSvg(svg: string, size: Size): string {
+  const natural = svgSize(svg);
+  const root = SVG_ROOT.exec(svg)?.[0];
+  if (!natural || !root) return svg;
+  const hasViewBox = attrOf(root, "viewBox") !== undefined;
+  let tag = root
+    .replace(/\s(width|height)\s*=\s*(["']).*?\2/gi, "")
+    .replace(/\s*\/?>$/, (end) => ` width="${px2(size.width)}" height="${px2(size.height)}"${end}`);
+  if (!hasViewBox)
+    tag = tag.replace(/^<svg\b/i, `<svg viewBox="0 0 ${natural.width} ${natural.height}"`);
+  return svg.replace(root, tag);
+}
+
+const FIT_ALIGNS = { left: "left", center: "center", right: "right" } as const;
+
 const SVG = Symbol("svg");
+const SIZE = Symbol("size");
+const FIT = Symbol("fit");
 
 /**
  * An image argument (`{assetId, scaleMode}`) as Wecra takes it (`{data, scaleMode, name}`). An
  * SVG asset (a brand logo) is not a picture to Wecra: it comes back marked, and the layer becomes
- * the SVG's vector layers (create_nodes `svg`).
+ * the SVG's vector layers (create_nodes `svg`). Studio's `fitLayer` ("left" / "center" / "right")
+ * is kept aside with the picture's own size (see `fitSpec`).
  */
 async function imageArg(value: unknown, deps: OperationDeps, at: string): Promise<unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const v = value as Record<string, unknown>;
   if ("path" in v) throw new Error(`${at}: dosya yolu kullanılamaz; görseli assetId ile ver.`);
   if (typeof v.assetId !== "string" || !v.assetId) return value;
-  const { assetId, ...rest } = v;
+  const { assetId, fitLayer, ...rest } = v;
+  const fit =
+    typeof fitLayer === "string"
+      ? FIT_ALIGNS[fitLayer.toLowerCase() as keyof typeof FIT_ALIGNS]
+      : undefined;
+  if (fitLayer !== undefined && !fit)
+    throw new Error(`${at}.fitLayer: "left", "center" ya da "right" olmalı.`);
   const bytes = await deps.fetchAsset(assetId);
   const svg = svgText(bytes);
-  if (svg !== null) return { [SVG]: svg };
-  return { name: "Görsel", ...rest, data: base64(bytes) };
+  if (svg !== null) return { [SVG]: svg, [SIZE]: svgSize(svg), [FIT]: fit };
+  return { name: "Görsel", ...rest, data: base64(bytes), [SIZE]: rasterSize(bytes), [FIT]: fit };
+}
+
+/**
+ * Studio's `image.fitLayer` on a new layer with a width and a height: the layer takes the
+ * picture's own proportions inside that box (as tall as the box unless it is too narrow: FIT),
+ * aligned across as asked and centred down — the layer is the logo's own size, nothing is cut and
+ * nothing is left around it. Without a known size the box stays as given.
+ */
+function fitSpec(out: Record<string, unknown>, size: Size | null, align: keyof typeof FIT_ALIGNS) {
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const w = num(out.width);
+  const h = num(out.height);
+  if (!size || !w || !h || w <= 0 || h <= 0) return;
+  const box = fitLogoBox(
+    size,
+    { x: num(out.x) ?? 0, y: num(out.y) ?? 0, width: w, height: h },
+    align,
+  );
+  Object.assign(out, box);
+}
+
+/**
+ * An SVG layer's size: the vectors are drawn at the size the spec gives (one side: the other at
+ * the SVG's proportions; both: the artwork FIT and centred in that box), never at the file's own
+ * size inside a frame that cuts them.
+ */
+function svgAtSpecSize(out: Record<string, unknown>, svg: string, size: Size | null): string {
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+  const w = num(out.width);
+  const h = num(out.height);
+  if (!size || (!w && !h)) return svg;
+  const width = w ?? ((h as number) * size.width) / size.height;
+  const height = h ?? ((w as number) * size.height) / size.width;
+  out.width = px2(width);
+  out.height = px2(height);
+  return sizedSvg(svg, { width, height });
 }
 
 /** The operation's arguments with every picture named by `assetId` read into `data`. */
@@ -98,14 +240,28 @@ export async function resolveImages(
         const out = { ...(spec as Record<string, unknown>) };
         if (out.image !== undefined) {
           const image = await imageArg(out.image, deps, `${at}[${i}].image`);
-          const svg = (image as { [SVG]?: string } | null)?.[SVG];
+          const marked = (image ?? {}) as {
+            [SVG]?: string;
+            [SIZE]?: Size | null;
+            [FIT]?: keyof typeof FIT_ALIGNS;
+          };
+          const svg = marked[SVG];
+          const fit = marked[FIT];
+          if (fit && list !== "nodes")
+            throw new Error(`${at}[${i}].image.fitLayer: yalnızca create_nodes ile verilir.`);
+          if (fit) fitSpec(out, marked[SIZE] ?? null, fit);
           if (typeof svg === "string" && list === "nodes") {
-            // Wecra's createNodeFromSvg: a frame the SVG's size holding its vectors.
+            // Wecra's createNodeFromSvg: a frame the SVG's size holding its vectors — drawn at
+            // the size asked for (a frame that only cuts a logo is never what is meant).
             delete out.image;
             delete out.type;
-            out.svg = svg;
+            out.svg = svgAtSpecSize(out, svg, marked[SIZE] ?? null);
+            if (fit && out.clipsContent === undefined) out.clipsContent = false;
           } else if (typeof svg === "string") {
             throw new Error(`${at}[${i}].image: SVG bir dolgu olamaz; create_nodes ile ekle.`);
+          } else if (image && typeof image === "object" && !Array.isArray(image)) {
+            const { [SIZE]: _s, [FIT]: _f, ...plain } = image as Record<string | symbol, unknown>;
+            out.image = plain;
           } else out.image = image;
         }
         if (Array.isArray(out.children))
