@@ -109,6 +109,12 @@ export const brandKitRoutes = createRouter()
       });
       if (issues.length > 0) throw badRequest("the kit references unusable files", issues);
 
+      // The product post's skeleton: absent keeps the stored one (apps that do not edit it save
+      // the kit without it), null removes it.
+      const postLayout =
+        input.postLayout === undefined
+          ? (await readBrandKit(c.env.MEDIA, brandId)).postLayout
+          : (input.postLayout ?? undefined);
       const kit: BrandKit = {
         brandId,
         logos: input.logos,
@@ -116,6 +122,7 @@ export const brandKitRoutes = createRouter()
         palette: input.palette.map((p) => ({ ...p, hex: p.hex.toUpperCase() })),
         samples: input.samples,
         notes: input.notes,
+        ...(postLayout ? { postLayout } : {}),
         updatedAt: new Date().toISOString(),
       };
       await c.env.MEDIA.put(brandKitKey(brandId), JSON.stringify(kit), {

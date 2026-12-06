@@ -125,7 +125,7 @@ ${brandBlocks(brand)}`;
 }
 
 /** The profile's status, the brand's data blocks and skills (both prompts). */
-function brandBlocks(brand: BrandContext): string {
+export function brandBlocks(brand: BrandContext): string {
   const status =
     brand.mode === "neutral"
       ? "PROFILE STATUS: NEUTRAL DEFAULT. No approved brand profile: quiet neutral colours, system fonts, no logo, no brand claims."

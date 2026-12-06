@@ -25,6 +25,8 @@ import {
   type ContentGenerateJobInput,
   IMAGE_ASPECT_RATIOS,
   type ImageGeneratePayloadInput,
+  type ImageZoneInput,
+  type PostTheme,
   productPhotoAngle,
   type SlotImageRequest,
 } from "@studio/contract";
@@ -99,9 +101,14 @@ export function slotImagePrompt(input: {
   title?: string | null | undefined;
   brief?: string | null | undefined;
   productNames: readonly string[];
+  /** The content plan's scene (a template post, wecra/post-template.ts): after the owner's own. */
+  scene?: string | null | undefined;
+  /** The post's theme: the picture's top (behind the text block) is light or dark. */
+  tone?: PostTheme | null | undefined;
 }): string {
   const scene =
     input.request.prompt?.trim() ||
+    input.scene?.trim() ||
     input.imageBrief?.trim() ||
     [input.title?.trim(), input.brief?.trim()].filter(Boolean).join(": ") ||
     "Markanın postu için bir sahne";
@@ -114,7 +121,16 @@ export function slotImagePrompt(input: {
     (input.productNames.length > 0
       ? "görsele ürünün kendi etiketi dışında yazı, logo ya da metin ekleme."
       : "görsele yazı, logo ya da metin ekleme.");
-  return [scene.slice(0, 3_000), subject, usage].join("\n").slice(0, 4_000);
+  const tone =
+    input.tone === "light"
+      ? "Ton: aydınlık, ferah bir sahne; üst bölüm açık tonlu (postun siyah başlığı oraya gelecek)."
+      : input.tone === "dark"
+        ? "Ton: koyu, derin bir sahne; üst bölüm koyu tonlu (postun beyaz başlığı oraya gelecek)."
+        : null;
+  return [scene.slice(0, 3_000), subject, usage, tone]
+    .filter((l): l is string => Boolean(l))
+    .join("\n")
+    .slice(0, 4_000);
 }
 
 export interface SlotImageJob {
@@ -153,6 +169,16 @@ export async function queueSlotImageJobs(
     slots?: readonly EmptyImageSlot[];
     /** The image slot the design was made with (the payload's, else what the media decided). */
     imageSlot: string;
+    /**
+     * A template post's picture (wecra/post-template.ts): the zone measured on the canvas, the
+     * picture's shape, the content plan's scene and the post's tone.
+     */
+    picture?: {
+      zone?: ImageZoneInput | undefined;
+      aspectRatio?: ImageGeneratePayloadInput["aspectRatio"] | undefined;
+      scene?: string | undefined;
+      tone?: PostTheme | undefined;
+    };
     signal: AbortSignal;
   },
 ): Promise<SlotImageOutcome | null> {
@@ -232,6 +258,7 @@ export async function queueSlotImageJobs(
         ...(conversationId ? { conversationId } : {}),
         ...(productIds[0] ? { productId: productIds[0] } : {}),
       };
+      const picture = input.picture;
       const imagePayload: ImageGeneratePayloadInput = {
         prompt: slotImagePrompt({
           request,
@@ -239,8 +266,11 @@ export async function queueSlotImageJobs(
           title: payload.title,
           brief: payload.brief,
           productNames: names,
+          scene: picture?.scene,
+          tone: picture?.tone,
         }),
-        aspectRatio: aspectRatioForSlot(slot.ratio),
+        aspectRatio: picture?.aspectRatio ?? aspectRatioForSlot(slot.ratio),
+        ...(picture?.zone ? { zone: picture.zone } : {}),
         imageSize: "2K",
         referenceAssetIds,
         preserveProductLabel: false,

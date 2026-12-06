@@ -570,3 +570,62 @@ katmanlarının kapladığı bantlar (karenin 0–1 oranları). Resim bu düzene
   düzeni kuran taraf `aspectRatio`'yu tuvalle aynı vermelidir.
 - Ürünsüz (yalnızca sahne) işlerde `zone` istemi ve kılavuzu kullanılır ("the main subject"), ölçüm ve
   yeniden deneme yoktur (ürünsüz işler tek denemedir).
+
+## Bölge şablonu (2026-12-06; ürün postu, Wecra)
+
+Ürünlü yeni bir **post** (carousel, story ve Reels değil) Wecra motorunda artık tasarım döngüsüne
+girmez: Burak'ın Figma iskeleti (1080×1440) kodla, her seferinde aynı kurulur; model yalnızca içeriği
+yazar. Koşul `usesPostTemplate` (`apps/worker/src/generate/wecra/post-template.ts`): `engine: wecra`,
+`imageSlot: ai_generate`, ürün var, `baseVersion` ve hazır şablon yok, tür `post`; sahibin istediği
+cihaz çerçevesi varsa ve Mac uygulaması tuval oturumu (`canvas.session`) sunmuyorsa eski yol sürer.
+Sohbet `generate_post`, plan üretimi, toplu üretim ve Mac'teki "Yeniden üret" hepsi aynı
+`content.generate` işine düştüğü için yönlendirme tek yerde, Wecra motorundadır. Wecra uygulaması,
+hesabı ya da sunucusu gerekmez; Claude CLI de gerekmez (içerik planı Claude yoksa Gemini'yle gelir).
+
+1. **Şablon değerleri** (`packages/contract/src/post-layout.ts`): `DEFAULT_POST_LAYOUT` Figma
+   değerleridir; marka kiti isteğe bağlı `postLayout` (`PostLayoutTemplate`, her alan isteğe bağlı)
+   taşır ve `resolvePostLayout` onu varsayılanların üstüne yazar. Kitte `postLayout` verilmeyen bir
+   kayıt onu korur, `null` kaldırır. Katmanlar alttan üste: `Picture` (tam kare, ölçek/kaydırma yok),
+   `Fade` (dikey doğrusal geçiş; koyu: 0 siyah α1 → 0.33 α0 → 0.82 α0 → 1 siyah α1; açık: 0 beyaz α1
+   → 0.38 beyaz α0 → 0.82 siyah α0 → 1 siyah α0.9; üst geçişin ucu metin bloğunun gerçek altını
+   izler; üstte bir şey yoksa üst geçiş, logo yoksa alt geçiş yok, ikisi de yoksa katman yok),
+   metinler (markanın görüntü fontu, x60 w960 ortalı; açık temada #000, koyuda #FFF), `Footer`
+   (x59 y1309 961×65; sol marka 195×64, orta üretici 196×65, sağ partner 154×65; tek logo ortada; FIT).
+   Düzenler: **ürün** (`Product name` Bold 92 büyük harf y150, `Product type` Medium 48 y282),
+   **kampanya** (`Product names` Medium 48 y66, `Headline` Bold 92 büyük harf 1–2 satır y144,
+   `Subline` Medium 48 altında), **metinsiz** (metin yok; isteğe bağlı ortalı marka logosu ~317×104
+   y92).
+2. **İçerik planı** (tek yapılandırılmış model cevabı, `contentPlanPrompt` + markanın ses/olgu
+   blokları + ürünün kapak fotoğrafları): düzen, metinler, alt şerit logoları (kitteki logolardan),
+   tema (açık/koyu), sahne (İngilizce 2–4 cümle), açıklama ve etiketler. `readContentPlan` cevabı
+   denetler: metinler karakter sınırına kelime ortasından bölmeden kesilir, büyük harf Türkçe
+   kurallarıyla, bilinmeyen logo düşer, aynı logo iki kez kullanılmaz, alt şeritte aynı ailenin koyu
+   zemin sürümü seçilir, başlıksız kampanya ürün düzenine, adsız ürün düzeni metinsize döner, sol
+   logo boş kalırsa markanın logosu konur. Plan işin defterine yazılır
+   (`stateDir/post-template/<jobId>.json`): yeniden denemede ikinci model çağrısı yok.
+3. **Tuvalde kurulum** (tuval oturumu: `open` → tek `create_nodes` → `check` → `update_nodes` …
+   → `commit`): `Picture` boş (gri) kurulur. Metinler Wecra'nın gerçek satırlarına göre sığdırılır
+   (`fitPostTexts`): stilin satır sınırını aşan metin %10 küçültülür (en küçük boyuta kadar), sonra
+   son kelimesi atılır; hepsi sığınca gerçek yükseklikleriyle üstten dizilir (en çok 8 tur). `Fade`
+   bloğun gerçek altına göre güncellenir. Kayıt notu: "Ürün postu şablonuyla kuruldu (…)".
+4. **Dinamik bölge** (`postImageZone`): ürün kutusunun üstü = üstteki en alt katmanın altı +
+   `gapTop` (120), altı = logo şeridinin üstü − `gapBottom` (61), yanlar 60 px içeride; üstte bir şey
+   yoksa üst kenardan 60, logo yoksa alt kenara 60; ürüne en az çeyrek kare kalır. Başvuru: iki
+   satırlık ürün düzeninde kutu y460–1248. Bölge kutuları gerçek katman sınırlarından ölçülür;
+   `overlays` = metin bandı (`text`) + logo şeridi (`logo`), tam genişlik.
+5. **Görsel işi**: mevcut yuva hattı (`queueSlotImageJobs`, tek izin kartı, defterle tek iş) şablonun
+   `Picture` katmanı için `zone`, `aspectRatio: "3:4"`, planın sahnesi ve tonuyla ("Ton: koyu/aydınlık
+   …, üst bölüm …") açılır; onaylanınca `place_image` (FILL) `Picture`'a yerleştirir. Yeniden
+   denenen bir iş kayıtlı sürümü yeniden kurmaz; `Picture` boşsa bölgeyi sürümün katmanlarından okur.
+6. **Tema düzeltmesi** (`apps/desktop/src/renderer/features/canvas-runner/post-theme.ts`): Mac'teki
+   tuval yürütücüsü `Picture`'a bir `place_image` uyguladığında görselin metin bloğunun arkasındaki
+   bandının parlaklığını ölçer (60×80 örnek). Açık planlanan post koyu bantta (< 0.18) koyuya, koyu
+   planlanan post parlak bantta (≥ 0.45) açığa döner: metin rengi ve `Fade`'in üst rengi aynı
+   sürümde, aynı `canvas.apply` içinde bir `update_nodes` ile çevrilir (işin sonuçlarında Türkçe
+   özetle). Şablon katmanı olmayan postlara dokunulmaz.
+7. **Kit notuyla çatışma**: kitteki "Ürün postu düzeni" notu şablon yolunda tasarım talimatına
+   eklenmez; şablon kazanır (not HTML/SVG/kod motorlarında ve eski Wecra yolunda geçerli kalır).
+
+Sınırlar: tema düzeltmesi varsayılan metin renklerini kullanır (kitte özel `textColor` verilse de);
+iPhone'daki tuval yürütücüsü (WecraWeb) temayı çevirmez; metinsiz düzendeki üst logo tema çevrilince
+değiştirilmez.

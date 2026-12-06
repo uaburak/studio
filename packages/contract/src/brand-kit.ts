@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { EntityId, Timestamp } from "./common.ts";
+import { PostLayoutTemplate } from "./post-layout.ts";
 
 /**
  * The brand kit is the user's raw input for a brand (P2): logo files with the
@@ -178,6 +179,12 @@ export const BrandKitPut = z
       )
       .default([]),
     notes: z.string().max(10_000).default(""),
+    /**
+     * The product post's skeleton (post-layout.ts, docs/URETIM-RESIM.md "Bölge şablonu"): any of
+     * the owner's Figma values this brand does differently. Absent: the stored one is kept (an
+     * older Mac or iPhone app saves the kit without it); null: removed (the defaults again).
+     */
+    postLayout: PostLayoutTemplate.nullable().optional(),
   })
   .meta({ id: "BrandKitPut" });
 export type BrandKitPut = z.input<typeof BrandKitPut>;
@@ -190,6 +197,8 @@ export const BrandKit = z
     palette: z.array(BrandKitColor),
     samples: z.array(BrandKitSample),
     notes: z.string(),
+    /** The product post's skeleton where it differs from the defaults (absent: the defaults). */
+    postLayout: PostLayoutTemplate.optional(),
     /** null until the kit was saved once. */
     updatedAt: Timestamp.nullable(),
   })

@@ -80,6 +80,16 @@ import {
   readDesign,
 } from "./plan.ts";
 import {
+  buildTemplatePost,
+  loadPostLayout,
+  type PostTemplateInput,
+  queueTemplatePicture,
+  readPlanLedger,
+  storeTemplateCaption,
+  templatePictureOf,
+  usesPostTemplate,
+} from "./post-template.ts";
+import {
   AI_PICTURE_LAYER,
   type WecraBrief,
   type WecraPicture,
@@ -186,14 +196,23 @@ async function designOnCanvas(
       logger.warn(`could not restore the caption: ${(error as Error).message}`);
     });
     const read = await readVersion(deps, contentId, existing.version, signal, false);
-    const slotImages = await queueSlotImageJobs(deps, {
-      jobId: ctx.jobId,
-      payload,
-      slides: [],
-      slots: aiPictureSlots(read.outline),
-      imageSlot: payload.imageSlot ?? "none",
-      signal,
-    });
+    const slots = aiPictureSlots(read.outline);
+    // A template post (post-template.ts): its `Picture` with the zone its layers leave.
+    const template =
+      slots.length === 0 && payload.slotImage?.consented === true
+        ? await queueReusedTemplatePicture(deps, ctx, payload, read.outline)
+        : undefined;
+    const slotImages =
+      template !== undefined
+        ? template
+        : await queueSlotImageJobs(deps, {
+            jobId: ctx.jobId,
+            payload,
+            slides: [],
+            slots,
+            imageSlot: payload.imageSlot ?? "none",
+            signal,
+          });
     return {
       contentId,
       engine: "wecra",
@@ -380,6 +399,64 @@ async function designOnCanvas(
     model = res.model ?? null;
     return res.output;
   };
+
+  // A new product post with its AI scene: built from the brand's post template, no design loop
+  // (post-template.ts). An older Mac app without canvas sessions designs it the earlier way.
+  const templatePost =
+    productScene &&
+    usesPostTemplate(payload, contentType, productIds) &&
+    !(helpers.deviceFrame?.mode === "required" && helpers.deviceFrame.source === "owner");
+  if (templatePost && !abilities.sessions)
+    logger.warn(
+      `[job ${ctx.jobId}] product post template needs canvas sessions (older Mac app); designing it the earlier way`,
+    );
+  if (templatePost && abilities.sessions) {
+    const covers = (await productPictures(deps, brandId, productIds, signal)).filter(
+      (p) => p.bytes,
+    );
+    const out = await designFromTemplate({
+      ctx,
+      deps,
+      payload,
+      content,
+      brand,
+      title,
+      brief: briefText,
+      productIds,
+      platforms: platforms as Platform[],
+      open: (input) => openWhenFree(ctx, runner, content, input),
+      ask,
+      productBlocks: await imageBlocks(
+        covers.slice(0, 2).map((p) => ({ label: p.picture.label, bytes: p.bytes as Uint8Array })),
+        settings.imageMaxEdge,
+      ),
+      check: helpers.check,
+      unresolved: media.unresolved,
+    });
+    ctx.progress(1, "Tamamlandı");
+    return {
+      ...out,
+      media: media.files.map((m) => `@${m.alias}`),
+      unresolvedAliases: media.unresolved,
+      brandSkills: skillsUsed,
+      brandProfile: {
+        mode: brand.mode,
+        version: brand.profile?.version ?? null,
+        ...(brand.fallbackReason ? { note: brand.fallbackReason } : {}),
+      },
+      calls,
+      provider,
+      model,
+      ...(fallback
+        ? {
+            fallback: {
+              reason: (fallback as StructuredFallback).reason,
+              note: fallbackNote(fallback, fallbackAlias),
+            },
+          }
+        : {}),
+    };
+  }
 
   const pictureBlocks = await imageBlocks(
     shown.slice(0, MAX_PICTURES_SHOWN),
@@ -704,6 +781,109 @@ async function designWithLoop(
   } finally {
     await session.close();
   }
+}
+
+/**
+ * A product post built from the brand's post template (post-template.ts): the plan, the layers,
+ * the version, the caption, the checks and the consented picture with its zone.
+ */
+async function designFromTemplate(
+  input: PostTemplateInput & {
+    check: WecraHelpers["check"];
+    unresolved: readonly string[];
+  },
+): Promise<Record<string, unknown>> {
+  const { ctx, deps, payload, content, brand } = input;
+  const signal = ctx.signal;
+  const built = await buildTemplatePost(input);
+  ctx.progress(0.9, "Açıklama yazılıyor");
+  const caption = await storeTemplateCaption(deps, {
+    jobId: ctx.jobId,
+    content,
+    brand,
+    plan: built.plan,
+    signal,
+  });
+  if (caption.note) deps.logger.info(`[job ${ctx.jobId}] ${caption.note}`);
+  const final = await readVersion(deps, content.id, built.version, signal, false);
+  const checks = await input.check({
+    contentId: content.id,
+    version: built.version,
+    fix: false,
+    brand,
+    unresolvedAliases: input.unresolved,
+  });
+  const layout = await loadPostLayout(deps, payload.brandId, signal);
+  const slotImages = await queueTemplatePicture(deps, {
+    jobId: ctx.jobId,
+    payload,
+    layout,
+    slot: {
+      slide: 0,
+      slotId: built.pictureId,
+      ratio: { w: layout.width, h: layout.height },
+      label: "Picture",
+    },
+    zone: built.zone,
+    plan: built.plan,
+    theme: built.plan.theme,
+    signal,
+  });
+  return {
+    contentId: content.id,
+    engine: "wecra",
+    version: built.version,
+    generatedVersion: built.version,
+    versionId: final.versionId,
+    contentHash: final.contentHash,
+    renderedAssetIds: final.renderedAssetIds,
+    checks: checks?.brief ?? null,
+    slides: 1,
+    size: { width: layout.width, height: layout.height },
+    canvasJobIds: [built.canvasJobId],
+    passes: 0,
+    loop: { mode: "template" },
+    template: {
+      layout: built.plan.layout,
+      theme: built.plan.theme,
+      texts: built.plan.texts,
+      logos: built.plan.logos,
+      ...(built.plan.topLogo ? { topLogo: built.plan.topLogo } : {}),
+      zone: built.zone,
+      ...(built.fitted.length ? { fitted: built.fitted } : {}),
+    },
+    notApplied: built.problems.slice(0, 12),
+    critique: [],
+    rationale: built.plan.rationale,
+    caption: caption.caption || null,
+    ...(caption.note ? { captionTone: caption.note } : {}),
+    ...(slotImages ? { slotImages } : {}),
+  };
+}
+
+/**
+ * A retried template post's picture (its version is stored already): queued for its `Picture`
+ * with the zone its layers leave and the plan's scene. Undefined: not a template post.
+ */
+async function queueReusedTemplatePicture(
+  deps: ContentGenerateDeps,
+  ctx: JobContext,
+  payload: ContentGenerateJobInput,
+  outline: readonly CanvasOutlineSlide[],
+): Promise<Awaited<ReturnType<typeof queueTemplatePicture>> | undefined> {
+  const layout = await loadPostLayout(deps, payload.brandId, ctx.signal);
+  const found = templatePictureOf(layout, outline);
+  if (!found) return undefined;
+  return queueTemplatePicture(deps, {
+    jobId: ctx.jobId,
+    payload,
+    layout,
+    slot: found.slot,
+    zone: found.zone,
+    plan: await readPlanLedger(deps.stateDir, ctx.jobId),
+    theme: found.theme,
+    signal: ctx.signal,
+  });
 }
 
 /** V-13: the design's finished caption, kept until it is on the post (caption-ledger.ts). */
