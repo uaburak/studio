@@ -25,7 +25,7 @@ import type {
 import type { GeometryFinding } from "./geometry.ts";
 import type { LabelCheck } from "./label-check.ts";
 import { reportSummary } from "./verify.ts";
-import type { ZoneFinding } from "./zone.ts";
+import { highFixText, liftOf, type PlacementAdjust, shrinkOf, type ZoneFinding } from "./zone.ts";
 
 /** How a try's placement was measured (zone.ts; handler `zoneOf`). */
 export type ZoneMeasuredBy = "vision" | "model" | "vision_top" | null;
@@ -51,6 +51,8 @@ export interface AttemptProblem {
   severity?: number;
   /** Zone fit: > 0 the product stood too high by this share of the frame, < 0 too low. */
   vertical?: number;
+  /** Zone fit, too high / too big: the measured product against the aimed box (zone.ts). */
+  adjust?: PlacementAdjust;
 }
 
 export interface AttemptEvaluation {
@@ -225,6 +227,7 @@ export function evaluateAttempt(input: {
       fix: finding.fix,
       severity: finding.severity,
       ...(finding.vertical !== undefined ? { vertical: finding.vertical } : {}),
+      ...(finding.adjust ? { adjust: finding.adjust } : {}),
     });
   }
 
@@ -339,11 +342,19 @@ function pctOf(share: number): string {
   return `${Math.max(1, Math.round(Math.abs(share) * 100))}%`;
 }
 
+/** The numbers of the last try's "too high / too big" finding (zone.ts), when it has them. */
+function highAdjust(problems: readonly AttemptProblem[]): PlacementAdjust | undefined {
+  return problems.find((p) => p.adjust && (p.vertical ?? 0) > 0)?.adjust;
+}
+
 /**
  * The placement line that leads the correction when the product drifted up or down: its size,
  * and when the tries before drifted the SAME way, all of them and a stronger push each time
  * (the first real try, 2026-12-06: three tries, the product too high every time; the same
- * sentence repeated did not move it). "" when the last try had no vertical drift.
+ * sentence repeated did not move it). A product too high / too big gets numbers (zone.ts
+ * `highFixText`): how much smaller, at most how tall (cap included), how far lower, the ceiling
+ * and the ground line; a repeat asks for more (models under-correct). "" when the last try had no
+ * vertical drift.
  */
 export function placementEscalation(history: readonly (readonly AttemptProblem[])[]): string {
   const drifts = history.map(verticalDrift);
@@ -359,7 +370,22 @@ export function placementEscalation(history: readonly (readonly AttemptProblem[]
   }
   const n = run.length;
   // Models under-correct: ask for a bigger move each time the same drift repeats.
-  const move = Math.abs(last) * (1 + 0.5 * (n - 1));
+  const factor = 1 + 0.5 * (n - 1);
+  const move = Math.abs(last) * factor;
+  const adjust = high ? highAdjust(history[history.length - 1] ?? []) : undefined;
+  if (adjust) {
+    const shrink = shrinkOf(adjust);
+    const lift = liftOf(adjust);
+    const fix = highFixText(adjust, {
+      shrink: Math.min(0.4, shrink * factor),
+      lower: lift > 0 ? Math.min(lift * factor, lift + 0.03) : 0,
+    });
+    const what = `too HIGH${shrink >= 0.03 ? " and too BIG" : ""}${adjust.intoBand ? `, reaching up into the ${adjust.intoBand} area at the top (never allowed)` : ""}`;
+    if (n === 1) {
+      return `- PLACEMENT FIRST: the product came out about ${pctOf(last)} of the frame height ${what}. ${fix} Stand it directly on the ground or a low flat surface (nothing under it), camera level with it.`;
+    }
+    return `- PLACEMENT FIRST (most important): in each of the last ${n} tries the product came out ${what} (about ${run.map(pctOf).join(", ")} of the frame height). The last correction was not enough: change it CLEARLY more this time. ${fix} Stand it directly on the ground (no crate, box, table, stool, plinth or pedestal under it), the camera lower and level with the product.`;
+  }
   if (high) {
     if (n === 1) {
       return `- PLACEMENT FIRST: the product stood about ${pctOf(last)} of the frame height too HIGH. Place it lower by about ${pctOf(move)} of the frame height: its base down on the ground line, standing directly on the ground or a low flat surface (nothing under it), camera level with it.`;
@@ -376,7 +402,8 @@ export function placementEscalation(history: readonly (readonly AttemptProblem[]
  * The corrective part of the next try's prompt: the previous picture was rejected, here is what
  * broke and how to fix it (one line per problem, deduplicated). `history` holds the problems of
  * every try so far, the last one included: a vertical drift is then named with its direction and
- * size across the tries, first, and pushed harder when it repeats (`placementEscalation`).
+ * size across the tries, first, and pushed harder when it repeats (`placementEscalation`). The
+ * "too high / too big" findings that line already puts in numbers add only their notes to it.
  */
 export function correctiveInstructions(
   attempt: number,
@@ -386,8 +413,19 @@ export function correctiveInstructions(
   if (problems.length === 0) return "";
   const lines = new Set<string>();
   const placement = placementEscalation(history.length > 0 ? history : [problems]);
-  if (placement) lines.add(placement);
+  const covered =
+    placement && highAdjust(problems)
+      ? problems.filter((p) => p.adjust && (p.vertical ?? 0) > 0)
+      : [];
+  if (placement) {
+    lines.add(
+      covered.length > 0
+        ? `${placement} (Found: ${covered.map((p) => p.note).join("; ")})`
+        : placement,
+    );
+  }
   for (const p of problems) {
+    if (covered.includes(p)) continue;
     lines.add(`- ${p.fix ?? DEFAULT_FIX[p.code]} (Found: ${p.note})`);
   }
   return [

@@ -30,6 +30,7 @@ import {
 import { CHECK_ASPECTS } from "../src/image/verify.ts";
 import type { VisionModelCaller } from "../src/image/vision-model.ts";
 import {
+  aimBox,
   BAND_FLAT_SHARE,
   BAND_WHITE_SHARE,
   bandFindings,
@@ -87,9 +88,11 @@ describe("zone: composition prompt", () => {
     const rule = zoneCompositionRule({ zone: POST_ZONE, aspectRatio: "3:4", guideImage: 3 });
     expect(rule).toContain("aspect ratio 3:4");
     expect(rule).toContain("NOT be cropped, scaled or moved afterwards");
-    expect(rule).toContain("Camera: a medium shot");
-    expect(rule).toContain("a little more than half of the frame's height");
-    expect(rule).toContain("breathing room of about a third");
+    // The words describe the AIMED box (aimBox): its top 6 % of the frame lower, its base a
+    // touch lower (top 0.379, bottom 0.876 instead of 0.319 / 0.867).
+    expect(rule).toContain("Camera: a medium-wide shot");
+    expect(rule).toContain("fills about half of the frame's height");
+    expect(rule).toContain("breathing room of a little under two fifths");
     expect(rule).toContain(
       "base (where it touches the ground) stands LOW in the frame, only about an eighth of the frame's height above the bottom edge (just above the bottom eighth of the frame), right above the area for the logos",
     );
@@ -99,7 +102,17 @@ describe("zone: composition prompt", () => {
     expect(rule).toContain("never blank");
     expect(rule).toContain("Image 3 is a LAYOUT GUIDE, not a photo");
     expect(rule).toContain("must NOT appear in the photo");
-    expect(rule).not.toMatch(/\d+\s*%/);
+    // Numbers only in the one MEASURED LIMITS line (the aimed box as hard limits).
+    const limits = rule.split("\n").filter((l) => l.includes("MEASURED LIMITS"));
+    expect(limits).toEqual([
+      "- MEASURED LIMITS (the result is measured against these): the product's total height, cap / handle / closure / top edge of the bag included, is at most 50% of the frame's height; its highest point is at least 38% of the frame's height below the top edge; its base is 12% of the frame's height above the bottom edge. When unsure, make the product a little smaller and lower, never bigger or higher.",
+    ]);
+    expect(
+      rule
+        .split("\n")
+        .filter((l) => !l.includes("MEASURED LIMITS"))
+        .join("\n"),
+    ).not.toMatch(/\d+\s*%/);
     // Light or dark is the request's: the rule never forces a bright sky.
     expect(rule).not.toMatch(/bright/i);
     expect(rule).toContain("light or dark tone the scene request asks for");
@@ -123,20 +136,25 @@ describe("zone: composition prompt", () => {
     expect(lines[2]).toContain("Never on a tall crate, box, stool, table, pedestal, plinth");
     // The top ends below the headline band with a gap; the camera is level and close enough.
     expect(rule).toContain(
-      "its top (cap, closure, highest leaf) ends that far down from the top edge, clearly below the area for the headline text with a gap of about a tenth of the frame's height between them; no part of the product reaches higher",
+      "its top (cap, closure, highest leaf) ends that far down from the top edge, clearly below the area for the headline text with a gap of about an eighth of the frame's height between them; no part of the product reaches higher",
     );
     expect(rule).toContain("level with the product's middle (not looking down on it)");
     expect(rule).toContain("neither smaller (camera too far) nor larger (spilling out");
     // The ground under it continues into the logo band; no plinth or table suggested there.
     expect(rule).toContain("runs on down into this band");
     expect(rule).not.toMatch(/plinth, soil|stone, plinth/);
-    // The guide's ground line and outline are named.
-    expect(rule).toContain("the white line along the magenta box's bottom edge is the GROUND LINE");
-    expect(rule).toContain("the dark outline inside it is the size the product fills");
+    // The guide's ceiling and ground line are named; the magenta box is the size itself.
+    expect(rule).toContain("the white line along its bottom edge is the GROUND LINE");
+    expect(rule).toContain(
+      "the yellow line along its top edge is the CEILING: no part of the product (cap, handle, top edge) reaches above it",
+    );
+    expect(rule).toContain("the magenta box is exactly the space the product fills");
+    // The aimed box (top 0.479 instead of 0.426) in numbers.
+    expect(rule).toContain("is at most 40% of the frame's height");
+    expect(rule).toContain("at least 48% of the frame's height below the top edge");
     // The bands still carry the same scene (this part worked on the real try).
     expect(rule).toContain("The SAME photograph continues there");
     expect(rule).toContain("never blank");
-    expect(rule).not.toMatch(/\d+\s*%/);
     expect(bottomPartWords(0.2)).toBe("just above the bottom fifth of the frame");
     expect(bottomPartWords(0.6)).toBe("");
   });
@@ -166,7 +184,7 @@ describe("zone: composition prompt", () => {
     const rule = zoneCompositionRule({ zone: NO_TEXT_ZONE, aspectRatio: "3:4" });
     expect(rule).not.toContain("headline text later");
     expect(rule).toContain("This post has no headline");
-    expect(rule).toContain("breathing room of about an eighth");
+    expect(rule).toContain("breathing room of about a sixth");
     expect(rule).not.toContain("LAYOUT GUIDE");
   });
 
@@ -251,14 +269,19 @@ describe("zone: layout guide", () => {
     expect(await pixel(guide.bytes, 384, 10)).toEqual([...GUIDE_COLORS.scene]);
   });
 
-  it("draws a ground line on the box's bottom edge and the outline the product fills", async () => {
-    // Box: x 154–614, y 327–888 on 768×1024.
+  it("draws the aimed box with a ceiling on top and a ground line under it", async () => {
+    // Real box: x 154–614, y 327–888 on 768×1024; aimed box (aimBox): y 389–897.
+    const aim = aimBox(POST_ZONE);
+    expect(aim.top).toBeCloseTo(POST_ZONE.product.top + 0.06, 6);
+    expect(aim.bottom).toBeCloseTo(0.876, 3);
     const guide = await renderZoneGuide(POST_ZONE, "3:4");
-    expect(await pixel(guide.bytes, 384, 887)).toEqual([...GUIDE_COLORS.ground]);
-    expect(await pixel(guide.bytes, 125, 887)).toEqual([...GUIDE_COLORS.ground]);
-    expect(await pixel(guide.bytes, 40, 887)).toEqual([...GUIDE_COLORS.scene]);
-    expect(await pixel(guide.bytes, 384, 346)).toEqual([...GUIDE_COLORS.outline]);
-    expect(await pixel(guide.bytes, 183, 600)).toEqual([...GUIDE_COLORS.outline]);
+    expect(await pixel(guide.bytes, 384, 897)).toEqual([...GUIDE_COLORS.ground]);
+    expect(await pixel(guide.bytes, 125, 897)).toEqual([...GUIDE_COLORS.ground]);
+    expect(await pixel(guide.bytes, 40, 897)).toEqual([...GUIDE_COLORS.scene]);
+    expect(await pixel(guide.bytes, 384, 389)).toEqual([...GUIDE_COLORS.ceiling]);
+    expect(await pixel(guide.bytes, 125, 389)).toEqual([...GUIDE_COLORS.ceiling]);
+    // The real box's top part is not drawn: the product is asked to stay under the ceiling.
+    expect(await pixel(guide.bytes, 384, 340)).toEqual([...GUIDE_COLORS.scene]);
     expect(await pixel(guide.bytes, 160, 600)).toEqual([...GUIDE_COLORS.product]);
   });
 
@@ -316,8 +339,16 @@ describe("zone: fit check and tolerances", () => {
     expect(findings[0]?.note).toBe(
       "ürün üstteki metin bandına giriyor (kadraj yüksekliğinin %8 kadarı)",
     );
-    expect(findings[0]?.fix).toContain("Pull the camera back and/or lower the product");
     expect(findings[0]?.fix).toContain("about 8% of the frame height");
+    // In numbers, against the aimed box: how much smaller, how tall at most, the ceiling.
+    expect(findings[0]?.fix).toContain(
+      "Make the whole product about 26% smaller: its total height, cap / handle / top edge included, at most 50% of the frame height (it was 67%)",
+    );
+    expect(findings[0]?.fix).toContain("Keep its base on the ground line 12% of the frame height");
+    expect(findings[0]?.fix).toContain(
+      "Its highest point must stay at least 38% of the frame height below the top edge (it was 20%)",
+    );
+    expect(findings[0]?.adjust?.intoBand).toBe("headline");
   });
 
   it("a product standing in the logo band fails", () => {
@@ -370,7 +401,7 @@ describe("zone: fit check and tolerances", () => {
     expect(pickBest([far, near])).toBe(1);
     const correction = correctiveInstructions(1, far.problems);
     expect(correction).toContain("CORRECTION — try 2");
-    expect(correction).toContain("reaches up into the headline area");
+    expect(correction).toContain("reaching up into the headline area");
     expect(correction).toContain("ürün üstteki metin bandına giriyor");
   });
 
@@ -414,8 +445,10 @@ describe("zone: fit check and tolerances", () => {
     expect(verticalDrift(first.problems)).toBeCloseTo(0.1067, 3);
     const once = correctiveInstructions(1, first.problems, [first.problems]);
     expect(once.split("\n")[1]).toBe(
-      "- PLACEMENT FIRST: the product stood about 11% of the frame height too HIGH. Place it lower by about 11% of the frame height: its base down on the ground line, standing directly on the ground or a low flat surface (nothing under it), camera level with it.",
+      "- PLACEMENT FIRST: the product came out about 11% of the frame height too HIGH and too BIG, reaching up into the headline area at the top (never allowed). Make the whole product about 5% smaller: its total height, cap / handle / top edge included, at most 50% of the frame height (it was 52%); pull the camera back rather than raising it. Lower it by about 12% of the frame height so its base stands on the ground line 12% of the frame height above the bottom edge. Its highest point must stay at least 38% of the frame height below the top edge (it was 24%). Stand it directly on the ground or a low flat surface (nothing under it), camera level with it. (Found: ürün üstteki metin bandına giriyor (kadraj yüksekliğinin %4 kadarı); ürünün tabanı kutunun altından %11 yukarıda kalmış)",
     );
+    // The findings the numbered line covers add no second, vaguer line.
+    expect(once.split("\n")).toHaveLength(2);
     const second = evaluateAttempt({
       strategy: "full",
       checkReport: null,
@@ -424,10 +457,10 @@ describe("zone: fit check and tolerances", () => {
     const twice = correctiveInstructions(2, second.problems, [first.problems, second.problems]);
     expect(twice).toContain("CORRECTION — try 3");
     expect(twice.split("\n")[1]).toContain(
-      "in each of the last 2 tries the product stood too HIGH (about 11%, 9% of the frame height)",
+      "in each of the last 2 tries the product came out too HIGH and too BIG, reaching up into the headline area at the top (never allowed) (about 11%, 9% of the frame height)",
     );
-    // A bigger move than the last miss (models under-correct): 9 % × 1.5.
-    expect(twice).toContain("move it down by about 13% of the frame height");
+    // A bigger move than the last miss (models under-correct): the lift ×1.5, at most +3 %.
+    expect(twice).toContain("Lower it by about 13% of the frame height");
     expect(twice).toContain("no crate, box, table, stool, plinth or pedestal under it");
     // A try that drifted the other way breaks the run.
     const low = evaluateAttempt({
@@ -571,6 +604,99 @@ async function gradient(a: number[], b: number[], noiseAmp = 0): Promise<Buffer>
     .png()
     .toBuffer();
 }
+
+// --- the six real posts of 2026-12-06 ---------------------------------------------------------------
+
+/**
+ * A post layout as `postImageZone` builds it on 1080×1350: the product box 120 px (0.0889) under
+ * the text block, 61 px (0.0452) above the logo strip.
+ */
+function postZone(top: number, bottom: number): ImageZone {
+  return ImageZone.parse({
+    product: { top, bottom, left: 0.0556, right: 0.9444 },
+    overlays: [
+      { kind: "text", box: { top: 0.0444, bottom: top - 120 / 1350 } },
+      { kind: "logo", box: { top: bottom + 61 / 1350, bottom: 0.9556 } },
+    ],
+  });
+}
+
+describe("zone: the product came out above its box (6 real posts, 14 tries)", () => {
+  // Cellerate 1 L bottle: box 0.3194–0.8667, three tries 8 %, 10 %, 7 % above it.
+  const cellerate = postZone(0.3194, 0.8667);
+  const narrow = (top: number, bottom: number) => box(top, bottom, 0.4, 0.6);
+
+  it("the aimed box absorbs the measured overshoot: drawn to the aim but 8 % higher still fits", () => {
+    const aim = aimBox(cellerate);
+    expect(aim.top).toBeCloseTo(0.3794, 4);
+    // The model's typical miss: the top 8 % of the frame above what it was asked for.
+    expect(zoneFitFindings(cellerate, narrow(aim.top - 0.08, 0.8667))).toEqual([]);
+    // Asked for the real box (the old prompt), the same miss failed.
+    expect(zoneFitFindings(cellerate, narrow(0.3194 - 0.08, 0.8667)).map((f) => f.note)).toEqual([
+      "ürün kutusunun üstünden %8 yukarı taşıyor",
+    ]);
+  });
+
+  it("the gap under the headline may be used while 3 % of air stays; into the band never", () => {
+    // Gap 0.0889: up to 0.0589 above the box passes (Maxtech's / Stoller's 5 % top).
+    expect(zoneFitFindings(cellerate, narrow(0.3194 - 0.05, 0.8667))).toEqual([]);
+    expect(zoneFitFindings(cellerate, narrow(0.3194 - 0.07, 0.8667)).map((f) => f.note)).toEqual([
+      "ürün kutusunun üstünden %7 yukarı taşıyor",
+    ]);
+    // Perlhumus: 9 % into the text band (and its base 9 % high): both faults.
+    const perl = zoneFitFindings(cellerate, narrow(0.3194 - 0.0889 - 0.09, 0.8667 - 0.09));
+    expect(perl.map((f) => f.note)).toEqual([
+      "ürün üstteki metin bandına giriyor (kadraj yüksekliğinin %9 kadarı)",
+      "ürünün tabanı kutunun altından %9 yukarıda kalmış",
+    ]);
+    // Without a headline band only the plain 4 % holds.
+    expect(zoneFitFindings(NO_TEXT_ZONE, box(0.07, 0.86, 0.4, 0.6)).map((f) => f.note)).toEqual([
+      "ürün kutusunun üstünden %5 yukarı taşıyor",
+    ]);
+  });
+
+  it("a product too big with its base on the line is told to shrink, not to move down", () => {
+    const tried = evaluateAttempt({
+      strategy: "full",
+      checkReport: null,
+      zone: zoneFitFindings(cellerate, narrow(0.3194 - 0.08, 0.8667)),
+    });
+    const fix = correctiveInstructions(1, tried.problems, [tried.problems]);
+    expect(fix).toContain("too HIGH and too BIG");
+    expect(fix).toContain(
+      "Make the whole product about 20% smaller: its total height, cap / handle / top edge included, at most 50% of the frame height (it was 63%)",
+    );
+    expect(fix).toContain("Keep its base on the ground line 12% of the frame height");
+    expect(fix).not.toContain("Lower it by");
+    // The same miss again: a bigger shrink is asked (×1.5), still above the least size.
+    const again = evaluateAttempt({
+      strategy: "full",
+      checkReport: null,
+      zone: zoneFitFindings(cellerate, narrow(0.3194 - 0.1, 0.8667)),
+    });
+    const fix2 = correctiveInstructions(2, again.problems, [tried.problems, again.problems]);
+    expect(fix2).toContain("in each of the last 2 tries the product came out too HIGH and too BIG");
+    expect(fix2).toContain("change it CLEARLY more this time");
+    expect(fix2).toContain("Make the whole product about 28% smaller");
+    // 0.547 × (0.8 + 0.05) of the box at least: never asked below the fill check.
+    expect(fix2).toContain("at most 47% of the frame height (it was 65%)");
+  });
+
+  it("a product standing too high (Stoller: top 5 % over, base 7 % up) is told to go lower", () => {
+    const stoller = postZone(0.4257, 0.8667);
+    const findings = zoneFitFindings(stoller, narrow(0.4257 - 0.05, 0.8667 - 0.07));
+    expect(findings.map((f) => f.note)).toEqual([
+      "ürünün tabanı kutunun altından %7 yukarıda kalmış",
+    ]);
+    const fix = correctiveInstructions(
+      1,
+      evaluateAttempt({ strategy: "full", checkReport: null, zone: findings }).problems,
+    );
+    expect(fix).toContain(
+      "Lower it by about 9% of the frame height so its base stands on the ground line 12% of the frame height above the bottom edge",
+    );
+  });
+});
 
 const TOP_BAND = ImageZone.parse({
   product: { top: 0.3, bottom: 0.86 },
@@ -967,7 +1093,7 @@ describe("image.generate with a zone", () => {
     expect(gemini.prompts[0]).toContain("Image 2 is a LAYOUT GUIDE");
     expect(gemini.prompts[0]).not.toContain(HEADROOM_RULE);
     expect(gemini.prompts[1]).toContain("CORRECTION — try 2");
-    expect(gemini.prompts[1]).toContain("reaches up into the headline area");
+    expect(gemini.prompts[1]).toContain("reaching up into the headline area");
     expect(gemini.prompts[1]).toContain("ürün üstteki metin bandına giriyor");
     expect(result).toMatchObject({ checkReport: { passed: true }, width: 1536, height: 2048 });
     const report = state.approvalCreates[0]?.checkReport;
@@ -1158,7 +1284,7 @@ describe("image.generate with a zone", () => {
     expect(logs.some((l) => l.includes("placement judged on Vision's top edge only"))).toBe(true);
     // The retry names the drift first.
     expect(gemini.prompts[1]).toContain(
-      "PLACEMENT FIRST: the product stood about 4% of the frame height too HIGH",
+      "PLACEMENT FIRST: the product came out about 4% of the frame height too HIGH",
     );
     const report = state.approvalCreates[0]?.checkReport;
     expect(report?.attempts?.map((a) => [a.attempt, a.passed, a.outcome])).toEqual([
@@ -1191,7 +1317,7 @@ describe("image.generate with a zone", () => {
     });
     expect(model.labels.filter((l) => l === "locate product box")).toHaveLength(2);
     expect(gemini.prompts).toHaveLength(2);
-    expect(gemini.prompts[1]).toContain("reaches up into the headline area");
+    expect(gemini.prompts[1]).toContain("reaching up into the headline area");
     expect(state.approvalCreates[0]?.checkReport?.items).toContainEqual({
       aspect: "Yerleşim",
       ok: true,

@@ -629,6 +629,75 @@ katmanlarının kapladığı bantlar (karenin 0–1 oranları). Resim bu düzene
   deneme yapılmadan bilinemez; testler yalnızca metni, kılavuz piksellerini, ayrıştırıcıyı ve karar
   mantığını sahte yanıtlarla doğrular.
 
+#### Altı gerçek post: ürün kutunun üstünden taşıyor (2026-12-06 akşam)
+
+6 post, 14 deneme: 6 işin 5'inde en az bir deneme ürün kutunun **üstünden** taştığı için düştü
+(Cellerate 1 L şişe %8, %10, %7 — hiç geçmedi; Maxtech 20 L %5; Stoller iki bidon %5 + taban %7
+yukarıda; Perlhumus 25 kg metin bandına %9 + taban %9 yukarıda; metinsiz post 2. denemede geçti).
+Kök nedenler ve düzeltmeler:
+
+- **Model istenenden büyük ve yüksek çiziyor; istem ve kılavuz gerçek kutuyu istiyordu.** Ölçüm
+  aynı kutuya göre yapıldığından modelin olağan %5–10'luk aşımı doğrudan hata oluyordu. Artık istem
+  ve kılavuz **hedef kutuyu** (`aimBox`) ister: üstü gerçek kutunun üstünden `AIM_TOP_MARGIN` (karenin
+  0,06'sı; kutu yüksekliğinin en çok %12'si) aşağıda, tabanı `AIM_BASE_DROP` (en çok 0,015; alttaki
+  bant boşluğunun %40'ını geçmez) aşağıda. Denetim **gerçek kutuya** göre kalır: hedefe göre %8 büyük
+  çizilen şişe gerçek kutuya sığar.
+- **Sayılar**: sözcükler tek başına tutulmadı; istemde tek bir satır hedef kutuyu sayıyla verir:
+  "MEASURED LIMITS … total height, cap / handle / closure / top edge of the bag included, is at most
+  50% of the frame's height; its highest point is at least 38% … below the top edge; its base is 12%
+  … above the bottom edge. When unsure, make the product a little smaller and lower". Diğer satırlar
+  yüzdesiz kalır (hedef kutunun sözcükleri).
+- **Kılavuz** hedef kutuyu çizer (gerçek kutu çizilmez); üst kenarında kutudan geniş, kalın sarı
+  **tavan çizgisi** (`GUIDE_COLORS.ceiling`), alt kenarında beyaz zemin çizgisi. İç çerçeve
+  (`outline`) kaldırıldı: macenta kutunun kendisi ürünün boyudur ("the magenta box is exactly the
+  space the product fills … the yellow line along its top edge is the CEILING").
+- **Düzeltme notu boyu ve konumu ayırır, sayı verir.** Eski not her yukarı taşmada "aşağı indir"
+  diyordu; Cellerate'te taban yerindeydi, şişe büyüktü, not etkisizdi (%8 → %10 → %7). Artık yukarı
+  taşan / metin bandına giren / tabanı yüksek bulgu ölçüyü taşır (`ZoneFinding.adjust`) ve not
+  (`highFixText`, `placementEscalation`) ikisini ayrı söyler: "Make the whole product about 20%
+  smaller: its total height, cap / handle / top edge included, at most 50% of the frame height (it
+  was 63%) … Keep its base on the ground line 12% … Its highest point must stay at least 38% … below
+  the top edge (it was 24%)" ya da tabanı yüksekse "Lower it by about 9% … so its base stands on the
+  ground line 12% … above the bottom edge". Aynı yönde tekrar ederse istenen küçülme ×1,5, ×2 …
+  büyür (en çok %40; hedef boy kutunun %85'inin altına inmez, doluluk denetimi geçsin), indirme
+  ×1,5 (ölçülen yükselmenin en çok +0,03 fazlası). Bu bulgular ayrıca ikinci, belirsiz bir satır
+  eklemez; Türkçe notları satırın sonuna "(Found: …)" diye eklenir.
+- **Tolerans**: kutunun üstüne taşma, üstte metin bandı varsa bant ile kutu arasındaki tasarım
+  boşluğunu (`postImageZone` `gapTop` 120 px ≈ 0,089) kullanabilir; ürünün tepesi ile metin bandı
+  arasında en az `TEXT_AIR_MIN` (0,03 ≈ 1350 px'lik postta 40 px) kalmalıdır
+  (`topOverflowTolerance`: en az 0,04). Gerekçe: metnin altındaki karartma zaten aşağı iner; 40 px
+  boşluk metnin altında açık hava olarak okunur. Örnek: 120 px boşlukta %5 taşma (Maxtech, Stoller'ın
+  üstü) geçer, %7 hata kalır. **Metin bandına girmek her zaman hatadır** (0,015 tolerans değişmedi);
+  metinsiz postta tolerans 0,04 kalır.
+- Doğrulanamayan: ücretli deneme yapılmadı. Güvenlik payının ve sayıların modelin aşımını gerçekten
+  kapatıp kapatmadığı ancak gerçek üretimde görülür; testler (`test/image-zone.test.ts`, "the
+  product came out above its box") gerçek ölçülerle metni, kılavuz piksellerini ve kararları doğrular.
+
+#### Etiket okuması: OCR'ın bozduğu satır "beklenen" olmaz (FULVAMIN, 2026-12-06)
+
+Denetim "'FULVA MIN' yazısı 'ISFULVA MIN' olmuş; beklenen 'FENİK TOPRAK DÜZENLEY İE'" yazdı; gerçek
+etiket "FULVAMIN", "ORGANİK TOPRAK DÜZENLEYİCİ". Kök neden `product-description.ts`
+`mergeLabelLines`: Apple Vision OCR satırları "harf harf doğru" sayılıyor, modelin benzer okuması
+(≥ 0,75) OCR'ın yazımıyla eziliyordu; stilize / kavisli başlık yazısında OCR kelimeyi böler, harf
+uydurur. Bozuk satır ürünün okumasına (önbellek + ürün kaydı) ana satır olarak girdi; hem istemde
+"birebir kopyala" diye görsel modeline verildi (model bozuk harfleri etikete çizdi) hem denetimde
+beklenen oldu. Düzeltme:
+
+- `preferModelLine`: OCR satırında daha çok **parça** sözcük varsa (2 harfli, sözcük / birim /
+  element simgesi / formülasyon kodu olmayan: "İE"; `label-check.ts` `fragmentTokens`) ya da iki
+  okuma yalnızca boşlukta ayrışıyor ve modelinki ürün / marka adıysa modelin okuması alınır. Rakamlar
+  farklıysa asla (OCR rakamı iyi okur). Bozuk OCR satırı modelin satırıyla boşluksuz ≥ 0,6 benzerlik
+  ve ortak 4+ harfli bir sözcükle ("TOPRAK") eşleşir.
+- `joinSplitName`: ürün / marka adı iki parçaya bölünmüş okunmuşsa ("FULVA MIN") birleştirilir.
+- `looksGarbled` (sözcüklerin en az beşte biri parça): böyle satır ana satır (beklenen) olmaz,
+  istemde harf harf alıntılanmaz ("copy it exactly from the reference photo"); ürün kaydındaki eski
+  okumadan ana satır çıkarılırken de elenir.
+- Tarif istemi artık Vision satırlarının stilize yazıda yanılabileceğini, düzeltilmiş halin
+  yazılmasını söyler. `DESCRIPTION_VERSION` 4: önbellekteki eski okumalar ilk kullanımda (fotoğraf
+  başına bir görsel model çağrısı) yeniden okunur.
+- Ürün kaydındaki etiket metni (`labelText`, `labelReadAt` dolu) kendiliğinden değişmez: FULVAMIN
+  için "Etiketi yeniden oku" (`product.label_read`, `force: true`) çalıştırılmalı.
+
 ## Bölge şablonu (2026-12-06; ürün postu, Wecra)
 
 Ürünlü yeni bir **post** (carousel, story ve Reels değil) Wecra motorunda artık tasarım döngüsüne

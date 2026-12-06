@@ -270,6 +270,68 @@ export function skippedLabelCheck(reason: string): LabelCheck {
 }
 
 /**
+ * Two-letter tokens that are real on a label: units, chemical symbols (fertiliser labels),
+ * formulation codes, short Turkish and English words, company suffixes. Any other two-letter
+ * token without digits is an OCR fragment of a stylised or curved word ("DÜZENLEY İE").
+ */
+const SHORT_TOKENS = new Set(
+  (
+    "ve de da ki mi mı mu mü bu şu ne en ön iç üç az su ay il ya ha om " +
+    "kg gr lt ml cc cl dl mg cm mm ph ec m2 " +
+    "he li be ne na al si cl ar ca sc ti cr mn fe co ni cu zn ga ge as se br kr rb sr zr nb mo " +
+    "ru rh pd ag cd in sn sb te ba la ce au hg pb bi so ha fa " +
+    "sl sc wg wp ew od sg sp dp gr me cs fs ws ec " +
+    "of to by on at is it or an up no us we my eu uk tr ag aş"
+  ).split(/\s+/),
+);
+
+/** Tokens of two letters (no digits) that are no word, unit or symbol: OCR fragments. */
+export function fragmentTokens(line: string): string[] {
+  return labelTokens(line).filter(
+    (t) => [...t].length === 2 && !/\p{N}/u.test(t) && !SHORT_TOKENS.has(t),
+  );
+}
+
+/**
+ * A line OCR broke up: at least a fifth of its words are fragments ("FENİK TOPRAK DÜZENLEY İE"
+ * for "ORGANİK TOPRAK DÜZENLEYİCİ", FULVAMIN, 2026-12-06). Such a line is never a required
+ * main line and is not quoted to the image model letter for letter.
+ */
+export function looksGarbled(line: string): boolean {
+  const tokens = labelTokens(line);
+  const fragments = fragmentTokens(line);
+  return fragments.length > 0 && fragments.length / tokens.length >= 0.2;
+}
+
+/**
+ * The product's (or brand's) name read split in two ("FULVA MIN" for FULVAMIN): the two words
+ * joined back. Only when neither word alone is the name and together they are (≥ 0.9 alike).
+ */
+export function joinSplitName(line: string, names: readonly string[]): string {
+  const nameTokens = names
+    .flatMap(labelTokens)
+    .filter((t) => !/\p{N}/u.test(t) && [...t].length >= 4);
+  if (nameTokens.length === 0) return line;
+  const words = line.trim().split(/\s+/);
+  const isName = (w: string, min: number) => {
+    const n = normalizeLabelText(w).replace(/ /g, "");
+    return n.length > 0 && nameTokens.some((t) => tokenSimilarity(n, t) >= min);
+  };
+  const out: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const a = words[i] as string;
+    const b = words[i + 1];
+    if (b !== undefined && !isName(a, 0.8) && !isName(b, 0.8) && isName(`${a}${b}`, 0.9)) {
+      out.push(`${a}${b}`);
+      i++;
+      continue;
+    }
+    out.push(a);
+  }
+  return out.join(" ");
+}
+
+/**
  * The label's MAIN text: what a product picture is checked against (2026-11-30, Burak: a
  * picture failed only because 'PHYSIOLOGICAL', 'TECHNOLOGY', '1L' — tiny print — could not be
  * read). Main = lines that name the product or the brand (a word like a word of `names`) and the
