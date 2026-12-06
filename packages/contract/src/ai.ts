@@ -4,7 +4,7 @@ import { EntityId, Timestamp } from "./common.ts";
 /*
  * AI providers on the Mac (roadmap 7) and Gemini spend (roadmap 11).
  *
- * - Keys: the owner types a Gemini / OpenAI API key in Ayarlar → Yapay zekâ. The API seals it
+ * - Keys: the owner types a Gemini / OpenAI / Anthropic API key in Ayarlar → Yapay zekâ. The API seals it
  *   with the token vault (AES-GCM, the per-install key) and only the worker ever reads the
  *   plaintext (`GET /api/worker/ai/credentials`). The worker prefers a stored key over its
  *   `.env` (`GEMINI_API_KEY`), which stays as the fallback. Apps see `hint` (last 4 characters).
@@ -20,8 +20,13 @@ export const AiProvider = z
   .meta({ id: "AiProvider" });
 export type AiProvider = z.infer<typeof AiProvider>;
 
-/** Providers whose API key the app can keep in the vault. */
-export const AiKeyProvider = z.enum(["gemini", "openai"]).meta({ id: "AiKeyProvider" });
+/**
+ * Providers whose API key the app can keep in the vault. `anthropic`: Claude Code CLI runs on
+ * this key instead of the subscription when the owner picks it (`AiPreferences.claudeAuth`).
+ */
+export const AiKeyProvider = z
+  .enum(["gemini", "openai", "anthropic"])
+  .meta({ id: "AiKeyProvider" });
 export type AiKeyProvider = z.infer<typeof AiKeyProvider>;
 
 // --- stored API keys ---------------------------------------------------------------------------
@@ -81,6 +86,8 @@ export const WorkerAiCredentials = z
   .object({
     gemini: WorkerAiKey.nullable(),
     openai: WorkerAiKey.nullable(),
+    /** Absent from older APIs (= none). */
+    anthropic: WorkerAiKey.nullable().optional(),
   })
   .meta({ id: "WorkerAiCredentials" });
 export type WorkerAiCredentials = z.infer<typeof WorkerAiCredentials>;
@@ -130,10 +137,12 @@ export type AiProvidersControl = z.infer<typeof AiProvidersControl>;
 
 /**
  * Services whose calls cost money and are recorded in the spend store: the AI providers plus
- * ElevenLabs (voice-over). Clients must tolerate values they do not know.
+ * ElevenLabs (voice-over). `anthropic`: Claude Code calls made on the owner's Anthropic API key
+ * (`claudeAuth: api_key`); calls on the subscription are not recorded. Clients must tolerate
+ * values they do not know.
  */
 export const AiSpendProvider = z
-  .enum(["claude", "gemini", "codex", "openai", "antigravity", "elevenlabs"])
+  .enum(["claude", "gemini", "codex", "openai", "antigravity", "elevenlabs", "anthropic"])
   .meta({ id: "AiSpendProvider" });
 export type AiSpendProvider = z.infer<typeof AiSpendProvider>;
 
@@ -341,6 +350,19 @@ export type ClaudeLimitMode = z.infer<typeof ClaudeLimitMode>;
 
 export const DEFAULT_CLAUDE_LIMIT_MODE: ClaudeLimitMode = "ask";
 
+/**
+ * How the Mac's Claude Code CLI signs in for Studio's calls (Ayarlar → Yapay zekâ):
+ * - `subscription` (default): the CLI's own sign-in (`claude auth login`); not billed per call;
+ * - `api_key`: the owner's Anthropic API key from the vault (`AiKeyProvider` `anthropic`), given
+ *   only to the `claude` process as `ANTHROPIC_API_KEY`. Billed per call: every call is recorded
+ *   in the spend (`AiSpendProvider` `anthropic`) and counts against the budget. Without a stored
+ *   key the worker stays on the subscription.
+ */
+export const ClaudeAuthMode = z.enum(["subscription", "api_key"]).meta({ id: "ClaudeAuthMode" });
+export type ClaudeAuthMode = z.infer<typeof ClaudeAuthMode>;
+
+export const DEFAULT_CLAUDE_AUTH_MODE: ClaudeAuthMode = "subscription";
+
 export const ClaudeLimitChoice = z.enum(["gemini", "wait"]).meta({ id: "ClaudeLimitChoice" });
 export type ClaudeLimitChoice = z.infer<typeof ClaudeLimitChoice>;
 
@@ -379,6 +401,8 @@ export const AiPreferences = z
      * (absent from older servers = off); needs `ELEVENLABS_API_KEY` on the worker too.
      */
     musicGeneration: z.boolean().optional(),
+    /** How Claude Code signs in (`ClaudeAuthMode`); absent from older servers = `subscription`. */
+    claudeAuth: ClaudeAuthMode.optional(),
     updatedAt: Timestamp.nullable(),
   })
   .meta({ id: "AiPreferences" });
@@ -392,6 +416,7 @@ export const AiPreferencesPut = z
     stopAtBudget: z.boolean().optional(),
     mediaCaptions: z.boolean().optional(),
     musicGeneration: z.boolean().optional(),
+    claudeAuth: ClaudeAuthMode.optional(),
   })
   .meta({ id: "AiPreferencesPut" });
 export type AiPreferencesPut = z.input<typeof AiPreferencesPut>;
@@ -427,6 +452,8 @@ export const WorkerAiSettings = z
     mediaCaptions: z.boolean().optional(),
     /** Brands with a monthly cap (BRAND CAP above); absent from older APIs = none. */
     brandBudgets: z.array(WorkerBrandBudget).optional(),
+    /** How Claude Code signs in (`ClaudeAuthMode`); absent from older APIs = `subscription`. */
+    claudeAuth: ClaudeAuthMode.optional(),
   })
   .meta({ id: "WorkerAiSettings" });
 export type WorkerAiSettings = z.infer<typeof WorkerAiSettings>;

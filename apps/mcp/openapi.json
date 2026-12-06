@@ -8110,7 +8110,7 @@
       },
       "AiKeyProvider": {
         "type": "string",
-        "enum": ["gemini", "openai"]
+        "enum": ["gemini", "openai", "anthropic"]
       },
       "AiKeyPut": {
         "type": "object",
@@ -8282,7 +8282,7 @@
       },
       "AiSpendProvider": {
         "type": "string",
-        "enum": ["claude", "gemini", "codex", "openai", "antigravity", "elevenlabs"]
+        "enum": ["claude", "gemini", "codex", "openai", "antigravity", "elevenlabs", "anthropic"]
       },
       "AiSpendProviderTotals": {
         "type": "object",
@@ -8390,6 +8390,9 @@
           "musicGeneration": {
             "type": "boolean"
           },
+          "claudeAuth": {
+            "$ref": "#/components/schemas/ClaudeAuthMode"
+          },
           "updatedAt": {
             "type": ["string", "null"],
             "format": "date-time"
@@ -8428,6 +8431,10 @@
         "type": "string",
         "enum": ["gemini", "wait"]
       },
+      "ClaudeAuthMode": {
+        "type": "string",
+        "enum": ["subscription", "api_key"]
+      },
       "AiPreferencesPut": {
         "type": "object",
         "properties": {
@@ -8447,6 +8454,9 @@
           },
           "musicGeneration": {
             "type": "boolean"
+          },
+          "claudeAuth": {
+            "$ref": "#/components/schemas/ClaudeAuthMode"
           }
         }
       },
@@ -8501,6 +8511,9 @@
             "items": {
               "$ref": "#/components/schemas/WorkerBrandBudget"
             }
+          },
+          "claudeAuth": {
+            "$ref": "#/components/schemas/ClaudeAuthMode"
           }
         },
         "required": ["claudeLimit", "limitDecision", "budget"]
@@ -8531,6 +8544,9 @@
             "$ref": "#/components/schemas/WorkerAiKey"
           },
           "openai": {
+            "$ref": "#/components/schemas/WorkerAiKey"
+          },
+          "anthropic": {
             "$ref": "#/components/schemas/WorkerAiKey"
           }
         },
@@ -16822,6 +16838,7 @@
           "ai_key.save",
           "ai_key.delete",
           "ai.budget",
+          "ai.claude_auth",
           "brand.ai_cap",
           "worker_token.create",
           "worker_token.revoke",
@@ -26957,8 +26974,8 @@
       },
       "put": {
         "tags": ["AI"],
-        "summary": "Change the Claude-limit behaviour, the monthly budget or stop-at-budget (owner)",
-        "description": "Only the fields sent change. `monthlyBudgetUsd` is the same budget `PUT /api/ai/budget` sets; the first budget turns `stopAtBudget` on unless it is sent or was set explicitly before (U8). A new `claudeLimit` drops the answer given under the old one. The worker is told to read its settings again.",
+        "summary": "Change the Claude-limit behaviour, Claude's sign-in (subscription / API key), the monthly budget or stop-at-budget (owner)",
+        "description": "Only the fields sent change. `monthlyBudgetUsd` is the same budget `PUT /api/ai/budget` sets; the first budget turns `stopAtBudget` on unless it is sent or was set explicitly before (U8). A new `claudeLimit` drops the answer given under the old one. `claudeAuth: api_key` runs Claude Code on the stored Anthropic key (billed per call, recorded in the spend); without a stored key the worker stays on the subscription. The worker is told to read its settings again.",
         "requestBody": {
           "required": true,
           "content": {

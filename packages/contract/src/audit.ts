@@ -52,6 +52,8 @@ export const AUDIT_ACTIONS = [
   "ai_key.save",
   "ai_key.delete",
   "ai.budget",
+  /** Claude Code switched between the subscription and the Anthropic API key (never the key). */
+  "ai.claude_auth",
   /** A brand's monthly AI cap set or removed (owner). */
   "brand.ai_cap",
   "worker_token.create",

@@ -1,0 +1,1 @@
+ALTER TABLE `ai_settings` ADD `claude_auth_mode` text;

@@ -15,6 +15,8 @@ import { api, BASE, expectError, localFetch } from "./helpers.ts";
 const AUTH = () => ({ Authorization: `Bearer ${env.WORKER_TOKEN}` });
 const GEMINI_KEY = "AIzaTestKey-0123456789abcdefWXYZ";
 const OPENAI_KEY = "sk-test-0123456789abcdefghijklmn";
+// A made-up test value in Anthropic's key shape (never a real key).
+const ANTHROPIC_KEY = "sk-ant-api03-test-0123456789abcdefQRST";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -54,6 +56,35 @@ function installFakeProviders(calls: string[] = []) {
       }
       return Response.json({ data: [{ id: "gpt-6-sol" }, { id: "gpt-6-luna" }] });
     }
+    if (url.hostname === "api.anthropic.com") {
+      const key = headers.get("x-api-key") ?? "";
+      calls.push(
+        `anthropic:${url.pathname}:${headers.get("anthropic-version")}:${url.searchParams.get("after_id") ?? ""}`,
+      );
+      if (key.endsWith("BAD")) {
+        return Response.json(
+          {
+            type: "error",
+            error: { type: "authentication_error", message: `invalid x-api-key ${key}` },
+          },
+          { status: 401 },
+        );
+      }
+      if (key.endsWith("BUSY")) {
+        return Response.json(
+          { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+          { status: 529 },
+        );
+      }
+      // Two pages, so the listing follows `has_more` / `last_id`.
+      return url.searchParams.get("after_id")
+        ? Response.json({ data: [{ id: "claude-haiku-5-5" }], has_more: false, last_id: null })
+        : Response.json({
+            data: [{ id: "claude-opus-5-5" }, { id: "claude-sonnet-5-5" }],
+            has_more: true,
+            last_id: "claude-sonnet-5-5",
+          });
+    }
     return realFetch(input, init);
   }) as typeof fetch;
 }
@@ -91,6 +122,7 @@ describe("AI keys in the vault", () => {
     expect(parsed.items.map((k) => [k.provider, k.configured])).toEqual([
       ["gemini", true],
       ["openai", false],
+      ["anthropic", false],
     ]);
 
     // The row holds ciphertext, never the key.
@@ -123,6 +155,61 @@ describe("AI keys in the vault", () => {
     expect(del.status).toBe(200);
     expect(del.body.configured).toBe(false);
     expectError(await api("POST", "/api/ai/keys/openai/check"), 404, "not_found");
+  });
+
+  it("checks an Anthropic key with the models listing, seals it and gives it to the worker only", async () => {
+    const calls: string[] = [];
+    installFakeProviders(calls);
+    const put = await api<AiKeyState>("PUT", "/api/ai/keys/anthropic", { key: ANTHROPIC_KEY });
+    expect(put.status, JSON.stringify(put.body)).toBe(200);
+    expect(AiKeyState.parse(put.body)).toMatchObject({
+      provider: "anthropic",
+      configured: true,
+      hint: "…QRST",
+      valid: true,
+      models: ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"],
+    });
+    expect(calls).toEqual([
+      "anthropic:/v1/models:2023-06-01:",
+      "anthropic:/v1/models:2023-06-01:claude-sonnet-5-5",
+    ]);
+    const row = await env.DB.prepare("select * from ai_keys where provider = 'anthropic'").first();
+    expect(row).not.toBeNull();
+    expect(JSON.stringify(row)).not.toContain(ANTHROPIC_KEY);
+    const list = await api("GET", "/api/ai/keys");
+    expect(JSON.stringify(list.body)).not.toContain(ANTHROPIC_KEY);
+
+    const creds = await worker<WorkerAiCredentials>("GET", "/api/worker/ai/credentials");
+    expect(WorkerAiCredentials.parse(creds.body).anthropic).toEqual({
+      apiKey: ANTHROPIC_KEY,
+      models: ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"],
+    });
+
+    const check = await api<AiKeyState>("POST", "/api/ai/keys/anthropic/check");
+    expect(check.status).toBe(200);
+    expect(check.body.valid).toBe(true);
+
+    const del = await api<AiKeyState>("DELETE", "/api/ai/keys/anthropic");
+    expect(del.body.configured).toBe(false);
+    const after = await worker<WorkerAiCredentials>("GET", "/api/worker/ai/credentials");
+    expect(WorkerAiCredentials.parse(after.body).anthropic).toBeNull();
+  });
+
+  it("refuses an Anthropic key Anthropic rejects without echoing it; stores it unchecked when overloaded", async () => {
+    installFakeProviders();
+    const bad = `${ANTHROPIC_KEY}BAD`;
+    const res = await api("PUT", "/api/ai/keys/anthropic", { key: bad });
+    const error = expectError(res, 400, "validation_error");
+    expect(error.message).toContain("Anahtar geçersiz");
+    expect(JSON.stringify(res.body)).not.toContain(bad);
+
+    const busy = await api<AiKeyState>("PUT", "/api/ai/keys/anthropic", {
+      key: `${ANTHROPIC_KEY}BUSY`,
+    });
+    expect(busy.status).toBe(200);
+    expect(busy.body).toMatchObject({ configured: true, valid: null });
+    expect(busy.body.detail).toContain("Anthropic yanıt veremedi");
+    await api("DELETE", "/api/ai/keys/anthropic");
   });
 
   it("is for the Mac itself and the worker only", async () => {
@@ -228,6 +315,20 @@ async function resetAi() {
 describe("Paid AI spend across services (U8)", () => {
   beforeEach(resetAi);
 
+  it("records Claude calls made on the Anthropic key as their own service", async () => {
+    const stored = await worker<{ stored: number }>("POST", "/api/worker/ai/usage", {
+      records: [usage("anthropic", "claude-opus-5-5", 0.12), usage("anthropic", "claude-x", null)],
+    });
+    expect(stored).toEqual({ status: 200, body: { stored: 2 } });
+    const spend = AiSpendSummary.parse((await api("GET", "/api/ai/spend")).body);
+    expect(spend.byProvider?.[0]).toMatchObject({
+      provider: "anthropic",
+      calls: 2,
+      unpricedCalls: 1,
+    });
+    expect(spend.month.costUsd).toBeCloseTo(0.12, 6);
+  });
+
   it("stores OpenAI and ElevenLabs records and sums every service, per model and per service", async () => {
     const old = new Date(Date.now() - 70 * 24 * 3600_000).toISOString();
     const stored = await worker<{ stored: number }>("POST", "/api/worker/ai/usage", {
@@ -303,8 +404,40 @@ describe("AI preferences (S7)", () => {
       limitDecision: null,
       mediaCaptions: false,
       musicGeneration: false,
+      claudeAuth: "subscription",
       updatedAt: null,
     });
+  });
+
+  it("switches Claude between the subscription and the Anthropic key, with an audit entry", async () => {
+    await env.DB.prepare("delete from audit_log where action = 'ai.claude_auth'").run();
+    const res = await api<AiPreferences>("PUT", "/api/ai/preferences", { claudeAuth: "api_key" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ claudeAuth: "api_key", claudeLimit: "ask" });
+    const settings = await worker<WorkerAiSettings>("GET", "/api/worker/ai/settings");
+    expect(WorkerAiSettings.parse(settings.body).claudeAuth).toBe("api_key");
+    const audit = await env.DB.prepare(
+      "select detail from audit_log where action = 'ai.claude_auth'",
+    ).all<{ detail: string }>();
+    expect(audit.results).toHaveLength(1);
+    expect(JSON.parse(audit.results[0]?.detail ?? "{}")).toEqual({
+      claudeAuth: { from: "subscription", to: "api_key" },
+    });
+    // The same value again: no new entry.
+    await api("PUT", "/api/ai/preferences", { claudeAuth: "api_key" });
+    const back = await api<AiPreferences>("PUT", "/api/ai/preferences", {
+      claudeAuth: "subscription",
+    });
+    expect(back.body.claudeAuth).toBe("subscription");
+    const count = await env.DB.prepare(
+      "select count(*) as n from audit_log where action = 'ai.claude_auth'",
+    ).first<{ n: number }>();
+    expect(count?.n).toBe(2);
+    expectError(
+      await api("PUT", "/api/ai/preferences", { claudeAuth: "both" }),
+      400,
+      "validation_error",
+    );
   });
 
   it("changes only the fields sent", async () => {
@@ -480,6 +613,7 @@ describe("Worker AI settings (S7)", () => {
     const parsed = WorkerAiSettings.parse(defaults.body);
     expect(parsed).toMatchObject({
       claudeLimit: "ask",
+      claudeAuth: "subscription",
       limitDecision: null,
       budget: { monthlyUsd: null, stopAtBudget: false, spentUsd: 0 },
     });
