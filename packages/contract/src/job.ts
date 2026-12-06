@@ -3,7 +3,6 @@ import { ClaudeAccount, GeminiAccount } from "./agent.ts";
 import { AiProviderStatus } from "./ai.ts";
 import { MediaAnalyzePayload } from "./asset-analysis.ts";
 import { BrandSkillDraftPayload } from "./brand-skill.ts";
-import { ImageZone } from "./image-zone.ts";
 import {
   AgentEffort,
   AgentModel,
@@ -18,6 +17,7 @@ import { ContentVersionOrigin, MAX_ARTBOARD_PX, SLIDE_LIMITS } from "./content.t
 import { ContentCheckPayload } from "./content-check.ts";
 import { CommentsSuggestPayload, CommentsSyncPayload, InsightsSyncPayload } from "./engagement.ts";
 import { ApprovalTarget, MAX_GENERATION_VARIANTS } from "./generation.ts";
+import { ImageZone } from "./image-zone.ts";
 import { InstagramImportPayload } from "./instagram-import.ts";
 import { MusicAnalyzePayload, MusicGeneratePayload } from "./music.ts";
 import { ReelSpecPatch } from "./reel.ts";
