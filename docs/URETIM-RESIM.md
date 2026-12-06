@@ -698,6 +698,56 @@ beklenen oldu. Düzeltme:
 - Ürün kaydındaki etiket metni (`labelText`, `labelReadAt` dolu) kendiliğinden değişmez: FULVAMIN
   için "Etiketi yeniden oku" (`product.label_read`, `force: true`) çalıştırılmalı.
 
+#### İkinci tur: kalan üç hata (2026-12-06 gece)
+
+Hedef kutu payından sonra 6 posttan 3'ü temiz geçti. Kalan üç hata ve düzeltmeleri
+(`test/image-zone-round2.test.ts` gerçek sayılarla):
+
+- **Uzun ambalaj metin bandına giriyor (PERLHUMUS 25 kg, kutu 0,3194–0,8667).** Hedef kutu ürünün
+  biçimini bilmiyordu: dik duran dar torba, kutunun boyunu doldurunca kutunun genişliğinin küçük
+  bir kısmını tutar, model onu "küçük" bulup büyütüyordu. Artık ürünün referans kesiminin en-boy
+  oranı (`referenceMeasure.aspect`) ve ürün sayısı `ZoneSubject` olarak `aimBox`'a girer: hedef
+  kutu ürünün o yükseklikteki genişliği kadar daralır (×1,1 üç-çeyrek görünüm payı), istem ve
+  düzeltme notu genişliği de sayıyla verir ("its total width is at most 40% of the frame's width").
+  Uzun tek ürün (en/boy < `TALL_ASPECT` 0,7) için üst pay `AIM_TOP_MARGIN_TALL` 0,09 (kutu boyunun
+  en çok %15'i; hedef boy doluluk denetiminin %85'inin üstünde kalır). İstemde açık izin: "does NOT
+  have to dominate or fill the frame … always choose a little too small". Puanlama: metin bandına
+  girmenin ağırlığı derinlikle hızlı büyür (`TEXT_INTRUSION_WEIGHT` 20, en çok `SEVERITY_MAX` 2:
+  %5 → 1,0, %2 → 0,4); %5 giren deneme artık %2 giren + tabanı %6 yüksek denemeye yenilir. Yerleşim
+  düzeltmesi "yalnızca kamera değişir, ürün (etiket, şekil, renk) aynen kalır" cümlesini taşır
+  (3. denemede etiket bozulmuştu).
+- **İki ürünlü sahnede taban yukarıda (Stoller N-HIB + K-HIB, kutu 0,4257–0,8667).** Ödenmiş görsel
+  olmadan kesin kök neden ölçülemedi; koddaki üç zayıflık düzeltildi: (1) model kutusu bir tespit
+  listesi dönerse yalnızca İLKİ alınıyordu (iki üründen birinin kutusu: arkadaki bidonun tabanı
+  %7 yukarıda okunur); artık listenin ve `products` dizisinin (her ürünün kendi kutusu, istem ve
+  şema bunu ister) birleşik kutusu alınır. (2) "Fiziksel bütünleşme" istemi tabanın önüne yaprak /
+  taş koyduruyordu; tabanı örten öğe ölçülen tabanı yükseltir: bölge şablonunda öğe tabana yandan
+  dokunur, alt kenar görünür kalır (ölçüm istemi de "örtülse bile ymax tabanın yeridir" der).
+  (3) İstem grup için açık değildi: artık "EVERY product's base stands on that one ground line …
+  Any spare room in that place stays ABOVE the group … never centre the group vertically" ve sayılı
+  sınırda "(the base of EVERY product in the group)". Grup kutunun genişliğine sığmıyorsa hedef boy
+  genişlikten hesaplanır (`widthLimited`), taban aynı çizgide kalır, istem bunu söyler.
+- **Kabartma yazı etiket hatası sayılıyordu ("'Stoller USA' kabartması 'Stoller' olmuş").** Marka
+  sözcüğü içeren her satır ana satırdır; OCR'ın ve modelin notu doğrudan etiket hatası oluyordu.
+  `minorLabelNote`: notun her parçası (";" ile) kabartma / kalıp yazısıyla ilgiliyse, yalnızca
+  okunamamaktan söz ediyorsa ya da alıntılı çift ikincil bir farksa (`minorLabelPair`: okuma
+  yalnızca ürün adının sözcüklerini EKLER — "Algrow" → "Algrow NT", ya da ad dışı tek kısa sözcüğü
+  (≤ 3 harf: USA, TR, LTD) düşürür ve ad sözcüğü kalır) etiket hatası sayılmaz, raporda uyarı notuyla
+  "tamam" görünür. Rakam farkı, adın / markanın bir harfinin değişmesi ya da düşmesi, tip satırı
+  ("ORGANİK GÜBRE" → "ORGANİK") her zaman hata kalır; sözcükler birebir karşılaştırılır ("ALGROW" →
+  "ALGRAW" hata).
+- **Koyu sahnede renk yanlış alarmı (Algrow NT, #697687 / #4E5B64 / #6A3A05, referans #EAF0F4).**
+  Renk karşılaştırması ham RGB uzaklığıydı (70): loş ışıktaki beyaz şişe gri okunur. Artık
+  `colorsMatch`: ham uzaklık ya da **ışıktan arındırılmış** uzaklık (üretilen renk referans rengin
+  parlaklığına ölçeklenir, en çok ×4) 70'in altındaysa aynı renk: #697687 ~22, #4E5B64 ~27. Ton
+  değişimi ölçeklemeden sağ çıkar: turuncu, sarı, mavi hâlâ hata. Örnekleme alanı da düzeltildi:
+  Vision'ın kesimi ürünün altındaki toprağı / taşı da kapsar; #6A3A05 büyük olasılıkla oradan (ya da
+  etiketin turuncu bandından) geldi. Ürünün kendi kutusu biliniyorsa renk yalnızca o bölgeden ölçülür
+  (`regionWithin`, `measureCutoutRegion`); referansta turuncu bant varsa loş turuncu ona eşleşir.
+- Doğrulanamayan: ücretli deneme yapılmadı. Daraltılmış hedef kutunun ve izin cümlesinin uzun torbayı
+  gerçekten küçültüp küçültmediği, iki üründe tabanın asıl hangi nedenle yüksek ölçüldüğü ancak
+  gerçek üretimde görülür.
+
 ## Bölge şablonu (2026-12-06; ürün postu, Wecra)
 
 Ürünlü yeni bir **post** (carousel, story ve Reels değil) Wecra motorunda artık tasarım döngüsüne

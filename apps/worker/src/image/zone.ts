@@ -41,7 +41,10 @@ export interface ZoneFinding {
   note: string;
   /** English, for the corrective prompt. */
   fix: string;
-  /** How far off (0…1, share of the frame); the closest try wins when none fits. */
+  /**
+   * How far off (0…1; a headline-band intrusion up to SEVERITY_MAX); the closest try wins when
+   * none fits.
+   */
   severity: number;
   /**
    * Vertical drift (share of the frame height): > 0 the product stands too HIGH, < 0 too low.
@@ -66,6 +69,8 @@ export interface PlacementAdjust {
   /** The aimed height (the most the product may be) and the least it must still be. */
   maxHeight: number;
   minHeight: number;
+  /** The aimed width (share of the frame's width), when the product's proportions are known. */
+  maxWidth?: number;
   /** It reached up into this overlay band (the headline's or the logos'). */
   intoBand?: "headline" | "logo";
 }
@@ -74,6 +79,14 @@ export interface PlacementAdjust {
 
 /** The product may reach this far into an overlay band (shadow edges, a leaf tip). */
 export const OVERLAY_INTRUSION = 0.015;
+/**
+ * Reaching into the headline band is the owner's worst placement fault (the text would sit on the
+ * product): its severity grows this fast with the depth (5 % → 1.0, 2 % → 0.4), up to
+ * SEVERITY_MAX, so a try 5 % into the text loses to one 2 % in with its base 6 % high
+ * (PERLHUMUS, 2026-12-06: the 5 % try had been chosen). Other findings stay at most 1.
+ */
+export const TEXT_INTRUSION_WEIGHT = 20;
+export const SEVERITY_MAX = 2;
 /** The product may spill this far out of its box on any side (not into an overlay). */
 export const BOX_OVERFLOW = 0.04;
 /**
@@ -144,31 +157,97 @@ function bandBelowOf(zone: ImageZone) {
  */
 export const AIM_TOP_MARGIN = 0.06;
 export const AIM_TOP_SHARE = 0.12;
+/**
+ * A tall, narrow product (one product, reference width / height under TALL_ASPECT: a 25 kg sack
+ * standing up) gets a bigger margin: PERLHUMUS (2026-12-06) came out with its top at ~0.19–0.27
+ * for a box from 0.32, i.e. 5 % into the headline band, with the 0.06 margin. At most
+ * AIM_TOP_SHARE_TALL of the box's height, so the aimed height stays above the fill check's least
+ * size (FILL_MIN + 0.05 of the box).
+ */
+export const TALL_ASPECT = 0.7;
+export const AIM_TOP_MARGIN_TALL = 0.09;
+export const AIM_TOP_SHARE_TALL = 0.15;
 /** The aimed base line sits up to this far below the box's bottom (bases came out too high). */
 export const AIM_BASE_DROP = 0.015;
+/** Gap between products standing side by side, as a share of one product's width. */
+export const GROUP_GAP = 0.12;
+/** The stated width limit allows this much for a three-quarter view (wider than the photo). */
+export const WIDTH_SLACK = 1.1;
 
 /**
- * The box the prompt and the layout guide ask for: the real box with its top lowered (a safety
- * margin for the model's overshoot) and its base line a touch lower (never into the band below).
- * The fit check stays on the real box (`zoneFitFindings`).
+ * What stands in the box, when known: the product's own proportions (its reference cut-out's
+ * width / height), how many products stand side by side, and the picture's aspect ratio. With
+ * these the aimed box takes the product's real shape (`aimBox`); without them it is the box.
  */
-export function aimBox(zone: ImageZone): {
+export interface ZoneSubject {
+  productAspect?: number | null | undefined;
+  count?: number | undefined;
+  aspectRatio?: string | undefined;
+}
+
+/** Width / height of the whole group (side by side, with gaps); null when not known. */
+export function groupAspect(subject: ZoneSubject): number | null {
+  const a = subject.productAspect;
+  if (!a || !Number.isFinite(a) || a <= 0) return null;
+  const n = Math.max(1, subject.count ?? 1);
+  return a * (n + GROUP_GAP * (n - 1));
+}
+
+export interface AimedBox {
   top: number;
   bottom: number;
   left: number;
   right: number;
-} {
+  /**
+   * The group (or a wide product) is limited by the box's WIDTH: at the box's width it is
+   * shorter than the box, so the aimed top is lower (the spare room stays above it).
+   */
+  widthLimited?: boolean;
+}
+
+/**
+ * The box the prompt and the layout guide ask for: the real box with its top lowered (a safety
+ * margin for the model's overshoot) and its base line a touch lower (never into the band below).
+ * When the product's proportions are known (`subject`) the box takes its shape: as wide as the
+ * product is at that height (a tall sack gets a narrow box, and a bigger top margin), or, when
+ * the group is too wide for the box at that height, as tall as the group is at the box's width,
+ * its base on the same line. The fit check stays on the real box (`zoneFitFindings`).
+ */
+export function aimBox(zone: ImageZone, subject: ZoneSubject = {}): AimedBox {
   const p = boxOf(zone.product);
   const h = p.bottom - p.top;
   const below = bandBelowOf(zone);
   const room = (below ? below.box.top : 1) - p.bottom;
   const drop = Math.max(0, Math.min(AIM_BASE_DROP, room * 0.4));
-  return {
-    top: p.top + Math.min(AIM_TOP_MARGIN, h * AIM_TOP_SHARE),
+  const count = Math.max(1, subject.count ?? 1);
+  const aspect = groupAspect(subject);
+  const tall = count === 1 && aspect !== null && aspect < TALL_ASPECT;
+  const margin = tall
+    ? Math.min(AIM_TOP_MARGIN_TALL, h * AIM_TOP_SHARE_TALL)
+    : Math.min(AIM_TOP_MARGIN, h * AIM_TOP_SHARE);
+  const out: AimedBox = {
+    top: p.top + margin,
     bottom: p.bottom + drop,
     left: p.left,
     right: p.right,
   };
+  const frame = subject.aspectRatio ? aspectValue(subject.aspectRatio) : null;
+  if (aspect === null || !frame) return out;
+  const aimH = out.bottom - out.top;
+  const boxW = p.right - p.left;
+  // Width (share of the frame's width) the product has at the aimed height.
+  const needW = (aimH * aspect) / frame;
+  if (needW > boxW) {
+    // Too wide at that height: the box's width decides, the height follows, the base stays.
+    out.top = out.bottom - (boxW * frame) / aspect;
+    out.widthLimited = true;
+    return out;
+  }
+  const w = Math.min(boxW, needW * WIDTH_SLACK);
+  const cx = (p.left + p.right) / 2;
+  out.left = cx - w / 2;
+  out.right = cx + w / 2;
+  return out;
 }
 
 /** How far the product's top may rise above its box (into the gap under the headline band). */
@@ -269,14 +348,20 @@ export function zoneCompositionRule(input: {
   aspectRatio: string;
   productCount?: number;
   guideImage?: number | undefined;
+  /** One product's width / height in its reference photo (cut-out), when measured. */
+  productAspect?: number | null | undefined;
 }): string {
-  // Everything the model is told is the AIMED box (smaller, lower: `aimBox`); the check measures
-  // against the real one.
-  const p = aimBox(input.zone);
+  const count = input.productCount ?? 1;
+  // Everything the model is told is the AIMED box (smaller, lower, in the product's own shape
+  // when known: `aimBox`); the check measures against the real one.
+  const shaped = count > 0 && groupAspect({ productAspect: input.productAspect }) !== null;
+  const p = aimBox(
+    input.zone,
+    shaped ? { productAspect: input.productAspect, count, aspectRatio: input.aspectRatio } : {},
+  );
   const h = p.bottom - p.top;
   const w = p.right - p.left;
   const cx = (p.left + p.right) / 2;
-  const count = input.productCount ?? 1;
   const group = count > 1;
   // What fills the box: the product, the group of products, or (no product) the main subject.
   const subject = group ? "the product group" : count === 0 ? "the main subject" : "the product";
@@ -300,10 +385,17 @@ export function zoneCompositionRule(input: {
     `- Camera: ${cameraDistance(h)}, level with ${subject}'s middle (not looking down on it), just close enough that ${subject} fills ${shareWords(h)} of the frame's height from the base line up${w < 0.9 ? ` and at most ${shareWords(w)} of its width` : ""}: neither smaller (camera too far) nor larger (spilling out of its place).`,
     // The same layout as hard numbers: the words above were not kept on their own (6 posts,
     // 2026-12-06: the product 5–10 % of the frame too high every time). Measured on the result.
-    `- MEASURED LIMITS (the result is measured against these): ${subject}'s total height, ${group ? "every cap, handle and top edge" : "cap / handle / closure / top edge of the bag"} included, is at most ${pn(h)}% of the frame's height; its highest point is at least ${pn(p.top)}% of the frame's height below the top edge; its base is ${pn(baseGap)}% of the frame's height above the bottom edge. When unsure, make ${subject} a little smaller and lower, never bigger or higher.`,
+    `- MEASURED LIMITS (the result is measured against these): ${subject}'s total height, ${group ? "every cap, handle and top edge" : "cap / handle / closure / top edge of the bag"} included, is at most ${pn(h)}% of the frame's height${shaped ? `; its total width is at most ${pn(w)}% of the frame's width` : ""}; its highest point is at least ${pn(p.top)}% of the frame's height below the top edge; its base is ${pn(baseGap)}% of the frame's height above the bottom edge${group ? " (the base of EVERY product in the group)" : ""}. When unsure, make ${subject} a little smaller and lower, never bigger or higher.`,
+    // A big or tall pack (a 25 kg sack) was drawn "at true scale" ever bigger, into the headline
+    // band (PERLHUMUS, 2026-12-06): the permission to look modest is said out loud.
+    ...(count > 0
+      ? [
+          `- ${Subject} does NOT have to dominate or fill the frame: the scene stays visible around it, and it may look modest in this scene. Between a little too small and reaching above its place, always choose a little too small.`,
+        ]
+      : []),
     ...(group
       ? [
-          "- The products stand side by side as one group, on the same base line; the group together fills the place described here.",
+          `- The products stand side by side as one group, on the same base line: EVERY product's base stands on that one ground line, none set further back, higher up or on a raised surface; the group together fills the place described here.${p.widthLimited ? " The group is limited by the width: side by side it is shorter than its place is tall." : ""} Any spare room in that place stays ABOVE the group, as scene: never centre the group vertically, its base always on the line.`,
         ]
       : []),
     Math.abs(cx - 0.5) <= 0.05
@@ -364,6 +456,7 @@ export async function renderZoneGuide(
   zone: ImageZone,
   aspectRatio: string,
   longEdge = 1024,
+  subject: Omit<ZoneSubject, "aspectRatio"> = {},
 ): Promise<{ bytes: Uint8Array; mimeType: "image/png"; width: number; height: number }> {
   const aspect = aspectValue(aspectRatio) ?? 1;
   const width = aspect >= 1 ? longEdge : Math.round(longEdge * aspect);
@@ -387,8 +480,9 @@ export async function renderZoneGuide(
   paint({ top: 0, bottom: 1, left: 0, right: 1 }, GUIDE_COLORS.scene);
   for (const o of zone.overlays ?? []) paint(o.box, GUIDE_COLORS[o.kind]);
   // The AIMED box (smaller and lower than the real one, `aimBox`): the model fills what it is
-  // shown and overshoots it a little; the real box is never drawn.
-  const p = aimBox(zone);
+  // shown and overshoots it a little; the real box is never drawn. In the product's own shape
+  // when its proportions are known (the same box the prompt's numbers describe).
+  const p = aimBox(zone, { ...subject, aspectRatio });
   paint(p, GUIDE_COLORS.product);
   // The ceiling and the ground line: bold lines a little wider than the box, along its top edge
   // (nothing of the product above it) and its bottom edge (where the base stands).
@@ -446,6 +540,8 @@ export function zoneFitFindings(
   zone: ImageZone,
   measured: NormBox,
   frame?: { width: number; height: number; aspectRatio: string },
+  /** The product's proportions and count (the aimed box's shape, `aimBox`), when known. */
+  subject: ZoneSubject = {},
 ): ZoneFinding[] {
   const out: ZoneFinding[] = frame ? frameAspectFindings(frame) : [];
   const z = boxOf(zone.product);
@@ -454,14 +550,22 @@ export function zoneFitFindings(
   const left = measured.x;
   const right = measured.x + measured.width;
   // Too high or too big: how far, in numbers, against the aimed box (for the next try's prompt).
-  const aim = aimBox(zone);
+  const shaped =
+    groupAspect(subject) !== null && Boolean(subject.aspectRatio ?? frame?.aspectRatio);
+  const aim = aimBox(
+    zone,
+    shaped ? { ...subject, aspectRatio: subject.aspectRatio ?? frame?.aspectRatio } : {},
+  );
+  const aimH = aim.bottom - aim.top;
   const adjust: PlacementAdjust = {
     top,
     base: bottom,
     ceiling: aim.top,
     baseLine: aim.bottom,
-    maxHeight: aim.bottom - aim.top,
-    minHeight: (z.bottom - z.top) * (FILL_MIN + 0.05),
+    maxHeight: aimH,
+    // A group limited by the width is shorter than the box: its own aimed height is the least.
+    minHeight: Math.min((z.bottom - z.top) * (FILL_MIN + 0.05), aim.widthLimited ? aimH : 1),
+    ...(shaped ? { maxWidth: aim.right - aim.left } : {}),
   };
   const highFix = highFixText(adjust);
 
@@ -482,7 +586,10 @@ export function zoneFitFindings(
       fix: above
         ? `The product reaches up into the ${o.kind === "text" ? "headline" : "logo"} area at the top (by about ${pn(iy)}% of the frame height). ${highFix} Keep the scene continuing calmly above it.`
         : `The product reaches down into the ${o.kind === "text" ? "text" : "logo"} area at the bottom (by about ${pn(iy)}% of the frame height). Raise the product (its base higher in the frame) or pull the camera back so the ground continues below it, calm, under the ${o.kind === "text" ? "text" : "logos"}.`,
-      severity: Math.min(1, iy * 4),
+      severity:
+        o.kind === "text"
+          ? Math.min(SEVERITY_MAX, iy * TEXT_INTRUSION_WEIGHT)
+          : Math.min(1, iy * 4),
       vertical: above ? iy : -iy,
       ...(above ? { adjust } : {}),
     });
@@ -598,8 +705,12 @@ export function highFixText(
   const shown = height > 0 ? 1 - target / height : 0;
   const parts: string[] = [];
   if (shrink >= SHRINK_MIN && shown >= SHRINK_MIN) {
+    const width =
+      a.maxWidth !== undefined
+        ? ` and its width at most ${pn(a.maxWidth)}% of the frame width`
+        : "";
     parts.push(
-      `Make the whole product about ${pn(shown)}% smaller: its total height, cap / handle / top edge included, at most ${pn(target)}% of the frame height (it was ${pn(height)}%); pull the camera back rather than raising it.`,
+      `Make the whole product about ${pn(shown)}% smaller: its total height, cap / handle / top edge included, at most ${pn(target)}% of the frame height (it was ${pn(height)}%)${width}; pull the camera back rather than raising it.`,
     );
   }
   if (lift >= LIFT_MIN) {
@@ -624,7 +735,11 @@ export function highFixText(
  * headline band, or above the product's place, is the product's own (the cap). Only those
  * findings (`vertical` > 0) are returned, marked as measured on Vision's top edge.
  */
-export function zoneTopFindings(zone: ImageZone, visionBox: NormBox): ZoneFinding[] {
+export function zoneTopFindings(
+  zone: ImageZone,
+  visionBox: NormBox,
+  subject: ZoneSubject = {},
+): ZoneFinding[] {
   const z = boxOf(zone.product);
   if (visionBox.y >= z.top) return [];
   const left = Math.max(z.left, visionBox.x);
@@ -632,7 +747,7 @@ export function zoneTopFindings(zone: ImageZone, visionBox: NormBox): ZoneFindin
   const [l, r] = right - left > 0.01 ? [left, right] : [z.left, z.right];
   // The product's top from Vision; its bottom and sides as if it fitted (unknown, not judged).
   const probe = { x: l, y: visionBox.y, width: r - l, height: z.bottom - visionBox.y };
-  return zoneFitFindings(zone, probe)
+  return zoneFitFindings(zone, probe, undefined, subject)
     .filter((f) => (f.vertical ?? 0) > 0)
     .map((f) => ({ ...f, note: `${f.note} (Apple Vision'ın üst kenarından ölçüldü)` }));
 }
@@ -734,7 +849,7 @@ export async function bandFindings(bytes: Uint8Array, zone: ImageZone): Promise<
  * accepts the usual shapes and scales, and every failure says why (with the raw answer).
  */
 const LOCATE_SYSTEM =
-  "Bir ürün fotoğrafında ürünün (birden çok ürün varsa ürün grubunun tamamının) sınır kutusunu bul. Kutuyu box_2d olarak ver: [ymin, xmin, ymax, xmax], tamsayı, 0–1000 ölçeğinde (0 = üst/sol kenar, 1000 = alt/sağ kenar). Yalnızca ürünün kendisini (ambalaj, kapak, sap dahil) kapsa; gölgesini, üstünde durduğu kasayı, sandığı, taşı, kaideyi, masayı, zemini ve sahnedeki diğer nesneleri kapsama (ymax ürünün tabanıdır, altındaki yüzey değil). Ürün görünmüyorsa found=false ver. Yalnızca JSON döndür.";
+  "Bir ürün fotoğrafında ürünün (birden çok ürün varsa ürün grubunun tamamının) sınır kutusunu bul. Kutuyu box_2d olarak ver: [ymin, xmin, ymax, xmax], tamsayı, 0–1000 ölçeğinde (0 = üst/sol kenar, 1000 = alt/sağ kenar). Yalnızca ürünün kendisini (ambalaj, kapak, sap dahil) kapsa; gölgesini, üstünde durduğu kasayı, sandığı, taşı, kaideyi, masayı, zemini ve sahnedeki diğer nesneleri kapsama (ymax ürünün tabanıdır, altındaki yüzey değil). Önündeki bir yaprak ya da taş ürünün tabanını örtüyorsa ymax yine ürünün tabanının durduğu yerdir. Birden çok ürün varsa her ürünün kendi kutusunu da products dizisinde ver (name, box_2d); box_2d hepsini birlikte kapsasın. Ürün görünmüyorsa found=false ver. Yalnızca JSON döndür.";
 
 const LOCATE_SCHEMA = {
   type: "object",
@@ -744,6 +859,18 @@ const LOCATE_SCHEMA = {
       type: "array",
       items: { type: "number" },
       description: "[ymin, xmin, ymax, xmax], 0–1000",
+    },
+    products: {
+      type: "array",
+      description: "several products: each product's own box",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          box_2d: { type: "array", items: { type: "number" } },
+        },
+        required: ["box_2d"],
+      },
     },
   },
   required: ["found", "box_2d"],
@@ -914,25 +1041,60 @@ export function readLocatedBox(
     value = jsonOf(value);
     if (value === undefined) return fail("yanıt JSON olarak ayrıştırılamadı");
   }
-  // A bare [ymin, xmin, ymax, xmax] stays; a list of detections gives its first one.
+  // A bare [ymin, xmin, ymax, xmax] stays; a list of detections (one per product) is a group:
+  // their joint box (taking only the first one measured one product of two, its base or top
+  // off the group's).
+  let detections: unknown[] = [value];
   if (Array.isArray(value) && !(value.length === 4 && value.every((v) => !Number.isNaN(num(v))))) {
-    value = value.find(isDetection) ?? value[0];
+    const found = value.filter(isDetection);
+    detections = found.length > 0 ? found : [value[0]];
   }
-  let edges: Edges | null = null;
-  if (Array.isArray(value)) {
-    edges = rawEdges(value);
-  } else if (value && typeof value === "object") {
-    const o = value as Record<string, unknown>;
-    const found = typeof o.found === "string" ? o.found.trim().toLowerCase() : o.found;
-    if (found === false || found === "false") {
-      return fail("model ürünü bulamadığını söyledi (found=false)");
+  const all: Edges[] = [];
+  const add = (e: Edges | null) => {
+    if (!e) return;
+    all.push({
+      top: Math.min(e.top, e.bottom),
+      bottom: Math.max(e.top, e.bottom),
+      left: Math.min(e.left, e.right),
+      right: Math.max(e.left, e.right),
+    });
+  };
+  let refused = false;
+  for (const d of detections) {
+    if (Array.isArray(d)) {
+      add(rawEdges(d));
+    } else if (d && typeof d === "object") {
+      const o = d as Record<string, unknown>;
+      const found = typeof o.found === "string" ? o.found.trim().toLowerCase() : o.found;
+      if (found === false || found === "false") {
+        refused = true;
+        continue;
+      }
+      let e: Edges | null = null;
+      for (const key of BOX_KEYS) {
+        e = rawEdges(o[key]);
+        if (e) break;
+      }
+      add(e ?? rawEdges(o));
+      // Each product's own box (a group): the joint box covers every one of them.
+      if (Array.isArray(o.products)) {
+        for (const item of o.products) {
+          if (!item || typeof item !== "object") continue;
+          add(rawEdges((item as Record<string, unknown>).box_2d));
+        }
+      }
     }
-    for (const key of BOX_KEYS) {
-      edges = rawEdges(o[key]);
-      if (edges) break;
-    }
-    edges ??= rawEdges(o);
   }
+  if (all.length === 0 && refused) return fail("model ürünü bulamadığını söyledi (found=false)");
+  const edges: Edges | null =
+    all.length === 0
+      ? null
+      : all.reduce((u, e) => ({
+          top: Math.min(u.top, e.top),
+          bottom: Math.max(u.bottom, e.bottom),
+          left: Math.min(u.left, e.left),
+          right: Math.max(u.right, e.right),
+        }));
   if (!edges) return fail("yanıtta kutu alanı yok");
   let { top, bottom, left, right } = edges;
   if ([top, bottom, left, right].some(Number.isNaN)) return fail("kutu değerleri sayı değil");
