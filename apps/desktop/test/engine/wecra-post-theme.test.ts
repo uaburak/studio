@@ -7,13 +7,17 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  type BrandKit,
   type CanvasOperationResult,
   type Content,
   type ContentVersion,
   DEFAULT_POST_LAYOUT,
   type Job,
+  POST_LAYER,
   postFadePaint,
   postFadeStops,
+  postTopLogoBox,
+  resolvePostLayout,
 } from "@studio/contract";
 import { type CanvasFacts, readCanvas } from "@studio/design-kit/canvas";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -22,7 +26,11 @@ import { memoryDocumentSource } from "@/editor/documentSource";
 import { Engine } from "@/engine/Engine";
 import { EngineStore } from "@/engine/EngineStore";
 import { BUNDLED_FACES, fonts } from "@/engine/fonts";
-import { themeUpdates } from "../../src/renderer/features/canvas-runner/post-theme.ts";
+import {
+  MIN_TEXT_CONTRAST,
+  themeTextColor,
+  themeUpdates,
+} from "../../src/renderer/features/canvas-runner/post-theme.ts";
 import {
   applyCanvasJob,
   type CanvasRunnerDeps,
@@ -46,6 +54,32 @@ const INTER = resolve(
 );
 const PHOTO = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 const L = DEFAULT_POST_LAYOUT;
+const enc = (s: string) => new TextEncoder().encode(s);
+
+/** One wordmark in two versions (3:1): black for light backgrounds, white for dark ones. */
+const wordmark = (fill: string) =>
+  enc(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100" viewBox="0 0 300 100"><path d="M0 0H300V100H0Z" fill="${fill}"/></svg>`,
+  );
+/** A raster logo (PNG header, 600 × 200; the decoder is stubbed) in two versions. */
+function pngHead(width: number, height: number, tag: number): Uint8Array {
+  const b = new Uint8Array(34);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  new DataView(b.buffer).setUint32(16, width);
+  new DataView(b.buffer).setUint32(20, height);
+  b.set([8, 6, 0, 0, 0, tag], 24);
+  return b;
+}
+const LOGO_FILES: [string, Uint8Array][] = [
+  ["logo-black", wordmark("#000000")],
+  ["logo-white", wordmark("#FFFFFF")],
+  ["png-black", pngHead(600, 200, 1)],
+  ["png-white", pngHead(600, 200, 2)],
+];
+const KIT_LOGOS: BrandKit["logos"] = [
+  { assetId: "logo-black", background: "light", label: "Partner Agro (siyah)" },
+  { assetId: "logo-white", background: "dark", label: "Partner Agro (beyaz)" },
+];
 
 let sessions = 400;
 async function headlessEditor(message: unknown, images: BundleImages, fileName = "Post") {
@@ -69,8 +103,11 @@ const flat =
   async (_b: Uint8Array, width: number, height: number): Promise<Uint8ClampedArray> =>
     new Uint8ClampedArray(width * height * 4).fill(value);
 
-function fakeRunner(decode: (b: Uint8Array, w: number, h: number) => Promise<Uint8ClampedArray>) {
-  const assets = new Map<string, Uint8Array>([["photo-1", PHOTO]]);
+function fakeRunner(
+  decode: (b: Uint8Array, w: number, h: number) => Promise<Uint8ClampedArray>,
+  kit: Pick<BrandKit, "logos" | "postLayout"> | null = null,
+) {
+  const assets = new Map<string, Uint8Array>([["photo-1", PHOTO], ...LOGO_FILES]);
   const versions = new Map<number, ContentVersion>();
   let current = 0;
   let n = 0;
@@ -108,6 +145,7 @@ function fakeRunner(decode: (b: Uint8Array, w: number, h: number) => Promise<Uin
       contentUrl: (id: string) => `/api/assets/${id}/content`,
     },
     jobs: { create: async () => ({ id: `check-${++n}` }) as never },
+    ...(kit ? { brandKits: { get: async () => ({ brandId: "b1", ...kit }) as never } } : {}),
   };
   const deps: CanvasRunnerDeps = {
     api: api as never,
@@ -277,5 +315,234 @@ describe("ürün postu şablonu: görsel yerleşince tema", () => {
   it("themeUpdates: Fade yoksa yalnızca metinler", () => {
     const text = { id: "1:2" } as never;
     expect(themeUpdates([text], undefined, "light")).toEqual([{ nodeId: "1:2", fills: "#000000" }]);
+  });
+});
+
+/** A template post with its texts in `color` over `theme`'s fade (the worker's kit colours). */
+async function coloredPost(deps: CanvasRunnerDeps, theme: "light" | "dark", color: string) {
+  const stops = postFadeStops(L, theme, { topBottom: 242, footerTop: null }) ?? [];
+  await createCanvasJob(
+    job("canvas.create", {
+      slides: 1,
+      width: L.width,
+      height: L.height,
+      operations: [
+        {
+          tool: "create_nodes",
+          args: {
+            parentId: "frame:1",
+            nodes: [
+              { type: "RECTANGLE", name: "Picture", x: 0, y: 0, width: 1080, height: 1440 },
+              {
+                type: "RECTANGLE",
+                name: "Fade",
+                x: 0,
+                y: 0,
+                width: 1080,
+                height: 1440,
+                fills: [postFadePaint(stops)],
+              },
+              {
+                type: "TEXT",
+                name: "Product name",
+                characters: "SETT",
+                x: 60,
+                y: 150,
+                width: 960,
+                fontFamily: "Inter",
+                fontStyle: "Bold",
+                fontSize: 92,
+                textAlignHorizontal: "CENTER",
+                textAutoResize: "HEIGHT",
+                fills: color,
+              },
+            ],
+          },
+        },
+      ],
+    }),
+    deps,
+  );
+}
+
+/** The textless layout: the brand's logo on top (the worker's `logoNode`) over `theme`'s fade. */
+async function textlessPost(deps: CanvasRunnerDeps, logo: string, theme: "light" | "dark") {
+  const box = postTopLogoBox(L);
+  const stops =
+    postFadeStops(L, theme, { topBottom: L.topLogo.y + L.topLogo.height, footerTop: null }) ?? [];
+  await createCanvasJob(
+    job("canvas.create", {
+      slides: 1,
+      width: L.width,
+      height: L.height,
+      operations: [
+        {
+          tool: "create_nodes",
+          args: {
+            parentId: "frame:1",
+            nodes: [
+              { type: "RECTANGLE", name: "Picture", x: 0, y: 0, width: 1080, height: 1440 },
+              {
+                type: "RECTANGLE",
+                name: "Fade",
+                x: 0,
+                y: 0,
+                width: 1080,
+                height: 1440,
+                fills: [postFadePaint(stops)],
+              },
+              {
+                type: "RECTANGLE",
+                name: POST_LAYER.topLogo,
+                ...box,
+                image: { assetId: logo, scaleMode: "FIT", fitLayer: "center" },
+              },
+            ],
+          },
+        },
+      ],
+    }),
+    deps,
+  );
+}
+
+async function placePicture(deps: CanvasRunnerDeps, versions: Map<number, ContentVersion>) {
+  const picture = factsOf(versions.get(1)).nodes.find((n) => n.name === "Picture");
+  const out = await applyCanvasJob(
+    job("canvas.apply", {
+      version: 1,
+      operations: [
+        {
+          tool: "place_image",
+          args: { nodeId: picture?.id, assetId: "photo-1", scaleMode: "FILL" },
+        },
+      ],
+    }),
+    deps,
+  );
+  return { results: out.results as CanvasOperationResult[], facts: factsOf(versions.get(2)) };
+}
+
+const NAVY = "#1B2A4A";
+const CREAM = "#F5EBD7";
+
+describe("tema dönüşü: kitin metin rengi", () => {
+  it("koyu post (krem metin) parlak görselde kitin açık zemin rengine (lacivert) döner", async () => {
+    const { deps, versions } = fakeRunner(flat(245), {
+      logos: [],
+      postLayout: { textColor: { light: NAVY, dark: CREAM } },
+    });
+    await coloredPost(deps, "dark", CREAM);
+    const { results, facts } = await placePicture(deps, versions);
+    expect(results[1]?.summary).toContain(`kitin açık zemin metin rengine (${NAVY})`);
+    expect(facts.nodes.find((n) => n.name === "Product name")?.text?.color).toBe(NAVY);
+  });
+
+  it("açık post (lacivert metin) koyu görselde kitin koyu zemin rengine (krem) döner", async () => {
+    const { deps, versions } = fakeRunner(flat(8), {
+      logos: [],
+      postLayout: { textColor: { light: NAVY, dark: CREAM } },
+    });
+    await coloredPost(deps, "light", NAVY);
+    const { facts } = await placePicture(deps, versions);
+    expect(facts.nodes.find((n) => n.name === "Product name")?.text?.color).toBe(CREAM);
+  });
+
+  it("kitte tek renk (iki tema da lacivert): koyu zeminde okunmaz, beyaza düşer ve not edilir", async () => {
+    const { deps, versions } = fakeRunner(flat(8), {
+      logos: [],
+      postLayout: { textColor: { light: NAVY, dark: NAVY } },
+    });
+    await coloredPost(deps, "light", NAVY);
+    const { results, facts } = await placePicture(deps, versions);
+    expect(results[1]?.summary).toContain("okunmuyor");
+    expect(results[1]?.summary).toContain("metinler beyaza");
+    expect(facts.nodes.find((n) => n.name === "Product name")?.text?.color).toBe("#FFFFFF");
+  });
+
+  it("themeTextColor: kit rengi yoksa varsayılan; okunmayan kit rengi varsayılana düşer", () => {
+    expect(themeTextColor(L, "dark")).toEqual({ color: "#FFFFFF", custom: false, fallback: null });
+    const r = themeTextColor(resolvePostLayout({ textColor: { dark: NAVY } }), "dark");
+    expect(r.color).toBe("#FFFFFF");
+    expect(r.fallback?.color).toBe(NAVY);
+    expect(r.fallback?.contrast).toBeLessThan(MIN_TEXT_CONTRAST);
+    expect(themeTextColor(resolvePostLayout({ textColor: { dark: CREAM } }), "dark").color).toBe(
+      CREAM,
+    );
+  });
+});
+
+/** The colour the top logo is drawn in (the SVG's vectors, children of the `Logo` frame). */
+function topLogoColor(facts: CanvasFacts): string | null {
+  const logo = facts.nodes.find((n) => n.name === POST_LAYER.topLogo && n.parent === null);
+  const child = facts.nodes.find((n) => n.parent === logo?.id);
+  const fill = child?.fills.find((f) => f.type === "solid");
+  return fill?.type === "solid" ? fill.color : null;
+}
+
+const sha1 = async (b: Uint8Array) =>
+  Array.from(new Uint8Array(await crypto.subtle.digest("SHA-1", b as BufferSource)), (x) =>
+    x.toString(16).padStart(2, "0"),
+  ).join("");
+
+describe("tema dönüşü: metinsiz düzenin üst logosu", () => {
+  it("açık post koyu görselde koyuya döner; üst logo aynı yuvada beyaz sürüme değişir", async () => {
+    const { deps, versions } = fakeRunner(flat(8), { logos: KIT_LOGOS });
+    await textlessPost(deps, "logo-black", "light");
+    const first = factsOf(versions.get(1));
+    const before = first.nodes.find((n) => n.name === POST_LAYER.topLogo && n.parent === null);
+    expect(topLogoColor(first)).toBe("#000000");
+    const { results, facts } = await placePicture(deps, versions);
+    expect(results[1]?.ok).toBe(true);
+    expect(results[1]?.summary).toContain("Fade'in üst rengi siyaha");
+    expect(results[1]?.summary).toContain("Üst logo koyu zemin sürümüne");
+    const logos = facts.nodes.filter((n) => n.name === POST_LAYER.topLogo && n.parent === null);
+    expect(logos).toHaveLength(1);
+    expect(topLogoColor(facts)).toBe("#FFFFFF");
+    // The same box, the same fit (the logo's own 3:1, centred in the template's slot).
+    expect(logos[0]?.bounds).toEqual(before?.bounds);
+    // The same place in the stack: right above the Fade.
+    const order = facts.nodes.filter((n) => n.parent === null).map((n) => n.name);
+    expect(order.indexOf(POST_LAYER.topLogo)).toBe(order.indexOf("Fade") + 1);
+    const gradient = facts.nodes
+      .find((n) => n.name === "Fade")
+      ?.fills.find((f) => f.type === "gradient");
+    expect(gradient?.type === "gradient" ? gradient.stops[0]?.color : null).toBe("#000000");
+  });
+
+  it("raster logo (resim dolgusu) da karşı sürümüne değişir", async () => {
+    const { deps, versions } = fakeRunner(flat(245), {
+      logos: [
+        { assetId: "png-black", background: "light", label: "Marka logo siyah" },
+        { assetId: "png-white", background: "dark", label: "Marka logo beyaz" },
+      ],
+    });
+    await textlessPost(deps, "png-white", "dark");
+    const { results, facts } = await placePicture(deps, versions);
+    expect(results[1]?.summary).toContain("Üst logo açık zemin sürümüne");
+    const logo = facts.nodes.find((n) => n.name === POST_LAYER.topLogo && n.parent === null);
+    const image = logo?.fills.find((f) => f.type === "image");
+    const black = LOGO_FILES.find(([id]) => id === "png-black")?.[1] as Uint8Array;
+    expect(image?.type === "image" ? image.image : null).toBe(await sha1(black));
+  });
+
+  it("kitte karşı sürüm yoksa logo kalır ve uyarı verilir", async () => {
+    const { deps, versions } = fakeRunner(flat(8), {
+      logos: [{ assetId: "logo-black", background: "light", label: "Partner Agro (siyah)" }],
+    });
+    await textlessPost(deps, "logo-black", "light");
+    const { results, facts } = await placePicture(deps, versions);
+    expect(results[1]?.summary).toContain("Uyarı: üst logo açık zemin sürümünde kaldı");
+    expect(results[1]?.summary).toContain("koyu zemin (açık renkli) sürümü yok");
+    expect(topLogoColor(facts)).toBe("#000000");
+  });
+
+  it("kit okunamazsa tema yine döner, logo kalır ve uyarı verilir", async () => {
+    const { deps, versions } = fakeRunner(flat(8));
+    await textlessPost(deps, "logo-black", "light");
+    const { results, facts } = await placePicture(deps, versions);
+    expect(results[1]?.summary).toContain("Fade'in üst rengi siyaha");
+    expect(results[1]?.summary).toContain("Uyarı: üst logo");
+    expect(topLogoColor(facts)).toBe("#000000");
   });
 });

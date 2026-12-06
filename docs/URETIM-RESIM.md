@@ -855,6 +855,27 @@ hesabı ya da sunucusu gerekmez; Claude CLI de gerekmez (içerik planı Claude y
    planlanan post parlak bantta (≥ 0.45) açığa döner: metin rengi ve `Fade`'in üst rengi aynı
    sürümde, aynı `canvas.apply` içinde bir `update_nodes` ile çevrilir (işin sonuçlarında Türkçe
    özetle). Şablon katmanı olmayan postlara dokunulmaz.
+   **Kit değerleri** (2026-12-07): dönüş yalnızca gerektiğinde marka kitini okur
+   (`GET /api/brands/{id}/kit`) ve `resolvePostLayout` ile worker'ın kurduğu değerleri kullanır:
+   metinler kitin o tema için metin rengini (`postLayout.textColor`; ör. açık zeminde lacivert, koyu
+   zeminde krem), `Fade`'in üstü kitin geçiş rengini alır. Kit rengi temanın geçiş rengi üzerinde
+   okunmuyorsa (kontrast < 3:1, `MIN_TEXT_CONTRAST`; ölçü `@studio/design-kit/lint`
+   `contrastRatio`) metinler siyah / beyaz yapılır ve sonuçta "Uyarı: … okunmuyor" yazar. Kit
+   rengi yoksa ya da kit okunamazsa davranış eskisi gibidir (siyah / beyaz).
+   **Metinsiz düzen ve üst logo**: metin yoksa ölçülen bant üst `Logo`nun bandıdır, planlanan tema
+   `Fade`'in üst renginden okunur. Tema dönünce üst logo aynı logonun karşı zemin sürümüne
+   değiştirilir (`logoFor`; logo ailesi, profil karesi ve SVG önceliği kuralları worker'la aynı:
+   `packages/contract/src/post-layout.ts`'e taşındı, worker oradan alır). Şu anki logo raster ise
+   resminin anahtarından (dosyanın SHA-1'i), SVG ise (vektör katmanları) oranından ve planlanan
+   tema için seçilecek sürüm olmasından tanınır. Yeni logo aynı yuvada (`postTopLogoBox`), aynı
+   sığdırmayla (`image.fitLayer: "center"`, FIT) kurulur, eskisinin katman sırasına konur, eskisi
+   silinir. Kitte karşı sürüm yoksa, logo tanınamazsa ya da etiketi aileyi söylemiyorsa logo kalır
+   ve sonuçta "Uyarı: üst logo … kaldı" yazar. Alt şerit logolarına dokunulmaz (alt geçiş her iki
+   temada siyah).
+   **iPhone**: Mac'te tuval yürütücüsü bağlı değilken hub `canvas.apply` işini telefonun tuval
+   worker'ına verir (`apps/apple/WecraWeb/src/jobs.ts`, masaüstünün aynı `runCanvasJob`'u). Önceden
+   oraya görsel çözücü verilmediği için tema hiç çevrilmiyordu; artık Mac sayfasının çözücüsü
+   (`browserDecodeImage`, OffscreenCanvas) verilir ve dönüş iki yerde aynı kodla çalışır.
 7. **Kit notuyla çatışma**: kitteki "Ürün postu düzeni" notu şablon yolunda tasarım talimatına
    eklenmez; şablon kazanır (not HTML/SVG/kod motorlarında ve eski Wecra yolunda geçerli kalır).
 8. **Sohbet tarafı**: sohbet istemi (kural 9) ve `agent/skills/urun-postu` ajanın brief'e yalnızca
@@ -863,6 +884,7 @@ hesabı ya da sunucusu gerekmez; Claude CLI de gerekmez (içerik planı Claude y
    izin kartı şablon yolunda görselin gerçek oranını (3:4) gösterir; varsayılan sahne tarifi
    (`PRODUCT_SCENE_IMAGE_BRIEF`) boş alan istemez.
 
-Sınırlar: tema düzeltmesi varsayılan metin renklerini kullanır (kitte özel `textColor` verilse de);
-iPhone'daki tuval yürütücüsü (WecraWeb) temayı çevirmez; metinsiz düzendeki üst logo tema çevrilince
-değiştirilmez.
+Sınırlar: tema düzeltmesi yalnızca `canvas.apply` ile yerleşen görselde çalışır; Mac'te ya da
+iPhone'da tuvalde elle yerleştirilen görselde çalışmaz. Kit tabanlı logo listesinde logonun oranı
+dosyadan okunur (worker varlık analizini kullanır); onaylı profilin logo adları değil kitin
+etiketleri kullanılır.
