@@ -41,6 +41,7 @@ export * from "./music.ts";
 export * from "./plan.ts";
 export * from "./plan-schedule.ts";
 export * from "./planning.ts";
+export * from "./post-layout.ts";
 export * from "./protocol.ts";
 export * from "./publish-details.ts";
 export * from "./publishing.ts";

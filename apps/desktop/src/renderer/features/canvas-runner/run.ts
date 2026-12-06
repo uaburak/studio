@@ -28,6 +28,7 @@ import {
   type Content,
   type ContentVersion,
   type Job,
+  MAX_CANVAS_OPERATIONS,
   resolveCanvasFrameRefs,
 } from "@studio/contract";
 import { canvasOutline } from "@studio/design-kit/canvas";
@@ -51,6 +52,7 @@ import {
 import type { DecodeImage } from "../wecra-import/pixel-diff.ts";
 import type { ImportDeps } from "./import.ts";
 import { applyOperations, headlessToolEnv } from "./operations.ts";
+import { matchPostTheme } from "./post-theme.ts";
 
 export type RunnerApi = VersionApi & {
   contents: Pick<ApiClient["contents"], "get"> & {
@@ -218,6 +220,10 @@ export async function applyCanvasJob(job: Job, deps: CanvasRunnerDeps): Promise<
           4_000,
         ),
       );
+    // A product post template's picture: its theme follows the picture (post-theme.ts).
+    await deps.settle(ed);
+    const themed = await matchPostTheme(ed, payload.operations, results, deps).catch(() => null);
+    if (themed && results.length < MAX_CANVAS_OPERATIONS) results.push(themed);
     const after = await documentHash(ed.engine.encodeDocumentKiwi());
     if (after === before)
       throw new CanvasJobError(

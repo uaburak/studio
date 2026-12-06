@@ -98,6 +98,26 @@ describe("brand kit", () => {
     expect(await env.MEDIA.head(`brands/${brand.id}/kit.json`)).not.toBeNull();
   });
 
+  it("ürün postu şablonunu (postLayout) saklar; verilmezse korur, null ile kaldırır", async () => {
+    const brand = await createBrand();
+    const postLayout = { styles: { headline: { fontSize: 80 } }, footer: { y: 1300 } };
+    const saved = await api("PUT", kitPath(brand.id), { notes: "a", postLayout });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect(BrandKit.parse(saved.body).postLayout).toEqual(postLayout);
+    // A save that does not name it (the Mac app's kit editor) keeps it.
+    const kept = BrandKit.parse((await api("PUT", kitPath(brand.id), { notes: "b" })).body);
+    expect(kept).toMatchObject({ notes: "b", postLayout });
+    const removed = BrandKit.parse(
+      (await api("PUT", kitPath(brand.id), { postLayout: null })).body,
+    );
+    expect(removed.postLayout).toBeUndefined();
+    expectError(
+      await api("PUT", kitPath(brand.id), { postLayout: { width: 10 } }),
+      400,
+      "validation_error",
+    );
+  });
+
   it("refuses files of another brand, wrong kinds and bad input", async () => {
     const brand = await createBrand();
     const other = await createBrand();

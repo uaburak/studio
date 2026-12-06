@@ -109,6 +109,7 @@ import {
 import { isSvgRevision, runSvgGenerate } from "./svg/engine.ts";
 import { runTemplateGenerate, type TemplateAiCaller } from "./template.ts";
 import { productPictures, runWecraGenerate } from "./wecra/engine.ts";
+import { usesPostTemplate } from "./wecra/post-template.ts";
 
 export interface ContentGenerateDeps extends AgentDeps {
   /** Shared Chromium renderer (lazily launched). */
@@ -330,8 +331,14 @@ async function runContentGenerate(
     if (facts) addProductFacts(payload, facts);
     // A new product post follows the brand's product-post layout from its kit (kit-layout.ts):
     // by code, so a plan item, `generate_post` and every engine get it alike. A revision keeps its
-    // design and a brand template its own layout.
-    if (payload.baseVersion === undefined && !payload.template && payload.type !== "reel") {
+    // design and a brand template its own layout. A Wecra product post is built from the brand's
+    // post template instead (wecra/post-template.ts): the template wins over the note.
+    if (
+      payload.baseVersion === undefined &&
+      !payload.template &&
+      payload.type !== "reel" &&
+      !usesPostTemplate(payload, payload.type ?? current.type, factIds)
+    ) {
       const note = await loadProductLayoutNote(api, brandId, signal);
       if (note) addProductFacts(payload, productLayoutInstruction(note));
     }

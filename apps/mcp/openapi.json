@@ -529,6 +529,9 @@
           "notes": {
             "type": "string"
           },
+          "postLayout": {
+            "$ref": "#/components/schemas/PostLayoutTemplate"
+          },
           "updatedAt": {
             "type": ["string", "null"],
             "format": "date-time"
@@ -664,6 +667,484 @@
         },
         "required": ["assetId"]
       },
+      "PostLayoutTemplate": {
+        "type": "object",
+        "properties": {
+          "width": {
+            "type": "integer",
+            "minimum": 320,
+            "maximum": 4000
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 320,
+            "maximum": 4000
+          },
+          "text": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              },
+              "width": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              }
+            }
+          },
+          "styles": {
+            "type": "object",
+            "properties": {
+              "productName": {
+                "type": "object",
+                "properties": {
+                  "fontFamily": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "fontStyle": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "fontSize": {
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 400
+                  },
+                  "minFontSize": {
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 400
+                  },
+                  "lineHeight": {
+                    "type": "number",
+                    "minimum": 50,
+                    "maximum": 300
+                  },
+                  "uppercase": {
+                    "type": "boolean"
+                  },
+                  "maxLines": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 6
+                  },
+                  "maxChars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300
+                  }
+                }
+              },
+              "productType": {
+                "type": "object",
+                "properties": {
+                  "fontFamily": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "fontStyle": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "fontSize": {
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 400
+                  },
+                  "minFontSize": {
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 400
+                  },
+                  "lineHeight": {
+                    "type": "number",
+                    "minimum": 50,
+                    "maximum": 300
+                  },
+                  "uppercase": {
+                    "type": "boolean"
+                  },
+                  "maxLines": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 6
+                  },
+                  "maxChars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300
+                  }
+                }
+              },
+              "productNames": {
+                "type": "object",
+                "properties": {
+                  "fontFamily": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "fontStyle": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "fontSize": {
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 400
+                  },
+                  "minFontSize": {
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 400
+                  },
+                  "lineHeight": {
+                    "type": "number",
+                    "minimum": 50,
+                    "maximum": 300
+                  },
+                  "uppercase": {
+                    "type": "boolean"
+                  },
+                  "maxLines": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 6
+                  },
+                  "maxChars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300
+                  }
+                }
+              },
+              "headline": {
+                "type": "object",
+                "properties": {
+                  "fontFamily": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "fontStyle": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "fontSize": {
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 400
+                  },
+                  "minFontSize": {
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 400
+                  },
+                  "lineHeight": {
+                    "type": "number",
+                    "minimum": 50,
+                    "maximum": 300
+                  },
+                  "uppercase": {
+                    "type": "boolean"
+                  },
+                  "maxLines": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 6
+                  },
+                  "maxChars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300
+                  }
+                }
+              },
+              "subline": {
+                "type": "object",
+                "properties": {
+                  "fontFamily": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "fontStyle": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "fontSize": {
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 400
+                  },
+                  "minFontSize": {
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 400
+                  },
+                  "lineHeight": {
+                    "type": "number",
+                    "minimum": 50,
+                    "maximum": 300
+                  },
+                  "uppercase": {
+                    "type": "boolean"
+                  },
+                  "maxLines": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 6
+                  },
+                  "maxChars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300
+                  }
+                }
+              }
+            }
+          },
+          "layouts": {
+            "type": "object",
+            "properties": {
+              "product": {
+                "$ref": "#/components/schemas/PostTextLayout"
+              },
+              "campaign": {
+                "$ref": "#/components/schemas/PostTextLayout"
+              }
+            }
+          },
+          "topLogo": {
+            "type": "object",
+            "properties": {
+              "width": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              },
+              "height": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              },
+              "y": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              }
+            }
+          },
+          "footer": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              },
+              "y": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              },
+              "width": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              },
+              "height": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              },
+              "slots": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PostLogoSlot"
+                },
+                "maxItems": 3
+              }
+            }
+          },
+          "fade": {
+            "type": "object",
+            "properties": {
+              "light": {
+                "type": "object",
+                "properties": {
+                  "topColor": {
+                    "type": "string",
+                    "pattern": "^#[0-9A-Fa-f]{6}$"
+                  },
+                  "topAlpha": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "extend": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 4000
+                  },
+                  "bottomAlpha": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                }
+              },
+              "dark": {
+                "type": "object",
+                "properties": {
+                  "topColor": {
+                    "type": "string",
+                    "pattern": "^#[0-9A-Fa-f]{6}$"
+                  },
+                  "topAlpha": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "extend": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 4000
+                  },
+                  "bottomAlpha": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                }
+              },
+              "bottomColor": {
+                "type": "string",
+                "pattern": "^#[0-9A-Fa-f]{6}$"
+              },
+              "bottomRise": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              }
+            }
+          },
+          "textColor": {
+            "type": "object",
+            "properties": {
+              "light": {
+                "type": "string",
+                "pattern": "^#[0-9A-Fa-f]{6}$"
+              },
+              "dark": {
+                "type": "string",
+                "pattern": "^#[0-9A-Fa-f]{6}$"
+              }
+            }
+          },
+          "zone": {
+            "type": "object",
+            "properties": {
+              "gapTop": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              },
+              "gapBottom": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              },
+              "edge": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              },
+              "side": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 4000
+              }
+            }
+          }
+        }
+      },
+      "PostTextLayout": {
+        "type": "object",
+        "properties": {
+          "top": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4000
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostTextBlock"
+            },
+            "minItems": 1,
+            "maxItems": 4
+          }
+        },
+        "required": ["top", "blocks"]
+      },
+      "PostTextBlock": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/PostTextRole"
+          },
+          "gapBefore": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4000
+          }
+        },
+        "required": ["role", "gapBefore"]
+      },
+      "PostTextRole": {
+        "type": "string",
+        "enum": ["productName", "productType", "productNames", "headline", "subline"]
+      },
+      "PostLogoSlot": {
+        "type": "object",
+        "properties": {
+          "slot": {
+            "$ref": "#/components/schemas/PostLogoSlotName"
+          },
+          "width": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4000
+          },
+          "height": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 4000
+          },
+          "assetId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": ["slot", "width", "height"]
+      },
+      "PostLogoSlotName": {
+        "type": "string",
+        "enum": ["left", "center", "right"]
+      },
       "BrandKitPut": {
         "type": "object",
         "properties": {
@@ -703,6 +1184,16 @@
             "type": "string",
             "maxLength": 10000,
             "default": ""
+          },
+          "postLayout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PostLayoutTemplate"
+              },
+              {
+                "type": ["object", "null"]
+              }
+            ]
           }
         }
       },
