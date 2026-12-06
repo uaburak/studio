@@ -36,7 +36,8 @@
   ],
   "AiKeyProvider": [
     "gemini",
-    "openai"
+    "openai",
+    "anthropic"
   ],
   "AiProvider": [
     "claude",
@@ -59,7 +60,8 @@
     "codex",
     "openai",
     "antigravity",
-    "elevenlabs"
+    "elevenlabs",
+    "anthropic"
   ],
   "AltTextSource": [
     "auto",
@@ -148,6 +150,7 @@
     "ai_key.save",
     "ai_key.delete",
     "ai.budget",
+    "ai.claude_auth",
     "brand.ai_cap",
     "worker_token.create",
     "worker_token.revoke",
@@ -268,6 +271,10 @@
     "signing_in",
     "not_installed",
     "error"
+  ],
+  "ClaudeAuthMode": [
+    "subscription",
+    "api_key"
   ],
   "ClaudeLimitChoice": [
     "gemini",
@@ -577,6 +584,18 @@
     "partial",
     "deleted",
     "error"
+  ],
+  "PostLogoSlotName": [
+    "left",
+    "center",
+    "right"
+  ],
+  "PostTextRole": [
+    "productName",
+    "productType",
+    "productNames",
+    "headline",
+    "subline"
   ],
   "ProductLabelSource": [
     "owner",

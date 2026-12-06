@@ -363,15 +363,17 @@ public enum HostLockout {
 
 // MARK: - AI keys and preferences
 
-/// Providers whose API key the vault keeps (`AiKeyProvider`).
+/// Providers whose API key the vault keeps (`AiKeyProvider`). `anthropic`: Claude Code runs on
+/// it when the owner picks "API anahtarı" (`AIPreferences.claudeAuth`).
 public enum AIKeyProvider: String, OpenEnum {
-    case gemini, openai
+    case gemini, openai, anthropic
     case unknown
 
     public var displayName: String {
         switch self {
         case .gemini: "Gemini API anahtarı"
         case .openai: "OpenAI API anahtarı"
+        case .anthropic: "Anthropic (Claude) API anahtarı"
         case .unknown: "API anahtarı"
         }
     }
@@ -381,7 +383,16 @@ public enum AIKeyProvider: String, OpenEnum {
         switch self {
         case .gemini: URL(string: "https://aistudio.google.com/apikey")
         case .openai: URL(string: "https://platform.openai.com/api-keys")
+        case .anthropic: URL(string: "https://platform.claude.com/settings/keys")
         case .unknown: nil
+        }
+    }
+
+    /// What "Anahtarı sil" means for the work on the Mac.
+    public var deleteNote: String {
+        switch self {
+        case .anthropic: "Claude bundan sonra Mac'teki Claude Code girişiyle (abonelik) çalışır."
+        default: "Worker bundan sonra bu anahtarı kullanmaz (varsa depodaki .env'e döner)."
         }
     }
 }
@@ -445,16 +456,19 @@ public struct AIPreferencesPut: Encodable, Sendable, Hashable {
     public var clearBudget: Bool
     public var stopAtBudget: Bool?
     public var mediaCaptions: Bool?
+    /// How Claude Code signs in: the subscription or the Anthropic API key.
+    public var claudeAuth: ClaudeAuthMode?
 
-    public init(claudeLimit: ClaudeLimitMode? = nil, monthlyBudgetUsd: Double? = nil, clearBudget: Bool = false, stopAtBudget: Bool? = nil, mediaCaptions: Bool? = nil) {
+    public init(claudeLimit: ClaudeLimitMode? = nil, monthlyBudgetUsd: Double? = nil, clearBudget: Bool = false, stopAtBudget: Bool? = nil, mediaCaptions: Bool? = nil, claudeAuth: ClaudeAuthMode? = nil) {
         self.claudeLimit = claudeLimit
         self.monthlyBudgetUsd = monthlyBudgetUsd
         self.clearBudget = clearBudget
         self.stopAtBudget = stopAtBudget
         self.mediaCaptions = mediaCaptions
+        self.claudeAuth = claudeAuth
     }
 
-    private enum CodingKeys: String, CodingKey { case claudeLimit, monthlyBudgetUsd, stopAtBudget, mediaCaptions }
+    private enum CodingKeys: String, CodingKey { case claudeLimit, monthlyBudgetUsd, stopAtBudget, mediaCaptions, claudeAuth }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -466,6 +480,7 @@ public struct AIPreferencesPut: Encodable, Sendable, Hashable {
         }
         try container.encodeIfPresent(stopAtBudget, forKey: .stopAtBudget)
         try container.encodeIfPresent(mediaCaptions, forKey: .mediaCaptions)
+        try container.encodeIfPresent(claudeAuth, forKey: .claudeAuth)
     }
 }
 

@@ -71,6 +71,7 @@ const SERVICE_LABELS: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
   antigravity: "Antigravity",
+  anthropic: "Claude (API anahtarı)",
 };
 
 /** "OpenAI"; an unknown service keeps its own name. */

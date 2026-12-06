@@ -10,6 +10,7 @@ struct SampleSettings: Sendable {
     var keys: [AIKeyProvider: AIKeyState] = [
         .gemini: AIKeyState(provider: .gemini, configured: true, valid: true, checkedAt: Date(), detail: "Anahtar geçerli; 12 model.", models: ["gemini-flash"]),
         .openai: AIKeyState(provider: .openai, configured: false),
+        .anthropic: AIKeyState(provider: .anthropic, configured: false),
     ]
     var preferences = AIPreferences()
     var publishing = PublishingStatus.unknownLocal
@@ -140,6 +141,7 @@ extension SampleBackend {
         if input.clearBudget { next.monthlyBudgetUsd = nil } else if let budget = input.monthlyBudgetUsd { next.monthlyBudgetUsd = budget }
         if let stop = input.stopAtBudget { next.stopAtBudget = stop }
         if let captions = input.mediaCaptions { next.mediaCaptions = captions }
+        if let auth = input.claudeAuth { next.claudeAuth = auth }
         next.updatedAt = sampleNow
         settingsSample.preferences = next
         return next
