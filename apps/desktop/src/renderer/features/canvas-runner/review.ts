@@ -68,6 +68,24 @@ function overlap(a: Box, b: Box): number {
   return w > 0 && h > 0 ? w * h : 0;
 }
 const round = (v: number) => Math.round(v);
+
+/**
+ * A text of two lines or more: its last line's text and each line's width (px, as Wecra set
+ * them) — the product post template balances a lone short word on the last line with them
+ * (worker wecra/post-template.ts `fitPostTexts`).
+ */
+export function lineFacts(t: {
+  characters: string;
+  lines: readonly { w: number; from: number; to: number }[];
+}): { lastLine?: string; lineWidths?: number[] } {
+  const inked = t.lines.filter((l) => l.w > 0.5 && t.characters.slice(l.from, l.to).trim());
+  const last = inked.at(-1);
+  if (inked.length < 2 || !last) return {};
+  return {
+    lastLine: t.characters.slice(last.from, last.to).trim().slice(0, 80),
+    lineWidths: inked.slice(0, 8).map((l) => Math.round(l.w * 10) / 10),
+  };
+}
 const isPictureArea = (name: string) =>
   PICTURE_AREAS.some((a) => a.toLocaleLowerCase("tr") === name.trim().toLocaleLowerCase("tr"));
 const isLogo = (n: CanvasNode) => n.mark?.type === "logo" || /^logo\b/i.test(n.name.trim());
@@ -146,6 +164,7 @@ export function reviewSession(ed: EditorController, o: ReviewOptions): SessionRe
               letterSpacing: Math.round(node.text.letterSpacing * 100) / 100,
               autoResize: node.text.autoResize,
               lines: node.text.lines.length,
+              ...lineFacts(node.text),
             }
           : l.text;
       return { ...l, ...(text ? { text } : {}), ...(x ?? {}) };

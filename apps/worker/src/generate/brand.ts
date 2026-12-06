@@ -320,6 +320,11 @@ export interface KitForDesign {
   kit: BrandKit;
   /** Logo asset id -> file extension (`svg`, `png`); logos of an unknown type are left out. */
   logoExt: Readonly<Record<string, string>>;
+  /**
+   * Logo asset id -> width / height from the asset's analysis, when known (a square profile
+   * picture is told from a wide logo: the product post template does not use it).
+   */
+  logoAspect?: Readonly<Record<string, number>>;
 }
 
 const LOGO_EXT_BY_MIME: Record<string, string> = {
@@ -346,6 +351,7 @@ export async function loadKitForDesign(
   }
   if (!kitUsableForDesign(kit)) return null;
   const logoExt: Record<string, string> = {};
+  const logoAspect: Record<string, number> = {};
   for (const logo of kit.logos) {
     try {
       const asset = await api.client.assets.get(logo.assetId, init);
@@ -353,12 +359,14 @@ export async function loadKitForDesign(
       const byName = /\.([a-z0-9]+)$/i.exec(asset.originalFilename ?? "")?.[1]?.toLowerCase();
       const ext = LOGO_EXT_BY_MIME[mime] ?? (byName === "jpeg" ? "jpg" : byName);
       if (ext && LOGO_EXTS.has(ext)) logoExt[logo.assetId] = ext;
+      const aspect = asset.analysis?.aspectRatio;
+      if (typeof aspect === "number" && aspect > 0) logoAspect[logo.assetId] = aspect;
     } catch {
       signal?.throwIfAborted();
       // a missing logo file is left out
     }
   }
-  return { kit, logoExt };
+  return { kit, logoExt, logoAspect };
 }
 
 /** A kit with logos, colours or fonts (samples and notes alone do not make tokens). */
@@ -430,7 +438,8 @@ export function kitBrandTokens(input: KitForDesign): Record<string, unknown> {
     if (used.has(name)) name = `${name.slice(0, 40)}-${i + 1}`;
     used.add(name);
     const file = `logos/${name}.${ext}`;
-    logos[name] = { path: file, on: logo.background };
+    const aspect = input.logoAspect?.[logo.assetId];
+    logos[name] = { path: file, on: logo.background, ...(aspect ? { aspect } : {}) };
     fileAssets[file] = logo.assetId;
   });
   return {
@@ -583,7 +592,7 @@ function kitBrandContext(
       path: `/brand/${l.path}`,
       width: null,
       height: null,
-      aspect: null,
+      aspect: l.aspect ?? null,
       on: l.on ?? null,
     }));
   const notes = kit.kit.notes.trim();

@@ -25,6 +25,7 @@ import {
   sizedSvg,
   svgSize,
 } from "../../src/renderer/features/canvas-runner/operations.ts";
+import { lineFacts } from "../../src/renderer/features/canvas-runner/review.ts";
 import { BundleImages } from "../../src/renderer/features/post-editor/wecra/bundle.ts";
 import { canvasFacts } from "../../src/renderer/features/post-editor/wecra/facts.ts";
 
@@ -296,5 +297,96 @@ describe("SVG ve raster boyutu", () => {
     ]);
     expect(rasterSize(jpeg)).toEqual({ width: 600, height: 200 });
     expect(rasterSize(enc("not a picture"))).toBeNull();
+  });
+});
+
+describe("öksüz kelime için satır bilgisi ve dengeleme (gerçek Wecra motoru)", () => {
+  it("check son satırı ve satır genişliklerini verir; daraltılan kutu ortalı kalır, satırlar dengelenir", async () => {
+    const { ed, close } = await editor();
+    try {
+      const [frame] = await applyOperations(
+        ed,
+        [
+          {
+            tool: "create_nodes",
+            args: {
+              nodes: [
+                { type: "FRAME", name: "Kare 1", x: 0, y: 0, width: L.width, height: L.height },
+              ],
+            },
+          },
+        ],
+        deps,
+      );
+      const frameId = frame?.touched[0] as string;
+      const [made] = await applyOperations(
+        ed,
+        [
+          {
+            tool: "create_nodes",
+            args: {
+              parentId: frameId,
+              nodes: [
+                {
+                  type: "TEXT",
+                  name: POST_LAYER.text.subline,
+                  characters:
+                    "Kalsiyum ve bor desteği meyve iriliği ve renk için güçlü doku verir, kalsiyum %1,5",
+                  x: L.text.x,
+                  y: 377,
+                  width: L.text.width,
+                  fontSize: 48,
+                  lineHeight: "120%",
+                  textAlignHorizontal: "CENTER",
+                  textAutoResize: "HEIGHT",
+                },
+              ],
+            },
+          },
+        ],
+        deps,
+      );
+      expect(made?.ok, made?.summary).toBe(true);
+      const read = () => {
+        const n = canvasFacts(ed, frameId).nodes.find(
+          (x) => x.name === POST_LAYER.text.subline,
+        ) as CanvasNode;
+        return { node: n, facts: lineFacts(n.text as NonNullable<CanvasNode["text"]>) };
+      };
+      const first = read();
+      const lines = first.node.text?.lines.length ?? 0;
+      expect(lines).toBeGreaterThanOrEqual(2);
+      expect(first.facts.lineWidths).toHaveLength(lines);
+      expect(first.facts.lastLine).toBeTruthy();
+      const widths = first.facts.lineWidths as number[];
+      const target = Math.round((widths.reduce((a, w) => a + w, 0) / widths.length) * 1.1);
+      const [upd] = await applyOperations(
+        ed,
+        [
+          {
+            tool: "update_nodes",
+            args: {
+              updates: [
+                {
+                  nodeId: first.node.id,
+                  width: target,
+                  x: L.text.x + (L.text.width - target) / 2,
+                },
+              ],
+            },
+          },
+        ],
+        deps,
+      );
+      expect(upd?.ok, upd?.summary).toBe(true);
+      const after = read();
+      expect(after.node.bounds.w).toBeCloseTo(target, 0);
+      expect(after.node.bounds.x + after.node.bounds.w / 2).toBeCloseTo(L.width / 2, 0);
+      const w2 = after.facts.lineWidths ?? [];
+      // Balanced: the last line is no longer a sliver of the widest one.
+      expect(Math.min(...w2) / Math.max(...w2)).toBeGreaterThan(0.4);
+    } finally {
+      close();
+    }
   });
 });

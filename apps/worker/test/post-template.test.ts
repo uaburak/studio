@@ -35,9 +35,14 @@ import {
   contentPlanPrompt,
   fitPostTexts,
   footerLogoBoxes,
+  groundedScene,
+  hasOrphan,
+  isProfileLogo,
   logoFamily,
   logoFor,
   logoWarnings,
+  MAX_BALANCE_TRIES,
+  orderFooterLogos,
   postLayerNodes,
   readContentPlan,
   type SeenLayer,
@@ -435,6 +440,347 @@ describe("yeniden denemede kayıtlı sürümden Picture ve bölge", () => {
         },
       ]),
     ).toBeNull();
+  });
+});
+
+describe("sahnede ürün doğrudan zeminde (kaide yok)", () => {
+  it("kasa, palet, sandık, kütük, yüksek taş, masa … zemine çevrilir (Türkçe ekleriyle)", () => {
+    const cases: [string, string][] = [
+      [
+        "Sabah ışığında bir domates serası; ürün alçak ahşap bir kasanın üstünde duruyor.",
+        "Sabah ışığında bir domates serası; ürün doğrudan zeminde duruyor.",
+      ],
+      ["Ürün alçak ahşap bir palet/kasanın üstünde.", "Ürün doğrudan zeminde."],
+      ["Ürün eski bir sandığın üzerine yerleştirilmiş.", "Ürün doğrudan zemine yerleştirilmiş."],
+      ["Ürün kesilmiş bir ağaç kütüğünün üstünde.", "Ürün doğrudan zeminde."],
+      [
+        "Ürün alçak düz bir taşın üstünde, arkada biber sıraları.",
+        "Ürün doğrudan zeminde, arkada biber sıraları.",
+      ],
+      ["Bidon ahşap kasalarda duruyor.", "Bidon doğrudan zeminde duruyor."],
+      ["Ürün masanın üzerinde.", "Ürün doğrudan zeminde."],
+      [
+        "The product stands on a low wooden crate in a bright greenhouse.",
+        "The product stands directly on the ground in a bright greenhouse.",
+      ],
+      [
+        "The bottle rests on top of an old wooden pallet among tomato rows.",
+        "The bottle rests directly on the ground among tomato rows.",
+      ],
+      ["It sits atop a tree stump.", "It sits directly on the ground."],
+      ["It stands on a crate or a pallet.", "It stands directly on the ground."],
+      ["It stands on a low flat stone.", "It stands directly on the ground."],
+      ["It stands on a mossy rock at dusk.", "It stands directly on the ground at dusk."],
+      ["Standing upon a table.", "Standing directly on the ground."],
+    ];
+    for (const [given, want] of cases) expect(groundedScene(given)).toBe(want);
+  });
+
+  it("zemin sayılanlar ve olumsuz cümleler kalır", () => {
+    for (const keep of [
+      "The product stands on the soil of a greenhouse.",
+      "It stands on a flat stone slab flush with the soil.",
+      "It stands on the stone floor of an old greenhouse.",
+      "It stands on a greenhouse bench.",
+      "never on a crate, box or pedestal",
+      "not standing on a crate",
+      "Ürün toprakta, arkada ahşap kasalar var.",
+      "Ürün düz bir taş plakanın üstünde.",
+      "Ürün kasanın üstünde değil, toprakta.",
+      "Ürün sera zemininde, tezgâhın önünde.",
+    ])
+      expect(groundedScene(keep)).toBe(keep);
+  });
+
+  it("plan sahnesi, ortam ipucu ve izin kartının sahnesi zemine çevrilir", () => {
+    const plan = readContentPlan(
+      {
+        layout: "product",
+        theme: "light",
+        texts: { productName: "Sett" },
+        scene: "A bright greenhouse. The product stands on a low wooden crate.",
+      },
+      { layout: L, logos: LOGOS, productNames: ["Sett"] },
+    );
+    expect(plan.scene).toBe("A bright greenhouse. The product stands directly on the ground.");
+    expect(settingHint("Sera, sabah ışığı. Ürün alçak ahşap bir kasanın üstünde.")).toBe(
+      "Sera, sabah ışığı. Ürün doğrudan zeminde.",
+    );
+  });
+
+  it("içerik planı istemi yükseltici nesneleri açıkça yasaklar", () => {
+    const prompt = contentPlanPrompt({
+      title: "Sett",
+      brief: "",
+      imageBrief: null,
+      instructions: null,
+      language: "tr",
+      layout: L,
+      products: [{ name: "Sett", description: "", category: "" }],
+      logos: LOGOS,
+    });
+    expect(prompt).toContain("directly on the ground");
+    expect(prompt).toMatch(/no crate, pallet, box/);
+    expect(prompt).toContain("even when the brand notes or the brief mention one");
+  });
+});
+
+// The Partner Agro kit as it is (2026-12-06), in its order.
+const KIT_LOGOS: TemplateLogo[] = [
+  {
+    assetId: "pa_color",
+    label: "partner-agro-renkli-acik-zemin-light",
+    on: "light",
+    width: null,
+    height: null,
+    svg: true,
+  },
+  {
+    assetId: "pa_square",
+    label: "partner-agro-profil-kare-light",
+    on: "light",
+    width: null,
+    height: null,
+    svg: false,
+    aspect: 1,
+  },
+  {
+    assetId: "cb_black",
+    label: "corteva-biologicals-siyah-light",
+    on: "light",
+    width: null,
+    height: null,
+    svg: true,
+  },
+  {
+    assetId: "cb_white",
+    label: "corteva-biologicals-beyaz-dark",
+    on: "dark",
+    width: null,
+    height: null,
+    svg: true,
+  },
+  {
+    assetId: "ca_black",
+    label: "corteva-agriscience-siyah-light",
+    on: "light",
+    width: null,
+    height: null,
+    svg: true,
+  },
+  {
+    assetId: "ca_white",
+    label: "corteva-agriscience-beyaz-dark",
+    on: "dark",
+    width: null,
+    height: null,
+    svg: true,
+  },
+];
+
+describe("alt şerit logo sırası kodla (planın sırası değil)", () => {
+  const read = (logos: Record<string, string>, brandName = "Partner Agro") =>
+    readContentPlan(
+      { layout: "product", theme: "dark", texts: { productName: "Sett" }, logos },
+      { layout: L, logos: KIT_LOGOS, productNames: ["Sett"], brandName },
+    ).logos;
+  const expected = { left: "pa_color", center: "cb_white", right: "ca_white" };
+
+  it("plan hangi sırada yazarsa yazsın: solda marka, kalanlar kitteki sırayla", () => {
+    expect(read({ left: "pa_color", center: "ca_white", right: "cb_white" })).toEqual(expected);
+    expect(read({ left: "pa_color", center: "cb_white", right: "ca_white" })).toEqual(expected);
+    expect(read({ left: "ca_black", center: "pa_color", right: "cb_black" })).toEqual(expected);
+    expect(read({ right: "pa_color", center: "cb_black", left: "ca_white" })).toEqual(expected);
+  });
+
+  it("marka logosu planda yoksa da solda; profil karesi yerine yatay sürüm; aynı logonun iki sürümü bir kez", () => {
+    expect(read({ center: "ca_white" })).toEqual({ left: "pa_color", center: "ca_white" });
+    expect(read({ left: "pa_square", right: "cb_black", center: "cb_white" })).toEqual({
+      left: "pa_color",
+      center: "cb_white",
+    });
+    expect(read({})).toEqual({ left: "pa_color" });
+  });
+
+  it("kitin sabit yuvaları planın üstünde; kalan yuvaya planın seçtiği gelir", () => {
+    const layout = {
+      ...L,
+      footer: {
+        ...L.footer,
+        slots: L.footer.slots.map((s) => (s.slot === "right" ? { ...s, assetId: "ca_white" } : s)),
+      },
+    };
+    const logos = orderFooterLogos(
+      layout,
+      KIT_LOGOS,
+      { left: "cb_white", center: "ca_black" },
+      "Partner Agro",
+    );
+    expect(logos).toEqual({ left: "pa_color", center: "cb_white", right: "ca_white" });
+  });
+
+  it("yalnızca marka logosu kalınca uyarır (kit sabitlemesini önerir)", () => {
+    const warn = logoWarnings(
+      { logos: { left: "pa_color" }, topLogo: null, theme: "dark" },
+      KIT_LOGOS,
+      "Partner Agro",
+    );
+    expect(warn.some((w) => w.includes("yalnızca markanın kendi logosu"))).toBe(true);
+    expect(
+      logoWarnings(
+        { logos: { left: "cb_white", center: "ca_white" }, topLogo: null, theme: "dark" },
+        KIT_LOGOS,
+        "Partner Agro",
+      ).some((w) => w.includes("yalnızca markanın kendi logosu")),
+    ).toBe(false);
+  });
+});
+
+describe("metinsiz düzende üst logo: kare profil görseli değil", () => {
+  it("kare profil sürümü tanınır (etiket ya da kare raster)", () => {
+    expect(isProfileLogo({ label: "Partner Agro · profil (kare)", svg: false })).toBe(true);
+    expect(isProfileLogo({ label: "partner-agro-profil-kare-light", svg: false })).toBe(true);
+    expect(isProfileLogo({ label: "Marka", svg: false, aspect: 1.02 })).toBe(true);
+    expect(isProfileLogo({ label: "Marka", svg: true, aspect: 1 })).toBe(false);
+    expect(isProfileLogo({ label: "Partner Agro · renkli", svg: true, aspect: 3 })).toBe(false);
+  });
+
+  it("plan üst logoya profil karesini yazsa da aynı logonun yatay sürümü konur", () => {
+    const plan = readContentPlan(
+      { layout: "textless", theme: "light", logos: { top: "pa_square" } },
+      { layout: L, logos: KIT_LOGOS, productNames: ["Sett"], brandName: "Partner Agro" },
+    );
+    expect(plan.topLogo).toBe("pa_color");
+    expect(logoWarnings(plan, KIT_LOGOS, "Partner Agro").join(" ")).not.toContain("profil görseli");
+  });
+
+  it("kitte başka sürüm yoksa kare kalır ve uyarılır; JPEG logo da uyarılır", () => {
+    const only: TemplateLogo[] = [
+      {
+        assetId: "sq",
+        label: "Marka · profil",
+        on: "light",
+        width: null,
+        height: null,
+        svg: false,
+      },
+      {
+        assetId: "jpg",
+        label: "Ortak",
+        on: "dark",
+        width: null,
+        height: null,
+        svg: false,
+        opaque: true,
+      },
+    ];
+    expect(logoFor(only, "sq", "light")).toBe("sq");
+    const warn = logoWarnings({ logos: { center: "jpg" }, topLogo: "sq", theme: "light" }, only);
+    expect(warn.some((w) => w.includes("kare profil görseli"))).toBe(true);
+    expect(warn.some((w) => w.includes("JPEG"))).toBe(true);
+  });
+
+  it("aynı zemin için SVG sürümü raster sürümden önce gelir", () => {
+    const logos: TemplateLogo[] = [
+      { assetId: "png", label: "Marka · renkli", on: "light", width: 300, height: 100, svg: false },
+      { assetId: "svg", label: "Marka (renkli)", on: "light", width: 300, height: 100, svg: true },
+    ];
+    expect(logoFor(logos, "png", "light")).toBe("svg");
+    expect(logoFor(logos, "svg", "light")).toBe("svg");
+  });
+});
+
+describe("öksüz kelime: son satırda tek kısa kelime kalmaz", () => {
+  const subline = (
+    lines: number,
+    lastLine: string | null,
+    lineWidths: number[] | null,
+    width = 960,
+  ) =>
+    ({
+      id: "s",
+      name: "Subline",
+      parent: null,
+      box: { x: 60 + (960 - width) / 2, y: 377, width, height: lines * 57.6 },
+      lines,
+      fontSize: 48,
+      color: null,
+      lastLine,
+      lineWidths,
+    }) satisfies SeenLayer;
+  const headline = {
+    id: "h",
+    name: "Headline",
+    parent: null,
+    box: { x: 60, y: 144, width: 960, height: 92 },
+    lines: 1,
+    fontSize: 92,
+    color: null,
+  } satisfies SeenLayer;
+  const base = {
+    headline: { nodeId: "h", characters: "DOLGUN MEYVE", fontSize: 92 },
+    subline: {
+      nodeId: "s",
+      characters: "Potasyum ve bor desteğiyle meyve iriliği ve renk için kalsiyum %1,5",
+      fontSize: 48,
+    },
+  };
+
+  it("tanır: tek kısa kelime öksüz; iki kelime ya da tek satır değil", () => {
+    expect(hasOrphan({ lines: 2, lastLine: "%1,5", lineWidths: [930, 96] })).toBe(true);
+    expect(hasOrphan({ lines: 2, lastLine: "%1,5", lineWidths: null })).toBe(true);
+    expect(hasOrphan({ lines: 2, lastLine: "renk için %1,5", lineWidths: [800, 330] })).toBe(false);
+    expect(hasOrphan({ lines: 1, lastLine: null, lineWidths: null })).toBe(false);
+  });
+
+  it("kutuyu satırların ortalamasına göre daraltır, sütunda ortalı tutar", () => {
+    const fit = fitPostTexts(
+      L,
+      "campaign",
+      { headline, subline: subline(2, "%1,5", [930, 96]) },
+      base,
+    );
+    const width = Math.round(((930 + 96) / 2) * 1.1);
+    expect(fit.updates).toEqual([{ nodeId: "s", width, x: 60 + (960 - width) / 2 }]);
+    expect(fit.state.subline).toMatchObject({ width, balance: 1 });
+  });
+
+  it("dengelenince dizer; satır sınırını aşarsa sütuna doğru geri genişler", () => {
+    const narrowed = { ...base, subline: { ...base.subline, width: 564, balance: 1 } };
+    const done = fitPostTexts(
+      L,
+      "campaign",
+      { headline, subline: subline(2, "renk için kalsiyum %1,5", [540, 520], 564) },
+      narrowed,
+    );
+    expect(done.updates.every((u) => !("width" in u))).toBe(true);
+    const over = fitPostTexts(
+      L,
+      "campaign",
+      { headline, subline: subline(3, "%1,5", [560, 540, 90], 564) },
+      narrowed,
+    );
+    expect(over.updates).toEqual([{ nodeId: "s", width: 762, x: 60 + (960 - 762) / 2 }]);
+    expect(over.state.subline?.fontSize).toBe(48);
+  });
+
+  it("denemeler bitince sütun genişliğine döner, tek kelimelik metne dokunmaz", () => {
+    const spent = { ...base, subline: { ...base.subline, width: 600, balance: MAX_BALANCE_TRIES } };
+    const back = fitPostTexts(
+      L,
+      "campaign",
+      { headline, subline: subline(2, "%1,5", [580, 90], 600) },
+      spent,
+    );
+    expect(back.updates).toEqual([{ nodeId: "s", width: 960, x: 60 }]);
+    const single = { ...base, subline: { ...base.subline, characters: "Kalsiyum" } };
+    const none = fitPostTexts(
+      L,
+      "campaign",
+      { headline, subline: subline(2, "um", [900, 40]) },
+      single,
+    );
+    expect(none.updates.every((u) => !("width" in u))).toBe(true);
   });
 });
 
