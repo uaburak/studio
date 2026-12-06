@@ -67,7 +67,7 @@ import { z } from "zod";
 import { isTransientApiError, type StudioApi } from "../api.ts";
 import { abortableSleep } from "../claude/gate.ts";
 import type { TurnWaits } from "../claude/turn-waits.ts";
-import { usesPostTemplate } from "../generate/wecra/post-template.ts";
+import { goesToPostTemplate, slotImageAspectRatio } from "../generate/wecra/post-template.ts";
 import { assessPhotoQuality, type PhotoQuality } from "../image/photo-quality.ts";
 import { type ProductPhotoRef, selectProductReferences } from "../image/references.ts";
 import type { Logger } from "../log.ts";
@@ -3358,18 +3358,33 @@ export class StudioToolExecutor {
         : undefined;
       // The item's "AI görsel" slot: one paid-consent card, the picture after the design.
       // The item's own products (and side) unless the call names others.
-      const planSlot =
-        item.imageSlot === "ai_generate" && item.contentType !== "reel" && input.aiImage
-          ? await this.slotImageConsent(stepId, {
-              brandId: plan.brandId,
-              posts: 1,
-              title: item.title,
-              imageBrief: item.imageBrief ?? null,
-              products: input.products.length ? input.products : (item.productIds ?? []),
-              view: input.imageView ?? item.imageView ?? undefined,
-              style: input.imageStyle,
-            })
-          : null;
+      const slotProducts = input.products.length ? input.products : (item.productIds ?? []);
+      const wantsSlot =
+        item.imageSlot === "ai_generate" && item.contentType !== "reel" && input.aiImage;
+      // A product post on Wecra goes to the post template (3:4): the card says what it will make.
+      const templatePost =
+        wantsSlot &&
+        goesToPostTemplate({
+          engine: planEngine ?? (await this.planEngine(plan.brandId, undefined)),
+          imageSlot: item.imageSlot,
+          contentType: item.contentType,
+          // The job's products: the item's own, else the picture's (generatePlan, the API).
+          productIds: item.productIds?.length ? item.productIds : slotProducts,
+          templateId: item.templateId,
+          deviceFrame,
+        });
+      const planSlot = wantsSlot
+        ? await this.slotImageConsent(stepId, {
+            brandId: plan.brandId,
+            posts: 1,
+            title: item.title,
+            imageBrief: item.imageBrief ?? null,
+            products: slotProducts,
+            view: input.imageView ?? item.imageView ?? undefined,
+            style: input.imageStyle,
+            aspectRatio: slotImageAspectRatio(templatePost),
+          })
+        : null;
       const gen = await this.options.api.client.plans.generate(
         plan.id,
         {
@@ -3489,11 +3504,13 @@ export class StudioToolExecutor {
     // The "AI görsel" slot: one paid-consent card for every variant's picture (asked with the
     // post request); declined, the posts are made with the slot left empty.
     // A product post on Wecra is built from the brand's post template (3:4, its picture 3:4 too).
-    const templatePost = usesPostTemplate(
-      { engine, imageSlot: input.imageSlot, baseVersion: undefined, template: undefined },
-      input.type,
+    const templatePost = goesToPostTemplate({
+      engine,
+      imageSlot: input.imageSlot,
+      contentType: input.type,
       productIds,
-    );
+      deviceFrame,
+    });
     const slot =
       input.imageSlot === "ai_generate" && input.aiImage
         ? await this.slotImageConsent(stepId, {
@@ -3504,7 +3521,7 @@ export class StudioToolExecutor {
             products: namedProduct ? [...input.products, namedProduct] : input.products,
             view: input.imageView,
             style: input.imageStyle,
-            ...(templatePost ? { aspectRatio: "3:4" } : {}),
+            aspectRatio: slotImageAspectRatio(templatePost),
           })
         : null;
     // A product post is made only with its AI scene picture (product-post.ts): no consent, no post
@@ -3718,6 +3735,23 @@ export class StudioToolExecutor {
       );
     }
     return { engine, source: requested ? "requested" : brandDefault ? "brand" : "default" };
+  }
+
+  /**
+   * The engine a plan generation's jobs will carry (the API's `generatePlan`: asked for, else the
+   * brand's default, else the default engine) — for the consent card only, so it never throws: an
+   * engine that is not ready fails at the API, as before. Unknown: null.
+   */
+  private async planEngine(
+    brandId: string,
+    requested: GenerationEngine | undefined,
+  ): Promise<GenerationEngine | null> {
+    try {
+      return (await this.engineFor(brandId, requested)).engine;
+    } catch {
+      this.options.signal.throwIfAborted();
+      return null;
+    }
   }
 
   /** The brand's products with their @names (oldest first). */
@@ -4621,7 +4655,24 @@ export class StudioToolExecutor {
               )
             : [];
         const photos = new Map(named.map((p) => [p.id, Math.min(3, p.imageAssetIds.length)]));
+        // Each item's picture has the ratio of the line it goes to: a product post on Wecra the
+        // post template's 3:4, the others the card's default (the same decision as the worker).
+        const engine = await this.planEngine(plan.brandId, undefined);
+        const ratios = slotItems.map(
+          (i) =>
+            slotImageAspectRatio(
+              goesToPostTemplate({
+                engine,
+                imageSlot: i.imageSlot,
+                contentType: i.contentType,
+                productIds: i.productIds ?? [],
+                templateId: i.templateId,
+                deviceFrame,
+              }),
+            ) ?? DEFAULT_SLOT_IMAGE_ASPECT_RATIO,
+        );
         detail = `${detail}\n${slotImageConsentDetail({
+          aspectRatio: slotAspectLabel(ratios),
           model: this.options.imageModel ?? "gemini-nano-banana-2.1",
           posts: slotPosts,
           products: named.map((p) => p.name),
@@ -5781,6 +5832,24 @@ const SLOT_IMAGE_ALLOWED_NOTE =
 const SLOT_IMAGE_DECLINED_NOTE =
   "Kullanıcı ücretli AI görseline izin vermedi: post üretiliyor, görsel yuvası boş kalacak. Sonra doldurmak için: kendi fotoğrafıyla fill_post_slot, ya da istediğinde (yeni izin kartıyla) generate_ai_image (targetContentId + targetSlotId, ürün varsa referenceProducts).";
 
+/** The slot picture's ratio on the consent card when the post is not made from the template. */
+export const DEFAULT_SLOT_IMAGE_ASPECT_RATIO = "4:5";
+
+/**
+ * The ratio a consent card names for several posts' pictures: one ratio when they share it,
+ * else each with its count, most first ("3:4 ×2, 4:5 ×1").
+ */
+export function slotAspectLabel(ratios: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const r of ratios) counts.set(r, (counts.get(r) ?? 0) + 1);
+  if (counts.size === 0) return DEFAULT_SLOT_IMAGE_ASPECT_RATIO;
+  if (counts.size === 1) return [...counts.keys()][0] ?? DEFAULT_SLOT_IMAGE_ASPECT_RATIO;
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([r, n]) => `${r} ×${n}`)
+    .join(", ");
+}
+
 /**
  * The consent card's detail for the slot pictures of a post request: how many (one per post /
  * variant), which products, and the cost of them all.
@@ -5806,7 +5875,7 @@ export function slotImageConsentDetail(input: {
     aiImageConsentDetail({
       model: input.model,
       prompt: input.prompt,
-      aspectRatio: input.aspectRatio ?? "4:5",
+      aspectRatio: input.aspectRatio ?? DEFAULT_SLOT_IMAGE_ASPECT_RATIO,
       imageSize: "2K",
       references: input.references,
       preserveLabel: false,

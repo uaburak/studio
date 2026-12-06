@@ -16,6 +16,7 @@ import {
   correctiveInstructions,
   evaluateAttempt,
   finalReport,
+  nextStep,
   pickBest,
   UNMEASURED_PLACEMENT_PENALTY,
   verticalDrift,
@@ -42,8 +43,10 @@ import {
   readLocatedBox,
   renderZoneGuide,
   shareWords,
+  topOverflowTolerance,
   zoneCompositionRule,
   zoneFitFindings,
+  zoneFitWarnings,
   zoneGuideEnabled,
   zoneTopFindings,
 } from "../src/image/zone.ts";
@@ -1405,5 +1408,118 @@ describe("image.generate with a zone", () => {
     expect(gemini.prompts[0]).toContain("Buğday tarlası, gün batımı");
     expect(gemini.prompts[0]).toContain("Image 10 is a LAYOUT GUIDE");
     expect(gemini.prompts[0]).toContain("the main subject");
+  });
+});
+
+// --- tolerated top overflow: a warning in the report, never a fault ------------------------------
+
+describe("zone: a top in the gap under the headline is reported as a warning", () => {
+  // A real post (2026-12-06): box top 0.4257, the headline band 0.0458–0.3424 (gap 0.0833).
+  const REAL_ZONE_INPUT = {
+    product: { top: 0.4257, bottom: 0.8667, left: 0.0556, right: 0.9444 },
+    overlays: [
+      { kind: "text", box: { top: 0.0458, bottom: 0.3424 } },
+      { kind: "logo", box: { top: 0.9119, bottom: 0.9556 } },
+    ],
+  } satisfies ImageZoneInput;
+  const REAL_ZONE = ImageZone.parse(REAL_ZONE_INPUT);
+  // The product's top 5 % of the frame above its box: 3 % of air left under the text.
+  const over = box(0.4257 - 0.05, 0.8667, 0.4, 0.6);
+  const NOTE =
+    "ürün kutusunun üstünden %5 taşıyor; metinle arasında yeterli boşluk var (kadraj yüksekliğinin %3 kadarı)";
+
+  it("passes the fit check and says so as a warning, with the numbers", () => {
+    expect(topOverflowTolerance(REAL_ZONE)).toBeCloseTo(0.0533, 4);
+    expect(zoneFitFindings(REAL_ZONE, over)).toEqual([]);
+    expect(zoneFitWarnings(REAL_ZONE, over)).toEqual([NOTE]);
+    // Within the plain 4 %, beyond the tolerance (a fault already), or with no band: no warning.
+    expect(zoneFitWarnings(REAL_ZONE, box(0.4257 - 0.03, 0.8667, 0.4, 0.6))).toEqual([]);
+    expect(zoneFitWarnings(REAL_ZONE, box(0.4257 - 0.07, 0.8667, 0.4, 0.6))).toEqual([]);
+    expect(zoneFitWarnings(NO_TEXT_ZONE, box(0.07, 0.86, 0.4, 0.6))).toEqual([]);
+  });
+
+  it("keeps the verdict, the penalty and the retry decision; the report shows the warning", () => {
+    const label = { aspect: "Etiket yazısı", ok: true, note: "" };
+    const clean = { passed: true, items: [label], summary: "Kontrol temiz: ürün birebir aynı." };
+    const evaluation = evaluateAttempt({
+      strategy: "full",
+      checkReport: clean,
+      zone: zoneFitFindings(REAL_ZONE, over),
+    });
+    expect(evaluation).toMatchObject({ passed: true, penalty: 0, problems: [] });
+    expect(nextStep(evaluation, 1, 3)).toBe("accept");
+    // Beside a try that fits exactly, the scoring knows nothing of the warning.
+    const exact = evaluateAttempt({
+      strategy: "full",
+      checkReport: clean,
+      zone: zoneFitFindings(REAL_ZONE, box(0.4257, 0.8667, 0.4, 0.6)),
+    });
+    expect(evaluation.penalty).toBe(exact.penalty);
+    expect(pickBest([evaluation, exact])).toBe(0);
+
+    const report = withZoneNote(
+      finalReport({
+        chosenReport: clean,
+        records: [{ attempt: 1, strategy: "full", evaluation }],
+        chosen: 0,
+      }),
+      { findings: [], measuredBy: "vision", warnings: zoneFitWarnings(REAL_ZONE, over) },
+    );
+    expect(report?.passed).toBe(true);
+    expect(report?.needsReview).toBeUndefined();
+    expect(report?.items).toEqual([
+      label,
+      {
+        aspect: "Yerleşim",
+        ok: true,
+        note: `Ürün bölgesine oturdu (ölçüm: Apple Vision). Uyarı: ${NOTE}.`,
+      },
+    ]);
+    expect(report?.summary).toBe(`Kontrol temiz: ürün birebir aynı. Yerleşim uyarısı: ${NOTE}.`);
+  });
+
+  it("is added to the other report lines too (measured on Vision's top edge only)", () => {
+    const report = withZoneNote(
+      { passed: true, items: [], summary: "Kontrol temiz." },
+      { findings: [], measuredBy: "vision_top", warnings: [NOTE] },
+    );
+    expect(report?.items).toEqual([]);
+    expect(report?.summary).toMatch(/^Kontrol temiz\. Ürünün kendi kutusu okunamadı/);
+    expect(report?.summary).toContain(`Yerleşim uyarısı: ${NOTE}.`);
+    // Not measured: nothing to warn about.
+    const blind = withZoneNote(
+      { passed: true, items: [], summary: "Kontrol temiz." },
+      { findings: [], measuredBy: null, warnings: [NOTE] },
+    );
+    expect(blind?.summary).not.toContain("Yerleşim uyarısı");
+  });
+
+  it("image.generate: one try, no retry, the stored report carries the warning", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    state.products.push(product());
+    const scene = await scenePicture();
+    seedAsset(state, "asset_cover", scene);
+    const gemini = geminiImage(scene);
+    const d = deps(api, gemini.fetchFn, {
+      generatedBoxes: [productBox(0.4257 - 0.05, 0.8667)],
+    });
+    const result = await runImage(d, "job_zone_warn", {
+      prompt: "Tarlada, sabah",
+      aspectRatio: "3:4",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+      zone: REAL_ZONE_INPUT,
+      maxAttempts: 3,
+    });
+    expect(gemini.prompts).toHaveLength(1);
+    expect(result).toMatchObject({ checkReport: { passed: true } });
+    const report = state.approvalCreates[0]?.checkReport;
+    expect(report?.needsReview).toBeUndefined();
+    expect(report?.items).toContainEqual({
+      aspect: "Yerleşim",
+      ok: true,
+      note: `Ürün bölgesine oturdu (ölçüm: Apple Vision). Uyarı: ${NOTE}.`,
+    });
+    expect(report?.summary).toContain(`Yerleşim uyarısı: ${NOTE}.`);
   });
 });

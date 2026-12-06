@@ -671,6 +671,25 @@ export function zoneFitFindings(
   return out;
 }
 
+/**
+ * What the fit check let pass only thanks to a relaxed tolerance, as warnings for the report
+ * (Turkish): a top above the box by more than BOX_OVERFLOW but within `topOverflowTolerance`
+ * (the designed gap under the band above, with TEXT_AIR_MIN of air left). Never a fault: the
+ * try keeps its verdict, its penalty and the retry decision (attempts.ts never sees these).
+ */
+export function zoneFitWarnings(zone: ImageZone, measured: NormBox): string[] {
+  const spill = boxOf(zone.product).top - measured.y;
+  if (spill <= BOX_OVERFLOW || spill > topOverflowTolerance(zone)) return [];
+  const above = bandAboveOf(zone);
+  // Beyond BOX_OVERFLOW the tolerance exists only under a band (`topOverflowTolerance`).
+  if (!above) return [];
+  const air = measured.y - above.box.bottom;
+  const what = above.kind === "text" ? "metinle" : "logoyla";
+  return [
+    `ürün kutusunun üstünden ${pct(spill)} taşıyor; ${what} arasında yeterli boşluk var (kadraj yüksekliğinin ${pct(air)} kadarı)`,
+  ];
+}
+
 /** How much smaller (0…1) a product of this measure must be to fit the aimed height. */
 export function shrinkOf(a: PlacementAdjust): number {
   const height = a.base - a.top;
