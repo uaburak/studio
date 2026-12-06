@@ -10,6 +10,9 @@
  */
 import {
   type AiUsageRecordInput,
+  ANTHROPIC_PRICING_CHECKED_AT,
+  type AnthropicUsageSample,
+  anthropicCostUsd,
   ELEVENLABS_MUSIC_PRICING_CHECKED_AT,
   ELEVENLABS_PRICING_CHECKED_AT,
   elevenLabsCostUsd,
@@ -91,6 +94,31 @@ export class AiUsageRecorder {
       cachedTokens: Math.min(sample.cachedTokens, sample.inputTokens),
       costUsd: openAiCostUsd(sample, at),
       pricingVersion: OPENAI_PRICING_CHECKED_AT,
+      occurredAt: at.toISOString(),
+    });
+  }
+
+  /**
+   * Queue one Claude call made on the owner's Anthropic API key (`claudeAuth: api_key`), one
+   * record per model. `inputTokens` is the whole prompt (cache reads and writes included),
+   * `cachedTokens` the cache reads; the cost comes from the Anthropic table.
+   */
+  anthropic(sample: AnthropicUsageSample, context: AiUsageContext): void {
+    const at = this.at();
+    const input = Math.max(0, sample.inputTokens);
+    const read = Math.max(0, sample.cacheReadTokens);
+    const write = Math.max(0, sample.cacheWriteTokens);
+    this.record({
+      provider: "anthropic",
+      model: sample.model.slice(0, 128) || "claude",
+      kind: context.kind,
+      jobId: context.jobId ?? null,
+      runId: context.runId ?? null,
+      inputTokens: input + read + write,
+      outputTokens: Math.max(0, sample.outputTokens),
+      cachedTokens: read,
+      costUsd: anthropicCostUsd(sample, at),
+      pricingVersion: ANTHROPIC_PRICING_CHECKED_AT,
       occurredAt: at.toISOString(),
     });
   }

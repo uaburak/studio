@@ -35,6 +35,17 @@ export interface ClaudeUsage {
   wallMs: number;
 }
 
+/** One model's share of a call (Claude Code's `modelUsage`; a call may use several models). */
+export interface ClaudeModelUsage {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** The part of `cacheWriteTokens` written with the 1-hour TTL (shared out from the call's total). */
+  cacheWrite1hTokens: number;
+}
+
 export interface ClaudeCallOptions {
   /** Short name for logs and the stream log file. */
   label: string;
@@ -105,6 +116,8 @@ export interface ClaudeCallResult {
   /** Claude Code session id (when reported by `init` or `result`). */
   sessionId?: string | undefined;
   usage: ClaudeUsage;
+  /** Per-model usage when the CLI reported it (`modelUsage`); empty otherwise. */
+  modelUsage?: ClaudeModelUsage[];
   rateLimit: RateLimitInfo | undefined;
 }
 
@@ -521,6 +534,7 @@ function execute(input: ExecuteInput): Promise<ClaudeCallResult> {
           cliVersion,
           ...(sessionId ? { sessionId } : {}),
           usage: readUsage(final, wallMs),
+          modelUsage: readModelUsage(final.modelUsage, final.usage),
           rateLimit,
         }),
       );
@@ -556,6 +570,34 @@ function num(value: unknown): number {
 function firstModel(modelUsage: unknown): string | undefined {
   if (!modelUsage || typeof modelUsage !== "object") return undefined;
   return Object.keys(modelUsage)[0];
+}
+
+/**
+ * Claude Code's `modelUsage`: `{ "<model id>": { inputTokens, outputTokens, cache… } }`. The
+ * 1-hour share of the cache writes is only reported for the whole call (`usage.cache_creation`):
+ * each model gets the same share.
+ */
+export function readModelUsage(modelUsage: unknown, usage?: unknown): ClaudeModelUsage[] {
+  if (!modelUsage || typeof modelUsage !== "object") return [];
+  const total = (usage ?? {}) as Record<string, unknown>;
+  const creation = (total.cache_creation ?? {}) as Record<string, unknown>;
+  const written = num(total.cache_creation_input_tokens);
+  const share = written > 0 ? Math.min(1, num(creation.ephemeral_1h_input_tokens) / written) : 0;
+  return Object.entries(modelUsage as Record<string, unknown>).flatMap(([model, raw]) => {
+    if (!model || !raw || typeof raw !== "object") return [];
+    const u = raw as Record<string, unknown>;
+    const cacheWriteTokens = num(u.cacheCreationInputTokens);
+    return [
+      {
+        model,
+        inputTokens: num(u.inputTokens),
+        outputTokens: num(u.outputTokens),
+        cacheReadTokens: num(u.cacheReadInputTokens),
+        cacheWriteTokens,
+        cacheWrite1hTokens: Math.round(cacheWriteTokens * share),
+      },
+    ];
+  });
 }
 
 function readUsage(result: Record<string, unknown>, wallMs: number): ClaudeUsage {
