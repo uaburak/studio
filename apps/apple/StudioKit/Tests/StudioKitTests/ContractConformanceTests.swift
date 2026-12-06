@@ -156,6 +156,7 @@ struct ContractConformanceTests {
         check(AIProviderState.self, "AiProviderState")
         check(AISpendProvider.self, "AiSpendProvider")
         check(ClaudeLimitMode.self, "ClaudeLimitMode")
+        check(ClaudeAuthMode.self, "ClaudeAuthMode")
         check(ClaudeLimitChoice.self, "ClaudeLimitChoice")
         check(ClaudeAccountStatus.self, "ClaudeAccountStatus")
         check(GeminiAccountStatus.self, "GeminiAccountStatus")

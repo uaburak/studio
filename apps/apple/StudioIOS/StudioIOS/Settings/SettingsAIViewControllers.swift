@@ -1,8 +1,9 @@
 import StudioKit
 import UIKit
 
-/// Ayarlar → Yapay zekâ: default model and effort (this iPhone and the Mac), Claude and what
-/// happens at its limit, Gemini and its key, the other providers and the OpenAI key.
+/// Ayarlar → Yapay zekâ: default model and effort (this iPhone and the Mac), Claude (the
+/// subscription or the Anthropic API key, that key) and what happens at its limit, Gemini and its
+/// key, the other providers and the OpenAI key.
 final class SettingsAIViewController: SettingsTableViewController {
     init(app: IOSAppModel) {
         super.init(app: app, title: "Yapay zekâ")
@@ -63,8 +64,21 @@ final class SettingsAIViewController: SettingsTableViewController {
 
         // Claude
         let limit = app.aiPreferences?.claudeLimit ?? .ask
-        sections.append(SettingsSection("Claude", footer: "Opus, Sonnet ve Haiku Mac'teki Claude Code girişiyle çalışır; giriş Mac'te yapılır.", rows: [
+        let auth = app.aiPreferences?.claudeAuth ?? .subscription
+        sections.append(SettingsSection("Claude", footer: Self.claudeAuthFooter(auth, key: store.aiKeys?.items.first { $0.provider == .anthropic }), rows: [
             .info("Claude Code", detail: AssistantStatus.claudeLine(presence), icon: "sparkle", tint: presence?.claude?.status == .signedIn ? IOSTheme.accent : nil),
+            .menu("Bağlantı", detail: "Abonelik ya da Anthropic API anahtarı (çağrı başına ücretli).", value: auth.label, icon: "link", enabled: store.canChange,
+                  Self.choiceMenu([ClaudeAuthMode.subscription, .apiKey].map { ($0, $0.label) }, selected: auth) { [weak self] mode in
+                      guard let self, mode != auth else { return }
+                      if mode == .apiKey {
+                          self.confirm("Claude API anahtarıyla mı çalışsın?", message: "Claude çağrıları bundan sonra Anthropic hesabınızdan ücretlendirilir ve aylık yapay zekâ bütçesine yazılır. Aboneliğe istediğiniz zaman dönebilirsiniz.", action: "API anahtarına geç") {
+                              self.run { try await self.store.setAIPreferences(AIPreferencesPut(claudeAuth: mode)) }
+                          }
+                      } else {
+                          self.run { try await self.store.setAIPreferences(AIPreferencesPut(claudeAuth: mode)) }
+                      }
+                  }),
+            keyRow(.anthropic),
             .menu("Sınır dolunca", detail: "Claude'un kullanım sınırı dolunca işler ne yapsın.", value: limit.label, icon: "hourglass", enabled: store.canChange,
                   Self.choiceMenu(ClaudeLimitMode.knownCases.map { ($0, $0.label) }, selected: limit) { [weak self] mode in
                       self?.run { try await self?.store.setAIPreferences(AIPreferencesPut(claudeLimit: mode)) }
@@ -94,6 +108,20 @@ final class SettingsAIViewController: SettingsTableViewController {
         others.insert(keyRow(.openai), at: 1)
         sections.append(SettingsSection("Diğer sağlayıcılar", footer: "Codex ve Antigravity'ye giriş Mac'te yapılır.", rows: others))
         return sections
+    }
+
+    /// What runs now: the subscription, or the key (and what is missing for it).
+    static func claudeAuthFooter(_ auth: ClaudeAuthMode, key: AIKeyState?) -> String {
+        guard auth == .apiKey else {
+            return "Opus, Sonnet ve Haiku Mac'teki Claude Code girişiyle (abonelik) çalışır; giriş Mac'te yapılır."
+        }
+        guard key?.configured == true else {
+            return "Kayıtlı Anthropic anahtarı yok: anahtar eklenene kadar Claude abonelikle çalışmaya devam eder."
+        }
+        if key?.valid == false {
+            return "Anthropic anahtarı son denetimde geçersizdi: anahtarı yenileyin ya da aboneliğe dönün."
+        }
+        return "Claude Code Anthropic API anahtarıyla çalışır: her çağrı ücretlidir, harcamaya ve aylık bütçeye yazılır."
     }
 
     private func keyRow(_ provider: AIKeyProvider) -> SettingsRow {
@@ -163,7 +191,7 @@ final class SettingsAIKeyViewController: SettingsTableViewController {
             sections.append(SettingsSection(rows: [
                 .action("Anahtarı sil", icon: "trash", destructive: true, enabled: store.canChange) { [weak self] in
                     guard let self else { return }
-                    self.confirm("\(self.provider.displayName) silinsin mi?", message: "Worker bundan sonra bu anahtarı kullanmaz (varsa depodaki .env'e döner).", action: "Sil") {
+                    self.confirm("\(self.provider.displayName) silinsin mi?", message: self.provider.deleteNote, action: "Sil") {
                         self.run("Silindi") { try await self.store.deleteAIKey(self.provider) }
                     }
                 },

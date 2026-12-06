@@ -49,6 +49,12 @@ export interface ClaudeEnvOptions {
   oauthToken?: string | undefined;
   /** Extra variables for this call (e.g. MCP_TOOL_TIMEOUT); the deny list still applies. */
   extra?: Record<string, string> | undefined;
+  /**
+   * The owner's Anthropic API key, only when they chose "API anahtarı" for Claude
+   * (`claudeAuth: api_key`): set as `ANTHROPIC_API_KEY` after the deny list, for this child only,
+   * and the subscription token is left out. Absent: the subscription, exactly as before.
+   */
+  apiKey?: string | undefined;
 }
 
 /** Environment for the `claude` child process: an allow-list, never the parent's environment. */
@@ -68,6 +74,10 @@ export function buildClaudeEnv(
   for (const [key, value] of Object.entries(options.extra ?? {})) env[key] = value;
   for (const key of Object.keys(env)) {
     if (ENV_DENY.test(key)) delete env[key];
+  }
+  if (options.apiKey) {
+    env.ANTHROPIC_API_KEY = options.apiKey;
+    delete env.CLAUDE_CODE_OAUTH_TOKEN;
   }
   return env;
 }

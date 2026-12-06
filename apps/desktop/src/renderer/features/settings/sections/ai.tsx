@@ -1,5 +1,6 @@
 // Ayarlar → Yapay zekâ (default model and effort grouped by provider; the Mac's Claude Code
-// sign-in, its limit and what happens then (S7); Gemini readiness and its API key in the vault;
+// sign-in, whether Claude runs on it or on the owner's Anthropic API key (with that key), its
+// limit and what happens then (S7); Gemini readiness and its API key in the vault;
 // Codex CLI, OpenAI API key and Antigravity CLI) and Kullanım (Claude subscription windows, paid
 // AI spend of Gemini / OpenAI / ElevenLabs, the monthly budget and "Bütçe dolunca dur").
 import {
@@ -10,10 +11,12 @@ import {
   type AiProviderStatus,
   type AiProvidersControl,
   type AiSpendSummary,
+  type ClaudeAuthMode,
   type ClaudeControl,
   type ClaudeLimitChoice,
   type ClaudeLimitMode,
   type ClaudeLimitState,
+  DEFAULT_CLAUDE_AUTH_MODE,
   DEFAULT_CLAUDE_LIMIT_MODE,
   type GeminiControl,
 } from "@studio/contract";
@@ -75,7 +78,38 @@ import { claudeStatus, geminiStatusLines, providerStatusLines } from "../status-
 const KEY_PAGES: Record<AiKeyProvider, { url: string; label: string }> = {
   gemini: { url: "https://aistudio.google.com/apikey", label: "AI Studio'da anahtar al" },
   openai: { url: "https://platform.openai.com/api-keys", label: "OpenAI'de anahtar al" },
+  anthropic: {
+    url: "https://platform.claude.com/settings/keys",
+    label: "Anthropic Console'da anahtar al",
+  },
 };
+
+/** What the key row's "Sil" says happens next, per provider. */
+const KEY_DELETE_NOTES: Record<AiKeyProvider, string> = {
+  gemini: "Worker bundan sonra .env içindeki GEMINI_API_KEY'i (varsa) kullanır.",
+  openai: "GPT (OpenAI API) modeli bundan sonra kullanılamaz.",
+  anthropic: "Claude bundan sonra bu Mac'teki Claude Code girişiyle (abonelik) çalışır.",
+};
+
+/** "Claude bağlantısı": the subscription (the CLI's sign-in) or the Anthropic API key. */
+export const CLAUDE_AUTH_OPTIONS: { value: ClaudeAuthMode; label: string }[] = [
+  { value: "subscription", label: "Abonelik (CLI girişi)" },
+  { value: "api_key", label: "API anahtarı" },
+];
+
+/** The line under "Claude bağlantısı": what runs now, and what is missing. */
+export function claudeAuthText(mode: ClaudeAuthMode, key: AiKeyState | undefined): string {
+  if (mode === "subscription") {
+    return "Claude Code bu Mac'teki girişle (abonelik) çalışır; çağrı başına ücret yok.";
+  }
+  if (!key?.configured) {
+    return "Kayıtlı Anthropic anahtarı yok: anahtarı aşağıya ekleyene kadar Claude abonelikle çalışmaya devam eder.";
+  }
+  if (key.valid === false) {
+    return "Anthropic anahtarı son denetimde geçersizdi: Claude çağrıları başarısız olabilir. Anahtarı yenileyin ya da aboneliğe dönün.";
+  }
+  return "Claude Code Anthropic API anahtarıyla çalışır: her çağrı ücretlidir, Kullanım'daki harcamaya ve aylık bütçeye yazılır.";
+}
 
 const aiKeysKey = ["ai", "keys"] as const;
 
@@ -172,6 +206,8 @@ export function AiSection() {
         />
       </Row>
       <ClaudeRow />
+      <ClaudeAuthRow />
+      <KeyRow provider="anthropic" item={ITEMS.anthropicKey} />
       <ClaudeLimitRow />
       <GeminiRow />
       <KeyRow provider="gemini" item={ITEMS.geminiKey} />
@@ -382,6 +418,64 @@ export function ClaudeLimitActions({
       message={error ?? (geminiReady ? null : "Gemini anahtarı yok")}
       messageTone={error ? "danger" : "default"}
     />
+  );
+}
+
+/** "Claude bağlantısı": Abonelik (CLI girişi) (default) / API anahtarı (paid, per call). */
+function ClaudeAuthRow() {
+  const api = useApi();
+  const up = isHostUp(useHost());
+  const queryClient = useQueryClient();
+  const confirm = useConfirm();
+  const prefs = useAiPreferences();
+  const keys = useAiKeys();
+  const [saving, setSaving] = useState<ClaudeAuthMode | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const mode: ClaudeAuthMode = saving ?? prefs.data?.claudeAuth ?? DEFAULT_CLAUDE_AUTH_MODE;
+  const key = keys.data?.items.find((k) => k.provider === "anthropic");
+  const save = async (next: ClaudeAuthMode) => {
+    setSaving(next);
+    setError(null);
+    try {
+      queryClient.setQueryData<AiPreferences>(
+        aiPreferencesKey,
+        await api.ai.setPreferences({ claudeAuth: next }),
+      );
+    } catch (e) {
+      setError(describeError(e));
+    } finally {
+      setSaving(null);
+    }
+  };
+  const choose = (next: ClaudeAuthMode) => {
+    if (!up || saving !== null || next === mode) return;
+    if (next === "api_key") {
+      confirm({
+        title: "Claude API anahtarıyla mı çalışsın?",
+        message:
+          "Claude çağrıları bundan sonra Anthropic hesabınızdan ücretlendirilir ve aylık yapay zekâ bütçesine yazılır. Aboneliğe istediğiniz zaman dönebilirsiniz.",
+        confirm: "API anahtarına geç",
+        onConfirm: () => void save(next),
+      });
+      return;
+    }
+    void save(next);
+  };
+  const problem = error ?? (prefs.isError ? describeError(prefs.error) : null);
+  const warn = mode === "api_key" && (!key?.configured || key.valid === false);
+  return (
+    <Row
+      item={ITEMS.claudeAuth}
+      detail={[claudeAuthText(mode, key), problem].filter(Boolean).join("\n")}
+      detailTone={problem ? "danger" : warn ? "accent" : "default"}
+    >
+      <SegmentedControl
+        label={ITEMS.claudeAuth.title}
+        value={mode}
+        onChange={(next) => choose(next)}
+        options={CLAUDE_AUTH_OPTIONS}
+      />
+    </Row>
   );
 }
 
@@ -604,10 +698,7 @@ function KeyRow({ provider, item }: { provider: AiKeyProvider; item: SettingsIte
                   onClick={() =>
                     confirm({
                       title: "Anahtar silinsin mi?",
-                      message:
-                        provider === "gemini"
-                          ? "Worker bundan sonra .env içindeki GEMINI_API_KEY'i (varsa) kullanır."
-                          : "GPT (OpenAI API) modeli bundan sonra kullanılamaz.",
+                      message: KEY_DELETE_NOTES[provider],
                       confirm: "Sil",
                       danger: true,
                       onConfirm: async () => {

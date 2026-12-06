@@ -6,12 +6,15 @@
  *   every paid call checks it first and is refused once the month's spend reached it
  *   (`assertBudget`). The spend is the API's figure when last read plus what this worker recorded
  *   since, so the stop does not wait for the next read.
+ * - how Claude Code signs in (`claudeAuth`: the subscription, or the owner's Anthropic API key);
  * Read from `GET /api/worker/ai/settings` at start, every few minutes and on `ai.credentials`
  * (`AgentRuntime.refreshAiSettings`).
  */
 import {
+  type ClaudeAuthMode,
   type ClaudeLimitChoice,
   type ClaudeLimitMode,
+  DEFAULT_CLAUDE_AUTH_MODE,
   DEFAULT_CLAUDE_LIMIT_MODE,
   type WorkerAiSettings,
 } from "@studio/contract";
@@ -69,6 +72,8 @@ export interface AiPolicyOptions {
 
 export class AiPolicy {
   private mode: ClaudeLimitMode = DEFAULT_CLAUDE_LIMIT_MODE;
+  /** How Claude Code signs in; the subscription until the API says otherwise. */
+  private auth: ClaudeAuthMode = DEFAULT_CLAUDE_AUTH_MODE;
   private decision: { choice: ClaudeLimitChoice; until: number } | null = null;
   private monthlyUsd: number | null = null;
   private stopAtBudget = false;
@@ -113,6 +118,7 @@ export class AiPolicy {
   apply(settings: WorkerAiSettings, pendingUsd = 0): void {
     const before = JSON.stringify(this.snapshot());
     this.mode = settings.claudeLimit;
+    this.auth = settings.claudeAuth ?? DEFAULT_CLAUDE_AUTH_MODE;
     this.decision = settings.limitDecision
       ? {
           choice: settings.limitDecision.choice,
@@ -137,7 +143,7 @@ export class AiPolicy {
     this.loaded = true;
     if (JSON.stringify(this.snapshot()) !== before) {
       this.logger.info(
-        `ai settings: claude limit ${this.mode}${this.decision ? ` (answer: ${this.decision.choice})` : ""}, budget ${this.monthlyUsd ?? "none"}${this.stopAtBudget ? " (stop)" : ""}`,
+        `ai settings: claude ${this.auth}, limit ${this.mode}${this.decision ? ` (answer: ${this.decision.choice})` : ""}, budget ${this.monthlyUsd ?? "none"}${this.stopAtBudget ? " (stop)" : ""}`,
       );
       for (const fn of this.listeners) fn();
     }
@@ -148,6 +154,11 @@ export class AiPolicy {
     return () => {
       this.listeners.delete(fn);
     };
+  }
+
+  /** How Claude Code signs in: `subscription` (default) or `api_key` (the owner's Anthropic key). */
+  claudeAuth(): ClaudeAuthMode {
+    return this.auth;
   }
 
   /** The owner's limit mode. */
@@ -273,6 +284,7 @@ export class AiPolicy {
   private snapshot() {
     return {
       mode: this.mode,
+      auth: this.auth,
       decision: this.decision,
       monthlyUsd: this.monthlyUsd,
       stopAtBudget: this.stopAtBudget,

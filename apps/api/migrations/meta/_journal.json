@@ -344,6 +344,13 @@
       "when": 1796389055206,
       "tag": "0140_usernames",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1796599657871,
+      "tag": "0150_claude_auth",
+      "breakpoints": true
     }
   ]
 }

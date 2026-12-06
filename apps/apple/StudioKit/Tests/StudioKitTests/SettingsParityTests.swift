@@ -144,6 +144,7 @@ struct SettingsParityTests {
         let prefs = try await backend.setAIPreferences(AIPreferencesPut(claudeLimit: .wait, monthlyBudgetUsd: 25, mediaCaptions: true))
         #expect(prefs.claudeLimit == .wait && prefs.monthlyBudgetUsd == 25 && prefs.mediaCaptions == true)
         #expect(try await backend.setAIPreferences(AIPreferencesPut(clearBudget: true)).monthlyBudgetUsd == nil)
+        #expect(try await backend.setAIPreferences(AIPreferencesPut(claudeAuth: .apiKey)).claudeAuth == .apiKey)
 
         let lateness = try await backend.setPublishingSettings(PublishingSettingsPatch(maxLatenessMinutes: 60))
         #expect(lateness.maxLatenessMinutes == 60)

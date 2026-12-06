@@ -17,6 +17,22 @@ public enum ClaudeLimitMode: String, OpenEnum {
     }
 }
 
+/// How the Mac's Claude Code signs in (`ClaudeAuthMode`): the subscription (the CLI's own
+/// sign-in), or the owner's Anthropic API key (billed per call, counted in the spend).
+public enum ClaudeAuthMode: String, OpenEnum {
+    case subscription
+    case apiKey = "api_key"
+    case unknown
+
+    public var label: String {
+        switch self {
+        case .subscription: "Abonelik (CLI girişi)"
+        case .apiKey: "API anahtarı"
+        case .unknown: "Bilinmiyor"
+        }
+    }
+}
+
 /// The owner's answer while Claude is at its limit (`ClaudeLimitChoice`).
 public enum ClaudeLimitChoice: String, OpenEnum {
     case gemini, wait
@@ -90,21 +106,24 @@ public struct AIPreferences: Codable, Sendable, Hashable {
     public var limitDecision: ClaudeLimitDecision?
     /// N12: describe each new picture with the AI (paid); absent from older servers = off.
     public var mediaCaptions: Bool?
+    /// How Claude Code signs in; absent from older servers = the subscription.
+    public var claudeAuth: ClaudeAuthMode?
     public var updatedAt: Date?
 
-    public init(claudeLimit: ClaudeLimitMode = .ask, monthlyBudgetUsd: Double? = nil, stopAtBudget: Bool = false, limitDecision: ClaudeLimitDecision? = nil, mediaCaptions: Bool? = nil, updatedAt: Date? = nil) {
+    public init(claudeLimit: ClaudeLimitMode = .ask, monthlyBudgetUsd: Double? = nil, stopAtBudget: Bool = false, limitDecision: ClaudeLimitDecision? = nil, mediaCaptions: Bool? = nil, claudeAuth: ClaudeAuthMode? = nil, updatedAt: Date? = nil) {
         self.claudeLimit = claudeLimit
         self.monthlyBudgetUsd = monthlyBudgetUsd
         self.stopAtBudget = stopAtBudget
         self.limitDecision = limitDecision
         self.mediaCaptions = mediaCaptions
+        self.claudeAuth = claudeAuth
         self.updatedAt = updatedAt
     }
 }
 
 /// Services whose calls cost money (`AiSpendProvider`).
 public enum AISpendProvider: String, OpenEnum {
-    case claude, gemini, codex, openai, antigravity, elevenlabs
+    case claude, gemini, codex, openai, antigravity, elevenlabs, anthropic
     case unknown
 
     public var displayName: String {
@@ -115,6 +134,7 @@ public enum AISpendProvider: String, OpenEnum {
         case .openai: "OpenAI"
         case .antigravity: "Antigravity"
         case .elevenlabs: "ElevenLabs"
+        case .anthropic: "Claude (API anahtarı)"
         case .unknown: "Diğer"
         }
     }

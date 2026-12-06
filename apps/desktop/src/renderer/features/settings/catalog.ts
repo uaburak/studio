@@ -256,6 +256,20 @@ export const ITEMS = {
     "Opus, Sonnet ve Haiku için bu Mac'teki Claude girişi kullanılır.",
     "giriş oturum hesap abonelik login cli",
   ),
+  claudeAuth: item(
+    "ai.claudeAuth",
+    "ai",
+    "Claude bağlantısı",
+    "Claude Code aboneliğinizle (CLI girişi) ya da Anthropic API anahtarınızla çalışır. Anahtarla her çağrı ücretlidir; harcamaya ve bütçeye yazılır.",
+    "abonelik api anahtar anthropic key claude giriş ücret",
+  ),
+  anthropicKey: item(
+    "ai.anthropicKey",
+    "ai",
+    "Anthropic (Claude) API anahtarı",
+    'Claude bağlantısı "API anahtarı" seçiliyken Claude Code bunu kullanır. Kasada şifreli saklanır; kullanım Anthropic hesabından ücretlendirilir.',
+    "anthropic claude api key anahtar console sk-ant",
+  ),
   claudeLimit: item(
     "ai.claudeLimit",
     "ai",

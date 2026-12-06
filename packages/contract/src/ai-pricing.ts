@@ -246,6 +246,108 @@ export function openAiCostUsd(sample: OpenAiUsageSample, at: Date = new Date()):
   return roundCost(usd);
 }
 
+// --- Anthropic (Claude API) ----------------------------------------------------------------------
+
+/**
+ * Claude API prices (Anthropic first-party, standard speed), USD per 1M tokens. Used for Claude
+ * Code calls made on the owner's Anthropic API key (`claudeAuth: api_key`); calls on the
+ * subscription are not billed per call and are not recorded.
+ *
+ * Source: Anthropic's model and pricing tables (https://platform.claude.com/docs/en/about-claude/pricing),
+ * checked on ANTHROPIC_PRICING_CHECKED_AT. `cacheRead` is the cache hit price; a model without it
+ * reads at 0.1x input. Cache writes cost 1.25x input with the 5-minute TTL and 2x with the 1-hour
+ * TTL (the one Claude Code mostly writes).
+ * Claude Haiku 5.5 charges more when one request's prompt is above `longContext.above` tokens.
+ */
+export const ANTHROPIC_PRICING_CHECKED_AT = "2026-12-07";
+export const ANTHROPIC_PRICING_SOURCE = "https://platform.claude.com/docs/en/about-claude/pricing";
+
+export interface AnthropicRates {
+  input: number;
+  output: number;
+  /** Cache read (hit); default 0.1x `input`. */
+  cacheRead?: number;
+}
+
+export interface AnthropicPrice extends AnthropicRates {
+  from?: string;
+  /** Prompt above this many tokens: these rates instead. */
+  longContext?: { above: number } & AnthropicRates;
+}
+
+/** Cache writes with the 5-minute TTL, as a multiple of the input price. */
+export const ANTHROPIC_CACHE_WRITE_FACTOR = 1.25;
+/** Cache writes with the 1-hour TTL, as a multiple of the input price. */
+export const ANTHROPIC_CACHE_WRITE_1H_FACTOR = 2;
+
+/** Model id prefix -> prices. The longest matching prefix wins (dated ids match their family). */
+export const ANTHROPIC_PRICES: Record<string, AnthropicPrice[]> = {
+  "claude-fable-5-2": [{ input: 8, output: 40, cacheRead: 0.2 }],
+  "claude-mythos-5-2": [{ input: 8, output: 40, cacheRead: 0.2 }],
+  "claude-fable-5-1": [{ input: 10, output: 50, cacheRead: 0.25 }],
+  "claude-mythos-5-1": [{ input: 10, output: 50, cacheRead: 0.25 }],
+  "claude-fable-5": [{ input: 10, output: 50, cacheRead: 1 }],
+  "claude-opus-5-5": [{ input: 4, output: 20, cacheRead: 0.2 }],
+  "claude-opus-5": [{ input: 5, output: 25 }],
+  "claude-opus-4-8": [{ input: 5, output: 25 }],
+  "claude-opus-4-7": [{ input: 5, output: 25 }],
+  "claude-opus-4-6": [{ input: 5, output: 25 }],
+  "claude-sonnet-5-5": [{ input: 2, output: 10, cacheRead: 0.1 }],
+  "claude-sonnet-5": [{ input: 2, output: 10 }],
+  "claude-sonnet-4-6": [{ input: 3, output: 15 }],
+  "claude-haiku-5-5": [
+    {
+      input: 0.1,
+      output: 0.5,
+      longContext: { above: 100_000, input: 0.5, output: 2.5 },
+    },
+  ],
+  "claude-haiku-4-5": [{ input: 1, output: 5 }],
+};
+
+/** What one Claude call used (the Messages API `usage`, or Claude Code's per-model usage). */
+export interface AnthropicUsageSample {
+  model: string;
+  /** `input_tokens`: the uncached part of the prompt only. */
+  inputTokens: number;
+  outputTokens: number;
+  /** `cache_read_input_tokens`. */
+  cacheReadTokens: number;
+  /** `cache_creation_input_tokens` (both TTLs). */
+  cacheWriteTokens: number;
+  /** The part of `cacheWriteTokens` written with the 1-hour TTL (`ephemeral_1h_input_tokens`). */
+  cacheWrite1hTokens?: number;
+}
+
+export function anthropicPriceFor(model: string, at: Date = new Date()): AnthropicPrice | null {
+  const key = longestPrefix(ANTHROPIC_PRICES, model);
+  return key ? datedEntry(ANTHROPIC_PRICES[key] ?? [], at) : null;
+}
+
+/** USD for one Claude call, or null when the model has no price. */
+export function anthropicCostUsd(
+  sample: AnthropicUsageSample,
+  at: Date = new Date(),
+): number | null {
+  const price = anthropicPriceFor(sample.model, at);
+  if (!price) return null;
+  const input = Math.max(0, sample.inputTokens);
+  const read = Math.max(0, sample.cacheReadTokens);
+  const write = Math.max(0, sample.cacheWriteTokens);
+  const write1h = Math.min(write, Math.max(0, sample.cacheWrite1hTokens ?? 0));
+  const prompt = input + read + write;
+  const rates: AnthropicRates =
+    price.longContext && prompt > price.longContext.above ? price.longContext : price;
+  const usd =
+    (input * rates.input +
+      (write - write1h) * rates.input * ANTHROPIC_CACHE_WRITE_FACTOR +
+      write1h * rates.input * ANTHROPIC_CACHE_WRITE_1H_FACTOR +
+      read * (rates.cacheRead ?? rates.input * 0.1) +
+      Math.max(0, sample.outputTokens) * rates.output) /
+    1_000_000;
+  return roundCost(usd);
+}
+
 // --- ElevenLabs ---------------------------------------------------------------------------------
 
 /**
@@ -326,7 +428,7 @@ export function elevenLabsMusicCostUsd(
 
 /** One planned or finished call, for `aiCallCostUsd`. */
 export interface AiCallEstimate {
-  provider: "gemini" | "openai" | "elevenlabs" | "claude" | "codex" | "antigravity";
+  provider: "gemini" | "openai" | "elevenlabs" | "claude" | "codex" | "antigravity" | "anthropic";
   model: string;
   /** Prompt tokens (cached included); characters for ElevenLabs. */
   inputTokens: number;
@@ -341,7 +443,7 @@ export interface AiCallEstimate {
 /**
  * USD of one call from the tables above; null when the model has no price. Claude (the Mac's
  * subscription), Codex (a ChatGPT sign-in) and Antigravity (a Google sign-in) are not billed per
- * call: 0.
+ * call: 0. `anthropic` (Claude on an API key): `cachedTokens` are read as cache hits.
  */
 export function aiCallCostUsd(call: AiCallEstimate, at: Date = new Date()): number | null {
   switch (call.provider) {
@@ -367,6 +469,19 @@ export function aiCallCostUsd(call: AiCallEstimate, at: Date = new Date()): numb
         },
         at,
       );
+    case "anthropic": {
+      const cached = Math.min(call.cachedTokens ?? 0, call.inputTokens);
+      return anthropicCostUsd(
+        {
+          model: call.model,
+          inputTokens: call.inputTokens - cached,
+          cacheReadTokens: cached,
+          cacheWriteTokens: 0,
+          outputTokens: call.outputTokens ?? 0,
+        },
+        at,
+      );
+    }
     case "elevenlabs":
       // Music records carry seconds, voice-overs characters.
       return isElevenLabsMusicModel(call.model)

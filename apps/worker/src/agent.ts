@@ -234,6 +234,8 @@ export function loadAgentSettings(env: NodeJS.ProcessEnv = process.env): AgentSe
 export interface AiVault {
   gemini?: { apiKey: string; models: string[] } | undefined;
   openai?: { apiKey: string; models: string[] } | undefined;
+  /** Used by Claude Code only when the owner chose "API anahtarı" (`claudeAuth: api_key`). */
+  anthropic?: { apiKey: string; models: string[] } | undefined;
 }
 
 export function claudeLogDir(stateDir: string): string {

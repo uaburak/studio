@@ -1682,6 +1682,11 @@ export const aiSettings = sqliteTable("ai_settings", {
   mediaCaptions: integer("media_captions", { mode: "boolean" }).notNull().default(false),
   /** Reels music (0070): make tracks with ElevenLabs Music (paid, within the budget); off by default. */
   musicGeneration: integer("music_generation", { mode: "boolean" }).notNull().default(false),
+  /**
+   * ClaudeAuthMode (0150): `subscription` | `api_key` (Claude Code on the stored Anthropic key);
+   * null = `subscription`.
+   */
+  claudeAuthMode: text("claude_auth_mode"),
   updatedAt: updatedAt(),
 });
 

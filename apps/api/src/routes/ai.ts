@@ -387,11 +387,14 @@ export const aiRoutes = router
       method: "put",
       path: "/api/ai/preferences",
       tags,
-      summary: "Change the Claude-limit behaviour, the monthly budget or stop-at-budget (owner)",
+      summary:
+        "Change the Claude-limit behaviour, Claude's sign-in (subscription / API key), the monthly budget or stop-at-budget (owner)",
       description:
         "Only the fields sent change. `monthlyBudgetUsd` is the same budget `PUT /api/ai/budget` " +
         "sets; the first budget turns `stopAtBudget` on unless it is sent or was set explicitly " +
-        "before (U8). A new `claudeLimit` drops the answer given under the old one. The worker " +
+        "before (U8). A new `claudeLimit` drops the answer given under the old one. " +
+        "`claudeAuth: api_key` runs Claude Code on the stored Anthropic key (billed per call, " +
+        "recorded in the spend); without a stored key the worker stays on the subscription. The worker " +
         "is told to read its settings again.",
       request: { body: jsonBody(AiPreferencesPut) },
       responses: { 200: json(AiPreferences, "Saved."), 400: errors[400], 403: forbidden },
@@ -418,17 +421,31 @@ export const aiRoutes = router
           budget.stopAtBudget = { from: false, to: true, byDefault: true };
         }
       }
-      const extra =
-        Object.keys(budget).length > 0
-          ? [
-              auditStatement(db, await auditActor(db, c.get("principal")), {
-                action: "ai.budget",
-                entityType: "ai",
-                entityId: null,
-                detail: budget,
-              }),
-            ]
-          : [];
+      const extra = [];
+      if (Object.keys(budget).length > 0) {
+        extra.push(
+          auditStatement(db, await auditActor(db, c.get("principal")), {
+            action: "ai.budget",
+            entityType: "ai",
+            entityId: null,
+            detail: budget,
+          }),
+        );
+      }
+      if (input.claudeAuth !== undefined) {
+        // Claude on the subscription or on the paid Anthropic key: who switched it, and when.
+        const from = toPreferences(await loadSettings(db)).claudeAuth ?? "subscription";
+        if (from !== input.claudeAuth) {
+          extra.push(
+            auditStatement(db, await auditActor(db, c.get("principal")), {
+              action: "ai.claude_auth",
+              entityType: "ai",
+              entityId: null,
+              detail: { claudeAuth: { from, to: input.claudeAuth } },
+            }),
+          );
+        }
+      }
       await savePreferences(db, input, extra, { stopByDefault });
       await notifyWorker(c.env);
       return c.json(toPreferences(await loadSettings(db)), 200);
@@ -504,6 +521,7 @@ export const aiRoutes = router
         },
         mediaCaptions: prefs.mediaCaptions ?? false,
         brandBudgets,
+        claudeAuth: prefs.claudeAuth ?? "subscription",
       };
       return c.json(out, 200);
     },
@@ -522,7 +540,7 @@ export const aiRoutes = router
     }),
     async (c) => {
       const db = createDb(c.env.DB);
-      const out: WorkerAiCredentials = { gemini: null, openai: null };
+      const out: WorkerAiCredentials = { gemini: null, openai: null, anthropic: null };
       for (const provider of AiKeyProvider.options) {
         const row = await loadKeyRow(db, provider);
         const key = await openKey(c.env, provider, row);

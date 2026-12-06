@@ -4,9 +4,11 @@ import {
   type AiKeyState,
   type AiPreferences,
   type AiSpendTotals,
+  ClaudeAuthMode,
   ClaudeLimitChoice,
   type ClaudeLimitDecision,
   ClaudeLimitMode,
+  DEFAULT_CLAUDE_AUTH_MODE,
   DEFAULT_CLAUDE_LIMIT_MODE,
 } from "@studio/contract";
 import { eq } from "drizzle-orm";
@@ -125,8 +127,82 @@ export async function checkOpenAiKey(
   return { valid: false, detail: `Anahtar geçersiz: ${message}`, models: [] };
 }
 
-export function checkKey(provider: AiKeyProvider, key: string): Promise<KeyCheck> {
-  return provider === "gemini" ? checkGeminiKey(key) : checkOpenAiKey(key);
+/** Anthropic's API version header for the models listing. */
+const ANTHROPIC_VERSION = "2023-06-01";
+
+/**
+ * `GET v1/models` (free, no tokens): is the Anthropic key accepted, and which Claude models does
+ * it list? Pages through the list (at most 5 pages).
+ */
+export async function checkAnthropicKey(
+  key: string,
+  doFetch: typeof fetch = globalThis.fetch,
+): Promise<KeyCheck> {
+  const models: string[] = [];
+  let afterId: string | null = null;
+  for (let page = 0; page < 5; page++) {
+    const url = new URL("https://api.anthropic.com/v1/models");
+    url.searchParams.set("limit", "1000");
+    if (afterId) url.searchParams.set("after_id", afterId);
+    let res: Response;
+    try {
+      res = await doFetch(url.toString(), {
+        headers: {
+          "x-api-key": key,
+          "anthropic-version": ANTHROPIC_VERSION,
+          accept: "application/json",
+        },
+      });
+    } catch {
+      return {
+        valid: null,
+        detail: "Anthropic'e ulaşılamadı; anahtar denetlenemedi.",
+        models: [],
+      };
+    }
+    if (!res.ok) {
+      const message = await readError(res, key);
+      if (res.status === 429) {
+        return { valid: null, detail: `Anthropic hız sınırı: ${message}`, models: [] };
+      }
+      if (res.status >= 500) {
+        return {
+          valid: null,
+          detail: `Anthropic yanıt veremedi (HTTP ${res.status}).`,
+          models: [],
+        };
+      }
+      return { valid: false, detail: `Anahtar geçersiz: ${message}`, models: [] };
+    }
+    const body = (await res.json().catch(() => ({}))) as {
+      data?: { id?: string }[];
+      has_more?: boolean;
+      last_id?: string | null;
+    };
+    for (const m of body.data ?? []) {
+      const id = m.id ?? "";
+      if (id.length > 0 && id.length <= 128) models.push(id);
+    }
+    if (!body.has_more || !body.last_id || models.length >= MAX_MODELS) break;
+    afterId = body.last_id;
+  }
+  const list = [...new Set(models)].sort().slice(0, MAX_MODELS);
+  return { valid: true, detail: `Anahtar geçerli · ${list.length} model`, models: list };
+}
+
+export function checkKey(
+  provider: AiKeyProvider,
+  key: string,
+  doFetch: typeof fetch = globalThis.fetch,
+): Promise<KeyCheck> {
+  switch (provider) {
+    case "gemini":
+      return checkGeminiKey(key, doFetch);
+    case "openai":
+      return checkOpenAiKey(key, doFetch);
+    case "anthropic":
+      return checkAnthropicKey(key, doFetch);
+  }
 }
 
 function parseModels(raw: string): string[] {
@@ -374,6 +450,12 @@ export function activeDecision(
   };
 }
 
+/** How Claude Code signs in; anything unknown (or never set) is the subscription. */
+export function claudeAuthMode(row: AiSettingsRow | null): ClaudeAuthMode {
+  const parsed = ClaudeAuthMode.safeParse(row?.claudeAuthMode);
+  return parsed.success ? parsed.data : DEFAULT_CLAUDE_AUTH_MODE;
+}
+
 export function toPreferences(row: AiSettingsRow | null, nowMs = Date.now()): AiPreferences {
   return {
     claudeLimit: limitMode(row),
@@ -382,6 +464,7 @@ export function toPreferences(row: AiSettingsRow | null, nowMs = Date.now()): Ai
     limitDecision: activeDecision(row, nowMs),
     mediaCaptions: row?.mediaCaptions ?? false,
     musicGeneration: row?.musicGeneration ?? false,
+    claudeAuth: claudeAuthMode(row),
     updatedAt: row ? row.updatedAt.toISOString() : null,
   };
 }
@@ -450,6 +533,7 @@ export async function savePreferences(
     stopAtBudget?: boolean;
     mediaCaptions?: boolean;
     musicGeneration?: boolean;
+    claudeAuth?: ClaudeAuthMode;
   },
   /** Written in the same batch when anything changes (the audit entry). */
   extra: BatchItem<"sqlite">[] = [],
@@ -474,6 +558,7 @@ export async function savePreferences(
   }
   if (input.mediaCaptions !== undefined) patch.mediaCaptions = input.mediaCaptions;
   if (input.musicGeneration !== undefined) patch.musicGeneration = input.musicGeneration;
+  if (input.claudeAuth !== undefined) patch.claudeAuthMode = input.claudeAuth;
   if (Object.keys(patch).length === 0) return;
   await patchSettings(db, patch, extra);
 }

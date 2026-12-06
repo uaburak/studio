@@ -33,7 +33,12 @@ import { ClaudeAuthController, type RawClaudeAuthInfo } from "./claude/auth.ts";
 import { ClaudeError, ClaudeUsageLimitError } from "./claude/errors.ts";
 import { ClaudeGate } from "./claude/gate.ts";
 import { type ClaudeHealth, claudeSelfTest } from "./claude/health.ts";
-import { type ClaudeRunner, createClaudeRunner } from "./claude/runner.ts";
+import {
+  type ClaudeCallOptions,
+  type ClaudeCallResult,
+  type ClaudeRunner,
+  createClaudeRunner,
+} from "./claude/runner.ts";
 import {
   type UsageReport,
   UsageTracker,
@@ -229,28 +234,40 @@ export class AgentRuntime {
       oauthToken: settings.parentEnv.CLAUDE_CODE_OAUTH_TOKEN,
     };
 
-    const baseRunner =
-      options.runner ??
-      createClaudeRunner({
-        bin: settings.claudeBin,
-        env: claudeEnv,
-        parentEnv: settings.parentEnv,
-        workRoot: path.join(config.stateDir, "claude-work"),
-        ...(settings.logStreams ? { logDir: claudeLogDir(config.stateDir) } : {}),
-        defaultModel: settings.model,
-        defaultTimeoutMs: settings.claudeTimeoutMs,
-        fallbackResetMs: settings.usageLimitFallbackMs,
-      });
+    const runnerOptions = {
+      bin: settings.claudeBin,
+      parentEnv: settings.parentEnv,
+      workRoot: path.join(config.stateDir, "claude-work"),
+      ...(settings.logStreams ? { logDir: claudeLogDir(config.stateDir) } : {}),
+      defaultModel: settings.model,
+      defaultTimeoutMs: settings.claudeTimeoutMs,
+      fallbackResetMs: settings.usageLimitFallbackMs,
+    };
+    const subscriptionRunner =
+      options.runner ?? createClaudeRunner({ ...runnerOptions, env: claudeEnv });
+    // The owner chose "API anahtarı": the key goes into this one `claude` process only.
+    const invoke = (call: ClaudeCallOptions, apiKey: string | undefined) =>
+      apiKey && !options.runner
+        ? createClaudeRunner({ ...runnerOptions, env: { ...claudeEnv, apiKey } })(call)
+        : subscriptionRunner(call);
 
     this.usage = new UsageTracker(path.join(config.stateDir, "claude-usage.json"));
 
-    // Every call (self-test included) reports the usage windows its stream carried.
+    // Every call (self-test included) reports the usage windows its stream carried. On the
+    // Anthropic key a call is paid instead: the budget is checked first and its tokens recorded.
     const tracked: ClaudeRunner = async (call) => {
+      const apiKey = this.claudeApiKey();
+      if (apiKey) {
+        await this.aiUsage.ensurePolicyLoaded();
+        this.aiUsage.assertBudget();
+      }
       try {
-        const res = await baseRunner(call);
-        if (res.rateLimit) this.usage.merge(usageFromRateLimit(res.rateLimit, new Date()));
+        const res = await invoke(call, apiKey);
+        if (apiKey) recordClaudeSpend(this.aiUsage, call, res);
+        else if (res.rateLimit) this.usage.merge(usageFromRateLimit(res.rateLimit, new Date()));
         return res;
       } catch (error) {
+        if (apiKey) throw apiKeyCallError(error, apiKey);
         if (error instanceof ClaudeUsageLimitError) {
           this.usage.merge(usageFromLimitError(error, new Date()));
         }
@@ -297,6 +314,7 @@ export class AgentRuntime {
     this.aiPolicy.onChange(() => {
       this.gate.wake();
       this.emitClaude();
+      this.claudeAuthMaybeChanged();
     });
     this.gate.onStatus(() => this.emitClaude());
 
@@ -345,16 +363,23 @@ export class AgentRuntime {
             checkedAt: new Date().toISOString(),
           })
         : undefined) ??
-      (() =>
-        claudeSelfTest({
+      (() => {
+        // On the Anthropic key the CLI needs no sign-in: the key was checked when it was stored,
+        // and the tiny call (when due) runs on it.
+        const apiKey = this.claudeApiKey();
+        return claudeSelfTest({
           bin: settings.claudeBin,
-          env: claudeEnv,
+          env: apiKey ? { ...claudeEnv, apiKey } : claudeEnv,
           parentEnv: settings.parentEnv,
           runner: tracked,
           model: settings.model,
           callMode: settings.selfTest,
           stateDir: config.stateDir,
-        }));
+          ...(apiKey
+            ? { authStatus: async () => ({ loggedIn: true, authMethod: "api_key" }) }
+            : {}),
+        });
+      });
 
     this.runGeminiCheck =
       options.geminiHealthCheck ??
@@ -478,9 +503,23 @@ export class AgentRuntime {
     return this.current;
   }
 
-  /** The Claude sign-in plus, while work waits for the usage limit, the limit state (S7). */
+  /**
+   * The Claude sign-in plus, while work waits for the usage limit, the limit state (S7). On the
+   * Anthropic key (`claudeAuth: api_key`) Claude is ready without the CLI's sign-in: the apps see
+   * it as signed in on "Anthropic API anahtarı" (never the key).
+   */
   claudeAccount(): ClaudeAccount {
-    return { ...this.claudeAuth.latest(), limit: this.limitState() };
+    const latest = this.claudeAuth.latest();
+    const account: ClaudeAccount = { ...latest, limit: this.limitState() };
+    if (!this.claudeApiKey() || latest.status === "not_installed") return account;
+    return {
+      ...account,
+      status: latest.status === "signing_in" ? latest.status : "signed_in",
+      email: null,
+      plan: "Anthropic API anahtarı",
+      loginUrl: null,
+      detail: "Claude Code, Anthropic API anahtarıyla çalışıyor (çağrı başına ücretli).",
+    };
   }
 
   /** Claude's usage window is used up: when it resets, the owner's choice, who waits (S7). */
@@ -737,12 +776,14 @@ export class AgentRuntime {
     let next: {
       gemini?: { apiKey: string; models: string[] };
       openai?: { apiKey: string; models: string[] };
+      anthropic?: { apiKey: string; models: string[] };
     };
     try {
       const remote = await this.api.client.workerAi.credentials();
       next = {
         ...(remote.gemini ? { gemini: remote.gemini } : {}),
         ...(remote.openai ? { openai: remote.openai } : {}),
+        ...(remote.anthropic ? { anthropic: remote.anthropic } : {}),
       };
     } catch (error) {
       logger.debug(`ai credentials: not read (${(error as Error).message})`);
@@ -756,14 +797,17 @@ export class AgentRuntime {
         v.gemini?.models.length,
         v.openai?.apiKey.slice(-6),
         v.openai?.models.length,
+        v.anthropic?.apiKey.slice(-6),
       ]);
     const changed = fingerprint(vault) !== fingerprint(next);
     vault.gemini = next.gemini;
     vault.openai = next.openai;
+    vault.anthropic = next.anthropic;
+    this.claudeAuthMaybeChanged();
     if (!changed) return;
     const beforeChat = this.chatAvailable();
     logger.info(
-      `ai credentials: gemini ${next.gemini ? "stored key" : "no stored key"}, openai ${next.openai ? "stored key" : "no stored key"}`,
+      `ai credentials: gemini ${next.gemini ? "stored key" : "no stored key"}, openai ${next.openai ? "stored key" : "no stored key"}, anthropic ${next.anthropic ? "stored key" : "no stored key"}`,
     );
     this.providers.vaultChanged();
     await this.refreshGeminiStatus({ silentReannounce: opts.silent === true });
@@ -810,6 +854,41 @@ export class AgentRuntime {
       this.onChange?.();
     }
     return next;
+  }
+
+  /**
+   * The Anthropic API key Claude Code runs on now: only when the owner chose "API anahtarı"
+   * (`claudeAuth: api_key`) and a key is stored. Otherwise undefined: the subscription, as before.
+   */
+  claudeApiKey(): string | undefined {
+    if (this.aiPolicy.claudeAuth() !== "api_key") return undefined;
+    return this.options.settings.vault?.anthropic?.apiKey || undefined;
+  }
+
+  /** Whether Claude Code runs on the Anthropic key (`api_key`) or the subscription now. */
+  claudeAuthInUse(): "api_key" | "subscription" {
+    return this.claudeApiKey() ? "api_key" : "subscription";
+  }
+
+  private lastClaudeAuth: string | undefined;
+
+  /** Claude switched between the subscription and the key (or the key changed): check again. */
+  private claudeAuthMaybeChanged(): void {
+    const key = this.claudeApiKey();
+    // Never the key itself: whether one is used and its last characters.
+    const state = key ? `api_key:${key.slice(-6)}` : "subscription";
+    if (this.lastClaudeAuth === undefined) {
+      this.lastClaudeAuth = state;
+      return;
+    }
+    if (state === this.lastClaudeAuth) return;
+    this.lastClaudeAuth = state;
+    this.options.logger.info(
+      `claude: now on ${key ? "the Anthropic API key (billed per call)" : "the subscription"}`,
+    );
+    const account = this.claudeAccount();
+    for (const fn of this.claudeListeners) fn(account);
+    if (!this.cloud) void this.check().catch(() => undefined);
   }
 
   markUnauthenticated(detail: string): void {
@@ -867,4 +946,78 @@ export class AgentRuntime {
       this.onChange?.();
     }
   }
+}
+
+/** What a Claude call was for, from its label (`chat-…`, `reel-…`, `self-test`): the spend `kind`. */
+export function claudeSpendKind(label: string): string {
+  const head =
+    label
+      .toLowerCase()
+      .split(/[^a-z]+/)
+      .find(Boolean) ?? "claude";
+  return head.slice(0, 32);
+}
+
+/** Record a Claude call made on the Anthropic key: one record per model the CLI reported. */
+export function recordClaudeSpend(
+  recorder: AiUsageRecorder,
+  call: Pick<ClaudeCallOptions, "label">,
+  res: Pick<ClaudeCallResult, "model" | "usage" | "modelUsage">,
+): void {
+  const kind = claudeSpendKind(call.label);
+  const perModel = res.modelUsage ?? [];
+  if (perModel.length > 0) {
+    for (const m of perModel) recorder.anthropic(m, { kind });
+    return;
+  }
+  recorder.anthropic(
+    {
+      model: res.model ?? "claude",
+      inputTokens: res.usage.inputTokens,
+      outputTokens: res.usage.outputTokens,
+      cacheReadTokens: res.usage.cacheReadTokens,
+      cacheWriteTokens: res.usage.cacheWriteTokens,
+    },
+    { kind },
+  );
+}
+
+/** Remove every copy of `secret` from a text (a key must never reach a log, an error or the chat). */
+function scrub(text: string, secret: string): string {
+  return secret.length >= 8 ? text.split(secret).join("[anahtar]") : text;
+}
+
+/**
+ * A failed call on the Anthropic key: never the key in the message or its details, and a refused
+ * key is not the subscription's sign-in (no "claude auth login" advice, the Mac stays signed in).
+ */
+export function apiKeyCallError(error: unknown, apiKey: string): unknown {
+  if (!(error instanceof Error)) return error;
+  if (error instanceof ClaudeError) {
+    const details = error.details
+      ? {
+          ...error.details,
+          ...(error.details.stderr !== undefined
+            ? { stderr: scrub(error.details.stderr, apiKey) }
+            : {}),
+          ...(error.details.resultText !== undefined
+            ? { resultText: scrub(error.details.resultText, apiKey) }
+            : {}),
+        }
+      : undefined;
+    if (error.code === "auth") {
+      return new ClaudeError(
+        "process",
+        "Anthropic API anahtarı reddedildi: Ayarlar → Yapay zekâ'da anahtarı denetleyin ya da Claude'u aboneliğe döndürün.",
+        details,
+      );
+    }
+    if (error instanceof ClaudeUsageLimitError) {
+      error.message = scrub(error.message, apiKey);
+      return error;
+    }
+    return new ClaudeError(error.code, scrub(error.message, apiKey), details);
+  }
+  error.message = scrub(error.message, apiKey);
+  return error;
 }
