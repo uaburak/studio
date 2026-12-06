@@ -5,10 +5,15 @@
 // engine with the brand's fonts, Wecra's operations applied, the frames checked, the slides
 // exported and stored as a new version with its checks) — with the phone's API proxy and fonts.
 //
+// The picture decoder is the Mac page's own (an OffscreenCanvas, WebKit has it): with it a
+// `canvas.apply` that places a product post template's picture turns the post's theme here too,
+// as on the Mac (canvas-runner/post-theme.ts: text colour, fade, the top logo's version).
+//
 // One job at a time (the worker announces one slot); a cancel from the hub aborts it.
 import type { Job } from "@studio/contract";
 import { openEditor, settle } from "@renderer/features/canvas-runner/engine.ts";
 import { runCanvasJob } from "@renderer/features/canvas-runner/run.ts";
+import { browserDecodeImage } from "@renderer/features/wecra-import/pixel-diff.ts";
 import { emit, HostError } from "./native.ts";
 import { api, fetchAsset, prepareFonts } from "./render.ts";
 
@@ -41,6 +46,7 @@ export async function runJob(params: Record<string, unknown>): Promise<Record<st
       },
       openEditor,
       settle,
+      decodeImage: browserDecodeImage,
       signal: controller.signal,
       progress: (value, message) => emit("job.progress", { jobId: job.id, value, message }),
     });

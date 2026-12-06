@@ -60,6 +60,8 @@ export type RunnerApi = VersionApi & {
   };
   /** A design session's generation job (is it still running?); absent in older tests. */
   jobs?: Pick<ApiClient["jobs"], "get">;
+  /** The brand's kit (the product post template's theme match: colours, logos); absent in tests. */
+  brandKits?: Pick<ApiClient["brandKits"], "get">;
 };
 
 export interface OpenedEditor {
@@ -222,7 +224,12 @@ export async function applyCanvasJob(job: Job, deps: CanvasRunnerDeps): Promise<
       );
     // A product post template's picture: its theme follows the picture (post-theme.ts).
     await deps.settle(ed);
-    const themed = await matchPostTheme(ed, payload.operations, results, deps).catch(() => null);
+    const kits = deps.api.brandKits;
+    const themed = await matchPostTheme(ed, payload.operations, results, {
+      fetchAsset: deps.fetchAsset,
+      decodeImage: deps.decodeImage,
+      ...(kits ? { loadKit: () => kits.get(content.brandId) } : {}),
+    }).catch(() => null);
     if (themed && results.length < MAX_CANVAS_OPERATIONS) results.push(themed);
     const after = await documentHash(ed.engine.encodeDocumentKiwi());
     if (after === before)

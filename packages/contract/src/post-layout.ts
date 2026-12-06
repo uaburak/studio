@@ -647,3 +647,80 @@ function colorAlpha(color: unknown): number {
     return (color as { a: number }).a;
   return 1;
 }
+
+// --- the logos' versions -------------------------------------------------------------------------------
+
+/**
+ * A logo of the brand as the template picks its versions: the worker builds the list from the
+ * brand context (post-template.ts `templateLogos`), the Mac app's theme match from the brand kit
+ * (canvas-runner/post-theme.ts) — both pick a version with `logoFor`.
+ */
+export interface PostLogo {
+  assetId: string;
+  label: string;
+  /** The background it is made for. */
+  on: "light" | "dark" | "any";
+  width: number | null;
+  height: number | null;
+  svg: boolean;
+  /** Width / height when known (the profile's tokens, the kit asset's analysis, the file). */
+  aspect?: number | null;
+  /** A JPEG: a raster that always has its own (opaque) background. */
+  opaque?: boolean;
+}
+
+const VARIANT_WORDS =
+  /\b(açık|acik|koyu|beyaz|siyah|negatif|pozitif|renkli|light|dark|white|black|negative|positive|color|colour|mono|logo|logosu|versiyon|version|zemin|için|on|for|bg|profil|profile|kare|square|avatar|favicon|ikon|icon)\b/giu;
+
+/** A logo's label naming a profile picture / app icon version (square, on its own fill). */
+const PROFILE_WORDS = /\b(profil|profile|kare|square|avatar|favicon|ikon|icon)\b/iu;
+
+/**
+ * A profile picture version of a logo (the label says so, or a raster about as tall as wide):
+ * a square with its own background and margins around a small mark — fitted into a wide logo
+ * slot it shows as a small filled square (2026-12-06: Partner Agro's "profil (kare)" PNG, 93 %
+ * white, came out ~50 px wide in the textless post's 540×104 top slot). Never chosen for the
+ * template while the kit has another version of the same logo.
+ */
+export function isProfileLogo(logo: Pick<PostLogo, "label" | "svg" | "aspect">): boolean {
+  if (PROFILE_WORDS.test(logo.label.replace(/[-_.]+/g, " "))) return true;
+  const aspect = logo.aspect ?? null;
+  return !logo.svg && aspect !== null && aspect > 0.8 && aspect < 1.25;
+}
+
+/** A logo's family name without its version words ("Partner Agro (beyaz)" → "partner agro"). */
+export function logoFamily(label: string): string {
+  return label
+    .toLocaleLowerCase("tr")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[-_.,/·•|–—:]+/gu, " ")
+    .replace(VARIANT_WORDS, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * The version of a logo the template shows on `background` (the same family, by its label): the
+ * footer sits on the black fade (white logos), the top logo on the theme's colour. Among the
+ * family's versions made for that background (or for any), an SVG before a raster, the asked one
+ * before the others; a profile picture version (`isProfileLogo`) only when the family has no other.
+ * Without a version for that background: the logo itself (the worker's `logoWarnings` and the Mac
+ * app's theme match say so) — or, for a profile picture, the family's other version.
+ */
+export function logoFor(
+  logos: readonly PostLogo[],
+  assetId: string,
+  background: "light" | "dark",
+): string {
+  const logo = logos.find((l) => l.assetId === assetId);
+  if (!logo) return assetId;
+  const family = logoFamily(logo.label);
+  const kin = logos.filter((l) => logoFamily(l.label) === family && !isProfileLogo(l));
+  const rank = (l: PostLogo) => (l.svg ? 0 : 2) + (l.assetId === assetId ? 0 : 1);
+  const best = (list: PostLogo[]) =>
+    [...list].sort((a, b) => rank(a) - rank(b) || logos.indexOf(a) - logos.indexOf(b))[0];
+  const fitting = best(kin.filter((l) => l.on === background || l.on === "any"));
+  if (fitting) return fitting.assetId;
+  if (isProfileLogo(logo)) return best(kin)?.assetId ?? assetId;
+  return assetId;
+}
