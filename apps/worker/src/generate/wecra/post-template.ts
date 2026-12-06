@@ -28,6 +28,8 @@ import {
   CANVAS_SESSION_MAX_IDLE_MS,
   type Content,
   type ContentGenerateJobInput,
+  type DeviceFrameRequest,
+  type GenerationEngine,
   type ImageZone,
   type Platform,
   POST_LAYER,
@@ -80,6 +82,54 @@ export function usesPostTemplate(
     contentType === "post" &&
     productIds.length > 0
   );
+}
+
+/** The template's frame and its AI scene picture: 3:4 (the brand's post layout, 1080 × 1440). */
+export const POST_TEMPLATE_ASPECT_RATIO = "3:4";
+
+/**
+ * Whether a generation the chat is about to start will be built from the template: the same
+ * decision the worker makes on the job (`usesPostTemplate` behind the product scene, and no
+ * device frame the owner asked for — wecra/engine.ts), from what the chat knows before the job
+ * exists. The paid picture's consent card names the ratio from this (`slotImageAspectRatio`),
+ * so the card and the picture never disagree — whether the post comes from `generate_post`, a
+ * plan item or an accepted plan.
+ */
+export function goesToPostTemplate(input: {
+  /** The engine the job will carry (asked for, else the brand's default, else the default). */
+  engine: GenerationEngine | null | undefined;
+  imageSlot: string | null | undefined;
+  contentType: string;
+  /** The products the job's picture shows (its `productIds`, else its slot picture's). */
+  productIds: readonly string[];
+  /** A brand template the item is made from (keeps its own layout). */
+  templateId?: string | null | undefined;
+  /** The job revises an earlier version (`baseVersion`). */
+  revision?: boolean | undefined;
+  /** The device frame the owner asked for with the request. */
+  deviceFrame?: Pick<DeviceFrameRequest, "required" | "source"> | null | undefined;
+}): boolean {
+  if (input.deviceFrame?.required === true && input.deviceFrame.source !== "series") return false;
+  // A brand template or a revision never goes to the post template (`usesPostTemplate`).
+  if (input.templateId || input.revision) return false;
+  return usesPostTemplate(
+    {
+      engine: input.engine ?? undefined,
+      imageSlot: (input.imageSlot ?? undefined) as ContentGenerateJobInput["imageSlot"],
+      baseVersion: undefined,
+      template: undefined,
+    },
+    input.contentType,
+    input.productIds,
+  );
+}
+
+/**
+ * The slot picture's ratio on the consent card: the template's 3:4 when the post goes to the
+ * template, else undefined (the card's default, `slotImageConsentDetail`).
+ */
+export function slotImageAspectRatio(templatePost: boolean): string | undefined {
+  return templatePost ? POST_TEMPLATE_ASPECT_RATIO : undefined;
 }
 
 // --- the brand's logos ---------------------------------------------------------------------------------

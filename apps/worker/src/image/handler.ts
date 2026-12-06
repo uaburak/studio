@@ -112,6 +112,7 @@ import {
   type ZoneSubject,
   zoneCompositionRule,
   zoneFitFindings,
+  zoneFitWarnings,
   zoneGuideEnabled,
   zoneTopFindings,
 } from "./zone.ts";
@@ -858,8 +859,11 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             measuredBy: ZoneMeasuredBy;
             /** The product's own box (no surface under it), when known: the shape check's. */
             productBox: NormBox | null;
+            /** Passed only thanks to a relaxed tolerance: a report warning, never a fault. */
+            warnings: string[];
           }> => {
-            if (!zone || !productMode) return { findings: [], measuredBy: null, productBox: null };
+            if (!zone || !productMode)
+              return { findings: [], measuredBy: null, productBox: null, warnings: [] };
             let whyNoBox = "";
             const located = async (): Promise<NormBox | null> => {
               const model = visionCaller("verify");
@@ -898,21 +902,26 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             let placement: ZoneFinding[] = [];
             let measuredBy: ZoneMeasuredBy = null;
             let productBox: NormBox | null = null;
+            // The box the placement was judged on (Vision's top edge counts for `vision_top`).
+            let judged: NormBox | null = null;
             const visionFindings = visionBox
               ? zoneFitFindings(zone, visionBox, undefined, zoneSubject)
               : null;
             if (visionBox && visionFindings && visionFindings.length === 0) {
               measuredBy = "vision";
               productBox = visionBox;
+              judged = visionBox;
             } else {
               const box = await located();
               if (box) {
                 placement = zoneFitFindings(zone, box, undefined, zoneSubject);
                 measuredBy = "model";
                 productBox = box;
+                judged = box;
               } else if (visionBox && visionFindings) {
                 placement = zoneTopFindings(zone, visionBox, zoneSubject);
                 measuredBy = "vision_top";
+                judged = visionBox;
                 deps.logger.info(
                   `[job ${ctx.jobId}] placement judged on Vision's top edge only: Vision box does not fit (${visionFindings.map((f) => f.note).join("; ")}) and the model gave no product box (${whyNoBox})${placement.length > 0 ? `; top: ${placement.map((f) => f.note).join("; ")}` : ""}`,
                 );
@@ -923,7 +932,12 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               ...placement,
               ...(await bandFindings(bytes, zone)),
             ];
-            return { findings, measuredBy, productBox };
+            // A top already faulted (too high, into the band) is not also a warning.
+            const warnings =
+              judged && !placement.some((f) => (f.vertical ?? 0) > 0)
+                ? zoneFitWarnings(zone, judged)
+                : [];
+            return { findings, measuredBy, productBox, warnings };
           };
 
           /**

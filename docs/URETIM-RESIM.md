@@ -668,7 +668,11 @@ Kök nedenler ve düzeltmeler:
   (`topOverflowTolerance`: en az 0,04). Gerekçe: metnin altındaki karartma zaten aşağı iner; 40 px
   boşluk metnin altında açık hava olarak okunur. Örnek: 120 px boşlukta %5 taşma (Maxtech, Stoller'ın
   üstü) geçer, %7 hata kalır. **Metin bandına girmek her zaman hatadır** (0,015 tolerans değişmedi);
-  metinsiz postta tolerans 0,04 kalır.
+  metinsiz postta tolerans 0,04 kalır. Yalnızca bu gevşetmeyle geçen taşma (0,04'ten fazla, tolerans
+  içinde) kontrol raporunda **uyarı** olarak yazılır (`zoneFitWarnings` → `withZoneNote`): "Yerleşim"
+  satırının notuna ve özetin sonuna "Yerleşim uyarısı: ürün kutusunun üstünden %5 taşıyor; metinle
+  arasında yeterli boşluk var (kadraj yüksekliğinin %3 kadarı)." Uyarı denemeyi düşürmez; puanlamaya,
+  en iyi deneme seçimine ve yeniden deneme kararına girmez.
 - Doğrulanamayan: ücretli deneme yapılmadı. Güvenlik payının ve sayıların modelin aşımını gerçekten
   kapatıp kapatmadığı ancak gerçek üretimde görülür; testler (`test/image-zone.test.ts`, "the
   product came out above its box") gerçek ölçülerle metni, kılavuz piksellerini ve kararları doğrular.
@@ -859,8 +863,12 @@ hesabı ya da sunucusu gerekmez; Claude CLI de gerekmez (içerik planı Claude y
    eklenmez; şablon kazanır (not HTML/SVG/kod motorlarında ve eski Wecra yolunda geçerli kalır).
 8. **Sohbet tarafı**: sohbet istemi (kural 9) ve `agent/skills/urun-postu` ajanın brief'e yalnızca
    içerik yazmasını (ürün, metin önerisi, sahnenin ortamı), düzen/konum/boş alan/kit notu
-   yazmamasını, şablonla kurulan postun katmanlarını yeniden kurmamasını ister. `generate_post`'un
-   izin kartı şablon yolunda görselin gerçek oranını (3:4) gösterir; varsayılan sahne tarifi
+   yazmamasını, şablonla kurulan postun katmanlarını yeniden kurmamasını ister. İzin kartı şablon
+   yolunda görselin gerçek oranını (3:4) gösterir; karar tek yerde verilir (`goesToPostTemplate`:
+   işçinin `usesPostTemplate` kararı + sahibin istediği cihaz çerçevesi) ve `generate_post`, plan
+   öğesi (`generate_post` + `planItemId`) ve `accept_and_generate_plan` aynı yardımcıyı kullanır.
+   Plan yolunda motor API'nin seçtiği gibidir (istenen, yoksa markanın varsayılanı, yoksa Wecra);
+   karışık planda kart her oranı sayısıyla yazar ("3:4 ×2, 4:5 ×1"). Varsayılan sahne tarifi
    (`PRODUCT_SCENE_IMAGE_BRIEF`) boş alan istemez.
 
 Sınırlar: tema düzeltmesi varsayılan metin renklerini kullanır (kitte özel `textColor` verilse de);

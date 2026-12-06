@@ -601,7 +601,9 @@ export function attemptsLineFromEntries(entries: readonly ApprovalAttempt[]): st
 /**
  * The layout's line in the chosen picture's report (zone.ts): a fitting product gets an "ok"
  * item saying how it was measured; a product nobody could measure gets a sentence asking for a
- * look. Misfits are already listed (`finalReport`).
+ * look. Misfits are already listed (`finalReport`). What passed only thanks to a relaxed
+ * tolerance (`zoneFitWarnings`: the top in the gap under the headline) is written down as a
+ * warning: one sentence after the summary and in the "Yerleşim" item, never as a fault.
  */
 export function withZoneNote(
   report: ApprovalCheckReport | null,
@@ -615,9 +617,30 @@ export function withZoneNote(
     measuredBy: ZoneMeasuredBy;
     /** The shape (box ratio) check could not use a box of the product alone (not a fault). */
     shapeUnmeasured?: boolean;
+    /** Tolerated deviations (Turkish, `zoneFitWarnings`): shown, never counted. */
+    warnings?: readonly string[];
   } | null,
 ): ApprovalCheckReport | null {
   if (!report || !zone) return report;
+  const warnings = zone.measuredBy ? (zone.warnings ?? []).filter((w) => w.trim()) : [];
+  if (warnings.length > 0) {
+    const noted = withZoneNote(report, { ...zone, warnings: [] }) ?? report;
+    const said = warnings.join("; ");
+    // One short sentence after the summary ("Kontrol temiz…" alone would hide it), and the
+    // fitting product's "Yerleşim" item carries it too.
+    return {
+      ...noted,
+      items: noted.items.map((i) =>
+        i.aspect === "Yerleşim" && i.ok && !report.items.includes(i)
+          ? { ...i, note: clip(`${i.note} Uyarı: ${said}.`, 1_000) }
+          : i,
+      ),
+      summary: clip(
+        `${noted.summary ? `${noted.summary} ` : ""}Yerleşim uyarısı: ${said}.`.trim(),
+        2_000,
+      ),
+    };
+  }
   const shapeNote = zone.shapeUnmeasured
     ? " Ürünün oranı ölçülemedi (Apple Vision kutusu ürünün durduğu yüzeyi de kapsıyor, ürünün kendi kutusu okunamadı; oran hata sayılmadı)."
     : "";
