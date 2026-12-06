@@ -4,6 +4,9 @@
 // ends up inside its box at its own proportions, aligned (left / centre / right), centred down,
 // and nothing of it is cut. The first real run (Partner Agro, B-Forge) had the SVGs' vectors at
 // their own size (283.82×93.15, 449.29×89.95) inside a clipping frame of the slot's size.
+
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   DEFAULT_POST_LAYOUT,
   POST_LAYER,
@@ -19,6 +22,7 @@ import { memoryDocumentSource } from "@/editor/documentSource";
 import { EMPTY_DOCUMENT } from "@/editor/fixtures";
 import { Engine } from "@/engine/Engine";
 import { EngineStore } from "@/engine/EngineStore";
+import { BUNDLED_FACES, fonts } from "@/engine/fonts";
 import {
   applyOperations,
   rasterSize,
@@ -66,6 +70,16 @@ const NATURAL: Record<string, { width: number; height: number }> = {
 };
 
 beforeAll(() => {
+  // A real font: without one the text has no measured lines (the orphan test reads them).
+  const ttf = new Uint8Array(
+    readFileSync(
+      resolve(
+        import.meta.dirname,
+        "../../src/renderer/vendor/wecra-editor/src/renderer/src/engine/fonts/InterVariable.ttf",
+      ),
+    ),
+  );
+  fonts.setSource({ list: async () => BUNDLED_FACES, read: async () => ttf });
   // The browser's decoder (jsdom has none): the picture's size from its PNG header.
   (globalThis as { createImageBitmap?: unknown }).createImageBitmap = async (blob: Blob) => {
     const size = rasterSize(new Uint8Array(await blob.arrayBuffer()));
