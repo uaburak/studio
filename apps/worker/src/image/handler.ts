@@ -71,6 +71,7 @@ import {
 import {
   expectedFromOwner,
   type LabelCheck,
+  looksGarbled,
   mainLabelLines,
   normalizeLabelText,
 } from "./label-check.ts";
@@ -675,7 +676,11 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           : mainFromReading.length > 0
             ? mainFromReading
             : product0?.labelText
-              ? mainLabelLines(expectedFromOwner(product0.labelText), { names })
+              ? // A stored reading (not the owner's): broken lines are not required.
+                mainLabelLines(
+                  expectedFromOwner(product0.labelText).filter((l) => !looksGarbled(l)),
+                  { names },
+                )
               : [];
         const mainKeys = new Set(mainLines.map(normalizeLabelText));
         const minorLines = [

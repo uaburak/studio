@@ -10,11 +10,15 @@ import { TurnWriter } from "../src/chat/writer.ts";
 import { ClaudeGate } from "../src/claude/gate.ts";
 import { approvalMessageText, buildApprovalCreate } from "../src/image/approval.ts";
 import { createImageGenerateHandler, type ImageGenerateDeps } from "../src/image/handler.ts";
+import { joinSplitName, looksGarbled } from "../src/image/label-check.ts";
 import { assessPhotoQuality } from "../src/image/photo-quality.ts";
 import {
   describeReference,
+  formatProductDescription,
+  mainLabelLinesOf,
   mergeLabelLines,
   ocrReadingOrder,
+  preferModelLine,
   type ReferenceDescription,
 } from "../src/image/product-description.ts";
 import {
@@ -336,6 +340,28 @@ describe("reference choice", () => {
 
 // --- exact description --------------------------------------------------------------------------
 
+/** A reading with only its label lines set (for the label helpers). */
+const describedStub: ReferenceDescription = {
+  version: 4,
+  assetId: "a",
+  hash: "h",
+  view: "ön",
+  labelLines: [],
+  labelSource: "ocr+model",
+  brand: "",
+  logo: "",
+  colors: [],
+  patterns: "",
+  materials: "",
+  shape: "",
+  proportions: "",
+  closure: "",
+  transparency: "",
+  otherDetails: "",
+  model: "fake",
+  notes: [],
+};
+
 describe("exact description", () => {
   it("keeps OCR's exact lines in reading order and adds what only the model read", () => {
     expect(
@@ -352,6 +378,43 @@ describe("exact description", () => {
     });
     expect(mergeLabelLines([], ["Şişe"])).toEqual({ lines: ["Şişe"], source: "model" });
     expect(mergeLabelLines([], [])).toEqual({ lines: [], source: "none" });
+  });
+
+  it("FULVAMIN (2026-12-06): a line OCR broke up takes the model's reading, a split name is joined", () => {
+    // OCR read the stylised lines in pieces; the model read them right.
+    const merged = mergeLabelLines(
+      ["FULVA MIN", "FENİK TOPRAK DÜZENLEY İE", "Net 1 L"],
+      ["FULVAMIN", "ORGANİK TOPRAK DÜZENLEYİCİ", "Net 1 L"],
+      ["Fulvamin", ""],
+    );
+    expect(merged).toEqual({
+      lines: ["FULVAMIN", "ORGANİK TOPRAK DÜZENLEYİCİ", "Net 1 L"],
+      source: "ocr+model",
+    });
+    // Without the model's reading the name is still joined; the broken line is no main line.
+    const ocrOnly = mergeLabelLines(["FULVA MIN", "FENİK TOPRAK DÜZENLEY İE"], [], ["Fulvamin"]);
+    expect(ocrOnly.lines).toEqual(["FULVAMIN", "FENİK TOPRAK DÜZENLEY İE"]);
+    expect(looksGarbled("FENİK TOPRAK DÜZENLEY İE")).toBe(true);
+    expect(
+      mainLabelLinesOf([{ ...describedStub, labelLines: ocrOnly.lines }], ["Fulvamin"]),
+    ).toEqual(["FULVAMIN"]);
+    // Numbers stay OCR's: the model never changes a dose.
+    expect(preferModelLine("Bor %11", "Bor %1")).toBe(false);
+    // Real short tokens are not fragments: units, element symbols, Turkish words.
+    for (const ok of ["Fe-EDDHA 6", "NPK 15-15-15 + TE", "Zn %5 ve Mn", "pH 6,5", "25 kg"]) {
+      expect(looksGarbled(ok)).toBe(false);
+    }
+    // A name read right is kept as is.
+    expect(joinSplitName("NITRO-PLUS 9+B", ["Nitro-Plus 9+B"])).toBe("NITRO-PLUS 9+B");
+  });
+
+  it("the image prompt does not quote a broken line letter for letter", () => {
+    const text = formatProductDescription({ name: "Fulvamin", category: "", description: "" }, [
+      { ...describedStub, labelLines: ["FULVAMIN", "FENİK TOPRAK DÜZENLEY İE"] },
+    ]);
+    expect(text).toContain("    | FULVAMIN");
+    expect(text).not.toContain("DÜZENLEY İE");
+    expect(text).toContain("One more label line (stylised lettering) was not read reliably");
   });
 
   it("reads a photo once: cached by asset id and content hash", async () => {

@@ -4,15 +4,21 @@
  * logo layers cover. The picture is generated to fit; it is never scaled, shifted or cropped
  * afterwards to move the product into place.
  *
- * - **Prompt** (`zoneCompositionRule`): the layout in a photographer's relative words (camera
- *   distance, breathing room above, how far the base stands above the bottom edge, "about a
- *   third"); Nano Banana does not keep percentages. It replaces `HEADROOM_RULE`.
+ * - **Aimed box** (`aimBox`): what the prompt and the guide ask for is the product's box with its
+ *   top lowered by a safety margin (and its base line a touch lower): the model draws the product
+ *   a little bigger and higher than asked (6 posts, 2026-12-06: 5–10 % of the frame too high).
+ * - **Prompt** (`zoneCompositionRule`): the aimed layout in a photographer's relative words
+ *   (camera distance, breathing room above, how far the base stands above the bottom edge, "about
+ *   a third"), then the same as hard numbers in one "MEASURED LIMITS" line (the words alone were
+ *   not kept). It replaces `HEADROOM_RULE`.
  * - **Layout guide** (`renderZoneGuide`): a flat-coloured PNG of the layout in the target aspect
- *   ratio, sent as the LAST reference and named in the prompt as a schema only. Can be turned off
- *   with `STUDIO_IMAGE_ZONE_GUIDE=0` (its effect could not be proven without paid calls).
+ *   ratio (the aimed box, a ceiling line on top, a ground line under it), sent as the LAST
+ *   reference and named in the prompt as a schema only. Can be turned off with
+ *   `STUDIO_IMAGE_ZONE_GUIDE=0` (its effect could not be proven without paid calls).
  * - **Fit check** (`zoneFitFindings`): the product's measured box (Apple Vision's foreground mask,
- *   else the vision model) against `zone.product`: reaching into an overlay band, spilling out of
- *   the box, too small, shifted sideways, base floating above the box's bottom.
+ *   else the vision model) against the REAL `zone.product`: reaching into an overlay band, spilling
+ *   out of the box, too small, shifted sideways, base floating above the box's bottom. A product
+ *   too high / too big carries its numbers (`adjust`) so the next try's correction is concrete.
  * - **Band check** (`bandFindings`): an overlay band that came out blank (white space, one flat
  *   colour) is a fault; the scene must continue there.
  */
@@ -42,6 +48,26 @@ export interface ZoneFinding {
    * The next try's correction compares it across tries (attempts.ts `correctiveInstructions`).
    */
   vertical?: number;
+  /** Too high / too big: the measured product against the aimed box, for a numeric correction. */
+  adjust?: PlacementAdjust;
+}
+
+/**
+ * What a product that came out too high or too big measured, against the box the prompt aimed
+ * at (`aimBox`). Shares of the frame height, from the top edge.
+ */
+export interface PlacementAdjust {
+  /** The product's measured top and base. */
+  top: number;
+  base: number;
+  /** The aimed top (nothing of the product above it) and the aimed base line. */
+  ceiling: number;
+  baseLine: number;
+  /** The aimed height (the most the product may be) and the least it must still be. */
+  maxHeight: number;
+  minHeight: number;
+  /** It reached up into this overlay band (the headline's or the logos'). */
+  intoBand?: "headline" | "logo";
 }
 
 // --- tolerances (shares of the frame) -------------------------------------------------------------
@@ -50,6 +76,13 @@ export interface ZoneFinding {
 export const OVERLAY_INTRUSION = 0.015;
 /** The product may spill this far out of its box on any side (not into an overlay). */
 export const BOX_OVERFLOW = 0.04;
+/**
+ * Above its box the product may use the designed gap under the headline band (post-layout.ts
+ * `zone.gapTop`, 120 px of 1350 ≈ 0.089) as long as this much air stays between its top and the
+ * band: ~40 px on a 1350 px post still reads as clear space under the text (the text fade runs
+ * further down anyway). Reaching INTO the band stays a fault (OVERLAY_INTRUSION).
+ */
+export const TEXT_AIR_MIN = 0.03;
 /** The product's box must fill at least this share of the zone box (height or width). */
 export const FILL_MIN = 0.8;
 /** The product's centre may be this far off the box's centre, left to right. */
@@ -82,6 +115,67 @@ export function aspectValue(aspectRatio: string): number | null {
 
 function boxOf(b: ImageZoneBox): { top: number; bottom: number; left: number; right: number } {
   return { top: b.top, bottom: b.bottom, left: b.left ?? 0, right: b.right ?? 1 };
+}
+
+const midOf = (b: ImageZoneBox) => (b.top + b.bottom) / 2;
+
+/** The overlay band nearest above the product's box (its bottom edge bounds the product's top). */
+function bandAboveOf(zone: ImageZone) {
+  const productMid = midOf(zone.product);
+  return (zone.overlays ?? [])
+    .filter((o) => midOf(o.box) < productMid)
+    .sort((a, b) => b.box.bottom - a.box.bottom)[0];
+}
+
+/** The overlay band nearest below the product's box (the base line sits just above it). */
+function bandBelowOf(zone: ImageZone) {
+  const productMid = midOf(zone.product);
+  return (zone.overlays ?? [])
+    .filter((o) => midOf(o.box) >= productMid)
+    .sort((a, b) => a.box.top - b.box.top)[0];
+}
+
+/**
+ * The aimed box's top sits this far (share of the frame height) below the real box's top, at most
+ * AIM_TOP_SHARE of the box's height. Six real posts (2026-12-06, 14 tries) came out 5–10 % of the
+ * frame above the box's top every time, with the box itself described: the model draws the product
+ * a little bigger and higher than asked. So the prompt and the guide ask for a smaller, lower
+ * product; the check still measures against the real box, so an overshoot of that size fits.
+ */
+export const AIM_TOP_MARGIN = 0.06;
+export const AIM_TOP_SHARE = 0.12;
+/** The aimed base line sits up to this far below the box's bottom (bases came out too high). */
+export const AIM_BASE_DROP = 0.015;
+
+/**
+ * The box the prompt and the layout guide ask for: the real box with its top lowered (a safety
+ * margin for the model's overshoot) and its base line a touch lower (never into the band below).
+ * The fit check stays on the real box (`zoneFitFindings`).
+ */
+export function aimBox(zone: ImageZone): {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+} {
+  const p = boxOf(zone.product);
+  const h = p.bottom - p.top;
+  const below = bandBelowOf(zone);
+  const room = (below ? below.box.top : 1) - p.bottom;
+  const drop = Math.max(0, Math.min(AIM_BASE_DROP, room * 0.4));
+  return {
+    top: p.top + Math.min(AIM_TOP_MARGIN, h * AIM_TOP_SHARE),
+    bottom: p.bottom + drop,
+    left: p.left,
+    right: p.right,
+  };
+}
+
+/** How far the product's top may rise above its box (into the gap under the headline band). */
+export function topOverflowTolerance(zone: ImageZone): number {
+  const above = bandAboveOf(zone);
+  if (!above) return BOX_OVERFLOW;
+  return Math.max(BOX_OVERFLOW, zone.product.top - above.box.bottom - TEXT_AIR_MIN);
 }
 
 const FRACTIONS: [number, string][] = [
@@ -128,9 +222,9 @@ const OVERLAY_WORDS: Record<ImageOverlayKind, string> = {
 };
 
 /**
- * Colours of the layout guide (flat, far from any scene colour): the scene, the product's box,
- * the bands, the ground line under the box (where the product's base stands) and the outline
- * inside the box (the size the product fills).
+ * Colours of the layout guide (flat, far from any scene colour): the scene, the product's (aimed)
+ * box, the bands, the ground line under the box (where the product's base stands) and the ceiling
+ * along its top (nothing of the product above it).
  */
 export const GUIDE_COLORS = {
   scene: [128, 128, 128],
@@ -138,7 +232,7 @@ export const GUIDE_COLORS = {
   text: [0, 90, 255],
   logo: [255, 140, 0],
   ground: [255, 255, 255],
-  outline: [110, 0, 110],
+  ceiling: [255, 230, 0],
 } as const;
 
 /** "a fifth" → "fifth": the bottom part of the frame the base stands just above. */
@@ -176,7 +270,9 @@ export function zoneCompositionRule(input: {
   productCount?: number;
   guideImage?: number | undefined;
 }): string {
-  const p = boxOf(input.zone.product);
+  // Everything the model is told is the AIMED box (smaller, lower: `aimBox`); the check measures
+  // against the real one.
+  const p = aimBox(input.zone);
   const h = p.bottom - p.top;
   const w = p.right - p.left;
   const cx = (p.left + p.right) / 2;
@@ -186,16 +282,9 @@ export function zoneCompositionRule(input: {
   const subject = group ? "the product group" : count === 0 ? "the main subject" : "the product";
   const Subject = subject.charAt(0).toUpperCase() + subject.slice(1);
   const overlays = input.zone.overlays ?? [];
-  const productMid = (p.top + p.bottom) / 2;
-  const mid = (o: { box: ImageZoneBox }) => (o.box.top + o.box.bottom) / 2;
-  // The nearest band above (its bottom edge bounds the product's top) and below (the base line
-  // sits just above it).
-  const bandAbove = overlays
-    .filter((o) => mid(o) < productMid)
-    .sort((a, b) => b.box.bottom - a.box.bottom)[0];
-  const bandBelow = overlays
-    .filter((o) => mid(o) >= productMid)
-    .sort((a, b) => a.box.top - b.box.top)[0];
+  const productMid = midOf(input.zone.product);
+  const bandAbove = bandAboveOf(input.zone);
+  const bandBelow = bandBelowOf(input.zone);
   const baseGap = 1 - p.bottom;
   const part = bottomPartWords(baseGap);
   const topGap = bandAbove ? p.top - bandAbove.box.bottom : 0;
@@ -209,6 +298,9 @@ export function zoneCompositionRule(input: {
       ? `- Above ${subject} there is breathing room of ${shareWords(p.top)} of the frame's height: its top (cap, closure, highest leaf) ends that far down from the top edge${bandAbove ? `, clearly below the area for ${OVERLAY_WORDS[bandAbove.kind]}${topGap >= 0.04 ? ` with a gap of ${shareWords(topGap)} of the frame's height between them` : " with a little air between them"}` : ""}; no part of ${subject} reaches higher.`
       : `- ${Subject} reaches almost to the top edge of the frame.`,
     `- Camera: ${cameraDistance(h)}, level with ${subject}'s middle (not looking down on it), just close enough that ${subject} fills ${shareWords(h)} of the frame's height from the base line up${w < 0.9 ? ` and at most ${shareWords(w)} of its width` : ""}: neither smaller (camera too far) nor larger (spilling out of its place).`,
+    // The same layout as hard numbers: the words above were not kept on their own (6 posts,
+    // 2026-12-06: the product 5–10 % of the frame too high every time). Measured on the result.
+    `- MEASURED LIMITS (the result is measured against these): ${subject}'s total height, ${group ? "every cap, handle and top edge" : "cap / handle / closure / top edge of the bag"} included, is at most ${pn(h)}% of the frame's height; its highest point is at least ${pn(p.top)}% of the frame's height below the top edge; its base is ${pn(baseGap)}% of the frame's height above the bottom edge. When unsure, make ${subject} a little smaller and lower, never bigger or higher.`,
     ...(group
       ? [
           "- The products stand side by side as one group, on the same base line; the group together fills the place described here.",
@@ -250,7 +342,7 @@ export function zoneCompositionRule(input: {
       overlays.some((o) => o.kind === "logo") ? "the orange band marks where the logos go" : "",
     ].filter(Boolean);
     lines.push(
-      `- Image ${input.guideImage} is a LAYOUT GUIDE, not a photo: the magenta box marks where ${subject} goes and how big it is (the dark outline inside it is the size ${subject} fills); the white line along the magenta box's bottom edge is the GROUND LINE: ${subject}'s base stands exactly on it and the ground is level with it${bands.length > 0 ? `; ${bands.join(", ")}` : ""}; grey is the rest of the scene. Match the position and size of ${subject} to the magenta box. The guide's flat colours, lines, boxes and straight edges must NOT appear in the photo: the scene continues naturally through every band.`,
+      `- Image ${input.guideImage} is a LAYOUT GUIDE, not a photo: the magenta box is exactly the space ${subject} fills, as tall and as wide as it may be; the yellow line along its top edge is the CEILING: no part of ${subject} (cap, handle, top edge) reaches above it; the white line along its bottom edge is the GROUND LINE: ${subject}'s base stands exactly on it and the ground is level with it${bands.length > 0 ? `; ${bands.join(", ")}` : ""}; grey is the rest of the scene. Match the position and size of ${subject} to the magenta box, between the two lines. The guide's flat colours, lines, boxes and straight edges must NOT appear in the photo: the scene continues naturally through every band.`,
     );
   }
   return lines.join("\n");
@@ -294,29 +386,16 @@ export async function renderZoneGuide(
   };
   paint({ top: 0, bottom: 1, left: 0, right: 1 }, GUIDE_COLORS.scene);
   for (const o of zone.overlays ?? []) paint(o.box, GUIDE_COLORS[o.kind]);
-  const p = boxOf(zone.product);
-  paint(zone.product, GUIDE_COLORS.product);
-  // The outline the product fills: a frame inset a little inside the box.
-  const pw = p.right - p.left;
-  const ph = p.bottom - p.top;
-  const line = 4 / height;
-  const lineX = 4 / width;
-  const inset = { top: p.top + ph * 0.03, bottom: p.bottom, left: p.left + pw * 0.06 };
-  const insetRight = p.right - pw * 0.06;
-  paint({ ...inset, right: insetRight, bottom: inset.top + line }, GUIDE_COLORS.outline);
-  paint({ ...inset, right: inset.left + lineX }, GUIDE_COLORS.outline);
-  paint({ ...inset, left: insetRight - lineX, right: insetRight }, GUIDE_COLORS.outline);
-  // The ground line: a bold white line along the box's bottom edge, a little wider than the box.
-  const ground = Math.max(3, Math.round(height * 0.008)) / height;
-  paint(
-    {
-      top: p.bottom - ground,
-      bottom: p.bottom + ground,
-      left: Math.max(0, p.left - 0.05),
-      right: Math.min(1, p.right + 0.05),
-    },
-    GUIDE_COLORS.ground,
-  );
+  // The AIMED box (smaller and lower than the real one, `aimBox`): the model fills what it is
+  // shown and overshoots it a little; the real box is never drawn.
+  const p = aimBox(zone);
+  paint(p, GUIDE_COLORS.product);
+  // The ceiling and the ground line: bold lines a little wider than the box, along its top edge
+  // (nothing of the product above it) and its bottom edge (where the base stands).
+  const thick = Math.max(3, Math.round(height * 0.008)) / height;
+  const wide = { left: Math.max(0, p.left - 0.05), right: Math.min(1, p.right + 0.05) };
+  paint({ top: p.top - thick, bottom: p.top + thick, ...wide }, GUIDE_COLORS.ceiling);
+  paint({ top: p.bottom - thick, bottom: p.bottom + thick, ...wide }, GUIDE_COLORS.ground);
   const png = await sharp(data, { raw: { width, height, channels: 3 } })
     .png()
     .toBuffer();
@@ -374,6 +453,17 @@ export function zoneFitFindings(
   const bottom = measured.y + measured.height;
   const left = measured.x;
   const right = measured.x + measured.width;
+  // Too high or too big: how far, in numbers, against the aimed box (for the next try's prompt).
+  const aim = aimBox(zone);
+  const adjust: PlacementAdjust = {
+    top,
+    base: bottom,
+    ceiling: aim.top,
+    baseLine: aim.bottom,
+    maxHeight: aim.bottom - aim.top,
+    minHeight: (z.bottom - z.top) * (FILL_MIN + 0.05),
+  };
+  const highFix = highFixText(adjust);
 
   // 1. Into an overlay band: the worst misfit (the text or the logos would sit on the product).
   const into = { above: false, below: false };
@@ -385,14 +475,16 @@ export function zoneFitFindings(
     const above = (b.top + b.bottom) / 2 < (z.top + z.bottom) / 2;
     const what = o.kind === "text" ? "metin" : "logo";
     into[above ? "above" : "below"] = true;
+    if (above) adjust.intoBand ??= o.kind === "text" ? "headline" : "logo";
     out.push({
       code: "placement",
       note: `ürün ${above ? "üstteki" : "alttaki"} ${what} bandına giriyor (kadraj yüksekliğinin ${pct(iy)} kadarı)`,
       fix: above
-        ? `The product reaches up into the ${o.kind === "text" ? "headline" : "logo"} area at the top (by about ${pn(iy)}% of the frame height). Pull the camera back and/or lower the product so its top stays clearly below that area; keep the scene continuing calmly above it.`
+        ? `The product reaches up into the ${o.kind === "text" ? "headline" : "logo"} area at the top (by about ${pn(iy)}% of the frame height). ${highFix} Keep the scene continuing calmly above it.`
         : `The product reaches down into the ${o.kind === "text" ? "text" : "logo"} area at the bottom (by about ${pn(iy)}% of the frame height). Raise the product (its base higher in the frame) or pull the camera back so the ground continues below it, calm, under the ${o.kind === "text" ? "text" : "logos"}.`,
       severity: Math.min(1, iy * 4),
       vertical: above ? iy : -iy,
+      ...(above ? { adjust } : {}),
     });
   }
 
@@ -403,13 +495,14 @@ export function zoneFitFindings(
     left: z.left - left,
     right: right - z.right,
   };
-  if (!into.above && spill.top > BOX_OVERFLOW) {
+  if (!into.above && spill.top > topOverflowTolerance(zone)) {
     out.push({
       code: "placement",
       note: `ürün kutusunun üstünden ${pct(spill.top)} yukarı taşıyor`,
-      fix: `The product is too high / too big: its top is about ${pn(spill.top)}% of the frame above where it should be. Pull the camera back or lower the product (stand it directly on the ground, nothing under it).`,
+      fix: `The product is too high / too big: its top is about ${pn(spill.top)}% of the frame above where it may reach. ${highFix}`,
       severity: Math.min(1, spill.top * 3),
       vertical: spill.top,
+      adjust,
     });
   }
   if (!into.below && spill.bottom > BOX_OVERFLOW) {
@@ -462,12 +555,66 @@ export function zoneFitFindings(
     out.push({
       code: "placement",
       note: `ürünün tabanı kutunun altından ${pct(lift)} yukarıda kalmış`,
-      fix: `The product stands too high: its base is about ${pn(lift)}% of the frame above where it should stand. Lower the product so its base sits on the ground line: stand it directly on the ground or a low flat surface (no crate, box, table or plinth under it), camera level with it.`,
+      fix: `The product stands too high: its base is about ${pn(lift)}% of the frame above where it should stand. ${highFix} Stand it directly on the ground or a low flat surface (no crate, box, table or plinth under it), camera level with it.`,
       severity: Math.min(1, lift * 3),
       vertical: lift,
+      adjust,
     });
   }
   return out;
+}
+
+/** How much smaller (0…1) a product of this measure must be to fit the aimed height. */
+export function shrinkOf(a: PlacementAdjust): number {
+  const height = a.base - a.top;
+  return height > a.maxHeight ? 1 - a.maxHeight / height : 0;
+}
+
+/** How far (share of the frame) the base stands above the aimed base line; ≤ 0 on or below. */
+export function liftOf(a: PlacementAdjust): number {
+  return a.baseLine - a.base;
+}
+
+/** A size change worth naming (3 % of the product), a lift worth naming (2 % of the frame). */
+const SHRINK_MIN = 0.03;
+const LIFT_MIN = 0.02;
+
+/**
+ * The fix of a product that came out too high or too big, in numbers: how much smaller (with
+ * the most height it may have, cap included) and how far lower, with the target lines. The
+ * vague "pull the camera back or lower it" did not move it (6 posts, 2026-12-06: 8 %, 10 %, 7 %).
+ * `shrink` / `lower` override the measured amounts (attempts.ts asks for more when it repeats).
+ */
+export function highFixText(
+  a: PlacementAdjust,
+  ask: { shrink?: number; lower?: number } = {},
+): string {
+  const height = a.base - a.top;
+  const shrink = ask.shrink ?? shrinkOf(a);
+  const lift = liftOf(a);
+  const lower = ask.lower ?? lift;
+  // Never below the size the fit check still needs; the stated shrink follows the target.
+  const target = Math.max(a.minHeight, Math.min(a.maxHeight, height * (1 - shrink)));
+  const shown = height > 0 ? 1 - target / height : 0;
+  const parts: string[] = [];
+  if (shrink >= SHRINK_MIN && shown >= SHRINK_MIN) {
+    parts.push(
+      `Make the whole product about ${pn(shown)}% smaller: its total height, cap / handle / top edge included, at most ${pn(target)}% of the frame height (it was ${pn(height)}%); pull the camera back rather than raising it.`,
+    );
+  }
+  if (lift >= LIFT_MIN) {
+    parts.push(
+      `Lower it by about ${pn(lower)}% of the frame height so its base stands on the ground line ${pn(1 - a.baseLine)}% of the frame height above the bottom edge.`,
+    );
+  } else {
+    parts.push(
+      `Keep its base on the ground line ${pn(1 - a.baseLine)}% of the frame height above the bottom edge.`,
+    );
+  }
+  parts.push(
+    `Its highest point must stay at least ${pn(a.ceiling)}% of the frame height below the top edge (it was ${pn(a.top)}%).`,
+  );
+  return parts.join(" ");
 }
 
 /**

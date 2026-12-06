@@ -13,11 +13,23 @@ import type { BrandProduct } from "@studio/contract";
 import type { Logger } from "../log.ts";
 import type { VisionHelper } from "../vision/helper.ts";
 import { removeDir, visionWorkDir, writeUpright } from "./compose.ts";
-import { mainLabelLines, normalizeLabelText, tokenSimilarity } from "./label-check.ts";
+import {
+  fragmentTokens,
+  joinSplitName,
+  labelTokens,
+  looksGarbled,
+  mainLabelLines,
+  normalizeLabelText,
+  tokenSimilarity,
+} from "./label-check.ts";
 import { modelPicture, type VisionModelCaller } from "./vision-model.ts";
 
-/** Bump when the description's shape or the reading changes (old cache entries are redone). */
-export const DESCRIPTION_VERSION = 3;
+/**
+ * Bump when the description's shape or the reading changes (old cache entries are redone).
+ * v4 (2026-12-06): OCR no longer wins over the model on a line it broke up (`preferModelLine`),
+ * split names are joined, broken lines are not main lines (FULVAMIN's "FENİK TOPRAK DÜZENLEY İE").
+ */
+export const DESCRIPTION_VERSION = 4;
 
 export interface DescribedColor {
   name: string;
@@ -109,7 +121,7 @@ async function writeCachedDescription(stateDir: string, d: ReferenceDescription)
 
 const DESCRIBE_SYSTEM = `Sen bir ürün fotoğrafının teknik tarifini çıkaran dikkatli bir uzmansın. Bu tarif, bir görsel modelinin ürünü hiçbir değişiklik yapmadan yeniden çizebilmesi için kullanılacak.
 - Etiketteki ve ambalajdaki BÜTÜN yazıları harfi harfine, yukarıdan aşağıya okuma sırasıyla, her satır ayrı yaz. Türkçe karakterleri (ç, ğ, ı, İ, ö, ş, ü), büyük/küçük harfi, rakamları, %, ®, ™ gibi işaretleri aynen koru. Okuyamadığın harfi tahmin etme; satırı yazma. Çeviri yapma.
-- Sana Apple Vision'ın okuduğu satırlar da verilir; onlar harf harf doğrudur. Senin görevin onlarda olmayan satırları da eklemek.
+- Sana Apple Vision'ın okuduğu satırlar da verilir. Düz baskıda ve rakamlarda harf harf doğrudurlar; ama stilize, kavisli, logo ya da büyük başlık yazılarında harf atlar, kelimeyi böler ya da başka harf okur (ör. "ORGANİK TOPRAK DÜZENLEYİCİ" yerine "FENİK TOPRAK DÜZENLEY İE", "FULVAMIN" yerine "FULVA MIN"). Böyle bir satırı görselde gerçekte yazdığı gibi, düzeltilmiş haliyle labelLines'a yaz; Vision'da olmayan satırları da ekle. Ürünün adı etikette geçiyorsa etikette yazdığı gibi (bitişik/ayrı) yaz.
 - Renkleri adıyla ve yaklaşık hex koduyla (#RRGGBB), nerede olduklarıyla yaz.
 - Şekil, oranlar (ör. yükseklik/genişlik ≈ 2.5), kapak/kapama, şeffaflık ve doluluk, malzeme ve doku, desenler, logo (ne gösterdiği, rengi, yeri) ayrıntılı ve ölçülebilir olsun.
 - Yalnızca görüneni yaz; emin olmadığın şeyi yazma. Yalnızca JSON döndür.`;
@@ -228,31 +240,88 @@ export function ocrReadingOrder(
 
 const inFlight = new Map<string, Promise<ReferenceDescription>>();
 
+const compact = (text: string) => normalizeLabelText(text).replace(/ /g, "");
+const digitTokens = (text: string) =>
+  labelTokens(text)
+    .filter((t) => /\p{N}/u.test(t))
+    .join(" ");
+
 /**
- * OCR lines are exact; the model's lines that OCR did not read are added after them (a
- * model line close to an OCR line is that line, in OCR's spelling).
+ * The model's reading of a line OCR also read, differently: is it the better one? OCR reads plain
+ * print and digits letter for letter but breaks stylised, curved or logo lettering into fragments
+ * ("FENİK TOPRAK DÜZENLEY İE" for "ORGANİK TOPRAK DÜZENLEYİCİ", "FULVA MIN" for "FULVAMIN";
+ * FULVAMIN, 2026-12-06). The model, looking at the photo, wins when OCR's line has more fragments,
+ * or when only the spacing differs and the model's spelling is the product's / brand's name.
+ * Never when the numbers differ (OCR reads digits well).
+ */
+export function preferModelLine(ocr: string, model: string, names: readonly string[] = []) {
+  if (normalizeLabelText(ocr) === normalizeLabelText(model)) return false;
+  if (digitTokens(ocr) !== digitTokens(model)) return false;
+  if (fragmentTokens(ocr).length > fragmentTokens(model).length) return true;
+  if (compact(ocr) === compact(model)) {
+    const nameTokens = names.flatMap(labelTokens).filter((t) => [...t].length >= 4);
+    const named = (line: string) =>
+      labelTokens(line).some((t) => nameTokens.some((n) => tokenSimilarity(t, n) >= 0.9));
+    return named(model) && !named(ocr);
+  }
+  return false;
+}
+
+/** A broken OCR line is the same line as a model line this alike (spaces ignored). */
+const SAME_BROKEN_LINE = 0.6;
+
+/**
+ * An OCR line broken into fragments is too far from the real words for `SAME_LINE` ("FENİK
+ * TOPRAK DÜZENLEY İE" vs "ORGANİK TOPRAK DÜZENLEYİCİ"): compared without spaces, looser, and only
+ * when both share a whole word of 4+ letters ("TOPRAK").
+ */
+function brokenSameLine(ocr: string, model: string): boolean {
+  if (!looksGarbled(ocr)) return false;
+  const words = new Set(labelTokens(ocr).filter((t) => [...t].length >= 4 && !/\p{N}/u.test(t)));
+  if (!labelTokens(model).some((t) => words.has(t))) return false;
+  return tokenSimilarity(compact(ocr), compact(model)) >= SAME_BROKEN_LINE;
+}
+
+/**
+ * OCR lines are exact for plain print; the model's lines that OCR did not read are added after
+ * them. A model line close to an OCR line is that line: in OCR's spelling, unless OCR broke it up
+ * (`preferModelLine`). A product / brand name read split in two is joined (`joinSplitName`).
  */
 export function mergeLabelLines(
   ocr: readonly string[],
   model: readonly string[],
+  names: readonly string[] = [],
 ): { lines: string[]; source: ReferenceDescription["labelSource"] } {
   const lines = [...ocr];
   let added = 0;
   for (const m of model) {
     const norm = normalizeLabelText(m);
     if (!norm) continue;
-    const known = lines.some((l) => {
+    const same = lines.findIndex((l) => {
       const n = normalizeLabelText(l);
-      return n === norm || n.includes(norm) || tokenSimilarity(n, norm) >= SAME_LINE;
+      return (
+        n === norm ||
+        tokenSimilarity(n, norm) >= SAME_LINE ||
+        compact(l) === compact(m) ||
+        brokenSameLine(l, m)
+      );
     });
-    if (!known) {
-      lines.push(m.trim());
-      added++;
+    if (same >= 0) {
+      if (same < ocr.length && preferModelLine(lines[same] as string, m, names)) {
+        lines[same] = m.trim();
+        added++;
+      }
+      continue;
     }
+    // Part of a longer OCR line (two lines read as one): already there.
+    if (lines.some((l) => normalizeLabelText(l).includes(norm))) continue;
+    lines.push(m.trim());
+    added++;
   }
+  const joined = lines.map((l) => joinSplitName(l, names));
   const source =
-    ocr.length > 0 ? (added > 0 ? "ocr+model" : "ocr") : lines.length > 0 ? "model" : "none";
-  return { lines: lines.slice(0, 80), source };
+    ocr.length > 0 ? (added > 0 ? "ocr+model" : "ocr") : joined.length > 0 ? "model" : "none";
+  return { lines: joined.slice(0, 80), source };
 }
 
 /** Read one reference photo (cached by asset id + content hash, deduplicated in flight by sha256). */
@@ -371,7 +440,8 @@ async function runDescribeReference(
   const modelLines = Array.isArray(out.labelLines)
     ? out.labelLines.map((l) => str(l, 300)).filter(Boolean)
     : [];
-  const label = mergeLabelLines(ocrLines, modelLines);
+  const names = [input.productName ?? "", str(out.brand, 200)];
+  const label = mergeLabelLines(ocrLines, modelLines, names);
   const colors = Array.isArray(out.colors)
     ? out.colors
         .map((c) => c as Record<string, unknown>)
@@ -385,10 +455,11 @@ async function runDescribeReference(
     hash,
     view: str(out.view, 80),
     labelLines: label.lines,
-    mainLines: mainLabelLines(label.lines, {
-      heights: ocrHeights,
-      names: [input.productName ?? "", str(out.brand, 200)],
-    }),
+    // A line OCR broke up and the model did not mend is never a required main line.
+    mainLines: mainLabelLines(
+      label.lines.filter((l) => !looksGarbled(l)),
+      { heights: ocrHeights, names },
+    ),
     labelSource: label.source,
     brand: str(out.brand, 200),
     logo: str(out.logo, 500),
@@ -444,6 +515,7 @@ export function mainLabelLinesOf(
   for (const d of descriptions) {
     const main = d.mainLines ?? mainLabelLines(d.labelLines, { names: [...names, d.brand] });
     for (const l of main) {
+      if (looksGarbled(l)) continue;
       const key = normalizeLabelText(l);
       if (!key || seen.has(key)) continue;
       seen.add(key);
@@ -469,13 +541,24 @@ export function formatProductDescription(
     .filter(Boolean)
     .join(" ");
   const blocks = descriptions.map((d, i) => {
+    // A line the reading broke up ("DÜZENLEY İE") is not quoted letter for letter: the model
+    // would copy the broken letters onto the label. The reference photo shows it.
+    const readable = d.labelLines.filter((l) => !looksGarbled(l));
+    const broken = d.labelLines.length - readable.length;
     const label =
-      d.labelLines.length > 0
+      readable.length > 0
         ? [
             "- Label text, verbatim, in this exact order (every letter, Turkish character, number, symbol and line break exactly as written; never translate, correct or rearrange):",
-            ...d.labelLines.map((l) => `    | ${l}`),
-          ].join("\n")
-        : "- Label text: none readable on this photo (do not invent any).";
+            ...readable.map((l) => `    | ${l}`),
+            broken > 0
+              ? `- ${broken === 1 ? "One more label line (stylised lettering) was" : `${broken} more label lines (stylised lettering) were`} not read reliably: copy ${broken === 1 ? "it" : "them"} exactly from the reference photo, never invent letters.`
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n")
+        : broken > 0
+          ? "- Label text: not read reliably (stylised lettering): copy it exactly from the reference photo, never invent letters."
+          : "- Label text: none readable on this photo (do not invent any).";
     const colors =
       d.colors.length > 0
         ? d.colors
