@@ -17,6 +17,7 @@ import { type ChildProcess, spawn as nodeSpawn } from "node:child_process";
 import type { RunUsage } from "@studio/contract";
 import type { Effort } from "../claude/models.ts";
 import { LineSplitter } from "../claude/stream.ts";
+import { spawnCommand } from "../tools/platform.ts";
 import {
   buildCliEnv,
   type CmdRunner,
@@ -132,7 +133,7 @@ export function runAntigravityTurn(
   return new Promise<AntigravityTurnResult>((resolve, reject) => {
     let child: ChildProcess;
     try {
-      child = spawn(options.bin, antigravityArgs(options), {
+      child = spawnCommand(spawn, options.bin, antigravityArgs(options), {
         cwd: options.cwd,
         env,
         stdio: ["ignore", "pipe", "pipe"],

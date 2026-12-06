@@ -6,6 +6,7 @@
 
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { addPlatformEnv } from "@studio/contract";
 
 /** Variables the child may inherit. Everything else (ANTHROPIC_*, CLAUDE_CODE_* of a parent session, secrets) is dropped. */
 const ENV_ALLOW = ["HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG"] as const;
@@ -62,6 +63,8 @@ export function buildClaudeEnv(
     if (value) env[key] = value;
   }
   env.LANG ??= "en_US.UTF-8";
+  // Windows: SystemRoot, TEMP, APPDATA … (nothing is added on macOS).
+  addPlatformEnv(env, parent, process.platform);
   env.PATH = searchPath(env.HOME ?? homedir(), env.PATH ?? "").join(delimiter);
   if (options.configDir) env.CLAUDE_CONFIG_DIR = options.configDir;
   if (options.oauthToken) env.CLAUDE_CODE_OAUTH_TOKEN = options.oauthToken;

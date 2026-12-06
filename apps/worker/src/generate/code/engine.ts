@@ -111,7 +111,7 @@ import {
   usable,
 } from "./run.ts";
 import { CodeRuntimeError, runtimeRoot } from "./runtime.ts";
-import { createJobDir, DEFAULT_TIMEOUT_MS } from "./sandbox.ts";
+import { assertSandboxAvailable, createJobDir, DEFAULT_TIMEOUT_MS } from "./sandbox.ts";
 
 export type { CodeProgramRunner } from "./run.ts";
 
@@ -148,6 +148,8 @@ export async function runCodeGenerate(
   payload: ContentGenerateJobInput,
   helpers: SvgHelpers,
 ): Promise<Record<string, unknown>> {
+  // Windows: no sandbox, so no code engine (a clear error before any AI call is made).
+  if (!deps.codeRunner) assertSandboxAvailable();
   const jobDir = path.join(runtimeRoot(deps.stateDir), "runs");
   try {
     return await designCode(ctx, deps, payload, helpers, jobDir);

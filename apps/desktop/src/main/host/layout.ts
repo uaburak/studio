@@ -171,7 +171,7 @@ export function packagedLayout(hostDir: string, stateDir: string): ChildLayout {
       join(hostDir, "bin", "node-shim.cjs"),
     ],
     probe: join(hostDir, "manifest.json"),
-    leftoverPatterns: [`${hostDir}/node_modules/wrangler`, gatewayScript],
+    leftoverPatterns: [join(hostDir, "node_modules", "wrangler"), gatewayScript],
     workerLeftover: { pattern: workerMain, cwd: join(stateDir, "worker") },
     prepare(dir) {
       const target = apiRuntimeDir(dir);

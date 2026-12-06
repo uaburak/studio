@@ -195,6 +195,9 @@ export async function prepareGeminiCliHome(input: {
       GEMINI_CLI_HOME: home,
       GEMINI_CLI_SYSTEM_SETTINGS_PATH: input.settingsPath,
       GEMINI_CLI_TRUST_WORKSPACE: "true",
+      // Windows: Node's `os.homedir()` reads USERPROFILE, not HOME; point it at the turn folder
+      // too, so the owner's own `%USERPROFILE%\.gemini` never loads.
+      ...(process.platform === "win32" ? { USERPROFILE: home } : {}),
     },
   };
 }

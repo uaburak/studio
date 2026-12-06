@@ -9,6 +9,7 @@ import { createWriteStream, type WriteStream } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { spawnCommand } from "../tools/platform.ts";
 import { buildAgentArgs, buildClaudeArgs, buildClaudeEnv, type ClaudeEnvOptions } from "./args.ts";
 import { ClaudeError, ClaudeUsageLimitError } from "./errors.ts";
 import { type AgentStreamEvent, newStreamParseState, parseStreamLine } from "./events.ts";
@@ -257,7 +258,7 @@ function execute(input: ExecuteInput): Promise<ClaudeCallResult> {
   return new Promise<ClaudeCallResult>((resolve, reject) => {
     let child: ChildProcess;
     try {
-      child = spawn(bin, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+      child = spawnCommand(spawn, bin, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     } catch (error) {
       reject(new ClaudeError("spawn", `could not start ${bin}: ${(error as Error).message}`));
       return;

@@ -3,12 +3,14 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { AppRoot } from "./components/shell/app-root.tsx";
 import { LiveAccessProvider } from "./features/access/use-access.tsx";
-import { isElectron } from "./lib/bridge.ts";
+import { bridge, isElectron } from "./lib/bridge.ts";
 import { useAppStore } from "./state/app-store.ts";
 import { StudioProvider } from "./state/studio.tsx";
 
 const root = document.documentElement;
 if (isElectron()) root.dataset.electron = "";
+// Windows: no vibrancy behind the page (styles/app.css `data-os`).
+if (isElectron() && bridge().platform === "win32") root.dataset.os = "win32";
 
 // `?theme=dark|light` forces a theme (headless checks); otherwise the system / app setting
 // decides through prefers-color-scheme (main sets nativeTheme.themeSource).

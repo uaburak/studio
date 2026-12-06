@@ -13,6 +13,7 @@ import { useUnreadComments } from "../../features/comments/comments-data.ts";
 import { UnreadBadge } from "../../features/comments/unread-badge.tsx";
 import { WorkspaceSlot } from "../../features/post-editor/slots.tsx";
 import { useWorkspaceStore } from "../../features/post-editor/workspace-store.ts";
+import { windowChrome } from "../../lib/platform.ts";
 import { SIDEBAR_WIDTH, useAppStore } from "../../state/app-store.ts";
 import { useOwnerName } from "../../state/owner-name.ts";
 import { useBrands, useConversations, useHost, useJobs } from "../../state/studio.tsx";
@@ -61,7 +62,7 @@ export function WindowControls({
   return (
     <div
       className={cn("flex h-11 shrink-0 items-center", sidebar && "pr-2")}
-      style={{ paddingLeft: inset ? 94 : 12 }}
+      style={{ paddingLeft: inset ? windowChrome().leftInset : 12 }}
       data-window-controls={placement}
     >
       <IconButton

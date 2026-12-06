@@ -23,6 +23,7 @@ import { resolveWhisperBin, resolveWhisperModel } from "../video/transcribe.ts";
 import { parseInstallProgress } from "./download.ts";
 import { type ChromiumHooks, ToolManager, type ToolManagerOptions } from "./manager.ts";
 import { workerToolsDir } from "./paths.ts";
+import { addPlatformEnv, playwrightCacheDir } from "./platform.ts";
 
 /** How this process runs Node (the packaged app: Electron in Node mode with its shim). */
 export function ownNodeRuntime(
@@ -75,7 +76,7 @@ export function chromiumHooks(
 ): ChromiumHooks {
   const studioDir = path.join(path.dirname(toolsDir), "browsers");
   const target = env.PLAYWRIGHT_BROWSERS_PATH?.trim() || studioDir;
-  const cache = path.join(env.HOME || homedir(), "Library", "Caches", "ms-playwright");
+  const cache = playwrightCacheDir(env, homedir());
   const revision = (): string | null => {
     const dir = playwrightDir();
     if (!dir) return null;
@@ -116,14 +117,19 @@ export function chromiumHooks(
           node.executable,
           [...node.args, path.join(dir, "cli.js"), "install", "--only-shell", "chromium"],
           {
-            env: {
-              PATH: env.PATH ?? "/usr/bin:/bin",
-              HOME: env.HOME ?? homedir(),
-              ...node.env,
-              PLAYWRIGHT_BROWSERS_PATH: target,
-            },
+            env: addPlatformEnv(
+              {
+                PATH: env.PATH ?? "/usr/bin:/bin",
+                HOME: env.HOME ?? homedir(),
+                ...node.env,
+                PLAYWRIGHT_BROWSERS_PATH: target,
+              },
+              env,
+              process.platform,
+            ),
             stdio: ["ignore", "pipe", "pipe"],
             signal,
+            windowsHide: true,
           },
         );
         let tail = "";

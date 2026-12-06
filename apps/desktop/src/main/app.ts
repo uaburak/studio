@@ -92,6 +92,11 @@ import {
   UPDATES,
 } from "./system-services.ts";
 import { setupWecraFiles } from "./wecra-files-ipc.ts";
+import {
+  titleBarOverlay,
+  WINDOWS_APP_USER_MODEL_ID,
+  windowChromeOptions,
+} from "./window-chrome.ts";
 import { woff2ToSfnt } from "./woff2.ts";
 import {
   fromAppWindow,
@@ -342,6 +347,14 @@ export function startApp(): void {
     nativeTheme.themeSource = value;
   }
 
+  // Windows: the caption buttons follow the light / dark theme (Studio's own colours).
+  if (process.platform === "win32") {
+    nativeTheme.on("updated", () => {
+      if (mainWindow && !mainWindow.isDestroyed())
+        mainWindow.setTitleBarOverlay(titleBarOverlay(nativeTheme.shouldUseDarkColors));
+    });
+  }
+
   /**
    * The session of the app's pages: the owner secret on their own API requests and WebSockets
    * (G1), and web permissions denied except the few the app uses (G7).
@@ -388,11 +401,8 @@ export function startApp(): void {
       minWidth: 880,
       minHeight: 560,
       title: "Studio",
-      titleBarStyle: "hiddenInset",
-      trafficLightPosition: { x: 18, y: 16 },
-      vibrancy: "sidebar",
-      visualEffectState: "followWindow",
-      backgroundColor: "#00000000",
+      // macOS: inset traffic lights + vibrancy; Windows: caption buttons over the top bar.
+      ...windowChromeOptions(process.platform, nativeTheme.shouldUseDarkColors),
       show: false,
       webPreferences: {
         preload: join(import.meta.dirname, "../preload/index.cjs"),
@@ -1168,6 +1178,8 @@ export function startApp(): void {
   });
 
   void app.whenReady().then(async () => {
+    // Windows: notifications and the taskbar group under the installer's app id.
+    if (process.platform === "win32") app.setAppUserModelId(WINDOWS_APP_USER_MODEL_ID);
     installQuitSignals(quitSignalHandlers, { state: quitSignals });
     applyAppearance(settings.get().appearance);
     if (cloudUrl) {

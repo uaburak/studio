@@ -10,6 +10,7 @@ import { isPageRoute, PageTitle } from "../../features/page-title.tsx";
 import { WorkspaceSlot } from "../../features/post-editor/slots.tsx";
 import { useWorkspaceStore } from "../../features/post-editor/workspace-store.ts";
 import { PostsTitleButton } from "../../features/posts/posts-title.tsx";
+import { windowChrome } from "../../lib/platform.ts";
 import {
   PANEL_WIDTH_EXPANDED,
   type PanelPane,
@@ -273,10 +274,16 @@ export function TopBar({ panelWidth }: { panelWidth: number | null }) {
   const sidebarPresented = useAppStore((s) => s.sidebarPresented);
   const fullScreen = useAppStore((s) => s.window.fullScreen);
   const postOpen = useWorkspaceStore((s) => s.active !== null);
+  // Windows: its caption buttons sit over the top-right corner (main/window-chrome.ts).
+  const captionRoom = fullScreen ? 0 : windowChrome().rightInset;
   return (
     <header
       className="drag flex shrink-0 border-b border-hairline"
-      style={{ height: TOP_BAR_HEIGHT }}
+      style={
+        captionRoom > 0
+          ? { height: TOP_BAR_HEIGHT, paddingRight: captionRoom }
+          : { height: TOP_BAR_HEIGHT }
+      }
     >
       <div className="flex min-w-0 flex-1 items-center gap-2.5 pr-2">
         {!sidebarPresented ? <WindowControls inset={!fullScreen} /> : <span className="w-1" />}

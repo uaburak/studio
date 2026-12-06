@@ -115,39 +115,177 @@ export const ToolInstallRequest = z
   .meta({ id: "ToolInstallRequest" });
 export type ToolInstallRequest = z.infer<typeof ToolInstallRequest>;
 
+// --- platforms ---------------------------------------------------------------------------------
+
+/**
+ * The desktop platforms the host runs on. macOS is the reference; Windows x64 runs the same host
+ * with Windows equivalents (paths, PATH, process control). Every helper below takes the platform
+ * as an argument (default macOS), so tests exercise the Windows branches on a Mac.
+ */
+export type HostPlatform = "darwin" | "win32";
+
+/** `process.platform` → the host platform (anything but Windows behaves like macOS). */
+export function hostPlatform(platform: string): HostPlatform {
+  return platform === "win32" ? "win32" : "darwin";
+}
+
+/** PATH separator (`:` on macOS, `;` on Windows). */
+export function pathDelimiter(platform = "darwin"): ":" | ";" {
+  return hostPlatform(platform) === "win32" ? ";" : ":";
+}
+
+/**
+ * Windows variables a child needs to work at all (system folders, temp, profile, PATHEXT for
+ * command lookup, ComSpec for `cmd`). None carries a secret; they are added to the allow-listed
+ * environments on Windows only (the macOS lists stay exactly as they were).
+ */
+export const WINDOWS_ENV_KEYS = [
+  "SystemRoot",
+  "SystemDrive",
+  "windir",
+  "ComSpec",
+  "PATHEXT",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "USERNAME",
+  "USERDOMAIN",
+  "COMPUTERNAME",
+  "TEMP",
+  "TMP",
+  "ProgramFiles",
+  "ProgramFiles(x86)",
+  "ProgramW6432",
+  "ProgramData",
+  "CommonProgramFiles",
+  "PROCESSOR_ARCHITECTURE",
+  "NUMBER_OF_PROCESSORS",
+  "OS",
+] as const;
+
+/** The extra allow-listed variables of `platform` (none on macOS). */
+export function platformEnvKeys(platform = "darwin"): readonly string[] {
+  return hostPlatform(platform) === "win32" ? WINDOWS_ENV_KEYS : [];
+}
+
+/** Copies `platformEnvKeys(platform)` from `parent` into `env` (set values only); returns `env`. */
+export function addPlatformEnv(
+  env: Record<string, string>,
+  parent: Record<string, string | undefined>,
+  platform = "darwin",
+): Record<string, string> {
+  for (const key of platformEnvKeys(platform)) {
+    const value = parent[key]?.trim();
+    if (value && env[key] === undefined) env[key] = value;
+  }
+  return env;
+}
+
+const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
+
+/**
+ * File names to try for a command: macOS `[name]`; Windows the PATHEXT extensions
+ * (`gemini` → `gemini.com`, `gemini.exe`, `gemini.bat`, `gemini.cmd`), or the name itself when it
+ * already ends with one of them.
+ */
+export function executableNames(name: string, platform = "darwin", pathext?: string): string[] {
+  if (hostPlatform(platform) !== "win32") return [name];
+  const exts = (pathext?.trim() || DEFAULT_PATHEXT)
+    .split(";")
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => /^\.[a-z0-9]+$/.test(e));
+  const lower = name.toLowerCase();
+  if (exts.some((e) => lower.endsWith(e))) return [name];
+  return exts.map((e) => `${name}${e}`);
+}
+
+/** A Windows batch file (`.cmd` / `.bat`): Node cannot spawn one without a shell. */
+export function isBatchFile(file: string): boolean {
+  return /\.(cmd|bat)$/i.test(file);
+}
+
+/**
+ * The JavaScript entry an npm `.cmd` shim (or Studio's own Windows launcher) runs: the last quoted
+ * `….js` / `.mjs` / `.cjs` path, `%dp0%` / `%~dp0` replaced by `shimDir`. Null when the file is
+ * not such a shim (it is then never run: no shell).
+ */
+export function parseCmdShimEntry(text: string, shimDir: string): string | null {
+  const matches = [...text.matchAll(/"([^"\r\n]+\.(?:js|mjs|cjs))"/gi)];
+  const raw = matches.at(-1)?.[1];
+  if (!raw) return null;
+  const dir = shimDir.replace(/[\\/]+$/, "");
+  const expanded = raw.replace(/^%~?dp0%?[\\/]?/i, `${dir}\\`);
+  if (expanded.includes("%")) return null;
+  return expanded;
+}
+
 // --- paths shared by the Mac app and the worker ------------------------------------------------
 
-/** `~/Library/Application Support/Studio` (macOS only; Studio is a Mac app). */
-export function studioStateDir(home: string): string {
+/** The separator a path already uses (`\` for a Windows path, else `/`). */
+function separatorOf(p: string): "/" | "\\" {
+  return p.includes("\\") && !p.includes("/") ? "\\" : "/";
+}
+
+function trimSeparators(p: string): string {
+  return p.replace(/[\\/]+$/, "");
+}
+
+/**
+ * Studio's state folder: macOS `~/Library/Application Support/Studio` (unchanged), Windows
+ * `%APPDATA%\Studio` (Electron's `app.getPath("appData")` + the product name; the app moves its
+ * own `userData` inside the state folder, so `userData` itself cannot be the source).
+ */
+export function studioStateDir(home: string, platform = "darwin", appData?: string): string {
+  if (hostPlatform(platform) === "win32") {
+    const base = appData?.trim() || `${trimSeparators(home)}\\AppData\\Roaming`;
+    return `${trimSeparators(base)}\\Studio`;
+  }
   return `${home.replace(/\/+$/, "")}/Library/Application Support/Studio`;
 }
 
 /** `<state>/tools`: where Studio installs its tools. */
 export function studioToolsDir(stateDir: string): string {
-  return `${stateDir.replace(/\/+$/, "")}/tools`;
+  return `${trimSeparators(stateDir)}${separatorOf(stateDir)}tools`;
 }
 
 /** `<tools>/bin`: the current version of every tool, first on every child's PATH. */
 export function toolsBinDir(toolsDir: string): string {
-  return `${toolsDir.replace(/\/+$/, "")}/bin`;
+  return `${trimSeparators(toolsDir)}${separatorOf(toolsDir)}bin`;
 }
 
 /** PATH with Studio's tools first (Studio's own copy wins over the system's, P1). */
-export function pathWithTools(path: string, toolsDir: string): string {
+export function pathWithTools(path: string, toolsDir: string, platform = "darwin"): string {
   const bin = toolsBinDir(toolsDir);
-  return [bin, ...path.split(":").filter((p) => p && p !== bin)].join(":");
+  const sep = pathDelimiter(platform);
+  const same =
+    hostPlatform(platform) === "win32"
+      ? (p: string) => trimSeparators(p).toLowerCase() === bin.toLowerCase()
+      : (p: string) => p === bin;
+  return [bin, ...path.split(sep).filter((p) => p && !same(p))].join(sep);
 }
 
 // --- the manifest ------------------------------------------------------------------------------
 
 export type ToolArch = "arm64" | "x64";
 
+/** Where a pinned download runs: platform + CPU (`darwin-arm64`, `darwin-x64`, `win32-x64`). */
+export type ToolTarget = "darwin-arm64" | "darwin-x64" | "win32-x64";
+
+/** The manifest key of this machine (null: no build for it, e.g. Windows on ARM). */
+export function toolTarget(platform: string, arch: string): ToolTarget | null {
+  if (hostPlatform(platform) === "win32") return arch === "x64" ? "win32-x64" : null;
+  return arch === "arm64" ? "darwin-arm64" : "darwin-x64";
+}
+
 /** A pinned download: verified by SHA-256 before anything is unpacked. */
 export interface PinnedArtifact {
   url: string;
   sha256: string;
   size: number;
-  archive: "zip" | "tar.gz" | "tgz";
+  /** `exe`: a bare program (no archive), put in place as the first binary. */
+  archive: "zip" | "tar.gz" | "tgz" | "exe";
   /** `[path inside the archive, name in tools/bin]`. */
   binaries: readonly (readonly [string, string])[];
 }
@@ -176,9 +314,14 @@ export interface ToolManifestEntry {
   kind: "pinned" | "claude-channel" | "npm" | "playwright" | "none";
   version: string | null;
   sizeBytes: number | null;
-  artifacts?: Partial<Record<ToolArch, PinnedArtifact>>;
-  /** Apple Developer ID team that signs the binaries (checked with `codesign`), when signed. */
-  teamId?: Partial<Record<ToolArch, string>>;
+  artifacts?: Partial<Record<ToolTarget, PinnedArtifact>>;
+  /**
+   * Apple Developer ID team that signs the macOS binaries (checked with `codesign`), when signed.
+   * Windows downloads have no entry: they are verified by SHA-256 only.
+   */
+  teamId?: Partial<Record<ToolTarget, string>>;
+  /** Why it cannot be installed on a platform (shown instead of "Kur"). */
+  unsupported?: Partial<Record<HostPlatform, string>>;
   npmPackage?: string;
   channelUrl?: string;
   note?: string;
@@ -210,7 +353,7 @@ export const TOOL_MANIFEST: readonly ToolManifestEntry[] = [
     version: null,
     sizeBytes: 345_000_000,
     channelUrl: "https://downloads.claude.ai/claude-code-releases",
-    teamId: { arm64: "Q6L2SF6YDW", x64: "Q6L2SF6YDW" },
+    teamId: { "darwin-arm64": "Q6L2SF6YDW", "darwin-x64": "Q6L2SF6YDW" },
   },
   {
     id: "gemini",
@@ -252,22 +395,30 @@ export const TOOL_MANIFEST: readonly ToolManifestEntry[] = [
     version: "9.1",
     sizeBytes: 28_623_086,
     artifacts: {
-      arm64: {
+      "darwin-arm64": {
         url: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip",
         sha256: "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1",
         size: 28_623_086,
         archive: "zip",
         binaries: [["ffmpeg", "ffmpeg"]],
       },
-      x64: {
+      "darwin-x64": {
         url: "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip",
         sha256: "35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e",
         size: 34_064_287,
         archive: "zip",
         binaries: [["ffmpeg", "ffmpeg"]],
       },
+      // Gyan Doshi's release build (the Windows build ffmpeg.org links to), its GitHub mirror.
+      "win32-x64": {
+        url: "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+        sha256: "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+        size: 119_467_219,
+        archive: "zip",
+        binaries: [["ffmpeg-9.1-essentials_build/bin/ffmpeg.exe", "ffmpeg.exe"]],
+      },
     },
-    teamId: { arm64: "KU3N25YGLU", x64: "KU3N25YGLU" },
+    teamId: { "darwin-arm64": "KU3N25YGLU", "darwin-x64": "KU3N25YGLU" },
   },
   {
     id: "python",
@@ -282,20 +433,24 @@ export const TOOL_MANIFEST: readonly ToolManifestEntry[] = [
     version: "3.12.16",
     sizeBytes: 25_237_581,
     artifacts: {
-      arm64: {
+      "darwin-arm64": {
         url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16%2B20261110-aarch64-apple-darwin-install_only_stripped.tar.gz",
         sha256: "2f11b8aa3726bdbd87dd9eb76568412faddf4f47e26913fa45d6a2e424972acd",
         size: 25_237_581,
         archive: "tar.gz",
         binaries: [["python/bin/python3", "studio-python3"]],
       },
-      x64: {
+      "darwin-x64": {
         url: "https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16%2B20261110-x86_64-apple-darwin-install_only_stripped.tar.gz",
         sha256: "b78a4c479f1964ec484880bee567568266f68da102269fb93a05fe8716b45f91",
         size: 24_957_926,
         archive: "tar.gz",
         binaries: [["python/bin/python3", "studio-python3"]],
       },
+    },
+    unsupported: {
+      win32:
+        "Kod motoru (Python ile çizim) Windows'ta yok: güvenli çalıştırma ortamı (sandbox) yalnızca macOS'ta var.",
     },
   },
   {
@@ -311,19 +466,26 @@ export const TOOL_MANIFEST: readonly ToolManifestEntry[] = [
     version: "2026.11.1",
     sizeBytes: 19_898_712,
     artifacts: {
-      arm64: {
+      "darwin-arm64": {
         url: "https://github.com/cloudflare/cloudflared/releases/download/2026.11.1/cloudflared-darwin-arm64.tgz",
         sha256: "02fe4bcf08f2c09699cff30658228a739a0c47fb75f3653d1b8772a27ade4462",
         size: 19_898_712,
         archive: "tgz",
         binaries: [["cloudflared", "cloudflared"]],
       },
-      x64: {
+      "darwin-x64": {
         url: "https://github.com/cloudflare/cloudflared/releases/download/2026.11.1/cloudflared-darwin-amd64.tgz",
         sha256: "5e0403b188dfee71fbd9b995e7dc9910d61b661c52371935ab6475d41185632f",
         size: 21_857_340,
         archive: "tgz",
         binaries: [["cloudflared", "cloudflared"]],
+      },
+      "win32-x64": {
+        url: "https://github.com/cloudflare/cloudflared/releases/download/2026.11.1/cloudflared-windows-amd64.exe",
+        sha256: "341deda3db5ec498a0482254d6c38c0b7cf01a30c37bb5dd95d2216d08955e35",
+        size: 55_483_112,
+        archive: "exe",
+        binaries: [["cloudflared.exe", "cloudflared.exe"]],
       },
     },
   },

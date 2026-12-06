@@ -5,10 +5,11 @@
  * and spawns `claude auth login --claudeai` in the background when requested from the app,
  * extracting any `https://...` sign-in URL live and re-checking status upon exit.
  */
-import { type ChildProcess, execFile, spawn as nodeSpawn } from "node:child_process";
+import { type ChildProcess, spawn as nodeSpawn } from "node:child_process";
 import type { ClaudeAccount } from "@studio/contract";
 import type { Logger } from "../log.ts";
 import { silentLogger } from "../log.ts";
+import { execFileCommand, spawnCommand } from "../tools/platform.ts";
 import { buildClaudeEnv, type ClaudeEnvOptions } from "./args.ts";
 import { claudeProfilePath, readClaudeProfileName } from "./profile.ts";
 
@@ -85,7 +86,7 @@ export function execCmd(
   timeoutMs: number,
 ): Promise<{ stdout: string; stderr: string; code: number; notFound: boolean }> {
   return new Promise((resolve) => {
-    execFile(
+    execFileCommand(
       bin,
       args,
       { env, timeout: timeoutMs, maxBuffer: 1_000_000 },
@@ -264,7 +265,7 @@ export class ClaudeAuthController {
     let child: ChildProcess;
     try {
       // stdin stays open (as in Wecra): the CLI waits for the browser instead of reading EOF.
-      child = spawn(bin, ["auth", "login", "--claudeai"], {
+      child = spawnCommand(spawn, bin, ["auth", "login", "--claudeai"], {
         env,
         stdio: ["pipe", "pipe", "pipe"],
       });

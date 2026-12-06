@@ -3,8 +3,9 @@
  * worker environment and whether `gemini` CLI is installed on the Mac.
  * Never logs or exposes `GEMINI_API_KEY`.
  */
-import { execFile } from "node:child_process";
-import type { GeminiAccount, GeminiMode } from "@studio/contract";
+
+import { addPlatformEnv, type GeminiAccount, type GeminiMode } from "@studio/contract";
+import { execFileCommand } from "../tools/platform.ts";
 import { DEFAULT_GEMINI_MODELS } from "./models.ts";
 
 const ENV_ALLOW = [
@@ -29,6 +30,8 @@ export function buildGeminiEnv(
     if (val) env[key] = val;
   }
   env.LANG ??= "en_US.UTF-8";
+  // Windows: SystemRoot, TEMP, APPDATA … (nothing is added on macOS).
+  addPlatformEnv(env, parent, process.platform);
   if (options.apiKey) env.GEMINI_API_KEY = options.apiKey;
   if (options.extra) {
     for (const [k, v] of Object.entries(options.extra)) env[k] = v;
@@ -43,7 +46,7 @@ export function readGeminiCliVersion(
 ): Promise<string | null> {
   if (!env.PATH && !bin.includes("/")) return Promise.resolve(null);
   return new Promise((resolve) => {
-    execFile(
+    execFileCommand(
       bin,
       ["--version"],
       { env, timeout: timeoutMs, maxBuffer: 256_000 },

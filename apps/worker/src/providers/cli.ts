@@ -3,9 +3,11 @@
  * (no API keys leak into a CLI that signs in with an account), a short command runner, the
  * provider error type and a background sign-in controller (`codex login`, `agy acp --login`).
  */
-import { type ChildProcess, execFile, spawn as nodeSpawn } from "node:child_process";
+import { type ChildProcess, spawn as nodeSpawn } from "node:child_process";
+import { addPlatformEnv } from "@studio/contract";
 import type { Logger } from "../log.ts";
 import { silentLogger } from "../log.ts";
+import { execFileCommand, spawnCommand } from "../tools/platform.ts";
 
 const ENV_ALLOW = [
   "HOME",
@@ -33,6 +35,8 @@ export function buildCliEnv(
     if (value) env[key] = value;
   }
   env.LANG ??= "en_US.UTF-8";
+  // Windows: SystemRoot, TEMP, APPDATA … (nothing is added on macOS).
+  addPlatformEnv(env, parent, process.platform);
   env.NO_COLOR = "1";
   return { ...env, ...extra };
 }
@@ -53,7 +57,7 @@ export type CmdRunner = (
 
 export const execCmd: CmdRunner = (bin, args, options) =>
   new Promise((resolve) => {
-    execFile(
+    execFileCommand(
       bin,
       args,
       {
@@ -259,7 +263,7 @@ export class CliLoginController {
     const spawn = this.options.spawn ?? nodeSpawn;
     let child: ChildProcess;
     try {
-      child = spawn(this.options.bin, this.options.args, {
+      child = spawnCommand(spawn, this.options.bin, this.options.args, {
         env: this.options.env(),
         stdio: ["pipe", "pipe", "pipe"],
       });

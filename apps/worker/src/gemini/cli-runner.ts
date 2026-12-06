@@ -17,6 +17,7 @@ import type { McpBridge } from "../chat/mcp-bridge.ts";
 import type { Effort } from "../claude/models.ts";
 import { LineSplitter } from "../claude/stream.ts";
 import { startTurnTimer, type TurnWaits } from "../claude/turn-waits.ts";
+import { spawnCommand } from "../tools/platform.ts";
 import { geminiCliArgs, prepareGeminiCliHome } from "./cli-sandbox.ts";
 import { GeminiError } from "./errors.ts";
 import { buildGeminiEnv } from "./health.ts";
@@ -102,7 +103,7 @@ function executeCli(
   return new Promise<GeminiCliTurnResult>((resolve, reject) => {
     let child: ChildProcess;
     try {
-      child = spawn(bin, args, {
+      child = spawnCommand(spawn, bin, args, {
         cwd: options.bridge.workDir,
         env,
         stdio: ["pipe", "pipe", "pipe"],

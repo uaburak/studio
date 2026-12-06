@@ -31,6 +31,19 @@ import path from "node:path";
 import { CODE_ENGINE_FILES, type CodeRuntime } from "./runtime.ts";
 
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
+
+/**
+ * Windows has no `sandbox-exec` and no equivalent Studio trusts to hold an AI-written program, so
+ * the code engine is off there (never run unsandboxed). The worker does not announce
+ * `engine:code` on Windows either (worker.ts).
+ */
+export const CODE_ENGINE_WINDOWS_UNAVAILABLE =
+  "Kod motoru (Python ile çizim) Windows'ta yok: programı güvenle kapatan sandbox yalnızca macOS'ta var. Başka bir tasarım motoru seç.";
+
+/** Throws `CODE_ENGINE_WINDOWS_UNAVAILABLE` on Windows. */
+export function assertSandboxAvailable(platform: string = process.platform): void {
+  if (platform === "win32") throw new Error(CODE_ENGINE_WINDOWS_UNAVAILABLE);
+}
 export const DEFAULT_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_MEMORY_MB = 2_048;
 /** Every file the program writes (RLIMIT_FSIZE in run.py: 64 MB) and the whole out/ folder. */
@@ -193,6 +206,7 @@ function rssMb(pid: number): Promise<number | null> {
 
 /** Run the program in the sandbox; never throws for what the program does. */
 export async function runInSandbox(req: SandboxRunRequest): Promise<SandboxResult> {
+  assertSandboxAvailable();
   const jobDir = await realpath(req.jobDir);
   const inputDir = path.join(jobDir, "input");
   const outDir = path.join(jobDir, "out");

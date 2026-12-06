@@ -170,7 +170,11 @@
   .sidebar-surface {
     background: var(--bg-sidebar);
   }
-  :root[data-electron] .sidebar-surface {
+  /* Windows has no vibrancy: opaque page and sidebar (main/window-chrome.ts). */
+  :root[data-os="win32"] body {
+    background: var(--bg-page);
+  }
+  :root[data-electron]:not([data-os="win32"]) .sidebar-surface {
     background: color-mix(in srgb, var(--bg-sidebar) 88%, transparent);
   }
   .drag {

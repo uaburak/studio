@@ -697,7 +697,11 @@ export class LocalHost {
     // 2. Tools and sources.
     // Studio's own tools first (P1): Claude Code, ffmpeg, cloudflared installed from Settings or
     // the chat are found before (and without) Homebrew.
-    const path = pathWithTools(await deps.loginShellPath(), studioToolsDir(stateDir));
+    const path = pathWithTools(
+      await deps.loginShellPath(),
+      studioToolsDir(stateDir),
+      process.platform,
+    );
     if (signal.aborted) return;
     let runtime = deps.nodeRuntime?.(layout, path) ?? null;
     if (!runtime) {
@@ -895,7 +899,11 @@ export class LocalHost {
       await deps.stopLeftovers(layout, stateDir);
       if (signal.aborted) return;
     }
-    const path = pathWithTools(await deps.loginShellPath(), studioToolsDir(stateDir));
+    const path = pathWithTools(
+      await deps.loginShellPath(),
+      studioToolsDir(stateDir),
+      process.platform,
+    );
     if (signal.aborted) return;
     let runtime = deps.nodeRuntime?.(layout, path) ?? null;
     if (!runtime) {

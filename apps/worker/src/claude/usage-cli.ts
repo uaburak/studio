@@ -11,9 +11,10 @@
  * each chat turn (at most once a minute) and merges it with the live `rate_limit_event`
  * windows of its calls; the result goes to the hub as `worker.usage`.
  */
-import { execFile } from "node:child_process";
+
 import type { Logger } from "../log.ts";
 import { silentLogger } from "../log.ts";
+import { execFileCommand } from "../tools/platform.ts";
 import type { UsageReport, UsageTracker, UsageWindow } from "./usage.ts";
 
 export const USAGE_COMMAND_ARGS = [
@@ -187,7 +188,7 @@ export function readCliUsage(options: {
   now?: () => Date;
 }): Promise<UsageReport | null> {
   return new Promise((resolve) => {
-    execFile(
+    execFileCommand(
       options.bin,
       USAGE_COMMAND_ARGS,
       {

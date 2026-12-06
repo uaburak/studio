@@ -30,9 +30,16 @@ if (!wecraVendored())
  * web page that sends requests here (no secret, foreign Origin, rebound Host). The renderer
  * opened in a plain browser (`dev:renderer`) therefore gets 401 from owner-only routes.
  */
+/** Studio's state folder (src/main/host/environment.ts `stateDirectory`). */
+function studioStateDir(): string {
+  if (process.platform === "win32")
+    return join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "Studio");
+  return join(homedir(), "Library/Application Support/Studio");
+}
+
 function apiPort(): number {
   try {
-    const file = join(homedir(), "Library/Application Support/Studio/host.json");
+    const file = join(studioStateDir(), "host.json");
     const host = JSON.parse(readFileSync(file, "utf8")) as { apiPort?: number };
     if (typeof host.apiPort === "number") return host.apiPort;
   } catch {
@@ -47,7 +54,7 @@ function apiPort(): number {
  */
 function cloudUrl(): string | null {
   try {
-    const file = join(homedir(), "Library/Application Support/Studio/cloud-mode.json");
+    const file = join(studioStateDir(), "cloud-mode.json");
     const marker = JSON.parse(readFileSync(file, "utf8")) as { url?: unknown };
     return typeof marker.url === "string" && /^https?:\/\//.test(marker.url) ? marker.url : null;
   } catch {
@@ -172,8 +179,11 @@ export default defineConfig({
       outDir: "out/main",
       // Workspace packages ship TypeScript source; bundle them so Electron's Node never has to
       // strip types at runtime (it can't handle parameter properties, enums, …).
-      // electron-updater too: the packaged app carries no node_modules (scripts/package.mjs).
-      externalizeDeps: { exclude: ["@studio/contract", "@studio/design-kit", "electron-updater"] },
+      // electron-updater and bonjour-service (Windows mDNS) too: the packaged app carries no
+      // node_modules (scripts/package.mjs).
+      externalizeDeps: {
+        exclude: ["@studio/contract", "@studio/design-kit", "electron-updater", "bonjour-service"],
+      },
       rolldownOptions: {
         input: { index: resolve(import.meta.dirname, "src/main/index.ts") },
       },
