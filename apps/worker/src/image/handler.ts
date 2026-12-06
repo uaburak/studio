@@ -17,6 +17,11 @@
  * runs only when the request sets `preserveProductLabel` ("Etiketi birebir koruyarak yerleştir").
  * With `approval`, the picture becomes an approval request (with its card in the chat it came
  * from) instead of filling the slot; nothing is ever generated again without the owner.
+ *
+ * With `zone` (the post's layout, zone.ts) the picture is generated to fit it: a composition
+ * paragraph and a layout guide (last reference) go to the model, and every product try is
+ * measured against the layout (product box, blank overlay bands) and retried with a concrete
+ * note. Never scaled, shifted or cropped afterwards.
  */
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -53,6 +58,7 @@ import {
   nextStep,
   pickBest,
   problemsTr,
+  withZoneNote,
 } from "./attempts.ts";
 import { cutoutProduct, removeDir, visionWorkDir, writeUpright } from "./compose.ts";
 import {
@@ -75,7 +81,12 @@ import {
   type ReferenceDescription,
 } from "./product-description.ts";
 import { productLabelUpdate } from "./product-label.ts";
-import { buildProductImagePrompt, resolveStyle, withStyle } from "./product-prompt.ts";
+import {
+  buildProductImagePrompt,
+  type ReferenceKind,
+  resolveStyle,
+  withStyle,
+} from "./product-prompt.ts";
 import { labelCloseUp, seatOnWhite } from "./reference-prep.ts";
 import { type ProductPhotoRef, selectProductReferences } from "./references.ts";
 import {
@@ -86,6 +97,19 @@ import {
 } from "./strategy.ts";
 import { verifyProductImage } from "./verify.ts";
 import { productVisionCaller, type VisionModelCaller } from "./vision-model.ts";
+import {
+  bandFindings,
+  locateProductWithModel,
+  type NormBox,
+  renderZoneGuide,
+  type ZoneFinding,
+  zoneCompositionRule,
+  zoneFitFindings,
+  zoneGuideEnabled,
+} from "./zone.ts";
+
+/** The most pictures one image call gets (the request's own limit, `referenceAssetIds`). */
+const MAX_MODEL_REFERENCES = 10;
 
 export { buildLabelPreservingScenePrompt, extractProductCutout } from "./compose.ts";
 
@@ -280,6 +304,8 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
       }
       const productMode = products.length > 0;
       const upgrade = payload.approval?.kind === "product_photo_upgrade";
+      // The post's layout (a white packshot upgrade has none).
+      const zone = payload.zone && !upgrade ? payload.zone : undefined;
       let brandStyle: string | undefined;
       if (payload.style === undefined) {
         try {
@@ -582,7 +608,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
         }
         // What the model gets, in order (and what each picture is, for the prompt).
         let modelRefs: { bytes: Uint8Array; mimeType: string }[] = refDownloads;
-        let refKinds: ("product" | "closeup" | "photo")[] = productMode
+        let refKinds: ReferenceKind[] = productMode
           ? refDownloads.map((_, i) => (i === 0 ? "product" : "photo"))
           : [];
         if (productMode && !upgrade && clean) {
@@ -601,6 +627,22 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             deps.logger.warn(
               `[job ${ctx.jobId}] preparing the clean reference failed: ${(error as Error).message}`,
             );
+          }
+        }
+        // The post's layout (zone.ts): its guide goes LAST, after the product photos (Image 1
+        // product, Image 2 label close-up keep their numbers), within the 10-reference limit.
+        let guideImage: number | undefined;
+        if (zone && zoneGuideEnabled(deps.settings.parentEnv)) {
+          try {
+            const guide = await renderZoneGuide(zone, payload.aspectRatio);
+            modelRefs = [...modelRefs.slice(0, MAX_MODEL_REFERENCES - 1), guide];
+            if (productMode) {
+              refKinds = [...refKinds.slice(0, MAX_MODEL_REFERENCES - 1), "guide"];
+            }
+            guideImage = modelRefs.length;
+          } catch (error) {
+            if (signal.aborted) throw error;
+            deps.logger.warn(`[job ${ctx.jobId}] layout guide failed: ${(error as Error).message}`);
           }
         }
         const maxAttempts = productMode
@@ -723,9 +765,14 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             }
           }
 
-          /** The deterministic shape checks of a redrawn picture (A; Vision on this Mac). */
-          const geometryOf = async (bytes: Uint8Array): Promise<GeometryFinding[]> => {
-            if (!productMode || !(await vision.available())) return [];
+          /**
+           * The deterministic shape checks of a redrawn picture (A; Vision on this Mac), and the
+           * box of everything in the foreground (the product, or the group of products).
+           */
+          const geometryOf = async (
+            bytes: Uint8Array,
+          ): Promise<{ findings: GeometryFinding[]; box: NormBox | null }> => {
+            if (!productMode || !(await vision.available())) return { findings: [], box: null };
             const workDir = await visionWorkDir(deps.stateDir);
             try {
               const file = await writeUpright(workDir, "geometry-generated.png", bytes);
@@ -738,22 +785,66 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               } catch {
                 measure = null;
               }
-              return compareGeometry(referenceMeasure, {
+              // Several products side by side are one group: their joint box is not one
+              // product's shape, and the second product is no "ghost".
+              const single = products.length <= 1;
+              const findings = compareGeometry(single ? referenceMeasure : null, {
                 box: mask.box,
-                frameWidth: meta.width ?? 1080,
-                frameHeight: meta.height ?? 1350,
-                instanceAreas: mask.instances.map((i) => i.area),
+                frameWidth: meta.autoOrient?.width ?? meta.width ?? 1080,
+                frameHeight: meta.autoOrient?.height ?? meta.height ?? 1350,
+                instanceAreas: single ? mask.instances.map((i) => i.area) : [],
                 measure,
               });
+              return { findings, box: mask.box };
             } catch (error) {
               if (signal.aborted) throw error;
               deps.logger.warn(
                 `[job ${ctx.jobId}] picture geometry failed: ${(error as Error).message}`,
               );
-              return [];
+              return { findings: [], box: null };
             } finally {
               await removeDir(workDir);
             }
+          };
+
+          /**
+           * The zone checks (zone.ts): the product's box (Vision's, else the vision model's)
+           * against the layout, and the overlay bands' texture. Never a crop or a shift.
+           */
+          const zoneOf = async (
+            bytes: Uint8Array,
+            visionBox: NormBox | null,
+            frame: { width: number; height: number },
+          ): Promise<{ findings: ZoneFinding[]; measuredBy: "vision" | "model" | null }> => {
+            if (!zone || !productMode) return { findings: [], measuredBy: null };
+            let box = visionBox;
+            let measuredBy: "vision" | "model" | null = box ? "vision" : null;
+            if (!box) {
+              const model = visionCaller("verify");
+              if (model) {
+                try {
+                  box = await locateProductWithModel(
+                    model,
+                    bytes,
+                    products.map((p) => p.name),
+                    signal,
+                  );
+                  measuredBy = box ? "model" : null;
+                } catch (error) {
+                  if (signal.aborted) throw error;
+                  deps.logger.warn(
+                    `[job ${ctx.jobId}] locating the product failed: ${(error as Error).message}`,
+                  );
+                }
+              }
+            }
+            const findings = [
+              ...(box
+                ? zoneFitFindings(zone, box, { ...frame, aspectRatio: payload.aspectRatio })
+                : []),
+              ...(await bandFindings(bytes, zone)),
+            ];
+            return { findings, measuredBy };
           };
 
           /** One try: prompt, paid call, checks. */
@@ -781,9 +872,22 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
                     forDesign,
                     references: refKinds,
                     ...(correction ? { correction } : {}),
+                    ...(zone ? { zone } : {}),
                   },
                 })
-              : withStyle(payload.prompt, style);
+              : [
+                  withStyle(payload.prompt, style),
+                  zone
+                    ? zoneCompositionRule({
+                        zone,
+                        aspectRatio: payload.aspectRatio,
+                        productCount: 0,
+                        guideImage,
+                      })
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join("\n\n");
 
             const parts: Record<string, unknown>[] = [{ text: promptText }];
             for (const ref of modelRefs) {
@@ -811,17 +915,22 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             if (!SUPPORTED_INLINE_MIMES.has(mimeType)) {
               mimeType = meta.format === "jpeg" ? "image/jpeg" : "image/png";
             }
+            const width = meta.width ?? 1080;
+            const height = meta.height ?? 1350;
+            const geometry = await geometryOf(raw.bytes);
+            const zoneCheck = await zoneOf(raw.bytes, geometry.box, { width, height });
             return {
               bytes: raw.bytes,
               mimeType,
-              width: meta.width ?? 1080,
-              height: meta.height ?? 1350,
+              width,
+              height,
               model: raw.model,
               reusedRaw: raw.reused,
               label: undefined as LabelReport | undefined,
               labelCheck: undefined as LabelCheck | undefined,
               strayText: [] as string[],
-              geometry: await geometryOf(raw.bytes),
+              geometry: geometry.findings,
+              zone: zoneCheck,
               checkReport: await check(raw.bytes),
             };
           };
@@ -850,6 +959,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               checkReport: result.checkReport,
               geometry: result.geometry,
               strayText: result.strayText,
+              zone: result.zone.findings,
             });
             results.push(result);
             records.push({ attempt, strategy: strategyChoice.strategy, evaluation });
@@ -872,7 +982,10 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           const chosen = Math.max(0, pickBest(records.map((r) => r.evaluation)));
           const best = results[chosen] as AttemptResult;
           const checkReport = productMode
-            ? finalReport({ chosenReport: best.checkReport, records, chosen, stopNote })
+            ? withZoneNote(
+                finalReport({ chosenReport: best.checkReport, records, chosen, stopNote }),
+                zone ? best.zone : null,
+              )
             : best.checkReport;
           return {
             bytes: best.bytes,

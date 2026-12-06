@@ -25,6 +25,7 @@ import type {
 import type { GeometryFinding } from "./geometry.ts";
 import type { LabelCheck } from "./label-check.ts";
 import { reportSummary } from "./verify.ts";
+import type { ZoneFinding } from "./zone.ts";
 
 export type ProblemCode =
   | "label"
@@ -33,6 +34,8 @@ export type ProblemCode =
   | "extra_text"
   | "cropped"
   | "ghost"
+  | "placement"
+  | "blank_band"
   | "other";
 
 export interface AttemptProblem {
@@ -41,6 +44,8 @@ export interface AttemptProblem {
   note: string;
   /** English, for the corrective prompt (optional: a default per code is used). */
   fix?: string;
+  /** How far off (0…1; zone fit): added to the penalty so the closest try wins. */
+  severity?: number;
 }
 
 export interface AttemptEvaluation {
@@ -65,6 +70,8 @@ export const PROBLEM_WEIGHT: Record<ProblemCode, number> = {
   ghost: 4,
   cropped: 4,
   shape: 3,
+  placement: 3,
+  blank_band: 3,
   color: 2,
   extra_text: 2,
   other: 1,
@@ -77,6 +84,8 @@ export const PROBLEM_LABEL_TR: Record<ProblemCode, string> = {
   extra_text: "istenmeyen yazı/logo",
   cropped: "ürün kesilmiş",
   ghost: "ikinci ürün",
+  placement: "yerleşim hatası",
+  blank_band: "boş/düz bant",
   other: "kalite sorunu",
 };
 
@@ -129,6 +138,8 @@ export function evaluateAttempt(input: {
   checkReport: ApprovalCheckReport | null;
   geometry?: readonly GeometryFinding[];
   strayText?: readonly string[];
+  /** The zone checks (zone.ts): the product's box against the layout, blank overlay bands. */
+  zone?: readonly ZoneFinding[];
 }): AttemptEvaluation {
   const problems: AttemptProblem[] = [];
   let looked = false;
@@ -185,6 +196,16 @@ export function evaluateAttempt(input: {
     problems.push({ code: finding.code, note: finding.note, fix: finding.fix });
   }
 
+  for (const finding of input.zone ?? []) {
+    looked = true;
+    problems.push({
+      code: finding.code,
+      note: finding.note,
+      fix: finding.fix,
+      severity: finding.severity,
+    });
+  }
+
   const stray = (input.strayText ?? []).filter((t) => t.trim());
   if (stray.length > 0) {
     problems.push({
@@ -198,7 +219,10 @@ export function evaluateAttempt(input: {
 
   // One note per code is enough for the weight; keep every note for the report.
   const codes = new Set(problems.map((p) => p.code));
-  const penalty = [...codes].reduce((sum, c) => sum + PROBLEM_WEIGHT[c], 0) + problems.length * 0.1;
+  const penalty =
+    [...codes].reduce((sum, c) => sum + PROBLEM_WEIGHT[c], 0) +
+    problems.length * 0.1 +
+    problems.reduce((sum, p) => sum + Math.max(0, Math.min(1, p.severity ?? 0)), 0);
   return {
     passed: looked && !blind && problems.length === 0,
     verifiable: looked && !blind,
@@ -270,6 +294,10 @@ const DEFAULT_FIX: Record<ProblemCode, string> = {
     "Remove every extra text, letter, number, logo, sticker, badge or watermark that is not on the real product. The scene itself must contain NO text at all.",
   cropped: "Keep the whole product inside the frame with space around it.",
   ghost: "Show exactly one product, no duplicates or ghost copies.",
+  placement:
+    "Frame the product exactly where the layout puts it (see COMPOSITION and the layout guide): same position and size, nothing reaching into the text or logo areas.",
+  blank_band:
+    "The text and logo areas must show the same real scene continuing, softly out of focus: never blank white space or a flat colour.",
   other:
     "Make it look like a real professional photograph: sharp, natural light and shadows, no melted letters or warped edges.",
 };
@@ -355,6 +383,39 @@ export function attemptsLineFromEntries(entries: readonly ApprovalAttempt[]): st
     .join(" · ");
 }
 
+/**
+ * The layout's line in the chosen picture's report (zone.ts): a fitting product gets an "ok"
+ * item saying how it was measured; a product nobody could measure gets a sentence asking for a
+ * look. Misfits are already listed (`finalReport`).
+ */
+export function withZoneNote(
+  report: ApprovalCheckReport | null,
+  zone: { findings: readonly ZoneFinding[]; measuredBy: "vision" | "model" | null } | null,
+): ApprovalCheckReport | null {
+  if (!report || !zone) return report;
+  if (!zone.measuredBy) {
+    return {
+      ...report,
+      summary: clip(
+        `${report.summary ? `${report.summary} ` : ""}Ürünün yeri ölçülemedi (Apple Vision ve görsel okuyabilen model yok); yerleşime elle bakın.`,
+        2_000,
+      ),
+    };
+  }
+  if (zone.findings.some((f) => f.code === "placement")) return report;
+  const by = zone.measuredBy === "vision" ? "Apple Vision" : "yapay zekâ";
+  return {
+    ...report,
+    items: [
+      ...report.items,
+      { aspect: "Yerleşim", ok: true, note: `Ürün bölgesine oturdu (ölçüm: ${by}).` },
+    ].slice(0, 40),
+  };
+}
+
+/** The problems of the zone checks (zone.ts). */
+const ZONE_CODES = new Set<ProblemCode>(["placement", "blank_band"]);
+
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
@@ -399,6 +460,11 @@ export function finalReport(input: {
   const summary = passed && !base.passed ? reportSummary(items) : base.summary;
   if (!passed && problems.length > 0 && !items.some((i) => !i.ok)) {
     for (const p of problems.slice(0, 6)) {
+      items.push({ aspect: PROBLEM_LABEL_TR[p.code], ok: false, note: clip(p.note, 1_000) });
+    }
+  } else {
+    // The layout's deviation is always written down (the model's report knows nothing of it).
+    for (const p of problems.filter((q) => ZONE_CODES.has(q.code)).slice(0, 6)) {
       items.push({ aspect: PROBLEM_LABEL_TR[p.code], ok: false, note: clip(p.note, 1_000) });
     }
   }

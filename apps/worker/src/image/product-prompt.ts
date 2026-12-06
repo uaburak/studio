@@ -3,8 +3,9 @@
  * style, and the products' exact descriptions word for word, under one rule — the model changes
  * only framing, environment, ambience, light and quality, never the product.
  */
-import type { BrandProduct } from "@studio/contract";
+import type { BrandProduct, ImageZone } from "@studio/contract";
 import { formatProductDescription, type ReferenceDescription } from "./product-description.ts";
+import { zoneCompositionRule } from "./zone.ts";
 
 export type ProductPromptMode = "scene" | "upgrade";
 
@@ -177,13 +178,21 @@ export interface ProductPromptExtras {
   correction?: string;
   /**
    * What the reference pictures are, in order (strategy A): `product` (the clean photo seated on
-   * white, 2×), `closeup` (its label 3×), `photo` (other photos of the product).
+   * white, 2×), `closeup` (its label 3×), `photo` (other photos of the product), `guide` (the
+   * zone's layout guide, always last).
    */
-  references?: readonly ("product" | "closeup" | "photo")[];
+  references?: readonly ReferenceKind[];
+  /**
+   * The post's layout the picture must fit (zone.ts): replaces the relative headroom rule with a
+   * composition paragraph for this layout (scene mode only).
+   */
+  zone?: ImageZone | undefined;
 }
 
+export type ReferenceKind = "product" | "closeup" | "photo" | "guide";
+
 /** "REFERENCES — Image 1: the product…; Image 2: a close-up of the same label…". */
-function referencesBlock(refs: readonly ("product" | "closeup" | "photo")[], what: string): string {
+function referencesBlock(refs: readonly ReferenceKind[], what: string): string {
   if (refs.length === 0) {
     return `REFERENCES\nThe attached photos show the exact product (${what}): same shape, proportions, colours, logo and label layout.\n${NO_PASTE_RULE}`;
   }
@@ -192,7 +201,9 @@ function referencesBlock(refs: readonly ("product" | "closeup" | "photo")[], wha
       ? `- Image ${i + 1}: the product, ${what}. Use it as the exact product: same shape, proportions, colours, logo and label layout.`
       : r === "closeup"
         ? `- Image ${i + 1}: a close-up of the same label, for reading its layout and typography.`
-        : `- Image ${i + 1}: another photo of the same product (another side or angle).`,
+        : r === "guide"
+          ? `- Image ${i + 1}: a LAYOUT GUIDE of flat coloured boxes, not a photo and not part of the scene (see COMPOSITION).`
+          : `- Image ${i + 1}: another photo of the same product (another side or angle).`,
   );
   return ["REFERENCES", ...lines, NO_PASTE_RULE].join("\n");
 }
@@ -234,6 +245,15 @@ export function buildProductImagePrompt(input: {
     ]
       .filter(Boolean)
       .join(", ");
+    const guideAt = (extras.references ?? []).indexOf("guide");
+    const zoneRule = extras.zone
+      ? zoneCompositionRule({
+          zone: extras.zone,
+          aspectRatio: input.aspectRatio,
+          productCount: Math.max(1, input.products.length),
+          guideImage: guideAt >= 0 ? guideAt + 1 : undefined,
+        })
+      : "";
     const sceneText = [
       extras.correction ?? "",
       NOT_A_COMPOSITE,
@@ -245,11 +265,13 @@ export function buildProductImagePrompt(input: {
       physicalIntegration(extras.packaging, name),
       size,
       CAMERA_RULE,
-      design
-        ? `${HEADROOM_RULE} (Aspect ratio ${input.aspectRatio}.)`
-        : `Composition: the product is the clear hero of the frame, whole and uncropped. (Aspect ratio ${input.aspectRatio}.)`,
+      zoneRule
+        ? zoneRule
+        : design
+          ? `${HEADROOM_RULE} (Aspect ratio ${input.aspectRatio}.)`
+          : `Composition: the product is the clear hero of the frame, whole and uncropped. (Aspect ratio ${input.aspectRatio}.)`,
       NOTHING_ELSE_RULE,
-      design ? NO_OVERLAY_RULE : "",
+      design || zoneRule ? NO_OVERLAY_RULE : "",
       labelReproduceBlock(extras.labelLines ?? [], name),
       "EXACT PRODUCT DESCRIPTION (follow it word for word):",
       products,

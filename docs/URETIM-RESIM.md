@@ -448,7 +448,8 @@ yeniden üretir (izin kartındaki tutar en çok N denemeyi gösterir) ve en iyi 
    ambient-occlusion gölgesi, yansımalar, kavise uyan gölgeleme, aynı gren, ürünü kısmen örten bir sahne
    öğesi; ambalaj türüne göre); ölçek ipucu; kamera (full-frame 85mm f/2.8, göz hizası); kompozisyon
    **göreli** ("medium-wide shot, camera pulled back", ürün alt yarıda, üstte ürünün kendi boyu kadar
-   sakin alan — Nano Banana yüzdeye uymaz); "no people, hands, other products, text…"; LABEL:
+   sakin alan — Nano Banana yüzdeye uymaz; iş `zone` taşıyorsa bunun yerine aşağıdaki "Bölge şablonu"
+   kompozisyonu gelir); "no people, hands, other products, text…"; LABEL:
    REPRODUCE EXACTLY (ana yazılar satır satır, Latin etikette "write I without a dot", Türkçe etikette
    harfler aynen, kritik değerler). Yeniden denemede başa düzeltici blok gelir.
 4. **Doğrulama ve yeniden deneme** (`image/attempts.ts`, `image/geometry.ts`): her denemeden sonra
@@ -503,3 +504,60 @@ durumda (3 deneme) ≈ 0,15–0,18 $.
   B yoktur. A'nın doğrulaması başarısız olursa yeniden deneme yine A ile, düzeltici tarifle yapılır.
   `label-pipeline.ts` / `compose.ts` kesme ve yapıştırma kodu birim testleriyle depoda durur ama hiçbir
   iş ona ulaşmaz (silmek riskliydi: ortak yardımcılar ve eski testler).
+
+### Bölge şablonu: resim yerine oturacak şekilde üretilir (2026-12-06)
+
+Sahip üretilen resmi elle büyütüp kaydırarak ürünü yerine oturtuyordu; artık istemiyor. Postun düzeni
+resimden önce bilinir ve görsel işine `zone` olarak verilir (`@studio/contract` `ImageZone`):
+`zone.product` ürünün (ya da yan yana ürün grubunun) dolduracağı kutu, `zone.overlays` metin ve logo
+katmanlarının kapladığı bantlar (karenin 0–1 oranları). Resim bu düzene göre **üretilir**; sonradan
+ölçekleme, kaydırma, kırpma **yoktur**. Kod: `apps/worker/src/image/zone.ts`.
+
+- **Bantlar boş alan değildir.** Sahne orada devam eder (gökyüzü, sera, bitkiler, tarla; altta ürünün
+  durduğu taş/toprak/masa): aynı fotoğraf, alan derinliğiyle yumuşamış, sakin. Bembeyaz boşluk, düz
+  renk, ayrı bir görsel ya da çerçeve olmaz; yalnızca ürün ve dikkat çeken yüksek kontrastlı nesneler
+  bantlara girmez. Metinsiz postta üst bant yoktur, ürün kutusu daha yukarıdan başlar ve istem "üstte
+  boş gökyüzü bırakma" der. Örnek: 1080×1440, iki satır başlık → ürün y 460–1248, üstte bulanık sera,
+  altta taş zemin ve onun üstünde logolar.
+- **İstem** (`zoneCompositionRule`, `HEADROOM_RULE`'un yerine; `zone` yoksa istem eskisi gibidir):
+  fotoğrafçı diliyle, yüzdesiz: kamera mesafesi (ürün yüksekliğinden: yakın / orta / orta-geniş /
+  geniş çekim), ürünün kadraj yüksekliğinin ne kadarını doldurduğu ("a little more than half"), üstte
+  ne kadar nefes payı ("about a third"), tabanın alt kenardan ne kadar yukarıda durduğu ("about an
+  eighth"), yatay konum; her bant için "SAME photograph continues there…", "never blank…". İstekteki
+  açık/koyu ton olduğu gibi kalır ("Keep whatever light or dark tone the scene request asks for");
+  kural "bright" demez. Bantlar varken `NO_OVERLAY_RULE` de eklenir. Ürün fotoğrafı iyileştirmede
+  (beyaz packshot) `zone` yok sayılır.
+- **Kılavuz görsel** (`renderZoneGuide`): hedef en-boy oranında (3:4 → 768×1024) düz renkli bir PNG:
+  gri sahne, mavi metin bandı, turuncu logo bandı, en üstte macenta ürün kutusu. Referansların **en
+  sonuna** eklenir (Image 1 ürün, Image 2 etiket yakın planı numaralarını korur); 10 referans sınırı
+  dolmuşsa sondaki fotoğrafın yerine geçer. İstem onu numarasıyla anar: "Image N is a LAYOUT GUIDE,
+  not a photo … its flat colours, boxes and straight edges must NOT appear in the photo". Etkisi ücretli
+  çağrı yapılmadan doğrulanamadı: `STUDIO_IMAGE_ZONE_GUIDE=0` (ya da `false` / `off` / `no`) kılavuzu
+  kapatır, kompozisyon cümleleri kalır.
+- **Ölçüm ve yeniden deneme** (`zoneFitFindings`, yalnızca ürünlü işler): ürünün (grubun) kutusu Apple
+  Vision ön plan maskesinden (`instances: all`) okunur; Vision yoksa görsel doğrulama modeline
+  "ürünün sınır kutusu" ayrıca sorulur (`locateProductWithModel`). Toleranslar (karenin oranı):
+  bir overlay bandına en çok 0,015 girebilir (yaprak ucu, kapak kenarı); kutusunun dışına her yönde
+  en çok 0,04 taşabilir; kutuyu yükseklikte ya da genişlikte en az %80 doldurmalı; merkezi yatayda
+  en çok 0,06 kayabilir; tabanı kutunun altından en çok 0,05 yukarıda kalabilir; görselin oranı
+  hedef orandan en çok %2 sapabilir. Uymayan deneme "yerleşim hatası" olur ve mevcut deneme hattı
+  (`attempts.ts`, `maxAttempts`, bütçe rezervasyonu) içinde, sahibine sorulmadan somut düzeltme notuyla
+  yeniden üretilir: ör. "The product reaches up into the headline area at the top (by about 8% of the
+  frame height). Pull the camera back and/or lower the product…" (Türkçe not: "ürün üstteki metin
+  bandına giriyor (kadraj yüksekliğinin %8 kadarı)"). Sapma miktarı cezaya eklenir; hiçbir deneme
+  oturmazsa en yakın aday seçilir ve sapma raporda "yerleşim hatası" satırı olarak durur (görsel
+  kırpılıp kaydırılarak "düzeltilmez"). Oturan denemede raporda "Yerleşim: Ürün bölgesine oturdu
+  (ölçüm: Apple Vision / yapay zekâ)" görünür; ölçülemezse özet "yerleşime elle bakın" der. Birden çok
+  ürünlü işte kutu grubun kutusudur: tek ürünün oran/renk karşılaştırması ve "ikinci ürün" denetimi
+  atlanır (yan yana iki ürün hayalet sayılmaz).
+- **Boş bant denetimi** (`bandFindings`): her overlay bandı 128 px'e küçültülüp okunur; bandın medyan
+  renginden her kanalda en çok 4 farklı piksellerin payı ölçülür. Pay ≥ %95 (tek renk) ya da açık
+  bantta (ortalama parlaklık ≥ 235) ≥ %85 (bembeyaz boşluk) ise "boş/düz bant" hatası sayılır ve
+  yeniden denenir. Eşik testle belgelendi (`test/image-zone.test.ts`): düz beyaz, hafif gürültülü beyaz
+  ve düz bej reddedilir; yukarıdan aşağı ~16 tonluk soluk açık gökyüzü (pay ~%56), mavi gökyüzü
+  geçişi ve alan derinliğiyle yumuşamış yaprak lekeleri kabul edilir.
+- **Oran**: `zone` hedef karenin oranlarıdır; işin `aspectRatio`'su (3:4, `imageSize: 2K` →
+  1536×2048) aynen Gemini'ye gider, ölçümler orandan bağımsızdır. `zone`'un kendi oran alanı yoktur:
+  düzeni kuran taraf `aspectRatio`'yu tuvalle aynı vermelidir.
+- Ürünsüz (yalnızca sahne) işlerde `zone` istemi ve kılavuzu kullanılır ("the main subject"), ölçüm ve
+  yeniden deneme yoktur (ürünsüz işler tek denemedir).
