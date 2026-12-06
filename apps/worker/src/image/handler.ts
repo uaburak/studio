@@ -63,10 +63,13 @@ import {
 } from "./attempts.ts";
 import { cutoutProduct, removeDir, visionWorkDir, writeUpright } from "./compose.ts";
 import {
+  colorFindings,
   compareGeometry,
   type GeometryFinding,
   measureCutout,
+  measureCutoutRegion,
   type ProductMeasure,
+  regionWithin,
 } from "./geometry.ts";
 import {
   expectedFromOwner,
@@ -106,6 +109,7 @@ import {
   type NormBox,
   renderZoneGuide,
   type ZoneFinding,
+  type ZoneSubject,
   zoneCompositionRule,
   zoneFitFindings,
   zoneGuideEnabled,
@@ -633,22 +637,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             );
           }
         }
-        // The post's layout (zone.ts): its guide goes LAST, after the product photos (Image 1
-        // product, Image 2 label close-up keep their numbers), within the 10-reference limit.
         let guideImage: number | undefined;
-        if (zone && zoneGuideEnabled(deps.settings.parentEnv)) {
-          try {
-            const guide = await renderZoneGuide(zone, payload.aspectRatio);
-            modelRefs = [...modelRefs.slice(0, MAX_MODEL_REFERENCES - 1), guide];
-            if (productMode) {
-              refKinds = [...refKinds.slice(0, MAX_MODEL_REFERENCES - 1), "guide"];
-            }
-            guideImage = modelRefs.length;
-          } catch (error) {
-            if (signal.aborted) throw error;
-            deps.logger.warn(`[job ${ctx.jobId}] layout guide failed: ${(error as Error).message}`);
-          }
-        }
         const maxAttempts = productMode
           ? Math.max(
               1,
@@ -773,14 +762,53 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             }
           }
 
+          // What stands in the zone's box: the product's own proportions (the reference's
+          // cut-out) and how many stand side by side; the aimed box takes that shape (zone.ts
+          // `aimBox`) in the guide, the prompt's numbers and the fit check alike.
+          const zoneSubject: ZoneSubject = productMode
+            ? {
+                productAspect: referenceMeasure?.aspect ?? null,
+                count: Math.max(1, products.length),
+                aspectRatio: payload.aspectRatio,
+              }
+            : {};
+
+          // The post's layout (zone.ts): its guide goes LAST, after the product photos (Image 1
+          // product, Image 2 label close-up keep their numbers), within the 10-reference limit.
+          if (zone && zoneGuideEnabled(deps.settings.parentEnv)) {
+            try {
+              const guide = await renderZoneGuide(zone, payload.aspectRatio, undefined, {
+                productAspect: zoneSubject.productAspect,
+                count: zoneSubject.count,
+              });
+              modelRefs = [...modelRefs.slice(0, MAX_MODEL_REFERENCES - 1), guide];
+              if (productMode) {
+                refKinds = [...refKinds.slice(0, MAX_MODEL_REFERENCES - 1), "guide"];
+              }
+              guideImage = modelRefs.length;
+            } catch (error) {
+              if (signal.aborted) throw error;
+              deps.logger.warn(
+                `[job ${ctx.jobId}] layout guide failed: ${(error as Error).message}`,
+              );
+            }
+          }
+
           /**
            * The deterministic shape checks of a redrawn picture (A; Vision on this Mac), and the
            * box of everything in the foreground (the product, or the group of products).
            */
           const geometryOf = async (
             bytes: Uint8Array,
-          ): Promise<{ findings: GeometryFinding[]; box: NormBox | null }> => {
-            if (!productMode || !(await vision.available())) return { findings: [], box: null };
+          ): Promise<{
+            findings: GeometryFinding[];
+            box: NormBox | null;
+            /** Vision's cut-out (cropped to `box`): the colours within the product's own box. */
+            cutout: Uint8Array | null;
+          }> => {
+            if (!productMode || !(await vision.available())) {
+              return { findings: [], box: null, cutout: null };
+            }
             const workDir = await visionWorkDir(deps.stateDir);
             try {
               const file = await writeUpright(workDir, "geometry-generated.png", bytes);
@@ -788,8 +816,10 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               const mask = await vision.foregroundMask(file, out, { instances: "all", signal });
               const meta = await sharp(bytes, { animated: false }).rotate().metadata();
               let measure: ProductMeasure | null = null;
+              let cutout: Uint8Array | null = null;
               try {
-                measure = await measureCutout(new Uint8Array(await readFile(out)));
+                cutout = new Uint8Array(await readFile(out));
+                measure = await measureCutout(cutout);
               } catch {
                 measure = null;
               }
@@ -803,13 +833,13 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
                 instanceAreas: single ? mask.instances.map((i) => i.area) : [],
                 measure,
               });
-              return { findings, box: mask.box };
+              return { findings, box: mask.box, cutout };
             } catch (error) {
               if (signal.aborted) throw error;
               deps.logger.warn(
                 `[job ${ctx.jobId}] picture geometry failed: ${(error as Error).message}`,
               );
-              return { findings: [], box: null };
+              return { findings: [], box: null, cutout: null };
             } finally {
               await removeDir(workDir);
             }
@@ -868,18 +898,20 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             let placement: ZoneFinding[] = [];
             let measuredBy: ZoneMeasuredBy = null;
             let productBox: NormBox | null = null;
-            const visionFindings = visionBox ? zoneFitFindings(zone, visionBox) : null;
+            const visionFindings = visionBox
+              ? zoneFitFindings(zone, visionBox, undefined, zoneSubject)
+              : null;
             if (visionBox && visionFindings && visionFindings.length === 0) {
               measuredBy = "vision";
               productBox = visionBox;
             } else {
               const box = await located();
               if (box) {
-                placement = zoneFitFindings(zone, box);
+                placement = zoneFitFindings(zone, box, undefined, zoneSubject);
                 measuredBy = "model";
                 productBox = box;
               } else if (visionBox && visionFindings) {
-                placement = zoneTopFindings(zone, visionBox);
+                placement = zoneTopFindings(zone, visionBox, zoneSubject);
                 measuredBy = "vision_top";
                 deps.logger.info(
                   `[job ${ctx.jobId}] placement judged on Vision's top edge only: Vision box does not fit (${visionFindings.map((f) => f.note).join("; ")}) and the model gave no product box (${whyNoBox})${placement.length > 0 ? `; top: ${placement.map((f) => f.note).join("; ")}` : ""}`,
@@ -901,15 +933,34 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
            * ("ölçülemedi") and only the cut edges other than the bottom (where the ground runs
            * on) are kept. Without a zone nothing changes.
            */
-          const zoneGeometry = (
+          const zoneGeometry = async (
             findings: GeometryFinding[],
             visionBox: NormBox | null,
             productBox: NormBox | null,
             frame: { width: number; height: number },
-          ): { findings: GeometryFinding[]; shapeUnmeasured: boolean } => {
+            cutout: Uint8Array | null,
+          ): Promise<{ findings: GeometryFinding[]; shapeUnmeasured: boolean }> => {
             if (!zone || !productMode) return { findings, shapeUnmeasured: false };
-            const kept = findings.filter((f) => f.code !== "shape" && f.code !== "cropped");
+            let kept = findings.filter((f) => f.code !== "shape" && f.code !== "cropped");
             const single = products.length <= 1;
+            // The colour of the product alone: Vision's cut-out also holds the soil, stone or
+            // crate under it (a brown "main colour" on a white bottle). Within the product's own
+            // box when it is known; otherwise the whole cut-out's verdict stands.
+            const region = productBox && visionBox ? regionWithin(visionBox, productBox) : null;
+            if (single && referenceMeasure && cutout && region) {
+              try {
+                const own = await measureCutoutRegion(cutout, region);
+                kept = [
+                  ...kept.filter((f) => f.code !== "color"),
+                  ...colorFindings(referenceMeasure, own),
+                ];
+              } catch (error) {
+                if (signal.aborted) throw error;
+                deps.logger.warn(
+                  `[job ${ctx.jobId}] product colour in its own box failed: ${(error as Error).message}`,
+                );
+              }
+            }
             const box = productBox ?? visionBox;
             if (!box) return { findings: kept, shapeUnmeasured: false };
             const own = compareGeometry(
@@ -955,6 +1006,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
                     references: refKinds,
                     ...(correction ? { correction } : {}),
                     ...(zone ? { zone } : {}),
+                    ...(zone && referenceMeasure ? { productAspect: referenceMeasure.aspect } : {}),
                   },
                 })
               : [
@@ -1001,11 +1053,12 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             const height = meta.height ?? 1350;
             const geometryRaw = await geometryOf(raw.bytes);
             const zoneCheck = await zoneOf(raw.bytes, geometryRaw.box, { width, height });
-            const shape = zoneGeometry(
+            const shape = await zoneGeometry(
               geometryRaw.findings,
               geometryRaw.box,
               zoneCheck.productBox,
               { width, height },
+              geometryRaw.cutout,
             );
             const geometry = { findings: shape.findings };
             return {
@@ -1053,6 +1106,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               zoneUncertain:
                 Boolean(zone) &&
                 (result.zone.measuredBy === null || result.zone.measuredBy === "vision_top"),
+              names,
             });
             results.push(result);
             records.push({ attempt, strategy: strategyChoice.strategy, evaluation });

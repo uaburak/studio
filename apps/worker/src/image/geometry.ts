@@ -61,6 +61,41 @@ export function colorDistance(a: string, b: string): number {
   return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
 }
 
+function luma(c: readonly [number, number, number]): number {
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+
+/** The scene's light may make the product this much darker or brighter (luminance ratio). */
+export const LIGHT_SCALE_MAX = 4;
+
+/**
+ * The colour distance with the scene's light taken out: the generated colour is brought to the
+ * reference colour's luminance (at most ×LIGHT_SCALE_MAX either way) before measuring. A white
+ * bottle in a deliberately dark scene reads #697687 / #4E5B64 (2026-12-06, Algrow NT, three tries
+ * failed on #EAF0F4): brightened it is ~22–27 from white, the same colour in less light. A real
+ * change of hue survives the scaling: an orange #6A3A05 brightened is still orange (~360 from
+ * white), a blue bottle stays blue, a yellow one yellow.
+ */
+export function lightNormalizedDistance(reference: string, generated: string): number {
+  const r = hexToRgb(reference);
+  const g = hexToRgb(generated);
+  if (!r || !g) return 0;
+  const lr = luma(r);
+  const lg = luma(g);
+  if (lg < 1) return lr < 1 ? 0 : colorDistance(reference, generated);
+  const k = Math.max(1 / LIGHT_SCALE_MAX, Math.min(LIGHT_SCALE_MAX, lr / lg));
+  const s = g.map((v) => Math.min(255, v * k));
+  return Math.hypot(r[0] - (s[0] ?? 0), r[1] - (s[1] ?? 0), r[2] - (s[2] ?? 0));
+}
+
+/** Is `generated` the reference colour `reference` (as is, or in the scene's light)? */
+export function colorsMatch(reference: string, generated: string): boolean {
+  return (
+    colorDistance(reference, generated) <= COLOR_TOLERANCE ||
+    lightNormalizedDistance(reference, generated) <= COLOR_TOLERANCE
+  );
+}
+
 /**
  * The main colours of RGBA pixels (opaque ones only): 32-level bins per channel, each bin's mean
  * colour, the `count` biggest bins with their share.
@@ -195,18 +230,74 @@ export function compareGeometry(
         });
       }
     }
-    const main = mainColor(generated.measure);
-    if (main && reference.colors.length > 0) {
-      const nearest = Math.min(...reference.colors.map((c) => colorDistance(c.hex, main)));
-      if (nearest > COLOR_TOLERANCE) {
-        const refMain = reference.colors[0]?.hex ?? "";
-        out.push({
-          code: "color",
-          note: `ürünün ana rengi değişmiş (görselde ${main}, referansta ${refMain})`,
-          fix: `The product's colours changed: its main colour must stay ${refMain} as in the reference (only the scene light may differ slightly).`,
-        });
-      }
-    }
+    out.push(...colorFindings(reference, generated.measure));
   }
   return out;
+}
+
+/**
+ * The main colour of the generated product against the reference's main colours: a fault only
+ * when it matches none of them, neither as is nor in the scene's light (`colorsMatch`).
+ */
+export function colorFindings(
+  reference: ProductMeasure | null,
+  measure: ProductMeasure | null,
+): GeometryFinding[] {
+  const main = mainColor(measure);
+  if (!reference || !main || reference.colors.length === 0) return [];
+  if (reference.colors.some((c) => colorsMatch(c.hex, main))) return [];
+  const refMain = reference.colors[0]?.hex ?? "";
+  return [
+    {
+      code: "color",
+      note: `ürünün ana rengi değişmiş (görselde ${main}, referansta ${refMain})`,
+      fix: `The product's colours changed: its main colour must stay ${refMain} as in the reference (only the scene light may differ).`,
+    },
+  ];
+}
+
+/**
+ * The part of a cut-out (cropped to `outer`, normalized in the frame) that lies inside `inner`
+ * (the product's own box), normalized in the cut-out; null when they do not overlap.
+ */
+export function regionWithin(
+  outer: { x: number; y: number; width: number; height: number },
+  inner: { x: number; y: number; width: number; height: number },
+): { x: number; y: number; width: number; height: number } | null {
+  if (outer.width <= 0 || outer.height <= 0) return null;
+  const x0 = Math.max(outer.x, inner.x);
+  const y0 = Math.max(outer.y, inner.y);
+  const x1 = Math.min(outer.x + outer.width, inner.x + inner.width);
+  const y1 = Math.min(outer.y + outer.height, inner.y + inner.height);
+  if (x1 - x0 <= 0.005 || y1 - y0 <= 0.005) return null;
+  return {
+    x: (x0 - outer.x) / outer.width,
+    y: (y0 - outer.y) / outer.height,
+    width: (x1 - x0) / outer.width,
+    height: (y1 - y0) / outer.height,
+  };
+}
+
+/**
+ * The main colours of a cut-out within `region` (normalized in the cut-out): Vision's mask also
+ * covers the soil, stone or crate under the product, whose brown can become the "main colour";
+ * the product's own box (zone.ts) keeps only the product.
+ */
+export async function measureCutoutRegion(
+  png: Uint8Array,
+  region: { x: number; y: number; width: number; height: number },
+): Promise<ProductMeasure | null> {
+  const meta = await sharp(png, { animated: false }).metadata();
+  const W = meta.width ?? 0;
+  const H = meta.height ?? 0;
+  if (!W || !H) return null;
+  const left = Math.max(0, Math.min(W - 1, Math.round(region.x * W)));
+  const top = Math.max(0, Math.min(H - 1, Math.round(region.y * H)));
+  const width = Math.max(1, Math.min(W - left, Math.round(region.width * W)));
+  const height = Math.max(1, Math.min(H - top, Math.round(region.height * H)));
+  const cropped = await sharp(png, { animated: false })
+    .extract({ left, top, width, height })
+    .png()
+    .toBuffer();
+  return measureCutout(new Uint8Array(cropped.buffer, cropped.byteOffset, cropped.byteLength));
 }

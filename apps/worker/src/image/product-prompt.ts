@@ -61,7 +61,15 @@ export const NOTHING_ELSE_RULE =
   "No people, no hands, no other products, no text, letters, logos or watermarks anywhere in the scene except on the product.";
 
 /** "Physical integration (very important): …" — how the product sits in the scene, by packaging. */
-export function physicalIntegration(packaging: string | undefined, name: string): string {
+export function physicalIntegration(
+  packaging: string | undefined,
+  name: string,
+  /**
+   * A zone's layout: the base is measured on the ground line, so a scene element may touch the
+   * base but never hide its bottom edge (a leaf over the base reads as a base standing higher).
+   */
+  baseVisible = false,
+): string {
   const it = `the ${name ? `"${name}" ` : ""}product`;
   const body =
     packaging === "bag" || packaging === "pouch"
@@ -72,7 +80,10 @@ export function physicalIntegration(packaging: string | undefined, name: string)
           packaging === "can"
         ? "its base rests firmly on the surface; the plastic or metal shows soft specular highlights from the scene's light and faint reflections of the surroundings; the label follows the container's curvature with gentle shading, the cap catches the same light"
         : "it rests firmly on the surface; its surfaces take the scene's light with natural shading and soft highlights";
-  return `Physical integration (very important): ${it} stands on a real surface in the scene; ${body}; a real contact shadow and a soft ambient-occlusion shadow under and behind it; its edges have the same softness and grain as the rest of the photo. A scene element (a leaf, a fruit, a stone) slightly overlaps its base on one side, so it sits inside the scene, not on top of it.`;
+  const overlap = baseVisible
+    ? "A scene element (a leaf, a stone) may touch its base at one side, so it sits inside the scene, but the bottom edge of the product stays visible where it meets the ground."
+    : "A scene element (a leaf, a fruit, a stone) slightly overlaps its base on one side, so it sits inside the scene, not on top of it.";
+  return `Physical integration (very important): ${it} stands on a real surface in the scene; ${body}; a real contact shadow and a soft ambient-occlusion shadow under and behind it; its edges have the same softness and grain as the rest of the photo. ${overlap}`;
 }
 
 /** Latin labels (no Turkish letters) must not get a dotted capital I. */
@@ -195,6 +206,11 @@ export interface ProductPromptExtras {
    * composition paragraph for this layout (scene mode only).
    */
   zone?: ImageZone | undefined;
+  /**
+   * One product's width / height in its reference photo (zone.ts `aimBox`): the aimed box and
+   * the measured limits take the product's own shape (a tall sack gets a narrow box).
+   */
+  productAspect?: number | undefined;
 }
 
 export type ReferenceKind = "product" | "closeup" | "photo" | "guide";
@@ -264,6 +280,7 @@ export function buildProductImagePrompt(input: {
           aspectRatio: input.aspectRatio,
           productCount: Math.max(1, input.products.length),
           guideImage: guideAt >= 0 ? guideAt + 1 : undefined,
+          productAspect: extras.productAspect,
         })
       : "";
     const sceneText = [
@@ -274,7 +291,7 @@ export function buildProductImagePrompt(input: {
       ALLOWED_CHANGES,
       `SCENE\n${scene}`,
       style,
-      physicalIntegration(extras.packaging, name),
+      physicalIntegration(extras.packaging, name, Boolean(extras.zone)),
       size,
       CAMERA_RULE,
       zoneRule

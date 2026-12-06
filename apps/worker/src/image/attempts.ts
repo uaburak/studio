@@ -23,9 +23,16 @@ import type {
   ProductImageStrategy,
 } from "@studio/contract";
 import type { GeometryFinding } from "./geometry.ts";
-import type { LabelCheck } from "./label-check.ts";
+import { type LabelCheck, labelTokens } from "./label-check.ts";
 import { reportSummary } from "./verify.ts";
-import { highFixText, liftOf, type PlacementAdjust, shrinkOf, type ZoneFinding } from "./zone.ts";
+import {
+  highFixText,
+  liftOf,
+  type PlacementAdjust,
+  SEVERITY_MAX,
+  shrinkOf,
+  type ZoneFinding,
+} from "./zone.ts";
 
 /** How a try's placement was measured (zone.ts; handler `zoneOf`). */
 export type ZoneMeasuredBy = "vision" | "model" | "vision_top" | null;
@@ -47,7 +54,10 @@ export interface AttemptProblem {
   note: string;
   /** English, for the corrective prompt (optional: a default per code is used). */
   fix?: string;
-  /** How far off (0…1; zone fit): added to the penalty so the closest try wins. */
+  /**
+   * How far off (0…1, a headline-band intrusion up to SEVERITY_MAX; zone fit): added to the
+   * penalty so the closest try wins.
+   */
   severity?: number;
   /** Zone fit: > 0 the product stood too high by this share of the frame, < 0 too low. */
   vertical?: number;
@@ -163,6 +173,11 @@ export function evaluateAttempt(input: {
   zone?: readonly ZoneFinding[];
   /** The zone's placement could not be (fully) measured: penalised as uncertain, not a fault. */
   zoneUncertain?: boolean;
+  /**
+   * The products' names and the brand: a label note whose only differences are secondary
+   * (`minorLabelNote`) is a warning, never a fault, as long as these read right.
+   */
+  names?: readonly string[];
 }): AttemptEvaluation {
   const problems: AttemptProblem[] = [];
   let looked = false;
@@ -210,6 +225,11 @@ export function evaluateAttempt(input: {
         forgiven.push(item.aspect);
         continue;
       }
+      // Only an embossed / secondary word differs, the name and the brand read right.
+      if (code === "label" && minorLabelNote(item.note, input.names ?? [])) {
+        forgiven.push(item.aspect);
+        continue;
+      }
       problems.push({ code, note: `${item.aspect.toLocaleLowerCase("tr-TR")}: ${item.note}` });
     }
   }
@@ -247,7 +267,7 @@ export function evaluateAttempt(input: {
   const penalty =
     [...codes].reduce((sum, c) => sum + PROBLEM_WEIGHT[c], 0) +
     problems.length * 0.1 +
-    problems.reduce((sum, p) => sum + Math.max(0, Math.min(1, p.severity ?? 0)), 0) +
+    problems.reduce((sum, p) => sum + Math.max(0, Math.min(SEVERITY_MAX, p.severity ?? 0)), 0) +
     (input.zoneUncertain ? UNMEASURED_PLACEMENT_PENALTY : 0);
   return {
     passed: looked && !blind && problems.length === 0,
@@ -273,6 +293,81 @@ export function unreadableOnly(note: string): boolean {
   const text = note.trim();
   if (!text) return false;
   return UNREADABLE.test(text) && !WRONG.test(text);
+}
+
+/**
+ * Embossed / moulded lettering on the container itself (not the printed label): the model cannot
+ * keep it letter for letter and the owner does not count it ("'Stoller USA' kabartması 'Stoller'
+ * olmuş", 2026-12-06, two 20 L jerrycans).
+ */
+const EMBOSS =
+  /kabartma|kabartı|kabarık|emboss|gofre|kalıp yazı|kalıba basıl|plasti\p{L}* (?:üzerindeki|üstündeki|gövdesindeki)/iu;
+
+/** Quoted words in a note: 'X', ‘X’, "X", “X”. */
+const QUOTED = /['‘’"“”]([^'‘’"“”]{1,80})['‘’"“”]/g;
+
+/** A short secondary word (country, company suffix: "USA", "TR", "LTD") may drop from a line. */
+const MINOR_WORD_MAX = 3;
+
+/**
+ * Is expected → read a difference the owner does not count, the product's name and the brand
+ * reading right? Numbers never (a dose, a weight). Yes when the reading only ADDS words of the
+ * product's name ("Algrow" → "Algrow NT", the product IS Algrow NT), or only DROPS one short word
+ * that is no name ("Stoller USA" → "Stoller") while a name word stays. A dropped or changed word
+ * of the name, or of a type line ("ORGANİK GÜBRE"), stays a fault.
+ */
+export function minorLabelPair(expected: string, read: string, names: readonly string[]): boolean {
+  const xs = labelTokens(expected);
+  const ys = labelTokens(read);
+  if (xs.length === 0) return false;
+  const nameTokens = new Set(names.flatMap(labelTokens));
+  // Exact words only: one letter changed ("ALGROW" → "ALGRAW") is a wrong word, never minor.
+  const has = (list: readonly string[], t: string) => list.includes(t);
+  const missing = xs.filter((t) => !has(ys, t));
+  const extra = ys.filter((t) => !has(xs, t));
+  if ([...missing, ...extra].some((t) => /\p{N}/u.test(t))) return false;
+  if (missing.length === 0) return extra.every((t) => nameTokens.has(t));
+  if (extra.length > 0 || missing.length > 1) return false;
+  const [word] = missing as [string];
+  return (
+    !nameTokens.has(word) &&
+    [...word].length <= MINOR_WORD_MAX &&
+    xs.some((t) => nameTokens.has(t) && has(ys, t))
+  );
+}
+
+/**
+ * The vision model's (and OCR's) label note says only secondary things: every clause (split at
+ * ";") is about embossed lettering, about text too small to read, or a quoted pair that is a
+ * minor difference (`minorLabelPair`); a clause repeating an embossed pair counts as that pair.
+ * Any other clause (a name or a main line read wrong) keeps the fault.
+ */
+export function minorLabelNote(note: string, names: readonly string[]): boolean {
+  const clauses = note
+    .split(/;|\n/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (clauses.length === 0) return false;
+  const pairOf = (clause: string): [string, string] | null => {
+    const quoted = [...clause.matchAll(QUOTED)].map((m) => (m[1] ?? "").trim());
+    return quoted.length === 2 ? [quoted[0] as string, quoted[1] as string] : null;
+  };
+  const key = (p: [string, string]) =>
+    `${labelTokens(p[0]).join(" ")}→${labelTokens(p[1]).join(" ")}`;
+  const embossed = new Set(
+    clauses
+      .filter((c) => EMBOSS.test(c))
+      .flatMap((c) => {
+        const p = pairOf(c);
+        return p ? [key(p)] : [];
+      }),
+  );
+  return clauses.every((c) => {
+    if (EMBOSS.test(c) || unreadableOnly(c)) return true;
+    const p = pairOf(c);
+    if (!p) return false;
+    return embossed.has(key(p)) || minorLabelPair(p[0], p[1], names);
+  });
 }
 
 export type NextStep = "accept" | "retry" | "stop_exhausted" | "stop_unverifiable";
@@ -398,6 +493,10 @@ export function placementEscalation(history: readonly (readonly AttemptProblem[]
   return `- PLACEMENT FIRST (most important): in each of the last ${n} tries the product stood too LOW (about ${run.map(pctOf).join(", ")} of the frame height). This time place it CLEARLY higher — move it up by about ${pctOf(move)} of the frame height: its base on the ground line, the ground continuing calmly below it under the logos.`;
 }
 
+/** Added to a placement correction: only the camera moves, the product stays as it is. */
+export const KEEP_PRODUCT =
+  "Only the camera distance and the framing change: the product itself (label text, shape, colours) stays exactly as in the reference.";
+
 /**
  * The corrective part of the next try's prompt: the previous picture was rejected, here is what
  * broke and how to fix it (one line per problem, deduplicated). `history` holds the problems of
@@ -418,10 +517,13 @@ export function correctiveInstructions(
       ? problems.filter((p) => p.adjust && (p.vertical ?? 0) > 0)
       : [];
   if (placement) {
+    // The third try of PERLHUMUS (2026-12-06) moved the sack and broke its label: a placement
+    // correction changes the camera, never the product.
+    const keep = ` ${KEEP_PRODUCT}`;
     lines.add(
       covered.length > 0
-        ? `${placement} (Found: ${covered.map((p) => p.note).join("; ")})`
-        : placement,
+        ? `${placement}${keep} (Found: ${covered.map((p) => p.note).join("; ")})`
+        : `${placement}${keep}`,
     );
   }
   for (const p of problems) {
@@ -583,7 +685,7 @@ export function finalReport(input: {
   const why =
     chosenRecord.strategy === "composite"
       ? "ürünün kendi fotoğrafı yapıştırıldı, ürün değişmedi; hata sayılmadı"
-      : "küçük yazı okunamadı; hata sayılmadı (yalnızca ana yazılar denetlenir)";
+      : "yalnızca küçük, kabartma ya da ikincil yazı farkı; hata sayılmadı (ürün adı, marka ve ana yazılar denetlenir)";
   const items = base.items.map((i) =>
     !i.ok && forgiven.has(i.aspect)
       ? { ...i, ok: true, note: clip(`${i.note ? `${i.note} — ` : ""}${why}`, 1_000) }
