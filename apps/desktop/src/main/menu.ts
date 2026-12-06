@@ -2,11 +2,51 @@
 // the renderer as `MenuCommand`s; the shortcuts match Claude Code's.
 import { app, type BrowserWindow, Menu, type MenuItemConstructorOptions } from "electron";
 import type { MenuCommand } from "../shared/ipc.ts";
+import type { UpdaterStatus } from "../shared/updates.ts";
+
+/** What the menu needs of the updater (main/updater.ts). */
+export interface MenuUpdates {
+  status(): UpdaterStatus;
+  check(): void;
+  restart(): void;
+}
+
+/**
+ * The app menu's update item: "Güncellemeleri denetle…", "Yeniden başlat ve güncelle" once an
+ * update is in; none while the updater is off (development copy, Windows without its installer).
+ */
+export function updateMenuItems(updates: MenuUpdates | undefined): MenuItemConstructorOptions[] {
+  const status = updates?.status();
+  if (!updates || !status?.enabled) return [];
+  if (status.state.kind === "ready") {
+    return [
+      {
+        id: "app.restart-to-update",
+        label: `Yeniden başlat ve güncelle (${status.state.version})`,
+        click: () => updates.restart(),
+      },
+    ];
+  }
+  return [
+    {
+      id: "app.check-for-updates",
+      label: "Güncellemeleri denetle…",
+      click: () => updates.check(),
+    },
+  ];
+}
+
+/** Changes only when the update item does (rebuilt then, not on every percent). */
+export function updateMenuKey(status: UpdaterStatus | undefined): string {
+  if (!status?.enabled) return "off";
+  return status.state.kind === "ready" ? `ready:${status.state.version}` : "check";
+}
 
 export function buildMenu(
   send: (command: MenuCommand) => void,
-  options: { isDev: boolean; getWindow: () => BrowserWindow | null },
+  options: { isDev: boolean; getWindow: () => BrowserWindow | null; updates?: MenuUpdates },
 ): Menu {
+  const update = updateMenuItems(options.updates);
   const item = (
     label: string,
     command: MenuCommand,
@@ -21,6 +61,7 @@ export function buildMenu(
       label: app.name,
       submenu: [
         { role: "about", label: "Studio Hakkında" },
+        ...update,
         { type: "separator" },
         item("Ayarlar…", "settings", "Cmd+,"),
         { type: "separator" },

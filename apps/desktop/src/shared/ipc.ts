@@ -8,6 +8,7 @@ import type { FontsBridge } from "./fonts.ts";
 import type { MediaBridge } from "./media-ipc.ts";
 import type { PostFilesBridge } from "./post-files.ts";
 import type { PackagingBridge } from "./system-ipc.ts";
+import type { UpdatesBridge } from "./updates.ts";
 import type { WecraFilesBridge } from "./wecra-files.ts";
 import type { WorkerAuthBridge } from "./worker-auth-ipc.ts";
 
@@ -216,6 +217,8 @@ export interface StudioBridge {
   wecraFiles?: WecraFilesBridge;
   /** Health, tools, worker keys, login item (absent outside Electron and in an older app). */
   packaging?: PackagingBridge;
+  /** Studio's own updates (absent outside Electron and in an older app). */
+  updates?: UpdatesBridge;
   /** Cloud mode: sign in / out, the link's state (absent outside Electron and in an older app). */
   cloud?: CloudBridge;
   /**

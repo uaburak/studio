@@ -1,34 +1,67 @@
-# Studio.app paketleme (S3, P1, P2, P9)
+# Studio paketleme ve sürümler (S3, P1, P2, P9)
 
 Studio, depo klasörü, terminal, pnpm, Node ya da `../DesignerV2` olmadan çift tıklanarak açılan
-bir `Studio.app` olarak paketlenir. Apple Developer üyeliği olmadığı için (S8) uygulama şimdilik
-**ad-hoc imzalıdır**, notarize edilmez ve otomatik güncelleme kapalıdır; üçü de aşağıdaki
-ayarlarla sonradan açılır.
+bir uygulama olarak paketlenir: macOS'ta (Apple Silicon) `Studio.app`, Windows'ta (x64)
+`Studio-Setup-<sürüm>.exe` kurucusu. Sürümler Wecra'daki gibi yayınlanır ve kurulu kopyalar
+kendiliğinden güncellenir: Mac paketi **Developer ID** ile imzalı, sertleştirilmiş çalışma
+zamanlı ve **notarize** edilmiştir; Windows kurucusu imzasızdır. Yayın:
+[Sürüm yayınlamak](#sürüm-yayınlamak).
 
 ## Paketi oluşturmak
 
 ```sh
-pnpm package                       # kökten; ya da: pnpm --filter @studio/desktop package
+pnpm package                       # kökten (Mac); ya da: pnpm --filter @studio/desktop package
+pnpm package -- --win              # Windows kurucusu (bu Mac'te, Wine gerekmez)
+node apps/desktop/scripts/package.mjs --mac --win [--skip-build]
 ```
 
 Gerekenler: `pnpm install` yapılmış depo ve Wecra düzenleyicisinin kopyası
 (`apps/desktop/src/renderer/vendor/wecra-editor`, git'e girmez; `node apps/desktop/scripts/vendor-wecra.mjs`).
-İnternet gerekmez: Electron, pnpm'in kurduğu kopyadan alınır.
+Mac paketi için internet gerekmez (Electron pnpm'in kurduğu kopyadan alınır); Windows paketi ilk
+seferde Windows Electron'unu (`electron-v<sürüm>-win32-x64.zip`) ve NSIS'i electron-builder'ın
+önbelleğine indirir (sağlama toplamları electron-builder'da sabit).
 
 `scripts/package.mjs` sırasıyla:
 
 1. `electron-vite build` (Wecra yoksa durur: paketlenen sürümde düzenleyici olmalı),
-2. `scripts/build-host.mjs` → `out/host` (aşağıda),
-3. `out/package`: `main`, `preload`, `renderer` ve bağımlılıksız bir `package.json` (asar'a
+2. `out/package`: `main`, `preload`, `renderer` ve bağımlılıksız bir `package.json` (asar'a
    node_modules girmez),
-4. electron-builder (`apps/desktop/electron-builder.config.cjs`).
+3. her platform için: `scripts/build-host.mjs --platform darwin|win32 --arch arm64|x64` →
+   `out/host` (aşağıda), sonra electron-builder (`apps/desktop/electron-builder.config.cjs`).
 
-Çıktı (git'e girmez): `apps/desktop/release/mac-arm64/Studio.app` ve
-`apps/desktop/release/Studio-<sürüm>-arm64.zip`. DMG için `STUDIO_DMG=1 pnpm package` (DMG
-hazırlanırken bir disk görüntüsü bağlanır).
+Çıktı (`apps/desktop/release/`, git'e girmez):
 
-Simge: `apps/desktop/build/icon.svg` geçici; yenisini koyup `node apps/desktop/scripts/make-icon.mjs`
-çalıştır (`build/icon.icns` ve `build/icon.png` yeniden üretilir).
+| Platform | Dosyalar                                                                                                                                            |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mac      | `mac-arm64/Studio.app`, `Studio-<sürüm>.dmg` (ilk kurulum), `Studio-<sürüm>-arm64-mac.zip` (Squirrel.Mac'in kurduğu), `latest-mac.yml`, `.blockmap` |
+| Windows  | `win-unpacked/`, `Studio-Setup-<sürüm>.exe`, `latest.yml`, `.blockmap`                                                                              |
+
+Yineleme sırasında DMG'siz: `STUDIO_DMG=0 pnpm package`.
+
+Simge: `apps/desktop/build/icon.svg`; yenisini koyup `node apps/desktop/scripts/make-icon.mjs`
+çalıştır (`build/icon.icns`, `build/icon.png` ve Windows için `build/icon.ico` yeniden üretilir;
+`--ico` yalnızca `.ico`'yu mevcut `icon.png`'den üretir). `Studio.exe`, kurucu ve kaldırıcı bu
+`.ico`'yu taşır: electron-builder exe kaynaklarını JavaScript ile (resedit) düzenler, Wine ya da
+rcedit gerekmez (`win.signExecutable: false` imzayı atlar ama simgeyi ve sürüm bilgisini yazar).
+
+### Windows paketi bu Mac'te
+
+- `build-host.mjs`, workspace'te kurulu paketlerden yalnızca `os` / `cpu` alanı hedefe uyanları
+  kopyalar: Windows paketinde `@cloudflare/workerd-windows-64` (`workerd.exe`),
+  `@esbuild/win32-x64` (`esbuild.exe`), `@img/sharp-win32-x64` (`.node` + libvips DLL'leri);
+  Mac paketinde yalnızca darwin-arm64 olanlar. Windows ikililerinin Mac'te de kurulu olması için
+  `pnpm-workspace.yaml` → `supportedArchitectures` (`os: [current, win32]`, `cpu: [current, x64]`).
+  playwright-core saf JS'dir. Swift yardımcısı (`studio-vision`) Windows'ta yoktur.
+- `electronDist` yalnızca Mac için pnpm'in Electron'unu gösterir; Windows'ta electron-builder
+  aynı sürümün win32-x64 zip'ini indirir.
+- NSIS: electron-builder'ın birleşik paketi (`toolsets.nsis: "1.2.1"`, makensis 3.12, arm64).
+  Bu macOS'ta makensis iki şeye takılır, ikisini de `package.mjs` çözer: (1) C yerel ayarında
+  iconv'un `wchar_t` dönüşümü ASCII dışını reddeder ve makensis `std::bad_alloc` ile çöker →
+  `LC_ALL=en_US.UTF-8`; (2) makensis, eklenen dosyanın klasörünü 260 karakterlik bir tampona
+  kopyalar ve pnpm deposunun uzun yolu derin bir kopyada (ajan worktree'leri) bunu aşar → şablon
+  klasörü kısa bir sembolik bağ üzerinden verilir (`out/nsis-short-path`).
+- `electron-winstaller` (Squirrel.Windows) gerekmez: hedef NSIS; `allowBuilds` içinde kapalı
+  kalır.
 
 ## Paketin içi
 
@@ -180,23 +213,22 @@ Paketlenmiş uygulama depodaki `.env`'i okumaz. Worker'ın anahtarları:
   değişirse yeniden. Böylece paket aynı anahtarları bulur. Uygulama dosyayı kendisi okur; hiçbir
   değer kaydedilmez ya da gösterilmez.
 
-Not: ad-hoc imzada her yeni derleme macOS'a yeni bir uygulama gibi görünür; Anahtar Zinciri
-"Studio Safe Storage" erişimini her sürümde bir kez sorabilir ("Her Zaman İzin Ver"). Developer ID
-imzası bunu kalıcı çözer.
+Not: ad-hoc imzalı bir yerel derlemede (`pnpm package`) her yeni derleme macOS'a yeni bir uygulama
+gibi görünür; Anahtar Zinciri "Studio Safe Storage" erişimini bir kez sorabilir ("Her Zaman İzin
+Ver"). Yayınlanan sürümler Developer ID ile imzalı olduğundan güncellemeden sonra sormaz.
 
 ## Başlangıç, uyku, çökme kaydı, güncelleme (P2)
 
-- **Mac açılınca Studio'yu başlat**: Ayarlar → Gelişmiş (yalnızca Studio.app; macOS 13+ giriş
-  öğesi, onay isterse Sistem Ayarları → Genel → Giriş Öğeleri).
+- **Mac açılınca Studio'yu başlat**: Ayarlar → Gelişmiş (yalnızca kurulu uygulama; macOS 13+
+  giriş öğesi, onay isterse Sistem Ayarları → Genel → Giriş Öğeleri; Windows'ta kullanıcının
+  `Run` kaydı, onay adımı yok).
 - **Mac'i uyanık tut** (varsayılan açık): işler sürerken / bekliyorken ya da bir saat içinde
   zamanlanmış yayın varken uyku engellenir (ekran kapanabilir).
 - **Çökme kaydı**: `crashReporter` yalnızca yerel, `~/Library/Application Support/Studio/logs/crashes`;
   hiçbir yere gönderilmez.
-- **Hakkında**: sürüm, paket / geliştirme kopyası, güncelleme durumu.
-- **Otomatik güncelleme**: electron-updater bağlı ama kapalı
-  (`apps/desktop/src/main/system-services.ts` → `UPDATES.enabled = false`). Squirrel.Mac,
-  imzası çalışan uygulamanınkiyle eşleşmeyen güncellemeyi reddeder; ad-hoc imza her derlemede
-  değiştiği için Developer ID gelmeden açılamaz.
+- **Hakkında**: "Sürüm x.y.z · Güncellemeleri denetle" satırı, kurulu / geliştirme kopyası,
+  güncelleme durumu; güncelleme inmişse düğme "Yeniden başlat ve güncelle" olur.
+- **Otomatik güncelleme**: [Güncelleme akışı](#güncelleme-akışı).
 
 ## Doğrulama: `--self-test`
 
@@ -212,32 +244,115 @@ cd apps/desktop && ./node_modules/electron/dist/Electron.app/Contents/MacOS/Elec
 apps/desktop/release/mac-arm64/Studio.app/Contents/MacOS/Studio --self-test
 ```
 
-## İmza, notarize, güncelleme: sonradan açmak
+## İmza ve yetkiler (Mac)
 
-Hepsi ortam değişkeniyle (`electron-builder.config.cjs`):
+`electron-builder.config.cjs` ortam değişkenleriyle:
 
-| Değişken                                                       | Ne yapar                                                                                                                                               |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `STUDIO_APP_ID`                                                | paket kimliği (varsayılan `net.burakkoc.studio`)                                                                                                       |
-| `STUDIO_SIGN_IDENTITY="Developer ID Application: Ad (TEAMID)"` | ad-hoc yerine Developer ID imzası (sertifika Anahtar Zinciri'nde)                                                                                      |
-| `STUDIO_NOTARIZE=1`                                            | Apple'a notarize ettirir: `APPLE_API_KEY` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER` ya da `APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID` |
-| `STUDIO_UPDATE_URL=https://…/studio/`                          | genel (generic) güncelleme kaynağı; `app-update.yml` pakete yazılır                                                                                    |
-| `STUDIO_DMG=1`                                                 | zip'in yanında DMG                                                                                                                                     |
+| Değişken                   | Ne yapar                                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `STUDIO_SIGN=developer-id` | Anahtar Zinciri'ndeki "Developer ID Application: … (Q6GDNC3V8B)" ile imzalar (yoksa ad-hoc `-`)                                      |
+| `STUDIO_NOTARIZE=1`        | (Developer ID ile) notarytool'un Anahtar Zinciri profiliyle notarize eder; profil `STUDIO_NOTARY_PROFILE`, varsayılan `glint-notary` |
+| `STUDIO_DMG=0`             | DMG'yi atla (zip yeter)                                                                                                              |
+| `STUDIO_APP_ID`            | paket kimliği (varsayılan `net.burakkoc.studio`; yayınlanmış bir uygulamada asla değiştirme)                                         |
 
-Adımlar (Apple Developer üyeliğinden sonra):
+`build/sign.mjs` (Wecra'daki gibi): electron-builder kimliği takımla bulur, codesign'a ise
+sertifikanın SHA-1'ini verir — codesign adı ("Bilal koç") içindeki "ç" yüzünden eşleştiremez.
+`@electron/osx-sign` paketin içindeki her Mach-O dosyasını (Electron yardımcıları, `host/` altındaki
+workerd, esbuild, sharp'ın `.node` ve libvips'i, `bin/studio-vision`) aynı kimlikle, sertleştirilmiş
+çalışma zamanıyla ve `entitlementsInherit` ile imzalar.
 
-1. Xcode → Settings → Accounts'tan "Developer ID Application" sertifikasını oluştur.
-2. `STUDIO_SIGN_IDENTITY=… STUDIO_NOTARIZE=1 APPLE_API_KEY=… pnpm package`. Sertleştirilmiş
-   çalışma zamanı ve yetkiler (`build/entitlements.mac.plist`: JIT, imzasız yürütülebilir bellek,
-   kütüphane doğrulamasını kapatma — workerd, sharp ve Node alt süreçleri için) zaten hazır.
-3. Güncellemeler için: `UPDATES = { enabled: true, feedUrl: "https://…" }`
-   (`system-services.ts`), paketlerken `STUDIO_UPDATE_URL` aynı adres; `release/` içindeki zip,
-   `latest-mac.yml` ve `.blockmap` o adrese yüklenir.
+Yetkiler (`build/entitlements.mac.plist`, ana uygulama ve hepsi için aynı):
 
-Bu Mac'te derlenen Studio.app doğrudan açılır (karantina işareti yok). Ad-hoc zip'i indirip
-başka bir Mac'te açarken Gatekeeper engeller: bir kez açmayı dene, sonra Sistem Ayarları →
-Gizlilik ve Güvenlik → "Yine de Aç".
+| Yetki                                                    | Neden                                                                                                                                                                                                                                                                                             |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `com.apple.security.cs.allow-jit`                        | V8'in JIT'i (MAP_JIT): Electron süreçleri, uygulamanın kendi ikilisiyle `ELECTRON_RUN_AS_NODE=1` çalışan alt süreçler (wrangler, yerel ağ geçidi, worker, MCP sunucusu, Gemini CLI başlatıcısı) ve workerd                                                                                        |
+| `com.apple.security.cs.allow-unsigned-executable-memory` | MAP_JIT olmayan V8 / WebAssembly kod sayfaları (workerd'nin V8'i, worker'daki wasm: woff2, fzstd); olmadan workerd sertleştirilmiş çalışma zamanında açılmaz                                                                                                                                      |
+| `com.apple.security.cs.disable-library-validation`       | Node alt süreçleri uygulamanın kendi sürecine yerel eklenti yükler. sharp'ınkiler derlemede bizim kimliğimizle imzalanır, ama sonradan kurulan araçlarınkiler (Gemini CLI'ın npm bağımlılıklarındaki hazır `.node` dosyaları) Q6GDNC3V8B imzalı değildir; kütüphane doğrulaması onları reddederdi |
 
-Kurulum: `Studio.app`'i `/Applications`'a sürükle. Geliştirme kopyası açıkken paketi açarsan
-paket, çalışan sunucuya bağlanır (ikisi aynı veri klasörünü kullanır); paketin kendi sunucusunu
-çalıştırması için önce geliştirme kopyasını kapat.
+Gerekmeyenler (eklenmedi): App Sandbox (Studio alt süreç olarak wrangler/workerd, worker ve CLI'lar
+çalıştırır, `~/Library/Application Support/Studio`'ya yazar), `allow-dyld-environment-variables`
+(alt süreçler `node-shim.cjs`'i `--require` ile alır, DYLD_* değil), Apple Events (osascript
+yalnızca AppKit'in kendi JavaScript köprüsünü çalıştırır), kamera / mikrofon. Studio'nun başlattığı
+programlar (claude, ffmpeg, cloudflared, python) kendi imzalı ayrı yürütülebilirlerdir;
+sertleştirilmiş çalışma zamanı onları başlatmayı kısıtlamaz.
+
+## Sürüm yayınlamak
+
+```sh
+pnpm release <x.y.z> <notlar.md> [--mac] [--win] [--dry-run] [--upload-only] [--no-notarize]
+```
+
+`apps/desktop/scripts/release.mjs`. Platform verilmezse Mac + Windows; `--mac` / `--win` yalnızca
+o. Sürüm numarasının tek kaynağı `apps/desktop/package.json`; betik aynı numarayı
+`apps/api/src/version.ts` (`API_VERSION`), `apps/mcp/openapi.json` (`info.version`) ve iPhone
+uygulamasının `MARKETING_VERSION`'ına (`apps/apple/StudioIOS/Config/Base.xcconfig`) yazar. Numarayı
+elle değiştirme.
+
+Sırası:
+
+1. **Ön denetimler** (sürüm değişmeden önce): temiz çalışma ağacı; yeni sürüm öncekinden büyük;
+   Developer ID sertifikası (Q6GDNC3V8B) Anahtar Zinciri'nde; notarize profili
+   (`xcrun notarytool history --keychain-profile glint-notary`); `gh auth status`; aynı etiket ve
+   GitHub sürümü yok.
+2. Sürüm dört dosyaya yazılır (hata olursa ya da `--dry-run`'da geri alınır).
+3. `scripts/package.mjs` (`STUDIO_SIGN=developer-id STUDIO_NOTARIZE=1`): Mac'te imza + notarize +
+   staple (birkaç dakika), Windows kurucusu.
+4. Mac doğrulaması: `codesign --verify --deep --strict`, imzacı Developer ID (Q6GDNC3V8B) ve
+   `runtime` bayrağı, `spctl -a -vv` → "source=Notarized Developer ID", `xcrun stapler validate`,
+   Info.plist sürümü, `app-update.yml` → GitHub uaburak/studio, paketin `--self-test`'i.
+   Windows: `win-unpacked/resources/app-update.yml` ve `workerd.exe`.
+5. `gh release create v<x.y.z> --draft` ile dosyalar (DMG, zip, exe, `.blockmap`'ler, en sonda
+   `latest-mac.yml` / `latest.yml`) **taslak** sürüme yüklenir; taslağı kurulu kopyalar görmez.
+6. Sürüm commit'i (`Studio <x.y.z>`) ve `v<x.y.z>` etiketi; etiket GitHub'a gönderilir; taslak
+   yayınlanır (`gh release edit --draft=false --latest`). Dalı ayrıca `git push` ile gönder.
+
+`--dry-run` her şeyi yapar (derleme, imza, notarize, doğrulamalar) ama yüklemez, commit / etiket
+atmaz, yayınlamaz: bunların komutlarını yazar ve sürüm dosyalarını geri alır. `--upload-only`
+derlemeyi atlar, `release/` içindeki dosyaları yükler (yarıda kalmış bir yükleme; taslak varsa
+`gh release upload --clobber`) ve kalan adımları yapar. `--no-notarize` yalnızca deneme içindir.
+
+Bir kez, bu Mac'te (Wecra / Glint ile aynı): Developer ID sertifikası (Xcode → Settings → Accounts
+→ Manage Certificates → +), `xcrun notarytool store-credentials glint-notary --apple-id <id>
+--team-id Q6GDNC3V8B`, `gh auth login` (uaburak/studio'ya erişimli).
+
+## Güncelleme akışı
+
+`apps/desktop/src/main/updater.ts`, electron-updater ile:
+
+- Kaynak: GitHub Releases, `uaburak/studio` (`publish: {provider: "github"}` → pakete yazılan
+  `app-update.yml`). Uygulamada token yoktur. Depo özel olduğu sürece GitHub 404 döner: denetim
+  sessizce "Güncelleme kaynağına şu an ulaşılamıyor." der, diyalog açılmaz. Depo herkese açık
+  olunca (ya da sürümler herkese açık bir depoya taşınınca) güncellemeler kendiliğinden çalışır.
+- Açılıştan ~15 sn sonra, sonra günde bir (saatlik bir tik uykuda kaçan günü yakalar; Mac
+  uyanınca da). Bulunan güncelleme kendiliğinden iner; günlük denetim hiçbir şey göstermez
+  (hatalar günlüğe yazılır).
+- **Güncellemeleri denetle**: uygulama menüsünde ("Studio Hakkında"nın altında) ve Ayarlar →
+  Hakkında'da. İlerleme ve cevap ("Studio güncel", sakin bir hata) üst çubuktaki hapta görünür;
+  cevap birkaç saniye sonra kaybolur.
+- İndirilince üst çubukta **Yeniden başlat ve güncelle** hapı, menüde aynı öğe. Zorlanmaz: Studio
+  kapanınca da kurulur (`autoInstallOnAppQuit`).
+- Yeniden başlatma Studio'nun normal kapanışıdır (`app.ts`): açık postun taslağı yazılır, tünel ve
+  worker (iş bırakılır), sonra ağ geçidi ve API durdurulur; ancak bundan sonra `quitAndInstall`
+  çağrılır ve Studio yeni sürümle açılır. Kapanış 30 sn içinde bitmezse uygulama yine kapanır,
+  güncelleme bir sonraki çıkışta kurulur.
+- Mac: Squirrel.Mac yalnızca çalışan uygulamayla aynı imzalı (Developer ID, Q6GDNC3V8B)
+  güncellemeyi kurar; zip'i indirir. Windows: NSIS kurucusu sessizce çalışır; imza denetlenmez
+  (`verifyUpdateCodeSignature: false`), `latest.yml`'deki sha512 denetlenir.
+- Kapalı: geliştirme kopyası, `STUDIO_DISABLE_UPDATES=1`, Windows'ta kurucuyla kurulmamış kopya
+  (yanında `Uninstall Studio.exe` yok). Ayarlar nedenini yazar.
+
+## İlk kurulum
+
+**Mac**: `Studio-<sürüm>.dmg`'yi aç, `Studio.app`'i `/Applications`'a sürükle. Notarize edildiği
+için Gatekeeper uyarmadan açar (yalnızca "internetten indirildi, açılsın mı?" sorusu). Geliştirme
+kopyası açıkken paketi açarsan paket çalışan sunucuya bağlanır (ikisi aynı veri klasörünü
+kullanır); paketin kendi sunucusunu çalıştırması için önce geliştirme kopyasını kapat.
+`pnpm package` ile bu Mac'te ad-hoc derlenen bir kopya karantinasız olduğundan doğrudan açılır;
+onu başka bir Mac'e taşırsan Gatekeeper engeller (Sistem Ayarları → Gizlilik ve Güvenlik →
+"Yine de Aç").
+
+**Windows**: `Studio-Setup-<sürüm>.exe`'yi çalıştır. Kullanıcı başına kurulur (yönetici izni
+gerekmez, varsayılan `%LOCALAPPDATA%\Programs\Studio`); ikinci sayfada klasör değiştirilebilir;
+masaüstü ve Başlat menüsü kısayolu. Kurucu imzasız olduğundan **SmartScreen** ilk seferde "Windows
+bilgisayarınızı korudu" der: **Ek bilgi → Yine de çalıştır**. Sonraki güncellemeler uygulamanın
+içinden, sessizce kurulur (SmartScreen sormaz). Kaldırma: Ayarlar → Uygulamalar → Studio.

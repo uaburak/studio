@@ -20,10 +20,15 @@
 //     node_modules/        wrangler (+ miniflare, workerd), sharp, playwright-core — copied
 //                          from the workspace's pnpm store into an npm-style tree (no symlinks)
 //
-// electron-builder copies the folder to `Studio.app/Contents/Resources/host` (extraResources).
+// electron-builder copies the folder to `Studio.app/Contents/Resources/host` (extraResources), or
+// `resources/host` next to Studio.exe on Windows.
 // Nothing here downloads anything: every package comes from the installed workspace.
 //
-//   node scripts/build-host.mjs [--out <dir>]
+// The platform packaged decides the native packages copied: only those whose `os` / `cpu` fit
+// it (workerd, esbuild, sharp and libvips for darwin-arm64, or for win32-x64 — the workspace
+// installs both, pnpm-workspace.yaml `supportedArchitectures`). Windows has no Swift helper.
+//
+//   node scripts/build-host.mjs [--out <dir>] [--platform darwin|win32] [--arch arm64|x64]
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -40,6 +45,7 @@ import {
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { fitsTarget } from "./platform-fit.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const desktop = resolve(here, "..");
@@ -54,6 +60,23 @@ function argValue(name, fallback) {
 }
 
 const out = argValue("--out", join(desktop, "out", "host"));
+
+function argWord(name, fallback) {
+  const i = process.argv.indexOf(name);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
+}
+
+/** The platform and CPU of the package being built (default: this machine's). */
+const target = {
+  platform: argWord("--platform", process.platform),
+  arch: argWord("--arch", process.arch),
+};
+if (!["darwin", "win32"].includes(target.platform)) {
+  throw new Error(`build-host: unsupported --platform ${target.platform}`);
+}
+if (!["arm64", "x64"].includes(target.arch)) {
+  throw new Error(`build-host: unsupported --arch ${target.arch}`);
+}
 
 function log(message) {
   console.log(`[build-host] ${message}`);
@@ -300,6 +323,11 @@ function collectModules(roots) {
         if (optional.has(dep) || peers.includes(dep)) continue;
         throw new Error(`${pkg.name} needs ${dep}, which is not installed`);
       }
+      // Another platform's native package (workerd-darwin-arm64 in the Windows package, …).
+      if (!fitsTarget(readPackage(depReal), target)) {
+        if (optional.has(dep)) continue;
+        throw new Error(`${pkg.name} needs ${dep}, which does not run on ${target.platform}`);
+      }
       place(dep, depReal, dest);
     }
   }
@@ -321,6 +349,14 @@ function collectModules(roots) {
         // workerd's install script copies its 150 MB binary into the wrapper package for the
         // `workerd` command; miniflare runs the platform package's own copy.
         if (basename(dest) === "workerd" && rel === join("bin", "workerd")) return false;
+        // esbuild's install script put this Mac's binary in bin/esbuild; on Windows esbuild runs
+        // @esbuild/win32-x64/esbuild.exe instead.
+        if (
+          target.platform === "win32" &&
+          basename(dest) === "esbuild" &&
+          rel === join("bin", "esbuild")
+        )
+          return false;
         return !SKIP_FILE.test(source) || basename(source).toLowerCase().startsWith("license");
       },
     });
@@ -397,8 +433,15 @@ async function main() {
   cpSync(join(repo, "agent", "skills"), join(out, "agent", "skills"), { recursive: true });
   // The code engine's Python files (run.py, studio_brand.py, requirements.txt) beside main.js.
   cpSync(join(workerDir, "code-engine"), join(out, "worker", "code-engine"), { recursive: true });
-  log("studio-vision");
-  const visionHelper = buildVisionHelper();
+  log(`target ${target.platform}-${target.arch}`);
+  // Apple Vision exists on macOS only: Windows builds without the helper (features say so).
+  let visionHelper = null;
+  if (target.platform === "darwin") {
+    log("studio-vision");
+    visionHelper = buildVisionHelper();
+  } else {
+    log("studio-vision skipped (macOS only)");
+  }
   log("device frames");
   const deviceFrames = copyDeviceFrames();
 
@@ -416,6 +459,8 @@ async function main() {
   const desktopPkg = readPackage(desktop);
   const manifest = {
     version: desktopPkg.version,
+    platform: target.platform,
+    arch: target.arch,
     builtAt: new Date().toISOString(),
     latestMigration: api.latestMigration,
     migrations: api.migrations,
