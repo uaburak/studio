@@ -15,7 +15,8 @@
     "format": "biome format --write .",
     "test": "STUDIO_WECRA_OPTIONAL=1 pnpm -r --no-bail run test",
     "build": "STUDIO_WECRA_OPTIONAL=1 pnpm -r run build",
-    "package": "pnpm --filter @studio/desktop run package"
+    "package": "pnpm --filter @studio/desktop run package",
+    "release": "node apps/desktop/scripts/release.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",

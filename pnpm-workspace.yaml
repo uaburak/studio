@@ -35,6 +35,14 @@ catalog:
   wrangler: 4.162.0
   zod: 4.6.7
 
+# Optional platform packages installed besides this Mac's own: Windows x64 too, so
+# apps/desktop/scripts/build-host.mjs can put workerd, esbuild and sharp's win32-x64 binaries in
+# the Windows package (Studio-Setup-<version>.exe) when it is built on the Mac. build-host copies
+# only the packages whose `os` / `cpu` match the package being built.
+supportedArchitectures:
+  os: [current, win32]
+  cpu: [current, x64]
+
 # Dependencies allowed to run install scripts (pnpm blocks all others).
 allowBuilds:
   esbuild: true

@@ -1,13 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Hardened runtime entitlements of Studio.app (main executable and, through
-  entitlementsInherit, every helper and bundled binary: workerd, esbuild, sharp's libvips).
-  - allow-jit / allow-unsigned-executable-memory: V8 (Electron, the Node children run with
-    ELECTRON_RUN_AS_NODE, workerd).
-  - disable-library-validation: native modules (sharp) and workerd are signed separately; with an
-    ad-hoc signature there is no Team ID to match. Keep it after Developer ID signing too.
-  No sandbox: Studio runs wrangler/workerd, the worker and CLIs as child processes.
+  The hardened runtime's exceptions Studio.app needs (docs/PACKAGING.md "İmza ve yetkiler"), for
+  the main executable and, through entitlementsInherit, every helper and every Mach-O binary
+  @electron/osx-sign finds in the bundle: Electron's helpers, Resources/host's workerd, esbuild,
+  sharp (.node + libvips), and bin/studio-vision.
+
+  - allow-jit: V8's JIT (MAP_JIT) in Electron's processes, in the Node children that run the app's
+    own binary with ELECTRON_RUN_AS_NODE=1 (wrangler, the LAN gateway, the worker, the MCP server,
+    the Gemini CLI launcher) and in workerd, which is V8 too.
+  - allow-unsigned-executable-memory: V8 / WebAssembly code pages that are not MAP_JIT (workerd's
+    V8, wasm in the worker: woff2, fzstd); without it workerd stops at start under the runtime.
+  - disable-library-validation: the Node children load native add-ons into the app's own
+    process. sharp's are signed with our Developer ID at build time, but tools installed later
+    (the Gemini CLI's npm dependencies with prebuilt .node files, a code-engine helper) are not
+    signed by team Q6GDNC3V8B; library validation would refuse them.
+
+  Not needed (and left out): the App Sandbox (Studio runs wrangler/workerd, the worker and CLIs as
+  child processes and writes to ~/Library/Application Support/Studio), allow-dyld-environment-
+  variables (the children get `node-shim.cjs` through `require`, not DYLD_*), Apple Events
+  (osascript runs AppKit's own JavaScript bridge, no other app is scripted), camera / microphone.
+  Programs Studio starts (claude, ffmpeg, cloudflared, python) are separate executables with
+  their own signatures: the hardened runtime does not restrict starting them.
 -->
 <plist version="1.0">
   <dict>

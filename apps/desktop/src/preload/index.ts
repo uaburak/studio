@@ -14,6 +14,7 @@ import { IPC, type StudioBridge } from "../shared/ipc.ts";
 import { MEDIA_IPC } from "../shared/media-ipc.ts";
 import { POST_FILES_IPC } from "../shared/post-files.ts";
 import { SYSTEM_IPC as S } from "../shared/system-ipc.ts";
+import { UPDATES_IPC } from "../shared/updates.ts";
 import { WECRA_FILES_IPC } from "../shared/wecra-files.ts";
 import { WORKER_AUTH_IPC } from "../shared/worker-auth-ipc.ts";
 
@@ -111,6 +112,13 @@ const bridge: StudioBridge = {
       set: (enabled) => ipcRenderer.invoke(S.loginItemSet, enabled),
     },
     runtime: () => ipcRenderer.invoke(S.runtime),
+  },
+  // Studio's own updates (main/updater.ts): the top bar's pill, Ayarlar → Hakkında.
+  updates: {
+    get: () => ipcRenderer.invoke(UPDATES_IPC.get),
+    check: () => ipcRenderer.invoke(UPDATES_IPC.check),
+    restart: () => ipcRenderer.invoke(UPDATES_IPC.restart),
+    onChange: (listener) => subscribe(UPDATES_IPC.changed, listener),
   },
   // Cloud mode: never a token, only the address, the state and the sign-in / out steps.
   cloud: {

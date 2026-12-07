@@ -9,6 +9,7 @@ import { isWeb } from "../../../lib/platform.ts";
 import { useJobs, useSettings } from "../../../state/studio.tsx";
 import { systemBridge } from "../../accounts/use-accounts.ts";
 import { openOnboarding } from "../../onboarding/store.ts";
+import { updateDetail, updatesBridge, useUpdates } from "../../updates/use-updates.ts";
 import { ITEMS } from "../catalog.ts";
 import { Pane, Row } from "../parts.tsx";
 import { closeSettings, useSettingsSheet } from "../store.ts";
@@ -154,13 +155,26 @@ export function AboutSection() {
       : web
         ? "Studio web"
         : "Tarayıcı önizlemesi";
+  const updates = useUpdates();
+  const updateLine = updateDetail(updates);
   const build = runtime.data
-    ? `${runtime.data.mode === "packaged" ? "Studio.app" : "Geliştirme kopyası (depodan)"} · ${runtime.data.updates.note}`
-    : undefined;
+    ? `${runtime.data.mode === "packaged" ? "Kurulu Studio" : "Geliştirme kopyası (depodan)"} · ${updateLine ?? runtime.data.updates.note}`
+    : (updateLine ?? undefined);
+  const updating = updates?.state.kind === "checking" || updates?.state.kind === "downloading";
   return (
     <Pane title="Hakkında">
       <Row item={ITEMS.version} detail={build}>
         <span className="selectable text-body text-fg-2 tabular-nums">{version}</span>
+        {updates?.enabled &&
+          (updates.state.kind === "ready" ? (
+            <Button variant="primary" onClick={() => void updatesBridge()?.restart()}>
+              Yeniden başlat ve güncelle
+            </Button>
+          ) : (
+            <Button disabled={updating} onClick={() => void updatesBridge()?.check()}>
+              Güncellemeleri denetle
+            </Button>
+          ))}
       </Row>
       {!web && (
         <Row

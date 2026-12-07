@@ -10,6 +10,7 @@ import { isPageRoute, PageTitle } from "../../features/page-title.tsx";
 import { WorkspaceSlot } from "../../features/post-editor/slots.tsx";
 import { useWorkspaceStore } from "../../features/post-editor/workspace-store.ts";
 import { PostsTitleButton } from "../../features/posts/posts-title.tsx";
+import { UpdatePill } from "../../features/updates/update-pill.tsx";
 import { windowChrome } from "../../lib/platform.ts";
 import {
   PANEL_WIDTH_EXPANDED,
@@ -70,6 +71,7 @@ export function PanelTools() {
   ];
   return (
     <div className="flex items-center gap-1" role="toolbar" aria-label="Sağ panel">
+      <UpdatePill />
       {(postOpen ? [POST_TOOL, ...TOOLS] : TOOLS).map((tool) => (
         <IconButton
           key={tool.pane}

@@ -74,7 +74,7 @@ import {
 import { EDITABLE_WORKER_ENV } from "./host/worker-env.ts";
 import { HostSettingsBridge, settingsChangeRestart } from "./host-settings-bridge.ts";
 import { installMainLog, MainLog } from "./main-log.ts";
-import { buildMenu } from "./menu.ts";
+import { buildMenu, updateMenuKey } from "./menu.ts";
 import { NoticeLog, Notifier } from "./notifications.ts";
 import { permissionAllowed } from "./permissions.ts";
 import { setupPostFiles } from "./post-files-ipc.ts";
@@ -89,8 +89,8 @@ import {
   type SystemServices,
   setLoginItem,
   setupSystemServices,
-  UPDATES,
 } from "./system-services.ts";
+import { startUpdater, type UpdaterControl, updatesNote } from "./updater.ts";
 import { setupWecraFiles } from "./wecra-files-ipc.ts";
 import {
   titleBarOverlay,
@@ -473,6 +473,8 @@ export function startApp(): void {
   }
 
   let systemServices: SystemServices | null = null;
+  /** Studio's own updates (updater.ts), started once the app is ready. */
+  let updates: UpdaterControl | null = null;
   let hostSettingsBridge: HostSettingsBridge | null = null;
   let accountsRef: AccountsService | null = null;
   let canvasRunner: CanvasRunnerWindow | null = null;
@@ -715,6 +717,7 @@ export function startApp(): void {
       send,
       log: (level, message) => mainLog.write(level, message),
       stream: activity,
+      updates: () => updates?.status() ?? null,
       // Keep-awake reads the queue and the next schedule: the owner's (an Admin's or a
       // customer's Mac runs no worker; presence / schedules would be refused or meaningless).
       ...(cloudUrl
@@ -807,8 +810,8 @@ export function startApp(): void {
         },
         appVersion: app.getVersion(),
         mode: created.mode,
-        updatesNote: UPDATES.enabled
-          ? "Güncellemeler otomatik denetlenir."
+        updatesNote: updates
+          ? updatesNote(updates.status())
           : "Otomatik güncelleme kapalı: yeni sürümü Mac'te elle kur.",
       },
       target: () => {
@@ -1117,7 +1120,8 @@ export function startApp(): void {
     } finally {
       // The 12 s ran out (or stop failed): what is left goes with its process group.
       host.killChildrenNow("SIGKILL");
-      app.exit(0);
+      // "Yeniden başlat ve güncelle": the host is down, the updater installs and reopens Studio.
+      if (!updates?.exitForUpdate()) app.exit(0);
     }
   }
 
@@ -1146,6 +1150,12 @@ export function startApp(): void {
       stopCanvasRunner();
       activity.stop();
       host.releaseHostFile();
+      // No children of ours to stop: an update restart hands over right here.
+      if (updates?.restarting) {
+        quitting = true;
+        event.preventDefault();
+        if (!updates.exitForUpdate()) app.exit(0);
+      }
     }
   });
 
@@ -1204,12 +1214,28 @@ export function startApp(): void {
       protocolCloud,
     );
     registerIpc();
-    Menu.setApplicationMenu(
-      buildMenu((command: MenuCommand) => send(IPC.menuCommand, command), {
-        isDev,
-        getWindow: () => mainWindow,
-      }),
-    );
+    updates = startUpdater({
+      ipcMain,
+      send,
+      log: (level, message) => mainLog.write(level, message),
+    });
+    const installMenu = () =>
+      Menu.setApplicationMenu(
+        buildMenu((command: MenuCommand) => send(IPC.menuCommand, command), {
+          isDev,
+          getWindow: () => mainWindow,
+          updates: updates ?? undefined,
+        }),
+      );
+    installMenu();
+    // The update item follows the updater: rebuilt when it turns on or an update is in.
+    let menuKey = updateMenuKey(updates.status());
+    updates.onChange((status) => {
+      const key = updateMenuKey(status);
+      if (key === menuKey) return;
+      menuKey = key;
+      installMenu();
+    });
     createWindow();
     void host.start();
     startCanvasRunner();

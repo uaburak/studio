@@ -4,8 +4,7 @@
 // - "Mac açılınca Studio'yu başlat" (the login item; only the packaged app registers itself);
 // - "Mac'i uyanık tut": a power save blocker while jobs run or wait, or a schedule is due within
 //   the hour (checked through the local API every minute);
-// - updates: electron-updater, wired but off (`UPDATES` below; Squirrel.Mac needs a Developer ID
-//   signature, docs/PACKAGING.md);
+// - updates: their state for Ayarlar (the updater itself is main/updater.ts);
 // - Ayarlar → Gelişmiş's IPC: the host's health (`/api/health` components), the tools Studio
 //   does not carry and the Chromium install, the worker's keys (names only), runtime facts.
 import { join } from "node:path";
@@ -20,22 +19,13 @@ import {
   type ToolsReport,
   type WorkerEnvView,
 } from "../shared/system-ipc.ts";
+import type { UpdaterStatus } from "../shared/updates.ts";
 import type { StreamListener } from "./activity-notices.ts";
 import type { CreatedHost } from "./host/create-host.ts";
 import { loginShellPath, which } from "./host/environment.ts";
 import { detectTools, findChromium } from "./host/tools.ts";
 import { EDITABLE_WORKER_ENV } from "./host/worker-env.ts";
-
-/**
- * Updates are off until Studio is signed with a Developer ID (S8): Squirrel.Mac refuses an
- * update whose signature does not match the running app's, and ad-hoc signatures change with
- * every build. To turn them on: set `enabled` and `feedUrl` here, and STUDIO_UPDATE_URL when
- * packaging (electron-builder then writes app-update.yml), see docs/PACKAGING.md.
- */
-export const UPDATES: { readonly enabled: boolean; readonly feedUrl: string } = {
-  enabled: false,
-  feedUrl: "",
-};
+import { updatesNote } from "./updater.ts";
 
 export function startCrashReporter(dir: string): void {
   try {
@@ -48,13 +38,28 @@ export function startCrashReporter(dir: string): void {
 
 // --- login item -----------------------------------------------------------------------------------
 
+/** The login item exists for the installed app only: Studio.app on a Mac, Studio.exe on Windows. */
+export function loginItemSupported(packaged: boolean, platform: NodeJS.Platform): boolean {
+  return packaged && (platform === "darwin" || platform === "win32");
+}
+
 export function loginItemState(): LoginItemState {
-  if (!app.isPackaged || process.platform !== "darwin") {
+  if (!loginItemSupported(app.isPackaged, process.platform)) {
     return {
       supported: false,
       enabled: false,
       needsApproval: false,
-      note: "Yalnızca paketlenmiş Studio uygulamasında (Studio.app) açılabilir.",
+      note: "Yalnızca kurulu Studio uygulamasında açılabilir.",
+    };
+  }
+  if (process.platform === "win32") {
+    // Windows: the Run key of the current user (HKCU\…\Run), no approval step.
+    const s = app.getLoginItemSettings();
+    return {
+      supported: true,
+      enabled: s.openAtLogin,
+      needsApproval: false,
+      note: "Windows açılınca Studio arka planda başlar; sunucu ve zamanlanmış yayınlar çalışır.",
     };
   }
   const s = app.getLoginItemSettings({ type: "mainAppService" });
@@ -70,7 +75,10 @@ export function loginItemState(): LoginItemState {
 }
 
 export function setLoginItem(enabled: boolean): LoginItemState {
-  if (app.isPackaged && process.platform === "darwin") {
+  if (!loginItemSupported(app.isPackaged, process.platform)) return loginItemState();
+  if (process.platform === "win32") {
+    app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath });
+  } else {
     app.setLoginItemSettings({ openAtLogin: enabled, type: "mainAppService" });
   }
   return loginItemState();
@@ -247,6 +255,8 @@ export interface SystemServicesInput {
    * Mac's API with the owner secret.
    */
   apiJson?: <T>(path: string) => Promise<T | null>;
+  /** The updater's state (main/updater.ts), for Ayarlar's runtime facts. */
+  updates?: () => UpdaterStatus | null;
 }
 
 export interface SystemServices {
@@ -370,17 +380,15 @@ export function setupSystemServices(input: SystemServicesInput): SystemServices 
         active: keepAwake.active,
         reason: keepAwake.reason,
       },
-      updates: {
-        enabled: UPDATES.enabled,
-        note: UPDATES.enabled
-          ? "Güncellemeler otomatik denetlenir."
-          : "Otomatik güncelleme kapalı: Apple Developer imzası gelene kadar yeni sürümü elle kur.",
-      },
+      updates: (() => {
+        const status = input.updates?.();
+        return status
+          ? { enabled: status.enabled, note: updatesNote(status) }
+          : { enabled: false, note: "Otomatik güncelleme kapalı." };
+      })(),
       crashesDir: join(input.stateDir, "logs", "crashes"),
     }),
   );
-
-  startUpdates(input.log);
 
   return {
     keepAwake,
@@ -389,22 +397,4 @@ export function setupSystemServices(input: SystemServicesInput): SystemServices 
       keepAwake.stopAll();
     },
   };
-}
-
-/** electron-updater behind `UPDATES.enabled` (off: nothing is loaded or contacted). */
-function startUpdates(log: SystemServicesInput["log"]): void {
-  if (!UPDATES.enabled || !app.isPackaged) return;
-  void import("electron-updater")
-    .then(({ autoUpdater }) => {
-      if (UPDATES.feedUrl) autoUpdater.setFeedURL({ provider: "generic", url: UPDATES.feedUrl });
-      autoUpdater.autoDownload = true;
-      autoUpdater.on("error", (error) => log("warn", `güncelleme: ${error.message}`));
-      return autoUpdater.checkForUpdatesAndNotify();
-    })
-    .catch((error: unknown) =>
-      log(
-        "warn",
-        `güncelleme denetlenemedi: ${error instanceof Error ? error.message : String(error)}`,
-      ),
-    );
 }
