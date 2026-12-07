@@ -311,6 +311,26 @@ describe("@product / @post mentions", () => {
     expect(reply?.kind === "assistant" && reply.blocks.map((b) => b.kind)).toEqual(["approvals"]);
   });
 
+  it("puts pictures side by side in one message into one fold", () => {
+    const items = buildTranscript({
+      hasState: true,
+      messages: [
+        message("u1", "user", [text("üret")]),
+        message("m1", "assistant", [
+          text("İşte görseller:"),
+          { type: "approval_request", approvalId: "a1" },
+          { type: "approval_request", approvalId: "a2" },
+          { type: "approval_request", approvalId: "a3" },
+        ]),
+      ],
+    });
+    const reply = items.find((i) => i.kind === "assistant");
+    const folds =
+      reply?.kind === "assistant" ? reply.blocks.filter((b) => b.kind === "approvals") : [];
+    expect(folds).toHaveLength(1);
+    expect(folds[0]?.kind === "approvals" && folds[0].approvalIds).toEqual(["a1", "a2", "a3"]);
+  });
+
   it("merges a run of picture messages into one fold", () => {
     const items = buildTranscript({
       hasState: true,

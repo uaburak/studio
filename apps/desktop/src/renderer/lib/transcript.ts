@@ -431,13 +431,20 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
           note: part.note,
         });
         break;
-      case "approval_request":
+      case "approval_request": {
+        // Pictures side by side in one message are one fold too.
+        const last = blocks[blocks.length - 1];
+        if (last?.kind === "approvals") {
+          last.approvalIds = [...last.approvalIds, part.approvalId];
+          break;
+        }
         blocks.push({
           kind: "approvals",
           key: `approval-${part.approvalId}`,
           approvalIds: [part.approvalId],
         });
         break;
+      }
       default:
         blocks.push({
           kind: "unknown",

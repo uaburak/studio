@@ -59,6 +59,11 @@ export function ApprovalGroup({ approvalIds }: { approvalIds: readonly string[] 
   const loaded = queries.flatMap((q) => (q.data ? [q.data] : []));
   const asks = loaded.filter((a) => a.status === "pending").length;
   const [open, setOpen] = useState<boolean | null>(null);
+  // Once something here asked, the fold stays open after the last answer (its outcome shows)
+  // until it is closed by hand; an old, decided batch starts closed.
+  const [asked, setAsked] = useState(false);
+  if (asks > 0 && !asked) setAsked(true);
+  const shown = open ?? (asks > 0 || asked);
   if (approvalIds.length === 1) {
     const one = queries[0];
     return (
@@ -92,8 +97,8 @@ export function ApprovalGroup({ approvalIds }: { approvalIds: readonly string[] 
         title={`${approvalIds.length} ${groupNoun(loaded)} üretildi`}
         flag={flag}
         thumbnails={thumbnails}
-        open={open ?? asks > 0}
-        onToggle={() => setOpen(!(open ?? asks > 0))}
+        open={shown}
+        onToggle={() => setOpen(!shown)}
         label="Görselleri göster"
       >
         <FoldList label="Görseller">
@@ -399,7 +404,7 @@ function Candidates({
     <div
       className={cn(
         "grid shrink-0 gap-2",
-        multiple ? "w-[min(100%,340px)] grid-cols-2" : "w-[160px] grid-cols-1",
+        multiple ? "w-[min(100%,264px)] grid-cols-2" : "w-[160px] grid-cols-1",
       )}
     >
       {images.map((image, index) => {

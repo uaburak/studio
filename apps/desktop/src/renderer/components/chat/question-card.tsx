@@ -178,22 +178,20 @@ function OpenCard({
   return (
     <div className="my-3.5">
       <div className="mb-1.5 flex items-center gap-2">
-        <span className="inline-flex h-[18px] items-center gap-1.5 rounded-full bg-accent-subtle px-2 text-caption font-medium text-accent-text">
-          <span className="size-1.5 rounded-full bg-accent" />
-          Cevabın bekleniyor
-        </span>
+        {/* Plain words (2026-12-07, Burak: "çok renkli; yalnız ana düğme turuncu olsun"). */}
+        <span className="text-caption text-fg-3">Cevabın bekleniyor</span>
         {briefCard && <span className="text-caption text-fg-3">{BRIEF_CARD_NOTE}</span>}
       </div>
       {/* Keyboard shortcuts of the whole card (rows, pager, ⌘↩). */}
       <fieldset
         aria-label="Ajanın sorusu"
         onKeyDown={onKeyDown}
-        className="m-0 min-w-0 rounded-[12px] border border-accent/40 bg-accent-subtle/40 p-0"
+        className="m-0 min-w-0 rounded-[12px] border border-hairline p-0"
       >
         <div className="flex items-start gap-3 px-4 pt-3 pb-2">
           <div className="min-w-0 flex-1">
             {question.header && (
-              <div className="text-caption font-medium text-accent-text">{question.header}</div>
+              <div className="text-caption text-fg-3">{question.header}</div>
             )}
             <div className="selectable text-heading font-semibold text-fg">{question.prompt}</div>
           </div>
@@ -319,7 +317,7 @@ function OptionRow({
         aria-checked={chosen}
         disabled={disabled}
         onClick={onChoose}
-        className="no-drag flex w-full items-start gap-2.5 rounded-[8px] text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-60"
+        className="no-drag flex w-full items-start gap-2.5 rounded-[8px] text-left outline-none focus-visible:ring-2 focus-visible:ring-fg/20 disabled:opacity-60"
       >
         <span
           aria-hidden
@@ -327,7 +325,7 @@ function OptionRow({
             "mt-[3px] inline-flex size-4 shrink-0 items-center justify-center transition-colors duration-150",
             multiple ? "rounded-[4px]" : "rounded-full",
             chosen
-              ? "bg-accent text-on-accent"
+              ? "bg-fg text-page"
               : "bg-field shadow-[inset_0_0_0_1px_var(--border-default)]",
           )}
         >
@@ -335,7 +333,7 @@ function OptionRow({
             (multiple ? (
               <IconCheck size={12} strokeWidth={2.5} />
             ) : (
-              <span className="size-1.5 rounded-full bg-on-accent" />
+              <span className="size-1.5 rounded-full bg-page" />
             ))}
         </span>
         <span className="min-w-0 flex-1">
