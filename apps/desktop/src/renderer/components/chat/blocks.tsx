@@ -48,13 +48,7 @@ export type CardActions = Pick<
 export { QuestionCard } from "./question-card.tsx";
 
 import { Button, cn, Spinner, WorkingDots } from "../ui/controls.tsx";
-import {
-  IconCheck,
-  IconChevronRight,
-  IconCircleX,
-  IconClose,
-  PlatformIcon,
-} from "../ui/icons.tsx";
+import { IconCheck, IconChevronRight, IconCircleX, IconClose, PlatformIcon } from "../ui/icons.tsx";
 import { useNow } from "./blocks-clock.ts";
 import { FoldMark, type FoldState } from "./fold.tsx";
 import { StepThumbnails } from "./images.tsx";
