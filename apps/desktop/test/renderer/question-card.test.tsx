@@ -95,8 +95,11 @@ describe("QuestionCard", () => {
     expect(radios.map((r) => r.textContent)).toEqual([
       "HTML (Önerilen)Hızlı ve ucuz",
       "WecraTuvalde düzenlenir",
-      "Diğer",
+      "",
     ]);
+    // "Diğer" is a mark and an input beside Atla / Gönder, not a labelled row.
+    expect(radios[2]).toHaveAccessibleName("Diğer");
+    expect(screen.getByRole("textbox", { name: "Diğer" })).toBeInTheDocument();
     expect(screen.queryByText(/│ 1/)).toBeNull();
     await userEvent.click(radios[0] as HTMLElement);
     expect(radios[0]).toHaveAttribute("aria-checked", "true");
@@ -115,7 +118,6 @@ describe("QuestionCard", () => {
     expect(screen.getByText("Nerede paylaşalım?")).toBeInTheDocument();
     // Multiple: checkboxes; Diğer opens its field.
     await userEvent.click(screen.getByRole("checkbox", { name: "Instagram" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Diğer" }));
     await userEvent.type(screen.getByPlaceholderText("Kendi cevabını yaz"), "TikTok");
     // Back and forth keeps the first answer.
     await userEvent.click(screen.getByRole("button", { name: "Önceki soru" }));
@@ -152,12 +154,25 @@ describe("QuestionCard", () => {
     expect(screen.getAllByText(BRIEF_CARD_NOTE)).toHaveLength(1);
   });
 
+  it("typing in the Diğer input picks it; picking an option clears it", async () => {
+    const { answerAll } = renderCard([motor]);
+    const input = screen.getByRole("textbox", { name: "Diğer" });
+    await userEvent.click(input);
+    expect(screen.getByRole("radio", { name: "Diğer" })).toHaveAttribute("aria-checked", "true");
+    await userEvent.type(input, "Kod");
+    await userEvent.click(screen.getByRole("radio", { name: /HTML/ }));
+    expect(input).toHaveValue("");
+    await userEvent.type(input, "Kod");
+    expect(screen.getByRole("radio", { name: /HTML/ })).toHaveAttribute("aria-checked", "false");
+    await userEvent.click(screen.getByRole("button", { name: /Gönder/ }));
+    expect(answerAll).toHaveBeenCalledWith(expect.anything(), {
+      answers: [{ questionId: "motor", optionIds: [], text: "Kod" }],
+      skipped: [],
+    });
+  });
+
   it("Diğer needs its text; Atla skips a question", async () => {
     const { answerAll } = renderCard([motor, adet]);
-    await userEvent.click(screen.getByRole("radio", { name: "Diğer" }));
-    expect(screen.getByPlaceholderText("Kendi cevabını yaz")).toHaveFocus();
-    await userEvent.click(screen.getByRole("button", { name: /İleri/ }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Kendi cevabını yaz");
     await userEvent.type(screen.getByPlaceholderText("Kendi cevabını yaz"), "Kod motoru");
     await userEvent.click(screen.getByRole("button", { name: /İleri/ }));
     await userEvent.click(screen.getByRole("button", { name: "Atla" }));
@@ -175,9 +190,9 @@ describe("QuestionCard", () => {
     fireEvent.keyDown(group, { key: "ArrowDown" });
     expect(radios[1]).toHaveFocus();
     fireEvent.keyDown(group, { key: "ArrowDown" });
-    fireEvent.keyDown(group, { key: "ArrowDown" });
-    expect(radios[2]).toHaveFocus(); // stops at the last row
-    fireEvent.keyDown(group, { key: "ArrowUp" });
+    // Past the last row: the Diğer input; ↑ comes back.
+    expect(screen.getByRole("textbox", { name: "Diğer" })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Diğer" }), { key: "ArrowUp" });
     expect(radios[1]).toHaveFocus();
     await userEvent.keyboard(" ");
     expect(radios[1]).toHaveAttribute("aria-checked", "true");

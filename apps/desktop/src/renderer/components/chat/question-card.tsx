@@ -8,7 +8,6 @@ import {
   type KeyboardEvent,
   type ReactNode,
   type Ref,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -22,6 +21,7 @@ import {
   emptyDraft,
   isBriefCard,
   isRowChosen,
+  OTHER_LABEL,
   OTHER_PLACEHOLDER,
   openQuestions,
   type QuestionDraft,
@@ -89,12 +89,16 @@ function OpenCard({
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const textRef = useRef<HTMLTextAreaElement | null>(null);
+  const textRef = useRef<HTMLInputElement | null>(null);
 
   const at = Math.min(page, questions.length - 1);
   const question = questions[at] as QuestionPart;
   const draft = drafts[question.questionId] ?? emptyDraft();
-  const rows = rowsOf(question);
+  // "Diğer" is no row: it is the input beside Atla / Gönder (2026-12-07, Burak: "input olsun,
+  // butonlar da input ile aynı rowda olsun"); typing in it picks it.
+  const rows = rowsOf(question).filter((row) => !row.other);
+  const otherRow = rowsOf(question).find((row) => row.other);
+  const takesText = Boolean(otherRow) || question.mode === "text";
   const last = at === questions.length - 1;
   const disabled = busy || sending;
   const multi = questions.length > 1;
@@ -105,10 +109,15 @@ function OpenCard({
     setError(null);
   };
 
-  // "Diğer" picked: its field takes the keys.
-  useEffect(() => {
-    if (draft.other) textRef.current?.focus();
-  }, [draft.other]);
+  // Diğer picked by its mark or by going into its input (Burak: "inputa tıklayınca radio direkt
+  // inputun olduğu row olacak").
+  const pickOther = () => {
+    if (otherRow && !draft.other) update(chooseRow(question, draft, otherRow));
+  };
+  const writeText = (text: string) => {
+    if (!otherRow) return update({ ...draft, text });
+    update({ ...(draft.other ? draft : chooseRow(question, draft, otherRow)), text });
+  };
 
   const goTo = (next: number) => {
     if (next < 0 || next >= questions.length) return;
@@ -158,18 +167,28 @@ function OpenCard({
 
   const onKeyDown = (event: KeyboardEvent<HTMLFieldSetElement>) => {
     if (event.nativeEvent.isComposing) return;
-    const inField = event.target instanceof HTMLTextAreaElement;
-    // In the answer field Enter sends and ⇧↩ breaks the line.
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || (inField && !event.shiftKey))) {
+    const inField = event.target instanceof HTMLInputElement;
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || inField)) {
       event.preventDefault();
       advance(false);
       return;
     }
-    if (inField) return;
+    // ↑ in the input goes back to the last row; ↓ on the last row goes into the input.
+    if (inField) {
+      if (event.key === "ArrowUp" && rows.length > 0) {
+        event.preventDefault();
+        rowRefs.current[rows.length - 1]?.focus();
+      }
+      return;
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const focused = rowRefs.current.indexOf(document.activeElement as HTMLButtonElement);
       const step = event.key === "ArrowDown" ? 1 : -1;
+      if (step > 0 && focused === rows.length - 1 && takesText) {
+        textRef.current?.focus();
+        return;
+      }
       const next =
         focused < 0
           ? step > 0
@@ -247,39 +266,58 @@ function OpenCard({
                 multiple={question.mode === "multiple"}
                 chosen={isRowChosen(draft, row)}
                 disabled={disabled}
-                onChoose={() => update(chooseRow(question, draft, row))}
-              >
-                {row.other && draft.other && (
-                  <AnswerField
-                    ref={textRef}
-                    className="mt-2"
-                    placeholder={OTHER_PLACEHOLDER}
-                    value={draft.text}
-                    disabled={disabled}
-                    onChange={(e) => update({ ...draft, text: e.target.value })}
-                  />
-                )}
-              </OptionRow>
+                onChoose={() => {
+                  const next = chooseRow(question, draft, row);
+                  // A single pick replaces the written answer.
+                  update(next.other ? next : { ...next, text: "" });
+                }}
+              />
             ))}
           </div>
         )}
-        {question.mode === "text" && (
-          <div className="border-t border-hairline px-4 py-3">
-            <AnswerField
+        {error && (
+          <p className="border-t border-hairline px-4 pt-2 text-footnote text-danger" role="alert">
+            {error}
+          </p>
+        )}
+        <div
+          className={cn(
+            "flex items-center gap-2 px-4 py-2.5",
+            !error && "border-t border-hairline",
+          )}
+        >
+          {otherRow && (
+            // biome-ignore lint/a11y/useAriaPropsSupportedByRole: role is checkbox or radio, both take aria-checked
+            <button
+              type="button"
+              role={question.mode === "multiple" ? "checkbox" : "radio"}
+              aria-checked={draft.other}
+              aria-label={OTHER_LABEL}
+              disabled={disabled}
+              onClick={() => {
+                if (question.mode === "multiple" && draft.other)
+                  update(chooseRow(question, draft, otherRow));
+                else {
+                  pickOther();
+                  textRef.current?.focus();
+                }
+              }}
+              className="no-drag flex shrink-0 items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-fg/20 disabled:opacity-60"
+            >
+              <ChoiceMark multiple={question.mode === "multiple"} chosen={draft.other} inline />
+            </button>
+          )}
+          {takesText ? (
+            <AnswerInput
               ref={textRef}
+              label={otherRow ? OTHER_LABEL : question.prompt}
               placeholder={OTHER_PLACEHOLDER}
+              picked={draft.other}
               value={draft.text}
               disabled={disabled}
-              onChange={(e) => update({ ...draft, text: e.target.value })}
+              onFocus={pickOther}
+              onChange={(e) => writeText(e.target.value)}
             />
-          </div>
-        )}
-
-        <div className="flex items-center gap-2 border-t border-hairline px-4 py-2.5">
-          {error ? (
-            <span className="min-w-0 flex-1 text-footnote text-danger" role="alert">
-              {error}
-            </span>
           ) : (
             <span className="flex-1" />
           )}
@@ -327,21 +365,7 @@ function OptionRow({
         onClick={onChoose}
         className="no-drag flex w-full items-start gap-2.5 rounded-[8px] text-left outline-none focus-visible:ring-2 focus-visible:ring-fg/20 disabled:opacity-60"
       >
-        <span
-          aria-hidden
-          className={cn(
-            "mt-[3px] inline-flex size-4 shrink-0 items-center justify-center transition-colors duration-150",
-            multiple ? "rounded-[4px]" : "rounded-full",
-            chosen ? "bg-fg text-page" : "bg-field shadow-[inset_0_0_0_1px_var(--border-default)]",
-          )}
-        >
-          {chosen &&
-            (multiple ? (
-              <IconCheck size={12} strokeWidth={2.5} />
-            ) : (
-              <span className="size-1.5 rounded-full bg-page" />
-            ))}
-        </span>
+        <ChoiceMark multiple={multiple} chosen={chosen} />
         <span className="min-w-0 flex-1">
           <span className="block text-body font-semibold text-fg">
             {row.label}
@@ -362,27 +386,55 @@ function OptionRow({
   );
 }
 
-/**
- * The card's own answer field (2026-12-07, Burak: "diğer kısmındaki tasarımı beğenmedim"): a quiet
- * framed box in the card's lines, not the app's pill search field; it grows with the text.
- */
-function AnswerField({
+/** The card's answer input, in line with Atla / Gönder (a pill like them). */
+function AnswerInput({
   ref,
-  className,
+  label,
+  picked,
   ...rest
-}: ComponentProps<"textarea"> & { ref: Ref<HTMLTextAreaElement> }) {
+}: ComponentProps<"input"> & { ref: Ref<HTMLInputElement>; label: string; picked: boolean }) {
   return (
-    <textarea
+    <input
       ref={ref}
-      rows={1}
+      type="text"
+      aria-label={label}
       className={cn(
-        "no-drag selectable block max-h-40 min-h-9 w-full resize-none [field-sizing:content]",
-        "rounded-[8px] border border-hairline bg-transparent px-3 py-[7px] text-body text-fg",
-        "outline-none placeholder:text-fg-3 transition-colors duration-150",
-        "hover:border-border focus:border-fg/35 disabled:opacity-50",
-        className,
+        "no-drag selectable h-7 min-w-0 flex-1 rounded-full border bg-transparent px-3 text-body text-fg",
+        "outline-none placeholder:text-fg-3 transition-colors duration-150 disabled:opacity-50",
+        picked ? "border-fg/35" : "border-hairline hover:border-border focus:border-fg/35",
       )}
       {...rest}
     />
+  );
+}
+
+/** The radio / checkbox mark of a row. */
+function ChoiceMark({
+  multiple,
+  chosen,
+  inline = false,
+}: {
+  multiple: boolean;
+  chosen: boolean;
+  /** Centred on its line (the Diğer input) instead of on a label's first line. */
+  inline?: boolean;
+}) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        !inline && "mt-[3px]",
+        "inline-flex size-4 shrink-0 items-center justify-center transition-colors duration-150",
+        multiple ? "rounded-[4px]" : "rounded-full",
+        chosen ? "bg-fg text-page" : "bg-field shadow-[inset_0_0_0_1px_var(--border-default)]",
+      )}
+    >
+      {chosen &&
+        (multiple ? (
+          <IconCheck size={12} strokeWidth={2.5} />
+        ) : (
+          <span className="size-1.5 rounded-full bg-page" />
+        ))}
+    </span>
   );
 }
