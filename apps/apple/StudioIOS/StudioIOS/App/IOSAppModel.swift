@@ -1420,7 +1420,9 @@ final class IOSAppModel {
             accounts = (try? await loadedAccounts) ?? accounts
             conversations = try await loadedConvs
             if currentBrandId == nil || !brands.contains(where: { $0.id == currentBrandId }) {
-                currentBrandId = conversations.first?.brandId ?? brands.first?.id
+                // The newest chat may belong to an archived brand (not in `brands`): skip it.
+                let listed = Set(brands.map(\.id))
+                currentBrandId = conversations.first(where: { $0.brandId.map(listed.contains) ?? false })?.brandId ?? brands.first?.id
             }
             loadError = nil
             if !isSample { notifier.requestAuthorizationIfNeeded() }
