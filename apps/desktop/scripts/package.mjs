@@ -24,6 +24,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -138,7 +139,12 @@ async function nsisEnv() {
     tmpdir(),
     `studio-nsis-${createHash("sha1").update(templates).digest("hex").slice(0, 8)}`,
   );
-  rmSync(short, { force: true });
+  // the link from an earlier build: unlink it (rmSync refuses a link to a folder)
+  try {
+    unlinkSync(short);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
   symlinkSync(templates, short);
   const dir = join(out, "nsis-short-path");
   rmSync(dir, { recursive: true, force: true });
