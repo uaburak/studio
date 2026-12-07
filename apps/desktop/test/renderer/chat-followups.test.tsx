@@ -249,7 +249,8 @@ describe("step rows", () => {
       </QueryClientProvider>,
     );
     const details = screen.getByTestId("step-details");
-    expect(details.textContent).toContain("generate_post");
+    // What the step did, never the tool's code name (2026-12-07).
+    expect(details.textContent).not.toContain("generate_post");
     // The post's job is not in the feed (no API here): it still offers the post.
     expect(within(details).getByRole("button", { name: "Postu aç" })).toBeInTheDocument();
   });

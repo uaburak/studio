@@ -72,10 +72,10 @@ describe("ürün postu şablonu: varsayılanlar ve markanın değerleri", () => 
 });
 
 describe("ürün kutusu (dinamik bölge)", () => {
-  it("iki satırlık ürün düzeninde ürün kutusu y 460–1248, kenarlardan 60 px içeride", () => {
+  it("iki satırlık ürün düzeninde ürün kutusu seri çizgisinden başlar: y 613–1248, kenarlardan 60 px içeride", () => {
     const zone = postImageZone(L, { texts: productTexts, footerLogos });
     expect(ImageZone.parse(zone)).toEqual(zone);
-    expect(px(zone.product.top)).toBe(460);
+    expect(px(zone.product.top)).toBe(613);
     expect(px(zone.product.bottom)).toBe(1248);
     expect(Math.round(zone.product.left * 1080)).toBe(60);
     expect(Math.round(zone.product.right * 1080)).toBe(1020);
@@ -85,13 +85,15 @@ describe("ürün kutusu (dinamik bölge)", () => {
     ]);
   });
 
-  it("metin uzadıkça ürün kutusu aşağı iner (sabit değil)", () => {
+  it("metin kısa da olsa uzun da olsa ürün kutusu aynı çizgiden başlar (gridde aynı yükseklik)", () => {
     const twoLineName = [
       { x: 60, y: 150, width: 960, height: 184 },
       { x: 60, y: 374, width: 960, height: 57.6 },
     ];
     const zone = postImageZone(L, { texts: twoLineName, footerLogos });
-    expect(px(zone.product.top)).toBe(552);
+    expect(px(zone.product.top)).toBe(613);
+    const short = postImageZone(L, { texts: productTexts, footerLogos });
+    expect(short.product).toEqual(zone.product);
   });
 
   it("üstte hiçbir şey yoksa ürün yukarı genişler; logo yoksa aşağı", () => {

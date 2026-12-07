@@ -21,6 +21,7 @@ import { Card } from "../../components/ui/popover.tsx";
 import { useImageZoom } from "../../components/ui/zoomable-image.tsx";
 import { assetUrl } from "../../lib/api.ts";
 import { approvalFollowJob } from "../../lib/job-follow.ts";
+import { thumbUrl } from "../../lib/thumbnail.ts";
 import type { ChatImage } from "../../lib/transcript.ts";
 import { useJobList, useJobsSnapshot } from "../../state/studio.tsx";
 import { useContent } from "../posts/data.ts";
@@ -39,7 +40,14 @@ import {
   successorOf,
 } from "./approvals-model.ts";
 
-export function ApprovalCard({ approvalId }: { approvalId: string }) {
+export function ApprovalCard({
+  approvalId,
+  note,
+}: {
+  approvalId: string;
+  /** The message's own sentence about the picture (shown above an open card). */
+  note?: string | undefined;
+}) {
   const query = useApproval(approvalId);
   if (!query.data) {
     const gone = (query.error as { status?: unknown } | null)?.status === 404;
@@ -58,7 +66,93 @@ export function ApprovalCard({ approvalId }: { approvalId: string }) {
       </Card>
     );
   }
-  return <ApprovalCardBody approval={query.data} />;
+  return <FoldingApprovalCard approval={query.data} note={note} />;
+}
+
+/**
+ * The card in the chat: one that still asks (or needs a look) is open; a picture that was placed
+ * into its post with a clean check folds to one line (thumbnail, post, "yerleşti"), so a batch of
+ * pictures is a short list. A click opens the whole card (picture, report).
+ */
+function FoldingApprovalCard({
+  approval,
+  note,
+}: {
+  approval: ApprovalRequest;
+  note?: string | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const content = useContent(approval.contentId);
+  const jobs = useJobList();
+  const placing = approvalFollowJob(jobs, approval);
+  const report = approval.checkReport;
+  // Only a post's picture folds (it was placed by itself); a photo upgrade the owner decided stays.
+  const quiet =
+    approval.status === "approved" &&
+    approval.contentId !== null &&
+    (!report || (report.passed && !report.needsReview));
+  if (!quiet || open) {
+    return (
+      <>
+        {note && !quiet && <p className="selectable my-2 text-body text-fg">{note}</p>}
+        <ApprovalCardBody approval={approval} />
+        {quiet && (
+          <button
+            type="button"
+            onClick={() => setOpen(false)}
+            className="-mt-2 mb-2 text-footnote text-fg-3 hover:text-fg"
+          >
+            Daralt
+          </button>
+        )}
+      </>
+    );
+  }
+  const assetId = approval.approvedAssetId ?? approval.assetIds[0] ?? null;
+  const tries = report?.attempts?.length ?? 1;
+  return (
+    <button
+      type="button"
+      data-testid="approval-folded"
+      onClick={() => setOpen(true)}
+      aria-label="Görsel kartını aç"
+      className="group my-1 flex h-11 w-full min-w-0 items-center gap-2.5 rounded-[10px] px-2 text-left text-body hover:bg-control"
+    >
+      {assetId ? (
+        <img
+          src={thumbUrl(assetId, 32)}
+          alt=""
+          draggable={false}
+          loading="lazy"
+          className="size-8 shrink-0 rounded-[6px] object-cover"
+        />
+      ) : (
+        <span className="size-8 shrink-0 rounded-[6px] bg-control" />
+      )}
+      {placing ? (
+        <Spinner size={12} />
+      ) : (
+        <IconCheck size={13} strokeWidth={2.25} className="shrink-0 text-success" />
+      )}
+      <span className="min-w-0 truncate font-medium text-fg">
+        {content.data?.title ?? APPROVAL_KIND_LABEL[approval.kind]}
+      </span>
+      <span className="min-w-0 shrink truncate text-fg-2">
+        {placing
+          ? "görsel posta yerleştiriliyor"
+          : approval.contentId
+            ? "görseli üretildi ve posta yerleşti"
+            : "görseli onaylandı"}
+        {report?.passed ? " · kontrol temiz" : ""}
+        {tries > 1 ? ` · ${tries} denemede` : ""}
+      </span>
+      <IconChevronRight
+        size={12}
+        strokeWidth={1.75}
+        className="ml-auto shrink-0 text-fg-3 group-hover:text-fg"
+      />
+    </button>
+  );
 }
 
 export function ApprovalCardBody({ approval }: { approval: ApprovalRequest }) {

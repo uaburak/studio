@@ -296,10 +296,10 @@ describe("@product / @post mentions", () => {
     const user = items.find((i) => i.kind === "user");
     expect(user?.kind === "user" && user.entityMentions).toHaveLength(1);
     const reply = items.find((i) => i.kind === "assistant");
-    expect(reply?.kind === "assistant" && reply.blocks.map((b) => b.kind)).toEqual([
-      "text",
-      "approval",
-    ]);
+    // The picture's own sentence is folded into its card (one block, the text as its note).
+    expect(reply?.kind === "assistant" && reply.blocks.map((b) => b.kind)).toEqual(["approval"]);
+    const card = reply?.kind === "assistant" ? reply.blocks[0] : null;
+    expect(card?.kind === "approval" && Boolean(card.note)).toBe(true);
   });
 });
 

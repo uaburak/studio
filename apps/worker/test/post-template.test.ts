@@ -430,7 +430,7 @@ describe("yeniden denemede kayıtlı sürümden Picture ve bölge", () => {
     ]);
     expect(found?.slot).toMatchObject({ slide: 0, slotId: "1:1", label: "Picture" });
     expect(found?.theme).toBe("light");
-    expect(Math.round((found?.zone.product.top ?? 0) * 1440)).toBe(150 + 92 + 120);
+    expect(Math.round((found?.zone.product.top ?? 0) * 1440)).toBe(613); // the series line (not text bottom + gap);
     // A picture already placed: nothing to queue.
     expect(
       templatePictureOf(L, [
@@ -1237,7 +1237,8 @@ describe("ürün postu şablonu: bütün iş (content.generate, engine wecra)", 
       approval: { kind: "product_image", contentId: "content_1", slotId: byName("Picture")?.id },
     });
     const textBottom = type.y + heightOf(type);
-    expect(payload.zone.product.top).toBeCloseTo((textBottom + 120) / 1440, 3);
+    // The series line: the box starts at y613 however short the text block is.
+    expect(Math.max(textBottom + 120, 613) / 1440).toBeCloseTo(payload.zone.product.top, 3);
     expect(payload.zone.product.bottom).toBeCloseTo((1309 - 61) / 1440, 2);
     expect(payload.zone.overlays.map((o) => o.kind)).toEqual(["text", "logo"]);
     expect(payload.prompt).toContain("dark greenhouse");

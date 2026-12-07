@@ -409,7 +409,7 @@ function AssistantBlockView({
         />
       );
     case "approval":
-      return <ApprovalCard approvalId={block.approvalId} />;
+      return <ApprovalCard approvalId={block.approvalId} note={block.note} />;
     case "notice":
     case "unknown":
       return <NoticeLine text={block.text} />;

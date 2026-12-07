@@ -1,0 +1,240 @@
+// An accepted plan's production, as one board in its chat card (2026-12-07, Burak: "ne yaptığını
+// adım adım göremiyorum, bitince toplu göremiyorum"). One tile per post: what it is busy with
+// right now (sırada → tasarlanıyor → görsel üretiliyor → hazır), then its finished picture. The
+// header counts the posts that are really ready: a product post whose AI picture is still being
+// made is not "bitti". When everything is done the board is the batch's summary: every post side
+// by side, in the plan's order, as the grid will show them.
+import { isTerminalJobStatus, type Job, type Plan, type PlanItem } from "@studio/contract";
+import { useContext } from "react";
+import { useContent, useVersion } from "../../features/posts/data.ts";
+import { designedItems } from "../../features/posts/plan-model.ts";
+import { openPlanPage, openPostDetail } from "../../features/posts/store.ts";
+import { ApiContext } from "../../lib/api.ts";
+import { shortDate } from "../../lib/format.ts";
+import { followState } from "../../lib/job-follow.ts";
+import { thumbUrl } from "../../lib/thumbnail.ts";
+import { useJobsSnapshot } from "../../state/studio.tsx";
+import { cn, Spinner } from "../ui/controls.tsx";
+import { IconCheck, IconWarning } from "../ui/icons.tsx";
+import { useNow } from "./blocks-clock.ts";
+
+export type BoardPhase = "waiting" | "designing" | "picture" | "placing" | "ready" | "stuck";
+
+export interface BoardTile {
+  item: PlanItem;
+  phase: BoardPhase;
+  /** What the job says it is doing right now (running phases), or why it is stuck. */
+  detail: string | null;
+}
+
+const PHASE_LABEL: Record<BoardPhase, string> = {
+  waiting: "Sırada",
+  designing: "Tasarlanıyor",
+  picture: "Görsel üretiliyor",
+  placing: "Görsel yerleştiriliyor",
+  ready: "Hazır",
+  stuck: "Takıldı",
+};
+
+function jobErrorText(job: Job | undefined): string | null {
+  const error = job?.error as { message?: unknown } | string | undefined;
+  if (typeof error === "string") return error;
+  return typeof error?.message === "string" ? error.message : null;
+}
+
+/** The post a job works on: its own `contentId`, or the post its picture is for. */
+function jobContentId(job: Job): string | null {
+  if (job.contentId) return job.contentId;
+  const approval = (job.payload as { approval?: { contentId?: unknown } }).approval;
+  return typeof approval?.contentId === "string" ? approval.contentId : null;
+}
+
+/**
+ * Each post's phase, from the plan's own generation record and the live jobs: after the design
+ * succeeded a post is still busy while a picture job (image.generate) or the render that places
+ * the picture runs for it.
+ */
+export function boardTiles(
+  plan: Plan,
+  jobs: readonly Job[],
+  presence: Parameters<typeof followState>[1],
+  now: number,
+): BoardTile[] {
+  const items = designedItems(plan.items.filter((i) => i.status === "accepted"));
+  return items.map((item) => {
+    const generation = item.generation;
+    if (!generation) return { item, phase: "waiting", detail: null };
+    const own = jobs.find((j) => j.id === generation.jobId);
+    const status = own?.status ?? generation.status;
+    if (status === "failed" || status === "cancelled")
+      return { item, phase: "stuck", detail: jobErrorText(own) ?? generation.error ?? null };
+    if (!isTerminalJobStatus(status)) {
+      const state = own ? followState(own, presence, now) : null;
+      if (state?.kind === "stuck") return { item, phase: "stuck", detail: state.detail };
+      return status === "queued"
+        ? { item, phase: "waiting", detail: null }
+        : { item, phase: "designing", detail: own?.progressMessage ?? null };
+    }
+    const after = jobs.filter(
+      (j) =>
+        j.id !== generation.jobId &&
+        !isTerminalJobStatus(j.status) &&
+        item.contentId !== null &&
+        jobContentId(j) === item.contentId,
+    );
+    const picture = after.find((j) => j.type === "image.generate");
+    if (picture)
+      return {
+        item,
+        phase: "picture",
+        detail: picture.status === "queued" ? "Sırada" : (picture.progressMessage ?? null),
+      };
+    if (after.length > 0) return { item, phase: "placing", detail: null };
+    return { item, phase: "ready", detail: null };
+  });
+}
+
+/** "6/10 hazır · 2 görsel üretiliyor · 1 tasarlanıyor · 1 sırada". */
+export function boardSummary(tiles: readonly BoardTile[]): string {
+  const count = (p: BoardPhase) => tiles.filter((t) => t.phase === p).length;
+  const ready = count("ready");
+  if (tiles.length > 0 && ready === tiles.length) return `${ready} post hazır`;
+  const parts = [
+    `${ready}/${tiles.length} hazır`,
+    count("picture") ? `${count("picture")} görsel üretiliyor` : null,
+    count("placing") ? `${count("placing")} görsel yerleştiriliyor` : null,
+    count("designing") ? `${count("designing")} tasarlanıyor` : null,
+    count("waiting") ? `${count("waiting")} sırada` : null,
+    count("stuck") ? `${count("stuck")} takıldı` : null,
+  ].filter(Boolean);
+  return parts.join(" · ");
+}
+
+export function PlanBoard({ plan, onRetry }: { plan: Plan; onRetry(): void }) {
+  const { jobs, presence } = useJobsSnapshot();
+  const now = useNow(5_000, true);
+  const tiles = boardTiles(plan, jobs, presence, now);
+  const ready = tiles.filter((t) => t.phase === "ready").length;
+  const stuck = tiles.filter((t) => t.phase === "stuck");
+  const done = tiles.length > 0 && ready === tiles.length;
+  const busy = tiles.some((t) => t.phase !== "ready" && t.phase !== "stuck");
+  return (
+    <div data-testid="plan-board" className="flex min-w-0 flex-1 flex-col gap-2.5 px-1 py-1">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-footnote">
+        {busy ? (
+          <Spinner size={11} />
+        ) : done ? (
+          <IconCheck size={12} strokeWidth={2.5} className="text-success" />
+        ) : null}
+        <span
+          data-testid="plan-follow"
+          className={cn("font-medium", done ? "text-fg" : "text-fg-2")}
+        >
+          {done ? "Üretim bitti: " : "Üretim: "}
+          {boardSummary(tiles)}
+        </span>
+        {stuck.length > 0 && (
+          <>
+            <span className="min-w-0 truncate text-danger">· {stuck[0]?.detail ?? ""}</span>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="font-medium text-accent-text hover:underline"
+            >
+              Yeniden dene
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          onClick={() => openPlanPage(plan.id, plan.brandId)}
+          className="ml-auto shrink-0 text-fg-2 hover:text-fg hover:underline"
+        >
+          Planı aç
+        </button>
+      </div>
+      <div
+        className="h-[3px] overflow-hidden rounded-full bg-control"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={tiles.length}
+        aria-valuenow={ready}
+      >
+        <div
+          className="h-full rounded-full bg-accent transition-[width] duration-500"
+          style={{ width: `${tiles.length ? (ready / tiles.length) * 100 : 0}%` }}
+        />
+      </div>
+      <ul className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2">
+        {tiles.map((tile) => (
+          <Tile key={tile.item.id} tile={tile} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The tile with its post's picture; without the API (tests, previews) the state alone. */
+function Tile({ tile }: { tile: BoardTile }) {
+  const api = useContext(ApiContext);
+  return api ? <LiveTile tile={tile} /> : <TileView tile={tile} picture={null} />;
+}
+
+function LiveTile({ tile }: { tile: BoardTile }) {
+  const content = useContent(tile.item.contentId);
+  const version = useVersion(tile.item.contentId, content.data?.currentVersion?.version);
+  return <TileView tile={tile} picture={version.data?.slides[0]?.renderedAssetId ?? null} />;
+}
+
+function TileView({ tile, picture }: { tile: BoardTile; picture: string | null }) {
+  const { item, phase, detail } = tile;
+  const working = phase !== "ready" && phase !== "stuck";
+  return (
+    <li className="min-w-0">
+      <button
+        type="button"
+        disabled={!item.contentId}
+        onClick={() => item.contentId && openPostDetail(item.contentId)}
+        aria-label={`Üretim panosu: ${item.title}, ${PHASE_LABEL[phase]}`}
+        title={detail ?? undefined}
+        className="group flex w-full min-w-0 flex-col gap-1.5 text-left"
+      >
+        <span
+          className="relative block w-full overflow-hidden rounded-[8px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
+          style={{ aspectRatio: "3 / 4" }}
+        >
+          {picture && (
+            <img
+              src={thumbUrl(picture, 160)}
+              alt=""
+              draggable={false}
+              loading="lazy"
+              className={cn("size-full object-cover", working && "opacity-45")}
+            />
+          )}
+          {working && (
+            <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-1.5 text-center text-caption text-fg-2">
+              {phase === "waiting" ? null : <Spinner size={13} />}
+              {PHASE_LABEL[phase]}
+            </span>
+          )}
+          {phase === "stuck" && (
+            <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-caption text-danger">
+              <IconWarning size={14} />
+              {PHASE_LABEL.stuck}
+            </span>
+          )}
+        </span>
+        <span className="min-w-0">
+          <span className="block truncate text-footnote font-medium text-fg group-hover:underline">
+            {item.title}
+          </span>
+          <span className="block truncate text-caption text-fg-3">
+            {item.date ? shortDate(item.date) : "—"}
+            {phase === "ready" ? "" : ` · ${PHASE_LABEL[phase]}`}
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+}

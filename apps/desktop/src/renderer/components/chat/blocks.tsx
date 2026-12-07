@@ -10,9 +10,10 @@ import type {
   WorkerPresence,
 } from "@studio/contract";
 import { isTerminalJobStatus } from "@studio/contract";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { SimilarMark } from "../../features/calendar/special-day-views.tsx";
 import { CONTENT_TYPE_LABEL } from "../../features/posts/board.ts";
+import { useContent, useVersion } from "../../features/posts/data.ts";
 import { EstimateDialog, needsEstimate } from "../../features/posts/estimate.tsx";
 import {
   acceptGeneratesByDefault,
@@ -21,9 +22,11 @@ import {
   productImageSlotsOf,
   reelsOf,
 } from "../../features/posts/plan-model.ts";
-import { openPlanPage } from "../../features/posts/store.ts";
+import { openPlanPage, openPostDetail } from "../../features/posts/store.ts";
+import { ApiContext } from "../../lib/api.ts";
 import { formatDuration, shortDate } from "../../lib/format.ts";
 import { followState, followSummary } from "../../lib/job-follow.ts";
+import { thumbUrl } from "../../lib/thumbnail.ts";
 import {
   type ConsentFollow,
   type StepGroup,
@@ -56,6 +59,7 @@ import {
 import { useNow } from "./blocks-clock.ts";
 import { StepThumbnails } from "./images.tsx";
 import { FollowLine, PostJobDetails, usePostJob } from "./job-follow.tsx";
+import { PlanBoard } from "./plan-board.tsx";
 
 export { useNow } from "./blocks-clock.ts";
 
@@ -120,9 +124,13 @@ export function StepLine({ group, onToggle }: { group: StepGroup; onToggle(): vo
         <StepThumbnails images={group.thumbnails} />
       </div>
       {group.isExpanded && (
-        <ul className="mt-1 ml-[6px] flex animate-fade-in flex-col gap-0.5 border-l border-hairline pl-3">
+        // One framed list, a row per step (each opens on its own to what it really did).
+        <ul
+          data-testid="step-list"
+          className="mt-1.5 flex animate-fade-in flex-col divide-y divide-hairline rounded-[10px] border border-hairline"
+        >
           {group.steps.map((step) => (
-            <li key={step.id}>
+            <li key={step.id} className="min-w-0 px-3 py-1.5">
               <StepItem step={step} group={group} />
             </li>
           ))}
@@ -226,13 +234,59 @@ function StepDetails({ step, refs }: { step: ToolStepPart; refs: readonly string
           {step.state === "error" ? `Hata: ${step.summary}` : step.summary}
         </p>
       )}
-      <p className="text-footnote text-fg-3">
-        {STATE_TEXT[step.state]} · araç <code className="font-mono">{step.name}</code>
-      </p>
+      {!step.summary && refs.length === 0 && (
+        <p className="text-footnote text-fg-3">{STATE_TEXT[step.state]}</p>
+      )}
+      {refs.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {refs.map((contentId) => (
+            <StepPost key={contentId} contentId={contentId} />
+          ))}
+        </div>
+      )}
       {refs.map((contentId) => (
         <PostJobDetails key={contentId} contentId={contentId} />
       ))}
     </div>
+  );
+}
+
+/** A post a step made or touched, as it is now: its picture and title (a click opens it). */
+function StepPost({ contentId }: { contentId: string }) {
+  const api = useContext(ApiContext);
+  return api ? <LiveStepPost contentId={contentId} /> : null;
+}
+
+function LiveStepPost({ contentId }: { contentId: string }) {
+  const content = useContent(contentId);
+  const version = useVersion(contentId, content.data?.currentVersion?.version);
+  const picture = version.data?.slides[0]?.renderedAssetId ?? null;
+  if (!content.data) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => openPostDetail(contentId)}
+      aria-label={`Adımın postu: ${content.data.title}`}
+      className="group flex w-[96px] min-w-0 flex-col gap-1 text-left"
+    >
+      <span
+        className="block w-full overflow-hidden rounded-[8px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
+        style={{ aspectRatio: "3 / 4" }}
+      >
+        {picture && (
+          <img
+            src={thumbUrl(picture, 96)}
+            alt=""
+            draggable={false}
+            loading="lazy"
+            className="size-full object-cover"
+          />
+        )}
+      </span>
+      <span className="truncate text-caption text-fg-2 group-hover:text-fg group-hover:underline">
+        {content.data.title}
+      </span>
+    </button>
   );
 }
 
@@ -395,6 +449,13 @@ export function PlanProposalCard({
       ? setEstimating("plain")
       : void controller.acceptAndGenerate(plan);
   const acceptOnly = () => void controller.acceptPlan(plan);
+  // The production board lists the same posts (with their state and picture): no second list.
+  const board =
+    plan.status === "accepted" &&
+    !generateError &&
+    !busy &&
+    !handMadeOnly(plan) &&
+    !generationNotStarted(plan);
   return (
     <div className="my-3.5 rounded-[12px] border border-hairline">
       <div className="flex items-start gap-3 px-4 pt-3 pb-2">
@@ -406,7 +467,7 @@ export function PlanProposalCard({
         </div>
         <TagPill tone={status.tone}>{status.label}</TagPill>
       </div>
-      <ul className="border-t border-hairline">
+      <ul className={cn("border-t border-hairline", board && "hidden")}>
         {shown.map((item) => (
           <li
             key={item.id}
@@ -428,7 +489,7 @@ export function PlanProposalCard({
           </li>
         ))}
       </ul>
-      {items.length > 6 && (
+      {items.length > 6 && !board && (
         <button
           type="button"
           onClick={() => setExpanded((e) => !e)}
@@ -528,7 +589,7 @@ export function PlanProposalCard({
           ) : busy ? (
             <span className="px-1 text-footnote text-fg-2">Üretime gönderiliyor…</span>
           ) : (
-            <PlanFollow plan={plan} onRetry={() => void controller.generatePlan(plan)} />
+            <PlanBoard plan={plan} onRetry={() => void controller.generatePlan(plan)} />
           )}
         </div>
       )}
@@ -544,7 +605,7 @@ export function PlanProposalCard({
           title="Üretim başlasın mı?"
           what={
             estimating === "images"
-              ? `${toGenerate.length} post üretilecek; ${productImages} ürün postunun sahne görseli de yapay zekâyla üretilir (ücretli). Her görsel bu sohbete onay kartıyla gelir.`
+              ? `${toGenerate.length} post üretilecek; ${productImages} ürün postunun sahne görseli de yapay zekâyla üretilir (ücretli). Bu onay bütün görseller için geçerlidir, tek tek sorulmaz; ilerlemeyi plan kartındaki üretim panosundan izlersin.`
               : `${toGenerate.length} post üretilecek.`
           }
           confirmLabel={

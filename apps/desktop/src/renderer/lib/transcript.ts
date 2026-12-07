@@ -83,7 +83,16 @@ export type AssistantBlock =
   | { kind: "error"; key: string; error: ErrorPart }
   | { kind: "post"; key: string; contentId: string; version: number | null; note: string | null }
   /** A generated picture waiting for the owner's word (Onayla / Reddet / Yeniden üret). */
-  | { kind: "approval"; key: string; approvalId: string }
+  | {
+      kind: "approval";
+      key: string;
+      approvalId: string;
+      /**
+       * The message's own text ("Görsel geldi; kontrol: …") when the card is all the message
+       * carries: the card shows it (a decided card folds to one line and says it itself).
+       */
+      note?: string;
+    }
   | { kind: "notice"; key: string; text: string }
   | { kind: "unknown"; key: string; text: string };
 
@@ -436,6 +445,7 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
         });
     }
   }
+  foldApprovalNote(blocks);
   if (message.status === "failed")
     blocks.push({ kind: "notice", key: "status", text: "Yanıt yarıda kaldı." });
   if (message.status === "cancelled")
@@ -448,6 +458,23 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
     copyText: plainText(message).trim(),
     isStreaming: message.status === "streaming",
   };
+}
+
+/**
+ * A picture's own message (text + its one approval card, written by the server when the picture
+ * arrives): the text moves into the card, so a batch of pictures reads as a list of short lines
+ * and not as a wall of repeated sentences.
+ */
+function foldApprovalNote(blocks: AssistantBlock[]): void {
+  const approvals = blocks.filter((b) => b.kind === "approval");
+  if (approvals.length !== 1 || blocks.some((b) => b.kind !== "approval" && b.kind !== "text"))
+    return;
+  const note = blocks
+    .flatMap((b) => (b.kind === "text" ? [b.markdown] : []))
+    .join(" ")
+    .trim();
+  const card = approvals[0] as Extract<AssistantBlock, { kind: "approval" }>;
+  blocks.splice(0, blocks.length, note ? { ...card, note } : card);
 }
 
 /** Tools whose step makes a plan's posts (their refs are the plan items' posts). */

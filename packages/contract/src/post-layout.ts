@@ -154,8 +154,12 @@ export interface PostLayout {
     bottomRise: number;
   };
   textColor: { light: string; dark: string };
-  /** The product box: its distance from the layers above / below and from the frame's edges. */
-  zone: { gapTop: number; gapBottom: number; edge: number; side: number };
+  /**
+   * The product box: its distance from the layers above / below and from the frame's edges.
+   * `seriesTop` is the series line: the box never starts above it, however short the text block
+   * is, so every post of the grid has the same product box (same height, same base line).
+   */
+  zone: { gapTop: number; gapBottom: number; edge: number; side: number; seriesTop: number };
 }
 
 /** The owner's Figma file (1080×1440, Matter): every value a brand's template leaves out. */
@@ -251,7 +255,8 @@ export const DEFAULT_POST_LAYOUT: PostLayout = {
   },
   textColor: { light: "#000000", dark: "#FFFFFF" },
   // The two-line product layout's product box: y 460–1248.
-  zone: { gapTop: 120, gapBottom: 61, edge: 60, side: 60 },
+  // seriesTop: a full text block (two 92 px name lines + two 48 px type lines) ends at y493; +gapTop.
+  zone: { gapTop: 120, gapBottom: 61, edge: 60, side: 60, seriesTop: 613 },
 };
 
 /** A brand's own values (`BrandKit.postLayout`): any of the defaults, each optional. */
@@ -297,6 +302,7 @@ export const PostLayoutTemplate = z
         gapBottom: Px.optional(),
         edge: Px.optional(),
         side: Px.optional(),
+        seriesTop: Px.optional(),
       })
       .optional(),
   })
@@ -474,6 +480,8 @@ export function postImageZone(layout: PostLayout, measured: MeasuredPostLayers):
   const { width: W, height: H } = layout;
   const { top, bottom } = bands(measured);
   let from = top ? top.to + layout.zone.gapTop : layout.zone.edge;
+  // The series line: a short text block does not make the product box (and the product) taller.
+  if (top?.kind === "text") from = Math.max(from, layout.zone.seriesTop);
   const to = bottom ? bottom.from - layout.zone.gapBottom : H - layout.zone.edge;
   if (to - from < H * MIN_PRODUCT_SHARE) from = Math.max(0, to - H * MIN_PRODUCT_SHARE);
   const overlays: ImageZone["overlays"] = [];

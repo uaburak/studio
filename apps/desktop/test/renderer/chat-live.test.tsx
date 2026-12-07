@@ -173,7 +173,7 @@ describe("A2: Onayla ve üret when the generation cannot start", () => {
       answerAll: vi.fn(),
     };
     render(<PlanProposalCard plan={started} busy={false} controller={stub} onEdit={() => {}} />);
-    expect(screen.getByText(/Postlar üretimde: 1 sürüyor/)).toBeInTheDocument();
+    expect(screen.getByText(/Üretim: 0\/1 hazır · 1 tasarlanıyor/)).toBeInTheDocument();
   });
 
   const cardStub = () => ({
