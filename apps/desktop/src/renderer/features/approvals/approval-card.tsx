@@ -5,7 +5,7 @@
 // old "Etiketi birebir koruyarak yerleştir" choice is gone: product pictures are never cut and
 // pasted any more, 2026-11-30). Decided cards say what happened;
 // a regenerated one links to the card that replaced it. `approval.updated` keeps it live.
-import type { ApprovalRequest } from "@studio/contract";
+import { type ApprovalRequest, isTerminalJobStatus } from "@studio/contract";
 import { useState } from "react";
 import { FollowLine } from "../../components/chat/job-follow.tsx";
 import { Button, cn, Spinner, TagPill, TextField } from "../../components/ui/controls.tsx";
@@ -84,13 +84,15 @@ function FoldingApprovalCard({
   const [open, setOpen] = useState(false);
   const content = useContent(approval.contentId);
   const jobs = useJobList();
-  const placing = approvalFollowJob(jobs, approval);
+  const follow = approvalFollowJob(jobs, approval);
+  // Only while the picture is really being placed (a finished render says nothing here).
+  const placing = follow && !isTerminalJobStatus(follow.status) ? follow : null;
   const report = approval.checkReport;
-  // Only a post's picture folds (it was placed by itself); a photo upgrade the owner decided stays.
-  const quiet =
-    approval.status === "approved" &&
-    approval.contentId !== null &&
-    (!report || (report.passed && !report.needsReview));
+  // A decided post picture is never open by itself (2026-12-07, Burak: the big card must not come
+  // open): one line, whatever the check said; the line says when the check wants a look. Only a
+  // card that still asks (pending), and a photo upgrade the owner decided, stay open.
+  const quiet = approval.status === "approved" && approval.contentId !== null;
+  const flagged = Boolean(report && (!report.passed || report.needsReview));
   if (!quiet || open) {
     return (
       <>
@@ -116,7 +118,7 @@ function FoldingApprovalCard({
       data-testid="approval-folded"
       onClick={() => setOpen(true)}
       aria-label="Görsel kartını aç"
-      className="group my-1 flex h-11 w-full min-w-0 items-center gap-2.5 rounded-[10px] px-2 text-left text-body hover:bg-control"
+      className="group flex h-10 w-full min-w-0 items-center gap-2.5 rounded-[10px] px-2 text-left text-body hover:bg-control"
     >
       {assetId ? (
         <img
@@ -143,9 +145,10 @@ function FoldingApprovalCard({
           : approval.contentId
             ? "görseli üretildi ve posta yerleşti"
             : "görseli onaylandı"}
-        {report?.passed ? " · kontrol temiz" : ""}
+        {report && !flagged ? " · kontrol temiz" : ""}
         {tries > 1 ? ` · ${tries} denemede` : ""}
       </span>
+      {flagged && <span className="shrink-0 text-footnote text-warning">kontrol gerekli</span>}
       <IconChevronRight
         size={12}
         strokeWidth={1.75}
@@ -233,7 +236,7 @@ function Candidates({
             key={image.assetId}
             className={cn(
               "group relative overflow-hidden rounded-[10px] bg-control",
-              multiple ? "w-full" : "w-[min(100%,380px)]",
+              multiple ? "w-full" : "w-[min(100%,220px)]",
               decidedOther && "opacity-45",
             )}
             style={{ aspectRatio: "4 / 5" }}
@@ -291,15 +294,23 @@ function Candidates({
 
 function CheckReport({ approval }: { approval: ApprovalRequest }) {
   const report = approval.checkReport;
+  // Closed until asked for; a failed check opens by itself (that is what needs reading).
+  const [open, setOpen] = useState(report ? !report.passed : false);
   if (!report) {
     return <p className="text-footnote text-fg-3">Yapay zekâ kontrolü çalışmadı.</p>;
   }
+  const failed = report.items.filter((i) => !i.ok).length;
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="flex items-start gap-2 text-body">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="group flex min-w-0 items-center gap-2 text-left text-body"
+      >
         <span
           className={cn(
-            "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-white",
+            "flex size-4 shrink-0 items-center justify-center rounded-full text-white",
             report.passed ? "bg-success" : "bg-danger",
           )}
         >
@@ -309,14 +320,33 @@ function CheckReport({ approval }: { approval: ApprovalRequest }) {
             <IconClose size={10} strokeWidth={3} />
           )}
         </span>
-        <span className="selectable min-w-0 flex-1 text-fg">
-          <span className="font-medium">
-            {report.passed ? "Kontrol geçti" : "Kontrolde sorun var"}
-          </span>
-          {report.summary && <span className="text-fg-2"> · {report.summary}</span>}
+        <span className="shrink-0 font-medium text-fg">
+          {report.passed ? "Kontrol geçti" : "Kontrolde sorun var"}
         </span>
-      </div>
-      {report.items.length > 0 && (
+        <span className="min-w-0 truncate text-footnote text-fg-3">
+          {report.items.length > 0
+            ? failed > 0
+              ? `${failed} sorun · ${report.items.length} madde`
+              : `${report.items.length} madde temiz`
+            : ""}
+          {report.attempts && report.attempts.length > 1
+            ? ` · ${report.attempts.length} deneme`
+            : ""}
+          {report.needsReview ? " · kontrol gerekli" : ""}
+        </span>
+        <IconChevronRight
+          size={12}
+          strokeWidth={1.75}
+          className={cn(
+            "shrink-0 text-fg-3 transition-transform duration-200 group-hover:text-fg",
+            open && "rotate-90",
+          )}
+        />
+      </button>
+      {open && report.summary && (
+        <p className="selectable pl-6 text-footnote text-fg-2">{report.summary}</p>
+      )}
+      {open && report.items.length > 0 && (
         <ul aria-label="Kontrol raporu" className="flex flex-col gap-1 pl-6">
           {report.items.map((item, index) => (
             <li key={`${index}-${item.aspect}`} className="flex items-start gap-2 text-footnote">
@@ -333,28 +363,22 @@ function CheckReport({ approval }: { approval: ApprovalRequest }) {
           ))}
         </ul>
       )}
-      {report.attempts && report.attempts.length > 1 && (
-        <details className="pl-6 text-footnote">
-          <summary className="cursor-default text-fg-2 hover:text-fg">
-            Üretim ayrıntısı · {report.attempts.length} deneme
-            {report.needsReview ? " · kontrol gerekli" : ""}
-          </summary>
-          <ol aria-label="Denemeler" className="mt-1 flex flex-col gap-0.5">
-            {report.attempts.map((a) => (
-              <li key={a.attempt} className="selectable text-fg-2">
-                <span className="font-medium text-fg">Deneme {a.attempt}</span>
-                {` (${a.strategy === "composite" ? "gerçek ürün yapıştırıldı" : "yeniden çizildi"}): `}
-                {a.passed ? "geçti" : a.problems.join("; ") || "kontrolden geçmedi"}
-                {" → "}
-                {a.outcome === "chosen"
-                  ? "seçildi"
-                  : a.outcome === "retried"
-                    ? "yeniden üretildi"
-                    : "kullanılmadı"}
-              </li>
-            ))}
-          </ol>
-        </details>
+      {open && report.attempts && report.attempts.length > 1 && (
+        <ol aria-label="Denemeler" className="flex flex-col gap-0.5 pl-6 text-footnote">
+          {report.attempts.map((a) => (
+            <li key={a.attempt} className="selectable text-fg-2">
+              <span className="font-medium text-fg">Deneme {a.attempt}</span>
+              {` (${a.strategy === "composite" ? "gerçek ürün yapıştırıldı" : "yeniden çizildi"}): `}
+              {a.passed ? "geçti" : a.problems.join("; ") || "kontrolden geçmedi"}
+              {" → "}
+              {a.outcome === "chosen"
+                ? "seçildi"
+                : a.outcome === "retried"
+                  ? "yeniden üretildi"
+                  : "kullanılmadı"}
+            </li>
+          ))}
+        </ol>
       )}
     </div>
   );

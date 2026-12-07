@@ -455,7 +455,9 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
     key: `m-${message.id}`,
     message,
     blocks,
-    copyText: plainText(message).trim(),
+    // A picture's own message is its card: nothing to copy (and no empty row under it).
+    copyText:
+      blocks.length === 1 && blocks[0]?.kind === "approval" ? "" : plainText(message).trim(),
     isStreaming: message.status === "streaming",
   };
 }
