@@ -1,7 +1,7 @@
 // The chat lab (dev only, ?demo=chat-lab; 2026-12-07, Burak: "tarayıcıda canlı canlı hızlıca
 // düzenleyelim, sonra uygulamaya aktarırız"): the production tile's mesh gradient with live
 // controls (they set the CSS variables of styles/app.css on this page only), the board's tiles in
-// every phase, and the /demo conversation playing beside them with the real chat components.
+// every phase.
 // "Değerleri kopyala" gives the tuned :root block to paste into styles/app.css.
 import type { PlanItem } from "@studio/contract";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
@@ -9,7 +9,6 @@ import { type BoardPhase, type BoardTile, TileView } from "../../components/chat
 import { Button, SegmentedControl } from "../../components/ui/controls.tsx";
 import { MeshGradient } from "../../components/ui/mesh-gradient.tsx";
 import { registerLocalAssetUrls } from "../../lib/api.ts";
-import { DemoChat } from "../chat-demo/demo-chat.tsx";
 import { DEMO_SCRIPT, demoImageUrls } from "../chat-demo/script.ts";
 
 type Theme = "light" | "dark";
@@ -27,39 +26,17 @@ interface MeshValues {
   "--mesh-pace": number;
   "--mesh-orbit": number;
   "--mesh-opacity": number;
+  "--mesh-noise": number;
 }
 
 const MOTION = {
-  "--mesh-blur": 26,
-  "--mesh-size": 78,
+  "--mesh-blur": 40,
+  "--mesh-size": 105,
   "--mesh-pace": 1,
   "--mesh-orbit": 30,
   "--mesh-opacity": 1,
+  "--mesh-noise": 0.35,
 } as const;
-
-/** The app's values (styles/app.css: light on :root, dark on the dark theme). */
-const APP_VALUES: Record<Theme, MeshValues> = {
-  light: {
-    "--mesh-base-1": "#ffe1cc",
-    "--mesh-base-2": "#e3d9ff",
-    "--mesh-base-3": "#cdf3ea",
-    "--mesh-c1": "#ff9b6b",
-    "--mesh-c2": "#a78bfa",
-    "--mesh-c3": "#3fd8b4",
-    "--mesh-c4": "#6aa8ff",
-    ...MOTION,
-  },
-  dark: {
-    "--mesh-base-1": "#2a1830",
-    "--mesh-base-2": "#161a36",
-    "--mesh-base-3": "#0f2a2a",
-    "--mesh-c1": "#c2410c",
-    "--mesh-c2": "#7c3aed",
-    "--mesh-c3": "#0d9488",
-    "--mesh-c4": "#2563eb",
-    ...MOTION,
-  },
-};
 
 type Colors = Pick<
   MeshValues,
@@ -72,69 +49,45 @@ type Colors = Pick<
   | "--mesh-c4"
 >;
 
-/** Palettes, each in a light and a dark version (applied to the theme on screen). */
+/** One hue in close tones (Burak: "bu kadar renk istemiyorum"), light and dark. */
+function tones(light: string[], dark: string[]): Record<Theme, Colors> {
+  const colors = (t: string[]): Colors => ({
+    "--mesh-base-1": t[0] ?? "",
+    "--mesh-base-2": t[1] ?? "",
+    "--mesh-base-3": t[2] ?? "",
+    "--mesh-c1": t[3] ?? "",
+    "--mesh-c2": t[4] ?? "",
+    "--mesh-c3": t[5] ?? "",
+    "--mesh-c4": t[6] ?? "",
+  });
+  return { light: colors(light), dark: colors(dark) };
+}
+
+/** Palettes, each one hue family in a light and a dark version. The first is the app's. */
+const MOR = tones(
+  ["#ece7f8", "#e2dbf5", "#efeaf9", "#c4b5f2", "#a993e8", "#dcd2f8", "#b6a5ee"],
+  ["#1c1930", "#221d3b", "#181628", "#4a3f8f", "#6553b8", "#352d68", "#5a4aa6"],
+);
 const PRESETS: Record<string, Record<Theme, Colors>> = {
-  Studio: { light: APP_VALUES.light, dark: APP_VALUES.dark },
-  "Gün batımı": {
-    light: {
-      "--mesh-base-1": "#ffd6bd",
-      "--mesh-base-2": "#ffc9d9",
-      "--mesh-base-3": "#e6d4ff",
-      "--mesh-c1": "#ff7a45",
-      "--mesh-c2": "#f0559b",
-      "--mesh-c3": "#ffb020",
-      "--mesh-c4": "#9b6bff",
-    },
-    dark: {
-      "--mesh-base-1": "#3a1420",
-      "--mesh-base-2": "#2a1236",
-      "--mesh-base-3": "#3a2410",
-      "--mesh-c1": "#e0481b",
-      "--mesh-c2": "#be185d",
-      "--mesh-c3": "#d97706",
-      "--mesh-c4": "#6d28d9",
-    },
-  },
-  Deniz: {
-    light: {
-      "--mesh-base-1": "#cdeeff",
-      "--mesh-base-2": "#d4dcff",
-      "--mesh-base-3": "#c9f5e6",
-      "--mesh-c1": "#38bdf8",
-      "--mesh-c2": "#6366f1",
-      "--mesh-c3": "#2dd4bf",
-      "--mesh-c4": "#a78bfa",
-    },
-    dark: {
-      "--mesh-base-1": "#0b2233",
-      "--mesh-base-2": "#141a3d",
-      "--mesh-base-3": "#06291f",
-      "--mesh-c1": "#0369a1",
-      "--mesh-c2": "#4338ca",
-      "--mesh-c3": "#0f766e",
-      "--mesh-c4": "#6d28d9",
-    },
-  },
-  Turuncu: {
-    light: {
-      "--mesh-base-1": "#ffe0c7",
-      "--mesh-base-2": "#ffd1b0",
-      "--mesh-base-3": "#fff0dc",
-      "--mesh-c1": "#ff7a1a",
-      "--mesh-c2": "#ff4d4d",
-      "--mesh-c3": "#ffb347",
-      "--mesh-c4": "#ff8fab",
-    },
-    dark: {
-      "--mesh-base-1": "#33160a",
-      "--mesh-base-2": "#2b0f14",
-      "--mesh-base-3": "#33240a",
-      "--mesh-c1": "#ea580c",
-      "--mesh-c2": "#b91c1c",
-      "--mesh-c3": "#b45309",
-      "--mesh-c4": "#9d174d",
-    },
-  },
+  Mor: MOR,
+  Turuncu: tones(
+    ["#fbeee4", "#f8e3d4", "#fdf3eb", "#f6c3a0", "#f0a774", "#f9d8c0", "#f3b68c"],
+    ["#2a1b12", "#331f13", "#22160f", "#8a4a22", "#b45f2a", "#663619", "#9c5426"],
+  ),
+  Mavi: tones(
+    ["#e6edf8", "#dbe5f5", "#edf2fa", "#b3c8ef", "#93afe6", "#d0dcf6", "#a5bdeb"],
+    ["#141b2e", "#18213a", "#111726", "#2f4a8a", "#3d5fb3", "#243866", "#3654a0"],
+  ),
+  Gri: tones(
+    ["#eeeeef", "#e6e6e8", "#f2f2f3", "#cfcfd4", "#b9b9c0", "#dedee2", "#c5c5cb"],
+    ["#1b1b1e", "#212124", "#171719", "#45454c", "#5a5a63", "#36363b", "#505058"],
+  ),
+};
+
+/** The app's values (styles/app.css: light on :root, dark on the dark theme). */
+const APP_VALUES: Record<Theme, MeshValues> = {
+  light: { ...MOR.light, ...MOTION },
+  dark: { ...MOR.dark, ...MOTION },
 };
 
 const UNIT: Partial<Record<keyof MeshValues, string>> = {
@@ -308,6 +261,14 @@ export function ChatLab() {
             value={values["--mesh-opacity"]}
             onChange={(n) => set("--mesh-opacity", n)}
           />
+          <Slider
+            label="Noise"
+            min={0}
+            max={1}
+            step={0.05}
+            value={values["--mesh-noise"]}
+            onChange={(n) => set("--mesh-noise", n)}
+          />
         </Group>
         <div className="flex gap-2">
           <Button
@@ -374,11 +335,6 @@ export function ChatLab() {
               />
             ))}
           </ul>
-        </Group>
-        <Group title="Sohbet demosu (gerçek bileşenler, /demo senaryosu)">
-          <div className="flex h-[860px] max-w-[820px] flex-col overflow-hidden rounded-[12px] border border-hairline">
-            <DemoChat onExit={() => {}} />
-          </div>
         </Group>
       </main>
     </div>

@@ -251,44 +251,48 @@
 }
 
 /* A post being made (components/ui/mesh-gradient.tsx; 2026-12-07, Burak: "soft renkli mesh
-   gradient animasyonu"): soft colour blobs drifting under a blur. Every value is a variable, so
-   the chat lab (?demo=chat-lab) can tune it live; the values below are the app's. */
+   gradient animasyonu", then "bu kadar renk istemiyorum, noise ekleyelim, şekiller şekil
+   değiştirsin, renkler iç içe geçsin"): one hue family in close tones, big soft blobs that flow
+   into each other, circle their orbits, breathe and change shape, under a fine grain. Every value
+   is a variable, so the chat lab (?demo=chat-lab) can tune it live; the values below are the
+   app's. */
 :root {
-  /* Light: bright, clearly different hues. */
-  --mesh-base-1: #ffe1cc;
-  --mesh-base-2: #e3d9ff;
-  --mesh-base-3: #cdf3ea;
-  --mesh-c1: #ff9b6b;
-  --mesh-c2: #a78bfa;
-  --mesh-c3: #3fd8b4;
-  --mesh-c4: #6aa8ff;
-  --mesh-text: rgb(0 0 0 / 0.62);
-  --mesh-blur: 26px;
-  --mesh-size: 78%;
+  /* Light: soft lavender tones. */
+  --mesh-base-1: #ece7f8;
+  --mesh-base-2: #e2dbf5;
+  --mesh-base-3: #efeaf9;
+  --mesh-c1: #c4b5f2;
+  --mesh-c2: #a993e8;
+  --mesh-c3: #dcd2f8;
+  --mesh-c4: #b6a5ee;
+  --mesh-text: rgb(0 0 0 / 0.6);
+  --mesh-blur: 40px;
+  --mesh-size: 105%;
   --mesh-pace: 1;
   --mesh-orbit: 30%;
   --mesh-opacity: 1;
+  --mesh-noise: 0.35;
 }
-/* Dark: deep, saturated hues on a dark ground. */
+/* Dark: deep violet tones. */
 :root[data-theme="dark"] {
-  --mesh-base-1: #2a1830;
-  --mesh-base-2: #161a36;
-  --mesh-base-3: #0f2a2a;
-  --mesh-c1: #c2410c;
-  --mesh-c2: #7c3aed;
-  --mesh-c3: #0d9488;
-  --mesh-c4: #2563eb;
+  --mesh-base-1: #1c1930;
+  --mesh-base-2: #221d3b;
+  --mesh-base-3: #181628;
+  --mesh-c1: #4a3f8f;
+  --mesh-c2: #6553b8;
+  --mesh-c3: #352d68;
+  --mesh-c4: #5a4aa6;
   --mesh-text: rgb(255 255 255 / 0.86);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --mesh-base-1: #2a1830;
-    --mesh-base-2: #161a36;
-    --mesh-base-3: #0f2a2a;
-    --mesh-c1: #c2410c;
-    --mesh-c2: #7c3aed;
-    --mesh-c3: #0d9488;
-    --mesh-c4: #2563eb;
+    --mesh-base-1: #1c1930;
+    --mesh-base-2: #221d3b;
+    --mesh-base-3: #181628;
+    --mesh-c1: #4a3f8f;
+    --mesh-c2: #6553b8;
+    --mesh-c3: #352d68;
+    --mesh-c4: #5a4aa6;
     --mesh-text: rgb(255 255 255 / 0.86);
   }
 }
@@ -305,45 +309,57 @@
   opacity: var(--mesh-opacity);
   isolation: isolate;
 }
+/* The grain over the colours. */
+.mesh-gradient::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 160px 160px;
+  opacity: var(--mesh-noise);
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
 .mesh-gradient > span {
   position: absolute;
   width: var(--mesh-size);
   aspect-ratio: 1;
-  border-radius: 999px;
+  border-radius: 60% 40% 55% 45% / 50% 60% 40% 50%;
   filter: blur(var(--mesh-blur));
-  opacity: 0.95;
-  will-change: transform, scale;
-  /* Each blob circles its own orbit (the mesh flows round) and breathes. */
+  opacity: 0.9;
+  will-change: transform, scale, border-radius;
+  /* Each blob circles its own orbit (the mesh flows round), breathes and changes shape. */
   animation:
     mesh-orbit calc(var(--mesh-dur, 6s) * var(--mesh-pace)) linear infinite,
-    mesh-breathe calc(var(--mesh-dur, 6s) * var(--mesh-pace) * 0.6) ease-in-out infinite alternate;
+    mesh-breathe calc(var(--mesh-dur, 6s) * var(--mesh-pace) * 0.6) ease-in-out infinite alternate,
+    mesh-morph calc(var(--mesh-dur, 6s) * var(--mesh-pace) * 0.8) ease-in-out infinite;
   animation-delay: var(--mesh-delay, 0s);
 }
 .mesh-gradient > span:nth-child(1) {
   background: var(--mesh-c1);
-  top: -25%;
-  left: -20%;
+  top: -30%;
+  left: -25%;
   --mesh-dur: 6s;
 }
 .mesh-gradient > span:nth-child(2) {
   background: var(--mesh-c2);
-  top: 10%;
-  right: -35%;
+  top: 5%;
+  right: -40%;
   --mesh-dur: 7.5s;
-  animation-direction: reverse, alternate-reverse;
+  animation-direction: reverse, alternate-reverse, reverse;
 }
 .mesh-gradient > span:nth-child(3) {
   background: var(--mesh-c3);
-  bottom: -30%;
-  left: -10%;
+  bottom: -35%;
+  left: -15%;
   --mesh-dur: 8.5s;
 }
 .mesh-gradient > span:nth-child(4) {
   background: var(--mesh-c4);
-  bottom: -20%;
-  right: -25%;
+  bottom: -25%;
+  right: -30%;
   --mesh-dur: 5.5s;
-  animation-direction: reverse, alternate-reverse;
+  animation-direction: reverse, alternate-reverse, reverse;
 }
 @keyframes mesh-orbit {
   from {
@@ -359,6 +375,21 @@
   }
   to {
     scale: 1.2;
+  }
+}
+@keyframes mesh-morph {
+  0%,
+  100% {
+    border-radius: 60% 40% 55% 45% / 50% 60% 40% 50%;
+  }
+  25% {
+    border-radius: 35% 65% 40% 60% / 65% 35% 60% 40%;
+  }
+  50% {
+    border-radius: 50% 50% 30% 70% / 40% 70% 30% 60%;
+  }
+  75% {
+    border-radius: 70% 30% 60% 40% / 45% 40% 60% 55%;
   }
 }
 
