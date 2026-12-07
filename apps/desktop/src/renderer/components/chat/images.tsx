@@ -21,7 +21,7 @@ export function ImageGrid({ images, className }: { images: ChatImage[]; classNam
         const aspect = aspectOf(image);
         // Never crop: a known size gets its exact aspect box; an unknown one lays out at the
         // picture's own proportions once it loads.
-        const width = single ? Math.min(480, aspect >= 1 ? 480 : 360 * aspect) : 168;
+        const width = single ? Math.min(480, aspect >= 1 ? 480 : 360 * aspect) : 120;
         return (
           <ZoomableImage
             key={`${image.assetId}-${index}`}
@@ -36,7 +36,7 @@ export function ImageGrid({ images, className }: { images: ChatImage[]; classNam
                 ? "size-full object-contain"
                 : cn(
                     "block h-auto w-auto",
-                    single ? "max-h-[360px] max-w-[480px]" : "max-w-[168px]",
+                    single ? "max-h-[360px] max-w-[480px]" : "max-w-[120px]",
                   )
             }
           >

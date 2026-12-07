@@ -202,7 +202,8 @@ export function ApprovalDetails({ approval }: { approval: ApprovalRequest }) {
   const problems = report ? shownProblems(report) : [];
   const warnings = report ? report.items.flatMap((i) => itemWarning(i) ?? []) : [];
   return (
-    <FoldBody>
+    // Under the row's words, no extra line: the list's frame already holds it (Burak: "toparla").
+    <FoldBody className="ml-[22px] border-l-0 pl-0">
       <div data-testid="approval-details" className="flex min-w-0 flex-wrap items-start gap-3.5">
         <Candidates
           approval={approval}
