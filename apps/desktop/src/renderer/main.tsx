@@ -34,6 +34,19 @@ if (import.meta.env.DEV && container && params.get("demo") === "post-editor") {
       </StrictMode>,
     ),
   );
+} else if (import.meta.env.DEV && container && params.get("demo") === "chat-lab") {
+  // The chat lab: live mesh gradient controls, the board's tiles, the /demo conversation.
+  void import("./features/chat-lab/chat-lab.tsx").then(({ ChatLab }) =>
+    createRoot(container).render(
+      <StrictMode>
+        <StudioProvider>
+          <LiveAccessProvider>
+            <ChatLab />
+          </LiveAccessProvider>
+        </StudioProvider>
+      </StrictMode>,
+    ),
+  );
 } else if (container) {
   createRoot(container).render(
     <StrictMode>

@@ -251,57 +251,78 @@
 }
 
 /* A post being made (components/ui/mesh-gradient.tsx; 2026-12-07, Burak: "soft renkli mesh
-   gradient animasyonu"): soft colour blobs drifting under a blur. */
+   gradient animasyonu"): soft colour blobs drifting under a blur. Every value is a variable, so
+   the chat lab (?demo=chat-lab) can tune it live; the values below are the app's. */
+:root {
+  --mesh-base-1: #f3d9c4;
+  --mesh-base-2: #d9d2f1;
+  --mesh-base-3: #c8e6df;
+  --mesh-c1: #f7b99a;
+  --mesh-c2: #b9a6f2;
+  --mesh-c3: #94dcc8;
+  --mesh-c4: #9fc4f5;
+  --mesh-blur: 22px;
+  --mesh-size: 85%;
+  --mesh-pace: 1;
+  --mesh-opacity: 1;
+  --mesh-opacity-dark: 0.9;
+}
 .mesh-gradient {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  background: linear-gradient(160deg, #f3d9c4 0%, #d9d2f1 55%, #c8e6df 100%);
+  background: linear-gradient(
+    160deg,
+    var(--mesh-base-1) 0%,
+    var(--mesh-base-2) 55%,
+    var(--mesh-base-3) 100%
+  );
+  opacity: var(--mesh-opacity);
   isolation: isolate;
 }
 .mesh-gradient > span {
   position: absolute;
-  width: 85%;
+  width: var(--mesh-size);
   aspect-ratio: 1;
   border-radius: 999px;
-  filter: blur(22px);
+  filter: blur(var(--mesh-blur));
   opacity: 0.9;
   will-change: transform;
-  animation: mesh-drift var(--mesh-dur, 9s) ease-in-out infinite alternate;
+  animation: mesh-drift calc(var(--mesh-dur, 9s) * var(--mesh-pace)) ease-in-out infinite alternate;
   animation-delay: var(--mesh-delay, 0s);
 }
 .mesh-gradient > span:nth-child(1) {
-  background: #f7b99a;
+  background: var(--mesh-c1);
   top: -25%;
   left: -20%;
   --mesh-dur: 8s;
 }
 .mesh-gradient > span:nth-child(2) {
-  background: #b9a6f2;
+  background: var(--mesh-c2);
   top: 10%;
   right: -35%;
   --mesh-dur: 10s;
   animation-direction: alternate-reverse;
 }
 .mesh-gradient > span:nth-child(3) {
-  background: #94dcc8;
+  background: var(--mesh-c3);
   bottom: -30%;
   left: -10%;
   --mesh-dur: 11s;
 }
 .mesh-gradient > span:nth-child(4) {
-  background: #9fc4f5;
+  background: var(--mesh-c4);
   bottom: -20%;
   right: -25%;
   --mesh-dur: 7s;
   animation-direction: alternate-reverse;
 }
 :root[data-theme="dark"] .mesh-gradient {
-  opacity: 0.9;
+  opacity: var(--mesh-opacity-dark);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .mesh-gradient {
-    opacity: 0.9;
+    opacity: var(--mesh-opacity-dark);
   }
 }
 @keyframes mesh-drift {

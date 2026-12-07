@@ -216,14 +216,14 @@ export function PlanBoard({ plan, onRetry }: { plan: Plan; onRetry(): void }) {
   );
 }
 
-interface TileViewer {
+export interface TileViewer {
   register(itemId: string, assetId: string | null, box: Element | null): void;
   /** Opens the viewer on the tile's picture; false: it has none yet. */
   open(itemId: string): boolean;
 }
 
 /** The tile with its post's picture; without the API (tests, previews) the state alone. */
-interface TileProps {
+export interface TileProps {
   tile: BoardTile;
   view: TileViewer;
   /** The tile's place on the board (its gradient's phase). */
@@ -252,7 +252,7 @@ function LiveTile({ tile, view, seed }: TileProps) {
   );
 }
 
-function TileView({ tile, picture, view, seed }: TileProps & { picture: string | null }) {
+export function TileView({ tile, picture, view, seed }: TileProps & { picture: string | null }) {
   const { item, phase, detail } = tile;
   const working = phase !== "ready" && phase !== "stuck";
   // Being made: a soft drifting gradient under the design so far (a post in line stays still).
