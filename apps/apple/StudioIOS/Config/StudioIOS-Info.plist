@@ -2,29 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Studio, aynı Wi-Fi ağındaki Mac'ini bulup ona bağlanmak için yerel ağı kullanır.</string>
-	<key>NSBonjourServices</key>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>_studio._tcp</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
 	</array>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Sohbete, medyaya, ürünlere ve post görsel yuvalarına fotoğraf ve video eklemek için fotoğraf arşivine erişilir.</string>
-	<key>StudioBaseBundleID</key>
-	<string>$(STUDIO_BUNDLE_ID)</string>
-	<key>StudioAppGroup</key>
-	<string>group.$(STUDIO_BUNDLE_ID)</string>
-	<key>StudioAppIdentifierPrefix</key>
-	<string>$(AppIdentifierPrefix)</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Post görsellerini Fotoğraflar'a kaydetmek için fotoğraf arşivine ekleme izni gerekir.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>Mac'teki QR kodu okutarak iPhone'u bağlamak ve sohbete ya da post görsellerine kamerayla çektiğin fotoğrafı eklemek için kameraya erişilir.</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>tr</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>tr</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -52,18 +39,35 @@
 			</array>
 		</dict>
 	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_studio._tcp</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Mac'teki QR kodu okutarak iPhone'u bağlamak ve sohbete ya da post görsellerine kamerayla çektiğin fotoğrafı eklemek için kameraya erişilir.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Studio, aynı Wi-Fi ağındaki Mac'ini bulup ona bağlanmak için yerel ağı kullanır.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Sohbette mesajını sesle yazdırmak (dikte) için mikrofon kullanılır.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Post görsellerini Fotoğraflar'a kaydetmek için fotoğraf arşivine ekleme izni gerekir.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Sohbete, medyaya, ürünlere ve post görsel yuvalarına fotoğraf ve video eklemek için fotoğraf arşivine erişilir.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Söylediklerini sohbet kutusuna yazıya çevirmek için konuşma tanıma kullanılır; destekleniyorsa iPhone'da işlenir.</string>
-	<key>UIBackgroundModes</key>
-	<array>
-		<string>fetch</string>
-	</array>
-	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array>
-		<string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
-	</array>
+	<key>StudioAppGroup</key>
+	<string>group.$(STUDIO_BUNDLE_ID)</string>
+	<key>StudioAppIdentifierPrefix</key>
+	<string>$(AppIdentifierPrefix)</string>
+	<key>StudioBaseBundleID</key>
+	<string>$(STUDIO_BUNDLE_ID)</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -81,11 +85,9 @@
 			</array>
 		</dict>
 	</dict>
-	<key>CFBundleLocalizations</key>
+	<key>UIBackgroundModes</key>
 	<array>
-		<string>tr</string>
+		<string>fetch</string>
 	</array>
-	<key>CFBundleDevelopmentRegion</key>
-	<string>tr</string>
 </dict>
 </plist>
