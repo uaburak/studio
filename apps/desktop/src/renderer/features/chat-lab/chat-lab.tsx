@@ -9,6 +9,7 @@ import { type BoardPhase, type BoardTile, TileView } from "../../components/chat
 import { Button, SegmentedControl } from "../../components/ui/controls.tsx";
 import { MeshGradient } from "../../components/ui/mesh-gradient.tsx";
 import { registerLocalAssetUrls } from "../../lib/api.ts";
+import { DemoChat } from "../chat-demo/demo-chat.tsx";
 import { DEMO_SCRIPT, demoImageUrls } from "../chat-demo/script.ts";
 
 type Theme = "light" | "dark";
@@ -145,6 +146,7 @@ export function ChatLab() {
   const values = sets[theme];
   const [copied, setCopied] = useState(false);
   const [withPicture, setWithPicture] = useState(true);
+  const [part, setPart] = useState<"gradient" | "chat">("chat");
   const picture = DEMO_SCRIPT.images[0]?.id ?? null;
 
   useEffect(() => {
@@ -176,6 +178,15 @@ export function ChatLab() {
           options={[
             { value: "dark", label: "Koyu" },
             { value: "light", label: "Açık" },
+          ]}
+        />
+        <SegmentedControl<string>
+          label="Bölüm"
+          value={part}
+          onChange={(p) => setPart(p as "gradient" | "chat")}
+          options={[
+            { value: "chat", label: "Sohbet" },
+            { value: "gradient", label: "Gradient" },
           ]}
         />
         <Group title="Hazır paletler">
@@ -292,52 +303,59 @@ export function ChatLab() {
         </pre>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
-        <Group title="Büyük önizleme">
-          <div className="flex flex-wrap gap-4">
-            <div className="relative h-[300px] w-[225px] overflow-hidden rounded-[14px]">
-              <MeshGradient seed={0} />
-              <span className="absolute inset-0 flex items-center justify-center text-body font-medium text-(--mesh-text)">
-                Tasarlanıyor
-              </span>
+      {part === "chat" ? (
+        <main className="flex min-w-0 flex-1 flex-col">
+          {/* Waits at step 0: Bir adım moves it on (Burak: "/demo'yu durdur"). */}
+          <DemoChat autoplay={false} />
+        </main>
+      ) : (
+        <main className="flex min-w-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
+          <Group title="Büyük önizleme">
+            <div className="flex flex-wrap gap-4">
+              <div className="relative h-[300px] w-[225px] overflow-hidden rounded-[14px]">
+                <MeshGradient seed={0} />
+                <span className="absolute inset-0 flex items-center justify-center text-body font-medium text-(--mesh-text)">
+                  Tasarlanıyor
+                </span>
+              </div>
+              <div className="relative h-[300px] w-[225px] overflow-hidden rounded-[14px]">
+                <MeshGradient seed={3} />
+                {withPicture && picture && (
+                  <img
+                    src={demoImageUrls()[picture]}
+                    alt=""
+                    className="relative size-full object-cover opacity-35 mix-blend-luminosity"
+                  />
+                )}
+                <span className="absolute inset-0 flex items-center justify-center text-body font-medium text-(--mesh-text)">
+                  Görsel üretiliyor
+                </span>
+              </div>
             </div>
-            <div className="relative h-[300px] w-[225px] overflow-hidden rounded-[14px]">
-              <MeshGradient seed={3} />
-              {withPicture && picture && (
-                <img
-                  src={demoImageUrls()[picture]}
-                  alt=""
-                  className="relative size-full object-cover opacity-35 mix-blend-luminosity"
-                />
-              )}
-              <span className="absolute inset-0 flex items-center justify-center text-body font-medium text-(--mesh-text)">
-                Görsel üretiliyor
-              </span>
-            </div>
-          </div>
-          <label className="mt-2 flex items-center gap-2 text-footnote text-fg-2">
-            <input
-              type="checkbox"
-              checked={withPicture}
-              onChange={(e) => setWithPicture(e.target.checked)}
-            />
-            İkinci kartta tasarım taslağı görünsün
-          </label>
-        </Group>
-        <Group title="Pano kartları · her aşama (uygulamadaki bileşen)">
-          <ul className="grid max-w-[720px] grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2">
-            {tiles.map((tile, i) => (
-              <TileView
-                key={tile.item.id}
-                tile={tile}
-                picture={tile.phase === "picture" || tile.phase === "ready" ? picture : null}
-                view={noViewer}
-                seed={i}
+            <label className="mt-2 flex items-center gap-2 text-footnote text-fg-2">
+              <input
+                type="checkbox"
+                checked={withPicture}
+                onChange={(e) => setWithPicture(e.target.checked)}
               />
-            ))}
-          </ul>
-        </Group>
-      </main>
+              İkinci kartta tasarım taslağı görünsün
+            </label>
+          </Group>
+          <Group title="Pano kartları · her aşama (uygulamadaki bileşen)">
+            <ul className="grid max-w-[720px] grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2">
+              {tiles.map((tile, i) => (
+                <TileView
+                  key={tile.item.id}
+                  tile={tile}
+                  picture={tile.phase === "picture" || tile.phase === "ready" ? picture : null}
+                  view={noViewer}
+                  seed={i}
+                />
+              ))}
+            </ul>
+          </Group>
+        </main>
+      )}
     </div>
   );
 }

@@ -22,19 +22,28 @@ const CONNECTION_LABEL: Record<DemoConnection, string | null> = {
   polling: "Yeniden bağlanıyor…",
 };
 
-export function DemoChat({ onExit, player: given }: { onExit(): void; player?: DemoPlayer }) {
+export function DemoChat({
+  onExit,
+  player: given,
+  autoplay = true,
+}: {
+  onExit?: () => void;
+  player?: DemoPlayer;
+  /** false (the chat lab): the script waits at step 0 and moves on Bir adım. */
+  autoplay?: boolean;
+}) {
   const root = useRef<HTMLDivElement | null>(null);
   const [player] = useState(() => given ?? new DemoPlayer({ root: () => root.current }));
   const snapshot = useSyncExternalStore(player.subscribe, player.getSnapshot);
 
   useEffect(() => {
     const undo = registerLocalAssetUrls(demoImageUrls(player.script));
-    player.play();
+    if (autoplay) player.play();
     return () => {
       player.stop();
       undo();
     };
-  }, [player]);
+  }, [player, autoplay]);
 
   const connection = CONNECTION_LABEL[snapshot.engine.connection];
   return (
@@ -59,8 +68,13 @@ export function DemoChat({ onExit, player: given }: { onExit(): void; player?: D
             </Button>
           )
         )}
-        <Button size="sm" variant="secondary" onClick={() => player.restart()}>
-          Baştan oynat
+        {!snapshot.finished && (
+          <Button size="sm" variant="secondary" onClick={() => player.step()}>
+            Bir adım
+          </Button>
+        )}
+        <Button size="sm" variant="secondary" onClick={() => player.restart(autoplay)}>
+          Baştan
         </Button>
         <SegmentedControl<string>
           label="Hız"
@@ -72,9 +86,11 @@ export function DemoChat({ onExit, player: given }: { onExit(): void; player?: D
             { value: "2", label: "2×" },
           ]}
         />
-        <Button size="sm" variant="ghost" onClick={onExit}>
-          Kapat
-        </Button>
+        {onExit && (
+          <Button size="sm" variant="ghost" onClick={onExit}>
+            Kapat
+          </Button>
+        )}
       </section>
       <div ref={root} data-chat-demo="" className="relative flex min-h-0 flex-1 flex-col">
         <DemoSession key={snapshot.generation} engine={snapshot.engine} />

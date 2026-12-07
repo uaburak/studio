@@ -296,6 +296,70 @@
     --mesh-text: rgb(255 255 255 / 0.86);
   }
 }
+/* A post in line: the same mesh in greys (Burak: "sırada kısmında gri renkte olsun"). */
+[data-mesh-tone="waiting"] {
+  --mesh-base-1: #ededee;
+  --mesh-base-2: #e6e6e8;
+  --mesh-base-3: #f1f1f2;
+  --mesh-c1: #d2d2d6;
+  --mesh-c2: #c2c2c8;
+  --mesh-c3: #dfdfe2;
+  --mesh-c4: #cacace;
+  --mesh-text: rgb(0 0 0 / 0.5);
+}
+/* A post that failed: the mesh in reds ("hatalarda kırmızı renkte gradient"). */
+[data-mesh-tone="stuck"] {
+  --mesh-base-1: #fbe7e5;
+  --mesh-base-2: #f8dcd9;
+  --mesh-base-3: #fdeeec;
+  --mesh-c1: #f4b3ac;
+  --mesh-c2: #ee968c;
+  --mesh-c3: #f8cdc8;
+  --mesh-c4: #f1a69d;
+  --mesh-text: rgb(150 20 20 / 0.85);
+}
+:root[data-theme="dark"] [data-mesh-tone="waiting"] {
+  --mesh-base-1: #1e1e20;
+  --mesh-base-2: #232326;
+  --mesh-base-3: #1a1a1c;
+  --mesh-c1: #4a4a50;
+  --mesh-c2: #5e5e66;
+  --mesh-c3: #38383d;
+  --mesh-c4: #54545b;
+  --mesh-text: rgb(255 255 255 / 0.6);
+}
+:root[data-theme="dark"] [data-mesh-tone="stuck"] {
+  --mesh-base-1: #2a1313;
+  --mesh-base-2: #331616;
+  --mesh-base-3: #221010;
+  --mesh-c1: #8a2a24;
+  --mesh-c2: #b3362d;
+  --mesh-c3: #66201b;
+  --mesh-c4: #9c302a;
+  --mesh-text: rgb(255 220 215 / 0.92);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) [data-mesh-tone="waiting"] {
+    --mesh-base-1: #1e1e20;
+    --mesh-base-2: #232326;
+    --mesh-base-3: #1a1a1c;
+    --mesh-c1: #4a4a50;
+    --mesh-c2: #5e5e66;
+    --mesh-c3: #38383d;
+    --mesh-c4: #54545b;
+    --mesh-text: rgb(255 255 255 / 0.6);
+  }
+  :root:not([data-theme="light"]) [data-mesh-tone="stuck"] {
+    --mesh-base-1: #2a1313;
+    --mesh-base-2: #331616;
+    --mesh-base-3: #221010;
+    --mesh-c1: #8a2a24;
+    --mesh-c2: #b3362d;
+    --mesh-c3: #66201b;
+    --mesh-c4: #9c302a;
+    --mesh-text: rgb(255 220 215 / 0.92);
+  }
+}
 .mesh-gradient {
   position: absolute;
   inset: 0;

@@ -107,8 +107,18 @@ export class DemoPlayer {
     this.emit();
   }
 
-  /** A fresh conversation from the first step. */
-  restart(): void {
+  /** One step by hand (the chat lab), the clock stopped. */
+  step(): void {
+    if (this.playing) this.stop();
+    const step = this.script.steps[this.index];
+    if (!step) return;
+    this.index += 1;
+    this.playStep(step);
+    this.emit();
+  }
+
+  /** A fresh conversation from the first step; `autoplay` false leaves it at step 0. */
+  restart(autoplay = true): void {
     this.clearTimers();
     this.playing = false;
     this.index = 0;
@@ -116,7 +126,7 @@ export class DemoPlayer {
     this.generation += 1;
     this.engineValue = new DemoEngine(this.script, this.options.now);
     this.emit();
-    this.play();
+    if (autoplay) this.play();
   }
 
   setSpeed(speed: DemoSpeed): void {

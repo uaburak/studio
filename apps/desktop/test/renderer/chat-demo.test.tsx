@@ -134,7 +134,7 @@ describe("/demo in a new chat", () => {
     fireEvent.click(screen.getByLabelText("Gönder"));
     await flush(10);
     expect(screen.getByText("Test senaryosu · gerçek veri yok")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Baştan oynat" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Baştan" })).toBeInTheDocument();
     expect(chatRequests(live.calls, before)).toEqual([]);
     // The first steps arrive two seconds apart; still nothing goes out.
     await flush(STEP * 4);

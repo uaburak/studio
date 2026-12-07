@@ -255,8 +255,11 @@ function LiveTile({ tile, view, seed }: TileProps) {
 export function TileView({ tile, picture, view, seed }: TileProps & { picture: string | null }) {
   const { item, phase, detail } = tile;
   const working = phase !== "ready" && phase !== "stuck";
-  // Being made: a soft drifting gradient under the design so far (a post in line stays still).
+  // Being made: a soft drifting gradient under the design so far; a post in line drifts in grey
+  // and a stuck one in red (Burak, 2026-12-07).
   const making = working && phase !== "waiting";
+  const tone =
+    phase === "waiting" ? "waiting" : phase === "stuck" ? "stuck" : making ? "making" : null;
   const edit = () => item.contentId && openPostDetail(item.contentId);
   return (
     <li className="min-w-0">
@@ -273,7 +276,7 @@ export function TileView({ tile, picture, view, seed }: TileProps & { picture: s
           className="relative block w-full overflow-hidden rounded-[8px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
           style={{ aspectRatio: "3 / 4" }}
         >
-          {making && <MeshGradient seed={seed} />}
+          {tone && <MeshGradient seed={seed} tone={tone} />}
           {picture && (
             <img
               src={thumbUrl(picture, 160)}
@@ -293,14 +296,14 @@ export function TileView({ tile, picture, view, seed }: TileProps & { picture: s
             <span
               className={cn(
                 "absolute inset-0 flex flex-col items-center justify-center px-1.5 text-center text-caption",
-                making ? "font-medium text-(--mesh-text)" : "text-fg-2",
+                "font-medium text-(--mesh-text)",
               )}
             >
               {PHASE_LABEL[phase]}
             </span>
           )}
           {phase === "stuck" && (
-            <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-caption text-danger">
+            <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-caption font-medium text-(--mesh-text)">
               <IconWarning size={14} />
               {PHASE_LABEL.stuck}
             </span>
