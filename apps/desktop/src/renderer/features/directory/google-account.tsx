@@ -1,10 +1,13 @@
-// "Google ile giriş yap" of this computer (main/directory/service.ts): the account the iPhone
-// signs in with to find this computer and pair without a code. Ayarlar → Hesap and the first-run
-// guide's "Mac ve iPhone" step show it; cloud mode and the web app do not (`available: false`).
-import { useCallback, useEffect, useState } from "react";
+// "Google ile giriş yap" of this computer (main/directory/service.ts): the account Studio opens
+// with in local mode (the sign-in screen, sign-in-screen.tsx) and the one the iPhone signs in
+// with to find this computer and pair without a code. Ayarlar → Hesap and the setup guide's
+// "iPhone ve uzaktan erişim" step show it; cloud mode and the web app do not (`available: false`).
+// Every view reads the one store (features/directory/store.ts).
+import { useCallback, useState } from "react";
 import type { DirectoryBridge, DirectoryView } from "../../../shared/directory-ipc.ts";
 import { Button, cn, Spinner } from "../../components/ui/controls.tsx";
 import { bridge } from "../../lib/bridge.ts";
+import { setDirectoryView, useDirectoryState } from "./store.ts";
 
 export const GOOGLE_SIGN_IN_NOTE =
   "Aynı Google hesabıyla giriş yapan iPhone bu bilgisayarı kendiliğinden bulur ve kodsuz eşleşir. Verilerin bu bilgisayarda kalır; Google yalnızca kim olduğunu doğrular.";
@@ -23,31 +26,21 @@ export interface DirectoryControls {
 }
 
 export function useDirectory(): DirectoryControls {
-  const [view, setView] = useState<DirectoryView | null>(null);
+  const { view } = useDirectoryState();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    const d = directoryBridge();
-    if (!d) return;
-    let alive = true;
-    void d.view().then((v) => {
-      if (alive) setView(v);
-    });
-    const off = d.onChange((v) => setView(v));
-    return () => {
-      alive = false;
-      off();
-    };
-  }, []);
 
   const signIn = useCallback(async () => {
     const d = directoryBridge();
     if (!d) return;
     setMessage(null);
-    const result = await d.signIn();
-    if (result.ok) setView(result.view);
-    else setMessage(result.message);
+    try {
+      const result = await d.signIn();
+      if (result.ok) setDirectoryView(d, result.view);
+      else setMessage(result.message);
+    } catch {
+      setMessage("Google girişi başlatılamadı. Yeniden dene.");
+    }
   }, []);
 
   const signOut = useCallback(async () => {
@@ -55,10 +48,15 @@ export function useDirectory(): DirectoryControls {
     if (!d) return;
     setBusy(true);
     setMessage(null);
-    const result = await d.signOut();
-    setBusy(false);
-    if (result.ok) setView(result.view);
-    else setMessage(result.message);
+    try {
+      const result = await d.signOut();
+      if (result.ok) setDirectoryView(d, result.view);
+      else setMessage(result.message);
+    } catch {
+      setMessage("Çıkış yapılamadı. Yeniden dene.");
+    } finally {
+      setBusy(false);
+    }
   }, []);
 
   const cancel = useCallback(() => void directoryBridge()?.cancel(), []);
@@ -91,9 +89,9 @@ export function AccountAvatar({ view, size = 36 }: { view: DirectoryView; size?:
 }
 
 /** Google's "G" (its brand colours), as on every "Sign in with Google" button. */
-function GoogleGlyph() {
+export function GoogleGlyph({ size = 14 }: { size?: number }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 48 48" aria-hidden className="shrink-0">
+    <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden className="shrink-0">
       <path
         fill="#EA4335"
         d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
@@ -144,37 +142,47 @@ export function GoogleSignInButton({
   );
 }
 
+/** The guide's line under the signed-in account: the iPhone finds this computer by itself. */
+export function signedInNote(email: string): string {
+  return `${email} ile giriş yapıldı. iPhone'da aynı hesapla giriş yapınca bu bilgisayar kendiliğinden bulunur.`;
+}
+
 /**
- * The compact block of the first-run guide: who is signed in, or the button. Hidden when the
- * directory is not available (cloud mode, web, an older main process).
+ * The compact block of the setup guide's phone step: who Studio is signed in with (the sign-in
+ * screen came first), and that the iPhone finds this computer with the same account. A session
+ * that ended offers to sign in again; the button stays only for a computer with no account (an
+ * older state). Hidden when the directory is not available (cloud mode, web, an older main
+ * process).
  */
 export function GoogleAccountCard({ className }: { className?: string }) {
   const controls = useDirectory();
   const view = controls.view;
   if (!view?.available) return null;
-  const signedIn = view.state === "signed_in" && view.account;
+  const account = view.account;
   return (
     <div
       className={cn("flex flex-col gap-2 rounded-[12px] border border-border px-4 py-3", className)}
     >
-      {signedIn && view.account ? (
-        <div className="flex items-center gap-3">
-          <AccountAvatar view={view} size={32} />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-body-lg text-fg">{view.account.name}</div>
-            <div className="truncate text-footnote text-fg-2">
-              {view.account.email} · iPhone'un bu hesapla eşleşir
+      {account ? (
+        <>
+          <div className="flex items-center gap-3">
+            <AccountAvatar view={view} size={32} />
+            <div className="min-w-0 flex-1">
+              {account.name && <div className="truncate text-body-lg text-fg">{account.name}</div>}
+              <p className="text-footnote text-fg-2">{signedInNote(account.email)}</p>
             </div>
           </div>
-        </div>
+          {(view.state === "expired" || view.state === "signing_in") && (
+            <div>
+              <GoogleSignInButton controls={controls} label="Google ile yeniden giriş yap" />
+            </div>
+          )}
+        </>
       ) : (
         <>
           <p className="text-footnote text-fg-2">{GOOGLE_SIGN_IN_NOTE}</p>
           <div>
-            <GoogleSignInButton
-              controls={controls}
-              label={view.state === "expired" ? "Google ile yeniden giriş yap" : undefined}
-            />
+            <GoogleSignInButton controls={controls} />
           </div>
         </>
       )}

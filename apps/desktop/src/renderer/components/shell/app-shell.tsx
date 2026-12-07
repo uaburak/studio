@@ -4,7 +4,9 @@
 // AppKit app's Git and Yardım menus: ⇧⌘P posts, ⇧⌘K calendar, ⇧⌘M media, ⇧⌘N new brand,
 // ⇧⌘B brand settings, ⇧⌘/ shortcuts; Yardım → Kurulumu yeniden göster, Uygulama turu).
 // While the setup guide is up the other commands wait (its output folder step cannot be
-// bypassed); a command during the app tour ends the tour first.
+// bypassed); a command during the app tour ends the tour first. Behind the sign-in screen of
+// local mode (app-root.tsx) the shell is not rendered at all, so neither the menu nor a shortcut
+// reaches it; `runMenuCommand` refuses on its own too.
 // The sidebar's and the panel's inner edges resize them.
 import { lazy, Suspense, useEffect } from "react";
 import type { MenuCommand } from "../../../shared/ipc.ts";
@@ -14,6 +16,7 @@ import { useApprovalStream } from "../../features/approvals/approvals-data.ts";
 import { openApprovalNoticeRoute } from "../../features/approvals/notice-route.ts";
 import { requestNewBrand } from "../../features/brand/new-brand-request.ts";
 import { CloudPrompts } from "../../features/cloud/prompts.tsx";
+import { currentSignInGate, signInBlocksApp } from "../../features/directory/store.ts";
 import { OnboardingSheet } from "../../features/onboarding/onboarding-sheet.tsx";
 import { isOnboardingOpen, reopenOnboarding } from "../../features/onboarding/store.ts";
 import { endTour, isTourActive, startTour, TourLayer } from "../../features/onboarding/tour.tsx";
@@ -91,6 +94,8 @@ const GUIDE_COMMANDS: ReadonlySet<MenuCommand> = new Set<MenuCommand>(["help-log
 
 export function runMenuCommand(command: MenuCommand): void {
   const s = useAppStore.getState();
+  // Signed out (local mode): nothing of the app until the sign-in (the logs folder still opens).
+  if (signInBlocksApp(currentSignInGate()) && command !== "help-logs") return;
   if (isOnboardingOpen() && !GUIDE_COMMANDS.has(command)) return;
   if (isTourActive() && command !== "help-logs") endTour();
   switch (command) {

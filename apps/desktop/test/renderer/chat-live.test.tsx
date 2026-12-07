@@ -648,7 +648,8 @@ describe("the error block's Yeniden dene", () => {
 });
 
 describe("owner name (A10)", () => {
-  it("prefers Ayarlar, then the Claude account, then the Mac user; never a fixed name", () => {
+  // Local mode's order (Ayarlar → the Google account, nothing else): sign-in-gate.test.tsx.
+  it("without a Google account: Ayarlar, then the Claude account, then the Mac user; never a fixed name", () => {
     expect(ownerName({ setting: " Ayşe ", claude: "Claude Adı", mac: "Mac Adı" })).toBe("Ayşe");
     expect(ownerName({ setting: "", claude: "Claude Adı", mac: "Mac Adı" })).toBe("Claude Adı");
     expect(ownerName({ setting: "", claude: null, mac: "Mac Adı" })).toBe("Mac Adı");

@@ -1,7 +1,9 @@
-// Ayarlar → Hesap on the owner's own computer (local mode): the Google account this computer is
-// signed in with, so the owner's iPhone finds it and pairs without a code. Studio's roles (süper
-// admin, marka admini, müşteri) stay this computer's own: the first Google sign-in makes nobody
-// anything; whoever runs Studio here is already its süper admin.
+// Ayarlar → Hesap on the owner's own computer (local mode): the Google account Studio opens with
+// on this computer (the sign-in screen, features/directory/sign-in-screen.tsx), which the owner's
+// iPhone also uses to find it and pair without a code. "Çıkış yap" takes the window back to the
+// sign-in screen; nothing of the data is deleted. Studio's roles (süper admin, marka admini,
+// müşteri) stay this computer's own: the first Google sign-in makes nobody anything; whoever runs
+// Studio here is already its süper admin.
 import { Button } from "../../../components/ui/controls.tsx";
 import {
   AccountAvatar,
@@ -12,6 +14,9 @@ import {
 } from "../../directory/google-account.tsx";
 import { ITEMS } from "../catalog.ts";
 import { Pane, Row, useConfirm } from "../parts.tsx";
+
+export const SIGN_OUT_MESSAGE =
+  "Studio giriş ekranına döner; yeniden girmek için Google ile giriş yapman gerekir. Verilerin silinmez, bu bilgisayarda kalır. Bu bilgisayar hesabın bilgisayar listesinden çıkar ve Google ile eşleşen telefonların bağlantısı kesilir; kodla eşleşen cihazlar etkilenmez.";
 
 export function GoogleAccountSection() {
   const controls = useDirectory();
@@ -73,8 +78,7 @@ export function GoogleAccountSection() {
               onClick={() =>
                 confirm({
                   title: "Google hesabından çıkılsın mı?",
-                  message:
-                    "Bu bilgisayar hesabın bilgisayar listesinden çıkar ve Google ile eşleşen telefonların bağlantısı kesilir. Kodla eşleşen cihazlar etkilenmez; verilerin bu bilgisayarda kalır.",
+                  message: SIGN_OUT_MESSAGE,
                   confirm: "Çıkış yap",
                   danger: true,
                   onConfirm: () => void controls.signOut(),

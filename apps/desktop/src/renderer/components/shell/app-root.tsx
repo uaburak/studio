@@ -1,4 +1,10 @@
 // What the window shows for who is signed in (features/access):
+// - local mode of the desktop app with no Google account on this computer (never signed in, or
+//   signed out in Ayarlar → Hesap) → the Google sign-in screen, full window, nothing of the app
+//   behind it (features/directory/sign-in-screen.tsx); a blank window until the main process
+//   said which. A saved account opens the app even when its session cannot be refreshed
+//   (offline): the data is this computer's. After the sign-in the app opens, and with it the
+//   setup guide when there is something to set up;
 // - cloud mode's session ended → the sign-in screen, full window (nothing of the last account);
 // - a customer (`client`) → the customer's own simple app (features/client);
 // - the owner and an Admin → the app (the Admin's sections trimmed inside it);
@@ -12,18 +18,24 @@
 //   lib/web-oauth-return.ts) → the connect result (features/accounts/oauth-done.tsx), once signed
 //   in, then Ayarlar → Hesaplar with the flow.
 // Ayarlar → Bulut can open the sign-in screen over the app too (local mode's setup).
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { AccessWatcher, useAccess } from "../../features/access/use-access.tsx";
 import { OAuthDoneScreen } from "../../features/accounts/oauth-done.tsx";
 import { webAccounts } from "../../features/accounts/use-accounts.ts";
 import { AuthScreen } from "../../features/cloud/auth-screen.tsx";
 import { closeCloudLogin, useCloudPrompts } from "../../features/cloud/store.ts";
+import { SignInPending, SignInScreen } from "../../features/directory/sign-in-screen.tsx";
+import { signInGate, useDirectoryState } from "../../features/directory/store.ts";
+import { useOnboardingSheet } from "../../features/onboarding/store.ts";
+import { endTour } from "../../features/onboarding/tour.tsx";
 import { openSettings } from "../../features/settings/store.ts";
 import { bridge } from "../../lib/bridge.ts";
+import { isCloudMode } from "../../lib/cloud-mode.ts";
 import { isWeb } from "../../lib/platform.ts";
 import { pendingWebInvite } from "../../lib/web-invite.ts";
 import { useWebLayout } from "../../lib/web-layout.ts";
 import { clearOAuthReturn, currentOAuthReturn } from "../../lib/web-oauth-return.ts";
+import { useAppStore } from "../../state/app-store.ts";
 import { useHost } from "../../state/studio.tsx";
 import { Button, Spinner } from "../ui/controls.tsx";
 import { AppShell } from "./app-shell.tsx";
@@ -47,6 +59,19 @@ function Centered({ children }: { children: React.ReactNode }) {
   );
 }
 
+/**
+ * Signed out: what was open over the app goes (Ayarlar, search, the guide, the tour, the
+ * lightbox), so the next sign-in starts on a clean window.
+ */
+export function closeWindowLayers(): void {
+  const app = useAppStore.getState();
+  if (app.settingsOpen) app.setSettingsOpen(false);
+  if (app.searchOpen) app.setSearchOpen(false);
+  if (app.lightbox !== null) app.closeLightbox();
+  useOnboardingSheet.setState({ open: false, requested: null, resumeAfterSettings: null });
+  endTour();
+}
+
 export function AppRoot() {
   const host = useHost();
   const access = useAccess();
@@ -58,9 +83,18 @@ export function AppRoot() {
   const [invite] = useState(() => (isWeb() ? pendingWebInvite() : null));
   // The web app opened on `/oauth-done` (read once at start; the address is clean already).
   const [oauthReturn, setOAuthReturn] = useState(() => (isWeb() ? currentOAuthReturn() : null));
+  // Local mode: this computer's Google sign-in comes before anything of the app.
+  const gate = signInGate(useDirectoryState(), { web: isWeb(), cloud: isCloudMode(host) });
+  useEffect(() => {
+    if (gate === "required") closeWindowLayers();
+  }, [gate]);
 
   let body: React.ReactNode;
-  if (cloud?.state === "auth_required") {
+  if (gate === "loading") {
+    body = <SignInPending />;
+  } else if (gate === "required") {
+    body = <SignInScreen />;
+  } else if (cloud?.state === "auth_required") {
     body = <AuthScreen mode="relogin" url={cloud.url} email={cloud.email} inviteCode={invite} />;
   } else if (isWeb() && (!cloud || cloud.state === "connecting")) {
     // The web app reads its session first: nothing of the app before it is known.

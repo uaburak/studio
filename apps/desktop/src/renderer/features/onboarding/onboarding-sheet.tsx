@@ -1,8 +1,10 @@
 // The first-run guide (kurulum sihirbazı): Hoş geldin → Çıktı klasörü (zorunlu) → Yapay zekâ →
 // Araçlar → İlk marka → Sosyal hesaplar → iPhone ve uzaktan erişim → Bitiş, with the steps on
 // the left (done, skipped, required or optional). The optional steps reuse Ayarlar's own rows
-// (the Claude sign-in, the API keys, the tools list, the Google sign-in, the Mac's switches and
-// the QR code), so the guide and Ayarlar never disagree.
+// (the Claude sign-in, the API keys, the tools list, the Mac's switches and the QR code), so the
+// guide and Ayarlar never disagree. In local mode the guide comes after the sign-in screen
+// (app-root.tsx): it greets the signed-in account by name, and its phone step says which Google
+// account the iPhone signs in with to find this computer.
 //
 // The output folder rule: while the Mac app's owner has no output folder, the guide is on screen
 // and cannot be closed (Esc, ✕, the menu, an old "skipped" flag); an owner who finished an
@@ -32,6 +34,7 @@ import { bridge, isElectron } from "../../lib/bridge.ts";
 import { isCloudMode } from "../../lib/cloud-mode.ts";
 import { isWeb, platform } from "../../lib/platform.ts";
 import { useAppStore } from "../../state/app-store.ts";
+import { useOwnerName } from "../../state/owner-name.ts";
 import {
   isHostUp,
   queryKeys,
@@ -595,7 +598,14 @@ function Page({
   );
 }
 
+/** The welcome page's title: by name once Studio knows it (the Google account, or "Adın"). */
+export function welcomeTitle(name: string): string {
+  const trimmed = name.trim();
+  return trimmed ? `Studio'ya hoş geldin, ${trimmed}` : "Studio'ya hoş geldin";
+}
+
 function WelcomePage({ cloud }: { cloud: boolean }) {
+  const name = useOwnerName();
   const items: { icon: ReactNode; title: string; text: string }[] = [
     {
       icon: <MessageSquareText size={18} strokeWidth={1.5} />,
@@ -615,7 +625,7 @@ function WelcomePage({ cloud }: { cloud: boolean }) {
   ];
   return (
     <Page
-      title="Studio'ya hoş geldin"
+      title={welcomeTitle(name)}
       text="Studio, markaların için sosyal medya içeriğini sohbetle üretir. Birkaç adımda hazırız; “Zorunlu” olmayan adımları şimdilik geçebilirsin."
     >
       <ol className="grid grid-cols-3 gap-3">
@@ -785,7 +795,7 @@ function PhonePage({ hostUp }: { hostUp: boolean }) {
     <Page
       title="iPhone ve uzaktan erişim"
       requirement="optional"
-      text="Studio'yu iPhone'dan da kullanabilirsin. Google ile giriş yaparsan iPhone aynı hesapla bu Mac'i bulur ve kodsuz eşleşir; istersen QR kodu okut."
+      text="Studio'yu iPhone'dan da kullanabilirsin. iPhone'da aynı Google hesabıyla giriş yapman yeter, kod gerekmez; istersen QR kodu okut."
     >
       <div className="flex items-start gap-5">
         <div className="flex min-w-0 flex-1 flex-col gap-3">

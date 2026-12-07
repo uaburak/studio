@@ -15,7 +15,7 @@ import { WorkspaceSlot } from "../../features/post-editor/slots.tsx";
 import { useWorkspaceStore } from "../../features/post-editor/workspace-store.ts";
 import { windowChrome } from "../../lib/platform.ts";
 import { SIDEBAR_WIDTH, useAppStore } from "../../state/app-store.ts";
-import { useOwnerName } from "../../state/owner-name.ts";
+import { useOwnerIdentity } from "../../state/owner-name.ts";
 import { useBrands, useConversations, useHost, useJobs } from "../../state/studio.tsx";
 import { cn, IconButton, WorkingDots } from "../ui/controls.tsx";
 import {
@@ -471,7 +471,8 @@ function SidebarFooter({ brands }: { brands: Brand[] }) {
   const currentBrandId = useAppStore((s) => s.currentBrandId);
   const setCurrentBrand = useAppStore((s) => s.setCurrentBrand);
   const host = useHost();
-  const name = useOwnerName() || "Studio";
+  const owner = useOwnerIdentity();
+  const name = owner.name || "Studio";
   const brand = brands.find((b) => b.id === currentBrandId);
   const active = brands.filter((b) => b.status === "active");
   const entries: MenuEntry[] = [
@@ -486,9 +487,19 @@ function SidebarFooter({ brands }: { brands: Brand[] }) {
   ];
   return (
     <footer className="flex h-[52px] shrink-0 items-center gap-2 border-t border-hairline pr-2.5 pl-4">
-      <div className="flex size-[22px] shrink-0 items-center justify-center rounded-full bg-accent text-[11px] font-semibold text-on-accent">
-        {name.charAt(0).toLocaleUpperCase("tr-TR")}
-      </div>
+      {owner.picture ? (
+        <img
+          src={owner.picture}
+          alt=""
+          width={22}
+          height={22}
+          className="size-[22px] shrink-0 rounded-full object-cover"
+        />
+      ) : (
+        <div className="flex size-[22px] shrink-0 items-center justify-center rounded-full bg-accent text-[11px] font-semibold text-on-accent">
+          {name.charAt(0).toLocaleUpperCase("tr-TR")}
+        </div>
+      )}
       <MenuButton entries={entries} placement="top-start" label="Marka" width={220}>
         {({ ref, onClick, onKeyDown, open, ...aria }) => (
           <button

@@ -1,10 +1,16 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   MIN_CENTER_WIDTH,
   navigateByGesture,
   runMenuCommand,
 } from "../../src/renderer/components/shell/app-shell.tsx";
+import {
+  attachDirectory,
+  resetDirectoryStore,
+  useDirectoryStore,
+} from "../../src/renderer/features/directory/store.ts";
 import { usePostsStore } from "../../src/renderer/features/posts/store.ts";
+import { createFallbackBridge, setBridge } from "../../src/renderer/lib/bridge.ts";
 import {
   mouseButtonDirection,
   navKeyTakenByCanvas,
@@ -22,6 +28,7 @@ import {
   routeKey,
   useAppStore,
 } from "../../src/renderer/state/app-store.ts";
+import type { DirectoryBridge, DirectoryView } from "../../src/shared/directory-ipc.ts";
 
 const app = () => useAppStore.getState();
 const at = () => ({ route: routeKey(app().route), post: app().post });
@@ -270,5 +277,58 @@ describe("gestures", () => {
     noteCanvasNavKey(new KeyboardEvent("keydown", { key: "[", metaKey: true }));
     runMenuCommand("back");
     expect(app().route).toEqual({ kind: "posts" });
+  });
+});
+
+describe("menu commands behind the sign-in screen (local mode)", () => {
+  const SIGNED_OUT: DirectoryView = {
+    available: true,
+    state: "signed_out",
+    account: null,
+    computerName: null,
+    managedTunnel: null,
+    detail: null,
+  };
+
+  afterEach(() => {
+    resetDirectoryStore();
+    setBridge(undefined);
+    useAppStore.setState({ settingsOpen: false, searchOpen: false });
+  });
+
+  it("do nothing until this computer is signed in; then they work again", async () => {
+    const listeners = new Set<(view: DirectoryView) => void>();
+    const directory: DirectoryBridge = {
+      view: async () => SIGNED_OUT,
+      signIn: async () => ({ ok: false, message: "" }),
+      cancel: async () => undefined,
+      signOut: async () => ({ ok: true, view: SIGNED_OUT }),
+      onChange: (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+    };
+    setBridge({ ...createFallbackBridge(), directory });
+    // Not known yet: nothing either.
+    runMenuCommand("settings");
+    expect(app().settingsOpen).toBe(false);
+    attachDirectory(directory);
+    await vi.waitFor(() => expect(useDirectoryStore.getState().status).toBe("ready"));
+    for (const command of ["settings", "search", "new-chat", "go-posts"] as const) {
+      runMenuCommand(command);
+    }
+    expect(app().settingsOpen).toBe(false);
+    expect(app().searchOpen).toBe(false);
+    expect(app().route).toEqual({ kind: "new" });
+
+    for (const listener of listeners) {
+      listener({
+        ...SIGNED_OUT,
+        state: "signed_in",
+        account: { email: "ayse@studio.test", name: "Ayşe", picture: null },
+      });
+    }
+    runMenuCommand("settings");
+    expect(app().settingsOpen).toBe(true);
   });
 });

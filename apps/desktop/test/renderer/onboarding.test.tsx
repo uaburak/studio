@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DirectoryBridge, DirectoryView } from "../../src/shared/directory-ipc.ts";
 import type { DesktopSettings, HostSnapshot, SettingsPatch } from "../../src/shared/ipc.ts";
 import type { OutputFolderBridge } from "../../src/shared/output-folder.ts";
 
@@ -59,6 +60,7 @@ vi.mock("../../src/renderer/state/studio.tsx", async () => {
   };
 });
 
+import { resetDirectoryStore } from "../../src/renderer/features/directory/store.ts";
 import {
   EMPTY_DRAFT,
   withName,
@@ -648,6 +650,63 @@ describe("OnboardingSheet: a new owner on the Mac", () => {
     expect(screen.getByRole("heading", { name: "Araçlar" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Kurulumu kapat" }));
     expect(useOnboardingSheet.getState().open).toBe(false);
+  });
+});
+
+describe("OnboardingSheet: after the sign-in screen (local mode)", () => {
+  const signedIn: DirectoryView = {
+    available: true,
+    state: "signed_in",
+    account: { email: "ayse@studio.test", name: "Ayşe Yılmaz", picture: null },
+    computerName: "Ayşe'nin bilgisayarı",
+    managedTunnel: null,
+    detail: null,
+  };
+
+  afterEach(() => resetDirectoryStore());
+
+  function signedInBridge() {
+    const directory: DirectoryBridge = {
+      view: async () => signedIn,
+      signIn: async () => ({ ok: true, view: signedIn }),
+      cancel: async () => undefined,
+      signOut: async () => ({
+        ok: true,
+        view: { ...signedIn, state: "signed_out", account: null },
+      }),
+      onChange: () => () => undefined,
+    };
+    setBridge({ ...createFallbackBridge(), outputFolder: folderBridge().group, directory });
+  }
+
+  it("greets the signed-in account by name", async () => {
+    signedInBridge();
+    openOnboarding();
+    wrap(<OnboardingSheet />);
+    expect(
+      await screen.findByRole("heading", { name: "Studio'ya hoş geldin, Ayşe Yılmaz" }),
+    ).toBeInTheDocument();
+  });
+
+  it("the phone step says which account the iPhone uses; no sign-in button, no phone yet", async () => {
+    signedInBridge();
+    state.settings = {
+      ...state.settings,
+      outputFolder: SUGGESTED,
+      onboarding: progress({ step: "phone", doneSteps: ["folder"] }),
+    };
+    openOnboarding();
+    wrap(<OnboardingSheet />);
+    expect(screen.getByRole("heading", { name: "iPhone ve uzaktan erişim" })).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        "ayse@studio.test ile giriş yapıldı. iPhone'da aynı hesapla giriş yapınca bu bilgisayar kendiliğinden bulunur.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Google ile giriş yap/ })).toBeNull();
+    // Being signed in is not a paired phone: the step can still be passed, not "done".
+    expect(await screen.findByRole("button", { name: "Şimdilik geç" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Devam" })).toBeNull();
   });
 });
 

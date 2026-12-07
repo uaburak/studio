@@ -40,6 +40,8 @@ vi.mock("../../src/renderer/state/studio.tsx", () => {
     useHost: () => host,
     useSettings: () => ({ settings: state.settings, update: state.update }),
     useJobs: () => ({ jobs: [], presence: null, status: "open" }),
+    // The owner's name (Görünüm → Adın, state/owner-name.ts).
+    useJobsSnapshot: () => ({ jobs: [], presence: null, status: "open" }),
     useBrands: () => ({ data: state.brands, isSuccess: true, isLoading: false }),
     useAccounts: () => ({ data: state.accounts, isSuccess: true, isError: false }),
   };

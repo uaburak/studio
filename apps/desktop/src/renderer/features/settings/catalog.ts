@@ -196,7 +196,7 @@ export const ITEMS = {
     "google.signOut",
     "google",
     "Çıkış yap",
-    "Bu bilgisayar hesabın listesinden çıkar; Google ile eşleşen telefonların bağlantısı kesilir.",
+    "Studio giriş ekranına döner; bu bilgisayar hesabın listesinden çıkar ve Google ile eşleşen telefonların bağlantısı kesilir. Verilerin silinmez.",
     "oturum kapat google",
   ),
   newBrand: item(
@@ -276,7 +276,7 @@ export const ITEMS = {
     "appearance.name",
     "appearance",
     "Adın",
-    "Kenar çubuğunda görünür. Boş bırakırsan Claude hesabındaki adın kullanılır.",
+    "Kenar çubuğunda ve selamlamada görünür. Boş bırakırsan Google hesabındaki adın kullanılır.",
     "isim ad profil selam",
   ),
   // Yapay zekâ

@@ -268,8 +268,11 @@ postlar, onay, zamanlama, takvim ve bildirimler; tuvalde düzenlenmiş postlar t
 Ayrıntı: [apps/apple/README.md](../apps/apple/README.md).
 
 **Google ile eşleşme (kodsuz):** Her kişi kendi Studio'sunu kendi bilgisayarında (Mac ya da Windows)
-çalıştırır; veriler birbirine bağlı değildir. Bilgisayar Ayarlar → Hesap'tan Google ile giriş yapar
-(sistem tarayıcısı, `127.0.0.1` loopback dönüşü, PKCE); bulut yalnızca hesap + bilgisayar dizinini tutar
+çalıştırır; veriler birbirine bağlı değildir. Masaüstü uygulaması yerel kipte açılışta Google ile giriş
+ister (tam pencere giriş ekranı, atlanamaz; giriş → kurulum sihirbazı → tur). Hesap bir kez kaydedilir;
+oturum yenilenemese de (çevrimdışı) uygulama açılır, yalnız hesap yokken ya da Ayarlar → Hesap'tan
+çıkış yapılınca giriş ekranı gelir (veri silinmez). Giriş sistem tarayıcısıyla yapılır (`127.0.0.1`
+loopback dönüşü, PKCE); bulut yalnızca hesap + bilgisayar dizinini tutar
 (ad, platform, LAN adresleri, tünel adresi). Aynı Google hesabıyla giriş yapan iPhone hesabın
 bilgisayarlarını görür (tek bilgisayar: kendiliğinden, birden fazla: seçer), buluttan o bilgisayara özel,
 2 dakikalık imzalı bir bilet alır ve bileti bilgisayara (önce LAN, sonra tünel) götürür; bilgisayar bileti

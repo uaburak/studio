@@ -6,7 +6,8 @@ import type { Appearance } from "../../../../shared/ipc.ts";
 import { Button, SegmentedControl, Switch, TextField } from "../../../components/ui/controls.tsx";
 import { bridge } from "../../../lib/bridge.ts";
 import { isWeb } from "../../../lib/platform.ts";
-import { useJobs, useSettings } from "../../../state/studio.tsx";
+import { useOwnerIdentity } from "../../../state/owner-name.ts";
+import { useSettings } from "../../../state/studio.tsx";
 import { isOwner } from "../../access/access.ts";
 import { useAccess } from "../../access/use-access.tsx";
 import { systemBridge } from "../../accounts/use-accounts.ts";
@@ -59,9 +60,12 @@ export function GeneralSection() {
   );
 }
 
+export const OWNER_NAME_DETAIL_WITHOUT_GOOGLE =
+  "Kenar çubuğunda ve selamlamada görünür. Boş bırakırsan Claude hesabındaki adın kullanılır.";
+
 export function AppearanceSection() {
   const { settings, update } = useSettings();
-  const { presence } = useJobs();
+  const owner = useOwnerIdentity();
   const [name, setName] = useState(settings.ownerName);
   useEffect(() => setName(settings.ownerName), [settings.ownerName]);
   const save = () => {
@@ -83,11 +87,15 @@ export function AppearanceSection() {
           ]}
         />
       </Row>
-      <Row item={ITEMS.ownerName}>
+      <Row
+        item={ITEMS.ownerName}
+        // Where there is no Google account (cloud mode, the web app): the Claude account's name.
+        detail={owner.googleMode ? undefined : OWNER_NAME_DETAIL_WITHOUT_GOOGLE}
+      >
         <TextField
           className="w-[220px]"
           aria-label={ITEMS.ownerName.title}
-          placeholder={presence?.claude?.displayName ?? "Adın"}
+          placeholder={owner.fallback || "Adın"}
           value={name}
           onChange={(e) => setName(e.target.value)}
           onBlur={save}
