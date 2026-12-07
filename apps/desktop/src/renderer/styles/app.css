@@ -257,42 +257,42 @@
    is a variable, so the chat lab (?demo=chat-lab) can tune it live; the values below are the
    app's. */
 :root {
-  /* Light: soft lavender tones. */
-  --mesh-base-1: #ece7f8;
-  --mesh-base-2: #e2dbf5;
-  --mesh-base-3: #efeaf9;
-  --mesh-c1: #c4b5f2;
-  --mesh-c2: #a993e8;
-  --mesh-c3: #dcd2f8;
-  --mesh-c4: #b6a5ee;
+  /* Light: soft orange tones. */
+  --mesh-base-1: #fbeee4;
+  --mesh-base-2: #f8e3d4;
+  --mesh-base-3: #fdf3eb;
+  --mesh-c1: #f6c3a0;
+  --mesh-c2: #f0a774;
+  --mesh-c3: #f9d8c0;
+  --mesh-c4: #f3b68c;
   --mesh-text: rgb(0 0 0 / 0.6);
-  --mesh-blur: 40px;
-  --mesh-size: 105%;
-  --mesh-pace: 1;
-  --mesh-orbit: 30%;
-  --mesh-opacity: 1;
-  --mesh-noise: 0.35;
+  --mesh-blur: 29px;
+  --mesh-size: 101%;
+  --mesh-pace: 0.5;
+  --mesh-orbit: 24%;
+  --mesh-opacity: 0.5;
+  --mesh-noise: 0.85;
 }
-/* Dark: deep violet tones. */
+/* Dark: deep orange-brown tones. */
 :root[data-theme="dark"] {
-  --mesh-base-1: #1c1930;
-  --mesh-base-2: #221d3b;
-  --mesh-base-3: #181628;
-  --mesh-c1: #4a3f8f;
-  --mesh-c2: #6553b8;
-  --mesh-c3: #352d68;
-  --mesh-c4: #5a4aa6;
+  --mesh-base-1: #2a1b12;
+  --mesh-base-2: #331f13;
+  --mesh-base-3: #22160f;
+  --mesh-c1: #8a4a22;
+  --mesh-c2: #b45f2a;
+  --mesh-c3: #663619;
+  --mesh-c4: #9c5426;
   --mesh-text: rgb(255 255 255 / 0.86);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --mesh-base-1: #1c1930;
-    --mesh-base-2: #221d3b;
-    --mesh-base-3: #181628;
-    --mesh-c1: #4a3f8f;
-    --mesh-c2: #6553b8;
-    --mesh-c3: #352d68;
-    --mesh-c4: #5a4aa6;
+    --mesh-base-1: #2a1b12;
+    --mesh-base-2: #331f13;
+    --mesh-base-3: #22160f;
+    --mesh-c1: #8a4a22;
+    --mesh-c2: #b45f2a;
+    --mesh-c3: #663619;
+    --mesh-c4: #9c5426;
     --mesh-text: rgb(255 255 255 / 0.86);
   }
 }

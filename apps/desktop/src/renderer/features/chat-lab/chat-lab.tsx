@@ -30,12 +30,12 @@ interface MeshValues {
 }
 
 const MOTION = {
-  "--mesh-blur": 40,
-  "--mesh-size": 105,
-  "--mesh-pace": 1,
-  "--mesh-orbit": 30,
-  "--mesh-opacity": 1,
-  "--mesh-noise": 0.35,
+  "--mesh-blur": 29,
+  "--mesh-size": 101,
+  "--mesh-pace": 0.5,
+  "--mesh-orbit": 24,
+  "--mesh-opacity": 0.5,
+  "--mesh-noise": 0.85,
 } as const;
 
 type Colors = Pick<
@@ -63,16 +63,17 @@ function tones(light: string[], dark: string[]): Record<Theme, Colors> {
   return { light: colors(light), dark: colors(dark) };
 }
 
-/** Palettes, each one hue family in a light and a dark version. The first is the app's. */
-const MOR = tones(
-  ["#ece7f8", "#e2dbf5", "#efeaf9", "#c4b5f2", "#a993e8", "#dcd2f8", "#b6a5ee"],
-  ["#1c1930", "#221d3b", "#181628", "#4a3f8f", "#6553b8", "#352d68", "#5a4aa6"],
+/** Palettes, each one hue family in a light and a dark version. The first is the app's
+ * (Burak tuned it in this lab, 2026-12-07). */
+const TURUNCU = tones(
+  ["#fbeee4", "#f8e3d4", "#fdf3eb", "#f6c3a0", "#f0a774", "#f9d8c0", "#f3b68c"],
+  ["#2a1b12", "#331f13", "#22160f", "#8a4a22", "#b45f2a", "#663619", "#9c5426"],
 );
 const PRESETS: Record<string, Record<Theme, Colors>> = {
-  Mor: MOR,
-  Turuncu: tones(
-    ["#fbeee4", "#f8e3d4", "#fdf3eb", "#f6c3a0", "#f0a774", "#f9d8c0", "#f3b68c"],
-    ["#2a1b12", "#331f13", "#22160f", "#8a4a22", "#b45f2a", "#663619", "#9c5426"],
+  Turuncu: TURUNCU,
+  Mor: tones(
+    ["#ece7f8", "#e2dbf5", "#efeaf9", "#c4b5f2", "#a993e8", "#dcd2f8", "#b6a5ee"],
+    ["#1c1930", "#221d3b", "#181628", "#4a3f8f", "#6553b8", "#352d68", "#5a4aa6"],
   ),
   Mavi: tones(
     ["#e6edf8", "#dbe5f5", "#edf2fa", "#b3c8ef", "#93afe6", "#d0dcf6", "#a5bdeb"],
@@ -86,8 +87,8 @@ const PRESETS: Record<string, Record<Theme, Colors>> = {
 
 /** The app's values (styles/app.css: light on :root, dark on the dark theme). */
 const APP_VALUES: Record<Theme, MeshValues> = {
-  light: { ...MOR.light, ...MOTION },
-  dark: { ...MOR.dark, ...MOTION },
+  light: { ...TURUNCU.light, ...MOTION },
+  dark: { ...TURUNCU.dark, ...MOTION },
 };
 
 const UNIT: Partial<Record<keyof MeshValues, string>> = {
