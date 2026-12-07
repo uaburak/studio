@@ -2,6 +2,16 @@ import path from "node:path";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
+/** A throwaway P-256 key that signs pairing tickets in tests only (DIRECTORY_TICKET_KEY). */
+const TEST_TICKET_KEY = JSON.stringify({
+  kid: "test-key-1",
+  kty: "EC",
+  crv: "P-256",
+  x: "TbR3qlearjo1ygOqaDw1k9C-dxjTHbfhley1iD-dywo",
+  y: "0rtPGJkwToSzGXU7wkdIvm3mx6hVnYMG0zWiutftXQ4",
+  d: "fcoHgELORfTik8uBi4xt-RAXrIxhARDn2HJiRUx6TI8",
+});
+
 export default defineConfig(async () => {
   // Read D1 migrations in Node and hand them to the test runtime as a binding;
   // test/apply-migrations.ts applies them before tests run.
@@ -56,6 +66,18 @@ export default defineConfig(async () => {
                   META_APP_ID: "1999000000000001",
                   LINKEDIN_CLIENT_ID: "cloud-li-client-id",
                   LINKEDIN_CLIENT_SECRET: "linkedin-client-secret-for-tests",
+                  // The account directory (test/cloud/directory.test.ts), test-only values: a
+                  // throwaway ticket key, two allowed people, a Cloudflare API that points nowhere
+                  // (the tests answer it with a fake).
+                  GOOGLE_CLIENT_SECRET: "google-client-secret-for-tests",
+                  DIRECTORY_TICKET_KEY: TEST_TICKET_KEY,
+                  DIRECTORY_ALLOWED_EMAILS: "ayse@studio.test, *@family.test",
+                  CLOUDFLARE_API_TOKEN: "cloudflare-token-for-tests",
+                  CLOUDFLARE_ACCOUNT_ID: "acc-test",
+                  CLOUDFLARE_ZONE_ID: "zone-test",
+                  DIRECTORY_TUNNEL_ZONE: "studio.test",
+                  DIRECTORY_MAX_TUNNELS: "3",
+                  CLOUDFLARE_API_BASE_URL: "https://cloudflare.invalid",
                 },
               },
             }),

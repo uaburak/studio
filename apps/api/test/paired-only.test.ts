@@ -28,6 +28,7 @@ const VIA = {
 const PUBLIC = new Set([
   "GET /api/health",
   "POST /api/pairing/claim",
+  "POST /api/pairing/ticket",
   "POST /api/auth/login",
   "POST /api/auth/invites/inspect",
   "POST /api/auth/invites/accept",

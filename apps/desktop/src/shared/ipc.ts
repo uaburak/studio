@@ -3,6 +3,7 @@
 import type { AccountsBridge, SystemBridge } from "./accounts-ipc.ts";
 import type { CanvasRunnerBridge } from "./canvas-runner.ts";
 import type { CloudBridge, CloudStatus } from "./cloud-ipc.ts";
+import type { DirectoryBridge } from "./directory-ipc.ts";
 import type { DraftsBridge, LifecycleBridge } from "./drafts.ts";
 import type { FontsBridge } from "./fonts.ts";
 import type { MediaBridge } from "./media-ipc.ts";
@@ -228,4 +229,6 @@ export interface StudioBridge {
   workerAuth?: WorkerAuthBridge;
   /** Cloud mode's media prefetch (absent outside Electron and in an older app). */
   media?: MediaBridge;
+  /** "Google ile giriş yap" of this computer (absent outside Electron and in an older app). */
+  directory?: DirectoryBridge;
 }

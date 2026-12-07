@@ -265,3 +265,15 @@ oluşur (S5). Onay, içerik hash'ine bağlıdır: "neyi onayladıysam o paylaş�
 Mac'i Bonjour'la ya da kayıtlı yerel adreslerle bulur, bulamazsa tünel adresini dener. Sohbet,
 postlar, onay, zamanlama, takvim ve bildirimler; tuvalde düzenlenmiş postlar telefonda salt-okunurdur.
 Ayrıntı: [apps/apple/README.md](../apps/apple/README.md).
+
+**Google ile eşleşme (kodsuz):** Her kişi kendi Studio'sunu kendi bilgisayarında (Mac ya da Windows)
+çalıştırır; veriler birbirine bağlı değildir. Bilgisayar Ayarlar → Hesap'tan Google ile giriş yapar
+(sistem tarayıcısı, `127.0.0.1` loopback dönüşü, PKCE); bulut yalnızca hesap + bilgisayar dizinini tutar
+(ad, platform, LAN adresleri, tünel adresi). Aynı Google hesabıyla giriş yapan iPhone hesabın
+bilgisayarlarını görür (tek bilgisayar: kendiliğinden, birden fazla: seçer), buluttan o bilgisayara özel,
+2 dakikalık imzalı bir bilet alır ve bileti bilgisayara (önce LAN, sonra tünel) götürür; bilgisayar bileti
+çevrimdışı doğrular ve normal bir cihaz token'ı verir. Başka hesabın bilgisayarı ne listede görünür ne de
+bileti kabul eder. Kodla eşleşme yedek olarak kalır. Studio rolleri (süper admin, marka admini, müşteri)
+yereldir: Google girişi kimseye rol vermez, bilgisayarda Studio'yu çalıştıran zaten onun sahibidir.
+Elle kurulmuş tünel yoksa dizin bilgisayara kendi tünelini açar. Ayrıntı:
+[apps/api/README.md → Google hesap dizini](../apps/api/README.md#google-hesap-dizini-google-ile-giriş-kodsuz-eşleşme).

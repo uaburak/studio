@@ -22,6 +22,7 @@ import {
   useSettings,
 } from "../../state/studio.tsx";
 import { CLOUD_PHONE_NOTE } from "../devices/phone-pane.tsx";
+import { GoogleAccountCard } from "../directory/google-account.tsx";
 import { LivePairingCard } from "../settings/sections/devices.tsx";
 import { openSettings } from "../settings/store.ts";
 import { ToolRequired } from "../tools/tools.tsx";
@@ -445,7 +446,7 @@ function Welcome() {
     ],
     [
       <MonitorSmartphone key="m" size={17} strokeWidth={1.5} />,
-      "Veriler ve üretim bu Mac'te; iPhone'unu bir QR kodla bağlarsın.",
+      "Veriler ve üretim bu Mac'te; iPhone'unu Google hesabınla ya da bir QR kodla bağlarsın.",
     ],
     [
       <Layers key="b" size={17} strokeWidth={1.5} />,
@@ -609,10 +610,11 @@ function ServerStep({ hostUp, online }: { hostUp: boolean; online: boolean }) {
   return (
     <Page
       title="Mac ve iPhone"
-      text="Veriler, üretim ve yayın bu Mac'te çalışır. iPhone'dan da kullanmak için kodu okut; istersen bu adımı geçip sonra Ayarlar → Cihazlar'dan bağlarsın."
+      text="Veriler, üretim ve yayın bu Mac'te çalışır. iPhone'dan da kullanmak için Google ile giriş yap ya da kodu okut; istersen bu adımı geçip sonra Ayarlar → Cihazlar'dan bağlarsın."
     >
       <div className="flex items-start gap-5">
         <div className="flex min-w-0 flex-1 flex-col">
+          {!cloudMode && <GoogleAccountCard className="mb-3" />}
           <div className="flex flex-col gap-2 rounded-[12px] border border-border px-4 py-3">
             <StatusLine tone={server.tone} text={server.text} title={server.title} />
             {status?.kind === "error" && (

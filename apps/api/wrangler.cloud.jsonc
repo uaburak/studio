@@ -45,7 +45,22 @@
     "STUDIO_DIRECT_PUBLISH": "1",
     // This API's public origin: Instagram / Facebook download a post's media from signed,
     // short-lived URLs under it (/media/…). Must be the custom domain below.
-    "STUDIO_PUBLIC_URL": "https://studio-api.burakkoc.net"
+    "STUDIO_PUBLIC_URL": "https://studio-api.burakkoc.net",
+
+    // Account directory (routes/directory.ts, migration 0160): "Google ile giriş yap" on the
+    // desktop and the iPhone, each person's computers, code-free pairing. The Google OAuth client
+    // ids are not secret (Google Cloud project studio-517000). The web client's redirect URI is
+    // https://studio-api.burakkoc.net/auth/google/callback.
+    "GOOGLE_WEB_CLIENT_ID": "235195246557-9pga648lhnjhjr84bc1ps15em4obb5cn.apps.googleusercontent.com",
+    "GOOGLE_IOS_CLIENT_ID": "235195246557-g9bqgs5s4fectpn3pdjuq71dkhvkgfkf.apps.googleusercontent.com",
+    // Managed tunnels for the other people's computers (lib/directory/tunnels.ts): host names
+    // studio-<slug>.burakkoc.net (one label: Universal SSL covers *.burakkoc.net only). Without
+    // CLOUDFLARE_ZONE_ID and the CLOUDFLARE_API_TOKEN secret the feature stays off (409).
+    "CLOUDFLARE_ACCOUNT_ID": "dd8b9e757657d35f82adff075509b048",
+    // PLACEHOLDER: the zone id of burakkoc.net (dashboard → burakkoc.net → Overview → Zone ID).
+    "CLOUDFLARE_ZONE_ID": "",
+    "DIRECTORY_TUNNEL_ZONE": "burakkoc.net",
+    "DIRECTORY_MAX_TUNNELS": "10"
   },
 
   // Secrets: `wrangler secret put <NAME> -c wrangler.cloud.jsonc` (never in this file).
@@ -58,6 +73,12 @@
   //   LINKEDIN_CLIENT_SECRET (LinkedIn connections). The IDs are not secret (the owner reads them
   //   with GET /api/social-accounts/oauth/config, the secrets only as "set or not"); the
   //   LINKEDIN_*_BASE_URL overrides are for tests.
+  // Account directory (Google sign-in; without them its routes refuse with a clear message):
+  // - GOOGLE_CLIENT_SECRET: the web OAuth client's secret (desktop sign-in code exchange).
+  // - DIRECTORY_TICKET_KEY: ES256 private JWK that signs pairing tickets
+  //   (`node scripts/directory-ticket-key.mjs | wrangler secret put DIRECTORY_TICKET_KEY …`).
+  // - DIRECTORY_ALLOWED_EMAILS: who may sign in, comma-separated (empty: nobody).
+  // - CLOUDFLARE_API_TOKEN: managed tunnels (Account › Cloudflare Tunnel › Edit, Zone › DNS › Edit).
   // NOT used in the cloud: WORKER_TOKEN (workers use their own swt_ tokens from
   // POST /api/workers/tokens) and STUDIO_OWNER_SECRET (there is no "Mac itself").
   "secrets": { "required": ["TOKEN_ENCRYPTION_KEY", "STUDIO_BOOTSTRAP_TOKEN"] },

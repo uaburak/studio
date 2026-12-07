@@ -235,7 +235,16 @@ describe("access", () => {
 
   it("an Admin's settings: no AI, usage, publishing, devices or Gelişmiş; Hesap instead", () => {
     expect([...hiddenSections(ADMIN)].sort()).toEqual(
-      ["advanced", "ai", "devices", "publishing", "usage", "users", "workerTokens"].sort(),
+      [
+        "advanced",
+        "ai",
+        "devices",
+        "google",
+        "publishing",
+        "usage",
+        "users",
+        "workerTokens",
+      ].sort(),
     );
     expect([...hiddenSections(OWNER)]).toEqual(["account"]);
   });

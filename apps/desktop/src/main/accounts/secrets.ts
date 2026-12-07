@@ -13,7 +13,13 @@ export type SecretName =
   /** Cloud mode (main/cloud/account.ts): the owner's `sus_` session and this Mac's `swt_` keys. */
   | "cloud-session"
   | "cloud-worker-token"
-  | "cloud-canvas-token";
+  | "cloud-canvas-token"
+  /**
+   * Google sign-in of this computer (main/directory/service.ts): the account directory's `sds_`
+   * session and the random install id the directory knows only as a hash.
+   */
+  | "directory-session"
+  | "directory-install-id";
 
 export interface SecretStore {
   load(name: SecretName): Promise<string | null>;

@@ -812,6 +812,76 @@ Kontrol: `curl -s https://<api-adresi>/api/health` → `"mode":"cloud"`. Tip den
 (`pnpm --filter @studio/api typecheck`: `worker-configuration.d.ts` ve `worker-configuration.cloud.d.ts`;
 yapılandırma değişince `pnpm --filter @studio/api cf-typegen`).
 
+## Google hesap dizini (Google ile giriş, kodsuz eşleşme)
+
+Sahip, kardeşi ve kuzenleri kendi Studio'larını kendi bilgisayarlarında çalıştırır; verileri birbirine
+bağlı değildir. Bulut (bu API, `STUDIO_MODE=cloud`) yalnızca bir **dizin** tutar: Google hesabı (sub,
+e-posta, ad, fotoğraf adresi) ve o hesabın bilgisayarları (ad, platform, LAN adresleri / portu, tünel
+adresi, son görülme). İçerik buluta gitmez. Yerel kipte bu yolların hepsi 404'tür
+(`src/routes/directory.ts`, sözleşme `packages/contract/src/directory.ts`, göç `0160_account_directory`).
+
+**Yollar** (hepsi `/api` dışında; `/api/*` erişim denetimine girmez, kendi oturumuna bakar):
+
+| Yol | Kim | Ne |
+| --- | --- | --- |
+| `GET /auth/google/start` | herkese açık | Masaüstü: `redirect_uri=http://127.0.0.1:<port>/studio-auth`, `state`, PKCE → Google'a 302 |
+| `GET /auth/google/callback` | herkese açık | Google dönüşü: kod değişimi (secret), id_token denetimi → uygulamaya tek kullanımlık `sdx_` kod |
+| `POST /auth/google/exchange` | herkese açık | `sdx_` kod + PKCE doğrulayıcı + install id → bilgisayar oturumu (`sds_`) + kayıt + bilet anahtarları |
+| `POST /auth/google/id-token` | herkese açık | iPhone: iOS istemcisinin id_token'ı (`aud` = iOS client) → telefon oturumu (`sds_`) |
+| `GET /directory/me` | `sds_` | Hesap |
+| `POST /directory/sign-out` | `sds_` | Oturumu kapatır; bilgisayar oturumuysa bilgisayarı (ve tünelini) dizinden siler |
+| `GET /directory/computers` | `sds_` | Yalnızca bu hesabın bilgisayarları |
+| `PUT /directory/computers/self` | bilgisayar `sds_` | Kalp atışı: yollar, ad; güncel bilet anahtarları döner |
+| `POST /directory/computers/self/tunnel` | bilgisayar `sds_` | Bilgisayarın kendi adlandırılmış tüneli + DNS (Cloudflare API); `token` yalnız bu yanıtta |
+| `DELETE /directory/computers/{id}` | `sds_` | Hesabın bir bilgisayarını kaldırır |
+| `POST /directory/computers/{id}/pair-ticket` | telefon `sds_` | O bilgisayar için 2 dakikalık ES256 eşleşme bileti |
+
+Bilgisayarın kendi API'sinde (yerel kip): `PUT` / `DELETE /api/pairing/directory` (yalnız Mac'in kendisi,
+sahip sırrıyla; bağlı hesap + bilgisayar + **yalnızca açık** anahtarlar, `app_meta.directory_link`) ve
+herkese açık `POST /api/pairing/ticket` (bilet çevrimdışı doğrulanır; `aud` = bu bilgisayar, `sub` = bağlı
+hesap, süre ≤ 5 dk, `jti` tek kullanımlık `pairing_ticket_uses`; başarısızlık hız sınırlı). Başka hesaba
+bağlanma ya da çıkış, o hesapla eşleşmiş telefonları (`devices.directory_account_id`) iptal eder.
+
+**Güvenlik modeli:** Google client secret yalnızca Worker gizlisidir; masaüstü uygulaması onu hiç görmez.
+Masaüstü dönüşü loopback'tir (RFC 8252; macOS ve Windows'ta aynı, işletim sistemine şema kaydı yok) ve
+dönen kod uygulamanın PKCE doğrulayıcısı olmadan işe yaramaz; bulut Google'la kendi `state` + PKCE +
+`nonce`'unu kullanır. id_token'da imza (Google JWKS, RS256), `iss`, `aud`, `exp`, `iat`, `email_verified`
+(ve masaüstünde `nonce`) denetlenir. Giriş `DIRECTORY_ALLOWED_EMAILS` listesiyle sınırlıdır (boşsa kimse
+giremez; `*@alan` desteklenir). Bilgisayarı tanıtan install id rastgeledir, dizinde yalnızca özeti durur.
+Telefon bir bilgisayarı ancak kendi hesabının listesinde görür ve bileti yalnızca o bilgisayar kabul eder;
+başka hesabın bilgisayarı "yok" gibi görünür (404).
+
+**Yönetilen tüneller:** Elle kurulmuş bir tünel (adres ya da token) varsa masaüstü dokunmaz (sahibin
+`studio.burakkoc.net`'i böyle kalır). Yoksa dizin `studio-<rastgele>.<DIRECTORY_TUNNEL_ZONE>` adlı,
+`config_src: local` bir tünel ve proxy'li CNAME açar (tek etiket: Universal SSL yalnızca `*.alan`ı
+kapsar); token'ı saklamaz, her istekte Cloudflare'dan yeniden alır. Hesap başına en fazla 5 bilgisayar,
+toplamda `DIRECTORY_MAX_TUNNELS` (varsayılan 10) tünel. Cloudflare API token'ının izinleri:
+**Account › Cloudflare Tunnel › Edit** ve **Zone › DNS › Edit** (yalnız `DIRECTORY_TUNNEL_ZONE` bölgesi).
+`CLOUDFLARE_API_TOKEN` yoksa bu uç 409 döner ve eşleşme yalnızca aynı Wi-Fi'de çalışır.
+
+### Canlıya alma (sahibi yapar; sıra önemli)
+
+`apps/api` klasöründe:
+
+```sh
+# 1. Gizliler (dosyaya yazılmaz)
+security find-generic-password -s studio-google-oauth-web-secret -w \
+  | npx wrangler secret put GOOGLE_CLIENT_SECRET -c wrangler.cloud.jsonc
+node scripts/directory-ticket-key.mjs | npx wrangler secret put DIRECTORY_TICKET_KEY -c wrangler.cloud.jsonc
+printf '%s' 'sahip@ornek.com,kardes@ornek.com' | npx wrangler secret put DIRECTORY_ALLOWED_EMAILS -c wrangler.cloud.jsonc
+# İsteğe bağlı (yönetilen tüneller): Cloudflare panelinde yukarıdaki iki izinle bir API token'ı oluştur
+npx wrangler secret put CLOUDFLARE_API_TOKEN -c wrangler.cloud.jsonc
+# 2. wrangler.cloud.jsonc → vars.CLOUDFLARE_ZONE_ID: burakkoc.net bölgesinin kimliği (panel → Overview)
+# 3. Göç
+npx wrangler d1 migrations apply DB --remote -c wrangler.cloud.jsonc
+# 4. Dağıtım
+npx wrangler deploy -c wrangler.cloud.jsonc
+```
+
+Anahtar döndürme: yeni anahtarı `DIRECTORY_TICKET_KEY`'e, eskisini `DIRECTORY_TICKET_KEY_PREVIOUS`'a koy;
+bilgisayarlar yeni açık anahtarı ilk kalp atışında alır. Google Cloud'da web istemcisinin yetkili yönlendirme
+adresi `https://studio-api.burakkoc.net/auth/google/callback` olmalı.
+
 ## Bulut API'sinden doğrudan yayın (`STUDIO_DIRECT_PUBLISH`)
 
 Bulut kipinde zamanlanmış yayını API'nin kendisi yapabilir (`src/publisher/`); Mac'in açık olması ve ayrı bulut

@@ -43,6 +43,14 @@
 				<string>studio-client</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).google</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.235195246557-g9bqgs5s4fectpn3pdjuq71dkhvkgfkf</string>
+			</array>
+		</dict>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Sohbette mesajını sesle yazdırmak (dikte) için mikrofon kullanılır.</string>

@@ -64,6 +64,8 @@ export function snakeCase(text: string): string {
 export function isExcluded(method: string, path: string): boolean {
   if (path.startsWith("/api/worker/")) return true;
   if (path === "/api/pairing/claim") return true;
+  // A phone's Google ticket, and the desktop app's own Google link (unlinking revokes phones).
+  if (path === "/api/pairing/ticket" || path === "/api/pairing/directory") return true;
   // A paired phone ending its own pairing (the MCP server runs as the Mac itself, not a device).
   if (path === "/api/devices/self/revoke") return true;
   // Account sign-in and the account's own session (the MCP server is the owner, not an account).

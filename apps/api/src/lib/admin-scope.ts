@@ -575,6 +575,9 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "DELETE", path: "/api/pairing/codes", rule: OWNER },
   { method: "GET", path: "/api/pairing/routes", rule: OWNER },
   { method: "PUT", path: "/api/pairing/routes", rule: OWNER },
+  // Mac only (requireMacHost): an admin is refused before the table.
+  { method: "PUT", path: "/api/pairing/directory", rule: OWNER },
+  { method: "DELETE", path: "/api/pairing/directory", rule: OWNER },
   { method: "GET", path: "/api/devices", rule: OWNER },
   { method: "POST", path: "/api/devices/self/revoke", rule: OWNER },
   { method: "POST", path: "/api/devices/{id}/revoke", rule: OWNER },
@@ -877,6 +880,7 @@ export function adminTableExempt(path: string): boolean {
   return (
     path === "/api/health" ||
     path === "/api/pairing/claim" ||
+    path === "/api/pairing/ticket" ||
     path.startsWith("/api/auth/") ||
     path.startsWith("/api/client/") ||
     path === "/api/client" ||

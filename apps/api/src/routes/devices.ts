@@ -4,6 +4,8 @@ import {
   Device,
   DeviceList,
   DeviceSelfRevokeResult,
+  DirectoryLink,
+  DirectoryLinkResult,
   MacRoutes,
   MacRoutesInput,
   PAIRING_CODE_LENGTH,
@@ -16,15 +18,24 @@ import {
   PairingClaim,
   PairingCode,
   PairingResult,
+  PairingTicketClaim,
 } from "@studio/contract";
 import { and, count, desc, eq, gt, gte, isNull, lt, min } from "drizzle-orm";
 import type { Context } from "hono";
 import { createDb, type Db } from "../db/client.ts";
-import { appMeta, devices, pairingCodes, pairingFailures } from "../db/schema.ts";
+import {
+  appMeta,
+  devices,
+  pairingCodes,
+  pairingFailures,
+  pairingTicketUses,
+} from "../db/schema.ts";
 import { auditActor, auditStatement, deviceActor } from "../lib/audit.ts";
 import { randomDigits, randomToken, sha256Hex } from "../lib/crypto.ts";
+import { checkTicket } from "../lib/directory/tickets.ts";
 import { errorBody, notFound } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
+import { type RateRule, release, reserve } from "../lib/rate-limit.ts";
 import { type AppEnv, createRouter, errors, IdParams, json, jsonBody } from "../lib/router.ts";
 import { clientAddress, requireMacHost, requireOwner } from "../middleware/access.ts";
 import { hubStub } from "./jobs.ts";
@@ -222,63 +233,271 @@ deviceRoutes.openapi(
       await db.delete(pairingFailures).where(eq(pairingFailures.id, attempt.attemptId));
     }
 
-    const token = `sdt_${randomToken(32)}`;
-    const id = newId();
-    const actor = deviceActor({ id, name: input.deviceName });
-    const [row] = await db.batch([
-      db
-        .insert(devices)
-        .values({
-          id,
-          name: input.deviceName,
-          platform: input.platform,
-          tokenHash: await sha256Hex(token),
-          createdAt: new Date(now),
-        })
-        .returning(),
-      db.update(pairingCodes).set({ deviceId: id }).where(eq(pairingCodes.id, codeId)),
-      auditStatement(db, actor, {
-        action: "device.pair",
-        entityType: "device",
-        entityId: id,
-        detail: { name: input.deviceName, platform: input.platform },
-      }),
-    ]);
-    const device = row[0];
-    if (!device) throw new Error("device insert returned nothing");
+    const result = await finishPairing(c.env, db, now, input, { codeId });
+    return c.json(result, 201);
+  },
+);
 
-    // Re-pairing the same phone: retire the device its previous token belonged to.
-    if (input.replacesToken) {
-      const old = await db.query.devices.findFirst({
-        where: and(
-          eq(devices.tokenHash, await sha256Hex(input.replacesToken)),
-          isNull(devices.revokedAt),
+/**
+ * The device record, its token and the audit line of a successful claim (code, QR secret or
+ * directory ticket); retires the phone's earlier device when it sent its old token.
+ */
+async function finishPairing(
+  env: Env,
+  db: Db,
+  now: number,
+  input: { deviceName: string; platform: Device["platform"]; replacesToken?: string | undefined },
+  via: { codeId: string } | { directoryAccountId: string },
+): Promise<PairingResult> {
+  const token = `sdt_${randomToken(32)}`;
+  const id = newId();
+  const actor = deviceActor({ id, name: input.deviceName });
+  const directoryAccountId = "directoryAccountId" in via ? via.directoryAccountId : null;
+  const insert = db
+    .insert(devices)
+    .values({
+      id,
+      name: input.deviceName,
+      platform: input.platform,
+      tokenHash: await sha256Hex(token),
+      createdAt: new Date(now),
+      directoryAccountId,
+    })
+    .returning();
+  const audit = auditStatement(db, actor, {
+    action: "device.pair",
+    entityType: "device",
+    entityId: id,
+    detail: {
+      name: input.deviceName,
+      platform: input.platform,
+      ...(directoryAccountId ? { via: "google" } : {}),
+    },
+  });
+  const [row] =
+    "codeId" in via
+      ? await db.batch([
+          insert,
+          db.update(pairingCodes).set({ deviceId: id }).where(eq(pairingCodes.id, via.codeId)),
+          audit,
+        ])
+      : await db.batch([insert, audit]);
+  const device = row[0];
+  if (!device) throw new Error("device insert returned nothing");
+  // Re-pairing the same phone: retire the device its previous token belonged to.
+  if (input.replacesToken) {
+    const old = await db.query.devices.findFirst({
+      where: and(
+        eq(devices.tokenHash, await sha256Hex(input.replacesToken)),
+        isNull(devices.revokedAt),
+      ),
+    });
+    if (old) {
+      await db.batch([
+        db
+          .update(devices)
+          .set({ revokedAt: new Date(now) })
+          .where(and(eq(devices.id, old.id), isNull(devices.revokedAt))),
+        auditStatement(
+          db,
+          actor,
+          {
+            action: "device.revoke",
+            entityType: "device",
+            entityId: old.id,
+            detail: { name: old.name, reason: "re-paired" },
+          },
+          { whenChanged: true },
         ),
-      });
-      if (old) {
-        await db.batch([
-          db
-            .update(devices)
-            .set({ revokedAt: new Date(now) })
-            .where(and(eq(devices.id, old.id), isNull(devices.revokedAt))),
-          auditStatement(
-            db,
-            actor,
-            {
-              action: "device.revoke",
-              entityType: "device",
-              entityId: old.id,
-              detail: { name: old.name, reason: "re-paired" },
-            },
-            { whenChanged: true },
-          ),
-        ]);
-        await closeDeviceStreams(c.env, old.id);
-      }
+      ]);
+      await closeDeviceStreams(env, old.id);
     }
+  }
+  const routes = await readRoutes(db);
+  return PairingResult.parse({ device: toDevice(device), token, routes });
+}
 
-    const routes = await readRoutes(db);
-    return c.json(PairingResult.parse({ device: toDevice(device), token, routes }), 201);
+// --- Pairing with a directory ticket (Google sign-in, 0160) -------------------------------------
+//
+// The desktop app links this host to its directory account and computer (`PUT
+// /api/pairing/directory`, Mac only; public keys only, nothing secret). A phone of the same Google
+// account then brings a ticket the directory signed for THIS computer (`POST /api/pairing/ticket`,
+// public): lib/directory/tickets.ts checks it offline; `jti` makes it single-use here. Linking to
+// another account (or unlinking: "Çıkış yap") revokes the phones paired through the previous one.
+
+const LINK_KEY = "directory_link";
+const TICKET_RULE: RateRule = {
+  name: "pairing:ticket",
+  limit: 20,
+  windowMs: PAIRING_RATE_WINDOW_MS,
+};
+
+async function readLink(db: Db): Promise<DirectoryLink | null> {
+  const row = await db.query.appMeta.findFirst({ where: eq(appMeta.key, LINK_KEY) });
+  if (!row) return null;
+  try {
+    const parsed = DirectoryLink.safeParse(JSON.parse(row.value));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Revokes the live devices a directory account paired (another account took this computer). */
+async function revokeAccountDevices(
+  c: Context<AppEnv>,
+  db: Db,
+  accountId: string,
+  reason: string,
+): Promise<number> {
+  const rows = await db
+    .select()
+    .from(devices)
+    .where(and(eq(devices.directoryAccountId, accountId), isNull(devices.revokedAt)));
+  if (rows.length === 0) return 0;
+  const actor = await auditActor(db, c.get("principal"));
+  const now = new Date();
+  for (const row of rows) {
+    await db.batch([
+      db
+        .update(devices)
+        .set({ revokedAt: now })
+        .where(and(eq(devices.id, row.id), isNull(devices.revokedAt))),
+      auditStatement(
+        db,
+        actor,
+        {
+          action: "device.revoke",
+          entityType: "device",
+          entityId: row.id,
+          detail: { name: row.name, reason },
+        },
+        { whenChanged: true },
+      ),
+    ]);
+    await closeDeviceStreams(c.env, row.id);
+  }
+  return rows.length;
+}
+
+deviceRoutes.use("/api/pairing/directory", requireMacHost);
+
+deviceRoutes.openapi(
+  createRoute({
+    method: "put",
+    path: "/api/pairing/directory",
+    tags,
+    summary: "Link this host to its Google directory account and computer (Mac only)",
+    description:
+      "The desktop app calls this after a Google sign-in and with every key refresh. Phones paired through a previously linked, different account are revoked.",
+    request: { body: jsonBody(DirectoryLink) },
+    responses: { 200: json(DirectoryLinkResult, "Linked."), 400: errors[400], 403: forbidden },
+  }),
+  async (c) => {
+    const input = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const previous = await readLink(db);
+    const now = new Date();
+    await db
+      .insert(appMeta)
+      .values({ key: LINK_KEY, value: JSON.stringify(input), updatedAt: now })
+      .onConflictDoUpdate({
+        target: appMeta.key,
+        set: { value: JSON.stringify(input), updatedAt: now },
+      });
+    const revoked =
+      previous && previous.accountId !== input.accountId
+        ? await revokeAccountDevices(c, db, previous.accountId, "account-changed")
+        : 0;
+    return c.json(DirectoryLinkResult.parse({ ok: true, revokedDevices: revoked }), 200);
+  },
+);
+
+deviceRoutes.openapi(
+  createRoute({
+    method: "delete",
+    path: "/api/pairing/directory",
+    tags,
+    summary: "Unlink this host from its Google account (Mac only)",
+    description:
+      "Google sign-out on this computer: tickets stop working and the phones paired through that account are revoked (they pair again on their own after the next sign-in). Idempotent.",
+    responses: { 200: json(DirectoryLinkResult, "Unlinked."), 403: forbidden },
+  }),
+  async (c) => {
+    const db = createDb(c.env.DB);
+    const previous = await readLink(db);
+    await db.delete(appMeta).where(eq(appMeta.key, LINK_KEY));
+    const revoked = previous
+      ? await revokeAccountDevices(c, db, previous.accountId, "signed-out")
+      : 0;
+    return c.json(DirectoryLinkResult.parse({ ok: true, revokedDevices: revoked }), 200);
+  },
+);
+
+deviceRoutes.openapi(
+  createRoute({
+    method: "post",
+    path: "/api/pairing/ticket",
+    tags,
+    summary: "Trade a directory pairing ticket for a device token (public)",
+    description:
+      "A phone signed in with the same Google account as this computer brings a ticket the directory signed for this computer. Wrong, expired, reused or foreign tickets look the same (401).",
+    request: { body: jsonBody(PairingTicketClaim) },
+    responses: {
+      201: json(PairingResult, "Paired. The token is shown only here."),
+      400: errors[400],
+      401: unauthorized,
+      404: json(ApiErrorBody, "This computer is not signed in with Google (`not_found`)."),
+      429: rateLimited,
+    },
+  }),
+  async (c) => {
+    const input = c.req.valid("json");
+    const db = createDb(c.env.DB);
+    const now = Date.now();
+    const link = await readLink(db);
+    if (!link) {
+      return c.json(
+        errorBody(
+          "not_found",
+          "Bu bilgisayar bir Google hesabına bağlı değil. Bilgisayardaki Studio'da Google ile giriş yap.",
+        ),
+        404,
+      );
+    }
+    const ip = clientAddress(c);
+    const slot = await reserve(db, TICKET_RULE, ip, now);
+    if (!slot.ok) {
+      return c.json(
+        errorBody("rate_limited", "too many failed pairing attempts; wait and retry"),
+        429,
+        { "Retry-After": String(slot.retryAfterSeconds) },
+      );
+    }
+    const wrong = () =>
+      c.json(errorBody("unauthorized", "pairing ticket is wrong, expired or already used"), 401);
+    const check = await checkTicket(input.ticket, link.keys, {
+      computerId: link.computerId,
+      accountId: link.accountId,
+      now,
+    });
+    if (!check.ok) {
+      console.warn(`api: pairing ticket refused (${check.reason})`);
+      return wrong();
+    }
+    // Single use: the first insert of this jti wins.
+    await db.delete(pairingTicketUses).where(lt(pairingTicketUses.expiresAt, new Date(now)));
+    const used = await db
+      .insert(pairingTicketUses)
+      .values({ jti: check.payload.jti, expiresAt: new Date(check.payload.exp * 1000) })
+      .onConflictDoNothing()
+      .returning({ jti: pairingTicketUses.jti });
+    if (used.length === 0) return wrong();
+    await release(db, TICKET_RULE, ip);
+    const result = await finishPairing(c.env, db, now, input, {
+      directoryAccountId: link.accountId,
+    });
+    return c.json(result, 201);
   },
 );
 

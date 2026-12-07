@@ -39,6 +39,11 @@ const DESKTOP_PLAIN_FILES = ["desktop-accounts.json", "desktop-settings.json"] a
 const WORKER_ENV_FILE = "worker-env.json";
 const DESKTOP_SECRETS_FILE = "desktop-secrets.json";
 const ALL_DESKTOP_FILES = [...DESKTOP_PLAIN_FILES, WORKER_ENV_FILE, DESKTOP_SECRETS_FILE] as const;
+/**
+ * Secrets that belong to this computer, never to its data: the Google directory's session and
+ * install id (a copy restored on another computer would take this one's place in the directory).
+ */
+const COMPUTER_BOUND_SECRETS = ["directory-session", "directory-install-id"] as const;
 
 export class BackupError extends Error {}
 
@@ -255,11 +260,12 @@ async function backupDesktopSecrets(
   cipher: Cipher | null,
 ): Promise<void> {
   const rawText = readFileSync(sourceFile, "utf8");
+  const parsed = JSON.parse(rawText) as Record<string, unknown>;
+  for (const name of COMPUTER_BOUND_SECRETS) delete parsed?.[name];
   if (!cipher || !(await cipher.available())) {
-    writeFileSync(destFile, rawText, { mode: 0o600 });
+    writeFileSync(destFile, `${JSON.stringify(parsed ?? {}, null, 2)}\n`, { mode: 0o600 });
     return;
   }
-  const parsed = JSON.parse(rawText) as Record<string, unknown>;
   const values: Record<string, string | null> = {};
   for (const [name, stored] of Object.entries(parsed ?? {})) {
     if (stored === null) {
@@ -277,24 +283,39 @@ async function restoreDesktopSecrets(
   sourceFile: string,
   destFile: string,
   cipher: Cipher | null,
+  /** The secrets file this computer had before the restore (its own entries are kept). */
+  currentFile: string = destFile,
 ): Promise<void> {
   const rawText = readFileSync(sourceFile, "utf8");
   const parsed = JSON.parse(rawText) as Record<string, unknown>;
+  // This computer's own (still sealed with its key) survive the restore; a backup's never land.
+  const kept: Record<string, string> = {};
+  try {
+    const current = JSON.parse(readFileSync(currentFile, "utf8")) as Record<string, unknown>;
+    for (const name of COMPUTER_BOUND_SECRETS) {
+      const value = current?.[name];
+      if (typeof value === "string") kept[name] = value;
+    }
+  } catch {
+    // no secrets file yet
+  }
   if (parsed?.__unsealed === 1 && parsed.values && typeof parsed.values === "object") {
     const sealing = cipher ? await cipher.available() : false;
     const values = parsed.values as Record<string, unknown>;
     const out: Record<string, string | null> = {};
     for (const [name, plain] of Object.entries(values)) {
+      if ((COMPUTER_BOUND_SECRETS as readonly string[]).includes(name)) continue;
       if (plain === null) {
         out[name] = null;
       } else if (typeof plain === "string") {
         out[name] = sealing && cipher ? (await cipher.encrypt(plain)).toString("base64") : plain;
       }
     }
-    writeSecretFile(destFile, `${JSON.stringify(out, null, 2)}\n`);
+    writeSecretFile(destFile, `${JSON.stringify({ ...out, ...kept }, null, 2)}\n`);
     return;
   }
-  writeSecretFile(destFile, rawText);
+  for (const name of COMPUTER_BOUND_SECRETS) delete parsed?.[name];
+  writeSecretFile(destFile, `${JSON.stringify({ ...(parsed ?? {}), ...kept }, null, 2)}\n`);
 }
 
 /** Writes a backup zip of `stateDir`'s data and `secrets` to `destination` (0600). */
@@ -531,7 +552,13 @@ export async function installBackupData(
       }
       const fromSecrets = join(backup.desktop, DESKTOP_SECRETS_FILE);
       if (existsSync(fromSecrets)) {
-        await restoreDesktopSecrets(fromSecrets, join(stateDir, DESKTOP_SECRETS_FILE), cipher);
+        // This computer's own secrets were set aside with the rest; they come back.
+        await restoreDesktopSecrets(
+          fromSecrets,
+          join(stateDir, DESKTOP_SECRETS_FILE),
+          cipher,
+          join(aside, "desktop", DESKTOP_SECRETS_FILE),
+        );
       }
     }
   } catch (error) {

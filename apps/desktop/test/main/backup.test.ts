@@ -212,6 +212,9 @@ describe("backup files (G6)", () => {
     await sourceSecrets.save("meta-app-secret", "META-S3CRET");
     await sourceSecrets.save("linkedin-client-secret", "LI-S3CRET");
     await sourceSecrets.save("cloudflare-tunnel-token", "t".repeat(48));
+    // This computer's Google directory session and install id never go into a backup.
+    await sourceSecrets.save("directory-session", "sds_SOURCE");
+    await sourceSecrets.save("directory-install-id", "install-of-mac-a");
     // 4. Worker env (sealed with Keychain A, plus a removed key)
     const sourceWorkerEnv = new WorkerEnvStore(source, cipherA);
     await sourceWorkerEnv.set("ELEVENLABS_API_KEY", "el-secret-key");
@@ -245,6 +248,11 @@ describe("backup files (G6)", () => {
       defaultSettings("/repo"),
     );
     targetSettings.update({ ownerName: "Eski" });
+    // Mac B's own directory install id survives the restore.
+    await new FileSecretStore(join(target, "desktop-secrets.json"), cipherB).save(
+      "directory-install-id",
+      "install-of-mac-b",
+    );
     const targetDrafts = new DraftStore(join(target, "drafts"));
     targetDrafts.save({
       contentId: "stale-post",
@@ -285,6 +293,8 @@ describe("backup files (G6)", () => {
     expect(await restoredSecrets.load("meta-app-secret")).toBe("META-S3CRET");
     expect(await restoredSecrets.load("linkedin-client-secret")).toBe("LI-S3CRET");
     expect(await restoredSecrets.load("cloudflare-tunnel-token")).toBe("t".repeat(48));
+    expect(await restoredSecrets.load("directory-session")).toBeNull();
+    expect(await restoredSecrets.load("directory-install-id")).toBe("install-of-mac-b");
     // Worker env re-sealed with Keychain B, keeping `removed`
     const restoredWorkerEnv = new WorkerEnvStore(target, cipherB);
     expect(await restoredWorkerEnv.env()).toEqual({ ELEVENLABS_API_KEY: "el-secret-key" });

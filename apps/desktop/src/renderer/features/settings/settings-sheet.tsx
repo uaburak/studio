@@ -60,6 +60,7 @@ import { AiSection, UsageSection } from "./sections/ai.tsx";
 import { BrandsSection, brandSearchText } from "./sections/brands.tsx";
 import { DevicesSection, deviceSearchText, useDevices } from "./sections/devices.tsx";
 import { AboutSection, AppearanceSection, NotificationsSection } from "./sections/general.tsx";
+import { GoogleAccountSection } from "./sections/google-account.tsx";
 import { PublishingSection } from "./sections/publishing.tsx";
 import { UsersSection, useAllUsers, userSearchText } from "./sections/users.tsx";
 import {
@@ -82,6 +83,7 @@ export const SECTION_ICONS: Record<SectionId, LucideIcon> = {
   advanced: Settings2,
   workerTokens: KeyRound,
   account: UserRound,
+  google: UserRound,
   about: Info,
 };
 
@@ -113,6 +115,8 @@ function SectionView({ id }: { id: SectionId }): ReactNode {
       return <WorkerTokensSection />;
     case "account":
       return <AccountSection />;
+    case "google":
+      return <GoogleAccountSection />;
     case "about":
       return <AboutSection />;
   }

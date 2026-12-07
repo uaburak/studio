@@ -8,6 +8,7 @@ import {
   type CanvasRunnerBridge,
 } from "../shared/canvas-runner.ts";
 import { CLOUD_IPC } from "../shared/cloud-ipc.ts";
+import { DIRECTORY_IPC } from "../shared/directory-ipc.ts";
 import { DRAFTS_IPC } from "../shared/drafts.ts";
 import { DESIGNER_FONTS_IPC, type DesignerFontsBridge, FONTS_IPC } from "../shared/fonts.ts";
 import { IPC, type StudioBridge } from "../shared/ipc.ts";
@@ -132,6 +133,14 @@ const bridge: StudioBridge = {
     reauthDone: (id, ok) => ipcRenderer.send(CLOUD_IPC.reauthDone, id, ok),
     inspectInvite: (input) => ipcRenderer.invoke(CLOUD_IPC.inviteInspect, input),
     acceptInvite: (input) => ipcRenderer.invoke(CLOUD_IPC.inviteAccept, input),
+  },
+  // "Google ile giriş yap" (local mode): never a token, only the account shown and the steps.
+  directory: {
+    view: () => ipcRenderer.invoke(DIRECTORY_IPC.view),
+    signIn: () => ipcRenderer.invoke(DIRECTORY_IPC.signIn),
+    cancel: () => ipcRenderer.invoke(DIRECTORY_IPC.cancel),
+    signOut: () => ipcRenderer.invoke(DIRECTORY_IPC.signOut),
+    onChange: (listener) => subscribe(DIRECTORY_IPC.changed, listener),
   },
   // Cloud mode: the AI CLIs' sign-in / sign-out through this Mac's worker (main/worker-auth.ts).
   workerAuth: {
