@@ -131,8 +131,9 @@ function mergeSettings(settings: DesktopSettings, patch: SettingsPatch): Desktop
 
 function loadSettings(storage: Storage | null): DesktopSettings {
   const base = fallbackSettings();
-  // The Mac's first-run guide (its local server, worker, CLI sign-ins) is not the web app's.
-  base.onboarding = { completed: true, skipped: false, step: "welcome" };
+  // The Mac's first-run guide (its local server, worker, CLI sign-ins, the output folder) is not
+  // the web app's.
+  base.onboarding = { ...base.onboarding, completed: true };
   if (!storage) return base;
   try {
     const raw = storage.getItem(WEB_SETTINGS_KEY);
@@ -426,6 +427,8 @@ export function createWebPlatform(options: WebPlatformOptions = {}): WebPlatform
       if (/^https?:\/\//i.test(url)) openWindow(url);
     },
     onMenuCommand: () => () => undefined,
+    // The output folder holds files of the Mac that keeps the data; a browser has none.
+    chooseOutputFolder: async () => null,
     onWindowState: (listener) => {
       windowListeners.add(listener);
       const changed = () => listener(windowState());

@@ -2,7 +2,12 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { defaultSettings, normalizeSettings, SettingsStore } from "../../src/main/settings.ts";
+import {
+  defaultSettings,
+  normalizeSettings,
+  outputFolderPath,
+  SettingsStore,
+} from "../../src/main/settings.ts";
 
 describe("desktop settings: side panel widths", () => {
   const defaults = defaultSettings("/repo");
@@ -51,5 +56,80 @@ describe("desktop settings: side panel widths", () => {
     const reloaded = store.reload();
     expect(reloaded).toMatchObject({ ownerName: "Yedekten Gelen", appearance: "dark" });
     expect(seen).toEqual(["Yedekten Gelen"]);
+  });
+});
+
+describe("desktop settings: output folder and the setup guide's progress", () => {
+  const defaults = defaultSettings("/repo");
+
+  it("has no output folder by default, and older files get one empty", () => {
+    expect(defaults.outputFolder).toBe("");
+    expect(normalizeSettings({}, defaults).outputFolder).toBe("");
+    expect(normalizeSettings({ ownerName: "Burak" }, defaults).outputFolder).toBe("");
+  });
+
+  it("keeps an absolute path (trimmed) and drops anything else", () => {
+    const folder = (value: unknown) =>
+      normalizeSettings({ outputFolder: value }, defaults).outputFolder;
+    expect(folder("/Users/burak/Documents/Studio")).toBe("/Users/burak/Documents/Studio");
+    expect(folder("  /Volumes/Disk/Çıktı  ")).toBe("/Volumes/Disk/Çıktı");
+    expect(folder("Documents/Studio")).toBe("");
+    expect(folder("")).toBe("");
+    expect(folder(42)).toBe("");
+    expect(folder(null)).toBe("");
+    expect(folder("/a\u0000b")).toBe("");
+    expect(folder(`/${"x".repeat(2000)}`)).toBe("");
+    expect(outputFolderPath("/tmp/out")).toBe("/tmp/out");
+  });
+
+  it("fills the guide's new fields for an older file and maps nothing away", () => {
+    const old = normalizeSettings(
+      { onboarding: { completed: true, skipped: false, step: "done" } },
+      defaults,
+    ).onboarding;
+    expect(old).toEqual({
+      completed: true,
+      skipped: false,
+      step: "done",
+      doneSteps: [],
+      skippedSteps: [],
+      reminderDismissed: false,
+    });
+    const messy = normalizeSettings(
+      {
+        onboarding: {
+          completed: "yes",
+          step: 7,
+          doneSteps: ["folder", "folder", " ai ", 3, "x".repeat(80)],
+          skippedSteps: "tools",
+          reminderDismissed: true,
+        },
+      },
+      defaults,
+    ).onboarding;
+    expect(messy).toEqual({
+      completed: false,
+      skipped: false,
+      step: "welcome",
+      doneSteps: ["folder", "ai"],
+      skippedSteps: [],
+      reminderDismissed: true,
+    });
+  });
+
+  it("merges an onboarding patch into the saved progress and persists the folder", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "studio-settings-")), "desktop-settings.json");
+    const store = new SettingsStore(file, defaults);
+    store.update({ onboarding: { step: "ai", skippedSteps: ["tools"] } });
+    store.update({ onboarding: { reminderDismissed: true } });
+    store.update({ outputFolder: "/Users/burak/Documents/Studio" });
+    const again = new SettingsStore(file, defaults).get();
+    expect(again.onboarding).toMatchObject({
+      completed: false,
+      step: "ai",
+      skippedSteps: ["tools"],
+      reminderDismissed: true,
+    });
+    expect(again.outputFolder).toBe("/Users/burak/Documents/Studio");
   });
 });

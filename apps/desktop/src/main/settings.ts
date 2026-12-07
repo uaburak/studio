@@ -2,14 +2,16 @@
 // (`desktop-settings.json`), written atomically. Unknown or broken values fall back to the
 // defaults, so an older or hand-edited file never stops the app.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import type {
   AgentChoiceValue,
   Appearance,
   DesktopSettings,
+  OnboardingState,
   SessionState,
   SettingsPatch,
 } from "../shared/ipc.ts";
+import { OUTPUT_FOLDER_MAX_LENGTH } from "../shared/output-folder.ts";
 
 export function defaultSettings(repoPath: string): DesktopSettings {
   return {
@@ -39,7 +41,16 @@ export function defaultSettings(repoPath: string): DesktopSettings {
       collapsedGroups: [],
     },
     settingsSection: "",
-    onboarding: { completed: false, skipped: false, step: "welcome" },
+    onboarding: {
+      completed: false,
+      skipped: false,
+      step: "welcome",
+      doneSteps: [],
+      skippedSteps: [],
+      reminderDismissed: false,
+    },
+    // Chosen in the first-run guide (it asks before anything else) or Ayarlar → Genel.
+    outputFolder: "",
   };
 }
 
@@ -109,18 +120,48 @@ export function normalizeSettings(raw: unknown, defaults: DesktopSettings): Desk
     session,
     settingsSection: str(r.settingsSection, defaults.settingsSection),
     onboarding: onboardingState(r.onboarding, defaults.onboarding),
+    outputFolder: outputFolderPath(r.outputFolder),
   };
 }
 
-function onboardingState(
-  value: unknown,
-  fallback: DesktopSettings["onboarding"],
-): DesktopSettings["onboarding"] {
+/**
+ * The saved output folder: an absolute path of this computer, else "" (not chosen). A relative,
+ * over-long or control-character path is never a folder the picker returned.
+ */
+export function outputFolderPath(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const path = value.trim();
+  if (!path || path.length > OUTPUT_FOLDER_MAX_LENGTH) return "";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+  if (/[\u0000-\u001f]/.test(path)) return "";
+  return isAbsolute(path) ? path : "";
+}
+
+/** Step ids of the first-run guide: short strings, each once, at most a handful. */
+function stepList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!id || id.length > 40 || out.includes(id)) continue;
+    out.push(id);
+    if (out.length >= 32) break;
+  }
+  return out;
+}
+
+function onboardingState(value: unknown, fallback: OnboardingState): OnboardingState {
   const o = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   return {
     completed: bool(o.completed, fallback.completed),
     skipped: bool(o.skipped, fallback.skipped),
     step: str(o.step, fallback.step),
+    doneSteps: Array.isArray(o.doneSteps) ? stepList(o.doneSteps) : [...fallback.doneSteps],
+    skippedSteps: Array.isArray(o.skippedSteps)
+      ? stepList(o.skippedSteps)
+      : [...fallback.skippedSteps],
+    reminderDismissed: bool(o.reminderDismissed, fallback.reminderDismissed),
   };
 }
 
@@ -137,10 +178,12 @@ export function migrateSettings(raw: unknown): unknown {
 }
 
 export function applyPatch(current: DesktopSettings, patch: SettingsPatch): DesktopSettings {
-  const { agent, session, ...rest } = patch;
+  const { agent, session, onboarding, ...rest } = patch;
   return {
     ...current,
     ...rest,
+    // A page that sends only some of the guide's fields keeps the others.
+    onboarding: onboarding ? { ...current.onboarding, ...onboarding } : current.onboarding,
     agent: {
       last: agent?.last !== undefined ? agent.last : current.agent.last,
       conversations: agent?.conversations

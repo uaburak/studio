@@ -7,6 +7,7 @@ import type { DirectoryBridge } from "./directory-ipc.ts";
 import type { DraftsBridge, LifecycleBridge } from "./drafts.ts";
 import type { FontsBridge } from "./fonts.ts";
 import type { MediaBridge } from "./media-ipc.ts";
+import type { OutputFolderBridge } from "./output-folder.ts";
 import type { PostFilesBridge } from "./post-files.ts";
 import type { PackagingBridge } from "./system-ipc.ts";
 import type { UpdatesBridge } from "./updates.ts";
@@ -105,17 +106,39 @@ export interface DesktopSettings {
   settingsSection: string;
   /** First-run guide: finished for good, skipped (resumable), and where it stopped. */
   onboarding: OnboardingState;
+  /**
+   * "Çıktı klasörü" (shared/output-folder.ts): the absolute path approved posts, reels, stories
+   * and generated images are written to as files ("" = not chosen yet; the first-run guide asks
+   * for it before anything else). Studio's own data folder is separate and never moves.
+   */
+  outputFolder: string;
 }
 
+/**
+ * The first-run guide (renderer features/onboarding): where it stopped, which steps were
+ * finished or passed with "Şimdilik geç", and whether the main screen's "Kurulumu tamamla" list
+ * was closed. Step ids are the guide's own (`folder`, `ai`, `tools`, `brand`, `social`, `phone`).
+ */
 export interface OnboardingState {
+  /** Finished with "Studio'yu kullanmaya başla" (it never opens by itself again). */
   completed: boolean;
+  /** Closed before the end (resumable from Yardım → Kurulumu yeniden göster). */
   skipped: boolean;
+  /** The step it was on. */
   step: string;
+  /** Steps left with their condition met. */
+  doneSteps: string[];
+  /** Steps passed with "Şimdilik geç", or left open when the guide was closed early. */
+  skippedSteps: string[];
+  /** The main screen's "Kurulumu tamamla" list was closed with its ✕. */
+  reminderDismissed: boolean;
 }
 
-export type SettingsPatch = Partial<Omit<DesktopSettings, "agent" | "session">> & {
+export type SettingsPatch = Partial<Omit<DesktopSettings, "agent" | "session" | "onboarding">> & {
   agent?: Partial<DesktopSettings["agent"]>;
   session?: Partial<SessionState>;
+  /** Merged into the saved state (the fields not sent are kept). */
+  onboarding?: Partial<OnboardingState>;
 };
 
 /** Menu and global shortcuts the main process forwards to the renderer. */
@@ -135,9 +158,13 @@ export type MenuCommand =
   | "go-media"
   | "new-brand"
   | "brand-settings"
-  /** Yardım: keyboard shortcuts, the first-run guide, the logs folder in Finder. */
+  /**
+   * Yardım: keyboard shortcuts, the first-run guide ("Kurulumu yeniden göster"), the coach-mark
+   * tour of the window ("Uygulama turu"), the logs folder in Finder.
+   */
   | "help-shortcuts"
   | "help-onboarding"
+  | "help-tour"
   | "help-logs"
   /** Trackpad swipe (BrowserWindow "swipe") or mouse back / forward ("app-command"). */
   | "swipe-back"
@@ -231,4 +258,11 @@ export interface StudioBridge {
   media?: MediaBridge;
   /** "Google ile giriş yap" of this computer (absent outside Electron and in an older app). */
   directory?: DirectoryBridge;
+  /**
+   * "Çıktı klasörü": the folder picker (the chosen path, or null when cancelled; nothing is
+   * saved). The browser stand-in and the web app answer null (they have no files of this Mac).
+   */
+  chooseOutputFolder(): Promise<string | null>;
+  /** Check, create the suggested one, save, show in Finder (absent outside Electron). */
+  outputFolder?: OutputFolderBridge;
 }

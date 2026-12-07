@@ -43,7 +43,15 @@ export function fallbackSettings(): DesktopSettings {
     agent: { last: null, conversations: {} },
     session: { ...defaultSession },
     settingsSection: "",
-    onboarding: { completed: false, skipped: false, step: "welcome" },
+    onboarding: {
+      completed: false,
+      skipped: false,
+      step: "welcome",
+      doneSteps: [],
+      skippedSteps: [],
+      reminderDismissed: false,
+    },
+    outputFolder: "",
   };
 }
 
@@ -103,6 +111,7 @@ export function createFallbackBridge(apiPort = 8790): StudioBridge {
             conversations: { ...settings.agent.conversations, ...patch.agent?.conversations },
           },
           session: { ...settings.session, ...patch.session },
+          onboarding: { ...settings.onboarding, ...patch.onboarding },
         } as DesktopSettings;
         for (const l of settingsListeners) l(settings);
         return settings;
@@ -120,6 +129,8 @@ export function createFallbackBridge(apiPort = 8790): StudioBridge {
     onMenuCommand: (_listener: (c: MenuCommand) => void) => () => undefined,
     onWindowState: (_listener: (s: WindowState) => void) => () => undefined,
     drafts: memoryDrafts(),
+    // No files of a Mac here: the output folder is the Studio app's (no `outputFolder` either).
+    chooseOutputFolder: async () => null,
   };
 }
 
