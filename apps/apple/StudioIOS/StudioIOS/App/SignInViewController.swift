@@ -63,7 +63,12 @@ enum SignInForm {
 /// var" (switching with a snappy spring); Liquid Glass capsule fields; one large orange capsule
 /// button (faded while it cannot be used); the error in red; "Şifremi unuttum" (a new invite from
 /// the agency); "Sunucu" behind a small link at the bottom; a glass box with a spinner while it
-/// works. No Apple / Google, no guest, no sign-up: accounts are opened by the agency.
+/// works. No guest, no sign-up: accounts are opened by the agency.
+///
+/// Above the tabs: "Google ile giriş yap" for the owner and the family (each with their own
+/// computer): the account directory lists the computers of that Google account and the iPhone
+/// pairs with one through a signed ticket, no code (GoogleSignInFlow.swift). "Kodla eşleş" stays
+/// as the second way (the Mac's QR code / 6-digit code). No Apple sign-in.
 ///
 /// Written in UIKit like the rest of the app (no SwiftUI hosting): `UIGlassEffect` gives the
 /// same glass capsules, and the tabs, the invite steps and the busy state stay plain UIKit views
@@ -114,7 +119,29 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     let infoLabel = UILabel.studio("", size: 14, color: IOSTheme.textSecondary, lines: 0, style: .subheadline)
     private(set) lazy var forgotButton = SignInViewController.linkButton("Şifremi unuttum", size: 15) { [weak self] in self?.showForgot() }
     private(set) lazy var serverLink = SignInViewController.linkButton("Sunucu", size: 13) { [weak self] in self?.toggleServer() }
-    private lazy var pairButton = SignInViewController.linkButton("Bunun yerine Mac'e eşleş", size: 13) { [weak self] in self?.app.open(.pair) }
+    private(set) lazy var googleButton: UIButton = {
+        var config = UIButton.Configuration.glass()
+        config.cornerStyle = .capsule
+        config.title = GoogleSignInText.button
+        config.image = UIImage(systemName: "g.circle.fill")
+        config.imagePadding = 10
+        config.baseForegroundColor = IOSTheme.textPrimary
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var updated = attributes
+            updated.font = .systemFont(ofSize: 17, weight: .semibold)
+            return updated
+        }
+        let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+            Task { await self?.performGoogleSignIn() }
+        })
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.accessibilityLabel = GoogleSignInText.button
+        return button
+    }()
+    private(set) lazy var codePairButton = SignInViewController.linkButton(GoogleSignInText.codePair, size: 15) { [weak self] in self?.app.open(.pair) }
+    private let orLabel = UILabel.studio("ya da hesabınla", size: 13, color: IOSTheme.textSecondary, lines: 1, style: .footnote)
+    /// Google's page (tests never open it).
+    private let googleAuth = GoogleWebAuthenticator()
     private let serverBlock = UIStackView()
     private let busyOverlay = UIView()
 
@@ -231,14 +258,16 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         newPasswordCapsule.isHidden = true
         repeatCapsule.isHidden = true
 
-        let form = UIStackView.v([segmented, signInGroup, inviteGroup, primaryButton, errorLabel], spacing: 12)
+        orLabel.textAlignment = .center
+        let form = UIStackView.v([googleButton, codePairButton, orLabel, segmented, signInGroup, inviteGroup, primaryButton, errorLabel], spacing: 12)
+        form.setCustomSpacing(4, after: googleButton)
+        form.setCustomSpacing(16, after: codePairButton)
         form.setCustomSpacing(16, after: segmented)
 
         // "Sunucu": the address behind a small link (the cloud by default).
         serverBlock.axis = .vertical
         serverBlock.spacing = 8
         serverBlock.addArrangedSubview(serverCapsule)
-        serverBlock.addArrangedSubview(pairButton)
         serverBlock.isHidden = true
 
         let content = UIStackView.v([brand, form, forgotButton, infoLabel, UIView.spacer(), serverLink, serverBlock], spacing: 0)
@@ -257,6 +286,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
             logo.widthAnchor.constraint(equalToConstant: 76),
             logo.heightAnchor.constraint(equalToConstant: 76),
             segmented.heightAnchor.constraint(equalToConstant: 40),
+            googleButton.heightAnchor.constraint(equalToConstant: 54),
             primaryButton.heightAnchor.constraint(equalToConstant: 54),
             content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 72),
             content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -16),
@@ -410,6 +440,7 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
     private func setBusy(_ busy: Bool) {
         isBusy = busy
         busyOverlay.isHidden = !busy
+        googleButton.isEnabled = !busy
         renderButton()
     }
 
@@ -522,6 +553,54 @@ final class SignInViewController: UIViewController, UITextFieldDelegate {
         } catch {
             Haptics.error()
             show(Self.describe(error))
+        }
+    }
+
+    /// "Google ile giriş yap": Google's page, the directory session, then this account's
+    /// computers: none (a note), one (paired at once), several (the person picks one).
+    func performGoogleSignIn() async {
+        guard !isBusy, let window = view.window else { return }
+        hideMessages()
+        do {
+            let idToken = try await googleAuth.signIn(over: window, urlSession: urlSession)
+            setBusy(true)
+            let computers = try await app.signInWithGoogle(idToken: idToken, directory: AccountDirectoryClient(session: urlSession))
+            setBusy(false)
+            switch computers.count {
+            case 0:
+                Haptics.error()
+                show(GoogleSignInText.noComputers)
+            case 1:
+                await pairWith(computers[0])
+            default:
+                let picker = ComputerPickerViewController(computers: computers) { [weak self] computer in
+                    Task { await self?.pairWith(computer) }
+                }
+                let nav = UINavigationController(rootViewController: picker)
+                if let sheet = nav.sheetPresentationController { sheet.detents = [.medium(), .large()] }
+                present(nav, animated: true)
+            }
+        } catch {
+            setBusy(false)
+            guard let message = GoogleSignInText.describe(error) else { return }
+            Haptics.error()
+            show(message)
+        }
+    }
+
+    /// One computer of the Google account: a ticket from the directory, then the pairing.
+    func pairWith(_ computer: DirectoryComputer) async {
+        guard !isBusy else { return }
+        hideMessages()
+        setBusy(true)
+        defer { setBusy(false) }
+        do {
+            try await app.pair(with: computer, directory: AccountDirectoryClient(session: urlSession))
+            Haptics.success()
+            finish()
+        } catch {
+            Haptics.error()
+            show(GoogleSignInText.describe(error) ?? "Eşleşme yapılamadı.")
         }
     }
 

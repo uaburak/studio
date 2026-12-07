@@ -76,6 +76,52 @@ public struct PairingClient: Sendable {
         return result.device
     }
 
+    /// Pair with a computer of the same Google account (no code): reach it with the routes the
+    /// directory knows (LAN first, then the tunnel; an address answering with another host id is
+    /// skipped), hand over the directory's ticket for it and save the token with its routes.
+    /// `bonjour` may add addresses found while this runs.
+    @discardableResult
+    public func pair(
+        ticket issued: PairTicketIssued, deviceName: String, platform: DevicePlatform = .current,
+        connector: MacConnector? = nil, bonjour: (@Sendable () async -> [MacRoute])? = nil,
+        now: Date = .now
+    ) async throws(StudioAPIError) -> PairedDevice {
+        if issued.expiresAt <= now {
+            throw .invalidConfiguration("Eşleşme biletinin süresi doldu. Yeniden dene.")
+        }
+        let name = try Self.cleanDeviceName(deviceName)
+        let computer = issued.computer
+        let connector = connector ?? MacConnector(probe: MacConnector.healthProbe(session: session))
+        let candidates = MacRoutePlanner.candidates(routes: computer.macRoutes)
+        guard !candidates.isEmpty || bonjour != nil,
+              let route = await connector.firstReachable(candidates, macId: computer.macId, extraLocal: bonjour) else {
+            throw .invalidConfiguration(Self.notFoundMessage(computer: computer.name, hasTunnel: computer.routes.tunnelUrl != nil))
+        }
+        let replaces = PairingTrust.replacesToken(
+            credential: credential(), targetURL: route.url, targetMacId: computer.macId, requiresMacId: true)
+        let claim = PairingTicketClaim(ticket: issued.ticket, deviceName: name, platform: platform, replacesToken: replaces)
+        let api = APIClient(baseURL: route.url, auth: NoAuth(), session: session)
+        let result: PairingResult
+        do {
+            result = try await api.send(PairingResult.self, .post, "/api/pairing/ticket", body: claim)
+        } catch let error where error.code == .unauthorized {
+            throw .invalidConfiguration("Bilgisayar bu girişi kabul etmedi. Yeniden Google ile giriş yap.")
+        } catch let error where error.code == .notFound {
+            throw .invalidConfiguration("\(computer.name) Google hesabına bağlı değil. Bilgisayardaki Studio'da Google ile giriş yap.")
+        }
+        let routes = result.routes ?? computer.macRoutes
+        try save(DeviceCredential(
+            token: result.token, deviceId: result.device.id, serverURL: route.url,
+            serverName: routes.macName, macId: routes.macId ?? computer.macId, routes: routes))
+        return result.device
+    }
+
+    static func notFoundMessage(computer: String, hasTunnel: Bool) -> String {
+        hasTunnel
+            ? "\(computer) bilgisayarına ulaşılamadı. Bilgisayarda Studio açık mı?"
+            : "\(computer) bilgisayarına ulaşılamadı. iPhone ile bilgisayar aynı Wi-Fi ağında olmalı."
+    }
+
     private func claimed(_ claim: PairingClaim, at url: URL) async throws(StudioAPIError) -> PairingResult {
         let api = APIClient(baseURL: url, auth: NoAuth(), session: session)
         do {

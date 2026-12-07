@@ -39,6 +39,9 @@ final class IOSAppSettings {
     @ObservationIgnored let tokenStore: any DeviceTokenStore
     /// The cloud account session (shared Keychain item; the widget and the share sheet read it too).
     @ObservationIgnored let accountStore: any AccountSessionStore
+    /// The Google account directory session (`sds_…`, the app's own Keychain item): lists this
+    /// account's computers and asks for pairing tickets. Never the Google password or tokens.
+    @ObservationIgnored let directoryStore: any DirectorySessionStore
     let useSampleData: Bool
     @ObservationIgnored let agentStore: AgentSelectionStore
 
@@ -75,6 +78,7 @@ final class IOSAppSettings {
         sharedDefaults: UserDefaults? = nil,
         tokenStore: (any DeviceTokenStore)? = nil,
         accountStore: (any AccountSessionStore)? = nil,
+        directoryStore: (any DirectorySessionStore)? = nil,
         useSampleData: Bool? = nil
     ) {
         self.defaults = defaults
@@ -82,6 +86,9 @@ final class IOSAppSettings {
         self.sharedDefaults = shared
         self.tokenStore = tokenStore ?? SharedDeviceTokenStore.standard()
         self.accountStore = accountStore ?? SharedAccountSessionStore.standard()
+        // Tests that bring their own stores get an in-memory one (never the real Keychain).
+        self.directoryStore = directoryStore
+            ?? (tokenStore == nil ? KeychainDirectorySessionStore() : InMemoryDirectorySessionStore())
         self.agentStore = AgentSelectionStore(defaults: defaults, prefix: "studio.ios.agent")
         self.appearance = IOSAppearancePreference(rawValue: defaults.string(forKey: Self.appearanceKey) ?? "") ?? .system
         self.useRemoteControlURL = shared.bool(forKey: Self.remoteEnabledKey)
@@ -1485,6 +1492,33 @@ final class IOSAppModel {
     /// Pair with the Mac whose QR code was scanned (or whose link was opened), then connect.
     func pair(with invite: PairingInvite) async throws(StudioAPIError) {
         _ = try await settings.pairingClient.pair(invite: invite, deviceName: UIDevice.current.name, connector: connector)
+        macRefused = false
+        settings.activeMode = nil
+        settings.credentialChanged()
+        reconnect()
+    }
+
+    // MARK: Google sign-in (account directory)
+
+    /// The directory session from the phone's Google id_token; the account's computers.
+    func signInWithGoogle(idToken: String, directory: AccountDirectoryClient = AccountDirectoryClient()) async throws(StudioAPIError) -> [DirectoryComputer] {
+        let session = try await directory.signIn(idToken: idToken, deviceName: UIDevice.current.name)
+        do {
+            try settings.directoryStore.save(session)
+        } catch {
+            throw .invalidConfiguration("Oturum Anahtar Zinciri'ne yazılamadı: \(error.localizedDescription)")
+        }
+        return try await directory.computers(token: session.token)
+    }
+
+    /// Pair with one of the account's computers through a directory ticket (no code), then
+    /// connect, exactly like a scanned QR code.
+    func pair(with computer: DirectoryComputer, directory: AccountDirectoryClient = AccountDirectoryClient()) async throws(StudioAPIError) {
+        guard let session = try? settings.directoryStore.load(), !session.isExpired() else {
+            throw .invalidConfiguration("Google oturumunun süresi doldu. Yeniden Google ile giriş yap.")
+        }
+        let issued = try await directory.pairTicket(computerId: computer.id, deviceName: UIDevice.current.name, platform: .ios, token: session.token)
+        _ = try await settings.pairingClient.pair(ticket: issued, deviceName: UIDevice.current.name, platform: .ios, connector: connector)
         macRefused = false
         settings.activeMode = nil
         settings.credentialChanged()
