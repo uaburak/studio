@@ -5,14 +5,17 @@
 // made is not "bitti". When everything is done the board is the batch's summary: every post side
 // by side, in the plan's order, as the grid will show them.
 import { isTerminalJobStatus, type Job, type Plan, type PlanItem } from "@studio/contract";
-import { useContext } from "react";
+import { useContext, useRef } from "react";
 import { useContent, useVersion } from "../../features/posts/data.ts";
 import { designedItems } from "../../features/posts/plan-model.ts";
+import { viewerUrl } from "../../features/posts/post-lightbox.ts";
 import { openPlanPage, openPostDetail } from "../../features/posts/store.ts";
 import { ApiContext } from "../../lib/api.ts";
 import { shortDate } from "../../lib/format.ts";
-import { followState } from "../../lib/job-follow.ts";
+import { followState, jobContentId } from "../../lib/job-follow.ts";
+import type { LightboxImage } from "../../lib/lightbox.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
+import { useAppStore } from "../../state/app-store.ts";
 import { useJobsSnapshot } from "../../state/studio.tsx";
 import { cn, Spinner } from "../ui/controls.tsx";
 import { IconCheck, IconWarning } from "../ui/icons.tsx";
@@ -40,13 +43,6 @@ function jobErrorText(job: Job | undefined): string | null {
   const error = job?.error as { message?: unknown } | string | undefined;
   if (typeof error === "string") return error;
   return typeof error?.message === "string" ? error.message : null;
-}
-
-/** The post a job works on: its own `contentId`, or the post its picture is for. */
-function jobContentId(job: Job): string | null {
-  if (job.contentId) return job.contentId;
-  const approval = (job.payload as { approval?: { contentId?: unknown } }).approval;
-  return typeof approval?.contentId === "string" ? approval.contentId : null;
 }
 
 /**
@@ -118,6 +114,51 @@ export function PlanBoard({ plan, onRetry }: { plan: Plan; onRetry(): void }) {
   const stuck = tiles.filter((t) => t.phase === "stuck");
   const done = tiles.length > 0 && ready === tiles.length;
   const busy = tiles.some((t) => t.phase !== "ready" && t.phase !== "stuck");
+  // Each tile's picture and its box, so a click opens the app's viewer over the whole board
+  // (2026-12-07, Burak: a tile opens its picture, zooming out of it, not the editor).
+  const pictures = useRef(new Map<string, string>()).current;
+  const boxes = useRef(new Map<string, Element>()).current;
+  const view: TileViewer = {
+    register: (itemId, assetId, box) => {
+      if (assetId) pictures.set(itemId, assetId);
+      else pictures.delete(itemId);
+      if (box) boxes.set(itemId, box);
+      else boxes.delete(itemId);
+    },
+    open: (itemId) => {
+      const shown = tiles.filter((t) => pictures.has(t.item.id));
+      const index = shown.findIndex((t) => t.item.id === itemId);
+      if (index < 0) return false;
+      const images: LightboxImage[] = shown.map((t) => {
+        const assetId = pictures.get(t.item.id) as string;
+        return {
+          assetId,
+          caption: t.item.title,
+          url: viewerUrl(assetId),
+          preview: thumbUrl(assetId, 160),
+        };
+      });
+      useAppStore.getState().openLightbox({
+        images,
+        index,
+        sourceOf: (i) => {
+          const id = shown[i]?.item.id;
+          return id ? (boxes.get(id) ?? null) : null;
+        },
+        command: {
+          label: "Düzenle",
+          run: (i) => {
+            const contentId = shown[i]?.item.contentId;
+            if (contentId) {
+              useAppStore.getState().closeLightbox();
+              openPostDetail(contentId);
+            }
+          },
+        },
+      });
+      return true;
+    },
+  };
   return (
     <div data-testid="plan-board" className="flex min-w-0 flex-1 flex-col gap-2.5 px-1 py-1">
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-footnote">
@@ -167,39 +208,61 @@ export function PlanBoard({ plan, onRetry }: { plan: Plan; onRetry(): void }) {
       </div>
       <ul className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2">
         {tiles.map((tile) => (
-          <Tile key={tile.item.id} tile={tile} />
+          <Tile key={tile.item.id} tile={tile} view={view} />
         ))}
       </ul>
     </div>
   );
 }
 
-/** The tile with its post's picture; without the API (tests, previews) the state alone. */
-function Tile({ tile }: { tile: BoardTile }) {
-  const api = useContext(ApiContext);
-  return api ? <LiveTile tile={tile} /> : <TileView tile={tile} picture={null} />;
+interface TileViewer {
+  register(itemId: string, assetId: string | null, box: Element | null): void;
+  /** Opens the viewer on the tile's picture; false: it has none yet. */
+  open(itemId: string): boolean;
 }
 
-function LiveTile({ tile }: { tile: BoardTile }) {
+/** The tile with its post's picture; without the API (tests, previews) the state alone. */
+function Tile({ tile, view }: { tile: BoardTile; view: TileViewer }) {
+  const api = useContext(ApiContext);
+  return api ? (
+    <LiveTile tile={tile} view={view} />
+  ) : (
+    <TileView tile={tile} picture={null} view={view} />
+  );
+}
+
+function LiveTile({ tile, view }: { tile: BoardTile; view: TileViewer }) {
   const content = useContent(tile.item.contentId);
   const version = useVersion(tile.item.contentId, content.data?.currentVersion?.version);
-  return <TileView tile={tile} picture={version.data?.slides[0]?.renderedAssetId ?? null} />;
+  return (
+    <TileView tile={tile} picture={version.data?.slides[0]?.renderedAssetId ?? null} view={view} />
+  );
 }
 
-function TileView({ tile, picture }: { tile: BoardTile; picture: string | null }) {
+function TileView({
+  tile,
+  picture,
+  view,
+}: {
+  tile: BoardTile;
+  picture: string | null;
+  view: TileViewer;
+}) {
   const { item, phase, detail } = tile;
   const working = phase !== "ready" && phase !== "stuck";
+  const edit = () => item.contentId && openPostDetail(item.contentId);
   return (
     <li className="min-w-0">
-      <button
-        type="button"
-        disabled={!item.contentId}
-        onClick={() => item.contentId && openPostDetail(item.contentId)}
-        aria-label={`Üretim panosu: ${item.title}, ${PHASE_LABEL[phase]}`}
-        title={detail ?? undefined}
-        className="group flex w-full min-w-0 flex-col gap-1.5 text-left"
-      >
-        <span
+      <div className="group flex w-full min-w-0 flex-col gap-1.5 text-left">
+        <button
+          type="button"
+          disabled={!item.contentId}
+          onClick={() => {
+            if (!(picture && view.open(item.id))) edit();
+          }}
+          aria-label={`Üretim panosu: ${item.title}, ${PHASE_LABEL[phase]}`}
+          title={detail ?? undefined}
+          ref={(el) => view.register(item.id, picture, el)}
           className="relative block w-full overflow-hidden rounded-[8px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
           style={{ aspectRatio: "3 / 4" }}
         >
@@ -211,6 +274,9 @@ function TileView({ tile, picture }: { tile: BoardTile; picture: string | null }
               loading="lazy"
               className={cn("size-full object-cover", working && "opacity-45")}
             />
+          )}
+          {picture && (
+            <span className="pointer-events-none absolute inset-0 bg-black/0 transition-colors duration-200 group-hover:bg-black/15" />
           )}
           {working && (
             <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-1.5 text-center text-caption text-fg-2">
@@ -224,17 +290,22 @@ function TileView({ tile, picture }: { tile: BoardTile; picture: string | null }
               {PHASE_LABEL.stuck}
             </span>
           )}
-        </span>
-        <span className="min-w-0">
-          <span className="block truncate text-footnote font-medium text-fg group-hover:underline">
+        </button>
+        <button
+          type="button"
+          disabled={!item.contentId}
+          onClick={edit}
+          className="min-w-0 text-left"
+        >
+          <span className="block truncate text-footnote font-medium text-fg hover:underline">
             {item.title}
           </span>
           <span className="block truncate text-caption text-fg-3">
             {item.date ? shortDate(item.date) : "—"}
             {phase === "ready" ? "" : ` · ${PHASE_LABEL[phase]}`}
           </span>
-        </span>
-      </button>
+        </button>
+      </div>
     </li>
   );
 }

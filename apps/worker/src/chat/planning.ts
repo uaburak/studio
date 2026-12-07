@@ -16,6 +16,7 @@ import {
   SPECIAL_DAY_TONE_GUIDE,
   type SpecialDay,
   similarLabel,
+  type ToolStepDetail,
   WEEKDAY_TR,
 } from "@studio/contract";
 import { asData } from "../prompt-data.ts";
@@ -266,4 +267,72 @@ export function similarityReport(
     );
   });
   return lines.join("\n");
+}
+
+const SHORT_MONTH = [
+  "Oca",
+  "Şub",
+  "Mar",
+  "Nis",
+  "May",
+  "Haz",
+  "Tem",
+  "Ağu",
+  "Eyl",
+  "Eki",
+  "Kas",
+  "Ara",
+];
+const TYPE_WORD: Record<string, string> = {
+  post: "post",
+  carousel: "karusel",
+  story: "hikâye",
+  reel: "reels",
+};
+
+function shortDay(date: string | null): string | null {
+  if (!date) return null;
+  const [, month, day] = date.split("-").map(Number);
+  return month && day ? `${day} ${SHORT_MONTH[month - 1] ?? ""}`.trim() : null;
+}
+
+/** A proposed plan's items for the step's row in the chat: "Maxtech" / "11 Ara · post". */
+export function planItemDetails(
+  items: ReadonlyArray<{
+    title: string;
+    date: string | null;
+    contentType: string;
+    contentId?: string | null;
+  }>,
+): ToolStepDetail[] {
+  return items.map((item) => ({
+    title: clip(item.title, 200),
+    sub: [shortDay(item.date), TYPE_WORD[item.contentType] ?? item.contentType]
+      .filter(Boolean)
+      .join(" · "),
+    assetId: null,
+    contentId: item.contentId ?? null,
+  }));
+}
+
+/** The repeated items for the step's row: the item, and what it repeats. */
+export function similarityDetails(
+  items: ReadonlyArray<{ title: string }>,
+  marks: readonly PlanItemSimilar[][],
+): ToolStepDetail[] {
+  const out: ToolStepDetail[] = [];
+  marks.forEach((list, i) => {
+    const best = list[0];
+    if (!best) return;
+    out.push({
+      title: clip(items[i]?.title ?? `${i + 1}. kalem`, 200),
+      sub: clip(
+        `${similarLabel(best)}: "${best.title}"${best.date ? ` (${shortDay(best.date)})` : ""} · ${SIMILAR_FIELD_LABEL[best.field]} benzerliği %${Math.round(best.score * 100)}`,
+        300,
+      ),
+      assetId: null,
+      contentId: null,
+    });
+  });
+  return out;
 }

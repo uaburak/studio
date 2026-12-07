@@ -3,7 +3,7 @@
 // `approval.updated` on the job stream go through `storeApproval`, which updates every cached
 // copy and refreshes what a decision changed (the post's "Onay bekliyor", its picture).
 import type { ApprovalActionResult, ApprovalRegenerate, ApprovalRequest } from "@studio/contract";
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { describeError, useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
@@ -92,6 +92,20 @@ export function useApproval(id: string) {
     queryFn: () => api.approvals.get(id),
     enabled: useUp(),
     staleTime: 60_000,
+  });
+}
+
+/** Several requests at once (a run of picture messages in the chat), in the given order. */
+export function useApprovals(ids: readonly string[]) {
+  const api = useApi();
+  const up = useUp();
+  return useQueries({
+    queries: ids.map((id) => ({
+      queryKey: approvalKeys.one(id),
+      queryFn: () => api.approvals.get(id),
+      enabled: up,
+      staleTime: 60_000,
+    })),
   });
 }
 

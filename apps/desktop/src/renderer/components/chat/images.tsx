@@ -55,18 +55,21 @@ export function ImageGrid({ images, className }: { images: ChatImage[]; classNam
 export function StepThumbnails({ images }: { images: ChatImage[] }) {
   const zoom = useImageZoom(images);
   if (images.length === 0) return null;
+  // Claude Code's tool rows: at most three at the far right, the rest as "+N".
+  const more = images.length - 3;
   return (
     <span className="ml-auto flex shrink-0 items-center gap-1 pl-3">
-      {images.slice(0, 4).map((image, index) => (
+      {images.slice(0, 3).map((image, index) => (
         <ZoomableImage
           key={image.assetId}
           image={image}
           zoom={zoom}
           index={index}
           alt=""
-          className="h-[22px] w-[34px] overflow-hidden rounded-[4px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
+          className="h-7 w-10 overflow-hidden rounded-[5px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
         />
       ))}
+      {more > 0 && <span className="pl-0.5 text-caption text-fg-3 tabular-nums">+{more}</span>}
     </span>
   );
 }

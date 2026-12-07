@@ -465,7 +465,7 @@ describe("chat post images and jobs", () => {
     }
   });
 
-  it("the active jobs area appears while a job runs and goes when it ends", async () => {
+  it("a turn's jobs sit in the chat under its reply and stay once done", async () => {
     const running = job({
       id: "g1",
       type: "content.generate",
@@ -479,16 +479,15 @@ describe("chat post images and jobs", () => {
       workerId: "mac-1",
     });
     const { jobsSocket } = await openChat([running]);
-    const area = await screen.findByTestId("active-jobs");
-    expect(area.textContent).toContain("1 iş");
-    const row = within(area).getByRole("button", { name: /İkinci post/ });
-    expect(row.textContent).toContain("Wecra");
-    expect(row.textContent).toContain("Devam ediyor · Görseller hazırlanıyor");
-    expect(row.textContent).toContain("%40");
-    // The post card follows the same job.
-    expect(
-      document.querySelector('[data-post-content="p2"] [data-follow="running"]'),
-    ).not.toBeNull();
+    // Not above the composer any more: in the transcript, a framed task list always on show.
+    expect(screen.queryByTestId("active-jobs")).toBeNull();
+    const fold = await screen.findByTestId("turn-jobs");
+    expect(within(fold).getByRole("list", { name: "İşler" })).toBeInTheDocument();
+    const row = fold.querySelector('[data-job="g1"]') as HTMLElement;
+    expect(row.dataset.follow).toBe("running");
+    // A row opens into what the job did, step by step.
+    fireEvent.click(within(row).getByRole("button", { expanded: false }));
+    expect(within(row).getByRole("list", { name: "İşin adımları" })).toBeInTheDocument();
     act(() =>
       jobsSocket.push({
         type: "job.updated",
@@ -500,7 +499,16 @@ describe("chat post images and jobs", () => {
         },
       }),
     );
-    await waitFor(() => expect(screen.queryByTestId("active-jobs")).toBeNull());
+    // Done: it stays, with a check.
+    await waitFor(() =>
+      expect(
+        (screen.getByTestId("turn-jobs").querySelector('[data-job="g1"]') as HTMLElement).dataset
+          .follow,
+      ).toBe("done"),
+    );
+    // The row opens from anywhere on it, its step list still there.
+    const doneRow = screen.getByTestId("turn-jobs").querySelector('[data-job="g1"]') as HTMLElement;
+    expect(within(doneRow).getByRole("list", { name: "İşin adımları" })).toBeInTheDocument();
   });
 
   it("a failed generation shows Takıldı with the reason and retries", async () => {

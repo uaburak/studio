@@ -3,7 +3,7 @@
 // bubble with "Şimdi gönder".
 import type { ConversationAlias, MessageEntityMention, MessageMention } from "@studio/contract";
 import { type ReactNode, useState } from "react";
-import { ApprovalCard } from "../../features/approvals/approval-card.tsx";
+import { ApprovalGroup } from "../../features/approvals/approval-card.tsx";
 import { ChatPostCard } from "../../features/posts/chat-post-card.tsx";
 import type {
   AssistantBlock,
@@ -408,8 +408,8 @@ function AssistantBlockView({
           cardKey={`${message.id}:${block.key}`}
         />
       );
-    case "approval":
-      return <ApprovalCard approvalId={block.approvalId} note={block.note} />;
+    case "approvals":
+      return <ApprovalGroup approvalIds={block.approvalIds} />;
     case "notice":
     case "unknown":
       return <NoticeLine text={block.text} />;

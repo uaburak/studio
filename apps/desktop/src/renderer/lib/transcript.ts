@@ -83,16 +83,11 @@ export type AssistantBlock =
   | { kind: "error"; key: string; error: ErrorPart }
   | { kind: "post"; key: string; contentId: string; version: number | null; note: string | null }
   /** A generated picture waiting for the owner's word (Onayla / Reddet / Yeniden üret). */
-  | {
-      kind: "approval";
-      key: string;
-      approvalId: string;
-      /**
-       * The message's own text ("Görsel geldi; kontrol: …") when the card is all the message
-       * carries: the card shows it (a decided card folds to one line and says it itself).
-       */
-      note?: string;
-    }
+  /**
+   * Generated pictures (`approval_request`): one, or the pictures of a run of picture messages
+   * merged into the first (the chat shows them as one fold, 2026-12-07).
+   */
+  | { kind: "approvals"; key: string; approvalIds: string[] }
   | { kind: "notice"; key: string; text: string }
   | { kind: "unknown"; key: string; text: string };
 
@@ -142,6 +137,8 @@ export type TranscriptItem =
       kind: "user";
       key: string;
       id: string;
+      /** When it was sent (a turn's jobs are the ones queued after it). */
+      at: string;
       text: string;
       mentions: MessageMention[];
       /** `@product` / `@post` references the server resolved. */
@@ -267,6 +264,7 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
         kind: "user",
         key: `m-${message.id}`,
         id: message.id,
+        at: message.createdAt,
         text,
         mentions: message.mentions ?? resolveAliasMentions(text, aliases),
         entityMentions: message.entityMentions ?? [],
@@ -283,6 +281,7 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
     }
   }
 
+  items.splice(0, items.length, ...mergePictureRuns(items));
   if (messages.length === 0 && queue.length === 0 && !input.activeRun) {
     items.push({ kind: "empty", key: "empty" });
   }
@@ -328,6 +327,8 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
         const found = stepRefs(parts, i, message, input.plans ?? []);
         if (found.length > 0) refs[step.id] = found;
       }
+      const withDetails = steps.map((step) => withPlanDetails(step, message, input.plans ?? []));
+      steps.splice(0, steps.length, ...withDetails);
       const starts: Record<string, number> = {};
       for (const step of steps) {
         const at = input.stepStarts?.[step.id];
@@ -432,9 +433,9 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
         break;
       case "approval_request":
         blocks.push({
-          kind: "approval",
+          kind: "approvals",
           key: `approval-${part.approvalId}`,
-          approvalId: part.approvalId,
+          approvalIds: [part.approvalId],
         });
         break;
       default:
@@ -445,7 +446,7 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
         });
     }
   }
-  foldApprovalNote(blocks);
+  pictureMessageOnly(blocks);
   if (message.status === "failed")
     blocks.push({ kind: "notice", key: "status", text: "Yanıt yarıda kaldı." });
   if (message.status === "cancelled")
@@ -455,28 +456,107 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
     key: `m-${message.id}`,
     message,
     blocks,
-    // A picture's own message is its card: nothing to copy (and no empty row under it).
-    copyText:
-      blocks.length === 1 && blocks[0]?.kind === "approval" ? "" : plainText(message).trim(),
+    // A picture's own message is its row: nothing to copy (and no empty row under it).
+    copyText: isPictureItem(blocks) ? "" : plainText(message).trim(),
     isStreaming: message.status === "streaming",
   };
 }
 
 /**
- * A picture's own message (text + its one approval card, written by the server when the picture
- * arrives): the text moves into the card, so a batch of pictures reads as a list of short lines
- * and not as a wall of repeated sentences.
+ * A picture's own message (its text + its one picture, written by the server when the picture
+ * arrives): the text goes (the picture's row says the same), so it is one row in the chat.
  */
-function foldApprovalNote(blocks: AssistantBlock[]): void {
-  const approvals = blocks.filter((b) => b.kind === "approval");
-  if (approvals.length !== 1 || blocks.some((b) => b.kind !== "approval" && b.kind !== "text"))
+function pictureMessageOnly(blocks: AssistantBlock[]): void {
+  const pictures = blocks.filter((b) => b.kind === "approvals");
+  if (pictures.length !== 1 || blocks.some((b) => b.kind !== "approvals" && b.kind !== "text"))
     return;
-  const note = blocks
-    .flatMap((b) => (b.kind === "text" ? [b.markdown] : []))
-    .join(" ")
-    .trim();
-  const card = approvals[0] as Extract<AssistantBlock, { kind: "approval" }>;
-  blocks.splice(0, blocks.length, note ? { ...card, note } : card);
+  blocks.splice(0, blocks.length, pictures[0] as AssistantBlock);
+}
+
+function isPictureItem(blocks: readonly AssistantBlock[]): boolean {
+  return blocks.length === 1 && blocks[0]?.kind === "approvals";
+}
+
+/**
+ * Consecutive picture messages (a batch's pictures, each its own message) become one item: the
+ * first message keeps the run's pictures in one block, the others go (2026-12-07, Burak: "8 ayrı
+ * satır yerine tek akordeon").
+ */
+export function mergePictureRuns(items: TranscriptItem[]): TranscriptItem[] {
+  const out: TranscriptItem[] = [];
+  for (const item of items) {
+    const prev = out[out.length - 1];
+    if (
+      item.kind === "assistant" &&
+      !item.isStreaming &&
+      isPictureItem(item.blocks) &&
+      prev?.kind === "assistant" &&
+      !prev.isStreaming &&
+      isPictureItem(prev.blocks)
+    ) {
+      const block = prev.blocks[0] as Extract<AssistantBlock, { kind: "approvals" }>;
+      const next = item.blocks[0] as Extract<AssistantBlock, { kind: "approvals" }>;
+      out[out.length - 1] = {
+        ...prev,
+        blocks: [{ ...block, approvalIds: [...block.approvalIds, ...next.approvalIds] }],
+      };
+      continue;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+const SHORT_MONTH = [
+  "Oca",
+  "Şub",
+  "Mar",
+  "Nis",
+  "May",
+  "Haz",
+  "Tem",
+  "Ağu",
+  "Eyl",
+  "Eki",
+  "Kas",
+  "Ara",
+];
+const TYPE_WORD: Record<string, string> = {
+  post: "post",
+  carousel: "karusel",
+  story: "hikâye",
+  reel: "reels",
+};
+
+/**
+ * A plan step of an older reply (no `details`): its row opens to the plan's items, read from the
+ * plan the same reply proposed.
+ */
+function withPlanDetails(
+  step: ToolStepPart,
+  message: Message,
+  plans: readonly Plan[],
+): ToolStepPart {
+  if (step.details?.length || step.name !== "propose_plan" || step.state !== "done") return step;
+  // Only the call that saved the plan (an earlier one may have been sent back as a repeat).
+  const last = message.parts.findLast((p) => p.type === "tool_step" && p.name === "propose_plan");
+  if (last?.type !== "tool_step" || last.id !== step.id) return step;
+  const planId = message.parts.find((p) => p.type === "plan_proposal")?.planId;
+  const plan = plans.find((p) => p.id === planId);
+  if (!plan || plan.items.length === 0) return step;
+  return {
+    ...step,
+    details: plan.items.map((item) => {
+      const [, month, day] = (item.date ?? "").split("-").map(Number);
+      const date = month && day ? `${day} ${SHORT_MONTH[month - 1] ?? ""}` : null;
+      return {
+        title: item.title,
+        sub: [date, TYPE_WORD[item.contentType] ?? item.contentType].filter(Boolean).join(" · "),
+        assetId: null,
+        contentId: item.contentId ?? null,
+      };
+    }),
+  };
 }
 
 /** Tools whose step makes a plan's posts (their refs are the plan items' posts). */

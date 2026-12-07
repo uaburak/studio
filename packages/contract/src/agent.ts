@@ -32,6 +32,24 @@ const AgentKey = z
 export const ToolStepState = z.enum(["running", "done", "error"]).meta({ id: "ToolStepState" });
 export type ToolStepState = z.infer<typeof ToolStepState>;
 
+/**
+ * One thing a finished step found or made, for its row in the chat to open into (2026-12-07,
+ * Burak: "17 ürün listelendi" must open to the 17 products, not to "17 ürün" again): a product,
+ * a plan item, a repeated item.
+ */
+export const ToolStepDetail = z
+  .object({
+    title: z.string().max(200),
+    /** A second, grey line ("12 Ara · post · Maxtech"). */
+    sub: z.string().max(300).nullable().default(null),
+    /** A picture for the row's thumbnail (a product photo). */
+    assetId: EntityId.nullable().default(null),
+    /** The post the row opens. */
+    contentId: EntityId.nullable().default(null),
+  })
+  .meta({ id: "ToolStepDetail" });
+export type ToolStepDetail = z.infer<typeof ToolStepDetail>;
+
 /** One tool call of the agent, shown as a small secondary row. Replace it (same index) to update. */
 export const ToolStepPart = z
   .object({
@@ -45,6 +63,8 @@ export const ToolStepPart = z
     state: ToolStepState,
     /** One line about the result or the error. */
     summary: z.string().nullable(),
+    /** What the step found or made, one row each (absent: the summary is all there is). */
+    details: z.array(ToolStepDetail).max(60).optional(),
   })
   .meta({ id: "ToolStepPart" });
 export type ToolStepPart = z.infer<typeof ToolStepPart>;

@@ -17,7 +17,7 @@ import {
   postThumb,
 } from "../../features/posts/chat-post-lightbox.ts";
 import { openPostDetail } from "../../features/posts/store.ts";
-import { activeJobs, conversationJobs } from "../../lib/job-follow.ts";
+import { conversationJobs, jobsByTurn } from "../../lib/job-follow.ts";
 import { ScrollFollower, type ScrollMetrics, showJumpToLatest } from "../../lib/scroll-follow.ts";
 import { buildTranscript, type TranscriptItem } from "../../lib/transcript.ts";
 import { canRunChat } from "../../lib/usage.ts";
@@ -31,7 +31,7 @@ import { ErrorDetail } from "../ui/error-detail.tsx";
 import { IconArrowUp, IconClose } from "../ui/icons.tsx";
 import { EventLine, WorkingLine } from "./blocks.tsx";
 import { Composer, type ComposerHandle } from "./composer.tsx";
-import { ActiveJobs } from "./job-follow.tsx";
+import { TurnJobs } from "./job-follow.tsx";
 import { AssistantMessage, QueuedBubble, UserBubble } from "./messages.tsx";
 import { StatusLine } from "./status-line.tsx";
 
@@ -202,25 +202,11 @@ export function ChatView({ id }: { id: string }) {
     [queryClient, openLightbox, scroller, pauseFollow, reduceMotion],
   );
 
-  // The conversation's waiting / running jobs (its own and its posts'), above the composer.
-  const running = useMemo(() => {
+  // Each turn's jobs (its own and its posts'), in the chat under the turn's last reply.
+  const turnJobs = useMemo(() => {
     const contentIds = new Set(chatPostEntries(items).map((e) => e.contentId));
-    return activeJobs(conversationJobs(jobs.jobs, id, contentIds));
+    return jobsByTurn(items, conversationJobs(jobs.jobs, id, contentIds));
   }, [items, jobs.jobs, id]);
-  const openJob = (job: Job) => {
-    const root = scroller.current;
-    const card = job.contentId
-      ? [...(root?.querySelectorAll<HTMLElement>("[data-post-content]") ?? [])]
-          .reverse()
-          .find((el) => el.dataset.postContent === job.contentId)
-      : undefined;
-    if (card) {
-      pauseFollow();
-      card.scrollIntoView?.({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
-    } else if (job.contentId) {
-      openPostDetail(job.contentId);
-    }
-  };
 
   const onMention = (aliasId: string) => {
     const alias = aliases.find((a) => a.id === aliasId);
@@ -274,6 +260,7 @@ export function ChatView({ id }: { id: string }) {
               }}
               onEditQueued={(text) => composer.current?.setText(text)}
               audience={clientChat ? "client" : "owner"}
+              turnJobs={turnJobs}
             />
           </ChatPostLightboxContext.Provider>
         </div>
@@ -284,7 +271,6 @@ export function ChatView({ id }: { id: string }) {
         <div className="bg-[linear-gradient(to_bottom,color-mix(in_srgb,var(--bg-page)_40%,transparent),var(--bg-page)_40px)]">
           <div className={cn(COLUMN, "pointer-events-auto relative pb-2.5")}>
             {follow.jump && <JumpToLatest working={working} onClick={() => follow.resume(true)} />}
-            <ActiveJobs jobs={running} presence={presence} onOpen={openJob} />
             {conversation.error && (
               <div
                 className="mb-2 flex items-start gap-2 px-3 text-footnote text-danger"
@@ -579,7 +565,10 @@ export function TranscriptItems({
   onEditPlan,
   onEditQueued,
   audience = "owner",
+  turnJobs,
 }: {
+  /** The jobs shown after an item (its turn's jobs), by item index. */
+  turnJobs?: ReadonlyMap<number, Job[]>;
   /** A customer conversation: who wrote each message is shown (customer / agency / agent). */
   audience?: "owner" | "client";
   items: TranscriptItem[];
@@ -679,6 +668,7 @@ export function TranscriptItems({
                       : undefined
                   }
                 />
+                {turnJobs?.get(index) && <TurnJobs jobs={turnJobs.get(index) as Job[]} />}
               </MessageAnchor>
             );
           case "event":

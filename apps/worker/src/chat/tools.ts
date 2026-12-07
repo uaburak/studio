@@ -60,6 +60,7 @@ import {
   resolveGenerationEngine,
   type SlotImageRequest,
   slugify,
+  type ToolStepDetail,
 } from "@studio/contract";
 import { readCanvas } from "@studio/design-kit/canvas";
 import { detectDeviceFramesInSlide } from "@studio/design-kit/device-frames";
@@ -111,7 +112,13 @@ import {
 } from "./device-frame.ts";
 import { estimateLine } from "./estimate-text.ts";
 import { compactPlanSchedule, planScheduleDetail } from "./plan-schedule.ts";
-import { historyBlock, similarityReport, specialDaysBlock } from "./planning.ts";
+import {
+  historyBlock,
+  planItemDetails,
+  similarityDetails,
+  similarityReport,
+  specialDaysBlock,
+} from "./planning.ts";
 import { PRODUCT_SCENE_DECLINED, productSceneSlot } from "./product-post.ts";
 import { profileFacts } from "./prompt.ts";
 import { PUBLISH_TOOLS, setPublishDetailsTool } from "./publish-tools.ts";
@@ -2164,6 +2171,8 @@ export class StudioToolExecutor {
       images?: StudioToolImage[];
       /** Label of the finished step when it differs from `doneLabel`. */
       label?: string;
+      /** What the step found or made, for its row in the chat to open into. */
+      details?: ToolStepDetail[];
     }>,
   ): Promise<StudioToolExecutionResult> {
     this.options.signal.throwIfAborted();
@@ -2176,7 +2185,7 @@ export class StudioToolExecutor {
       summary: null,
     });
     try {
-      const { data, summary, images, label } = await fn();
+      const { data, summary, images, label, details } = await fn();
       await this.options.writer.setPart(
         {
           type: "tool_step",
@@ -2185,6 +2194,7 @@ export class StudioToolExecutor {
           label: label ?? doneLabel,
           state: "done",
           summary: summary ? summary.slice(0, 300) : null,
+          ...(details?.length ? { details: details.slice(0, 60) } : {}),
         },
         stepIndex,
       );
@@ -2537,6 +2547,7 @@ export class StudioToolExecutor {
           },
           summary: `${flagged} kalem önceki bir postu tekrarlıyor`,
           label: "Tekrarlanan kalemler bulundu",
+          details: similarityDetails(plan.items, strong),
         };
       }
     }
@@ -2560,6 +2571,7 @@ export class StudioToolExecutor {
         notes,
       },
       summary: `${saved.plan.items.length} post önerildi`,
+      details: planItemDetails(saved.plan.items),
     };
   }
 
@@ -3818,6 +3830,12 @@ export class StudioToolExecutor {
         })),
       },
       summary: `${products.length} ürün`,
+      details: products.map((p) => ({
+        title: p.name,
+        sub: p.category ?? null,
+        assetId: p.imageAssetIds[0] ?? null,
+        contentId: null,
+      })),
     };
   }
 

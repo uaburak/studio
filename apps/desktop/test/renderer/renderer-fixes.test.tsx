@@ -1172,6 +1172,7 @@ describe("F5.6, F5.8, F5.9 — Plans/approvals invalidations, mentions & convers
           {
             kind: "user",
             key: "m1",
+            at: "2026-12-07T10:00:00.000Z",
             id: "m1",
             text: "hi",
             mentions: [],
@@ -1218,6 +1219,7 @@ describe("F5.6, F5.8, F5.9 — Plans/approvals invalidations, mentions & convers
           {
             kind: "user",
             key: "m-target",
+            at: "2026-12-07T10:00:00.000Z",
             id: "m-target",
             text: "hi",
             mentions: [],

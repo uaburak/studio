@@ -11,6 +11,7 @@ import {
   type WorkerPresence,
 } from "@studio/contract";
 import { conversationIdOf } from "../../shared/notices.ts";
+import type { TranscriptItem } from "./transcript.ts";
 
 /** A running job that reported nothing for this long reads as stuck ("Takıldı"). */
 export const STALL_MS = 5 * 60_000;
@@ -301,4 +302,54 @@ export function followSummary(states: readonly FollowState[]): string {
     count("done") ? `${count("done")} bitti` : null,
   ].filter(Boolean);
   return parts.join(" · ");
+}
+
+/** The post a job works on: its own `contentId`, or the post its picture is for. */
+export function jobContentId(job: Job): string | null {
+  if (job.contentId) return job.contentId;
+  const approval = (job.payload as { approval?: { contentId?: unknown } } | undefined)?.approval;
+  return typeof approval?.contentId === "string" ? approval.contentId : null;
+}
+
+/**
+ * Each turn's jobs (queued after the owner's message, before the next one), keyed by the index of
+ * the turn's last reply: the chat shows them under it, and they stay there once done. The posts of
+ * an accepted plan are left out: its card's production board follows them.
+ */
+export function jobsByTurn(
+  items: readonly TranscriptItem[],
+  jobs: readonly Job[],
+): Map<number, Job[]> {
+  const users = items.flatMap((item, index) =>
+    item.kind === "user" ? [{ index, at: ms(item.at) }] : [],
+  );
+  const out = new Map<number, Job[]>();
+  users.forEach((user, k) => {
+    const next = users[k + 1];
+    const end = next ? next.at : Number.POSITIVE_INFINITY;
+    const stop = next ? next.index : items.length;
+    // The posts of a plan accepted in this turn: its card's board follows them here.
+    const board = new Set<string>();
+    let reply = -1;
+    for (let j = user.index + 1; j < stop; j++) {
+      const item = items[j];
+      if (item?.kind !== "assistant") continue;
+      reply = j;
+      for (const block of item.blocks) {
+        if (block.kind !== "plan" || block.plan?.status !== "accepted") continue;
+        for (const planItem of block.plan.items)
+          if (planItem.contentId) board.add(planItem.contentId);
+      }
+    }
+    if (reply < 0 || Number.isNaN(user.at)) return;
+    const turn = jobs
+      .filter((job) => {
+        const at = ms(job.createdAt);
+        const post = jobContentId(job);
+        return at >= user.at && at < end && !(post && board.has(post));
+      })
+      .sort((a, b) => -newestFirst(a, b));
+    if (turn.length > 0) out.set(reply, turn);
+  });
+  return out;
 }

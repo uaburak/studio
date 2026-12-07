@@ -1,0 +1,152 @@
+// The chat's one fold (2026-12-07, Burak: "Claude Code'daki gibi olsun"): a row is a state mark,
+// its words, a chevron and, at the far right, small thumbnails. A row opens in place: into a
+// framed list of rows (each opening on its own) or into what it really holds. A row with
+// nothing to show has no chevron and does not open. Folds start closed; whatever needs a look
+// says so on the closed row.
+import type { ReactNode } from "react";
+import type { ChatImage } from "../../lib/transcript.ts";
+import { cn, Spinner } from "../ui/controls.tsx";
+import { IconCheck, IconChevronRight, IconCircleX, IconWarning } from "../ui/icons.tsx";
+import { StepThumbnails } from "./images.tsx";
+
+export type FoldState =
+  | "done"
+  | "running"
+  | "waiting"
+  | "warning"
+  | "error"
+  | "none"
+  /** A finished task of the turn's list (Claude Code's filled check). */
+  | "complete";
+
+/** The row's state mark: check, spinner, empty circle, warning or red cross. */
+export function FoldMark({ state }: { state: FoldState }) {
+  return (
+    <span aria-hidden="true" className="flex size-3.5 shrink-0 items-center justify-center">
+      {state === "running" ? (
+        <Spinner size={12} />
+      ) : state === "waiting" ? (
+        <span className="size-[11px] rounded-full border-[1.5px] border-fg-3" />
+      ) : state === "warning" ? (
+        <IconWarning size={13} className="text-warning" />
+      ) : state === "error" ? (
+        <IconCircleX size={13} className="text-danger" />
+      ) : state === "complete" ? (
+        <span className="flex size-[14px] items-center justify-center rounded-full bg-fg-3 text-page">
+          <IconCheck size={9} strokeWidth={3.25} />
+        </span>
+      ) : state === "done" ? (
+        <IconCheck size={13} strokeWidth={2} className="text-fg-3" />
+      ) : null}
+    </span>
+  );
+}
+
+export function FoldRow({
+  state,
+  title,
+  meta,
+  flag,
+  thumbnails = [],
+  open,
+  onToggle,
+  children,
+  testId,
+  label,
+  strong = false,
+}: {
+  state: FoldState;
+  /** The row's words ("8 ürün görseli üretildi", "Maxtech"). */
+  title: ReactNode;
+  /** Grey words after the title ("2 denemede"). */
+  meta?: ReactNode;
+  /** A short warning after the meta ("kontrol gerekli"). */
+  flag?: string | null | undefined;
+  thumbnails?: ChatImage[];
+  open: boolean;
+  onToggle(): void;
+  /** What the row opens into; none: the row does not open. */
+  children?: ReactNode;
+  testId?: string;
+  /** Accessible name of the row's button. */
+  label?: string;
+  /** The title reads in the main text colour (an item of a list), not in grey. */
+  strong?: boolean;
+}) {
+  const opens = children !== undefined && children !== null && children !== false;
+  const words = (
+    <>
+      <FoldMark state={state} />
+      <span
+        className={cn(
+          "min-w-0 truncate",
+          state === "error" && !strong ? "text-danger" : strong ? "text-fg" : "text-fg-2",
+          opens && "group-hover/fold:text-fg",
+        )}
+      >
+        {title}
+      </span>
+      {meta && <span className="min-w-0 shrink truncate text-fg-3">· {meta}</span>}
+      {flag && <span className="shrink-0 text-warning">· {flag}</span>}
+    </>
+  );
+  return (
+    <div data-testid={testId} data-open={open || undefined}>
+      <div className="flex min-h-7 w-full min-w-0 items-center">
+        {opens ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-label={label}
+            onClick={onToggle}
+            className="group/fold flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-[6px] py-0.5 text-left text-body"
+          >
+            {words}
+            <IconChevronRight
+              size={13}
+              strokeWidth={1.75}
+              className={cn(
+                "shrink-0 text-fg-3 transition-transform duration-200 ease-snap group-hover/fold:text-fg",
+                open && "rotate-90",
+              )}
+            />
+          </button>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-body">{words}</div>
+        )}
+        <StepThumbnails images={thumbnails} />
+      </div>
+      {opens && open && <div className="animate-fade-in">{children}</div>}
+    </div>
+  );
+}
+
+/** The framed list a summary row opens into (one row per item, hairlines between). */
+export function FoldList({ children, label }: { children: ReactNode; label?: string }) {
+  return (
+    <ul
+      aria-label={label}
+      className="mt-1.5 flex flex-col divide-y divide-hairline rounded-[10px] border border-hairline"
+    >
+      {children}
+    </ul>
+  );
+}
+
+export function FoldListItem({ children }: { children: ReactNode }) {
+  return <li className="min-w-0 px-3 py-1">{children}</li>;
+}
+
+/** What an inner row opens into: its content under a thin line on the left. */
+export function FoldBody({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <div
+      className={cn(
+        "mt-0.5 mb-2 ml-[6px] flex flex-col gap-2 border-l border-hairline pl-3.5",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}

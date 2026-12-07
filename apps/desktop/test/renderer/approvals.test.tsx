@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { textMentions } from "../../src/renderer/components/chat/messages.tsx";
-import { ApprovalCardBody } from "../../src/renderer/features/approvals/approval-card.tsx";
+import { ApprovalRow } from "../../src/renderer/features/approvals/approval-card.tsx";
 import {
   approvalKeys,
   storeApproval,
@@ -25,6 +25,11 @@ import {
   successorOf,
   upsertApproval,
 } from "../../src/renderer/features/approvals/approvals-model.ts";
+import {
+  readProblem,
+  reportSentence,
+  verdictOf,
+} from "../../src/renderer/features/approvals/report-view.ts";
 import { engineChoice, engineOptions } from "../../src/renderer/features/brand/brand-model.ts";
 import { ApiContext } from "../../src/renderer/lib/api.ts";
 import {
@@ -181,7 +186,7 @@ describe("approval card", () => {
         <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>
       </ApiContext.Provider>
     );
-    return render(wrap(<ApprovalCardBody approval={a} />));
+    return render(wrap(<ApprovalRow approval={a} />));
   }
   const result = (a: ApprovalRequest): ApprovalActionResult => ({
     approval: a,
@@ -194,7 +199,11 @@ describe("approval card", () => {
     const a = approval("a", { assetIds: ["x", "y"] });
     const approve = vi.fn(async () => result({ ...a, status: "approved", approvedAssetId: "y" }));
     renderCard(a, { approvals: { approve } as unknown as ApiClient["approvals"] });
-    expect(screen.getByText("Onay bekliyor")).toBeInTheDocument();
+    // A picture that still asks comes open, with one verdict.
+    expect(screen.getByText(/onay bekliyor/)).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Görseldeki sorunlar" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Kontrol raporu" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Kontrol maddeleri/ }));
     const report = screen.getByRole("list", { name: "Kontrol raporu" });
     expect(within(report).getAllByRole("listitem")).toHaveLength(4);
     expect(within(report).getByText(/Beyaz yerine gri/)).toBeInTheDocument();
@@ -220,9 +229,11 @@ describe("approval card", () => {
     });
   });
 
-  it("shows the outcome instead of the buttons once decided", () => {
+  it("shows the outcome instead of the buttons once decided", async () => {
     renderCard(approval("a", { status: "rejected", decisionNote: null }), {});
-    expect(screen.getByText("Reddedildi")).toBeInTheDocument();
+    expect(screen.getByText(/reddedildi/)).toBeInTheDocument();
+    // Decided: the row is closed; it opens to the picture and what happened.
+    await userEvent.click(screen.getByRole("button", { name: /Ayrıntıları göster/ }));
     expect(screen.queryByRole("button", { name: "Onayla" })).toBeNull();
     expect(screen.getByText(/medya kütüphanesinde kaldı/)).toBeInTheDocument();
   });
@@ -296,10 +307,71 @@ describe("@product / @post mentions", () => {
     const user = items.find((i) => i.kind === "user");
     expect(user?.kind === "user" && user.entityMentions).toHaveLength(1);
     const reply = items.find((i) => i.kind === "assistant");
-    // The picture's own sentence is folded into its card (one block, the text as its note).
-    expect(reply?.kind === "assistant" && reply.blocks.map((b) => b.kind)).toEqual(["approval"]);
-    const card = reply?.kind === "assistant" ? reply.blocks[0] : null;
-    expect(card?.kind === "approval" && Boolean(card.note)).toBe(true);
+    // The picture's own sentence goes: the message is the picture's row.
+    expect(reply?.kind === "assistant" && reply.blocks.map((b) => b.kind)).toEqual(["approvals"]);
+  });
+
+  it("merges a run of picture messages into one fold", () => {
+    const items = buildTranscript({
+      hasState: true,
+      messages: [
+        message("u1", "user", [text("üret")]),
+        message("m1", "assistant", [
+          text("Görsel geldi"),
+          { type: "approval_request", approvalId: "a1" },
+        ]),
+        message("m2", "assistant", [
+          text("Görsel geldi"),
+          { type: "approval_request", approvalId: "a2" },
+        ]),
+        message("m3", "assistant", [{ type: "approval_request", approvalId: "a3" }]),
+      ],
+    });
+    const replies = items.filter((i) => i.kind === "assistant");
+    expect(replies).toHaveLength(1);
+    const block = replies[0]?.kind === "assistant" ? replies[0].blocks[0] : null;
+    expect(block?.kind === "approvals" && block.approvalIds).toEqual(["a1", "a2", "a3"]);
+  });
+});
+
+describe("check report, read for people", () => {
+  it("splits a placement problem and label pairs", () => {
+    expect(
+      readProblem("yerleşim hatası: ürünün tabanı kutunun altından %7 yukarıda kalmış"),
+    ).toEqual({
+      kind: "Yerleşim",
+      text: "Ürünün tabanı kutunun altından %7 yukarıda kalmış",
+      pairs: [],
+    });
+    const label = readProblem(
+      "etiket hatası: etiket yazısı: 'LEAF FERTILIZER' yazısı 'LEAF FENTILIZER' olmuş; 'Balance DF-30' yazısı 'Batance DF-30' olmuş",
+    );
+    expect(label.kind).toBe("Etiket");
+    expect(label.pairs).toEqual([
+      { expected: "LEAF FERTILIZER", seen: "LEAF FENTILIZER" },
+      { expected: "Balance DF-30", seen: "Batance DF-30" },
+    ]);
+  });
+
+  it("gives one verdict and one sentence", () => {
+    const flagged = approval("a", {
+      status: "approved",
+      checkReport: {
+        passed: false,
+        needsReview: true,
+        items: [],
+        summary: "",
+        attempts: [
+          { attempt: 1, strategy: "full", passed: false, problems: ["x"], outcome: "retried" },
+          { attempt: 2, strategy: "full", passed: false, problems: ["y"], outcome: "chosen" },
+        ],
+      },
+    });
+    expect(verdictOf(flagged)).toBe("look");
+    expect(reportSentence(flagged.checkReport)).toBe(
+      "2 denemenin hiçbiri tam geçmedi; en iyisi (2. deneme) kullanıldı.",
+    );
+    expect(verdictOf(approval("b", { status: "approved", checkReport: null }))).toBe("ready");
   });
 });
 

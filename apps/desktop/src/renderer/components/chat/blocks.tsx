@@ -6,6 +6,7 @@ import type {
   Message,
   Plan,
   ProgressPart,
+  ToolStepDetail,
   ToolStepPart,
   WorkerPresence,
 } from "@studio/contract";
@@ -108,7 +109,7 @@ export function StepLine({ group, onToggle }: { group: StepGroup; onToggle(): vo
           type="button"
           aria-expanded={group.isExpanded}
           onClick={onToggle}
-          className="group/step flex min-w-0 items-center gap-2 rounded-[6px] py-0.5 text-left text-body text-fg-2 hover:text-fg"
+          className="group/step flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-[6px] py-0.5 text-left text-body text-fg-2 hover:text-fg"
         >
           <StepIcon state={running ? "running" : group.hasErrors ? "error" : "done"} />
           <span className={cn("truncate", group.hasErrors && "text-danger")}>{group.summary}</span>
@@ -171,14 +172,19 @@ function StepRow({
   const since = group.starts?.[step.id] ?? null;
   const now = useNow(1_000, step.state === "running" && since !== null);
   const error = step.state === "error";
+  const refs = group.refs?.[step.id] ?? [];
+  // A row opens only into something it does not already say (Burak: "17 ürün" must open to the
+  // products): what the step found, the posts it made, or the whole error.
+  const opens = (step.details?.length ?? 0) > 0 || refs.length > 0 || error;
+  const Row = opens ? "button" : "div";
   return (
     <div data-step={step.id} data-state={step.state}>
       <div className="flex w-full items-center">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={onToggle}
-          className="group/step flex min-w-0 items-center gap-2 rounded-[6px] py-0.5 text-left text-body hover:text-fg"
+        <Row
+          {...(opens
+            ? { type: "button" as const, "aria-expanded": expanded, onClick: onToggle }
+            : {})}
+          className="group/step flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-[6px] py-0.5 text-left text-body hover:text-fg"
         >
           <StepIcon state={step.state} />
           <span
@@ -195,47 +201,43 @@ function StepRow({
           {step.state === "running" && since !== null && (
             <span className="shrink-0 text-fg-3 tabular-nums">{formatDuration(now - since)}</span>
           )}
-          <IconChevronRight
-            size={13}
-            strokeWidth={1.75}
-            className={cn(
-              "shrink-0 text-fg-3 transition-transform duration-200 ease-snap",
-              expanded && "rotate-90",
-            )}
-          />
-        </button>
+          {opens && (
+            <IconChevronRight
+              size={13}
+              strokeWidth={1.75}
+              className={cn(
+                "shrink-0 text-fg-3 transition-transform duration-200 ease-snap",
+                expanded && "rotate-90",
+              )}
+            />
+          )}
+        </Row>
         {thumbnails && <StepThumbnails images={group.thumbnails} />}
       </div>
-      {expanded && <StepDetails step={step} refs={group.refs?.[step.id] ?? []} />}
+      {opens && expanded && <StepDetails step={step} refs={refs} />}
     </div>
   );
 }
 
-const STATE_TEXT: Record<ToolStepPart["state"], string> = {
-  running: "Sürüyor",
-  done: "Tamamlandı",
-  error: "Başarısız",
-};
-
-/** What a step did: result / error in full, the tool, and the jobs of the posts it queued. */
+/** What a step did: what it found (one row each), the posts it made, or the whole error. */
 function StepDetails({ step, refs }: { step: ToolStepPart; refs: readonly string[] }) {
+  const details = step.details ?? [];
   return (
     <div
       data-testid="step-details"
       className="mt-0.5 mb-1.5 ml-[6px] flex animate-fade-in flex-col gap-1.5 border-l border-hairline pl-3.5"
     >
-      {step.summary && (
-        <p
-          className={cn(
-            "selectable text-footnote whitespace-pre-wrap",
-            step.state === "error" ? "text-danger" : "text-fg-2",
-          )}
-        >
-          {step.state === "error" ? `Hata: ${step.summary}` : step.summary}
+      {step.state === "error" && step.summary && (
+        <p className="selectable text-footnote whitespace-pre-wrap text-danger">
+          Hata: {step.summary}
         </p>
       )}
-      {!step.summary && refs.length === 0 && (
-        <p className="text-footnote text-fg-3">{STATE_TEXT[step.state]}</p>
+      {details.length > 0 && (
+        <ul aria-label="Adımın sonucu" className="flex flex-col">
+          {details.map((detail, index) => (
+            <StepDetailRow key={`${index}-${detail.title}`} detail={detail} />
+          ))}
+        </ul>
       )}
       {refs.length > 0 && (
         <div className="flex flex-wrap gap-2">
@@ -248,6 +250,34 @@ function StepDetails({ step, refs }: { step: ToolStepPart; refs: readonly string
         <PostJobDetails key={contentId} contentId={contentId} />
       ))}
     </div>
+  );
+}
+
+/** One thing a step found: its name, a grey second line, its picture at the far right. */
+function StepDetailRow({ detail }: { detail: ToolStepDetail }) {
+  const words = (
+    <>
+      <span className="min-w-0 truncate text-fg-2 group-hover/detail:text-fg">{detail.title}</span>
+      {detail.sub && <span className="min-w-0 shrink truncate text-fg-3">· {detail.sub}</span>}
+    </>
+  );
+  return (
+    <li className="flex min-h-7 min-w-0 items-center text-footnote">
+      {detail.contentId ? (
+        <button
+          type="button"
+          onClick={() => detail.contentId && openPostDetail(detail.contentId)}
+          className="group/detail flex min-w-0 items-center gap-1.5 text-left hover:underline"
+        >
+          {words}
+        </button>
+      ) : (
+        <span className="flex min-w-0 items-center gap-1.5">{words}</span>
+      )}
+      <StepThumbnails
+        images={detail.assetId ? [{ assetId: detail.assetId, caption: detail.title }] : []}
+      />
+    </li>
   );
 }
 

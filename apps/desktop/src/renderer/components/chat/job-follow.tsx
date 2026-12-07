@@ -2,17 +2,16 @@
 // consent card, a step or a post card shows ("Devam ediyor" / "Sırada bekliyor" / "Takıldı" with
 // "Yeniden dene"), a job's details (engine, where it runs, its timeline, duration, attempts, the
 // error, the version, links), and the conversation's active jobs above the composer.
-import type { Job, WorkerPresence } from "@studio/contract";
+import { isTerminalJobStatus, type Job, type WorkerPresence } from "@studio/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useState } from "react";
-import { invalidatePosts } from "../../features/posts/data.ts";
+import { invalidatePosts, useContent, useVersion } from "../../features/posts/data.ts";
 import { openPostDetail } from "../../features/posts/store.ts";
 import { ApiContext, describeError } from "../../lib/api.ts";
 import { formatDuration } from "../../lib/format.ts";
 import {
   type FollowState,
   followState,
-  followSummary,
   type JobLogEntry,
   jobDuration,
   jobEngine,
@@ -28,6 +27,7 @@ import { useJobsSnapshot } from "../../state/studio.tsx";
 import { cn, Spinner } from "../ui/controls.tsx";
 import { IconAlert, IconCheck, IconChevronRight, IconClock, IconRetry } from "../ui/icons.tsx";
 import { useNow } from "./blocks-clock.ts";
+import { FoldBody, FoldList, FoldListItem, FoldRow, type FoldState } from "./fold.tsx";
 
 /** The icon of a follow-up state: spinner, clock, warning, check. */
 export function FollowIcon({ state, size = 12 }: { state: FollowState; size?: number }) {
@@ -163,10 +163,13 @@ export function JobDetails({
   job,
   log,
   presence,
+  bare = false,
 }: {
   job: Job;
   log: readonly JobLogEntry[];
   presence: WorkerPresence | null;
+  /** Inside a row that already names the job: no title line. */
+  bare?: boolean;
 }) {
   const now = useNow(1_000, job.status === "running");
   const engine = jobEngine(job);
@@ -183,7 +186,7 @@ export function JobDetails({
   return (
     <div data-testid="job-details" className="flex flex-col gap-1.5 py-1">
       <div className="flex min-w-0 items-center gap-1.5 text-footnote">
-        <span className="min-w-0 truncate font-medium text-fg">{jobTitle(job)}</span>
+        {!bare && <span className="min-w-0 truncate font-medium text-fg">{jobTitle(job)}</span>}
         {job.contentId && (
           <button
             type="button"
@@ -265,114 +268,84 @@ export function PostJobDetails({ contentId }: { contentId: string }) {
   return <JobDetails job={job} log={logs?.[job.id] ?? []} presence={presence} />;
 }
 
-/** Rows the active jobs area shows before "+n iş daha". */
-export const ACTIVE_JOBS_SHOWN = 4;
-
 /**
- * The conversation's waiting and running jobs above the composer: one header ("2 iş · 1 sürüyor
- * · 1 sırada", collapsible) and a compact row per job — title, engine, state, progress, elapsed.
- * A row brings its post card into view (or opens the post). Gone when nothing waits or runs.
+ * A turn's jobs in the chat flow, under its last reply (2026-12-07, Burak: "Claude Code'daki gibi
+ * olmalı, sohbet kutusunun üstünde durmamalı"): Claude Code's task list, a framed list always on
+ * show, one row per job (filled check, spinner, empty circle), each opening into what it did step
+ * by step and its post. It stays when everything is done; a new turn's jobs come under it.
  */
-export function ActiveJobs({
-  jobs,
-  presence,
-  onOpen,
-}: {
-  jobs: readonly Job[];
-  presence: WorkerPresence | null;
-  onOpen(job: Job): void;
-}) {
-  const [open, setOpen] = useState(true);
-  const now = useNow(1_000, jobs.length > 0);
+export function TurnJobs({ jobs }: { jobs: readonly Job[] }) {
+  const { presence, logs } = useJobsSnapshot();
+  const active = jobs.some((j) => !isTerminalJobStatus(j.status));
+  const now = useNow(1_000, active);
   if (jobs.length === 0) return null;
-  const states = jobs.map((job) => followState(job, presence, now));
-  const shown = jobs.slice(0, ACTIVE_JOBS_SHOWN);
+  // Claude Code's task list: a framed list, always shown, one row per job.
   return (
-    <section
-      aria-label="Süren işler"
-      data-testid="active-jobs"
-      className="glass mb-2 animate-fade-in rounded-[14px] px-3 py-1.5"
-    >
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-full min-w-0 items-center gap-2 py-0.5 text-left text-footnote text-fg-2 hover:text-fg"
-      >
-        <span className="flex size-3.5 shrink-0 items-center justify-center">
-          {states.some((s) => s.kind === "running") ? (
-            <Spinner size={11} />
-          ) : states.some((s) => s.kind === "stuck") ? (
-            <IconAlert size={12} strokeWidth={1.75} className="text-danger" />
-          ) : (
-            <IconClock size={12} strokeWidth={1.75} className="text-fg-3" />
-          )}
-        </span>
-        <span className="font-medium text-fg">{jobs.length} iş</span>
-        <span className="min-w-0 truncate">{followSummary(states)}</span>
-        <span className="flex-1" />
-        <IconChevronRight
-          size={12}
-          strokeWidth={1.75}
-          className={cn(
-            "shrink-0 transition-transform duration-200 ease-snap",
-            open && "-rotate-90",
-          )}
-        />
-      </button>
-      {open && (
-        <ul className="flex flex-col pb-0.5">
-          {shown.map((job, i) => {
-            const state = states[i] as FollowState;
-            const engine = jobEngine(job);
-            const percent =
-              state.kind === "running" && state.progress !== null
-                ? Math.round(state.progress * 100)
-                : null;
-            return (
-              <li key={job.id}>
-                <button
-                  type="button"
-                  data-job={job.id}
-                  data-follow={state.kind}
-                  onClick={() => onOpen(job)}
-                  className="flex h-7 w-full min-w-0 items-center gap-2 rounded-[8px] px-1 text-left text-footnote hover:bg-control"
-                >
-                  <span className="flex size-3.5 shrink-0 items-center justify-center">
-                    <FollowIcon state={state} size={11} />
-                  </span>
-                  <span className="max-w-[40%] min-w-0 shrink-0 truncate text-fg">
-                    {jobTitle(job)}
-                  </span>
-                  {engine && <span className="shrink-0 text-fg-3">{engine}</span>}
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate",
-                      state.kind === "stuck" ? "text-danger" : "text-fg-2",
-                    )}
-                  >
-                    {state.label}
-                    {state.detail ? ` · ${state.detail}` : ""}
-                  </span>
-                  {percent !== null && (
-                    <span className="shrink-0 text-fg-3 tabular-nums">%{percent}</span>
-                  )}
-                  {state.kind === "running" && state.since !== null && (
-                    <span className="shrink-0 text-fg-3 tabular-nums">
-                      {formatDuration(now - state.since)}
-                    </span>
-                  )}
-                </button>
-              </li>
-            );
-          })}
-          {jobs.length > shown.length && (
-            <li className="px-1 py-0.5 text-footnote text-fg-3">
-              +{jobs.length - shown.length} iş daha
-            </li>
-          )}
-        </ul>
-      )}
+    <section aria-label="İşler" data-testid="turn-jobs" className="my-3">
+      <FoldList label="İşler">
+        {jobs.map((job) => (
+          <FoldListItem key={job.id}>
+            <JobRow
+              job={job}
+              state={followState(job, presence, now)}
+              log={logs?.[job.id] ?? []}
+              presence={presence}
+            />
+          </FoldListItem>
+        ))}
+      </FoldList>
     </section>
   );
+}
+
+const FOLLOW_FOLD: Record<FollowState["kind"], FoldState> = {
+  running: "running",
+  queued: "waiting",
+  stuck: "error",
+  done: "complete",
+  cancelled: "none",
+};
+
+function JobRow({
+  job,
+  state,
+  log,
+  presence,
+}: {
+  job: Job;
+  state: FollowState;
+  log: readonly JobLogEntry[];
+  presence: WorkerPresence | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const picture = useJobPicture(job);
+  const post = useContent(job.contentId ?? null);
+  return (
+    <div data-job={job.id} data-follow={state.kind}>
+      <FoldRow
+        state={FOLLOW_FOLD[state.kind] ?? "done"}
+        title={jobTitle(job)}
+        meta={post.data?.title && post.data.title !== jobTitle(job) ? post.data.title : null}
+        thumbnails={picture ? [{ assetId: picture, caption: jobTitle(job) }] : []}
+        open={open}
+        onToggle={() => setOpen(!open)}
+        strong
+      >
+        <FoldBody>
+          <JobDetails job={job} log={log} presence={presence} bare />
+        </FoldBody>
+      </FoldRow>
+    </div>
+  );
+}
+
+/** The finished post's picture of a job (its row's thumbnail), when the post is loaded. */
+function useJobPicture(job: Job): string | null {
+  const done = job.status === "succeeded" && Boolean(job.contentId);
+  const content = useContent(done ? (job.contentId ?? null) : null);
+  const version = useVersion(
+    done ? (job.contentId ?? null) : null,
+    content.data?.currentVersion?.version,
+  );
+  return version.data?.slides[0]?.renderedAssetId ?? null;
 }
