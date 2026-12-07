@@ -208,8 +208,9 @@ export async function exchangeGoogleCode(
 
 /**
  * Who may use the directory: `DIRECTORY_ALLOWED_EMAILS` (a Worker secret, comma-separated
- * addresses, `*@example.com` for a whole domain). Empty or unset: nobody (fails closed), so a
- * stranger with a Google account cannot make accounts, sessions or tunnels.
+ * addresses, `*@example.com` for a whole domain, `*` for every verified Google account). Empty
+ * or unset: nobody (fails closed). Each account only ever sees its own computers, so `*` opens
+ * sign-in, not anyone's data; tunnels stay capped per account and in total.
  */
 export function emailAllowed(
   env: { DIRECTORY_ALLOWED_EMAILS?: string | undefined },
@@ -221,6 +222,6 @@ export function emailAllowed(
     .filter(Boolean);
   const wanted = email.trim().toLowerCase();
   return list.some((entry) =>
-    entry.startsWith("*@") ? wanted.endsWith(entry.slice(1)) : entry === wanted,
+    entry === "*" ? true : entry.startsWith("*@") ? wanted.endsWith(entry.slice(1)) : entry === wanted,
   );
 }

@@ -58,7 +58,7 @@
     // CLOUDFLARE_ZONE_ID and the CLOUDFLARE_API_TOKEN secret the feature stays off (409).
     "CLOUDFLARE_ACCOUNT_ID": "dd8b9e757657d35f82adff075509b048",
     // PLACEHOLDER: the zone id of burakkoc.net (dashboard → burakkoc.net → Overview → Zone ID).
-    "CLOUDFLARE_ZONE_ID": "",
+    "CLOUDFLARE_ZONE_ID": "cf39f8f5e9f97357c59548b1fa4c0cb6",
     "DIRECTORY_TUNNEL_ZONE": "burakkoc.net",
     "DIRECTORY_MAX_TUNNELS": "10"
   },
