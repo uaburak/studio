@@ -68,6 +68,7 @@ Hepsi `~/Library/Application Support/Studio` altında (geliştirme ve paket ayn�
 | `desktop-settings.json`, `desktop-accounts.json` | Ayarlar; Meta App ID ve LinkedIn Client ID                                                         |
 | `host.json`, `host.lock`, `instance-id`          | Çalışan sunucunun portları ve sahibi; tek sunucu kilidi; bu Mac'in kimliği                         |
 | `browsers/`, `runtime/`, `drafts/`               | İndirilen Chromium, paketin wrangler dosyaları, tuval taslak yedekleri                             |
+| `output-folder.json`                             | Çıktı klasörünün defteri: neyin nereye yazıldığı, bekleyenler, eşitleme jetonu                     |
 
 Sosyal hesap token'ları API'nin D1'inde, AES-256-GCM ile şifreli (token kasası) durur. iPhone'un
 cihaz anahtarı telefonun Anahtar Zinciri'ndedir.

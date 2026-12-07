@@ -44,6 +44,7 @@ export function fallbackSettings(): DesktopSettings {
     session: { ...defaultSession },
     settingsSection: "",
     onboarding: { completed: false, skipped: false, step: "welcome" },
+    outputFolder: "",
   };
 }
 

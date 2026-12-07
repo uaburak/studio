@@ -40,6 +40,7 @@ export function defaultSettings(repoPath: string): DesktopSettings {
     },
     settingsSection: "",
     onboarding: { completed: false, skipped: false, step: "welcome" },
+    outputFolder: "",
   };
 }
 
@@ -109,6 +110,7 @@ export function normalizeSettings(raw: unknown, defaults: DesktopSettings): Desk
     session,
     settingsSection: str(r.settingsSection, defaults.settingsSection),
     onboarding: onboardingState(r.onboarding, defaults.onboarding),
+    outputFolder: str(r.outputFolder, defaults.outputFolder),
   };
 }
 

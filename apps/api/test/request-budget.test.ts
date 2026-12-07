@@ -189,6 +189,26 @@ describe("change nudges instead of polling", () => {
     w.ws.close(1000);
   });
 
+  it("approving a post nudges the apps with `contents` (the Mac's output folder copies it)", async () => {
+    const brand = await createBrand();
+    const app = await client();
+    const { content } = await approvedContent(brand.id);
+    await app.until(() => app.changes().length >= 1);
+    expect(app.changes()).toEqual([
+      { type: "studio.changed", topics: ["contents"], brandId: brand.id },
+    ]);
+    // Approving the same hash again changes nothing: no second nudge.
+    const current = content.currentVersion;
+    if (!current) throw new Error("no version");
+    const again = await api("POST", `/api/contents/${content.id}/approve`, {
+      hash: current.contentHash,
+    });
+    expect(again.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(app.changes()).toHaveLength(1);
+    app.ws.close(1000);
+  });
+
   it("conversation, comment and phone-settings writes nudge the apps; reads never do", async () => {
     const app = await client();
     await api("GET", "/api/conversations");

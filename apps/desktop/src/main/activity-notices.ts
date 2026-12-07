@@ -138,14 +138,26 @@ interface Watched {
 
 /**
  * What the job stream says, for other main-process parts that would otherwise poll the API (the
- * settings bridge, keep-awake): `changed` for `studio.changed` nudges, `presence` for the worker's
- * presence (null while the stream is down: poll then), `connected` after every snapshot (nudges
- * may have been missed before it).
+ * settings bridge, keep-awake, the output folder): `changed` for `studio.changed` nudges,
+ * `presence` for the worker's presence (null while the stream is down: poll then), `connected`
+ * after every snapshot (nudges may have been missed before it), `job` for every `job.updated`
+ * (read loosely, as the notices read it).
  */
 export interface StreamListener {
   changed?(topics: string[]): void;
   presence?(presence: unknown): void;
   connected?(): void;
+  job?(job: StreamJob): void;
+}
+
+/** A job as the stream's `job.updated` carries it, read loosely. */
+export interface StreamJob {
+  id: string;
+  type: string;
+  status: string;
+  payload: Record<string, unknown>;
+  brandId?: string;
+  output?: unknown;
 }
 
 export class ActivityNotices {
@@ -340,6 +352,7 @@ export class ActivityNotices {
       }
       if (previous !== undefined) this.changed(target, job, previous);
       this.follow(target, job);
+      this.emit((l) => l.job?.(job));
     }
   }
 

@@ -63,6 +63,7 @@ import { DirectoryService, platformOf } from "./directory/service.ts";
 import { DraftStore } from "./drafts.ts";
 import { RendererFlush } from "./flush.ts";
 import { FontFiles, FontLister } from "./fonts.ts";
+import { isHeadlessBackup } from "./headless-backup.ts";
 import { createHost } from "./host/create-host.ts";
 import { computerName, defaultRepoPath, macUserName, stateDirectory } from "./host/environment.ts";
 import type { HostConfiguration } from "./host/local-host.ts";
@@ -79,6 +80,7 @@ import { HostSettingsBridge, settingsChangeRestart } from "./host-settings-bridg
 import { installMainLog, MainLog } from "./main-log.ts";
 import { buildMenu, updateMenuKey } from "./menu.ts";
 import { NoticeLog, Notifier } from "./notifications.ts";
+import { OutputFolder } from "./output-folder/service.ts";
 import { permissionAllowed } from "./permissions.ts";
 import { setupPostFiles } from "./post-files-ipc.ts";
 import { APP_ORIGIN, handleAppProtocol, OWNER_HEADER, type ProtocolCloud } from "./protocol.ts";
@@ -323,17 +325,20 @@ export function startApp(): void {
     },
   );
 
+  /** The API as the owner, while it is up (an Admin's or a customer's Mac: none). */
+  const ownerTarget = (): ApiTarget | null => {
+    if (cloudUrl) return cloudOwner ? cloudTarget() : null;
+    const snapshot = host.snapshot();
+    const up = snapshot.status.kind === "running" || snapshot.status.kind === "attached";
+    return up && snapshot.apiPort !== null
+      ? { port: snapshot.apiPort, ownerSecret: currentOwnerSecret() }
+      : null;
+  };
+
   // Job, publish and consent notices come from here, also while the window is closed (A8).
+  // An Admin's or a customer's Mac gets no job / publish notices (the owner's Mac does).
   const activity = new ActivityNotices({
-    target: (): ApiTarget | null => {
-      // An Admin's or a customer's Mac gets no job / publish notices (the owner's Mac does).
-      if (cloudUrl) return cloudOwner ? cloudTarget() : null;
-      const snapshot = host.snapshot();
-      const up = snapshot.status.kind === "running" || snapshot.status.kind === "attached";
-      return up && snapshot.apiPort !== null
-        ? { port: snapshot.apiPort, ownerSecret: currentOwnerSecret() }
-        : null;
-    },
+    target: ownerTarget,
     socket: nodeActivitySocket,
     getJson: getOwnerJson,
     post: (notice) => void notifier.post(notice),
@@ -344,6 +349,19 @@ export function startApp(): void {
       mainWindow.isFocused(),
     currentRoute: () => settings.get().session.route,
     log: (message) => mainLog.write("warn", message),
+  });
+
+  // Çıktı klasörü: approved posts and generated pictures copied as files to the folder the owner
+  // chose, from whichever device they were approved (output-folder/service.ts). The job stream's
+  // nudges start a look; the poll is the safety net (rarer against the cloud: every request is
+  // billed there).
+  const outputFolder = new OutputFolder({
+    stateDir,
+    folder: () => settings.get().outputFolder,
+    target: ownerTarget,
+    post: (notice) => void notifier.post(notice),
+    log: (message) => mainLog.write("info", message),
+    pollMs: cloudUrl ? 10 * 60_000 : 60_000,
   });
 
   function applyAppearance(value: DesktopSettings["appearance"]): void {
@@ -689,6 +707,7 @@ export function startApp(): void {
       send(IPC.hostChanged, hostSnapshot());
       activity.refresh();
       canvasExecutor?.refresh();
+      outputFolder.nudge();
     });
     registerCloudIpc();
     registerWorkerAuthIpc();
@@ -767,9 +786,15 @@ export function startApp(): void {
     let prevLanEnabled = settings.get().lanEnabled;
     let prevRemoteControlEnabled = settings.get().remoteControlEnabled;
     let prevRemoteHostname = settings.get().remoteHostname;
+    let prevOutputFolder = settings.get().outputFolder;
     settings.onChange((value) => {
       applyAppearance(value.appearance);
       send(IPC.settingsChanged, value);
+      // Another output folder (or the first one): what waits is written there now.
+      if (value.outputFolder !== prevOutputFolder) {
+        prevOutputFolder = value.outputFolder;
+        outputFolder.nudge(0);
+      }
       const prev = {
         lanEnabled: prevLanEnabled,
         remoteControlEnabled: prevRemoteControlEnabled,
@@ -1142,6 +1167,7 @@ export function startApp(): void {
     workerAuth.stop();
     stopCanvasRunner();
     activity.stop();
+    outputFolder.stop();
     try {
       // Two-stage shutdown: tunnel + worker (releasing active jobs) first, then gateway + API.
       // SIGKILL after 5 s per stage; the app exits at 12 s whatever is left.
@@ -1163,7 +1189,11 @@ export function startApp(): void {
     }
   }
 
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv, _cwd, data) => {
+    // `Studio --backup-to=…` only checks whether Studio is open (index.ts): no window raised.
+    const backupProbe =
+      isHeadlessBackup(argv) || (typeof data === "object" && data !== null && "backupTo" in data);
+    if (backupProbe) return;
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
@@ -1187,6 +1217,7 @@ export function startApp(): void {
     } else {
       stopCanvasRunner();
       activity.stop();
+      outputFolder.stop();
       host.releaseHostFile();
       // No children of ours to stop: an update restart hands over right here.
       if (updates?.restarting) {
@@ -1280,6 +1311,10 @@ export function startApp(): void {
     startCanvasRunner();
     activity.start();
     host.onChange(() => activity.refresh());
+    // The output folder follows the job stream; the host coming up starts a look too.
+    activity.listen(outputFolder.listener);
+    outputFolder.start();
+    host.onChange(() => outputFolder.nudge());
     void cloudLink?.check();
   });
 }

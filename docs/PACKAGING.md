@@ -244,6 +244,18 @@ cd apps/desktop && ./node_modules/electron/dist/Electron.app/Contents/MacOS/Elec
 apps/desktop/release/mac-arm64/Studio.app/Contents/MacOS/Studio --self-test
 ```
 
+## Pencere açmadan yedek: `--backup-to`
+
+Ayarlar → Gelişmiş → Yedekle'nin aynısını (veritabanı, medya, taslaklar, ayarlar, kasa anahtarı
+dahil anahtarlar) penceresiz yazar; betik ya da zamanlanmış görev için. Tek satır JSON yazar,
+0 (yazıldı) / 1 (yazılamadı) / 2 (Studio açık) ile çıkar. Studio açıksa çalışan uygulamayı
+durdurmaz, "önce Studio'yu kapat" der. Aynı yoldaki eski yedek yalnızca yenisi tamamlanınca
+değişir.
+
+```sh
+/Applications/Studio.app/Contents/MacOS/Studio --backup-to=/Volumes/Yedek/Studio-yedek.zip
+```
+
 ## İmza ve yetkiler (Mac)
 
 `electron-builder.config.cjs` ortam değişkenleriyle:

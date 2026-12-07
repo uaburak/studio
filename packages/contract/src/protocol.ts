@@ -405,6 +405,8 @@ export const ApprovalUpdatedEvent = z.object({
  * - `publishing`: the publishing settings or the cloud sync state changed;
  * - `client-shares`: a post was sent to / withdrawn from the customers, a customer decided or
  *   wrote a note, or the agency recorded a verbal approval (`Content.clientShare`, the inbox).
+ * - `contents`: a post was approved (from any device: the Mac, a phone, the web). The Mac app's
+ *   output folder copies the approved post's files on it (apps/desktop `output-folder/`).
  */
 export const CHANGE_TOPICS = [
   "conversations",
@@ -413,6 +415,7 @@ export const CHANGE_TOPICS = [
   "host-settings",
   "publishing",
   "client-shares",
+  "contents",
 ] as const;
 export type ChangeTopic = (typeof CHANGE_TOPICS)[number];
 
