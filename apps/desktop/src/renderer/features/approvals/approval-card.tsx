@@ -96,7 +96,7 @@ export function ApprovalGroup({ approvalIds }: { approvalIds: readonly string[] 
         state={state}
         title={`${approvalIds.length} ${groupNoun(loaded)} üretildi`}
         flag={flag}
-        thumbnails={thumbnails}
+        thumbnails={shown ? [] : thumbnails}
         open={shown}
         onToggle={() => setOpen(!shown)}
         label="Görselleri göster"
@@ -209,36 +209,39 @@ export function ApprovalDetails({ approval }: { approval: ApprovalRequest }) {
           chosen={chosen}
           onPick={pending && approval.assetIds.length > 1 ? setPicked : null}
         />
-        <div className="flex min-w-[220px] flex-1 flex-col gap-2">
-          <p className="selectable text-body text-fg">{reportSentence(report)}</p>
-          {problems.length > 0 && (
+        {/* One size, one column (2026-12-07, Burak: "bu alan çok karışık, toparla"): the
+            problems, or one sentence when there are none; then the check, the tries and the post
+            as quiet small links. */}
+        <div className="flex min-w-[200px] flex-1 flex-col gap-1.5 text-footnote">
+          {problems.length > 0 ? (
             <ul aria-label="Görseldeki sorunlar" className="flex flex-col gap-1.5">
               {problems.map((problem, index) => (
                 <ProblemLine key={`${index}-${problem.kind}`} problem={problem} />
               ))}
             </ul>
+          ) : (
+            <p className="selectable text-fg-2">{reportSentence(report)}</p>
           )}
           {warnings.length > 0 && (
             <ul aria-label="Uyarılar" className="flex flex-col gap-1">
               {warnings.map((warning) => (
-                <li key={warning} className="selectable text-footnote text-fg-2">
+                <li key={warning} className="selectable text-fg-3">
                   {warning}
                 </li>
               ))}
             </ul>
           )}
-          <div className="flex flex-col">
+          {!pending && (approval.status !== "approved" || approval.contentId === null) && (
+            <Outcome approval={approval} />
+          )}
+          <div className="mt-0.5 flex flex-col">
             <CheckItems approval={approval} />
             <Attempts approval={approval} />
+            <PostLink contentId={approval.contentId} />
           </div>
-          <PostLink contentId={approval.contentId} />
         </div>
       </div>
-      {pending ? (
-        <ApprovalActions approval={approval} assetId={chosen} layout="card" />
-      ) : approval.status !== "approved" || approval.contentId === null ? (
-        <Outcome approval={approval} />
-      ) : null}
+      {pending && <ApprovalActions approval={approval} assetId={chosen} layout="card" />}
     </FoldBody>
   );
 }
@@ -279,7 +282,8 @@ function CheckItems({ approval }: { approval: ApprovalRequest }) {
   const clean = report.items.length - failed.length;
   return (
     <FoldRow
-      state={failed.length > 0 ? "warning" : "done"}
+      state="none"
+      small
       title="Kontrol maddeleri"
       meta={`${clean} temiz`}
       flag={failed.length > 0 ? `${failed.length} sorun` : null}
@@ -325,7 +329,8 @@ function Attempts({ approval }: { approval: ApprovalRequest }) {
   if (attempts.length < 2) return null;
   return (
     <FoldRow
-      state="done"
+      state="none"
+      small
       title="Denemeler"
       meta={`${attempts.length} deneme`}
       open={open}
@@ -376,7 +381,7 @@ export function PostLink({ contentId }: { contentId: string | null }) {
     <button
       type="button"
       onClick={() => openPostDetail(contentId)}
-      className="group flex w-fit items-center gap-1 text-footnote text-fg-2 hover:text-fg"
+      className="group flex min-h-6 w-fit items-center gap-1.5 text-footnote text-fg-2 hover:text-fg"
     >
       <span className="group-hover:underline">Postu aç</span>
       <IconChevronRight size={11} strokeWidth={1.75} className="shrink-0" />
@@ -404,7 +409,7 @@ function Candidates({
     <div
       className={cn(
         "grid shrink-0 gap-2",
-        multiple ? "w-[min(100%,264px)] grid-cols-2" : "w-[160px] grid-cols-1",
+        multiple ? "w-[min(100%,232px)] grid-cols-2" : "w-[120px] grid-cols-1",
       )}
     >
       {images.map((image, index) => {
@@ -484,7 +489,7 @@ function Outcome({ approval }: { approval: ApprovalRequest }) {
   const failed =
     superseded && !successor && (job?.status === "failed" || job?.status === "cancelled");
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-footnote text-fg-2">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-footnote text-fg-3">
       <span className="selectable">{outcomeText(approval)}</span>
       {making && (
         <span className="flex items-center gap-1.5 text-fg-3">

@@ -3,7 +3,16 @@
 // "(Önerilen)" on the recommended one), a "Diğer" row with its own text field, an optional
 // preview under the picked option, Atla and İleri / Gönder (⌘↩). Answers go out once, together.
 import type { Message, QuestionPart } from "@studio/contract";
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   answerSummary,
   BRIEF_CARD_NOTE,
@@ -21,7 +30,7 @@ import {
   rowsOf,
 } from "../../lib/question-card.ts";
 import type { ConversationController } from "../../state/conversation.ts";
-import { Button, cn, Kbd, TextField } from "../ui/controls.tsx";
+import { Button, cn, Kbd } from "../ui/controls.tsx";
 import { IconCheck, IconChevronLeft, IconChevronRight } from "../ui/icons.tsx";
 
 export type QuestionActions = Pick<ConversationController, "answerAll">;
@@ -80,7 +89,7 @@ function OpenCard({
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const textRef = useRef<HTMLInputElement | null>(null);
+  const textRef = useRef<HTMLTextAreaElement | null>(null);
 
   const at = Math.min(page, questions.length - 1);
   const question = questions[at] as QuestionPart;
@@ -149,8 +158,9 @@ function OpenCard({
 
   const onKeyDown = (event: KeyboardEvent<HTMLFieldSetElement>) => {
     if (event.nativeEvent.isComposing) return;
-    const inField = event.target instanceof HTMLInputElement;
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || inField)) {
+    const inField = event.target instanceof HTMLTextAreaElement;
+    // In the answer field Enter sends and ⇧↩ breaks the line.
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || (inField && !event.shiftKey))) {
       event.preventDefault();
       advance(false);
       return;
@@ -240,7 +250,7 @@ function OpenCard({
                 onChoose={() => update(chooseRow(question, draft, row))}
               >
                 {row.other && draft.other && (
-                  <TextField
+                  <AnswerField
                     ref={textRef}
                     className="mt-2"
                     placeholder={OTHER_PLACEHOLDER}
@@ -254,8 +264,8 @@ function OpenCard({
           </div>
         )}
         {question.mode === "text" && (
-          <div className="border-t border-hairline px-4 py-2.5">
-            <TextField
+          <div className="border-t border-hairline px-4 py-3">
+            <AnswerField
               ref={textRef}
               placeholder={OTHER_PLACEHOLDER}
               value={draft.text}
@@ -349,5 +359,30 @@ function OptionRow({
       )}
       {children && <div className="ml-[26px]">{children}</div>}
     </div>
+  );
+}
+
+/**
+ * The card's own answer field (2026-12-07, Burak: "diğer kısmındaki tasarımı beğenmedim"): a quiet
+ * framed box in the card's lines, not the app's pill search field; it grows with the text.
+ */
+function AnswerField({
+  ref,
+  className,
+  ...rest
+}: ComponentProps<"textarea"> & { ref: Ref<HTMLTextAreaElement> }) {
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      className={cn(
+        "no-drag selectable block max-h-40 min-h-9 w-full resize-none [field-sizing:content]",
+        "rounded-[8px] border border-hairline bg-transparent px-3 py-[7px] text-body text-fg",
+        "outline-none placeholder:text-fg-3 transition-colors duration-150",
+        "hover:border-border focus:border-fg/35 disabled:opacity-50",
+        className,
+      )}
+      {...rest}
+    />
   );
 }

@@ -54,6 +54,7 @@ export function FoldRow({
   testId,
   label,
   strong = false,
+  small = false,
 }: {
   state: FoldState;
   /** The row's words ("8 ürün görseli üretildi", "Maxtech"). */
@@ -72,11 +73,13 @@ export function FoldRow({
   label?: string;
   /** The title reads in the main text colour (an item of a list), not in grey. */
   strong?: boolean;
+  /** A secondary row inside a detail (footnote size; no mark when its state is "none"). */
+  small?: boolean;
 }) {
   const opens = children !== undefined && children !== null && children !== false;
   const words = (
     <>
-      <FoldMark state={state} />
+      {!(small && state === "none") && <FoldMark state={state} />}
       <span
         className={cn(
           "min-w-0 truncate",
@@ -92,18 +95,21 @@ export function FoldRow({
   );
   return (
     <div data-testid={testId} data-open={open || undefined}>
-      <div className="flex min-h-7 w-full min-w-0 items-center">
+      <div className={cn("flex w-full min-w-0 items-center", small ? "min-h-6" : "min-h-7")}>
         {opens ? (
           <button
             type="button"
             aria-expanded={open}
             aria-label={label}
             onClick={onToggle}
-            className="group/fold flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-[6px] py-0.5 text-left text-body"
+            className={cn(
+              "group/fold flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-[6px] py-0.5 text-left",
+              small ? "gap-1.5 text-footnote" : "text-body",
+            )}
           >
             {words}
             <IconChevronRight
-              size={13}
+              size={small ? 11 : 13}
               strokeWidth={1.75}
               className={cn(
                 "shrink-0 text-fg-3 transition-transform duration-200 ease-snap group-hover/fold:text-fg",
@@ -112,7 +118,14 @@ export function FoldRow({
             />
           </button>
         ) : (
-          <div className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-body">{words}</div>
+          <div
+            className={cn(
+              "flex min-w-0 flex-1 items-center gap-2 py-0.5",
+              small ? "text-footnote" : "text-body",
+            )}
+          >
+            {words}
+          </div>
         )}
         <StepThumbnails images={thumbnails} />
       </div>

@@ -132,8 +132,8 @@ export function playOnScreen(step: DemoStep, pilot: Pilot, stepMs: number): bool
       if (!other) return false;
       other.click();
       const field = () =>
-        openCard(pilot.root() ?? document)?.querySelector<HTMLInputElement>(
-          'input[placeholder="Kendi cevabını yaz"]',
+        openCard(pilot.root() ?? document)?.querySelector<HTMLTextAreaElement>(
+          'textarea[placeholder="Kendi cevabını yaz"]',
         ) ?? null;
       typeInto(pilot, field, step.text, stepMs * 0.6);
       return true;
@@ -141,8 +141,8 @@ export function playOnScreen(step: DemoStep, pilot: Pilot, stepMs: number): bool
     case "type": {
       const card = openCard(root);
       const find = () =>
-        openCard(pilot.root() ?? document)?.querySelector<HTMLInputElement>(
-          'input[placeholder="Kendi cevabını yaz"]',
+        openCard(pilot.root() ?? document)?.querySelector<HTMLTextAreaElement>(
+          'textarea[placeholder="Kendi cevabını yaz"]',
         ) ?? null;
       if (!card || !find()) return false;
       typeInto(pilot, find, step.text, stepMs * 0.6);
