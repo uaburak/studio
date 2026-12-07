@@ -58,7 +58,7 @@ import {
 import { type ImageJobInfo, type LedgerEntry, OutputLedger, type PendingItem } from "./ledger.ts";
 
 /** Where a click on the folder notices goes (Ayarlar, where the folder is chosen). */
-export const OUTPUT_FOLDER_ROUTE = "settings:advanced";
+export const OUTPUT_FOLDER_ROUTE = "settings:general";
 /** A waiting item is given up after this many failed tries (a reel without video…). */
 export const MAX_ATTEMPTS = 50;
 /** Picture jobs created this long before the last scan are still looked at (long queues). */

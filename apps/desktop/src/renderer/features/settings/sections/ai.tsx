@@ -222,7 +222,7 @@ export function AiSection() {
   );
 }
 
-function ClaudeRow() {
+export function ClaudeRow() {
   const api = useApi();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
@@ -524,7 +524,7 @@ function ClaudeLimitRow() {
   );
 }
 
-function GeminiRow() {
+export function GeminiRow() {
   const api = useApi();
   const { presence } = useJobs();
   const fetched = useGeminiControl();
@@ -590,7 +590,7 @@ export function keyStateText(state: AiKeyState | undefined, vaultReady: boolean)
   return parts.join(" · ");
 }
 
-function KeyRow({ provider, item }: { provider: AiKeyProvider; item: SettingsItem }) {
+export function KeyRow({ provider, item }: { provider: AiKeyProvider; item: SettingsItem }) {
   const api = useApi();
   const up = isHostUp(useHost());
   const queryClient = useQueryClient();
@@ -733,7 +733,7 @@ function KeyRow({ provider, item }: { provider: AiKeyProvider; item: SettingsIte
   );
 }
 
-function ProviderRow({
+export function ProviderRow({
   provider,
   item,
 }: {

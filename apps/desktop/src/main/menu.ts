@@ -139,7 +139,10 @@ export function buildMenu(
       label: "Yardım",
       submenu: [
         item("Klavye kısayolları", "help-shortcuts", "Shift+Cmd+/"),
-        item("Başlangıç rehberi…", "help-onboarding"),
+        { type: "separator" },
+        // The first-run guide (resumes where it stopped) and the coach-mark tour of the window.
+        item("Kurulumu yeniden göster…", "help-onboarding"),
+        item("Uygulama turu", "help-tour"),
         { type: "separator" },
         item("Studio günlüklerini göster", "help-logs"),
       ],

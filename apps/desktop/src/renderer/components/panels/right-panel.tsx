@@ -103,6 +103,7 @@ export function RightPanel({ width }: { width: number }) {
   return (
     <aside
       aria-label={panelTitle(pane)}
+      data-tour="panel"
       className="scroll-area h-full shrink-0 border-l border-hairline bg-page"
       style={{ width }}
     >
@@ -357,9 +358,10 @@ export const PAIR_NEEDS_SWITCH =
 /**
  * "Aynı Wi-Fi" (LAN gateway + Bonjour), "Uzaktan erişim" (Cloudflare tunnel) and "Telefon eşle".
  * Both switches start off; with both off nothing outside this Mac reaches it. A switch starts or
- * stops only its own part (main: LocalHost.applyNetwork), never the whole server.
+ * stops only its own part (main: LocalHost.applyNetwork), never the whole server. The first-run
+ * guide shows the switches without "Telefon eşle" (its QR code is on the same page).
  */
-function PhoneConnectionRows() {
+export function PhoneConnectionRows({ pairRow = true }: { pairRow?: boolean }) {
   const host = useHost();
   const { settings, update } = useSettings();
   const showToast = useAppStore((s) => s.showToast);
@@ -371,7 +373,8 @@ function PhoneConnectionRows() {
     });
   const lanUrl = settings.lanEnabled ? host?.lanUrls[0] : undefined;
   return (
-    <>
+    // The app tour's "Mac anahtarları" step points here (features/onboarding/tour.tsx).
+    <div data-tour="mac-switches">
       <PanelRow
         icon={<IconWifi size={16} strokeWidth={1.5} />}
         label="Aynı Wi-Fi"
@@ -411,19 +414,21 @@ function PhoneConnectionRows() {
           />
         }
       />
-      <PanelRow
-        icon={<IconQrCode size={16} strokeWidth={1.5} />}
-        label="Telefon eşle"
-        value="QR kod"
-        tone="action"
-        onClick={() => {
-          if (!settings.lanEnabled && !settings.remoteControlEnabled) {
-            showToast({ message: PAIR_NEEDS_SWITCH });
-          }
-          showPanel("phone");
-        }}
-      />
-    </>
+      {pairRow && (
+        <PanelRow
+          icon={<IconQrCode size={16} strokeWidth={1.5} />}
+          label="Telefon eşle"
+          value="QR kod"
+          tone="action"
+          onClick={() => {
+            if (!settings.lanEnabled && !settings.remoteControlEnabled) {
+              showToast({ message: PAIR_NEEDS_SWITCH });
+            }
+            showPanel("phone");
+          }}
+        />
+      )}
+    </div>
   );
 }
 

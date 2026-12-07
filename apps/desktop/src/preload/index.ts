@@ -13,6 +13,7 @@ import { DRAFTS_IPC } from "../shared/drafts.ts";
 import { DESIGNER_FONTS_IPC, type DesignerFontsBridge, FONTS_IPC } from "../shared/fonts.ts";
 import { IPC, type StudioBridge } from "../shared/ipc.ts";
 import { MEDIA_IPC } from "../shared/media-ipc.ts";
+import { OUTPUT_FOLDER_IPC } from "../shared/output-folder.ts";
 import { POST_FILES_IPC } from "../shared/post-files.ts";
 import { SYSTEM_IPC as S } from "../shared/system-ipc.ts";
 import { UPDATES_IPC } from "../shared/updates.ts";
@@ -152,6 +153,14 @@ const bridge: StudioBridge = {
     prefetch: (request) => ipcRenderer.invoke(MEDIA_IPC.prefetch, request),
     cancelPrefetch: (key) =>
       ipcRenderer.invoke(MEDIA_IPC.cancel, typeof key === "string" ? key : undefined),
+  },
+  // "Çıktı klasörü": the picker answers a path (or null); the main process checks and saves.
+  chooseOutputFolder: () => ipcRenderer.invoke(OUTPUT_FOLDER_IPC.choose),
+  outputFolder: {
+    suggested: () => ipcRenderer.invoke(OUTPUT_FOLDER_IPC.suggested),
+    createSuggested: () => ipcRenderer.invoke(OUTPUT_FOLDER_IPC.createSuggested),
+    select: (path) => ipcRenderer.invoke(OUTPUT_FOLDER_IPC.select, String(path)),
+    reveal: () => ipcRenderer.invoke(OUTPUT_FOLDER_IPC.reveal),
   },
 };
 

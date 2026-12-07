@@ -90,6 +90,16 @@ module.exports = {
       NSBonjourServices: ["_studio._tcp"],
       NSLocalNetworkUsageDescription:
         "Studio, telefonundaki Studio uygulamasının bu Mac'e yerel ağdan bağlanabilmesi için yerel ağı kullanır.",
+      // "Çıktı klasörü" (main/output-folder.ts): the suggested one is ~/Documents/Studio; a folder
+      // picked on the Desktop, in Downloads or on an external disk works the same way.
+      NSDocumentsFolderUsageDescription:
+        "Studio, onayladığın içerikleri ve ürettiği görselleri Belgeler'deki çıktı klasörüne kaydeder.",
+      NSDesktopFolderUsageDescription:
+        "Studio, onayladığın içerikleri ve ürettiği görselleri seçtiğin çıktı klasörüne kaydeder.",
+      NSDownloadsFolderUsageDescription:
+        "Studio, onayladığın içerikleri ve ürettiği görselleri seçtiğin çıktı klasörüne kaydeder.",
+      NSRemovableVolumesUsageDescription:
+        "Studio, onayladığın içerikleri ve ürettiği görselleri seçtiğin çıktı klasörüne kaydeder.",
     },
   },
   dmg: {

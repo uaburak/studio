@@ -239,6 +239,8 @@ describe("access", () => {
         "advanced",
         "ai",
         "devices",
+        // The Mac's output folder (Genel) is the owner's.
+        "general",
         "google",
         "publishing",
         "usage",

@@ -81,6 +81,7 @@ import { installMainLog, MainLog } from "./main-log.ts";
 import { buildMenu, updateMenuKey } from "./menu.ts";
 import { NoticeLog, Notifier } from "./notifications.ts";
 import { OutputFolder } from "./output-folder/service.ts";
+import { setupOutputFolder } from "./output-folder.ts";
 import { permissionAllowed } from "./permissions.ts";
 import { setupPostFiles } from "./post-files-ipc.ts";
 import { APP_ORIGIN, handleAppProtocol, OWNER_HEADER, type ProtocolCloud } from "./protocol.ts";
@@ -686,6 +687,28 @@ export function startApp(): void {
     });
     // "Wecra dosyasından aktar": Wecra's files copied into Studio's folder, then read.
     setupWecraFiles(stateDir);
+    // "Çıktı klasörü": the picker, ~/Documents/Studio, the write check and saving the path.
+    setupOutputFolder({
+      ipc: ipcMain,
+      stateDir,
+      documentsDir: () => app.getPath("documents"),
+      settings,
+      pickFolder: async (defaultPath) => {
+        const options: Electron.OpenDialogOptions = {
+          title: "Çıktı klasörünü seç",
+          message: "Onaylanan içerikler ve üretilen görseller bu klasöre kaydedilir.",
+          buttonLabel: "Seç",
+          defaultPath,
+          properties: ["openDirectory", "createDirectory"],
+        };
+        const result = mainWindow
+          ? await dialog.showOpenDialog(mainWindow, options)
+          : await dialog.showOpenDialog(options);
+        return result.canceled ? null : (result.filePaths[0] ?? null);
+      },
+      openPath: (path) => shell.openPath(path),
+      log: (message) => mainLog.write("info", message),
+    });
     // "Öne gelince bulut eşitleme" is this Mac's own API's (the cloud API has no such step).
     if (!cloudUrl) {
       const publishingSync = new PublishingSync({

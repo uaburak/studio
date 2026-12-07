@@ -860,7 +860,7 @@ describe("klasör yokken bekletme", () => {
         id: "output-folder:unset:2026-12-07",
         title: "Çıktı klasörü seçilmedi",
         body: "2 çıktı bekliyor. Ayarlar'dan bir çıktı klasörü seçince oraya kaydedilir.",
-        route: "settings:advanced",
+        route: "settings:general",
       },
     ]);
     // The waiting work is in the notebook (it survives a restart).

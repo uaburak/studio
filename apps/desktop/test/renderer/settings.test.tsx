@@ -194,7 +194,7 @@ describe("settings catalog", () => {
   it("groups sections like the AppKit sidebar", () => {
     expect(sectionGroups().map((g) => g.map((s) => s.title))).toEqual([
       ["Yapay zekâ", "Kullanım"],
-      ["Görünüm", "Bildirimler"],
+      ["Genel", "Görünüm", "Bildirimler"],
       ["Markalar", "Kullanıcılar", "Hesaplar", "Yayın"],
       ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hesap", "Hesap", "Hakkında"],
     ]);
@@ -203,7 +203,7 @@ describe("settings catalog", () => {
     const owner = sectionGroups(hiddenSections(LOCAL_ACCESS));
     expect(owner.map((g) => g.map((s) => s.title))).toEqual([
       ["Yapay zekâ", "Kullanım"],
-      ["Görünüm", "Bildirimler"],
+      ["Genel", "Görünüm", "Bildirimler"],
       ["Markalar", "Kullanıcılar", "Hesaplar", "Yayın"],
       ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hesap", "Hakkında"],
     ]);
@@ -211,6 +211,9 @@ describe("settings catalog", () => {
     // Cloud mode and the web app have no Google sign-in of the computer.
     expect(CLOUD_HIDDEN_SECTIONS.has("google")).toBe(true);
     expect(WEB_HIDDEN_SECTIONS.has("google")).toBe(true);
+    // The output folder (Genel) is the local Mac app's.
+    expect(CLOUD_HIDDEN_SECTIONS.has("general")).toBe(true);
+    expect(WEB_HIDDEN_SECTIONS.has("general")).toBe(true);
   });
 
   it("folds Turkish letters and accents; every word must match", () => {

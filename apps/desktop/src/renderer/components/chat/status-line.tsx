@@ -263,6 +263,7 @@ export function StatusLine({
             ref={ref}
             type="button"
             {...aria}
+            data-tour="model"
             onClick={onClick}
             onKeyDown={onKeyDown}
             className={cn(
