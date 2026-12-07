@@ -23,6 +23,7 @@ interface MeshValues {
   "--mesh-blur": number;
   "--mesh-size": number;
   "--mesh-pace": number;
+  "--mesh-orbit": number;
   "--mesh-opacity": number;
   "--mesh-opacity-dark": number;
 }
@@ -39,6 +40,7 @@ const APP_VALUES: MeshValues = {
   "--mesh-blur": 22,
   "--mesh-size": 85,
   "--mesh-pace": 1,
+  "--mesh-orbit": 28,
   "--mesh-opacity": 1,
   "--mesh-opacity-dark": 0.9,
 };
@@ -77,6 +79,7 @@ const PRESETS: Record<string, Partial<MeshValues>> = {
 const UNIT: Partial<Record<keyof MeshValues, string>> = {
   "--mesh-blur": "px",
   "--mesh-size": "%",
+  "--mesh-orbit": "%",
 };
 
 function cssValue(key: keyof MeshValues, value: string | number): string {
@@ -109,6 +112,9 @@ function sampleTile(phase: BoardPhase, index: number): BoardTile {
   return { item, phase, detail: phase === "stuck" ? "Tasarım ajanı yanıt vermedi" : null };
 }
 
+// The demo pictures resolve locally before the first paint (tiles ask for them at once).
+registerLocalAssetUrls(demoImageUrls());
+
 const noViewer = { register: () => {}, open: () => false };
 
 export function ChatLab() {
@@ -120,7 +126,6 @@ export function ChatLab() {
   const [withPicture, setWithPicture] = useState(true);
   const picture = DEMO_SCRIPT.images[0]?.id ?? null;
 
-  useEffect(() => registerLocalAssetUrls(demoImageUrls()), []);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
@@ -204,6 +209,15 @@ export function ChatLab() {
             step={1}
             value={values["--mesh-size"]}
             onChange={(n) => set("--mesh-size", n)}
+          />
+          <Slider
+            label="Dönüş çapı"
+            unit="%"
+            min={0}
+            max={60}
+            step={1}
+            value={values["--mesh-orbit"]}
+            onChange={(n) => set("--mesh-orbit", n)}
           />
           <Slider
             label="Yavaşlık"

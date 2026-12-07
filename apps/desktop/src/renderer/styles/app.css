@@ -264,6 +264,7 @@
   --mesh-blur: 22px;
   --mesh-size: 85%;
   --mesh-pace: 1;
+  --mesh-orbit: 28%;
   --mesh-opacity: 1;
   --mesh-opacity-dark: 0.9;
 }
@@ -287,35 +288,38 @@
   border-radius: 999px;
   filter: blur(var(--mesh-blur));
   opacity: 0.9;
-  will-change: transform;
-  animation: mesh-drift calc(var(--mesh-dur, 9s) * var(--mesh-pace)) ease-in-out infinite alternate;
+  will-change: transform, scale;
+  /* Each blob circles its own orbit (the mesh flows round) and breathes. */
+  animation:
+    mesh-orbit calc(var(--mesh-dur, 6s) * var(--mesh-pace)) linear infinite,
+    mesh-breathe calc(var(--mesh-dur, 6s) * var(--mesh-pace) * 0.6) ease-in-out infinite alternate;
   animation-delay: var(--mesh-delay, 0s);
 }
 .mesh-gradient > span:nth-child(1) {
   background: var(--mesh-c1);
   top: -25%;
   left: -20%;
-  --mesh-dur: 8s;
+  --mesh-dur: 6s;
 }
 .mesh-gradient > span:nth-child(2) {
   background: var(--mesh-c2);
   top: 10%;
   right: -35%;
-  --mesh-dur: 10s;
-  animation-direction: alternate-reverse;
+  --mesh-dur: 7.5s;
+  animation-direction: reverse, alternate-reverse;
 }
 .mesh-gradient > span:nth-child(3) {
   background: var(--mesh-c3);
   bottom: -30%;
   left: -10%;
-  --mesh-dur: 11s;
+  --mesh-dur: 8.5s;
 }
 .mesh-gradient > span:nth-child(4) {
   background: var(--mesh-c4);
   bottom: -20%;
   right: -25%;
-  --mesh-dur: 7s;
-  animation-direction: alternate-reverse;
+  --mesh-dur: 5.5s;
+  animation-direction: reverse, alternate-reverse;
 }
 :root[data-theme="dark"] .mesh-gradient {
   opacity: var(--mesh-opacity-dark);
@@ -325,18 +329,20 @@
     opacity: var(--mesh-opacity-dark);
   }
 }
-@keyframes mesh-drift {
-  0% {
-    transform: translate(0, 0) scale(1);
+@keyframes mesh-orbit {
+  from {
+    transform: rotate(0deg) translateX(var(--mesh-orbit, 28%)) rotate(0deg);
   }
-  33% {
-    transform: translate(18%, 12%) scale(1.15);
+  to {
+    transform: rotate(360deg) translateX(var(--mesh-orbit, 28%)) rotate(-360deg);
   }
-  66% {
-    transform: translate(-12%, 20%) scale(0.9);
+}
+@keyframes mesh-breathe {
+  from {
+    scale: 0.85;
   }
-  100% {
-    transform: translate(10%, -14%) scale(1.08);
+  to {
+    scale: 1.2;
   }
 }
 
