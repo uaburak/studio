@@ -27,7 +27,7 @@ enum ChatText {
     /// `studio-entity://product/<id>`, `studio-entity://content/<id>`.
     static let entityScheme = "studio-entity"
 
-    /// Reading size of replies (New York, scaled with Dynamic Type).
+    /// Reading size of replies (the system sans, as on the Mac; scaled with Dynamic Type).
     static let bodySize: CGFloat = 17
 
     private static func paragraph(lineSpacing: CGFloat = 5, spacing: CGFloat = 10, indent: CGFloat = 0) -> NSMutableParagraphStyle {
@@ -44,11 +44,11 @@ enum ChatText {
         return style
     }
 
-    /// Assistant text as Claude-style reading copy: New York with generous line height,
-    /// bold serif headings, bullet and numbered lists with hanging indents, inline markdown
+    /// Assistant text as on the Mac (2026-12-07, Burak: "yazı tipi desktoptaki gibi olsun"): the
+    /// system sans with generous line height, bold headings, bullet and numbered lists with hanging indents, inline markdown
     /// (bold, italic, code, links), fenced code blocks, and `@alias` mentions as links.
     static func assistant(_ raw: String, aliases: [ConversationAlias]) -> NSAttributedString {
-        let base = IOSTheme.serif(bodySize)
+        let base = IOSTheme.font(bodySize)
         let out = NSMutableAttributedString()
         let lines = raw.components(separatedBy: "\n")
         var inCode = false
@@ -74,7 +74,7 @@ enum ChatText {
             let depth = line.prefix { $0 == " " }.count >= 2 ? 1 : 0
             if let heading = ["### ", "## ", "# "].first(where: { line.hasPrefix($0) }) {
                 line = String(line.dropFirst(heading.count))
-                lineFont = IOSTheme.serif(heading == "### " ? 18 : 20, .bold, style: .title3)
+                lineFont = IOSTheme.font(heading == "### " ? 18 : 20, .bold, style: .title3)
                 style = paragraph(lineSpacing: 3, spacing: 8)
                 style.paragraphSpacingBefore = index == 0 ? 0 : 10
             } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
@@ -105,7 +105,7 @@ enum ChatText {
                             font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 15, weight: .regular))
                             attrs[.backgroundColor] = IOSTheme.fill
                         } else if intent.contains(.stronglyEmphasized) {
-                            font = IOSTheme.serif(lineFont == base ? bodySize : lineFont.pointSize, .bold)
+                            font = IOSTheme.font(lineFont == base ? bodySize : lineFont.pointSize, .bold)
                         }
                         if intent.contains(.emphasized), let italic = font.fontDescriptor.withSymbolicTraits(.traitItalic) {
                             font = UIFont(descriptor: italic, size: 0)
@@ -122,7 +122,7 @@ enum ChatText {
         }
         // No trailing newline (it would add an empty line under the reply).
         while out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
-        markMentions(out, mentions: MentionText.resolve(out.string, aliases: aliases.map(MentionText.Target.init)), aliases: aliases, font: IOSTheme.serif(bodySize, .semibold))
+        markMentions(out, mentions: MentionText.resolve(out.string, aliases: aliases.map(MentionText.Target.init)), aliases: aliases, font: IOSTheme.font(bodySize, .semibold))
         return out
     }
 
@@ -427,18 +427,36 @@ enum ChatViews {
             let thumb = attachmentThumb(attachment, size: 180, context: context)
             return UIStackView.h([thumb, UIView.spacer()], spacing: 0)
         case .contentRef(let ref):
+            // The post as a quiet framed row (as on the Mac): its title, then grey words.
             let title = context.model.app.posts.card(ref.contentId)?.title ?? "Postu aç"
-            let version = ref.version.map { " · v\($0)" } ?? ""
-            let button = UIButton.studioPill(title: "\(title)\(version)", kind: .secondary, image: "square.grid.2x2") { context.onOpenPost(ref) }
-            button.accessibilityHint = "Postu açar"
-            var views: [UIView] = [button]
-            if let note = ref.note, !note.isEmpty { views.append(UILabel.studio(note, size: 13, color: IOSTheme.textSecondary, lines: 2, style: .footnote)) }
+            let meta = [ref.version.map { "v\($0)" }, ref.note.flatMap { $0.isEmpty ? nil : $0 }].compactMap { $0 }.joined(separator: " · ")
+            let card = chatFrame(padding: 12, spacing: 0)
+            let titleLabel = UILabel.studio(title, size: 15, weight: .medium, lines: 1, style: .subheadline)
+            titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            var views: [UIView] = [icon("square.grid.2x2", IOSTheme.textSecondary), titleLabel]
+            if !meta.isEmpty {
+                let metaLabel = UILabel.studio("· \(meta)", size: 13, color: IOSTheme.textTertiary, lines: 1, style: .footnote)
+                metaLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
+                views.append(metaLabel)
+            }
             views.append(UIView.spacer())
-            return UIStackView.h(views, spacing: 8)
+            views.append(icon("chevron.right", IOSTheme.textTertiary, size: 10))
+            let row = UIStackView.h(views, spacing: 6)
+            row.isUserInteractionEnabled = false
+            let control = UIControl()
+            control.translatesAutoresizingMaskIntoConstraints = false
+            control.addSubview(row)
+            row.pin(to: control)
+            control.addAction(UIAction { _ in context.onOpenPost(ref) }, for: .touchUpInside)
+            control.isAccessibilityElement = true
+            control.accessibilityTraits = .button
+            control.accessibilityLabel = "\(title)\(meta.isEmpty ? "" : ", \(meta)")"
+            control.accessibilityHint = "Postu açar"
+            card.stack.addArrangedSubview(control)
+            return card
         case .error(let error):
-            let card = IOSCardView(padding: 12, spacing: 6, background: IOSTheme.fill)
-            card.layer.borderWidth = 0
-            card.stack.addArrangedSubview(UIStackView.h([icon("exclamationmark.triangle", IOSTheme.textPrimary), UILabel.studio(error.message, size: 14, lines: 0, style: .subheadline)], spacing: 8, alignment: .top))
+            let card = chatFrame(padding: 12, spacing: 6)
+            card.stack.addArrangedSubview(UIStackView.h([icon("xmark.circle", .systemRed), UILabel.studio(error.message, size: 14, lines: 0, style: .subheadline)], spacing: 8, alignment: .top))
             return card
         case .unknown(let type):
             if type == MessagePart.unreadableType { return unreadableLabel() }
@@ -602,48 +620,64 @@ enum ChatViews {
 
     // MARK: Cards
 
+    /// The chat's card frame, as on the Mac: no fill, a hairline border.
+    static func chatFrame(padding: CGFloat = 16, spacing: CGFloat = 10) -> IOSCardView {
+        IOSCardView(padding: padding, spacing: spacing, background: .clear)
+    }
+
+    /// "May I do this?" as on the Mac (2026-12-07, Burak: no orange box): grey words above a
+    /// hairline frame, only the main button orange; decided, one quiet line.
     static func consentCard(message: Message, consent: ConsentPart, context: ChatCellContext) -> UIView {
-        let card = IOSCardView(padding: 16, spacing: 8)
         // `install_tool`: the chat agent asks to install a program on the Mac (source and size in the detail).
         let install = consent.tool == "install_tool"
-        if consent.state == .pending {
-            card.layer.borderColor = IOSTheme.accent.withAlphaComponent(0.6).cgColor
-            let eyebrow = UIStackView.h([IOSStatusDotView(color: IOSTheme.accent, size: 7), UILabel.studio(install ? "Mac'e kurulum izni" : "Onayın bekleniyor", size: 12, weight: .semibold, color: IOSTheme.accent, style: .caption1), UIView.spacer()], spacing: 6)
-            card.stack.addArrangedSubview(eyebrow)
+        guard consent.state == .pending else {
+            let outcome: String = switch consent.state {
+            case .allowed: install ? "Kurulum onaylandı" : "İzin verildi"
+            case .denied: install ? "Kurulmadı" : "Reddedildi"
+            default: "Süresi doldu"
+            }
+            let card = chatFrame(padding: 14, spacing: 6)
+            let text = NSMutableAttributedString(string: "\(consent.title) · ", attributes: [
+                .font: IOSTheme.font(14, style: .subheadline), .foregroundColor: IOSTheme.textSecondary,
+            ])
+            text.append(NSAttributedString(string: outcome, attributes: [
+                .font: IOSTheme.font(14, consent.state == .allowed ? .semibold : .regular, style: .subheadline),
+                .foregroundColor: consent.state == .allowed ? IOSTheme.textPrimary : IOSTheme.textTertiary,
+            ]))
+            let label = UILabel.studio(lines: 0, style: .subheadline)
+            label.attributedText = text
+            card.stack.addArrangedSubview(UIStackView.h([icon(consent.state == .allowed ? "checkmark" : "xmark", IOSTheme.textTertiary), label], spacing: 6, alignment: .top))
+            return card
         }
+        let eyebrow = UIStackView.h([
+            UILabel.studio(install ? "Mac'e kurulum izni" : "İznin bekleniyor", size: 12, color: IOSTheme.textTertiary, style: .caption1),
+            UIView.spacer(),
+        ], spacing: 6)
+        let card = chatFrame(padding: 16, spacing: 8)
         card.stack.addArrangedSubview(UILabel.studio(consent.title, size: 16, weight: .semibold, lines: 0, style: .headline))
         if let detail = consent.detail, !detail.isEmpty {
             card.stack.addArrangedSubview(UILabel.studio(detail, size: 14, color: IOSTheme.textSecondary, lines: 0, style: .subheadline))
         }
         let busy = context.model.busyConsents.contains(message.id + consent.consentId)
-        switch consent.state {
-        case .pending:
-            let allow = UIButton.studioPill(title: install ? "Kur" : "Bir kez izin ver", kind: .primary) {
-                Task { await context.model.decideConsent(message: message, consent: consent, allow: true) }
-            }
-            allow.configuration?.showsActivityIndicator = busy
-            allow.isEnabled = !busy
-            let deny = UIButton.studioPill(title: install ? "Kurma" : "Reddet", kind: .secondary) {
-                Task { await context.model.decideConsent(message: message, consent: consent, allow: false) }
-            }
-            deny.isEnabled = !busy
-            card.stack.setCustomSpacing(12, after: card.stack.arrangedSubviews.last!)
-            card.stack.addArrangedSubview(UIStackView.h([allow, deny, UIView.spacer()], spacing: 8))
-        case .allowed:
-            card.stack.addArrangedSubview(statusRow(symbol: "checkmark", text: install ? "Kurulum onaylandı" : "İzin verildi"))
-        case .denied:
-            card.stack.addArrangedSubview(statusRow(symbol: "xmark", text: install ? "Kurulmadı" : "Reddedildi"))
-        case .expired, .unknown:
-            card.stack.addArrangedSubview(statusRow(symbol: "clock", text: "Yanıtlanmadığı için süresi doldu"))
+        let allow = UIButton.studioPill(title: install ? "Kur" : "Bir kez izin ver", kind: .primary) {
+            Task { await context.model.decideConsent(message: message, consent: consent, allow: true) }
         }
-        return card
+        allow.configuration?.showsActivityIndicator = busy
+        allow.isEnabled = !busy
+        let deny = UIButton.studioPill(title: install ? "Kurma" : "Reddet", kind: .secondary) {
+            Task { await context.model.decideConsent(message: message, consent: consent, allow: false) }
+        }
+        deny.isEnabled = !busy
+        card.stack.setCustomSpacing(12, after: card.stack.arrangedSubviews.last!)
+        card.stack.addArrangedSubview(UIStackView.h([UIView.spacer(), deny, allow], spacing: 8))
+        return UIStackView.v([eyebrow, card], spacing: 6)
     }
 
     static let collapsedPlanItems = 4
 
     static func planCard(_ plan: Plan, context: ChatCellContext) -> UIView {
         let model = context.model
-        let card = IOSCardView(padding: 16, spacing: 10)
+        let card = chatFrame(padding: 16, spacing: 10)
         let title = UILabel.studio(plan.title, size: 17, weight: .semibold, lines: 0, style: .headline)
         let period = UILabel.studio("\(TurkishFormat.shortDay(plan.periodStart)) – \(TurkishFormat.shortDay(plan.periodEnd)) · \(plan.items.count) post", size: 13, color: IOSTheme.textSecondary, style: .footnote)
         card.stack.addArrangedSubview(UIStackView.v([title, period], spacing: 2))
@@ -770,14 +804,12 @@ enum ChatViews {
             case .cancelled: "durduruldu"
             case .unknown: ""
             }
-            let tint = generation.status.isActive || generation.status == .failed ? IOSTheme.accent : IOSTheme.textTertiary
-            views.append(IOSStatusDotView(color: tint, size: 6))
-            views.append(UILabel.studio(text, size: 12, color: IOSTheme.textSecondary, style: .caption1))
+            // Grey words, red only when it failed (no orange dots; as on the Mac).
+            views.append(UILabel.studio(text, size: 12, color: generation.status == .failed ? .systemRed : IOSTheme.textTertiary, style: .caption1))
         } else if item.isHandMade {
-            views.append(UILabel.studio("elle yüklenecek", size: 12, color: IOSTheme.textSecondary, style: .caption1))
+            views.append(UILabel.studio("elle yüklenecek", size: 12, color: IOSTheme.textTertiary, style: .caption1))
         } else if item.imageSlot == .userUpload {
-            views.append(IOSStatusDotView(color: IOSTheme.accent, size: 6))
-            views.append(UILabel.studio("görsel", size: 12, color: IOSTheme.textSecondary, style: .caption1))
+            views.append(UILabel.studio("görsel", size: 12, color: IOSTheme.textTertiary, style: .caption1))
         } else if item.status == .accepted {
             views.append(UILabel.studio("onaylandı", size: 12, color: IOSTheme.textTertiary, style: .caption1))
         }

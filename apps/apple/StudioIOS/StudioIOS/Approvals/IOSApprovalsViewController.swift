@@ -104,17 +104,11 @@ enum ApprovalViews {
         return card(approval, app: app, host: host)
     }
 
+    /// As on the Mac (2026-12-07): a hairline frame without fill, grey words, small pictures;
+    /// only the main button is orange.
     static func card(_ approval: ApprovalRequest, app: IOSAppModel, host: @escaping () -> UIViewController?) -> UIView {
-        let card = IOSCardView(padding: 16, spacing: 10)
+        let card = ChatViews.chatFrame(padding: 16, spacing: 10)
         let busy = app.approvals.busy.contains(approval.id)
-        if approval.isPending {
-            card.layer.borderColor = IOSTheme.accent.withAlphaComponent(0.6).cgColor
-            card.stack.addArrangedSubview(UIStackView.h([
-                IOSStatusDotView(color: IOSTheme.accent, size: 7),
-                UILabel.studio("Onayın bekleniyor", size: 12, weight: .semibold, color: IOSTheme.accent, style: .caption1),
-                UIView.spacer(),
-            ], spacing: 6))
-        }
         var title = approval.kind.label
         if let subject = app.approvals.subject(of: approval) { title += " · \(subject)" }
         card.stack.addArrangedSubview(UILabel.studio(title, size: 16, weight: .semibold, lines: 0, style: .headline))
@@ -133,7 +127,12 @@ enum ApprovalViews {
             card.stack.addArrangedSubview(ChatViews.statusRow(symbol: outcomeSymbol(approval.status), text: approval.outcomeText))
         }
         card.accessibilityElements = nil
-        return card
+        guard approval.isPending else { return card }
+        let eyebrow = UIStackView.h([
+            UILabel.studio("Onayın bekleniyor", size: 12, color: IOSTheme.textTertiary, style: .caption1),
+            UIView.spacer(),
+        ], spacing: 6)
+        return UIStackView.v([eyebrow, card], spacing: 6)
     }
 
     static func outcomeSymbol(_ status: ApprovalStatus) -> String {
@@ -149,7 +148,8 @@ enum ApprovalViews {
     /// The candidates side by side (4:5); a tap opens the viewer.
     static func pictures(_ approval: ApprovalRequest, app: IOSAppModel, host: @escaping () -> UIViewController?) -> UIView {
         let many = approval.assetIds.count > 1
-        let height: CGFloat = many ? 170 : 240
+        // 120 pt wide (4:5), the Mac's picture size.
+        let height: CGFloat = 150
         let width = height * 4 / 5
         var views: [UIView] = []
         for (index, assetId) in approval.assetIds.enumerated() {
@@ -208,13 +208,13 @@ enum ApprovalViews {
             return ChatViews.statusRow(symbol: "minus.circle", text: "Kontrol yapılmadı.")
         }
         let problems = !report.passed || !report.failed.isEmpty
-        let headIcon = ChatViews.icon(problems ? "exclamationmark.triangle.fill" : "checkmark.seal.fill", problems ? IOSTheme.accent : IOSTheme.textSecondary, size: 13)
+        let headIcon = ChatViews.icon(problems ? "exclamationmark.triangle.fill" : "checkmark.seal.fill", problems ? .systemYellow : IOSTheme.textSecondary, size: 13)
         let summary = report.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         let headText = summary.isEmpty ? (problems ? "Şu kısımlar hatalı geldi" : "Ürünle karşılaştırıldı; sorun yok") : summary
         let head = UIStackView.h([headIcon, UILabel.studio(headText, size: 14, weight: .medium, lines: 0, style: .subheadline)], spacing: 8, alignment: .top)
         var rows: [UIView] = [head]
         for item in report.items {
-            let icon = ChatViews.icon(item.ok ? "checkmark" : "xmark.circle.fill", item.ok ? IOSTheme.textTertiary : IOSTheme.accent, size: 11)
+            let icon = ChatViews.icon(item.ok ? "checkmark" : "xmark.circle.fill", item.ok ? IOSTheme.textTertiary : .systemRed, size: 11)
             let text = NSMutableAttributedString(string: item.aspect, attributes: [
                 .font: IOSTheme.font(13, item.ok ? .regular : .semibold, style: .footnote),
                 .foregroundColor: item.ok ? IOSTheme.textSecondary : IOSTheme.textPrimary,
@@ -233,10 +233,7 @@ enum ApprovalViews {
         }
         let column = UIStackView.v(rows, spacing: 6)
         column.isLayoutMarginsRelativeArrangement = true
-        column.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
-        column.backgroundColor = IOSTheme.fill
-        column.layer.cornerRadius = 12
-        column.layer.cornerCurve = .continuous
+        column.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
         return column
     }
 

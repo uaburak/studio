@@ -380,7 +380,7 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
         }
     }
 
-    /// The empty chat: Studio's mark, the serif greeting, the current brand and the Mac state.
+    /// The empty chat: Studio's mark, the greeting (system sans, as on the Mac), the current brand and the Mac state.
     private func renderHome() {
         let empty = model.messages.isEmpty && model.activeRun == nil
         home.isHidden = !empty
@@ -730,7 +730,7 @@ final class IOSChatViewController: UIViewController, UITableViewDelegate {
     }
 }
 
-/// The home of an empty chat: Studio's orange mark, a serif greeting, the current brand
+/// The home of an empty chat: Studio's orange mark, a greeting (system sans, as on the Mac), the current brand
 /// (a menu to switch) and, when needed, the Mac's state with one action.
 final class ChatHomeView: UIView {
     let mark = StudioMarkView(size: 18)
@@ -744,7 +744,7 @@ final class ChatHomeView: UIView {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
         greetingLabel.translatesAutoresizingMaskIntoConstraints = false
-        greetingLabel.font = IOSTheme.serif(30, .regular, style: .title1)
+        greetingLabel.font = IOSTheme.font(28, .semibold, style: .title1)
         greetingLabel.adjustsFontForContentSizeCategory = true
         greetingLabel.textColor = IOSTheme.textPrimary
         greetingLabel.textAlignment = .center

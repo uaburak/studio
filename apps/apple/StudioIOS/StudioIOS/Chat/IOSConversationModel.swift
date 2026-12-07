@@ -622,6 +622,8 @@ final class IOSConversationModel {
         let before = card.drafts[question.questionId] ?? QuestionDraft()
         let next = QuestionCard.choose(question, before, rowId: rowId)
         if next.other && !before.other { focusQuestionText = message.id + question.questionId }
+        // A single pick replaces the written answer (as on the Mac).
+        if question.mode == .single && !next.other { questionTexts[message.id + question.questionId] = "" }
         card.drafts[question.questionId] = next
         questionCards[key] = card
         questionErrors[key] = nil

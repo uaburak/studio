@@ -1,7 +1,7 @@
 import Foundation
 import StudioKit
 
-/// The home screen's serif greeting: Turkish, by time of day, with the owner's name.
+/// The home screen's greeting: Turkish, by time of day, with the owner's name.
 enum StudioGreeting {
     enum Period: Equatable, CaseIterable {
         case morning, afternoon, evening, night

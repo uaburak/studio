@@ -1,10 +1,11 @@
 import StudioKit
 import UIKit
 
-/// The agent's question card, as on the Mac (Claude Code's "needs your input" card in Studio's
-/// colours): 1–4 questions with a pager, option rows (radio / checkmark, bold label, muted
-/// description, "(Önerilen)" on the recommended one), a "Diğer" row with an inline text field, the
-/// picked option's preview, Atla and İleri / Gönder. Every answer is sent once, together.
+/// The agent's question card, as on the Mac (2026-12-07, Burak: quiet, only the main button
+/// orange): grey "Cevabın bekleniyor" above a hairline frame, 1–4 questions with a pager, option
+/// rows (radio / checkmark, bold label, muted description, "(Önerilen)"), then the "Diğer" mark
+/// with its field (tapping or typing in it picks it), Atla and İleri / Gönder. No preview under a
+/// picked option. Every answer is sent once, together.
 extension ChatViews {
     static func questionCard(message: Message, questions: [QuestionPart], context: ChatCellContext) -> UIView {
         let open = questions.filter { $0.answer == nil }
@@ -19,19 +20,17 @@ extension ChatViews {
         let last = page == open.count - 1
 
         let chip = UIStackView.h([
-            IOSStatusDotView(color: IOSTheme.accent, size: 7),
-            UILabel.studio(QuestionCard.waitingLabel, size: 12, weight: .semibold, color: IOSTheme.accent, style: .caption1),
+            UILabel.studio(QuestionCard.waitingLabel, size: 12, color: IOSTheme.textTertiary, style: .caption1),
             UIView.spacer(),
         ], spacing: 6)
 
-        let card = IOSCardView(padding: 0, spacing: 0)
-        card.layer.borderColor = IOSTheme.accent.withAlphaComponent(0.6).cgColor
+        let card = chatFrame(padding: 0, spacing: 0)
         card.accessibilityIdentifier = "question-card"
 
         // Header: the question (with its short name) and, for several questions, the pager.
         var titles: [UIView] = []
         if let header = question.header, !header.isEmpty {
-            titles.append(UILabel.studio(header, size: 12, weight: .semibold, color: IOSTheme.accent, style: .caption1))
+            titles.append(UILabel.studio(header, size: 12, color: IOSTheme.textTertiary, style: .caption1))
         }
         titles.append(UILabel.studio(question.prompt, size: 16, weight: .semibold, lines: 0, style: .headline))
         var headerViews: [UIView] = [UIStackView.v(titles, spacing: 2)]
@@ -54,27 +53,36 @@ extension ChatViews {
         let header = UIStackView.h(headerViews, spacing: 8, alignment: .top)
         card.stack.addArrangedSubview(padded(header, top: 14, bottom: 10))
 
-        // Rows, separated by hairlines.
+        // Rows, separated by hairlines; "Diğer" is no row of its own but the mark and field below.
         let rows = QuestionCard.rows(question)
-        for row in rows {
+        for row in rows where !row.isOther {
             card.stack.addArrangedSubview(hairline())
             let chosen = QuestionCard.isChosen(draft, row)
             let rowView = QuestionOptionRow(row: row, multiple: question.mode == .multiple, chosen: chosen) {
                 model.chooseQuestionRow(message, open, question, rowId: row.id)
             }
             rowView.isEnabled = !busy
-            var block: [UIView] = [rowView]
-            if chosen, let preview = row.preview, !preview.isEmpty {
-                block.append(previewBlock(preview))
+            card.stack.addArrangedSubview(padded(rowView, top: 10, bottom: 10))
+        }
+        if let other = rows.first(where: \.isOther) {
+            card.stack.addArrangedSubview(hairline())
+            let multiple = question.mode == .multiple
+            let mark = QuestionMarkButton(multiple: multiple, chosen: draft.other) {
+                model.chooseQuestionRow(message, open, question, rowId: other.id)
             }
-            if row.isOther && chosen {
-                block.append(answerField(message: message, open: open, question: question, text: draft.text, busy: busy, context: context))
+            mark.isEnabled = !busy
+            let field = answerField(message: message, open: open, question: question, text: draft.text, busy: busy, context: context, inline: true)
+            // Going into the field picks "Diğer" (Burak: "inputa tıklayınca radio o row olacak").
+            if let input = field as? QuestionTextField, !draft.other {
+                input.addAction(UIAction { _ in
+                    model.chooseQuestionRow(message, open, question, rowId: other.id)
+                }, for: .editingDidBegin)
             }
-            card.stack.addArrangedSubview(padded(UIStackView.v(block, spacing: 8), top: 10, bottom: 10))
+            card.stack.addArrangedSubview(padded(UIStackView.h([mark, field], spacing: 8, alignment: .center), top: 10, bottom: 10))
         }
         if question.mode == .text {
             card.stack.addArrangedSubview(hairline())
-            card.stack.addArrangedSubview(padded(answerField(message: message, open: open, question: question, text: draft.text, busy: busy, context: context), top: 10, bottom: 10))
+            card.stack.addArrangedSubview(padded(answerField(message: message, open: open, question: question, text: draft.text, busy: busy, context: context, inline: true), top: 10, bottom: 10))
         }
 
         // Footer: the problem (if any), Atla, İleri / Gönder.
@@ -104,7 +112,7 @@ extension ChatViews {
 
     /// Every question answered: a compact read-only summary.
     static func answeredQuestionCard(_ questions: [QuestionPart]) -> UIView {
-        let card = IOSCardView(padding: 14, spacing: 6)
+        let card = chatFrame(padding: 14, spacing: 6)
         for q in questions {
             let text = NSMutableAttributedString(string: "\(q.header ?? q.prompt) · ", attributes: [
                 .font: IOSTheme.font(14, style: .subheadline), .foregroundColor: IOSTheme.textSecondary,
@@ -138,24 +146,7 @@ extension ChatViews {
         return line
     }
 
-    private static func previewBlock(_ text: String) -> UIView {
-        let box = UIView()
-        box.translatesAutoresizingMaskIntoConstraints = false
-        box.backgroundColor = IOSTheme.fill
-        box.layer.cornerRadius = 10
-        box.layer.cornerCurve = .continuous
-        let label = UILabel.studio(text, lines: 0, style: .footnote)
-        label.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
-        box.addSubview(label)
-        label.pin(to: box, insets: UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10))
-        let wrapper = UIView()
-        wrapper.translatesAutoresizingMaskIntoConstraints = false
-        wrapper.addSubview(box)
-        box.pin(to: wrapper, insets: UIEdgeInsets(top: 0, left: QuestionOptionRow.textInset, bottom: 0, right: 0))
-        return wrapper
-    }
-
-    private static func answerField(message: Message, open: [QuestionPart], question: QuestionPart, text: String, busy: Bool, context: ChatCellContext) -> UIView {
+    private static func answerField(message: Message, open: [QuestionPart], question: QuestionPart, text: String, busy: Bool, context: ChatCellContext, inline: Bool = false) -> UIView {
         let model = context.model
         let field = QuestionTextField()
         field.text = text
@@ -172,7 +163,7 @@ extension ChatViews {
             model.focusQuestionText = nil
             DispatchQueue.main.async { [weak field] in field?.becomeFirstResponder() }
         }
-        if question.mode == .text { return field }
+        if question.mode == .text || inline { return field }
         let wrapper = UIView()
         wrapper.translatesAutoresizingMaskIntoConstraints = false
         wrapper.addSubview(field)
@@ -193,7 +184,7 @@ final class QuestionOptionRow: UIControl {
         translatesAutoresizingMaskIntoConstraints = false
         let symbol = chosen ? (multiple ? "checkmark.circle.fill" : "largecircle.fill.circle") : "circle"
         let indicator = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)))
-        indicator.tintColor = chosen ? IOSTheme.accent : IOSTheme.textTertiary
+        indicator.tintColor = chosen ? IOSTheme.textPrimary : IOSTheme.textTertiary
         indicator.contentMode = .center
         indicator.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([indicator.widthAnchor.constraint(equalToConstant: 22), indicator.heightAnchor.constraint(equalToConstant: 22)])
@@ -243,9 +234,15 @@ final class QuestionTextField: UITextField {
         placeholder = QuestionCard.otherPlaceholder
         font = IOSTheme.font(15, style: .body)
         textColor = IOSTheme.textPrimary
-        backgroundColor = IOSTheme.fill
-        layer.cornerRadius = 12
+        // A quiet framed field in the card's lines (no filled pill).
+        backgroundColor = .clear
+        layer.cornerRadius = 10
         layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        layer.borderColor = IOSTheme.hairline.cgColor
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.layer.borderColor = IOSTheme.hairline.cgColor
+        }
         returnKeyType = .next
         heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
     }
@@ -255,4 +252,34 @@ final class QuestionTextField: UITextField {
     override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 12, dy: 0) }
     override func editingRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 12, dy: 0) }
     override func placeholderRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 12, dy: 0) }
+}
+
+/// The "Diğer" mark: a radio (single) or checkmark (multiple) on its own, beside the field.
+final class QuestionMarkButton: UIControl {
+    private let action: () -> Void
+
+    init(multiple: Bool, chosen: Bool, action: @escaping () -> Void) {
+        self.action = action
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let symbol = chosen ? (multiple ? "checkmark.circle.fill" : "largecircle.fill.circle") : "circle"
+        let indicator = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)))
+        indicator.tintColor = chosen ? IOSTheme.textPrimary : IOSTheme.textTertiary
+        indicator.contentMode = .center
+        indicator.isUserInteractionEnabled = false
+        addSubview(indicator)
+        indicator.pin(to: self)
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 22), heightAnchor.constraint(equalToConstant: 40)])
+        setContentHuggingPriority(.required, for: .horizontal)
+        isAccessibilityElement = true
+        accessibilityLabel = QuestionCard.otherLabel
+        accessibilityTraits = chosen ? [.button, .selected] : [.button]
+        addAction(UIAction { [weak self] _ in self?.action() }, for: .touchUpInside)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isEnabled: Bool {
+        didSet { alpha = isEnabled ? 1 : 0.5 }
+    }
 }
