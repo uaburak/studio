@@ -182,6 +182,7 @@ describe("client policy (allow-list)", () => {
       const isPublic = [
         "/api/health",
         "/api/pairing/claim",
+        "/api/pairing/ticket",
         "/api/auth/login",
         "/api/auth/invites/inspect",
         "/api/auth/invites/accept",

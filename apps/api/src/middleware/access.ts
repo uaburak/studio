@@ -61,7 +61,8 @@ import { allowedWebOrigins } from "./cors.ts";
  *   `user_brands`); `local`, `worker` and `device` requests never touch them, so this code also
  *   runs against a database the account migration has not reached yet.
  *
- * Public: `GET /api/health`, `POST /api/pairing/claim` and the sign-in / invite routes
+ * Public: `GET /api/health`, `POST /api/pairing/claim`, `POST /api/pairing/ticket` (a Google
+ * pairing ticket, checked offline) and the sign-in / invite routes
  * (`PUBLIC_PATHS`, all rate-limited). Everything else answers `401 unauthorized` with
  * `WWW-Authenticate: Bearer`.
  * Pairing codes, sign-ins, OAuth flows, account tokens and setting the cloud publisher
@@ -161,6 +162,8 @@ export const APP_ORIGIN = "studio://app";
 const PUBLIC_PATHS = new Set([
   "/api/health",
   "/api/pairing/claim",
+  // A phone with a pairing ticket of the account directory (routes/devices.ts; signed, single-use).
+  "/api/pairing/ticket",
   "/api/auth/login",
   "/api/auth/invites/inspect",
   "/api/auth/invites/accept",

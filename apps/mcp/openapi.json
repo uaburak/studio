@@ -15899,6 +15899,103 @@
         },
         "required": ["deviceName"]
       },
+      "DirectoryLinkResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "revokedDevices": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": ["ok", "revokedDevices"]
+      },
+      "DirectoryLink": {
+        "type": "object",
+        "properties": {
+          "computerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "accountId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 320
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TicketKey"
+            },
+            "minItems": 1,
+            "maxItems": 8
+          }
+        },
+        "required": ["computerId", "accountId", "email", "keys"]
+      },
+      "TicketKey": {
+        "type": "object",
+        "properties": {
+          "kid": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "kty": {
+            "type": "string",
+            "enum": ["EC"]
+          },
+          "crv": {
+            "type": "string",
+            "enum": ["P-256"]
+          },
+          "x": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "y": {
+            "type": "string",
+            "minLength": 43,
+            "maxLength": 43,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        },
+        "required": ["kid", "kty", "crv", "x", "y"]
+      },
+      "PairingTicketClaim": {
+        "type": "object",
+        "properties": {
+          "ticket": {
+            "type": "string",
+            "minLength": 20,
+            "maxLength": 4000
+          },
+          "deviceName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "platform": {
+            "$ref": "#/components/schemas/DevicePlatform"
+          },
+          "replacesToken": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": ["ticket", "deviceName"]
+      },
       "MacRoutesInput": {
         "type": "object",
         "properties": {
@@ -32549,6 +32646,151 @@
           },
           "401": {
             "description": "Wrong, expired or already used code (`unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts (`rate_limited`, Retry-After).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pairing/directory": {
+      "put": {
+        "tags": ["Devices"],
+        "summary": "Link this host to its Google directory account and computer (Mac only)",
+        "description": "The desktop app calls this after a Google sign-in and with every key refresh. Phones paired through a previously linked, different account are revoked.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectoryLink"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Linked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryLinkResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not called from the Mac itself (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Devices"],
+        "summary": "Unlink this host from its Google account (Mac only)",
+        "description": "Google sign-out on this computer: tickets stop working and the phones paired through that account are revoked (they pair again on their own after the next sign-in). Idempotent.",
+        "responses": {
+          "200": {
+            "description": "Unlinked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryLinkResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not called from the Mac itself (`forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pairing/ticket": {
+      "post": {
+        "tags": ["Devices"],
+        "summary": "Trade a directory pairing ticket for a device token (public)",
+        "description": "A phone signed in with the same Google account as this computer brings a ticket the directory signed for this computer. Wrong, expired, reused or foreign tickets look the same (401).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingTicketClaim"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Paired. The token is shown only here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (`validation_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong, expired or already used code (`unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This computer is not signed in with Google (`not_found`).",
             "content": {
               "application/json": {
                 "schema": {

@@ -63,6 +63,9 @@ export const ENUMS = {
   imageSlot: ["none", "user_upload", "ai_generate"],
   // --- devices (L1) ---
   devicePlatform: ["ios", "ipados", "macos", "other"],
+  // --- account directory (Google sign-in, 0160; cloud mode only) ---
+  computerPlatform: ["macos", "windows", "linux"],
+  directorySessionKind: ["computer", "phone"],
   // --- brand skills ---
   brandSkillOrigin: ["manual", "ai_draft", "restore"],
   // --- generation checks (roadmap 13) ---
@@ -1365,6 +1368,11 @@ export const devices = sqliteTable(
     lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
+    /**
+     * The directory account (Google) whose pairing ticket paired this phone (0160); null for a
+     * code / QR pairing. Linking this computer to another account revokes these devices.
+     */
+    directoryAccountId: text("directory_account_id"),
   },
   (t) => [
     uniqueIndex("devices_token_hash_idx").on(t.tokenHash),
@@ -2314,4 +2322,126 @@ export const mirrorMarks = sqliteTable(
     stamp: integer("stamp").notNull(),
   },
   (t) => [primaryKey({ columns: [t.tableName, t.rowId] })],
+);
+
+// --- Pairing tickets (0160): used ticket ids on this computer ------------------------------------
+
+/** `jti` of every pairing ticket this computer accepted, kept until the ticket would expire. */
+export const pairingTicketUses = sqliteTable(
+  "pairing_ticket_uses",
+  {
+    jti: text("jti").primaryKey(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [index("pairing_ticket_uses_expires_idx").on(t.expiresAt)],
+);
+
+// --- Account directory (0160): cloud mode only (routes/directory.ts) -----------------------------
+//
+// Google accounts, the computers they signed in on and their sessions. No content, no brand data.
+// These tables are never read by the single-tenant routes under /api.
+
+export const directoryAccounts = sqliteTable(
+  "directory_accounts",
+  {
+    id: text("id").primaryKey(),
+    /** Google's stable account id (`sub`). */
+    googleSub: text("google_sub").notNull(),
+    email: text("email").notNull(),
+    name: text("name").notNull().default(""),
+    pictureUrl: text("picture_url"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex("directory_accounts_sub_unique").on(t.googleSub)],
+);
+
+export const directoryComputers = sqliteTable(
+  "directory_computers",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => directoryAccounts.id, { onDelete: "cascade" }),
+    /** Hex SHA-256 of the computer's sealed install id (the same computer signing in again). */
+    installHash: text("install_hash").notNull(),
+    name: text("name").notNull(),
+    platform: text("platform", { enum: ENUMS.computerPlatform }).notNull(),
+    macId: text("mac_id"),
+    /** `ComputerRoutes` JSON. */
+    routes: text("routes", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+    /** Short random id of its managed tunnel host name (`studio-<slug>.<zone>`). */
+    tunnelSlug: text("tunnel_slug"),
+    tunnelId: text("tunnel_id"),
+    tunnelHostname: text("tunnel_hostname"),
+    tunnelDnsRecordId: text("tunnel_dns_record_id"),
+    lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("directory_computers_install_unique").on(t.installHash),
+    index("directory_computers_account_idx").on(t.accountId, t.createdAt),
+    check("directory_computers_platform_check", oneOf(t.platform, ENUMS.computerPlatform)),
+  ],
+);
+
+export const directorySessions = sqliteTable(
+  "directory_sessions",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => directoryAccounts.id, { onDelete: "cascade" }),
+    /** Hex SHA-256 of the `sds_` token. */
+    tokenHash: text("token_hash").notNull(),
+    kind: text("kind", { enum: ENUMS.directorySessionKind }).notNull(),
+    /** A computer session's computer (gone with it). */
+    computerId: text("computer_id").references(() => directoryComputers.id, {
+      onDelete: "cascade",
+    }),
+    deviceName: text("device_name"),
+    createdAt: createdAt(),
+    /** Written at most once a minute. */
+    lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    uniqueIndex("directory_sessions_token_unique").on(t.tokenHash),
+    index("directory_sessions_account_idx").on(t.accountId),
+    check("directory_sessions_kind_check", oneOf(t.kind, ENUMS.directorySessionKind)),
+  ],
+);
+
+/**
+ * The desktop's sign-ins in the browser: the Google `state` (hash), Google's PKCE verifier and
+ * nonce (short-lived), the app's loopback redirect, state and PKCE challenge, then the one-time
+ * code (hash) the app trades. Rows end after DIRECTORY_LOGIN_TTL_MS and are swept.
+ */
+export const directoryLoginFlows = sqliteTable(
+  "directory_login_flows",
+  {
+    id: text("id").primaryKey(),
+    stateHash: text("state_hash").notNull(),
+    googleVerifier: text("google_verifier").notNull(),
+    nonce: text("nonce").notNull(),
+    appRedirect: text("app_redirect").notNull(),
+    appState: text("app_state").notNull(),
+    appChallenge: text("app_challenge").notNull(),
+    /** Set once Google answered (the callback ran). */
+    usedAt: integer("used_at", { mode: "timestamp_ms" }),
+    codeHash: text("code_hash"),
+    accountId: text("account_id").references(() => directoryAccounts.id, {
+      onDelete: "cascade",
+    }),
+    codeExpiresAt: integer("code_expires_at", { mode: "timestamp_ms" }),
+    codeUsedAt: integer("code_used_at", { mode: "timestamp_ms" }),
+    createdAt: createdAt(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("directory_login_flows_state_unique").on(t.stateHash),
+    uniqueIndex("directory_login_flows_code_unique").on(t.codeHash),
+    index("directory_login_flows_expires_idx").on(t.expiresAt),
+  ],
 );

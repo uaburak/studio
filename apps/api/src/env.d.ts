@@ -30,6 +30,26 @@ interface Env {
   STUDIO_DIRECT_PUBLISH?: string;
   /** Cloud mode: the API's public https origin (signed media URLs Meta downloads from). */
   STUDIO_PUBLIC_URL?: string;
+  // --- Account directory (routes/directory.ts; cloud mode) ---
+  /** Google OAuth client ids (not secret; default: packages/contract directory.ts). */
+  GOOGLE_WEB_CLIENT_ID?: string;
+  GOOGLE_IOS_CLIENT_ID?: string;
+  /** The web client's secret (a Worker secret): the desktop sign-in's code exchange. */
+  GOOGLE_CLIENT_SECRET?: string;
+  /** Pairing tickets' ES256 private key (a Worker secret, P-256 JWK with `kid`). */
+  DIRECTORY_TICKET_KEY?: string;
+  /** The previous ticket key during a rotation (its public half stays trusted). */
+  DIRECTORY_TICKET_KEY_PREVIOUS?: string;
+  /** Who may sign in (a Worker secret, comma-separated e-mails; empty: nobody). */
+  DIRECTORY_ALLOWED_EMAILS?: string;
+  /** Managed tunnels (lib/directory/tunnels.ts): the API token is a Worker secret. */
+  CLOUDFLARE_API_TOKEN?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  CLOUDFLARE_ZONE_ID?: string;
+  DIRECTORY_TUNNEL_ZONE?: string;
+  DIRECTORY_MAX_TUNNELS?: string;
+  /** Tests only: the Cloudflare API origin. */
+  CLOUDFLARE_API_BASE_URL?: string;
 }
 declare namespace Cloudflare {
   interface Env {
@@ -47,5 +67,17 @@ declare namespace Cloudflare {
     STUDIO_RATE_LIMIT_PER_MINUTE?: string;
     STUDIO_DIRECT_PUBLISH?: string;
     STUDIO_PUBLIC_URL?: string;
+    GOOGLE_WEB_CLIENT_ID?: string;
+    GOOGLE_IOS_CLIENT_ID?: string;
+    GOOGLE_CLIENT_SECRET?: string;
+    DIRECTORY_TICKET_KEY?: string;
+    DIRECTORY_TICKET_KEY_PREVIOUS?: string;
+    DIRECTORY_ALLOWED_EMAILS?: string;
+    CLOUDFLARE_API_TOKEN?: string;
+    CLOUDFLARE_ACCOUNT_ID?: string;
+    CLOUDFLARE_ZONE_ID?: string;
+    DIRECTORY_TUNNEL_ZONE?: string;
+    DIRECTORY_MAX_TUNNELS?: string;
+    CLOUDFLARE_API_BASE_URL?: string;
   }
 }

@@ -36,6 +36,7 @@ export async function call<T = unknown>(
 ): Promise<Res<T>> {
   const res = await exports.default.fetch(`${base}${path}`, {
     method,
+    redirect: "manual",
     headers: {
       ...publicPeer(),
       ...headers,

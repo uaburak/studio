@@ -37,6 +37,7 @@ import { contentCheckRoutes } from "./routes/content-checks.ts";
 import { contentRoutes } from "./routes/contents.ts";
 import { conversationRoutes } from "./routes/conversations.ts";
 import { deviceRoutes, readRoutes } from "./routes/devices.ts";
+import { directoryRoutes } from "./routes/directory.ts";
 import { hostSettingsRoutes } from "./routes/host-settings.ts";
 import { hubRoutes } from "./routes/hub.ts";
 import { insightRoutes } from "./routes/insights.ts";
@@ -218,6 +219,12 @@ app.doc31("/api/openapi.json", {
 // Outside /api on purpose: Meta downloads from here without a session (src/publisher/serve.ts).
 
 app.on(["GET", "HEAD"], "/media/:scheduleId/:exp/:sig/:mediaId", servePublishMedia);
+
+// --- /auth/google/*, /directory/* — the account directory (cloud mode only) ------------------
+// Outside /api on purpose: Google sign-in and the computer list per Google account never meet the
+// single-tenant principals of middleware/access.ts (routes/directory.ts). Local mode: 404.
+
+app.route("/", directoryRoutes);
 
 // --- /api/dev/* — local development helpers only ------------------------------
 // Thin aliases over the real job path (D1 + Hub), kept for quick manual tests.

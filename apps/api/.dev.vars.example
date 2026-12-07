@@ -17,3 +17,15 @@ TOKEN_ENCRYPTION_KEY=change-me-local-dev-vault-key-at-least-32-chars
 # the worker (WORKER_TOKEN) and paired devices. Scripts send it with STUDIO_OWNER_SECRET.
 # Generate one with: openssl rand -hex 32
 STUDIO_OWNER_SECRET=change-me-local-dev-owner-secret
+#
+# --- Cloud mode only: the account directory (Google sign-in, routes/directory.ts) ---
+# In the cloud these are Worker secrets (`wrangler secret put <NAME> -c wrangler.cloud.jsonc`);
+# the names are listed here only so a hand-run cloud-mode API knows what it would read.
+# The web OAuth client's secret (Google Cloud → Credentials). Never commit it.
+# GOOGLE_CLIENT_SECRET=
+# ES256 private JWK that signs pairing tickets: node scripts/directory-ticket-key.mjs
+# DIRECTORY_TICKET_KEY=
+# Who may sign in with Google, comma-separated e-mails (empty: nobody).
+# DIRECTORY_ALLOWED_EMAILS=
+# Managed tunnels: Account › Cloudflare Tunnel › Edit, Zone › DNS › Edit.
+# CLOUDFLARE_API_TOKEN=

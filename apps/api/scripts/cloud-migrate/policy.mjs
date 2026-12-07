@@ -24,6 +24,11 @@ export const SKIPPED_TABLES = {
   oauth_flows: "Bulut hesap bağlama akışları (30 dakikalık, mühürlü sırlarla); geçici, taşınmaz.",
   mirror_tokens: "Aynalama anahtarları (smt_, hash); bulutta sahip yenisini üretir.",
   mirror_marks: "Aynalama kaynak etiketleri; her taraf kendisininkini tutar.",
+  pairing_ticket_uses: "Kullanılmış eşleşme biletleri (2 dakikalık); Mac'in kendisi.",
+  directory_accounts: "Google hesap dizini; yalnızca bulutta yaşar, Mac'te boştur.",
+  directory_computers: "Hesap dizininin bilgisayarları; yalnızca bulutta.",
+  directory_sessions: "Hesap dizini oturumları (hash); yalnızca bulutta.",
+  directory_login_flows: "Masaüstü Google girişleri (10 dakikalık); geçici, yalnızca bulutta.",
 };
 
 /** Account tables: rebuilt in the cloud by bootstrap; migrated only with --include-users. */
@@ -51,6 +56,10 @@ export const APP_META_KEYS = {
   host_settings_state: {
     migrate: false,
     reason: "Mac'in ayar durumu (iPhone ayar köprüsü); Mac'e özgü.",
+  },
+  directory_link: {
+    migrate: false,
+    reason: "Bu bilgisayarın Google hesabı bağı ve bilet anahtarları; Mac'e özgü.",
   },
 };
 
@@ -177,6 +186,11 @@ export const LOCAL_KEEP_TABLES = {
   pairing_codes: "Mac eşleştirme kodları (2 dakikalık); Mac'in kendisi.",
   pairing_failures: "Eşleştirme hız sınırı kayıtları; Mac'in kendisi.",
   host_settings_changes: "iPhone → Mac ayar köprüsü; Mac'e özgü.",
+  pairing_ticket_uses: "Kullanılmış eşleşme biletleri; Mac'in kendisi.",
+  directory_accounts: "Google hesap dizini; bulutun kendisi, Mac'e gelmez.",
+  directory_computers: "Hesap dizininin bilgisayarları; bulutun kendisi.",
+  directory_sessions: "Hesap dizini oturumları; bulutun kendisi.",
+  directory_login_flows: "Masaüstü Google girişleri; geçici.",
 };
 
 /** Tables reviewed for the reverse direction beyond KNOWN_MIGRATED_TABLES. */

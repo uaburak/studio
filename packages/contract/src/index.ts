@@ -25,6 +25,7 @@ export * from "./common.ts";
 export * from "./content.ts";
 export * from "./content-check.ts";
 export * from "./device.ts";
+export * from "./directory.ts";
 export * from "./engagement.ts";
 export * from "./generation.ts";
 export * from "./health.ts";
