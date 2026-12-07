@@ -25,7 +25,7 @@ STUDIO_BUNDLE_ID = net.burakkoc.studio.ios
 // Override it in Config/Local.xcconfig. Simulator builds are unsigned and ignore it.
 STUDIO_SHARING = YES
 
-MARKETING_VERSION = 1.0.0
+MARKETING_VERSION = 1.1.0
 CURRENT_PROJECT_VERSION = 1
 
 // Simulator builds sign ad hoc / without provisioning profile. The Apple team id is never
