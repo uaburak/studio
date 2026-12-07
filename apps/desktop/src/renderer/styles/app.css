@@ -254,19 +254,43 @@
    gradient animasyonu"): soft colour blobs drifting under a blur. Every value is a variable, so
    the chat lab (?demo=chat-lab) can tune it live; the values below are the app's. */
 :root {
-  --mesh-base-1: #f3d9c4;
-  --mesh-base-2: #d9d2f1;
-  --mesh-base-3: #c8e6df;
-  --mesh-c1: #f7b99a;
-  --mesh-c2: #b9a6f2;
-  --mesh-c3: #94dcc8;
-  --mesh-c4: #9fc4f5;
-  --mesh-blur: 22px;
-  --mesh-size: 85%;
+  /* Light: bright, clearly different hues. */
+  --mesh-base-1: #ffe1cc;
+  --mesh-base-2: #e3d9ff;
+  --mesh-base-3: #cdf3ea;
+  --mesh-c1: #ff9b6b;
+  --mesh-c2: #a78bfa;
+  --mesh-c3: #3fd8b4;
+  --mesh-c4: #6aa8ff;
+  --mesh-text: rgb(0 0 0 / 0.62);
+  --mesh-blur: 26px;
+  --mesh-size: 78%;
   --mesh-pace: 1;
-  --mesh-orbit: 28%;
+  --mesh-orbit: 30%;
   --mesh-opacity: 1;
-  --mesh-opacity-dark: 0.9;
+}
+/* Dark: deep, saturated hues on a dark ground. */
+:root[data-theme="dark"] {
+  --mesh-base-1: #2a1830;
+  --mesh-base-2: #161a36;
+  --mesh-base-3: #0f2a2a;
+  --mesh-c1: #c2410c;
+  --mesh-c2: #7c3aed;
+  --mesh-c3: #0d9488;
+  --mesh-c4: #2563eb;
+  --mesh-text: rgb(255 255 255 / 0.86);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --mesh-base-1: #2a1830;
+    --mesh-base-2: #161a36;
+    --mesh-base-3: #0f2a2a;
+    --mesh-c1: #c2410c;
+    --mesh-c2: #7c3aed;
+    --mesh-c3: #0d9488;
+    --mesh-c4: #2563eb;
+    --mesh-text: rgb(255 255 255 / 0.86);
+  }
 }
 .mesh-gradient {
   position: absolute;
@@ -287,7 +311,7 @@
   aspect-ratio: 1;
   border-radius: 999px;
   filter: blur(var(--mesh-blur));
-  opacity: 0.9;
+  opacity: 0.95;
   will-change: transform, scale;
   /* Each blob circles its own orbit (the mesh flows round) and breathes. */
   animation:
@@ -320,14 +344,6 @@
   right: -25%;
   --mesh-dur: 5.5s;
   animation-direction: reverse, alternate-reverse;
-}
-:root[data-theme="dark"] .mesh-gradient {
-  opacity: var(--mesh-opacity-dark);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .mesh-gradient {
-    opacity: var(--mesh-opacity-dark);
-  }
 }
 @keyframes mesh-orbit {
   from {

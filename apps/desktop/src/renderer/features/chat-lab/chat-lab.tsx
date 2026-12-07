@@ -12,6 +12,8 @@ import { registerLocalAssetUrls } from "../../lib/api.ts";
 import { DemoChat } from "../chat-demo/demo-chat.tsx";
 import { DEMO_SCRIPT, demoImageUrls } from "../chat-demo/script.ts";
 
+type Theme = "light" | "dark";
+
 interface MeshValues {
   "--mesh-base-1": string;
   "--mesh-base-2": string;
@@ -25,54 +27,113 @@ interface MeshValues {
   "--mesh-pace": number;
   "--mesh-orbit": number;
   "--mesh-opacity": number;
-  "--mesh-opacity-dark": number;
 }
 
-/** The app's values (styles/app.css :root). */
-const APP_VALUES: MeshValues = {
-  "--mesh-base-1": "#f3d9c4",
-  "--mesh-base-2": "#d9d2f1",
-  "--mesh-base-3": "#c8e6df",
-  "--mesh-c1": "#f7b99a",
-  "--mesh-c2": "#b9a6f2",
-  "--mesh-c3": "#94dcc8",
-  "--mesh-c4": "#9fc4f5",
-  "--mesh-blur": 22,
-  "--mesh-size": 85,
+const MOTION = {
+  "--mesh-blur": 26,
+  "--mesh-size": 78,
   "--mesh-pace": 1,
-  "--mesh-orbit": 28,
+  "--mesh-orbit": 30,
   "--mesh-opacity": 1,
-  "--mesh-opacity-dark": 0.9,
+} as const;
+
+/** The app's values (styles/app.css: light on :root, dark on the dark theme). */
+const APP_VALUES: Record<Theme, MeshValues> = {
+  light: {
+    "--mesh-base-1": "#ffe1cc",
+    "--mesh-base-2": "#e3d9ff",
+    "--mesh-base-3": "#cdf3ea",
+    "--mesh-c1": "#ff9b6b",
+    "--mesh-c2": "#a78bfa",
+    "--mesh-c3": "#3fd8b4",
+    "--mesh-c4": "#6aa8ff",
+    ...MOTION,
+  },
+  dark: {
+    "--mesh-base-1": "#2a1830",
+    "--mesh-base-2": "#161a36",
+    "--mesh-base-3": "#0f2a2a",
+    "--mesh-c1": "#c2410c",
+    "--mesh-c2": "#7c3aed",
+    "--mesh-c3": "#0d9488",
+    "--mesh-c4": "#2563eb",
+    ...MOTION,
+  },
 };
 
-const PRESETS: Record<string, Partial<MeshValues>> = {
-  Pastel: APP_VALUES,
+type Colors = Pick<
+  MeshValues,
+  | "--mesh-base-1"
+  | "--mesh-base-2"
+  | "--mesh-base-3"
+  | "--mesh-c1"
+  | "--mesh-c2"
+  | "--mesh-c3"
+  | "--mesh-c4"
+>;
+
+/** Palettes, each in a light and a dark version (applied to the theme on screen). */
+const PRESETS: Record<string, Record<Theme, Colors>> = {
+  Studio: { light: APP_VALUES.light, dark: APP_VALUES.dark },
   "Gün batımı": {
-    "--mesh-base-1": "#fbd3b0",
-    "--mesh-base-2": "#f6b6c4",
-    "--mesh-base-3": "#d8c3f0",
-    "--mesh-c1": "#ff9f7a",
-    "--mesh-c2": "#f78fb3",
-    "--mesh-c3": "#ffc477",
-    "--mesh-c4": "#b79cf2",
+    light: {
+      "--mesh-base-1": "#ffd6bd",
+      "--mesh-base-2": "#ffc9d9",
+      "--mesh-base-3": "#e6d4ff",
+      "--mesh-c1": "#ff7a45",
+      "--mesh-c2": "#f0559b",
+      "--mesh-c3": "#ffb020",
+      "--mesh-c4": "#9b6bff",
+    },
+    dark: {
+      "--mesh-base-1": "#3a1420",
+      "--mesh-base-2": "#2a1236",
+      "--mesh-base-3": "#3a2410",
+      "--mesh-c1": "#e0481b",
+      "--mesh-c2": "#be185d",
+      "--mesh-c3": "#d97706",
+      "--mesh-c4": "#6d28d9",
+    },
   },
   Deniz: {
-    "--mesh-base-1": "#cfe8f3",
-    "--mesh-base-2": "#c9d9f6",
-    "--mesh-base-3": "#cdeee2",
-    "--mesh-c1": "#8fd3e8",
-    "--mesh-c2": "#9fb5f5",
-    "--mesh-c3": "#86e0c0",
-    "--mesh-c4": "#b4a4f0",
+    light: {
+      "--mesh-base-1": "#cdeeff",
+      "--mesh-base-2": "#d4dcff",
+      "--mesh-base-3": "#c9f5e6",
+      "--mesh-c1": "#38bdf8",
+      "--mesh-c2": "#6366f1",
+      "--mesh-c3": "#2dd4bf",
+      "--mesh-c4": "#a78bfa",
+    },
+    dark: {
+      "--mesh-base-1": "#0b2233",
+      "--mesh-base-2": "#141a3d",
+      "--mesh-base-3": "#06291f",
+      "--mesh-c1": "#0369a1",
+      "--mesh-c2": "#4338ca",
+      "--mesh-c3": "#0f766e",
+      "--mesh-c4": "#6d28d9",
+    },
   },
   Turuncu: {
-    "--mesh-base-1": "#fde1cc",
-    "--mesh-base-2": "#fbd0b3",
-    "--mesh-base-3": "#f6e3d3",
-    "--mesh-c1": "#ff9a5c",
-    "--mesh-c2": "#ffbf8a",
-    "--mesh-c3": "#f7c6a5",
-    "--mesh-c4": "#ffd9b8",
+    light: {
+      "--mesh-base-1": "#ffe0c7",
+      "--mesh-base-2": "#ffd1b0",
+      "--mesh-base-3": "#fff0dc",
+      "--mesh-c1": "#ff7a1a",
+      "--mesh-c2": "#ff4d4d",
+      "--mesh-c3": "#ffb347",
+      "--mesh-c4": "#ff8fab",
+    },
+    dark: {
+      "--mesh-base-1": "#33160a",
+      "--mesh-base-2": "#2b0f14",
+      "--mesh-base-3": "#33240a",
+      "--mesh-c1": "#ea580c",
+      "--mesh-c2": "#b91c1c",
+      "--mesh-c3": "#b45309",
+      "--mesh-c4": "#9d174d",
+    },
   },
 };
 
@@ -86,11 +147,16 @@ function cssValue(key: keyof MeshValues, value: string | number): string {
   return `${value}${UNIT[key] ?? ""}`;
 }
 
-function rootBlock(values: MeshValues): string {
+function cssBlock(selector: string, values: MeshValues): string {
   const lines = (Object.keys(values) as (keyof MeshValues)[]).map(
     (key) => `  ${key}: ${cssValue(key, values[key])};`,
   );
-  return `:root {\n${lines.join("\n")}\n}`;
+  return `${selector} {\n${lines.join("\n")}\n}`;
+}
+
+/** Both themes' blocks, as styles/app.css holds them. */
+function rootBlocks(sets: Record<Theme, MeshValues>): string {
+  return `${cssBlock(":root", sets.light)}\n${cssBlock(':root[data-theme="dark"]', sets.dark)}`;
 }
 
 const PHASES: BoardPhase[] = ["waiting", "designing", "picture", "placing", "ready", "stuck"];
@@ -118,10 +184,11 @@ registerLocalAssetUrls(demoImageUrls());
 const noViewer = { register: () => {}, open: () => false };
 
 export function ChatLab() {
-  const [values, setValues] = useState<MeshValues>(APP_VALUES);
-  const [theme, setTheme] = useState<"dark" | "light">(
+  const [sets, setSets] = useState<Record<Theme, MeshValues>>(APP_VALUES);
+  const [theme, setTheme] = useState<Theme>(
     document.documentElement.dataset.theme === "light" ? "light" : "dark",
   );
+  const values = sets[theme];
   const [copied, setCopied] = useState(false);
   const [withPicture, setWithPicture] = useState(true);
   const picture = DEMO_SCRIPT.images[0]?.id ?? null;
@@ -136,7 +203,7 @@ export function ChatLab() {
   }, [values]);
 
   const set = <K extends keyof MeshValues>(key: K, value: MeshValues[K]) =>
-    setValues((v) => ({ ...v, [key]: value }));
+    setSets((all) => ({ ...all, [theme]: { ...all[theme], [key]: value } }));
   const tiles = useMemo(() => PHASES.map(sampleTile), []);
 
   return (
@@ -151,7 +218,7 @@ export function ChatLab() {
         <SegmentedControl<string>
           label="Tema"
           value={theme}
-          onChange={(t) => setTheme(t as "dark" | "light")}
+          onChange={(t) => setTheme(t as Theme)}
           options={[
             { value: "dark", label: "Koyu" },
             { value: "light", label: "Açık" },
@@ -164,14 +231,19 @@ export function ChatLab() {
                 key={name}
                 size="sm"
                 variant="secondary"
-                onClick={() => setValues((v) => ({ ...v, ...preset }))}
+                onClick={() =>
+                  setSets((all) => ({
+                    light: { ...all.light, ...preset.light },
+                    dark: { ...all.dark, ...preset.dark },
+                  }))
+                }
               >
                 {name}
               </Button>
             ))}
           </div>
         </Group>
-        <Group title="Lekeler">
+        <Group title={`Lekeler · ${theme === "dark" ? "koyu" : "açık"} tema`}>
           {(["--mesh-c1", "--mesh-c2", "--mesh-c3", "--mesh-c4"] as const).map((key, i) => (
             <ColorRow
               key={key}
@@ -181,7 +253,7 @@ export function ChatLab() {
             />
           ))}
         </Group>
-        <Group title="Zemin">
+        <Group title={`Zemin · ${theme === "dark" ? "koyu" : "açık"} tema`}>
           {(["--mesh-base-1", "--mesh-base-2", "--mesh-base-3"] as const).map((key, i) => (
             <ColorRow
               key={key}
@@ -229,20 +301,12 @@ export function ChatLab() {
             onChange={(n) => set("--mesh-pace", n)}
           />
           <Slider
-            label="Yoğunluk · açık"
+            label="Yoğunluk"
             min={0.2}
             max={1}
             step={0.05}
             value={values["--mesh-opacity"]}
             onChange={(n) => set("--mesh-opacity", n)}
-          />
-          <Slider
-            label="Yoğunluk · koyu"
-            min={0.2}
-            max={1}
-            step={0.05}
-            value={values["--mesh-opacity-dark"]}
-            onChange={(n) => set("--mesh-opacity-dark", n)}
           />
         </Group>
         <div className="flex gap-2">
@@ -250,19 +314,19 @@ export function ChatLab() {
             size="sm"
             variant="primary"
             onClick={() => {
-              void navigator.clipboard.writeText(rootBlock(values));
+              void navigator.clipboard.writeText(rootBlocks(sets));
               setCopied(true);
               setTimeout(() => setCopied(false), 1500);
             }}
           >
             {copied ? "Kopyalandı" : "Değerleri kopyala"}
           </Button>
-          <Button size="sm" variant="secondary" onClick={() => setValues(APP_VALUES)}>
+          <Button size="sm" variant="secondary" onClick={() => setSets(APP_VALUES)}>
             Uygulamadaki hâli
           </Button>
         </div>
         <pre className="selectable overflow-x-auto rounded-[8px] bg-control p-2.5 font-mono text-[11px] leading-relaxed text-fg-2">
-          {rootBlock(values)}
+          {rootBlocks(sets)}
         </pre>
       </aside>
 
@@ -271,7 +335,7 @@ export function ChatLab() {
           <div className="flex flex-wrap gap-4">
             <div className="relative h-[300px] w-[225px] overflow-hidden rounded-[14px]">
               <MeshGradient seed={0} />
-              <span className="absolute inset-0 flex items-center justify-center text-body font-medium text-black/65">
+              <span className="absolute inset-0 flex items-center justify-center text-body font-medium text-(--mesh-text)">
                 Tasarlanıyor
               </span>
             </div>
@@ -284,7 +348,7 @@ export function ChatLab() {
                   className="relative size-full object-cover opacity-35 mix-blend-luminosity"
                 />
               )}
-              <span className="absolute inset-0 flex items-center justify-center text-body font-medium text-black/65">
+              <span className="absolute inset-0 flex items-center justify-center text-body font-medium text-(--mesh-text)">
                 Görsel üretiliyor
               </span>
             </div>

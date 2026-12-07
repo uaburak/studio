@@ -293,7 +293,7 @@ export function TileView({ tile, picture, view, seed }: TileProps & { picture: s
             <span
               className={cn(
                 "absolute inset-0 flex flex-col items-center justify-center px-1.5 text-center text-caption",
-                making ? "font-medium text-black/65" : "text-fg-2",
+                making ? "font-medium text-(--mesh-text)" : "text-fg-2",
               )}
             >
               {PHASE_LABEL[phase]}
