@@ -60,6 +60,7 @@ import { brandFilesArg, DesignerFonts, loadWecraFonts, textArg } from "./designe
 import { DraftStore } from "./drafts.ts";
 import { RendererFlush } from "./flush.ts";
 import { FontFiles, FontLister } from "./fonts.ts";
+import { isHeadlessBackup } from "./headless-backup.ts";
 import { createHost } from "./host/create-host.ts";
 import { computerName, defaultRepoPath, macUserName, stateDirectory } from "./host/environment.ts";
 import type { HostConfiguration } from "./host/local-host.ts";
@@ -1136,7 +1137,11 @@ export function startApp(): void {
     }
   }
 
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv, _cwd, data) => {
+    // `Studio --backup-to=…` only checks whether Studio is open (index.ts): no window raised.
+    const backupProbe =
+      isHeadlessBackup(argv) || (typeof data === "object" && data !== null && "backupTo" in data);
+    if (backupProbe) return;
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();

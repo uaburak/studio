@@ -5,9 +5,15 @@
 //
 // `--self-test` (self-test.ts) runs instead of the app: a throwaway profile and state folder, no
 // window, no single-instance lock (it never touches a running Studio), exit code = result.
+//
+// `--backup-to=<yol>` (headless-backup.ts) also runs instead of the app: the owner's own state
+// folder, no window. It takes the single-instance lock too: when Studio is open it refuses
+// (exit 2, "önce Studio'yu kapat") rather than stop a running app.
 import { join } from "node:path";
 import { app } from "electron";
 import { startApp } from "./app.ts";
+import { backupToArg } from "./headless-backup.ts";
+import { startHeadlessBackup } from "./headless-backup-app.ts";
 import { stateDirectory } from "./host/environment.ts";
 import { registerSchemePrivileges } from "./protocol.ts";
 import { isSelfTest, prepareSelfTest, runSelfTest } from "./self-test.ts";
@@ -15,6 +21,8 @@ import { startCrashReporter } from "./system-services.ts";
 
 app.setName("Studio");
 registerSchemePrivileges();
+
+const backupTo = backupToArg();
 
 if (isSelfTest()) {
   const context = prepareSelfTest();
@@ -30,7 +38,9 @@ if (isSelfTest()) {
   app.setPath("userData", join(stateDirectory(), "desktop"));
   // P2: crashes are written next to the logs, never uploaded.
   startCrashReporter(join(stateDirectory(), "logs", "crashes"));
-  if (app.requestSingleInstanceLock()) {
+  if (backupTo !== undefined) {
+    startHeadlessBackup(backupTo);
+  } else if (app.requestSingleInstanceLock()) {
     startApp();
   } else {
     app.quit();
