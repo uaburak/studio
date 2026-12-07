@@ -766,7 +766,9 @@ final class StudioRootViewController: UIViewController, UINavigationControllerDe
     }
 
     func showConversation(_ id: EntityID) {
-        if let conversation = app.conversations.first(where: { $0.id == id }), let brandId = conversation.brandId, brandId != app.currentBrandId {
+        if let conversation = app.conversations.first(where: { $0.id == id }), let brandId = conversation.brandId, brandId != app.currentBrandId,
+           app.brands.contains(where: { $0.id == brandId }) {
+            // An archived brand's chat opens without leaving the current brand.
             app.selectBrand(brandId)
         }
         if let chat, chat.model.id == id {
