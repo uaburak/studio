@@ -179,10 +179,18 @@ export default defineConfig({
       outDir: "out/main",
       // Workspace packages ship TypeScript source; bundle them so Electron's Node never has to
       // strip types at runtime (it can't handle parameter properties, enums, …).
-      // electron-updater and bonjour-service (Windows mDNS) too: the packaged app carries no
-      // node_modules (scripts/package.mjs).
+      // electron-updater, bonjour-service (Windows mDNS), woff2-encoder (main/woff2.ts) and
+      // kiwi-schema (Wecra's .fig codec, loaded by main/wecra-files.ts) too: the packaged app
+      // carries no node_modules (scripts/package.mjs).
       externalizeDeps: {
-        exclude: ["@studio/contract", "@studio/design-kit", "electron-updater", "bonjour-service"],
+        exclude: [
+          "@studio/contract",
+          "@studio/design-kit",
+          "electron-updater",
+          "bonjour-service",
+          "woff2-encoder",
+          "kiwi-schema",
+        ],
       },
       rolldownOptions: {
         input: { index: resolve(import.meta.dirname, "src/main/index.ts") },

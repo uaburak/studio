@@ -88,6 +88,36 @@ if (!args.includes("--skip-build")) {
   });
 }
 
+// The asar carries no node_modules: a package the main process still imports by name would only
+// fail on the owner's computer, when that code first runs (woff2-encoder and kiwi-schema did).
+// Bundle it instead (electron.vite.config.ts, externalizeDeps.exclude).
+{
+  const bare = new Set();
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (/\.(c|m)?js$/.test(entry.name)) {
+        const code = readFileSync(path, "utf8");
+        for (const m of code.matchAll(/(?:\bfrom|\bimport\(|\brequire\()\s*"([^"./$][^"\s]*)"/g)) {
+          const name = m[1];
+          // npm names only: a Turkish word after "from" in a string is not an import.
+          if (!/^(@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*(\/.*)?$/.test(name)) continue;
+          if (name !== "electron" && !name.startsWith("node:")) bare.add(name);
+        }
+      }
+    }
+  };
+  walk(join(out, "main"));
+  if (bare.size > 0) {
+    console.error(
+      `[package] ana süreç paketlenmemiş modül(ler) içe aktarıyor: ${[...bare].join(", ")}. ` +
+        "electron.vite.config.ts içinde externalizeDeps.exclude listesine ekleyin.",
+    );
+    process.exit(1);
+  }
+}
+
 // The app's own files, and a package.json without dependencies (nothing else goes in the asar).
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
