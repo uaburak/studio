@@ -47,17 +47,16 @@ export type CardActions = Pick<
 
 export { QuestionCard } from "./question-card.tsx";
 
-import { Button, cn, Spinner, TagPill, WorkingDots } from "../ui/controls.tsx";
+import { Button, cn, Spinner, WorkingDots } from "../ui/controls.tsx";
 import {
   IconCheck,
   IconChevronRight,
-  IconCircleCheck,
-  IconCircleDashed,
-  IconCircleEllipsis,
   IconCircleX,
+  IconClose,
   PlatformIcon,
 } from "../ui/icons.tsx";
 import { useNow } from "./blocks-clock.ts";
+import { FoldMark, type FoldState } from "./fold.tsx";
 import { StepThumbnails } from "./images.tsx";
 import { FollowLine, PostJobDetails, usePostJob } from "./job-follow.tsx";
 import { PlanBoard } from "./plan-board.tsx";
@@ -367,28 +366,23 @@ export function WorkingLine({
   );
 }
 
-function ProgressIcon({ state }: { state: ProgressPart["state"] }) {
-  switch (state) {
-    case "done":
-      return <IconCircleCheck size={14} strokeWidth={1.75} className="text-fg-2" />;
-    case "running":
-      return <IconCircleEllipsis size={14} strokeWidth={1.75} className="text-fg" />;
-    case "failed":
-      return <IconCircleX size={14} strokeWidth={1.75} className="text-danger" />;
-    default:
-      return <IconCircleDashed size={14} strokeWidth={1.75} className="text-fg-2" />;
-  }
-}
+const PROGRESS_MARK: Record<ProgressPart["state"], FoldState> = {
+  done: "done",
+  running: "running",
+  failed: "error",
+  pending: "waiting",
+  skipped: "none",
+};
 
-/** Wecra "Plan" card: the agent's progress steps with circle states. */
+/** Wecra "Plan" card: the agent's progress steps, with the chat's fold marks. */
 export function ProgressCard({ steps }: { steps: ProgressPart[] }) {
   return (
     <div className="my-3.5 rounded-[12px] border border-hairline px-4 pt-2.5 pb-2">
-      <div className="mb-1 text-footnote text-fg-2">Plan</div>
+      <div className="mb-1 text-caption text-fg-3">Plan</div>
       <ul className="flex flex-col">
         {steps.map((step) => (
-          <li key={step.stepId} className="flex min-h-7 items-center gap-2.5 text-body-lg">
-            <ProgressIcon state={step.state} />
+          <li key={step.stepId} className="flex min-h-7 items-center gap-2 text-body">
+            <FoldMark state={PROGRESS_MARK[step.state] ?? "waiting"} />
             <span
               className={cn(
                 step.state === "done"
@@ -402,7 +396,9 @@ export function ProgressCard({ steps }: { steps: ProgressPart[] }) {
               {step.label}
               {step.current !== null && step.total !== null && ` · ${step.current}/${step.total}`}
             </span>
-            {step.detail && <span className="truncate text-footnote text-fg-3">{step.detail}</span>}
+            {step.detail && (
+              <span className="min-w-0 truncate text-footnote text-fg-3">· {step.detail}</span>
+            )}
           </li>
         ))}
       </ul>
@@ -495,7 +491,14 @@ export function PlanProposalCard({
             {shortDate(plan.periodStart)} – {shortDate(plan.periodEnd)} · {items.length} post
           </div>
         </div>
-        <TagPill tone={status.tone}>{status.label}</TagPill>
+        <span
+          className={cn(
+            "shrink-0 text-footnote",
+            plan.status === "proposed" ? "text-fg-2" : "text-fg-3",
+          )}
+        >
+          {status.label}
+        </span>
       </div>
       <ul className={cn("border-t border-hairline", board && "hidden")}>
         {shown.map((item) => (
@@ -733,7 +736,11 @@ export function PlanFollow({ plan, onRetry }: { plan: Plan; onRetry(): void }) {
   );
 }
 
-/** "May I do this?" — Allow once / Deny. */
+/**
+ * "May I do this?" — Allow once / Deny, in the question card's quiet frame (2026-12-07, Burak:
+ * "o garip koyu turuncu izin kısmı"): grey words above, the buttons at the top right, only the
+ * main button orange. Decided, it is one line like an answered question.
+ */
 export function ConsentCard({
   message,
   consent,
@@ -748,21 +755,34 @@ export function ConsentCard({
   /** What the asking step does after the owner allowed it (live). */
   follow?: ConsentFollow | undefined;
 }) {
-  const decided = consent.state !== "pending";
-  const result = {
-    pending: null,
-    allowed: { label: "İzin verildi", tone: "success" as const },
-    denied: { label: "Reddedildi", tone: "danger" as const },
-    expired: { label: "Süresi doldu", tone: "neutral" as const },
-  }[consent.state];
+  if (consent.state !== "pending") {
+    const outcome = { allowed: "İzin verildi", denied: "Reddedildi", expired: "Süresi doldu" }[
+      consent.state
+    ];
+    return (
+      <div className="my-3.5 rounded-[12px] border border-hairline px-4 py-2.5">
+        <div className="flex items-baseline gap-2 text-body">
+          {consent.state === "allowed" ? (
+            <IconCheck size={13} className="shrink-0 translate-y-[2px] text-fg-3" />
+          ) : (
+            <IconClose size={13} className="shrink-0 translate-y-[2px] text-fg-3" />
+          )}
+          <span className="min-w-0 flex-1">
+            <span className="text-fg-2">{consent.title}</span>
+            <span className="text-fg-3"> · </span>
+            <span className={consent.state === "allowed" ? "font-medium text-fg" : "text-fg-3"}>
+              {outcome}
+            </span>
+          </span>
+        </div>
+        {consent.state === "allowed" && follow && <ConsentFollowLine follow={follow} />}
+      </div>
+    );
+  }
   return (
-    <div
-      className={cn(
-        "my-3.5 rounded-[12px] border px-4 py-3",
-        decided ? "border-hairline" : "border-accent/40 bg-accent-subtle/40",
-      )}
-    >
-      <div className="flex items-start gap-3">
+    <div className="my-3.5">
+      <div className="mb-1.5 text-caption text-fg-3">İznin bekleniyor</div>
+      <div className="flex items-start gap-3 rounded-[12px] border border-hairline px-4 py-3">
         <div className="min-w-0 flex-1">
           <div className="text-heading font-semibold text-fg">{consent.title}</div>
           {consent.detail && (
@@ -771,17 +791,7 @@ export function ConsentCard({
             </div>
           )}
         </div>
-        {result && <TagPill tone={result.tone}>{result.label}</TagPill>}
-      </div>
-      {!decided && (
-        <div className="mt-3 flex gap-2">
-          <Button
-            variant="primary"
-            disabled={busy}
-            onClick={() => void controller.decideConsent(message, consent, true)}
-          >
-            Bir kez izin ver
-          </Button>
+        <div className="flex shrink-0 items-center gap-2">
           <Button
             variant="secondary"
             disabled={busy}
@@ -789,9 +799,15 @@ export function ConsentCard({
           >
             Reddet
           </Button>
+          <Button
+            variant="primary"
+            disabled={busy}
+            onClick={() => void controller.decideConsent(message, consent, true)}
+          >
+            Bir kez izin ver
+          </Button>
         </div>
-      )}
-      {consent.state === "allowed" && follow && <ConsentFollowLine follow={follow} />}
+      </div>
     </div>
   );
 }
@@ -873,7 +889,7 @@ export function ErrorBlock({
 }) {
   const [retrying, setRetrying] = useState(false);
   return (
-    <div className="my-3.5 flex items-start gap-2 rounded-[12px] border border-danger/30 bg-danger/5 px-4 py-2.5 text-body text-fg">
+    <div className="my-3.5 flex items-start gap-2 rounded-[12px] border border-hairline px-4 py-2.5 text-body text-fg">
       <IconCircleX size={15} className="mt-[1px] shrink-0 text-danger" />
       <span className="selectable min-w-0 flex-1">{error.message}</span>
       {onRetry && (

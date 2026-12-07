@@ -203,7 +203,7 @@ export function PlanBoard({ plan, onRetry }: { plan: Plan; onRetry(): void }) {
         aria-valuenow={ready}
       >
         <div
-          className="h-full rounded-full bg-accent transition-[width] duration-500"
+          className="h-full rounded-full bg-fg-3 transition-[width] duration-500"
           style={{ width: `${tiles.length ? (ready / tiles.length) * 100 : 0}%` }}
         />
       </div>

@@ -6,13 +6,13 @@
 import { isTerminalJobStatus } from "@studio/contract";
 import { useContext } from "react";
 import { FollowLine, usePostJob } from "../../components/chat/job-follow.tsx";
-import { Spinner, TagPill } from "../../components/ui/controls.tsx";
+import { Spinner } from "../../components/ui/controls.tsx";
 import { IconChevronRight, IconGrid, IconWarning } from "../../components/ui/icons.tsx";
 import { Card } from "../../components/ui/popover.tsx";
 import { decodeOnHover } from "../../lib/image-decode.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { useJobsSnapshot } from "../../state/studio.tsx";
-import { cardState, type PostCard, STATE_LABEL, STATE_TONE } from "./board.ts";
+import { cardState, type PostCard, STATE_LABEL } from "./board.ts";
 import { ChatPostLightboxContext, postThumbId } from "./chat-post-lightbox.ts";
 import { useContent, useVersion } from "./data.ts";
 import { viewerUrl } from "./post-lightbox.ts";
@@ -92,9 +92,9 @@ export function ChatPostCard({
   const follow = job && (!isTerminalJobStatus(job.status) || job.status === "failed") ? job : null;
 
   return (
-    <Card
+    <div
       data-post-content={c.id}
-      className="my-3.5 flex w-fit max-w-full min-w-[280px] flex-col gap-2.5 p-3"
+      className="my-3.5 flex w-fit max-w-full min-w-[280px] flex-col gap-2.5 rounded-[12px] border border-hairline p-3"
     >
       <button
         type="button"
@@ -107,12 +107,15 @@ export function ChatPostCard({
           {c.title}
         </span>
         <IconChevronRight size={12} strokeWidth={1.75} className="shrink-0 text-fg-3" />
-        <TagPill tone={STATE_TONE[state]}>{STATE_LABEL[state]}</TagPill>
-        {(c.pendingApprovals ?? 0) > 0 && <TagPill tone="warning">Onay bekliyor</TagPill>}
-        {(shownNote || refVersion) && (
-          <span className="min-w-0 truncate text-footnote text-fg-2">
-            {[refVersion ? `v${refVersion}` : null, shownNote].filter(Boolean).join(" · ")}
-          </span>
+        {/* Grey words, no coloured pills (2026-12-07, Burak: the chat's quiet design). */}
+        <span className="min-w-0 truncate text-footnote text-fg-3">
+          ·{" "}
+          {[STATE_LABEL[state], refVersion ? `v${refVersion}` : null, shownNote]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
+        {(c.pendingApprovals ?? 0) > 0 && (
+          <span className="shrink-0 text-footnote text-warning">· onay bekliyor</span>
         )}
       </button>
       <div className="flex flex-wrap gap-1.5">
@@ -132,7 +135,7 @@ export function ChatPostCard({
               isReel={isReel}
               loading={pictureLoading(c.currentVersion, v)}
               size="thumb"
-              className="relative h-[120px] w-[96px]"
+              className="relative h-[150px] w-[120px]"
             />
           </button>
         ) : (
@@ -145,11 +148,11 @@ export function ChatPostCard({
               {...decodeOnHover(slide.renderedAssetId ? viewerUrl(slide.renderedAssetId) : null)}
               aria-label={`Slayt ${index + 1}`}
               data-post-thumb={cardKey ? postThumbId(cardKey, index) : undefined}
-              className="relative h-[120px] w-[96px] overflow-hidden rounded-[8px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
+              className="relative h-[150px] w-[120px] overflow-hidden rounded-[8px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
             >
               {slide.renderedAssetId ? (
                 <img
-                  src={thumbUrl(slide.renderedAssetId, 96)}
+                  src={thumbUrl(slide.renderedAssetId, 160)}
                   alt=""
                   draggable={false}
                   loading="lazy"
@@ -173,6 +176,6 @@ export function ChatPostCard({
       {coverAssetId(v, isReel) === null && slides.length === 0 && !isReel && !follow && (
         <span className="text-footnote text-fg-3">Tasarım henüz hazır değil.</span>
       )}
-    </Card>
+    </div>
   );
 }

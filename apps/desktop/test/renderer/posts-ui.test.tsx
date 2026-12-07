@@ -76,8 +76,8 @@ describe("chat post card", () => {
       q.setQueryData(postKeys.version("p1", 2), v);
     });
     expect(screen.getByText("Hasat sonrası toprak bakımı")).toBeInTheDocument();
-    expect(screen.getByText("Onay bekliyor")).toBeInTheDocument();
-    expect(screen.getByText("v2 · İlk taslak")).toBeInTheDocument();
+    // State, version and note in grey words (no pills).
+    expect(screen.getByText("· Onay bekliyor · v2 · İlk taslak")).toBeInTheDocument();
     const thumbs = screen.getAllByRole("button", { name: /^Slayt/ });
     expect(thumbs).toHaveLength(2);
     // A small copy (A4), not the full render.
