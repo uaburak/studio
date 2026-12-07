@@ -19,6 +19,7 @@ import { useAppStore } from "../../state/app-store.ts";
 import { useJobsSnapshot } from "../../state/studio.tsx";
 import { cn, Spinner } from "../ui/controls.tsx";
 import { IconCheck, IconWarning } from "../ui/icons.tsx";
+import { MeshGradient } from "../ui/mesh-gradient.tsx";
 import { useNow } from "./blocks-clock.ts";
 
 export type BoardPhase = "waiting" | "designing" | "picture" | "placing" | "ready" | "stuck";
@@ -30,7 +31,7 @@ export interface BoardTile {
   detail: string | null;
 }
 
-const PHASE_LABEL: Record<BoardPhase, string> = {
+export const PHASE_LABEL: Record<BoardPhase, string> = {
   waiting: "Sırada",
   designing: "Tasarlanıyor",
   picture: "Görsel üretiliyor",
@@ -207,8 +208,8 @@ export function PlanBoard({ plan, onRetry }: { plan: Plan; onRetry(): void }) {
         />
       </div>
       <ul className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2">
-        {tiles.map((tile) => (
-          <Tile key={tile.item.id} tile={tile} view={view} />
+        {tiles.map((tile, index) => (
+          <Tile key={tile.item.id} tile={tile} view={view} seed={index} />
         ))}
       </ul>
     </div>
@@ -222,34 +223,40 @@ interface TileViewer {
 }
 
 /** The tile with its post's picture; without the API (tests, previews) the state alone. */
-function Tile({ tile, view }: { tile: BoardTile; view: TileViewer }) {
+interface TileProps {
+  tile: BoardTile;
+  view: TileViewer;
+  /** The tile's place on the board (its gradient's phase). */
+  seed: number;
+}
+
+function Tile({ tile, view, seed }: TileProps) {
   const api = useContext(ApiContext);
   return api ? (
-    <LiveTile tile={tile} view={view} />
+    <LiveTile tile={tile} view={view} seed={seed} />
   ) : (
-    <TileView tile={tile} picture={null} view={view} />
+    <TileView tile={tile} picture={null} view={view} seed={seed} />
   );
 }
 
-function LiveTile({ tile, view }: { tile: BoardTile; view: TileViewer }) {
+function LiveTile({ tile, view, seed }: TileProps) {
   const content = useContent(tile.item.contentId);
   const version = useVersion(tile.item.contentId, content.data?.currentVersion?.version);
   return (
-    <TileView tile={tile} picture={version.data?.slides[0]?.renderedAssetId ?? null} view={view} />
+    <TileView
+      tile={tile}
+      picture={version.data?.slides[0]?.renderedAssetId ?? null}
+      view={view}
+      seed={seed}
+    />
   );
 }
 
-function TileView({
-  tile,
-  picture,
-  view,
-}: {
-  tile: BoardTile;
-  picture: string | null;
-  view: TileViewer;
-}) {
+function TileView({ tile, picture, view, seed }: TileProps & { picture: string | null }) {
   const { item, phase, detail } = tile;
   const working = phase !== "ready" && phase !== "stuck";
+  // Being made: a soft drifting gradient under the design so far (a post in line stays still).
+  const making = working && phase !== "waiting";
   const edit = () => item.contentId && openPostDetail(item.contentId);
   return (
     <li className="min-w-0">
@@ -266,21 +273,29 @@ function TileView({
           className="relative block w-full overflow-hidden rounded-[8px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
           style={{ aspectRatio: "3 / 4" }}
         >
+          {making && <MeshGradient seed={seed} />}
           {picture && (
             <img
               src={thumbUrl(picture, 160)}
               alt=""
               draggable={false}
               loading="lazy"
-              className={cn("size-full object-cover", working && "opacity-45")}
+              className={cn(
+                "relative size-full object-cover",
+                making ? "opacity-35 mix-blend-luminosity" : working && "opacity-45",
+              )}
             />
           )}
           {picture && (
             <span className="pointer-events-none absolute inset-0 bg-black/0 transition-colors duration-200 group-hover:bg-black/15" />
           )}
           {working && (
-            <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-1.5 text-center text-caption text-fg-2">
-              {phase === "waiting" ? null : <Spinner size={13} />}
+            <span
+              className={cn(
+                "absolute inset-0 flex flex-col items-center justify-center px-1.5 text-center text-caption",
+                making ? "font-medium text-black/65" : "text-fg-2",
+              )}
+            >
               {PHASE_LABEL[phase]}
             </span>
           )}

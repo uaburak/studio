@@ -190,9 +190,7 @@ function OpenCard({
       >
         <div className="flex items-start gap-3 px-4 pt-3 pb-2">
           <div className="min-w-0 flex-1">
-            {question.header && (
-              <div className="text-caption text-fg-3">{question.header}</div>
-            )}
+            {question.header && <div className="text-caption text-fg-3">{question.header}</div>}
             <div className="selectable text-heading font-semibold text-fg">{question.prompt}</div>
           </div>
           {multi && (
@@ -324,9 +322,7 @@ function OptionRow({
           className={cn(
             "mt-[3px] inline-flex size-4 shrink-0 items-center justify-center transition-colors duration-150",
             multiple ? "rounded-[4px]" : "rounded-full",
-            chosen
-              ? "bg-fg text-page"
-              : "bg-field shadow-[inset_0_0_0_1px_var(--border-default)]",
+            chosen ? "bg-fg text-page" : "bg-field shadow-[inset_0_0_0_1px_var(--border-default)]",
           )}
         >
           {chosen &&

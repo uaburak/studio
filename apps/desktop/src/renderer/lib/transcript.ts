@@ -88,6 +88,11 @@ export type AssistantBlock =
    * merged into the first (the chat shows them as one fold, 2026-12-07).
    */
   | { kind: "approvals"; key: string; approvalIds: string[] }
+  /**
+   * An accepted plan's list at the end of its turn: every post of the plan from the start (in
+   * line, being made, ready), its product pictures inside their posts' rows.
+   */
+  | { kind: "plan_progress"; key: string; plan: Plan; approvalIds: string[] }
   | { kind: "notice"; key: string; text: string }
   | { kind: "unknown"; key: string; text: string };
 
@@ -281,7 +286,7 @@ export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
     }
   }
 
-  items.splice(0, items.length, ...mergePictureRuns(items));
+  items.splice(0, items.length, ...mergePictureRuns(foldPlanTurns(items)));
   if (messages.length === 0 && queue.length === 0 && !input.activeRun) {
     items.push({ kind: "empty", key: "empty" });
   }
@@ -482,6 +487,62 @@ function pictureMessageOnly(blocks: AssistantBlock[]): void {
 
 function isPictureItem(blocks: readonly AssistantBlock[]): boolean {
   return blocks.length === 1 && blocks[0]?.kind === "approvals";
+}
+
+/**
+ * A turn that accepted a plan ends with the plan's list (2026-12-07, Burak: "işi başlamamış olsa
+ * bile planı belli olması ve orada sırasını beklemesi lazım"): the turn's picture messages go into
+ * it (each picture inside its post's row) and the list sits under the turn's last reply.
+ */
+export function foldPlanTurns(items: TranscriptItem[]): TranscriptItem[] {
+  const out: TranscriptItem[] = [];
+  let turnStart = 0;
+  const closeTurn = () => {
+    const turn = out.slice(turnStart);
+    const plans: Plan[] = [];
+    for (const item of turn) {
+      if (item.kind !== "assistant") continue;
+      for (const block of item.blocks)
+        if (block.kind === "plan" && block.plan?.status === "accepted") plans.push(block.plan);
+    }
+    if (plans.length === 0) return;
+    const approvalIds: string[] = [];
+    const kept = turn.filter((item) => {
+      if (item.kind !== "assistant" || !isPictureItem(item.blocks)) return true;
+      const block = item.blocks[0] as Extract<AssistantBlock, { kind: "approvals" }>;
+      approvalIds.push(...block.approvalIds);
+      return false;
+    });
+    let last = -1;
+    kept.forEach((item, i) => {
+      if (item.kind === "assistant") last = i;
+    });
+    const host = kept[last];
+    if (host?.kind !== "assistant") return;
+    kept[last] = {
+      ...host,
+      blocks: [
+        ...host.blocks,
+        ...plans.map((plan, i) => ({
+          kind: "plan_progress" as const,
+          key: `plan-progress-${plan.id}`,
+          plan,
+          // The turn's pictures go with its (last) plan.
+          approvalIds: i === plans.length - 1 ? approvalIds : [],
+        })),
+      ],
+    };
+    out.splice(turnStart, turn.length, ...kept);
+  };
+  for (const item of items) {
+    if (item.kind === "user") {
+      closeTurn();
+      turnStart = out.length;
+    }
+    out.push(item);
+  }
+  closeTurn();
+  return out;
 }
 
 /**

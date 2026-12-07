@@ -33,6 +33,7 @@ import {
 } from "./blocks.tsx";
 import { ImageGrid } from "./images.tsx";
 import { Markdown, MentionPill } from "./markdown.tsx";
+import { PlanProgress } from "./plan-progress.tsx";
 
 type TextMention =
   | { type: "file"; start: number; end: number; mention: MessageMention }
@@ -410,6 +411,8 @@ function AssistantBlockView({
       );
     case "approvals":
       return <ApprovalGroup approvalIds={block.approvalIds} />;
+    case "plan_progress":
+      return <PlanProgress plan={block.plan} approvalIds={block.approvalIds} />;
     case "notice":
     case "unknown":
       return <NoticeLine text={block.text} />;

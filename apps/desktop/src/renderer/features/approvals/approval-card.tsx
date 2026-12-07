@@ -369,7 +369,7 @@ function AttemptRow({ attempt }: { attempt: ApprovalAttempt }) {
 }
 
 /** "Postu aç ›": the post the picture is for. */
-function PostLink({ contentId }: { contentId: string | null }) {
+export function PostLink({ contentId }: { contentId: string | null }) {
   const content = useContent(contentId);
   if (!contentId || !content.data) return null;
   return (
