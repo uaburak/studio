@@ -1,5 +1,6 @@
 // The empty chat (Wecra "Chat – Boş"): Studio mark, greeting, one status line and suggestion
-// pills in the middle; the composer at the bottom. The first send creates the conversation
+// pills in the middle (and the setup guide's "Kurulumu tamamla" list while something it skipped
+// is still missing); the composer at the bottom. The first send creates the conversation
 // (with the brand picked in the title menu), sends the message and opens it. A send that fails
 // after the conversation was made reuses it on the next try (its brand follows the title menu),
 // and a conversation left empty when the view goes away is archived — no empty chats remain.
@@ -8,6 +9,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DemoChat } from "../../features/chat-demo/demo-chat.tsx";
 import { isDemoCommand } from "../../features/chat-demo/script.ts";
 import { useMentionCandidates } from "../../features/mentions/mentions-data.ts";
+import { SetupReminder } from "../../features/onboarding/setup-reminder.tsx";
 import { type ErrorDescription, explainError, useApi } from "../../lib/api.ts";
 import { saveChoicePatch } from "../../lib/models.ts";
 import type { OutgoingMessage } from "../../lib/transcript.ts";
@@ -179,8 +181,9 @@ export function NewChatView() {
             </Button>
           ))}
         </div>
+        <SetupReminder />
       </div>
-      <div className={`${COLUMN} pb-2.5`}>
+      <div className={`${COLUMN} pb-2.5`} data-tour="composer">
         {error && (
           <div className="mb-2 px-3 text-footnote text-danger" role="alert">
             {error.message}

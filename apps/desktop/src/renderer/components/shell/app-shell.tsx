@@ -2,7 +2,9 @@
 // commands (Claude Code's: ⌘N new chat, ⌘K search, ⌘, settings, ⌘\ sidebar, ⌥⌘I panel,
 // ⌘[ ⌘] back / forward; also the mouse's back / forward buttons and a two-finger swipe; the
 // AppKit app's Git and Yardım menus: ⇧⌘P posts, ⇧⌘K calendar, ⇧⌘M media, ⇧⌘N new brand,
-// ⇧⌘B brand settings, ⇧⌘/ shortcuts).
+// ⇧⌘B brand settings, ⇧⌘/ shortcuts; Yardım → Kurulumu yeniden göster, Uygulama turu).
+// While the setup guide is up the other commands wait (its output folder step cannot be
+// bypassed); a command during the app tour ends the tour first.
 // The sidebar's and the panel's inner edges resize them.
 import { lazy, Suspense, useEffect } from "react";
 import type { MenuCommand } from "../../../shared/ipc.ts";
@@ -13,7 +15,8 @@ import { openApprovalNoticeRoute } from "../../features/approvals/notice-route.t
 import { requestNewBrand } from "../../features/brand/new-brand-request.ts";
 import { CloudPrompts } from "../../features/cloud/prompts.tsx";
 import { OnboardingSheet } from "../../features/onboarding/onboarding-sheet.tsx";
-import { openOnboarding } from "../../features/onboarding/store.ts";
+import { isOnboardingOpen, reopenOnboarding } from "../../features/onboarding/store.ts";
+import { endTour, isTourActive, startTour, TourLayer } from "../../features/onboarding/tour.tsx";
 import { PostDetailLayer } from "../../features/post-detail/post-detail.tsx";
 import { PostsPage } from "../../features/posts/posts-page.tsx";
 import { isSectionId } from "../../features/settings/catalog.ts";
@@ -83,8 +86,13 @@ export function navigateByGesture(direction: NavDirection, now = performance.now
   return true;
 }
 
+/** The commands that still run while the setup guide is on screen. */
+const GUIDE_COMMANDS: ReadonlySet<MenuCommand> = new Set<MenuCommand>(["help-logs"]);
+
 export function runMenuCommand(command: MenuCommand): void {
   const s = useAppStore.getState();
+  if (isOnboardingOpen() && !GUIDE_COMMANDS.has(command)) return;
+  if (isTourActive() && command !== "help-logs") endTour();
   switch (command) {
     case "new-chat":
       s.navigate({ kind: "new" });
@@ -139,7 +147,10 @@ export function runMenuCommand(command: MenuCommand): void {
       break;
     case "help-onboarding":
       s.setSettingsOpen(false);
-      openOnboarding();
+      reopenOnboarding();
+      break;
+    case "help-tour":
+      startTour();
       break;
     case "help-logs":
       void bridge().system?.reveal("logs");
@@ -415,6 +426,7 @@ export function AppShell() {
       <SearchPalette />
       <SettingsSheet />
       {owner && <OnboardingSheet />}
+      <TourLayer />
       <Lightbox />
       <ToastHost />
     </div>

@@ -101,6 +101,7 @@ export function SidebarRow({
   shortcut,
   onContextMenu,
   className,
+  tourId,
 }: {
   icon?: ReactNode;
   label: string;
@@ -110,6 +111,8 @@ export function SidebarRow({
   shortcut?: string;
   onContextMenu?: (event: React.MouseEvent) => void;
   className?: string;
+  /** The app tour's target name (features/onboarding/tour-model.ts). */
+  tourId?: string;
 }) {
   return (
     // biome-ignore lint/a11y/useSemanticElements: the row holds its own "…" button; buttons cannot nest
@@ -118,6 +121,7 @@ export function SidebarRow({
       tabIndex={0}
       aria-current={selected ? "page" : undefined}
       data-selected={selected || undefined}
+      data-tour={tourId}
       onClick={onClick}
       onContextMenu={onContextMenu}
       onKeyDown={(event) => {
@@ -347,18 +351,21 @@ export function Sidebar({ width = SIDEBAR_WIDTH }: { width?: number }) {
         <SidebarRow
           icon={<IconGrid size={16} strokeWidth={1.5} />}
           label="Profil"
+          tourId="posts"
           selected={route.kind === "posts"}
           onClick={() => navigate({ kind: "posts" })}
         />
         <SidebarRow
           icon={<IconCalendar size={16} strokeWidth={1.5} />}
           label="Takvim"
+          tourId="calendar"
           selected={route.kind === "calendar"}
           onClick={() => navigate({ kind: "calendar" })}
         />
         <SidebarRow
           icon={<IconImage size={16} strokeWidth={1.5} />}
           label="Medya"
+          tourId="media"
           selected={route.kind === "media"}
           onClick={() => navigate({ kind: "media" })}
         />
@@ -378,12 +385,13 @@ export function Sidebar({ width = SIDEBAR_WIDTH }: { width?: number }) {
         <SidebarRow
           icon={<IconTag size={16} strokeWidth={1.5} />}
           label="Markalar"
+          tourId="brands"
           selected={route.kind === "brands" || route.kind === "brand"}
           onClick={() => navigate({ kind: "brands" })}
         />
       </nav>
       <SidebarBody>
-        <div className="scroll-area min-h-0 flex-1 pb-3">
+        <div className="scroll-area min-h-0 flex-1 pb-3" data-tour="chats">
           {conversations.isLoading && (
             <p className="px-5 pt-3 text-footnote text-fg-3">Sohbetler yükleniyor…</p>
           )}
@@ -508,6 +516,7 @@ function SidebarFooter({ brands }: { brands: Brand[] }) {
         icon={<IconSettings size={16} strokeWidth={1.5} />}
         label="Ayarlar"
         shortcut="⌘,"
+        data-tour="settings"
         onClick={() => useAppStore.getState().setSettingsOpen(true)}
       />
     </footer>
