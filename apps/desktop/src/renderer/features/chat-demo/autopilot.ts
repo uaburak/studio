@@ -80,7 +80,7 @@ export function playOnScreen(step: DemoStep, pilot: Pilot, stepMs: number): bool
   switch (step.do) {
     case "user": {
       const find = () =>
-        pilot.root()?.querySelector<HTMLInputElement>('textarea[aria-label="Mesaj"]') ?? null;
+        pilot.root()?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Mesaj"]') ?? null;
       if (!find()) return false;
       if (step.attach?.length) {
         const payloads = step.attach.flatMap((id) => {
@@ -129,10 +129,10 @@ export function playOnScreen(step: DemoStep, pilot: Pilot, stepMs: number): bool
     case "other": {
       const card = openCard(root);
       // "Diğer" is its field: typing picks it.
-      if (!card?.querySelector('input[placeholder="Kendi cevabını yaz"]')) return false;
+      if (!card?.querySelector('textarea[placeholder="Kendi cevabını yaz"]')) return false;
       const field = () =>
-        openCard(pilot.root() ?? document)?.querySelector<HTMLInputElement>(
-          'input[placeholder="Kendi cevabını yaz"]',
+        openCard(pilot.root() ?? document)?.querySelector<HTMLTextAreaElement>(
+          'textarea[placeholder="Kendi cevabını yaz"]',
         ) ?? null;
       typeInto(pilot, field, step.text, stepMs * 0.6);
       return true;
@@ -140,8 +140,8 @@ export function playOnScreen(step: DemoStep, pilot: Pilot, stepMs: number): bool
     case "type": {
       const card = openCard(root);
       const find = () =>
-        openCard(pilot.root() ?? document)?.querySelector<HTMLInputElement>(
-          'input[placeholder="Kendi cevabını yaz"]',
+        openCard(pilot.root() ?? document)?.querySelector<HTMLTextAreaElement>(
+          'textarea[placeholder="Kendi cevabını yaz"]',
         ) ?? null;
       if (!card || !find()) return false;
       typeInto(pilot, find, step.text, stepMs * 0.6);

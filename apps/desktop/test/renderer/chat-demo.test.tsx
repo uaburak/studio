@@ -164,7 +164,6 @@ describe("/demo in a new chat", () => {
       ["step group", /Marka profilini okudu/],
       ["open question card", "Cevabın bekleniyor"],
       ["recommended", "(Önerilen)"],
-      ["option preview", /Pazar sabahı sofrada ne eksik\?/],
       ["multi-question pager", "1 / 4"],
       ["answered Diğer text", /Haftada 4, cuma günleri Reels/],
       ["answered text question", /Kampanya kodu: ZEYTIN10/],

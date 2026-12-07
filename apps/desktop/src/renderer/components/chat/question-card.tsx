@@ -1,7 +1,8 @@
 // The agent's question card (Claude Code's "needs your input" card in Studio's colours): one to
 // four questions with a pager, option rows (radio / checkbox, bold label, muted description,
-// "(Önerilen)" on the recommended one), a "Diğer" row with its own text field, an optional
-// preview under the picked option, Atla and İleri / Gönder (⌘↩). Answers go out once, together.
+// "(Önerilen)" on the recommended one), then one line: the "Diğer" mark and its field (⇧↩ breaks
+// the line), Atla and İleri / Gönder (⌘↩). No preview under a picked option (Burak, 2026-12-07).
+// Answers go out once, together.
 import type { Message, QuestionPart } from "@studio/contract";
 import {
   type ComponentProps,
@@ -89,7 +90,7 @@ function OpenCard({
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const textRef = useRef<HTMLInputElement | null>(null);
+  const textRef = useRef<HTMLTextAreaElement | null>(null);
 
   const at = Math.min(page, questions.length - 1);
   const question = questions[at] as QuestionPart;
@@ -167,8 +168,9 @@ function OpenCard({
 
   const onKeyDown = (event: KeyboardEvent<HTMLFieldSetElement>) => {
     if (event.nativeEvent.isComposing) return;
-    const inField = event.target instanceof HTMLInputElement;
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || inField)) {
+    const inField = event.target instanceof HTMLTextAreaElement;
+    // In the answer field Enter sends and ⇧↩ breaks the line (Burak, 2026-12-07).
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || (inField && !event.shiftKey))) {
       event.preventDefault();
       advance(false);
       return;
@@ -281,10 +283,7 @@ function OpenCard({
           </p>
         )}
         <div
-          className={cn(
-            "flex items-center gap-2 px-4 py-2.5",
-            !error && "border-t border-hairline",
-          )}
+          className={cn("flex items-end gap-2 px-4 py-2.5", !error && "border-t border-hairline")}
         >
           {otherRow && (
             // biome-ignore lint/a11y/useAriaPropsSupportedByRole: role is checkbox or radio, both take aria-checked
@@ -302,7 +301,7 @@ function OpenCard({
                   textRef.current?.focus();
                 }
               }}
-              className="no-drag flex shrink-0 items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-fg/20 disabled:opacity-60"
+              className="no-drag flex h-7 shrink-0 items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-fg/20 disabled:opacity-60"
             >
               <ChoiceMark multiple={question.mode === "multiple"} chosen={draft.other} inline />
             </button>
@@ -376,30 +375,27 @@ function OptionRow({
           )}
         </span>
       </button>
-      {chosen && row.preview && (
-        <pre className="selectable mt-2 ml-[26px] overflow-x-auto rounded-[8px] bg-control px-3 py-2 font-mono text-mono whitespace-pre text-fg">
-          {row.preview}
-        </pre>
-      )}
       {children && <div className="ml-[26px]">{children}</div>}
     </div>
   );
 }
 
-/** The card's answer input, in line with Atla / Gönder (a pill like them). */
+/** The card's answer field, in line with Atla / Gönder: as tall as they are, it grows with
+ * ⇧↩ lines. */
 function AnswerInput({
   ref,
   label,
   picked,
   ...rest
-}: ComponentProps<"input"> & { ref: Ref<HTMLInputElement>; label: string; picked: boolean }) {
+}: ComponentProps<"textarea"> & { ref: Ref<HTMLTextAreaElement>; label: string; picked: boolean }) {
   return (
-    <input
+    <textarea
       ref={ref}
-      type="text"
+      rows={1}
       aria-label={label}
       className={cn(
-        "no-drag selectable h-7 min-w-0 flex-1 rounded-full border bg-transparent px-3 text-body text-fg",
+        "no-drag selectable block max-h-40 min-h-7 min-w-0 flex-1 resize-none [field-sizing:content]",
+        "rounded-[14px] border bg-transparent px-3 py-[3px] text-body leading-5 text-fg",
         "outline-none placeholder:text-fg-3 transition-colors duration-150 disabled:opacity-50",
         picked ? "border-fg/35" : "border-hairline hover:border-border focus:border-fg/35",
       )}

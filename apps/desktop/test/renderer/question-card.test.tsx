@@ -100,10 +100,10 @@ describe("QuestionCard", () => {
     // "Diğer" is a mark and an input beside Atla / Gönder, not a labelled row.
     expect(radios[2]).toHaveAccessibleName("Diğer");
     expect(screen.getByRole("textbox", { name: "Diğer" })).toBeInTheDocument();
-    expect(screen.queryByText(/│ 1/)).toBeNull();
     await userEvent.click(radios[0] as HTMLElement);
     expect(radios[0]).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByText(/│ 1/)).toBeInTheDocument();
+    // No preview under the picked option (Burak: "ona gerek yok").
+    expect(screen.queryByText(/│ 1/)).toBeNull();
     expect(screen.getByRole("button", { name: /İleri/ })).toBeInTheDocument();
   });
 
@@ -152,6 +152,16 @@ describe("QuestionCard", () => {
     expect(screen.getByText("Kampanya")).toBeTruthy();
     renderCard([motor]);
     expect(screen.getAllByText(BRIEF_CARD_NOTE)).toHaveLength(1);
+  });
+
+  it("⇧↩ breaks the line in the Diğer field, ↩ goes on", async () => {
+    const { answerAll } = renderCard([motor]);
+    const input = screen.getByRole("textbox", { name: "Diğer" });
+    await userEvent.type(input, "Bir{Shift>}{Enter}{/Shift}iki");
+    expect(input).toHaveValue("Bir\niki");
+    expect(answerAll).not.toHaveBeenCalled();
+    await userEvent.type(input, "{Enter}");
+    await waitFor(() => expect(answerAll).toHaveBeenCalledTimes(1));
   });
 
   it("typing in the Diğer input picks it; picking an option clears it", async () => {
