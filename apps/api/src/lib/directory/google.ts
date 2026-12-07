@@ -222,6 +222,10 @@ export function emailAllowed(
     .filter(Boolean);
   const wanted = email.trim().toLowerCase();
   return list.some((entry) =>
-    entry === "*" ? true : entry.startsWith("*@") ? wanted.endsWith(entry.slice(1)) : entry === wanted,
+    entry === "*"
+      ? true
+      : entry.startsWith("*@")
+        ? wanted.endsWith(entry.slice(1))
+        : entry === wanted,
   );
 }

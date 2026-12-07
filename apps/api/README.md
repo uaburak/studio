@@ -822,19 +822,19 @@ adresi, son görülme). İçerik buluta gitmez. Yerel kipte bu yolların hepsi 4
 
 **Yollar** (hepsi `/api` dışında; `/api/*` erişim denetimine girmez, kendi oturumuna bakar):
 
-| Yol | Kim | Ne |
-| --- | --- | --- |
-| `GET /auth/google/start` | herkese açık | Masaüstü: `redirect_uri=http://127.0.0.1:<port>/studio-auth`, `state`, PKCE → Google'a 302 |
-| `GET /auth/google/callback` | herkese açık | Google dönüşü: kod değişimi (secret), id_token denetimi → uygulamaya tek kullanımlık `sdx_` kod |
-| `POST /auth/google/exchange` | herkese açık | `sdx_` kod + PKCE doğrulayıcı + install id → bilgisayar oturumu (`sds_`) + kayıt + bilet anahtarları |
-| `POST /auth/google/id-token` | herkese açık | iPhone: iOS istemcisinin id_token'ı (`aud` = iOS client) → telefon oturumu (`sds_`) |
-| `GET /directory/me` | `sds_` | Hesap |
-| `POST /directory/sign-out` | `sds_` | Oturumu kapatır; bilgisayar oturumuysa bilgisayarı (ve tünelini) dizinden siler |
-| `GET /directory/computers` | `sds_` | Yalnızca bu hesabın bilgisayarları |
-| `PUT /directory/computers/self` | bilgisayar `sds_` | Kalp atışı: yollar, ad; güncel bilet anahtarları döner |
-| `POST /directory/computers/self/tunnel` | bilgisayar `sds_` | Bilgisayarın kendi adlandırılmış tüneli + DNS (Cloudflare API); `token` yalnız bu yanıtta |
-| `DELETE /directory/computers/{id}` | `sds_` | Hesabın bir bilgisayarını kaldırır |
-| `POST /directory/computers/{id}/pair-ticket` | telefon `sds_` | O bilgisayar için 2 dakikalık ES256 eşleşme bileti |
+| Yol                                          | Kim               | Ne                                                                                                   |
+| -------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------- |
+| `GET /auth/google/start`                     | herkese açık      | Masaüstü: `redirect_uri=http://127.0.0.1:<port>/studio-auth`, `state`, PKCE → Google'a 302           |
+| `GET /auth/google/callback`                  | herkese açık      | Google dönüşü: kod değişimi (secret), id_token denetimi → uygulamaya tek kullanımlık `sdx_` kod      |
+| `POST /auth/google/exchange`                 | herkese açık      | `sdx_` kod + PKCE doğrulayıcı + install id → bilgisayar oturumu (`sds_`) + kayıt + bilet anahtarları |
+| `POST /auth/google/id-token`                 | herkese açık      | iPhone: iOS istemcisinin id_token'ı (`aud` = iOS client) → telefon oturumu (`sds_`)                  |
+| `GET /directory/me`                          | `sds_`            | Hesap                                                                                                |
+| `POST /directory/sign-out`                   | `sds_`            | Oturumu kapatır; bilgisayar oturumuysa bilgisayarı (ve tünelini) dizinden siler                      |
+| `GET /directory/computers`                   | `sds_`            | Yalnızca bu hesabın bilgisayarları                                                                   |
+| `PUT /directory/computers/self`              | bilgisayar `sds_` | Kalp atışı: yollar, ad; güncel bilet anahtarları döner                                               |
+| `POST /directory/computers/self/tunnel`      | bilgisayar `sds_` | Bilgisayarın kendi adlandırılmış tüneli + DNS (Cloudflare API); `token` yalnız bu yanıtta            |
+| `DELETE /directory/computers/{id}`           | `sds_`            | Hesabın bir bilgisayarını kaldırır                                                                   |
+| `POST /directory/computers/{id}/pair-ticket` | telefon `sds_`    | O bilgisayar için 2 dakikalık ES256 eşleşme bileti                                                   |
 
 Bilgisayarın kendi API'sinde (yerel kip): `PUT` / `DELETE /api/pairing/directory` (yalnız Mac'in kendisi,
 sahip sırrıyla; bağlı hesap + bilgisayar + **yalnızca açık** anahtarlar, `app_meta.directory_link`) ve
