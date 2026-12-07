@@ -6,6 +6,7 @@
 export type SectionId =
   | "ai"
   | "usage"
+  | "general"
   | "appearance"
   | "notifications"
   | "brands"
@@ -36,6 +37,13 @@ export const SECTIONS: SectionInfo[] = [
     keywords: "claude gemini codex openai gpt antigravity model efor",
   },
   { id: "usage", title: "Kullanım", group: 0, keywords: "limit kota sınır yüzde harcama bütçe" },
+  {
+    // The Mac app owner's output folder (cloud mode, the web app and an Admin have none).
+    id: "general",
+    title: "Genel",
+    group: 1,
+    keywords: "çıktı klasör kayıt dosya finder belgeler",
+  },
   { id: "appearance", title: "Görünüm", group: 1, keywords: "tema açık koyu karanlık mod" },
   { id: "notifications", title: "Bildirimler", group: 1, keywords: "bildirim uyarı" },
   { id: "brands", title: "Markalar", group: 2, keywords: "marka brand" },
@@ -98,6 +106,8 @@ export function isSectionId(value: unknown): value is SectionId {
  */
 export const CLOUD_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>([
   "devices",
+  // The output folder is the local Mac's (cloud mode keeps the data in the cloud).
+  "general",
   // Google sign-in is a local Studio's (its iPhone finds this computer through it).
   "google",
   // Accounts belong to the Mac (Mac-first): one made in the cloud never comes back to it.
@@ -111,6 +121,7 @@ export const CLOUD_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>(
  */
 export const WEB_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>([
   "devices",
+  "general",
   "google",
   "notifications",
   "users",
@@ -244,6 +255,14 @@ export const ITEMS = {
     "Kalan kredi",
     "Gemini API kalan krediyi bildirmez; AI Studio faturalandırma sayfasından bakılır.",
     "kredi bakiye faturalandırma aistudio",
+  ),
+  // Genel
+  outputFolder: item(
+    "general.outputFolder",
+    "general",
+    "Çıktı klasörü",
+    "Onaylanan içerikler ve üretilen görseller buraya kaydedilir: Marka / Ürün (ya da Genel) / Postlar · Reels · Story · Görseller. Studio'nun kendi veri klasörü ayrıdır (Hakkında → Veri klasörü).",
+    "çıktı klasör kayıt dosya finder belgeler output",
   ),
   // Görünüm
   theme: item(
@@ -563,9 +582,16 @@ export const ITEMS = {
   onboarding: item(
     "about.onboarding",
     "about",
-    "Başlangıç rehberi",
-    "Kurulum adımlarını yeniden göster.",
-    "kurulum onboarding",
+    "Kurulum sihirbazı",
+    "Kurulum adımlarını yeniden göster; kaldığın adımdan devam eder.",
+    "kurulum onboarding başlangıç rehber sihirbaz",
+  ),
+  tour: item(
+    "about.tour",
+    "about",
+    "Uygulama turu",
+    "Ekrandaki ana bölümleri adım adım tanıtır.",
+    "tur tanıtım rehber yardım",
   ),
   shortcuts: item("about.shortcuts", "about", "Klavye kısayolları", "", "kısayol"),
 } as const satisfies Record<string, SettingsItem>;

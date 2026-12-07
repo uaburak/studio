@@ -6,6 +6,7 @@
 import {
   Bell,
   CalendarClock,
+  FolderOpen,
   Gauge,
   Info,
   KeyRound,
@@ -59,7 +60,12 @@ import { AdvancedSection } from "./sections/advanced.tsx";
 import { AiSection, UsageSection } from "./sections/ai.tsx";
 import { BrandsSection, brandSearchText } from "./sections/brands.tsx";
 import { DevicesSection, deviceSearchText, useDevices } from "./sections/devices.tsx";
-import { AboutSection, AppearanceSection, NotificationsSection } from "./sections/general.tsx";
+import {
+  AboutSection,
+  AppearanceSection,
+  GeneralSection,
+  NotificationsSection,
+} from "./sections/general.tsx";
 import { GoogleAccountSection } from "./sections/google-account.tsx";
 import { PublishingSection } from "./sections/publishing.tsx";
 import { UsersSection, useAllUsers, userSearchText } from "./sections/users.tsx";
@@ -73,6 +79,7 @@ import { useSettingsSheet } from "./store.ts";
 export const SECTION_ICONS: Record<SectionId, LucideIcon> = {
   ai: Sparkles,
   usage: Gauge,
+  general: FolderOpen,
   appearance: Palette,
   notifications: Bell,
   brands: Tag,
@@ -95,6 +102,8 @@ function SectionView({ id }: { id: SectionId }): ReactNode {
       return <AiSection />;
     case "usage":
       return <UsageSection />;
+    case "general":
+      return <GeneralSection />;
     case "appearance":
       return <AppearanceSection />;
     case "notifications":

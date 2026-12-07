@@ -162,6 +162,8 @@ export const ADMIN_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>(
   "users",
   // The owner's computer's Google sign-in (an Admin's "Hesap" is the cloud account).
   "google",
+  // The Mac's output folder (Genel) is the owner's.
+  "general",
 ]);
 
 /** Sections for the owner (Gelişmiş holds the cloud account) and the local Mac. */

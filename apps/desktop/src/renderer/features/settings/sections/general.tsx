@@ -1,5 +1,5 @@
-// Ayarlar → Görünüm (theme, name), Bildirimler and Hakkında (version, data folder, onboarding,
-// keyboard shortcuts).
+// Ayarlar → Genel (the output folder), Görünüm (theme, name), Bildirimler and Hakkında (version,
+// data folder, the setup guide, the app tour, keyboard shortcuts).
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import type { Appearance } from "../../../../shared/ipc.ts";
@@ -7,12 +7,57 @@ import { Button, SegmentedControl, Switch, TextField } from "../../../components
 import { bridge } from "../../../lib/bridge.ts";
 import { isWeb } from "../../../lib/platform.ts";
 import { useJobs, useSettings } from "../../../state/studio.tsx";
+import { isOwner } from "../../access/access.ts";
+import { useAccess } from "../../access/use-access.tsx";
 import { systemBridge } from "../../accounts/use-accounts.ts";
-import { openOnboarding } from "../../onboarding/store.ts";
+import { displayPath } from "../../onboarding/model.ts";
+import { useOutputFolder } from "../../onboarding/output-folder.tsx";
+import { reopenOnboarding } from "../../onboarding/store.ts";
+import { startTour } from "../../onboarding/tour.tsx";
 import { updateDetail, updatesBridge, useUpdates } from "../../updates/use-updates.ts";
 import { ITEMS } from "../catalog.ts";
 import { Pane, Row } from "../parts.tsx";
 import { closeSettings, useSettingsSheet } from "../store.ts";
+
+/**
+ * Ayarlar → Genel: the output folder (main/output-folder.ts checks and saves it; the writer that
+ * fills it reads `settings.outputFolder`). "Değiştir…" opens the folder picker.
+ */
+export function GeneralSection() {
+  const folder = useOutputFolder();
+  const chosen = folder.path.trim() !== "";
+  const lines = [
+    chosen
+      ? displayPath(folder.path)
+      : "Seçilmedi: onaylanan içerikler kaydedilemez. Bir klasör seç.",
+    ITEMS.outputFolder.detail,
+  ];
+  if (!folder.available) lines.push("Klasör yalnızca Studio uygulamasında seçilir.");
+  if (folder.error) lines.push(folder.error);
+  return (
+    <Pane title="Genel">
+      <Row
+        item={ITEMS.outputFolder}
+        detail={lines.join("\n")}
+        detailTone={folder.error ? "danger" : chosen ? "default" : "accent"}
+      >
+        <Button
+          disabled={!folder.available || !chosen || folder.busy !== null}
+          onClick={() => void folder.reveal()}
+        >
+          Finder'da göster
+        </Button>
+        <Button
+          variant={chosen ? "secondary" : "primary"}
+          disabled={!folder.available || folder.busy !== null}
+          onClick={() => void folder.choose()}
+        >
+          {chosen ? "Değiştir…" : "Klasör seç…"}
+        </Button>
+      </Row>
+    </Pane>
+  );
+}
 
 export function AppearanceSection() {
   const { settings, update } = useSettings();
@@ -148,6 +193,8 @@ export function AboutSection() {
   }, [shortcutsRequested]);
   // The web app (lib/platform.ts): no data folder and no Mac first-run guide.
   const web = isWeb();
+  // The setup guide is the owner's (app-shell renders it for the owner only).
+  const owner = isOwner(useAccess());
   const version = info.data
     ? `${info.data.version} · Electron ${info.data.electron.split(".")[0]}`
     : system
@@ -186,15 +233,27 @@ export function AboutSection() {
           </Button>
         </Row>
       )}
-      {!web && (
+      {!web && owner && (
         <Row item={ITEMS.onboarding}>
           <Button
             onClick={() => {
               closeSettings();
-              openOnboarding();
+              reopenOnboarding();
             }}
           >
-            Aç
+            Kurulumu yeniden göster
+          </Button>
+        </Row>
+      )}
+      {!web && (
+        <Row item={ITEMS.tour}>
+          <Button
+            onClick={() => {
+              closeSettings();
+              startTour();
+            }}
+          >
+            Turu başlat
           </Button>
         </Row>
       )}
