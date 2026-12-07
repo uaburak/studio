@@ -16,6 +16,7 @@ export type SectionId =
   | "advanced"
   | "workerTokens"
   | "account"
+  | "google"
   | "about";
 
 export interface SectionInfo {
@@ -70,6 +71,13 @@ export const SECTIONS: SectionInfo[] = [
     group: 3,
     keywords: "çıkış oturum parola şifre rol admin kullanıcı",
   },
+  {
+    // The owner's own computer: its Google account (an Admin's "Hesap" above is the cloud's).
+    id: "google",
+    title: "Hesap",
+    group: 3,
+    keywords: "google giriş çıkış oturum iphone eşleş kodsuz",
+  },
   { id: "about", title: "Hakkında", group: 3, keywords: "sürüm versiyon" },
 ];
 
@@ -90,6 +98,8 @@ export function isSectionId(value: unknown): value is SectionId {
  */
 export const CLOUD_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>([
   "devices",
+  // Google sign-in is a local Studio's (its iPhone finds this computer through it).
+  "google",
   // Accounts belong to the Mac (Mac-first): one made in the cloud never comes back to it.
   "users",
 ]);
@@ -101,6 +111,7 @@ export const CLOUD_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>(
  */
 export const WEB_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>([
   "devices",
+  "google",
   "notifications",
   "users",
 ]);
@@ -161,6 +172,21 @@ export const ITEMS = {
     "Çıkış yap",
     "Bu Mac'teki oturumu kapatır; Studio yerel kipte yeniden başlar.",
     "oturum kapat",
+  ),
+  // Hesap (the owner's computer): its Google account
+  googleAccount: item(
+    "google.account",
+    "google",
+    "Google hesabı",
+    "Aynı Google hesabıyla giriş yapan iPhone bu bilgisayarı bulur ve kodsuz eşleşir.",
+    "google giriş eşleş iphone",
+  ),
+  googleSignOut: item(
+    "google.signOut",
+    "google",
+    "Çıkış yap",
+    "Bu bilgisayar hesabın listesinden çıkar; Google ile eşleşen telefonların bağlantısı kesilir.",
+    "oturum kapat google",
   ),
   newBrand: item(
     "brands.new",

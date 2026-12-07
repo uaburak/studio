@@ -160,6 +160,8 @@ export const ADMIN_HIDDEN_SECTIONS: ReadonlySet<SectionId> = new Set<SectionId>(
   "workerTokens",
   // Every account of every brand: the owner's (an Admin adds customers in Marka → Kullanıcılar).
   "users",
+  // The owner's computer's Google sign-in (an Admin's "Hesap" is the cloud account).
+  "google",
 ]);
 
 /** Sections for the owner (Gelişmiş holds the cloud account) and the local Mac. */

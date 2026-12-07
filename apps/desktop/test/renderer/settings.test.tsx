@@ -53,6 +53,7 @@ import {
 import { accountRows, flowBusy, tokenNotices } from "../../src/renderer/features/accounts/model.ts";
 import {
   ALL_ITEMS,
+  CLOUD_HIDDEN_SECTIONS,
   escapeAction,
   initialSection,
   itemRow,
@@ -60,6 +61,7 @@ import {
   normalize,
   search,
   sectionGroups,
+  WEB_HIDDEN_SECTIONS,
 } from "../../src/renderer/features/settings/catalog.ts";
 import { mirrorLine } from "../../src/renderer/features/settings/sections/publishing.tsx";
 import { SettingsSheet } from "../../src/renderer/features/settings/settings-sheet.tsx";
@@ -194,15 +196,21 @@ describe("settings catalog", () => {
       ["Yapay zekâ", "Kullanım"],
       ["Görünüm", "Bildirimler"],
       ["Markalar", "Kullanıcılar", "Hesaplar", "Yayın"],
-      ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hesap", "Hakkında"],
+      ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hesap", "Hesap", "Hakkında"],
     ]);
-    // The owner (and the Mac itself) has no "Hesap": Gelişmiş holds the cloud account.
-    expect(sectionGroups(hiddenSections(LOCAL_ACCESS)).map((g) => g.map((s) => s.title))).toEqual([
+    // The owner (and the Mac itself) has one "Hesap": this computer's Google account (Gelişmiş
+    // holds the cloud account).
+    const owner = sectionGroups(hiddenSections(LOCAL_ACCESS));
+    expect(owner.map((g) => g.map((s) => s.title))).toEqual([
       ["Yapay zekâ", "Kullanım"],
       ["Görünüm", "Bildirimler"],
       ["Markalar", "Kullanıcılar", "Hesaplar", "Yayın"],
-      ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hakkında"],
+      ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hesap", "Hakkında"],
     ]);
+    expect(owner.flat().find((s) => s.title === "Hesap")?.id).toBe("google");
+    // Cloud mode and the web app have no Google sign-in of the computer.
+    expect(CLOUD_HIDDEN_SECTIONS.has("google")).toBe(true);
+    expect(WEB_HIDDEN_SECTIONS.has("google")).toBe(true);
   });
 
   it("folds Turkish letters and accents; every word must match", () => {

@@ -42,6 +42,7 @@ import { MEDIA_IPC } from "../shared/media-ipc.ts";
 import { SYSTEM_IPC } from "../shared/system-ipc.ts";
 import { WORKER_AUTH_IPC, type WorkerAuthResult } from "../shared/worker-auth-ipc.ts";
 import { validateTunnelToken } from "./accounts/ipc.ts";
+import { waitForCallback } from "./accounts/loopback.ts";
 import type { AccountsService } from "./accounts/service.ts";
 import { createSecretStore, safeStorageCipher, setupAccounts } from "./accounts/setup.ts";
 import { ActivityNotices, getOwnerJson, nodeActivitySocket } from "./activity-notices.ts";
@@ -57,6 +58,8 @@ import { ReauthBroker } from "./cloud/reauth.ts";
 import type { ApiTarget, CloudApiTarget } from "./cloud/target.ts";
 import { cloudSocketOrigin, needsCloudAuth } from "./cloud/url.ts";
 import { brandFilesArg, DesignerFonts, loadWecraFonts, textArg } from "./designer-fonts.ts";
+import { directoryUrl, registerDirectoryIpc } from "./directory/ipc.ts";
+import { DirectoryService, platformOf } from "./directory/service.ts";
 import { DraftStore } from "./drafts.ts";
 import { RendererFlush } from "./flush.ts";
 import { FontFiles, FontLister } from "./fonts.ts";
@@ -477,6 +480,7 @@ export function startApp(): void {
   let updates: UpdaterControl | null = null;
   let hostSettingsBridge: HostSettingsBridge | null = null;
   let accountsRef: AccountsService | null = null;
+  let directory: DirectoryService | null = null;
   let canvasRunner: CanvasRunnerWindow | null = null;
   let canvasExecutor: CanvasExecutor | null = null;
   // The Wecra engine's design sessions: their calls come straight here (canvas/session-server.ts).
@@ -688,6 +692,39 @@ export function startApp(): void {
     });
     registerCloudIpc();
     registerWorkerAuthIpc();
+    // "Google ile giriş yap" (local mode only): this computer in the account directory, so the
+    // owner's iPhone finds and pairs with it without a code (directory/service.ts).
+    directory = cloudUrl
+      ? null
+      : new DirectoryService({
+          url: directoryUrl(),
+          stateDir,
+          secrets,
+          fetch: (input, init) => fetch(input, init),
+          openExternal: (url) => shell.openExternal(url),
+          waitForCallback,
+          platform: platformOf(process.platform),
+          computerName,
+          routes: () => host.routes(),
+          localApi: () =>
+            host.apiPort === null
+              ? null
+              : { port: host.apiPort, ownerSecret: currentOwnerSecret() },
+          tunnelSettings: () => {
+            const s = settings.get();
+            return {
+              remoteControlEnabled: s.remoteControlEnabled,
+              remoteHostname: s.remoteHostname,
+            };
+          },
+          setTunnelSettings: (patch) => {
+            settings.update(patch);
+            send(SYSTEM_IPC.changed, undefined);
+          },
+          restartTunnel: () => void host.restartTunnel(),
+          log: (message) => mainLog.write("info", message),
+        });
+    registerDirectoryIpc(ipcMain, directory, send);
     const accounts = setupAccounts({
       stateDir,
       logsDir: host.logsDir,
@@ -1099,6 +1136,7 @@ export function startApp(): void {
     if (quitting) return;
     quitting = true;
     systemServices?.stop();
+    directory?.stop();
     hostSettingsBridge?.stop();
     cloudLink?.stop();
     workerAuth.stop();
@@ -1238,6 +1276,7 @@ export function startApp(): void {
     });
     createWindow();
     void host.start();
+    directory?.start();
     startCanvasRunner();
     activity.start();
     host.onChange(() => activity.refresh());
