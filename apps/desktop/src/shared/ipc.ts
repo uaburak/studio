@@ -103,6 +103,11 @@ export interface DesktopSettings {
   settingsSection: string;
   /** First-run guide: finished for good, skipped (resumable), and where it stopped. */
   onboarding: OnboardingState;
+  /**
+   * "Çıktı klasörü": approved posts and generated pictures are copied here as files
+   * (main/output-folder/). "" = not chosen yet. Studio's own data folder stays where it is.
+   */
+  outputFolder: string;
 }
 
 export interface OnboardingState {
