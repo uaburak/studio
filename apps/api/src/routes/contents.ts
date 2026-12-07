@@ -78,6 +78,7 @@ import { brandScopeOf, pushScope, scopeCondition } from "../lib/admin-scope.ts";
 import { assertChecksAllowApproval } from "../lib/approval-checks.ts";
 import { pendingCounts } from "../lib/approvals.ts";
 import { auditActor, auditStatement } from "../lib/audit.ts";
+import { announceChange } from "../lib/changes.ts";
 import { toContentClientShare, unansweredNoteCounts } from "../lib/client-portal.ts";
 import { contentIdsFilter, matchingContentIds } from "../lib/content-search.ts";
 import { ApiProblem, badRequest, conflict, invalidTransition, notFound } from "../lib/errors.ts";
@@ -963,6 +964,8 @@ export const contentRoutes = createRouter()
       if (updated.length === 0) throw conflict("content changed while approving; reload and retry");
       // An approved post is part of the series: recompute the brand's profile (Faz S).
       if (isFeedType(row.type)) await queueSeriesProfile(c.env, row.brandId, "approval");
+      // Whichever device approved it, the Mac app copies the post to its output folder now.
+      await announceChange(c.env, { clients: ["contents"], brandId: row.brandId });
       return c.json(await respondContent(db, id), 200);
     },
   )
