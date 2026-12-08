@@ -214,7 +214,7 @@ beforeEach(() => {
     panelPane: "details",
     toasts: [],
   });
-  useFocusRequests.setState({ message: null, product: null });
+  useFocusRequests.setState({ message: null });
 });
 
 afterEach(() => {

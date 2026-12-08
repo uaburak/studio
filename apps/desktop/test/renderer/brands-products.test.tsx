@@ -428,8 +428,14 @@ describe("Ürünler tab", () => {
     expect(useAppStore.getState().lightbox?.images.map((i) => i.assetId)).toEqual(["asset-1"]);
     useAppStore.getState().closeLightbox();
     expect(screen.queryByRole("list", { name: "Ürünler" })).toBeNull();
-    // Back returns to the grid.
-    await user.click(within(page).getByRole("button", { name: "Ürünler" }));
+    // The page is a history step: the top bar's back returns to the grid.
+    expect(within(page).queryByRole("button", { name: "Ürünler" })).toBeNull();
+    expect(useAppStore.getState().route).toMatchObject({
+      kind: "brand",
+      id: "b1",
+      product: expect.any(String),
+    });
+    act(() => useAppStore.getState().goBack());
     expect(screen.getByRole("list", { name: "Ürünler" })).toBeInTheDocument();
   });
 

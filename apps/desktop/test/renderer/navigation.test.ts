@@ -43,6 +43,7 @@ describe("routes", () => {
     const routes: Route[] = [
       { kind: "brands" },
       { kind: "brand", id: "b1", tab: "products" },
+      { kind: "brand", id: "b1", tab: "products", product: "p1" },
       { kind: "brand", id: "b1", tab: "general" },
       { kind: "posts" },
       { kind: "calendar" },

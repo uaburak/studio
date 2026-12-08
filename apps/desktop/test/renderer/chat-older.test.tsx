@@ -33,7 +33,7 @@ import { focusMessage, useFocusRequests } from "../../src/renderer/state/focus-r
 import { alias, conversation, message, presence, state, text } from "./fixtures.ts";
 
 afterEach(() => {
-  useFocusRequests.setState({ message: null, product: null });
+  useFocusRequests.setState({ message: null });
   useAppStore.setState({ route: { kind: "new" }, back: [], forward: [] });
 });
 

@@ -13,7 +13,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, cn, SearchField, Spinner, TextField } from "../../components/ui/controls.tsx";
 import { ConfirmDialog } from "../../components/ui/dialog.tsx";
 import {
-  IconChevronLeft,
   IconClose,
   IconExpand,
   IconImagePlus,
@@ -29,7 +28,6 @@ import { useImageZoom } from "../../components/ui/zoomable-image.tsx";
 import { assetUrl, describeError } from "../../lib/api.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { useAppStore } from "../../state/app-store.ts";
-import { useFocusRequests } from "../../state/focus-requests.ts";
 import { useJobList } from "../../state/studio.tsx";
 import { useBrandProducts, useProductActions } from "./products-data.ts";
 import {
@@ -90,37 +88,49 @@ export function ProductsTab({ brand }: { brand: Brand }) {
   const [editing, setEditing] = useState<BrandProduct | "new" | null>(null);
   const [deleting, setDeleting] = useState<BrandProduct | null>(null);
   const [removing, setRemoving] = useState(false);
-  const [opened, setOpened] = useState<string | null>(null);
+  /** The product whose page is shown: part of the route, so the top bar's ‹ › go back. */
+  const opened = useAppStore((s) =>
+    s.route.kind === "brand" && s.route.id === brand.id ? (s.route.product ?? null) : null,
+  );
   const root = useRef<HTMLDivElement | null>(null);
   /** The page's scroll position under the grid, put back when the product closes. */
   const gridScroll = useRef<number | null>(null);
   const list = products.data ?? [];
   const shown = list.filter((p) => productMatches(p, query));
   const openProduct = opened ? list.find((p) => p.id === opened) : undefined;
-
-  // An @product chip of a chat asked for one product: open its page once the list has it.
-  const focus = useFocusRequests((s) => s.product);
-  useEffect(() => {
-    if (!focus || focus.brandId !== brand.id || !products.data) return;
-    useFocusRequests.getState().takeProduct(focus.nonce);
-    if (products.data.some((p) => p.id === focus.productId)) {
-      setOpened(focus.productId);
-    } else {
-      showToast({ message: "Ürün bulunamadı; silinmiş olabilir." });
-    }
-  }, [focus, brand.id, products.data, showToast]);
+  const missing = opened !== null && products.data !== undefined && !openProduct;
 
   const scroller = () => root.current?.closest<HTMLElement>(".scroll-area") ?? null;
 
   const openDetail = (product: BrandProduct) => {
     gridScroll.current = scroller()?.scrollTop ?? null;
-    setOpened(product.id);
+    useAppStore
+      .getState()
+      .navigate({ kind: "brand", id: brand.id, tab: "products", product: product.id });
+  };
+  /** Back to the grid: the previous step when that is the grid, else a new one. */
+  const close = () => {
+    const store = useAppStore.getState();
+    const previous = store.back.at(-1);
+    if (
+      previous &&
+      previous.post === null &&
+      previous.route.kind === "brand" &&
+      previous.route.id === brand.id &&
+      previous.route.tab === "products" &&
+      !previous.route.product
+    ) {
+      store.goBack();
+    } else {
+      store.navigate({ kind: "brand", id: brand.id, tab: "products" }, { replace: true });
+    }
   };
   const [returned, setReturned] = useState(false);
-  const close = () => {
-    setOpened(null);
-    setReturned(true);
-  };
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && !openProduct) setReturned(true);
+    wasOpen.current = openProduct !== undefined;
+  }, [openProduct]);
 
   // Back on the grid: where it was scrolled to.
   const showingGrid = !openProduct;
@@ -138,7 +148,7 @@ export function ProductsTab({ brand }: { brand: Brand }) {
       await actions.remove(deleting.id);
       showToast({ message: `“${deleting.name}” silindi.` });
       if (editing !== "new" && editing?.id === deleting.id) setEditing(null);
-      if (opened === deleting.id) setOpened(null);
+      if (opened === deleting.id) close();
       setDeleting(null);
     } catch (error) {
       showToast({ message: describeError(error), tone: "danger" });
@@ -188,6 +198,8 @@ export function ProductsTab({ brand }: { brand: Brand }) {
           onBack={close}
           onEdit={() => setEditing(openProduct)}
         />
+      ) : missing ? (
+        <p className="text-body text-fg-3">Ürün bulunamadı; silinmiş olabilir.</p>
       ) : (
         <div className={cn("flex flex-col gap-5", returned && "animate-fade-in")}>
           <div className="flex flex-wrap items-end gap-3">
@@ -413,29 +425,24 @@ function ProductDetail({
   const hashtags = productHashtags(product.tags);
   return (
     <article ref={page} aria-label={product.name} className="flex w-full max-w-[1080px] flex-col">
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="-ml-1 inline-flex h-7 items-center gap-0.5 rounded-full pr-2.5 pl-1 text-body text-fg-2 hover:bg-control hover:text-fg"
-        >
-          <IconChevronLeft size={16} strokeWidth={1.75} />
-          Ürünler
-        </button>
-        <Button icon={<IconPencil size={14} strokeWidth={1.75} />} onClick={onEdit}>
-          Düzenle
-        </Button>
-      </div>
-
       <div className="grid items-start gap-8 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <ProductGallery product={product} />
 
         <div className="flex min-w-0 flex-col gap-3">
-          <div className="flex flex-col gap-0.5">
-            <h2 className="selectable text-title font-bold text-fg">{product.name}</h2>
-            {product.category && (
-              <p className="selectable text-body text-fg-2">{product.category}</p>
-            )}
+          <div className="flex items-start gap-3">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <h2 className="selectable text-title font-bold text-fg">{product.name}</h2>
+              {product.category && (
+                <p className="selectable text-body text-fg-2">{product.category}</p>
+              )}
+            </div>
+            <Button
+              className="mt-1 shrink-0"
+              icon={<IconPencil size={14} strokeWidth={1.75} />}
+              onClick={onEdit}
+            >
+              Düzenle
+            </Button>
           </div>
           {product.description.trim() && (
             <ProductCaption name={product.name} text={product.description.trim()} />

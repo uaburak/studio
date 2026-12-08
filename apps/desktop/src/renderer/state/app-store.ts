@@ -39,8 +39,8 @@ export type Route =
   | { kind: "media" }
   /** Markalar: the list of brands. */
   | { kind: "brands" }
-  /** A brand's profile page, on one of its sections. */
-  | { kind: "brand"; id: string; tab?: BrandTab }
+  /** A brand's profile page, on one of its sections; `product`: a product's page in Ürünler. */
+  | { kind: "brand"; id: string; tab?: BrandTab; product?: string }
   /** The posts board (wave 2A). */
   | { kind: "posts" }
   /** Archived conversations: browse, open, take back. */
@@ -116,7 +116,9 @@ export function routeKey(route: Route): string {
     case "brands":
       return "brands";
     case "brand":
-      return `brand:${route.id}/${route.tab ?? DEFAULT_BRAND_TAB}`;
+      return route.product
+        ? `brand:${route.id}/products/p:${route.product}`
+        : `brand:${route.id}/${route.tab ?? DEFAULT_BRAND_TAB}`;
     case "posts":
       return "posts";
     case "archive":
@@ -137,6 +139,10 @@ export function parseRoute(key: string | null | undefined): Route {
   if (key?.startsWith("brand:") && key.length > 6) {
     // `brand:<id>/<tab>`; older sessions saved `brand:<id>`.
     const rest = key.slice(6);
+    const product = /^(.+)\/products\/p:(.+)$/.exec(rest);
+    if (product?.[1] && product[2]) {
+      return { kind: "brand", id: product[1], tab: "products", product: product[2] };
+    }
     const slash = rest.lastIndexOf("/");
     const tab = slash > 0 ? rest.slice(slash + 1) : "";
     if (BRAND_TABS.includes(tab as BrandTab)) {

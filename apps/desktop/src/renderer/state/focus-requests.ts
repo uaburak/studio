@@ -1,6 +1,6 @@
 // "Go there and show it" requests that outlive a navigation: a chat message to scroll to and
-// highlight (an approval row of the details panel, a post's "Onaya git"), a product to open on
-// its brand's Ürünler (an @product chip). The target view takes the request once it can show it.
+// highlight (an approval row of the details panel, a post's "Onaya git"). The target view takes
+// the request once it can show it. A product (an @product chip) is a route of its own.
 import { create } from "zustand";
 import { useAppStore } from "./app-store.ts";
 
@@ -11,29 +11,17 @@ export interface MessageFocus {
   nonce: number;
 }
 
-export interface ProductFocus {
-  brandId: string;
-  productId: string;
-  nonce: number;
-}
-
 interface FocusState {
   message: MessageFocus | null;
-  product: ProductFocus | null;
   takeMessage(nonce: number): void;
-  takeProduct(nonce: number): void;
 }
 
 let nonce = 0;
 
 export const useFocusRequests = create<FocusState>((set, get) => ({
   message: null,
-  product: null,
   takeMessage(n) {
     if (get().message?.nonce === n) set({ message: null });
-  },
-  takeProduct(n) {
-    if (get().product?.nonce === n) set({ product: null });
   },
 }));
 
@@ -47,6 +35,7 @@ export function focusMessage(conversationId: string, messageId: string | null): 
 
 /** Open a brand's Ürünler on one product's page. */
 export function focusProduct(brandId: string, productId: string): void {
-  useFocusRequests.setState({ product: { brandId, productId, nonce: ++nonce } });
-  useAppStore.getState().navigate({ kind: "brand", id: brandId, tab: "products" });
+  useAppStore
+    .getState()
+    .navigate({ kind: "brand", id: brandId, tab: "products", product: productId });
 }
