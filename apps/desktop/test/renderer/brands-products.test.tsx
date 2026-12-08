@@ -416,19 +416,17 @@ describe("Ürünler tab", () => {
       imageAssetIds: ["asset-1"],
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    // A click opens the pictures in the viewer; right-click → "Ürün detayını aç".
+    // A click opens the product's page; its picture opens the viewer.
     await user.click(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
-    expect(useAppStore.getState().lightbox?.images.map((i) => i.assetId)).toEqual(["asset-1"]);
-    useAppStore.getState().closeLightbox();
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Ürün detayını aç" }));
     const page = screen.getByRole("article", { name: "Yaprak gübresi" });
     expect(within(page).getByRole("heading", { name: "Yaprak gübresi" })).toBeInTheDocument();
     expect(within(page).getByText("Gübre")).toBeInTheDocument();
     expect(within(page).getByText("Sıvı, 1 L")).toBeInTheDocument();
     expect(within(page).getByText("#organik #sıvı")).toBeInTheDocument();
     expect(within(page).getByText(/^1 resim · .* eklendi$/)).toBeInTheDocument();
-    expect(within(page).getByRole("button", { name: "Fotoğrafı aç" })).toBeInTheDocument();
+    await user.click(within(page).getByRole("button", { name: "Fotoğrafı aç" }));
+    expect(useAppStore.getState().lightbox?.images.map((i) => i.assetId)).toEqual(["asset-1"]);
+    useAppStore.getState().closeLightbox();
     expect(screen.queryByRole("list", { name: "Ürünler" })).toBeNull();
     // Back returns to the grid.
     await user.click(within(page).getByRole("button", { name: "Ürünler" }));
@@ -450,7 +448,8 @@ describe("Ürünler tab", () => {
     );
     const tile = screen.getByRole("article", { name: "Yaprak gübresi" });
     expect(within(tile).getByText("Gübre · 3 resim")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Önizle" }));
     expect(useAppStore.getState().lightbox?.images.map((i) => i.assetId)).toEqual([
       "i1",
       "i2",
@@ -458,8 +457,7 @@ describe("Ürünler tab", () => {
     ]);
     useAppStore.getState().closeLightbox();
 
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Ürün detayını aç" }));
+    await user.click(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
     const strip = screen.getByRole("list", { name: "Ürünün resimleri" });
     expect(within(strip).getByRole("button", { name: "1. resim (ana resim)" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Ana resim yap" })).toBeNull();

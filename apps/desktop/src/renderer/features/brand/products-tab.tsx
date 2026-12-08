@@ -1,9 +1,9 @@
 // "Ürünler" on the brand profile, laid out like Medya: square tiles (the main picture, rounded,
 // the name and "Kategori · 3 resim" under it) with search and "Ürün ekle". A click opens the
-// product's pictures in the image viewer, zooming out of the tile; right-click gives "Ürün
-// detayını aç", "Düzenle" and "Sil". A product has one or more pictures; the first is its main
+// product's page; right-click gives "Ürün detayını aç", "Önizle" (the pictures in the image
+// viewer), "Düzenle" and "Sil". A product has one or more pictures; the first is its main
 // picture (the first one uploaded, until another is made main). The product's page shows the
-// pictures on the left (the chosen one large, the others as a strip; "Ana resim yap") and the
+// pictures on the left (the chosen one large, a click opens the viewer; the others as a strip; "Ana resim yap") and the
 // name, category, description, tags as hashtags, notes, the label and "2 resim · 5 gün önce
 // eklendi" on the right; "Düzenle" opens the editor sheet (name, category, description, tags,
 // pictures, notes, label text, packaging, net content, kind of photo; delete after a
@@ -299,8 +299,8 @@ function ToneName({ product, large = false }: { product: BrandProduct; large?: b
   );
 }
 
-/** A Medya-like tile: the main picture (a click opens the viewer over all of the product's
- *  pictures, zooming out of the tile), a "▣ 3" badge with more than one, the name under it. */
+/** A Medya-like tile: the main picture (a click opens the product's page), a "▣ 3" badge with
+ *  more than one, the name under it. */
 function ProductTile({
   product,
   onDetail,
@@ -330,7 +330,7 @@ function ProductTile({
         type="button"
         aria-label={[product.name, product.category].filter(Boolean).join(", ")}
         title={product.name}
-        onClick={() => (preview ? preview() : onDetail())}
+        onClick={onDetail}
         onContextMenu={(event) => onContextMenu(event, preview)}
         className="group relative block aspect-square w-full overflow-hidden rounded-[10px] bg-control focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       >
