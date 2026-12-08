@@ -592,12 +592,16 @@ export async function rasterizeLogo(bytes: Uint8Array, matte: string): Promise<U
   }
 }
 
-/** The brand's kit, or null when it was never saved (or the API predates kits). */
+/**
+ * The brand's kit, or null when it was never saved (or the API predates kits), plus its notes:
+ * a kit that holds only notes (e.g. what the chat agent learned from the brand's website) is no
+ * kit for the references, but its notes still reach the prompt.
+ */
 async function readKit(
   deps: AgentDeps,
   brandId: string,
   init: { signal: AbortSignal },
-): Promise<BrandKit | null> {
+): Promise<{ kit: BrandKit | null; notes: string }> {
   try {
     const kit = await deps.api.client.brandKits.get(brandId, init);
     const empty =
@@ -605,9 +609,9 @@ async function readKit(
       kit.logos.length === 0 &&
       kit.fonts.length === 0 &&
       kit.palette.length === 0;
-    return kit.updatedAt === null || empty ? null : kit;
+    return { kit: kit.updatedAt === null || empty ? null : kit, notes: kit.notes ?? "" };
   } catch (err) {
-    if (err instanceof ApiError && err.status === 404) return null;
+    if (err instanceof ApiError && err.status === 404) return { kit: null, notes: "" };
     throw err;
   }
 }
@@ -675,7 +679,7 @@ export function createBrandAnalyzeHandler(deps: AgentDeps) {
 
         // The brand kit (P2): when the user filled it, it decides which files are logos,
         // fonts and sample posts. Without one, every upload is a reference (older flow).
-        const kit = await readKit(deps, brandId, init);
+        const { kit, notes: kitNotes } = await readKit(deps, brandId, init);
         if (kit) {
           const known = new Set(uploadedAssets.map((a) => a.id));
           const referenced = [
@@ -844,7 +848,7 @@ export function createBrandAnalyzeHandler(deps: AgentDeps) {
               }${f.licenseNote ? ` — lisans: ${f.licenseNote}` : ""}`,
           )
           .join("\n");
-        const notes = [kit?.notes?.trim(), payload.notes?.trim()].filter(Boolean).join("\n\n");
+        const notes = [kitNotes.trim(), payload.notes?.trim()].filter(Boolean).join("\n\n");
         const performance = await performanceBlock(deps, brandId, signal);
 
         const route = resolveStructuredRoute({

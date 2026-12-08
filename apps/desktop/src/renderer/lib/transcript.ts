@@ -798,6 +798,7 @@ const PHRASES: Record<string, Phrase> = {
   schedule_content: { counted: true, text: "post zamanladı" },
   schedule_plan: { counted: true, text: "planı takvime yerleştirdi" },
   create_brand: { counted: false, text: "marka oluşturdu" },
+  update_brand_settings: { counted: false, text: "marka ayarlarını kaydetti" },
   analyze_brand: { counted: false, text: "markayı analiz etti" },
   generate_ai_image: { counted: true, text: "görsel üretti" },
   fill_post_slot: { counted: true, text: "görsel yerleştirdi" },

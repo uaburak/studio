@@ -24,6 +24,7 @@ import {
   AssetOrientation,
   aiCallCostUsd,
   type BrandProduct,
+  type BrandUpdate,
   type Content,
   type ContentGeneratePayload,
   ContentStatus,
@@ -862,6 +863,63 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
     },
   },
   {
+    name: "update_brand_settings",
+    description:
+      "Markanın ayarlarını yazar: marka kitinin renk paleti ve marka notları (Marka → Kit), varsayılan dil, görsel stili ve seri tutarlılığı. Yeni marka kurulurken sahibin verdiği web sitesi / Instagram / diğer hesaplar web'de araştırıldıktan sonra bulunanları (marka tanımı, ürün/hizmetler, hedef kitle, ses tonu, renkler, iletişim bilgileri, hesap adresleri) buraya kaydet; ardından `analyze_brand` ile profil üret. Palet renk adına göre birleşir (aynı ad güncellenir); notlar varsayılan olarak mevcut notların sonuna eklenir. Logolara, fontlara ve örnek postlara dokunmaz.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: {
+          type: "string",
+          description: "Marka id'si ya da slug'ı (boşsa konuşmanın markası).",
+        },
+        palette: {
+          type: "array",
+          description:
+            "Marka renkleri (en çok 16). Yalnızca kaynakta gerçekten görülen renkler; ton uydurma.",
+          items: {
+            type: "object",
+            required: ["name", "hex"],
+            properties: {
+              name: {
+                type: "string",
+                description:
+                  "Küçük harf, rakam ve tire: 'paper' (ana zemin), 'ink' (metin), 'accent' (ana vurgu), 'accent-deep', 'accent-2'…",
+              },
+              hex: { type: "string", description: "#RRGGBB, ör. '#1F6E43'." },
+              use: { type: "string", description: "Ne için kullanıldığı, ör. 'ana vurgu'." },
+            },
+          },
+        },
+        replacePalette: {
+          type: "boolean",
+          description:
+            "true: mevcut paleti tamamen bununla değiştir (varsayılan false: birleştir).",
+        },
+        notes: {
+          type: "string",
+          description:
+            "Marka notları (Türkçe, düz metin ya da Markdown liste): tanım, ürün/hizmetler, hedef kitle, ses tonu, web sitesi, sosyal hesaplar, iletişim bilgileri, kaynak adresleri.",
+        },
+        replaceNotes: {
+          type: "boolean",
+          description:
+            "true: mevcut notları tamamen bununla değiştir (varsayılan false: sona ekle).",
+        },
+        defaultLanguage: { type: "string", description: "Varsayılan içerik dili ('tr', 'en'…)." },
+        imageStylePreset: {
+          type: "string",
+          description: "Üretilen görsellerin stil tarifi (kısa; boş metin kaldırır).",
+        },
+        seriesConsistency: {
+          type: "string",
+          enum: ["strict", "loose"],
+          description: "Seri tutarlılığı: 'strict' (sıkı) ya da 'loose' (esnek).",
+        },
+      },
+    },
+  },
+  {
     name: "generate_ai_image",
     description:
       "Gemini görsel modeliyle yapay zekâ görseli üretir (`image.generate`). Ücretlidir: kullanıcıya model ve tahmini tutarla izin (consent) kartı gösterir ve yanıtını bekler. Aynı istek bu sohbette zaten çalıştıysa yeni iş açmaz, öncekini döner (`repeat: true` yalnızca kullanıcı bilerek bir kez daha isterse). Ürün görseli için `referenceProducts` ver: ürünün fotoğrafları birebir okunur (etiket yazısı harfi harfine, renk, şekil, kapak, doku) ve prompta yazılır; model yalnızca kadrajı, ortamı, ışığı ve kaliteyi değiştirir. Ürün her zaman sahnenin içinde yeniden fotoğraflanır (kesip yapıştırma yok); dekupe/beyaz stüdyo fotoğrafı beyaza oturtulup büyütülerek ve etiket yakın planıyla referans verilir. Her deneme sonrası etiket okunur, şekil/renk/kesilme/ek yazı kontrol edilir; hata varsa düzeltici tarifle en çok 3 kez (izin kartındaki tutar bunu kapsar) yeniden üretilir ve en iyisi seçilir. Görsel, kontrol raporu ve deneme geçmişiyle sohbete onay kartı (Onayla / Reddet / Yeniden üret) olarak düşer; hedef post yuvası varsa en iyi görsel oraya kendiliğinden yerleştirilir (sahibe ayrıca sorulmaz).",
@@ -1387,6 +1445,46 @@ const AnalyzeBrandInput = z.object({
   autoApprove: z.boolean().default(false),
 });
 
+const UpdateBrandSettingsInput = z.object({
+  brandId: z.string().trim().min(1).optional(),
+  palette: z
+    .array(
+      z.object({
+        name: z
+          .string()
+          .trim()
+          .transform((n) =>
+            n
+              .toLowerCase()
+              .replace(/[^a-z0-9-]+/g, "-")
+              .replace(/^[^a-z]+/, "")
+              .replace(/-+$/, "")
+              .slice(0, 48),
+          )
+          .refine((n) => n.length >= 1, "Renk adı boş olamaz"),
+        hex: z
+          .string()
+          .trim()
+          .transform((h) => (h.startsWith("#") ? h : `#${h}`).toUpperCase())
+          .refine((h) => /^#[0-9A-F]{6}$/.test(h), "Renk #RRGGBB biçiminde olmalı"),
+        use: z
+          .string()
+          .trim()
+          .max(120)
+          .optional()
+          .transform((u) => (u ? u : undefined)),
+      }),
+    )
+    .max(16)
+    .optional(),
+  replacePalette: z.boolean().default(false),
+  notes: z.string().trim().max(10_000).optional(),
+  replaceNotes: z.boolean().default(false),
+  defaultLanguage: z.string().trim().min(2).max(16).optional(),
+  imageStylePreset: z.string().trim().max(500).optional(),
+  seriesConsistency: z.enum(["strict", "loose"]).optional(),
+});
+
 const GenerateAiImageInput = z.object({
   repeat: z.boolean().default(false),
   brandId: z.string().trim().min(1).optional(),
@@ -1818,6 +1916,14 @@ export class StudioToolExecutor {
       case "create_brand":
         return this.runSafe(stepId, name, "Marka oluşturuluyor…", "Marka oluşturuldu", () =>
           this.createBrand(args),
+        );
+      case "update_brand_settings":
+        return this.runSafe(
+          stepId,
+          name,
+          "Marka ayarları kaydediliyor…",
+          "Marka ayarları kaydedildi",
+          () => this.updateBrandSettings(args),
         );
       case "analyze_brand":
         return this.runSafe(
@@ -5121,6 +5227,87 @@ export class StudioToolExecutor {
         attachedToConversation: this.brandId === created.id,
       },
       summary: `${created.name} (${created.slug})`,
+    };
+  }
+
+  private async updateBrandSettings(args: Record<string, unknown>) {
+    const parsed = UpdateBrandSettingsInput.parse(args);
+    const targetRef = parsed.brandId ?? this.brandId;
+    if (!targetRef) {
+      throw new Error("Marka seçilmedi; brandId belirtin ya da önce marka oluşturun.");
+    }
+    const brand = await this.resolveBrand(targetRef);
+    const init = { signal: this.options.signal };
+    const changed: string[] = [];
+
+    const brandUpdate: BrandUpdate = {};
+    if (parsed.defaultLanguage && parsed.defaultLanguage !== brand.defaultLanguage) {
+      brandUpdate.defaultLanguage = parsed.defaultLanguage;
+    }
+    if (parsed.imageStylePreset !== undefined) {
+      brandUpdate.imageStylePreset = parsed.imageStylePreset;
+    }
+    if (parsed.seriesConsistency) brandUpdate.seriesConsistency = parsed.seriesConsistency;
+    if (Object.keys(brandUpdate).length > 0) {
+      await this.options.api.client.brands.update(brand.id, brandUpdate, init);
+      changed.push("marka");
+    }
+
+    let palette: { name: string; hex: string; use?: string }[] | undefined;
+    let notes: string | undefined;
+    if (parsed.palette?.length || parsed.notes) {
+      const kit = await this.options.api.client.brandKits.get(brand.id, init);
+      palette = kit.palette.map((c) => ({ ...c }));
+      if (parsed.palette?.length) {
+        const incoming = new Map<string, { name: string; hex: string; use?: string }>();
+        for (const c of parsed.palette) {
+          incoming.set(c.name, { name: c.name, hex: c.hex, ...(c.use ? { use: c.use } : {}) });
+        }
+        if (parsed.replacePalette) palette = [...incoming.values()];
+        else {
+          palette = palette.map((c) => incoming.get(c.name) ?? c);
+          for (const c of incoming.values()) {
+            if (!palette.some((p) => p.name === c.name)) palette.push(c);
+          }
+        }
+        palette = palette.slice(0, 16);
+        changed.push("palet");
+      }
+      notes = kit.notes;
+      if (parsed.notes) {
+        notes = (
+          parsed.replaceNotes || !kit.notes.trim()
+            ? parsed.notes
+            : `${kit.notes.trim()}\n\n${parsed.notes}`
+        ).slice(0, 10_000);
+        changed.push("notlar");
+      }
+      await this.options.api.client.brandKits.put(
+        brand.id,
+        {
+          logos: kit.logos,
+          fonts: kit.fonts,
+          palette,
+          samples: kit.samples,
+          notes,
+        },
+        init,
+      );
+    }
+
+    if (changed.length === 0) {
+      throw new Error("Kaydedilecek bir ayar verilmedi (palet, notlar, dil, görsel stili…).");
+    }
+    return {
+      data: {
+        ok: true,
+        brandId: brand.id,
+        brandName: brand.name,
+        updated: changed,
+        ...(palette ? { palette } : {}),
+        ...(notes !== undefined ? { notesLength: notes.length } : {}),
+      },
+      summary: `${brand.name}: ${changed.join(", ")}`,
     };
   }
 
