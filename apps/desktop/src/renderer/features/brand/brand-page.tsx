@@ -43,7 +43,7 @@ import type { Access } from "../access/access.ts";
 import { useAccess } from "../access/use-access.tsx";
 import { ChecksSettingsSection } from "../checks/checks-settings.tsx";
 import { useBrandAssets } from "../media/media-data.ts";
-import { FieldLabel, PageHeader, TextLink } from "../pane-ui.tsx";
+import { FieldLabel, PageHeader } from "../pane-ui.tsx";
 import { openSettings } from "../settings/store.ts";
 import { ToolRequired } from "../tools/tools.tsx";
 import {
@@ -99,25 +99,13 @@ export function brandTabOptions(access: Access): { value: BrandTab; label: strin
 /** Text areas and long text keep a reading width; everything else uses the full width. */
 const READING_WIDTH = "max-w-[960px]";
 
-function BackToBrands() {
-  const navigate = useAppStore((s) => s.navigate);
-  return (
-    <TextLink
-      className="mb-1 text-footnote text-fg-2 hover:text-fg"
-      onClick={() => navigate({ kind: "brands" })}
-    >
-      ‹ Markalar
-    </TextLink>
-  );
-}
-
 export default function BrandPage({ brandId, tab }: { brandId: string; tab: BrandTab }) {
   const brands = useBrands();
   const brand = (brands.data ?? []).find((b) => b.id === brandId);
   if (!brand) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <PageHeader eyebrow={<BackToBrands />} title="Marka profili" />
+        <PageHeader title="Marka profili" />
         <p className="px-8 text-body text-fg-3">
           {brands.isLoading ? "Yükleniyor…" : "Marka bulunamadı."}
         </p>
@@ -146,7 +134,6 @@ function BrandPageBody({ brand, tab: asked }: { brand: Brand; tab: BrandTab }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        eyebrow={<BackToBrands />}
         title={
           <span className="flex items-center gap-3">
             <BrandMark

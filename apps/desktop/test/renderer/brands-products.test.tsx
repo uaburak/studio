@@ -209,9 +209,7 @@ describe("brand profile sections", () => {
     expect(useAppStore.getState().route).toEqual({ kind: "brand", id: "b1", tab: "products" });
     useAppStore.getState().goBack();
     expect(useAppStore.getState().route).toEqual({ kind: "brand", id: "b1" });
-
-    await userEvent.click(screen.getByRole("button", { name: "‹ Markalar" }));
-    expect(useAppStore.getState().route).toEqual({ kind: "brands" });
+    expect(screen.queryByRole("button", { name: "‹ Markalar" })).toBeNull();
   });
 
   it("saves a kit edit right away when the section changes", async () => {
@@ -335,10 +333,10 @@ describe("products model", () => {
     expect(agoText("2026-11-17T10:00:00.000Z", now)).toBe("5 gün önce");
     expect(agoText("2026-11-01T10:00:00.000Z", now)).toBe("3 hafta önce");
     expect(productMetaLine(product("p1", { imageAssetIds: ["a", "b"] }), now)).toBe(
-      "2 fotoğraf · 5 gün önce eklendi",
+      "2 resim · 5 gün önce eklendi",
     );
     expect(productMetaLine(product("p1", { updatedAt: "2026-11-21T09:00:00.000Z" }), now)).toBe(
-      "Fotoğraf yok · dün güncellendi",
+      "Resim yok · dün güncellendi",
     );
     expect(productTone("p1")).toBe(productTone("p1"));
     expect(["dark", "light", "muted"]).toContain(productTone("p2"));
@@ -399,7 +397,7 @@ describe("Ürünler tab", () => {
     await act(async () => {
       fireEvent.change(input, { target: { files: [file] } });
     });
-    await waitFor(() => expect(within(sheet).getByText("Kapak")).toBeInTheDocument());
+    await waitFor(() => expect(within(sheet).getByText("Ana resim")).toBeInTheDocument());
     expect(api.assets.upload).toHaveBeenCalledWith({
       file,
       brandId: "b1",
@@ -418,19 +416,60 @@ describe("Ürünler tab", () => {
       imageAssetIds: ["asset-1"],
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    // A square tile; it opens the product's page in place.
+    // A click opens the pictures in the viewer; right-click → "Ürün detayını aç".
     await user.click(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
+    expect(useAppStore.getState().lightbox?.images.map((i) => i.assetId)).toEqual(["asset-1"]);
+    useAppStore.getState().closeLightbox();
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Ürün detayını aç" }));
     const page = screen.getByRole("article", { name: "Yaprak gübresi" });
     expect(within(page).getByRole("heading", { name: "Yaprak gübresi" })).toBeInTheDocument();
     expect(within(page).getByText("Gübre")).toBeInTheDocument();
     expect(within(page).getByText("Sıvı, 1 L")).toBeInTheDocument();
     expect(within(page).getByText("#organik #sıvı")).toBeInTheDocument();
-    expect(within(page).getByText(/^1 fotoğraf · .* eklendi$/)).toBeInTheDocument();
+    expect(within(page).getByText(/^1 resim · .* eklendi$/)).toBeInTheDocument();
     expect(within(page).getByRole("button", { name: "Fotoğrafı aç" })).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Ürünler" })).toBeNull();
     // Back returns to the grid.
     await user.click(within(page).getByRole("button", { name: "Ürünler" }));
     expect(screen.getByRole("list", { name: "Ürünler" })).toBeInTheDocument();
+  });
+
+  it("shows a product's pictures with the first as main; another can be made main", async () => {
+    const user = userEvent.setup();
+    const items = [
+      product("p1", {
+        name: "Yaprak gübresi",
+        category: "Gübre",
+        imageAssetIds: ["i1", "i2", "i3"],
+      }),
+    ];
+    const api = fakeApi(items);
+    providers(<ProductsTab brand={b1} />, api, (q) =>
+      q.setQueryData(productKeys.list("b1"), items),
+    );
+    const tile = screen.getByRole("article", { name: "Yaprak gübresi" });
+    expect(within(tile).getByText("Gübre · 3 resim")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
+    expect(useAppStore.getState().lightbox?.images.map((i) => i.assetId)).toEqual([
+      "i1",
+      "i2",
+      "i3",
+    ]);
+    useAppStore.getState().closeLightbox();
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Ürün detayını aç" }));
+    const strip = screen.getByRole("list", { name: "Ürünün resimleri" });
+    expect(within(strip).getByRole("button", { name: "1. resim (ana resim)" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ana resim yap" })).toBeNull();
+    await user.click(within(strip).getByRole("button", { name: "3. resim" }));
+    await user.click(screen.getByRole("button", { name: "Ana resim yap" }));
+    await waitFor(() =>
+      expect(api.brandProducts.update).toHaveBeenCalledWith("b1", "p1", {
+        imageAssetIds: ["i3", "i1", "i2"],
+      }),
+    );
   });
 
   it("edits only what changed, searches and deletes after confirming", async () => {
@@ -451,7 +490,8 @@ describe("Ürünler tab", () => {
     ]);
     await user.clear(screen.getByRole("searchbox", { name: "Ürünlerde ara" }));
 
-    await user.click(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Ürün detayını aç" }));
     await user.click(screen.getByRole("button", { name: "Düzenle" }));
     const sheet = screen.getByRole("dialog", { name: "Yaprak gübresi" });
     expect(within(sheet).getByRole("textbox", { name: "Kategori" })).toHaveValue("Gübre");
@@ -470,7 +510,7 @@ describe("Ürünler tab", () => {
     await user.keyboard("{Escape}");
     expect(screen.getAllByRole("article")).toHaveLength(2);
 
-    await user.click(screen.getByRole("button", { name: "Buğday tohumu: seçenekler" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^Buğday tohumu/ }));
     await user.click(await screen.findByRole("menuitem", { name: "Sil" }));
     const confirm = screen.getByRole("dialog", { name: "“Buğday tohumu” silinsin mi?" });
     await user.click(within(confirm).getByRole("button", { name: "Sil" }));

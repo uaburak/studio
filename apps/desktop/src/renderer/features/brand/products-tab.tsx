@@ -1,34 +1,29 @@
-// "Ürünler" on the brand profile, like the iPhone app: the brand's products as an edge-to-edge
-// grid of square tiles (the first photo; the name in small caps on a tone without one) with
-// search and "Ürün ekle". A tile opens the product's page in place (zooming out of the tile):
-// its photos full width (paged with dots; a click opens the image viewer), the name and
-// category, the description written like a Postlar caption (cut to three lines, "… devamı"),
-// the tags as hashtags, notes and "2 fotoğraf · 5 gün önce eklendi"; the pencil opens the
-// editor sheet (name, category, description, tags, photos, notes, label text, packaging, net
-// content, kind of photo; delete after a confirmation). The page shows the label as the product
-// picture line keeps it, with "Etiketi yeniden oku".
+// "Ürünler" on the brand profile, laid out like Medya: square tiles (the main picture, rounded,
+// the name and "Kategori · 3 resim" under it) with search and "Ürün ekle". A click opens the
+// product's pictures in the image viewer, zooming out of the tile; right-click gives "Ürün
+// detayını aç", "Düzenle" and "Sil". A product has one or more pictures; the first is its main
+// picture (the first one uploaded, until another is made main). The product's page shows the
+// pictures on the left (the chosen one large, the others as a strip; "Ana resim yap") and the
+// name, category, description, tags as hashtags, notes, the label and "2 resim · 5 gün önce
+// eklendi" on the right; "Düzenle" opens the editor sheet (name, category, description, tags,
+// pictures, notes, label text, packaging, net content, kind of photo; delete after a
+// confirmation).
 import type { Brand, BrandProduct } from "@studio/contract";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  Button,
-  cn,
-  IconButton,
-  SearchField,
-  Spinner,
-  TextField,
-} from "../../components/ui/controls.tsx";
+import { Button, cn, SearchField, Spinner, TextField } from "../../components/ui/controls.tsx";
 import { ConfirmDialog } from "../../components/ui/dialog.tsx";
 import {
   IconChevronLeft,
-  IconChevronRight,
   IconClose,
-  IconEllipsis,
+  IconExpand,
   IconImagePlus,
+  IconLayers,
   IconPackage,
   IconPencil,
   IconPlus,
+  IconTrash,
 } from "../../components/ui/icons.tsx";
-import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
+import { type MenuEntry, useContextMenu } from "../../components/ui/menu.tsx";
 import { Sheet } from "../../components/ui/sheet.tsx";
 import { useImageZoom } from "../../components/ui/zoomable-image.tsx";
 import { assetUrl, describeError } from "../../lib/api.ts";
@@ -69,32 +64,39 @@ const TONE_CLASS: Record<ProductTone, string> = {
   muted: "bg-control text-fg",
 };
 
-/** Tiles are at least 180 px, and never fewer than three in a row. */
-const GRID =
-  "grid grid-cols-[repeat(auto-fill,minmax(min(180px,calc((100%-3px)/3)),1fr))] gap-[1.5px]";
-
-type Rect = { x: number; y: number; width: number; height: number };
+/** Like Medya: tiles at least 150 px, 12 px apart, 16 px between rows. */
+const GRID = "grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-3 gap-y-4";
 
 const reducedMotion = () =>
   typeof window !== "undefined" &&
   typeof window.matchMedia === "function" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** The product's pictures for the image viewer (main first). */
+function productImages(product: BrandProduct) {
+  const ids = product.imageAssetIds;
+  return ids.map((assetId, i) => ({
+    assetId,
+    caption: ids.length > 1 ? `${product.name} · ${i + 1} / ${ids.length}` : product.name,
+  }));
+}
+
 export function ProductsTab({ brand }: { brand: Brand }) {
   const products = useBrandProducts(brand.id);
   const actions = useProductActions(brand.id);
   const showToast = useAppStore((s) => s.showToast);
+  const menu = useContextMenu();
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<BrandProduct | "new" | null>(null);
   const [deleting, setDeleting] = useState<BrandProduct | null>(null);
   const [removing, setRemoving] = useState(false);
-  const [opened, setOpened] = useState<{ id: string; origin: Rect | null } | null>(null);
+  const [opened, setOpened] = useState<string | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
   /** The page's scroll position under the grid, put back when the product closes. */
   const gridScroll = useRef<number | null>(null);
   const list = products.data ?? [];
   const shown = list.filter((p) => productMatches(p, query));
-  const openProduct = opened ? list.find((p) => p.id === opened.id) : undefined;
+  const openProduct = opened ? list.find((p) => p.id === opened) : undefined;
 
   // An @product chip of a chat asked for one product: open its page once the list has it.
   const focus = useFocusRequests((s) => s.product);
@@ -102,7 +104,7 @@ export function ProductsTab({ brand }: { brand: Brand }) {
     if (!focus || focus.brandId !== brand.id || !products.data) return;
     useFocusRequests.getState().takeProduct(focus.nonce);
     if (products.data.some((p) => p.id === focus.productId)) {
-      setOpened({ id: focus.productId, origin: null });
+      setOpened(focus.productId);
     } else {
       showToast({ message: "Ürün bulunamadı; silinmiş olabilir." });
     }
@@ -110,16 +112,9 @@ export function ProductsTab({ brand }: { brand: Brand }) {
 
   const scroller = () => root.current?.closest<HTMLElement>(".scroll-area") ?? null;
 
-  const open = (product: BrandProduct, tile: HTMLElement | null) => {
-    const box = tile?.getBoundingClientRect();
+  const openDetail = (product: BrandProduct) => {
     gridScroll.current = scroller()?.scrollTop ?? null;
-    setOpened({
-      id: product.id,
-      origin:
-        box && box.width > 0
-          ? { x: box.left, y: box.top, width: box.width, height: box.height }
-          : null,
-    });
+    setOpened(product.id);
   };
   const [returned, setReturned] = useState(false);
   const close = () => {
@@ -143,7 +138,7 @@ export function ProductsTab({ brand }: { brand: Brand }) {
       await actions.remove(deleting.id);
       showToast({ message: `“${deleting.name}” silindi.` });
       if (editing !== "new" && editing?.id === deleting.id) setEditing(null);
-      if (opened?.id === deleting.id) setOpened(null);
+      if (opened === deleting.id) setOpened(null);
       setDeleting(null);
     } catch (error) {
       showToast({ message: describeError(error), tone: "danger" });
@@ -152,13 +147,42 @@ export function ProductsTab({ brand }: { brand: Brand }) {
     }
   };
 
+  const tileMenu = (product: BrandProduct, preview: (() => void) | null): MenuEntry[] => [
+    {
+      id: "detail",
+      label: "Ürün detayını aç",
+      icon: <IconPackage size={14} strokeWidth={1.5} />,
+      onSelect: () => openDetail(product),
+    },
+    {
+      id: "preview",
+      label: "Önizle",
+      icon: <IconExpand size={14} strokeWidth={1.5} />,
+      disabled: !preview,
+      onSelect: () => preview?.(),
+    },
+    {
+      id: "edit",
+      label: "Düzenle",
+      icon: <IconPencil size={14} strokeWidth={1.5} />,
+      onSelect: () => setEditing(product),
+    },
+    { type: "separator" },
+    {
+      id: "delete",
+      label: "Sil",
+      danger: true,
+      icon: <IconTrash size={14} strokeWidth={1.5} />,
+      onSelect: () => setDeleting(product),
+    },
+  ];
+
   return (
     <div ref={root} className="pt-1">
       {openProduct ? (
         <ProductDetail
           key={openProduct.id}
           product={openProduct}
-          origin={opened?.origin ?? null}
           scroller={scroller}
           busy={editing !== null || deleting !== null}
           onBack={close}
@@ -206,7 +230,7 @@ export function ProductsTab({ brand }: { brand: Brand }) {
               </span>
               <p>Henüz ürün yok.</p>
               <p className="text-footnote text-fg-3">
-                Ürün adı, fotoğrafları, kısa açıklaması ve etiketleriyle eklenince postlarda
+                Ürün adı, resimleri, kısa açıklaması ve etiketleriyle eklenince postlarda
                 kullanılabilir.
               </p>
             </div>
@@ -215,12 +239,11 @@ export function ProductsTab({ brand }: { brand: Brand }) {
           ) : (
             <ul aria-label="Ürünler" className={GRID}>
               {shown.map((product) => (
-                <li key={product.id}>
+                <li key={product.id} className="min-w-0">
                   <ProductTile
                     product={product}
-                    onOpen={(tile) => open(product, tile)}
-                    onEdit={() => setEditing(product)}
-                    onDelete={() => setDeleting(product)}
+                    onDetail={() => openDetail(product)}
+                    onContextMenu={(event, preview) => menu.open(event, tileMenu(product, preview))}
                   />
                 </li>
               ))}
@@ -229,6 +252,7 @@ export function ProductsTab({ brand }: { brand: Brand }) {
         </div>
       )}
 
+      {menu.element}
       {editing !== null && (
         <ProductSheet
           key={editing === "new" ? "new" : editing.id}
@@ -241,7 +265,7 @@ export function ProductsTab({ brand }: { brand: Brand }) {
       <ConfirmDialog
         open={deleting !== null}
         title={deleting ? `“${deleting.name}” silinsin mi?` : ""}
-        message="Ürün listeden kalkar. Fotoğrafları markanın medyasında kalır."
+        message="Ürün listeden kalkar. Resimleri markanın medyasında kalır."
         confirmLabel="Sil"
         destructive
         busy={removing}
@@ -252,13 +276,13 @@ export function ProductsTab({ brand }: { brand: Brand }) {
   );
 }
 
-/** The name in small capitals on the product's tone (a product without a photo). */
+/** The name in small capitals on the product's tone (a product without a picture). */
 function ToneName({ product, large = false }: { product: BrandProduct; large?: boolean }) {
   return (
     <span
       lang="tr"
       className={cn(
-        "flex size-full items-end",
+        "flex size-full items-end text-left",
         TONE_CLASS[productTone(product.id)],
         large ? "p-6" : "p-2",
       )}
@@ -275,31 +299,40 @@ function ToneName({ product, large = false }: { product: BrandProduct; large?: b
   );
 }
 
+/** A Medya-like tile: the main picture (a click opens the viewer over all of the product's
+ *  pictures, zooming out of the tile), a "▣ 3" badge with more than one, the name under it. */
 function ProductTile({
   product,
-  onOpen,
-  onEdit,
-  onDelete,
+  onDetail,
+  onContextMenu,
 }: {
   product: BrandProduct;
-  onOpen(tile: HTMLElement | null): void;
-  onEdit(): void;
-  onDelete(): void;
+  onDetail(): void;
+  /** `preview`: opens the viewer (null without a picture). */
+  onContextMenu(event: React.MouseEvent, preview: (() => void) | null): void;
 }) {
-  const cover = product.imageAssetIds[0];
-  const menu: MenuEntry[] = [
-    { id: "edit", label: "Düzenle", onSelect: onEdit },
-    { type: "separator" },
-    { id: "delete", label: "Sil", danger: true, onSelect: onDelete },
-  ];
+  const ids = product.imageAssetIds;
+  const images = useMemo(() => productImages(product), [product]);
+  const zoom = useImageZoom(images);
+  const cover = ids[0];
+  const tile = useRef<HTMLButtonElement | null>(null);
+  const preview = cover ? () => zoom.open(0, tile.current) : null;
+  const detail = [product.category, ids.length > 0 ? `${ids.length} resim` : "Resim yok"]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <article aria-label={product.name} className="group relative aspect-square overflow-hidden">
+    <article aria-label={product.name} className="flex min-w-0 flex-col gap-1.5">
       <button
+        ref={(el) => {
+          tile.current = el;
+          zoom.ref(0)(el);
+        }}
         type="button"
         aria-label={[product.name, product.category].filter(Boolean).join(", ")}
         title={product.name}
-        onClick={(event) => onOpen(event.currentTarget)}
-        className="block size-full bg-control text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+        onClick={() => (preview ? preview() : onDetail())}
+        onContextMenu={(event) => onContextMenu(event, preview)}
+        className="group relative block aspect-square w-full overflow-hidden rounded-[10px] bg-control focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       >
         {cover ? (
           <img
@@ -307,32 +340,22 @@ function ProductTile({
             alt=""
             loading="lazy"
             draggable={false}
-            className="size-full object-cover transition-opacity group-hover:opacity-90"
+            className="size-full object-cover"
           />
         ) : (
           <ToneName product={product} />
         )}
+        <span className="pointer-events-none absolute inset-0 bg-black/0 transition-colors duration-200 group-hover:bg-black/20" />
+        {ids.length > 1 && (
+          <span className="pointer-events-none absolute top-1.5 right-1.5 flex items-center gap-1 rounded-full bg-black/55 py-px pr-1.5 pl-1 text-caption font-medium leading-4 text-white tabular-nums">
+            <IconLayers size={10} strokeWidth={2} aria-hidden />
+            {ids.length}
+          </span>
+        )}
       </button>
-      <div className="absolute top-1.5 right-1.5">
-        <MenuButton entries={menu} width={180} placement="bottom-end" label={product.name}>
-          {({ ref, onClick, onKeyDown, open, ...aria }) => (
-            <IconButton
-              ref={ref}
-              {...aria}
-              size={24}
-              tooltip={false}
-              selected={open}
-              label={`${product.name}: seçenekler`}
-              icon={<IconEllipsis size={14} />}
-              onClick={onClick}
-              onKeyDown={onKeyDown}
-              className={cn(
-                "bg-popover/90 text-fg shadow-sm hover:bg-popover",
-                !open && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
-              )}
-            />
-          )}
-        </MenuButton>
+      <div className="h-[34px] min-w-0 px-0.5">
+        <div className="truncate text-footnote text-fg">{product.name}</div>
+        <div className="truncate text-caption text-fg-3">{detail}</div>
       </div>
     </article>
   );
@@ -342,15 +365,12 @@ function ProductTile({
 
 function ProductDetail({
   product,
-  origin,
   scroller,
   busy,
   onBack,
   onEdit,
 }: {
   product: BrandProduct;
-  /** The tile it opened from (on screen), to zoom out of; null: a fade. */
-  origin: Rect | null;
   scroller(): HTMLElement | null;
   /** The editor or a confirmation is open: Esc is theirs. */
   busy: boolean;
@@ -359,31 +379,19 @@ function ProductDetail({
 }) {
   const page = useRef<HTMLElement | null>(null);
 
-  // Opens at the top, growing out of the tile it was opened from.
+  // Opens at the top with a short fade.
   useLayoutEffect(() => {
     const el = page.current;
     const scroll = scroller();
     if (scroll) scroll.scrollTop = 0;
     if (!el || typeof el.animate !== "function" || reducedMotion()) return;
-    const box = el.getBoundingClientRect();
-    const frames: Keyframe[] =
-      origin && box.width > 0
-        ? [
-            {
-              transform: `translate(${origin.x - box.left}px, ${origin.y - box.top}px) scale(${origin.width / box.width})`,
-              opacity: 0.6,
-            },
-            { transform: "none", opacity: 1 },
-          ]
-        : [
-            { transform: "scale(0.97)", opacity: 0 },
-            { transform: "none", opacity: 1 },
-          ];
-    el.animate(frames, {
-      duration: 320,
-      easing: "cubic-bezier(0.32, 0.72, 0, 1)",
-      fill: "backwards",
-    });
+    el.animate(
+      [
+        { transform: "translateY(6px)", opacity: 0 },
+        { transform: "none", opacity: 1 },
+      ],
+      { duration: 240, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: "backwards" },
+    );
   }, []);
 
   const backRef = useRef(onBack);
@@ -404,12 +412,8 @@ function ProductDetail({
 
   const hashtags = productHashtags(product.tags);
   return (
-    <article
-      ref={page}
-      aria-label={product.name}
-      className="mx-auto flex w-full max-w-[680px] origin-top-left flex-col"
-    >
-      <div className="mb-3 flex items-center justify-between">
+    <article ref={page} aria-label={product.name} className="flex w-full max-w-[1080px] flex-col">
+      <div className="mb-4 flex items-center justify-between gap-3">
         <button
           type="button"
           onClick={onBack}
@@ -418,33 +422,162 @@ function ProductDetail({
           <IconChevronLeft size={16} strokeWidth={1.75} />
           Ürünler
         </button>
-        <IconButton
-          label="Düzenle"
-          icon={<IconPencil size={16} strokeWidth={1.75} />}
-          onClick={onEdit}
-        />
+        <Button icon={<IconPencil size={14} strokeWidth={1.75} />} onClick={onEdit}>
+          Düzenle
+        </Button>
       </div>
 
-      <ProductPhotos product={product} />
+      <div className="grid items-start gap-8 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <ProductGallery product={product} />
 
-      <div className="flex flex-col gap-3 pt-4">
-        <div className="flex flex-col gap-0.5">
-          <h2 className="selectable text-title font-bold text-fg">{product.name}</h2>
-          {product.category && <p className="selectable text-body text-fg-2">{product.category}</p>}
+        <div className="flex min-w-0 flex-col gap-3">
+          <div className="flex flex-col gap-0.5">
+            <h2 className="selectable text-title font-bold text-fg">{product.name}</h2>
+            {product.category && (
+              <p className="selectable text-body text-fg-2">{product.category}</p>
+            )}
+          </div>
+          {product.description.trim() && (
+            <ProductCaption name={product.name} text={product.description.trim()} />
+          )}
+          {hashtags && <p className="selectable text-body text-accent">{hashtags}</p>}
+          {product.notes.trim() && (
+            <p className="selectable text-body whitespace-pre-line text-fg-2">
+              {product.notes.trim()}
+            </p>
+          )}
+          <ProductLabel product={product} />
+          <p className="text-footnote text-fg-3">{productMetaLine(product)}</p>
         </div>
-        {product.description.trim() && (
-          <ProductCaption name={product.name} text={product.description.trim()} />
-        )}
-        {hashtags && <p className="selectable text-body text-accent">{hashtags}</p>}
-        {product.notes.trim() && (
-          <p className="selectable text-body whitespace-pre-line text-fg-2">
-            {product.notes.trim()}
-          </p>
-        )}
-        <ProductLabel product={product} />
-        <p className="text-footnote text-fg-3">{productMetaLine(product)}</p>
       </div>
     </article>
+  );
+}
+
+/**
+ * The product's pictures: the chosen one large (a click opens the viewer), all of them as a
+ * strip under it with "Ana resim" on the first; "Ana resim yap" moves the chosen one first
+ * (what posts and the label reading use).
+ */
+function ProductGallery({ product }: { product: BrandProduct }) {
+  const actions = useProductActions(product.brandId);
+  const showToast = useAppStore((s) => s.showToast);
+  const menu = useContextMenu();
+  const ids = product.imageAssetIds;
+  const images = useMemo(() => productImages(product), [product]);
+  const zoom = useImageZoom(images);
+  const [selected, setSelected] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const index = Math.min(selected, Math.max(0, ids.length - 1));
+  const current = ids[index];
+
+  if (!current) {
+    return (
+      <div className="aspect-square w-full overflow-hidden rounded-[12px]">
+        <ToneName product={product} large />
+      </div>
+    );
+  }
+
+  const makeMain = async (assetId: string) => {
+    setSaving(true);
+    try {
+      await actions.update(product.id, { imageAssetIds: makeCover(ids, assetId) });
+      setSelected(0);
+      showToast({ message: "Ana resim değişti." });
+    } catch (error) {
+      showToast({ message: describeError(error), tone: "danger" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const thumbMenu = (assetId: string, at: number): MenuEntry[] => [
+    {
+      id: "preview",
+      label: "Önizle",
+      icon: <IconExpand size={14} strokeWidth={1.5} />,
+      onSelect: () => zoom.open(at),
+    },
+    {
+      id: "main",
+      label: "Ana resim yap",
+      disabled: at === 0 || saving,
+      onSelect: () => void makeMain(assetId),
+    },
+  ];
+
+  return (
+    <section aria-label="Resimler" className="flex min-w-0 flex-col gap-3">
+      <button
+        type="button"
+        aria-label={ids.length > 1 ? `Fotoğrafı aç (${index + 1} / ${ids.length})` : "Fotoğrafı aç"}
+        onClick={(event) => zoom.open(index, event.currentTarget)}
+        onContextMenu={(event) => menu.open(event, thumbMenu(current, index))}
+        className="group relative aspect-square w-full cursor-zoom-in overflow-hidden rounded-[12px] bg-control"
+      >
+        <img
+          src={thumbUrl(current, 720)}
+          alt=""
+          draggable={false}
+          className="size-full object-cover"
+        />
+        {index === 0 && ids.length > 1 && (
+          <span className="pointer-events-none absolute top-2 left-2 rounded-full bg-black/55 px-2 text-caption font-medium leading-5 text-white">
+            Ana resim
+          </span>
+        )}
+      </button>
+
+      {ids.length > 1 && (
+        <div className="flex items-center gap-3">
+          <ul aria-label="Ürünün resimleri" className="flex min-w-0 flex-1 flex-wrap gap-2">
+            {ids.map((id, at) => (
+              <li key={id}>
+                <button
+                  ref={zoom.ref(at)}
+                  type="button"
+                  aria-label={at === 0 ? `${at + 1}. resim (ana resim)` : `${at + 1}. resim`}
+                  aria-pressed={at === index}
+                  onClick={() => setSelected(at)}
+                  onDoubleClick={(event) => zoom.open(at, event.currentTarget)}
+                  onContextMenu={(event) => menu.open(event, thumbMenu(id, at))}
+                  className={cn(
+                    "relative block size-16 overflow-hidden rounded-[8px] bg-control transition-shadow",
+                    at === index
+                      ? "shadow-[0_0_0_2px_var(--page),0_0_0_4px_var(--accent)]"
+                      : "opacity-80 hover:opacity-100",
+                  )}
+                >
+                  <img
+                    src={thumbUrl(id, 160)}
+                    alt=""
+                    loading="lazy"
+                    draggable={false}
+                    className="size-full object-cover"
+                  />
+                  {at === 0 && (
+                    <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-black/55 text-center text-[10px] font-medium leading-4 text-white">
+                      Ana
+                    </span>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+          {index > 0 && (
+            <Button
+              disabled={saving}
+              icon={saving ? <Spinner size={12} /> : undefined}
+              onClick={() => void makeMain(current)}
+            >
+              Ana resim yap
+            </Button>
+          )}
+        </div>
+      )}
+      {menu.element}
+    </section>
   );
 }
 
@@ -512,107 +645,6 @@ function ProductLabel({ product }: { product: BrandProduct }) {
         </p>
       )}
     </section>
-  );
-}
-
-/** The photos full width, paged sideways with dots; a click opens the viewer at full size. */
-function ProductPhotos({ product }: { product: BrandProduct }) {
-  const ids = product.imageAssetIds;
-  const images = useMemo(
-    () =>
-      ids.map((assetId, i) => ({
-        assetId,
-        caption: ids.length > 1 ? `${product.name} · ${i + 1}` : product.name,
-      })),
-    [ids, product.name],
-  );
-  const zoom = useImageZoom(images);
-  const track = useRef<HTMLElement | null>(null);
-  const [page, setPage] = useState(0);
-
-  if (ids.length === 0) {
-    return (
-      <div className="aspect-square w-full overflow-hidden">
-        <ToneName product={product} large />
-      </div>
-    );
-  }
-
-  const go = (index: number) => {
-    const el = track.current;
-    if (!el) return;
-    const next = Math.min(Math.max(index, 0), ids.length - 1);
-    el.scrollTo({ left: next * el.clientWidth, behavior: reducedMotion() ? "auto" : "smooth" });
-    setPage(next);
-  };
-
-  return (
-    <div className="group relative aspect-square w-full overflow-hidden bg-control">
-      <section
-        ref={track}
-        aria-label="Fotoğraflar"
-        className="flex size-full snap-x snap-mandatory overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        onScroll={(event) => {
-          const el = event.currentTarget;
-          if (el.clientWidth > 0) setPage(Math.round(el.scrollLeft / el.clientWidth));
-        }}
-      >
-        {ids.map((id, index) => (
-          <button
-            key={id}
-            type="button"
-            aria-label={
-              ids.length > 1 ? `Fotoğrafı aç (${index + 1} / ${ids.length})` : "Fotoğrafı aç"
-            }
-            onClick={(event) => zoom.open(index, event.currentTarget)}
-            className="size-full shrink-0 snap-center cursor-zoom-in"
-          >
-            <img
-              ref={zoom.ref(index)}
-              src={thumbUrl(id, 680)}
-              alt=""
-              draggable={false}
-              loading={index === 0 ? "eager" : "lazy"}
-              className="size-full object-cover"
-            />
-          </button>
-        ))}
-      </section>
-      {ids.length > 1 && (
-        <>
-          {page > 0 && (
-            <IconButton
-              label="Önceki fotoğraf"
-              tooltip={false}
-              icon={<IconChevronLeft size={16} strokeWidth={2} />}
-              onClick={() => go(page - 1)}
-              className="absolute top-1/2 left-2 -translate-y-1/2 bg-black/40 text-white opacity-0 group-hover:opacity-100 hover:bg-black/60 focus-visible:opacity-100"
-            />
-          )}
-          {page < ids.length - 1 && (
-            <IconButton
-              label="Sonraki fotoğraf"
-              tooltip={false}
-              icon={<IconChevronRight size={16} strokeWidth={2} />}
-              onClick={() => go(page + 1)}
-              className="absolute top-1/2 right-2 -translate-y-1/2 bg-black/40 text-white opacity-0 group-hover:opacity-100 hover:bg-black/60 focus-visible:opacity-100"
-            />
-          )}
-          <div className="pointer-events-none absolute inset-x-0 bottom-2.5 flex justify-center gap-1.5">
-            {ids.map((id, index) => (
-              <span
-                key={id}
-                aria-hidden
-                className={cn(
-                  "size-1.5 rounded-full shadow-[0_0_2px_rgba(0,0,0,0.5)] transition-colors",
-                  index === page ? "bg-white" : "bg-white/45",
-                )}
-              />
-            ))}
-          </div>
-        </>
-      )}
-    </div>
   );
 }
 
@@ -871,8 +903,8 @@ export function ProductSheet({
         </Field>
 
         <Field
-          label="Fotoğraflar"
-          hint={`${draft.imageAssetIds.length}/${PRODUCT_LIMITS.images} · ilki kapak`}
+          label="Resimler"
+          hint={`${draft.imageAssetIds.length}/${PRODUCT_LIMITS.images} · ilki ana resim`}
         >
           <div className="grid grid-cols-4 gap-2">
             {draft.imageAssetIds.map((id, index) => (
@@ -888,7 +920,7 @@ export function ProductSheet({
                 />
                 {index === 0 ? (
                   <span className="absolute bottom-1.5 left-1.5 rounded-full bg-black/55 px-1.5 text-caption text-white">
-                    Kapak
+                    Ana resim
                   </span>
                 ) : (
                   <button
@@ -896,7 +928,7 @@ export function ProductSheet({
                     onClick={() => change({ imageAssetIds: makeCover(draft.imageAssetIds, id) })}
                     className="absolute bottom-1.5 left-1.5 rounded-full bg-black/55 px-1.5 text-caption text-white opacity-0 group-hover:opacity-100 hover:bg-black/70 focus-visible:opacity-100"
                   >
-                    Kapak yap
+                    Ana resim yap
                   </button>
                 )}
                 <button
@@ -934,7 +966,7 @@ export function ProductSheet({
                 className="flex aspect-square flex-col items-center justify-center gap-1 rounded-[10px] text-footnote text-fg-2 shadow-[inset_0_0_0_1px_var(--border-default)] hover:bg-control hover:text-fg"
               >
                 <IconImagePlus size={18} strokeWidth={1.5} />
-                Fotoğraf ekle
+                Resim ekle
               </button>
             )}
           </div>

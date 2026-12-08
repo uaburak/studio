@@ -77,7 +77,7 @@ export function productProblem(draft: ProductDraft): string | null {
     return `Notlar en fazla ${PRODUCT_LIMITS.notes} karakter olabilir.`;
   }
   if (draft.imageAssetIds.length > PRODUCT_LIMITS.images) {
-    return `En fazla ${PRODUCT_LIMITS.images} fotoğraf eklenebilir.`;
+    return `En fazla ${PRODUCT_LIMITS.images} resim eklenebilir.`;
   }
   if (draft.labelText.length > PRODUCT_LIMITS.labelText) {
     return `Etiket metni en fazla ${PRODUCT_LIMITS.labelText} karakter olabilir.`;
@@ -209,14 +209,12 @@ export function agoText(iso: string, now: Date = new Date()): string {
   return `${Math.floor(days / 365)} yıl önce`;
 }
 
-/** "2 fotoğraf · 5 gün önce eklendi" ("güncellendi" once it was edited), like a post's status. */
+/** "2 resim · 5 gün önce eklendi" ("güncellendi" once it was edited), like a post's status. */
 export function productMetaLine(product: BrandProduct, now: Date = new Date()): string {
   const updated =
     new Date(product.updatedAt).getTime() - new Date(product.createdAt).getTime() > 60_000;
   const photos =
-    product.imageAssetIds.length === 0
-      ? "Fotoğraf yok"
-      : `${product.imageAssetIds.length} fotoğraf`;
+    product.imageAssetIds.length === 0 ? "Resim yok" : `${product.imageAssetIds.length} resim`;
   const when = agoText(updated ? product.updatedAt : product.createdAt, now);
   return `${photos} · ${when} ${updated ? "güncellendi" : "eklendi"}`;
 }
