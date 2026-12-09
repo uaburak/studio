@@ -64,6 +64,7 @@ import {
   colorName,
   familyGuess,
   fileTypeLabel,
+  identityFontLines,
   type KitDraft,
   kitDraft,
   kitProblem,
@@ -992,10 +993,23 @@ function ProfileBar({ editor }: { editor: ProfileEditor }) {
 function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
   const kit = useKitDraft(brand, "identity");
   const { draft, change } = kit;
+  const [colorsOpen, setColorsOpen] = useState(false);
+  const [fontsOpen, setFontsOpen] = useState(false);
   if (!draft) return <KitLoading kit={kit} />;
   const hasProfile = editor.selected !== null && editor.selected !== undefined;
   const colors = editor.rows.filter((r) => r.kind === "color");
   const advanced = editor.rows.filter((r) => r.kind !== "color");
+  // Colours and fonts open as a summary; "Düzenle" shows the fields.
+  const swatches = hasProfile
+    ? colors.flatMap((r) => {
+        const hex = normalizedHex(r.value);
+        return hex ? [{ name: r.label, hex }] : [];
+      })
+    : draft.palette.flatMap((c) => {
+        const hex = normalizedHex(c.hex);
+        return hex ? [{ name: c.name, hex }] : [];
+      });
+  const fontLines = identityFontLines(editor.rows, draft.fonts);
 
   const paletteEditor = (
     <>
@@ -1046,16 +1060,49 @@ function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor })
 
       <LogosEditor brand={brand} kit={kit} draft={draft} />
 
-      {hasProfile ? (
-        <KitSection
-          title="Renkler"
-          detail={
-            editor.isDraft
-              ? "Postlarda kullanılan renkler. Daireye tıklayıp seç ya da kodu yaz."
-              : "Postlarda kullanılan renkler. Değiştirmek için yukarıdan Düzenle."
-          }
-        >
-          {colors.length === 0 ? (
+      <KitSection
+        title="Renkler"
+        detail={
+          colorsOpen
+            ? hasProfile
+              ? "Postlarda kullanılan renkler. Daireye tıklayıp seç ya da kodu yaz; bitince yukarıdan Onayla."
+              : "Markanın renkleri. AI analizi bunları aynen kullanır; ad küçük harf ve tire ile (ana-vurgu)."
+            : undefined
+        }
+        action={
+          <div className="flex items-center gap-2">
+            {colorsOpen && !hasProfile && addColor}
+            <Button
+              size="sm"
+              disabled={editor.busy}
+              onClick={() => {
+                // Colours of an approved profile are edited in a draft copy of it.
+                if (!colorsOpen && hasProfile && !editor.isDraft) void editor.edit();
+                setColorsOpen((open) => !open);
+              }}
+            >
+              {colorsOpen ? "Kapat" : "Düzenle"}
+            </Button>
+          </div>
+        }
+      >
+        {!colorsOpen ? (
+          swatches.length === 0 ? (
+            <Empty>Renk yok.</Empty>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {swatches.map((c) => (
+                <span
+                  key={c.name}
+                  title={`${c.name} · ${c.hex}`}
+                  className="size-7 rounded-full shadow-[inset_0_0_0_1px_var(--border-default)]"
+                  style={{ background: c.hex }}
+                />
+              ))}
+            </div>
+          )
+        ) : hasProfile ? (
+          colors.length === 0 ? (
             <Empty>Profilde renk yok.</Empty>
           ) : (
             <div className="flex flex-col gap-4">
@@ -1075,40 +1122,57 @@ function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor })
                 </div>
               ))}
             </div>
-          )}
-        </KitSection>
-      ) : (
-        <KitSection
-          title="Renkler"
-          detail="Markanın renkleri. AI analizi bunları aynen kullanır; ad küçük harf ve tire ile (ana-vurgu)."
-          action={addColor}
-        >
-          {paletteEditor}
-        </KitSection>
-      )}
+          )
+        ) : (
+          paletteEditor
+        )}
+      </KitSection>
 
       <KitSection
         title="Yazı tipleri"
-        detail="Mac'te yüklü yazı tipleri adıyla kullanılır; aynı ailenin dosyası, yüklü olmayan bir Mac için yedektir."
+        detail={
+          fontsOpen
+            ? "Mac'te yüklü yazı tipleri adıyla kullanılır; aynı ailenin dosyası, yüklü olmayan bir Mac için yedektir."
+            : undefined
+        }
         action={
           <div className="flex items-center gap-2">
-            <AddSystemFontButton
-              fonts={draft.fonts}
-              onChange={(fonts) => change((d) => ({ ...d, fonts }))}
-            />
-            <UploadButton
-              label="Font yükle"
-              accept=".woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf"
-              onFiles={(f) => void kit.uploadFiles(f, "font")}
-            />
+            {fontsOpen && (
+              <>
+                <AddSystemFontButton
+                  fonts={draft.fonts}
+                  onChange={(fonts) => change((d) => ({ ...d, fonts }))}
+                />
+                <UploadButton
+                  label="Font yükle"
+                  accept=".woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf"
+                  onFiles={(f) => void kit.uploadFiles(f, "font")}
+                />
+              </>
+            )}
+            <Button size="sm" onClick={() => setFontsOpen((open) => !open)}>
+              {fontsOpen ? "Kapat" : "Düzenle"}
+            </Button>
           </div>
         }
       >
-        <KitFontList
-          fonts={draft.fonts}
-          fileName={(id) => kit.asset(id)?.originalFilename ?? ""}
-          onChange={(fonts) => change((d) => ({ ...d, fonts }))}
-        />
+        {fontsOpen ? (
+          <KitFontList
+            fonts={draft.fonts}
+            fileName={(id) => kit.asset(id)?.originalFilename ?? ""}
+            onChange={(fonts) => change((d) => ({ ...d, fonts }))}
+          />
+        ) : fontLines.length === 0 ? (
+          <Empty>Yazı tipi yok.</Empty>
+        ) : (
+          <ul className="flex flex-col gap-0.5">
+            {fontLines.map((line) => (
+              <li key={line.role} className="text-body text-fg">
+                <span className="text-fg-2">{line.role}:</span> {line.family}
+              </li>
+            ))}
+          </ul>
+        )}
       </KitSection>
 
       {hasProfile && (
@@ -1212,7 +1276,7 @@ function LogosEditor({ brand, kit, draft }: { brand: Brand; kit: KitState; draft
             {mine.map((row) => (
               <li
                 key={row.key}
-                className="flex flex-wrap items-center gap-4 border-b border-hairline py-3"
+                className="flex flex-wrap items-center gap-3 border-b border-hairline py-2"
               >
                 <TextField
                   aria-label="Logo adı"
@@ -1259,7 +1323,7 @@ function LogosEditor({ brand, kit, draft }: { brand: Brand; kit: KitState; draft
             {waiting.map((item) => (
               <li
                 key={`pending-${item.id}`}
-                className="flex flex-wrap items-center gap-4 border-b border-hairline py-3"
+                className="flex flex-wrap items-center gap-3 border-b border-hairline py-2"
               >
                 <TextField
                   aria-label="Logo adı"
@@ -1334,9 +1398,9 @@ function LogoSlot({
   const ground = slot === "dark" ? "#151515" : "#FFFFFF";
   const title = slot === "dark" ? "Koyu zemin" : "Açık zemin";
   return (
-    <div className="flex w-[190px] flex-col gap-1">
+    <div className="flex w-[124px] flex-col" title={fileType ? `${title} · ${fileType}` : title}>
       <div
-        className="relative flex h-[76px] items-center justify-center overflow-hidden rounded-[10px] shadow-[inset_0_0_0_1px_var(--border-hairline)]"
+        className="relative flex h-[44px] items-center justify-center overflow-hidden rounded-[10px] shadow-[inset_0_0_0_1px_var(--border-hairline)]"
         style={{ background: ground }}
       >
         {logo ? (
@@ -1346,7 +1410,7 @@ function LogoSlot({
               label={`${title} logosunu aç`}
               alt=""
               className="absolute inset-0 flex items-center justify-center"
-              imgClassName="max-h-[70%] max-w-[80%] object-contain"
+              imgClassName="max-h-[72%] max-w-[78%] object-contain"
             />
             <RemoveButton label={`${title} logosunu kaldır`} onClick={onRemove} />
           </>
@@ -1356,19 +1420,15 @@ function LogoSlot({
             disabled={disabled}
             onClick={() => input.current?.click()}
             className={cn(
-              "flex size-full items-center justify-center gap-1.5 text-body disabled:opacity-40",
+              "flex size-full items-center justify-center gap-1.5 text-footnote disabled:opacity-40",
               slot === "dark" ? "text-white/70 hover:text-white" : "text-black/55 hover:text-black",
             )}
           >
-            <IconUpload size={13} strokeWidth={1.75} />
-            Yükle
+            <IconUpload size={12} strokeWidth={1.75} />
+            {title}
           </button>
         )}
       </div>
-      <span className="text-footnote text-fg-3">
-        {title}
-        {fileType ? ` · ${fileType}` : ""}
-      </span>
       <input
         ref={input}
         type="file"

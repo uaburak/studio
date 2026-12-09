@@ -281,6 +281,34 @@ export function setToken(
   return { ok: true, tokens: setPath(tokens, row.path, json) };
 }
 
+/**
+ * "Başlık: Matter", "Gövde: Inter" for Kimlik's summary: the profile's families, else the kit's
+ * fonts by role (one family for both: a single "Başlık ve gövde" line).
+ */
+export function identityFontLines(
+  rows: readonly TokenRow[],
+  fonts: BrandKit["fonts"],
+): { role: string; family: string }[] {
+  let lines = rows
+    .filter((r) => r.path[0] === "font" && r.path.at(-1) === "family")
+    .map((r) => ({ role: r.label.replace(" ailesi", ""), family: r.value }));
+  if (lines.length === 0) {
+    const seen = new Set<string>();
+    lines = fonts.flatMap((f) => {
+      const family = f.family.trim();
+      const key = `${f.role}:${family.toLowerCase()}`;
+      if (!family || seen.has(key)) return [];
+      seen.add(key);
+      return [{ role: f.role === "any" ? "Başlık ve gövde" : FONT_ROLE_LABEL[f.role], family }];
+    });
+  }
+  const [first, second] = lines;
+  if (lines.length === 2 && first && second && first.family === second.family) {
+    return [{ role: "Başlık ve gövde", family: first.family }];
+  }
+  return lines;
+}
+
 // --- logos: one row per logo, a version for each background -----------------------------------
 
 export type LogoGroup = "brand" | "other";
