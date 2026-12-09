@@ -428,7 +428,7 @@ export function colorGroups(rows: readonly TokenRow[]): { title: string; rows: T
     }
     return 3;
   };
-  const titles = ["Zemin ve yüzey", "Metin", "Vurgu", "Etiket ve diğer"];
+  const titles = ["Zemin ve yüzey", "Metin", "Vurgu", "Diğer"];
   return titles
     .map((title, index) => ({ title, rows: rows.filter((r) => groupOf(r.label) === index) }))
     .filter((g) => g.rows.length > 0);

@@ -46,7 +46,7 @@ import type { Access } from "../access/access.ts";
 import { useAccess } from "../access/use-access.tsx";
 import { ChecksSettingsSection } from "../checks/checks-settings.tsx";
 import { useBrandAssets } from "../media/media-data.ts";
-import { FieldLabel, PageHeader } from "../pane-ui.tsx";
+import { PageHeader } from "../pane-ui.tsx";
 import { openSettings } from "../settings/store.ts";
 import { ToolRequired } from "../tools/tools.tsx";
 import {
@@ -60,7 +60,6 @@ import {
 import {
   analysisBlocker,
   brandCard,
-  colorGroups,
   colorName,
   familyGuess,
   fileTypeLabel,
@@ -90,6 +89,7 @@ import { SpecialDaysSection } from "./special-days-section.tsx";
 import { TemplatesTab } from "./templates-tab.tsx";
 import { canSeeUsersTab } from "./users-data.ts";
 import { BrandCapSection, UsersTab } from "./users-tab.tsx";
+import { VariablesTable } from "./variables-table.tsx";
 
 export const BRAND_TAB_OPTIONS: { value: BrandTab; label: string }[] = [
   { value: "general", label: "Genel" },
@@ -993,22 +993,15 @@ function ProfileBar({ editor }: { editor: ProfileEditor }) {
 function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
   const kit = useKitDraft(brand, "identity");
   const { draft, change } = kit;
-  const [colorsOpen, setColorsOpen] = useState(false);
   const [fontsOpen, setFontsOpen] = useState(false);
   if (!draft) return <KitLoading kit={kit} />;
   const hasProfile = editor.selected !== null && editor.selected !== undefined;
-  const colors = editor.rows.filter((r) => r.kind === "color");
-  const advanced = editor.rows.filter((r) => r.kind !== "color");
   // Colours and fonts open as a summary; "Düzenle" shows the fields.
-  const swatches = hasProfile
-    ? colors.flatMap((r) => {
-        const hex = normalizedHex(r.value);
-        return hex ? [{ name: r.label, hex }] : [];
-      })
-    : draft.palette.flatMap((c) => {
-        const hex = normalizedHex(c.hex);
-        return hex ? [{ name: c.name, hex }] : [];
-      });
+  const setPalette = (row: TokenRow, next: { name?: string; hex?: string }) =>
+    change((d) => ({
+      ...d,
+      palette: d.palette.map((c, i) => (String(i) === row.path[1] ? { ...c, ...next } : c)),
+    }));
   const fontLines = identityFontLines(editor.rows, draft.fonts);
 
   const paletteEditor = (
@@ -1060,76 +1053,68 @@ function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor })
 
       <LogosEditor brand={brand} kit={kit} draft={draft} />
 
-      <KitSection
-        title="Renkler"
-        detail={
-          colorsOpen
-            ? hasProfile
-              ? "Postlarda kullanılan renkler. Daireye tıklayıp seç ya da kodu yaz; bitince yukarıdan Onayla."
-              : "Markanın renkleri. AI analizi bunları aynen kullanır; ad küçük harf ve tire ile (ana-vurgu)."
-            : undefined
-        }
-        action={
-          <div className="flex items-center gap-2">
-            {colorsOpen && !hasProfile && addColor}
-            <Button
-              size="sm"
-              disabled={editor.busy}
-              onClick={() => {
-                // Colours of an approved profile are edited in a draft copy of it.
-                if (!colorsOpen && hasProfile && !editor.isDraft) void editor.edit();
-                setColorsOpen((open) => !open);
-              }}
-            >
-              {colorsOpen ? "Kapat" : "Düzenle"}
-            </Button>
-          </div>
-        }
-      >
-        {!colorsOpen ? (
-          swatches.length === 0 ? (
-            <Empty>Renk yok.</Empty>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {swatches.map((c) => (
-                <span
-                  key={c.name}
-                  title={`${c.name} · ${c.hex}`}
-                  className="size-7 rounded-full shadow-[inset_0_0_0_1px_var(--border-default)]"
-                  style={{ background: c.hex }}
-                />
-              ))}
-            </div>
-          )
-        ) : hasProfile ? (
-          colors.length === 0 ? (
-            <Empty>Profilde renk yok.</Empty>
-          ) : (
-            <div className="flex flex-col gap-4">
-              {colorGroups(colors).map((group) => (
-                <div key={group.title} className="flex flex-col gap-1.5">
-                  <FieldLabel>{group.title}</FieldLabel>
-                  <div className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-x-6 gap-y-2">
-                    {group.rows.map((row) => (
-                      <ColorToken
-                        key={row.path.join(".")}
-                        row={row}
-                        editable={editor.isDraft}
-                        onSet={editor.setTokenValue}
-                      />
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )
-        ) : (
-          paletteEditor
-        )}
-      </KitSection>
+      {hasProfile ? (
+        <KitSection
+          title="Değişkenler"
+          detail={
+            editor.isDraft
+              ? "Postların renkleri, yazı tipleri, boşlukları ve köşeleri. Değere tıklayıp değiştir; bitince yukarıdan Onayla."
+              : "Postların renkleri, yazı tipleri, boşlukları ve köşeleri. Değiştirmek için Düzenle."
+          }
+          action={
+            !editor.isDraft && (
+              <Button size="sm" disabled={editor.busy} onClick={() => void editor.edit()}>
+                Düzenle
+              </Button>
+            )
+          }
+        >
+          <VariablesTable
+            rows={editor.rows}
+            editable={editor.isDraft}
+            onSet={editor.setTokenValue}
+          />
+        </KitSection>
+      ) : (
+        <KitSection
+          title="Değişkenler"
+          detail="Markanın renkleri. AI analizi bunları aynen kullanır; ad küçük harf ve tire ile (ana-vurgu)."
+        >
+          <VariablesTable
+            rows={draft.palette.map((color, index) => ({
+              path: ["palette", String(index)],
+              label: color.name,
+              group: "Renkler" as const,
+              kind: "color" as const,
+              value: color.hex,
+              note: color.use ?? null,
+            }))}
+            editable
+            onSet={(row, value) => {
+              const hex = normalizedHex(value);
+              if (!hex) return "Renk #RRGGBB biçiminde olmalı.";
+              setPalette(row, { hex });
+              return null;
+            }}
+            onRename={(row, name) => setPalette(row, { name: name.toLowerCase() })}
+            onRemove={(row) =>
+              change((d) => ({
+                ...d,
+                palette: d.palette.filter((_, i) => String(i) !== row.path[1]),
+              }))
+            }
+            onCreate={() =>
+              change((d) => ({
+                ...d,
+                palette: [...d.palette, { name: nextColorName(d), hex: "#FF6A00" }],
+              }))
+            }
+          />
+        </KitSection>
+      )}
 
       <KitSection
-        title="Yazı tipleri"
+        title={hasProfile ? "Yazı tipi dosyaları" : "Yazı tipleri"}
         detail={
           fontsOpen
             ? "Mac'te yüklü yazı tipleri adıyla kullanılır; aynı ailenin dosyası, yüklü olmayan bir Mac için yedektir."
@@ -1181,20 +1166,17 @@ function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor })
             <span className="mr-2 inline-block text-fg-3 transition-transform group-open:rotate-90">
               ›
             </span>
-            Gelişmiş
-            <span className="ml-2 text-body font-normal text-fg-2">
-              Boşluk, köşeler, profildeki yazı tipi adları ve analiz renkleri
-            </span>
+            Analizde sabit tutulacak renkler
           </summary>
-          <div className="flex flex-col gap-6 pt-4">
-            <TokenEditor rows={advanced} editable={editor.isDraft} onSet={editor.setTokenValue} />
-            <KitSection
-              title="Analizde sabit tutulacak renkler"
-              detail="“AI ile analiz et” yeni bir profil çıkarırken buradaki renkleri aynen korur. Boşsa renkleri örnek postlardan okur."
-              action={addColor}
-            >
-              {paletteEditor}
-            </KitSection>
+          <div className="flex flex-col gap-3 pt-3">
+            <div className="flex items-end gap-3">
+              <p className="min-w-0 flex-1 text-body text-fg-2">
+                “AI ile analiz et” yeni bir profil çıkarırken buradaki renkleri aynen korur. Boşsa
+                renkleri örnek postlardan okur.
+              </p>
+              {addColor}
+            </div>
+            {paletteEditor}
           </div>
         </details>
       )}
@@ -1451,134 +1433,6 @@ function LogoSlot({
           if (file) onFile(file);
         }}
       />
-    </div>
-  );
-}
-
-/** A profile colour: the swatch (a colour picker while editable), its name and its code. */
-function ColorToken({
-  row,
-  editable,
-  onSet,
-}: {
-  row: TokenRow;
-  editable: boolean;
-  onSet(row: TokenRow, value: string): string | null;
-}) {
-  const [text, setText] = useState(row.value);
-  useEffect(() => setText(row.value), [row.value]);
-  const hex = normalizedHex(row.value);
-  return (
-    <div className="flex min-w-0 items-center gap-2.5" title={row.note ?? undefined}>
-      {editable ? (
-        <label
-          className="relative size-7 shrink-0 overflow-hidden rounded-full shadow-[inset_0_0_0_1px_var(--border-default)]"
-          style={{ background: hex ?? "transparent" }}
-          title="Renk seç"
-        >
-          <input
-            type="color"
-            aria-label={`${row.label} rengini seç`}
-            value={hex?.toLowerCase() ?? "#000000"}
-            onChange={(e) => onSet(row, e.target.value)}
-            className="absolute inset-0 cursor-default opacity-0"
-          />
-        </label>
-      ) : (
-        <span
-          className="size-7 shrink-0 rounded-full shadow-[inset_0_0_0_1px_var(--border-default)]"
-          style={{ background: hex ?? "transparent" }}
-        />
-      )}
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-body text-fg">{row.label}</span>
-        {row.note && <span className="block truncate text-footnote text-fg-3">{row.note}</span>}
-      </span>
-      <TextField
-        aria-label={`${row.label} renk kodu`}
-        className="w-[104px] shrink-0 font-mono"
-        value={text}
-        disabled={!editable}
-        invalid={!normalizedHex(text)}
-        onChange={(e) => {
-          setText(e.target.value);
-          if (normalizedHex(e.target.value)) onSet(row, e.target.value);
-        }}
-      />
-    </div>
-  );
-}
-
-function TokenEditor({
-  rows,
-  editable,
-  onSet,
-}: {
-  rows: TokenRow[];
-  editable: boolean;
-  onSet(row: TokenRow, value: string): string | null;
-}) {
-  const groups = [...new Set(rows.map((r) => r.group))];
-  if (rows.length === 0) return null;
-  return (
-    <div className="flex flex-col gap-5">
-      {groups.map((group) => (
-        <section key={group} className="flex flex-col gap-1.5">
-          <FieldLabel>{group}</FieldLabel>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-x-4 gap-y-1.5">
-            {rows
-              .filter((r) => r.group === group)
-              .map((row) => (
-                <TokenField key={row.path.join(".")} row={row} editable={editable} onSet={onSet} />
-              ))}
-          </div>
-        </section>
-      ))}
-    </div>
-  );
-}
-
-function TokenField({
-  row,
-  editable,
-  onSet,
-}: {
-  row: TokenRow;
-  editable: boolean;
-  onSet(row: TokenRow, value: string): string | null;
-}) {
-  const [text, setText] = useState(row.value);
-  const [problem, setProblem] = useState<string | null>(null);
-  useEffect(() => setText(row.value), [row.value]);
-  const commit = () => {
-    if (text === row.value) return;
-    const reason = onSet(row, text);
-    setProblem(reason);
-  };
-  return (
-    <div className="flex min-w-0 items-center gap-2" title={problem ?? row.note ?? undefined}>
-      {row.kind === "color" && (
-        <span
-          className="size-5 shrink-0 rounded-full shadow-[inset_0_0_0_1px_var(--border-default)]"
-          style={{ background: normalizedHex(row.value) ?? "transparent" }}
-        />
-      )}
-      <span className="w-[96px] shrink-0 truncate text-body text-fg-2">{row.label}</span>
-      <TextField
-        aria-label={row.label}
-        className="min-w-0 flex-1"
-        value={text}
-        disabled={!editable}
-        invalid={problem !== null}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") commit();
-        }}
-      />
-      {row.note && row.kind === "number" && (
-        <span className="text-footnote text-fg-3">{row.note}</span>
-      )}
     </div>
   );
 }
