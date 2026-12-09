@@ -8,6 +8,7 @@
 // eklendi" on the right; "Düzenle" opens the editor sheet (name, category, description, tags,
 // pictures, notes, label text, packaging, net content, kind of photo; delete after a
 // confirmation).
+
 import type { Brand, BrandProduct } from "@studio/contract";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, cn, SearchField, Spinner, TextField } from "../../components/ui/controls.tsx";
@@ -23,6 +24,7 @@ import {
   IconTrash,
 } from "../../components/ui/icons.tsx";
 import { type MenuEntry, useContextMenu } from "../../components/ui/menu.tsx";
+import { Select } from "../../components/ui/select.tsx";
 import { Sheet } from "../../components/ui/sheet.tsx";
 import { useImageZoom } from "../../components/ui/zoomable-image.tsx";
 import { assetUrl, describeError } from "../../lib/api.ts";
@@ -48,8 +50,6 @@ import {
   productProblem,
   productTone,
 } from "./products-model.ts";
-
-const SELECT_CLASS = "h-8 w-full min-w-0 rounded-[10px] bg-field px-2 text-body text-fg";
 
 const FIELD_AREA =
   "selectable w-full resize-y rounded-[12px] bg-field px-3 py-2 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none placeholder:text-fg-3";
@@ -1037,18 +1037,13 @@ export function ProductSheet({
 
       <div className="grid grid-cols-3 gap-3">
         <Field label="Ambalaj">
-          <select
-            aria-label="Ambalaj"
-            className={SELECT_CLASS}
+          <Select
+            label="Ambalaj"
+            className="w-full"
             value={draft.packaging}
-            onChange={(e) => change({ packaging: e.target.value as ProductDraft["packaging"] })}
-          >
-            {PACKAGING_OPTIONS.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
+            onChange={(packaging) => change({ packaging })}
+            options={PACKAGING_OPTIONS.map(([value, label]) => ({ value, label }))}
+          />
         </Field>
         <Field label="Net miktar">
           <TextField
@@ -1060,18 +1055,13 @@ export function ProductSheet({
           />
         </Field>
         <Field label="Fotoğraf türü">
-          <select
-            aria-label="Fotoğraf türü"
-            className={SELECT_CLASS}
+          <Select
+            label="Fotoğraf türü"
+            className="w-full"
             value={draft.photoKind}
-            onChange={(e) => change({ photoKind: e.target.value as ProductDraft["photoKind"] })}
-          >
-            {PHOTO_KIND_OPTIONS.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
+            onChange={(photoKind) => change({ photoKind })}
+            options={PHOTO_KIND_OPTIONS.map(([value, label]) => ({ value, label }))}
+          />
         </Field>
       </div>
       <button type="submit" hidden />

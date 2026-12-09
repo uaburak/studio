@@ -1,7 +1,6 @@
 // Ayarlar → Markalar → a brand's "Wecra dosyasından aktar…" (W5): pick a Wecra file of this Mac
 // and its page, see which frame becomes which post (and what matches nothing), then import —
-// the canvas runner's `canvas.import` job does the work (canvas-runner/import.ts) and its report
-// is shown here. Any brand: the match is by the numbers in the names.
+
 import {
   type Brand,
   CanvasImportOutput,
@@ -13,14 +12,15 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import type { WecraFileInfo, WecraOutlinePage } from "../../../shared/wecra-files.ts";
 import { Button, Checkbox, Spinner, TagPill } from "../../components/ui/controls.tsx";
+// the canvas runner's `canvas.import` job does the work (canvas-runner/import.ts) and its report
+// is shown here. Any brand: the match is by the numbers in the names.
+import { Select } from "../../components/ui/select.tsx";
 import { describeError, useApi } from "../../lib/api.ts";
 import { bridge } from "../../lib/bridge.ts";
 import { type ImportPlan, numberLabel, pickPage, planImport } from "./mapping.ts";
 
 const LOCKED = new Set(["publishing", "published"]);
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
-
-const selectClass = "h-7 min-w-0 max-w-full rounded-[8px] bg-field px-2 text-body text-fg";
 
 export function WecraImportCard({ brand, onDone }: { brand: Brand; onDone(): void }) {
   const api = useApi();
@@ -146,32 +146,25 @@ export function WecraImportCard({ brand, onDone }: { brand: Brand; onDone(): voi
         </p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Wecra dosyası"
-            className={selectClass}
+          <Select
+            label="Wecra dosyası"
+            className="max-w-[260px]"
             value={fileKey}
             disabled={running || !list}
-            onChange={(e) => setFileKey(e.target.value)}
-          >
-            {(list ?? []).map((f) => (
-              <option key={f.fileKey} value={f.fileKey}>
-                {f.name}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Sayfa"
-            className={selectClass}
+            onChange={setFileKey}
+            options={(list ?? []).map((f) => ({ value: f.fileKey, label: f.name }))}
+          />
+          <Select
+            label="Sayfa"
+            className="max-w-[260px]"
             value={pageId}
             disabled={running || !pages}
-            onChange={(e) => setPageId(e.target.value)}
-          >
-            {(pages ?? []).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.frames.length})
-              </option>
-            ))}
-          </select>
+            onChange={setPageId}
+            options={(pages ?? []).map((p) => ({
+              value: p.id,
+              label: `${p.name} (${p.frames.length})`,
+            }))}
+          />
           {(!list || (fileKey && !pages) || !posts) && !error && <Spinner size={12} />}
         </div>
       )}

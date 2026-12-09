@@ -1,10 +1,12 @@
 // Ayarlar → Gelişmiş, the packaged app's parts (P1, P2, P9): the host's health (every part,
 // ok / warn / fail), starting with the Mac and keeping it awake, the tools Studio does not carry
 // (each installable from here, through the worker's tool.install job), and the worker's keys from this Mac's secure store.
+
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { HealthItem, PackagingBridge, WorkerEnvView } from "../../../../shared/system-ipc.ts";
 import { Button, Switch, TextField } from "../../../components/ui/controls.tsx";
+import { Select } from "../../../components/ui/select.tsx";
 import { describeError } from "../../../lib/api.ts";
 import { bridge } from "../../../lib/bridge.ts";
 import { useAppStore } from "../../../state/app-store.ts";
@@ -228,18 +230,12 @@ export function WorkerKeyRows() {
         <FormFooter
           fields={
             <>
-              <select
-                aria-label="Anahtar"
-                className="h-7 rounded-[8px] bg-field px-2 text-body text-fg"
+              <Select
+                label="Anahtar"
                 value={chosen?.name ?? ""}
-                onChange={(e) => setName(e.target.value)}
-              >
-                {editable.map((e) => (
-                  <option key={e.name} value={e.name}>
-                    {e.label}
-                  </option>
-                ))}
-              </select>
+                onChange={setName}
+                options={editable.map((e) => ({ value: e.name, label: e.label }))}
+              />
               <TextField
                 ref={value}
                 aria-label="Değer"

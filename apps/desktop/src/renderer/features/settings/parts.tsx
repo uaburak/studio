@@ -13,8 +13,6 @@ import {
 } from "react";
 import { cn, SearchField, TagPill } from "../../components/ui/controls.tsx";
 import { ConfirmDialog as SharedConfirmDialog } from "../../components/ui/dialog.tsx";
-import { IconChevronDown } from "../../components/ui/icons.tsx";
-import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
 import { matches, type SettingsItem } from "./catalog.ts";
 
 // --- search filter ------------------------------------------------------------------------------
@@ -320,63 +318,7 @@ export function Table({
 
 // --- controls ----------------------------------------------------------------------------------------
 
-/** Popup with a chevron (Claude's "Ask me ⌄"): a glass menu of options. */
-export function Select<T extends string>({
-  value,
-  options,
-  onChange,
-  label,
-  width = 220,
-}: {
-  value: T;
-  /** `heading`: a grey group title (e.g. the model menu's providers). */
-  options: (
-    | { value: T; label: string; disabled?: boolean }
-    | { separator: true }
-    | { heading: string }
-  )[];
-  onChange(value: T): void;
-  label: string;
-  width?: number;
-}) {
-  const current = options.find(
-    (o): o is { value: T; label: string } => "value" in o && o.value === value,
-  );
-  const entries: MenuEntry[] = options.map((o, i) =>
-    "separator" in o
-      ? { type: "separator", id: `sep-${i}` }
-      : "heading" in o
-        ? { type: "label", id: `heading-${i}`, label: o.heading }
-        : {
-            id: o.value,
-            label: o.label,
-            checked: o.value === value,
-            ...(o.disabled ? { disabled: true } : {}),
-            onSelect: () => onChange(o.value),
-          },
-  );
-  return (
-    <MenuButton entries={entries} width={width} label={label} placement="bottom-end">
-      {({ open, ref, ...props }) => (
-        <button
-          ref={ref}
-          type="button"
-          {...props}
-          aria-label={label}
-          className={cn(
-            "no-drag inline-flex h-7 items-center justify-between gap-2 rounded-full bg-field px-3 text-body text-fg",
-            "shadow-[inset_0_0_0_1px_var(--border-hairline)] transition-colors duration-150 hover:bg-control",
-            open && "bg-control",
-          )}
-          style={{ width }}
-        >
-          <span className="truncate">{current?.label ?? "—"}</span>
-          <IconChevronDown size={14} className="shrink-0 text-fg-2" />
-        </button>
-      )}
-    </MenuButton>
-  );
-}
+export { Select } from "../../components/ui/select.tsx";
 
 /** Platform / status cell with a leading icon. */
 export function TitleCell({

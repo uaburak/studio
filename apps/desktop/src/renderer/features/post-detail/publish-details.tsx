@@ -2,6 +2,7 @@
 // location, collaborators, people tags (a click on the picture sets the spot), the Reels cover and
 // "Akışta da göster". Only the fields the post's platforms take are shown. Saving does not revoke
 // the approval; a publishing or published post shows them read only.
+
 import {
   type Content,
   type KnownLocation,
@@ -22,6 +23,7 @@ import {
   TextField,
 } from "../../components/ui/controls.tsx";
 import { IconChevronDown, IconChevronRight, IconClose } from "../../components/ui/icons.tsx";
+import { Select } from "../../components/ui/select.tsx";
 import { assetUrl, describeError, useApi } from "../../lib/api.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { useAppStore } from "../../state/app-store.ts";
@@ -465,24 +467,23 @@ function LocationField({
     <div className="flex flex-col gap-1.5">
       <Label>Konum</Label>
       <div className="flex items-center gap-2">
-        <select
-          aria-label="Konum"
-          className="h-7 min-w-0 flex-1 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] disabled:opacity-60"
+        <Select
+          label="Konum"
+          className="flex-1"
           value={value?.id ?? ""}
           disabled={disabled}
-          onChange={(e) => {
-            const picked = options.find((l) => l.id === e.target.value);
+          onChange={(id) => {
+            const picked = options.find((l) => l.id === id);
             onChange(picked ? { id: picked.id, name: picked.name } : null);
           }}
-        >
-          <option value="">Konum yok</option>
-          {options.map((l) => (
-            <option key={l.id} value={l.id}>
-              {l.name}
-              {l.source === "page" ? " (markanın sayfası)" : ""}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "", label: "Konum yok" },
+            ...options.map((l) => ({
+              value: l.id,
+              label: `${l.name}${l.source === "page" ? " (markanın sayfası)" : ""}`,
+            })),
+          ]}
+        />
         {!disabled && !adding && (
           <Button size="sm" variant="secondary" onClick={() => setAdding(true)}>
             Elle ekle

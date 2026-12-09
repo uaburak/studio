@@ -29,6 +29,7 @@ import { ConfirmDialog, Dialog } from "../../components/ui/dialog.tsx";
 import { IconEllipsis } from "../../components/ui/icons.tsx";
 import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
 import { QrCode } from "../../components/ui/qr-code.tsx";
+import { Select } from "../../components/ui/select.tsx";
 import { describeError } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { useHost } from "../../state/studio.tsx";
@@ -391,22 +392,21 @@ function UserRow({
           <>
             <TagPill tone={USER_STATUS_TONE[user.status]}>{USER_STATUS_LABEL[user.status]}</TagPill>
             {roleEditable ? (
-              <select
-                aria-label={`${user.name} rolü`}
+              <Select<string>
+                label={`${user.name} rolü`}
                 value={user.role}
-                onChange={(e) => {
-                  const role = e.target.value as BrandUserRole;
+                onChange={(role) => {
                   actions
-                    .setRole(user.id, role)
+                    .setRole(user.id, role as BrandUserRole)
                     .catch((error: unknown) =>
                       showToast({ message: describeError(error), tone: "danger" }),
                     );
                 }}
-                className="no-drag h-7 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control"
-              >
-                <option value="member">Admin</option>
-                <option value="client">Müşteri</option>
-              </select>
+                options={[
+                  { value: "member", label: "Admin" },
+                  { value: "client", label: "Müşteri" },
+                ]}
+              />
             ) : (
               <TagPill tone={user.role === "member" ? "accent" : "neutral"}>
                 {user.roleLabel}

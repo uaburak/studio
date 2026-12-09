@@ -1,12 +1,14 @@
 // Marka Kiti → Yazı tipleri: uploaded font files and fonts installed on this Mac (picked with the
 // FontPicker). An installed font is used by family name when posts are rendered on this Mac; a
 // file of the same family is its fallback where the font is not installed.
+
 import { type BrandKitFontRole, kitFontKey } from "@studio/contract";
 import { useMemo } from "react";
 import { cn, IconButton, TagPill, TextField } from "../../components/ui/controls.tsx";
 import { type FontChoice, FontPicker } from "../../components/ui/font-picker.tsx";
 import { IconClose, IconLaptop, IconPlus } from "../../components/ui/icons.tsx";
 import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
+import { Select } from "../../components/ui/select.tsx";
 import { fontFace, isKitFamilyName, useInstalledFonts } from "../../lib/fonts.ts";
 import {
   addSystemFont,
@@ -91,18 +93,16 @@ export function KitFontList({
     <div className="flex flex-col gap-2">
       {fonts.map((font, index) => {
         const role = (
-          <select
-            aria-label="Rol"
+          <Select<BrandKitFontRole>
+            label="Rol"
+            className="shrink-0"
             value={font.role}
-            onChange={(e) => update(index, { ...font, role: e.target.value as BrandKitFontRole })}
-            className="h-7 shrink-0 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none"
-          >
-            {(Object.keys(FONT_ROLE_LABEL) as BrandKitFontRole[]).map((r) => (
-              <option key={r} value={r}>
-                {FONT_ROLE_LABEL[r]}
-              </option>
-            ))}
-          </select>
+            onChange={(role) => update(index, { ...font, role })}
+            options={(Object.keys(FONT_ROLE_LABEL) as BrandKitFontRole[]).map((r) => ({
+              value: r,
+              label: FONT_ROLE_LABEL[r],
+            }))}
+          />
         );
         const license = (
           <TextField

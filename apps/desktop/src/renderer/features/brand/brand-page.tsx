@@ -6,6 +6,7 @@
 // accounts and users). The brand kit is saved as you go; the profile (colours, voice, rules) is a
 // versioned draft that is approved, edited from Kimlik and Ses ve kurallar with one shared editor.
 // The section is part of the route, so back / forward step through sections too.
+
 import type { Brand, BrandKitLogoBackground, BrandProfile } from "@studio/contract";
 import {
   DEFAULT_SERIES_CONSISTENCY,
@@ -32,6 +33,7 @@ import {
   IconUpload,
   PlatformIcon,
 } from "../../components/ui/icons.tsx";
+import { Select } from "../../components/ui/select.tsx";
 import { ZoomableImage } from "../../components/ui/zoomable-image.tsx";
 import { assetUrl, describeError } from "../../lib/api.ts";
 import { isKitFamilyName } from "../../lib/fonts.ts";
@@ -272,9 +274,6 @@ function Row({
   return <DetailRow label={label} detail={detail} trailing={children} />;
 }
 
-const SELECT_PILL =
-  "no-drag h-7 w-[240px] rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control";
-
 /** Saves a change to the brand itself (its name, language, engine…) and says so. */
 function useBrandSave(brand: Brand) {
   const actions = useBrandActions();
@@ -411,17 +410,16 @@ function DesignSettingsRows({ brand }: { brand: Brand }) {
         label="Önceki postlara benzerlik"
         detail="Sıkı: yeni postlar önceki postların düzenini korur. Esnek: yalnızca renk ve yazı tipi korunur."
       >
-        <select
-          aria-label="Önceki postlara benzerlik"
+        <Select<"strict" | "loose">
+          label="Önceki postlara benzerlik"
+          className="w-[240px]"
           value={brand.seriesConsistency ?? DEFAULT_SERIES_CONSISTENCY}
-          onChange={(e) =>
-            void save({ seriesConsistency: e.target.value === "loose" ? "loose" : "strict" })
-          }
-          className={SELECT_PILL}
-        >
-          <option value="strict">Sıkı (önerilen)</option>
-          <option value="loose">Esnek</option>
-        </select>
+          onChange={(seriesConsistency) => void save({ seriesConsistency })}
+          options={[
+            { value: "strict", label: "Sıkı (önerilen)" },
+            { value: "loose", label: "Esnek" },
+          ]}
+        />
       </Row>
       {error && (
         <p className="pt-2 text-body text-danger" role="alert">

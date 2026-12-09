@@ -206,7 +206,10 @@ describe("Yorumlar page", () => {
         limit: 20,
       }),
     );
-    await user.selectOptions(screen.getByRole("combobox", { name: "Post" }), "p1");
+    await user.click(screen.getByRole("button", { name: "Post" }));
+    const postChoices = await screen.findAllByRole("menuitem");
+    expect(postChoices[0]).toHaveTextContent("Bütün postlar");
+    await user.click(postChoices[1] as HTMLElement);
     await waitFor(() =>
       expect(comments.list).toHaveBeenLastCalledWith({
         brandId: "b1",

@@ -338,13 +338,13 @@ describe("a plan item's template", () => {
           template({ id: "t2", name: "Seri", contentType: "carousel" }),
         ]),
     );
-    const select = screen.getByRole("combobox", { name: "Şablon" });
-    expect(
-      within(select)
-        .getAllByRole("option")
-        .map((o) => o.textContent),
-    ).toEqual(["Şablonsuz (yeni tasarım)", "Ürün duyurusu"]);
-    await userEvent.selectOptions(select, "t1");
+    await userEvent.click(screen.getByRole("button", { name: "Şablon" }));
+    const choices = await screen.findAllByRole("menuitem");
+    expect(choices.map((o) => o.textContent)).toEqual([
+      "Şablonsuz (yeni tasarım)",
+      "Ürün duyurusu",
+    ]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Ürün duyurusu" }));
     expect(onChange).toHaveBeenCalledWith("t1");
 
     const item = plan([{ contentId: "p1", date: "2026-11-03" }]).items[0];

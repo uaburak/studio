@@ -1,7 +1,8 @@
 // A plan item's template (N9): "Şablonsuz" (designed anew) or one of the brand's templates of
 // the item's type; the post is then made from it (its layout, fields filled from the brief).
+
 import type { ContentType } from "@studio/contract";
-import { cn } from "../../components/ui/controls.tsx";
+import { Select } from "../../components/ui/select.tsx";
 import { useTemplateList } from "./templates-data.ts";
 
 export function TemplateSelect({
@@ -23,25 +24,19 @@ export function TemplateSelect({
   return (
     <div className="flex flex-col gap-1">
       <span className="text-footnote text-fg-2">Şablon</span>
-      <select
-        aria-label="Şablon"
+      <Select
+        label="Şablon"
         value={value ?? ""}
-        onChange={(event) => onChange(event.target.value || null)}
-        className={cn(
-          "no-drag h-7 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control",
-          className,
-        )}
-      >
-        <option value="">Şablonsuz (yeni tasarım)</option>
-        {fitting.map((t) => (
-          <option key={t.id} value={t.id}>
-            {t.name}
-          </option>
-        ))}
-        {value && !fitting.some((t) => t.id === value) && (
-          <option value={value}>Bu türde olmayan şablon</option>
-        )}
-      </select>
+        onChange={(id) => onChange(id || null)}
+        className={className}
+        options={[
+          { value: "", label: "Şablonsuz (yeni tasarım)" },
+          ...fitting.map((t) => ({ value: t.id, label: t.name })),
+          ...(value && !fitting.some((t) => t.id === value)
+            ? [{ value, label: "Bu türde olmayan şablon" }]
+            : []),
+        ]}
+      />
     </div>
   );
 }

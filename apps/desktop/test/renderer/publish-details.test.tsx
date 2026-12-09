@@ -272,10 +272,8 @@ describe("Yayın ayrıntıları section", () => {
     );
     expect(screen.getByText("@ortak.marka")).toBeInTheDocument();
     // The brand's own Page as a location.
-    await waitFor(() =>
-      expect(screen.getByRole("option", { name: /MTM Agro Merkez/ })).toBeInTheDocument(),
-    );
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Konum" }), "998877");
+    await userEvent.click(screen.getByRole("button", { name: "Konum" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /MTM Agro Merkez/ }));
 
     await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());

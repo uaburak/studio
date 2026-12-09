@@ -324,7 +324,8 @@ describe("the brand's users tab", () => {
     const cem = await openUser(list, "Cem");
     expect(within(cem).getByText("cem@example.com")).toBeInTheDocument();
     expect(within(cem).getByText("Davet bekliyor")).toBeInTheDocument();
-    await userEvent.selectOptions(within(cem).getByLabelText("Cem rolü"), "member");
+    await userEvent.click(within(cem).getByRole("button", { name: "Cem rolü" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Admin" }));
     expect(api.brandUsers.update).toHaveBeenCalledWith("b1", "u2", { role: "member" });
     await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
     const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });

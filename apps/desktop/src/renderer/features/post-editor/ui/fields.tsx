@@ -3,8 +3,10 @@
 // rows of two field columns and a 24 px action column, a line under each section) with Studio's
 // capsule controls: number fields that commit on ↩ / blur (↑ ↓ step, ⇧ ×10), a colour field,
 // a select, a slider, button groups and chips.
+
 import { Children, type ReactNode, useEffect, useRef, useState } from "react";
 import { cn } from "../../../components/ui/controls.tsx";
+import { MenuButton, type MenuEntry } from "../../../components/ui/menu.tsx";
 import { IconChevronDown } from "./glyphs.tsx";
 
 export function Section({
@@ -200,38 +202,41 @@ export function SelectField<T extends string | number>({
   prefix?: ReactNode;
   className?: string;
 }) {
+  const [menuWidth, setMenuWidth] = useState(160);
+  const current = options.find((o) => o.value === value);
+  const entries = (): MenuEntry[] =>
+    options.map((o) => ({
+      id: String(o.value),
+      label: o.label,
+      checked: o.value === value,
+      onSelect: () => onChange(o.value),
+    }));
   return (
-    <label
-      title={label}
-      className={cn(
-        FIELD,
-        "relative gap-1.5 pr-7 pl-2.5 focus-within:ring-2 focus-within:ring-focus/60",
-        className,
+    <MenuButton entries={entries} width={menuWidth} label={label} placement="bottom-end">
+      {({ open, ref, onClick, ...props }) => (
+        <button
+          ref={ref}
+          type="button"
+          {...props}
+          onClick={(event) => {
+            setMenuWidth(Math.max(140, Math.round(event.currentTarget.offsetWidth)));
+            onClick();
+          }}
+          title={label}
+          aria-label={label}
+          className={cn(
+            FIELD,
+            "gap-1.5 pr-2 pl-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus/60",
+            open && "bg-control",
+            className,
+          )}
+        >
+          {prefix && <span className="shrink-0 text-footnote text-fg-3">{prefix}</span>}
+          <span className="min-w-0 flex-1 truncate text-fg">{current?.label ?? ""}</span>
+          <IconChevronDown size={12} className="shrink-0 text-fg-3" aria-hidden="true" />
+        </button>
       )}
-    >
-      {prefix && <span className="shrink-0 text-footnote text-fg-3">{prefix}</span>}
-      <select
-        aria-label={label}
-        value={String(value)}
-        onChange={(e) => {
-          const raw = e.target.value;
-          const picked = options.find((o) => String(o.value) === raw);
-          if (picked) onChange(picked.value);
-        }}
-        className="min-w-0 flex-1 appearance-none bg-transparent text-fg outline-none"
-      >
-        {options.map((o) => (
-          <option key={String(o.value)} value={String(o.value)}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-      <IconChevronDown
-        size={12}
-        className="pointer-events-none absolute right-2.5 text-fg-3"
-        aria-hidden="true"
-      />
-    </label>
+    </MenuButton>
   );
 }
 

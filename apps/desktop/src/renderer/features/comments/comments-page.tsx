@@ -3,6 +3,7 @@
 // reply, ask for a draft ("Yanıt öner": the AI writes in the brand's voice, the owner edits and
 // sends — nothing goes out by itself), hide / show or delete. The Mac's worker reads new comments
 // every 15 minutes while it runs and sends what was queued.
+
 import type { CommentFilter, CommentThread, PostComment } from "@studio/contract";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, cn, SegmentedControl, Spinner, TagPill } from "../../components/ui/controls.tsx";
@@ -20,6 +21,7 @@ import {
   IconWarning,
   PlatformIcon,
 } from "../../components/ui/icons.tsx";
+import { Select } from "../../components/ui/select.tsx";
 import { describeError } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { canSyncEngagement } from "../access/access.ts";
@@ -243,23 +245,22 @@ export function CommentsBody({ brandId, brandName }: { brandId: string; brandNam
               f.value === "unread" && unread > 0 ? { ...f, count: unread } : f,
             )}
           />
-          <select
-            aria-label="Post"
-            className="h-7 max-w-[280px] rounded-[8px] bg-field px-2 text-body text-fg"
+          <Select
+            label="Post"
+            className="max-w-[280px]"
             value={contentId ?? ""}
-            onChange={(e) => {
+            onChange={(id) => {
               setRetainedUnread([]);
-              setContentId(e.target.value || null);
+              setContentId(id || null);
             }}
-          >
-            <option value="">Bütün postlar</option>
-            {posts.map((p) => (
-              <option key={p.contentId} value={p.contentId}>
-                {p.title}
-                {p.unread ? ` (${p.unread} okunmamış)` : ""}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: "", label: "Bütün postlar" },
+              ...posts.map((p) => ({
+                value: p.contentId,
+                label: `${p.title}${p.unread ? ` (${p.unread} okunmamış)` : ""}`,
+              })),
+            ]}
+          />
         </div>
         {(summary.data?.needsReconnect.length ?? 0) > 0 && (
           <p className="mt-2 flex items-start gap-1.5 text-footnote text-warning">
