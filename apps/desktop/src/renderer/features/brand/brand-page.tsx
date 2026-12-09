@@ -1403,7 +1403,7 @@ function LogoSlot({
         // show on the app's dark surface); the dark version's place and the viewer have none.
         className={cn(
           "group/slot relative flex h-[34px] items-center justify-center overflow-hidden rounded-[8px] shadow-[inset_0_0_0_1px_var(--border-hairline)]",
-          slot === "light" && "bg-[#D9D9DE]",
+          slot === "light" && "bg-[#A9A9B0]",
         )}
       >
         {logo ? (
