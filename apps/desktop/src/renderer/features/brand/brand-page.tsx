@@ -30,6 +30,7 @@ import {
   TextField,
 } from "../../components/ui/controls.tsx";
 import { ConfirmDialog } from "../../components/ui/dialog.tsx";
+import { FontPicker } from "../../components/ui/font-picker.tsx";
 import {
   IconClose,
   IconPlus,
@@ -39,6 +40,7 @@ import {
 } from "../../components/ui/icons.tsx";
 import { ZoomableImage } from "../../components/ui/zoomable-image.tsx";
 import { assetUrl, describeError } from "../../lib/api.ts";
+import { isKitFamilyName } from "../../lib/fonts.ts";
 import { percentText } from "../../lib/format.ts";
 import { type BrandTab, useAppStore } from "../../state/app-store.ts";
 import { useAccounts, useBrands } from "../../state/studio.tsx";
@@ -60,10 +62,10 @@ import {
 import {
   analysisBlocker,
   brandCard,
-  colorName,
+  brandFontFamily,
   familyGuess,
   fileTypeLabel,
-  identityFontLines,
+  fontsForFamily,
   type KitDraft,
   kitDraft,
   kitProblem,
@@ -72,16 +74,14 @@ import {
   logoRows,
   logosFromRows,
   looksLikeNegativeLogo,
-  nextColorName,
   nextLogoName,
-  normalizedHex,
   PLATFORM_NAME,
   setToken,
   type TokenRow,
   tokenRows,
+  withFontFamily,
 } from "./brand-model.ts";
 import { BrandMark, EngineSelect, LanguageSelect } from "./brand-views.tsx";
-import { AddSystemFontButton, KitFontList } from "./kit-fonts.tsx";
 import { ProductsTab } from "./products-tab.tsx";
 import { SeriesTab } from "./series-tab.tsx";
 import { SkillsSection } from "./skills-section.tsx";
@@ -89,7 +89,6 @@ import { SpecialDaysSection } from "./special-days-section.tsx";
 import { TemplatesTab } from "./templates-tab.tsx";
 import { canSeeUsersTab } from "./users-data.ts";
 import { BrandCapSection, UsersTab } from "./users-tab.tsx";
-import { VariablesTable } from "./variables-table.tsx";
 
 export const BRAND_TAB_OPTIONS: { value: BrandTab; label: string }[] = [
   { value: "general", label: "Genel" },
@@ -732,73 +731,6 @@ function UploadButton({
   );
 }
 
-function ColorRow({
-  name,
-  hex,
-  use,
-  onChange,
-  onRemove,
-}: {
-  name: string;
-  hex: string;
-  use: string;
-  onChange(next: { name?: string; hex?: string; use?: string }): void;
-  onRemove(): void;
-}) {
-  const [hexText, setHexText] = useState(hex);
-  useEffect(() => setHexText(hex), [hex]);
-  return (
-    <div className="flex items-center gap-2">
-      <label
-        className="relative size-7 shrink-0 overflow-hidden rounded-full shadow-[inset_0_0_0_1px_var(--border-default)]"
-        style={{ background: normalizedHex(hex) ?? "transparent" }}
-        title="Renk seç"
-      >
-        <input
-          type="color"
-          aria-label="Renk seç"
-          value={normalizedHex(hex)?.toLowerCase() ?? "#000000"}
-          onChange={(e) => onChange({ hex: e.target.value.toUpperCase() })}
-          className="absolute inset-0 cursor-default opacity-0"
-        />
-      </label>
-      <TextField
-        aria-label="Renk kodu"
-        className="w-[110px] font-mono"
-        value={hexText}
-        invalid={!normalizedHex(hexText)}
-        onChange={(e) => {
-          setHexText(e.target.value);
-          const normalized = normalizedHex(e.target.value);
-          if (normalized) onChange({ hex: normalized });
-        }}
-      />
-      <TextField
-        aria-label="Renk adı"
-        className="w-[150px]"
-        value={name}
-        onChange={(e) => onChange({ name: e.target.value.toLowerCase() })}
-        onBlur={() => {
-          const clean = colorName(name);
-          if (clean && clean !== name) onChange({ name: clean });
-        }}
-      />
-      <TextField
-        aria-label="Kullanım"
-        className="min-w-0 flex-1"
-        placeholder="Kullanım (ana vurgu, zemin …)"
-        value={use}
-        onChange={(e) => onChange({ use: e.target.value })}
-      />
-      <IconButton
-        icon={<IconClose size={14} strokeWidth={1.75} />}
-        label="Rengi kaldır"
-        onClick={onRemove}
-      />
-    </div>
-  );
-}
-
 // --- the profile, a versioned draft ------------------------------------------------------------------
 
 function useProfileEditor(brand: Brand, profiles: BrandProfile[]) {
@@ -894,6 +826,37 @@ function useProfileEditor(brand: Brand, profiles: BrandProfile[]) {
         },
         `v${selected?.version ?? ""} yeniden güncel.`,
       ),
+    /**
+     * One family for headings and text. A draft is saved with it; an approved profile gets a new
+     * version that is approved right away (the posts use it from then on). No profile: nothing to
+     * do here (the kit's font is used).
+     */
+    setFontFamily: async (family: string) => {
+      if (!selected) return;
+      const next = withFontFamily(tokens, family);
+      if (isDraft) {
+        setTokens(next);
+        await run(
+          () =>
+            actions.profiles.update(brand.id, selected.version, {
+              tokens: next,
+              voice,
+              designRules: rules,
+            }),
+          "Yazı tipi kaydedildi.",
+        );
+        return;
+      }
+      await run(async () => {
+        const created = await actions.profiles.create(brand.id, {
+          tokens: withFontFamily(selected.tokens, family),
+          voice: selected.voice,
+          designRules: selected.designRules,
+        });
+        await actions.profiles.approve(brand.id, created.version);
+        setVersion(created.version);
+      }, "Yazı tipi kaydedildi.");
+    },
     /** A draft copy of the selected (approved) version, to edit. */
     edit: () =>
       run(async () => {
@@ -993,193 +956,42 @@ function ProfileBar({ editor }: { editor: ProfileEditor }) {
 function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
   const kit = useKitDraft(brand, "identity");
   const { draft, change } = kit;
-  const [fontsOpen, setFontsOpen] = useState(false);
   if (!draft) return <KitLoading kit={kit} />;
-  const hasProfile = editor.selected !== null && editor.selected !== undefined;
-  // Colours and fonts open as a summary; "Düzenle" shows the fields.
-  const setPalette = (row: TokenRow, next: { name?: string; hex?: string }) =>
-    change((d) => ({
-      ...d,
-      palette: d.palette.map((c, i) => (String(i) === row.path[1] ? { ...c, ...next } : c)),
-    }));
-  const fontLines = identityFontLines(editor.rows, draft.fonts);
-
-  const paletteEditor = (
-    <>
-      {draft.palette.length === 0 ? (
-        <Empty>Renk yok.</Empty>
-      ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(440px,1fr))] gap-x-6 gap-y-2">
-          {draft.palette.map((color, index) => (
-            <ColorRow
-              key={index}
-              name={color.name}
-              hex={color.hex}
-              use={color.use ?? ""}
-              onChange={(next) =>
-                change((d) => ({
-                  ...d,
-                  palette: d.palette.map((c, i) => (i === index ? { ...c, ...next } : c)),
-                }))
-              }
-              onRemove={() =>
-                change((d) => ({ ...d, palette: d.palette.filter((_, i) => i !== index) }))
-              }
-            />
-          ))}
-        </div>
-      )}
-    </>
-  );
-  const addColor = (
-    <Button
-      size="sm"
-      icon={<IconPlus size={12} strokeWidth={2} />}
-      onClick={() =>
-        change((d) => ({
-          ...d,
-          palette: [...d.palette, { name: nextColorName(d), hex: "#FF6A00" }],
-        }))
-      }
-    >
-      Renk ekle
-    </Button>
-  );
-
+  const family = brandFontFamily(editor.rows, draft.fonts);
   return (
     <div className="flex flex-col gap-8 pt-1">
-      <ProfileBar editor={editor} />
       <KitStatus kit={kit} />
-
       <LogosEditor brand={brand} kit={kit} draft={draft} />
-
-      {hasProfile ? (
-        <KitSection
-          title="Değişkenler"
-          detail={
-            editor.isDraft
-              ? "Postların renkleri, yazı tipleri, boşlukları ve köşeleri. Değere tıklayıp değiştir; bitince yukarıdan Onayla."
-              : "Postların renkleri, yazı tipleri, boşlukları ve köşeleri. Değiştirmek için Düzenle."
-          }
-          action={
-            !editor.isDraft && (
-              <Button size="sm" disabled={editor.busy} onClick={() => void editor.edit()}>
-                Düzenle
-              </Button>
-            )
-          }
+      <KitSection title="Yazı tipi">
+        <Row
+          label="Font ailesi"
+          detail="Postlardaki başlık ve metinler bu yazı tipiyle yazılır. Mac'te yüklü yazı tiplerinden seçilir."
         >
-          <VariablesTable
-            rows={editor.rows}
-            editable={editor.isDraft}
-            onSet={editor.setTokenValue}
-          />
-        </KitSection>
-      ) : (
-        <KitSection
-          title="Değişkenler"
-          detail="Markanın renkleri. AI analizi bunları aynen kullanır; ad küçük harf ve tire ile (ana-vurgu)."
-        >
-          <VariablesTable
-            rows={draft.palette.map((color, index) => ({
-              path: ["palette", String(index)],
-              label: color.name,
-              group: "Renkler" as const,
-              kind: "color" as const,
-              value: color.hex,
-              note: color.use ?? null,
-            }))}
-            editable
-            onSet={(row, value) => {
-              const hex = normalizedHex(value);
-              if (!hex) return "Renk #RRGGBB biçiminde olmalı.";
-              setPalette(row, { hex });
-              return null;
+          {editor.busy && <Spinner size={13} />}
+          <FontPicker
+            label="Font ailesi"
+            className="w-[240px]"
+            placeholder="Sistem fontu"
+            value={family ? { family } : null}
+            pinned={family ? [family] : []}
+            disabledReason={(name) =>
+              isKitFamilyName(name)
+                ? null
+                : "Bu ad kullanılamaz (yalnızca harf, rakam, boşluk, tire)."
+            }
+            onChange={(choice) => {
+              if (family && choice.family.toLowerCase() === family.toLowerCase()) return;
+              change((d) => ({ ...d, fonts: fontsForFamily(d.fonts, choice.family) }));
+              void editor.setFontFamily(choice.family);
             }}
-            onRename={(row, name) => setPalette(row, { name: name.toLowerCase() })}
-            onRemove={(row) =>
-              change((d) => ({
-                ...d,
-                palette: d.palette.filter((_, i) => String(i) !== row.path[1]),
-              }))
-            }
-            onCreate={() =>
-              change((d) => ({
-                ...d,
-                palette: [...d.palette, { name: nextColorName(d), hex: "#FF6A00" }],
-              }))
-            }
           />
-        </KitSection>
-      )}
-
-      <KitSection
-        title={hasProfile ? "Yazı tipi dosyaları" : "Yazı tipleri"}
-        detail={
-          fontsOpen
-            ? "Mac'te yüklü yazı tipleri adıyla kullanılır; aynı ailenin dosyası, yüklü olmayan bir Mac için yedektir."
-            : undefined
-        }
-        action={
-          <div className="flex items-center gap-2">
-            {fontsOpen && (
-              <>
-                <AddSystemFontButton
-                  fonts={draft.fonts}
-                  onChange={(fonts) => change((d) => ({ ...d, fonts }))}
-                />
-                <UploadButton
-                  label="Font yükle"
-                  accept=".woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf"
-                  onFiles={(f) => void kit.uploadFiles(f, "font")}
-                />
-              </>
-            )}
-            <Button size="sm" onClick={() => setFontsOpen((open) => !open)}>
-              {fontsOpen ? "Kapat" : "Düzenle"}
-            </Button>
-          </div>
-        }
-      >
-        {fontsOpen ? (
-          <KitFontList
-            fonts={draft.fonts}
-            fileName={(id) => kit.asset(id)?.originalFilename ?? ""}
-            onChange={(fonts) => change((d) => ({ ...d, fonts }))}
-          />
-        ) : fontLines.length === 0 ? (
-          <Empty>Yazı tipi yok.</Empty>
-        ) : (
-          <ul className="flex flex-col gap-0.5">
-            {fontLines.map((line) => (
-              <li key={line.role} className="text-body text-fg">
-                <span className="text-fg-2">{line.role}:</span> {line.family}
-              </li>
-            ))}
-          </ul>
+        </Row>
+        {editor.error && (
+          <p className="text-body text-danger" role="alert">
+            {editor.error}
+          </p>
         )}
       </KitSection>
-
-      {hasProfile && (
-        <details className="group border-t border-hairline pt-4">
-          <summary className="cursor-default list-none text-heading font-semibold text-fg">
-            <span className="mr-2 inline-block text-fg-3 transition-transform group-open:rotate-90">
-              ›
-            </span>
-            Analizde sabit tutulacak renkler
-          </summary>
-          <div className="flex flex-col gap-3 pt-3">
-            <div className="flex items-end gap-3">
-              <p className="min-w-0 flex-1 text-body text-fg-2">
-                “AI ile analiz et” yeni bir profil çıkarırken buradaki renkleri aynen korur. Boşsa
-                renkleri örnek postlardan okur.
-              </p>
-              {addColor}
-            </div>
-            {paletteEditor}
-          </div>
-        </details>
-      )}
     </div>
   );
 }

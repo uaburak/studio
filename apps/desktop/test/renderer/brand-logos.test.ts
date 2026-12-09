@@ -89,3 +89,32 @@ describe("logo rows from older labels", () => {
     ]);
   });
 });
+
+describe("one font family", () => {
+  it("reads the family from the profile, else the kit; writes it for headings and text", async () => {
+    const { brandFontFamily, fontsForFamily, tokenRows, withFontFamily } = await import(
+      "../../src/renderer/features/brand/brand-model.ts"
+    );
+    expect(brandFontFamily([], [])).toBeNull();
+    const kit = fontsForFamily([], "Matter");
+    expect(kit).toEqual([
+      { source: "system", family: "Matter", role: "any", styles: [], licenseNote: "" },
+    ]);
+    expect(brandFontFamily([], kit)).toBe("Matter");
+    const tokens = withFontFamily(
+      {
+        color: { ink: "#111111" },
+        font: { display: { family: "Inter", files: ["fonts/i.woff2"] } },
+      },
+      "Matter",
+    );
+    expect(tokens).toEqual({
+      color: { ink: "#111111" },
+      font: {
+        display: { family: "Matter", files: [], system: true },
+        text: { family: "Matter", files: [], system: true },
+      },
+    });
+    expect(brandFontFamily(tokenRows(tokens), [])).toBe("Matter");
+  });
+});
