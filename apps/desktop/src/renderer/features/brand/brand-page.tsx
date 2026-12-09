@@ -1399,11 +1399,10 @@ function LogoSlot({
   return (
     <div className="flex w-[92px] flex-col" title={fileType ? `${title} · ${fileType}` : title}>
       <div
-        // Only the light version's place has a ground, white (a dark logo would not
-        // show on the app's dark surface); the dark version's place and the viewer have none.
+        // Each place shows the ground its version is for: white, black. The viewer has none.
         className={cn(
           "group/slot relative flex h-[34px] items-center justify-center overflow-hidden rounded-[8px] shadow-[inset_0_0_0_1px_var(--border-hairline)]",
-          slot === "light" && "bg-white",
+          slot === "light" ? "bg-white" : "bg-black",
         )}
       >
         {logo ? (
@@ -1432,7 +1431,9 @@ function LogoSlot({
             onClick={() => input.current?.click()}
             className={cn(
               "flex size-full items-center justify-center gap-1.5 text-footnote disabled:opacity-40",
-              slot === "light" ? "text-black/55 hover:text-black" : "text-fg-3 hover:text-fg",
+              slot === "light"
+                ? "text-black/55 hover:text-black"
+                : "text-white/65 hover:text-white",
             )}
           >
             {slot === "dark" ? "+ Koyu zemin" : "+ Açık zemin"}
