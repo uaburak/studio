@@ -103,9 +103,6 @@ export function brandTabOptions(_access: Access): { value: BrandTab; label: stri
   return BRAND_TAB_OPTIONS;
 }
 
-const TEXT_AREA =
-  "selectable w-full resize-y rounded-[12px] bg-field px-3 py-2 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none read-only:text-fg-2";
-
 export default function BrandPage({ brandId, tab }: { brandId: string; tab: BrandTab }) {
   const brands = useBrands();
   const brand = (brands.data ?? []).find((b) => b.id === brandId);
@@ -753,8 +750,6 @@ function useProfileEditor(brand: Brand, profiles: BrandProfile[]) {
 
   const rows = useMemo(() => tokenRows(tokens), [tokens]);
   const isDraft = selected?.status === "draft";
-  /** The voice or the design rules differ from what is saved. */
-  const dirty = !!selected && (voice !== selected.voice || rules !== selected.designRules);
 
   const run = async (work: () => Promise<unknown>, message: string) => {
     setBusy(true);
@@ -792,16 +787,19 @@ function useProfileEditor(brand: Brand, profiles: BrandProfile[]) {
   return {
     selected,
     isDraft,
-    dirty,
     busy,
     error,
     rows,
     voice,
     rules,
-    setVoice,
-    setRules,
-    /** Saves the voice and the design rules as typed. */
-    saveTexts: () => run(() => publish({ tokens, voice, rules }), "Kaydedildi."),
+    /** Saves the voice and / or the design rules. */
+    saveTexts: (next: { voice?: string; rules?: string }) => {
+      const v = next.voice ?? voice;
+      const r = next.rules ?? rules;
+      setVoice(v);
+      setRules(r);
+      return run(() => publish({ tokens, voice: v, rules: r }), "Kaydedildi.");
+    },
     /** An analysis' profile that is not in use yet: use it for the posts. */
     use: () =>
       run(async () => {
@@ -1147,6 +1145,11 @@ function LogoSlot({
 // --- Ses ve kurallar -----------------------------------------------------------------------------------
 
 type VoiceDoc = "notes" | "voice" | "rules";
+const VOICE_DOC_TITLE: Record<VoiceDoc, string> = {
+  notes: "Marka notları",
+  voice: "Ton ve ses",
+  rules: "Tasarım kuralları",
+};
 
 /**
  * The brand's texts as a list (what each is for, how long it is); a row opens its text in the
@@ -1157,16 +1160,18 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
   const kit = useKitDraft(brand, "voice");
   const { draft, change } = kit;
   const [open, setOpen] = useState<VoiceDoc | null>(null);
+  /** The open text as typed; it is written only by "Kaydet". */
+  const [text, setText] = useState("");
   // The text lives in Ayrıntılar while one is open; closing the panel (or picking another pane)
   // closes the text, and leaving the section gives Ayrıntılar back.
   const inDetails = useAppStore((s) => s.panelPresented && s.panelPane === "details");
   useEffect(() => {
-    claimDetailSlot(open !== null);
+    claimDetailSlot(open ? VOICE_DOC_TITLE[open] : null);
   }, [open]);
   useEffect(() => {
     if (!inDetails) setOpen(null);
   }, [inDetails]);
-  useEffect(() => () => claimDetailSlot(false), []);
+  useEffect(() => () => claimDetailSlot(null), []);
   if (!draft) return <KitLoading kit={kit} />;
   const hasProfile = editor.selected !== null && editor.selected !== undefined;
   const docs: {
@@ -1176,35 +1181,37 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
     text: string;
     /** Part of the profile: there once a profile exists, edited in a draft. */
     profile: boolean;
-    set(text: string): void;
+    save(text: string): void;
   }[] = [
     {
       id: "notes",
-      title: "Marka notları",
+      title: VOICE_DOC_TITLE.notes,
       detail:
         "Markayı kendi cümlelerinle anlat: ne yapar, kime seslenir, nelerden kaçınır. AI analizi ve sohbet bunları okur.",
       text: draft.notes,
       profile: false,
-      set: (text) => change((d) => ({ ...d, notes: text })),
+      save: (next) => change((d) => ({ ...d, notes: next })),
     },
     {
       id: "voice",
-      title: "Ton ve ses",
+      title: VOICE_DOC_TITLE.voice,
       detail: "Metinler nasıl yazılır: hitap, cümle uzunluğu, hashtag ve çağrı kuralları.",
       text: editor.voice,
       profile: true,
-      set: editor.setVoice,
+      save: (next) => void editor.saveTexts({ voice: next }),
     },
     {
       id: "rules",
-      title: "Tasarım kuralları",
+      title: VOICE_DOC_TITLE.rules,
       detail: "Postlar nasıl tasarlanır: yazı hiyerarşisi, boşluk, renk oranları, logo kullanımı.",
       text: editor.rules,
       profile: true,
-      set: editor.setRules,
+      save: (next) => void editor.saveTexts({ rules: next }),
     },
   ];
   const shown = docs.find((d) => d.id === open) ?? null;
+  const missing = shown?.profile === true && !hasProfile;
+  const changed = shown !== null && text !== shown.text;
   return (
     <div className="flex flex-col gap-8 pt-1">
       <ProfileNotice editor={editor} />
@@ -1220,6 +1227,7 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
                 return;
               }
               useAppStore.getState().showPanel("details");
+              setText(doc.text);
               setOpen(doc.id);
             }}
             className={cn(
@@ -1242,50 +1250,29 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
       </div>
       {shown && (
         <InDetailSlot>
-          <div className="flex flex-col gap-3">
-            <div className="flex items-start gap-2">
-              <div className="min-w-0 flex-1">
-                <h2 className="text-heading font-semibold text-fg">{shown.title}</h2>
-                <p className="text-body text-fg-2">{shown.detail}</p>
-              </div>
-              <IconButton
-                icon={<IconClose size={14} strokeWidth={1.75} />}
-                label="Metni kapat"
-                onClick={() => setOpen(null)}
-              />
-            </div>
-            {shown.profile && !hasProfile ? (
-              <p className="text-body text-fg-3">
-                Bu metin marka profilinin parçası; profil henüz yok. İçerik bölümüne örnek postlar
-                ekleyip “AI ile analiz et” ile çıkarabilirsin.
-              </p>
-            ) : (
-              <>
-                <textarea
-                  aria-label={shown.id === "notes" ? "Notlar" : shown.title}
-                  value={shown.text}
-                  onChange={(e) => shown.set(e.target.value)}
-                  className={cn(TEXT_AREA, "h-[calc(100vh-250px)] min-h-[240px] resize-none")}
-                />
-                {shown.profile ? (
-                  <div className="flex items-center gap-2">
-                    <p className="min-w-0 flex-1 text-footnote text-fg-3">
-                      {editor.dirty ? "Kaydedilmemiş değişiklik var." : "Kaydedildi."}
-                    </p>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={!editor.dirty || editor.busy}
-                      onClick={() => void editor.saveTexts()}
-                    >
-                      Kaydet
-                    </Button>
-                  </div>
-                ) : (
-                  <KitStatus kit={kit} />
-                )}
-              </>
-            )}
+          {missing ? (
+            <p className="flex-1 px-4 pt-3.5 text-body text-fg-3">
+              Bu metin marka profilinin parçası; profil henüz yok. İçerik bölümüne örnek postlar
+              ekleyip “AI ile analiz et” ile çıkarabilirsin.
+            </p>
+          ) : (
+            <textarea
+              aria-label={shown.id === "notes" ? "Notlar" : shown.title}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              spellCheck={false}
+              className="selectable scroll-area min-h-0 flex-1 resize-none bg-transparent px-4 pt-3.5 pb-4 text-body text-fg outline-none"
+            />
+          )}
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-hairline px-4 py-3">
+            <Button onClick={() => setOpen(null)}>Vazgeç</Button>
+            <Button
+              variant="primary"
+              disabled={missing || !changed || editor.busy}
+              onClick={() => shown.save(text)}
+            >
+              Kaydet
+            </Button>
           </div>
         </InDetailSlot>
       )}

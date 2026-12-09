@@ -88,6 +88,7 @@ export { PANEL_WIDTH, PANEL_WIDTH_EXPANDED };
 
 export function RightPanel({ width }: { width: number }) {
   const pane = useAppStore((s) => s.panelPane);
+  const lent = useDetailSlot((s) => s.title);
   if (pane === "post") {
     // The open post's Düzenle / Sohbet panel: the post workspace renders into it (and scrolls
     // its own parts: the edit panel's sections, the chat's transcript).
@@ -98,6 +99,19 @@ export function RightPanel({ width }: { width: number }) {
         style={{ width }}
       >
         <WorkspaceSlot name="panel" className="flex min-h-0 flex-1 flex-col" />
+      </aside>
+    );
+  }
+  // The page shows something of its own in Ayrıntılar (a brand's text, Marka → Ses ve kurallar):
+  // it fills the panel, edge to edge, and scrolls its own text.
+  if (pane === "details" && lent !== null) {
+    return (
+      <aside
+        aria-label={lent}
+        className="flex h-full shrink-0 flex-col border-l border-hairline bg-page"
+        style={{ width }}
+      >
+        <DetailSlot className="flex min-h-0 flex-1 flex-col" />
       </aside>
     );
   }
@@ -210,9 +224,6 @@ export function PanelRow({
 function DetailsPane() {
   const route = useAppStore((s) => s.route);
   const brandId = usePanelBrandId();
-  // The page shows something of its own here (a brand's text, Marka → Ses ve kurallar).
-  const claimed = useDetailSlot((s) => s.claimed);
-  if (claimed) return <DetailSlot />;
   return (
     <>
       {brandId && <ApprovalsSection brandId={brandId} />}

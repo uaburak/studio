@@ -3,9 +3,11 @@
 // tool icons (they only switch the right panel) and the panel header above the panel. Chats
 // and posts are switched from the sidebar. While a post is open on the canvas, its title area
 // and its panel's header are slots the post workspace renders into (features/post-editor/slots).
+
 import type { ConversationList } from "@studio/contract";
 import { type InfiniteData, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { useDetailSlot } from "../../features/brand/detail-slot.tsx";
 import { isPageRoute, PageTitle } from "../../features/page-title.tsx";
 import { WorkspaceSlot } from "../../features/post-editor/slots.tsx";
 import { useWorkspaceStore } from "../../features/post-editor/workspace-store.ts";
@@ -110,6 +112,8 @@ export function PanelTools() {
 
 export function PanelHeader() {
   const pane = useAppStore((s) => s.panelPane);
+  // A text the page opened in Ayrıntılar (Marka → Ses ve kurallar) gives the panel its title.
+  const lent = useDetailSlot((s) => s.title);
   const postOpen = useWorkspaceStore((s) => s.active !== null);
   const expanded = useAppStore((s) => panelWidthOf(s) >= PANEL_WIDTH_EXPANDED);
   const toggleExpanded = useAppStore((s) => s.togglePanelExpanded);
@@ -124,7 +128,7 @@ export function PanelHeader() {
         />
       ) : (
         <h2 className="min-w-0 flex-1 truncate text-body font-medium text-fg">
-          {panelTitle(pane)}
+          {pane === "details" && lent !== null ? lent : panelTitle(pane)}
         </h2>
       )}
       <IconButton

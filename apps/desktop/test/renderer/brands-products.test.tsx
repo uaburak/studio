@@ -224,6 +224,8 @@ describe("brand profile sections", () => {
     fireEvent.change(await screen.findByRole("textbox", { name: "Notlar" }), {
       target: { value: "Hedef kitle: çiftçiler" },
     });
+    // Nothing is written until "Kaydet".
+    await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
     expect(put).not.toHaveBeenCalled();
     rerender(
       <QueryClientProvider client={queryClient}>

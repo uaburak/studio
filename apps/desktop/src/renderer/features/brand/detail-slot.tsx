@@ -6,22 +6,23 @@ import { createPortal } from "react-dom";
 import { create } from "zustand";
 
 interface DetailSlotState {
-  /** Something on the page shows in Ayrıntılar instead of its usual sections. */
-  claimed: boolean;
+  /** Set: the page shows something in Ayrıntılar instead of its sections, under this title. */
+  title: string | null;
   el: HTMLElement | null;
 }
 
-export const useDetailSlot = create<DetailSlotState>(() => ({ claimed: false, el: null }));
+export const useDetailSlot = create<DetailSlotState>(() => ({ title: null, el: null }));
 
-export function claimDetailSlot(claimed: boolean): void {
-  if (useDetailSlot.getState().claimed !== claimed) useDetailSlot.setState({ claimed });
+export function claimDetailSlot(title: string | null): void {
+  if (useDetailSlot.getState().title !== title) useDetailSlot.setState({ title });
 }
 
 /** Where the page's content lands (Ayrıntılar renders this while the slot is claimed). */
-export function DetailSlot() {
+export function DetailSlot({ className }: { className?: string }) {
   return (
     <div
       data-detail-slot=""
+      className={className}
       ref={(el) => {
         useDetailSlot.setState({ el });
         return () => {
