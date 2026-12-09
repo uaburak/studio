@@ -219,7 +219,7 @@ export function ProductsTab({ brand }: { brand: Brand }) {
               />
             )}
             <Button
-              variant="primary"
+              size="sm"
               icon={<IconPlus size={14} strokeWidth={2} />}
               onClick={() => setEditing("new")}
             >

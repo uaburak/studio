@@ -204,10 +204,15 @@ const usersWithPanel = (
   </>
 );
 
-/** Opens `name`'s row; the user's details in the right panel. */
+/** `name`'s row (its role and state are in it). */
 async function openUser(list: HTMLElement, name: string): Promise<HTMLElement> {
-  await userEvent.click(within(list).getByRole("button", { name: new RegExp(`^${name}`) }));
-  return document.querySelector("[data-detail-slot]") as HTMLElement;
+  return within(list).getByText(name).closest("li") as HTMLElement;
+}
+
+/** Picks `action` from the "…" menu of a user's row. */
+async function userAction(row: HTMLElement, action: string | RegExp) {
+  await userEvent.click(within(row).getByRole("button", { name: /işlemleri$/ }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: action }));
 }
 
 function wrap(ui: ReactNode, api: unknown, access: Access = OWNER) {
@@ -394,7 +399,7 @@ describe("the brand's users tab", () => {
     const view = wrap(usersWithPanel, api, OWNER);
     const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
     const cem = await openUser(list, "Cem");
-    await userEvent.click(within(cem).getByRole("button", { name: "Parola belirle" }));
+    await userAction(cem, "Parola belirle");
     const dialog = screen.getByRole("dialog", { name: "Parola belirle" });
     await userEvent.type(within(dialog).getByLabelText("Yeni parola"), "yeni-parola");
     await userEvent.click(within(dialog).getByRole("button", { name: "Kaydet" }));
@@ -408,8 +413,9 @@ describe("the brand's users tab", () => {
     const cloudList = await screen.findByRole("list", { name: "Marka kullanıcıları" });
     expect(screen.queryByRole("button", { name: "Kullanıcı ekle" })).toBeNull();
     const cloudCem = await openUser(cloudList, "Cem");
-    expect(within(cloudCem).queryByRole("button", { name: "Parola belirle" })).toBeNull();
-    expect(within(cloudCem).getAllByRole("button", { name: /davet/ }).length).toBeGreaterThan(0);
+    await userEvent.click(within(cloudCem).getByRole("button", { name: /işlemleri$/ }));
+    expect(await screen.findByRole("menuitem", { name: /davet/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Parola belirle" })).toBeNull();
   });
 
   it("adding by e-mail shows the one-time code with copy, a QR code and its expiry", async () => {
@@ -443,7 +449,7 @@ describe("the brand's users tab", () => {
     wrap(usersWithPanel, api, OWNER);
     const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
     const cem = await openUser(list, "Cem");
-    await userEvent.click(within(cem).getByRole("button", { name: "Markadan çıkar" }));
+    await userAction(cem, "Markadan çıkar");
     expect(api.brandUsers.remove).not.toHaveBeenCalled();
     const ask = screen.getByRole("dialog", { name: "Markadan çıkarılsın mı?" });
     expect(ask).toHaveTextContent("Cem artık MTM Agro markasını göremez");
@@ -495,7 +501,7 @@ describe("the brand's users tab", () => {
     );
     const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
     const cem = await openUser(list, "Cem");
-    await userEvent.click(within(cem).getByRole("button", { name: "Yeniden davet" }));
+    await userAction(cem, "Yeniden davet");
     const ask = await screen.findByRole("dialog", { name: "Parolanı tekrar gir" });
     await userEvent.type(within(ask).getByLabelText("Parola"), "parola-uzun-1");
     await userEvent.click(within(ask).getByRole("button", { name: "Onayla" }));

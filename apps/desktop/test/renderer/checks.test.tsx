@@ -601,8 +601,7 @@ describe("check settings", () => {
           updatedAt: null,
         } satisfies BrandCheckSettings),
     );
-    // A row opens its part in the right panel.
-    await user.click(screen.getByRole("button", { name: /^Sıkılık/ }));
+    // The strictness is chosen in its row.
     await user.click(await screen.findByRole("radio", { name: "Sıkı" }));
     await waitFor(() => expect(put).toHaveBeenCalled(), { timeout: 2_000 });
     expect(put.mock.calls[0]?.[1]).toMatchObject({ strictness: "strict" });

@@ -139,9 +139,19 @@ export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
           />
           <DetailRow
             label="Ritim"
-            value={RHYTHM_OPTIONS.find((o) => o.value === settings?.rhythm)?.label}
+            detail="Zeminlerin ve tarzların sırası."
             selected={open === "rhythm"}
             onClick={() => toggle("rhythm")}
+            trailing={
+              settings && (
+                <SegmentedControl<SeriesSettings["rhythm"]>
+                  label="Ritim"
+                  value={settings.rhythm}
+                  onChange={(mode) => save(setRhythmMode(settings, mode, profile))}
+                  options={RHYTHM_OPTIONS}
+                />
+              )
+            }
           />
           <DetailRow
             label="Açıklama tonu"
@@ -211,16 +221,6 @@ export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
               )}
               {open === "rhythm" && (
                 <section aria-label="Ritim" className="flex flex-col gap-3">
-                  <div className="flex flex-wrap items-center gap-3">
-                    {settings && (
-                      <SegmentedControl<SeriesSettings["rhythm"]>
-                        label="Ritim"
-                        value={settings.rhythm}
-                        onChange={(mode) => save(setRhythmMode(settings, mode, profile))}
-                        options={RHYTHM_OPTIONS}
-                      />
-                    )}
-                  </div>
                   {profile.rhythm.length === 0 ? (
                     <p className="text-body text-fg-3">
                       Güvenilir bir desen bulunamadı (en az 7 postluk ve %85 tutarlı bir sıra

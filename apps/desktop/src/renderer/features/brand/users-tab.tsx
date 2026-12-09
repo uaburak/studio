@@ -18,8 +18,16 @@ import type {
   BrandUserWithInvite,
 } from "@studio/contract";
 import { useState } from "react";
-import { Button, SegmentedControl, TagPill, TextField } from "../../components/ui/controls.tsx";
+import {
+  Button,
+  IconButton,
+  SegmentedControl,
+  TagPill,
+  TextField,
+} from "../../components/ui/controls.tsx";
 import { ConfirmDialog, Dialog } from "../../components/ui/dialog.tsx";
+import { IconEllipsis } from "../../components/ui/icons.tsx";
+import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
 import { QrCode } from "../../components/ui/qr-code.tsx";
 import { describeError } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
@@ -33,7 +41,7 @@ import {
   passwordProblem,
   usernameProblem,
 } from "../users/credentials.ts";
-import { DetailPanel, DetailRow } from "./detail-slot.tsx";
+import { DetailRow } from "./detail-slot.tsx";
 import {
   addableRoles,
   BRAND_ROLE_LABEL,
@@ -345,8 +353,6 @@ function UserRow({
   user,
   brandId,
   canSetPassword,
-  selected,
-  onSelect,
   onInvite,
   onPassword,
   onRemove,
@@ -354,9 +360,6 @@ function UserRow({
   user: BrandUser;
   brandId: string;
   canSetPassword: boolean;
-  /** The user's details are open in the right panel. */
-  selected: boolean;
-  onSelect(): void;
   onInvite(user: BrandUser): void;
   onPassword(user: BrandUser): void;
   onRemove(user: BrandUser): void;
@@ -366,64 +369,67 @@ function UserRow({
   const showToast = useAppStore((s) => s.showToast);
   const manage = canManageUser(access, user);
   const roleEditable = canChangeRole(access, user);
+  // What can be done with the account: few and rare, so they wait in a menu.
+  const menu: MenuEntry[] = [
+    ...(canSetPassword
+      ? [{ id: "password", label: "Parola belirle", onSelect: () => onPassword(user) }]
+      : []),
+    {
+      id: "invite",
+      label: user.status === "invited" ? "Yeniden davet" : "Yeni davet",
+      onSelect: () => onInvite(user),
+    },
+    { type: "separator" },
+    { id: "remove", label: "Markadan çıkar", danger: true, onSelect: () => onRemove(user) },
+  ];
   return (
     <li data-user-row={user.id}>
       <DetailRow
         label={user.name}
         detail={accountLine(user)}
-        value={`${user.roleLabel} · ${USER_STATUS_LABEL[user.status]}`}
-        selected={selected}
-        onClick={onSelect}
-      />
-      {selected && (
-        <DetailPanel title={user.name} onClose={onSelect}>
-          <div className="flex flex-col gap-4">
-            <p className="text-body text-fg-2">{accountLine(user)}</p>
-            <div className="flex items-center gap-3">
-              <span className="min-w-0 flex-1 text-body text-fg">Rol</span>
-              {roleEditable ? (
-                <select
-                  aria-label={`${user.name} rolü`}
-                  value={user.role}
-                  onChange={(e) => {
-                    const role = e.target.value as BrandUserRole;
-                    actions
-                      .setRole(user.id, role)
-                      .catch((error: unknown) =>
-                        showToast({ message: describeError(error), tone: "danger" }),
-                      );
-                  }}
-                  className="no-drag h-7 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control"
-                >
-                  <option value="member">Admin</option>
-                  <option value="client">Müşteri</option>
-                </select>
-              ) : (
-                <TagPill tone={user.role === "member" ? "accent" : "neutral"}>
-                  {user.roleLabel}
-                </TagPill>
-              )}
-            </div>
-            <div className="flex items-center gap-3">
-              <span className="min-w-0 flex-1 text-body text-fg">Durum</span>
-              <TagPill tone={USER_STATUS_TONE[user.status]}>
-                {USER_STATUS_LABEL[user.status]}
+        trailing={
+          <>
+            <TagPill tone={USER_STATUS_TONE[user.status]}>{USER_STATUS_LABEL[user.status]}</TagPill>
+            {roleEditable ? (
+              <select
+                aria-label={`${user.name} rolü`}
+                value={user.role}
+                onChange={(e) => {
+                  const role = e.target.value as BrandUserRole;
+                  actions
+                    .setRole(user.id, role)
+                    .catch((error: unknown) =>
+                      showToast({ message: describeError(error), tone: "danger" }),
+                    );
+                }}
+                className="no-drag h-7 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control"
+              >
+                <option value="member">Admin</option>
+                <option value="client">Müşteri</option>
+              </select>
+            ) : (
+              <TagPill tone={user.role === "member" ? "accent" : "neutral"}>
+                {user.roleLabel}
               </TagPill>
-            </div>
-            {manage && (
-              <div className="flex flex-col items-stretch gap-2 border-t border-hairline pt-4">
-                {canSetPassword && <Button onClick={() => onPassword(user)}>Parola belirle</Button>}
-                <Button onClick={() => onInvite(user)}>
-                  {user.status === "invited" ? "Yeniden davet" : "Yeni davet"}
-                </Button>
-                <Button variant="ghost" className="text-danger" onClick={() => onRemove(user)}>
-                  Markadan çıkar
-                </Button>
-              </div>
             )}
-          </div>
-        </DetailPanel>
-      )}
+            {manage && (
+              <MenuButton entries={menu} placement="bottom-end" label={`${user.name} işlemleri`}>
+                {({ ref, onClick, onKeyDown, open, ...aria }) => (
+                  <IconButton
+                    ref={ref}
+                    icon={<IconEllipsis size={16} strokeWidth={1.5} />}
+                    label={`${user.name} işlemleri`}
+                    selected={open}
+                    onClick={onClick}
+                    onKeyDown={onKeyDown}
+                    {...aria}
+                  />
+                )}
+              </MenuButton>
+            )}
+          </>
+        }
+      />
     </li>
   );
 }
@@ -434,7 +440,6 @@ export function UsersTab({ brand }: { brand: Brand }) {
   const actions = useBrandUserActions(brand.id);
   const showToast = useAppStore((s) => s.showToast);
   const [adding, setAdding] = useState(false);
-  const [opened, setOpened] = useState<string | null>(null);
   const [issued, setIssued] = useState<BrandUserWithInvite | null>(null);
   const [removing, setRemoving] = useState<BrandUser | null>(null);
   const [passwordFor, setPasswordFor] = useState<BrandUser | null>(null);
@@ -461,20 +466,18 @@ export function UsersTab({ brand }: { brand: Brand }) {
   };
 
   return (
-    <div className="flex max-w-[960px] flex-col">
-      <div className="flex items-center gap-3 border-b border-hairline py-3">
+    <div className="flex flex-col">
+      <div className="flex items-end gap-3 pb-3">
         <div className="min-w-0 flex-1">
-          <div className="text-body-lg text-fg">Kullanıcılar</div>
-          <div className="text-body text-fg-2">
+          <h2 className="text-heading font-semibold text-fg">Kullanıcılar</h2>
+          <p className="text-body text-fg-2">
             {`${roles.includes("member") ? "Bu markanın Admin ve müşteri hesapları." : "Bu markanın müşteri hesapları."} ${
-              creating
-                ? "Yeni hesap kullanıcı adı ve parolayla hemen açılır."
-                : "Yeni hesaplar Studio'nun çalıştığı Mac'ten açılır."
+              creating ? "" : "Yeni hesaplar Studio'nun çalıştığı Mac'ten açılır."
             }`}
-          </div>
+          </p>
         </div>
         {creating && (
-          <Button variant="primary" onClick={() => setAdding(true)}>
+          <Button size="sm" onClick={() => setAdding(true)}>
             Kullanıcı ekle
           </Button>
         )}
@@ -495,8 +498,6 @@ export function UsersTab({ brand }: { brand: Brand }) {
               user={user}
               brandId={brand.id}
               canSetPassword={creating}
-              selected={opened === user.id}
-              onSelect={() => setOpened(opened === user.id ? null : user.id)}
               onInvite={(u) => void reinvite(u)}
               onPassword={setPasswordFor}
               onRemove={setRemoving}
@@ -594,64 +595,62 @@ export function BrandCapSection({ brandId }: { brandId: string }) {
   };
   const parsed = parseCap(shown);
   return (
-    <div
-      data-brand-cap=""
-      className="flex min-h-[60px] items-center gap-6 border-b border-hairline py-3"
-    >
-      <div className="min-w-0 flex-1">
-        <div className="text-body-lg text-fg">Aylık yapay zekâ tavanı</div>
-        <div className="text-body text-fg-2">
-          {spend.isLoading
-            ? "Yükleniyor…"
-            : spend.isError
-              ? describeError(spend.error)
-              : data
-                ? spendLine(data)
-                : ""}
-        </div>
-        {data?.exhausted ? (
-          <div className="text-body text-danger">
-            Tavan doldu: bu markanın yeni ücretli üretimleri ay sonuna kadar yapılmaz.
-          </div>
-        ) : data?.warning ? (
-          <div className="text-body text-warning">Tavanın %80'i aşıldı.</div>
-        ) : null}
-        <div className="text-footnote text-fg-3">
-          {editable
-            ? "USD; boş bırakılırsa tavan yok. Dolunca bu markanın yeni ücretli işleri reddedilir. Genel bütçe ayrıca geçerli."
-            : "Tavanı Süper admin belirler."}
-        </div>
-        {error && (
-          <div role="alert" className="text-footnote text-danger">
-            {error}
-          </div>
-        )}
-      </div>
-      {editable && (
-        <div className="flex shrink-0 items-center gap-2">
-          <TextField
-            aria-label="Aylık tavan (USD)"
-            className="w-[120px]"
-            placeholder="Tavan yok"
-            inputMode="decimal"
-            value={shown}
-            onChange={(e) => setText(e.target.value)}
-          />
-          <Button
-            disabled={busy || parsed === undefined || text === null}
-            onClick={() => {
-              if (parsed !== undefined) void save(parsed);
-            }}
-          >
-            Kaydet
-          </Button>
-          {data?.monthlyCapUsd != null && (
-            <Button variant="ghost" disabled={busy} onClick={() => void save(null)}>
-              Kaldır
-            </Button>
-          )}
-        </div>
-      )}
+    <div data-brand-cap="">
+      <DetailRow
+        label="Aylık yapay zekâ tavanı"
+        detail={
+          error ? (
+            <span role="alert" className="text-danger">
+              {error}
+            </span>
+          ) : spend.isLoading ? (
+            "Yükleniyor…"
+          ) : spend.isError ? (
+            describeError(spend.error)
+          ) : data ? (
+            <>
+              <span className="block">{spendLine(data)}</span>
+              {data.exhausted ? (
+                <span className="block text-danger">
+                  Tavan doldu: yeni ücretli üretimler ay sonuna kadar yapılmaz.
+                </span>
+              ) : data.warning ? (
+                <span className="block text-warning">Tavanın %80'i aşıldı.</span>
+              ) : null}
+              {!editable && <span className="block text-fg-3">Tavanı Süper admin belirler.</span>}
+            </>
+          ) : (
+            ""
+          )
+        }
+        trailing={
+          editable ? (
+            <>
+              <TextField
+                aria-label="Aylık tavan (USD)"
+                className="w-[120px]"
+                placeholder="Tavan yok"
+                inputMode="decimal"
+                value={shown}
+                onChange={(e) => setText(e.target.value)}
+              />
+              <Button
+                disabled={busy || parsed === undefined || text === null}
+                onClick={() => {
+                  if (parsed !== undefined) void save(parsed);
+                }}
+              >
+                Kaydet
+              </Button>
+              {data?.monthlyCapUsd != null && (
+                <Button variant="ghost" disabled={busy} onClick={() => void save(null)}>
+                  Kaldır
+                </Button>
+              )}
+            </>
+          ) : undefined
+        }
+      />
     </div>
   );
 }

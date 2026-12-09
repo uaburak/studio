@@ -67,8 +67,8 @@ export function ChecksSettingsSection({ brand }: { brand: Pick<Brand, "id"> }) {
     setDirty((n) => n + 1);
   };
   /** The part open in the right panel (its switches save as they change). */
-  const [open, setOpen] = useState<ChecksPart | null>(null);
-  const toggle = (part: ChecksPart) => setOpen(open === part ? null : part);
+  const [open, setOpen] = useState<Exclude<ChecksPart, "strictness"> | null>(null);
+  const toggle = (part: Exclude<ChecksPart, "strictness">) => setOpen(open === part ? null : part);
 
   return (
     <section className="flex flex-col gap-3" aria-label="Kontroller">
@@ -93,9 +93,26 @@ export function ChecksSettingsSection({ brand }: { brand: Pick<Brand, "id"> }) {
         <div className="flex flex-col">
           <DetailRow
             label="Sıkılık"
-            value={STRICTNESS_OPTIONS.find((o) => o.value === draft.strictness)?.label}
-            selected={open === "strictness"}
-            onClick={() => toggle("strictness")}
+            detail={STRICTNESS_OPTIONS.find((o) => o.value === draft.strictness)?.detail}
+            trailing={
+              <SegmentedControl
+                label="Kontrol sıkılığı"
+                value={draft.strictness}
+                onChange={(strictness) => change({ ...draft, strictness })}
+                options={STRICTNESS_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+              />
+            }
+          />
+          <DetailRow
+            label="Üretimden sonra otomatik düzelt"
+            detail="Taşan metni küçültür, güvenli alan dışındaki öğeyi içeri alır, düşük kontrastı düzeltir."
+            trailing={
+              <Switch
+                checked={draft.autoFix}
+                onChange={(autoFix) => change({ ...draft, autoFix })}
+                label="Üretimden sonra otomatik düzelt"
+              />
+            }
           />
           {checksByCategory().map(({ category, checks }) => {
             const on = checks.filter((id) => !draft.disabled.has(id)).length;
@@ -132,13 +149,7 @@ export function ChecksSettingsSection({ brand }: { brand: Pick<Brand, "id"> }) {
           />
           {open && (
             <DetailPanel
-              title={
-                open === "strictness"
-                  ? "Sıkılık"
-                  : open === "banned"
-                    ? "Yasak kelimeler"
-                    : CHECK_CATEGORIES[open].label
-              }
+              title={open === "banned" ? "Yasak kelimeler" : CHECK_CATEGORIES[open].label}
               onClose={() => setOpen(null)}
             >
               <ChecksSettingsForm draft={draft} onChange={change} only={open} />

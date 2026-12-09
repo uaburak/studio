@@ -6,20 +6,13 @@
 // accounts and users). The brand kit is saved as you go; the profile (colours, voice, rules) is a
 // versioned draft that is approved, edited from Kimlik and Ses ve kurallar with one shared editor.
 // The section is part of the route, so back / forward step through sections too.
-import type {
-  Brand,
-  BrandKitLogoBackground,
-  BrandProfile,
-  GenerationEngine,
-} from "@studio/contract";
+import type { Brand, BrandKitLogoBackground, BrandProfile } from "@studio/contract";
 import {
   DEFAULT_SERIES_CONSISTENCY,
-  GENERATION_ENGINE_LABELS,
   MAX_IMAGE_STYLE_PRESET_LENGTH,
   MAX_KIT_LOGOS,
   MAX_KIT_SAMPLES,
   MIN_KIT_SAMPLES,
-  type SeriesConsistency,
 } from "@studio/contract";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -72,7 +65,6 @@ import {
   kitProblem,
   type LogoGroup,
   type LogoRow,
-  languageLabel,
   logoRows,
   logosFromRows,
   looksLikeNegativeLogo,
@@ -82,7 +74,7 @@ import {
   withFontFamily,
 } from "./brand-model.ts";
 import { BrandMark, EngineSelect, LanguageSelect } from "./brand-views.tsx";
-import { DetailPanel } from "./detail-slot.tsx";
+import { DetailPanel, DetailRow, InlineText } from "./detail-slot.tsx";
 import { ProductsTab } from "./products-tab.tsx";
 import { SeriesTab } from "./series-tab.tsx";
 import { SkillsSection } from "./skills-section.tsx";
@@ -245,6 +237,7 @@ function AnalyzeButton({ brand }: { brand: Brand }) {
 
 // --- Genel ---------------------------------------------------------------------------------------------
 
+/** A row whose value is changed in place (the control at its right). */
 function Row({
   label,
   detail,
@@ -254,72 +247,23 @@ function Row({
   detail?: string;
   children: React.ReactNode;
 }) {
-  return (
-    <div className="flex min-h-[60px] items-center gap-6 border-b border-hairline py-3">
-      <div className="min-w-0 flex-1">
-        <div className="text-body-lg text-fg">{label}</div>
-        {detail && <div className="text-body text-fg-2">{detail}</div>}
-      </div>
-      <div className="flex shrink-0 items-center gap-2">{children}</div>
-    </div>
-  );
+  return <DetailRow label={label} detail={detail} trailing={children} />;
 }
 
-type GeneralField = "name" | "slug" | "language" | "engine" | "style" | "series";
+const SELECT_PILL =
+  "no-drag h-7 w-[240px] rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control";
 
-/** Genel's settings: a row each (what it is, its value); a click opens it in the right panel. */
-const GENERAL_FIELDS: { id: GeneralField; label: string; detail: string }[] = [
-  { id: "name", label: "Marka adı", detail: "Sohbetlerde ve kartlarda görünen ad." },
-  { id: "slug", label: "Kısa ad", detail: "Küçük harf, rakam ve tire (mtm-agro)." },
-  { id: "language", label: "İçerik dili", detail: "Postlar bu dilde yazılır." },
-  {
-    id: "engine",
-    label: "Varsayılan üretim motoru",
-    detail:
-      "Post üretirken ajan bu motoru sormadan kullanır. “Sor” seçiliyse her seferinde sorar ve Wecra'yı önerir; motor seçilmezse Wecra kullanılır (Reels: HTML).",
-  },
-  {
-    id: "style",
-    label: "Görsel stili",
-    detail: "Üretilen görsellere eklenecek stil. Boş bırakılabilir; ürünün kendisi değişmez.",
-  },
-  {
-    id: "series",
-    label: "Seri tutarlılığı",
-    detail:
-      "Sıkı: yeni postlar markanın onaylı, planlı ve yayımlanmış postlarının ızgarasını, yazı ölçeğini, logo yerini ve renk kullanımını korur; yalnızca içerik ve düzen kalıbı değişir. Esnek: renk ve yazı tipleri korunur, düzen serbest kalır.",
-  },
-];
-
+/**
+ * Genel: every setting is a row and is changed in the row itself; a change is saved at once (a
+ * text when its field is left or Enter is pressed). No "Kaydet" for the page.
+ */
 function GeneralTab({ brand }: { brand: Brand }) {
   const actions = useBrandActions();
   const showToast = useAppStore((s) => s.showToast);
-  const [name, setName] = useState(brand.name);
-  const [slug, setSlug] = useState(brand.slug);
-  const [language, setLanguage] = useState(brand.defaultLanguage);
   const [confirmArchive, setConfirmArchive] = useState(false);
-  const savedEngine = brand.defaultEngine ?? null;
-  const savedStyle = brand.imageStylePreset ?? "";
-  const savedSeries = brand.seriesConsistency ?? DEFAULT_SERIES_CONSISTENCY;
-  const [engine, setEngine] = useState<GenerationEngine | null>(savedEngine);
-  const [style, setStyle] = useState(savedStyle);
-  const [series, setSeries] = useState<SeriesConsistency>(savedSeries);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** The setting open in the right panel. */
-  const [open, setOpen] = useState<GeneralField | null>(null);
-  const show = (field: GeneralField) => {
-    // Opens on what is saved: an edit left behind in another setting does not come back.
-    setName(brand.name);
-    setSlug(brand.slug);
-    setLanguage(brand.defaultLanguage);
-    setEngine(savedEngine);
-    setStyle(savedStyle);
-    setSeries(savedSeries);
-    setError(null);
-    setOpen(open === field ? null : field);
-  };
-  const save = async (input: Parameters<typeof actions.update>[1], message: string) => {
+  const save = async (input: Parameters<typeof actions.update>[1], message = "Kaydedildi.") => {
     setBusy(true);
     setError(null);
     try {
@@ -331,149 +275,96 @@ function GeneralTab({ brand }: { brand: Brand }) {
       setBusy(false);
     }
   };
-  const shown = GENERAL_FIELDS.find((f) => f.id === open) ?? null;
-  const patch: Parameters<typeof actions.update>[1] = {
-    ...(open === "name" && name.trim() !== brand.name ? { name: name.trim() } : {}),
-    ...(open === "slug" && slug.trim() !== brand.slug ? { slug: slug.trim() } : {}),
-    ...(open === "language" && language !== brand.defaultLanguage
-      ? { defaultLanguage: language }
-      : {}),
-    ...(open === "engine" && engine !== savedEngine ? { defaultEngine: engine } : {}),
-    ...(open === "style" && style.trim() !== savedStyle ? { imageStylePreset: style.trim() } : {}),
-    ...(open === "series" && series !== savedSeries ? { seriesConsistency: series } : {}),
-  };
   return (
     <div className="flex flex-col">
-      <AvatarRow brand={brand} />
-      {GENERAL_FIELDS.map((field) => (
-        <button
-          key={field.id}
-          type="button"
-          aria-pressed={open === field.id}
-          onClick={() => show(field.id)}
-          className={cn(
-            "-mx-3 flex min-h-[52px] items-center gap-4 rounded-[10px] px-3 py-2 text-left hover:bg-field",
-            open === field.id && "bg-[var(--fill-selected)] hover:bg-[var(--fill-selected)]",
-          )}
-        >
-          <span className="min-w-0 flex-1 text-body-lg text-fg">{field.label}</span>
-          <span className="max-w-[50%] truncate text-body text-fg-2">
-            {field.id === "name"
-              ? brand.name
-              : field.id === "slug"
-                ? brand.slug
-                : field.id === "language"
-                  ? languageLabel(brand.defaultLanguage)
-                  : field.id === "engine"
-                    ? savedEngine
-                      ? GENERATION_ENGINE_LABELS[savedEngine]
-                      : "Sor"
-                    : field.id === "style"
-                      ? savedStyle || "Yok"
-                      : savedSeries === "loose"
-                        ? "Esnek"
-                        : "Sıkı"}
-          </span>
-          <span aria-hidden="true" className="shrink-0 text-fg-3">
-            ›
-          </span>
-        </button>
-      ))}
-      <BrandCapSection brandId={brand.id} />
-      {shown && (
-        <DetailPanel
-          title={shown.label}
-          onClose={() => setOpen(null)}
-          footer={
-            <>
-              <Button onClick={() => setOpen(null)}>Vazgeç</Button>
-              <Button
-                variant="primary"
-                disabled={busy || Object.keys(patch).length === 0 || !name.trim()}
-                onClick={() => void save(patch, "Kaydedildi.")}
-              >
-                Kaydet
-              </Button>
-            </>
-          }
-        >
-          <div className="flex flex-col gap-3">
-            {open === "name" && (
-              <TextField
-                aria-label="Marka adı"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            )}
-            {open === "slug" && (
-              <TextField
-                aria-label="Kısa ad"
-                value={slug}
-                onChange={(e) => setSlug(e.target.value)}
-              />
-            )}
-            {open === "language" && (
-              <LanguageSelect className="w-full" value={language} onChange={setLanguage} />
-            )}
-            {open === "engine" && (
-              <>
-                <EngineSelect className="w-full" value={engine} onChange={setEngine} />
-                {engine === "code" && <ToolRequired id="python" />}
-              </>
-            )}
-            {open === "style" && (
-              <TextField
-                aria-label="Görsel stili"
-                placeholder="vintage, retro, minimal…"
-                maxLength={MAX_IMAGE_STYLE_PRESET_LENGTH}
-                value={style}
-                onChange={(e) => setStyle(e.target.value)}
-              />
-            )}
-            {open === "series" && (
-              <select
-                aria-label="Seri tutarlılığı"
-                value={series}
-                onChange={(e) => setSeries(e.target.value === "loose" ? "loose" : "strict")}
-                className="no-drag h-7 w-full rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control"
-              >
-                <option value="strict">Sıkı (önerilen)</option>
-                <option value="loose">Esnek</option>
-              </select>
-            )}
-            <p className="text-body text-fg-2">{shown.detail}</p>
-            {error && (
-              <p className="text-body text-danger" role="alert">
-                {error}
-              </p>
-            )}
-          </div>
-        </DetailPanel>
+      {error && (
+        <p className="pb-2 text-body text-danger" role="alert">
+          {error}
+        </p>
       )}
-      <div className="mt-8 border-t border-hairline pt-4">
-        <Row
-          label={brand.status === "archived" ? "Arşivden çıkar" : "Arşivle"}
-          detail={
-            brand.status === "archived"
-              ? "Marka yeniden listelerde görünür."
-              : "Marka silinmez; listelerden kalkar, sonra geri getirilebilir."
+      <AvatarRow brand={brand} />
+      <Row label="Marka adı" detail="Sohbetlerde ve kartlarda görünen ad.">
+        <InlineText
+          label="Marka adı"
+          required
+          value={brand.name}
+          onCommit={(name) => void save({ name })}
+        />
+      </Row>
+      <Row label="Kısa ad" detail="Küçük harf, rakam ve tire (mtm-agro).">
+        <InlineText
+          label="Kısa ad"
+          required
+          value={brand.slug}
+          onCommit={(slug) => void save({ slug })}
+        />
+      </Row>
+      <Row label="İçerik dili" detail="Postlar bu dilde yazılır.">
+        <LanguageSelect
+          className="w-[240px]"
+          value={brand.defaultLanguage}
+          onChange={(defaultLanguage) => void save({ defaultLanguage })}
+        />
+      </Row>
+      <Row
+        label="Üretim motoru"
+        detail="Post üretirken sormadan kullanılır. “Sor” seçiliyse ajan her seferinde sorar."
+      >
+        <EngineSelect
+          className="w-[240px]"
+          value={brand.defaultEngine ?? null}
+          onChange={(defaultEngine) => void save({ defaultEngine })}
+        />
+      </Row>
+      {brand.defaultEngine === "code" && <ToolRequired id="python" className="py-2" />}
+      <Row label="Görsel stili" detail="Üretilen görsellere eklenir; boş bırakılabilir.">
+        <InlineText
+          label="Görsel stili"
+          placeholder="vintage, retro, minimal…"
+          maxLength={MAX_IMAGE_STYLE_PRESET_LENGTH}
+          value={brand.imageStylePreset ?? ""}
+          onCommit={(imageStylePreset) => void save({ imageStylePreset })}
+        />
+      </Row>
+      <Row
+        label="Seri tutarlılığı"
+        detail="Sıkı: yeni postlar önceki postların düzenini korur. Esnek: yalnızca renk ve yazı tipi korunur."
+      >
+        <select
+          aria-label="Seri tutarlılığı"
+          value={brand.seriesConsistency ?? DEFAULT_SERIES_CONSISTENCY}
+          onChange={(e) =>
+            void save({ seriesConsistency: e.target.value === "loose" ? "loose" : "strict" })
           }
+          className={SELECT_PILL}
         >
-          <Button
-            variant={brand.status === "archived" ? "secondary" : "danger"}
-            disabled={busy}
-            onClick={() => {
-              if (brand.status === "archived") {
-                void save({ status: "active" }, "Marka arşivden çıkarıldı.");
-              } else {
-                setConfirmArchive(true);
-              }
-            }}
-          >
-            {brand.status === "archived" ? "Arşivden çıkar" : "Arşivle"}
-          </Button>
-        </Row>
-      </div>
+          <option value="strict">Sıkı (önerilen)</option>
+          <option value="loose">Esnek</option>
+        </select>
+      </Row>
+      <BrandCapSection brandId={brand.id} />
+      <Row
+        label={brand.status === "archived" ? "Arşivden çıkar" : "Arşivle"}
+        detail={
+          brand.status === "archived"
+            ? "Marka yeniden listelerde görünür."
+            : "Marka silinmez; listelerden kalkar, sonra geri getirilebilir."
+        }
+      >
+        <Button
+          variant={brand.status === "archived" ? "secondary" : "danger"}
+          disabled={busy}
+          onClick={() => {
+            if (brand.status === "archived") {
+              void save({ status: "active" }, "Marka arşivden çıkarıldı.");
+            } else {
+              setConfirmArchive(true);
+            }
+          }}
+        >
+          {brand.status === "archived" ? "Arşivden çıkar" : "Arşivle"}
+        </Button>
+      </Row>
       <ConfirmDialog
         open={confirmArchive}
         title={`“${brand.name}” arşivlensin mi?`}
@@ -517,9 +408,9 @@ function AvatarRow({ brand }: { brand: Brand }) {
   return (
     <Row
       label="Profil resmi"
-      detail="Markanın yuvarlak resmi; panoda, marka listesinde ve sohbetlerde görünür. Yoksa logo, o da yoksa baş harf kullanılır."
+      detail="Panoda, marka listesinde ve sohbetlerde görünür. Yoksa logo kullanılır."
     >
-      <span className="flex size-[64px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]">
+      <span className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]">
         {avatar ? (
           <img src={assetUrl(avatar)} alt="Profil resmi" className="size-full object-cover" />
         ) : (
@@ -1264,8 +1155,7 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
     {
       id: "notes",
       title: VOICE_DOC_TITLE.notes,
-      detail:
-        "Markayı kendi cümlelerinle anlat: ne yapar, kime seslenir, nelerden kaçınır. AI analizi ve sohbet bunları okur.",
+      detail: "Marka ne yapar, kime seslenir, nelerden kaçınır.",
       text: draft.notes,
       profile: false,
       save: (next) => change((d) => ({ ...d, notes: next })),
@@ -1273,7 +1163,7 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
     {
       id: "voice",
       title: VOICE_DOC_TITLE.voice,
-      detail: "Metinler nasıl yazılır: hitap, cümle uzunluğu, hashtag ve çağrı kuralları.",
+      detail: "Metinler nasıl yazılır: hitap, cümle uzunluğu, hashtag.",
       text: editor.voice,
       profile: true,
       save: (next) => void editor.saveTexts({ voice: next }),
@@ -1281,7 +1171,7 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
     {
       id: "rules",
       title: VOICE_DOC_TITLE.rules,
-      detail: "Postlar nasıl tasarlanır: yazı hiyerarşisi, boşluk, renk oranları, logo kullanımı.",
+      detail: "Postlar nasıl tasarlanır: hiyerarşi, boşluk, renk, logo.",
       text: editor.rules,
       profile: true,
       save: (next) => void editor.saveTexts({ rules: next }),
@@ -1293,38 +1183,30 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
   return (
     <div className="flex flex-col gap-8 pt-1">
       <ProfileNotice editor={editor} />
-      <div className="flex flex-col">
-        {docs.map((doc) => (
-          <button
-            key={doc.id}
-            type="button"
-            aria-pressed={open === doc.id}
-            onClick={() => {
-              if (open === doc.id) {
-                setOpen(null);
-                return;
-              }
-              setText(doc.text);
-              setOpen(doc.id);
-            }}
-            className={cn(
-              "-mx-3 flex items-center gap-4 rounded-[10px] px-3 py-3 text-left hover:bg-field",
-              open === doc.id && "bg-[var(--fill-selected)] hover:bg-[var(--fill-selected)]",
-            )}
-          >
-            <span className="min-w-0 flex-1">
-              <span className="block text-heading font-semibold text-fg">{doc.title}</span>
-              <span className="block text-body text-fg-2">{doc.detail}</span>
-            </span>
-            {doc.profile && !hasProfile && (
-              <span className="shrink-0 text-body text-fg-3">Profil yok</span>
-            )}
-            <span aria-hidden="true" className="shrink-0 text-fg-3">
-              ›
-            </span>
-          </button>
-        ))}
-      </div>
+      <KitSection
+        title="Marka metinleri"
+        detail="Ajanın yazarken ve tasarlarken okuduğu metinler. Satıra tıklayınca sağda açılır."
+      >
+        <div className="flex flex-col">
+          {docs.map((doc) => (
+            <DetailRow
+              key={doc.id}
+              label={doc.title}
+              detail={doc.detail}
+              value={doc.profile && !hasProfile ? "Profil yok" : undefined}
+              selected={open === doc.id}
+              onClick={() => {
+                if (open === doc.id) {
+                  setOpen(null);
+                  return;
+                }
+                setText(doc.text);
+                setOpen(doc.id);
+              }}
+            />
+          ))}
+        </div>
+      </KitSection>
       {shown && (
         <DetailPanel
           title={shown.title}
@@ -1470,13 +1352,13 @@ function ContentTab({ brand }: { brand: Brand }) {
           />
         </DetailPanel>
       )}
-      <div className="border-t border-hairline pt-8">
+      <div>
         <SeriesTab brand={brand} />
       </div>
-      <div className="border-t border-hairline pt-8">
+      <div>
         <TemplatesTab brand={brand} />
       </div>
-      <div className="border-t border-hairline pt-8">
+      <div>
         <SpecialDaysSection brand={brand} />
       </div>
     </div>
@@ -1507,32 +1389,36 @@ function AccessTab({
       >
         <div className="flex flex-col">
           {lines.map((line) => (
-            <div
+            <DetailRow
               key={line.platform}
-              className="flex h-12 items-center gap-3 border-b border-hairline"
-            >
-              <span className="flex size-4 items-center justify-center text-icon">
-                <PlatformIcon platform={line.platform} size={16} />
-              </span>
-              <span className="flex-1 text-body-lg text-fg">{PLATFORM_NAME[line.platform]}</span>
-              <span
-                className={cn(
-                  "text-body",
-                  line.needsOwner
-                    ? "text-accent-text"
-                    : line.connected
-                      ? "text-success"
-                      : "text-fg-3",
-                )}
-              >
-                {line.value}
-              </span>
-            </div>
+              label={
+                <span className="flex items-center gap-3">
+                  <span className="flex size-4 items-center justify-center text-icon">
+                    <PlatformIcon platform={line.platform} size={16} />
+                  </span>
+                  {PLATFORM_NAME[line.platform]}
+                </span>
+              }
+              trailing={
+                <span
+                  className={cn(
+                    "text-body",
+                    line.needsOwner
+                      ? "text-accent-text"
+                      : line.connected
+                        ? "text-success"
+                        : "text-fg-3",
+                  )}
+                >
+                  {line.value}
+                </span>
+              }
+            />
           ))}
         </div>
       </KitSection>
       {users && (
-        <div className="border-t border-hairline pt-8">
+        <div>
           <UsersTab brand={brand} />
         </div>
       )}

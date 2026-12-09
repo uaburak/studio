@@ -27,7 +27,7 @@ import { describeError } from "../../lib/api.ts";
 import { formatAgo, percentText } from "../../lib/format.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { useWorkerOnline } from "./brand-data.ts";
-import { DetailPanel } from "./detail-slot.tsx";
+import { DetailPanel, DetailRow } from "./detail-slot.tsx";
 import {
   useBrandSkills,
   useSkillActions,
@@ -113,7 +113,7 @@ export function SkillsSection({ brand }: { brand: Brand }) {
         </p>
       ) : (
         <>
-          <ul aria-label="Skill listesi" className="-mx-3 flex flex-col gap-1">
+          <ul aria-label="Skill listesi" className="flex flex-col">
             {list.map((skill) => (
               <SkillRow
                 key={skill.id}
@@ -130,9 +130,8 @@ export function SkillsSection({ brand }: { brand: Brand }) {
               />
             ))}
             {selection?.kind === "new" && (
-              <li className="rounded-[10px] bg-control px-3 py-2 text-body text-fg">
-                Yeni skill
-                <div className="text-footnote text-fg-3">kaydedilmedi</div>
+              <li>
+                <DetailRow label="Yeni skill" value="Kaydedilmedi" selected />
               </li>
             )}
           </ul>
@@ -211,33 +210,25 @@ function SkillRow({
   onToggle(enabled: boolean): void;
 }) {
   return (
-    <li
-      className={cn(
-        "flex items-start gap-2.5 rounded-[10px] px-3 py-2 transition-colors duration-150",
-        selected ? "bg-control" : "hover:bg-control/60",
-      )}
-    >
-      <button
-        type="button"
+    <li>
+      <DetailRow
+        label={
+          <span className={cn("font-mono text-mono", !skill.enabled && "text-fg-3")}>
+            {skill.name}
+          </span>
+        }
+        detail={skill.description || "Açıklama yok"}
+        value={skillMeta(skill)}
+        selected={selected}
         onClick={onSelect}
-        aria-current={selected || undefined}
-        className="min-w-0 flex-1 text-left"
-      >
-        <span className={cn("block truncate font-mono text-mono", !skill.enabled && "text-fg-3")}>
-          {skill.name}
-        </span>
-        <span className="block truncate text-footnote text-fg-2">
-          {skill.description || "Açıklama yok"}
-        </span>
-        <span className="block text-caption text-fg-3">{skillMeta(skill)}</span>
-      </button>
-      <span className="pt-0.5">
-        <Switch
-          checked={skill.enabled}
-          onChange={onToggle}
-          label={`${skill.name} ${skill.enabled ? "açık" : "kapalı"}`}
-        />
-      </span>
+        trailing={
+          <Switch
+            checked={skill.enabled}
+            onChange={onToggle}
+            label={`${skill.name} ${skill.enabled ? "açık" : "kapalı"}`}
+          />
+        }
+      />
     </li>
   );
 }
