@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { brandKeys } from "../../src/renderer/features/brand/brand-data.ts";
 import BrandPage, { BRAND_TAB_OPTIONS } from "../../src/renderer/features/brand/brand-page.tsx";
 import BrandsPage, { brandsShown } from "../../src/renderer/features/brand/brands-page.tsx";
+import { DetailSlot } from "../../src/renderer/features/brand/detail-slot.tsx";
 import { productKeys } from "../../src/renderer/features/brand/products-data.ts";
 import {
   addTags,
@@ -207,14 +208,19 @@ describe("brand profile sections", () => {
       brandId: "b1",
       updatedAt: T,
     }));
-    const { rerender, queryClient } = providers(
-      <BrandPage brandId="b1" tab="voice" />,
-      { brandKits: { put } },
-      (q) => {
-        seedBrands(q);
-        q.setQueryData(brandKeys.kit("b1"), emptyBrandKit("b1"));
-      },
+    // The right panel's Ayrıntılar, where a text opens.
+    const page = (tab: "voice" | "general") => (
+      <>
+        <BrandPage brandId="b1" tab={tab} />
+        <DetailSlot />
+      </>
     );
+    const { rerender, queryClient } = providers(page("voice"), { brandKits: { put } }, (q) => {
+      seedBrands(q);
+      q.setQueryData(brandKeys.kit("b1"), emptyBrandKit("b1"));
+    });
+    // A text's row opens it in the right panel's Ayrıntılar.
+    await userEvent.click(await screen.findByRole("button", { name: /Marka notları/ }));
     fireEvent.change(await screen.findByRole("textbox", { name: "Notlar" }), {
       target: { value: "Hedef kitle: çiftçiler" },
     });
@@ -222,7 +228,7 @@ describe("brand profile sections", () => {
     rerender(
       <QueryClientProvider client={queryClient}>
         <ApiContext.Provider value={{ brandKits: { put } } as unknown as ApiClient}>
-          <BrandPage brandId="b1" tab="general" />
+          {page("general")}
         </ApiContext.Provider>
       </QueryClientProvider>,
     );

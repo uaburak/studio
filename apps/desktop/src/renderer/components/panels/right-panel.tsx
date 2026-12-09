@@ -18,6 +18,7 @@ import {
   usePendingApprovalCount,
 } from "../../features/approvals/approvals-section.tsx";
 import { BrandPane } from "../../features/brand/brand-pane.tsx";
+import { DetailSlot, useDetailSlot } from "../../features/brand/detail-slot.tsx";
 import { addDays, dayKey, shortDay } from "../../features/calendar/calendar-model.ts";
 import { CalendarPane } from "../../features/calendar/calendar-pane.tsx";
 import { PhonePane } from "../../features/devices/phone-pane.tsx";
@@ -209,6 +210,9 @@ export function PanelRow({
 function DetailsPane() {
   const route = useAppStore((s) => s.route);
   const brandId = usePanelBrandId();
+  // The page shows something of its own here (a brand's text, Marka → Ses ve kurallar).
+  const claimed = useDetailSlot((s) => s.claimed);
+  if (claimed) return <DetailSlot />;
   return (
     <>
       {brandId && <ApprovalsSection brandId={brandId} />}

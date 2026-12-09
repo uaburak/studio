@@ -82,6 +82,7 @@ import {
   withFontFamily,
 } from "./brand-model.ts";
 import { BrandMark, EngineSelect, LanguageSelect } from "./brand-views.tsx";
+import { claimDetailSlot, InDetailSlot } from "./detail-slot.tsx";
 import { ProductsTab } from "./products-tab.tsx";
 import { SeriesTab } from "./series-tab.tsx";
 import { SkillsSection } from "./skills-section.tsx";
@@ -104,8 +105,6 @@ export function brandTabOptions(_access: Access): { value: BrandTab; label: stri
   return BRAND_TAB_OPTIONS;
 }
 
-/** Text areas and long text keep a reading width; everything else uses the full width. */
-const READING_WIDTH = "max-w-[960px]";
 const TEXT_AREA =
   "selectable w-full resize-y rounded-[12px] bg-field px-3 py-2 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none read-only:text-fg-2";
 
@@ -1251,56 +1250,155 @@ function LogoSlot({
 
 // --- Ses ve kurallar -----------------------------------------------------------------------------------
 
+type VoiceDoc = "notes" | "voice" | "rules";
+
+/** "1.240 karakter" / "Boş" for a text's row. */
+function textSize(text: string): string {
+  const n = text.trim().length;
+  return n === 0 ? "Boş" : `${n.toLocaleString("tr-TR")} karakter`;
+}
+
+/**
+ * The brand's texts as a list (what each is for, how long it is); a row opens its text in the
+ * right panel's Ayrıntılar, where it is read and edited. The notes belong to the kit (saved as
+ * you type); the voice and the design rules belong to the profile (edited in a draft, approved).
+ */
 function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
   const kit = useKitDraft(brand, "voice");
   const { draft, change } = kit;
+  const [open, setOpen] = useState<VoiceDoc | null>(null);
+  // The text lives in Ayrıntılar while one is open; closing the panel (or picking another pane)
+  // closes the text, and leaving the section gives Ayrıntılar back.
+  const inDetails = useAppStore((s) => s.panelPresented && s.panelPane === "details");
+  useEffect(() => {
+    claimDetailSlot(open !== null);
+  }, [open]);
+  useEffect(() => {
+    if (!inDetails) setOpen(null);
+  }, [inDetails]);
+  useEffect(() => () => claimDetailSlot(false), []);
   if (!draft) return <KitLoading kit={kit} />;
   const hasProfile = editor.selected !== null && editor.selected !== undefined;
+  const docs: {
+    id: VoiceDoc;
+    title: string;
+    detail: string;
+    text: string;
+    /** Part of the profile: there once a profile exists, edited in a draft. */
+    profile: boolean;
+    set(text: string): void;
+  }[] = [
+    {
+      id: "notes",
+      title: "Marka notları",
+      detail:
+        "Markayı kendi cümlelerinle anlat: ne yapar, kime seslenir, nelerden kaçınır. AI analizi ve sohbet bunları okur.",
+      text: draft.notes,
+      profile: false,
+      set: (text) => change((d) => ({ ...d, notes: text })),
+    },
+    {
+      id: "voice",
+      title: "Ton ve ses",
+      detail: "Metinler nasıl yazılır: hitap, cümle uzunluğu, hashtag ve çağrı kuralları.",
+      text: editor.voice,
+      profile: true,
+      set: editor.setVoice,
+    },
+    {
+      id: "rules",
+      title: "Tasarım kuralları",
+      detail: "Postlar nasıl tasarlanır: yazı hiyerarşisi, boşluk, renk oranları, logo kullanımı.",
+      text: editor.rules,
+      profile: true,
+      set: editor.setRules,
+    },
+  ];
+  const shown = docs.find((d) => d.id === open) ?? null;
+  const locked = shown?.profile === true && !editor.isDraft;
   return (
     <div className="flex flex-col gap-8 pt-1">
       <ProfileBar editor={editor} />
-      <KitSection
-        title="Marka notları"
-        detail="Markayı kendi cümlelerinle anlat: ne yapar, kime seslenir, nelerden kaçınır. AI analizi ve sohbet bunları okur."
-        action={<KitStatus kit={kit} />}
-      >
-        <textarea
-          aria-label="Notlar"
-          rows={6}
-          value={draft.notes}
-          onChange={(e) => change((d) => ({ ...d, notes: e.target.value }))}
-          className={cn(TEXT_AREA, READING_WIDTH)}
-        />
-      </KitSection>
-      {hasProfile && (
-        <>
-          <KitSection
-            title="Ton ve ses"
-            detail="Metinler nasıl yazılır: hitap, cümle uzunluğu, hashtag ve çağrı kuralları."
+      <div className="flex flex-col">
+        {docs.map((doc) => (
+          <button
+            key={doc.id}
+            type="button"
+            aria-pressed={open === doc.id}
+            onClick={() => {
+              if (open === doc.id) {
+                setOpen(null);
+                return;
+              }
+              useAppStore.getState().showPanel("details");
+              setOpen(doc.id);
+            }}
+            className={cn(
+              "-mx-3 flex items-center gap-4 rounded-[10px] px-3 py-3 text-left hover:bg-field",
+              open === doc.id && "bg-[var(--fill-selected)] hover:bg-[var(--fill-selected)]",
+            )}
           >
-            <textarea
-              aria-label="Ton ve ses"
-              rows={10}
-              readOnly={!editor.isDraft}
-              value={editor.voice}
-              onChange={(e) => editor.setVoice(e.target.value)}
-              className={cn(TEXT_AREA, READING_WIDTH)}
-            />
-          </KitSection>
-          <KitSection
-            title="Tasarım kuralları"
-            detail="Postlar nasıl tasarlanır: yazı hiyerarşisi, boşluk, renk oranları, logo kullanımı."
-          >
-            <textarea
-              aria-label="Tasarım kuralları"
-              rows={10}
-              readOnly={!editor.isDraft}
-              value={editor.rules}
-              onChange={(e) => editor.setRules(e.target.value)}
-              className={cn(TEXT_AREA, READING_WIDTH)}
-            />
-          </KitSection>
-        </>
+            <span className="min-w-0 flex-1">
+              <span className="block text-heading font-semibold text-fg">{doc.title}</span>
+              <span className="block text-body text-fg-2">{doc.detail}</span>
+            </span>
+            <span className="shrink-0 text-body text-fg-3 tabular-nums">
+              {doc.profile && !hasProfile ? "Profil yok" : textSize(doc.text)}
+            </span>
+            <span aria-hidden="true" className="shrink-0 text-fg-3">
+              ›
+            </span>
+          </button>
+        ))}
+      </div>
+      {shown && (
+        <InDetailSlot>
+          <div className="flex flex-col gap-3">
+            <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <h2 className="text-heading font-semibold text-fg">{shown.title}</h2>
+                <p className="text-body text-fg-2">{shown.detail}</p>
+              </div>
+              <IconButton
+                icon={<IconClose size={14} strokeWidth={1.75} />}
+                label="Metni kapat"
+                onClick={() => setOpen(null)}
+              />
+            </div>
+            {shown.profile && !hasProfile ? (
+              <p className="text-body text-fg-3">
+                Bu metin marka profilinin parçası; profil henüz yok. Sayfadan boş bir taslak
+                oluşturabilir ya da “AI ile analiz et” ile çıkarabilirsin.
+              </p>
+            ) : (
+              <>
+                <textarea
+                  aria-label={shown.id === "notes" ? "Notlar" : shown.title}
+                  readOnly={locked}
+                  value={shown.text}
+                  onChange={(e) => shown.set(e.target.value)}
+                  className={cn(TEXT_AREA, "h-[calc(100vh-250px)] min-h-[240px] resize-none")}
+                />
+                {shown.profile ? (
+                  <div className="flex items-center gap-2">
+                    <p className="min-w-0 flex-1 text-footnote text-fg-3">
+                      {locked
+                        ? "Onaylı profil salt okunur."
+                        : "Taslak: bitince sayfadan Taslağı kaydet ya da Onayla."}
+                    </p>
+                    {locked && (
+                      <Button size="sm" disabled={editor.busy} onClick={() => void editor.edit()}>
+                        Düzenle
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <KitStatus kit={kit} />
+                )}
+              </>
+            )}
+          </div>
+        </InDetailSlot>
       )}
       <SkillsSection brand={brand} />
       <ChecksSettingsSection brand={brand} />
