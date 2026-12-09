@@ -1286,6 +1286,7 @@ function LogosEditor({ brand, kit, draft }: { brand: Brand; kit: KitState; draft
                     write(rows.map((r) => (r.key === row.key ? { ...r, name: e.target.value } : r)))
                   }
                 />
+                <div className="flex-1" />
                 {(["light", "dark"] as const).map((slot) => (
                   <LogoSlot
                     key={slot}
@@ -1312,7 +1313,6 @@ function LogosEditor({ brand, kit, draft }: { brand: Brand; kit: KitState; draft
                     }
                   />
                 ))}
-                <div className="flex-1" />
                 <IconButton
                   icon={<IconClose size={14} strokeWidth={1.75} />}
                   label="Logoyu kaldır"
@@ -1335,6 +1335,7 @@ function LogosEditor({ brand, kit, draft }: { brand: Brand; kit: KitState; draft
                     )
                   }
                 />
+                <div className="flex-1" />
                 {(["light", "dark"] as const).map((slot) => (
                   <LogoSlot
                     key={slot}
@@ -1346,7 +1347,6 @@ function LogosEditor({ brand, kit, draft }: { brand: Brand; kit: KitState; draft
                     onRemove={() => undefined}
                   />
                 ))}
-                <div className="flex-1" />
                 <IconButton
                   icon={<IconClose size={14} strokeWidth={1.75} />}
                   label="Satırı kaldır"
@@ -1395,24 +1395,31 @@ function LogoSlot({
   onRemove(): void;
 }) {
   const input = useRef<HTMLInputElement | null>(null);
-  const ground = slot === "dark" ? "#151515" : "#FFFFFF";
   const title = slot === "dark" ? "Koyu zemin" : "Açık zemin";
   return (
-    <div className="flex w-[124px] flex-col" title={fileType ? `${title} · ${fileType}` : title}>
+    <div className="flex w-[92px] flex-col" title={fileType ? `${title} · ${fileType}` : title}>
       <div
-        className="relative flex h-[44px] items-center justify-center overflow-hidden rounded-[10px] shadow-[inset_0_0_0_1px_var(--border-hairline)]"
-        style={{ background: ground }}
+        // No ground of its own: the file shows as it is (transparent where it is transparent).
+        className="group/slot relative flex h-[34px] items-center justify-center overflow-hidden rounded-[8px] shadow-[inset_0_0_0_1px_var(--border-hairline)]"
       >
         {logo ? (
           <>
             <ZoomableImage
-              image={{ assetId: logo.assetId, background: ground }}
+              image={{ assetId: logo.assetId }}
               label={`${title} logosunu aç`}
               alt=""
               className="absolute inset-0 flex items-center justify-center"
               imgClassName="max-h-[72%] max-w-[78%] object-contain"
             />
-            <RemoveButton label={`${title} logosunu kaldır`} onClick={onRemove} />
+            <button
+              type="button"
+              aria-label={`${title} logosunu kaldır`}
+              title={`${title} logosunu kaldır`}
+              onClick={onRemove}
+              className="absolute top-0.5 right-0.5 flex size-4 items-center justify-center rounded-full bg-black/60 text-white opacity-0 hover:bg-black/80 focus-visible:opacity-100 group-hover/slot:opacity-100"
+            >
+              <IconClose size={9} strokeWidth={2.25} />
+            </button>
           </>
         ) : (
           <button
@@ -1421,11 +1428,10 @@ function LogoSlot({
             onClick={() => input.current?.click()}
             className={cn(
               "flex size-full items-center justify-center gap-1.5 text-footnote disabled:opacity-40",
-              slot === "dark" ? "text-white/70 hover:text-white" : "text-black/55 hover:text-black",
+              "text-fg-3 hover:text-fg",
             )}
           >
-            <IconUpload size={12} strokeWidth={1.75} />
-            {title}
+            {slot === "dark" ? "+ Koyu zemin" : "+ Açık zemin"}
           </button>
         )}
       </div>
