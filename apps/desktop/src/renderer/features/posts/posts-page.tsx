@@ -25,10 +25,11 @@ import {
 import { IconCalendar, IconChevronLeft, IconChevronRight } from "../../components/ui/icons.tsx";
 import { InstaGrid, InstaReels, InstaStories } from "../../components/ui/insta-icons.tsx";
 import { type MenuEntry, useContextMenu } from "../../components/ui/menu.tsx";
-import { describeError } from "../../lib/api.ts";
+import { assetUrl, describeError } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { startChat } from "../../state/chat-draft.ts";
 import { isHostUp, useBrands, useHost } from "../../state/studio.tsx";
+import { useBrandKit } from "../brand/brand-data.ts";
 import { clientShareMenuEntries } from "../client-share/model.ts";
 import { clientShareHandlers } from "../client-share/store.ts";
 import { revokeEntries } from "../post-detail/post-facts.ts";
@@ -176,7 +177,16 @@ function PageShell({ children }: { children: React.ReactNode }) {
 }
 
 /** The brand's round avatar: its initial on a fill, in an orange ring while posts wait. */
-export function ProfileAvatar({ name, waiting }: { name: string; waiting: boolean }) {
+export function ProfileAvatar({
+  name,
+  waiting,
+  imageAssetId = null,
+}: {
+  name: string;
+  waiting: boolean;
+  /** The brand's profile picture (Marka → Genel); null: the initial. */
+  imageAssetId?: string | null;
+}) {
   const initial = name.trim().charAt(0).toLocaleUpperCase("tr-TR") || "?";
   return (
     <span
@@ -188,12 +198,20 @@ export function ProfileAvatar({ name, waiting }: { name: string; waiting: boolea
           : "shadow-[inset_0_0_0_1px_var(--border-hairline)]",
       )}
     >
-      <span
-        aria-hidden="true"
-        className="flex size-full items-center justify-center rounded-full bg-control text-[40px] font-semibold text-fg"
-      >
-        {initial}
-      </span>
+      {imageAssetId ? (
+        <img
+          src={assetUrl(imageAssetId)}
+          alt={`${name} profil resmi`}
+          className="size-full rounded-full object-cover"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="flex size-full items-center justify-center rounded-full bg-control text-[40px] font-semibold text-fg"
+        >
+          {initial}
+        </span>
+      )}
     </span>
   );
 }
@@ -519,6 +537,7 @@ export function Board({
   const filterLabel = POST_FILTERS.find((f) => f.id === filter)?.label ?? "";
   const trashCount = trash.data?.length ?? 0;
   const noun = TAB_NOUN[profileTab];
+  const brandKit = useBrandKit(grouped ? null : brandId);
   const profileName = grouped ? "Tüm markalar" : ((brandId && brandName(brandId)) ?? "Marka");
   const waitingLine = waitingText(waiting);
 
@@ -643,7 +662,11 @@ export function Board({
       >
         <div className={COLUMN}>
           <header data-board-chrome="" className="flex items-center gap-8 px-8 pt-8 pb-6">
-            <ProfileAvatar name={profileName} waiting={waiting > 0} />
+            <ProfileAvatar
+              name={profileName}
+              waiting={waiting > 0}
+              imageAssetId={grouped ? null : (brandKit.data?.avatarAssetId ?? null)}
+            />
             <div className="flex min-w-0 flex-1 flex-col gap-2">
               <h1 className="truncate text-title font-semibold text-fg">{profileName}</h1>
               <p className="text-body text-fg tabular-nums">

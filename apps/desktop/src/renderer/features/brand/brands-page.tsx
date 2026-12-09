@@ -200,6 +200,7 @@ function BrandRow({
             name={card.name}
             initials={card.initials}
             logoAssetId={card.logoAssetId}
+            avatarAssetId={card.avatarAssetId}
             color={card.swatches[0]?.hex ?? null}
             size={34}
           />

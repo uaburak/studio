@@ -118,6 +118,30 @@ describe("brand kit", () => {
     );
   });
 
+  it("profil resmini (avatarAssetId) saklar; verilmezse korur, null ile kaldırır", async () => {
+    const brand = await createBrand();
+    const picture = await upload(brand.id, "image", png("pp.png"));
+    const font = await upload(brand.id, "font", {
+      bytes: "wOF2fake",
+      type: "font/woff2",
+      name: "Archivo.woff2",
+    });
+    const saved = await api("PUT", kitPath(brand.id), { avatarAssetId: picture.id });
+    expect(saved.status).toBe(200);
+    expect(BrandKit.parse(saved.body).avatarAssetId).toBe(picture.id);
+    // An app that does not edit it saves the kit without it: kept.
+    const kept = await api("PUT", kitPath(brand.id), { notes: "not" });
+    expect(BrandKit.parse(kept.body).avatarAssetId).toBe(picture.id);
+    // Only a picture of this brand.
+    expectError(
+      await api("PUT", kitPath(brand.id), { avatarAssetId: font.id }),
+      400,
+      "validation_error",
+    );
+    const removed = await api("PUT", kitPath(brand.id), { avatarAssetId: null });
+    expect(BrandKit.parse(removed.body).avatarAssetId).toBeUndefined();
+  });
+
   it("refuses files of another brand, wrong kinds and bad input", async () => {
     const brand = await createBrand();
     const other = await createBrand();

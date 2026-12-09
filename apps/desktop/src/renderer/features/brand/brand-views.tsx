@@ -20,20 +20,38 @@ export function BrandMark({
   name,
   initials,
   logoAssetId,
+  avatarAssetId = null,
   color,
   size = 44,
 }: {
   name: string;
   initials: string;
   logoAssetId: string | null;
+  /** The brand's profile picture: fills the tile (a logo is fitted inside it). */
+  avatarAssetId?: string | null;
   color?: string | null;
   size?: number;
 }) {
   const [broken, setBroken] = useState(false);
   useEffect(() => {
     setBroken(false);
-  }, [logoAssetId]);
+  }, [logoAssetId, avatarAssetId]);
   const radius = size * 0.27;
+  if (avatarAssetId && !broken) {
+    return (
+      <span
+        className="flex shrink-0 overflow-hidden shadow-[inset_0_0_0_1px_var(--border-hairline)]"
+        style={{ width: size, height: size, borderRadius: radius }}
+      >
+        <img
+          src={assetUrl(avatarAssetId)}
+          alt={`${name} profil resmi`}
+          className="size-full object-cover"
+          onError={() => setBroken(true)}
+        />
+      </span>
+    );
+  }
   if (logoAssetId && !broken) {
     return (
       <span

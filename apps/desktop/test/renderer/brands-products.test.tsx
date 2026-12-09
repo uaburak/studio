@@ -170,19 +170,17 @@ describe("Markalar list", () => {
 });
 
 describe("brand profile sections", () => {
-  it("has exactly Genel, Marka Kiti, Profil, Seri, Hesaplar, Kullanıcılar, Ürünler, Şablonlar; a section is a history step", async () => {
+  it("has exactly Genel, Kimlik, Ses ve kurallar, İçerik, Ürünler, Erişim; a section is a history step", async () => {
     expect(BRAND_TAB_OPTIONS.map((o) => o.label)).toEqual([
       "Genel",
-      "Marka Kiti",
-      "Profil",
-      "Seri",
-      "Hesaplar",
-      "Kullanıcılar",
+      "Kimlik",
+      "Ses ve kurallar",
+      "İçerik",
       "Ürünler",
-      "Şablonlar",
+      "Erişim",
     ]);
     useAppStore.getState().navigate({ kind: "brand", id: "b1" });
-    providers(<BrandPage brandId="b1" tab="kit" />, {}, (q) => {
+    providers(<BrandPage brandId="b1" tab="identity" />, {}, (q) => {
       seedBrands(q);
       q.setQueryData(productKeys.list("b1"), []);
     });
@@ -191,17 +189,8 @@ describe("brand profile sections", () => {
       within(tabs)
         .getAllByRole("radio")
         .map((r) => r.textContent),
-    ).toEqual([
-      "Genel",
-      "Marka Kiti",
-      "Profil",
-      "Seri",
-      "Hesaplar",
-      "Kullanıcılar",
-      "Ürünler",
-      "Şablonlar",
-    ]);
-    expect(within(tabs).getByRole("radio", { name: "Marka Kiti" })).toHaveAttribute(
+    ).toEqual(["Genel", "Kimlik", "Ses ve kurallar", "İçerik", "Ürünler", "Erişim"]);
+    expect(within(tabs).getByRole("radio", { name: "Kimlik" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
@@ -219,7 +208,7 @@ describe("brand profile sections", () => {
       updatedAt: T,
     }));
     const { rerender, queryClient } = providers(
-      <BrandPage brandId="b1" tab="kit" />,
+      <BrandPage brandId="b1" tab="voice" />,
       { brandKits: { put } },
       (q) => {
         seedBrands(q);

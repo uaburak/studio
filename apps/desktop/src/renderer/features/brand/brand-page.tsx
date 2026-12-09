@@ -1,9 +1,11 @@
-// "Marka profili" (port of StudioMac's brand settings sheet as a page, opened from Markalar):
-// Genel (name, short name, language, archive), Marka Kiti (logos, colours, fonts, sample posts,
-// notes, skills, checks, special days; saved as you go), Profil (versions, tokens, voice and design rules; save, approve, new
-// draft, AI analysis), Hesaplar (connection state; connecting lives in Settings), Ürünler
-// (the brand's products) and Şablonlar (approved posts saved as layouts, N9). The section is part of the route, so back / forward step through
-// sections too. The content uses the page's full width; only long text keeps a reading width.
+// A brand's page (opened from Markalar), in six sections that each answer one question:
+// Genel (who the brand is: profile picture, name, language, engine, budget, archive), Kimlik (how
+// it looks: logo files, colours, fonts, and the spacing / radius values under "Gelişmiş"), Ses ve
+// kurallar (how it speaks: notes, voice, design rules, skills, checks), İçerik (what it learns
+// from and reuses: sample posts, series, templates, special days), Ürünler, and Erişim (connected
+// accounts and users). The brand kit is saved as you go; the profile (colours, voice, rules) is a
+// versioned draft that is approved, edited from Kimlik and Ses ve kurallar with one shared editor.
+// The section is part of the route, so back / forward step through sections too.
 import type {
   Brand,
   BrandKitLogoBackground,
@@ -35,7 +37,7 @@ import {
   PlatformIcon,
 } from "../../components/ui/icons.tsx";
 import { ZoomableImage } from "../../components/ui/zoomable-image.tsx";
-import { describeError } from "../../lib/api.ts";
+import { assetUrl, describeError } from "../../lib/api.ts";
 import { percentText } from "../../lib/format.ts";
 import { type BrandTab, useAppStore } from "../../state/app-store.ts";
 import { useAccounts, useBrands } from "../../state/studio.tsx";
@@ -57,8 +59,10 @@ import {
 import {
   analysisBlocker,
   brandCard,
+  colorGroups,
   colorName,
   familyGuess,
+  fileTypeLabel,
   type KitDraft,
   kitDraft,
   kitProblem,
@@ -82,22 +86,22 @@ import { BrandCapSection, UsersTab } from "./users-tab.tsx";
 
 export const BRAND_TAB_OPTIONS: { value: BrandTab; label: string }[] = [
   { value: "general", label: "Genel" },
-  { value: "kit", label: "Marka Kiti" },
-  { value: "profile", label: "Profil" },
-  { value: "series", label: "Seri" },
-  { value: "accounts", label: "Hesaplar" },
-  { value: "users", label: "Kullanıcılar" },
+  { value: "identity", label: "Kimlik" },
+  { value: "voice", label: "Ses ve kurallar" },
+  { value: "content", label: "İçerik" },
   { value: "products", label: "Ürünler" },
-  { value: "templates", label: "Şablonlar" },
+  { value: "access", label: "Erişim" },
 ];
 
-/** The sections this account sees (Kullanıcılar: `users.manage` or `brand.clients.manage`). */
-export function brandTabOptions(access: Access): { value: BrandTab; label: string }[] {
-  return BRAND_TAB_OPTIONS.filter((o) => o.value !== "users" || canSeeUsersTab(access));
+/** The sections this account sees (all of them; Erişim hides its users list by permission). */
+export function brandTabOptions(_access: Access): { value: BrandTab; label: string }[] {
+  return BRAND_TAB_OPTIONS;
 }
 
 /** Text areas and long text keep a reading width; everything else uses the full width. */
 const READING_WIDTH = "max-w-[960px]";
+const TEXT_AREA =
+  "selectable w-full resize-y rounded-[12px] bg-field px-3 py-2 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none read-only:text-fg-2";
 
 export default function BrandPage({ brandId, tab }: { brandId: string; tab: BrandTab }) {
   const brands = useBrands();
@@ -119,12 +123,14 @@ function BrandPageBody({ brand, tab: asked }: { brand: Brand; tab: BrandTab }) {
   const navigate = useAppStore((s) => s.navigate);
   const access = useAccess();
   const options = brandTabOptions(access);
-  // A section this account does not see (an old route): the brand kit instead.
-  const tab: BrandTab = options.some((o) => o.value === asked) ? asked : "kit";
+  const tab: BrandTab = options.some((o) => o.value === asked) ? asked : "general";
   const setTab = (next: BrandTab) => navigate({ kind: "brand", id: brand.id, tab: next });
   const kit = useBrandKit(brand.id);
   const profiles = useBrandProfiles(brand.id);
   const accounts = useAccounts();
+  // One editor for the profile: Kimlik and Ses ve kurallar edit the same draft, and an unsaved
+  // edit survives switching between them.
+  const editor = useProfileEditor(brand, profiles.data ?? []);
   const card = brandCard({
     brand,
     kit: kit.data,
@@ -140,6 +146,7 @@ function BrandPageBody({ brand, tab: asked }: { brand: Brand; tab: BrandTab }) {
               name={card.name}
               initials={card.initials}
               logoAssetId={card.logoAssetId}
+              avatarAssetId={card.avatarAssetId}
               color={card.swatches[0]?.hex ?? null}
               size={36}
             />
@@ -166,13 +173,13 @@ function BrandPageBody({ brand, tab: asked }: { brand: Brand; tab: BrandTab }) {
       <div className="scroll-area min-h-0 flex-1 px-8 pb-12">
         <div className="w-full min-w-0">
           {tab === "general" && <GeneralTab brand={brand} />}
-          {tab === "kit" && <KitTab brand={brand} />}
-          {tab === "profile" && <ProfileTab brand={brand} profiles={profiles.data ?? []} />}
-          {tab === "series" && <SeriesTab brand={brand} />}
-          {tab === "accounts" && <AccountsTab lines={card.platforms} />}
-          {tab === "users" && <UsersTab brand={brand} />}
+          {tab === "identity" && <IdentityTab brand={brand} editor={editor} />}
+          {tab === "voice" && <VoiceTab brand={brand} editor={editor} />}
+          {tab === "content" && <ContentTab brand={brand} />}
           {tab === "products" && <ProductsTab brand={brand} />}
-          {tab === "templates" && <TemplatesTab brand={brand} />}
+          {tab === "access" && (
+            <AccessTab brand={brand} lines={card.platforms} users={canSeeUsersTab(access)} />
+          )}
         </div>
       </div>
     </div>
@@ -208,7 +215,14 @@ function AnalyzeButton({ brand }: { brand: Brand }) {
       disabled={starting}
       onClick={async () => {
         if (blocker) {
-          showToast({ message: blocker });
+          showToast({
+            message: blocker,
+            action: {
+              label: "Örnek post ekle",
+              run: () =>
+                useAppStore.getState().navigate({ kind: "brand", id: brand.id, tab: "content" }),
+            },
+          });
           return;
         }
         setStarting(true);
@@ -285,6 +299,7 @@ function GeneralTab({ brand }: { brand: Brand }) {
   };
   return (
     <div className="flex flex-col">
+      <AvatarRow brand={brand} />
       <Row label="Marka adı" detail="Sohbetlerde ve kartlarda görünen ad.">
         <TextField className="w-[240px]" value={name} onChange={(e) => setName(e.target.value)} />
       </Row>
@@ -394,15 +409,88 @@ function GeneralTab({ brand }: { brand: Brand }) {
   );
 }
 
-// --- Marka kiti ------------------------------------------------------------------------------------------
+/** The brand's profile picture: a round image shown wherever the brand appears. */
+function AvatarRow({ brand }: { brand: Brand }) {
+  const kit = useBrandKit(brand.id);
+  const actions = useBrandActions();
+  const showToast = useAppStore((s) => s.showToast);
+  const input = useRef<HTMLInputElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const avatar = kit.data?.avatarAssetId ?? null;
+  const set = async (work: () => Promise<string | null>, message: string) => {
+    if (!kit.data) return;
+    setBusy(true);
+    try {
+      const avatarAssetId = await work();
+      await actions.putKit(brand.id, { ...kitDraft(kit.data), avatarAssetId });
+      showToast({ message });
+    } catch (error) {
+      showToast({ message: describeError(error), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Row
+      label="Profil resmi"
+      detail="Markanın yuvarlak resmi; panoda, marka listesinde ve sohbetlerde görünür. Yoksa logo, o da yoksa baş harf kullanılır."
+    >
+      <span className="flex size-[64px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]">
+        {avatar ? (
+          <img src={assetUrl(avatar)} alt="Profil resmi" className="size-full object-cover" />
+        ) : (
+          <span aria-hidden="true" className="text-heading font-semibold text-fg-2">
+            {brand.name.trim().charAt(0).toLocaleUpperCase("tr-TR") || "?"}
+          </span>
+        )}
+      </span>
+      <Button
+        icon={busy ? <Spinner size={12} /> : <IconUpload size={12} strokeWidth={2} />}
+        disabled={busy || !kit.data}
+        onClick={() => input.current?.click()}
+      >
+        {avatar ? "Değiştir" : "Resim yükle"}
+      </Button>
+      {avatar && (
+        <Button
+          disabled={busy}
+          onClick={() => void set(async () => null, "Profil resmi kaldırıldı.")}
+        >
+          Kaldır
+        </Button>
+      )}
+      <input
+        ref={input}
+        type="file"
+        hidden
+        accept="image/png,image/jpeg,image/webp"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (!file) return;
+          void set(
+            async () => (await actions.upload(brand.id, file, "image")).id,
+            "Profil resmi kaydedildi.",
+          );
+        }}
+      />
+    </Row>
+  );
+}
+
+// --- the brand kit, saved as you go ------------------------------------------------------------------
 
 type SaveState = "idle" | "saving" | "saved" | { error: string };
 
-function KitTab({ brand }: { brand: Brand }) {
+/**
+ * The kit as a draft that saves itself a short pause after the last change (and when its section
+ * is left). Each section that edits the kit (Kimlik, Ses ve kurallar, İçerik) holds one; only one
+ * is on screen at a time, and each starts from what the last one saved.
+ */
+function useKitDraft(brand: Brand, tab: BrandTab) {
   const kit = useBrandKit(brand.id);
   const actions = useBrandActions();
   const assets = useBrandAssets(brand.id);
-  const fileName = (id: string) => assets.data?.find((a) => a.id === id)?.originalFilename ?? "";
   const [draft, setDraft] = useState<KitDraft | null>(null);
   const [dirty, setDirty] = useState(0);
   const [save, setSave] = useState<SaveState>("idle");
@@ -419,7 +507,6 @@ function KitTab({ brand }: { brand: Brand }) {
   putKit.current = actions.putKit;
   const brandId = brand.id;
 
-  // Saved as you go: a short pause after the last change (`dirty` counts the edits).
   const pending = useRef(false);
   useEffect(() => {
     if (dirty === 0 || problem) return;
@@ -438,8 +525,8 @@ function KitTab({ brand }: { brand: Brand }) {
     }, 800);
     return () => clearTimeout(timer);
   }, [dirty, problem, brandId]);
-  // Leaving the tab (or the page) right after an edit still saves it; the tab is gone by then,
-  // so a failure is said in a toast (with the way back to the kit).
+  // Leaving the section (or the page) right after an edit still saves it; the section is gone by
+  // then, so a failure is said in a toast (with the way back).
   useEffect(
     () => () => {
       const current = draftRef.current;
@@ -447,27 +534,18 @@ function KitTab({ brand }: { brand: Brand }) {
         pending.current = false;
         void putKit.current(brandId, current).catch((error: unknown) =>
           useAppStore.getState().showToast({
-            message: `Marka kitindeki son değişiklik kaydedilemedi: ${describeError(error)}`,
+            message: `Son değişiklik kaydedilemedi: ${describeError(error)}`,
             tone: "danger",
             action: {
-              label: "Kite dön",
-              run: () =>
-                useAppStore.getState().navigate({ kind: "brand", id: brandId, tab: "kit" }),
+              label: "Geri dön",
+              run: () => useAppStore.getState().navigate({ kind: "brand", id: brandId, tab }),
             },
           }),
         );
       }
     },
-    [brandId],
+    [brandId, tab],
   );
-
-  if (!draft) {
-    return (
-      <p className="pt-2 text-body text-fg-3">
-        {kit.error ? describeError(kit.error) : "Yükleniyor…"}
-      </p>
-    );
-  }
 
   const change = (update: (d: KitDraft) => KitDraft) => {
     setDraft((d) => (d ? update(d) : d));
@@ -512,6 +590,7 @@ function KitTab({ brand }: { brand: Brand }) {
     }
   };
 
+  const failed = problem !== null || typeof save === "object";
   const status =
     problem ??
     (uploads > 0
@@ -524,233 +603,34 @@ function KitTab({ brand }: { brand: Brand }) {
             ? save.error
             : null);
 
+  return {
+    draft,
+    change,
+    uploadFiles,
+    status,
+    failed,
+    loadError: kit.error,
+    asset: (id: string) => assets.data?.find((a) => a.id === id) ?? null,
+  };
+}
+
+type KitState = ReturnType<typeof useKitDraft>;
+
+function KitLoading({ kit }: { kit: KitState }) {
   return (
-    <div className="flex flex-col gap-7 pt-1">
-      {status && (
-        <p
-          className={cn(
-            "text-footnote",
-            problem || typeof save === "object" ? "text-danger" : "text-fg-3",
-          )}
-          role="status"
-        >
-          {status}
-        </p>
-      )}
+    <p className="pt-2 text-body text-fg-3">
+      {kit.loadError ? describeError(kit.loadError) : "Yükleniyor…"}
+    </p>
+  );
+}
 
-      <KitSection
-        title="Logolar"
-        detail="Açık ve koyu zemin için ayrı dosyalar varsa ikisini de ekle."
-        action={
-          <UploadButton
-            label="Logo yükle"
-            accept="image/png,image/svg+xml,image/jpeg,image/webp"
-            onFiles={(f) => void uploadFiles(f, "logo")}
-          />
-        }
-      >
-        {draft.logos.length === 0 ? (
-          <Empty>Logo yok.</Empty>
-        ) : (
-          <div className="flex flex-wrap gap-3">
-            {draft.logos.map((logo) => (
-              <div key={logo.assetId} className="flex w-[148px] flex-col gap-1.5">
-                <div
-                  className={cn(
-                    "relative flex h-24 items-center justify-center rounded-[10px] shadow-[inset_0_0_0_1px_var(--border-hairline)]",
-                    logo.background === "dark" ? "bg-[#151515]" : "bg-white",
-                  )}
-                >
-                  <ZoomableImage
-                    image={{
-                      assetId: logo.assetId,
-                      background: logo.background === "dark" ? "#151515" : "#fff",
-                    }}
-                    label="Logoyu aç"
-                    alt=""
-                    className="absolute inset-0 flex items-center justify-center"
-                    imgClassName="max-h-[70%] max-w-[80%] object-contain"
-                  />
-                  <RemoveButton
-                    label="Logoyu kaldır"
-                    onClick={() =>
-                      change((d) => ({
-                        ...d,
-                        logos: d.logos.filter((l) => l.assetId !== logo.assetId),
-                      }))
-                    }
-                  />
-                </div>
-                <select
-                  aria-label="Zemin"
-                  value={logo.background}
-                  onChange={(e) =>
-                    change((d) => ({
-                      ...d,
-                      logos: d.logos.map((l) =>
-                        l.assetId === logo.assetId
-                          ? { ...l, background: e.target.value as BrandKitLogoBackground }
-                          : l,
-                      ),
-                    }))
-                  }
-                  className="h-6 rounded-full bg-field px-2 text-footnote text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none"
-                >
-                  <option value="any">Her zemin</option>
-                  <option value="light">Açık zemin</option>
-                  <option value="dark">Koyu zemin</option>
-                </select>
-              </div>
-            ))}
-          </div>
-        )}
-      </KitSection>
-
-      <KitSection
-        title="Renkler"
-        detail="Ad küçük harf ve tire ile (ana-vurgu); kullanım alanı isteğe bağlı."
-        action={
-          <Button
-            size="sm"
-            icon={<IconPlus size={12} strokeWidth={2} />}
-            onClick={() =>
-              change((d) => ({
-                ...d,
-                palette: [...d.palette, { name: nextColorName(d), hex: "#FF6A00" }],
-              }))
-            }
-          >
-            Renk ekle
-          </Button>
-        }
-      >
-        {draft.palette.length === 0 ? (
-          <Empty>Renk yok.</Empty>
-        ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(440px,1fr))] gap-x-6 gap-y-2">
-            {draft.palette.map((color, index) => (
-              <ColorRow
-                key={index}
-                name={color.name}
-                hex={color.hex}
-                use={color.use ?? ""}
-                onChange={(next) =>
-                  change((d) => ({
-                    ...d,
-                    palette: d.palette.map((c, i) => (i === index ? { ...c, ...next } : c)),
-                  }))
-                }
-                onRemove={() =>
-                  change((d) => ({ ...d, palette: d.palette.filter((_, i) => i !== index) }))
-                }
-              />
-            ))}
-          </div>
-        )}
-      </KitSection>
-
-      <KitSection
-        title="Yazı tipleri"
-        detail="Mac'te yüklü yazı tipleri adıyla kullanılır; aynı ailenin dosyası, yüklü olmayan bir Mac için yedektir."
-        action={
-          <div className="flex items-center gap-2">
-            <AddSystemFontButton
-              fonts={draft.fonts}
-              onChange={(fonts) => change((d) => ({ ...d, fonts }))}
-            />
-            <UploadButton
-              label="Font yükle"
-              accept=".woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf"
-              onFiles={(f) => void uploadFiles(f, "font")}
-            />
-          </div>
-        }
-      >
-        <KitFontList
-          fonts={draft.fonts}
-          fileName={fileName}
-          onChange={(fonts) => change((d) => ({ ...d, fonts }))}
-        />
-      </KitSection>
-
-      <KitSection
-        title={`Örnek postlar · ${draft.samples.length}/${MAX_KIT_SAMPLES}`}
-        detail={`AI analizi için en az ${MIN_KIT_SAMPLES} paylaşılmış post görseli; altına paylaşılan metni yazabilirsin.`}
-        action={
-          <UploadButton
-            label="Görsel ekle"
-            accept="image/png,image/jpeg,image/webp"
-            onFiles={(f) => void uploadFiles(f, "image")}
-          />
-        }
-      >
-        {draft.samples.length === 0 ? (
-          <Empty>Örnek post yok.</Empty>
-        ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-            {draft.samples.map((sample) => (
-              <div key={sample.assetId} className="flex flex-col gap-1.5">
-                <div className="relative aspect-[4/5] overflow-hidden rounded-[10px] bg-control">
-                  <ZoomableImage
-                    image={{ assetId: sample.assetId }}
-                    label="Örneği aç"
-                    alt=""
-                    loading="lazy"
-                    className="block size-full"
-                  />
-                  <RemoveButton
-                    label="Örneği kaldır"
-                    onClick={() =>
-                      change((d) => ({
-                        ...d,
-                        samples: d.samples.filter((s) => s.assetId !== sample.assetId),
-                      }))
-                    }
-                  />
-                </div>
-                <textarea
-                  aria-label="Paylaşılan metin"
-                  rows={2}
-                  placeholder="Paylaşılan metin"
-                  value={sample.caption ?? ""}
-                  onChange={(e) =>
-                    change((d) => ({
-                      ...d,
-                      samples: d.samples.map((s) =>
-                        s.assetId === sample.assetId ? { ...s, caption: e.target.value } : s,
-                      ),
-                    }))
-                  }
-                  className="selectable resize-none rounded-[8px] bg-field px-2 py-1 text-footnote text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none placeholder:text-fg-3"
-                />
-              </div>
-            ))}
-          </div>
-        )}
-      </KitSection>
-
-      <KitSection
-        title="Notlar"
-        detail="Markayı anlatan serbest notlar (hedef kitle, kaçınılacaklar …)."
-      >
-        <textarea
-          aria-label="Notlar"
-          rows={5}
-          value={draft.notes}
-          onChange={(e) => change((d) => ({ ...d, notes: e.target.value }))}
-          className={cn(
-            "selectable w-full resize-y rounded-[12px] bg-field px-3 py-2 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none",
-            READING_WIDTH,
-          )}
-        />
-      </KitSection>
-
-      <SkillsSection brand={brand} />
-
-      <ChecksSettingsSection brand={brand} />
-
-      <SpecialDaysSection brand={brand} />
-    </div>
+/** "Kaydediliyor…" / "Kaydedildi" / what is wrong, above a section that saves as you go. */
+function KitStatus({ kit }: { kit: KitState }) {
+  if (!kit.status) return null;
+  return (
+    <p className={cn("text-footnote", kit.failed ? "text-danger" : "text-fg-3")} role="status">
+      {kit.status}
+    </p>
   );
 }
 
@@ -898,13 +778,13 @@ function ColorRow({
   );
 }
 
-// --- Profil ------------------------------------------------------------------------------------------------
+// --- the profile, a versioned draft ------------------------------------------------------------------
 
-function ProfileTab({ brand, profiles }: { brand: Brand; profiles: BrandProfile[] }) {
+function useProfileEditor(brand: Brand, profiles: BrandProfile[]) {
   const actions = useBrandActions();
   const showToast = useAppStore((s) => s.showToast);
   const initial = cardProfile(profiles);
-  const [version, setVersion] = useState<number | null>(initial?.version ?? null);
+  const [version, setVersion] = useState<number | null>(null);
   const selected = profiles.find((p) => p.version === version) ?? initial;
   const [tokens, setTokens] = useState<Record<string, unknown>>(selected?.tokens ?? {});
   const [voice, setVoice] = useState(selected?.voice ?? "");
@@ -922,39 +802,9 @@ function ProfileTab({ brand, profiles }: { brand: Brand; profiles: BrandProfile[
   }, [selectedKey]);
 
   const rows = useMemo(() => tokenRows(tokens), [tokens]);
-
-  if (!selected) {
-    return (
-      <div className="flex flex-col gap-3 pt-2">
-        <p className="text-body text-fg-2">
-          Bu markanın profili yok. Marka kitine örnek postlar ekleyip “AI ile analiz et” ile bir
-          taslak çıkarabilir ya da boş bir taslakla başlayabilirsin.
-        </p>
-        <div>
-          <Button
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                const created = await actions.profiles.create(brand.id, {});
-                setVersion(created.version);
-              } catch (e) {
-                setError(describeError(e));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            Boş taslak oluştur
-          </Button>
-        </div>
-        {error && <p className="text-body text-danger">{error}</p>}
-      </div>
-    );
-  }
-
-  const isDraft = selected.status === "draft";
+  const isDraft = selected?.status === "draft";
   const dirty =
+    !!selected &&
     isDraft &&
     (JSON.stringify(tokens) !== JSON.stringify(selected.tokens) ||
       voice !== selected.voice ||
@@ -972,18 +822,101 @@ function ProfileTab({ brand, profiles }: { brand: Brand; profiles: BrandProfile[
       setBusy(false);
     }
   };
+  const saveDraft = async () => {
+    if (!selected) return;
+    await actions.profiles.update(brand.id, selected.version, {
+      tokens,
+      voice,
+      designRules: rules,
+    });
+  };
 
-  const saveDraft = () =>
-    actions.profiles.update(brand.id, selected.version, { tokens, voice, designRules: rules });
+  return {
+    profiles,
+    selected,
+    isDraft,
+    dirty,
+    busy,
+    error,
+    rows,
+    voice,
+    rules,
+    setVoice,
+    setRules,
+    setVersion,
+    /** null when accepted, else the Turkish reason. */
+    setTokenValue: (row: TokenRow, value: string): string | null => {
+      const next = setToken(tokens, row, value);
+      if (!next.ok) return next.reason;
+      setTokens(next.tokens);
+      return null;
+    },
+    createEmpty: () =>
+      run(async () => {
+        const created = await actions.profiles.create(brand.id, {});
+        setVersion(created.version);
+      }, "Boş taslak açıldı."),
+    save: () => run(saveDraft, "Taslak kaydedildi."),
+    approve: () =>
+      run(
+        async () => {
+          if (!selected) return;
+          if (dirty) await saveDraft();
+          await actions.profiles.approve(brand.id, selected.version);
+        },
+        `v${selected?.version ?? ""} onaylandı; postlar artık bu profille üretilir.`,
+      ),
+    makeCurrent: () =>
+      run(
+        async () => {
+          if (selected) await actions.profiles.approve(brand.id, selected.version);
+        },
+        `v${selected?.version ?? ""} yeniden güncel.`,
+      ),
+    /** A draft copy of the selected (approved) version, to edit. */
+    edit: () =>
+      run(async () => {
+        if (!selected) return;
+        const created = await actions.profiles.create(brand.id, {
+          tokens: selected.tokens,
+          voice: selected.voice,
+          designRules: selected.designRules,
+        });
+        setVersion(created.version);
+      }, "Düzenleme taslağı açıldı; bitince Onayla."),
+  };
+}
 
+type ProfileEditor = ReturnType<typeof useProfileEditor>;
+
+/**
+ * Where the profile stands and what to do next, in one line: no profile yet, an approved one
+ * ("Düzenle" opens a draft copy), or a draft ("Kaydet" / "Onayla").
+ */
+function ProfileBar({ editor }: { editor: ProfileEditor }) {
+  const { selected, profiles, isDraft, dirty, busy } = editor;
+  if (!selected) {
+    return (
+      <div className="flex flex-wrap items-center gap-3 rounded-[12px] bg-field px-4 py-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
+        <p className="min-w-0 flex-1 text-body text-fg-2">
+          Bu markanın profili henüz yok. İçerik bölümüne örnek postlar ekleyip “AI ile analiz et”
+          ile çıkarabilir ya da boş bir taslakla kendin doldurabilirsin.
+        </p>
+        <Button disabled={busy} onClick={() => void editor.createEmpty()}>
+          Boş taslak oluştur
+        </Button>
+        {editor.error && <p className="w-full text-body text-danger">{editor.error}</p>}
+      </div>
+    );
+  }
   return (
-    <div className="flex flex-col gap-6 pt-1">
-      <div className="flex flex-wrap items-center gap-3">
+    <div className="flex flex-wrap items-center gap-3 rounded-[12px] bg-field px-4 py-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
+      {profiles.length > 1 ? (
         <select
           aria-label="Profil sürümü"
           value={selected.version}
-          onChange={(e) => setVersion(Number(e.target.value))}
-          className="h-7 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none"
+          onChange={(e) => editor.setVersion(Number(e.target.value))}
+          className="h-7 rounded-full bg-control px-3 text-body text-fg outline-none"
         >
           {profiles.map((p) => (
             <option key={p.version} value={p.version}>
@@ -992,112 +925,344 @@ function ProfileTab({ brand, profiles }: { brand: Brand; profiles: BrandProfile[
             </option>
           ))}
         </select>
-        <span className="text-body text-fg-2">
-          {isDraft
-            ? "Taslak: düzenleyip onaylayınca postlar bu profille üretilir."
-            : selected.isCurrent
-              ? "Onaylı ve güncel; değiştirmek için yeni taslak aç."
-              : "Eski bir onaylı sürüm."}
+      ) : (
+        <span className="text-body font-semibold text-fg">
+          v{selected.version} · {isDraft ? "Taslak" : "Onaylı"}
         </span>
-        <div className="flex-1" />
-        {isDraft ? (
-          <>
-            <Button
-              disabled={!dirty || busy}
-              onClick={() => void run(saveDraft, "Taslak kaydedildi.")}
-            >
-              Taslağı kaydet
+      )}
+      <span className="min-w-0 flex-1 text-body text-fg-2">
+        {isDraft
+          ? "Taslak: düzenle, sonra onayla. Onaylayınca postlar bu profille üretilir."
+          : selected.isCurrent
+            ? "Postlar bu profille üretiliyor. Değiştirmek için Düzenle."
+            : "Eski bir onaylı sürüm."}
+      </span>
+      {isDraft ? (
+        <>
+          <Button disabled={!dirty || busy} onClick={() => void editor.save()}>
+            Taslağı kaydet
+          </Button>
+          <Button variant="primary" disabled={busy} onClick={() => void editor.approve()}>
+            Onayla
+          </Button>
+        </>
+      ) : (
+        <>
+          {!selected.isCurrent && (
+            <Button disabled={busy} onClick={() => void editor.makeCurrent()}>
+              Güncel yap
             </Button>
-            <Button
-              variant="primary"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  if (dirty) await saveDraft();
-                  await actions.profiles.approve(brand.id, selected.version);
-                }, `v${selected.version} onaylandı.`)
-              }
-            >
-              Onayla
-            </Button>
-          </>
-        ) : (
-          <>
-            {!selected.isCurrent && (
-              <Button
-                disabled={busy}
-                onClick={() =>
-                  void run(
-                    () => actions.profiles.approve(brand.id, selected.version),
-                    `v${selected.version} yeniden güncel.`,
-                  )
-                }
-              >
-                Güncel yap
-              </Button>
-            )}
-            <Button
-              variant="primary"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  const created = await actions.profiles.create(brand.id, {
-                    tokens: selected.tokens,
-                    voice: selected.voice,
-                    designRules: selected.designRules,
-                  });
-                  setVersion(created.version);
-                }, "Yeni taslak açıldı.")
-              }
-            >
-              Yeni taslak
-            </Button>
-          </>
-        )}
-      </div>
-      {error && (
-        <p className="text-body text-danger" role="alert">
-          {error}
+          )}
+          <Button variant="primary" disabled={busy} onClick={() => void editor.edit()}>
+            Düzenle
+          </Button>
+        </>
+      )}
+      {editor.error && (
+        <p className="w-full text-body text-danger" role="alert">
+          {editor.error}
         </p>
       )}
-      <TokenEditor
-        rows={rows}
-        editable={isDraft}
-        onSet={(row, value) => {
-          const next = setToken(tokens, row, value);
-          if (!next.ok) return next.reason;
-          setTokens(next.tokens);
-          return null;
+    </div>
+  );
+}
+
+// --- Kimlik ------------------------------------------------------------------------------------------------
+
+function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
+  const kit = useKitDraft(brand, "identity");
+  const { draft, change } = kit;
+  if (!draft) return <KitLoading kit={kit} />;
+  const hasProfile = editor.selected !== null && editor.selected !== undefined;
+  const colors = editor.rows.filter((r) => r.kind === "color");
+  const advanced = editor.rows.filter((r) => r.kind !== "color");
+
+  const paletteEditor = (
+    <>
+      {draft.palette.length === 0 ? (
+        <Empty>Renk yok.</Empty>
+      ) : (
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(440px,1fr))] gap-x-6 gap-y-2">
+          {draft.palette.map((color, index) => (
+            <ColorRow
+              key={index}
+              name={color.name}
+              hex={color.hex}
+              use={color.use ?? ""}
+              onChange={(next) =>
+                change((d) => ({
+                  ...d,
+                  palette: d.palette.map((c, i) => (i === index ? { ...c, ...next } : c)),
+                }))
+              }
+              onRemove={() =>
+                change((d) => ({ ...d, palette: d.palette.filter((_, i) => i !== index) }))
+              }
+            />
+          ))}
+        </div>
+      )}
+    </>
+  );
+  const addColor = (
+    <Button
+      size="sm"
+      icon={<IconPlus size={12} strokeWidth={2} />}
+      onClick={() =>
+        change((d) => ({
+          ...d,
+          palette: [...d.palette, { name: nextColorName(d), hex: "#FF6A00" }],
+        }))
+      }
+    >
+      Renk ekle
+    </Button>
+  );
+
+  return (
+    <div className="flex flex-col gap-8 pt-1">
+      <ProfileBar editor={editor} />
+      <KitStatus kit={kit} />
+
+      <KitSection
+        title="Logolar"
+        detail="SVG, PNG, JPG ya da WebP dosyaları. Açık ve koyu zemin için ayrı dosyan varsa ikisini de ekle; ilk sıradaki ana logodur."
+        action={
+          <UploadButton
+            label="Logo yükle"
+            accept=".svg,image/svg+xml,image/png,image/jpeg,image/webp"
+            onFiles={(f) => void kit.uploadFiles(f, "logo")}
+          />
+        }
+      >
+        {draft.logos.length === 0 ? (
+          <Empty>Logo yok.</Empty>
+        ) : (
+          <ul className="flex flex-col">
+            {draft.logos.map((logo, index) => {
+              const asset = kit.asset(logo.assetId);
+              const name = asset?.originalFilename ?? "Logo";
+              return (
+                <li
+                  key={logo.assetId}
+                  className="flex h-[60px] items-center gap-3 border-b border-hairline"
+                >
+                  <span
+                    className={cn(
+                      "relative size-11 shrink-0 overflow-hidden rounded-[8px] shadow-[inset_0_0_0_1px_var(--border-hairline)]",
+                      logo.background === "dark" ? "bg-[#151515]" : "bg-white",
+                    )}
+                  >
+                    <ZoomableImage
+                      image={{
+                        assetId: logo.assetId,
+                        background: logo.background === "dark" ? "#151515" : "#fff",
+                      }}
+                      label="Logoyu aç"
+                      alt=""
+                      className="absolute inset-0 flex items-center justify-center"
+                      imgClassName="max-h-[76%] max-w-[76%] object-contain"
+                    />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-body-lg text-fg">{name}</span>
+                    <span className="block text-footnote text-fg-3">
+                      {[fileTypeLabel(asset?.mimeType, name), index === 0 ? "Ana logo" : null]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  </span>
+                  <select
+                    aria-label="Zemin"
+                    value={logo.background}
+                    onChange={(e) =>
+                      change((d) => ({
+                        ...d,
+                        logos: d.logos.map((l) =>
+                          l.assetId === logo.assetId
+                            ? { ...l, background: e.target.value as BrandKitLogoBackground }
+                            : l,
+                        ),
+                      }))
+                    }
+                    className="h-7 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none"
+                  >
+                    <option value="any">Her zemin</option>
+                    <option value="light">Açık zemin</option>
+                    <option value="dark">Koyu zemin</option>
+                  </select>
+                  {index > 0 && (
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        change((d) => ({
+                          ...d,
+                          logos: [logo, ...d.logos.filter((l) => l.assetId !== logo.assetId)],
+                        }))
+                      }
+                    >
+                      Ana logo yap
+                    </Button>
+                  )}
+                  <IconButton
+                    icon={<IconClose size={14} strokeWidth={1.75} />}
+                    label="Logoyu kaldır"
+                    onClick={() =>
+                      change((d) => ({
+                        ...d,
+                        logos: d.logos.filter((l) => l.assetId !== logo.assetId),
+                      }))
+                    }
+                  />
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </KitSection>
+
+      {hasProfile ? (
+        <KitSection
+          title="Renkler"
+          detail={
+            editor.isDraft
+              ? "Postlarda kullanılan renkler. Daireye tıklayıp seç ya da kodu yaz."
+              : "Postlarda kullanılan renkler. Değiştirmek için yukarıdan Düzenle."
+          }
+        >
+          {colors.length === 0 ? (
+            <Empty>Profilde renk yok.</Empty>
+          ) : (
+            <div className="flex flex-col gap-4">
+              {colorGroups(colors).map((group) => (
+                <div key={group.title} className="flex flex-col gap-1.5">
+                  <FieldLabel>{group.title}</FieldLabel>
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-x-6 gap-y-2">
+                    {group.rows.map((row) => (
+                      <ColorToken
+                        key={row.path.join(".")}
+                        row={row}
+                        editable={editor.isDraft}
+                        onSet={editor.setTokenValue}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </KitSection>
+      ) : (
+        <KitSection
+          title="Renkler"
+          detail="Markanın renkleri. AI analizi bunları aynen kullanır; ad küçük harf ve tire ile (ana-vurgu)."
+          action={addColor}
+        >
+          {paletteEditor}
+        </KitSection>
+      )}
+
+      <KitSection
+        title="Yazı tipleri"
+        detail="Mac'te yüklü yazı tipleri adıyla kullanılır; aynı ailenin dosyası, yüklü olmayan bir Mac için yedektir."
+        action={
+          <div className="flex items-center gap-2">
+            <AddSystemFontButton
+              fonts={draft.fonts}
+              onChange={(fonts) => change((d) => ({ ...d, fonts }))}
+            />
+            <UploadButton
+              label="Font yükle"
+              accept=".woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf"
+              onFiles={(f) => void kit.uploadFiles(f, "font")}
+            />
+          </div>
+        }
+      >
+        <KitFontList
+          fonts={draft.fonts}
+          fileName={(id) => kit.asset(id)?.originalFilename ?? ""}
+          onChange={(fonts) => change((d) => ({ ...d, fonts }))}
+        />
+      </KitSection>
+
+      {hasProfile && (
+        <details className="group border-t border-hairline pt-4">
+          <summary className="cursor-default list-none text-heading font-semibold text-fg">
+            <span className="mr-2 inline-block text-fg-3 transition-transform group-open:rotate-90">
+              ›
+            </span>
+            Gelişmiş
+            <span className="ml-2 text-body font-normal text-fg-2">
+              Boşluk, köşeler, profildeki yazı tipi adları ve analiz renkleri
+            </span>
+          </summary>
+          <div className="flex flex-col gap-6 pt-4">
+            <TokenEditor rows={advanced} editable={editor.isDraft} onSet={editor.setTokenValue} />
+            <KitSection
+              title="Analizde sabit tutulacak renkler"
+              detail="“AI ile analiz et” yeni bir profil çıkarırken buradaki renkleri aynen korur. Boşsa renkleri örnek postlardan okur."
+              action={addColor}
+            >
+              {paletteEditor}
+            </KitSection>
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+/** A profile colour: the swatch (a colour picker while editable), its name and its code. */
+function ColorToken({
+  row,
+  editable,
+  onSet,
+}: {
+  row: TokenRow;
+  editable: boolean;
+  onSet(row: TokenRow, value: string): string | null;
+}) {
+  const [text, setText] = useState(row.value);
+  useEffect(() => setText(row.value), [row.value]);
+  const hex = normalizedHex(row.value);
+  return (
+    <div className="flex min-w-0 items-center gap-2.5" title={row.note ?? undefined}>
+      {editable ? (
+        <label
+          className="relative size-7 shrink-0 overflow-hidden rounded-full shadow-[inset_0_0_0_1px_var(--border-default)]"
+          style={{ background: hex ?? "transparent" }}
+          title="Renk seç"
+        >
+          <input
+            type="color"
+            aria-label={`${row.label} rengini seç`}
+            value={hex?.toLowerCase() ?? "#000000"}
+            onChange={(e) => onSet(row, e.target.value)}
+            className="absolute inset-0 cursor-default opacity-0"
+          />
+        </label>
+      ) : (
+        <span
+          className="size-7 shrink-0 rounded-full shadow-[inset_0_0_0_1px_var(--border-default)]"
+          style={{ background: hex ?? "transparent" }}
+        />
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-body text-fg">{row.label}</span>
+        {row.note && <span className="block truncate text-footnote text-fg-3">{row.note}</span>}
+      </span>
+      <TextField
+        aria-label={`${row.label} renk kodu`}
+        className="w-[104px] shrink-0 font-mono"
+        value={text}
+        disabled={!editable}
+        invalid={!normalizedHex(text)}
+        onChange={(e) => {
+          setText(e.target.value);
+          if (normalizedHex(e.target.value)) onSet(row, e.target.value);
         }}
       />
-      <section className="flex flex-col gap-2">
-        <h2 className="text-heading font-semibold text-fg">Ton ve ses</h2>
-        <textarea
-          aria-label="Ton ve ses"
-          rows={8}
-          readOnly={!isDraft}
-          value={voice}
-          onChange={(e) => setVoice(e.target.value)}
-          className={cn(
-            "selectable w-full resize-y rounded-[12px] bg-field px-3 py-2 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none read-only:text-fg-2",
-            READING_WIDTH,
-          )}
-        />
-      </section>
-      <section className="flex flex-col gap-2">
-        <h2 className="text-heading font-semibold text-fg">Tasarım kuralları</h2>
-        <textarea
-          aria-label="Tasarım kuralları"
-          rows={8}
-          readOnly={!isDraft}
-          value={rules}
-          onChange={(e) => setRules(e.target.value)}
-          className={cn(
-            "selectable w-full resize-y rounded-[12px] bg-field px-3 py-2 font-mono text-mono text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none read-only:text-fg-2",
-            READING_WIDTH,
-          )}
-        />
-      </section>
     </div>
   );
 }
@@ -1112,13 +1277,13 @@ function TokenEditor({
   onSet(row: TokenRow, value: string): string | null;
 }) {
   const groups = [...new Set(rows.map((r) => r.group))];
-  if (rows.length === 0) return <p className="text-body text-fg-3">Profilde tasarım değeri yok.</p>;
+  if (rows.length === 0) return null;
   return (
     <div className="flex flex-col gap-5">
       {groups.map((group) => (
         <section key={group} className="flex flex-col gap-1.5">
           <FieldLabel>{group}</FieldLabel>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-x-4 gap-y-1.5">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-x-4 gap-y-1.5">
             {rows
               .filter((r) => r.group === group)
               .map((row) => (
@@ -1176,30 +1341,197 @@ function TokenField({
   );
 }
 
-// --- Hesaplar ----------------------------------------------------------------------------------------------
+// --- Ses ve kurallar -----------------------------------------------------------------------------------
 
-function AccountsTab({ lines }: { lines: ReturnType<typeof brandCard>["platforms"] }) {
+function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
+  const kit = useKitDraft(brand, "voice");
+  const { draft, change } = kit;
+  if (!draft) return <KitLoading kit={kit} />;
+  const hasProfile = editor.selected !== null && editor.selected !== undefined;
   return (
-    <div className="flex flex-col">
-      {lines.map((line) => (
-        <div key={line.platform} className="flex h-12 items-center gap-3 border-b border-hairline">
-          <span className="flex size-4 items-center justify-center text-icon">
-            <PlatformIcon platform={line.platform} size={16} />
-          </span>
-          <span className="flex-1 text-body-lg text-fg">{PLATFORM_NAME[line.platform]}</span>
-          <span
-            className={cn(
-              "text-body",
-              line.needsOwner ? "text-accent-text" : line.connected ? "text-success" : "text-fg-3",
-            )}
+    <div className="flex flex-col gap-8 pt-1">
+      <ProfileBar editor={editor} />
+      <KitSection
+        title="Marka notları"
+        detail="Markayı kendi cümlelerinle anlat: ne yapar, kime seslenir, nelerden kaçınır. AI analizi ve sohbet bunları okur."
+        action={<KitStatus kit={kit} />}
+      >
+        <textarea
+          aria-label="Notlar"
+          rows={6}
+          value={draft.notes}
+          onChange={(e) => change((d) => ({ ...d, notes: e.target.value }))}
+          className={cn(TEXT_AREA, READING_WIDTH)}
+        />
+      </KitSection>
+      {hasProfile && (
+        <>
+          <KitSection
+            title="Ton ve ses"
+            detail="Metinler nasıl yazılır: hitap, cümle uzunluğu, hashtag ve çağrı kuralları."
           >
-            {line.value}
-          </span>
-        </div>
-      ))}
-      <div className="pt-4">
-        <Button onClick={() => openSettings("accounts")}>Hesapları Ayarlar'da yönet</Button>
+            <textarea
+              aria-label="Ton ve ses"
+              rows={10}
+              readOnly={!editor.isDraft}
+              value={editor.voice}
+              onChange={(e) => editor.setVoice(e.target.value)}
+              className={cn(TEXT_AREA, READING_WIDTH)}
+            />
+          </KitSection>
+          <KitSection
+            title="Tasarım kuralları"
+            detail="Postlar nasıl tasarlanır: yazı hiyerarşisi, boşluk, renk oranları, logo kullanımı."
+          >
+            <textarea
+              aria-label="Tasarım kuralları"
+              rows={10}
+              readOnly={!editor.isDraft}
+              value={editor.rules}
+              onChange={(e) => editor.setRules(e.target.value)}
+              className={cn(TEXT_AREA, READING_WIDTH)}
+            />
+          </KitSection>
+        </>
+      )}
+      <SkillsSection brand={brand} />
+      <ChecksSettingsSection brand={brand} />
+    </div>
+  );
+}
+
+// --- İçerik ------------------------------------------------------------------------------------------------
+
+function ContentTab({ brand }: { brand: Brand }) {
+  const kit = useKitDraft(brand, "content");
+  const { draft, change } = kit;
+  if (!draft) return <KitLoading kit={kit} />;
+  return (
+    <div className="flex flex-col gap-10 pt-1">
+      <KitSection
+        title={`Örnek postlar · ${draft.samples.length}/${MAX_KIT_SAMPLES}`}
+        detail={`Markanın daha önce paylaştığı postlar. AI analizi için en az ${MIN_KIT_SAMPLES} görsel gerekir; altına paylaşılan metni yazabilirsin.`}
+        action={
+          <div className="flex items-center gap-3">
+            <KitStatus kit={kit} />
+            <UploadButton
+              label="Görsel ekle"
+              accept="image/png,image/jpeg,image/webp"
+              onFiles={(f) => void kit.uploadFiles(f, "image")}
+            />
+          </div>
+        }
+      >
+        {draft.samples.length === 0 ? (
+          <Empty>Örnek post yok.</Empty>
+        ) : (
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
+            {draft.samples.map((sample) => (
+              <div key={sample.assetId} className="flex flex-col gap-1.5">
+                <div className="relative aspect-[4/5] overflow-hidden rounded-[10px] bg-control">
+                  <ZoomableImage
+                    image={{ assetId: sample.assetId }}
+                    label="Örneği aç"
+                    alt=""
+                    loading="lazy"
+                    className="block size-full"
+                  />
+                  <RemoveButton
+                    label="Örneği kaldır"
+                    onClick={() =>
+                      change((d) => ({
+                        ...d,
+                        samples: d.samples.filter((s) => s.assetId !== sample.assetId),
+                      }))
+                    }
+                  />
+                </div>
+                <textarea
+                  aria-label="Paylaşılan metin"
+                  rows={2}
+                  placeholder="Paylaşılan metin"
+                  value={sample.caption ?? ""}
+                  onChange={(e) =>
+                    change((d) => ({
+                      ...d,
+                      samples: d.samples.map((s) =>
+                        s.assetId === sample.assetId ? { ...s, caption: e.target.value } : s,
+                      ),
+                    }))
+                  }
+                  className="selectable resize-none rounded-[8px] bg-field px-2 py-1 text-footnote text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none placeholder:text-fg-3"
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </KitSection>
+      <div className="border-t border-hairline pt-8">
+        <SeriesTab brand={brand} />
       </div>
+      <div className="border-t border-hairline pt-8">
+        <TemplatesTab brand={brand} />
+      </div>
+      <div className="border-t border-hairline pt-8">
+        <SpecialDaysSection brand={brand} />
+      </div>
+    </div>
+  );
+}
+
+// --- Erişim ------------------------------------------------------------------------------------------------
+
+function AccessTab({
+  brand,
+  lines,
+  users,
+}: {
+  brand: Brand;
+  lines: ReturnType<typeof brandCard>["platforms"];
+  users: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-10 pt-1">
+      <KitSection
+        title="Sosyal hesaplar"
+        detail="Postların yayınlandığı hesaplar."
+        action={
+          <Button size="sm" onClick={() => openSettings("accounts")}>
+            Ayarlar'da yönet
+          </Button>
+        }
+      >
+        <div className="flex flex-col">
+          {lines.map((line) => (
+            <div
+              key={line.platform}
+              className="flex h-12 items-center gap-3 border-b border-hairline"
+            >
+              <span className="flex size-4 items-center justify-center text-icon">
+                <PlatformIcon platform={line.platform} size={16} />
+              </span>
+              <span className="flex-1 text-body-lg text-fg">{PLATFORM_NAME[line.platform]}</span>
+              <span
+                className={cn(
+                  "text-body",
+                  line.needsOwner
+                    ? "text-accent-text"
+                    : line.connected
+                      ? "text-success"
+                      : "text-fg-3",
+                )}
+              >
+                {line.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      </KitSection>
+      {users && (
+        <div className="border-t border-hairline pt-8">
+          <UsersTab brand={brand} />
+        </div>
+      )}
     </div>
   );
 }

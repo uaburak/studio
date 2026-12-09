@@ -25,7 +25,7 @@ export function useCreateBrandFlow() {
       setCurrentBrand(brand.id);
       navigate({ kind: "brand", id: brand.id });
       showToast({
-        message: `${brand.name} oluşturuldu. Marka kitini doldurup AI ile analiz edebilirsin.`,
+        message: `${brand.name} oluşturuldu. Logo, renk ve örnek postları ekleyip AI ile analiz edebilirsin.`,
       });
       return true;
     } catch (e) {

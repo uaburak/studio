@@ -280,6 +280,38 @@ export function setToken(
   return { ok: true, tokens: setPath(tokens, row.path, json) };
 }
 
+/** Colour rows by what they are for, in reading order (empty groups left out). */
+export function colorGroups(rows: readonly TokenRow[]): { title: string; rows: TokenRow[] }[] {
+  const groupOf = (name: string): number => {
+    if (/^accent/.test(name)) return 2;
+    if (/^(ink|graphite|stone|muted|text)/.test(name)) return 1;
+    if (
+      /^(paper|mist|line|white|night|surface|background|ground)/.test(name) ||
+      /(^|-)bg$/.test(name)
+    ) {
+      return 0;
+    }
+    return 3;
+  };
+  const titles = ["Zemin ve yüzey", "Metin", "Vurgu", "Etiket ve diğer"];
+  return titles
+    .map((title, index) => ({ title, rows: rows.filter((r) => groupOf(r.label) === index) }))
+    .filter((g) => g.rows.length > 0);
+}
+
+/** "SVG", "PNG" … for a file row: from the mime type, else the file name's extension. */
+export function fileTypeLabel(mimeType: string | null | undefined, filename: string): string {
+  const byMime: Record<string, string> = {
+    "image/svg+xml": "SVG",
+    "image/png": "PNG",
+    "image/jpeg": "JPG",
+    "image/webp": "WebP",
+  };
+  if (mimeType && byMime[mimeType]) return byMime[mimeType];
+  const ext = /\.([A-Za-z0-9]{2,5})$/.exec(filename)?.[1];
+  return ext ? ext.toUpperCase() : "Dosya";
+}
+
 // --- brand card ------------------------------------------------------------------------------------
 
 export interface Swatch {
@@ -302,6 +334,8 @@ export interface BrandCard {
   subtitle: string;
   initials: string;
   logoAssetId: string | null;
+  /** The profile picture set in Genel (null: the logo, else the initials). */
+  avatarAssetId: string | null;
   /** "Onaylı profil · v3", "Taslak profil · v1", "Profil yok". */
   profileLine: string;
   swatches: Swatch[];
@@ -438,6 +472,7 @@ export function brandCard(input: {
     subtitle: `${brand.slug} · ${languageLabel(brand.defaultLanguage)}`,
     initials: brandInitials(brand.name),
     logoAssetId: logo?.assetId ?? null,
+    avatarAssetId: kit?.avatarAssetId ?? null,
     profileLine: profileLine(profile),
     swatches: swatches.slice(0, MAX_SWATCHES),
     fonts,

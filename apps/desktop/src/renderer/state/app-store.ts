@@ -6,29 +6,35 @@ import type { SessionState, WindowState } from "../../shared/ipc.ts";
 import type { LightboxCommand, LightboxImage } from "../lib/lightbox.ts";
 
 /** Sections of a brand's profile page (each one is a step of the history). */
-export type BrandTab =
-  | "general"
-  | "kit"
-  | "profile"
-  | "series"
-  | "accounts"
-  | "users"
-  | "products"
-  | "templates";
+export type BrandTab = "general" | "identity" | "voice" | "content" | "products" | "access";
 
 export const BRAND_TABS: readonly BrandTab[] = [
   "general",
-  "kit",
-  "profile",
-  "series",
-  "accounts",
-  "users",
+  "identity",
+  "voice",
+  "content",
   "products",
-  "templates",
+  "access",
 ];
 
+/** Sections of the older page (saved routes, links): where their content lives now. */
+const LEGACY_BRAND_TABS: Record<string, BrandTab> = {
+  kit: "identity",
+  profile: "identity",
+  series: "content",
+  templates: "content",
+  accounts: "access",
+  users: "access",
+};
+
+/** A route's section name (also an older one) → the section, or null. */
+export function brandTabFromName(name: string): BrandTab | null {
+  if (BRAND_TABS.includes(name as BrandTab)) return name as BrandTab;
+  return LEGACY_BRAND_TABS[name] ?? null;
+}
+
 /** The section a brand page opens on when the route names none. */
-export const DEFAULT_BRAND_TAB: BrandTab = "kit";
+export const DEFAULT_BRAND_TAB: BrandTab = "general";
 
 export type Route =
   | { kind: "new" }
@@ -145,9 +151,8 @@ export function parseRoute(key: string | null | undefined): Route {
     }
     const slash = rest.lastIndexOf("/");
     const tab = slash > 0 ? rest.slice(slash + 1) : "";
-    if (BRAND_TABS.includes(tab as BrandTab)) {
-      return { kind: "brand", id: rest.slice(0, slash), tab: tab as BrandTab };
-    }
+    const section = brandTabFromName(tab);
+    if (section) return { kind: "brand", id: rest.slice(0, slash), tab: section };
     return { kind: "brand", id: rest };
   }
   if (key === "posts") return { kind: "posts" };

@@ -185,6 +185,12 @@ export const BrandKitPut = z
      * older Mac or iPhone app saves the kit without it); null: removed (the defaults again).
      */
     postLayout: PostLayoutTemplate.nullable().optional(),
+    /**
+     * The brand's profile picture (an `image` or `logo` asset of the brand), shown round wherever
+     * the brand appears. Absent: the stored one is kept (apps that do not edit it save the kit
+     * without it); null: removed (the logo, else the initials again).
+     */
+    avatarAssetId: EntityId.nullable().optional(),
   })
   .meta({ id: "BrandKitPut" });
 export type BrandKitPut = z.input<typeof BrandKitPut>;
@@ -199,6 +205,8 @@ export const BrandKit = z
     notes: z.string(),
     /** The product post's skeleton where it differs from the defaults (absent: the defaults). */
     postLayout: PostLayoutTemplate.optional(),
+    /** The brand's profile picture (absent: the logo, else the initials). */
+    avatarAssetId: EntityId.optional(),
     /** null until the kit was saved once. */
     updatedAt: Timestamp.nullable(),
   })

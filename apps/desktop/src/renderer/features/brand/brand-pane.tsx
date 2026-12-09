@@ -126,8 +126,8 @@ function BrandCardView({ brandId }: { brandId: string }) {
       showToast({
         message: blocker,
         action: {
-          label: "Marka kitini aç",
-          run: () => navigate({ kind: "brand", id: brandId }),
+          label: "Örnek post ekle",
+          run: () => navigate({ kind: "brand", id: brandId, tab: "content" }),
         },
       });
       return;
@@ -151,6 +151,7 @@ function BrandCardView({ brandId }: { brandId: string }) {
             name={card.name}
             initials={card.initials}
             logoAssetId={card.logoAssetId}
+            avatarAssetId={card.avatarAssetId}
             color={card.swatches[0]?.hex ?? null}
           />
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -183,7 +184,7 @@ function BrandCardView({ brandId }: { brandId: string }) {
           {card.swatches.length > 0 ? (
             <Swatches swatches={card.swatches} />
           ) : (
-            <span className="text-body text-fg-3">Renk yok — marka kitinden ekle.</span>
+            <span className="text-body text-fg-3">Renk yok — markanın Kimlik bölümünden ekle.</span>
           )}
         </div>
 

@@ -90,7 +90,12 @@ export const brandKitRoutes = createRouter()
           assetId: s.assetId,
         })),
       ];
-      const ids = [...new Set(refs.map((r) => r.assetId))];
+      const ids = [
+        ...new Set([
+          ...refs.map((r) => r.assetId),
+          ...(input.avatarAssetId ? [input.avatarAssetId] : []),
+        ]),
+      ];
       const rows = ids.length
         ? await db
             .select({ id: assets.id, kind: assets.kind })
@@ -107,14 +112,28 @@ export const brandKitRoutes = createRouter()
         }
         return [];
       });
+      if (input.avatarAssetId) {
+        const kind = kindById.get(input.avatarAssetId);
+        if (!kind) issues.push({ path: "avatarAssetId", message: "not an asset of this brand" });
+        else if (kind !== "image" && kind !== "logo") {
+          issues.push({ path: "avatarAssetId", message: `asset kind ${kind} is not allowed here` });
+        }
+      }
       if (issues.length > 0) throw badRequest("the kit references unusable files", issues);
 
       // The product post's skeleton: absent keeps the stored one (apps that do not edit it save
       // the kit without it), null removes it.
+      const stored =
+        input.postLayout === undefined || input.avatarAssetId === undefined
+          ? await readBrandKit(c.env.MEDIA, brandId)
+          : null;
       const postLayout =
-        input.postLayout === undefined
-          ? (await readBrandKit(c.env.MEDIA, brandId)).postLayout
-          : (input.postLayout ?? undefined);
+        input.postLayout === undefined ? stored?.postLayout : (input.postLayout ?? undefined);
+      // The profile picture follows the same rule.
+      const avatarAssetId =
+        input.avatarAssetId === undefined
+          ? stored?.avatarAssetId
+          : (input.avatarAssetId ?? undefined);
       const kit: BrandKit = {
         brandId,
         logos: input.logos,
@@ -123,6 +142,7 @@ export const brandKitRoutes = createRouter()
         samples: input.samples,
         notes: input.notes,
         ...(postLayout ? { postLayout } : {}),
+        ...(avatarAssetId ? { avatarAssetId } : {}),
         updatedAt: new Date().toISOString(),
       };
       await c.env.MEDIA.put(brandKitKey(brandId), JSON.stringify(kit), {

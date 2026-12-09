@@ -51,10 +51,14 @@ describe("routes", () => {
       { kind: "conversation", id: "c1" },
     ];
     for (const route of routes) expect(parseRoute(routeKey(route))).toEqual(route);
-    // A brand without a section is the default one (Marka Kiti).
+    // A brand without a section is the default one (Genel).
     expect(routeKey({ kind: "brand", id: "b1" })).toBe(
-      routeKey({ kind: "brand", id: "b1", tab: "kit" }),
+      routeKey({ kind: "brand", id: "b1", tab: "general" }),
     );
+    // Sections of the older page open where their content lives now.
+    expect(parseRoute("brand:b1/kit")).toEqual({ kind: "brand", id: "b1", tab: "identity" });
+    expect(parseRoute("brand:b1/templates")).toEqual({ kind: "brand", id: "b1", tab: "content" });
+    expect(parseRoute("brand:b1/users")).toEqual({ kind: "brand", id: "b1", tab: "access" });
     // Sessions saved before sections were routes.
     expect(parseRoute("brand:b1")).toEqual({ kind: "brand", id: "b1" });
     expect(parseRoute("brand:b1/unknown")).toEqual({ kind: "brand", id: "b1/unknown" });
@@ -79,7 +83,7 @@ describe("history", () => {
       visited.push(routeKey(app().route));
     }
     expect(visited).toEqual([
-      "brand:b1/kit",
+      "brand:b1/general",
       "brands",
       "media",
       "calendar",

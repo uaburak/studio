@@ -108,7 +108,7 @@ function providers(ui: ReactNode, api: unknown, seed?: (q: QueryClient) => void)
 }
 
 beforeEach(() => {
-  useAppStore.setState({ route: { kind: "brand", id: "b1", tab: "templates" }, post: null });
+  useAppStore.setState({ route: { kind: "brand", id: "b1", tab: "content" }, post: null });
   usePostsStore.setState({ opened: null });
 });
 afterEach(() => {
@@ -298,7 +298,7 @@ describe("a post's links and menu", () => {
     await userEvent.click(within(links).getByRole("button", { name: "“Hasat” postu (v3)" }));
     expect(usePostsStore.getState().opened?.contentId).toBe("p0");
     await userEvent.click(within(links).getByRole("button", { name: "“Ürün duyurusu”" }));
-    expect(useAppStore.getState().route).toEqual({ kind: "brand", id: "b1", tab: "templates" });
+    expect(useAppStore.getState().route).toEqual({ kind: "brand", id: "b1", tab: "content" });
 
     const source = content({ id: "p0", title: "Hasat" });
     providers(<PostLinks content={source} />, {}, (q) =>
