@@ -29,6 +29,7 @@ import { assetUrl, describeError } from "../../lib/api.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { useJobList } from "../../state/studio.tsx";
+import { DetailPanel } from "./detail-slot.tsx";
 import { useBrandProducts, useProductActions } from "./products-data.ts";
 import {
   addTags,
@@ -40,10 +41,8 @@ import {
   type ProductDraft,
   type ProductTone,
   productDraft,
-  productHashtags,
   productInput,
   productMatches,
-  productMetaLine,
   productPatch,
   productPictureLine,
   productProblem,
@@ -85,7 +84,7 @@ export function ProductsTab({ brand }: { brand: Brand }) {
   const showToast = useAppStore((s) => s.showToast);
   const menu = useContextMenu();
   const [query, setQuery] = useState("");
-  const [editing, setEditing] = useState<BrandProduct | "new" | null>(null);
+  const [editing, setEditing] = useState<"new" | null>(null);
   const [deleting, setDeleting] = useState<BrandProduct | null>(null);
   const [removing, setRemoving] = useState(false);
   /** The product whose page is shown: part of the route, so the top bar's ‹ › go back. */
@@ -147,7 +146,6 @@ export function ProductsTab({ brand }: { brand: Brand }) {
     try {
       await actions.remove(deleting.id);
       showToast({ message: `“${deleting.name}” silindi.` });
-      if (editing !== "new" && editing?.id === deleting.id) setEditing(null);
       if (opened === deleting.id) close();
       setDeleting(null);
     } catch (error) {
@@ -175,7 +173,7 @@ export function ProductsTab({ brand }: { brand: Brand }) {
       id: "edit",
       label: "Düzenle",
       icon: <IconPencil size={14} strokeWidth={1.5} />,
-      onSelect: () => setEditing(product),
+      onSelect: () => openDetail(product),
     },
     { type: "separator" },
     {
@@ -196,7 +194,7 @@ export function ProductsTab({ brand }: { brand: Brand }) {
           scroller={scroller}
           busy={editing !== null || deleting !== null}
           onBack={close}
-          onEdit={() => setEditing(openProduct)}
+          onDelete={() => setDeleting(openProduct)}
         />
       ) : missing ? (
         <p className="text-body text-fg-3">Ürün bulunamadı; silinmiş olabilir.</p>
@@ -267,11 +265,10 @@ export function ProductsTab({ brand }: { brand: Brand }) {
       {menu.element}
       {editing !== null && (
         <ProductSheet
-          key={editing === "new" ? "new" : editing.id}
           brandId={brand.id}
-          product={editing === "new" ? null : editing}
+          product={null}
           onClose={() => setEditing(null)}
-          onDelete={(product) => setDeleting(product)}
+          onDelete={() => {}}
         />
       )}
       <ConfirmDialog
@@ -380,15 +377,17 @@ function ProductDetail({
   scroller,
   busy,
   onBack,
-  onEdit,
+  onDelete,
 }: {
   product: BrandProduct;
   scroller(): HTMLElement | null;
   /** The editor or a confirmation is open: Esc is theirs. */
   busy: boolean;
   onBack(): void;
-  onEdit(): void;
+  onDelete(): void;
 }) {
+  /** The product's texts, in the right panel (open with the page; "Bilgiler" opens them again). */
+  const [info, setInfo] = useState(true);
   const page = useRef<HTMLElement | null>(null);
 
   // Opens at the top with a short fade.
@@ -422,41 +421,30 @@ function ProductDetail({
     return () => window.removeEventListener("keydown", onKey);
   }, [busy]);
 
-  const hashtags = productHashtags(product.tags);
   return (
-    <article ref={page} aria-label={product.name} className="flex w-full max-w-[1080px] flex-col">
-      <div className="grid items-start gap-8 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <ProductGallery product={product} />
-
-        <div className="flex min-w-0 flex-col gap-3">
-          <div className="flex items-start gap-3">
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <h2 className="selectable text-title font-bold text-fg">{product.name}</h2>
-              {product.category && (
-                <p className="selectable text-body text-fg-2">{product.category}</p>
-              )}
-            </div>
+    <article ref={page} aria-label={product.name} className="flex w-full max-w-[640px] flex-col">
+      <ProductGallery
+        product={product}
+        action={
+          !info && (
             <Button
-              className="mt-1 shrink-0"
               icon={<IconPencil size={14} strokeWidth={1.75} />}
-              onClick={onEdit}
+              onClick={() => setInfo(true)}
             >
-              Düzenle
+              Bilgiler
             </Button>
-          </div>
-          {product.description.trim() && (
-            <ProductCaption name={product.name} text={product.description.trim()} />
-          )}
-          {hashtags && <p className="selectable text-body text-accent">{hashtags}</p>}
-          {product.notes.trim() && (
-            <p className="selectable text-body whitespace-pre-line text-fg-2">
-              {product.notes.trim()}
-            </p>
-          )}
-          <ProductLabel product={product} />
-          <p className="text-footnote text-fg-3">{productMetaLine(product)}</p>
-        </div>
-      </div>
+          )
+        }
+      />
+      {info && (
+        <ProductSheet
+          panel
+          brandId={product.brandId}
+          product={product}
+          onClose={() => setInfo(false)}
+          onDelete={onDelete}
+        />
+      )}
     </article>
   );
 }
@@ -466,7 +454,9 @@ function ProductDetail({
  * strip under it with "Ana resim" on the first; "Ana resim yap" moves the chosen one first
  * (what posts and the label reading use).
  */
-function ProductGallery({ product }: { product: BrandProduct }) {
+function ProductGallery({ product, action }: { product: BrandProduct; action?: React.ReactNode }) {
+  const fileInput = useRef<HTMLInputElement | null>(null);
+  const [adding, setAdding] = useState(false);
   const actions = useProductActions(product.brandId);
   const showToast = useAppStore((s) => s.showToast);
   const menu = useContextMenu();
@@ -477,14 +467,6 @@ function ProductGallery({ product }: { product: BrandProduct }) {
   const [saving, setSaving] = useState(false);
   const index = Math.min(selected, Math.max(0, ids.length - 1));
   const current = ids[index];
-
-  if (!current) {
-    return (
-      <div className="aspect-square w-full overflow-hidden rounded-[12px]">
-        <ToneName product={product} large />
-      </div>
-    );
-  }
 
   const makeMain = async (assetId: string) => {
     setSaving(true);
@@ -499,6 +481,72 @@ function ProductGallery({ product }: { product: BrandProduct }) {
     }
   };
 
+  const add = async (files: File[]) => {
+    const room = PRODUCT_LIMITS.images - ids.length;
+    const accepted = files.filter((f) => f.type.startsWith("image/")).slice(0, Math.max(0, room));
+    if (accepted.length === 0) return;
+    setAdding(true);
+    try {
+      const next = [...ids];
+      for (const file of accepted) {
+        const asset = await actions.uploadPhoto(file);
+        if (!next.includes(asset.id)) next.push(asset.id);
+      }
+      await actions.update(product.id, { imageAssetIds: next });
+    } catch (error) {
+      showToast({ message: describeError(error), tone: "danger" });
+    } finally {
+      setAdding(false);
+    }
+  };
+  const removeImage = async (assetId: string) => {
+    setSaving(true);
+    try {
+      await actions.update(product.id, { imageAssetIds: ids.filter((id) => id !== assetId) });
+      setSelected(0);
+    } catch (error) {
+      showToast({ message: describeError(error), tone: "danger" });
+    } finally {
+      setSaving(false);
+    }
+  };
+  const tools = (
+    <div className="flex shrink-0 items-center gap-2">
+      {action}
+      {ids.length < PRODUCT_LIMITS.images && (
+        <Button
+          disabled={adding}
+          icon={adding ? <Spinner size={12} /> : <IconImagePlus size={14} strokeWidth={1.5} />}
+          onClick={() => fileInput.current?.click()}
+        >
+          Resim ekle
+        </Button>
+      )}
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        hidden
+        accept="image/png,image/jpeg,image/webp"
+        onChange={(event) => {
+          void add([...(event.target.files ?? [])]);
+          event.target.value = "";
+        }}
+      />
+    </div>
+  );
+
+  if (!current) {
+    return (
+      <section aria-label="Resimler" className="flex min-w-0 flex-col gap-3">
+        <div className="aspect-square w-full overflow-hidden rounded-[12px]">
+          <ToneName product={product} large />
+        </div>
+        <div className="flex justify-end">{tools}</div>
+      </section>
+    );
+  }
+
   const thumbMenu = (assetId: string, at: number): MenuEntry[] => [
     {
       id: "preview",
@@ -511,6 +559,14 @@ function ProductGallery({ product }: { product: BrandProduct }) {
       label: "Ana resim yap",
       disabled: at === 0 || saving,
       onSelect: () => void makeMain(assetId),
+    },
+    { type: "separator" },
+    {
+      id: "remove",
+      label: "Resmi kaldır",
+      danger: true,
+      disabled: saving,
+      onSelect: () => void removeImage(assetId),
     },
   ];
 
@@ -536,10 +592,10 @@ function ProductGallery({ product }: { product: BrandProduct }) {
         )}
       </button>
 
-      {ids.length > 1 && (
-        <div className="flex items-center gap-3">
-          <ul aria-label="Ürünün resimleri" className="flex min-w-0 flex-1 flex-wrap gap-2">
-            {ids.map((id, at) => (
+      <div className="flex items-center gap-3">
+        <ul aria-label="Ürünün resimleri" className="flex min-w-0 flex-1 flex-wrap gap-2">
+          {ids.length > 1 &&
+            ids.map((id, at) => (
               <li key={id}>
                 <button
                   ref={zoom.ref(at)}
@@ -571,18 +627,21 @@ function ProductGallery({ product }: { product: BrandProduct }) {
                 </button>
               </li>
             ))}
-          </ul>
-          {index > 0 && (
-            <Button
-              disabled={saving}
-              icon={saving ? <Spinner size={12} /> : undefined}
-              onClick={() => void makeMain(current)}
-            >
-              Ana resim yap
-            </Button>
-          )}
-        </div>
-      )}
+        </ul>
+        {index > 0 && (
+          <Button
+            disabled={saving}
+            icon={saving ? <Spinner size={12} /> : undefined}
+            onClick={() => void makeMain(current)}
+          >
+            Ana resim yap
+          </Button>
+        )}
+        <Button variant="ghost" disabled={saving} onClick={() => void removeImage(current)}>
+          Kaldır
+        </Button>
+        {tools}
+      </div>
       {menu.element}
     </section>
   );
@@ -655,47 +714,6 @@ function ProductLabel({ product }: { product: BrandProduct }) {
   );
 }
 
-/** "**Name** description…" like a Postlar caption: three lines, then "… devamı" opens it in place. */
-function ProductCaption({ name, text }: { name: string; text: string }) {
-  const body = useRef<HTMLParagraphElement | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [cut, setCut] = useState(false);
-
-  useLayoutEffect(() => {
-    const el = body.current;
-    if (!el || expanded) return;
-    const measure = () => setCut(el.scrollHeight > el.clientHeight + 1);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [expanded]);
-
-  return (
-    <div className="relative">
-      <p
-        ref={body}
-        className={cn(
-          "selectable text-body whitespace-pre-line text-fg",
-          !expanded && "line-clamp-3",
-        )}
-      >
-        <span className="font-semibold">{name}</span> {text}
-      </p>
-      {cut && !expanded && (
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          className="absolute right-0 bottom-0 bg-page pl-1 text-body text-fg-3 hover:text-fg-2"
-        >
-          … devamı
-        </button>
-      )}
-    </div>
-  );
-}
-
 function Field({
   label,
   hint,
@@ -719,12 +737,15 @@ function Field({
 export function ProductSheet({
   brandId,
   product,
+  panel = false,
   onClose,
   onDelete,
 }: {
   brandId: string;
   /** null: a new product. */
   product: BrandProduct | null;
+  /** The product's texts in the right panel (its pictures are on its page). */
+  panel?: boolean;
   onClose(): void;
   onDelete(product: BrandProduct): void;
 }) {
@@ -780,7 +801,7 @@ export function ProductSheet({
         await actions.create(productInput(final));
         showToast({ message: `“${final.name.trim()}” eklendi.` });
       }
-      onClose();
+      if (!panel) onClose();
     } catch (e) {
       setError(describeError(e));
     } finally {
@@ -794,121 +815,118 @@ export function ProductSheet({
     setTagText("");
   };
 
-  return (
-    <Sheet
-      open
-      title={product ? product.name : "Yeni ürün"}
-      onClose={onClose}
-      width={600}
-      footer={
-        <>
-          {product && (
-            <Button variant="ghost" className="text-danger" onClick={() => onDelete(product)}>
-              Sil
-            </Button>
-          )}
-          <span className="min-w-0 flex-1 truncate text-footnote text-danger" role="alert">
-            {error ?? (draft.name.trim() ? (problem ?? "") : "")}
-          </span>
-          <Button onClick={onClose}>Vazgeç</Button>
-          <Button
-            variant="primary"
-            disabled={saving || uploads > 0 || problem !== null}
-            icon={saving ? <Spinner size={12} /> : undefined}
-            onClick={() => void save()}
-          >
-            {product ? "Kaydet" : "Ekle"}
-          </Button>
-        </>
-      }
-    >
-      <form
-        className="flex flex-col gap-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void save();
-        }}
+  const unchanged = product !== null && !tagText.trim() && productPatch(product, draft) === null;
+  const footer = (
+    <>
+      {product && (
+        <Button variant="ghost" className="text-danger" onClick={() => onDelete(product)}>
+          Sil
+        </Button>
+      )}
+      <span className="min-w-0 flex-1 truncate text-footnote text-danger" role="alert">
+        {error ?? (draft.name.trim() ? (problem ?? "") : "")}
+      </span>
+      <Button onClick={onClose}>Vazgeç</Button>
+      <Button
+        variant="primary"
+        disabled={saving || uploads > 0 || problem !== null || (panel && unchanged)}
+        icon={saving ? <Spinner size={12} /> : undefined}
+        onClick={() => void save()}
       >
-        <div className="grid grid-cols-[2fr_1fr] gap-3">
-          <Field label="Ürün adı">
-            <TextField
-              aria-label="Ürün adı"
-              placeholder="Örn. Yaprak gübresi 1 L"
-              maxLength={PRODUCT_LIMITS.name}
-              value={draft.name}
-              onChange={(e) => change({ name: e.target.value })}
-            />
-          </Field>
-          <Field label="Kategori">
-            <TextField
-              aria-label="Kategori"
-              placeholder="Örn. Gübre"
-              maxLength={PRODUCT_LIMITS.category}
-              value={draft.category}
-              onChange={(e) => change({ category: e.target.value })}
-            />
-          </Field>
-        </div>
-
-        <Field
-          label="Kısa açıklama"
-          hint={`${draft.description.length}/${PRODUCT_LIMITS.description}`}
-        >
-          <textarea
-            aria-label="Kısa açıklama"
-            rows={3}
-            maxLength={PRODUCT_LIMITS.description}
-            placeholder="Ne olduğu, kime ve ne için."
-            value={draft.description}
-            onChange={(e) => change({ description: e.target.value })}
-            className={FIELD_AREA}
+        {product ? "Kaydet" : "Ekle"}
+      </Button>
+    </>
+  );
+  const title = product ? product.name : "Yeni ürün";
+  const body = (
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <div className="grid grid-cols-[2fr_1fr] gap-3">
+        <Field label="Ürün adı">
+          <TextField
+            aria-label="Ürün adı"
+            placeholder="Örn. Yaprak gübresi 1 L"
+            maxLength={PRODUCT_LIMITS.name}
+            value={draft.name}
+            onChange={(e) => change({ name: e.target.value })}
           />
         </Field>
-
-        <Field label="Etiketler" hint={`${draft.tags.length}/${PRODUCT_LIMITS.tags}`}>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {draft.tags.map((tag) => (
-              <span
-                key={tag}
-                className="inline-flex h-6 items-center gap-1 rounded-full bg-control pr-1 pl-2.5 text-footnote text-fg"
-              >
-                {tag}
-                <button
-                  type="button"
-                  aria-label={`${tag} etiketini kaldır`}
-                  onClick={() => change({ tags: draft.tags.filter((t) => t !== tag) })}
-                  className="flex size-4 items-center justify-center rounded-full text-fg-2 hover:bg-control-hover hover:text-fg"
-                >
-                  <IconClose size={10} strokeWidth={2} />
-                </button>
-              </span>
-            ))}
-            <TextField
-              aria-label="Etiket ekle"
-              className="min-w-[160px] flex-1"
-              placeholder={draft.tags.length ? "Etiket ekle" : "organik, yaprak, sıvı"}
-              value={tagText}
-              disabled={draft.tags.length >= PRODUCT_LIMITS.tags}
-              onChange={(e) => {
-                const value = e.target.value;
-                if (value.includes(",")) {
-                  change({ tags: addTags(draft.tags, value) });
-                  setTagText("");
-                } else setTagText(value);
-              }}
-              onBlur={commitTags}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  commitTags();
-                } else if (e.key === "Backspace" && !tagText && draft.tags.length > 0) {
-                  change({ tags: draft.tags.slice(0, -1) });
-                }
-              }}
-            />
-          </div>
+        <Field label="Kategori">
+          <TextField
+            aria-label="Kategori"
+            placeholder="Örn. Gübre"
+            maxLength={PRODUCT_LIMITS.category}
+            value={draft.category}
+            onChange={(e) => change({ category: e.target.value })}
+          />
         </Field>
+      </div>
 
+      <Field
+        label="Kısa açıklama"
+        hint={`${draft.description.length}/${PRODUCT_LIMITS.description}`}
+      >
+        <textarea
+          aria-label="Kısa açıklama"
+          rows={3}
+          maxLength={PRODUCT_LIMITS.description}
+          placeholder="Ne olduğu, kime ve ne için."
+          value={draft.description}
+          onChange={(e) => change({ description: e.target.value })}
+          className={FIELD_AREA}
+        />
+      </Field>
+
+      <Field label="Etiketler" hint={`${draft.tags.length}/${PRODUCT_LIMITS.tags}`}>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {draft.tags.map((tag) => (
+            <span
+              key={tag}
+              className="inline-flex h-6 items-center gap-1 rounded-full bg-control pr-1 pl-2.5 text-footnote text-fg"
+            >
+              {tag}
+              <button
+                type="button"
+                aria-label={`${tag} etiketini kaldır`}
+                onClick={() => change({ tags: draft.tags.filter((t) => t !== tag) })}
+                className="flex size-4 items-center justify-center rounded-full text-fg-2 hover:bg-control-hover hover:text-fg"
+              >
+                <IconClose size={10} strokeWidth={2} />
+              </button>
+            </span>
+          ))}
+          <TextField
+            aria-label="Etiket ekle"
+            className="min-w-[160px] flex-1"
+            placeholder={draft.tags.length ? "Etiket ekle" : "organik, yaprak, sıvı"}
+            value={tagText}
+            disabled={draft.tags.length >= PRODUCT_LIMITS.tags}
+            onChange={(e) => {
+              const value = e.target.value;
+              if (value.includes(",")) {
+                change({ tags: addTags(draft.tags, value) });
+                setTagText("");
+              } else setTagText(value);
+            }}
+            onBlur={commitTags}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitTags();
+              } else if (e.key === "Backspace" && !tagText && draft.tags.length > 0) {
+                change({ tags: draft.tags.slice(0, -1) });
+              }
+            }}
+          />
+        </div>
+      </Field>
+
+      {!panel && (
         <Field
           label="Resimler"
           hint={`${draft.imageAssetIds.length}/${PRODUCT_LIMITS.images} · ilki ana resim`}
@@ -989,74 +1007,88 @@ export function ProductSheet({
             }}
           />
         </Field>
+      )}
 
-        <Field label="Notlar" hint="Vurgulanacaklar, kaçınılacaklar">
-          <textarea
-            aria-label="Notlar"
-            rows={4}
-            maxLength={PRODUCT_LIMITS.notes}
-            value={draft.notes}
-            onChange={(e) => change({ notes: e.target.value })}
-            className={FIELD_AREA}
+      <Field label="Notlar" hint="Vurgulanacaklar, kaçınılacaklar">
+        <textarea
+          aria-label="Notlar"
+          rows={4}
+          maxLength={PRODUCT_LIMITS.notes}
+          value={draft.notes}
+          onChange={(e) => change({ notes: e.target.value })}
+          className={FIELD_AREA}
+        />
+      </Field>
+
+      <Field
+        label="Etiket metni"
+        hint={product ? labelSourceText(product) : "Boşsa fotoğraftan okunur"}
+      >
+        <textarea
+          aria-label="Etiket metni"
+          rows={3}
+          maxLength={PRODUCT_LIMITS.labelText}
+          placeholder={"Satır satır, etikette yazdığı gibi\nNITRO-PLUS 9+B"}
+          value={draft.labelText}
+          onChange={(e) => change({ labelText: e.target.value })}
+          className={cn(FIELD_AREA, "font-mono")}
+        />
+      </Field>
+
+      <div className="grid grid-cols-3 gap-3">
+        <Field label="Ambalaj">
+          <select
+            aria-label="Ambalaj"
+            className={SELECT_CLASS}
+            value={draft.packaging}
+            onChange={(e) => change({ packaging: e.target.value as ProductDraft["packaging"] })}
+          >
+            {PACKAGING_OPTIONS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Net miktar">
+          <TextField
+            aria-label="Net miktar"
+            placeholder="Örn. 20 L"
+            maxLength={PRODUCT_LIMITS.netQuantity}
+            value={draft.netQuantity}
+            onChange={(e) => change({ netQuantity: e.target.value })}
           />
         </Field>
-
-        <Field
-          label="Etiket metni"
-          hint={product ? labelSourceText(product) : "Boşsa fotoğraftan okunur"}
-        >
-          <textarea
-            aria-label="Etiket metni"
-            rows={3}
-            maxLength={PRODUCT_LIMITS.labelText}
-            placeholder={"Satır satır, etikette yazdığı gibi\nNITRO-PLUS 9+B"}
-            value={draft.labelText}
-            onChange={(e) => change({ labelText: e.target.value })}
-            className={cn(FIELD_AREA, "font-mono")}
-          />
+        <Field label="Fotoğraf türü">
+          <select
+            aria-label="Fotoğraf türü"
+            className={SELECT_CLASS}
+            value={draft.photoKind}
+            onChange={(e) => change({ photoKind: e.target.value as ProductDraft["photoKind"] })}
+          >
+            {PHOTO_KIND_OPTIONS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
         </Field>
-
-        <div className="grid grid-cols-3 gap-3">
-          <Field label="Ambalaj">
-            <select
-              aria-label="Ambalaj"
-              className={SELECT_CLASS}
-              value={draft.packaging}
-              onChange={(e) => change({ packaging: e.target.value as ProductDraft["packaging"] })}
-            >
-              {PACKAGING_OPTIONS.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Net miktar">
-            <TextField
-              aria-label="Net miktar"
-              placeholder="Örn. 20 L"
-              maxLength={PRODUCT_LIMITS.netQuantity}
-              value={draft.netQuantity}
-              onChange={(e) => change({ netQuantity: e.target.value })}
-            />
-          </Field>
-          <Field label="Fotoğraf türü">
-            <select
-              aria-label="Fotoğraf türü"
-              className={SELECT_CLASS}
-              value={draft.photoKind}
-              onChange={(e) => change({ photoKind: e.target.value as ProductDraft["photoKind"] })}
-            >
-              {PHOTO_KIND_OPTIONS.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </Field>
+      </div>
+      <button type="submit" hidden />
+    </form>
+  );
+  return panel ? (
+    <DetailPanel title={title} onClose={onClose} footer={footer}>
+      {body}
+      {product && (
+        <div className="pt-4">
+          <ProductLabel product={product} />
         </div>
-        <button type="submit" hidden />
-      </form>
+      )}
+    </DetailPanel>
+  ) : (
+    <Sheet open title={title} onClose={onClose} width={600} footer={footer}>
+      {body}
     </Sheet>
   );
 }

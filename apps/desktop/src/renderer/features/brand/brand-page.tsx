@@ -80,7 +80,7 @@ import {
   withFontFamily,
 } from "./brand-model.ts";
 import { BrandMark, EngineSelect, LanguageSelect } from "./brand-views.tsx";
-import { claimDetailSlot, InDetailSlot } from "./detail-slot.tsx";
+import { DetailPanel } from "./detail-slot.tsx";
 import { ProductsTab } from "./products-tab.tsx";
 import { SeriesTab } from "./series-tab.tsx";
 import { SkillsSection } from "./skills-section.tsx";
@@ -1144,6 +1144,10 @@ function LogoSlot({
 
 // --- Ses ve kurallar -----------------------------------------------------------------------------------
 
+/** A text that fills the right panel: no box, the panel is the input. */
+const PANEL_TEXT =
+  "selectable scroll-area min-h-0 flex-1 resize-none bg-transparent px-4 pt-3.5 pb-4 text-body text-fg outline-none placeholder:text-fg-3";
+
 type VoiceDoc = "notes" | "voice" | "rules";
 const VOICE_DOC_TITLE: Record<VoiceDoc, string> = {
   notes: "Marka notları",
@@ -1162,16 +1166,6 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
   const [open, setOpen] = useState<VoiceDoc | null>(null);
   /** The open text as typed; it is written only by "Kaydet". */
   const [text, setText] = useState("");
-  // The text lives in Ayrıntılar while one is open; closing the panel (or picking another pane)
-  // closes the text, and leaving the section gives Ayrıntılar back.
-  const inDetails = useAppStore((s) => s.panelPresented && s.panelPane === "details");
-  useEffect(() => {
-    claimDetailSlot(open ? VOICE_DOC_TITLE[open] : null);
-  }, [open]);
-  useEffect(() => {
-    if (!inDetails) setOpen(null);
-  }, [inDetails]);
-  useEffect(() => () => claimDetailSlot(null), []);
   if (!draft) return <KitLoading kit={kit} />;
   const hasProfile = editor.selected !== null && editor.selected !== undefined;
   const docs: {
@@ -1226,7 +1220,6 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
                 setOpen(null);
                 return;
               }
-              useAppStore.getState().showPanel("details");
               setText(doc.text);
               setOpen(doc.id);
             }}
@@ -1249,9 +1242,25 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
         ))}
       </div>
       {shown && (
-        <InDetailSlot>
+        <DetailPanel
+          title={shown.title}
+          flush
+          onClose={() => setOpen(null)}
+          footer={
+            <>
+              <Button onClick={() => setOpen(null)}>Vazgeç</Button>
+              <Button
+                variant="primary"
+                disabled={missing || !changed || editor.busy}
+                onClick={() => shown.save(text)}
+              >
+                Kaydet
+              </Button>
+            </>
+          }
+        >
           {missing ? (
-            <p className="flex-1 px-4 pt-3.5 text-body text-fg-3">
+            <p className="px-4 pt-3.5 text-body text-fg-3">
               Bu metin marka profilinin parçası; profil henüz yok. İçerik bölümüne örnek postlar
               ekleyip “AI ile analiz et” ile çıkarabilirsin.
             </p>
@@ -1261,20 +1270,10 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
               value={text}
               onChange={(e) => setText(e.target.value)}
               spellCheck={false}
-              className="selectable scroll-area min-h-0 flex-1 resize-none bg-transparent px-4 pt-3.5 pb-4 text-body text-fg outline-none"
+              className={PANEL_TEXT}
             />
           )}
-          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-hairline px-4 py-3">
-            <Button onClick={() => setOpen(null)}>Vazgeç</Button>
-            <Button
-              variant="primary"
-              disabled={missing || !changed || editor.busy}
-              onClick={() => shown.save(text)}
-            >
-              Kaydet
-            </Button>
-          </div>
-        </InDetailSlot>
+        </DetailPanel>
       )}
       <SkillsSection brand={brand} />
       <ChecksSettingsSection brand={brand} />

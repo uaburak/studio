@@ -1,9 +1,10 @@
 // The right panel's Ayrıntılar pane can be lent to the page: a brand's text (Marka → Ses ve
 // kurallar) opens there, rendered by the page's own component tree through a portal (the way the
 // open post renders into the panel, post-editor/slots.tsx), so the page keeps the text's state.
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
+import { useAppStore } from "../../state/app-store.ts";
 
 interface DetailSlotState {
   /** Set: the page shows something in Ayrıntılar instead of its sections, under this title. */
@@ -37,4 +38,58 @@ export function DetailSlot({ className }: { className?: string }) {
 export function InDetailSlot({ children }: { children: ReactNode }) {
   const el = useDetailSlot((s) => s.el);
   return el ? createPortal(children, el) : null;
+}
+
+/**
+ * Something of the page shown in the right panel (Ayrıntılar): the panel's title is `title`, the
+ * body fills the panel and scrolls, `footer` (Vazgeç / Kaydet) stays at the bottom. Mounting it
+ * opens the panel; the panel closed or switched to another pane calls `onClose`.
+ */
+export function DetailPanel({
+  title,
+  onClose,
+  footer,
+  children,
+  flush = false,
+}: {
+  title: string;
+  onClose(): void;
+  footer?: ReactNode;
+  children: ReactNode;
+  /** The body brings its own padding (a text area that fills the panel). */
+  flush?: boolean;
+}) {
+  const inDetails = useAppStore((s) => s.panelPresented && s.panelPane === "details");
+  const seen = useRef(false);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    useAppStore.getState().showPanel("details");
+  }, []);
+  useEffect(() => {
+    claimDetailSlot(title);
+    return () => claimDetailSlot(null);
+  }, [title]);
+  useEffect(() => {
+    if (inDetails) seen.current = true;
+    else if (seen.current) closeRef.current();
+  }, [inDetails]);
+  return (
+    <InDetailSlot>
+      <div
+        className={
+          flush
+            ? "flex min-h-0 flex-1 flex-col"
+            : "scroll-area flex min-h-0 flex-1 flex-col px-4 pt-3.5 pb-4"
+        }
+      >
+        {children}
+      </div>
+      {footer && (
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-hairline px-4 py-3">
+          {footer}
+        </div>
+      )}
+    </InDetailSlot>
+  );
 }

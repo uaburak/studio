@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { brandKeys } from "../../src/renderer/features/brand/brand-data.ts";
 import BrandPage, { BRAND_TAB_OPTIONS } from "../../src/renderer/features/brand/brand-page.tsx";
 import BrandsPage, { brandsShown } from "../../src/renderer/features/brand/brands-page.tsx";
-import { DetailSlot } from "../../src/renderer/features/brand/detail-slot.tsx";
+import { DetailSlot, useDetailSlot } from "../../src/renderer/features/brand/detail-slot.tsx";
 import { productKeys } from "../../src/renderer/features/brand/products-data.ts";
 import {
   addTags,
@@ -82,6 +82,14 @@ const product = (id: string, over: Partial<BrandProduct> = {}): BrandProduct => 
   updatedAt: T,
   ...over,
 });
+
+/** The page with the right panel's Ayrıntılar beside it, where its texts open. */
+const withPanel = (ui: ReactNode) => (
+  <>
+    {ui}
+    <DetailSlot />
+  </>
+);
 
 function providers(ui: ReactNode, api: unknown = {}, seed?: (q: QueryClient) => void) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -373,7 +381,9 @@ describe("Ürünler tab", () => {
   it("adds a product with tags and a photo", async () => {
     const user = userEvent.setup();
     const api = fakeApi();
-    providers(<ProductsTab brand={b1} />, api, (q) => q.setQueryData(productKeys.list("b1"), []));
+    providers(withPanel(<ProductsTab brand={b1} />), api, (q) =>
+      q.setQueryData(productKeys.list("b1"), []),
+    );
     expect(screen.getByText("Henüz ürün yok.")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Ürün ekle" }));
@@ -416,11 +426,13 @@ describe("Ürünler tab", () => {
     // A click opens the product's page; its picture opens the viewer.
     await user.click(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
     const page = screen.getByRole("article", { name: "Yaprak gübresi" });
-    expect(within(page).getByRole("heading", { name: "Yaprak gübresi" })).toBeInTheDocument();
-    expect(within(page).getByText("Gübre")).toBeInTheDocument();
-    expect(within(page).getByText("Sıvı, 1 L")).toBeInTheDocument();
-    expect(within(page).getByText("#organik #sıvı")).toBeInTheDocument();
-    expect(within(page).getByText(/^1 resim · .* eklendi$/)).toBeInTheDocument();
+    // The page is the pictures; the texts are in the right panel (Ayrıntılar).
+    const panel = document.querySelector("[data-detail-slot]") as HTMLElement;
+    expect(within(page).queryByRole("textbox")).toBeNull();
+    expect(within(panel).getByRole("textbox", { name: "Ürün adı" })).toHaveValue("Yaprak gübresi");
+    expect(within(panel).getByRole("textbox", { name: "Kategori" })).toHaveValue("Gübre");
+    expect(within(panel).getByRole("textbox", { name: "Kısa açıklama" })).toHaveValue("Sıvı, 1 L");
+    expect(useDetailSlot.getState().title).toBe("Yaprak gübresi");
     await user.click(within(page).getByRole("button", { name: "Fotoğrafı aç" }));
     expect(useAppStore.getState().lightbox?.images.map((i) => i.assetId)).toEqual(["asset-1"]);
     useAppStore.getState().closeLightbox();
@@ -446,7 +458,7 @@ describe("Ürünler tab", () => {
       }),
     ];
     const api = fakeApi(items);
-    providers(<ProductsTab brand={b1} />, api, (q) =>
+    providers(withPanel(<ProductsTab brand={b1} />), api, (q) =>
       q.setQueryData(productKeys.list("b1"), items),
     );
     const tile = screen.getByRole("article", { name: "Yaprak gübresi" });
@@ -480,7 +492,7 @@ describe("Ürünler tab", () => {
       product("p2", { name: "Buğday tohumu", category: "Tohum" }),
     ];
     const api = fakeApi(items);
-    providers(<ProductsTab brand={b1} />, api, (q) =>
+    providers(withPanel(<ProductsTab brand={b1} />), api, (q) =>
       q.setQueryData(productKeys.list("b1"), items),
     );
     expect(screen.getAllByRole("article")).toHaveLength(2);
@@ -493,21 +505,17 @@ describe("Ürünler tab", () => {
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "Yaprak gübresi, Gübre" }));
     await user.click(await screen.findByRole("menuitem", { name: "Ürün detayını aç" }));
-    await user.click(screen.getByRole("button", { name: "Düzenle" }));
-    const sheet = screen.getByRole("dialog", { name: "Yaprak gübresi" });
+    // The product's texts open in the right panel; "Kaydet" waits for a change.
+    const sheet = document.querySelector("[data-detail-slot]") as HTMLElement;
     expect(within(sheet).getByRole("textbox", { name: "Kategori" })).toHaveValue("Gübre");
-    // The sheet focuses its first field once it is shown.
-    await waitFor(() =>
-      expect(within(sheet).getByRole("textbox", { name: "Ürün adı" })).toHaveFocus(),
-    );
+    expect(within(sheet).getByRole("button", { name: "Kaydet" })).toBeDisabled();
     await user.type(within(sheet).getByRole("textbox", { name: "Notlar" }), "Hasat öncesi");
     await user.click(within(sheet).getByRole("button", { name: "Kaydet" }));
     await waitFor(() =>
       expect(api.brandProducts.update).toHaveBeenCalledWith("b1", "p1", { notes: "Hasat öncesi" }),
     );
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    // The page shows the saved notes; Esc returns to the grid.
-    expect(screen.getByText("Hasat öncesi")).toBeInTheDocument();
+    // The panel stays with what was saved; Esc returns to the grid.
+    expect(within(sheet).getByRole("textbox", { name: "Notlar" })).toHaveValue("Hasat öncesi");
     await user.keyboard("{Escape}");
     expect(screen.getAllByRole("article")).toHaveLength(2);
 
