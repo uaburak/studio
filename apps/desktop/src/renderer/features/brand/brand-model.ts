@@ -486,7 +486,7 @@ export interface BrandCard {
   logoAssetId: string | null;
   /** The profile picture set in Genel (null: the logo, else the initials). */
   avatarAssetId: string | null;
-  /** "Onaylı profil · v3", "Taslak profil · v1", "Profil yok". */
+  /** "Profil hazır", "Profil onay bekliyor", "Profil yok". */
   profileLine: string;
   swatches: Swatch[];
   /** "Archivo (Başlık)", "Inter (Gövde)". */
@@ -537,9 +537,7 @@ export function voiceSummary(voice: string): string | null {
 
 export function profileLine(profile: BrandProfile | null | undefined): string {
   if (!profile) return "Profil yok";
-  return profile.status === "approved"
-    ? `Onaylı profil · v${profile.version}`
-    : `Taslak profil · v${profile.version}`;
+  return profile.status === "approved" ? "Profil hazır" : "Profil onay bekliyor";
 }
 
 const TOKEN_TROUBLE = new Set(["expiring_soon", "invalid", "missing_scopes"]);

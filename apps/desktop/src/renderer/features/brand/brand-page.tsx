@@ -76,8 +76,6 @@ import {
   looksLikeNegativeLogo,
   nextLogoName,
   PLATFORM_NAME,
-  setToken,
-  type TokenRow,
   tokenRows,
   withFontFamily,
 } from "./brand-model.ts";
@@ -755,12 +753,8 @@ function useProfileEditor(brand: Brand, profiles: BrandProfile[]) {
 
   const rows = useMemo(() => tokenRows(tokens), [tokens]);
   const isDraft = selected?.status === "draft";
-  const dirty =
-    !!selected &&
-    isDraft &&
-    (JSON.stringify(tokens) !== JSON.stringify(selected.tokens) ||
-      voice !== selected.voice ||
-      rules !== selected.designRules);
+  /** The voice or the design rules differ from what is saved. */
+  const dirty = !!selected && (voice !== selected.voice || rules !== selected.designRules);
 
   const run = async (work: () => Promise<unknown>, message: string) => {
     setBusy(true);
@@ -774,17 +768,28 @@ function useProfileEditor(brand: Brand, profiles: BrandProfile[]) {
       setBusy(false);
     }
   };
-  const saveDraft = async () => {
+  /**
+   * Saves `next` as the profile the posts use. There are no versions to manage on screen: a draft
+   * is saved and approved, an approved profile gets a new version that is approved right away.
+   */
+  const publish = async (next: {
+    tokens: Record<string, unknown>;
+    voice: string;
+    rules: string;
+  }) => {
     if (!selected) return;
-    await actions.profiles.update(brand.id, selected.version, {
-      tokens,
-      voice,
-      designRules: rules,
-    });
+    const body = { tokens: next.tokens, voice: next.voice, designRules: next.rules };
+    if (isDraft) {
+      await actions.profiles.update(brand.id, selected.version, body);
+      await actions.profiles.approve(brand.id, selected.version);
+      return;
+    }
+    const created = await actions.profiles.create(brand.id, body);
+    await actions.profiles.approve(brand.id, created.version);
+    setVersion(created.version);
   };
 
   return {
-    profiles,
     selected,
     isDraft,
     dirty,
@@ -795,149 +800,40 @@ function useProfileEditor(brand: Brand, profiles: BrandProfile[]) {
     rules,
     setVoice,
     setRules,
-    setVersion,
-    /** null when accepted, else the Turkish reason. */
-    setTokenValue: (row: TokenRow, value: string): string | null => {
-      const next = setToken(tokens, row, value);
-      if (!next.ok) return next.reason;
-      setTokens(next.tokens);
-      return null;
-    },
-    createEmpty: () =>
+    /** Saves the voice and the design rules as typed. */
+    saveTexts: () => run(() => publish({ tokens, voice, rules }), "Kaydedildi."),
+    /** An analysis' profile that is not in use yet: use it for the posts. */
+    use: () =>
       run(async () => {
-        const created = await actions.profiles.create(brand.id, {});
-        setVersion(created.version);
-      }, "Boş taslak açıldı."),
-    save: () => run(saveDraft, "Taslak kaydedildi."),
-    approve: () =>
-      run(
-        async () => {
-          if (!selected) return;
-          if (dirty) await saveDraft();
-          await actions.profiles.approve(brand.id, selected.version);
-        },
-        `v${selected?.version ?? ""} onaylandı; postlar artık bu profille üretilir.`,
-      ),
-    makeCurrent: () =>
-      run(
-        async () => {
-          if (selected) await actions.profiles.approve(brand.id, selected.version);
-        },
-        `v${selected?.version ?? ""} yeniden güncel.`,
-      ),
-    /**
-     * One family for headings and text. A draft is saved with it; an approved profile gets a new
-     * version that is approved right away (the posts use it from then on). No profile: nothing to
-     * do here (the kit's font is used).
-     */
+        if (selected) await actions.profiles.approve(brand.id, selected.version);
+      }, "Postlar artık bu profille üretilir."),
+    /** One family for headings and text. No profile: nothing to do here (the kit's font is used). */
     setFontFamily: async (family: string) => {
       if (!selected) return;
       const next = withFontFamily(tokens, family);
-      if (isDraft) {
-        setTokens(next);
-        await run(
-          () =>
-            actions.profiles.update(brand.id, selected.version, {
-              tokens: next,
-              voice,
-              designRules: rules,
-            }),
-          "Yazı tipi kaydedildi.",
-        );
-        return;
-      }
-      await run(async () => {
-        const created = await actions.profiles.create(brand.id, {
-          tokens: withFontFamily(selected.tokens, family),
-          voice: selected.voice,
-          designRules: selected.designRules,
-        });
-        await actions.profiles.approve(brand.id, created.version);
-        setVersion(created.version);
-      }, "Yazı tipi kaydedildi.");
+      setTokens(next);
+      await run(() => publish({ tokens: next, voice, rules }), "Yazı tipi kaydedildi.");
     },
-    /** A draft copy of the selected (approved) version, to edit. */
-    edit: () =>
-      run(async () => {
-        if (!selected) return;
-        const created = await actions.profiles.create(brand.id, {
-          tokens: selected.tokens,
-          voice: selected.voice,
-          designRules: selected.designRules,
-        });
-        setVersion(created.version);
-      }, "Düzenleme taslağı açıldı; bitince Onayla."),
   };
 }
 
 type ProfileEditor = ReturnType<typeof useProfileEditor>;
 
 /**
- * Where the profile stands and what to do next, in one line: no profile yet, an approved one
- * ("Düzenle" opens a draft copy), or a draft ("Kaydet" / "Onayla").
+ * Shown only when something is to be done: an analysis left a profile that the posts do not use
+ * yet ("Kullan"), or saving failed. No versions, no drafts to manage.
  */
-function ProfileBar({ editor }: { editor: ProfileEditor }) {
-  const { selected, profiles, isDraft, dirty, busy } = editor;
-  if (!selected) {
-    return (
-      <div className="flex flex-wrap items-center gap-3 rounded-[12px] bg-field px-4 py-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
-        <p className="min-w-0 flex-1 text-body text-fg-2">
-          Bu markanın profili henüz yok. İçerik bölümüne örnek postlar ekleyip “AI ile analiz et”
-          ile çıkarabilir ya da boş bir taslakla kendin doldurabilirsin.
-        </p>
-        <Button disabled={busy} onClick={() => void editor.createEmpty()}>
-          Boş taslak oluştur
-        </Button>
-        {editor.error && <p className="w-full text-body text-danger">{editor.error}</p>}
-      </div>
-    );
-  }
+function ProfileNotice({ editor }: { editor: ProfileEditor }) {
+  if (!editor.isDraft && !editor.error) return null;
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-[12px] bg-field px-4 py-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
-      {profiles.length > 1 ? (
-        <select
-          aria-label="Profil sürümü"
-          value={selected.version}
-          onChange={(e) => editor.setVersion(Number(e.target.value))}
-          className="h-7 rounded-full bg-control px-3 text-body text-fg outline-none"
-        >
-          {profiles.map((p) => (
-            <option key={p.version} value={p.version}>
-              v{p.version} · {p.status === "approved" ? "Onaylı" : "Taslak"}
-              {p.isCurrent ? " · güncel" : ""}
-            </option>
-          ))}
-        </select>
-      ) : (
-        <span className="text-body font-semibold text-fg">
-          v{selected.version} · {isDraft ? "Taslak" : "Onaylı"}
-        </span>
-      )}
-      <span className="min-w-0 flex-1 text-body text-fg-2">
-        {isDraft
-          ? "Taslak: düzenle, sonra onayla. Onaylayınca postlar bu profille üretilir."
-          : selected.isCurrent
-            ? "Postlar bu profille üretiliyor. Değiştirmek için Düzenle."
-            : "Eski bir onaylı sürüm."}
-      </span>
-      {isDraft ? (
+      {editor.isDraft && (
         <>
-          <Button disabled={!dirty || busy} onClick={() => void editor.save()}>
-            Taslağı kaydet
-          </Button>
-          <Button variant="primary" disabled={busy} onClick={() => void editor.approve()}>
-            Onayla
-          </Button>
-        </>
-      ) : (
-        <>
-          {!selected.isCurrent && (
-            <Button disabled={busy} onClick={() => void editor.makeCurrent()}>
-              Güncel yap
-            </Button>
-          )}
-          <Button variant="primary" disabled={busy} onClick={() => void editor.edit()}>
-            Düzenle
+          <p className="min-w-0 flex-1 text-body text-fg-2">
+            Analizin çıkardığı profil henüz kullanılmıyor. Metinlere göz at, uygunsa kullan.
+          </p>
+          <Button variant="primary" disabled={editor.busy} onClick={() => void editor.use()}>
+            Kullan
           </Button>
         </>
       )}
@@ -1252,16 +1148,10 @@ function LogoSlot({
 
 type VoiceDoc = "notes" | "voice" | "rules";
 
-/** "1.240 karakter" / "Boş" for a text's row. */
-function textSize(text: string): string {
-  const n = text.trim().length;
-  return n === 0 ? "Boş" : `${n.toLocaleString("tr-TR")} karakter`;
-}
-
 /**
  * The brand's texts as a list (what each is for, how long it is); a row opens its text in the
  * right panel's Ayrıntılar, where it is read and edited. The notes belong to the kit (saved as
- * you type); the voice and the design rules belong to the profile (edited in a draft, approved).
+ * you type); the voice and the design rules belong to the profile (saved with "Kaydet").
  */
 function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
   const kit = useKitDraft(brand, "voice");
@@ -1315,10 +1205,9 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
     },
   ];
   const shown = docs.find((d) => d.id === open) ?? null;
-  const locked = shown?.profile === true && !editor.isDraft;
   return (
     <div className="flex flex-col gap-8 pt-1">
-      <ProfileBar editor={editor} />
+      <ProfileNotice editor={editor} />
       <div className="flex flex-col">
         {docs.map((doc) => (
           <button
@@ -1342,9 +1231,9 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
               <span className="block text-heading font-semibold text-fg">{doc.title}</span>
               <span className="block text-body text-fg-2">{doc.detail}</span>
             </span>
-            <span className="shrink-0 text-body text-fg-3 tabular-nums">
-              {doc.profile && !hasProfile ? "Profil yok" : textSize(doc.text)}
-            </span>
+            {doc.profile && !hasProfile && (
+              <span className="shrink-0 text-body text-fg-3">Profil yok</span>
+            )}
             <span aria-hidden="true" className="shrink-0 text-fg-3">
               ›
             </span>
@@ -1367,14 +1256,13 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
             </div>
             {shown.profile && !hasProfile ? (
               <p className="text-body text-fg-3">
-                Bu metin marka profilinin parçası; profil henüz yok. Sayfadan boş bir taslak
-                oluşturabilir ya da “AI ile analiz et” ile çıkarabilirsin.
+                Bu metin marka profilinin parçası; profil henüz yok. İçerik bölümüne örnek postlar
+                ekleyip “AI ile analiz et” ile çıkarabilirsin.
               </p>
             ) : (
               <>
                 <textarea
                   aria-label={shown.id === "notes" ? "Notlar" : shown.title}
-                  readOnly={locked}
                   value={shown.text}
                   onChange={(e) => shown.set(e.target.value)}
                   className={cn(TEXT_AREA, "h-[calc(100vh-250px)] min-h-[240px] resize-none")}
@@ -1382,15 +1270,16 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
                 {shown.profile ? (
                   <div className="flex items-center gap-2">
                     <p className="min-w-0 flex-1 text-footnote text-fg-3">
-                      {locked
-                        ? "Onaylı profil salt okunur."
-                        : "Taslak: bitince sayfadan Taslağı kaydet ya da Onayla."}
+                      {editor.dirty ? "Kaydedilmemiş değişiklik var." : "Kaydedildi."}
                     </p>
-                    {locked && (
-                      <Button size="sm" disabled={editor.busy} onClick={() => void editor.edit()}>
-                        Düzenle
-                      </Button>
-                    )}
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={!editor.dirty || editor.busy}
+                      onClick={() => void editor.saveTexts()}
+                    >
+                      Kaydet
+                    </Button>
                   </div>
                 ) : (
                   <KitStatus kit={kit} />

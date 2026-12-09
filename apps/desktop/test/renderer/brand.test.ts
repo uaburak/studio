@@ -119,7 +119,7 @@ describe("brand card", () => {
       subtitle: "mtm-agro · Türkçe",
       initials: "MA",
       logoAssetId: "logo-light",
-      profileLine: "Onaylı profil · v3",
+      profileLine: "Profil hazır",
       voice:
         "Ses Samimi ve bilgilendirici; çiftçiyle aynı dili konuşur. Teknik terimleri sadeleştirir.",
     });
@@ -152,7 +152,7 @@ describe("brand card", () => {
       profile: profile({ status: "draft", isCurrent: false, version: 4, tokens: {}, voice: "" }),
       accounts: [],
     });
-    expect(draft.profileLine).toBe("Taslak profil · v4");
+    expect(draft.profileLine).toBe("Profil onay bekliyor");
     expect(draft.logoAssetId).toBe("only-dark");
     expect(draft.voice).toBeNull();
   });
