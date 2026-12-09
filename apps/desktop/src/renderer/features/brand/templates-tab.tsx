@@ -17,10 +17,10 @@ import {
 import { ConfirmDialog } from "../../components/ui/dialog.tsx";
 import { IconEllipsis, IconLayers } from "../../components/ui/icons.tsx";
 import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
-import { Sheet } from "../../components/ui/sheet.tsx";
 import { describeError } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { usePostsStore } from "../posts/store.ts";
+import { DetailPanel } from "./detail-slot.tsx";
 import { TemplatePreview, TemplateUseSheet } from "./template-use.tsx";
 import { useBrandTemplates, useTemplateActions } from "./templates-data.ts";
 import { templateLine, templateMatches, templateUses } from "./templates-model.ts";
@@ -254,10 +254,8 @@ function TemplateSettingsSheet({
   };
 
   return (
-    <Sheet
-      open
-      title="Şablon ayarları"
-      width={600}
+    <DetailPanel
+      title={template.name}
       onClose={onClose}
       footer={
         <>
@@ -309,6 +307,6 @@ function TemplateSettingsSheet({
           ))}
         </ul>
       </div>
-    </Sheet>
+    </DetailPanel>
   );
 }

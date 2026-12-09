@@ -13,6 +13,7 @@ import {
   kitStylesLabel,
   toggleSystemFontStyle,
 } from "../../src/renderer/features/brand/brand-model.ts";
+import { DetailSlot } from "../../src/renderer/features/brand/detail-slot.tsx";
 import { skillKeys } from "../../src/renderer/features/brand/skills-data.ts";
 import {
   formChanged,
@@ -275,7 +276,10 @@ describe("Skill'ler section", () => {
     );
     const restore = vi.fn(async () => skill({ body: "# MTM v2", version: 5, origin: "restore" }));
     providers(
-      <SkillsSection brand={brand} />,
+      <>
+        <SkillsSection brand={brand} />
+        <DetailSlot />
+      </>,
       { brandSkills: { update, restore, versions: { restore } } },
       (q) => {
         q.setQueryData(skillKeys.list("b1"), [
@@ -287,7 +291,8 @@ describe("Skill'ler section", () => {
     );
     const list = screen.getByRole("list", { name: "Skill listesi" });
     expect(within(list).getByText("v1 · AI taslağı · kapalı")).toBeInTheDocument();
-    // The first skill is open in the editor.
+    // A skill's row opens it in the right panel.
+    await user.click(within(list).getByRole("button", { name: /^mtm/ }));
     expect(screen.getByRole("textbox", { name: "Skill adı" })).toHaveValue("mtm");
 
     await user.click(within(list).getByRole("switch", { name: "partner kapalı" }));

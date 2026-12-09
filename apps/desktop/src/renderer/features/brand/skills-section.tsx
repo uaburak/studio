@@ -27,6 +27,7 @@ import { describeError } from "../../lib/api.ts";
 import { formatAgo, percentText } from "../../lib/format.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { useWorkerOnline } from "./brand-data.ts";
+import { DetailPanel } from "./detail-slot.tsx";
 import {
   useBrandSkills,
   useSkillActions,
@@ -60,11 +61,10 @@ export function SkillsSection({ brand }: { brand: Brand }) {
 
   const selected =
     selection?.kind === "skill" ? (list.find((s) => s.id === selection.id) ?? null) : null;
-  // The first skill opens by itself; a deleted one closes.
+  // A skill opens in the right panel when its row is clicked; a deleted one closes.
   useEffect(() => {
-    if (selection === null && list[0]) setSelection({ kind: "skill", id: list[0].id });
     if (selection?.kind === "skill" && skills.data && !list.some((s) => s.id === selection.id)) {
-      setSelection(list[0] ? { kind: "skill", id: list[0].id } : null);
+      setSelection(null);
     }
   }, [list, selection, skills.data]);
 
@@ -112,8 +112,8 @@ export function SkillsSection({ brand }: { brand: Brand }) {
           kitinden bir taslak çıkar.
         </p>
       ) : (
-        <div className="flex min-h-[420px] items-stretch gap-4">
-          <ul aria-label="Skill listesi" className="flex w-[280px] shrink-0 flex-col gap-1">
+        <>
+          <ul aria-label="Skill listesi" className="-mx-3 flex flex-col gap-1">
             {list.map((skill) => (
               <SkillRow
                 key={skill.id}
@@ -136,44 +136,50 @@ export function SkillsSection({ brand }: { brand: Brand }) {
               </li>
             )}
           </ul>
-          <div className="min-w-0 flex-1">
-            {selection?.kind === "new" ? (
-              <SkillEditor
-                key="new"
-                brandId={brand.id}
-                skill={null}
-                others={list}
-                onDirty={(d) => {
-                  dirtyRef.current = d;
-                }}
-                onSaved={(skill) => {
-                  dirtyRef.current = false;
-                  setSelection({ kind: "skill", id: skill.id });
-                }}
-                onCancel={() => {
-                  dirtyRef.current = false;
-                  setSelection(list[0] ? { kind: "skill", id: list[0].id } : null);
-                }}
-              />
-            ) : selected ? (
-              <SkillEditor
-                key={selected.id}
-                brandId={brand.id}
-                skill={selected}
-                others={list.filter((s) => s.id !== selected.id)}
-                onDirty={(d) => {
-                  dirtyRef.current = d;
-                }}
-                onSaved={() => {
-                  dirtyRef.current = false;
-                }}
-                onCancel={() => {
-                  dirtyRef.current = false;
-                }}
-              />
-            ) : null}
-          </div>
-        </div>
+          {(selection?.kind === "new" || selected) && (
+            <DetailPanel
+              title={selected ? selected.name : "Yeni skill"}
+              onClose={() => select(null)}
+            >
+              {selection?.kind === "new" ? (
+                <SkillEditor
+                  key="new"
+                  brandId={brand.id}
+                  skill={null}
+                  others={list}
+                  onDirty={(d) => {
+                    dirtyRef.current = d;
+                  }}
+                  onSaved={(skill) => {
+                    dirtyRef.current = false;
+                    setSelection({ kind: "skill", id: skill.id });
+                  }}
+                  onCancel={() => {
+                    dirtyRef.current = false;
+                    setSelection(null);
+                  }}
+                />
+              ) : selected ? (
+                <SkillEditor
+                  key={selected.id}
+                  brandId={brand.id}
+                  skill={selected}
+                  others={list.filter((s) => s.id !== selected.id)}
+                  onDirty={(d) => {
+                    dirtyRef.current = d;
+                  }}
+                  onSaved={() => {
+                    dirtyRef.current = false;
+                  }}
+                  onCancel={() => {
+                    dirtyRef.current = false;
+                    setSelection(null);
+                  }}
+                />
+              ) : null}
+            </DetailPanel>
+          )}
+        </>
       )}
 
       <ConfirmDialog
@@ -442,11 +448,11 @@ function SkillEditor({
   ];
 
   return (
-    <div className="flex h-full flex-col gap-3 rounded-[12px] p-4 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <TextField
           aria-label="Skill adı"
-          className="w-[220px] font-mono"
+          className="min-w-[160px] flex-1 font-mono"
           value={form.name}
           invalid={problem?.startsWith("Ad") === true}
           onChange={(e) => set({ name: e.target.value.toLowerCase() })}
@@ -535,14 +541,7 @@ function SkillEditor({
             Sil
           </Button>
         )}
-        <Button
-          variant="secondary"
-          disabled={skill !== null && !changed}
-          onClick={() => {
-            setForm(skill ? formOf(skill) : newSkillForm(others));
-            if (!skill) onCancel();
-          }}
-        >
+        <Button variant="secondary" onClick={onCancel}>
           Vazgeç
         </Button>
         <Button

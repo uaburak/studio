@@ -14,6 +14,7 @@ import type {
 } from "@studio/contract";
 import {
   DEFAULT_SERIES_CONSISTENCY,
+  GENERATION_ENGINE_LABELS,
   MAX_IMAGE_STYLE_PRESET_LENGTH,
   MAX_KIT_LOGOS,
   MAX_KIT_SAMPLES,
@@ -71,6 +72,7 @@ import {
   kitProblem,
   type LogoGroup,
   type LogoRow,
+  languageLabel,
   logoRows,
   logosFromRows,
   looksLikeNegativeLogo,
@@ -263,6 +265,32 @@ function Row({
   );
 }
 
+type GeneralField = "name" | "slug" | "language" | "engine" | "style" | "series";
+
+/** Genel's settings: a row each (what it is, its value); a click opens it in the right panel. */
+const GENERAL_FIELDS: { id: GeneralField; label: string; detail: string }[] = [
+  { id: "name", label: "Marka adı", detail: "Sohbetlerde ve kartlarda görünen ad." },
+  { id: "slug", label: "Kısa ad", detail: "Küçük harf, rakam ve tire (mtm-agro)." },
+  { id: "language", label: "İçerik dili", detail: "Postlar bu dilde yazılır." },
+  {
+    id: "engine",
+    label: "Varsayılan üretim motoru",
+    detail:
+      "Post üretirken ajan bu motoru sormadan kullanır. “Sor” seçiliyse her seferinde sorar ve Wecra'yı önerir; motor seçilmezse Wecra kullanılır (Reels: HTML).",
+  },
+  {
+    id: "style",
+    label: "Görsel stili",
+    detail: "Üretilen görsellere eklenecek stil. Boş bırakılabilir; ürünün kendisi değişmez.",
+  },
+  {
+    id: "series",
+    label: "Seri tutarlılığı",
+    detail:
+      "Sıkı: yeni postlar markanın onaylı, planlı ve yayımlanmış postlarının ızgarasını, yazı ölçeğini, logo yerini ve renk kullanımını korur; yalnızca içerik ve düzen kalıbı değişir. Esnek: renk ve yazı tipleri korunur, düzen serbest kalır.",
+  },
+];
+
 function GeneralTab({ brand }: { brand: Brand }) {
   const actions = useBrandActions();
   const showToast = useAppStore((s) => s.showToast);
@@ -278,13 +306,19 @@ function GeneralTab({ brand }: { brand: Brand }) {
   const [series, setSeries] = useState<SeriesConsistency>(savedSeries);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const changed =
-    name.trim() !== brand.name ||
-    slug.trim() !== brand.slug ||
-    language !== brand.defaultLanguage ||
-    engine !== savedEngine ||
-    style.trim() !== savedStyle ||
-    series !== savedSeries;
+  /** The setting open in the right panel. */
+  const [open, setOpen] = useState<GeneralField | null>(null);
+  const show = (field: GeneralField) => {
+    // Opens on what is saved: an edit left behind in another setting does not come back.
+    setName(brand.name);
+    setSlug(brand.slug);
+    setLanguage(brand.defaultLanguage);
+    setEngine(savedEngine);
+    setStyle(savedStyle);
+    setSeries(savedSeries);
+    setError(null);
+    setOpen(open === field ? null : field);
+  };
   const save = async (input: Parameters<typeof actions.update>[1], message: string) => {
     setBusy(true);
     setError(null);
@@ -297,75 +331,125 @@ function GeneralTab({ brand }: { brand: Brand }) {
       setBusy(false);
     }
   };
+  const shown = GENERAL_FIELDS.find((f) => f.id === open) ?? null;
+  const patch: Parameters<typeof actions.update>[1] = {
+    ...(open === "name" && name.trim() !== brand.name ? { name: name.trim() } : {}),
+    ...(open === "slug" && slug.trim() !== brand.slug ? { slug: slug.trim() } : {}),
+    ...(open === "language" && language !== brand.defaultLanguage
+      ? { defaultLanguage: language }
+      : {}),
+    ...(open === "engine" && engine !== savedEngine ? { defaultEngine: engine } : {}),
+    ...(open === "style" && style.trim() !== savedStyle ? { imageStylePreset: style.trim() } : {}),
+    ...(open === "series" && series !== savedSeries ? { seriesConsistency: series } : {}),
+  };
   return (
     <div className="flex flex-col">
       <AvatarRow brand={brand} />
-      <Row label="Marka adı" detail="Sohbetlerde ve kartlarda görünen ad.">
-        <TextField className="w-[240px]" value={name} onChange={(e) => setName(e.target.value)} />
-      </Row>
-      <Row label="Kısa ad" detail="Küçük harf, rakam ve tire (mtm-agro).">
-        <TextField className="w-[240px]" value={slug} onChange={(e) => setSlug(e.target.value)} />
-      </Row>
-      <Row label="İçerik dili" detail="Postlar bu dilde yazılır.">
-        <LanguageSelect className="w-[240px]" value={language} onChange={setLanguage} />
-      </Row>
-      <Row
-        label="Varsayılan üretim motoru"
-        detail="Post üretirken ajan bu motoru sormadan kullanır. “Sor” seçiliyse her seferinde sorar ve Wecra'yı önerir; motor seçilmezse Wecra kullanılır (Reels: HTML)."
-      >
-        <EngineSelect className="w-[240px]" value={engine} onChange={setEngine} />
-      </Row>
-      {engine === "code" && <ToolRequired id="python" className="border-b border-hairline py-2" />}
-      <Row
-        label="Görsel stili"
-        detail="Üretilen görsellere eklenecek stil. Boş bırakılabilir; ürünün kendisi değişmez."
-      >
-        <TextField
-          aria-label="Görsel stili"
-          className="w-[240px]"
-          placeholder="vintage, retro, minimal…"
-          maxLength={MAX_IMAGE_STYLE_PRESET_LENGTH}
-          value={style}
-          onChange={(e) => setStyle(e.target.value)}
-        />
-      </Row>
-      <Row
-        label="Seri tutarlılığı"
-        detail="Sıkı: yeni postlar markanın onaylı, planlı ve yayımlanmış postlarının ızgarasını, yazı ölçeğini, logo yerini ve renk kullanımını korur; yalnızca içerik ve düzen kalıbı değişir. Esnek: renk ve yazı tipleri korunur, düzen serbest kalır."
-      >
-        <select
-          aria-label="Seri tutarlılığı"
-          value={series}
-          onChange={(e) => setSeries(e.target.value === "loose" ? "loose" : "strict")}
-          className="no-drag h-7 w-[240px] rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control"
+      {GENERAL_FIELDS.map((field) => (
+        <button
+          key={field.id}
+          type="button"
+          aria-pressed={open === field.id}
+          onClick={() => show(field.id)}
+          className={cn(
+            "-mx-3 flex min-h-[52px] items-center gap-4 rounded-[10px] px-3 py-2 text-left hover:bg-field",
+            open === field.id && "bg-[var(--fill-selected)] hover:bg-[var(--fill-selected)]",
+          )}
         >
-          <option value="strict">Sıkı (önerilen)</option>
-          <option value="loose">Esnek</option>
-        </select>
-      </Row>
+          <span className="min-w-0 flex-1 text-body-lg text-fg">{field.label}</span>
+          <span className="max-w-[50%] truncate text-body text-fg-2">
+            {field.id === "name"
+              ? brand.name
+              : field.id === "slug"
+                ? brand.slug
+                : field.id === "language"
+                  ? languageLabel(brand.defaultLanguage)
+                  : field.id === "engine"
+                    ? savedEngine
+                      ? GENERATION_ENGINE_LABELS[savedEngine]
+                      : "Sor"
+                    : field.id === "style"
+                      ? savedStyle || "Yok"
+                      : savedSeries === "loose"
+                        ? "Esnek"
+                        : "Sıkı"}
+          </span>
+          <span aria-hidden="true" className="shrink-0 text-fg-3">
+            ›
+          </span>
+        </button>
+      ))}
       <BrandCapSection brandId={brand.id} />
-      <div className="flex items-center gap-3 pt-4">
-        <Button
-          variant="primary"
-          disabled={!changed || busy || !name.trim()}
-          onClick={() =>
-            void save(
-              {
-                ...(name.trim() !== brand.name ? { name: name.trim() } : {}),
-                ...(slug.trim() !== brand.slug ? { slug: slug.trim() } : {}),
-                ...(language !== brand.defaultLanguage ? { defaultLanguage: language } : {}),
-                ...(engine !== savedEngine ? { defaultEngine: engine } : {}),
-                ...(style.trim() !== savedStyle ? { imageStylePreset: style.trim() } : {}),
-                ...(series !== savedSeries ? { seriesConsistency: series } : {}),
-              },
-              "Marka kaydedildi.",
-            )
+      {shown && (
+        <DetailPanel
+          title={shown.label}
+          onClose={() => setOpen(null)}
+          footer={
+            <>
+              <Button onClick={() => setOpen(null)}>Vazgeç</Button>
+              <Button
+                variant="primary"
+                disabled={busy || Object.keys(patch).length === 0 || !name.trim()}
+                onClick={() => void save(patch, "Kaydedildi.")}
+              >
+                Kaydet
+              </Button>
+            </>
           }
         >
-          Kaydet
-        </Button>
-        {error && <span className="text-body text-danger">{error}</span>}
-      </div>
+          <div className="flex flex-col gap-3">
+            {open === "name" && (
+              <TextField
+                aria-label="Marka adı"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            )}
+            {open === "slug" && (
+              <TextField
+                aria-label="Kısa ad"
+                value={slug}
+                onChange={(e) => setSlug(e.target.value)}
+              />
+            )}
+            {open === "language" && (
+              <LanguageSelect className="w-full" value={language} onChange={setLanguage} />
+            )}
+            {open === "engine" && (
+              <>
+                <EngineSelect className="w-full" value={engine} onChange={setEngine} />
+                {engine === "code" && <ToolRequired id="python" />}
+              </>
+            )}
+            {open === "style" && (
+              <TextField
+                aria-label="Görsel stili"
+                placeholder="vintage, retro, minimal…"
+                maxLength={MAX_IMAGE_STYLE_PRESET_LENGTH}
+                value={style}
+                onChange={(e) => setStyle(e.target.value)}
+              />
+            )}
+            {open === "series" && (
+              <select
+                aria-label="Seri tutarlılığı"
+                value={series}
+                onChange={(e) => setSeries(e.target.value === "loose" ? "loose" : "strict")}
+                className="no-drag h-7 w-full rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control"
+              >
+                <option value="strict">Sıkı (önerilen)</option>
+                <option value="loose">Esnek</option>
+              </select>
+            )}
+            <p className="text-body text-fg-2">{shown.detail}</p>
+            {error && (
+              <p className="text-body text-danger" role="alert">
+                {error}
+              </p>
+            )}
+          </div>
+        </DetailPanel>
+      )}
       <div className="mt-8 border-t border-hairline pt-4">
         <Row
           label={brand.status === "archived" ? "Arşivden çıkar" : "Arşivle"}
@@ -1286,12 +1370,16 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
 function ContentTab({ brand }: { brand: Brand }) {
   const kit = useKitDraft(brand, "content");
   const { draft, change } = kit;
+  /** The sample whose shared text is open in the right panel, and the text as typed. */
+  const [captionOf, setCaptionOf] = useState<string | null>(null);
+  const [caption, setCaption] = useState("");
   if (!draft) return <KitLoading kit={kit} />;
+  const captionSample = draft.samples.find((s) => s.assetId === captionOf) ?? null;
   return (
     <div className="flex flex-col gap-10 pt-1">
       <KitSection
         title={`Örnek postlar · ${draft.samples.length}/${MAX_KIT_SAMPLES}`}
-        detail={`Markanın daha önce paylaştığı postlar. AI analizi için en az ${MIN_KIT_SAMPLES} görsel gerekir; altına paylaşılan metni yazabilirsin.`}
+        detail={`Markanın daha önce paylaştığı postlar. AI analizi için en az ${MIN_KIT_SAMPLES} görsel gerekir; altındaki satırdan paylaşılan metni ekleyebilirsin.`}
         action={
           <div className="flex items-center gap-3">
             <KitStatus kit={kit} />
@@ -1327,26 +1415,61 @@ function ContentTab({ brand }: { brand: Brand }) {
                     }
                   />
                 </div>
-                <textarea
+                <button
+                  type="button"
                   aria-label="Paylaşılan metin"
-                  rows={2}
-                  placeholder="Paylaşılan metin"
-                  value={sample.caption ?? ""}
-                  onChange={(e) =>
-                    change((d) => ({
-                      ...d,
-                      samples: d.samples.map((s) =>
-                        s.assetId === sample.assetId ? { ...s, caption: e.target.value } : s,
-                      ),
-                    }))
-                  }
-                  className="selectable resize-none rounded-[8px] bg-field px-2 py-1 text-footnote text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none placeholder:text-fg-3"
-                />
+                  aria-pressed={captionOf === sample.assetId}
+                  onClick={() => {
+                    setCaption(sample.caption ?? "");
+                    setCaptionOf(captionOf === sample.assetId ? null : sample.assetId);
+                  }}
+                  className={cn(
+                    "line-clamp-2 min-h-[34px] rounded-[8px] px-1.5 py-0.5 text-left text-footnote hover:bg-field",
+                    sample.caption?.trim() ? "text-fg-2" : "text-fg-3",
+                    captionOf === sample.assetId && "bg-[var(--fill-selected)]",
+                  )}
+                >
+                  {sample.caption?.trim() || "Metin ekle"}
+                </button>
               </div>
             ))}
           </div>
         )}
       </KitSection>
+      {captionSample && (
+        <DetailPanel
+          title="Paylaşılan metin"
+          flush
+          onClose={() => setCaptionOf(null)}
+          footer={
+            <>
+              <Button onClick={() => setCaptionOf(null)}>Vazgeç</Button>
+              <Button
+                variant="primary"
+                disabled={caption === (captionSample.caption ?? "")}
+                onClick={() =>
+                  change((d) => ({
+                    ...d,
+                    samples: d.samples.map((s) =>
+                      s.assetId === captionSample.assetId ? { ...s, caption } : s,
+                    ),
+                  }))
+                }
+              >
+                Kaydet
+              </Button>
+            </>
+          }
+        >
+          <textarea
+            aria-label="Paylaşılan metin"
+            placeholder="Bu postla paylaşılan metin"
+            value={caption}
+            onChange={(e) => setCaption(e.target.value)}
+            className={PANEL_TEXT}
+          />
+        </DetailPanel>
+      )}
       <div className="border-t border-hairline pt-8">
         <SeriesTab brand={brand} />
       </div>
