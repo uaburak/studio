@@ -14,6 +14,7 @@ import {
 } from "../../components/ui/controls.tsx";
 import { IconClose } from "../../components/ui/icons.tsx";
 import { describeError } from "../../lib/api.ts";
+import { DetailPanel, DetailRow } from "../brand/detail-slot.tsx";
 import { useCheckSettings, useCheckSettingsActions } from "./checks-data.ts";
 import {
   addBannedWords,
@@ -26,6 +27,8 @@ import {
 } from "./checks-model.ts";
 
 type SaveState = "idle" | "saving" | "saved" | { error: string };
+
+type ChecksPart = "strictness" | "banned" | ReturnType<typeof checksByCategory>[number]["category"];
 
 export function ChecksSettingsSection({ brand }: { brand: Pick<Brand, "id"> }) {
   const settings = useCheckSettings(brand.id);
@@ -63,6 +66,9 @@ export function ChecksSettingsSection({ brand }: { brand: Pick<Brand, "id"> }) {
     setDraft(next);
     setDirty((n) => n + 1);
   };
+  /** The part open in the right panel (its switches save as they change). */
+  const [open, setOpen] = useState<ChecksPart | null>(null);
+  const toggle = (part: ChecksPart) => setOpen(open === part ? null : part);
 
   return (
     <section className="flex flex-col gap-3" aria-label="Kontroller">
@@ -84,7 +90,61 @@ export function ChecksSettingsSection({ brand }: { brand: Pick<Brand, "id"> }) {
           <Spinner size={12} /> Ayarlar yükleniyor…
         </p>
       ) : (
-        <ChecksSettingsForm draft={draft} onChange={change} />
+        <div className="flex flex-col">
+          <DetailRow
+            label="Sıkılık"
+            value={STRICTNESS_OPTIONS.find((o) => o.value === draft.strictness)?.label}
+            selected={open === "strictness"}
+            onClick={() => toggle("strictness")}
+          />
+          {checksByCategory().map(({ category, checks }) => {
+            const on = checks.filter((id) => !draft.disabled.has(id)).length;
+            return (
+              <DetailRow
+                key={category}
+                label={`${CHECK_CATEGORIES[category].step}. ${CHECK_CATEGORIES[category].label}`}
+                value={
+                  on === checks.length
+                    ? "Hepsi açık"
+                    : on === 0
+                      ? "Kapalı"
+                      : `${on}/${checks.length} açık`
+                }
+                selected={open === category}
+                onClick={() => toggle(category)}
+                trailing={
+                  <Switch
+                    checked={on > 0}
+                    onChange={(value) =>
+                      change({ ...draft, disabled: toggleCategory(draft.disabled, checks, value) })
+                    }
+                    label={`${CHECK_CATEGORIES[category].label} kontrolleri`}
+                  />
+                }
+              />
+            );
+          })}
+          <DetailRow
+            label="Yasak kelimeler"
+            value={draft.bannedWords.length > 0 ? `${draft.bannedWords.length} kelime` : "Yok"}
+            selected={open === "banned"}
+            onClick={() => toggle("banned")}
+          />
+          {open && (
+            <DetailPanel
+              title={
+                open === "strictness"
+                  ? "Sıkılık"
+                  : open === "banned"
+                    ? "Yasak kelimeler"
+                    : CHECK_CATEGORIES[open].label
+              }
+              onClose={() => setOpen(null)}
+            >
+              <ChecksSettingsForm draft={draft} onChange={change} only={open} />
+            </DetailPanel>
+          )}
+        </div>
       )}
     </section>
   );
@@ -106,10 +166,18 @@ function SaveLine({ state }: { state: SaveState }) {
 export function ChecksSettingsForm({
   draft,
   onChange,
+  only,
 }: {
   draft: SettingsDraft;
   onChange(next: SettingsDraft): void;
+  /** One part alone, unboxed (the right panel): "strictness", "banned" or a category. */
+  only?: ChecksPart;
 }) {
+  const shows = (part: ChecksPart) => only === undefined || only === part;
+  const box = (extra: string) =>
+    only === undefined
+      ? `${extra} rounded-[12px] shadow-[inset_0_0_0_1px_var(--border-hairline)]`
+      : extra;
   const [typed, setTyped] = useState("");
   const strictness = STRICTNESS_OPTIONS.find((o) => o.value === draft.strictness);
   const addTyped = () => {
@@ -119,129 +187,138 @@ export function ChecksSettingsForm({
   };
   return (
     <div className="flex max-w-[960px] flex-col gap-4">
-      <div className="flex flex-col gap-2 rounded-[12px] p-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="text-body text-fg">Sıkılık</span>
-          <SegmentedControl
-            label="Kontrol sıkılığı"
-            value={draft.strictness}
-            onChange={(strictness) => onChange({ ...draft, strictness })}
-            options={STRICTNESS_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-          />
-        </div>
-        {strictness && <p className="text-footnote text-fg-2">{strictness.detail}</p>}
-        <div className="flex items-start gap-3 border-t border-hairline pt-2">
-          <span className="min-w-0 flex-1">
-            <span className="block text-body text-fg">Üretimden sonra otomatik düzelt</span>
-            <span className="block text-footnote text-fg-2">
-              Taşan metni küçültür, güvenli alan dışındaki öğeyi içeri alır, kontrastı düşük metne
-              marka rengi verir, sınırı aşan açıklamayı kısaltır. Düzeltme yeni sürüm olarak
-              kaydedilir.
+      {shows("strictness") && (
+        <div className={box(only ? "flex flex-col gap-2" : "flex flex-col gap-2 p-3")}>
+          <div className="flex flex-wrap items-center gap-3">
+            {!only && <span className="text-body text-fg">Sıkılık</span>}
+            <SegmentedControl
+              label="Kontrol sıkılığı"
+              value={draft.strictness}
+              onChange={(strictness) => onChange({ ...draft, strictness })}
+              options={STRICTNESS_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+            />
+          </div>
+          {strictness && <p className="text-footnote text-fg-2">{strictness.detail}</p>}
+          <div className="flex items-start gap-3 border-t border-hairline pt-2">
+            <span className="min-w-0 flex-1">
+              <span className="block text-body text-fg">Üretimden sonra otomatik düzelt</span>
+              <span className="block text-footnote text-fg-2">
+                Taşan metni küçültür, güvenli alan dışındaki öğeyi içeri alır, kontrastı düşük metne
+                marka rengi verir, sınırı aşan açıklamayı kısaltır. Düzeltme yeni sürüm olarak
+                kaydedilir.
+              </span>
             </span>
-          </span>
-          <Switch
-            checked={draft.autoFix}
-            onChange={(autoFix) => onChange({ ...draft, autoFix })}
-            label="Üretimden sonra otomatik düzelt"
-          />
+            <Switch
+              checked={draft.autoFix}
+              onChange={(autoFix) => onChange({ ...draft, autoFix })}
+              label="Üretimden sonra otomatik düzelt"
+            />
+          </div>
         </div>
+      )}
+
+      <div className={only ? "flex flex-col" : "grid grid-cols-1 gap-3 lg:grid-cols-2"}>
+        {checksByCategory()
+          .filter(({ category }) => shows(category))
+          .map(({ category, checks }) => {
+            const on = checks.filter((id) => !draft.disabled.has(id)).length;
+            return (
+              <div key={category} className={box(only ? "-mx-3 flex flex-col" : "flex flex-col")}>
+                <div className={only ? "hidden" : "flex items-center gap-2 px-3 pt-2.5 pb-1.5"}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-body font-medium text-fg">
+                      {CHECK_CATEGORIES[category].step}. {CHECK_CATEGORIES[category].label}
+                    </span>
+                    <span className="block text-caption text-fg-3">
+                      {on === checks.length
+                        ? "Hepsi açık"
+                        : on === 0
+                          ? "Kapalı"
+                          : `${on}/${checks.length} açık`}
+                    </span>
+                  </span>
+                  <Switch
+                    checked={on > 0}
+                    onChange={(value) =>
+                      onChange({
+                        ...draft,
+                        disabled: toggleCategory(draft.disabled, checks, value),
+                      })
+                    }
+                    label={`${CHECK_CATEGORIES[category].label} kontrolleri`}
+                  />
+                </div>
+                <ul className="flex flex-col pb-1.5">
+                  {checks.map((id) => (
+                    <CheckRow
+                      key={id}
+                      id={id}
+                      on={!draft.disabled.has(id)}
+                      onToggle={(value) =>
+                        onChange({
+                          ...draft,
+                          disabled: toggleCategory(draft.disabled, [id], value),
+                        })
+                      }
+                    />
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
       </div>
 
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        {checksByCategory().map(({ category, checks }) => {
-          const on = checks.filter((id) => !draft.disabled.has(id)).length;
-          return (
-            <div
-              key={category}
-              className="flex flex-col rounded-[12px] shadow-[inset_0_0_0_1px_var(--border-hairline)]"
-            >
-              <div className="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
-                <span className="min-w-0 flex-1">
-                  <span className="block text-body font-medium text-fg">
-                    {CHECK_CATEGORIES[category].step}. {CHECK_CATEGORIES[category].label}
-                  </span>
-                  <span className="block text-caption text-fg-3">
-                    {on === checks.length
-                      ? "Hepsi açık"
-                      : on === 0
-                        ? "Kapalı"
-                        : `${on}/${checks.length} açık`}
-                  </span>
-                </span>
-                <Switch
-                  checked={on > 0}
-                  onChange={(value) =>
-                    onChange({ ...draft, disabled: toggleCategory(draft.disabled, checks, value) })
-                  }
-                  label={`${CHECK_CATEGORIES[category].label} kontrolleri`}
-                />
-              </div>
-              <ul className="flex flex-col pb-1.5">
-                {checks.map((id) => (
-                  <CheckRow
-                    key={id}
-                    id={id}
-                    on={!draft.disabled.has(id)}
-                    onToggle={(value) =>
-                      onChange({ ...draft, disabled: toggleCategory(draft.disabled, [id], value) })
+      {shows("banned") && (
+        <div className={box(only ? "flex flex-col gap-2" : "flex flex-col gap-2 p-3")}>
+          {!only && <span className="text-body text-fg">Yasak kelimeler</span>}
+          <span className="text-footnote text-fg-2">
+            Açıklamada ya da slayt metinlerinde geçerse kontrol başarısız olur. Ekleri de yakalar
+            (“ücretsiz” → “ücretsizdir”). Virgülle birden çok kelime ekleyebilirsin.
+          </span>
+          <div className="flex items-center gap-2">
+            <TextField
+              aria-label="Yasak kelime ekle"
+              className="min-w-0 flex-1"
+              placeholder="ör. bedava, garantili, 1 numara"
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addTyped();
+                }
+              }}
+              onBlur={addTyped}
+            />
+          </div>
+          {draft.bannedWords.length > 0 ? (
+            <ul className="flex flex-wrap gap-1.5" aria-label="Yasak kelimeler">
+              {draft.bannedWords.map((word) => (
+                <li
+                  key={word}
+                  className="flex h-7 items-center gap-0.5 rounded-full bg-control pr-0.5 pl-2.5 text-footnote text-fg"
+                >
+                  {word}
+                  <IconButton
+                    icon={<IconClose size={11} />}
+                    label={`${word} kaldır`}
+                    size={24}
+                    tooltip={false}
+                    onClick={() =>
+                      onChange({
+                        ...draft,
+                        bannedWords: draft.bannedWords.filter((w) => w !== word),
+                      })
                     }
                   />
-                ))}
-              </ul>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="flex flex-col gap-2 rounded-[12px] p-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
-        <span className="text-body text-fg">Yasak kelimeler</span>
-        <span className="text-footnote text-fg-2">
-          Açıklamada ya da slayt metinlerinde geçerse kontrol başarısız olur. Ekleri de yakalar
-          (“ücretsiz” → “ücretsizdir”). Virgülle birden çok kelime ekleyebilirsin.
-        </span>
-        <div className="flex items-center gap-2">
-          <TextField
-            aria-label="Yasak kelime ekle"
-            className="min-w-0 flex-1"
-            placeholder="ör. bedava, garantili, 1 numara"
-            value={typed}
-            onChange={(e) => setTyped(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                addTyped();
-              }
-            }}
-            onBlur={addTyped}
-          />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <span className="text-footnote text-fg-3">Liste boş.</span>
+          )}
         </div>
-        {draft.bannedWords.length > 0 ? (
-          <ul className="flex flex-wrap gap-1.5" aria-label="Yasak kelimeler">
-            {draft.bannedWords.map((word) => (
-              <li
-                key={word}
-                className="flex h-7 items-center gap-0.5 rounded-full bg-control pr-0.5 pl-2.5 text-footnote text-fg"
-              >
-                {word}
-                <IconButton
-                  icon={<IconClose size={11} />}
-                  label={`${word} kaldır`}
-                  size={24}
-                  tooltip={false}
-                  onClick={() =>
-                    onChange({
-                      ...draft,
-                      bannedWords: draft.bannedWords.filter((w) => w !== word),
-                    })
-                  }
-                />
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <span className="text-footnote text-fg-3">Liste boş.</span>
-        )}
-      </div>
+      )}
     </div>
   );
 }

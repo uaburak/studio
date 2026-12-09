@@ -3,6 +3,7 @@
 // AI cap, what an Admin does not see, the customer app (the owner's Profil tiles fed by the
 // adapter, nothing to edit), the sign-in screen (two tabs, the invite flow) and customer
 // conversations on the agency's side (the reply composer, the waiting badge).
+
 import type {
   ApiClient,
   AuthMe,
@@ -19,6 +20,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DetailSlot } from "../../src/renderer/features/brand/detail-slot.tsx";
 import type { CloudBridge } from "../../src/shared/cloud-ipc.ts";
 import type { DesktopSettings, HostSnapshot } from "../../src/shared/ipc.ts";
 
@@ -194,6 +196,20 @@ function brandUser(over: Partial<BrandUser> = {}): BrandUser {
   };
 }
 
+/** The users with the right panel's Ayrıntılar beside them, where a user's details open. */
+const usersWithPanel = (
+  <>
+    <UsersTab brand={brand as never} />
+    <DetailSlot />
+  </>
+);
+
+/** Opens `name`'s row; the user's details in the right panel. */
+async function openUser(list: HTMLElement, name: string): Promise<HTMLElement> {
+  await userEvent.click(within(list).getByRole("button", { name: new RegExp(`^${name}`) }));
+  return document.querySelector("[data-detail-slot]") as HTMLElement;
+}
+
 function wrap(ui: ReactNode, api: unknown, access: Access = OWNER) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -298,9 +314,9 @@ describe("the brand's users tab", () => {
   it("lists name, e-mail, role and state; the owner changes roles and adds Admins", async () => {
     state.host = localHost();
     const api = usersApi();
-    wrap(<UsersTab brand={brand as never} />, api, OWNER);
+    wrap(usersWithPanel, api, OWNER);
     const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    const cem = within(list).getByText("Cem").closest("li") as HTMLElement;
+    const cem = await openUser(list, "Cem");
     expect(within(cem).getByText("cem@example.com")).toBeInTheDocument();
     expect(within(cem).getByText("Davet bekliyor")).toBeInTheDocument();
     await userEvent.selectOptions(within(cem).getByLabelText("Cem rolü"), "member");
@@ -314,10 +330,10 @@ describe("the brand's users tab", () => {
   it("an Admin adds customers only, changes no roles and manages no Admins", async () => {
     state.host = localHost();
     const api = usersApi();
-    wrap(<UsersTab brand={brand as never} />, api, ADMIN);
+    wrap(usersWithPanel, api, ADMIN);
     const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
     expect(within(list).queryByLabelText("Cem rolü")).toBeNull();
-    const ece = within(list).getByText("Ece").closest("li") as HTMLElement;
+    const ece = await openUser(list, "Ece");
     expect(within(ece).queryByRole("button", { name: "Markadan çıkar" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
     const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
@@ -339,7 +355,7 @@ describe("the brand's users tab", () => {
         invite: null,
       })),
     });
-    wrap(<UsersTab brand={brand as never} />, api, ADMIN);
+    wrap(usersWithPanel, api, ADMIN);
     await screen.findByRole("list", { name: "Marka kullanıcıları" });
     await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
     const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
@@ -375,9 +391,9 @@ describe("the brand's users tab", () => {
     state.host = localHost();
     const setPassword = vi.fn(async () => undefined);
     const api = usersApi({ setPassword });
-    const view = wrap(<UsersTab brand={brand as never} />, api, OWNER);
+    const view = wrap(usersWithPanel, api, OWNER);
     const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    const cem = within(list).getByText("Cem").closest("li") as HTMLElement;
+    const cem = await openUser(list, "Cem");
     await userEvent.click(within(cem).getByRole("button", { name: "Parola belirle" }));
     const dialog = screen.getByRole("dialog", { name: "Parola belirle" });
     await userEvent.type(within(dialog).getByLabelText("Yeni parola"), "yeni-parola");
@@ -388,11 +404,12 @@ describe("the brand's users tab", () => {
     view.unmount();
 
     state.host = cloudHost();
-    wrap(<UsersTab brand={brand as never} />, usersApi(), OWNER);
+    wrap(usersWithPanel, usersApi(), OWNER);
     const cloudList = await screen.findByRole("list", { name: "Marka kullanıcıları" });
     expect(screen.queryByRole("button", { name: "Kullanıcı ekle" })).toBeNull();
-    expect(within(cloudList).queryByRole("button", { name: "Parola belirle" })).toBeNull();
-    expect(within(cloudList).getAllByRole("button", { name: /davet/ }).length).toBeGreaterThan(0);
+    const cloudCem = await openUser(cloudList, "Cem");
+    expect(within(cloudCem).queryByRole("button", { name: "Parola belirle" })).toBeNull();
+    expect(within(cloudCem).getAllByRole("button", { name: /davet/ }).length).toBeGreaterThan(0);
   });
 
   it("adding by e-mail shows the one-time code with copy, a QR code and its expiry", async () => {
@@ -400,7 +417,7 @@ describe("the brand's users tab", () => {
     const api = usersApi();
     const writeText = vi.fn(async () => undefined);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-    wrap(<UsersTab brand={brand as never} />, api, ADMIN);
+    wrap(usersWithPanel, api, ADMIN);
     await screen.findByRole("list", { name: "Marka kullanıcıları" });
     await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
     const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
@@ -423,9 +440,9 @@ describe("the brand's users tab", () => {
 
   it("removing from the brand asks first", async () => {
     const api = usersApi();
-    wrap(<UsersTab brand={brand as never} />, api, OWNER);
+    wrap(usersWithPanel, api, OWNER);
     const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    const cem = within(list).getByText("Cem").closest("li") as HTMLElement;
+    const cem = await openUser(list, "Cem");
     await userEvent.click(within(cem).getByRole("button", { name: "Markadan çıkar" }));
     expect(api.brandUsers.remove).not.toHaveBeenCalled();
     const ask = screen.getByRole("dialog", { name: "Markadan çıkarılsın mı?" });
@@ -470,13 +487,15 @@ describe("the brand's users tab", () => {
     wrap(
       <>
         <UsersTab brand={brand as never} />
+        <DetailSlot />
         <ReauthDialog />
       </>,
       api,
       ADMIN,
     );
     const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    await userEvent.click(within(list).getByRole("button", { name: "Yeniden davet" }));
+    const cem = await openUser(list, "Cem");
+    await userEvent.click(within(cem).getByRole("button", { name: "Yeniden davet" }));
     const ask = await screen.findByRole("dialog", { name: "Parolanı tekrar gir" });
     await userEvent.type(within(ask).getByLabelText("Parola"), "parola-uzun-1");
     await userEvent.click(within(ask).getByRole("button", { name: "Onayla" }));

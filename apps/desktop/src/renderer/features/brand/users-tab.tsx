@@ -8,6 +8,7 @@
 //
 // Mac-first: accounts belong to the Mac, so adding one and setting a password are offered only
 // on the Mac in local mode (features/users/credentials.ts), never on the web or in cloud mode.
+
 import type {
   Brand,
   BrandUser,
@@ -32,6 +33,7 @@ import {
   passwordProblem,
   usernameProblem,
 } from "../users/credentials.ts";
+import { DetailPanel, DetailRow } from "./detail-slot.tsx";
 import {
   addableRoles,
   BRAND_ROLE_LABEL,
@@ -343,6 +345,8 @@ function UserRow({
   user,
   brandId,
   canSetPassword,
+  selected,
+  onSelect,
   onInvite,
   onPassword,
   onRemove,
@@ -350,6 +354,9 @@ function UserRow({
   user: BrandUser;
   brandId: string;
   canSetPassword: boolean;
+  /** The user's details are open in the right panel. */
+  selected: boolean;
+  onSelect(): void;
   onInvite(user: BrandUser): void;
   onPassword(user: BrandUser): void;
   onRemove(user: BrandUser): void;
@@ -360,49 +367,62 @@ function UserRow({
   const manage = canManageUser(access, user);
   const roleEditable = canChangeRole(access, user);
   return (
-    <li
-      data-user-row={user.id}
-      className="flex min-h-[56px] items-center gap-4 border-b border-hairline py-2"
-    >
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-body-lg text-fg">{user.name}</div>
-        <div className="truncate text-body text-fg-2">{accountLine(user)}</div>
-      </div>
-      {roleEditable ? (
-        <select
-          aria-label={`${user.name} rolü`}
-          value={user.role}
-          onChange={(e) => {
-            const role = e.target.value as BrandUserRole;
-            actions
-              .setRole(user.id, role)
-              .catch((error: unknown) =>
-                showToast({ message: describeError(error), tone: "danger" }),
-              );
-          }}
-          className="no-drag h-7 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control"
-        >
-          <option value="member">Admin</option>
-          <option value="client">Müşteri</option>
-        </select>
-      ) : (
-        <TagPill tone={user.role === "member" ? "accent" : "neutral"}>{user.roleLabel}</TagPill>
-      )}
-      <TagPill tone={USER_STATUS_TONE[user.status]}>{USER_STATUS_LABEL[user.status]}</TagPill>
-      {manage && (
-        <span className="flex shrink-0 items-center gap-1.5">
-          {canSetPassword && (
-            <Button size="sm" onClick={() => onPassword(user)}>
-              Parola belirle
-            </Button>
-          )}
-          <Button size="sm" onClick={() => onInvite(user)}>
-            {user.status === "invited" ? "Yeniden davet" : "Yeni davet"}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => onRemove(user)}>
-            Markadan çıkar
-          </Button>
-        </span>
+    <li data-user-row={user.id}>
+      <DetailRow
+        label={user.name}
+        detail={accountLine(user)}
+        value={`${user.roleLabel} · ${USER_STATUS_LABEL[user.status]}`}
+        selected={selected}
+        onClick={onSelect}
+      />
+      {selected && (
+        <DetailPanel title={user.name} onClose={onSelect}>
+          <div className="flex flex-col gap-4">
+            <p className="text-body text-fg-2">{accountLine(user)}</p>
+            <div className="flex items-center gap-3">
+              <span className="min-w-0 flex-1 text-body text-fg">Rol</span>
+              {roleEditable ? (
+                <select
+                  aria-label={`${user.name} rolü`}
+                  value={user.role}
+                  onChange={(e) => {
+                    const role = e.target.value as BrandUserRole;
+                    actions
+                      .setRole(user.id, role)
+                      .catch((error: unknown) =>
+                        showToast({ message: describeError(error), tone: "danger" }),
+                      );
+                  }}
+                  className="no-drag h-7 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control"
+                >
+                  <option value="member">Admin</option>
+                  <option value="client">Müşteri</option>
+                </select>
+              ) : (
+                <TagPill tone={user.role === "member" ? "accent" : "neutral"}>
+                  {user.roleLabel}
+                </TagPill>
+              )}
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="min-w-0 flex-1 text-body text-fg">Durum</span>
+              <TagPill tone={USER_STATUS_TONE[user.status]}>
+                {USER_STATUS_LABEL[user.status]}
+              </TagPill>
+            </div>
+            {manage && (
+              <div className="flex flex-col items-stretch gap-2 border-t border-hairline pt-4">
+                {canSetPassword && <Button onClick={() => onPassword(user)}>Parola belirle</Button>}
+                <Button onClick={() => onInvite(user)}>
+                  {user.status === "invited" ? "Yeniden davet" : "Yeni davet"}
+                </Button>
+                <Button variant="ghost" className="text-danger" onClick={() => onRemove(user)}>
+                  Markadan çıkar
+                </Button>
+              </div>
+            )}
+          </div>
+        </DetailPanel>
       )}
     </li>
   );
@@ -414,6 +434,7 @@ export function UsersTab({ brand }: { brand: Brand }) {
   const actions = useBrandUserActions(brand.id);
   const showToast = useAppStore((s) => s.showToast);
   const [adding, setAdding] = useState(false);
+  const [opened, setOpened] = useState<string | null>(null);
   const [issued, setIssued] = useState<BrandUserWithInvite | null>(null);
   const [removing, setRemoving] = useState<BrandUser | null>(null);
   const [passwordFor, setPasswordFor] = useState<BrandUser | null>(null);
@@ -474,6 +495,8 @@ export function UsersTab({ brand }: { brand: Brand }) {
               user={user}
               brandId={brand.id}
               canSetPassword={creating}
+              selected={opened === user.id}
+              onSelect={() => setOpened(opened === user.id ? null : user.id)}
               onInvite={(u) => void reinvite(u)}
               onPassword={setPasswordFor}
               onRemove={setRemoving}

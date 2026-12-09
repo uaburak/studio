@@ -93,3 +93,54 @@ export function DetailPanel({
     </InDetailSlot>
   );
 }
+
+/**
+ * A row of a page whose details open in the right panel: what it is, its value in a few words,
+ * and (optionally) a control of its own at the end (a switch), outside the row's click.
+ */
+export function DetailRow({
+  label,
+  detail,
+  value,
+  selected,
+  onClick,
+  trailing,
+}: {
+  label: ReactNode;
+  detail?: ReactNode;
+  value?: ReactNode;
+  selected: boolean;
+  onClick(): void;
+  trailing?: ReactNode;
+}) {
+  return (
+    <div
+      className={
+        selected
+          ? "-mx-3 flex items-center gap-3 rounded-[10px] bg-[var(--fill-selected)] pr-3"
+          : "-mx-3 flex items-center gap-3 rounded-[10px] pr-3 hover:bg-field"
+      }
+    >
+      <button
+        type="button"
+        aria-pressed={selected}
+        onClick={onClick}
+        className="flex min-h-[48px] min-w-0 flex-1 items-center gap-4 py-2 pl-3 text-left"
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-body-lg text-fg">{label}</span>
+          {detail && <span className="block truncate text-body text-fg-2">{detail}</span>}
+        </span>
+        {value !== undefined && value !== null && value !== "" && (
+          <span className="max-w-[45%] shrink-0 truncate text-body text-fg-2">{value}</span>
+        )}
+        {!trailing && (
+          <span aria-hidden="true" className="shrink-0 text-fg-3">
+            ›
+          </span>
+        )}
+      </button>
+      {trailing}
+    </div>
+  );
+}

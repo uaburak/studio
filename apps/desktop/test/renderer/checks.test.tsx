@@ -10,6 +10,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DetailSlot } from "../../src/renderer/features/brand/detail-slot.tsx";
 import { awaitApprovalGate } from "../../src/renderer/features/checks/approval-gate.ts";
 import { checkKeys } from "../../src/renderer/features/checks/checks-data.ts";
 import {
@@ -585,7 +586,10 @@ describe("check settings", () => {
       updatedAt: T,
     }));
     providers(
-      <ChecksSettingsSection brand={{ id: "brand_1" }} />,
+      <>
+        <ChecksSettingsSection brand={{ id: "brand_1" }} />
+        <DetailSlot />
+      </>,
       { brandCheckSettings: { put } },
       (q) =>
         q.setQueryData(checkKeys.settings("brand_1"), {
@@ -597,7 +601,9 @@ describe("check settings", () => {
           updatedAt: null,
         } satisfies BrandCheckSettings),
     );
-    await user.click(screen.getByRole("radio", { name: "Sıkı" }));
+    // A row opens its part in the right panel.
+    await user.click(screen.getByRole("button", { name: /^Sıkılık/ }));
+    await user.click(await screen.findByRole("radio", { name: "Sıkı" }));
     await waitFor(() => expect(put).toHaveBeenCalled(), { timeout: 2_000 });
     expect(put.mock.calls[0]?.[1]).toMatchObject({ strictness: "strict" });
     await act(async () => {});
