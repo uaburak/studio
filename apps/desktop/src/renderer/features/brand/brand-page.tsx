@@ -1050,13 +1050,20 @@ function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor })
                   <span
                     className={cn(
                       "relative size-11 shrink-0 overflow-hidden rounded-[8px] shadow-[inset_0_0_0_1px_var(--border-hairline)]",
-                      logo.background === "dark" ? "bg-[#151515]" : "bg-white",
+                      // A zemin is drawn only when the logo is for one; "Her zemin" stays
+                      // transparent (the file has no background of its own).
+                      logo.background === "dark" && "bg-[#151515]",
+                      logo.background === "light" && "bg-white",
                     )}
                   >
                     <ZoomableImage
                       image={{
                         assetId: logo.assetId,
-                        background: logo.background === "dark" ? "#151515" : "#fff",
+                        ...(logo.background === "dark"
+                          ? { background: "#151515" }
+                          : logo.background === "light"
+                            ? { background: "#fff" }
+                            : {}),
                       }}
                       label="Logoyu aç"
                       alt=""
