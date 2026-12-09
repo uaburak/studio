@@ -1,6 +1,7 @@
 // Special days and plan similarity in the desktop (N5, N6): the labels Takvim and Planlar show,
 // the "Benzer: 12 Ekim postu" mark on the Planlar view and the chat's plan card, the planned hook
 // in the item form, and the brand's special-day settings (sector tags, categories, bayram dates).
+
 import {
   type ApiClient,
   type BrandPlanningSettings,
@@ -15,6 +16,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PlanProposalCard } from "../../src/renderer/components/chat/blocks.tsx";
+import { DetailSlot } from "../../src/renderer/features/brand/detail-slot.tsx";
 import {
   SpecialDaysForm,
   SpecialDaysSection,
@@ -246,10 +248,19 @@ describe("brand special-day settings (N5)", () => {
       updatedAt: T,
     }));
     const api = { planning: { putSettings, putOverrides: vi.fn() } };
-    providers(<SpecialDaysSection brand={{ id: "b1" }} />, api, (q) => {
-      q.setQueryData(specialDayKeys.settings("b1"), suggested);
-      q.setQueryData(specialDayKeys.overrides, { overrides: [], updatedAt: null });
-    });
+    providers(
+      <>
+        <SpecialDaysSection brand={{ id: "b1" }} />
+        <DetailSlot />
+      </>,
+      api,
+      (q) => {
+        q.setQueryData(specialDayKeys.settings("b1"), suggested);
+        q.setQueryData(specialDayKeys.overrides, { overrides: [], updatedAt: null });
+      },
+    );
+    // A row opens its part in the right panel.
+    await userEvent.click(await screen.findByRole("button", { name: /^Sektör/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Kültür ve sanat" }));
     await waitFor(() =>
       expect(putSettings).toHaveBeenCalledWith("b1", {
@@ -257,6 +268,7 @@ describe("brand special-day settings (N5)", () => {
         disabledCategories: [],
       }),
     );
+    await userEvent.click(screen.getByRole("button", { name: /^Bayram tarihleri/ }));
     expect(await screen.findByRole("region", { name: "Bayram tarihleri" })).toBeInTheDocument();
   });
 

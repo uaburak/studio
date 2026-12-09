@@ -2,11 +2,13 @@
 // brand's posts — the next post's place (ground, family, phone frame), the rhythm it found, the
 // style families with their example posts — and the owner's corrections: a family switched off,
 // the rhythm off or the owner's own ground loop. Edited here on the Mac; the iPhone reads it.
+
 import type { Brand, SeriesFamily, SeriesGround, SeriesSettings } from "@studio/contract";
 import { useEffect, useState } from "react";
 import { Button, cn, SegmentedControl, Spinner, Switch } from "../../components/ui/controls.tsx";
 import { describeError } from "../../lib/api.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
+import { DetailPanel, DetailRow } from "./detail-slot.tsx";
 import { useSeriesActions, useSeriesProfile } from "./series-data.ts";
 import {
   addCustomGround,
@@ -14,7 +16,6 @@ import {
   GROUND_OPTIONS,
   GROUND_SWATCH,
   groundLabel,
-  profileSummary,
   recentPosts,
   removeCustomGround,
   setRhythmMode,
@@ -75,9 +76,16 @@ export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
 
   const data = query.data;
   const profile = data?.profile ?? null;
+  /** The part open in the right panel: "next", "rhythm", "voice" or "family:<id>". */
+  const [open, setOpen] = useState<string | null>(null);
+  const toggle = (part: string) => setOpen(open === part ? null : part);
+  const brandVoice = profile ? voiceView(profile, settings ?? data?.settings ?? DEFAULTS) : null;
+  const openFamily =
+    (open?.startsWith("family:") && profile?.families.find((f) => `family:${f.id}` === open)) ||
+    null;
 
   return (
-    <div className="flex max-w-[1100px] flex-col gap-6 pt-1">
+    <div className="flex flex-col gap-3 pt-1">
       <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-0 flex-1">
           <h2 className="text-heading font-semibold text-fg">Seri</h2>
@@ -122,141 +130,182 @@ export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
           </p>
         </div>
       ) : (
-        <>
-          <section
-            aria-label="Sıradaki post"
-            className="flex flex-col gap-2 rounded-[12px] bg-field p-4 shadow-[inset_0_0_0_1px_var(--border-hairline)]"
-          >
-            <span className="text-footnote font-medium text-fg-3">Sıradaki post</span>
-            <div className="flex items-center gap-2">
-              <Swatch ground={data?.next?.ground?.value ?? null} size={18} />
-              <span className="text-body-lg font-medium text-fg">
-                {slotSentence(data?.next ?? null)}
-              </span>
-            </div>
-            {data?.next?.previous && (
-              <span className="text-footnote text-fg-2">
-                Önceki: “{data.next.previous.title}” ({groundLabel(data.next.previous.ground)}{" "}
-                zemin)
-              </span>
-            )}
-            {data?.next?.ground && (
-              <span className="text-footnote text-fg-3">{data.next.ground.reason}</span>
-            )}
-            {data?.next?.family && (
-              <span className="text-footnote text-fg-3">{data.next.family.reason}</span>
-            )}
-            <span className="text-caption text-fg-3">
-              Plandan gelen postlar kendi tarihlerine göre yerleşir; aynı anda üretilenler ardışık
-              sıralanır.
-            </span>
-          </section>
-
-          <section aria-label="Ritim" className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <h3 className="min-w-0 flex-1 text-body-lg font-semibold text-fg">Ritim</h3>
-              {settings && (
-                <SegmentedControl<SeriesSettings["rhythm"]>
-                  label="Ritim"
-                  value={settings.rhythm}
-                  onChange={(mode) => save(setRhythmMode(settings, mode, profile))}
-                  options={RHYTHM_OPTIONS}
+        <div className="flex flex-col">
+          <DetailRow
+            label="Sıradaki post"
+            value={slotSentence(data?.next ?? null)}
+            selected={open === "next"}
+            onClick={() => toggle("next")}
+          />
+          <DetailRow
+            label="Ritim"
+            value={RHYTHM_OPTIONS.find((o) => o.value === settings?.rhythm)?.label}
+            selected={open === "rhythm"}
+            onClick={() => toggle("rhythm")}
+          />
+          <DetailRow
+            label="Açıklama tonu"
+            value={
+              brandVoice ? `${brandVoice.captioned} açıklamadan öğrenildi` : "Henüz öğrenilmedi"
+            }
+            selected={open === "voice"}
+            onClick={() => toggle("voice")}
+          />
+          {profile.families.length > 0 && (
+            <h3 className="pt-5 pb-1 text-body font-medium text-fg-2">Aileler</h3>
+          )}
+          {profile.families.map((f) => (
+            <DetailRow
+              key={f.id}
+              label={f.name}
+              value={`${f.count} post · %${Math.round(f.share * 100)}`}
+              selected={open === `family:${f.id}`}
+              onClick={() => toggle(`family:${f.id}`)}
+              trailing={
+                <Switch
+                  checked={!settings?.disabledFamilies.includes(f.id)}
+                  onChange={() => settings && save(toggleFamily(settings, f.id))}
+                  label={`${f.name} kullanılsın`}
+                />
+              }
+            />
+          ))}
+          {open && (
+            <DetailPanel
+              title={
+                open === "next"
+                  ? "Sıradaki post"
+                  : open === "rhythm"
+                    ? "Ritim"
+                    : open === "voice"
+                      ? "Açıklama tonu"
+                      : (openFamily?.name ?? "Aile")
+              }
+              onClose={() => setOpen(null)}
+            >
+              {open === "next" && (
+                <section aria-label="Sıradaki post" className="flex flex-col gap-2">
+                  <div className="flex items-center gap-2">
+                    <Swatch ground={data?.next?.ground?.value ?? null} size={18} />
+                    <span className="text-body-lg font-medium text-fg">
+                      {slotSentence(data?.next ?? null)}
+                    </span>
+                  </div>
+                  {data?.next?.previous && (
+                    <span className="text-footnote text-fg-2">
+                      Önceki: “{data.next.previous.title}” ({groundLabel(data.next.previous.ground)}{" "}
+                      zemin)
+                    </span>
+                  )}
+                  {data?.next?.ground && (
+                    <span className="text-footnote text-fg-3">{data.next.ground.reason}</span>
+                  )}
+                  {data?.next?.family && (
+                    <span className="text-footnote text-fg-3">{data.next.family.reason}</span>
+                  )}
+                  <span className="text-caption text-fg-3">
+                    Plandan gelen postlar kendi tarihlerine göre yerleşir; aynı anda üretilenler
+                    ardışık sıralanır.
+                  </span>
+                </section>
+              )}
+              {open === "rhythm" && (
+                <section aria-label="Ritim" className="flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {settings && (
+                      <SegmentedControl<SeriesSettings["rhythm"]>
+                        label="Ritim"
+                        value={settings.rhythm}
+                        onChange={(mode) => save(setRhythmMode(settings, mode, profile))}
+                        options={RHYTHM_OPTIONS}
+                      />
+                    )}
+                  </div>
+                  {profile.rhythm.length === 0 ? (
+                    <p className="text-body text-fg-3">
+                      Güvenilir bir desen bulunamadı (en az 7 postluk ve %85 tutarlı bir sıra
+                      gerekir).
+                    </p>
+                  ) : (
+                    <ul className="flex flex-col gap-1.5">
+                      {profile.rhythm.map((r) => (
+                        <li
+                          key={r.id}
+                          className={cn(
+                            "flex items-center gap-2 text-body text-fg",
+                            settings?.rhythm === "off" &&
+                              r.kind !== "category" &&
+                              "text-fg-3 line-through",
+                          )}
+                        >
+                          {r.attribute === "ground" && r.kind !== "category" && (
+                            <span className="flex gap-0.5">
+                              {r.sequence.map((g, i) => (
+                                <Swatch key={`${g}-${i}`} ground={g as SeriesGround} />
+                              ))}
+                            </span>
+                          )}
+                          <span className="min-w-0 flex-1">{r.text}</span>
+                          <span className="text-footnote text-fg-3 tabular-nums">
+                            {confidenceText(r.confidence)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {settings?.rhythm === "custom" && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-[12px] p-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
+                      <span className="text-footnote text-fg-2">Zemin sırası:</span>
+                      {settings.customGrounds.map((g, i) => (
+                        <button
+                          key={`${g}-${i}`}
+                          type="button"
+                          aria-label={`${groundLabel(g)} adımını çıkar`}
+                          onClick={() => save(removeCustomGround(settings, i))}
+                          className="flex h-7 items-center gap-1.5 rounded-full bg-control px-3 text-footnote text-fg hover:bg-control-hover"
+                        >
+                          <Swatch ground={g} /> {groundLabel(g)}
+                        </button>
+                      ))}
+                      {settings.customGrounds.length < 4 &&
+                        GROUND_OPTIONS.map((g) => (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() => save(addCustomGround(settings, g))}
+                            className="flex h-7 items-center rounded-full px-2 text-footnote text-fg-3 hover:text-fg"
+                          >
+                            + {groundLabel(g)}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                  <ol aria-label="Son postlar" className="flex flex-wrap gap-1.5">
+                    {recentPosts(profile).map((p) => (
+                      <li
+                        key={p.contentId}
+                        title={`${p.title} · ${groundLabel(p.ground)} zemin${p.device?.present ? " · telefon çerçeveli" : ""}`}
+                        className="flex items-center gap-1 rounded-full bg-field px-2 py-1 text-caption text-fg-2"
+                      >
+                        <Swatch ground={p.ground} size={10} />
+                        {p.device?.present ? "📱" : ""}
+                        <span className="max-w-[120px] truncate">{p.title}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </section>
+              )}
+              {open === "voice" && <BrandVoice view={brandVoice} />}
+              {openFamily && (
+                <FamilyCard
+                  family={openFamily}
+                  voice={voiceView(profile, settings ?? DEFAULTS, openFamily.id)}
+                  enabled={!settings?.disabledFamilies.includes(openFamily.id)}
                 />
               )}
-            </div>
-            {profile.rhythm.length === 0 ? (
-              <p className="text-body text-fg-3">
-                Güvenilir bir desen bulunamadı (en az 7 postluk ve %85 tutarlı bir sıra gerekir).
-              </p>
-            ) : (
-              <ul className="flex flex-col gap-1.5">
-                {profile.rhythm.map((r) => (
-                  <li
-                    key={r.id}
-                    className={cn(
-                      "flex items-center gap-2 text-body text-fg",
-                      settings?.rhythm === "off" &&
-                        r.kind !== "category" &&
-                        "text-fg-3 line-through",
-                    )}
-                  >
-                    {r.attribute === "ground" && r.kind !== "category" && (
-                      <span className="flex gap-0.5">
-                        {r.sequence.map((g, i) => (
-                          <Swatch key={`${g}-${i}`} ground={g as SeriesGround} />
-                        ))}
-                      </span>
-                    )}
-                    <span className="min-w-0 flex-1">{r.text}</span>
-                    <span className="text-footnote text-fg-3 tabular-nums">
-                      {confidenceText(r.confidence)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {settings?.rhythm === "custom" && (
-              <div className="flex flex-wrap items-center gap-2 rounded-[12px] p-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
-                <span className="text-footnote text-fg-2">Zemin sırası:</span>
-                {settings.customGrounds.map((g, i) => (
-                  <button
-                    key={`${g}-${i}`}
-                    type="button"
-                    aria-label={`${groundLabel(g)} adımını çıkar`}
-                    onClick={() => save(removeCustomGround(settings, i))}
-                    className="flex h-7 items-center gap-1.5 rounded-full bg-control px-3 text-footnote text-fg hover:bg-control-hover"
-                  >
-                    <Swatch ground={g} /> {groundLabel(g)}
-                  </button>
-                ))}
-                {settings.customGrounds.length < 4 &&
-                  GROUND_OPTIONS.map((g) => (
-                    <button
-                      key={g}
-                      type="button"
-                      onClick={() => save(addCustomGround(settings, g))}
-                      className="flex h-7 items-center rounded-full px-2 text-footnote text-fg-3 hover:text-fg"
-                    >
-                      + {groundLabel(g)}
-                    </button>
-                  ))}
-              </div>
-            )}
-            <ol aria-label="Son postlar" className="flex flex-wrap gap-1.5">
-              {recentPosts(profile).map((p) => (
-                <li
-                  key={p.contentId}
-                  title={`${p.title} · ${groundLabel(p.ground)} zemin${p.device?.present ? " · telefon çerçeveli" : ""}`}
-                  className="flex items-center gap-1 rounded-full bg-field px-2 py-1 text-caption text-fg-2"
-                >
-                  <Swatch ground={p.ground} size={10} />
-                  {p.device?.present ? "📱" : ""}
-                  <span className="max-w-[120px] truncate">{p.title}</span>
-                </li>
-              ))}
-            </ol>
-          </section>
-
-          <BrandVoice view={voiceView(profile, settings ?? data?.settings ?? DEFAULTS)} />
-
-          <section aria-label="Aileler" className="flex flex-col gap-3">
-            <div>
-              <h3 className="text-body-lg font-semibold text-fg">Aileler</h3>
-              <p className="text-footnote text-fg-3">{profileSummary(profile)}</p>
-            </div>
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">
-              {profile.families.map((f) => (
-                <FamilyCard
-                  key={f.id}
-                  family={f}
-                  voice={voiceView(profile, settings ?? DEFAULTS, f.id)}
-                  enabled={!settings?.disabledFamilies.includes(f.id)}
-                  onToggle={() => settings && save(toggleFamily(settings, f.id))}
-                />
-              ))}
-            </div>
-          </section>
-        </>
+            </DetailPanel>
+          )}
+        </div>
       )}
     </div>
   );
@@ -292,7 +341,6 @@ function BrandVoice({ view }: { view: VoiceView | null }) {
   return (
     <section aria-label="Açıklama tonu" className="flex flex-col gap-2">
       <div>
-        <h3 className="text-body-lg font-semibold text-fg">Açıklama tonu</h3>
         <p className="text-footnote text-fg-3">
           {view
             ? `${view.captioned} açıklamadan öğrenildi. Yeni postların açıklaması, postun düştüğü ailenin (yoksa konusunun) tonunda yazılır.`
@@ -300,7 +348,7 @@ function BrandVoice({ view }: { view: VoiceView | null }) {
         </p>
       </div>
       {view && (
-        <div className="flex flex-col gap-2 rounded-[12px] bg-field p-4 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
+        <div className="flex flex-col gap-2">
           {view.guidance && <p className="text-body text-fg">{view.guidance}</p>}
           <ul className="flex flex-col gap-0.5 text-footnote text-fg-2">
             {view.lines.map((l) => (
@@ -318,28 +366,13 @@ function FamilyCard({
   family,
   voice,
   enabled,
-  onToggle,
 }: {
   family: SeriesFamily;
   voice: VoiceView | null;
   enabled: boolean;
-  onToggle(): void;
 }) {
   return (
-    <article
-      aria-label={family.name}
-      className={cn(
-        "flex flex-col gap-2 rounded-[12px] bg-field p-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]",
-        !enabled && "opacity-60",
-      )}
-    >
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">{family.name}</span>
-        <span className="text-footnote text-fg-3 tabular-nums">
-          {family.count} post · %{Math.round(family.share * 100)}
-        </span>
-        <Switch checked={enabled} onChange={onToggle} label={`${family.name} kullanılsın`} />
-      </div>
+    <article aria-label={family.name} className="flex flex-col gap-3">
       <div className="flex gap-1.5">
         {family.examples
           .slice(0, 4)

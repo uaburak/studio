@@ -1,6 +1,7 @@
 // Marka Kiti → Özel günler (N5): the brand's sector tags (which sector days the plan agent and
 // Takvim show) and the special-day categories switched off, saved as you go; below it the bayram
 // dates for every brand, correctable when Diyanet's announced date differs from the computed one.
+
 import {
   type Brand,
   dayMonthTr,
@@ -30,6 +31,7 @@ import {
   toggleDayCategory,
   toggleTag,
 } from "../calendar/special-days-model.ts";
+import { DetailPanel, DetailRow } from "./detail-slot.tsx";
 
 type SaveState = "idle" | "saving" | "saved" | { error: string };
 
@@ -81,6 +83,10 @@ export function SpecialDaysSection({ brand }: { brand: Pick<Brand, "id"> }) {
     setDraft(next);
     saver.queue(next);
   };
+  /** The part open in the right panel (its changes save as they are made). */
+  const [open, setOpen] = useState<"sectors" | "categories" | "bayram" | null>(null);
+  const toggle = (part: "sectors" | "categories" | "bayram") =>
+    setOpen(open === part ? null : part);
 
   return (
     <section className="flex flex-col gap-3" aria-label="Özel günler">
@@ -101,9 +107,49 @@ export function SpecialDaysSection({ brand }: { brand: Pick<Brand, "id"> }) {
           <Spinner size={12} /> Ayarlar yükleniyor…
         </p>
       ) : (
-        <SpecialDaysForm draft={draft} onChange={change} />
+        <div className="flex flex-col">
+          <DetailRow
+            label="Sektör"
+            value={
+              SECTOR_TAGS.filter((t) => draft.tags.has(t))
+                .map((t) => SECTOR_TAG_LABEL[t])
+                .join(", ") || "Seçilmedi"
+            }
+            selected={open === "sectors"}
+            onClick={() => toggle("sectors")}
+          />
+          <DetailRow
+            label="Gün türleri"
+            value={`${SPECIAL_DAY_CATEGORIES.filter((c) => !draft.disabled.has(c)).length}/${SPECIAL_DAY_CATEGORIES.length} açık`}
+            selected={open === "categories"}
+            onClick={() => toggle("categories")}
+          />
+          <DetailRow
+            label="Bayram tarihleri"
+            value="Tüm markalar"
+            selected={open === "bayram"}
+            onClick={() => toggle("bayram")}
+          />
+          {open && (
+            <DetailPanel
+              title={
+                open === "sectors"
+                  ? "Sektör"
+                  : open === "categories"
+                    ? "Gün türleri"
+                    : "Bayram tarihleri"
+              }
+              onClose={() => setOpen(null)}
+            >
+              {open === "bayram" ? (
+                <BayramDates />
+              ) : (
+                <SpecialDaysForm draft={draft} onChange={change} only={open} />
+              )}
+            </DetailPanel>
+          )}
+        </div>
       )}
-      <BayramDates />
     </section>
   );
 }
@@ -112,62 +158,74 @@ export function SpecialDaysSection({ brand }: { brand: Pick<Brand, "id"> }) {
 export function SpecialDaysForm({
   draft,
   onChange,
+  only,
 }: {
   draft: PlanningDraft;
   onChange(next: PlanningDraft): void;
+  /** One part alone, unboxed (the right panel). */
+  only?: "sectors" | "categories";
 }) {
+  const box = only ? "" : " rounded-[12px] shadow-[inset_0_0_0_1px_var(--border-hairline)]";
   return (
     <div className="flex max-w-[960px] flex-col gap-3">
-      <div className="flex flex-col gap-2 rounded-[12px] p-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
-        <span className="text-body text-fg">Sektör</span>
-        <span className="text-footnote text-fg-2">
-          {draft.suggested
-            ? "Marka profilinden ve ürünlerden önerildi; değiştirebilirsin."
-            : "Seçtiğin sektörlerin günleri (ör. Tarım: Dünya Çiftçiler Günü, Dünya Toprak Günü) plana ve takvime eklenir."}
-        </span>
-        <ul className="flex flex-wrap gap-1.5" aria-label="Sektörler">
-          {SECTOR_TAGS.map((tag) => {
-            const on = draft.tags.has(tag);
+      {only !== "categories" && (
+        <div className={`flex flex-col gap-2${only ? "" : " p-3"}${box}`}>
+          {!only && <span className="text-body text-fg">Sektör</span>}
+          <span className="text-footnote text-fg-2">
+            {draft.suggested
+              ? "Marka profilinden ve ürünlerden önerildi; değiştirebilirsin."
+              : "Seçtiğin sektörlerin günleri (ör. Tarım: Dünya Çiftçiler Günü, Dünya Toprak Günü) plana ve takvime eklenir."}
+          </span>
+          <ul className="flex flex-wrap gap-1.5" aria-label="Sektörler">
+            {SECTOR_TAGS.map((tag) => {
+              const on = draft.tags.has(tag);
+              return (
+                <li key={tag}>
+                  <button
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => onChange(toggleTag(draft, tag))}
+                    className={cn(
+                      "flex h-7 items-center rounded-full px-3 text-footnote transition-colors duration-150",
+                      on
+                        ? "bg-accent-subtle text-accent-text"
+                        : "bg-control text-fg-2 hover:text-fg",
+                    )}
+                  >
+                    {SECTOR_TAG_LABEL[tag]}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {only !== "sectors" && (
+        <ul className={`flex flex-col${only ? " -mx-3" : " py-1"}${box}`}>
+          {SPECIAL_DAY_CATEGORIES.map((category) => {
+            const on = !draft.disabled.has(category);
             return (
-              <li key={tag}>
-                <button
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => onChange(toggleTag(draft, tag))}
-                  className={cn(
-                    "flex h-7 items-center rounded-full px-3 text-footnote transition-colors duration-150",
-                    on ? "bg-accent-subtle text-accent-text" : "bg-control text-fg-2 hover:text-fg",
-                  )}
-                >
-                  {SECTOR_TAG_LABEL[tag]}
-                </button>
+              <li key={category} className="flex items-start gap-3 px-3 py-1.5">
+                <span className="min-w-0 flex-1">
+                  <span className={cn("block text-body", on ? "text-fg" : "text-fg-3")}>
+                    {SPECIAL_DAY_CATEGORY_LABEL[category]}
+                  </span>
+                  <span className="block text-footnote text-fg-2">
+                    {CATEGORY_EXAMPLES[category]}
+                  </span>
+                </span>
+                <span className="pt-0.5">
+                  <Switch
+                    checked={on}
+                    onChange={(value) => onChange(toggleDayCategory(draft, category, value))}
+                    label={`${SPECIAL_DAY_CATEGORY_LABEL[category]} ${on ? "açık" : "kapalı"}`}
+                  />
+                </span>
               </li>
             );
           })}
         </ul>
-      </div>
-      <ul className="flex flex-col rounded-[12px] py-1 shadow-[inset_0_0_0_1px_var(--border-hairline)]">
-        {SPECIAL_DAY_CATEGORIES.map((category) => {
-          const on = !draft.disabled.has(category);
-          return (
-            <li key={category} className="flex items-start gap-3 px-3 py-1.5">
-              <span className="min-w-0 flex-1">
-                <span className={cn("block text-body", on ? "text-fg" : "text-fg-3")}>
-                  {SPECIAL_DAY_CATEGORY_LABEL[category]}
-                </span>
-                <span className="block text-footnote text-fg-2">{CATEGORY_EXAMPLES[category]}</span>
-              </span>
-              <span className="pt-0.5">
-                <Switch
-                  checked={on}
-                  onChange={(value) => onChange(toggleDayCategory(draft, category, value))}
-                  label={`${SPECIAL_DAY_CATEGORY_LABEL[category]} ${on ? "açık" : "kapalı"}`}
-                />
-              </span>
-            </li>
-          );
-        })}
-      </ul>
+      )}
     </div>
   );
 }
@@ -194,59 +252,45 @@ function BayramDates() {
     saver.queue(next);
   };
   return (
-    <section
-      className="flex max-w-[960px] flex-col gap-2 rounded-[12px] p-3 shadow-[inset_0_0_0_1px_var(--border-hairline)]"
-      aria-label="Bayram tarihleri"
-    >
-      <div className="flex items-end gap-3">
-        <span className="min-w-0 flex-1">
-          <span className="block text-body text-fg">Bayram tarihleri (tüm markalar)</span>
-          <span className="block text-footnote text-fg-2">
-            Diyanet takviminden ya da hesapla gelir. Diyanet'in açıkladığı ilk gün farklıysa düzelt;
-            arife ve bayramın diğer günleri ona göre kayar.
-          </span>
+    <section className="flex flex-col gap-3" aria-label="Bayram tarihleri">
+      <div className="flex items-start gap-3">
+        <span className="min-w-0 flex-1 text-body text-fg-2">
+          Diyanet takviminden ya da hesapla gelir. Diyanet'in açıkladığı ilk gün farklıysa düzelt;
+          arife ve bayramın diğer günleri ona göre kayar.
         </span>
         <SaveLine state={saver.state} />
       </div>
-      <table className="w-full max-w-[640px] table-fixed text-body">
-        <thead>
-          <tr className="text-left text-footnote text-fg-3">
-            <th className="w-[72px] py-1 font-normal">Yıl</th>
-            <th className="py-1 font-normal">Ramazan Bayramı</th>
-            <th className="py-1 font-normal">Kurban Bayramı</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.year} className="align-top">
-              <td className="py-1.5 text-fg-2 tabular-nums">{r.year}</td>
-              {(["ramazan", "kurban"] as const).map((which) => {
-                const computed = which === "ramazan" ? r.computedRamazan : r.computedKurban;
-                const value = r[which];
-                return (
-                  <td key={which} className="py-1.5 pr-3">
-                    <TextField
-                      type="date"
-                      aria-label={`${r.year} ${which === "ramazan" ? "Ramazan" : "Kurban"} Bayramı ilk günü`}
-                      value={value}
-                      min={`${r.year}-01-01`}
-                      max={`${r.year}-12-31`}
-                      onChange={(e) => edit(r.year, { [which]: e.target.value || computed })}
-                    />
-                    <span className="mt-0.5 block text-caption text-fg-3">
-                      {value === computed
-                        ? r.approximate
-                          ? `Hesaplandı (±1 gün): ${dayMonthTr(computed)}`
-                          : `Diyanet: ${dayMonthTr(computed)}`
-                        : `Düzeltildi (hesaplanan: ${dayMonthTr(computed)})`}
-                    </span>
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {rows.map((r) => (
+        <div key={r.year} className="flex flex-col gap-2 border-t border-hairline pt-3">
+          <span className="text-body font-medium text-fg tabular-nums">{r.year}</span>
+          {(["ramazan", "kurban"] as const).map((which) => {
+            const computed = which === "ramazan" ? r.computedRamazan : r.computedKurban;
+            const value = r[which];
+            return (
+              <div key={which} className="flex flex-col gap-0.5">
+                <span className="text-footnote text-fg-2">
+                  {which === "ramazan" ? "Ramazan Bayramı" : "Kurban Bayramı"}
+                </span>
+                <TextField
+                  type="date"
+                  aria-label={`${r.year} ${which === "ramazan" ? "Ramazan" : "Kurban"} Bayramı ilk günü`}
+                  value={value}
+                  min={`${r.year}-01-01`}
+                  max={`${r.year}-12-31`}
+                  onChange={(e) => edit(r.year, { [which]: e.target.value || computed })}
+                />
+                <span className="text-caption text-fg-3">
+                  {value === computed
+                    ? r.approximate
+                      ? `Hesaplandı (±1 gün): ${dayMonthTr(computed)}`
+                      : `Diyanet: ${dayMonthTr(computed)}`
+                    : `Düzeltildi (hesaplanan: ${dayMonthTr(computed)})`}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
     </section>
   );
 }

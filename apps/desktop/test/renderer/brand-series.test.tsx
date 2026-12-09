@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { DetailSlot } from "../../src/renderer/features/brand/detail-slot.tsx";
 import { seriesKeys } from "../../src/renderer/features/brand/series-data.ts";
 import {
   addCustomGround,
@@ -107,23 +108,34 @@ describe("Seri tab", () => {
       <QueryClientProvider client={queryClient}>
         <ApiContext.Provider value={api as ApiClient}>
           <SeriesTab brand={{ id: "b1" }} />
+          <DetailSlot />
         </ApiContext.Provider>
       </QueryClientProvider>,
     );
   }
 
+  /** A row opens its part in the right panel. */
+  const openRow = (name: string) =>
+    userEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
+
   it("shows the next post, the rhythm and the families; a family can be switched off", async () => {
     const putSettings = vi.fn(async (_id: string, settings: unknown) => ({ ...DATA, settings }));
     mount({ brandSeries: { putSettings, refresh: vi.fn(async () => ({})) } });
+    await openRow("Sıradaki post");
     expect(screen.getByRole("region", { name: "Sıradaki post" })).toHaveTextContent(
       "Sıradaki post #13: açık zemin, “Telefon çerçeveli · Özellik” ailesi",
     );
+    await openRow("Ritim");
     const rhythm = screen.getByRole("region", { name: "Ritim" });
     expect(rhythm).toHaveTextContent("Zemin sırayla değişiyor: açık, koyu");
     expect(rhythm).toHaveTextContent("Tarz 3'lü döngüde");
+    await openRow("Telefon çerçeveli · Özellik");
     const card = screen.getByRole("article", { name: "Telefon çerçeveli · Özellik" });
     expect(within(card).getAllByRole("img")).toHaveLength(4);
-    await userEvent.click(within(card).getByRole("switch"));
+    // The family's switch is on its row.
+    await userEvent.click(
+      screen.getByRole("switch", { name: "Telefon çerçeveli · Özellik kullanılsın" }),
+    );
     expect(putSettings).toHaveBeenCalledWith(
       "b1",
       expect.objectContaining({ disabledFamilies: ["device"] }),
@@ -135,6 +147,7 @@ describe("Seri tab", () => {
     const putSettings = vi.fn(async (_id: string, settings: unknown) => ({ ...DATA, settings }));
     const refresh = vi.fn(async () => ({}));
     mount({ brandSeries: { putSettings, refresh } });
+    await openRow("Ritim");
     await userEvent.click(screen.getByRole("radio", { name: "Kapalı" }));
     expect(putSettings).toHaveBeenCalledWith("b1", expect.objectContaining({ rhythm: "off" }));
     await userEvent.click(screen.getByRole("button", { name: "Yeniden hesapla" }));
@@ -142,7 +155,7 @@ describe("Seri tab", () => {
     expect(await screen.findByText("Yeniden hesaplanıyor…")).toBeInTheDocument();
   });
 
-  it("shows the caption voice of the brand and of each family; a turned-off family's captions are no example", () => {
+  it("shows the caption voice of the brand and of each family; a turned-off family's captions are no example", async () => {
     const captions = new Map(
       PROFILE.posts.map((p) => [
         p.contentId,
@@ -169,9 +182,11 @@ describe("Seri tab", () => {
       "Emoji",
     );
     mount({}, { ...DATA, profile });
+    await openRow("Açıklama tonu");
     const section = screen.getByRole("region", { name: "Açıklama tonu" });
     expect(section).toHaveTextContent("12 açıklamadan öğrenildi");
     expect(section).toHaveTextContent("Kısa, samimi yaz.");
+    await openRow("Telefon çerçeveli · Özellik");
     const card = screen.getByRole("article", { name: "Telefon çerçeveli · Özellik" });
     expect(
       within(card).getByLabelText("Telefon çerçeveli · Özellik açıklama tonu"),
