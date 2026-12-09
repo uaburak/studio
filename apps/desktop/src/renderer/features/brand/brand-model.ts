@@ -12,6 +12,7 @@ import {
   GENERATION_ENGINE_LABELS,
   GenerationEngine,
   isEngineReady,
+  logoFamily,
   type Platform,
   type SocialAccount,
   slugify,
@@ -278,6 +279,112 @@ export function setToken(
         ? Number(t.replace(",", "."))
         : t;
   return { ok: true, tokens: setPath(tokens, row.path, json) };
+}
+
+// --- logos: one row per logo, a version for each background -----------------------------------
+
+export type LogoGroup = "brand" | "other";
+type KitLogo = BrandKit["logos"][number];
+
+export interface LogoRow {
+  /** Stable while the row keeps a file: its first file's asset id. */
+  key: string;
+  name: string;
+  group: LogoGroup;
+  /** The version for light backgrounds (also a logo saved for "any" background). */
+  light: KitLogo | null;
+  /** The version for dark backgrounds. */
+  dark: KitLogo | null;
+}
+
+/**
+ * The kit's logos as rows: versions of one logo (the same name, or file names that differ only
+ * in "beyaz" / "dark" …) share a row, one per background. Brand logos first, then the others.
+ */
+export function logoRows(
+  logos: readonly KitLogo[],
+  brandName: string,
+  fileName: (assetId: string) => string,
+): LogoRow[] {
+  const brand = logoFamily(brandName);
+  const rows: (LogoRow & { family: string; explicit: boolean })[] = [];
+  for (const logo of logos) {
+    // "MTM Agro · siyah (açık zemin)" is the "MTM Agro" logo: what follows the name only says
+    // which version it is, and the row's two places say that now.
+    const labelled = logo.label?.trim() ? logo.label : "";
+    const raw =
+      labelled
+        .replace(/\([^)]*\)/g, " ")
+        .split(/\s[·•|–—]\s/)[0]
+        ?.replace(/\s+/g, " ")
+        .trim() ||
+      labelled.trim() ||
+      fileName(logo.assetId).replace(/\.[^.]+$/, "");
+    const family = logoFamily(raw) || raw.toLocaleLowerCase("tr");
+    const slot = logo.background === "dark" ? "dark" : "light";
+    const open = rows.find((r) => r.family === family && r[slot] === null);
+    if (open) {
+      open[slot] = logo;
+      if (logo.group && !open.explicit) {
+        open.group = logo.group;
+        open.explicit = true;
+      }
+      continue;
+    }
+    const inferred: LogoGroup =
+      rows.length === 0 || (brand !== "" && (family === brand || family.startsWith(`${brand} `)))
+        ? "brand"
+        : "other";
+    rows.push({
+      key: logo.assetId,
+      family,
+      explicit: logo.group !== undefined,
+      // As typed while it is being edited (a trailing space before a second word).
+      name: labelled && labelled.trim() === raw ? labelled : raw,
+      group: logo.group ?? inferred,
+      light: slot === "light" ? logo : null,
+      dark: slot === "dark" ? logo : null,
+    });
+  }
+  const plain = rows.map(({ family: _family, explicit: _explicit, ...row }) => row);
+  return [...plain.filter((r) => r.group === "brand"), ...plain.filter((r) => r.group === "other")];
+}
+
+/** The rows back as the kit's list: every file carries its row's name and group. */
+export function logosFromRows(rows: readonly LogoRow[]): KitLogo[] {
+  const ordered = [
+    ...rows.filter((r) => r.group === "brand"),
+    ...rows.filter((r) => r.group === "other"),
+  ];
+  return ordered.flatMap((row) => {
+    // Kept as typed (a space while typing a second word); the server trims it.
+    const label = row.name.trim() ? row.name.slice(0, 80) : "";
+    const of = (logo: KitLogo | null, background: "light" | "dark"): KitLogo[] =>
+      logo
+        ? [
+            {
+              assetId: logo.assetId,
+              // A single file saved for every background stays so until it gets a sibling.
+              background:
+                background === "light" && logo.background === "any" && !row.dark
+                  ? "any"
+                  : background,
+              ...(label ? { label } : {}),
+              group: row.group,
+            },
+          ]
+        : [];
+    return [...of(row.light, "light"), ...of(row.dark, "dark")];
+  });
+}
+
+/** A name for a new row that no row of the kit uses yet ("MTM Agro", "MTM Agro 2", "Logo 3"). */
+export function nextLogoName(rows: readonly Pick<LogoRow, "name">[], base: string): string {
+  const taken = new Set(rows.map((r) => logoFamily(r.name)));
+  if (!taken.has(logoFamily(base))) return base;
+  for (let n = 2; ; n++) {
+    if (!taken.has(logoFamily(`${base} ${n}`))) return `${base} ${n}`;
+  }
 }
 
 /** Colour rows by what they are for, in reading order (empty groups left out). */

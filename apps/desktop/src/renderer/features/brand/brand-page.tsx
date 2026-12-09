@@ -15,6 +15,7 @@ import type {
 import {
   DEFAULT_SERIES_CONSISTENCY,
   MAX_IMAGE_STYLE_PRESET_LENGTH,
+  MAX_KIT_LOGOS,
   MAX_KIT_SAMPLES,
   MIN_KIT_SAMPLES,
   type SeriesConsistency,
@@ -66,8 +67,13 @@ import {
   type KitDraft,
   kitDraft,
   kitProblem,
+  type LogoGroup,
+  type LogoRow,
+  logoRows,
+  logosFromRows,
   looksLikeNegativeLogo,
   nextColorName,
+  nextLogoName,
   normalizedHex,
   PLATFORM_NAME,
   setToken,
@@ -590,6 +596,19 @@ function useKitDraft(brand: Brand, tab: BrandTab) {
     }
   };
 
+  /** One file into the brand's media (null: it failed, said in the status line). */
+  const uploadAsset = async (file: File, kind: "logo" | "font" | "image") => {
+    setUploads((n) => n + 1);
+    try {
+      return await actions.upload(brand.id, file, kind);
+    } catch (error) {
+      setSave({ error: `${file.name}: ${describeError(error)}` });
+      return null;
+    } finally {
+      setUploads((n) => n - 1);
+    }
+  };
+
   const failed = problem !== null || typeof save === "object";
   const status =
     problem ??
@@ -607,6 +626,7 @@ function useKitDraft(brand: Brand, tab: BrandTab) {
     draft,
     change,
     uploadFiles,
+    uploadAsset,
     status,
     failed,
     loadError: kit.error,
@@ -1024,109 +1044,7 @@ function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor })
       <ProfileBar editor={editor} />
       <KitStatus kit={kit} />
 
-      <KitSection
-        title="Logolar"
-        detail="SVG, PNG, JPG ya da WebP dosyaları. Açık ve koyu zemin için ayrı dosyan varsa ikisini de ekle; ilk sıradaki ana logodur."
-        action={
-          <UploadButton
-            label="Logo yükle"
-            accept=".svg,image/svg+xml,image/png,image/jpeg,image/webp"
-            onFiles={(f) => void kit.uploadFiles(f, "logo")}
-          />
-        }
-      >
-        {draft.logos.length === 0 ? (
-          <Empty>Logo yok.</Empty>
-        ) : (
-          <ul className="flex flex-col">
-            {draft.logos.map((logo, index) => {
-              const asset = kit.asset(logo.assetId);
-              const name = asset?.originalFilename ?? "Logo";
-              return (
-                <li
-                  key={logo.assetId}
-                  className="flex h-[60px] items-center gap-3 border-b border-hairline"
-                >
-                  <span
-                    className={cn(
-                      "relative size-11 shrink-0 overflow-hidden rounded-[8px] shadow-[inset_0_0_0_1px_var(--border-hairline)]",
-                      // A zemin is drawn only when the logo is for one; "Her zemin" stays
-                      // transparent (the file has no background of its own).
-                      logo.background === "dark" && "bg-[#151515]",
-                      logo.background === "light" && "bg-white",
-                    )}
-                  >
-                    <ZoomableImage
-                      image={{
-                        assetId: logo.assetId,
-                        ...(logo.background === "dark"
-                          ? { background: "#151515" }
-                          : logo.background === "light"
-                            ? { background: "#fff" }
-                            : {}),
-                      }}
-                      label="Logoyu aç"
-                      alt=""
-                      className="absolute inset-0 flex items-center justify-center"
-                      imgClassName="max-h-[76%] max-w-[76%] object-contain"
-                    />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body-lg text-fg">{name}</span>
-                    <span className="block text-footnote text-fg-3">
-                      {[fileTypeLabel(asset?.mimeType, name), index === 0 ? "Ana logo" : null]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                  </span>
-                  <select
-                    aria-label="Zemin"
-                    value={logo.background}
-                    onChange={(e) =>
-                      change((d) => ({
-                        ...d,
-                        logos: d.logos.map((l) =>
-                          l.assetId === logo.assetId
-                            ? { ...l, background: e.target.value as BrandKitLogoBackground }
-                            : l,
-                        ),
-                      }))
-                    }
-                    className="h-7 rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none"
-                  >
-                    <option value="any">Her zemin</option>
-                    <option value="light">Açık zemin</option>
-                    <option value="dark">Koyu zemin</option>
-                  </select>
-                  {index > 0 && (
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        change((d) => ({
-                          ...d,
-                          logos: [logo, ...d.logos.filter((l) => l.assetId !== logo.assetId)],
-                        }))
-                      }
-                    >
-                      Ana logo yap
-                    </Button>
-                  )}
-                  <IconButton
-                    icon={<IconClose size={14} strokeWidth={1.75} />}
-                    label="Logoyu kaldır"
-                    onClick={() =>
-                      change((d) => ({
-                        ...d,
-                        logos: d.logos.filter((l) => l.assetId !== logo.assetId),
-                      }))
-                    }
-                  />
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </KitSection>
+      <LogosEditor brand={brand} kit={kit} draft={draft} />
 
       {hasProfile ? (
         <KitSection
@@ -1216,6 +1134,252 @@ function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor })
           </div>
         </details>
       )}
+    </div>
+  );
+}
+
+/** A logo row waiting for its first file (the kit only stores files). */
+interface PendingLogo {
+  id: number;
+  group: LogoGroup;
+  name: string;
+}
+
+/**
+ * Logos as rows: a name and two places, the version for light backgrounds and the one for dark
+ * backgrounds. "Marka logoları" are the brand's own (the first is the main one); "Diğer logolar"
+ * are partners, sub-brands, certificates.
+ */
+function LogosEditor({ brand, kit, draft }: { brand: Brand; kit: KitState; draft: KitDraft }) {
+  const [pending, setPending] = useState<PendingLogo[]>([]);
+  const nextId = useRef(1);
+  const fileName = (id: string) => kit.asset(id)?.originalFilename ?? "";
+  const rows = logoRows(draft.logos, brand.name, fileName);
+  const write = (next: LogoRow[]) => kit.change((d) => ({ ...d, logos: logosFromRows(next) }));
+  const full = draft.logos.length >= MAX_KIT_LOGOS;
+
+  const setFile = async (
+    target: { row: LogoRow } | { pending: PendingLogo },
+    slot: "light" | "dark",
+    file: File,
+  ) => {
+    const asset = await kit.uploadAsset(file, "logo");
+    if (!asset) return;
+    const logo = { assetId: asset.id, background: slot } as const;
+    if ("row" in target) {
+      write(rows.map((r) => (r.key === target.row.key ? { ...r, [slot]: logo } : r)));
+      return;
+    }
+    const made: LogoRow = {
+      key: asset.id,
+      name: target.pending.name.trim() || nextLogoName(rows, brand.name),
+      group: target.pending.group,
+      light: slot === "light" ? logo : null,
+      dark: slot === "dark" ? logo : null,
+    };
+    setPending((list) => list.filter((p) => p.id !== target.pending.id));
+    write([...rows, made]);
+  };
+
+  const section = (group: LogoGroup, title: string, detail: string, base: string) => {
+    const mine = rows.filter((r) => r.group === group);
+    const waiting = pending.filter((p) => p.group === group);
+    return (
+      <KitSection
+        title={title}
+        detail={detail}
+        action={
+          <Button
+            size="sm"
+            icon={<IconPlus size={12} strokeWidth={2} />}
+            disabled={full}
+            title={full ? `En çok ${MAX_KIT_LOGOS} logo dosyası eklenebilir.` : undefined}
+            onClick={() =>
+              setPending((list) => [
+                ...list,
+                { id: nextId.current++, group, name: nextLogoName([...rows, ...list], base) },
+              ])
+            }
+          >
+            Logo ekle
+          </Button>
+        }
+      >
+        {mine.length === 0 && waiting.length === 0 ? (
+          <Empty>Logo yok.</Empty>
+        ) : (
+          <ul className="flex flex-col">
+            {mine.map((row) => (
+              <li
+                key={row.key}
+                className="flex flex-wrap items-center gap-4 border-b border-hairline py-3"
+              >
+                <TextField
+                  aria-label="Logo adı"
+                  className="w-[220px]"
+                  value={row.name}
+                  onChange={(e) =>
+                    write(rows.map((r) => (r.key === row.key ? { ...r, name: e.target.value } : r)))
+                  }
+                />
+                {(["light", "dark"] as const).map((slot) => (
+                  <LogoSlot
+                    key={slot}
+                    slot={slot}
+                    logo={row[slot]}
+                    fileType={
+                      row[slot]
+                        ? fileTypeLabel(
+                            kit.asset(row[slot].assetId)?.mimeType,
+                            fileName(row[slot].assetId),
+                          )
+                        : null
+                    }
+                    disabled={full}
+                    onFile={(file) => void setFile({ row }, slot, file)}
+                    onRemove={() =>
+                      write(
+                        rows.flatMap((r) => {
+                          if (r.key !== row.key) return [r];
+                          const next = { ...r, [slot]: null };
+                          return next.light || next.dark ? [next] : [];
+                        }),
+                      )
+                    }
+                  />
+                ))}
+                <div className="flex-1" />
+                <IconButton
+                  icon={<IconClose size={14} strokeWidth={1.75} />}
+                  label="Logoyu kaldır"
+                  onClick={() => write(rows.filter((r) => r.key !== row.key))}
+                />
+              </li>
+            ))}
+            {waiting.map((item) => (
+              <li
+                key={`pending-${item.id}`}
+                className="flex flex-wrap items-center gap-4 border-b border-hairline py-3"
+              >
+                <TextField
+                  aria-label="Logo adı"
+                  className="w-[220px]"
+                  value={item.name}
+                  onChange={(e) =>
+                    setPending((list) =>
+                      list.map((p) => (p.id === item.id ? { ...p, name: e.target.value } : p)),
+                    )
+                  }
+                />
+                {(["light", "dark"] as const).map((slot) => (
+                  <LogoSlot
+                    key={slot}
+                    slot={slot}
+                    logo={null}
+                    fileType={null}
+                    disabled={full}
+                    onFile={(file) => void setFile({ pending: item }, slot, file)}
+                    onRemove={() => undefined}
+                  />
+                ))}
+                <div className="flex-1" />
+                <IconButton
+                  icon={<IconClose size={14} strokeWidth={1.75} />}
+                  label="Satırı kaldır"
+                  onClick={() => setPending((list) => list.filter((p) => p.id !== item.id))}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </KitSection>
+    );
+  };
+
+  return (
+    <>
+      {section(
+        "brand",
+        "Marka logoları",
+        "Markanın kendi logosu. Her logonun iki yeri var: açık zeminde kullanılan (koyu renkli) ve koyu zeminde kullanılan (açık renkli) dosya. İlk sıradaki ana logodur. SVG, PNG, JPG ya da WebP.",
+        brand.name,
+      )}
+      {section(
+        "other",
+        "Diğer logolar",
+        "Postlarda yer alan başka logolar: iş ortakları, alt markalar, sertifikalar.",
+        "Logo",
+      )}
+    </>
+  );
+}
+
+/** One version of a logo on the background it is made for: the file, or a place to add it. */
+function LogoSlot({
+  slot,
+  logo,
+  fileType,
+  disabled,
+  onFile,
+  onRemove,
+}: {
+  slot: "light" | "dark";
+  logo: { assetId: string } | null;
+  fileType: string | null;
+  disabled: boolean;
+  onFile(file: File): void;
+  onRemove(): void;
+}) {
+  const input = useRef<HTMLInputElement | null>(null);
+  const ground = slot === "dark" ? "#151515" : "#FFFFFF";
+  const title = slot === "dark" ? "Koyu zemin" : "Açık zemin";
+  return (
+    <div className="flex w-[190px] flex-col gap-1">
+      <div
+        className="relative flex h-[76px] items-center justify-center overflow-hidden rounded-[10px] shadow-[inset_0_0_0_1px_var(--border-hairline)]"
+        style={{ background: ground }}
+      >
+        {logo ? (
+          <>
+            <ZoomableImage
+              image={{ assetId: logo.assetId, background: ground }}
+              label={`${title} logosunu aç`}
+              alt=""
+              className="absolute inset-0 flex items-center justify-center"
+              imgClassName="max-h-[70%] max-w-[80%] object-contain"
+            />
+            <RemoveButton label={`${title} logosunu kaldır`} onClick={onRemove} />
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => input.current?.click()}
+            className={cn(
+              "flex size-full items-center justify-center gap-1.5 text-body disabled:opacity-40",
+              slot === "dark" ? "text-white/70 hover:text-white" : "text-black/55 hover:text-black",
+            )}
+          >
+            <IconUpload size={13} strokeWidth={1.75} />
+            Yükle
+          </button>
+        )}
+      </div>
+      <span className="text-footnote text-fg-3">
+        {title}
+        {fileType ? ` · ${fileType}` : ""}
+      </span>
+      <input
+        ref={input}
+        type="file"
+        hidden
+        accept=".svg,image/svg+xml,image/png,image/jpeg,image/webp"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) onFile(file);
+        }}
+      />
     </div>
   );
 }

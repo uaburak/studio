@@ -48,7 +48,13 @@ export const BrandKitLogo = z
   .object({
     assetId: EntityId,
     background: BrandKitLogoBackground.default("any"),
+    /** The logo's name; versions of one logo (light / dark background) share it. */
     label: z.string().trim().max(80).optional(),
+    /**
+     * `brand`: the brand's own logo; `other`: partner, sub-brand, certificate … logos. Absent
+     * (older kits and apps): told from the label and the order (the first logo is the brand's).
+     */
+    group: z.enum(["brand", "other"]).optional(),
   })
   .meta({ id: "BrandKitLogo" });
 export type BrandKitLogo = z.infer<typeof BrandKitLogo>;
