@@ -127,7 +127,7 @@ function BrandCardView({ brandId }: { brandId: string }) {
         message: blocker,
         action: {
           label: "Örnek post ekle",
-          run: () => navigate({ kind: "brand", id: brandId, tab: "content" }),
+          run: () => navigate({ kind: "brand", id: brandId, tab: "samples" }),
         },
       });
       return;

@@ -66,9 +66,7 @@ export function PostLinks({ content, className }: { content: Content; className?
           <span className="shrink-0 text-fg-3">Şablon:</span>
           <LinkButton
             onClick={() =>
-              useAppStore
-                .getState()
-                .navigate({ kind: "brand", id: content.brandId, tab: "content" })
+              useAppStore.getState().navigate({ kind: "brand", id: content.brandId, tab: "design" })
             }
           >
             {template ? `“${template.name}”` : "şablonu aç"}
@@ -120,7 +118,7 @@ export function usePostConversions(content: Content): {
         action: {
           label: "Şablonlar",
           run: () =>
-            useAppStore.getState().navigate({ kind: "brand", id: content.brandId, tab: "content" }),
+            useAppStore.getState().navigate({ kind: "brand", id: content.brandId, tab: "design" }),
         },
       });
       setSaving(false);

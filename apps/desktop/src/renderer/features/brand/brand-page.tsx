@@ -83,14 +83,33 @@ import { TemplatesTab } from "./templates-tab.tsx";
 import { canSeeUsersTab } from "./users-data.ts";
 import { BrandCapSection, UsersTab } from "./users-tab.tsx";
 
+/**
+ * The brand's page, one question a section: who the brand is (Marka), how it writes (Yazım), how
+ * it looks (Tasarım), what it learns from (Örnekler), what it sells (Ürünler), what the agent
+ * must keep to (Kurallar), which days it marks (Özel günler) and who reaches it (Erişim).
+ */
 export const BRAND_TAB_OPTIONS: { value: BrandTab; label: string }[] = [
-  { value: "general", label: "Genel" },
-  { value: "identity", label: "Kimlik" },
-  { value: "voice", label: "Ses ve kurallar" },
-  { value: "content", label: "İçerik" },
+  { value: "general", label: "Marka" },
+  { value: "writing", label: "Yazım" },
+  { value: "design", label: "Tasarım" },
+  { value: "samples", label: "Örnekler" },
   { value: "products", label: "Ürünler" },
+  { value: "rules", label: "Kurallar" },
+  { value: "days", label: "Özel günler" },
   { value: "access", label: "Erişim" },
 ];
+
+/** What a section is for, in a line under the tabs. */
+const TAB_INTRO: Record<BrandTab, string> = {
+  general: "Markanın adı, dili, logoları ve yazı tipi.",
+  writing: "Metinler ve açıklamalar nasıl yazılır.",
+  design: "Postlar nasıl görünür: kurallar, stil, düzen ve şablonlar.",
+  samples: "Markanın daha önce paylaştığı postlar. Studio markayı bunlardan öğrenir.",
+  products: "",
+  rules: "Ajanın uyduğu talimatlar ve her üretimden sonra çalışan denetimler.",
+  days: "Planda ve takvimde hangi özel günler yer alır.",
+  access: "Bağlı hesaplar, kullanıcılar ve bütçe.",
+};
 
 /** The sections this account sees (all of them; Erişim hides its users list by permission). */
 export function brandTabOptions(_access: Access): { value: BrandTab; label: string }[] {
@@ -152,8 +171,7 @@ function BrandPageBody({ brand, tab: asked }: { brand: Brand; tab: BrandTab }) {
             )}
           </span>
         }
-        subtitle={`${card.subtitle} · ${card.profileLine}`}
-        actions={<AnalyzeButton brand={brand} />}
+        subtitle={card.subtitle}
       >
         <div className="mt-4">
           <SegmentedControl<BrandTab>
@@ -165,12 +183,16 @@ function BrandPageBody({ brand, tab: asked }: { brand: Brand; tab: BrandTab }) {
         </div>
       </PageHeader>
       <div className="scroll-area min-h-0 flex-1 px-8 pb-12">
-        <div className="w-full min-w-0">
-          {tab === "general" && <GeneralTab brand={brand} />}
-          {tab === "identity" && <IdentityTab brand={brand} editor={editor} />}
-          {tab === "voice" && <VoiceTab brand={brand} editor={editor} />}
-          {tab === "content" && <ContentTab brand={brand} />}
+        <div className="flex w-full min-w-0 flex-col gap-6">
+          {TAB_INTRO[tab] && <p className="text-body text-fg-2">{TAB_INTRO[tab]}</p>}
+          <ProfileNotice editor={editor} />
+          {tab === "general" && <GeneralTab brand={brand} editor={editor} />}
+          {tab === "writing" && <WritingTab brand={brand} editor={editor} />}
+          {tab === "design" && <DesignTab brand={brand} editor={editor} />}
+          {tab === "samples" && <SamplesTab brand={brand} />}
           {tab === "products" && <ProductsTab brand={brand} />}
+          {tab === "rules" && <RulesTab brand={brand} />}
+          {tab === "days" && <SpecialDaysSection brand={brand} />}
           {tab === "access" && (
             <AccessTab brand={brand} lines={card.platforms} users={canSeeUsersTab(access)} />
           )}
@@ -203,7 +225,7 @@ function AnalyzeButton({ brand }: { brand: Brand }) {
   }
   return (
     <Button
-      variant="primary"
+      size="sm"
       icon={<IconSparkles size={14} strokeWidth={1.75} />}
       title={blocker ?? undefined}
       disabled={starting}
@@ -214,7 +236,7 @@ function AnalyzeButton({ brand }: { brand: Brand }) {
             action: {
               label: "Örnek post ekle",
               run: () =>
-                useAppStore.getState().navigate({ kind: "brand", id: brand.id, tab: "content" }),
+                useAppStore.getState().navigate({ kind: "brand", id: brand.id, tab: "samples" }),
             },
           });
           return;
@@ -253,14 +275,10 @@ function Row({
 const SELECT_PILL =
   "no-drag h-7 w-[240px] rounded-full bg-field px-3 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none hover:bg-control";
 
-/**
- * Genel: every setting is a row and is changed in the row itself; a change is saved at once (a
- * text when its field is left or Enter is pressed). No "Kaydet" for the page.
- */
-function GeneralTab({ brand }: { brand: Brand }) {
+/** Saves a change to the brand itself (its name, language, engine…) and says so. */
+function useBrandSave(brand: Brand) {
   const actions = useBrandActions();
   const showToast = useAppStore((s) => s.showToast);
-  const [confirmArchive, setConfirmArchive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const save = async (input: Parameters<typeof actions.update>[1], message = "Kaydedildi.") => {
@@ -275,37 +293,100 @@ function GeneralTab({ brand }: { brand: Brand }) {
       setBusy(false);
     }
   };
+  return { save, busy, error };
+}
+
+/**
+ * Marka: who the brand is. Its name, picture and language, its logos and its font; every value
+ * is changed in its row and saved at once.
+ */
+function GeneralTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
+  const { save, busy, error } = useBrandSave(brand);
+  const [confirmArchive, setConfirmArchive] = useState(false);
   return (
-    <div className="flex flex-col">
-      {error && (
-        <p className="pb-2 text-body text-danger" role="alert">
-          {error}
-        </p>
-      )}
-      <AvatarRow brand={brand} />
-      <Row label="Marka adı" detail="Sohbetlerde ve kartlarda görünen ad.">
-        <InlineText
-          label="Marka adı"
-          required
-          value={brand.name}
-          onCommit={(name) => void save({ name })}
-        />
-      </Row>
-      <Row label="Kısa ad" detail="Küçük harf, rakam ve tire (mtm-agro).">
-        <InlineText
-          label="Kısa ad"
-          required
-          value={brand.slug}
-          onCommit={(slug) => void save({ slug })}
-        />
-      </Row>
-      <Row label="İçerik dili" detail="Postlar bu dilde yazılır.">
-        <LanguageSelect
-          className="w-[240px]"
-          value={brand.defaultLanguage}
-          onChange={(defaultLanguage) => void save({ defaultLanguage })}
-        />
-      </Row>
+    <div className="flex flex-col gap-8">
+      <KitSection title="Bilgiler">
+        <div className="flex flex-col">
+          {error && (
+            <p className="pb-2 text-body text-danger" role="alert">
+              {error}
+            </p>
+          )}
+          <AvatarRow brand={brand} />
+          <Row label="Marka adı" detail="Sohbetlerde ve kartlarda görünen ad.">
+            <InlineText
+              label="Marka adı"
+              required
+              value={brand.name}
+              onCommit={(name) => void save({ name })}
+            />
+          </Row>
+          <Row label="Kısa ad" detail="Küçük harf, rakam ve tire (mtm-agro).">
+            <InlineText
+              label="Kısa ad"
+              required
+              value={brand.slug}
+              onCommit={(slug) => void save({ slug })}
+            />
+          </Row>
+          <Row label="İçerik dili" detail="Postlar bu dilde yazılır.">
+            <LanguageSelect
+              className="w-[240px]"
+              value={brand.defaultLanguage}
+              onChange={(defaultLanguage) => void save({ defaultLanguage })}
+            />
+          </Row>
+        </div>
+      </KitSection>
+      <IdentityTab brand={brand} editor={editor} />
+      <KitSection title="Arşiv">
+        <Row
+          label={brand.status === "archived" ? "Arşivden çıkar" : "Arşivle"}
+          detail={
+            brand.status === "archived"
+              ? "Marka yeniden listelerde görünür."
+              : "Marka silinmez; listelerden kalkar, sonra geri getirilebilir."
+          }
+        >
+          <Button
+            variant={brand.status === "archived" ? "secondary" : "danger"}
+            disabled={busy}
+            onClick={() => {
+              if (brand.status === "archived") {
+                void save({ status: "active" }, "Marka arşivden çıkarıldı.");
+              } else {
+                setConfirmArchive(true);
+              }
+            }}
+          >
+            {brand.status === "archived" ? "Arşivden çıkar" : "Arşivle"}
+          </Button>
+        </Row>
+      </KitSection>
+      <ConfirmDialog
+        open={confirmArchive}
+        title={`“${brand.name}” arşivlensin mi?`}
+        message="Marka silinmez; aktif marka listelerinden kaldırılır ve istendiğinde yeniden arşivden çıkarılabilir."
+        confirmLabel="Arşivle"
+        destructive
+        busy={busy}
+        onClose={() => {
+          if (!busy) setConfirmArchive(false);
+        }}
+        onConfirm={() => {
+          setConfirmArchive(false);
+          void save({ status: "archived" }, "Marka arşivlendi.");
+        }}
+      />
+    </div>
+  );
+}
+
+/** Tasarım's short settings: the engine, the picture style, how close new posts stay to old ones. */
+function DesignSettingsRows({ brand }: { brand: Brand }) {
+  const { save, error } = useBrandSave(brand);
+  return (
+    <>
       <Row
         label="Üretim motoru"
         detail="Post üretirken sormadan kullanılır. “Sor” seçiliyse ajan her seferinde sorar."
@@ -327,11 +408,11 @@ function GeneralTab({ brand }: { brand: Brand }) {
         />
       </Row>
       <Row
-        label="Seri tutarlılığı"
+        label="Önceki postlara benzerlik"
         detail="Sıkı: yeni postlar önceki postların düzenini korur. Esnek: yalnızca renk ve yazı tipi korunur."
       >
         <select
-          aria-label="Seri tutarlılığı"
+          aria-label="Önceki postlara benzerlik"
           value={brand.seriesConsistency ?? DEFAULT_SERIES_CONSISTENCY}
           onChange={(e) =>
             void save({ seriesConsistency: e.target.value === "loose" ? "loose" : "strict" })
@@ -342,45 +423,12 @@ function GeneralTab({ brand }: { brand: Brand }) {
           <option value="loose">Esnek</option>
         </select>
       </Row>
-      <BrandCapSection brandId={brand.id} />
-      <Row
-        label={brand.status === "archived" ? "Arşivden çıkar" : "Arşivle"}
-        detail={
-          brand.status === "archived"
-            ? "Marka yeniden listelerde görünür."
-            : "Marka silinmez; listelerden kalkar, sonra geri getirilebilir."
-        }
-      >
-        <Button
-          variant={brand.status === "archived" ? "secondary" : "danger"}
-          disabled={busy}
-          onClick={() => {
-            if (brand.status === "archived") {
-              void save({ status: "active" }, "Marka arşivden çıkarıldı.");
-            } else {
-              setConfirmArchive(true);
-            }
-          }}
-        >
-          {brand.status === "archived" ? "Arşivden çıkar" : "Arşivle"}
-        </Button>
-      </Row>
-      <ConfirmDialog
-        open={confirmArchive}
-        title={`“${brand.name}” arşivlensin mi?`}
-        message="Marka silinmez; aktif marka listelerinden kaldırılır ve istendiğinde yeniden arşivden çıkarılabilir."
-        confirmLabel="Arşivle"
-        destructive
-        busy={busy}
-        onClose={() => {
-          if (!busy) setConfirmArchive(false);
-        }}
-        onConfirm={() => {
-          setConfirmArchive(false);
-          void save({ status: "archived" }, "Marka arşivlendi.");
-        }}
-      />
-    </div>
+      {error && (
+        <p className="pt-2 text-body text-danger" role="alert">
+          {error}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -822,12 +870,12 @@ function ProfileNotice({ editor }: { editor: ProfileEditor }) {
 // --- Kimlik ------------------------------------------------------------------------------------------------
 
 function IdentityTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
-  const kit = useKitDraft(brand, "identity");
+  const kit = useKitDraft(brand, "general");
   const { draft, change } = kit;
   if (!draft) return <KitLoading kit={kit} />;
   const family = brandFontFamily(editor.rows, draft.fonts);
   return (
-    <div className="flex flex-col gap-8 pt-1">
+    <div className="flex flex-col gap-8">
       <KitStatus kit={kit} />
       <LogosEditor brand={brand} kit={kit} draft={draft} />
       <KitSection title="Yazı tipi">
@@ -1135,8 +1183,24 @@ const VOICE_DOC_TITLE: Record<VoiceDoc, string> = {
  * right panel's Ayrıntılar, where it is read and edited. The notes belong to the kit (saved as
  * you type); the voice and the design rules belong to the profile (saved with "Kaydet").
  */
-function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
-  const kit = useKitDraft(brand, "voice");
+function BrandTexts({
+  brand,
+  editor,
+  tab,
+  ids,
+  title,
+  children,
+}: {
+  brand: Brand;
+  editor: ProfileEditor;
+  tab: BrandTab;
+  /** The texts this section lists. */
+  ids: VoiceDoc[];
+  title: string;
+  /** More rows of the same list (short settings). */
+  children?: React.ReactNode;
+}) {
+  const kit = useKitDraft(brand, tab);
   const { draft, change } = kit;
   const [open, setOpen] = useState<VoiceDoc | null>(null);
   /** The open text as typed; it is written only by "Kaydet". */
@@ -1181,30 +1245,29 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
   const missing = shown?.profile === true && !hasProfile;
   const changed = shown !== null && text !== shown.text;
   return (
-    <div className="flex flex-col gap-8 pt-1">
-      <ProfileNotice editor={editor} />
-      <KitSection
-        title="Marka metinleri"
-        detail="Ajanın yazarken ve tasarlarken okuduğu metinler. Satıra tıklayınca sağda açılır."
-      >
+    <>
+      <KitSection title={title}>
         <div className="flex flex-col">
-          {docs.map((doc) => (
-            <DetailRow
-              key={doc.id}
-              label={doc.title}
-              detail={doc.detail}
-              value={doc.profile && !hasProfile ? "Profil yok" : undefined}
-              selected={open === doc.id}
-              onClick={() => {
-                if (open === doc.id) {
-                  setOpen(null);
-                  return;
-                }
-                setText(doc.text);
-                setOpen(doc.id);
-              }}
-            />
-          ))}
+          {docs
+            .filter((d) => ids.includes(d.id))
+            .map((doc) => (
+              <DetailRow
+                key={doc.id}
+                label={doc.title}
+                detail={doc.detail}
+                value={doc.profile && !hasProfile ? "Profil yok" : undefined}
+                selected={open === doc.id}
+                onClick={() => {
+                  if (open === doc.id) {
+                    setOpen(null);
+                    return;
+                  }
+                  setText(doc.text);
+                  setOpen(doc.id);
+                }}
+              />
+            ))}
+          {children}
         </div>
       </KitSection>
       {shown && (
@@ -1241,6 +1304,43 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
           )}
         </DetailPanel>
       )}
+    </>
+  );
+}
+
+/** Yazım: the texts the agent writes from, and the tone Studio learned from the posts. */
+function WritingTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
+  return (
+    <div className="flex flex-col gap-8">
+      <BrandTexts
+        brand={brand}
+        editor={editor}
+        tab="writing"
+        ids={["notes", "voice"]}
+        title="Metinler"
+      />
+      <SeriesTab brand={brand} part="voice" />
+    </div>
+  );
+}
+
+/** Tasarım: the design rules and settings, what Studio learned from the posts, the templates. */
+function DesignTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
+  return (
+    <div className="flex flex-col gap-8">
+      <BrandTexts brand={brand} editor={editor} tab="design" ids={["rules"]} title="Ayarlar">
+        <DesignSettingsRows brand={brand} />
+      </BrandTexts>
+      <SeriesTab brand={brand} part="design" />
+      <TemplatesTab brand={brand} />
+    </div>
+  );
+}
+
+/** Kurallar: what the agent keeps to (its instructions) and what is checked after it. */
+function RulesTab({ brand }: { brand: Brand }) {
+  return (
+    <div className="flex flex-col gap-8">
       <SkillsSection brand={brand} />
       <ChecksSettingsSection brand={brand} />
     </div>
@@ -1249,8 +1349,8 @@ function VoiceTab({ brand, editor }: { brand: Brand; editor: ProfileEditor }) {
 
 // --- İçerik ------------------------------------------------------------------------------------------------
 
-function ContentTab({ brand }: { brand: Brand }) {
-  const kit = useKitDraft(brand, "content");
+function SamplesTab({ brand }: { brand: Brand }) {
+  const kit = useKitDraft(brand, "samples");
   const { draft, change } = kit;
   /** The sample whose shared text is open in the right panel, and the text as typed. */
   const [captionOf, setCaptionOf] = useState<string | null>(null);
@@ -1258,13 +1358,14 @@ function ContentTab({ brand }: { brand: Brand }) {
   if (!draft) return <KitLoading kit={kit} />;
   const captionSample = draft.samples.find((s) => s.assetId === captionOf) ?? null;
   return (
-    <div className="flex flex-col gap-10 pt-1">
+    <div className="flex flex-col gap-8">
       <KitSection
         title={`Örnek postlar · ${draft.samples.length}/${MAX_KIT_SAMPLES}`}
-        detail={`Markanın daha önce paylaştığı postlar. AI analizi için en az ${MIN_KIT_SAMPLES} görsel gerekir; altındaki satırdan paylaşılan metni ekleyebilirsin.`}
+        detail={`“AI ile analiz et” bu postlardan markanın tonunu ve tasarım kurallarını çıkarır (en az ${MIN_KIT_SAMPLES} görsel). Altındaki satırdan paylaşılan metni ekleyebilirsin.`}
         action={
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             <KitStatus kit={kit} />
+            <AnalyzeButton brand={brand} />
             <UploadButton
               label="Görsel ekle"
               accept="image/png,image/jpeg,image/webp"
@@ -1352,15 +1453,6 @@ function ContentTab({ brand }: { brand: Brand }) {
           />
         </DetailPanel>
       )}
-      <div>
-        <SeriesTab brand={brand} />
-      </div>
-      <div>
-        <TemplatesTab brand={brand} />
-      </div>
-      <div>
-        <SpecialDaysSection brand={brand} />
-      </div>
     </div>
   );
 }
@@ -1377,7 +1469,7 @@ function AccessTab({
   users: boolean;
 }) {
   return (
-    <div className="flex flex-col gap-10 pt-1">
+    <div className="flex flex-col gap-8">
       <KitSection
         title="Sosyal hesaplar"
         detail="Postların yayınlandığı hesaplar."
@@ -1417,11 +1509,10 @@ function AccessTab({
           ))}
         </div>
       </KitSection>
-      {users && (
-        <div>
-          <UsersTab brand={brand} />
-        </div>
-      )}
+      {users && <UsersTab brand={brand} />}
+      <KitSection title="Bütçe">
+        <BrandCapSection brandId={brand.id} />
+      </KitSection>
     </div>
   );
 }

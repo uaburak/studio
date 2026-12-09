@@ -45,7 +45,20 @@ function Swatch({ ground, size = 14 }: { ground: SeriesGround | null; size?: num
   );
 }
 
-export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
+export function SeriesTab({
+  brand,
+  part,
+}: {
+  brand: Pick<Brand, "id">;
+  /**
+   * What Studio learned from the brand's posts, where it belongs: "design" (the next post, the
+   * order of grounds, the kinds of post) in Tasarım, "voice" (how captions are written) in Yazım.
+   * Neither: all of it.
+   */
+  part?: "design" | "voice";
+}) {
+  const design = part !== "voice";
+  const voice = part !== "design";
   const query = useSeriesProfile(brand.id);
   const actions = useSeriesActions(brand.id);
   const [settings, setSettings] = useState<SeriesSettings | null>(null);
@@ -88,11 +101,13 @@ export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
     <div className="flex flex-col gap-3 pt-1">
       <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="text-heading font-semibold text-fg">Seri</h2>
+          <h2 className="text-heading font-semibold text-fg">
+            {part === "voice" ? "Postlardan öğrenilen ton" : "Postlardan öğrenilen düzen"}
+          </h2>
           <p className="text-body text-fg-2">
-            Studio markanın onaylı, zamanlanmış ve yayımlanmış postlarına sırasıyla bakar: hangi
-            tarzlar var, zeminler nasıl sıralanıyor, hangi konu hangi tarzda. Yeni postlar bu sırayı
-            sürdürür.
+            {part === "voice"
+              ? "Studio, onaylı ve yayımlanmış postların açıklamalarından markanın nasıl yazdığını öğrenir; yeni açıklamalar bu tonda yazılır."
+              : "Studio, onaylı ve yayımlanmış postlara sırasıyla bakar: hangi tarzlar var, zeminler nasıl sıralanıyor. Yeni postlar bu sırayı sürdürür."}
           </p>
         </div>
         {state === "saving" && (
@@ -119,11 +134,11 @@ export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
         </p>
       ) : query.error ? (
         <p className="text-body text-danger" role="alert">
-          Seri profili yüklenemedi: {describeError(query.error)}
+          Yüklenemedi: {describeError(query.error)}
         </p>
       ) : !profile ? (
         <div className="flex flex-col items-start gap-2 rounded-[12px] bg-field p-5 text-body text-fg-2">
-          <p>Seri profili henüz hesaplanmadı.</p>
+          <p>Henüz öğrenilen bir şey yok.</p>
           <p className="text-footnote text-fg-3">
             Bir post onaylanınca ya da zamanlanınca kendiliğinden hesaplanır; şimdi hesaplatmak için
             “Yeniden hesapla”.
@@ -131,40 +146,48 @@ export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
         </div>
       ) : (
         <div className="flex flex-col">
-          <DetailRow
-            label="Sıradaki post"
-            value={slotSentence(data?.next ?? null)}
-            selected={open === "next"}
-            onClick={() => toggle("next")}
-          />
-          <DetailRow
-            label="Ritim"
-            detail="Zeminlerin ve tarzların sırası."
-            selected={open === "rhythm"}
-            onClick={() => toggle("rhythm")}
-            trailing={
-              settings && (
-                <SegmentedControl<SeriesSettings["rhythm"]>
-                  label="Ritim"
-                  value={settings.rhythm}
-                  onChange={(mode) => save(setRhythmMode(settings, mode, profile))}
-                  options={RHYTHM_OPTIONS}
-                />
-              )
-            }
-          />
-          <DetailRow
-            label="Açıklama tonu"
-            value={
-              brandVoice ? `${brandVoice.captioned} açıklamadan öğrenildi` : "Henüz öğrenilmedi"
-            }
-            selected={open === "voice"}
-            onClick={() => toggle("voice")}
-          />
-          {profile.families.length > 0 && (
-            <h3 className="pt-5 pb-1 text-body font-medium text-fg-2">Aileler</h3>
+          {design && (
+            <DetailRow
+              label="Sıradaki post"
+              value={slotSentence(data?.next ?? null)}
+              selected={open === "next"}
+              onClick={() => toggle("next")}
+            />
           )}
-          {profile.families.map((f) => (
+          {design && (
+            <DetailRow
+              label="Zemin sırası"
+              detail="Açık ve koyu zeminlerin postlar arasındaki sırası."
+              selected={open === "rhythm"}
+              onClick={() => toggle("rhythm")}
+              trailing={
+                settings && (
+                  <SegmentedControl<SeriesSettings["rhythm"]>
+                    label="Ritim"
+                    value={settings.rhythm}
+                    onChange={(mode) => save(setRhythmMode(settings, mode, profile))}
+                    options={RHYTHM_OPTIONS}
+                  />
+                )
+              }
+            />
+          )}
+          {voice && (
+            <DetailRow
+              label="Öğrenilen ton"
+              value={
+                brandVoice ? `${brandVoice.captioned} açıklamadan öğrenildi` : "Henüz öğrenilmedi"
+              }
+              selected={open === "voice"}
+              onClick={() => toggle("voice")}
+            />
+          )}
+          {design && profile.families.length > 0 && (
+            <h3 className="pt-5 pb-1 text-body font-medium text-fg-2">
+              Post tarzları (kapalı olan yeni postlarda kullanılmaz)
+            </h3>
+          )}
+          {(design ? profile.families : []).map((f) => (
             <DetailRow
               key={f.id}
               label={f.name}
@@ -186,9 +209,9 @@ export function SeriesTab({ brand }: { brand: Pick<Brand, "id"> }) {
                 open === "next"
                   ? "Sıradaki post"
                   : open === "rhythm"
-                    ? "Ritim"
+                    ? "Zemin sırası"
                     : open === "voice"
-                      ? "Açıklama tonu"
+                      ? "Öğrenilen ton"
                       : (openFamily?.name ?? "Aile")
               }
               onClose={() => setOpen(null)}

@@ -125,7 +125,7 @@ describe("Seri tab", () => {
     expect(screen.getByRole("region", { name: "Sıradaki post" })).toHaveTextContent(
       "Sıradaki post #13: açık zemin, “Telefon çerçeveli · Özellik” ailesi",
     );
-    await openRow("Ritim");
+    await openRow("Zemin sırası");
     const rhythm = screen.getByRole("region", { name: "Ritim" });
     expect(rhythm).toHaveTextContent("Zemin sırayla değişiyor: açık, koyu");
     expect(rhythm).toHaveTextContent("Tarz 3'lü döngüde");
@@ -147,7 +147,7 @@ describe("Seri tab", () => {
     const putSettings = vi.fn(async (_id: string, settings: unknown) => ({ ...DATA, settings }));
     const refresh = vi.fn(async () => ({}));
     mount({ brandSeries: { putSettings, refresh } });
-    await openRow("Ritim");
+    await openRow("Zemin sırası");
     await userEvent.click(screen.getByRole("radio", { name: "Kapalı" }));
     expect(putSettings).toHaveBeenCalledWith("b1", expect.objectContaining({ rhythm: "off" }));
     await userEvent.click(screen.getByRole("button", { name: "Yeniden hesapla" }));
@@ -182,7 +182,7 @@ describe("Seri tab", () => {
       "Emoji",
     );
     mount({}, { ...DATA, profile });
-    await openRow("Açıklama tonu");
+    await openRow("Öğrenilen ton");
     const section = screen.getByRole("region", { name: "Açıklama tonu" });
     expect(section).toHaveTextContent("12 açıklamadan öğrenildi");
     expect(section).toHaveTextContent("Kısa, samimi yaz.");
@@ -196,6 +196,6 @@ describe("Seri tab", () => {
 
   it("says when the profile was never computed", () => {
     mount({}, { ...DATA, profile: null, next: null });
-    expect(screen.getByText("Seri profili henüz hesaplanmadı.")).toBeInTheDocument();
+    expect(screen.getByText("Henüz öğrenilen bir şey yok.")).toBeInTheDocument();
   });
 });

@@ -56,8 +56,8 @@ describe("routes", () => {
       routeKey({ kind: "brand", id: "b1", tab: "general" }),
     );
     // Sections of the older page open where their content lives now.
-    expect(parseRoute("brand:b1/kit")).toEqual({ kind: "brand", id: "b1", tab: "identity" });
-    expect(parseRoute("brand:b1/templates")).toEqual({ kind: "brand", id: "b1", tab: "content" });
+    expect(parseRoute("brand:b1/kit")).toEqual({ kind: "brand", id: "b1", tab: "general" });
+    expect(parseRoute("brand:b1/templates")).toEqual({ kind: "brand", id: "b1", tab: "design" });
     expect(parseRoute("brand:b1/users")).toEqual({ kind: "brand", id: "b1", tab: "access" });
     // Sessions saved before sections were routes.
     expect(parseRoute("brand:b1")).toEqual({ kind: "brand", id: "b1" });

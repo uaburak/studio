@@ -78,7 +78,7 @@ export function SkillsSection({ brand }: { brand: Brand }) {
     <section className="flex flex-col gap-3" aria-label="Skill'ler">
       <div className="flex items-end gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="text-heading font-semibold text-fg">Skill'ler</h2>
+          <h2 className="text-heading font-semibold text-fg">Talimatlar</h2>
           <p className="text-body text-fg-2">
             Ajanın bu marka için uyduğu talimatlar: format ölçüleri, yerleşim, ton, yapılacaklar ve
             yapılmayacaklar. Açık olanlar sohbete ve post üretimine eklenir.
@@ -98,7 +98,7 @@ export function SkillsSection({ brand }: { brand: Brand }) {
           title={addBlocker ?? undefined}
           onClick={() => select({ kind: "new" })}
         >
-          Yeni skill
+          Yeni talimat
         </Button>
       </div>
 
@@ -108,8 +108,8 @@ export function SkillsSection({ brand }: { brand: Brand }) {
         <p className="text-body text-fg-3">Yükleniyor…</p>
       ) : list.length === 0 && selection?.kind !== "new" ? (
         <p className="text-body text-fg-3">
-          Henüz skill yok. “Yeni skill” ile yaz ya da “AI ile çıkar” ile örnek postlardan ve marka
-          kitinden bir taslak çıkar.
+          Henüz talimat yok. “Yeni talimat” ile yaz ya da “AI ile çıkar” ile örnek postlardan ve
+          marka kitinden bir taslak çıkar.
         </p>
       ) : (
         <>
@@ -131,13 +131,13 @@ export function SkillsSection({ brand }: { brand: Brand }) {
             ))}
             {selection?.kind === "new" && (
               <li>
-                <DetailRow label="Yeni skill" value="Kaydedilmedi" selected />
+                <DetailRow label="Yeni talimat" value="Kaydedilmedi" selected />
               </li>
             )}
           </ul>
           {(selection?.kind === "new" || selected) && (
             <DetailPanel
-              title={selected ? selected.name : "Yeni skill"}
+              title={selected ? selected.name : "Yeni talimat"}
               onClose={() => select(null)}
             >
               {selection?.kind === "new" ? (
@@ -184,7 +184,7 @@ export function SkillsSection({ brand }: { brand: Brand }) {
       <ConfirmDialog
         open={pending !== undefined}
         title="Kaydedilmemiş değişiklikler"
-        message="Bu skill'deki değişiklikler kaydedilmedi. Bırakıp devam edilsin mi?"
+        message="Bu talimattaki değişiklikler kaydedilmedi. Bırakıp devam edilsin mi?"
         confirmLabel="Değişiklikleri bırak"
         destructive
         onClose={() => setPending(undefined)}
@@ -265,11 +265,11 @@ function DraftButton({
     if (watched.status === "succeeded") {
       const skillId = typeof watched.output?.skillId === "string" ? watched.output.skillId : null;
       const name = typeof watched.output?.name === "string" ? watched.output.name : "skill";
-      showToast({ message: `Skill taslağı hazır: ${name} (kapalı; okuyup aç).` });
+      showToast({ message: `Talimat taslağı hazır: ${name} (kapalı; okuyup aç).` });
       if (skillId) onDrafted(skillId);
     } else if (watched.status === "failed") {
       showToast({
-        message: watched.error ?? "Skill taslağı çıkarılamadı.",
+        message: watched.error ?? "Talimat taslağı çıkarılamadı.",
         tone: "danger",
       });
     }
@@ -279,7 +279,7 @@ function DraftButton({
     return (
       <span className="flex items-center gap-2 text-body text-fg-2" role="status">
         <Spinner size={13} />
-        {running.progressMessage ?? "Skill çıkarılıyor…"}
+        {running.progressMessage ?? "Talimat çıkarılıyor…"}
         {running.progress !== undefined && (
           <span className="text-fg-3 tabular-nums">{percentText(running.progress * 100)}</span>
         )}
@@ -323,7 +323,7 @@ function DraftButton({
               setWatching(job.id);
               setOpen(false);
               setFocus("");
-              showToast({ message: "Skill çıkarılıyor; bitince listede kapalı olarak görünür." });
+              showToast({ message: "Talimat çıkarılıyor; bitince listede kapalı olarak görünür." });
             } catch (error) {
               showToast({ message: describeError(error), tone: "danger" });
             } finally {
@@ -332,7 +332,7 @@ function DraftButton({
           }}
         >
           <p className="text-body text-fg-2">
-            Örnek postlar, marka kiti ve profilden bir skill taslağı yazılır. Taslak kapalı gelir;
+            Örnek postlar, marka kiti ve profilden bir talimat taslağı yazılır. Taslak kapalı gelir;
             okuyup düzelttikten sonra açarsın.
           </p>
           <TextField
@@ -548,7 +548,7 @@ function SkillEditor({
         <ConfirmDialog
           open={confirmDelete}
           title={`${skill.name} silinsin mi?`}
-          message="Skill ve bütün sürümleri kalıcı olarak silinir. Yalnızca kullanılmasın istiyorsan kapatman yeterli."
+          message="Talimat ve bütün sürümleri kalıcı olarak silinir. Yalnızca kullanılmasın istiyorsan kapatman yeterli."
           confirmLabel="Sil"
           destructive
           onClose={() => setConfirmDelete(false)}

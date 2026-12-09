@@ -6,23 +6,36 @@ import type { SessionState, WindowState } from "../../shared/ipc.ts";
 import type { LightboxCommand, LightboxImage } from "../lib/lightbox.ts";
 
 /** Sections of a brand's profile page (each one is a step of the history). */
-export type BrandTab = "general" | "identity" | "voice" | "content" | "products" | "access";
+export type BrandTab =
+  | "general"
+  | "writing"
+  | "design"
+  | "samples"
+  | "products"
+  | "rules"
+  | "days"
+  | "access";
 
 export const BRAND_TABS: readonly BrandTab[] = [
   "general",
-  "identity",
-  "voice",
-  "content",
+  "writing",
+  "design",
+  "samples",
   "products",
+  "rules",
+  "days",
   "access",
 ];
 
-/** Sections of the older page (saved routes, links): where their content lives now. */
+/** Sections of the older pages (saved routes, links): where their content lives now. */
 const LEGACY_BRAND_TABS: Record<string, BrandTab> = {
-  kit: "identity",
-  profile: "identity",
-  series: "content",
-  templates: "content",
+  kit: "general",
+  profile: "general",
+  identity: "general",
+  voice: "writing",
+  series: "design",
+  templates: "design",
+  content: "samples",
   accounts: "access",
   users: "access",
 };

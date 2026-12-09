@@ -179,17 +179,19 @@ describe("Markalar list", () => {
 });
 
 describe("brand profile sections", () => {
-  it("has exactly Genel, Kimlik, Ses ve kurallar, İçerik, Ürünler, Erişim; a section is a history step", async () => {
+  it("has exactly its eight sections; a section is a history step", async () => {
     expect(BRAND_TAB_OPTIONS.map((o) => o.label)).toEqual([
-      "Genel",
-      "Kimlik",
-      "Ses ve kurallar",
-      "İçerik",
+      "Marka",
+      "Yazım",
+      "Tasarım",
+      "Örnekler",
       "Ürünler",
+      "Kurallar",
+      "Özel günler",
       "Erişim",
     ]);
     useAppStore.getState().navigate({ kind: "brand", id: "b1" });
-    providers(<BrandPage brandId="b1" tab="identity" />, {}, (q) => {
+    providers(<BrandPage brandId="b1" tab="general" />, {}, (q) => {
       seedBrands(q);
       q.setQueryData(productKeys.list("b1"), []);
     });
@@ -198,8 +200,17 @@ describe("brand profile sections", () => {
       within(tabs)
         .getAllByRole("radio")
         .map((r) => r.textContent),
-    ).toEqual(["Genel", "Kimlik", "Ses ve kurallar", "İçerik", "Ürünler", "Erişim"]);
-    expect(within(tabs).getByRole("radio", { name: "Kimlik" })).toHaveAttribute(
+    ).toEqual([
+      "Marka",
+      "Yazım",
+      "Tasarım",
+      "Örnekler",
+      "Ürünler",
+      "Kurallar",
+      "Özel günler",
+      "Erişim",
+    ]);
+    expect(within(tabs).getByRole("radio", { name: "Marka" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
@@ -217,13 +228,13 @@ describe("brand profile sections", () => {
       updatedAt: T,
     }));
     // The right panel's Ayrıntılar, where a text opens.
-    const page = (tab: "voice" | "general") => (
+    const page = (tab: "writing" | "general") => (
       <>
         <BrandPage brandId="b1" tab={tab} />
         <DetailSlot />
       </>
     );
-    const { rerender, queryClient } = providers(page("voice"), { brandKits: { put } }, (q) => {
+    const { rerender, queryClient } = providers(page("writing"), { brandKits: { put } }, (q) => {
       seedBrands(q);
       q.setQueryData(brandKeys.kit("b1"), emptyBrandKit("b1"));
     });

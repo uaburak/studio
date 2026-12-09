@@ -31,11 +31,13 @@ const TITLES: Record<PageRoute["kind"], string> = {
 };
 
 const TAB_TITLE: Record<BrandTab, string> = {
-  general: "Genel",
-  identity: "Kimlik",
-  voice: "Ses ve kurallar",
-  content: "İçerik",
+  general: "Marka",
+  writing: "Yazım",
+  design: "Tasarım",
+  samples: "Örnekler",
   products: "Ürünler",
+  rules: "Kurallar",
+  days: "Özel günler",
   access: "Erişim",
 };
 
