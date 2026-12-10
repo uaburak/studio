@@ -1,20 +1,12 @@
-// The dock's tools on Düzenle for an EditableDocument (Wecra shows its own bottom toolbar): undo /
-// redo, new text / shape / picture on the current slide, duplicate and delete — in the dock's
-// capsule, as Wecra's tool row sits there. And the panel header's view menu: zoom and the safe
-// areas.
-import { useSyncExternalStore } from "react";
-import { IconButton } from "../../../components/ui/controls.tsx";
-import { MenuButton } from "../../../components/ui/menu.tsx";
-import {
-  IconChevronDown,
-  IconDuplicate,
-  IconImagePlus,
-  IconRedo,
-  IconShape,
-  IconText,
-  IconTrash,
-  IconUndo,
-} from "../ui/glyphs.tsx";
+// The dock's tools on Düzenle for an EditableDocument (every engine but Wecra), as the Wecra
+// engine's bottom toolbar draws them: Wecra's own ToolButtons in its toolbar — Move (what the
+// canvas does: select, drag, resize), then a new rectangle, text or picture on the current slide.
+// Undo, duplicate and delete are the keys' (⌘Z, ⌘D, ⌫: adapter/keys.ts), as in Wecra. And the
+// panel header's view menu, Wecra's "100% ⌄": zoom and the safe areas.
+import { Icon, MenuButton, ToolButton, Toolbar } from "@/ds";
+import panelStyles from "@/editor/panels/Panels.module.css";
+import { t, useT } from "@/i18n";
+import { WecraRegion } from "../wecra/host.tsx";
 import type { EditableDocument } from "./types.ts";
 
 export function DocumentToolbar({
@@ -28,88 +20,54 @@ export function DocumentToolbar({
   /** "Görsel ekle": the media picker (null: not offered). */
   onAddImage?: (() => void) | null;
 }) {
-  const snap = useSyncExternalStore(doc.subscribe, doc.getSnapshot);
-  const sel = snap.selection;
+  useT();
   // What the document can't do isn't offered (the code engine's layers are the program's).
   const can = doc.can ?? {};
   const add = can.add !== false;
   const images = add && can.images !== false && !!onAddImage;
-  const duplicate = can.duplicate !== false;
-  const remove = can.remove !== false;
   return (
-    <div
-      role="toolbar"
-      aria-label="Düzenleme araçları"
-      data-editor-region="toolbar"
-      className="flex h-8 items-center gap-0.5 px-1"
-    >
-      <IconButton
-        size={32}
-        icon={<IconUndo size={16} strokeWidth={1.5} />}
-        label={snap.undoLabel ? `Geri al: ${snap.undoLabel}` : "Geri al"}
-        shortcut="⌘Z"
-        disabled={!snap.canUndo}
-        onClick={() => doc.undo()}
-      />
-      <IconButton
-        size={32}
-        icon={<IconRedo size={16} strokeWidth={1.5} />}
-        label={snap.redoLabel ? `Yinele: ${snap.redoLabel}` : "Yinele"}
-        shortcut="⇧⌘Z"
-        disabled={!snap.canRedo}
-        onClick={() => doc.redo()}
-      />
-      {add && (
-        <>
-          <span aria-hidden="true" className="mx-1 h-4 w-px bg-hairline" />
-          <IconButton
-            size={32}
-            icon={<IconText size={16} strokeWidth={1.5} />}
-            label="Metin ekle"
-            onClick={() => doc.addLayer(slide, "text")}
-          />
-          <IconButton
-            size={32}
-            icon={<IconShape size={16} strokeWidth={1.5} />}
-            label="Şekil ekle"
-            onClick={() => doc.addLayer(slide, "shape")}
-          />
-          {images && (
-            <IconButton
-              size={32}
-              icon={<IconImagePlus size={16} strokeWidth={1.5} />}
-              label="Görsel ekle"
-              onClick={() => onAddImage?.()}
+    <WecraRegion name="document-toolbar" className="wecra-toolbar">
+      <Toolbar data-ds="EditorToolbar" label={t("Tools")} data-editor-region="toolbar">
+        <ToolButton
+          icon="24.tool-menu.move"
+          label={t("Move")}
+          shortcut="V"
+          active
+          onSelect={() => {}}
+        />
+        {add && (
+          <>
+            <ToolButton
+              icon="24.tool-menu.rectangle"
+              label={t("Rectangle")}
+              shortcut="R"
+              active={false}
+              onSelect={() => doc.addLayer(slide, "shape")}
             />
-          )}
-        </>
-      )}
-      {(duplicate || remove) && <span aria-hidden="true" className="mx-1 h-4 w-px bg-hairline" />}
-      {duplicate && (
-        <IconButton
-          size={32}
-          icon={<IconDuplicate size={16} strokeWidth={1.5} />}
-          label="Çoğalt"
-          shortcut="⌘D"
-          disabled={!sel.length}
-          onClick={() => doc.duplicate(sel)}
-        />
-      )}
-      {remove && (
-        <IconButton
-          size={32}
-          icon={<IconTrash size={16} strokeWidth={1.5} />}
-          label="Sil"
-          shortcut="⌫"
-          disabled={!sel.length}
-          onClick={() => doc.remove(sel)}
-        />
-      )}
-    </div>
+            <ToolButton
+              icon="24.text"
+              label={t("Text")}
+              shortcut="T"
+              active={false}
+              onSelect={() => doc.addLayer(slide, "text")}
+            />
+          </>
+        )}
+        {images && (
+          <ToolButton
+            icon="24.tool-menu.image"
+            label={t("Image")}
+            shortcut="⇧⌘K"
+            active={false}
+            onSelect={() => onAddImage?.()}
+          />
+        )}
+      </Toolbar>
+    </WecraRegion>
   );
 }
 
-/** "62% ⌄": zoom in / out, fit, 100%, the safe areas. */
+/** Wecra's "100% ⌄": zoom in / out, fit, 50 / 100 / 200%, the safe areas. */
 export function ZoomMenu({
   zoom,
   onZoom,
@@ -121,47 +79,34 @@ export function ZoomMenu({
   safeAreas: boolean;
   onSafeAreas(on: boolean): void;
 }) {
+  useT();
+  const at = (z: number) => Math.abs(zoom - z) < 1e-6;
   return (
-    <MenuButton
-      entries={() => [
-        {
-          id: "in",
-          label: "Yakınlaştır",
-          shortcut: "⌘+",
-          onSelect: () => onZoom(Math.min(4, zoom * 1.25)),
-        },
-        {
-          id: "out",
-          label: "Uzaklaştır",
-          shortcut: "⌘-",
-          onSelect: () => onZoom(Math.max(0.05, zoom / 1.25)),
-        },
-        { id: "fit", label: "Sığdır", shortcut: "⇧1", onSelect: () => onZoom("fit") },
-        { id: "100", label: "%100", shortcut: "⌘0", onSelect: () => onZoom(1) },
-        { type: "separator" },
-        {
-          id: "safe",
-          label: safeAreas ? "Güvenli alanları gizle" : "Güvenli alanları göster",
-          onSelect: () => onSafeAreas(!safeAreas),
-        },
-      ]}
-      placement="bottom-end"
-      label="Görünüm"
-      width={220}
-    >
-      {({ ref, onClick, onKeyDown, open, ...aria }) => (
-        <button
-          ref={ref}
-          type="button"
-          {...aria}
-          onClick={onClick}
-          onKeyDown={onKeyDown}
-          className={`no-drag flex h-7 items-center gap-1 rounded-full px-2.5 text-body text-fg tabular-nums hover:bg-control ${open ? "bg-control" : ""}`}
-        >
-          {Math.round(zoom * 100)}%
-          <IconChevronDown size={12} className="text-fg-2" />
-        </button>
-      )}
-    </MenuButton>
+    <WecraRegion name="zoom" className="wecra-zoom">
+      <MenuButton
+        label={t("Zoom")}
+        entries={[
+          { id: "in", label: t("Zoom in"), shortcut: "⌘+" },
+          { id: "out", label: t("Zoom out"), shortcut: "⌘-" },
+          { id: "fit", label: t("Zoom to fit"), shortcut: "⇧1" },
+          { id: "50", label: t("Zoom to 50%"), checked: at(0.5) },
+          { id: "100", label: t("Zoom to 100%"), shortcut: "⌘0", checked: at(1) },
+          { id: "200", label: t("Zoom to 200%"), checked: at(2) },
+          "-",
+          { id: "safe", label: "Güvenli alanlar", checked: safeAreas },
+        ]}
+        onSelect={(id) => {
+          if (id === "in") onZoom(Math.min(4, zoom * 2));
+          else if (id === "out") onZoom(Math.max(0.05, zoom / 2));
+          else if (id === "fit") onZoom("fit");
+          else if (id === "safe") onSafeAreas(!safeAreas);
+          else onZoom(Number(id) / 100);
+        }}
+        className={panelStyles.zoom}
+      >
+        <span>{Math.round(zoom * 100)}%</span>
+        <Icon name="16.chevron.down" />
+      </MenuButton>
+    </WecraRegion>
   );
 }

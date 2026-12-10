@@ -313,16 +313,16 @@ describe("the canvases' selection and keys (E9)", () => {
 
   it("the code editor's toolbar offers only what a program's layers can do", () => {
     const code = new CodeDocument(codeVersion(1, { texts: [HEADLINE] }).slides as never);
+    // Wecra's toolbar: Move always; new layers only where the document takes them (undo,
+    // duplicate and delete are the keys', as in Wecra).
     const { unmount } = render(<DocumentToolbar doc={code} slide={0} onAddImage={() => {}} />);
-    expect(screen.getByRole("button", { name: /Geri al/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Metin ekle" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Görsel ekle" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Çoğalt/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Sil/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^(Move|Taşı)$/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(Text|Metin)$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Image|Görsel)$/ })).toBeNull();
     unmount();
     render(<DocumentToolbar doc={svgDoc()} slide={0} onAddImage={() => {}} />);
-    expect(screen.getByRole("button", { name: "Görsel ekle" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Çoğalt/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^(Text|Metin)$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^(Image|Görsel)$/ })).toBeInTheDocument();
   });
 });
 

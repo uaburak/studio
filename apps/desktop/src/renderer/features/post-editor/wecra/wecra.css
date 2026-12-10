@@ -334,3 +334,48 @@
   padding-right: 6px;
   padding-left: 6px;
 }
+
+/*
+ * The shared Design panel (adapter/design-panel.tsx: the HTML, SVG and code engines) is Wecra's
+ * own panel drawn with Wecra's components; these are only Studio's few additions to it: the
+ * brand's colour swatches under a colour row, a quiet hint, a row of buttons.
+ */
+.wecra-design .studio-design-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.wecra-design .studio-brand-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 4px var(--ds-space-2) var(--ds-space-2) var(--ds-size-panel-pad-left, 16px);
+  border: 0;
+}
+.wecra-design .studio-brand-swatches > button {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ds-radius-small, 2px);
+  box-shadow: inset 0 0 0 1px var(--figma-color-border);
+}
+.wecra-design .studio-brand-swatches > button[aria-pressed="true"] {
+  outline: 2px solid var(--figma-color-border-selected);
+  outline-offset: 1px;
+}
+.wecra-design .studio-design-hint {
+  margin: 0;
+  padding: 0 var(--ds-space-4) var(--ds-space-2);
+  color: var(--figma-color-text-secondary);
+  font: var(--ds-font-body-medium);
+}
+.wecra-design .studio-design-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ds-space-2);
+  align-items: center;
+  padding: var(--ds-space-1) var(--ds-space-2) var(--ds-space-2) var(--ds-size-panel-pad-left, 16px);
+}
