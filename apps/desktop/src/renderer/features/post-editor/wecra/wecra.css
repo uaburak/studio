@@ -443,3 +443,19 @@
 [data-studio-panning] * {
   cursor: grabbing !important;
 }
+
+/*
+ * Figma's outlined fields in the Design panel: the font, its style and its size are drawn with a
+ * hairline around them instead of a fill (Wecra leaves them bare until hovered, so they read as
+ * loose text among the filled fields).
+ */
+.wecra-design [data-ds="Select"][class*="ghostField"],
+.wecra-design [data-ds="PropertyRow"] button[class*="_field_"]:not([data-ds]),
+.wecra-design [data-ds="PropertyRow"]:has([class*="ghostField"]) [data-ds="NumericInput"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--figma-color-border);
+}
+.wecra-design [data-ds="Select"][class*="ghostField"]:hover,
+.wecra-design [data-ds="PropertyRow"] button[class*="_field_"]:not([data-ds]):hover {
+  background: var(--figma-color-bg-hover);
+}

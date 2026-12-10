@@ -739,15 +739,19 @@ function PostWorkspaceShell({
       </InSlot>
       <InSlot name="panel-header">
         {mode === "edit" ? (
-          <>
+          // A narrow panel has no room for the zoom beside the tabs: it gives way (it would sit
+          // over the header's buttons otherwise).
+          <div className="@container flex min-w-0 flex-1 items-center gap-1">
             <EditTabs
               tab={editTab}
               failures={failures}
               onTab={(t) => useWorkspaceStore.getState().setEditTab(t)}
             />
             <span className="flex-1" />
-            {adapter.ready && editTab === "design" && adapter.renderPanelHeader?.()}
-          </>
+            <div className="hidden shrink-0 @[290px]:block">
+              {adapter.ready && editTab === "design" && adapter.renderPanelHeader?.()}
+            </div>
+          </div>
         ) : (
           <ChatHeader chat={chat} title={content.title} />
         )}
