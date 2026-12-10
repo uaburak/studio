@@ -203,12 +203,28 @@
     [data-ds="SearchField"],
     [data-ds="ToolButton"],
     [data-ds="ToolTextButton"],
-    [data-ds="LayerRow"],
     [data-ds="EditorToolbar"],
     [data-ds="PropertyRow"]
   ) {
   --ds-radius-medium: 9999px;
   --ds-radius-medium-large: 9999px;
+}
+/*
+ * The auto-layout alignment box: Wecra draws it 88 wide (its field width) with the field radius.
+ * Studio's panel is wider and its fields are pills, so the box sat short of its column with a
+ * pill's corners: as wide as its column, a box's corners; the rows beside it likewise.
+ */
+[data-wecra-region] [data-ds="AlignmentMatrix"] {
+  width: 100%;
+  border-radius: 12px;
+}
+[data-wecra-region] :has(> [data-ds="AlignmentMatrix"]) {
+  width: 100%;
+}
+/* A layer's row: Wecra's own corners (the pill is for fields and buttons). */
+[data-wecra-region] [data-ds="LayerRow"] {
+  --ds-radius-medium: 5px;
+  --ds-radius-medium-large: 5px;
 }
 :is([data-wecra-region], #ds-overlays)
   :is([data-ds="Popover"], [data-ds="Menu"], [data-ds="Dialog"]) {
@@ -246,125 +262,18 @@
 }
 
 /*
- * …in the app's sidebar (ui/sidebar-layers.tsx), in the sidebar's look (shell/sidebar.tsx:
- * SidebarRow, GroupHeader): Studio's type and colours; rows 32 high, 8 in, their hover / selected
- * fill the whole row, round (fill-control / fill-selected; a run of selected rows one block); the
- * frames (top-level rows) drawn as the brand groups' headers — footnote, tertiary, the chevron
- * after the name, no glyph —; the layers under them as rows with Wecra's glyph, 16 per level.
- * Wecra's own header is left out: the sidebar draws "Katmanlar". Unlayered: these win over
- * Wecra's (@layer ds / tokens).
+ * …in the app's sidebar (ui/sidebar-layers.tsx): Wecra's own tree as Wecra draws it — its rows,
+ * glyphs, indents, type and selection (a frame's row with its "#", the chevron before it, its
+ * layers under it; a selected frame tints its layers) — on the sidebar's ground. Only Wecra's
+ * panel header is left out: the sidebar draws "Katmanlar" itself.
  */
 .wecra-sidebar-layers {
   height: auto;
   --figma-color-bg: var(--bg-sidebar);
-  --figma-color-bg-hover: var(--fill-control);
-  --figma-color-bg-selected: var(--fill-selected);
-  --figma-color-bg-selected-secondary: color-mix(in srgb, var(--fill-selected) 45%, transparent);
-  --figma-color-text: var(--text-primary);
-  --figma-color-text-tertiary: var(--text-tertiary);
-  --figma-color-icon: var(--text-primary);
-  --figma-color-icon-secondary: var(--icon-default);
-  --figma-color-icon-tertiary: var(--icon-default);
-  font-family: var(--font-sans);
 }
 .wecra-sidebar-layers > [data-ds="PanelSection"] {
   border: 0;
 }
 .wecra-sidebar-layers > [data-ds="PanelSection"] > :first-child {
   display: none;
-}
-.wecra-sidebar-layers [data-layer-list] {
-  padding-top: 0;
-}
-.wecra-sidebar-layers [data-layer-list][data-scrolled]::before {
-  display: none;
-}
-.wecra-sidebar-layers [data-layer-list] [data-sticky-row][data-stuck] {
-  box-shadow: 0 1px 0 var(--border-hairline);
-}
-
-/* A layer: SidebarRow's type, 8 in, the fill the whole 32. */
-.wecra-sidebar-layers [data-ds="LayerRow"] {
-  font-family: var(--font-sans);
-  font-size: var(--type-body-size);
-  font-weight: 400;
-  line-height: var(--type-body-line);
-  letter-spacing: normal;
-  color: var(--text-primary);
-}
-.wecra-sidebar-layers [data-ds="LayerRow"] > div {
-  margin: 0;
-  padding-left: 2px;
-}
-.wecra-sidebar-layers [data-ds="LayerRow"] > div::before {
-  inset: 0;
-  border-radius: 16px;
-  transition: background-color 150ms;
-}
-.wecra-sidebar-layers [data-ds="LayerRow"][data-run="start"] > div::before {
-  border-bottom-right-radius: 0;
-  border-bottom-left-radius: 0;
-}
-.wecra-sidebar-layers [data-ds="LayerRow"][data-run="middle"] > div::before {
-  border-radius: 0;
-}
-.wecra-sidebar-layers [data-ds="LayerRow"][data-run="end"] > div::before {
-  border-top-left-radius: 0;
-  border-top-right-radius: 0;
-}
-/* 16 per level under the frames (the frames' groups are the first level). */
-.wecra-sidebar-layers [data-ds="LayerRow"] > div > span:first-child {
-  width: max(0px, calc((var(--depth, 0) - 1) * 16px));
-}
-.wecra-sidebar-layers [data-layer-icon] {
-  margin-right: 10px;
-}
-/* Lock and eye: at the row's right edge, after everything (the frames' chevron too). */
-.wecra-sidebar-layers [data-ds="LayerRow"] > div > span:has(> [data-cell]) {
-  order: 2;
-  margin-left: auto;
-}
-.wecra-sidebar-layers [data-cell]:hover {
-  background: var(--fill-control-hover);
-}
-.wecra-sidebar-layers [data-ds="LayerRow"][data-drop="before"]::before,
-.wecra-sidebar-layers [data-ds="LayerRow"][data-drop="after"]::after {
-  left: calc(26px + max(0px, calc((var(--depth, 0) - 1) * 16px)));
-}
-
-/* A frame: GroupHeader (footnote, tertiary, secondary on hover, the chevron after the name). */
-.wecra-sidebar-layers [data-ds="LayerRow"][aria-level="1"] {
-  font-size: var(--type-footnote-size);
-  line-height: var(--type-footnote-line);
-  color: var(--text-tertiary);
-  transition: color 150ms;
-}
-.wecra-sidebar-layers [data-ds="LayerRow"][aria-level="1"]:is(:hover, [data-hover]) {
-  color: var(--text-secondary);
-}
-.wecra-sidebar-layers [data-ds="LayerRow"][aria-level="1"][aria-selected="true"] {
-  color: var(--text-primary);
-}
-.wecra-sidebar-layers [data-ds="LayerRow"][aria-level="1"] > div {
-  padding-left: 10px;
-}
-.wecra-sidebar-layers [data-ds="LayerRow"][aria-level="1"] [data-layer-icon] {
-  display: none;
-}
-.wecra-sidebar-layers [data-ds="LayerRow"][aria-level="1"] [data-layer-name] {
-  flex: 0 1 auto;
-  color: inherit;
-  text-overflow: ellipsis;
-  mask-image: none;
-}
-.wecra-sidebar-layers [data-ds="LayerRow"][aria-level="1"] > div > :nth-child(2) {
-  order: 1;
-  width: 12px;
-  height: 12px;
-  margin-left: 4px;
-  color: inherit;
-}
-.wecra-sidebar-layers [data-ds="LayerRow"][aria-level="1"] > div > :nth-child(2) svg {
-  width: 12px;
-  height: 12px;
 }
