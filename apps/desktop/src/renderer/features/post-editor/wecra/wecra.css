@@ -269,7 +269,34 @@
  */
 .wecra-sidebar-layers {
   height: auto;
+  /* Wecra's tree in Studio's colours (the sidebar's own row fills and text). */
   --figma-color-bg: var(--bg-sidebar);
+  --figma-color-bg-hover: var(--fill-control);
+  --figma-color-bg-selected: var(--fill-selected);
+  --figma-color-bg-selected-secondary: color-mix(in srgb, var(--fill-selected) 45%, transparent);
+  --figma-color-text: var(--text-primary);
+  --figma-color-text-secondary: var(--text-secondary);
+  --figma-color-text-tertiary: var(--text-tertiary);
+  --figma-color-icon: var(--text-primary);
+  --figma-color-icon-secondary: var(--icon-default);
+  --figma-color-icon-tertiary: var(--icon-default);
+  --figma-color-border-selected: var(--accent-default);
+}
+/* Figma's row: 12 px names, the top-level frames a step heavier; the highlight a full pill. */
+.wecra-sidebar-layers [data-ds="LayerRow"] {
+  --ds-radius-medium: 9999px;
+  --ds-radius-medium-large: 9999px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 450;
+  letter-spacing: normal;
+}
+.wecra-sidebar-layers [data-ds="LayerRow"][aria-level="1"] {
+  font-weight: 600;
+}
+.wecra-sidebar-layers [data-ds="LayerRow"] > div {
+  padding-right: 6px;
+  padding-left: 6px;
 }
 .wecra-sidebar-layers > [data-ds="PanelSection"] {
   border: 0;
