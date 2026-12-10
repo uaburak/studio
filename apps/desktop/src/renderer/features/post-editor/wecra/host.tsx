@@ -15,6 +15,7 @@ import {
   type CSSProperties,
   createContext,
   type ReactNode,
+  type PointerEvent as ReactPointerEvent,
   useCallback,
   useContext,
   useEffect,
@@ -100,6 +101,7 @@ export function WecraRegion({
   className?: string;
   style?: CSSProperties;
   children?: ReactNode;
+  onPointerDown?: (e: ReactPointerEvent<HTMLElement>) => void;
 } & Record<`data-${string}`, string | undefined>) {
   const theme = useStudioTheme();
   return (
@@ -212,10 +214,19 @@ export function WecraLayers({
   sidebar?: boolean;
   className?: string;
 }) {
+  const ed = useContext(EditorContext);
   return (
     <WecraRegion
       name="layers"
       data-panel="left"
+      // A press on the panel's empty space (under the rows) lets the selection go, as in Figma.
+      onPointerDown={(e: ReactPointerEvent<HTMLElement>) => {
+        if (e.button !== 0 || !ed || ed.engine.destroyed) return;
+        const on = e.target as HTMLElement;
+        if (on.closest('[data-ds="LayerRow"], button, input, [role="menu"]')) return;
+        if (!on.closest("[data-layer-list]") && on !== e.currentTarget) return;
+        if (ed.selection.length) ed.engine.setSelection([]);
+      }}
       className={`wecra-layers ${sidebar ? "wecra-sidebar-layers" : ""} ${className ?? ""}`}
       style={width ? { ["--left-panel-width" as string]: `${width}px`, width } : undefined}
     >

@@ -306,6 +306,22 @@
   --figma-color-icon-secondary: var(--text-secondary);
   --figma-color-icon-tertiary: var(--text-secondary);
 }
+/* A block of highlighted rows (an open, selected frame with its layers): a card's corners. */
+.wecra-sidebar-layers [data-ds="LayerRow"][data-run] {
+  --ds-radius-medium: 10px;
+  --ds-radius-medium-large: 10px;
+}
+/*
+ * A frame's pinned row carries the panel's colour to cover the rows scrolling under it; the
+ * sidebar is glass, so that opaque band showed darker behind the row: only while rows are under.
+ */
+.wecra-sidebar-layers [data-sticky-row]:not([data-stuck]) {
+  /* biome-ignore lint/complexity/noImportantStyles: over Wecra's inline style */
+  background: transparent !important;
+}
+.wecra-sidebar-layers [data-sticky-row][data-stuck] {
+  box-shadow: none;
+}
 .wecra-sidebar-layers [data-ds="LayerRow"][aria-level="1"] {
   font-weight: 600;
 }
