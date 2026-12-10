@@ -6,8 +6,8 @@
  * Readiness decides what the worker announces to the hub:
  * - `content.render`, `schedule.publish` and `content.check` are ALWAYS announced (the checks'
  *   model pass is skipped without Claude / Gemini);
- * - `chat.turn`, `content.generate`, `brand.analyze`, and `image.generate` are announced
- *   whenever `claudeAvailable() || geminiAvailable()`.
+ * - `chat.turn`, `content.generate`, `brand.analyze`, `image.generate` and `image.layers` are
+ *   announced whenever `claudeAvailable() || geminiAvailable()`.
  */
 import type { spawn as nodeSpawn } from "node:child_process";
 import path from "node:path";
@@ -58,6 +58,7 @@ import { geminiKeySource, getGeminiApiKey } from "./gemini/json-call.ts";
 import { registerWecraCraft } from "./generate/craft/wecra.ts";
 import { type ContentGenerateDeps, createContentGenerateHandler } from "./generate/handler.ts";
 import { createImageGenerateHandler } from "./image/handler.ts";
+import { createImageLayersHandler } from "./image/layers.ts";
 import { createProductLabelReadHandler } from "./image/product-label.ts";
 import { createInstagramImportHandler } from "./instagram/import.ts";
 import type { Logger } from "./log.ts";
@@ -101,6 +102,7 @@ export const AI_JOB_TYPES = [
   "content.generate",
   "brand.analyze",
   "image.generate",
+  "image.layers",
   "product.label_read",
   "brand.skill_draft",
   "comments.suggest",
@@ -614,6 +616,7 @@ export class AgentRuntime {
         .register("content.generate", createContentGenerateHandler(this.deps))
         .register("brand.analyze", createBrandAnalyzeHandler(this.deps))
         .register("image.generate", createImageGenerateHandler(this.deps))
+        .register("image.layers", createImageLayersHandler(this.deps))
         .register("brand.skill_draft", createBrandSkillDraftHandler(this.deps))
         .register("content.check", createContentCheckHandler(this.deps))
         .register("media.analyze", createMediaAnalyzeHandler({ ...this.deps, vision: this.vision }))

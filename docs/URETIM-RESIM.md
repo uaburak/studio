@@ -896,3 +896,49 @@ Sınırlar: tema düzeltmesi yalnızca `canvas.apply` ile yerleşen görselde ç
 iPhone'da tuvalde elle yerleştirilen görselde çalışmaz. Kit tabanlı logo listesinde logonun oranı
 dosyadan okunur (worker varlık analizini kullanır); onaylı profilin logo adları değil kitin
 etiketleri kullanılır.
+
+## Katmanlara ayırma (`image.layers`, 2026-12-10, arka uç)
+
+Markanın medyasındaki bir görsel Nano Banana 3 ile 3–6 tam tuval katmana ayrılır ve her katman
+markanın medyasına ayrı bir görsel olarak eklenir. İş hiçbir posta dokunmaz; katmanları tuvale
+Wecra editörü kendisi yerleştirir (ayrı iş). Modelin davranışı: `docs/NB3-API-NOTLARI.md` §4.
+
+1. **İş**: `POST /api/jobs {type: "image.layers", brandId, contentId?, payload}`. Payload
+   (`ImageLayersPayload`): `sourceAssetId` (zorunlu), `contentId` (isteğe bağlı, yalnız kayıt
+   için; işin kendi `contentId`'si de verilirse sohbetin görev listesinde postun "Katmanlar"
+   aşaması görünür),
+   `imageSize` (`"1K"` varsayılan, `"2K"`), `model` (varsayılan `DEFAULT_IMAGE_MODEL`). Görsel
+   şeridinde çalışır (`image`, beklemeden başlar), ücretlidir (`PAID_JOB_TYPES`: marka tavanı ve
+   "Bütçe dolunca dur" yeni işi 409 ile reddeder), "Yeniden dene" ile yeniden kuyruğa alınabilir,
+   MCP'de `confirm: true` ister. API, kaynağın işin markasına ait, çöpte olmayan bir `image` /
+   `logo` asset'i olduğunu ücret ödenmeden denetler (başka markanınki ya da olmayan 404, görsel
+   olmayan 400).
+2. **Worker** (`apps/worker/src/image/layers.ts`): kaynak indirilir, EXIF'e göre dik çevrilir,
+   uzun kenarı 2048 px'i geçiyorsa küçültülür. Kaynağın oranı modelin oranlarından birine %1 içinde
+   uyuyorsa (`sourceAspectRatio`) o oran istenir, uymuyorsa oran gönderilmez (başka oranda katman
+   kaynağın üstüne oturmaz). Tek ücretli çağrı `gemini-image.ts` `layers` (PNG çıktı, en az 300 sn
+   zaman sınırı; ölçülen 50–71 sn). İstem `IMAGE_LAYERS_PROMPT`: doğrulanmış "full-canvas registered
+   layers" kalıbı, katmanları model seçer; katman 1 opak arka plan (öğeler çıkarılmış, boşluk
+   doldurulmuş), sonrakiler şeffaf zeminde birer öğe, aynı yer ve boyutta; hiçbir şey eklenmez,
+   değiştirilmez, yazı / logo / etiket olduğu gibi kalır. Model `STUDIO_GEMINI_IMAGE_MODEL`'i
+   izlemez: katmanlama yalnız NB3'te doğrulandı.
+3. **Asset'ler**: her katman tek dosya, `kind: image`, `source: generated`, adı
+   "<kaynak adı> · katman N" (N 1'den başlar, 1 = arka plan). Küçük resim ya da kopya yok.
+   2'den az katman Türkçe hatayla biter ("yalnızca 1 katman döndü"), 16'dan fazlası kesilir.
+4. **Sonuç** (`ImageLayersOutput`): `{layers: [{assetId, index, width, height, mimeType}], model,
+   sourceAssetId, sourceWidth, sourceHeight, reusedGeneration?, notes?}`; `index` 0 alttaki
+   (arka plan). Kaynaktan farklı oranda bir katman olursa `notes` bunu söyler.
+5. **Yeniden deneme**: ücretli yanıt çağrının hemen ardından işin klasörüne yazılır
+   (`image-results/<iş>/layers.json` + görseller), her yüklenen katman da yüklemenin hemen ardından
+   `uploaded.json`'a. Aynı iş yeniden çalışırsa (worker yeniden başladı, yükleme 5xx) Gemini'ye
+   yeniden ödeme yapılmaz ve yüklenmiş katman yeniden yüklenmez. Klasör iş bitince (başarı ya da
+   kalıcı hata) silinir.
+6. **Tahmini tutar** (`estimateImageLayersUsd(model, imageSize)`, contract): 1 girdi görseli + istem
+   ve 4 çıktı görseli; NB3 1K ≈ 0,137 $, 2K ≈ 0,204 $. Worker çağrıdan önce bütçeden aynı tutarı
+   ayırır (test bunu eşitler); kaydedilen tutar gerçek kullanımdır (düşünce token'ları dahil,
+   ölçülen 0,116–0,133 $).
+7. **Sohbet**: görev listesinde postun aşaması "Katmanlar" (`turn-tasks.ts`). Sohbet aracı yok.
+
+Doğrulanmayanlar: 2K katmanlar (gerçek API'de yalnız 1K denendi); oranı listede olmayan bir
+kaynakta modelin oranı koruyup korumadığı; katman sayısının istemle 3–6 arasında kalıp kalmadığı
+(denemelerde istem katmanları tek tek adlandırıyordu, burada model seçiyor).

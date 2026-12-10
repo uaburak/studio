@@ -13,7 +13,7 @@ import {
 import { and, desc, eq, inArray, lt, type SQL } from "drizzle-orm";
 import { createDb } from "../db/client.ts";
 import { toJob } from "../db/mappers.ts";
-import { conversations, jobs, schedules } from "../db/schema.ts";
+import { assets, conversations, jobs, schedules } from "../db/schema.ts";
 import { brandScopeOf, isAdminSession, pushScope } from "../lib/admin-scope.ts";
 import { assertPaidWorkAllowed } from "../lib/brand-budget.ts";
 import { clientChatForbidden, isClientConversation } from "../lib/client-chat.ts";
@@ -146,6 +146,23 @@ export async function createJob(
     const music = (input.payload.reel as { music?: { trackId?: unknown } } | undefined)?.music;
     if (music && typeof music.trackId === "string") {
       await assertReelMusicTrack(db, music.trackId, brandId);
+    }
+  }
+
+  // "Katmanlara ayır": only a picture of the job's own brand, before anything is paid (404 for
+  // another brand's, as if it did not exist).
+  if (input.type === "image.layers") {
+    const sourceId = String(input.payload.sourceAssetId ?? "");
+    const source = await db.query.assets.findFirst({
+      columns: { brandId: true, kind: true, deletedAt: true },
+      where: eq(assets.id, sourceId),
+    });
+    if (!source || source.brandId !== brandId || source.deletedAt)
+      throw notFound("asset", sourceId);
+    if (source.kind !== "image" && source.kind !== "logo") {
+      throw badRequest("the source asset is not a picture", [
+        { path: "payload.sourceAssetId", message: "Yalnızca bir görsel katmanlara ayrılabilir." },
+      ]);
     }
   }
 

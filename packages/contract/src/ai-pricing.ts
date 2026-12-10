@@ -201,6 +201,43 @@ export function imageOutputTokens(model: string, size: string): number {
   return (key ? GEMINI_IMAGE_OUTPUT_TOKENS[key]?.[size] : undefined) ?? DEFAULT_IMAGE_OUTPUT_TOKENS;
 }
 
+/** Input tokens of one picture sent to a Gemini image model (pricing page, NB3). */
+export const GEMINI_IMAGE_INPUT_TOKENS = 1_120;
+/**
+ * Pictures a layer split (`image.layers`, "Katmanlara ayır") is estimated at: the model chooses
+ * how many (3–6 asked; the real tries returned 3, docs/NB3-API-NOTLARI.md §4).
+ */
+export const IMAGE_LAYERS_ESTIMATE_OUTPUTS = 4;
+/** Text tokens a picture prompt is estimated at (the worker's budget reservation uses the same). */
+export const IMAGE_PROMPT_ESTIMATE_TOKENS = 500;
+/** One picture of a model without a price row. */
+export const UNPRICED_IMAGE_USD = 0.04;
+
+/**
+ * The estimated USD of one layer split before it runs (the confirmation's "≈ X $"): one input
+ * picture and its prompt, `IMAGE_LAYERS_ESTIMATE_OUTPUTS` pictures of `imageSize` out. The worker
+ * reserves the same amount from the budget before the call; the recorded cost is the real one
+ * (it also counts the model's thinking, ≈ 0,01–0,02 $).
+ */
+export function estimateImageLayersUsd(
+  model: string,
+  imageSize = "1K",
+  at: Date = new Date(),
+): number {
+  const pictures = IMAGE_LAYERS_ESTIMATE_OUTPUTS * imageOutputTokens(model, imageSize);
+  return (
+    aiCallCostUsd(
+      {
+        provider: "gemini",
+        model,
+        inputTokens: IMAGE_PROMPT_ESTIMATE_TOKENS + GEMINI_IMAGE_INPUT_TOKENS,
+        imageOutputTokens: pictures,
+      },
+      at,
+    ) ?? UNPRICED_IMAGE_USD * IMAGE_LAYERS_ESTIMATE_OUTPUTS
+  );
+}
+
 // --- OpenAI -------------------------------------------------------------------------------------
 
 /**
