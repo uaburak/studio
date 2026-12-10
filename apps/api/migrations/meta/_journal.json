@@ -358,6 +358,13 @@
       "when": 1796603888072,
       "tag": "0160_account_directory",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1796881515580,
+      "tag": "0170_hide_canvas_copies",
+      "breakpoints": true
     }
   ]
 }
