@@ -13,7 +13,7 @@ import {
 } from "../../post-detail/caption.ts";
 import { type EditorSnapshot, isLocked, type PostEditor } from "../../post-detail/editor.ts";
 import { PostPerformancePanel } from "../../post-detail/post-performance.tsx";
-import { PublishDetailsSection } from "../../post-detail/publish-details.tsx";
+import { type DetailsBinding, PublishDetailsSection } from "../../post-detail/publish-details.tsx";
 import { useContentSchedules } from "../../posts/data.ts";
 import { PostLinks } from "../../posts/post-links.tsx";
 import { DetailsGenerator } from "./details-generator.tsx";
@@ -52,6 +52,8 @@ export function CaptionPanel({
   const [dirty, setDirty] = useState(false);
   const locked = isLocked(content);
   const schedules = useContentSchedules(content.id);
+  // One save bar at the panel's foot for everything on it: the caption and the publish details.
+  const [details, setDetails] = useState<DetailsBinding | null>(null);
 
   useEffect(() => {
     if (!dirty) setText(content.caption ?? "");
@@ -70,13 +72,20 @@ export function CaptionPanel({
         ? `${tagCount} hashtag var; ${PLATFORM_LABEL[platform]} en fazla ${tagLimit} alır.`
         : null;
 
-  const save = async () => {
-    const ok = await editor.saveCaption(caption);
-    if (ok) setDirty(false);
+  const captionPending = dirty && !locked;
+  const detailsPending = !!details?.dirty;
+  const busy = snapshot.savingCaption || !!details?.saving;
+  const saveAll = async () => {
+    if (captionPending) {
+      const ok = await editor.saveCaption(caption);
+      if (!ok) return;
+      setDirty(false);
+    }
+    if (detailsPending) await details?.save();
   };
 
   return (
-    <div className="flex flex-col">
+    <div className="flex min-h-full flex-col">
       <PostLinks
         content={content}
         className="flex flex-col gap-1.5 border-b border-hairline px-4 py-3 text-footnote text-fg-2"
@@ -131,6 +140,7 @@ export function CaptionPanel({
       </section>
       <PublishDetailsSection
         flat
+        bind={setDetails}
         content={content}
         slides={snapshot.current?.slides ?? []}
         onSaved={(fresh) => editor.replaceContent(fresh)}
@@ -138,25 +148,33 @@ export function CaptionPanel({
       <div className="px-4 py-3 empty:hidden">
         <PostPerformancePanel contentId={content.id} schedules={schedules.data ?? []} />
       </div>
-      {dirty && !locked && (
-        <div className="sticky bottom-0 flex justify-end gap-2 border-t border-hairline bg-page px-4 py-2.5">
+      {(captionPending || detailsPending) && (
+        <div className="sticky bottom-0 mt-auto flex justify-end gap-2 border-t border-hairline bg-page px-4 py-2.5">
           <Button
             variant="ghost"
+            disabled={busy}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
-              setText(content.caption ?? "");
-              setDirty(false);
+              if (captionPending) {
+                setText(content.caption ?? "");
+                setDirty(false);
+              }
+              if (detailsPending) details?.revert();
             }}
           >
             Vazgeç
           </Button>
           <Button
             variant="primary"
-            disabled={problem !== null || snapshot.savingCaption}
+            disabled={
+              busy ||
+              (captionPending && problem !== null) ||
+              (detailsPending && !!details?.blocking)
+            }
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => void save()}
+            onClick={() => void saveAll()}
           >
-            {snapshot.savingCaption ? "Kaydediliyor…" : "Açıklamayı kaydet"}
+            {busy ? "Kaydediliyor…" : "Kaydet"}
           </Button>
         </div>
       )}

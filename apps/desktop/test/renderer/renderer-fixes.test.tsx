@@ -606,10 +606,10 @@ describe("F2.7, F2.8, F2.9, F2.11, F2.13 — TitleBar, DetailsGenerator, Caption
     const box = screen.getByRole("textbox", { name: "Açıklama" });
     expect(box).toHaveValue("Merhaba\n\n#ilk");
     expect(screen.queryByRole("textbox", { name: "Hashtag ekle" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Açıklamayı kaydet" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Kaydet" })).not.toBeInTheDocument();
 
     await user.type(box, " #organik");
-    await user.click(screen.getByRole("button", { name: "Açıklamayı kaydet" }));
+    await user.click(screen.getByRole("button", { name: "Kaydet" }));
     await waitFor(() => expect(saveSpy).toHaveBeenCalledWith("Merhaba\n\n#ilk #organik"));
   });
 

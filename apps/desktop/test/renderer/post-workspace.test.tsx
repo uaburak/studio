@@ -1030,7 +1030,7 @@ describe("the post's draft on this Mac (S5)", () => {
     expect(screen.getByRole("textbox", { name: "Açıklama" })).toHaveValue(
       "Kaydedilmemiş açıklama taslağı",
     );
-    expect(screen.getByRole("button", { name: "Açıklamayı kaydet" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Kaydet" })).toBeInTheDocument();
   });
 
   it("syncs external React Query content updates into Editor and shows retry on failed blank post (F2.7, F2.11)", async () => {

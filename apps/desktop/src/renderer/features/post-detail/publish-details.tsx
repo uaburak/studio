@@ -73,6 +73,16 @@ function Label({ children, hint }: { children: React.ReactNode; hint?: React.Rea
   );
 }
 
+/** The publish details' unsaved state, for the edit panel's one save bar. */
+export type DetailsBinding = {
+  dirty: boolean;
+  saving: boolean;
+  /** A problem that keeps it from being saved (shown in the section). */
+  blocking: boolean;
+  save(): Promise<boolean>;
+  revert(): void;
+};
+
 /** The edit panel's Açıklama tab: no card, each field a panel section that opens on demand. */
 const FlatContext = createContext(false);
 
@@ -186,6 +196,7 @@ export function PublishDetailsSection({
   collapsible = false,
   defaultOpen = true,
   flat = false,
+  bind,
 }: {
   content: Content;
   /** The current version's slides (alternative texts, people tags, the Reels duration). */
@@ -196,6 +207,11 @@ export function PublishDetailsSection({
   defaultOpen?: boolean;
   /** The edit panel's Açıklama tab: no card and no title, each field its own panel section. */
   flat?: boolean;
+  /**
+   * Flat only: the panel saves the details with its own one bar (Vazgeç / Kaydet, with the caption):
+   * given, the section draws no save row of its own and reports its state here instead.
+   */
+  bind?: (state: DetailsBinding | null) => void;
 }) {
   const api = useApi();
   const queryClient = useQueryClient();
@@ -212,7 +228,13 @@ export function PublishDetailsSection({
   const [open, setOpen] = useState(!collapsible || defaultOpen);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dirty = !sameDetails(draft, stored);
+  // In the edit panel, alternative texts filled from the slides alone are not an edit: its save bar
+  // waits for a change (they are saved with it). The card says "Kaydedilmedi" for them.
+  const baseline = useMemo(
+    () => (flat ? fill(stored ?? {}) : stored),
+    [flat, storedKey, slides, fields.altText, locked],
+  );
+  const dirty = !sameDetails(draft, baseline);
 
   // The stored details changed elsewhere (chat, the other view): start from them again.
   const lastStored = useRef(storedKey);
@@ -231,7 +253,7 @@ export function PublishDetailsSection({
   if (!anyField(fields)) return null;
 
   const update = (patch: Partial<PublishDetails>) => setDraft((d) => ({ ...d, ...patch }));
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
     setSaving(true);
     setError(null);
     try {
@@ -241,8 +263,10 @@ export function PublishDetailsSection({
       setDraft(fresh.publishDetails ?? {});
       onSaved?.(fresh);
       showToast({ message: "Yayın ayrıntıları kaydedildi." });
+      return true;
     } catch (e) {
       setError(describeError(e));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -381,6 +405,34 @@ export function PublishDetailsSection({
     setError(null);
   };
 
+  // The panel's one save bar: the latest save / revert, and whether there is anything to save.
+  const actions = useRef({ save, revert });
+  actions.current = { save, revert };
+  const pending = dirty && !locked;
+  useEffect(() => {
+    if (!bind) return;
+    bind({
+      dirty: pending,
+      saving,
+      blocking,
+      save: () => actions.current.save(),
+      revert: () => actions.current.revert(),
+    });
+  }, [bind, pending, saving, blocking]);
+  useEffect(() => (bind ? () => bind(null) : undefined), [bind]);
+
+  const saveRow = (
+    <div className="flex items-center justify-end gap-2 px-4 py-3">
+      <span className="mr-auto text-footnote text-fg-3">Ayrıntılar kaydedilmedi</span>
+      <Button size="sm" variant="ghost" disabled={saving} onClick={revert}>
+        Geri al
+      </Button>
+      <Button size="sm" variant="primary" disabled={saving || blocking} onClick={() => void save()}>
+        {saving ? "Kaydediliyor…" : "Kaydet"}
+      </Button>
+    </div>
+  );
+
   if (flat)
     return (
       <FlatContext.Provider value={true}>
@@ -392,22 +444,7 @@ export function PublishDetailsSection({
           {fieldList}
           {shareToFeed}
           {notes}
-          {dirty && !locked && (
-            <div className="flex items-center justify-end gap-2 px-4 py-3">
-              <span className="mr-auto text-footnote text-fg-3">Ayrıntılar kaydedilmedi</span>
-              <Button size="sm" variant="ghost" disabled={saving} onClick={revert}>
-                Geri al
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={saving || blocking}
-                onClick={() => void save()}
-              >
-                {saving ? "Kaydediliyor…" : "Kaydet"}
-              </Button>
-            </div>
-          )}
+          {dirty && !locked && !bind && saveRow}
         </section>
       </FlatContext.Provider>
     );
