@@ -94,6 +94,7 @@ import {
 } from "./product-prompt.ts";
 import { labelCloseUp, seatOnWhite } from "./reference-prep.ts";
 import { type ProductPhotoRef, selectProductReferences } from "./references.ts";
+import { buildSpecialDayImagePrompt, occasionRequest } from "./special-day-prompt.ts";
 import {
   chooseProductStrategy,
   classifyProductPhoto,
@@ -316,7 +317,9 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
       // The post's layout (a white packshot upgrade has none).
       const zone = payload.zone && !upgrade ? payload.zone : undefined;
       let brandStyle: string | undefined;
-      if (payload.style === undefined) {
+      // A special-day story keeps its own house look: the brand's preset (often a product /
+      // studio look) is not applied; a style asked for this picture still is.
+      if (payload.style === undefined && !payload.occasion) {
         try {
           brandStyle = (await deps.api.client.brands.get(brandId, { signal })).imageStylePreset;
         } catch (error) {
@@ -998,7 +1001,16 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
           const runAttempt = async (attempt: number, correction: string) => {
             const promptText = productMode
               ? buildProductImagePrompt({
-                  request: payload.prompt,
+                  request: payload.occasion
+                    ? buildSpecialDayImagePrompt({
+                        occasion: payload.occasion.name,
+                        request: occasionRequest(payload.prompt, payload.occasion.name),
+                        tone: payload.occasion.tone,
+                        textArea: payload.occasion.textArea,
+                        brandWorld: payload.occasion.brandWorld,
+                        aspectRatio: payload.aspectRatio,
+                      })
+                    : payload.prompt,
                   mode: upgrade ? "upgrade" : "scene",
                   products: products.map((p) => ({
                     product: p,
@@ -1024,7 +1036,17 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
                   },
                 })
               : [
-                  withStyle(payload.prompt, style),
+                  payload.occasion
+                    ? buildSpecialDayImagePrompt({
+                        occasion: payload.occasion.name,
+                        request: occasionRequest(payload.prompt, payload.occasion.name),
+                        tone: payload.occasion.tone,
+                        textArea: payload.occasion.textArea,
+                        brandWorld: payload.occasion.brandWorld,
+                        style,
+                        aspectRatio: payload.aspectRatio,
+                      })
+                    : withStyle(payload.prompt, style),
                   zone
                     ? zoneCompositionRule({
                         zone,

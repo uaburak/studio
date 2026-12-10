@@ -40,6 +40,7 @@ import {
   engineNotReadyError,
   GenerationEngine,
   IMAGE_ASPECT_RATIOS,
+  ImageOccasion,
   isHandMadeItem,
   isStrongSimilarity,
   isTerminalJobStatus,
@@ -48,6 +49,8 @@ import {
   MAX_IMAGE_ATTEMPTS,
   MAX_PLAN_ITEM_PRODUCTS,
   MAX_QUESTIONS_PER_CARD,
+  OccasionTextArea,
+  OccasionTone,
   type Plan,
   type PlanningContext,
   type PlanProposalPut,
@@ -981,6 +984,35 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
           description:
             "Kullanıcı etiketin metnini verdiyse satır satır, birebir (fotoğraftan okumaktan güvenilirdir); son görselde bununla karşılaştırılır.",
         },
+        occasion: {
+          type: "object",
+          description:
+            "Özel gün hikâyesi görseli (bayram, anma, kandil, toplumsal gün, geçmiş olsun / başsağlığı): verilirse `prompt` (kullanıcının özel isteği; isteği yoksa yalnızca günün adı) ajansın özel gün temel tarifiyle birleştirilir: tek, tam kadraj, yazısız sinematik fotoğraf; başlık ve logo için sakin boş alan bırakılır (metin ve logo sonra tasarımda eklenir). Markanın görsel stili uygulanmaz. Hikâye için aspectRatio '9:16'.",
+          required: ["name"],
+          properties: {
+            name: {
+              type: "string",
+              description: "Günün adı (ör. '10 Kasım', 'Kurban Bayramı', 'Sel felaketi').",
+            },
+            tone: {
+              type: "string",
+              enum: [...OccasionTone.options],
+              description:
+                "Ruh hali (boşsa addan çıkarılır): milli, kutlama, dini, anma, yas (afet / geçmiş olsun / başsağlığı), ticari, farkindalik.",
+            },
+            textArea: {
+              type: "string",
+              enum: [...OccasionTextArea.options],
+              description:
+                "Başlık ve mesajın duracağı yer (varsayılan 'top'): görsel orayı sakin bırakır. 'none': yalnızca küçük logo.",
+            },
+            brandWorld: {
+              type: "string",
+              description:
+                "Markanın dünyası birkaç kelimeyle (ör. 'tarım ilaçları ve gübre'); güne doğal uyuyorsa sahneye hafifçe yansır.",
+            },
+          },
+        },
         targetContentId: {
           type: "string",
           description: "Üretilen görselin otomatik yerleştirileceği post id'si (opsiyonel).",
@@ -1516,6 +1548,7 @@ const GenerateAiImageInput = z.object({
   labelText: trimmed(4_000).optional(),
   strategy: z.string().optional(),
   maxAttempts: z.coerce.number().int().min(1).max(MAX_IMAGE_ATTEMPTS).optional(),
+  occasion: ImageOccasion.optional(),
 });
 
 /** N12: `search_media`. */
@@ -5524,6 +5557,7 @@ export class StudioToolExecutor {
         ...(productIds.length > 0 ? { productIds } : {}),
         ...(parsed.style !== undefined ? { style: parsed.style } : {}),
         ...(parsed.maxAttempts !== undefined ? { maxAttempts: parsed.maxAttempts } : {}),
+        ...(parsed.occasion ? { occasion: parsed.occasion } : {}),
       };
       const variants = parsed.variants;
 

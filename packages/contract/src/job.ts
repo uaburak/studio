@@ -21,6 +21,7 @@ import { ImageZone } from "./image-zone.ts";
 import { InstagramImportPayload } from "./instagram-import.ts";
 import { MusicAnalyzePayload, MusicGeneratePayload } from "./music.ts";
 import { ReelSpecPatch } from "./reel.ts";
+import { SpecialDayTone } from "./special-days.ts";
 import { ToolInstallPayload, ToolStatus, ToolUninstallPayload } from "./tools.ts";
 import { CanvasImportPayload } from "./wecra-import.ts";
 
@@ -483,6 +484,38 @@ export const IMAGE_ASPECT_RATIOS = [
   "21:9",
 ] as const;
 
+/**
+ * A special-day story picture's mood: the special-day tones plus `yas` (grief, a disaster, a
+ * condolence: "geçmiş olsun", "başsağlığı").
+ */
+export const OccasionTone = z.enum([...SpecialDayTone.options, "yas"]).meta({ id: "OccasionTone" });
+export type OccasionTone = z.infer<typeof OccasionTone>;
+
+/** Where the story's headline and message will sit (the picture keeps that room calm). */
+export const OccasionTextArea = z
+  .enum(["top", "center", "bottom", "none"])
+  .meta({ id: "OccasionTextArea" });
+export type OccasionTextArea = z.infer<typeof OccasionTextArea>;
+
+/**
+ * A special-day picture (özel gün hikâyesi): the worker wraps `prompt` (the owner's own wish)
+ * in the house special-day base prompt (worker image/special-day-prompt.ts) — one full-bleed,
+ * text-free photograph with room for the headline and the logo added later in the design.
+ */
+export const ImageOccasion = z
+  .object({
+    /** The day ("10 Kasım", "Kurban Bayramı", "Sel felaketi"). */
+    name: z.string().trim().min(1).max(200),
+    /** Absent: inferred from the name. */
+    tone: OccasionTone.optional(),
+    /** Absent: `top`. */
+    textArea: OccasionTextArea.optional(),
+    /** The brand's world in a few words ("tarım ilaçları ve gübre"); optional. */
+    brandWorld: z.string().trim().max(300).optional(),
+  })
+  .meta({ id: "ImageOccasion" });
+export type ImageOccasion = z.infer<typeof ImageOccasion>;
+
 export const ImageGeneratePayload = z
   .object({
     prompt: z.string().trim().min(1).max(4000),
@@ -549,6 +582,11 @@ export const ImageGeneratePayload = z
      * reserves the monthly budget first; the best try is kept. Absent: the worker's default (3).
      */
     maxAttempts: z.number().int().min(1).max(MAX_IMAGE_ATTEMPTS).optional(),
+    /**
+     * A special-day story picture: `prompt` is the owner's wish (or just the day), merged into
+     * the special-day base prompt. Absent: an ordinary picture.
+     */
+    occasion: ImageOccasion.optional(),
   })
   .meta({ id: "ImageGeneratePayload" });
 export type ImageGeneratePayload = z.infer<typeof ImageGeneratePayload>;
