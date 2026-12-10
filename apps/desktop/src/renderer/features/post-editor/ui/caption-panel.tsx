@@ -5,13 +5,10 @@
 import type { Platform } from "@studio/contract";
 import { useEffect, useMemo, useState } from "react";
 import { Button, cn } from "../../../components/ui/controls.tsx";
-import { IconClose } from "../../../components/ui/icons.tsx";
 import {
   CAPTION_LIMIT,
   characterCount,
   HASHTAG_LIMIT,
-  joinCaption,
-  parseHashtags,
   splitCaption,
 } from "../../post-detail/caption.ts";
 import { type EditorSnapshot, isLocked, type PostEditor } from "../../post-detail/editor.ts";
@@ -20,7 +17,6 @@ import { PublishDetailsSection } from "../../post-detail/publish-details.tsx";
 import { useContentSchedules } from "../../posts/data.ts";
 import { PostLinks } from "../../posts/post-links.tsx";
 import { DetailsGenerator } from "./details-generator.tsx";
-import { Section } from "./fields.tsx";
 
 const PLATFORM_LABEL: Record<Platform, string> = {
   instagram: "Instagram",
@@ -51,60 +47,32 @@ export function CaptionPanel({
     ? content.targetPlatforms
     : ["instagram"];
   const [platform, setPlatform] = useState<Platform>(platforms[0] ?? "instagram");
-  const initial = splitCaption(content.caption);
-  const [body, setBody] = useState(initial.body);
-  const [tags, setTags] = useState<string[]>(initial.hashtags);
-  const [tagInput, setTagInput] = useState("");
-  const [edited, setEdited] = useState(false);
-  const dirty = edited || tagInput.trim().length > 0;
+  // One text, as it is published: the caption with its hashtags in it.
+  const [text, setText] = useState(content.caption ?? "");
+  const [dirty, setDirty] = useState(false);
   const locked = isLocked(content);
   const schedules = useContentSchedules(content.id);
 
   useEffect(() => {
-    if (dirty) return;
-    const fresh = splitCaption(content.caption);
-    setBody(fresh.body);
-    setTags(fresh.hashtags);
+    if (!dirty) setText(content.caption ?? "");
   }, [content.caption, dirty]);
 
-  const effectiveTags = useMemo(() => {
-    const pending = parseHashtags(tagInput).filter((t) => !tags.includes(t));
-    return pending.length > 0 ? [...tags, ...pending] : tags;
-  }, [tags, tagInput]);
-
-  const caption = joinCaption({ body: body.trim(), hashtags: effectiveTags });
+  const caption = text.trim();
   const count = characterCount(caption);
   const limit = CAPTION_LIMIT[platform];
   const tagLimit = HASHTAG_LIMIT[platform] ?? null;
-  const preview = FEED_PREVIEW[platform];
-  const bodyCount = characterCount(body);
-  const over = count > limit || (tagLimit !== null && effectiveTags.length > tagLimit);
-  // The feed cut inside the body: where "…devamı" falls.
-  const cutAt = useMemo(
-    () => (bodyCount > preview ? Array.from(body).slice(0, preview).join("").length : null),
-    [body, bodyCount, preview],
-  );
-
-  const commitTagInput = (): string[] => {
-    const trimmed = tagInput.trim();
-    if (!trimmed) return tags;
-    const add = parseHashtags(trimmed).filter((t) => !tags.includes(t));
-    setTagInput("");
-    if (add.length === 0) return tags;
-    const next = [...tags, ...add];
-    setTags(next);
-    setEdited(true);
-    return next;
-  };
+  const tagCount = useMemo(() => splitCaption(caption).hashtags.length, [caption]);
+  // Shown only when a limit is passed: the panel carries no counters otherwise.
+  const problem =
+    count > limit
+      ? `Açıklama ${count.toLocaleString("tr-TR")} karakter; ${PLATFORM_LABEL[platform]} en fazla ${limit.toLocaleString("tr-TR")} alır.`
+      : tagLimit !== null && tagCount > tagLimit
+        ? `${tagCount} hashtag var; ${PLATFORM_LABEL[platform]} en fazla ${tagLimit} alır.`
+        : null;
 
   const save = async () => {
-    const nextTags = commitTagInput();
-    const nextCaption = joinCaption({ body: body.trim(), hashtags: nextTags });
-    const ok = await editor.saveCaption(nextCaption);
-    if (ok) {
-      setEdited(false);
-      setTagInput("");
-    }
+    const ok = await editor.saveCaption(caption);
+    if (ok) setDirty(false);
   };
 
   return (
@@ -141,89 +109,26 @@ export function CaptionPanel({
           </div>
         </div>
       )}
-      <Section
-        title="Açıklama"
-        action={
-          <span
-            className={cn("pr-2 text-footnote tabular-nums", over ? "text-danger" : "text-fg-3")}
-          >
-            {count.toLocaleString("tr-TR")} / {limit.toLocaleString("tr-TR")}
-          </span>
-        }
-      >
-        <div className="flex flex-col gap-1.5 px-4">
-          <textarea
-            aria-label="Açıklama"
-            value={body}
-            disabled={locked}
-            rows={9}
-            onChange={(e) => {
-              setBody(e.target.value);
-              setEdited(true);
-            }}
-            className="selectable w-full resize-none rounded-[14px] bg-field px-3 py-2 text-body text-fg outline-none focus:ring-2 focus:ring-accent/70 disabled:opacity-60"
-          />
-          {cutAt !== null && (
-            <p className="text-footnote text-fg-3">Akışta ilk {preview} karakter görünür.</p>
-          )}
-        </div>
-      </Section>
-      <Section
-        title="Hashtag'ler"
-        action={
-          <span
-            className={cn(
-              "pr-2 text-footnote tabular-nums",
-              tagLimit !== null && effectiveTags.length > tagLimit ? "text-danger" : "text-fg-3",
-            )}
-          >
-            {effectiveTags.length}
-            {tagLimit !== null ? ` / ${tagLimit}` : ""}
-          </span>
-        }
-      >
-        <div className="flex flex-wrap gap-1.5 px-4">
-          {tags.map((t) => (
-            <span
-              key={t}
-              className="inline-flex h-6 items-center gap-1 rounded-full bg-control pr-1 pl-2 text-footnote text-fg"
-            >
-              {t}
-              {!locked && (
-                <button
-                  type="button"
-                  aria-label={`${t} kaldır`}
-                  onClick={() => {
-                    setTags(tags.filter((x) => x !== t));
-                    setEdited(true);
-                  }}
-                  className="flex size-4 items-center justify-center rounded-full text-fg-3 hover:bg-control-hover hover:text-fg"
-                >
-                  <IconClose size={10} />
-                </button>
-              )}
-            </span>
-          ))}
-          {!locked && (
-            <input
-              aria-label="Hashtag ekle"
-              placeholder="+ etiket"
-              value={tagInput}
-              onChange={(e) => setTagInput(e.target.value)}
-              onBlur={() => {
-                commitTagInput();
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === "," || e.key === " ") {
-                  e.preventDefault();
-                  commitTagInput();
-                }
-              }}
-              className="h-6 w-24 rounded-full bg-transparent px-2 text-footnote text-fg outline-none placeholder:text-fg-3 focus:bg-field"
-            />
-          )}
-        </div>
-      </Section>
+      {/* The caption as the brand notes are written: bare text on the panel, hashtags in it. */}
+      <section aria-label="Açıklama" className="border-b border-hairline px-4 pt-2 pb-3">
+        <textarea
+          aria-label="Açıklama"
+          placeholder="Açıklamayı ve hashtag'leri yaz…"
+          value={text}
+          disabled={locked}
+          rows={6}
+          onChange={(e) => {
+            setText(e.target.value);
+            setDirty(true);
+          }}
+          className="selectable block w-full resize-none bg-transparent text-body text-fg outline-none [field-sizing:content] placeholder:text-fg-3 disabled:opacity-60"
+        />
+        {problem && (
+          <p role="alert" className="pt-2 text-footnote text-danger">
+            {problem}
+          </p>
+        )}
+      </section>
       <PublishDetailsSection
         flat
         content={content}
@@ -239,18 +144,15 @@ export function CaptionPanel({
             variant="ghost"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
-              const fresh = splitCaption(content.caption);
-              setBody(fresh.body);
-              setTags(fresh.hashtags);
-              setTagInput("");
-              setEdited(false);
+              setText(content.caption ?? "");
+              setDirty(false);
             }}
           >
             Vazgeç
           </Button>
           <Button
             variant="primary"
-            disabled={over || snapshot.savingCaption}
+            disabled={problem !== null || snapshot.savingCaption}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => void save()}
           >

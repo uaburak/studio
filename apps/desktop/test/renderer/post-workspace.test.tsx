@@ -511,7 +511,7 @@ describe("the post's panel", () => {
     // Düzenle › Açıklama: the caption editor.
     await userEvent.click(within(slot("panel-header")).getByRole("radio", { name: "Açıklama" }));
     expect(within(slot("panel")).getByRole("textbox", { name: "Açıklama" })).toHaveValue(
-      "Hasat bitti ama iş bitmedi.",
+      "Hasat bitti ama iş bitmedi.\n\n#hasat #toprak",
     );
     // Sohbet: the chat panel, the header says so.
     await userEvent.click(screen.getByRole("radio", { name: /Sohbet/ }));

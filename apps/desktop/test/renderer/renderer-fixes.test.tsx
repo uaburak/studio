@@ -584,7 +584,7 @@ describe("F2.7, F2.8, F2.9, F2.11, F2.13 — TitleBar, DetailsGenerator, Caption
     });
   });
 
-  it("counts uncommitted tagInput as dirty, commits on blur, and includes uncommitted tagInput on save (F2.9)", async () => {
+  it("keeps the hashtags in the caption text itself: a typed one marks it dirty and is saved with it (F2.9)", async () => {
     const user = userEvent.setup();
     const v1 = version("p1", 1);
     const c = contentFor(v1, { caption: "Merhaba\n\n#ilk" });
@@ -602,19 +602,15 @@ describe("F2.7, F2.8, F2.9, F2.11, F2.13 — TitleBar, DetailsGenerator, Caption
       },
     });
 
-    const tagBox = screen.getByRole("textbox", { name: "Hashtag ekle" });
-    await user.type(tagBox, "organik");
-    // Uncommitted tagInput already marks CaptionPanel dirty:
-    expect(screen.getByRole("button", { name: "Açıklamayı kaydet" })).toBeInTheDocument();
+    // One bare text: the caption with its hashtags in it, no chips and no second field.
+    const box = screen.getByRole("textbox", { name: "Açıklama" });
+    expect(box).toHaveValue("Merhaba\n\n#ilk");
+    expect(screen.queryByRole("textbox", { name: "Hashtag ekle" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Açıklamayı kaydet" })).not.toBeInTheDocument();
 
-    // Blur commits #organik as a chip:
-    fireEvent.blur(tagBox);
-    expect(screen.getByText("#organik")).toBeInTheDocument();
-
-    // Type another tag without blurring and click save directly:
-    await user.type(tagBox, "tarim");
+    await user.type(box, " #organik");
     await user.click(screen.getByRole("button", { name: "Açıklamayı kaydet" }));
-    await waitFor(() => expect(saveSpy).toHaveBeenCalledWith("Merhaba\n\n#ilk #organik #tarim"));
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledWith("Merhaba\n\n#ilk #organik"));
   });
 
   it("shows Boş tuval hazırlanıyor… on canvas.create and tracks slideIndex via setSlideIndex (F2.11, F2.13)", () => {
