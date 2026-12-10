@@ -241,6 +241,30 @@ describe("a producing turn's task card", () => {
     expect(steps(split)).toEqual(["done Tasarım", "done Katmanlar"]);
   });
 
+  it("names an area of a post's picture redrawn 'Düzeltme'", () => {
+    const messages = [
+      user("u1", 0, "kurban bayramı postu"),
+      reply("a1", 0, [
+        step("s1", "generate_post", "Post üretimi kuyruğa alındı"),
+        { type: "content_ref", contentId: "c7", version: null, note: null },
+      ]),
+    ];
+    const post = { conversationId: "c1", type: "post" };
+    const designed = design("d", "c7", { status: "succeeded", payload: post });
+    const edit = job({
+      id: "ed",
+      type: "image.edit",
+      contentId: "c7",
+      payload: { baseAssetId: "a1", maskAssetId: "m1", prompt: "x", contentId: "c7" },
+      createdAt: at(2),
+      updatedAt: at(2),
+    });
+    const [editing] = turns({ messages, jobs: [designed, edit] });
+    expect(steps(editing)).toEqual(["done Tasarım", "running Düzeltme"]);
+    const [edited] = turns({ messages, jobs: [designed, { ...edit, status: "succeeded" }] });
+    expect(steps(edited)).toEqual(["done Tasarım", "done Düzeltme"]);
+  });
+
   it("counts variants per stage ('Tasarım · 2/3') and never spins twice", () => {
     const refs = ["v1", "v2", "v3"].map(
       (id): MessagePart => ({ type: "content_ref", contentId: id, version: null, note: null }),

@@ -40,6 +40,7 @@ export const PAID_JOB_TYPES: ReadonlySet<JobType> = new Set<JobType>([
   "content.generate",
   "image.generate",
   "image.layers",
+  "image.edit",
   "brand.analyze",
   "brand.skill_draft",
   "content.check",

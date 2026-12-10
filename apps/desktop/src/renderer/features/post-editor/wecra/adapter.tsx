@@ -20,6 +20,7 @@ import type { EditorEngine, EngineAdapter } from "../adapter/types.ts";
 import type { RenderKit } from "../model/brand-kit.ts";
 import { AssetsPanel, type CanvasAssetsContext, useCanvasDrop } from "../ui/canvas-assets.tsx";
 import { ImportReport } from "../ui/import-report.tsx";
+import { installEditorAiBridge, setEditorAiContext } from "./ai-bridge.ts";
 import { rememberAsset } from "./assets.ts";
 import { prepareBrandStyles } from "./brand-styles.ts";
 import { installStudioFonts } from "./fonts.ts";
@@ -99,6 +100,14 @@ export function useWecraAdapter(options: UseWecraAdapterOptions): EngineAdapter 
   const api = useApi();
   const latest = useRef({ content, kit, editor });
   latest.current = { content, kit, editor };
+
+  // Wecra's AI image tools (Alanı düzelt, Katmanlara ayır) as Studio jobs for this post's brand
+  // (ai-bridge.ts): the bridge before Wecra's editor mounts, the post while it is open.
+  installEditorAiBridge();
+  useEffect(
+    () => setEditorAiContext({ api, brandId: content.brandId, contentId: content.id }),
+    [api, content.brandId, content.id],
+  );
 
   const [session] = useState(
     () =>

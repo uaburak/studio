@@ -1,4 +1,4 @@
-import { type PurgeResult, TRASH_RETENTION_DAYS } from "@studio/contract";
+import { type PurgeResult, TEMPORARY_ASSET_TTL_MS, TRASH_RETENTION_DAYS } from "@studio/contract";
 import { and, eq, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import type { Db } from "../db/client.ts";
@@ -11,6 +11,7 @@ import {
   contentVersions,
   conversationAliases,
 } from "../db/schema.ts";
+import { temporaryAssetCondition } from "./asset-library.ts";
 import { assetHeld } from "./asset-usage.ts";
 import { tombstoneStatements } from "./sync.ts";
 
@@ -21,7 +22,9 @@ import { tombstoneStatements } from "./sync.ts";
  *   the files the pipeline made for it (renders, canvas documents, reel videos and covers named
  *   in its slides) that nothing else uses — a duplicate shares renders, a chat may show one;
  * - a file: its row, its stored bytes and thumbnails, and the chat aliases pointing at it — unless
- *   a post version, a product or the brand kit uses it again (then it waits).
+ *   a post version, a product or the brand kit uses it again (then it waits);
+ * - a temporary file (contract `isTemporaryAsset`, never in the trash) TEMPORARY_ASSET_TTL_MS
+ *   after its upload (normally its job or the editor removed it long before).
  * Runs from the Hub's alarm (hourly) and `POST /api/maintenance/purge`.
  */
 
@@ -179,7 +182,20 @@ export async function purgeTrash(
     .from(assets)
     .where(and(isNotNull(assets.deletedAt), lte(assets.deletedAt, cutoff)))
     .limit(limits.assets ?? 50);
-  for (const asset of dueAssets) {
+  // Temporary files left behind (an editor window closed during a run, a job that never ran):
+  // TEMPORARY_ASSET_TTL_MS after their upload, never in the trash.
+  const leftovers = await db
+    .select()
+    .from(assets)
+    .where(
+      and(
+        temporaryAssetCondition(),
+        isNull(assets.deletedAt),
+        lte(assets.createdAt, new Date(now.getTime() - TEMPORARY_ASSET_TTL_MS)),
+      ),
+    )
+    .limit(limits.assets ?? 50);
+  for (const asset of [...dueAssets, ...leftovers]) {
     try {
       // Used again (a version, a product, the kit): it waits — and a post in the trash that
       // still shows it is purged first.

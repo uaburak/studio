@@ -386,5 +386,35 @@ describe("image.layers helpers", () => {
     expect(layerFileName("Tarla sahnesi.jpeg", 0, "png")).toBe("Tarla sahnesi · katman 1.png");
     expect(layerFileName(null, 2, "png")).toBe("Görsel · katman 3.png");
     expect(layerFileName("ai-image-1733.png", 1, "jpg")).toBe("ai-image-1733 · katman 2.jpg");
+    // A temporary source's prefix never makes a layer temporary by itself.
+    expect(layerFileName("gecici-katman.png", 0, "png")).toBe("katman · katman 1.png");
+  });
+
+  it("for the post editor: temporary layers, the temporary source deleted at the end", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    await seedSource(state, { originalFilename: "gecici-Tarla sahnesi.png" });
+    const gemini = geminiLayers(await threeLayers());
+    const deps = makeDeps(api, gemini.fetchFn);
+    const payload = ImageLayersPayload.parse({ sourceAssetId: SOURCE_ID, temporary: true });
+    const out = await createImageLayersHandler(deps).run(payload, ctxFor(payload));
+    expect(out.layers).toHaveLength(3);
+    expect(state.assetDeletes).toEqual([SOURCE_ID]);
+    expect(state.assetRecords.map((a) => a.originalFilename)).toEqual([
+      "gecici-Tarla sahnesi · katman 1.png",
+      "gecici-Tarla sahnesi · katman 2.png",
+      "gecici-Tarla sahnesi · katman 3.png",
+    ]);
+  });
+
+  it("never deletes a person's own source", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    // A generated picture of the brand's media (not a temporary file), split for the editor.
+    await seedSource(state);
+    const gemini = geminiLayers(await threeLayers());
+    const deps = makeDeps(api, gemini.fetchFn);
+    const payload = ImageLayersPayload.parse({ sourceAssetId: SOURCE_ID, temporary: true });
+    await createImageLayersHandler(deps).run(payload, ctxFor(payload));
+    expect(state.assetDeletes).toEqual([]);
+    expect(state.assetRecords.map((a) => a.id)).toContain(SOURCE_ID);
   });
 });
