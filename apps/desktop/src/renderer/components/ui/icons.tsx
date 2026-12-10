@@ -44,6 +44,7 @@ export {
   MessagesSquare as IconComments,
   Mic as IconMic,
   Minimize2 as IconMinimize,
+  Minus as IconMinus,
   Music as IconAudio,
   Package as IconPackage,
   Palette as IconPalette,

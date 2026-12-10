@@ -20,7 +20,7 @@ import { PublishDetailsSection } from "../../post-detail/publish-details.tsx";
 import { useContentSchedules } from "../../posts/data.ts";
 import { PostLinks } from "../../posts/post-links.tsx";
 import { DetailsGenerator } from "./details-generator.tsx";
-import { Body, Section } from "./fields.tsx";
+import { Section } from "./fields.tsx";
 
 const PLATFORM_LABEL: Record<Platform, string> = {
   instagram: "Instagram",
@@ -119,61 +119,61 @@ export function CaptionPanel({
         {...(onBeforeGenerate ? { onBeforeGenerate } : {})}
         {...(getVersion ? { getVersion } : {})}
       />
-      <div className="px-4 pt-3">
-        <div role="tablist" aria-label="Platform" className="flex rounded-full bg-field p-0.5">
-          {platforms.map((p) => (
-            <button
-              key={p}
-              type="button"
-              role="tab"
-              aria-selected={platform === p}
-              onClick={() => setPlatform(p)}
-              className={cn(
-                "h-7 flex-1 rounded-full text-body",
-                platform === p ? "bg-popover text-fg shadow-sm" : "text-fg-2 hover:text-fg",
-              )}
-            >
-              {PLATFORM_LABEL[p]}
-            </button>
-          ))}
+      {/* One platform: nothing to choose between. */}
+      {platforms.length > 1 && (
+        <div className="px-4 pt-1">
+          <div role="tablist" aria-label="Platform" className="flex rounded-full bg-field p-0.5">
+            {platforms.map((p) => (
+              <button
+                key={p}
+                type="button"
+                role="tab"
+                aria-selected={platform === p}
+                onClick={() => setPlatform(p)}
+                className={cn(
+                  "h-7 flex-1 rounded-full text-body",
+                  platform === p ? "bg-popover text-fg shadow-sm" : "text-fg-2 hover:text-fg",
+                )}
+              >
+                {PLATFORM_LABEL[p]}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
       <Section
         title="Açıklama"
         action={
-          <span className={cn("text-footnote tabular-nums", over ? "text-danger" : "text-fg-3")}>
+          <span
+            className={cn("pr-2 text-footnote tabular-nums", over ? "text-danger" : "text-fg-3")}
+          >
             {count.toLocaleString("tr-TR")} / {limit.toLocaleString("tr-TR")}
           </span>
         }
       >
-        <Body>
-          <div className="rounded-[14px] bg-field px-3 py-2 focus-within:ring-2 focus-within:ring-accent/70">
-            <textarea
-              aria-label="Açıklama"
-              value={body}
-              disabled={locked}
-              rows={9}
-              onChange={(e) => {
-                setBody(e.target.value);
-                setEdited(true);
-              }}
-              className="w-full resize-none bg-transparent text-body text-fg outline-none"
-            />
-            {cutAt !== null && (
-              <div className="mt-1 flex items-center gap-2 text-caption text-fg-3">
-                <span className="h-px flex-1 bg-hairline" />
-                ilk {preview} karakter akışta görünür
-              </div>
-            )}
-          </div>
-        </Body>
+        <div className="flex flex-col gap-1.5 px-4">
+          <textarea
+            aria-label="Açıklama"
+            value={body}
+            disabled={locked}
+            rows={9}
+            onChange={(e) => {
+              setBody(e.target.value);
+              setEdited(true);
+            }}
+            className="selectable w-full resize-none rounded-[14px] bg-field px-3 py-2 text-body text-fg outline-none focus:ring-2 focus:ring-accent/70 disabled:opacity-60"
+          />
+          {cutAt !== null && (
+            <p className="text-footnote text-fg-3">Akışta ilk {preview} karakter görünür.</p>
+          )}
+        </div>
       </Section>
       <Section
         title="Hashtag'ler"
         action={
           <span
             className={cn(
-              "text-footnote tabular-nums",
+              "pr-2 text-footnote tabular-nums",
               tagLimit !== null && effectiveTags.length > tagLimit ? "text-danger" : "text-fg-3",
             )}
           >
@@ -182,7 +182,7 @@ export function CaptionPanel({
           </span>
         }
       >
-        <Body className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap gap-1.5 px-4">
           {tags.map((t) => (
             <span
               key={t}
@@ -222,14 +222,15 @@ export function CaptionPanel({
               className="h-6 w-24 rounded-full bg-transparent px-2 text-footnote text-fg outline-none placeholder:text-fg-3 focus:bg-field"
             />
           )}
-        </Body>
+        </div>
       </Section>
-      <div className="flex flex-col gap-4 border-t border-hairline px-4 py-3">
-        <PublishDetailsSection
-          content={content}
-          slides={snapshot.current?.slides ?? []}
-          onSaved={(fresh) => editor.replaceContent(fresh)}
-        />
+      <PublishDetailsSection
+        flat
+        content={content}
+        slides={snapshot.current?.slides ?? []}
+        onSaved={(fresh) => editor.replaceContent(fresh)}
+      />
+      <div className="px-4 py-3 empty:hidden">
         <PostPerformancePanel contentId={content.id} schedules={schedules.data ?? []} />
       </div>
       {dirty && !locked && (

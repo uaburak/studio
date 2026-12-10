@@ -5,6 +5,7 @@
 import type { Content } from "@studio/contract";
 import { useMemo, useState } from "react";
 import { Button, Spinner } from "../../../components/ui/controls.tsx";
+import { IconSparkles } from "../../../components/ui/icons.tsx";
 import { describeError, useApi } from "../../../lib/api.ts";
 import { useJobsSnapshot } from "../../../state/studio.tsx";
 import { detailsBlocker, detailsState, latestDetailsJob } from "../details.ts";
@@ -59,7 +60,7 @@ export function DetailsGenerator({
   };
 
   return (
-    <div className="flex flex-col gap-1.5 border-b border-hairline px-4 py-3">
+    <div className="flex flex-col gap-1.5 px-4 pt-3 pb-1">
       <div className="flex items-center gap-2">
         <Button
           variant="secondary"
@@ -68,6 +69,7 @@ export function DetailsGenerator({
           title={blocker ?? "Tasarıma göre açıklama, hashtag, başlık ve post bilgilerini yazar"}
           onClick={() => void start()}
         >
+          <IconSparkles size={13} />
           Bilgileri üret
         </Button>
         {state.kind === "running" && (

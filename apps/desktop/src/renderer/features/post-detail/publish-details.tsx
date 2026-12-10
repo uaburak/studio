@@ -12,7 +12,7 @@ import {
   type Slide,
 } from "@studio/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   cn,
@@ -22,7 +22,13 @@ import {
   TagPill,
   TextField,
 } from "../../components/ui/controls.tsx";
-import { IconChevronDown, IconChevronRight, IconClose } from "../../components/ui/icons.tsx";
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconClose,
+  IconMinus,
+  IconPlus,
+} from "../../components/ui/icons.tsx";
 import { Select } from "../../components/ui/select.tsx";
 import { assetUrl, describeError, useApi } from "../../lib/api.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
@@ -64,6 +70,64 @@ function Label({ children, hint }: { children: React.ReactNode; hint?: React.Rea
       <span className="text-footnote font-medium text-fg-2">{children}</span>
       {hint && <span className="text-footnote text-fg-3">{hint}</span>}
     </div>
+  );
+}
+
+/** The edit panel's Açıklama tab: no card, each field a panel section that opens on demand. */
+const FlatContext = createContext(false);
+
+/**
+ * One field of the details. In a card: a label over it. In the panel (flat): a section as the
+ * Design panel's (title, + to open), open from the start only when it holds something.
+ */
+function Field({
+  title,
+  hint,
+  filled,
+  children,
+}: {
+  title: string;
+  hint?: React.ReactNode;
+  filled: boolean;
+  children: React.ReactNode;
+}) {
+  const flat = useContext(FlatContext);
+  const [open, setOpen] = useState(filled);
+  useEffect(() => {
+    if (filled) setOpen(true);
+  }, [filled]);
+  if (!flat)
+    return (
+      <div className="flex flex-col gap-1.5">
+        <Label hint={hint}>{title}</Label>
+        {children}
+      </div>
+    );
+  return (
+    <section aria-label={title} className="border-b border-hairline">
+      <div className="flex h-10 items-center gap-2 pr-2 pl-4">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className={cn(
+            "min-w-0 flex-1 truncate text-left text-footnote font-semibold",
+            open ? "text-fg" : "text-fg-2 hover:text-fg",
+          )}
+        >
+          {title}
+        </button>
+        {open && hint && <span className="shrink-0 text-footnote text-fg-3">{hint}</span>}
+        <IconButton
+          icon={open ? <IconMinus size={14} /> : <IconPlus size={14} />}
+          label={open ? `${title} bölümünü kapat` : `${title} bölümünü aç`}
+          size={24}
+          tooltip={false}
+          onClick={() => setOpen((o) => !o)}
+        />
+      </div>
+      {open && <div className="flex flex-col gap-1.5 px-4 pb-3">{children}</div>}
+    </section>
   );
 }
 
@@ -121,6 +185,7 @@ export function PublishDetailsSection({
   onSaved,
   collapsible = false,
   defaultOpen = true,
+  flat = false,
 }: {
   content: Content;
   /** The current version's slides (alternative texts, people tags, the Reels duration). */
@@ -129,6 +194,8 @@ export function PublishDetailsSection({
   /** Starts folded with a one-line summary (the schedule sheet). */
   collapsible?: boolean;
   defaultOpen?: boolean;
+  /** The edit panel's Açıklama tab: no card and no title, each field its own panel section. */
+  flat?: boolean;
 }) {
   const api = useApi();
   const queryClient = useQueryClient();
@@ -212,6 +279,139 @@ export function PublishDetailsSection({
     </div>
   );
 
+  const fieldList = (
+    <>
+      {fields.firstComment && (
+        <FirstComment
+          value={draft.firstComment ?? ""}
+          kinds={kinds}
+          disabled={locked}
+          onChange={(firstComment) => update({ firstComment })}
+        />
+      )}
+      {fields.altText && slides.length > 0 && (
+        <AltTexts draft={draft} slides={slides} disabled={locked} onChange={setDraft} />
+      )}
+      {fields.location && (
+        <LocationField
+          brandId={content.brandId}
+          value={draft.location ?? null}
+          disabled={locked}
+          onChange={(location) => update({ location })}
+        />
+      )}
+      {fields.collaborators && (
+        <Collaborators
+          value={draft.collaborators ?? []}
+          disabled={locked}
+          onChange={(collaborators) => update({ collaborators })}
+        />
+      )}
+      {fields.userTags && (
+        <PeopleTags
+          tags={draft.userTags ?? []}
+          slides={slides}
+          positions={tagsHavePositions(kinds)}
+          disabled={locked}
+          onChange={(userTags) => update({ userTags })}
+        />
+      )}
+      {fields.reelCover && (
+        <ReelCoverField
+          brandId={content.brandId}
+          value={draft.reelCover ?? null}
+          durationMs={slides[0] ? readReelVersionInfo(slides[0].html).durationMs : null}
+          disabled={locked}
+          onChange={(reelCover) => update({ reelCover })}
+        />
+      )}
+    </>
+  );
+  const lockedNote = locked && (
+    <p className={cn("text-footnote text-fg-2", flat && "border-b border-hairline px-4 py-3")}>
+      Post yayınlandı ya da yayınlanıyor; yayın ayrıntıları artık değiştirilemez.
+    </p>
+  );
+  const shareToFeed = fields.shareToFeed && (
+    <div
+      className={cn(
+        "flex items-center gap-2",
+        flat && "h-10 justify-between border-b border-hairline px-4",
+      )}
+      title="Reels profil ızgarasında da görünür."
+    >
+      {flat && <span className="text-footnote font-semibold text-fg">Akışta da göster</span>}
+      <Switch
+        label="Akışta da göster"
+        checked={draft.shareToFeed !== false}
+        disabled={locked}
+        onChange={(on) => update({ shareToFeed: on })}
+      />
+      {!flat && (
+        <>
+          <span className="text-body text-fg">Akışta da göster</span>
+          <span className="text-footnote text-fg-3">Reels profil ızgarasında da görünür.</span>
+        </>
+      )}
+    </div>
+  );
+  const notes = (
+    <>
+      {issues.length > 0 && (
+        <ul className={cn("flex flex-col gap-0.5", flat && "px-4 pt-3")}>
+          {issues.map((i) => (
+            <li
+              key={i.text}
+              className={cn("text-footnote", i.tone === "danger" ? "text-danger" : "text-fg-2")}
+            >
+              {i.tone === "danger" ? "✕" : "!"} {i.text}
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && (
+        <p role="alert" className={cn("selectable text-footnote text-danger", flat && "px-4 pt-3")}>
+          {error}
+        </p>
+      )}
+    </>
+  );
+  const revert = () => {
+    setDraft(stored ?? {});
+    setError(null);
+  };
+
+  if (flat)
+    return (
+      <FlatContext.Provider value={true}>
+        <section
+          aria-label="Yayın ayrıntıları"
+          className="flex flex-col [&_textarea]:rounded-[14px] [&_textarea]:shadow-none"
+        >
+          {lockedNote}
+          {fieldList}
+          {shareToFeed}
+          {notes}
+          {dirty && !locked && (
+            <div className="flex items-center justify-end gap-2 px-4 py-3">
+              <span className="mr-auto text-footnote text-fg-3">Ayrıntılar kaydedilmedi</span>
+              <Button size="sm" variant="ghost" disabled={saving} onClick={revert}>
+                Geri al
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={saving || blocking}
+                onClick={() => void save()}
+              >
+                {saving ? "Kaydediliyor…" : "Kaydet"}
+              </Button>
+            </div>
+          )}
+        </section>
+      </FlatContext.Provider>
+    );
+
   return (
     <section
       aria-label="Yayın ayrıntıları"
@@ -220,96 +420,14 @@ export function PublishDetailsSection({
       {header}
       {open && (
         <>
-          {locked && (
-            <p className="text-footnote text-fg-2">
-              Post yayınlandı ya da yayınlanıyor; yayın ayrıntıları artık değiştirilemez.
-            </p>
-          )}
-          {fields.firstComment && (
-            <FirstComment
-              value={draft.firstComment ?? ""}
-              kinds={kinds}
-              disabled={locked}
-              onChange={(firstComment) => update({ firstComment })}
-            />
-          )}
-          {fields.altText && slides.length > 0 && (
-            <AltTexts draft={draft} slides={slides} disabled={locked} onChange={setDraft} />
-          )}
-          {fields.location && (
-            <LocationField
-              brandId={content.brandId}
-              value={draft.location ?? null}
-              disabled={locked}
-              onChange={(location) => update({ location })}
-            />
-          )}
-          {fields.collaborators && (
-            <Collaborators
-              value={draft.collaborators ?? []}
-              disabled={locked}
-              onChange={(collaborators) => update({ collaborators })}
-            />
-          )}
-          {fields.userTags && (
-            <PeopleTags
-              tags={draft.userTags ?? []}
-              slides={slides}
-              positions={tagsHavePositions(kinds)}
-              disabled={locked}
-              onChange={(userTags) => update({ userTags })}
-            />
-          )}
-          {fields.reelCover && (
-            <ReelCoverField
-              brandId={content.brandId}
-              value={draft.reelCover ?? null}
-              durationMs={slides[0] ? readReelVersionInfo(slides[0].html).durationMs : null}
-              disabled={locked}
-              onChange={(reelCover) => update({ reelCover })}
-            />
-          )}
-          {fields.shareToFeed && (
-            <div className="flex items-center gap-2">
-              <Switch
-                label="Akışta da göster"
-                checked={draft.shareToFeed !== false}
-                disabled={locked}
-                onChange={(on) => update({ shareToFeed: on })}
-              />
-              <span className="text-body text-fg">Akışta da göster</span>
-              <span className="text-footnote text-fg-3">Reels profil ızgarasında da görünür.</span>
-            </div>
-          )}
-          {issues.length > 0 && (
-            <ul className="flex flex-col gap-0.5">
-              {issues.map((i) => (
-                <li
-                  key={i.text}
-                  className={cn("text-footnote", i.tone === "danger" ? "text-danger" : "text-fg-2")}
-                >
-                  {i.tone === "danger" ? "✕" : "!"} {i.text}
-                </li>
-              ))}
-            </ul>
-          )}
-          {error && (
-            <p role="alert" className="selectable text-footnote text-danger">
-              {error}
-            </p>
-          )}
+          {lockedNote}
+          {fieldList}
+          {shareToFeed}
+          {notes}
           {!locked && (
             <div className="flex items-center justify-end gap-2">
               <span className="mr-auto text-footnote text-fg-3">Onayı değiştirmez.</span>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={!dirty || saving}
-                onClick={() => {
-                  setDraft(stored ?? {});
-                  setError(null);
-                }}
-              >
+              <Button size="sm" variant="secondary" disabled={!dirty || saving} onClick={revert}>
                 Geri al
               </Button>
               <Button
@@ -343,10 +461,11 @@ function FirstComment({
 }) {
   const usage = commentUsage(value, kinds);
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label hint={<span className={usage.over ? "text-danger" : undefined}>{usage.label}</span>}>
-        İlk yorum
-      </Label>
+    <Field
+      title="İlk yorum"
+      filled={value.length > 0}
+      hint={<span className={usage.over ? "text-danger" : undefined}>{usage.label}</span>}
+    >
       <textarea
         aria-label="İlk yorum"
         className={FIELD}
@@ -356,7 +475,7 @@ function FirstComment({
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
       />
-    </div>
+    </Field>
   );
 }
 
@@ -371,23 +490,24 @@ function AltTexts({
   disabled: boolean;
   onChange(d: PublishDetails): void;
 }) {
+  const flat = useContext(FlatContext);
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label
-        hint={
-          !disabled && (
-            <button
-              type="button"
-              className="text-accent-text hover:underline"
-              onClick={() => onChange(autoAltTexts(draft, slides, { force: true }))}
-            >
-              Karelerden yeniden doldur
-            </button>
-          )
-        }
-      >
-        Alternatif metin
-      </Label>
+    <Field
+      title="Alternatif metin"
+      // Texts filled from the slides are there without anyone asking: only a written one opens it.
+      filled={slides.some((_, i) => !!draft.altTexts?.[i] && draft.altTextSources?.[i] !== "auto")}
+      hint={
+        !disabled && (
+          <button
+            type="button"
+            className="text-accent-text hover:underline"
+            onClick={() => onChange(autoAltTexts(draft, slides, { force: true }))}
+          >
+            {flat ? "Yeniden doldur" : "Karelerden yeniden doldur"}
+          </button>
+        )
+      }
+    >
       {slides.map((slide, i) => {
         const text = draft.altTexts?.[i] ?? "";
         const auto = draft.altTextSources?.[i] === "auto";
@@ -405,7 +525,7 @@ function AltTexts({
                 disabled={disabled}
                 onChange={(e) => onChange(editAltText(draft, i, e.target.value))}
               />
-              {auto && text && (
+              {auto && text && !flat && (
                 <span className="text-footnote text-fg-3">
                   Karedeki yazıdan dolduruldu; düzenleyebilirsin.
                 </span>
@@ -414,7 +534,7 @@ function AltTexts({
           </div>
         );
       })}
-    </div>
+    </Field>
   );
 }
 
@@ -464,8 +584,7 @@ function LocationField({
     }
   };
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label>Konum</Label>
+    <Field title="Konum" filled={!!value}>
       <div className="flex items-center gap-2">
         <Select
           label="Konum"
@@ -521,7 +640,7 @@ function LocationField({
           </div>
         </div>
       )}
-    </div>
+    </Field>
   );
 }
 
@@ -547,8 +666,7 @@ function Collaborators({
     if (!invalid.length) setText("");
   };
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label hint={`${value.length}/${max}`}>Ortak paylaşım</Label>
+    <Field title="Ortak paylaşım" filled={value.length > 0} hint={`${value.length}/${max}`}>
       {value.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {value.map((u) => (
@@ -594,7 +712,7 @@ function Collaborators({
       <span className="text-footnote text-fg-3">
         Davet edilen hesap kabul ederse post onun profilinde de görünür.
       </span>
-    </div>
+    </Field>
   );
 }
 
@@ -642,12 +760,11 @@ function PeopleTags({
   };
   const shown = positions ? tags.filter((t) => t.slide === slide) : tags;
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label
-        hint={positions ? "Görselde kişinin yerine tıklayın" : "Reels'te yalnızca kullanıcı adı"}
-      >
-        Kişi etiketleri
-      </Label>
+    <Field
+      title="Kişi etiketleri"
+      filled={tags.length > 0}
+      hint={positions ? "Görselde kişinin yerine tıklayın" : "Reels'te yalnızca kullanıcı adı"}
+    >
       {positions && slides.length > 1 && (
         <div className="flex gap-1.5 overflow-x-auto pb-1">
           {slides.map((s, i) => (
@@ -753,7 +870,7 @@ function PeopleTags({
           ))}
         </ul>
       )}
-    </div>
+    </Field>
   );
 }
 
@@ -783,8 +900,7 @@ function ReelCoverField({
   });
   const max = durationMs ?? 90_000;
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label>Reels kapağı</Label>
+    <Field title="Reels kapağı" filled={!!value}>
       <SegmentedControl<CoverMode>
         className="self-start"
         label="Reels kapağı"
@@ -850,6 +966,6 @@ function ReelCoverField({
           </span>
         </>
       )}
-    </div>
+    </Field>
   );
 }
