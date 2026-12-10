@@ -4,8 +4,10 @@ import {
   ContentGeneratePayload,
   ContentReviseRequest,
   ContentReviseResult,
+  DEFAULT_IMAGE_MODEL,
   GenerationEstimate,
   GenerationEstimateQuery,
+  imageOutputTokens,
   isRetryableJob,
   Job,
   PlanGenerate,
@@ -247,9 +249,9 @@ const REEL_GEMINI_MODEL = "gemini-2.5-pro";
 const REEL_INPUT_TOKENS = 60_000;
 const REEL_OUTPUT_TOKENS = 30_000;
 /** The worker's default picture model (apps/worker STUDIO_GEMINI_IMAGE_MODEL) and a priced twin. */
-const IMAGE_MODELS = ["gemini-nano-banana-2.1", "gemini-3.1-flash-image"];
-/** Image output tokens of one 1K picture; a short prompt. */
-const IMAGE_OUTPUT_TOKENS = 1_290;
+const IMAGE_MODELS = [DEFAULT_IMAGE_MODEL, "gemini-3.1-flash-image"];
+/** The picture size image jobs default to (`ImageGeneratePayload.imageSize`); a short prompt. */
+const IMAGE_SIZE = "2K";
 const IMAGE_PROMPT_TOKENS = 600;
 /** Two generations finishing further apart than this were not one run. */
 const BATCH_GAP_MS = 30 * 60_000;
@@ -348,7 +350,7 @@ function defaultImageUsd(at: Date): number {
         provider: "gemini",
         model,
         inputTokens: IMAGE_PROMPT_TOKENS,
-        imageOutputTokens: IMAGE_OUTPUT_TOKENS,
+        imageOutputTokens: imageOutputTokens(model, IMAGE_SIZE),
       },
       at,
     );

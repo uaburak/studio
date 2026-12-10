@@ -34,6 +34,7 @@ import {
   checkPlanPeriod,
   computeContentHash,
   DEFAULT_IMAGE_ATTEMPTS,
+  DEFAULT_IMAGE_MODEL,
   type EngineSource,
   ESTIMATE_CONFIRM_THRESHOLD,
   elevenLabsCostUsd,
@@ -41,6 +42,7 @@ import {
   GenerationEngine,
   IMAGE_ASPECT_RATIOS,
   ImageOccasion,
+  imageOutputTokens,
   isHandMadeItem,
   isStrongSimilarity,
   isTerminalJobStatus,
@@ -3889,7 +3891,7 @@ export class StudioToolExecutor {
       state: "running",
       summary: null,
     });
-    const model = this.options.imageModel ?? "gemini-nano-banana-2.1";
+    const model = this.options.imageModel ?? DEFAULT_IMAGE_MODEL;
     const decision = await this.awaitConsent({
       tool,
       title:
@@ -4323,7 +4325,7 @@ export class StudioToolExecutor {
         };
       }
 
-      const model = this.options.imageModel ?? "gemini-nano-banana-2.1";
+      const model = this.options.imageModel ?? DEFAULT_IMAGE_MODEL;
       const decision = await this.awaitConsent({
         tool,
         title: `"${product.name}" fotoğrafını iyileştir (ücretli)`,
@@ -4978,7 +4980,7 @@ export class StudioToolExecutor {
         );
         detail = `${detail}\n${slotImageConsentDetail({
           aspectRatio: slotAspectLabel(ratios),
-          model: this.options.imageModel ?? "gemini-nano-banana-2.1",
+          model: this.options.imageModel ?? DEFAULT_IMAGE_MODEL,
           posts: slotPosts,
           products: named.map((p) => p.name),
           prompt: plan.title || "plan görselleri",
@@ -5674,7 +5676,7 @@ export class StudioToolExecutor {
         };
       }
 
-      const model = this.options.imageModel ?? "gemini-nano-banana-2.1";
+      const model = this.options.imageModel ?? DEFAULT_IMAGE_MODEL;
       const decision = await this.awaitConsent({
         tool,
         title: "AI görsel üret (ücretli)",
@@ -6272,8 +6274,6 @@ export function slotImageConsentDetail(input: {
   ].join("\n");
 }
 
-/** Typical image output tokens of one generated picture (Gemini image models, 1K–2K). */
-const IMAGE_OUTPUT_TOKENS = 1_290;
 /** Typical input tokens of one reference picture. */
 const REFERENCE_IMAGE_TOKENS = 560;
 
@@ -6324,7 +6324,7 @@ export function aiImageConsentDetail(input: {
     provider: "gemini",
     model: input.model,
     inputTokens: Math.ceil(input.prompt.length / 4) + input.references * REFERENCE_IMAGE_TOKENS,
-    imageOutputTokens: IMAGE_OUTPUT_TOKENS,
+    imageOutputTokens: imageOutputTokens(input.model, input.imageSize),
   });
   const usd = one === null ? null : one * count;
   const money = (v: number) => `${Math.max(v, 0.001).toFixed(3).replace(".", ",")} $`;

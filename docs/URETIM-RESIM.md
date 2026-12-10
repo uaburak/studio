@@ -437,7 +437,7 @@ yeniden üretir (izin kartındaki tutar en çok N denemeyi gösterir) ve en iyi 
    fotoğraflar. Ürünün fotoğrafları her işte piksellerden ölçülür; dekupe ya da beyaz stüdyo olan
    en iyi referanstır (`reference-prep.ts`): beyaza 60 px payla oturtulup 2× büyütülür (Image 1) ve
    etiketin orta bölümü 3× yakın plan olarak eklenir (Image 2); diğer fotoğraflar sonra gelir.
-   Model `gemini-nano-banana-2.1`, `imageConfig {aspectRatio, imageSize: 2K}`, `responseModalities:
+   Model `gemini-nano-banana-3`, `imageConfig {aspectRatio, imageSize: 2K}`, `responseModalities:
    [IMAGE]`. `strategy` ve `preserveProductLabel` istek alanları eski çağrılar için durur ama yok
    sayılır; sohbet aracında ve Mac'in "Yeniden üret" formunda kesip yapıştırma seçeneği yoktur.
 3. **Prompt** (`product-prompt.ts`, Wecra'da işe yarayan Harvest More tarifi): "photorealistic
@@ -480,10 +480,10 @@ yeniden üretir (izin kartındaki tutar en çok N denemeyi gösterir) ve en iyi 
    etiket, ambalaj, miktar, fotoğraf türü ve seçilecek stratejiyi verir; `generate_ai_image`
    `strategy` ve `maxAttempts` alır; izin kartı "görsel başına en çok 3 deneme: en çok ≈ …" yazar.
 
-Maliyet (fiyat tablosu `@studio/contract` ai-pricing, `gemini-nano-banana-2.1`): bir 2K deneme ≈ 0,04 $
-(görsel çıkışı ~1.290 token × 30 $/M + istem); kontrol (Gemini Pro görsel karşılaştırma) ≈ 0,01–0,02 $;
-etiket okuma ilk seferde ≈ 0,01 $, sonra önbellekten. Görsel başına: tek denemede ≈ 0,05–0,06 $, en kötü
-durumda (3 deneme) ≈ 0,15–0,18 $.
+Maliyet (fiyat tablosu `@studio/contract` ai-pricing, `gemini-nano-banana-3`): bir 2K deneme ≈ 0,05 $
+(görsel çıkışı 1.680 token × 30 $/M + istem; 1K 1.120 token ≈ 0,034 $); kontrol (Gemini Pro görsel
+karşılaştırma) ≈ 0,01–0,02 $; etiket okuma ilk seferde ≈ 0,01 $, sonra önbellekten. Görsel başına: tek
+denemede ≈ 0,06–0,07 $, en kötü durumda (3 deneme) ≈ 0,18–0,21 $.
 
 ### Düzeltme (2026-11-30 akşam, canlı deneme: Partner Agro / Stoller Algrow)
 

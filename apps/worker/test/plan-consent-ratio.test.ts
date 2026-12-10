@@ -187,7 +187,7 @@ describe("the plan paths' consent card names the ratio the picture gets", () => 
       const [card] = consents(c.state);
       expect(ratioOf(card?.detail ?? null)).toBe("3:4");
       expect(card?.detail).not.toContain("4:5");
-      expect(card?.detail).toMatch(/Model: gemini-nano-banana-2\.1 · 2K · 3:4 · tahmini ≈/);
+      expect(card?.detail).toMatch(/Model: gemini-nano-banana-3 · 2K · 3:4 · tahmini ≈/);
       expect(c.state.planGenerates[0]?.input.slotImage).toMatchObject({ consented: true });
     } finally {
       c.stop();

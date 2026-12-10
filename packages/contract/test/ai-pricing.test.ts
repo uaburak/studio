@@ -5,11 +5,15 @@ import {
   AiUsageRecordInput,
   aiCallCostUsd,
   ClaudeAccount,
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_IMAGE_OUTPUT_TOKENS,
   ELEVENLABS_PRICES,
   ELEVENLABS_PRICING_CHECKED_AT,
   elevenLabsCostUsd,
+  GEMINI_PRICES,
   geminiCostUsd,
   geminiPriceFor,
+  imageOutputTokens,
   openAiCostUsd,
   WorkerAiSettings,
 } from "../src/index.ts";
@@ -74,6 +78,49 @@ describe("AI prices (S7, U8)", () => {
     ).toBeCloseTo((1_000 * 1.5 + 1_290 * 30) / 1e6, 9);
     expect(aiCallCostUsd({ provider: "claude", model: "opus", inputTokens: 5 })).toBe(0);
     expect(aiCallCostUsd({ provider: "openai", model: "unknown", inputTokens: 5 })).toBeNull();
+  });
+
+  it("prices the default picture model, Nano Banana 3, apart from 2.1", () => {
+    expect(DEFAULT_IMAGE_MODEL).toBe("gemini-nano-banana-3");
+    const nb3 = GEMINI_PRICES["gemini-nano-banana-3"]?.[0];
+    const nb21 = GEMINI_PRICES["gemini-nano-banana-2.1"]?.[0];
+    expect(nb3).toMatchObject({ input: 1.5, output: 7.5, outputImage: 30 });
+    // The longest-prefix match keeps the two models apart (same rates, separate entries).
+    expect(geminiPriceFor("gemini-nano-banana-3")).toBe(nb3);
+    expect(geminiPriceFor("models/gemini-nano-banana-3")).toBe(nb3);
+    expect(geminiPriceFor("gemini-nano-banana-3-preview")).toBe(nb3);
+    expect(geminiPriceFor("gemini-nano-banana-2.1")).toBe(nb21);
+    expect(geminiPriceFor("gemini-nano-banana-2.1-preview")).toBe(nb21);
+    expect(nb3).not.toBe(nb21);
+    // Another version is another model: unpriced until it is added.
+    expect(geminiPriceFor("gemini-nano-banana-3.1")).toBeNull();
+    expect(geminiPriceFor("gemini-nano-banana-2")).toBeNull();
+    // One picture (pricing page, 2026-12-10): 1K ≈ 0.0336 $, 2K ≈ 0.0504 $.
+    const picture = (size: string) =>
+      aiCallCostUsd({
+        provider: "gemini",
+        model: DEFAULT_IMAGE_MODEL,
+        inputTokens: 0,
+        imageOutputTokens: imageOutputTokens(DEFAULT_IMAGE_MODEL, size),
+      });
+    expect(picture("1K")).toBeCloseTo(0.0336, 9);
+    expect(picture("2K")).toBeCloseTo(0.0504, 9);
+    expect(picture("4K")).toBeCloseTo(0.1134, 9);
+  });
+
+  it("counts a picture's output tokens by model and size", () => {
+    expect(imageOutputTokens("gemini-nano-banana-3", "1K")).toBe(1_120);
+    expect(imageOutputTokens("gemini-nano-banana-3", "2K")).toBe(1_680);
+    expect(imageOutputTokens("gemini-nano-banana-3", "4K")).toBe(3_780);
+    expect(imageOutputTokens("gemini-nano-banana-3", "8K")).toBe(11_340);
+    expect(imageOutputTokens("models/gemini-nano-banana-3", "2K")).toBe(1_680);
+    // Older models and sizes the table does not list keep the flat estimate.
+    expect(DEFAULT_IMAGE_OUTPUT_TOKENS).toBe(1_290);
+    expect(imageOutputTokens("gemini-nano-banana-2.1", "1K")).toBe(1_290);
+    expect(imageOutputTokens("gemini-nano-banana-2.1", "2K")).toBe(1_290);
+    expect(imageOutputTokens("gemini-3.1-flash-image", "2K")).toBe(1_290);
+    expect(imageOutputTokens("gemini-nano-banana-3.1", "2K")).toBe(1_290);
+    expect(imageOutputTokens("gemini-nano-banana-3", "16K")).toBe(1_290);
   });
 });
 

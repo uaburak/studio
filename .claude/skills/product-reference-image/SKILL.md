@@ -58,13 +58,14 @@ Talimat İngilizce, etiket metni kendi dilinde ve tırnak içinde olur. Bölüml
 
 ```bash
 node --env-file=.env .claude/skills/product-reference-image/scripts/generate.mjs \
-  --model gemini-nano-banana-2.1 --aspect 4:5 --size 2K \
+  --model gemini-nano-banana-3 --aspect 4:5 --size 2K \
   --ref <urun.png> --ref <etiket-yakin-plan.png> \
   --prompt-file <talimat.txt> --out <cikti-klasoru>
 ```
 
-- Model: `gemini-nano-banana-2.1`. Testte referansı daha yüksek çözünürlükte
-  okuduğu için etiket metnini `gemini-3-pro-image` modelinden daha doğru yazdı.
+- Model: `gemini-nano-banana-3` (Studio'nun varsayılanı). Önceki `gemini-nano-banana-2.1`,
+  testte referansı daha yüksek çözünürlükte okuduğu için etiket metnini `gemini-3-pro-image`
+  modelinden daha doğru yazdı; gerekirse `--model gemini-nano-banana-2.1` ile ona dönülür.
 - Boyut: 2K (4:5 için 1856×2304). Çıktıyı küçültme.
 - Etiketin yakın planı için ürünü sıkıca kırpıp büyüt (`scripts/zoom.sh`).
 - Anahtar `.env` dosyasından okunur; hiçbir yere yazdırma.

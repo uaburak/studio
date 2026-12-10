@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   type AiProviderStatus,
   type ClaudeAccount,
+  DEFAULT_IMAGE_MODEL,
   type GeminiAccount,
   isAllowedCloudPublisherUrl,
 } from "@studio/contract";
@@ -68,7 +69,7 @@ const AgentEnv = z.object({
   STUDIO_GEMINI_MODEL_FLASH_LITE: z.string().trim().min(1).optional(),
   STUDIO_GEMINI_MODEL_FLASH: z.string().trim().min(1).optional(),
   STUDIO_GEMINI_MODEL_PRO: z.string().trim().min(1).optional(),
-  STUDIO_GEMINI_IMAGE_MODEL: z.string().min(1).default("gemini-nano-banana-2.1"),
+  STUDIO_GEMINI_IMAGE_MODEL: z.string().min(1).default(DEFAULT_IMAGE_MODEL),
 
   // --- Other providers (roadmap 7): Codex CLI, OpenAI API (key in the vault), Antigravity CLI ---
   STUDIO_CODEX_BIN: z.string().min(1).default("codex"),

@@ -320,7 +320,7 @@ describe("image.generate handler & product label preservation (U9)", () => {
 
     expect(gemini.seen).toHaveLength(1);
     expect(gemini.seen[0]?.url).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-2.1:generateContent",
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent",
     );
     expect(gemini.seen[0]?.headers.get("x-goog-api-key")).toBe("secret-img-key");
     expect(gemini.seen[0]?.body.generationConfig).toEqual({
@@ -343,6 +343,29 @@ describe("image.generate handler & product label preservation (U9)", () => {
     });
     expect(out).not.toHaveProperty("cutout");
     expect(out).not.toHaveProperty("placement");
+  });
+
+  it("STUDIO_GEMINI_IMAGE_MODEL still goes back to the earlier model", async () => {
+    const { api } = createFakeApi({ brands: [fakeBrand()] });
+    const gemini = geminiScene(await createScenePng(1080, 1350));
+    const env = {
+      GEMINI_API_KEY: "secret-img-key",
+      STUDIO_GEMINI_IMAGE_MODEL: "gemini-nano-banana-2.1",
+    };
+    const handler = createImageGenerateHandler(makeDeps(api, env, gemini.fetchFn));
+    const payload = {
+      prompt: "Sabah ışığında sürülü tarla",
+      aspectRatio: "4:5" as const,
+      imageSize: "2K" as const,
+      referenceAssetIds: [],
+      preserveProductLabel: false,
+    };
+
+    await handler.run(payload, imageJobCtx(payload));
+
+    expect(gemini.seen[0]?.url).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-2.1:generateContent",
+    );
   });
 });
 
