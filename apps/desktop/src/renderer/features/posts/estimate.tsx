@@ -9,7 +9,7 @@ import {
 } from "@studio/contract";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Button, Spinner } from "../../components/ui/controls.tsx";
+import { Button, Checkbox, Spinner } from "../../components/ui/controls.tsx";
 import { Dialog } from "../../components/ui/dialog.tsx";
 import { describeError, useApi } from "../../lib/api.ts";
 import { formatUsd } from "../../lib/spend.ts";
@@ -39,7 +39,7 @@ export function estimateLine(e: GenerationEstimate): string {
     e.imageSlots === 0
       ? "Gemini görselleri: yok"
       : e.imagesIncluded
-        ? `Gemini görselleri: ${e.imageSlots} × ${formatUsd(e.perImageUsd)} ≈ ${formatUsd(e.imageUsd)}`
+        ? `Gemini görselleri${e.imageBatch ? " (toplu üretim, yarı fiyat)" : ""}: ${e.imageSlots} × ${formatUsd(e.perImageUsd)} ≈ ${formatUsd(e.imageUsd)}`
         : `Gemini görselleri: bu üretimde yapılmaz (${e.imageSlots} görsel ayrıca üretilirse ≈ ${formatUsd(e.imageUsd)})`;
   return `${durationText(e.totalSeconds)}, ≈ ${formatUsd(e.totalUsd)} (${text}; ${images})`;
 }
@@ -80,9 +80,14 @@ export function useGenerationEstimate(query: GenerationEstimateQuery | null) {
   });
 }
 
+/** The "Ucuz ama yavaş" choice's explanation under it (Faz 5). */
+export const BATCH_CHOICE_NOTE =
+  "Görseller Gemini'nin toplu üretiminde yarı fiyata yapılır; gelmesi saatler sürebilir (en çok 48 saat). Yayın tarihi 48 saatten yakın postlar yine hızlı yoldan üretilir. Beklerken plan panosundan “Şimdi üret” denebilir.";
+
 /**
  * The confirmation before a big job: the estimate, then "Başlat". `query` null keeps it closed.
- * An estimate that cannot be read does not block: the user may still start.
+ * An estimate that cannot be read does not block: the user may still start. `batchChoice`: the
+ * pictures may go "Ucuz ama yavaş" (the Gemini Batch API, half price); off by default.
  */
 export function EstimateDialog({
   query,
@@ -90,6 +95,7 @@ export function EstimateDialog({
   what,
   confirmLabel = "Başlat",
   imagesIncluded = false,
+  batchChoice = false,
   onConfirm,
   onClose,
 }: {
@@ -100,10 +106,14 @@ export function EstimateDialog({
   confirmLabel?: string;
   /** The AI pictures are made with this run ("görselleriyle üret"): their price is in the total. */
   imagesIncluded?: boolean;
-  onConfirm(): Promise<void> | void;
+  /** Offer "Ucuz ama yavaş (saatler sürebilir)" for the pictures. */
+  batchChoice?: boolean;
+  onConfirm(options: { batch: boolean }): Promise<void> | void;
   onClose(): void;
 }) {
-  const estimate = useGenerationEstimate(query);
+  const [batch, setBatch] = useState(false);
+  const cheap = batchChoice && batch;
+  const estimate = useGenerationEstimate(query && cheap ? { ...query, imageBatch: true } : query);
   const [busy, setBusy] = useState(false);
   const e = estimate.data ? withImages(estimate.data, imagesIncluded) : undefined;
   const budget = e ? budgetLine(e) : null;
@@ -127,7 +137,7 @@ export function EstimateDialog({
             onClick={async () => {
               setBusy(true);
               try {
-                await onConfirm();
+                await onConfirm({ batch: cheap });
               } finally {
                 setBusy(false);
               }
@@ -140,6 +150,14 @@ export function EstimateDialog({
     >
       <div className="flex flex-col gap-2 text-body">
         <p className="text-fg">{what}</p>
+        {batchChoice && (
+          <div className="flex flex-col gap-1" data-testid="batch-choice">
+            <Checkbox checked={batch} onChange={setBatch} disabled={busy}>
+              Ucuz ama yavaş (saatler sürebilir)
+            </Checkbox>
+            {batch && <p className="pl-6 text-footnote text-fg-2">{BATCH_CHOICE_NOTE}</p>}
+          </div>
+        )}
         {estimate.isLoading && (
           <p className="flex items-center gap-2 text-fg-2">
             <Spinner size={12} /> Süre ve maliyet hesaplanıyor…

@@ -39,6 +39,7 @@ import {
   estimateLine,
   needsEstimate,
   reelLine,
+  withImages,
 } from "../../src/renderer/features/posts/estimate.tsx";
 import { failureText } from "../../src/renderer/features/posts/failure.ts";
 import {
@@ -579,6 +580,12 @@ describe("estimate (N4)", () => {
     );
     expect(budgetLine(e)).toBe("Bu ayın kalan yapay zekâ bütçesi: $12.00.");
     expect(budgetLine({ ...e, budgetRemainingUsd: null })).toBeNull();
+  });
+  it("says when the pictures are priced for the Batch API (“Ucuz ama yavaş”)", () => {
+    const cheap = withImages({ ...e, imageBatch: true, perImageUsd: 0.02, imageUsd: 0.08 }, true);
+    expect(estimateLine(cheap)).toContain(
+      "Gemini görselleri (toplu üretim, yarı fiyat): 4 × $0.020 ≈ $0.080",
+    );
   });
 });
 

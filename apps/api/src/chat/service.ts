@@ -22,6 +22,7 @@ import {
   DEFAULT_GENERATION_ENGINE,
   DEFAULT_JOB_MAX_ATTEMPTS,
   engineNotReadyError,
+  imageBatchAllowed,
   isActiveRunStatus,
   isPlanEditable,
   isTerminalJobStatus,
@@ -2711,6 +2712,8 @@ async function generatePlan(
               ...(!input.slotImage.conversationId && plan.conversationId
                 ? { conversationId: plan.conversationId }
                 : {}),
+              // "Ucuz ama yavaş" never for a post published within 48 hours (Faz 5).
+              ...(input.slotImage.batch ? { batch: imageBatchAllowed(item.date, now) } : {}),
             },
           }
         : {}),

@@ -87,6 +87,14 @@ export const GenerationEstimateQuery = z.object({
    * the render).
    */
   reels: z.coerce.number().int().min(0).max(200).default(0),
+  /**
+   * "Ucuz ama yavaş": the pictures' first tries go through the Gemini Batch API, priced at
+   * `GEMINI_BATCH_PRICE_FACTOR` (half) of the usual price.
+   */
+  imageBatch: z
+    .union([z.boolean(), z.enum(["true", "false"])])
+    .optional()
+    .transform((v) => v === true || v === "true"),
 });
 export type GenerationEstimateQuery = z.input<typeof GenerationEstimateQuery>;
 
@@ -120,8 +128,13 @@ export const GenerationEstimate = z
      * from the price table. Shown so the owner knows the fallback's price; not in `totalUsd`.
      */
     reelGeminiUsd: z.number().min(0),
-    /** Price of one Gemini picture (measured, else the dated default). */
+    /**
+     * Price of one Gemini picture (measured, else the dated default); with `imageBatch` the
+     * Batch API's half price.
+     */
     perImageUsd: z.number().min(0),
+    /** The pictures are priced for the Batch API ("Ucuz ama yavaş"); absent from older servers. */
+    imageBatch: z.boolean().optional(),
     /**
      * Whether the pictures are made with the posts. Today the plan's "AI görsel" slots stay empty
      * (the picture is made separately), so this is false and `imageUsd` is what they would cost.

@@ -61,6 +61,9 @@ export type JobId = z.infer<typeof JobId>;
  * - `canvas.import` ("Wecra dosyasından aktar", wecra-import.ts) brings the designs of a Wecra
  *   file on this Mac into the brand's posts as their Wecra versions (one job for the brand: it
  *   names no post). It runs in the canvas runner too.
+ * - `image.batch_submit` ("Ucuz ama yavaş", Faz 5) sends a plan post's AI pictures to the Gemini
+ *   Batch API at half price (`ImageBatchSubmitPayload`); the Mac's worker queues their
+ *   `image.generate` jobs when the batch ends. Queued by the worker after a post's design.
  * - `content.details` ("Bilgileri üret") writes a post's caption, hashtags, title and publish
  *   details from its rendered design, never touching the design (no version).
  * - `media.analyze` tags uploaded pictures on the Mac with Apple's Vision (N12,
@@ -93,6 +96,7 @@ export const JobType = z
     "image.generate",
     "image.layers",
     "image.edit",
+    "image.batch_submit",
     "schedule.publish",
     "chat.turn",
     "brand.skill_draft",
@@ -132,6 +136,7 @@ export const JOB_TYPE_REQUIREMENTS = {
   "image.generate": { brand: true, content: false },
   "image.layers": { brand: true, content: false },
   "image.edit": { brand: true, content: false },
+  "image.batch_submit": { brand: true, content: true },
   "schedule.publish": { brand: true, content: true },
   "chat.turn": { brand: false, content: false },
   "brand.skill_draft": { brand: true, content: false },
@@ -205,6 +210,9 @@ export const JOB_TYPE_LANES = {
   "image.layers": "image",
   // One paid masked edit of 10–15 s (the image model redraws an area): a picture's lane too.
   "image.edit": "image",
+  // Prepares a post's picture requests (product photos read, cached) and hands them to the
+  // Gemini Batch API: seconds to a minute, no picture made here.
+  "image.batch_submit": "image",
   "schedule.publish": "light",
   "chat.turn": "light",
   "brand.skill_draft": "light",
@@ -587,10 +595,80 @@ export const ImageGeneratePayload = z
      * the special-day base prompt. Absent: an ordinary picture.
      */
     occasion: ImageOccasion.optional(),
+    /**
+     * The first try already came from the Gemini Batch API (Faz 5): the Mac's worker kept it
+     * under `image-batches/<batchId>/<slotId>` and this job takes it as its first try's picture
+     * (no second charge). Only the Mac's worker runs such a job (the file is on its disk).
+     */
+    batchRaw: z
+      .object({
+        /** The `image.batch_submit` job that sent the request. */
+        batchId: z
+          .string()
+          .regex(/^[A-Za-z0-9_-]{1,128}$/)
+          .max(128),
+        slotId: z.string().min(1).max(128),
+      })
+      .optional(),
+    /**
+     * Why this picture is made the usual way although it was asked for in the Batch API ("Toplu
+     * üretim olmadı: …"); shown on the post's tile and kept in the job.
+     */
+    batchNote: z.string().max(300).optional(),
   })
   .meta({ id: "ImageGeneratePayload" });
 export type ImageGeneratePayload = z.infer<typeof ImageGeneratePayload>;
 export type ImageGeneratePayloadInput = z.input<typeof ImageGeneratePayload>;
+
+/** Most pictures one `image.batch_submit` carries (a post's AI slots). */
+export const MAX_IMAGE_BATCH_ITEMS = 10;
+
+/**
+ * `image.batch_submit` ("Ucuz ama yavaş", Faz 5): the AI pictures of one post of a plan, sent to
+ * the Gemini Batch API at half price instead of being made at once. The Mac's worker prepares
+ * each picture's request exactly as `image.generate` would (product photos read, references,
+ * layout guide), sends them in one batch and keeps the batch's name on its disk; its poll writes
+ * every finished picture where an `image.generate` job finds it (`batchRaw`), then queues that
+ * job, which checks, uploads and makes the approval card without paying again. A batch that
+ * fails, is cancelled or expires: the pictures are queued the usual way (`batchNote`). The job
+ * ends once the batch is sent (`ImageBatchSubmitOutput`).
+ */
+export const ImageBatchSubmitPayload = z
+  .object({
+    contentId: EntityId,
+    items: z
+      .array(
+        z.object({
+          /** The design's AI slot the picture fills (the approval's `slotId`). */
+          slotId: z.string().min(1).max(128),
+          /** The `image.generate` job the picture becomes. */
+          payload: ImageGeneratePayload,
+        }),
+      )
+      .min(1)
+      .max(MAX_IMAGE_BATCH_ITEMS),
+    /** The post's plan day (YYYY-MM-DD): the 48-hour rule is checked again before sending. */
+    date: z.string().max(32).nullable().optional(),
+  })
+  .meta({ id: "ImageBatchSubmitPayload" });
+export type ImageBatchSubmitPayload = z.infer<typeof ImageBatchSubmitPayload>;
+export type ImageBatchSubmitPayloadInput = z.input<typeof ImageBatchSubmitPayload>;
+
+export const ImageBatchSubmitOutput = z
+  .object({
+    /** Waiting in the Batch API (false: everything went the usual way at once). */
+    waiting: z.boolean(),
+    /** The Batch API's name (`batches/…`); null when nothing was sent. */
+    batchName: z.string().nullable(),
+    /** Slots waiting in the batch. */
+    slotIds: z.array(z.string()),
+    /** Slots queued the usual way right away, with why. */
+    normal: z.array(z.object({ slotId: z.string(), jobId: z.string(), note: z.string() })),
+    /** The estimated cost reserved from the budget at sending (half price). */
+    estimatedUsd: z.number().min(0),
+  })
+  .meta({ id: "ImageBatchSubmitOutput" });
+export type ImageBatchSubmitOutput = z.infer<typeof ImageBatchSubmitOutput>;
 
 /** The fewest layers a split may return (a background and one element). */
 export const MIN_IMAGE_LAYERS = 2;
@@ -1302,6 +1380,7 @@ export const JOB_PAYLOAD_SCHEMAS: Partial<Record<JobType, z.ZodType>> = {
   "image.generate": ImageGeneratePayload,
   "image.layers": ImageLayersPayload,
   "image.edit": ImageEditPayload,
+  "image.batch_submit": ImageBatchSubmitPayload,
   "schedule.publish": SchedulePublishPayload,
   "brand.skill_draft": BrandSkillDraftPayload,
   "content.check": ContentCheckPayload,

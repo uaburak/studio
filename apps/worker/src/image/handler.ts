@@ -63,6 +63,7 @@ import {
   withZoneNote,
   type ZoneMeasuredBy,
 } from "./attempts.ts";
+import { adoptBatchPicture } from "./batch-store.ts";
 import { cutoutProduct, removeDir, visionWorkDir, writeUpright } from "./compose.ts";
 import { createGeminiImageClient } from "./gemini-image.ts";
 import {
@@ -143,6 +144,27 @@ export interface ImageGenerateDeps extends ContentRenderDeps {
    * Gemini Pro, else Claude; null when neither can run).
    */
   productVision?: (kind: "describe" | "verify", jobId: string) => VisionModelCaller | null;
+  /**
+   * `image.batch_submit` (Faz 5): stop right before the first paid call and hand back its request
+   * (`CapturedImageRequest`) instead of paying; everything before it (product photos read,
+   * references, layout guide) runs exactly as in a real job.
+   */
+  captureFirstRequest?: boolean;
+}
+
+/** The first try's request, captured for the Batch API (`captureFirstRequest`). */
+export class CapturedImageRequest extends Error {
+  override name = "CapturedImageRequest";
+  constructor(
+    readonly request: {
+      model: string;
+      parts: Record<string, unknown>[];
+      aspectRatio: string;
+      imageSize: string;
+    },
+  ) {
+    super("image request captured for the Batch API");
+  }
 }
 
 /** A reference photo as downloaded (its asset id kept for the description cache). */
@@ -321,6 +343,24 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
         attempt: number,
         parts: Record<string, unknown>[],
       ): Promise<{ bytes: Uint8Array; mimeType: string; model: string; reused: boolean }> => {
+        if (attempt === 1 && deps.captureFirstRequest) {
+          throw new CapturedImageRequest({
+            model,
+            parts,
+            aspectRatio: payload.aspectRatio,
+            imageSize: payload.imageSize,
+          });
+        }
+        // The first try came from the Batch API (Faz 5): its picture becomes this job's `raw`.
+        const fromBatch =
+          attempt === 1 && payload.batchRaw
+            ? await adoptBatchPicture(deps.stateDir, payload.batchRaw, dir)
+            : false;
+        if (attempt === 1 && payload.batchRaw && !fromBatch) {
+          deps.logger.warn(
+            `[job ${ctx.jobId}] the Batch API's picture is not on this Mac; generating it the usual way`,
+          );
+        }
         const raw = await imageClient.generate({
           parts,
           aspectRatio: payload.aspectRatio,
@@ -329,9 +369,14 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
         });
         if (raw.reused) {
           deps.logger.info(
-            `[job ${ctx.jobId}] reusing raw generated picture of try ${attempt} from earlier attempt (no second charge)`,
+            `[job ${ctx.jobId}] reusing raw generated picture of try ${attempt} ${fromBatch ? "from the Batch API" : "from earlier attempt"} (no second charge)`,
           );
-          ctx.progress(0.55, "Daha önce üretilen ham görsel kullanılıyor (yeniden ücret yok)");
+          ctx.progress(
+            0.55,
+            fromBatch
+              ? "Toplu üretimden (yarı fiyat) gelen görsel kontrol ediliyor"
+              : "Daha önce üretilen ham görsel kullanılıyor (yeniden ücret yok)",
+          );
         }
         return raw;
       };

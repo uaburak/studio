@@ -9,7 +9,7 @@ import { ApprovalPanel } from "../../features/approvals/approval-card.tsx";
 import { useContent, useVersion } from "../../features/posts/data.ts";
 import { usePostFrame } from "../../features/posts/post-stage.ts";
 import { openPlanPage, openPostDetail } from "../../features/posts/store.ts";
-import { ApiContext, assetUrl } from "../../lib/api.ts";
+import { ApiContext, assetUrl, describeError } from "../../lib/api.ts";
 import { shortDate } from "../../lib/format.ts";
 import { followState } from "../../lib/job-follow.ts";
 import type { LightboxImage } from "../../lib/lightbox.ts";
@@ -155,12 +155,59 @@ function Tile(props: TileProps) {
 }
 
 function LiveTile(props: TileProps) {
+  const api = useContext(ApiContext);
   const content = useContent(props.tile.item.contentId);
   const version = useVersion(props.tile.item.contentId, content.data?.currentVersion?.version);
   const slide = version.data?.slides[0];
+  const { batch } = props.tile;
+  const contentId = props.tile.item.contentId;
+  const [sending, setSending] = useState(false);
+  // "Şimdi üret": the pictures waiting in the Batch API are queued the usual way now; when the
+  // batch ends, the Mac's worker sees these newer jobs and queues nothing twice.
+  const produceNow =
+    api && batch && contentId && batch.job.brandId && !sending
+      ? async () => {
+          setSending(true);
+          try {
+            for (const item of batch.items) {
+              await api.jobs.create({
+                type: "image.generate",
+                brandId: batch.job.brandId as string,
+                contentId,
+                payload: item.payload,
+              });
+            }
+          } catch (error) {
+            useAppStore.getState().showToast({ message: describeError(error), tone: "danger" });
+          } finally {
+            setSending(false);
+          }
+        }
+      : undefined;
   return (
-    <TileView {...props} picture={slide?.renderedAssetId ?? null} html={slide?.html ?? null} />
+    <TileView
+      {...props}
+      picture={slide?.renderedAssetId ?? null}
+      html={slide?.html ?? null}
+      onProduceNow={produceNow}
+    />
   );
+}
+
+/** The tile's short line while it is not ready. */
+export function tileNote(input: {
+  ready: boolean;
+  tone: string | null | undefined;
+  awaitsApproval: boolean;
+  batchWaiting: boolean;
+  batchNote: string | null | undefined;
+}): string | null {
+  if (input.ready) return null;
+  if (input.batchWaiting) return "toplu üretimde bekliyor";
+  if (input.tone === "waiting") return "sırada";
+  if (input.awaitsApproval) return "görsel onay bekliyor";
+  if (input.batchNote) return "toplu üretim olmadı, hızlı yoldan üretiliyor";
+  return "üretiliyor";
 }
 
 export function TileView({
@@ -172,7 +219,13 @@ export function TileView({
   selected,
   onSelect,
   onRetry,
-}: TileProps & { picture: string | null; html: string | null }) {
+  onProduceNow,
+}: TileProps & {
+  picture: string | null;
+  html: string | null;
+  /** "Şimdi üret" on a post waiting in the Batch API. */
+  onProduceNow?: (() => Promise<void>) | undefined;
+}) {
   const { item } = tile;
   const { presence } = useJobsSnapshot();
   const busy = tile.state === "queued" || tile.state === "making";
@@ -191,13 +244,13 @@ export function TileView({
   const { tone } = frame;
   // The viewer and the caption are the finished post's.
   const shown = frame.ready ? picture : null;
-  const note = frame.ready
-    ? null
-    : tone === "waiting"
-      ? "sırada"
-      : frame.awaitsApproval
-        ? "görsel onay bekliyor"
-        : "üretiliyor";
+  const note = tileNote({
+    ready: frame.ready,
+    tone,
+    awaitsApproval: frame.awaitsApproval,
+    batchWaiting: Boolean(tile.batch),
+    batchNote: tile.batchNote,
+  });
   const edit = () => item.contentId && openPostDetail(item.contentId);
   return (
     <li className="flex min-w-0 flex-col gap-1.5" data-state={failed ? "failed" : tile.state}>
@@ -227,6 +280,16 @@ export function TileView({
             menu={() => [
               ...(item.contentId
                 ? [{ id: "open", label: "Postu aç", shortcut: "O", onSelect: edit }]
+                : []),
+              ...(tile.batch && onProduceNow
+                ? [
+                    {
+                      id: "now",
+                      label: "Şimdi üret (hızlı yol, tam fiyat)",
+                      shortcut: "Ş",
+                      onSelect: () => void onProduceNow(),
+                    },
+                  ]
                 : []),
               ...(tile.approvalIds.length > 0
                 ? [

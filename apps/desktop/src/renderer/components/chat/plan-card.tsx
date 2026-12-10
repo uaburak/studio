@@ -250,17 +250,19 @@ export function PlanProposalCard({
                 : "Üret"
           }
           imagesIncluded={estimating === "images"}
+          batchChoice={estimating === "images"}
           onClose={() => setEstimating(false)}
-          onConfirm={async () => {
+          onConfirm={async ({ batch }) => {
             const images = estimating === "images";
             setEstimating(false);
+            const options = batch ? { images, batch } : { images };
             if (open) {
               await (images
-                ? controller.acceptAndGenerate(plan, { images })
+                ? controller.acceptAndGenerate(plan, options)
                 : controller.acceptAndGenerate(plan));
             } else {
               await (images
-                ? controller.generatePlan(plan, { images })
+                ? controller.generatePlan(plan, options)
                 : controller.generatePlan(plan));
             }
           }}

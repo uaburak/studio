@@ -250,9 +250,34 @@ export const SlotImageRequest = z
      * prompt (see `ImageGeneratePayload.occasion`).
      */
     occasion: ImageOccasion.optional(),
+    /**
+     * "Ucuz ama yavaş (saatler sürebilir)": the picture's first try goes through the Gemini
+     * Batch API at half price (Faz 5, `image.batch_submit`); the checks, retries and the card are
+     * the usual ones once it arrives. Only on the Mac's worker; a post published sooner than
+     * `IMAGE_BATCH_MIN_LEAD_MS` from now is made the fast way (`imageBatchAllowed`).
+     */
+    batch: z.boolean().optional(),
   })
   .meta({ id: "SlotImageRequest" });
 export type SlotImageRequest = z.infer<typeof SlotImageRequest>;
+
+/** A post published sooner than this never waits in the Batch API (it can take up to 24–48 h). */
+export const IMAGE_BATCH_MIN_LEAD_MS = 48 * 60 * 60_000;
+
+/**
+ * Whether a post planned for `date` (YYYY-MM-DD, a day in Türkiye: UTC+3) may get its picture
+ * from the Batch API: its day starts at least `IMAGE_BATCH_MIN_LEAD_MS` after `now`. No date (an
+ * unplanned post): yes.
+ */
+export function imageBatchAllowed(
+  date: string | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!date) return true;
+  const start = Date.parse(`${date.slice(0, 10)}T00:00:00+03:00`);
+  if (!Number.isFinite(start)) return true;
+  return start - now.getTime() >= IMAGE_BATCH_MIN_LEAD_MS;
+}
 
 // --- device frames (plan Faz C: Apple's official bezels around an app screenshot) -------------
 

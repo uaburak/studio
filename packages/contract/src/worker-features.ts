@@ -200,6 +200,8 @@ function asRecord(value: unknown): Record<string, unknown> {
  *   a pinned Claude / Codex / Antigravity model → `ai:claude` / `ai:codex` / `ai:antigravity`.
  * - `image.generate` with `preserveProductLabel` → `vision:apple` (the label pipeline reads and
  *   cuts the product with Apple Vision; without it the label is not protected well enough).
+ *   With `batchRaw` (its first picture came from the Batch API, kept on the Mac) → `host:mac`.
+ * - `image.batch_submit` → `host:mac` (the batch's record and pictures live on the Mac).
  * - `content.render` of a code post's params (`codeParams`) → `engine:code` (re-runs the program).
  * - `tool.install` / `tool.uninstall` → `host:mac` (they install on the Mac).
  */
@@ -245,6 +247,12 @@ export function jobRequirementsFor(
       break;
     case "image.generate":
       if (p.preserveProductLabel === true) out.add("vision:apple");
+      // Its first picture came from the Batch API and is kept on the Mac's disk (Faz 5).
+      if (p.batchRaw && typeof p.batchRaw === "object") out.add("host:mac");
+      break;
+    case "image.batch_submit":
+      // The batch's record and its pictures live on the Mac's disk (Faz 5).
+      out.add("host:mac");
       break;
     case "content.render":
       if (p.codeParams && typeof p.codeParams === "object") out.add("engine:code");

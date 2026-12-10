@@ -65,7 +65,7 @@ export type PostStage = "design" | "picture" | "checks";
 
 const STAGE_TYPES: Record<PostStage, ReadonlySet<string>> = {
   design: new Set(["content.generate", "canvas.create", "canvas.session"]),
-  picture: new Set(["image.generate"]),
+  picture: new Set(["image.generate", "image.batch_submit"]),
   checks: new Set(["canvas.apply", "content.render", "content.check", "content.details"]),
 };
 
@@ -136,6 +136,45 @@ export interface PlanTile {
   stage: PostStage | null;
   /** Its product pictures' cards (opened from its tile). */
   approvalIds: string[];
+  /**
+   * Its pictures wait in the Gemini Batch API ("Toplu üretimde bekliyor", Faz 5): the
+   * `image.batch_submit` job that sent them ("Şimdi üret" queues them the usual way). Absent: no.
+   */
+  batch?: BatchWait | null;
+  /** Why its picture is made the usual way after all (`batchNote` of its picture job). */
+  batchNote?: string | null;
+}
+
+/** A post's pictures waiting in the Batch API. */
+export interface BatchWait {
+  /** The `image.batch_submit` job. */
+  job: Job;
+  /** The pictures it sent (slot and the `image.generate` payload). */
+  items: { slotId: string; payload: Record<string, unknown> }[];
+}
+
+/**
+ * The post's pictures waiting in the Batch API: its last `image.batch_submit` sent them
+ * (`output.waiting`) and no picture job of the post came after it. Null otherwise.
+ */
+export function batchWaitOf(jobs: readonly Job[]): BatchWait | null {
+  const submits = jobs.filter((j) => j.type === "image.batch_submit").sort(oldestFirst);
+  const last = submits.at(-1);
+  if (last?.status !== "succeeded") return null;
+  const output = (last.output ?? {}) as { waiting?: unknown; slotIds?: unknown };
+  if (output.waiting !== true) return null;
+  const since = ms(last.createdAt);
+  if (jobs.some((j) => j.type === "image.generate" && ms(j.createdAt) >= since)) return null;
+  const payload = (last.payload ?? {}) as { items?: unknown };
+  const waiting = Array.isArray(output.slotIds) ? new Set(output.slotIds as unknown[]) : null;
+  const items = (Array.isArray(payload.items) ? payload.items : []).flatMap((raw) => {
+    const item = (raw ?? {}) as { slotId?: unknown; payload?: unknown };
+    if (typeof item.slotId !== "string" || !item.payload || typeof item.payload !== "object")
+      return [];
+    if (waiting && !waiting.has(item.slotId)) return [];
+    return [{ slotId: item.slotId, payload: item.payload as Record<string, unknown> }];
+  });
+  return items.length > 0 ? { job: last, items } : null;
 }
 
 export interface PlanProduct {
@@ -230,6 +269,7 @@ const MAKING_TYPES: ReadonlySet<string> = new Set([
   "canvas.create",
   "canvas.session",
   "image.generate",
+  "image.batch_submit",
 ]);
 /** Jobs whose failure leaves the post without its design or picture. */
 const FAILING_TYPES: ReadonlySet<string> = new Set([
@@ -958,20 +998,31 @@ export function planTiles(
         stage: status === "queued" ? null : "design",
         approvalIds,
       };
-    const after = (item.contentId ? (postJobs.get(item.contentId) ?? []) : []).filter(
+    const jobsOfPost = item.contentId ? (postJobs.get(item.contentId) ?? []) : [];
+    const after = jobsOfPost.filter(
       (j) =>
         j.id !== generation.jobId && MAKING_TYPES.has(j.type) && !isTerminalJobStatus(j.status),
     );
-    return after.length > 0
-      ? {
-          item,
-          state: "making",
-          detail: null,
-          job: after[0] ?? null,
-          stage: postStage(after),
-          approvalIds,
-        }
-      : { item, state: "done", detail: null, job: null, stage: null, approvalIds };
+    // Its picture is made the usual way after all ("Toplu üretim olmadı…").
+    const batchNote =
+      after
+        .map((j) => (j.payload as { batchNote?: unknown } | undefined)?.batchNote)
+        .find((n): n is string => typeof n === "string" && n.length > 0) ?? null;
+    if (after.length > 0)
+      return {
+        item,
+        state: "making",
+        detail: null,
+        job: after[0] ?? null,
+        stage: postStage(after),
+        approvalIds,
+        ...(batchNote ? { batchNote } : {}),
+      };
+    // Waiting in the Batch API: in line (no job runs; hours, not stuck).
+    const batch = batchWaitOf(jobsOfPost);
+    if (batch)
+      return { item, state: "queued", detail: null, job: null, stage: null, approvalIds, batch };
+    return { item, state: "done", detail: null, job: null, stage: null, approvalIds };
   });
 }
 

@@ -73,8 +73,9 @@ export class AiUsageRecorder {
       outputTokens: sample.candidatesTokens,
       thoughtsTokens: sample.thoughtsTokens,
       cachedTokens,
+      // A Batch API answer: half the table's price (`GEMINI_BATCH_PRICE_FACTOR`), marked.
       costUsd: geminiCostUsd(sample, at),
-      pricingVersion: PRICING_CHECKED_AT,
+      pricingVersion: sample.batch ? `${PRICING_CHECKED_AT}+batch` : PRICING_CHECKED_AT,
       occurredAt: at.toISOString(),
     });
   }

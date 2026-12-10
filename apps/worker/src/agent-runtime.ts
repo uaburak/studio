@@ -57,6 +57,7 @@ import { checkGeminiHealth } from "./gemini/health.ts";
 import { geminiKeySource, getGeminiApiKey } from "./gemini/json-call.ts";
 import { registerWecraCraft } from "./generate/craft/wecra.ts";
 import { type ContentGenerateDeps, createContentGenerateHandler } from "./generate/handler.ts";
+import { createImageBatchSubmitHandler, ImageBatchPoller } from "./image/batch.ts";
 import { createImageEditHandler } from "./image/edit.ts";
 import { createImageGenerateHandler } from "./image/handler.ts";
 import { createImageLayersHandler } from "./image/layers.ts";
@@ -105,6 +106,7 @@ export const AI_JOB_TYPES = [
   "image.generate",
   "image.layers",
   "image.edit",
+  "image.batch_submit",
   "product.label_read",
   "brand.skill_draft",
   "comments.suggest",
@@ -169,6 +171,8 @@ export class AgentRuntime {
   readonly usage: UsageTracker;
   readonly claudeAuth: ClaudeAuthController;
   readonly schedulePoller: SchedulePoller;
+  /** The Mac's Gemini Batch API pictures ("Ucuz ama yavaş", Faz 5); never in the cloud. */
+  readonly imageBatchPoller: ImageBatchPoller;
   /** Studio's MCP server for chat turns (127.0.0.1, a token per run). */
   readonly mcpServer: StudioMcpServer;
   /** `claude -p /usage` at startup and after each chat turn (≥ 60 s apart). */
@@ -501,6 +505,7 @@ export class AgentRuntime {
 
     registerWecraCraft(this.deps);
     this.schedulePoller = new SchedulePoller(this.deps);
+    this.imageBatchPoller = new ImageBatchPoller(this.deps);
   }
 
   health(): ClaudeHealth {
@@ -620,6 +625,7 @@ export class AgentRuntime {
         .register("image.generate", createImageGenerateHandler(this.deps))
         .register("image.layers", createImageLayersHandler(this.deps))
         .register("image.edit", createImageEditHandler(this.deps))
+        .register("image.batch_submit", createImageBatchSubmitHandler(this.deps))
         .register("brand.skill_draft", createBrandSkillDraftHandler(this.deps))
         .register("content.check", createContentCheckHandler(this.deps))
         .register("media.analyze", createMediaAnalyzeHandler({ ...this.deps, vision: this.vision }))
@@ -726,6 +732,8 @@ export class AgentRuntime {
     if (scheduleInterval > 0) {
       this.schedulePoller.start(scheduleInterval);
     }
+    // Batches kept on this Mac are followed again after a restart (their record is on disk).
+    if (!this.cloud && this.options.recheckIntervalMs !== 0) this.imageBatchPoller.start();
     if (this.options.recheckIntervalMs !== 0) void this.startMediaBackfill();
     return health;
   }
@@ -918,6 +926,7 @@ export class AgentRuntime {
     this.providers.stop();
     await this.aiUsage.stop();
     await this.schedulePoller.stop();
+    await this.imageBatchPoller.stop();
     this.claudeAuth.stop();
     await this.mcpServer.stop();
     const r = this.renderer;

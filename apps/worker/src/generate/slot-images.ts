@@ -28,6 +28,7 @@ import {
   type ImageGeneratePayloadInput,
   type ImageOccasion,
   type ImageZoneInput,
+  imageBatchAllowed,
   type PostTheme,
   productPhotoAngle,
   type SlotImageRequest,
@@ -280,6 +281,11 @@ export async function queueSlotImageJobs(
 
     const ledger = await readLedger(deps.stateDir, input.jobId);
     const variants = payload.variants ?? 1;
+    // "Ucuz ama yavaş" (Faz 5): the pictures go to the Batch API together, through one
+    // `image.batch_submit` job (the Mac's worker), unless the post is published within 48 hours.
+    const date = payload.planItem?.date ?? null;
+    const batch = request.batch === true && imageBatchAllowed(date);
+    const batched: { slotId: string; payload: ImageGeneratePayloadInput }[] = [];
     for (const slot of slots) {
       const earlier = ledger[slot.slotId];
       if (earlier) {
@@ -346,6 +352,10 @@ export async function queueSlotImageJobs(
           ? { variant: { index: payload.variantIndex, count: variants } }
           : {}),
       };
+      if (batch) {
+        batched.push({ slotId: slot.slotId, payload: imagePayload });
+        continue;
+      }
       const job = await deps.api.client.jobs.create(
         { type: "image.generate", brandId: payload.brandId, payload: imagePayload },
         { signal },
@@ -353,6 +363,29 @@ export async function queueSlotImageJobs(
       ledger[slot.slotId] = job.id;
       await writeLedger(deps.stateDir, input.jobId, ledger);
       jobs.push({ slotId: slot.slotId, jobId: job.id });
+    }
+    if (batched.length > 0) {
+      const job = await deps.api.client.jobs.create(
+        {
+          type: "image.batch_submit",
+          brandId: payload.brandId,
+          contentId: payload.contentId,
+          payload: { contentId: payload.contentId, items: batched, date },
+        },
+        { signal },
+      );
+      for (const item of batched) {
+        ledger[item.slotId] = job.id;
+        jobs.push({ slotId: item.slotId, jobId: job.id });
+      }
+      await writeLedger(deps.stateDir, input.jobId, ledger);
+      return {
+        jobs,
+        note:
+          "AI görseli ucuz ama yavaş yoldan (Gemini Batch, yarı fiyat) üretiliyor; saatler sürebilir. " +
+          "Görsel gelince her zamanki gibi yapay zekâ kontrolünden geçer ve sohbete onay kartı düşer; " +
+          "beklerken plan panosundan “Şimdi üret” ile hızlı yola alınabilir.",
+      };
     }
     return {
       jobs,

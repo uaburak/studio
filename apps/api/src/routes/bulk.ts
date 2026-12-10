@@ -5,6 +5,7 @@ import {
   ContentReviseRequest,
   ContentReviseResult,
   DEFAULT_IMAGE_MODEL,
+  GEMINI_BATCH_PRICE_FACTOR,
   GenerationEstimate,
   GenerationEstimateQuery,
   imageOutputTokens,
@@ -381,15 +382,19 @@ export async function generationEstimate(
   const perReelUsd = reel.perItemUsd;
 
   const images = await db
-    .select({ cost: aiUsage.costUsd })
+    .select({ cost: aiUsage.costUsd, pricingVersion: aiUsage.pricingVersion })
     .from(aiUsage)
     .where(and(eq(aiUsage.kind, "image"), isNotNull(aiUsage.costUsd)))
     .orderBy(desc(aiUsage.occurredAt))
     .limit(50);
+  // The measured price is the usual one: a Batch API record (half price, `+batch`) counts double.
+  const standardUsd = (i: { cost: number | null; pricingVersion: string | null }) =>
+    (i.cost ?? 0) / (i.pricingVersion?.endsWith("+batch") ? GEMINI_BATCH_PRICE_FACTOR : 1);
+  const imageBatch = query.imageBatch === true;
   const perImageUsd = roundUsd(
-    images.length > 0
-      ? images.reduce((sum, i) => sum + (i.cost ?? 0), 0) / images.length
-      : defaultImageUsd(now),
+    (images.length > 0
+      ? images.reduce((sum, i) => sum + standardUsd(i), 0) / images.length
+      : defaultImageUsd(now)) * (imageBatch ? GEMINI_BATCH_PRICE_FACTOR : 1),
   );
 
   const budget = await loadBudget(db);
@@ -421,6 +426,7 @@ export async function generationEstimate(
     perReelUsd,
     reelGeminiUsd: roundUsd(defaultReelGeminiUsd(now)),
     perImageUsd,
+    ...(imageBatch ? { imageBatch: true } : {}),
     // Plan generation leaves "AI görsel" slots empty today; the pictures are made separately.
     imagesIncluded: false,
     imageUsd,

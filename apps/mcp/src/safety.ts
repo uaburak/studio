@@ -24,6 +24,7 @@ export const DANGEROUS_JOB_TYPES = new Set([
   "image.generate",
   "image.layers",
   "image.edit",
+  "image.batch_submit",
   "content.generate",
   "schedule.publish",
   "brand.analyze",

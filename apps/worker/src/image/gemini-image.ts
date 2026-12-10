@@ -236,7 +236,7 @@ async function loadKept(
 }
 
 /** Pictures first, the `.json` last (renamed into place): a half-written set is never found. */
-async function saveKept(
+export async function saveKept(
   cache: GeminiImageCache,
   model: string,
   images: GeminiImage[],
@@ -292,6 +292,36 @@ interface ResponsePart {
   thought?: boolean;
 }
 
+/**
+ * The first picture of a `generateContent` answer (the Batch API's answers have the same shape),
+ * else why there is none (`finishReason` / `blockReason`, "yok"): what `generate` keeps.
+ */
+export function firstPictureOf(
+  body: unknown,
+):
+  | { image: GeminiImage; model: string | null }
+  | { image: null; reason: string; refused: boolean } {
+  const answer = (body ?? {}) as {
+    candidates?: { finishReason?: string; content?: { parts?: ResponsePart[] } }[];
+    promptFeedback?: { blockReason?: string };
+    modelVersion?: string;
+  };
+  const candidate = answer.candidates?.[0];
+  const part = (candidate?.content?.parts ?? []).find((p) => p.inlineData?.data);
+  if (!part) {
+    const reason = candidate?.finishReason ?? answer.promptFeedback?.blockReason ?? "yok";
+    return { image: null, reason, refused: SAFETY_REASONS.has(reason) };
+  }
+  const buf = Buffer.from(part.inlineData?.data ?? "", "base64");
+  return {
+    image: {
+      bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+      mimeType: part.inlineData?.mimeType ?? "image/png",
+    },
+    model: answer.modelVersion ?? null,
+  };
+}
+
 interface CallSpec {
   task: GeminiImageTask;
   parts: readonly GeminiImagePart[];
@@ -305,7 +335,7 @@ interface CallSpec {
   cache?: GeminiImageCache | undefined;
 }
 
-function generationConfig(config: {
+export function generationConfig(config: {
   modalities: string[];
   task?: "UPSCALE";
   background?: GeminiImageBackground | undefined;

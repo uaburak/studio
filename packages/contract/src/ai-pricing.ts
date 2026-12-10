@@ -99,8 +99,17 @@ export const GEMINI_PRICES: Record<string, GeminiPrice[]> = {
   "gemini-2.5-flash-image": [{ input: 0.3, output: 2.5, outputImage: 30 }],
 };
 
+/**
+ * Gemini Batch API (`batchGenerateContent`): the same model at this share of the standard price
+ * ("Batch usage is priced at 50% of the standard interactive API cost", batch-api page, checked
+ * 2026-12-10). Studio sends only the first tries of a plan's pictures there (Faz 5).
+ */
+export const GEMINI_BATCH_PRICE_FACTOR = 0.5;
+
 /** What one Gemini call used (`usageMetadata`). */
 export interface GeminiUsageSample {
+  /** Answered through the Batch API: `GEMINI_BATCH_PRICE_FACTOR` of the price. */
+  batch?: boolean;
   /** Model id the service reported (`modelVersion`) or the one requested. */
   model: string;
   /** `promptTokenCount` (cached tokens included). */
@@ -180,7 +189,7 @@ export function geminiCostUsd(sample: GeminiUsageSample, at: Date = new Date()):
       textOut * rates.output +
       imageOut * (rates.outputImage ?? rates.output)) /
     1_000_000;
-  return roundCost(usd);
+  return roundCost(sample.batch ? usd * GEMINI_BATCH_PRICE_FACTOR : usd);
 }
 
 /**
@@ -529,6 +538,8 @@ export interface AiCallEstimate {
   thoughtsTokens?: number;
   /** Gemini image models: image output tokens (per picture: `imageOutputTokens(model, size)`). */
   imageOutputTokens?: number;
+  /** Gemini through the Batch API (`GEMINI_BATCH_PRICE_FACTOR` of the price). */
+  batch?: boolean;
 }
 
 /**
@@ -547,6 +558,7 @@ export function aiCallCostUsd(call: AiCallEstimate, at: Date = new Date()): numb
           candidatesTokens: (call.outputTokens ?? 0) + (call.imageOutputTokens ?? 0),
           thoughtsTokens: call.thoughtsTokens ?? 0,
           imageOutputTokens: call.imageOutputTokens ?? 0,
+          ...(call.batch ? { batch: true } : {}),
         },
         at,
       );

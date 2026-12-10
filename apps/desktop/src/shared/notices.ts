@@ -18,6 +18,7 @@ export const JOB_LABELS: Record<string, string> = {
   "image.generate": "AI görsel üretimi",
   "image.layers": "Katmanlara ayırma",
   "image.edit": "Alan düzeltme",
+  "image.batch_submit": "Toplu görsel üretimi (yarı fiyat)",
   "schedule.publish": "Zamanlı yayın",
   "chat.turn": "Sohbet yanıtı",
   "demo.echo": "Deneme işi",

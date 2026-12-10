@@ -223,6 +223,20 @@ Kullanım sayaçları × resmî Standard fiyat. Konsol faturasıyla karşılaşt
 - Türkçe ı ve ö harfleri.
 - Maskesiz, düz "ikinci inlineData" ile maske denemesi (yapılmadı; belgedeki `imageMetadata` yolu doğrulandı).
 
+## 12. Batch (yarı fiyat, Faz 5) — belgeden okundu, gerçek API'de denenmedi
+
+Kaynak: https://aistudio.google.com/docs/batch-api (eski adres ai.google.dev/gemini-api/docs/batch-mode) ve https://aistudio.google.com/api-reference/batch-api, 2026-12-10. Hiçbir ücretli çağrı yapılmadı; aşağıdakilerin hepsi **belgeden**, gerçek yanıtla **doğrulanmadı**.
+
+- **Gönderim**: `POST https://generativelanguage.googleapis.com/v1beta/models/<model>:batchGenerateContent`, başlık `x-goog-api-key`. Gövde: `{"batch":{"display_name":"…","input_config":{"requests":{"requests":[{"request":<GenerateContentRequest>,"metadata":{"key":"…"}}]}}}}`. `request` bugünkü `generateContent` gövdesiyle aynı (`contents`, `generationConfig` + `responseModalities`, `imageConfig`). Belgedeki görsel örneği tam olarak `gemini-nano-banana-3` ile; yani görsel modeli Batch'te destekleniyor (belgeye göre).
+- **Sınır**: satır içi (inline) istekler toplam **20 MB**'ın altında olmalı; daha büyüğü için JSONL dosyası Files API ile yüklenip `input_config.file_name` verilir (dosya başına 2 GB). Worker yalnız inline kullanıyor, ~19 MB'ı aşan kalemleri normal yoldan üretiyor (referans görseller base64 olduğu için bir postta 1–3 görsel rahatça sığar).
+- **Yanıt**: bir uzun işlem (operation); adı `batches/<id>` (`name`). Worker `name`, yoksa `metadata.name` alanını okuyor.
+- **Durum**: `GET /v1beta/batches/<id>`. Belge iki ayrı ad kümesi gösteriyor: rehberde `JOB_STATE_PENDING / RUNNING / SUCCEEDED / FAILED / CANCELLED / EXPIRED`, API başvurusunda `BATCH_STATE_…`. Durum rehberde `metadata.state`, görsel örneğinde üst düzey `state` olarak okunuyor. Worker iki öneki de ve iki yeri de kabul ediyor (**doğrulanmadı**: gerçek yanıtta hangisi).
+- **Sonuç (inline)**: `response.inlinedResponses.inlinedResponses[]` (API başvurusu) ya da `response.inlinedResponses[]` (rehberdeki betik). Her öğe `response` (GenerateContentResponse: görsel `inlineData`, `usageMetadata`) ya da `error` taşıyor; sıra girdi sırası. Öğede `metadata` (anahtar) da olabilir. Worker önce anahtarla, yoksa sırayla eşliyor; `metadata.output.inlinedResponses` yolunu da deniyor. Dosya sonucu (`responsesFile` / `dest.fileName`) gelirse `GET /download/v1beta/<file>:download?alt=media` ile JSONL olarak okunuyor (**doğrulanmadı**).
+- **İptal**: `POST /v1beta/batches/<id>:cancel`. Silme `DELETE`.
+- **Süre**: hedef 24 saat; 48 saatten uzun bekleyen ya da süren iş `EXPIRED` olur. Worker 50 saati aşan bekleyişte iptal edip normal yola düşüyor.
+- **Fiyat**: aynı modelin standart fiyatının **%50**'si. `usageMetadata` normal yanıttaki gibi geliyor (belgeye göre); harcama kaydı bu sayılarla `GEMINI_BATCH_PRICE_FACTOR` (0,5) çarpanıyla yazılıyor (`pricingVersion` sonuna `+batch`). Konsoldaki gerçek faturanın yarı fiyat olduğu **doğrulanmadı**.
+- **Doğrulanmayanlar**: durum alanının gerçek adı ve yeri, inline sonuçta `metadata.key`'in dönüp dönmediği, görsel modelinin Batch'te 2K `imageConfig`'i kabul edip etmediği, kotalar (eşzamanlı batch sayısı), görsel yanıtlarında `usageMetadata`'nın bulunup bulunmadığı.
+
 ## Dosyalar (hepsi bu klasörde)
 
 - Betikler: `nb3.mjs`, `steps2.mjs`, `steps3.mjs`, `analyze-mask.mjs`, `recomp.mjs`, `upcheck.mjs`, `sheet.mjs`

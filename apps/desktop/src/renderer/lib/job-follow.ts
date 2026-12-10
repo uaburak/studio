@@ -262,6 +262,8 @@ const JOB_PURPOSE: Record<string, string> = {
   "tool.install": "Aracı kurar; ajan sonra onu kullanabilir.",
   "tool.uninstall": "Aracı kaldırır.",
   "image.generate": "Ürün fotoğrafını yapay zekâyla iyileştirir.",
+  "image.batch_submit":
+    "Postun görsellerini Gemini toplu üretimine (yarı fiyat, saatler sürebilir) gönderir.",
 };
 
 /** What a job does, in one sentence (the turn's job row opens into it). */

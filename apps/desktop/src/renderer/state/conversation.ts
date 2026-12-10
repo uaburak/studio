@@ -93,6 +93,11 @@ export function newClientMessageId(): string {
 /** How a plan is generated: `images` also makes the paid AI pictures of its "AI görsel" slots. */
 export interface PlanGenerateOptions {
   images?: boolean;
+  /**
+   * With `images`: "Ucuz ama yavaş (saatler sürebilir)": the pictures go through the Gemini
+   * Batch API at half price (posts published within 48 hours still go the fast way).
+   */
+  batch?: boolean;
 }
 
 export class ConversationController {
@@ -613,7 +618,11 @@ export class ConversationController {
           const accepted = await this.client.plans.accept(plan.id, { revision: plan.revision });
           if (accepted) this.patchPlan(accepted);
         }
-        await this.generate(plan.id, options.images ? plan.conversationId : undefined);
+        await this.generate(
+          plan.id,
+          options.images ? plan.conversationId : undefined,
+          options.images === true && options.batch === true,
+        );
       },
       plan.brandId,
     );
@@ -640,7 +649,12 @@ export class ConversationController {
   async generatePlan(plan: Plan, options: PlanGenerateOptions = {}): Promise<void> {
     await this.withPlan(
       plan.id,
-      () => this.generate(plan.id, options.images ? plan.conversationId : undefined),
+      () =>
+        this.generate(
+          plan.id,
+          options.images ? plan.conversationId : undefined,
+          options.images === true && options.batch === true,
+        ),
       plan.brandId,
     );
   }
@@ -650,14 +664,20 @@ export class ConversationController {
    * `images` (the chat the picture cards go to, null: the plan's own): the owner allowed the AI
    * pictures of the "AI görsel" slots too; undefined: the slots stay empty.
    */
-  private async generate(planId: string, images?: string | null): Promise<void> {
+  private async generate(planId: string, images?: string | null, batch = false): Promise<void> {
     const choice = this.deps.choice();
     try {
       const result = await this.client.plans.generate(planId, {
         model: choice.model,
         effort: choice.effort,
         ...(images !== undefined
-          ? { slotImage: { consented: true, ...(images ? { conversationId: images } : {}) } }
+          ? {
+              slotImage: {
+                consented: true,
+                ...(images ? { conversationId: images } : {}),
+                ...(batch ? { batch: true } : {}),
+              },
+            }
           : {}),
       });
       // The card follows the generation at once (its items' jobs, the active jobs area), not

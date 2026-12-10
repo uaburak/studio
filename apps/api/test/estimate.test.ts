@@ -119,6 +119,36 @@ describe("generation estimate (N4)", () => {
     expect(result.textUsd).toBeCloseTo(result.perItemUsd * 2 + 0.6, 6);
   });
 
+  it("prices the pictures at half with “Ucuz ama yavaş” (Batch API), and reads batch records at the usual price", async () => {
+    const plain = await estimate("count=10&imageSlots=2");
+    const cheap = await estimate("count=10&imageSlots=2&imageBatch=true");
+    expect(cheap.imageBatch).toBe(true);
+    expect(plain.imageBatch).toBeUndefined();
+    expect(cheap.perImageUsd).toBeCloseTo(plain.perImageUsd / 2, 3);
+    expect(cheap.imageUsd).toBeCloseTo(cheap.perImageUsd * 2, 6);
+    expect((await estimate("count=10&imageSlots=2&imageBatch=false")).imageBatch).toBeUndefined();
+
+    // A picture made in a batch was recorded at half price (0.025 for a 0.05 picture): the
+    // measured usual price stays 0.05.
+    const now = Date.now();
+    await env.DB.prepare(
+      "insert into ai_usage (id, provider, model, kind, job_id, cost_usd, pricing_version, occurred_at, created_at) values (?, 'gemini', 'gemini-nano-banana-3', 'image', null, 0.025, '2026-11-18+batch', ?, ?)",
+    )
+      .bind(crypto.randomUUID(), now + 1, now + 1)
+      .run();
+    await env.DB.prepare(
+      "insert into ai_usage (id, provider, model, kind, job_id, cost_usd, pricing_version, occurred_at, created_at) values (?, 'gemini', 'gemini-nano-banana-3', 'image', null, 0.05, '2026-11-18', ?, ?)",
+    )
+      .bind(crypto.randomUUID(), now, now)
+      .run();
+    const measured = await estimate("count=1&imageSlots=1");
+    expect(measured.perImageUsd).toBeCloseTo(0.05, 6);
+    expect((await estimate("count=1&imageSlots=1&imageBatch=true")).perImageUsd).toBeCloseTo(
+      0.025,
+      6,
+    );
+  });
+
   it("falls back to the median duration without back-to-back runs", () => {
     const hour = 3_600_000;
     expect(

@@ -530,6 +530,32 @@ describe("job retry (A3)", () => {
   });
 });
 
+describe("“Ucuz ama yavaş” pictures (Faz 5)", () => {
+  it("asks for the Batch API only for posts published 48 hours or more from now", async () => {
+    const brand = await createBrand();
+    const plan = await acceptedPlan(brand.id, [
+      { imageSlot: "ai_generate", date: null },
+      { imageSlot: "ai_generate", date: "2020-01-01" },
+      { imageSlot: "ai_generate", date: "2099-01-01" },
+    ]);
+    const result = await generateOk(plan.id, { slotImage: { consented: true, batch: true } });
+    const batchOf = (i: number) => {
+      const job = result.jobs.find((j) => j.contentId === contentOf(plan, i));
+      return ContentGeneratePayload.parse(job?.payload).slotImage?.batch;
+    };
+    expect(batchOf(0)).toBe(true);
+    expect(batchOf(1)).toBe(false);
+    expect(batchOf(2)).toBe(true);
+
+    // Without the choice: nothing changes (the fast way).
+    const other = await acceptedPlan(brand.id, [{ imageSlot: "ai_generate", date: "2099-01-01" }]);
+    const plain = await generateOk(other.id, { slotImage: { consented: true } });
+    expect(ContentGeneratePayload.parse(plain.jobs[0]?.payload).slotImage).not.toHaveProperty(
+      "batch",
+    );
+  });
+});
+
 describe("one instruction on many posts (N3)", () => {
   it("queues HTML posts, hands canvas posts to the chat and explains the rest", async () => {
     const brand = await createBrand();
