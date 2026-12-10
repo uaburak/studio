@@ -550,6 +550,20 @@ describe("AI check report", () => {
     expect(compareLabelLines(["Gübre"], ["Gubre"]).findings[0]?.kind).toBe("changed");
   });
 
+  it("a word the product photo's read cut at the edge is found in the whole word", () => {
+    // The reference read "TURAL HUMIC ACIDS"; the picture shows the whole line (2026-12-10).
+    expect(
+      compareLabelLines(["TURAL HUMIC ACIDS"], ["GRANULATED NATURAL HUMIC ACIDS"]).findings,
+    ).toEqual([]);
+    expect(compareLabelLines(["HUMIC ACI"], ["HUMIC ACIDS"]).findings).toEqual([]);
+    // Only at the ends of a line, never a number, never a one-word line.
+    expect(compareLabelLines(["HUMIC TURAL ACIDS"], ["NATURAL HUMIC ACIDS"]).findings).toHaveLength(
+      1,
+    );
+    expect(compareLabelLines(["Bor %1"], ["Bor %11"]).findings).toHaveLength(1);
+    expect(compareLabelLines(["HUMUS"], ["PERLHUMUS"]).findings).toHaveLength(1);
+  });
+
   it("a stylised line without numbers that the model sees unchanged is a note, not a fault", () => {
     const report = shapeCheckReport({
       model: allOk(),

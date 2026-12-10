@@ -194,10 +194,10 @@ export function taskCard(input: TaskInput): TaskCard | null {
         step.state = "running";
         step.job ??= activeJob([...made, ...pictures], jobsOf);
         step.waiting = step.job?.status === "queued";
-        // A stage already done stays done (the design's checks run before its picture arrives:
-        // "Kontroller · 3/3" never shows as waiting).
-      } else if (at >= 0 && i > at && step.state !== "skipped" && step.state !== "done")
-        step.state = "pending";
+        // A later stage waits even when one of its jobs already ran: the design's checks run
+        // before its picture arrives, and "Kontroller" done under a picture still being made
+        // reads wrong (2026-12-10, Burak: "görsel bitmeden kontroller nasıl bitiyor").
+      } else if (at >= 0 && i > at && step.state !== "skipped") step.state = "pending";
     });
   }
   const shown = finished ? steps.filter((s) => s.state !== "pending") : steps;

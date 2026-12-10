@@ -194,6 +194,15 @@ describe("a producing turn's task card", () => {
     const done = (j: Job) => ({ ...j, status: "succeeded" }) as Job;
     const placing = job({ id: "pl", type: "canvas.apply", contentId: "c9", status: "succeeded" });
     const checks = job({ id: "k", type: "content.check", contentId: "c9", status: "succeeded" });
+    // The design's own checks ran before the picture: they wait under it, not done above it.
+    const [early] = turns({ messages: messages(), jobs: [designed, checks, picturing] });
+    expect(steps(early)).toEqual([
+      "done İzin verildi",
+      "done Tasarım",
+      "running Görsel",
+      "pending Yerleştirme",
+      "pending Kontroller",
+    ]);
     const [ready] = turns({
       messages: messages(),
       jobs: [designed, done(picturing), placing, checks],

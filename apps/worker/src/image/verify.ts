@@ -58,7 +58,9 @@ export function compareLabelLines(
   for (const line of expected) {
     const tokens = labelTokens(line);
     if (tokens.length === 0) continue;
-    if (tokens.every((t) => foundTokens.has(t))) {
+    if (
+      tokens.every((t, i) => foundTokens.has(t) || cutWordFound(t, i, tokens.length, foundTokens))
+    ) {
       ok.push(line);
       continue;
     }
@@ -76,6 +78,28 @@ export function compareLabelLines(
     );
   }
   return { ok, findings };
+}
+
+/**
+ * The expected lines are read from the product photo, where a word at the edge of the bag (a
+ * fold, the crop) is often read cut: "TURAL HUMIC ACIDS" for "GRANULATED NATURAL HUMIC ACIDS"
+ * (2026-12-10: three tries paid for a picture that was right). A line's first word may be the
+ * end of a word read on the picture and its last word the start of one; never a word with a
+ * number in it (a dose, a weight must be read exactly), and never a one-word line (a name).
+ */
+function cutWordFound(
+  token: string,
+  index: number,
+  count: number,
+  found: ReadonlySet<string>,
+): boolean {
+  if (count < 2 || token.length < 3 || /\d/.test(token)) return false;
+  for (const word of found) {
+    if (word.length <= token.length) continue;
+    if (index === 0 && word.endsWith(token)) return true;
+    if (index === count - 1 && word.startsWith(token)) return true;
+  }
+  return false;
 }
 
 /** "'Bor %11' yazısı 'Bor %1' olmuş". */
