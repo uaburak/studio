@@ -599,7 +599,11 @@ export const assetRoutes = router
       const db = createDb(c.env.DB);
       const row = await requireAsset(db, c.req.valid("param").id);
       if (row.deletedAt) return c.body(null, 204);
-      const blocking = (await assetUsages(db, c.env.MEDIA, row)).filter((u) => u.blocking);
+      // A temporary file belongs to one job: that job deletes it as it ends, while it is still
+      // "running" (2026-12-10: every edit left its inputs to the purge), so its use never blocks.
+      const blocking = isTemporaryAsset(row)
+        ? []
+        : (await assetUsages(db, c.env.MEDIA, row)).filter((u) => u.blocking);
       if (blocking.length > 0) {
         throw new ApiProblem(
           "conflict",

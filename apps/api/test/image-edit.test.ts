@@ -251,6 +251,21 @@ describe("temporary files (Bir görsel = tek dosya)", () => {
     expectError(await api("DELETE", `/api/assets/${mask.id}`), 404, "not_found");
   });
 
+  it("go even while the job that uses them runs (the job deletes its own inputs as it ends)", async () => {
+    const brand = await createBrand();
+    const picture = await upload(brand.id);
+    const mask = await temporary(brand.id, "maske.png");
+    const job = await editJob({
+      type: "image.edit",
+      brandId: brand.id,
+      payload: { baseAssetId: picture.id, maskAssetId: mask.id, prompt: "x" },
+    });
+    expect(job.status).toBe(201);
+    expect((await api("DELETE", `/api/assets/${mask.id}`)).status).toBe(204);
+    // A person's file the running job uses still may not go.
+    expectError(await api("DELETE", `/api/assets/${picture.id}`), 409, "conflict");
+  });
+
   it("are purged when left behind longer than their time", async () => {
     const brand = await createBrand();
     const old = await temporary(brand.id, "eski.png");
