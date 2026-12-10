@@ -25,7 +25,10 @@ export function isClientConversation(
 
 function useEnabled(): boolean {
   const up = isHostUp(useHost());
-  return up && can(useAccess(), "studio");
+  // Read before the `&&`: a hook behind a short circuit runs only once the host is up, and the
+  // sidebar's hooks changed order at startup.
+  const access = useAccess();
+  return up && can(access, "studio");
 }
 
 /** Active customer conversations, most recently active first (first 100). */

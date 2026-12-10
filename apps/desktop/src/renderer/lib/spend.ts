@@ -174,5 +174,7 @@ export const useGeminiSpend = useAiSpend;
 
 /** True where the spend query can run (the app; not bare component previews or tests). */
 export function useSpendAvailable(): boolean {
-  return useContext(ApiContext) !== null && useContext(QueryClientContext) !== undefined;
+  const api = useContext(ApiContext);
+  const queries = useContext(QueryClientContext);
+  return api !== null && queries !== undefined;
 }

@@ -139,7 +139,8 @@ function useDynamicRows(): SearchRow[] {
   const owner = isOwner(useAccess());
   const devices = useDevices(owner);
   const workerTokens = useWorkerTokens(owner);
-  const users = useAllUsers(owner && canCreateAccounts(useHost()));
+  const host = useHost();
+  const users = useAllUsers(owner && canCreateAccounts(host));
   const { presence } = useJobs();
   return useMemo(() => {
     const rows: SearchRow[] = [];
