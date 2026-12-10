@@ -22,6 +22,7 @@ import {
   decodeBundle,
   encodeBundle,
   imageHashesIn,
+  withoutThumbnails,
 } from "../../src/renderer/features/post-editor/wecra/bundle.ts";
 import {
   finishSlide,
@@ -235,6 +236,28 @@ describe("a post in Wecra's editor (real engine, headless)", () => {
     } as never);
     const document = engine.encodeDocumentKiwi();
     expect([...imageHashesIn(decodeMessage(document))]).toContain(hash);
+    // One file per picture: the paint's low-res copy is dropped from what is stored.
+    const small = await images.put(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 9, 9]));
+    const smallBytes = Array.from({ length: 20 }, (_, i) =>
+      Number.parseInt(small.slice(i * 2, i * 2 + 2), 16),
+    );
+    engine.setProps([badge.guid], {
+      fillPaints: [
+        {
+          type: "IMAGE",
+          image: { hash: hashBytes },
+          imageThumbnail: { hash: smallBytes },
+          imageScaleMode: "FILL",
+          opacity: 1,
+          visible: true,
+        },
+      ],
+    } as never);
+    const withCopy = engine.encodeDocumentKiwi();
+    expect([...imageHashesIn(decodeMessage(withCopy))]).toContain(small);
+    expect([...imageHashesIn(decodeMessage(withoutThumbnails(withCopy)))]).toEqual([hash]);
+    expect(decodeBundle(encodeBundle(withCopy, images, [])).meta.images).toEqual([hash]);
+    expect(withoutThumbnails(document)).toBe(document);
     const bytes = encodeBundle(document, images, [
       { guid: first(frames).ref, name: "Kare 1", ...{ width: 1080, height: 1350 } },
     ]);

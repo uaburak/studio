@@ -36,12 +36,7 @@ const EXT: Record<string, string> = {
 };
 
 /** Uploads one picture as an asset of the post's brand. */
-/** `preview`: a low-res copy the document carries, not a picture for the brand's media. */
-export type UploadImage = (input: {
-  file: Blob;
-  filename: string;
-  preview: boolean;
-}) => Promise<{ id: string }>;
+export type UploadImage = (input: { file: Blob; filename: string }) => Promise<{ id: string }>;
 
 /** How the pictures of one save went. */
 export interface SharedImages {
@@ -91,7 +86,6 @@ export async function shareImages(
   used: readonly string[],
   upload: UploadImage,
   concurrency = 4,
-  previews: ReadonlySet<string> = new Set(),
 ): Promise<SharedImages> {
   const result: SharedImages = { uploaded: 0, reused: 0, inside: 0 };
   const todo = used.filter((sha1) => !images.assets.has(sha1) && images.map.has(sha1));
@@ -112,8 +106,7 @@ export async function shareImages(
     }
     const asset = await upload({
       file: new Blob([bytes as BlobPart], { type: mimeType }),
-      filename: `${previews.has(sha1) ? "tuval-onizleme" : "tuval-gorseli"}.${EXT[mimeType] ?? "png"}`,
-      preview: previews.has(sha1),
+      filename: `tuval-gorseli.${EXT[mimeType] ?? "png"}`,
     });
     const ref: BundleImageRef = { assetId: asset.id, sha256, mimeType, bytes: bytes.byteLength };
     images.link(sha1, ref);

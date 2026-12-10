@@ -18,7 +18,7 @@
 //
 // The slides are the page's top-level frames in reading order (exporting.ts `pageFrames`).
 import { readZip, writeZip } from "@shared/fig/zip";
-import { decodeMessage } from "@shared/schema/codec";
+import { decodeMessage, encodeMessage } from "@shared/schema/codec";
 import { type ImageStore, sha1Hex } from "@/editor/images";
 import type { Message } from "@/engine/codec";
 import { messageToEngine } from "@/store/engineMessage";
@@ -149,37 +149,27 @@ export function imageHashesIn(message: { nodeChanges?: unknown }): Set<string> {
 }
 
 /**
- * The low-res copies among the document's images (a paint's `imageThumbnail.hash`): the file
- * needs them, but they are not pictures of the brand, so they stay out of its media. A hash that
- * is also a picture of its own (a small image is its own thumbnail) is not one of them.
+ * The document without its pictures' low-res copies (a paint's `imageThumbnail`, which the editor
+ * adds to draw a picture before its file is read). Studio keeps one file per picture: the copy is
+ * neither stored nor uploaded, and the picture is drawn from its own file. The same bytes when
+ * the document has none.
  */
-export function thumbnailHashesIn(message: { nodeChanges?: unknown }): Set<string> {
-  const thumbs = new Set<string>();
-  const pictures = new Set<string>();
-  const hashOf = (v: unknown): string | null => {
-    const hash = (v as { hash?: unknown } | null)?.hash;
-    return (Array.isArray(hash) || hash instanceof Uint8Array) && hash.length === 20
-      ? hex(hash as ArrayLike<number>)
-      : null;
-  };
+export function withoutThumbnails(document: Uint8Array): Uint8Array {
+  const message = decodeMessage(document);
+  let found = false;
   const visit = (v: unknown) => {
     if (Array.isArray(v)) for (const x of v) visit(x);
-    else if (v && typeof v === "object") {
-      for (const [key, x] of Object.entries(v)) {
-        const hash = hashOf(x);
-        if (hash) (key === "imageThumbnail" ? thumbs : pictures).add(hash);
-        visit(x);
+    else if (v && typeof v === "object" && !(v instanceof Uint8Array)) {
+      const o = v as Record<string, unknown>;
+      if ("imageThumbnail" in o) {
+        delete o.imageThumbnail;
+        found = true;
       }
+      for (const x of Object.values(o)) visit(x);
     }
   };
   visit(message.nodeChanges);
-  for (const h of pictures) thumbs.delete(h);
-  return thumbs;
-}
-
-/** The low-res copies among the images `document` uses (see `thumbnailHashesIn`). */
-export function previewImages(document: Uint8Array): Set<string> {
-  return thumbnailHashesIn(decodeMessage(document));
+  return found ? encodeMessage(message) : document;
 }
 
 /** The images `document` uses that this store has (bytes or an asset). */
@@ -201,6 +191,7 @@ export function encodeBundle(
   slides: readonly BundleSlide[],
   sourceVersion: number | null = null,
 ): Uint8Array {
+  document = withoutThumbnails(document);
   const used = usedImages(document, images);
   const assets: Record<string, BundleImageRef> = {};
   const inside: string[] = [];
