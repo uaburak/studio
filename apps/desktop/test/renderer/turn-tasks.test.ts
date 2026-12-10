@@ -208,6 +208,30 @@ describe("a producing turn's task card", () => {
     ]);
   });
 
+  it("names a post's picture split into layers 'Katmanlar'", () => {
+    const messages = [
+      user("u1", 0, "kurban bayramı postu"),
+      reply("a1", 0, [
+        step("s1", "generate_post", "Post üretimi kuyruğa alındı"),
+        { type: "content_ref", contentId: "c7", version: null, note: null },
+      ]),
+    ];
+    const post = { conversationId: "c1", type: "post" };
+    const designed = design("d", "c7", { status: "succeeded", payload: post });
+    const layers = job({
+      id: "ly",
+      type: "image.layers",
+      contentId: "c7",
+      payload: { sourceAssetId: "a1", contentId: "c7" },
+      createdAt: at(2),
+      updatedAt: at(2),
+    });
+    const [splitting] = turns({ messages, jobs: [designed, layers] });
+    expect(steps(splitting)).toEqual(["done Tasarım", "running Katmanlar"]);
+    const [split] = turns({ messages, jobs: [designed, { ...layers, status: "succeeded" }] });
+    expect(steps(split)).toEqual(["done Tasarım", "done Katmanlar"]);
+  });
+
   it("counts variants per stage ('Tasarım · 2/3') and never spins twice", () => {
     const refs = ["v1", "v2", "v3"].map(
       (id): MessagePart => ({ type: "content_ref", contentId: id, version: null, note: null }),

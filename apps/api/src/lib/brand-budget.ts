@@ -39,6 +39,7 @@ export const BRAND_CAP_TZ_OFFSET = -180;
 export const PAID_JOB_TYPES: ReadonlySet<JobType> = new Set<JobType>([
   "content.generate",
   "image.generate",
+  "image.layers",
   "brand.analyze",
   "brand.skill_draft",
   "content.check",

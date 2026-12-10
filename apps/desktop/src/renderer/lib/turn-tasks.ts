@@ -135,6 +135,8 @@ const STAGES: readonly Stage[] = [
     types: new Set(["content.generate", "canvas.create", "canvas.session"]),
   },
   { key: "picture", label: "Görsel", types: new Set(["image.generate"]) },
+  // "Katmanlara ayır": a post's picture split into layers (`image.layers`, with the post's id).
+  { key: "layers", label: "Katmanlar", types: new Set(["image.layers"]) },
   { key: "place", label: "Yerleştirme", types: new Set(["canvas.apply", "content.render"]) },
   { key: "checks", label: "Kontroller", types: new Set(["content.check"]) },
   { key: "details", label: "Açıklama", types: new Set(["content.details"]) },

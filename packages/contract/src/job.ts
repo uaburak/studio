@@ -36,6 +36,9 @@ export type JobId = z.infer<typeof JobId>;
  *   schemas are defined by those tasks. Until then the payload is free-form.
  *   (`ContentGeneratePayload` in plan.ts describes what plan generation sends.)
  * - `image.generate` generates visual assets via Gemini image models.
+ * - `image.layers` ("Katmanlara ayır") splits one picture of the brand's media into full-canvas
+ *   layers with the Gemini image model (`ImageLayersPayload`): each layer becomes its own asset
+ *   (`ImageLayersOutput`); the editor puts them on the canvas itself.
  * - `schedule.publish` publishes a due schedule from the local worker.
  * - `chat.turn` runs one agent turn of a conversation (A2). Only the API
  *   creates it (when a user message or answer arrives); `POST /api/jobs`
@@ -85,6 +88,7 @@ export const JobType = z
     "content.render",
     "brand.analyze",
     "image.generate",
+    "image.layers",
     "schedule.publish",
     "chat.turn",
     "brand.skill_draft",
@@ -122,6 +126,7 @@ export const JOB_TYPE_REQUIREMENTS = {
   "content.render": { brand: true, content: true },
   "brand.analyze": { brand: true, content: false },
   "image.generate": { brand: true, content: false },
+  "image.layers": { brand: true, content: false },
   "schedule.publish": { brand: true, content: true },
   "chat.turn": { brand: false, content: false },
   "brand.skill_draft": { brand: true, content: false },
@@ -191,6 +196,8 @@ export const JOB_TYPE_LANES = {
   // Its own lane (2026-12-10, Burak: "görsel niye sırada bekliyor, direkt başlat"): a picture
   // is a wait on the image model, so it starts beside the designs that fill the heavy slots.
   "image.generate": "image",
+  // One paid call of 50–70 s (the image model splits a picture): a picture's lane too.
+  "image.layers": "image",
   "schedule.publish": "light",
   "chat.turn": "light",
   "brand.skill_draft": "light",
@@ -577,6 +584,70 @@ export const ImageGeneratePayload = z
   .meta({ id: "ImageGeneratePayload" });
 export type ImageGeneratePayload = z.infer<typeof ImageGeneratePayload>;
 export type ImageGeneratePayloadInput = z.input<typeof ImageGeneratePayload>;
+
+/** The fewest layers a split may return (a background and one element). */
+export const MIN_IMAGE_LAYERS = 2;
+/** The most layers one split keeps (the model is asked for 3–6). */
+export const MAX_IMAGE_LAYERS = 16;
+
+/**
+ * `image.layers` ("Katmanlara ayır", docs/URETIM-RESIM.md): one picture of the brand's media split
+ * by the image model (`gemini-nano-banana-3`, docs/NB3-API-NOTLARI.md §4) into 3–6 full-canvas
+ * layers, bottom first: layer 0 the opaque background with the elements taken out and the gap
+ * filled, the others transparent PNGs of one element each, at the same place and size as in the
+ * picture. Each layer is stored as its own asset of the brand (`source: generated`); the job does
+ * not touch any post (the editor places the layers itself). One paid call (≈ 0,14 $ at 1K, 50–70
+ * s): `estimateImageLayersUsd`.
+ */
+export const ImageLayersPayload = z
+  .object({
+    /** The picture to split (an image asset of the job's brand). */
+    sourceAssetId: EntityId,
+    /** The post the picture is in, when there is one (logs only; optional). */
+    contentId: EntityId.optional(),
+    /** The layers' size (`imageConfig.imageSize`); 1K is the size verified with the real API. */
+    imageSize: z.enum(["1K", "2K"]).default("1K"),
+    /** The image model (default `DEFAULT_IMAGE_MODEL`; layering is verified on NB3 only). */
+    model: z.string().trim().max(128).optional(),
+  })
+  .meta({ id: "ImageLayersPayload" });
+export type ImageLayersPayload = z.infer<typeof ImageLayersPayload>;
+export type ImageLayersPayloadInput = z.input<typeof ImageLayersPayload>;
+
+/** One layer of a split: its own asset (PNG; layer 0 the opaque background). */
+export const ImageLayer = z
+  .object({
+    assetId: EntityId,
+    /** 0 = the bottom layer (the background), then upwards. */
+    index: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_IMAGE_LAYERS - 1),
+    width: z.number().int().min(1),
+    height: z.number().int().min(1),
+    mimeType: z.string().max(64),
+  })
+  .meta({ id: "ImageLayer" });
+export type ImageLayer = z.infer<typeof ImageLayer>;
+
+export const ImageLayersOutput = z
+  .object({
+    /** Bottom first; every layer covers the whole picture (the source's framing). */
+    layers: z.array(ImageLayer).min(MIN_IMAGE_LAYERS).max(MAX_IMAGE_LAYERS),
+    /** The model that answered. */
+    model: z.string().max(128),
+    sourceAssetId: EntityId,
+    /** The source picture's pixel size, upright. */
+    sourceWidth: z.number().int().min(1).optional(),
+    sourceHeight: z.number().int().min(1).optional(),
+    /** The layers came from an earlier attempt of this job (no second charge). */
+    reusedGeneration: z.boolean().optional(),
+    /** What the owner should know (a layer of another shape than the source …). */
+    notes: z.array(z.string().max(500)).max(10).optional(),
+  })
+  .meta({ id: "ImageLayersOutput" });
+export type ImageLayersOutput = z.infer<typeof ImageLayersOutput>;
 
 /**
  * `product.label_read` ("Etiketi yeniden oku"): read the product's cover photo(s) — the label's
@@ -1104,6 +1175,7 @@ export const RETRYABLE_JOB_TYPES = [
   "content.render",
   "brand.analyze",
   "image.generate",
+  "image.layers",
   "brand.skill_draft",
   "content.check",
   "canvas.read",
@@ -1128,6 +1200,7 @@ export const JOB_PAYLOAD_SCHEMAS: Partial<Record<JobType, z.ZodType>> = {
   "chat.turn": ChatTurnPayload,
   "content.render": ContentRenderPayload,
   "image.generate": ImageGeneratePayload,
+  "image.layers": ImageLayersPayload,
   "schedule.publish": SchedulePublishPayload,
   "brand.skill_draft": BrandSkillDraftPayload,
   "content.check": ContentCheckPayload,

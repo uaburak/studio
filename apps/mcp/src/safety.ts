@@ -22,6 +22,7 @@ export interface DangerRule {
 /** Job types that cost money or publish (POST /api/jobs). */
 export const DANGEROUS_JOB_TYPES = new Set([
   "image.generate",
+  "image.layers",
   "content.generate",
   "schedule.publish",
   "brand.analyze",

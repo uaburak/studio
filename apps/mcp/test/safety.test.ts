@@ -202,6 +202,8 @@ describe("dangerous operation classification", () => {
   it("depends on the arguments where it should", () => {
     const jobs = "/api/jobs";
     expect(dangerFor("POST", jobs, { body: { type: "image.generate" } })).not.toBeNull();
+    // "Katmanlara ayır" is a paid image call too.
+    expect(dangerFor("POST", jobs, { body: { type: "image.layers" } })).not.toBeNull();
     expect(dangerFor("POST", jobs, { body: { type: "content.generate" } })).not.toBeNull();
     expect(dangerFor("POST", jobs, { body: { type: "demo.echo" } })).toBeNull();
     // A Wecra import's dry run only reports; the real one approves and reschedules.
