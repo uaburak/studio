@@ -33,6 +33,7 @@ import panelStyles from "@/editor/panels/Panels.module.css";
 import { ZoomMenu } from "@/editor/panels/RightPanel";
 import { applyLocale } from "@/i18n";
 import { restrictWecraCommands } from "./commands.ts";
+import { WecraImageCrop } from "./crop.tsx";
 import { WECRA_OVERLAYS, WECRA_REGION } from "./embed.ts";
 
 // Only the commands a post editor has (E16): the others leave Wecra's registry, keys and menus.
@@ -169,7 +170,12 @@ export function WecraEditor({
       >
         {ready && <EditorApp source={source} onReady={ready_} initialView="fit" />}
       </WecraRegion>
-      {ed ? <WecraScope ed={ed}>{children}</WecraScope> : null}
+      {ed ? (
+        <WecraScope ed={ed}>
+          <WecraImageCrop />
+          {children}
+        </WecraScope>
+      ) : null}
     </WecraContext.Provider>
   );
 }
