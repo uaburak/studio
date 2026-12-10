@@ -148,6 +148,40 @@ export function imageHashesIn(message: { nodeChanges?: unknown }): Set<string> {
   return out;
 }
 
+/**
+ * The low-res copies among the document's images (a paint's `imageThumbnail.hash`): the file
+ * needs them, but they are not pictures of the brand, so they stay out of its media. A hash that
+ * is also a picture of its own (a small image is its own thumbnail) is not one of them.
+ */
+export function thumbnailHashesIn(message: { nodeChanges?: unknown }): Set<string> {
+  const thumbs = new Set<string>();
+  const pictures = new Set<string>();
+  const hashOf = (v: unknown): string | null => {
+    const hash = (v as { hash?: unknown } | null)?.hash;
+    return (Array.isArray(hash) || hash instanceof Uint8Array) && hash.length === 20
+      ? hex(hash as ArrayLike<number>)
+      : null;
+  };
+  const visit = (v: unknown) => {
+    if (Array.isArray(v)) for (const x of v) visit(x);
+    else if (v && typeof v === "object") {
+      for (const [key, x] of Object.entries(v)) {
+        const hash = hashOf(x);
+        if (hash) (key === "imageThumbnail" ? thumbs : pictures).add(hash);
+        visit(x);
+      }
+    }
+  };
+  visit(message.nodeChanges);
+  for (const h of pictures) thumbs.delete(h);
+  return thumbs;
+}
+
+/** The low-res copies among the images `document` uses (see `thumbnailHashesIn`). */
+export function previewImages(document: Uint8Array): Set<string> {
+  return thumbnailHashesIn(decodeMessage(document));
+}
+
 /** The images `document` uses that this store has (bytes or an asset). */
 export function usedImages(document: Uint8Array, images: BundleImages): string[] {
   return [...imageHashesIn(decodeMessage(document))]

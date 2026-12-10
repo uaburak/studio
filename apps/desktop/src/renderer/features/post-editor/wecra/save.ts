@@ -25,6 +25,7 @@ import {
   type BundleImages,
   type BundleSlide,
   encodeBundle,
+  previewImages,
   usedImages,
 } from "./bundle.ts";
 import { slideFacts } from "./facts.ts";
@@ -192,14 +193,21 @@ export async function createCanvasVersion(o: {
   const { api, content, capture, images } = o;
   const exported = await encodeFrames(o.ed, capture.captured);
   // The pictures as the brand's assets, each once (E13); the bundle refers to them.
-  await shareImages(images, usedImages(capture.document, images), (input) =>
-    api.assets.upload({
-      brandId: content.brandId,
-      kind: "image",
-      source: "upload",
-      file: input.file,
-      filename: input.filename,
-    }),
+  // A picture already in the brand's media is not stored again (the API answers with the asset it
+  // has); a paint's low-res copy is Studio's own file and stays out of the media.
+  await shareImages(
+    images,
+    usedImages(capture.document, images),
+    (input) =>
+      api.assets.upload({
+        brandId: content.brandId,
+        kind: "image",
+        source: input.preview ? "generated" : "upload",
+        file: input.file,
+        filename: input.filename,
+      }),
+    4,
+    previewImages(capture.document),
   );
   const bundle = encodeBundle(capture.document, images, capture.slides, o.sourceVersion);
   const renders = await Promise.all(

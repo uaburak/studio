@@ -237,6 +237,25 @@ export async function storeAsset(env: Env, db: Db, input: StoreAssetInput): Prom
     throw new ApiProblem("unsupported_media_type", `file content does not look like ${mimeType}`);
   }
   const sha256 = await sha256Hex(data);
+  // A canvas save sends every picture on the canvas (`tuval-gorseli.*`, post-editor/wecra/save.ts);
+  // one the brand already has (the AI picture that was just placed, a photo from its media) is
+  // not stored again: the caller gets the asset that is there. A person's own upload of the same
+  // file twice stays two files.
+  if (input.source === "upload" && /^tuval-gorseli\.[a-z0-9]+$/.test(file.name)) {
+    const [same] = await db
+      .select()
+      .from(assets)
+      .where(
+        and(
+          eq(assets.brandId, input.brandId),
+          eq(assets.sha256, sha256),
+          eq(assets.kind, kind),
+          isNull(assets.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (same) return same;
+  }
   const id = newId();
   const objectKey = `brands/${input.brandId}/assets/${id}${rule.ext}`;
   const originalFilename = file.name && file.name !== "blob" ? file.name.slice(0, 255) : null;

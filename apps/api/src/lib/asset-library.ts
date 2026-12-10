@@ -30,6 +30,7 @@ export const GENERATED_OUTPUT_NAMES = [
   "*-svg-[0-9]*.jpg", // svg engine render
   "*-kod-[0-9]*.jpg", // code engine render
   "*-kapak.jpg", // reel cover
+  "tuval-onizleme.*", // a canvas picture's low-res copy (post-editor/wecra/save.ts)
   "cihaz-cercevesi-*", // device frame picture (worker/device-frames.ts)
   "sistem-fontu--*", // a Mac font copied for the cloud worker (worker/fonts/mirror.ts)
 ] as const;

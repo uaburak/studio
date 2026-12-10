@@ -31,6 +31,25 @@ async function listIds(query: string): Promise<string[]> {
 }
 
 describe("asset library filter (library=true)", () => {
+  it("keeps one asset for a canvas picture the brand already has and hides its low-res copy", async () => {
+    const brand = await createBrand();
+    const aiPicture = await upload(brand.id, "ai-image-1700000000001.png", { source: "generated" });
+    // The canvas save sends the same bytes again: no second file.
+    const again = await upload(brand.id, "tuval-gorseli.png");
+    expect(again.id).toBe(aiPicture.id);
+    // A person's own upload of the same file is still its own file.
+    const own = await upload(brand.id, "urun.png");
+    expect(own.id).not.toBe(aiPicture.id);
+    const preview = await upload(brand.id, "tuval-onizleme.png", {
+      source: "generated",
+      bytes: new Uint8Array([...PNG, 7]),
+    });
+    const library = await listIds(`brandId=${brand.id}&library=true&limit=100`);
+    expect(library).toContain(aiPicture.id);
+    expect(library).toContain(own.id);
+    expect(library).not.toContain(preview.id);
+  });
+
   it("leaves out post renders, canvas documents and generated outputs; keeps uploads and AI pictures", async () => {
     const brand = await createBrand();
     const content = await createContent(brand.id, { type: "carousel" });
