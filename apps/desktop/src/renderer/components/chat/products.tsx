@@ -12,7 +12,7 @@ import { chatPostKey } from "../../features/posts/chat-post-lightbox.ts";
 import { assetUrl } from "../../lib/api.ts";
 import { requestComposerInsert } from "../../lib/asset-drag.ts";
 import { followState } from "../../lib/job-follow.ts";
-import type { ChatImage } from "../../lib/transcript.ts";
+import type { LightboxImage } from "../../lib/lightbox.ts";
 import type { Cell, PictureCell, Turn } from "../../lib/turns.ts";
 import { useJobsSnapshot } from "../../state/studio.tsx";
 import { cn } from "../ui/controls.tsx";
@@ -78,12 +78,16 @@ function ProductGrid({
     (c): c is PictureCell & { assetId: string } =>
       c.kind === "picture" && c.state === "done" && c.assetId !== null,
   );
-  const images: ChatImage[] = shown.map((c) => ({
+  const images: LightboxImage[] = shown.map((c) => ({
     assetId: c.assetId,
     width: c.alias?.width ?? null,
     height: c.alias?.height ?? null,
     caption: c.alias ? `@${c.alias.alias}` : "Görsel",
     aliasId: c.alias?.id ?? null,
+    // The owner's "Alanı düzelt" in the viewer (its approval request's picture).
+    ...(owner && c.approvalId
+      ? { fix: { kind: "approval" as const, approvalId: c.approvalId, assetId: c.assetId } }
+      : {}),
   }));
   const zoom = useImageZoom(images);
   if (cells.length === 0) return null;

@@ -9,6 +9,8 @@
 import type {
   ApprovalCheckReport,
   ApprovalCreate,
+  ApprovalEditPlan,
+  ApprovalRequest,
   ApprovalTarget,
   ImageGeneratePayload,
 } from "@studio/contract";
@@ -126,5 +128,50 @@ export function buildApprovalCreate(input: {
     request: { jobType: "image.generate", payload: request as Record<string, unknown> },
     ...(target.supersedesId ? { supersedesId: target.supersedesId } : {}),
     ...(target.conversationId && !target.messageId ? { chatMessage: { text } } : {}),
+  };
+}
+
+/** The chat line of a picture "Alanı düzelt" corrected (its plan: `approvalEditPlan`). */
+export function editApprovalMessageText(plan: ApprovalEditPlan): string {
+  const head = "Düzeltilen görsel geldi; yalnız seçilen alan yeniden çizildi, gerisi aynı kaldı.";
+  switch (plan.kind) {
+    case "placed":
+      return `${head} Görsel tasarıma yerleştirildi: postun yeni sürümü oluştu, postun onayı yeniden gerekir.`;
+    case "kept":
+      return `${head} Görselin yeni hali kullanılıyor.`;
+    case "ask":
+      return `${head} Olmuş mu? Onaylarsan ürünün fotoğrafı bununla değişir.`;
+    default:
+      return `${head} Onaylıyor musun?`;
+  }
+}
+
+/**
+ * The new approval request for a picture "Alanı düzelt" corrected (`image.edit` with
+ * `approvalId`): the same kind, post, slot, product and chat as the original; it keeps the
+ * original's stored request (`editedFromId`: "Yeniden üret" runs the original generation) and
+ * supersedes it while it still waits. Its card goes to the original's chat.
+ */
+export function buildEditApprovalCreate(input: {
+  original: ApprovalRequest;
+  plan: ApprovalEditPlan;
+  jobId: string;
+  assetId: string;
+}): ApprovalCreate {
+  const { original, plan } = input;
+  const replaces = plan.kind === "ask" ? plan.replacesAssetId : original.replacesAssetId;
+  return {
+    brandId: original.brandId,
+    kind: original.kind,
+    assetIds: [input.assetId],
+    ...(original.contentId ? { contentId: original.contentId } : {}),
+    ...(original.slotId ? { slotId: original.slotId } : {}),
+    ...(original.productId ? { productId: original.productId } : {}),
+    ...(original.conversationId ? { conversationId: original.conversationId } : {}),
+    ...(replaces ? { replacesAssetId: replaces } : {}),
+    sourceJobId: input.jobId,
+    editedFromId: original.id,
+    ...(plan.kind === "pending" ? { supersedesId: plan.supersedesId } : {}),
+    ...(original.conversationId ? { chatMessage: { text: editApprovalMessageText(plan) } } : {}),
   };
 }

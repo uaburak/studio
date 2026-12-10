@@ -36,8 +36,6 @@ import type {
   ImageRouteInfo,
 } from "@shared/ai/types";
 import {
-  type ApiClient,
-  ApiError,
   DEFAULT_IMAGE_MODEL,
   estimateImageEditUsd,
   estimateImageLayersUsd,
@@ -46,8 +44,20 @@ import {
   ImageLayersOutput,
   type ImageLayersPayloadInput,
   type Job,
-  temporaryAssetName,
 } from "@studio/contract";
+import {
+  aiPriceLabel,
+  cancelJob,
+  deleteFiles,
+  followJob,
+  IMAGE_JOB_BUDGET,
+  IMAGE_JOB_POLL_MS,
+  IMAGE_JOB_TIMEOUT,
+  type ImageJobApi,
+  imageJobErrorMessage,
+  jobOutputFiles,
+  uploadTemporaryImage,
+} from "../../../lib/studio-image-job.ts";
 
 type ImageAction = AiImageRequest["action"];
 
@@ -64,18 +74,15 @@ export const EDITOR_AI_UNSUPPORTED = "Bu araç Studio'da henüz yok.";
 export const EDITOR_AI_NO_POST =
   "Yapay zekâ görsel araçları yalnızca bir markanın postu düzenleyicide açıkken çalışır.";
 export const EDITOR_AI_TEXT_UNSUPPORTED = "Yapay zekâ metin eylemleri Studio'da henüz yok.";
-export const EDITOR_AI_TIMEOUT = "İş zamanında bitmedi; Mac'teki işçi çalışıyor mu?";
-export const EDITOR_AI_BUDGET =
-  "Yapay zekâ bütçesi doldu; yeni ücretli iş başlatılmadı. Bütçeyi Ayarlar → Yapay zekâ'dan artırınca yeniden deneyin.";
+export const EDITOR_AI_TIMEOUT = IMAGE_JOB_TIMEOUT;
+export const EDITOR_AI_BUDGET = IMAGE_JOB_BUDGET;
 
 /** A run's longest wait: Alanı düzelt 10–15 s (5 min), Katmanlara ayır 50–70 s (7 min). */
 export const EDITOR_AI_TIMEOUT_MS: Record<StudioAction, number> = {
   "edit-area": 300_000,
   "split-layers": 420_000,
 };
-export const EDITOR_AI_POLL_MS = 400;
-/** Failed reads of the job in a row before the run gives up (the API restarting is a blip). */
-const MAX_POLL_MISSES = 5;
+export const EDITOR_AI_POLL_MS = IMAGE_JOB_POLL_MS;
 
 /** Who answers (Wecra's ledger): the worker's Gemini API. */
 const PROVIDER_ID = "gemini-images";
@@ -94,7 +101,7 @@ export const EDITOR_AI_SETTINGS: AiSettings = {
 
 /** The open post the tools work for. */
 export interface EditorAiContext {
-  api: Pick<ApiClient, "assets" | "jobs">;
+  api: ImageJobApi;
   brandId: string;
   /** The post (the job carries it, so the chat's steps show "Düzeltme" / "Katmanlar"). */
   contentId?: string | null;
@@ -109,10 +116,7 @@ export interface EditorAiBridgeOptions {
 }
 
 /** "≈ 0,045 $", "≈ 0,14 $": a run's estimate, Turkish decimals. */
-export function editorAiPrice(usd: number): string {
-  const digits = usd < 0.1 ? 3 : 2;
-  return `≈ ${Math.max(0.001, usd).toFixed(digits).replace(".", ",")} $`;
-}
+export const editorAiPrice = aiPriceLabel;
 
 /** A run's price beside Wecra's button (1K: the size of most pictures in a post). */
 export function editorAiPriceLabel(action: ImageAction): string | null {
@@ -124,19 +128,7 @@ export function editorAiPriceLabel(action: ImageAction): string | null {
 }
 
 /** A failed request as the editor says it (Turkish; the budget's 409 plainly). */
-export function editorAiErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof ApiError) {
-    if (error.code === "brand_budget_exhausted" || error.code === "ai_budget_exhausted") {
-      return error.message.trim() || EDITOR_AI_BUDGET;
-    }
-    if (error.status === undefined || error.status >= 500) {
-      return `${fallback} Studio'ya ulaşılamadı; birazdan yeniden deneyin.`;
-    }
-    return error.message.trim() ? `${fallback} ${error.message.trim()}` : fallback;
-  }
-  const text = error instanceof Error ? error.message.trim() : "";
-  return text ? `${fallback} ${text}` : fallback;
-}
+export const editorAiErrorMessage = imageJobErrorMessage;
 
 function fromBase64(data: string): Uint8Array {
   const raw = atob(data.replace(/^data:[^,]*,/, ""));
@@ -261,7 +253,7 @@ export class EditorAiBridge implements AiApi {
       if (!run.finished) {
         // Studio could not be reached: the job (if any) stops, the files go.
         if (run.jobId) await ctx.api.jobs.cancel(run.jobId).catch(() => undefined);
-        await this.deleteFiles(ctx, run.inputs);
+        await deleteFiles(ctx.api, run.inputs);
         this.finish(runId, run, {
           type: "error",
           code: "no-provider",
@@ -281,12 +273,11 @@ export class EditorAiBridge implements AiApi {
     this.finish(runId, run, null, true);
     const { ctx } = run;
     if (run.jobId) {
-      await ctx.api.jobs.cancel(run.jobId).catch(() => undefined);
       // Done just before the cancel: its pictures go too.
-      const job = await ctx.api.jobs.get(run.jobId).catch(() => null);
-      if (job?.status === "succeeded") await this.deleteFiles(ctx, outputFiles(job));
+      const job = await cancelJob(ctx.api, run.jobId);
+      if (job?.status === "succeeded") await deleteFiles(ctx.api, jobOutputFiles(job));
     }
-    await this.deleteFiles(ctx, run.inputs);
+    await deleteFiles(ctx.api, run.inputs);
   };
 
   // --- the run --------------------------------------------------------------------------------
@@ -317,12 +308,12 @@ export class EditorAiBridge implements AiApi {
 
     this.status(runId, run, "Görsel gönderiliyor…");
     const base = await this.upload(run, request.image, "gorsel.png");
-    if (run.cancelled) return void (await this.deleteFiles(ctx, run.inputs));
+    if (run.cancelled) return void (await deleteFiles(ctx.api, run.inputs));
     const mask =
       action === "edit-area" && request.mask
         ? await this.upload(run, request.mask, "maske.png")
         : null;
-    if (run.cancelled) return void (await this.deleteFiles(ctx, run.inputs));
+    if (run.cancelled) return void (await deleteFiles(ctx.api, run.inputs));
 
     const contentId = ctx.contentId ?? undefined;
     const payload: ImageEditPayloadInput | ImageLayersPayloadInput =
@@ -345,26 +336,26 @@ export class EditorAiBridge implements AiApi {
     run.jobId = job.id;
     if (run.cancelled) {
       await ctx.api.jobs.cancel(job.id).catch(() => undefined);
-      return void (await this.deleteFiles(ctx, run.inputs));
+      return void (await deleteFiles(ctx.api, run.inputs));
     }
 
     const done = await this.follow(runId, run, job, this.timeouts[action]);
     if (!done) return;
     if (done.status === "cancelled") {
-      await this.deleteFiles(ctx, run.inputs);
+      await deleteFiles(ctx.api, run.inputs);
       this.finish(runId, run, null, true);
       return;
     }
     if (done.status !== "succeeded") {
       // The job deletes its inputs when it fails for good; whatever is left goes now.
-      await this.deleteFiles(ctx, run.inputs);
+      await deleteFiles(ctx.api, run.inputs);
       this.finish(runId, run, error("no-provider", done.error?.trim() || failureOf(action)));
       return;
     }
 
     const { pictures, model } = picturesOf(action, done);
     if (!pictures.length) {
-      await this.deleteFiles(ctx, outputFiles(done));
+      await deleteFiles(ctx.api, jobOutputFiles(done));
       this.finish(runId, run, error("no-provider", `${failureOf(action)} Sonuç boş döndü.`));
       return;
     }
@@ -397,8 +388,8 @@ export class EditorAiBridge implements AiApi {
       this.finish(runId, run, null);
     } finally {
       // The pictures live in the post's document from here on: the job's files go at once.
-      await this.deleteFiles(
-        ctx,
+      await deleteFiles(
+        ctx.api,
         pictures.map((p) => p.assetId),
       );
     }
@@ -407,53 +398,32 @@ export class EditorAiBridge implements AiApi {
   /** The job until it ends (null: the run was cancelled or the wait ran out). */
   private async follow(runId: string, run: Run, job: Job, timeoutMs: number): Promise<Job | null> {
     const { ctx } = run;
-    const deadline = Date.now() + timeoutMs;
-    let current = job;
-    let misses = 0;
-    for (;;) {
-      if (run.cancelled) return null;
-      if (current.status === "queued") this.status(runId, run, "Sırada bekliyor…");
-      else if (current.progressMessage) this.status(runId, run, current.progressMessage);
-      if (
-        current.status === "succeeded" ||
-        current.status === "failed" ||
-        current.status === "cancelled"
-      ) {
-        return current;
-      }
-      if (Date.now() >= deadline) {
-        await ctx.api.jobs.cancel(current.id).catch(() => undefined);
-        await this.deleteFiles(ctx, run.inputs);
-        this.finish(runId, run, error("no-provider", EDITOR_AI_TIMEOUT));
-        return null;
-      }
-      await this.sleep(this.pollMs);
-      if (run.cancelled) return null;
-      try {
-        current = await ctx.api.jobs.get(current.id);
-        misses = 0;
-      } catch (error) {
-        // A blip (the API restarting): the job goes on; asked again on the next turn.
-        if (++misses >= MAX_POLL_MISSES) throw error;
-      }
+    const result = await followJob(ctx.api, job, {
+      timeoutMs,
+      pollMs: this.pollMs,
+      sleep: this.sleep,
+      cancelled: () => run.cancelled,
+      onStatus: (text) => this.status(runId, run, text),
+    });
+    if (result.kind === "ended") return result.job;
+    if (result.kind === "timeout") {
+      await ctx.api.jobs.cancel(result.job.id).catch(() => undefined);
+      await deleteFiles(ctx.api, run.inputs);
+      this.finish(runId, run, error("no-provider", EDITOR_AI_TIMEOUT));
     }
+    return null;
   }
 
   private async upload(run: Run, data: string, name: string): Promise<string> {
     const bytes = fromBase64(data);
-    const asset = await run.ctx.api.assets.upload({
-      brandId: run.ctx.brandId,
-      kind: "image",
-      source: "generated",
-      file: new Blob([bytes as BlobPart], { type: "image/png" }),
-      filename: temporaryAssetName(name),
-    });
-    run.inputs.push(asset.id);
-    return asset.id;
-  }
-
-  private async deleteFiles(ctx: EditorAiContext, ids: readonly string[]): Promise<void> {
-    for (const id of new Set(ids)) await ctx.api.assets.delete(id).catch(() => undefined);
+    const id = await uploadTemporaryImage(
+      run.ctx.api,
+      run.ctx.brandId,
+      new Blob([bytes as BlobPart], { type: "image/png" }),
+      name,
+    );
+    run.inputs.push(id);
+    return id;
   }
 
   // --- events ---------------------------------------------------------------------------------
@@ -513,17 +483,6 @@ function picturesOf(action: StudioAction, job: Job): { pictures: Picture[]; mode
     .sort((a, b) => a.index - b.index)
     .map(({ assetId, width, height, mimeType }) => ({ assetId, width, height, mimeType }));
   return { pictures, model: out.data.model };
-}
-
-/** Every file a finished job made (deleted when nobody takes them). */
-function outputFiles(job: Job): string[] {
-  const out = job.output as { assetId?: unknown; layers?: { assetId?: unknown }[] } | undefined;
-  const ids: string[] = [];
-  if (typeof out?.assetId === "string") ids.push(out.assetId);
-  for (const layer of Array.isArray(out?.layers) ? out.layers : []) {
-    if (typeof layer?.assetId === "string") ids.push(layer.assetId);
-  }
-  return ids;
 }
 
 // --- the window's bridge ------------------------------------------------------------------------

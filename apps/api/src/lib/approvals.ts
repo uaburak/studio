@@ -143,6 +143,18 @@ export async function createApproval(
       issues.push({ path: "messageId", message: "not a message of the conversation" });
     }
   }
+  // "Alanı düzelt": the corrected picture keeps the original's stored request ("Yeniden üret").
+  let editedRequest: ApprovalRow["request"] = null;
+  if (input.editedFromId) {
+    const source = await db.query.approvalRequests.findFirst({
+      where: and(
+        eq(approvalRequests.id, input.editedFromId),
+        eq(approvalRequests.brandId, input.brandId),
+      ),
+    });
+    if (!source) issues.push({ path: "editedFromId", message: "not a request of this brand" });
+    else editedRequest = source.request;
+  }
   if (issues.length > 0)
     throw badRequest("the approval request references unusable things", issues);
 
@@ -163,7 +175,7 @@ export async function createApproval(
     approvedAssetId: null,
     sourceJobId: input.sourceJobId ?? null,
     regenerateJobId: null,
-    request: input.request ?? null,
+    request: input.request ?? editedRequest,
     decisionNote: null,
     createdAt: now,
     updatedAt: now,
@@ -190,7 +202,13 @@ export async function createApproval(
   if (input.supersedesId) {
     const [old] = await db
       .update(approvalRequests)
-      .set({ status: "superseded", updatedAt: now, decidedAt: now })
+      // The job that made the new one: the old card's "Yeni görsele git" finds it.
+      .set({
+        status: "superseded",
+        updatedAt: now,
+        decidedAt: now,
+        ...(input.sourceJobId ? { regenerateJobId: input.sourceJobId } : {}),
+      })
       .where(
         and(
           eq(approvalRequests.id, input.supersedesId),

@@ -129,6 +129,8 @@ export interface FakeApiState {
   approvalCreates: ApprovalCreate[];
   /** `approvals.approve` calls the worker made (approval id, chosen asset). */
   approvalApproves: { id: string; assetId: string | undefined }[];
+  /** Approval requests `approvals.get` answers (the "Alanı düzelt" originals). */
+  approvalRecords: ApprovalRequest[];
   /** What `planning.context` answers (N5, N6): the brand's history and the period's days. */
   planningHistory: PlanningHistoryEntry[];
   specialDays: SpecialDay[];
@@ -252,6 +254,7 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
     productUpdates: [],
     approvalCreates: [],
     approvalApproves: [],
+    approvalRecords: [],
     planningHistory: [],
     specialDays: [],
     planningCalls: [],
@@ -1248,6 +1251,11 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
       },
     },
     approvals: {
+      get: async (id: string): Promise<ApprovalRequest> => {
+        const found = state.approvalRecords.find((a) => a.id === id);
+        if (!found) throw new ApiError("approval request not found", 404, "not_found");
+        return found;
+      },
       approve: async (id: string, input: { assetId?: string } = {}) => {
         state.approvalApproves.push({ id, assetId: input.assetId });
         return { approval: { id, status: "approved" }, content: null, product: null, job: null };

@@ -90,6 +90,8 @@ function imagesOf(post: ChatPostData): { image: LightboxImage; slide: number }[]
       caption: title,
       url: assetUrl(r.assetId),
       group: { id: post.content.id, index, count: rendered.length },
+      // "Alanı düzelt" works on the post's raw AI pictures, not on this rendered slide.
+      fix: { kind: "post", contentId: post.content.id },
     },
   }));
 }

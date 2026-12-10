@@ -30,6 +30,7 @@ import {
 } from "../../components/ui/icons.tsx";
 import { useImageZoom } from "../../components/ui/zoomable-image.tsx";
 import { assetUrl } from "../../lib/api.ts";
+import type { LightboxImage } from "../../lib/lightbox.ts";
 import type { ChatImage } from "../../lib/transcript.ts";
 import { useJobList } from "../../state/studio.tsx";
 import { useContent } from "../posts/data.ts";
@@ -581,9 +582,12 @@ function Candidates({
   onPick: ((assetId: string) => void) | null;
 }) {
   const multiple = approval.assetIds.length > 1;
-  const images: ChatImage[] = approval.assetIds.map((assetId, index) => ({
+  const images: LightboxImage[] = approval.assetIds.map((assetId, index) => ({
     assetId,
     caption: multiple ? `Seçenek ${index + 1}` : APPROVAL_KIND_LABEL[approval.kind],
+    // "Alanı düzelt" in the viewer: the picture's new version replaces this card's (pending) or
+    // goes where the approved one is.
+    fix: { kind: "approval", approvalId: approval.id, assetId },
   }));
   const zoom = useImageZoom(images);
   return (

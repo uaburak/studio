@@ -1,5 +1,6 @@
 import { createRoute, type z } from "@hono/zod-openapi";
 import {
+  approvalEditBase,
   DEFAULT_JOB_MAX_ATTEMPTS,
   INTERNAL_JOB_TYPES,
   JOB_PAYLOAD_SCHEMAS,
@@ -13,7 +14,7 @@ import {
 import { and, desc, eq, inArray, lt, type SQL } from "drizzle-orm";
 import { createDb } from "../db/client.ts";
 import { toJob } from "../db/mappers.ts";
-import { assets, conversations, jobs, schedules } from "../db/schema.ts";
+import { approvalRequests, assets, conversations, jobs, schedules } from "../db/schema.ts";
 import { brandScopeOf, isAdminSession, pushScope } from "../lib/admin-scope.ts";
 import { assertPaidWorkAllowed } from "../lib/brand-budget.ts";
 import { clientChatForbidden, isClientConversation } from "../lib/client-chat.ts";
@@ -198,6 +199,23 @@ export async function createJob(
       "payload.maskAssetId",
       "Maske bir görsel olmalı.",
     );
+    // "Alanı düzelt" in the chat's viewer: the request's own picture, while it can be corrected.
+    if (typeof input.payload.approvalId === "string") {
+      const approvalId = input.payload.approvalId;
+      const approval = await db.query.approvalRequests.findFirst({
+        where: eq(approvalRequests.id, approvalId),
+      });
+      if (!approval || approval.brandId !== brandId) throw notFound("approval request", approvalId);
+      const base = approvalEditBase(approval, String(input.payload.baseAssetId));
+      if (!base) {
+        throw conflict("Bu görsel artık düzeltilemez: reddedilmiş ya da yeniden üretilmiş.");
+      }
+      if (base !== input.payload.baseAssetId) {
+        throw badRequest("the picture is not the approval request's", [
+          { path: "payload.baseAssetId", message: "Düzeltilecek görsel bu onay isteğinin değil." },
+        ]);
+      }
+    }
     const references = Array.isArray(input.payload.referenceAssetIds)
       ? input.payload.referenceAssetIds
       : [];

@@ -24,7 +24,11 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   ApiError,
+  type ApprovalEditPlan,
+  type ApprovalRequest,
   type Asset,
+  approvalEditBase,
+  approvalEditPlan,
   DEFAULT_IMAGE_MODEL,
   type ImageEditMaskMode,
   type ImageEditOutput,
@@ -36,6 +40,7 @@ import type { AgentDeps } from "../agent.ts";
 import { geminiUsageSink } from "../ai/usage-recorder.ts";
 import { GEMINI_KEY_MISSING, getGeminiApiKey } from "../gemini/json-call.ts";
 import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
+import { buildEditApprovalCreate } from "./approval.ts";
 import { createGeminiImageClient, type GeminiImageInput } from "./gemini-image.ts";
 import { blendRepair, featherInside } from "./label-repair.ts";
 import { MAX_SOURCE_EDGE, resultDir, TEMPORARY_PREFIX } from "./layers.ts";
@@ -202,6 +207,41 @@ interface UploadedEdit {
   width: number;
   height: number;
   mimeType: string;
+  /** With `approvalId`: the new approval request, once created (a retry never makes two). */
+  approvalId?: string;
+  /** …and approved (placed into its slot). */
+  approved?: boolean;
+}
+
+/**
+ * The approval request whose picture is corrected (`approvalId`): it must be the job's brand's,
+ * still correctable, and `baseAssetId` its picture. Read before anything is paid.
+ */
+async function editedApproval(
+  deps: ImageEditDeps,
+  approvalId: string,
+  brandId: string,
+  baseAssetId: string,
+  signal: AbortSignal,
+): Promise<{ original: ApprovalRequest; plan: ApprovalEditPlan }> {
+  let original: ApprovalRequest;
+  try {
+    original = await deps.api.client.approvals.get(approvalId, { signal });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      throw new Error("Görselin onay kaydı bulunamadı; silinmiş olabilir.");
+    }
+    throw error;
+  }
+  if (original.brandId !== brandId) throw new Error("Bu onay kaydı bu markanın değil.");
+  const plan = approvalEditPlan(original);
+  if (!plan) {
+    throw new Error("Bu görsel artık düzeltilemez: reddedilmiş ya da yeniden üretilmiş.");
+  }
+  if (approvalEditBase(original, baseAssetId) !== baseAssetId) {
+    throw new Error("Düzeltilecek görsel bu onay kaydının değil.");
+  }
+  return { original, plan };
 }
 
 /** The result uploaded by an earlier attempt of this job (none: null). */
@@ -268,6 +308,9 @@ export function createImageEditHandler(deps: ImageEditDeps) {
         for (const id of references) {
           await input(id, "Referans görsel bulunamadı; silinmiş olabilir.");
         }
+        const edited = payload.approvalId
+          ? await editedApproval(deps, payload.approvalId, brandId, payload.baseAssetId, signal)
+          : null;
 
         ctx.progress(0.05, "Görsel hazırlanıyor");
         const download = (id: string) =>
@@ -391,11 +434,47 @@ export function createImageEditHandler(deps: ImageEditDeps) {
           );
         }
 
+        if (edited) {
+          // The picture's new version: a new request (its card in the chat), approved at once
+          // when the original was in use (a post's slot: placed, a new version of the post).
+          const { original, plan } = edited;
+          if (!uploaded.approvalId) {
+            ctx.progress(0.94, "Onay kaydı hazırlanıyor");
+            const created = await deps.api.client.workerApprovals.create(
+              buildEditApprovalCreate({
+                original,
+                plan,
+                jobId: ctx.jobId,
+                assetId: uploaded.assetId,
+              }),
+              { signal },
+            );
+            uploaded = { ...uploaded, approvalId: created.id };
+            await saveUploaded(dir, uploaded).catch(() => undefined);
+          }
+          if ((plan.kind === "placed" || plan.kind === "kept") && !uploaded.approved) {
+            ctx.progress(
+              0.97,
+              plan.kind === "placed" ? "Görsel tasarıma yerleştiriliyor" : "Görsel kaydediliyor",
+            );
+            await deps.api.client.approvals.approve(
+              uploaded.approvalId as string,
+              { assetId: uploaded.assetId },
+              { signal },
+            );
+            uploaded = { ...uploaded, approved: true };
+            await saveUploaded(dir, uploaded).catch(() => undefined);
+          }
+        }
+
         ctx.progress(1, "Tamamlandı");
         await deleteTemporaryInputs(deps, inputs, tag);
         await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        const { approvalId: newApproval, approved, ...picture } = uploaded;
         return {
-          ...uploaded,
+          ...picture,
+          ...(newApproval ? { approvalId: newApproval } : {}),
+          ...(approved ? { approved: true } : {}),
           model: answer.model,
           baseAssetId: payload.baseAssetId,
           ...(payload.composite ? { composited: true } : {}),
@@ -407,6 +486,14 @@ export function createImageEditHandler(deps: ImageEditDeps) {
         if (error instanceof RetryableError) throw error;
         if (error instanceof ApiError && (error.status === undefined || error.status >= 500)) {
           throw new RetryableError(error.message);
+        }
+        if (payload.approvalId) {
+          // A corrected picture no request took (its request could not be made): one file per
+          // picture, none left over.
+          const made = await loadUploaded(dir);
+          if (made && !made.approvalId) {
+            await deps.api.client.assets.delete(made.assetId).catch(() => undefined);
+          }
         }
         await deleteTemporaryInputs(deps, inputs, tag);
         await rm(dir, { recursive: true, force: true }).catch(() => undefined);

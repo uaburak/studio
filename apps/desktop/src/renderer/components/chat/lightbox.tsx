@@ -21,8 +21,11 @@
 // once at the fitted size and only moved and scaled (`transform`) and faded (`opacity`) — no
 // layout, no re-drawing of the picture per frame, unaffected by a busy main thread. Thumbnails come
 // from `useImageZoom` / `<ZoomableImage>` (ui/zoomable-image.tsx).
+// A picture with an AI picture behind it (`fix`: an approval card's, a post's) gets "Alanı
+// düzelt": the fix mode (features/area-fix) covers the viewer, its keys resting meanwhile.
 import { AnimatePresence, motion, usePresence, useReducedMotion } from "motion/react";
 import { memo, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { AreaFix, AreaFixButton } from "../../features/area-fix/area-fix.tsx";
 import { assetUrl, imageUrl } from "../../lib/api.ts";
 import {
   decodeAhead,
@@ -508,6 +511,11 @@ function Viewer({ request }: { request: LightboxRequest }) {
     [state, close, images, still, isPresent, started, picture, restFrame],
   );
 
+  /** "Alanı düzelt" is open over the picture (features/area-fix): the viewer's keys rest. */
+  const [fixing, setFixing] = useState(false);
+  const fixingRef = useRef(false);
+  fixingRef.current = fixing;
+
   const command = request.command;
   const runCommand = useCallback(() => {
     if (!command) return;
@@ -523,7 +531,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
   });
   useEffect(() => () => clearTimeout(wheel.current.timer), []);
   const onWheel = (event: React.WheelEvent) => {
-    if (!isPresent || !started || state.zoomed || state.count < 2) return;
+    if (!isPresent || !started || fixing || state.zoomed || state.count < 2) return;
     if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
     const w = wheel.current;
     w.sum += event.deltaX;
@@ -540,6 +548,7 @@ function Viewer({ request }: { request: LightboxRequest }) {
   useEffect(() => {
     if (!isPresent) return;
     const onKey = (event: KeyboardEvent) => {
+      if (fixingRef.current) return;
       const action = lightboxKey(event.key);
       if (!action) return;
       event.preventDefault();
@@ -758,6 +767,9 @@ function Viewer({ request }: { request: LightboxRequest }) {
           )}
         </div>
         <div className="flex w-1/3 items-center justify-end gap-1">
+          {image.fix && !image.playable && (
+            <AreaFixButton key={image.assetId} target={image.fix} onOpen={() => setFixing(true)} />
+          )}
           {command && (
             <button
               type="button"
@@ -784,6 +796,9 @@ function Viewer({ request }: { request: LightboxRequest }) {
           />
         </div>
       </motion.div>
+      {fixing && image.fix && (
+        <AreaFix key={image.assetId} target={image.fix} onClose={() => setFixing(false)} />
+      )}
     </div>
   );
 }

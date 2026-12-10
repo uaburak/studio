@@ -14,7 +14,17 @@ export interface LightboxImage extends ChatImage {
   playable?: boolean | undefined;
   /** Its place among the slides of one post (carousels): "2 / 5" next to the caption. */
   group?: { id: string; index: number; count: number } | undefined;
+  /**
+   * "Alanı düzelt" (features/area-fix): the AI picture behind it — an approval request's picture
+   * (`assetId`: the candidate shown), or a post's (its slot pictures; the viewer shows the
+   * rendered slide, the fix works on the raw picture). None: no "Alanı düzelt".
+   */
+  fix?: AreaFixTarget | undefined;
 }
+
+export type AreaFixTarget =
+  | { kind: "approval"; approvalId: string; assetId?: string | null }
+  | { kind: "post"; contentId: string };
 
 /** The viewer's own command ("Düzenle"): opens what the shown image belongs to. */
 export interface LightboxCommand {

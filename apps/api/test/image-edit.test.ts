@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import {
+  ApprovalRequest,
   Asset,
   AssetList,
   Job,
@@ -264,5 +265,85 @@ describe("temporary files (Bir görsel = tek dosya)", () => {
     expectError(await api("GET", `/api/assets/${old.id}`), 404, "not_found");
     expect((await api("GET", `/api/assets/${fresh.id}`)).status).toBe(200);
     expect((await api("GET", `/api/assets/${ownOld.id}`)).status).toBe(200);
+  });
+});
+
+describe("image.edit of an approval request's picture (the chat's viewer)", () => {
+  async function workerApproval(body: Record<string, unknown>) {
+    const res = await localFetch(`${BASE}/api/worker/approvals`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.WORKER_TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    const parsed = (await res.json()) as Record<string, unknown>;
+    expect(res.status, JSON.stringify(parsed)).toBe(201);
+    return ApprovalRequest.parse(parsed);
+  }
+
+  it("takes the request's own picture while it can be corrected; refuses another picture or a decided one", async () => {
+    const brand = await createBrand();
+    const other = await createBrand();
+    const picture = await upload(brand.id, { source: "generated" });
+    const second = await upload(brand.id, { source: "generated" });
+    const mask = await temporary(brand.id, "maske.png");
+    const request = await workerApproval({
+      brandId: brand.id,
+      kind: "product_image",
+      assetIds: [picture.id],
+    });
+    const job = (p: Record<string, unknown>, brandId = brand.id) =>
+      editJob({
+        type: "image.edit",
+        brandId,
+        payload: {
+          baseAssetId: picture.id,
+          maskAssetId: mask.id,
+          prompt: "etiketi düzelt",
+          composite: true,
+          approvalId: request.id,
+          ...p,
+        },
+      });
+    const ok = await job({});
+    expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+    expectError(await job({ temporary: true }), 400, "validation_error");
+    expectError(await job({ baseAssetId: second.id }), 400, "validation_error");
+    expectError(await job({ approvalId: "apr_missing" }), 404, "not_found");
+    // Another brand's job never reaches this brand's request.
+    const foreignPicture = await upload(other.id);
+    const foreignMask = await temporary(other.id, "maske.png");
+    expectError(
+      await job({ baseAssetId: foreignPicture.id, maskAssetId: foreignMask.id }, other.id),
+      404,
+      "not_found",
+    );
+    expect((await api("POST", `/api/approvals/${request.id}/reject`, {})).status).toBe(200);
+    expectError(await job({}), 409, "conflict");
+  });
+
+  it("the corrected picture keeps the original's request and supersedes a pending one, naming the job", async () => {
+    const brand = await createBrand();
+    const picture = await upload(brand.id, { source: "generated" });
+    const fixed = await upload(brand.id, { source: "generated" });
+    const original = await workerApproval({
+      brandId: brand.id,
+      kind: "product_image",
+      assetIds: [picture.id],
+      request: { jobType: "image.generate", payload: { prompt: "tarla sahnesi" } },
+    });
+    const corrected = await workerApproval({
+      brandId: brand.id,
+      kind: "product_image",
+      assetIds: [fixed.id],
+      sourceJobId: "job_edit_1",
+      editedFromId: original.id,
+      supersedesId: original.id,
+    });
+    expect(corrected.canRegenerate).toBe(true);
+    const old = ApprovalRequest.parse((await api("GET", `/api/approvals/${original.id}`)).body);
+    expect(old).toMatchObject({ status: "superseded", regenerateJobId: "job_edit_1" });
   });
 });

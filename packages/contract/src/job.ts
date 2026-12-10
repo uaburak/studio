@@ -708,6 +708,18 @@ export const ImageEditPayload = z
      * job ends, done or failed for good, with or without this flag.)
      */
     temporary: z.boolean().optional(),
+    /**
+     * "Alanı düzelt" in the chat's viewer: the approval request (`product_image`, `variant`,
+     * `product_photo_upgrade`; pending or approved) whose picture `baseAssetId` is. The result
+     * becomes that picture's new version as a new request (`approvalEditPlan`, approval.ts): a
+     * pending one is superseded by it; an approved post picture's is approved at once and fills
+     * the same slot (a new version of the post). Never with `temporary`.
+     */
+    approvalId: EntityId.optional(),
+  })
+  .refine((p) => !(p.approvalId && p.temporary), {
+    message: "an edit that becomes an approval request is never a temporary file",
+    path: ["temporary"],
   })
   .meta({ id: "ImageEditPayload" });
 export type ImageEditPayload = z.infer<typeof ImageEditPayload>;
@@ -728,6 +740,10 @@ export const ImageEditOutput = z
     composited: z.boolean().optional(),
     /** The answer came from an earlier attempt of this job (no second charge). */
     reusedGeneration: z.boolean().optional(),
+    /** With `approvalId`: the new approval request that carries the picture. */
+    approvalId: EntityId.optional(),
+    /** With `approvalId`: the picture was approved at once (placed into its post's slot). */
+    approved: z.boolean().optional(),
   })
   .meta({ id: "ImageEditOutput" });
 export type ImageEditOutput = z.infer<typeof ImageEditOutput>;

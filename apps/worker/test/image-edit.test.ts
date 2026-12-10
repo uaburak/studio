@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   ApiError,
+  type ApprovalRequest,
   type Asset,
   ImageEditOutput,
   ImageEditPayload,
@@ -554,5 +555,137 @@ describe("image.edit helpers", () => {
     expect(editFileName("Tarla sahnesi.jpg", "png")).toBe("Tarla sahnesi · düzeltme.png");
     expect(editFileName("gecici-taban.png", "png")).toBe("taban · düzeltme.png");
     expect(editFileName(null, "png")).toBe("Görsel · düzeltme.png");
+  });
+});
+
+/** An approval request whose picture the chat's viewer corrects. */
+function approvalRecord(overrides: Partial<ApprovalRequest> = {}): ApprovalRequest {
+  return {
+    id: "apr_old",
+    brandId: "brand_1",
+    contentId: "cnt_1",
+    productId: "prd_1",
+    conversationId: "conv_1",
+    messageId: "msg_old",
+    kind: "product_image",
+    assetIds: [BASE_ID],
+    checkReport: null,
+    status: "approved",
+    slotId: "slot-hero",
+    replacesAssetId: null,
+    approvedAssetId: BASE_ID,
+    sourceJobId: "job_gen",
+    regenerateJobId: null,
+    canRegenerate: true,
+    decisionNote: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    decidedAt: NOW,
+    ...overrides,
+  };
+}
+
+describe("image.edit with approvalId: the corrected picture becomes the request's new version", () => {
+  async function setup(original: ApprovalRequest) {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    seed(state, BASE_ID, await solid(40, 50, "#5a7d3a"), { source: "generated" });
+    seed(state, MASK_ID, await drawn(40, 50, inBox(40, 50), [255, 255, 255, 255], [0, 0, 0, 255]), {
+      source: "generated",
+      originalFilename: "gecici-maske.png",
+    });
+    state.approvalRecords.push(original);
+    const gemini = geminiAnswer(await solid(40, 50, "#c0392b"));
+    const deps = makeDeps(api, gemini.fetchFn);
+    const payload = ImageEditPayload.parse({
+      baseAssetId: BASE_ID,
+      maskAssetId: MASK_ID,
+      prompt: "etiketi düzelt",
+      composite: true,
+      approvalId: original.id,
+    });
+    return { state, gemini, deps, payload };
+  }
+
+  it("a post's approved picture: a new request in the same slot and chat, approved at once (placed)", async () => {
+    const { state, deps, payload } = await setup(approvalRecord());
+    const out = ImageEditOutput.parse(
+      await createImageEditHandler(deps).run(payload, ctxFor(payload).ctx),
+    );
+    expect(state.approvalCreates).toEqual([
+      {
+        brandId: "brand_1",
+        kind: "product_image",
+        assetIds: [out.assetId],
+        contentId: "cnt_1",
+        slotId: "slot-hero",
+        productId: "prd_1",
+        conversationId: "conv_1",
+        sourceJobId: "job_edit_1",
+        editedFromId: "apr_old",
+        chatMessage: { text: expect.stringContaining("postun yeni sürümü oluştu") },
+      },
+    ]);
+    expect(state.approvalApproves).toEqual([{ id: "apr_1", assetId: out.assetId }]);
+    expect(out).toMatchObject({ approvalId: "apr_1", approved: true, composited: true });
+    // One permanent picture (not temporary), the temporary mask gone, the original kept.
+    expect(state.assetRecords.find((a) => a.id === out.assetId)?.originalFilename).toBe(
+      "Tarla sahnesi · düzeltme.png",
+    );
+    expect(state.assetDeletes).toEqual([MASK_ID]);
+  });
+
+  it("a pending picture: the new request waits instead and supersedes it (nothing approved)", async () => {
+    const { state, deps, payload } = await setup(
+      approvalRecord({ status: "pending", approvedAssetId: null, decidedAt: null }),
+    );
+    const out = await createImageEditHandler(deps).run(payload, ctxFor(payload).ctx);
+    expect(state.approvalCreates[0]).toMatchObject({
+      supersedesId: "apr_old",
+      editedFromId: "apr_old",
+      chatMessage: { text: expect.stringContaining("Onaylıyor musun?") },
+    });
+    expect(state.approvalApproves).toEqual([]);
+    expect(out).toMatchObject({ approvalId: "apr_1" });
+    expect(out).not.toHaveProperty("approved");
+  });
+
+  it("an approved product photo upgrade asks again, replacing the photo in use", async () => {
+    const { state, deps, payload } = await setup(
+      approvalRecord({ kind: "product_photo_upgrade", contentId: null, slotId: null }),
+    );
+    await createImageEditHandler(deps).run(payload, ctxFor(payload).ctx);
+    expect(state.approvalCreates[0]).toMatchObject({
+      kind: "product_photo_upgrade",
+      replacesAssetId: BASE_ID,
+    });
+    expect(state.approvalApproves).toEqual([]);
+  });
+
+  it("refuses a decided request or another picture before paying", async () => {
+    for (const original of [
+      approvalRecord({ status: "rejected" }),
+      approvalRecord({ status: "superseded" }),
+      approvalRecord({ approvedAssetId: "asset_other", assetIds: ["asset_other"] }),
+      approvalRecord({ brandId: "brand_2" }),
+    ]) {
+      const { state, gemini, deps, payload } = await setup(original);
+      await expect(createImageEditHandler(deps).run(payload, ctxFor(payload).ctx)).rejects.toThrow(
+        /düzeltilemez|onay kaydının değil|markanın değil/,
+      );
+      expect(gemini.seen).toHaveLength(0);
+      expect(state.approvalCreates).toEqual([]);
+    }
+  });
+
+  it("never makes a temporary result an approval request", () => {
+    expect(
+      ImageEditPayload.safeParse({
+        baseAssetId: BASE_ID,
+        maskAssetId: MASK_ID,
+        prompt: "x",
+        approvalId: "apr_old",
+        temporary: true,
+      }).success,
+    ).toBe(false);
   });
 });

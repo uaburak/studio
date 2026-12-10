@@ -1037,6 +1037,28 @@ Wecra düzenleyicisinin iki görsel aracı Studio'da Mac'teki worker'la (Gemini,
    bütçe 409'u API'nin Türkçe cümlesiyle söylenir. Açık post yoksa okunur bir hata döner.
 6. **Sohbet**: görev listesinde postun aşaması "Düzeltme" (`turn-tasks.ts`); İşler listesinde
    "Alan düzeltme" / "Katmanlara ayırma".
+7. **Sohbetteki görüntüleyicide "Alanı düzelt"** (Mac, `features/area-fix`): onay kartının görseli,
+   tek başına istenmiş bir görsel ya da postun görseli büyütülünce alt çubukta "Alanı düzelt"
+   çıkar (yalnız arkasında düzeltilebilir bir yapay zekâ görseli varsa). Görüntüleyici postun
+   render'ını gösterse bile düzeltme ham görsele yapılır: onay isteğinin onaylı görseli ya da
+   bekleyen adayı; post için her yuvanın en yeni (bekleyen / onaylı) isteği (`postFixChoices`,
+   birden çoksa üstte küçük resimlerle seçilir). Fırça (boyut ayarlı, `[` `]`), silgi, geri al,
+   temizle; maske görselin kendi piksel boyutunda üretilir (`mask.ts`, beyaz = değişecek). İş
+   `image.edit` + `approvalId` + `composite: true` (maske geçici dosya; sonuç tek kalıcı asset),
+   onay penceresi açmadan başlar, düğmenin yanında "≈ 0,045 $" (2K'da daha fazla). Sürerken
+   işin `progressMessage`'ı ve "İptal"; hatalar Türkçe, bütçe 409'u API'nin cümlesiyle. Yükleme /
+   izleme / iptal / temizlik düzenleyici köprüsüyle ortaktır (`lib/studio-image-job.ts`).
+   **Sonucun yeri** (`approvalEditPlan`, contract approval.ts; worker `buildEditApprovalCreate`):
+   sonuç her zaman aynı tür / post / yuva / ürün / sohbetle yeni bir onay isteği olur (sohbete
+   kartıyla bir ileti düşer; `editedFromId` ilk isteğin saklı isteğini korur, "Yeniden üret" ilk
+   üretimi çalıştırır). Bekleyen istek → yenisi bekler, eskisi `superseded` (eski kartta "Yeni
+   görsele git": `regenerateJobId` = düzeltme işi). Posta yerleşmiş onaylı görsel → yenisi hemen
+   onaylanır, `placeApproved` ile aynı yuvaya girer (canvas.apply / content.render): postun yeni
+   sürümü, postun onayı düşer (arayüz bunu düğmeden önce söyler). Yuvasız onaylı görsel → yenisi
+   onaylı. Onaylı ürün fotoğrafı iyileştirmesi → yenisi onay bekler (onaylanınca şimdiki fotoğrafın
+   yerine geçer). API iş açılırken isteğin markayı, durumunu ve görselin o isteğin olduğunu
+   denetler (404 / 409 / 400), ücret ödenmeden; worker da aynı denetimi yapar. İstek oluşamazsa
+   sonuç dosyası silinir.
 
 Studio'da hâlâ çalışmayan Wecra araçları: "Arka planı kaldır", "Çözünürlüğü artır", "Ayır"
 (Isolate) yerel model ister (köprü model listesi boş döner: Wecra'nın "model yok" iletisi);

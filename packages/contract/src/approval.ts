@@ -169,6 +169,12 @@ export const ApprovalCreate = z
     /** An earlier request this one replaces (it becomes `superseded` if still pending). */
     supersedesId: EntityId.optional(),
     /**
+     * "Alanı düzelt": the request (of the brand) whose picture this one is a corrected version
+     * of. Without `request` its stored request is kept, so "Yeniden üret" still runs the original
+     * generation.
+     */
+    editedFromId: EntityId.optional(),
+    /**
      * With `conversationId` and no `messageId`: the API posts a complete assistant message with
      * this text and the request's card (`approval_request` part) into the conversation and
      * stores its id as `messageId` ("Görsel geldi; kontrol: … Onaylıyor musun?").
@@ -217,3 +223,54 @@ export const ApprovalActionResult = z
   })
   .meta({ id: "ApprovalActionResult" });
 export type ApprovalActionResult = z.infer<typeof ApprovalActionResult>;
+
+/**
+ * "Alanı düzelt" on an approval request's picture (the chat's viewer, `image.edit` with
+ * `approvalId`): what becomes of the corrected picture. It is always a new request of the same
+ * kind, post, slot, product and chat that keeps the original's "Yeniden üret".
+ * - `pending`: the picture still waits for the owner: the new one waits instead and supersedes it.
+ * - `placed`: an approved picture of a post's slot: the new one is approved at once and fills the
+ *   same slot, a new version of the post (whose own approval then has to be given again).
+ * - `kept`: an approved picture of no slot (a picture asked on its own): approved at once.
+ * - `ask`: an approved product photo upgrade: the new one waits for the owner (approving it
+ *   replaces the product's current photo, the old corrected one).
+ * Null: nothing to correct (rejected, superseded, or no picture).
+ */
+export type ApprovalEditPlan =
+  | { kind: "pending"; supersedesId: string }
+  | { kind: "placed"; contentId: string; slotId: string }
+  | { kind: "kept" }
+  | { kind: "ask"; replacesAssetId: string };
+
+type EditableApproval = Pick<
+  ApprovalRequest,
+  "id" | "kind" | "status" | "contentId" | "slotId" | "approvedAssetId" | "assetIds"
+>;
+
+export function approvalEditPlan(approval: EditableApproval): ApprovalEditPlan | null {
+  if (approval.status === "pending") {
+    return approval.assetIds.length > 0 ? { kind: "pending", supersedesId: approval.id } : null;
+  }
+  if (approval.status !== "approved" || !approval.approvedAssetId) return null;
+  if (approval.kind === "product_photo_upgrade") {
+    return { kind: "ask", replacesAssetId: approval.approvedAssetId };
+  }
+  if (approval.contentId && approval.slotId) {
+    return { kind: "placed", contentId: approval.contentId, slotId: approval.slotId };
+  }
+  return { kind: "kept" };
+}
+
+/**
+ * The picture "Alanı düzelt" works on: the approved one, else the asked candidate of a pending
+ * request (`wanted` when it is one of its candidates, else the first). Null: nothing to correct.
+ */
+export function approvalEditBase(
+  approval: EditableApproval,
+  wanted?: string | null,
+): string | null {
+  if (!approvalEditPlan(approval)) return null;
+  if (approval.status === "approved") return approval.approvedAssetId;
+  if (wanted && approval.assetIds.includes(wanted)) return wanted;
+  return approval.assetIds[0] ?? null;
+}
