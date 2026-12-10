@@ -1,4 +1,5 @@
 import { mkdtempSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -48,7 +49,7 @@ import {
 import { chooseProductStrategy, classifyProductPhoto } from "../src/image/strategy.ts";
 import { CHECK_ASPECTS } from "../src/image/verify.ts";
 import type { VisionModelCaller, VisionModelRequest } from "../src/image/vision-model.ts";
-import { silentLogger } from "../src/log.ts";
+import { type Logger, silentLogger } from "../src/log.ts";
 import type { JobContext } from "../src/registry.ts";
 import type { RenderCapable } from "../src/render/handler.ts";
 import { createFakeApi, type FakeApiState, fakeBrand, NOW } from "./fake-api.ts";
@@ -193,21 +194,42 @@ function fakeModel(answers: { describe?: unknown; verify?: unknown[] }) {
   return { calls, productVision };
 }
 
-/** Gemini image stand-in (never the real API): returns `picture`, records the prompts. */
-function geminiImage(picture: Uint8Array) {
+interface GeminiRequestPart {
+  text?: string;
+  inlineData?: { mimeType?: string; data?: string };
+  imageMetadata?: { referenceType?: string };
+}
+
+/**
+ * Gemini image stand-in (never the real API): returns `picture` (a masked edit: `edited`, or
+ * `editResponse`'s answer), records the prompts and which call each request was.
+ */
+function geminiImage(
+  picture: Uint8Array,
+  options: { edited?: Uint8Array; editResponse?: () => Response } = {},
+) {
   const prompts: string[] = [];
   /** The inline pictures of each request (base64 PNG / JPEG). */
   const images: string[][] = [];
+  /** `generate` or `edit` (a request with a MASK part), in order. */
+  const kinds: ("generate" | "edit")[] = [];
+  /** The masked edit requests as sent. */
+  const edits: { parts: GeminiRequestPart[]; generationConfig: Record<string, unknown> }[] = [];
   const fetchFn: typeof fetch = async (_input, init) => {
     const body = JSON.parse(String(init?.body)) as {
-      contents: { parts: { text?: string }[] }[];
+      contents: { parts: GeminiRequestPart[] }[];
+      generationConfig: Record<string, unknown>;
     };
-    prompts.push(body.contents[0]?.parts[0]?.text ?? "");
-    images.push(
-      ((body.contents[0]?.parts ?? []) as { inlineData?: { data?: string } }[]).flatMap((part) =>
-        part.inlineData?.data ? [part.inlineData.data] : [],
-      ),
-    );
+    const parts = body.contents[0]?.parts ?? [];
+    const edit = parts.some((p) => p.imageMetadata?.referenceType === "MASK");
+    kinds.push(edit ? "edit" : "generate");
+    prompts.push(parts.find((p) => typeof p.text === "string")?.text ?? "");
+    images.push(parts.flatMap((part) => (part.inlineData?.data ? [part.inlineData.data] : [])));
+    if (edit) {
+      edits.push({ parts, generationConfig: body.generationConfig });
+      if (options.editResponse) return options.editResponse();
+    }
+    const out = edit && options.edited ? options.edited : picture;
     return new Response(
       JSON.stringify({
         candidates: [
@@ -217,7 +239,7 @@ function geminiImage(picture: Uint8Array) {
                 {
                   inlineData: {
                     mimeType: "image/png",
-                    data: Buffer.from(picture).toString("base64"),
+                    data: Buffer.from(out).toString("base64"),
                   },
                 },
               ],
@@ -228,7 +250,7 @@ function geminiImage(picture: Uint8Array) {
       { status: 200, headers: { "content-type": "application/json" } },
     );
   };
-  return { prompts, images, fetchFn };
+  return { prompts, images, kinds, edits, fetchFn };
 }
 
 const dummyRenderer: RenderCapable = {
@@ -247,6 +269,8 @@ function handlerDeps(
     vision?: FakeVisionOptions;
     productVision?: ImageGenerateDeps["productVision"];
     aiUsage?: AiUsageRecorder;
+    env?: Record<string, string>;
+    logger?: Logger;
   },
 ) {
   const vision = fakeVision(options.vision ?? {});
@@ -257,8 +281,8 @@ function handlerDeps(
         throw new Error("no Claude in these tests");
       },
     }),
-    settings: loadAgentSettings({ GEMINI_API_KEY: "test-key" }),
-    logger: silentLogger,
+    settings: loadAgentSettings({ GEMINI_API_KEY: "test-key", ...(options.env ?? {}) }),
+    logger: options.logger ?? silentLogger,
     health: () => ({ state: "ok", message: "ok", checkedAt: NOW }),
     stateDir: mkdtempSync(path.join(tmpdir(), "worker-pipeline-")),
     renderer: () => dummyRenderer,
@@ -689,6 +713,9 @@ describe("image.generate: product post line", () => {
       fetchFn: gemini.fetchFn,
       vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
       productVision: model.productVision,
+      // A label-only fault is repaired with a mask first (see "label repair" below); this case
+      // is about the whole corrective try.
+      env: { STUDIO_IMAGE_LABEL_REPAIR: "0" },
     });
     const result = await runImage(deps, "job_a", {
       prompt: "Serada sabah ışığı",
@@ -886,6 +913,8 @@ describe("image.generate: product post line", () => {
       fetchFn: gemini.fetchFn,
       vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
       productVision: model.productVision,
+      // Whole tries only (a label repair would add an edit per try; see "label repair" below).
+      env: { STUDIO_IMAGE_LABEL_REPAIR: "0" },
     });
     const result = await runImage(deps, "job_x", {
       prompt: "Tarla",
@@ -941,6 +970,281 @@ describe("image.generate: product post line", () => {
     });
     expect(gemini.prompts).toHaveLength(1);
     expect(state.approvalCreates[0]?.checkReport?.attempts).toBeUndefined();
+  });
+});
+
+// --- label repair (a masked edit of the product's region) --------------------------------------------
+
+describe("image.generate: label repair", () => {
+  const LABEL_WRONG = allOk({ "Etiket yazısı": "'NITRO-PLUS 9+B' yazısı 'NITRO-PIUS 9+B' olmuş" });
+  const EDITED = "#2E6641";
+
+  async function pixelOf(bytes: Uint8Array, x: number, y: number): Promise<number[]> {
+    const { data, info } = await sharp(bytes).raw().toBuffer({ resolveWithObject: true });
+    const i = (y * info.width + x) * info.channels;
+    return [data[i] ?? -1, data[i + 1] ?? -1, data[i + 2] ?? -1];
+  }
+
+  function budgetFrom(refuseFrom: number) {
+    let reservations = 0;
+    return {
+      gemini: () => {},
+      assertBudget: () => {},
+      reserveBudget: async () => {
+        reservations++;
+        if (reservations >= refuseFrom) throw new BudgetExceededError(20, 20);
+        return () => {};
+      },
+    } as unknown as AiUsageRecorder;
+  }
+
+  it("a label-only fault: one masked edit, the repaired picture passes, no second whole try", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    await seed(state, await png(800, 1000));
+    // The edit answers at half size: it is brought to the base's size before the overlay.
+    const gemini = geminiImage(await png(1080, 1350), { edited: await png(540, 675, EDITED) });
+    const model = fakeModel({ describe: DESCRIBED, verify: [LABEL_WRONG, allOk()] });
+    const { deps } = handlerDeps(api, {
+      fetchFn: gemini.fetchFn,
+      vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
+      productVision: model.productVision,
+    });
+    const result = await runImage(deps, "job_r1", {
+      prompt: "Serada sabah ışığı",
+      aspectRatio: "4:5",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+    });
+    expect(gemini.kinds).toEqual(["generate", "edit"]);
+    const edit = gemini.edits[0];
+    expect(edit?.parts[0]?.imageMetadata?.referenceType).toBe("BASE_IMAGE");
+    expect(edit?.parts[1]?.imageMetadata?.referenceType).toBe("MASK");
+    expect(edit?.parts[0]?.inlineData?.mimeType).toBe("image/png");
+    expect(edit?.parts[1]?.inlineData?.mimeType).toBe("image/png");
+    // The product's reference photo goes with it; the text last.
+    expect(edit?.parts.slice(2, -1).every((p) => p.inlineData && !p.imageMetadata)).toBe(true);
+    expect(edit?.parts.length).toBeGreaterThanOrEqual(4);
+    expect(edit?.generationConfig).toMatchObject({
+      responseFormat: { image: { mimeType: "IMAGE_PNG" } },
+    });
+    const base = await sharp(
+      Buffer.from(edit?.parts[0]?.inlineData?.data ?? "", "base64"),
+    ).metadata();
+    const mask = await sharp(
+      Buffer.from(edit?.parts[1]?.inlineData?.data ?? "", "base64"),
+    ).metadata();
+    expect([mask.width, mask.height]).toEqual([base.width, base.height]);
+    expect([mask.width, mask.height]).toEqual([1080, 1350]);
+    const text = gemini.prompts[1] ?? "";
+    expect(text).toContain("EDIT ONLY THE MASKED AREA");
+    expect(text).toContain('- "NITRO-PLUS 9+B"');
+    expect(text).toContain("'NITRO-PLUS 9+B' yazısı 'NITRO-PIUS 9+B' olmuş");
+    expect(text).not.toContain("CORRECTION");
+
+    expect(result).toMatchObject({ checkReport: { passed: true }, placed: true });
+    const report = state.approvalCreates[0]?.checkReport;
+    expect(report?.attempts).toEqual([
+      {
+        attempt: 1,
+        strategy: "full",
+        passed: true,
+        problems: [],
+        outcome: "chosen",
+        labelRepaired: true,
+      },
+    ]);
+    expect(report?.summary).toContain("Etiket maskeyle düzeltildi");
+    expect(state.approvalCreates[0]?.chatMessage?.text).toContain("etiket maskeyle düzeltildi");
+    // The uploaded picture: the edit inside the product's box (Vision 0.25…0.75 × 0.2…0.8), the
+    // try's own pixels outside the mask.
+    const uploaded = state.assets.get("asset_gen_1")?.bytes ?? new Uint8Array();
+    expect(await pixelOf(uploaded, 540, 675)).toEqual([0x2e, 0x66, 0x41]);
+    expect(await pixelOf(uploaded, 10, 10)).toEqual([0x1e, 0x56, 0x31]);
+    expect(await pixelOf(uploaded, 1070, 1340)).toEqual([0x1e, 0x56, 0x31]);
+  });
+
+  it("still wrong after the repair: the whole corrective try follows (no second repair of that try)", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    await seed(state, await png(800, 1000));
+    const gemini = geminiImage(await png(1080, 1350));
+    const model = fakeModel({ describe: DESCRIBED, verify: [LABEL_WRONG, LABEL_WRONG, allOk()] });
+    const { deps } = handlerDeps(api, {
+      fetchFn: gemini.fetchFn,
+      vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
+      productVision: model.productVision,
+    });
+    const result = await runImage(deps, "job_r2", {
+      prompt: "Tarla",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+    });
+    expect(gemini.kinds).toEqual(["generate", "edit", "generate"]);
+    expect(gemini.prompts[2]).toContain("CORRECTION — try 2");
+    expect(gemini.prompts[2]).toContain("'NITRO-PLUS 9+B' yazısı 'NITRO-PIUS 9+B' olmuş");
+    expect(result).toMatchObject({ checkReport: { passed: true } });
+    const attempts = state.approvalCreates[0]?.checkReport?.attempts;
+    expect(attempts?.map((a) => [a.attempt, a.passed, a.outcome, a.labelRepaired])).toEqual([
+      [1, false, "retried", undefined],
+      [2, true, "chosen", undefined],
+    ]);
+  });
+
+  it("does not repair when another problem is found too (shape, placement…)", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    await seed(state, await png(800, 1000));
+    const gemini = geminiImage(await png(1080, 1350));
+    const model = fakeModel({
+      describe: DESCRIBED,
+      verify: [
+        allOk({
+          "Etiket yazısı": "'NITRO-PLUS 9+B' yazısı 'NITRO-PIUS 9+B' olmuş",
+          Kapak: "kapak beyaz yerine gri",
+        }),
+        allOk(),
+      ],
+    });
+    const { deps } = handlerDeps(api, {
+      fetchFn: gemini.fetchFn,
+      vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
+      productVision: model.productVision,
+    });
+    await runImage(deps, "job_r3", {
+      prompt: "Tarla",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+    });
+    expect(gemini.kinds).toEqual(["generate", "generate"]);
+    expect(gemini.prompts[1]).toContain("CORRECTION — try 2");
+  });
+
+  it("a refused budget skips the repair quietly; the tries go on as before", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    await seed(state, await png(800, 1000));
+    const gemini = geminiImage(await png(1080, 1350));
+    const model = fakeModel({ describe: DESCRIBED, verify: [LABEL_WRONG] });
+    const { deps } = handlerDeps(api, {
+      fetchFn: gemini.fetchFn,
+      vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
+      productVision: model.productVision,
+      // The first generation is reserved; everything after it (the edit, try 2) is refused.
+      aiUsage: budgetFrom(2),
+    });
+    await runImage(deps, "job_r4", {
+      prompt: "Tarla",
+      productIds: ["prod_nitro"],
+      maxAttempts: 3,
+      approval: APPROVAL,
+    });
+    expect(gemini.kinds).toEqual(["generate"]);
+    const report = state.approvalCreates[0]?.checkReport;
+    expect(report?.passed).toBe(false);
+    expect(report?.summary).toContain("2. deneme yapılmadı");
+    expect(report?.attempts).toBeUndefined();
+  });
+
+  it("a failed edit (API error, refusal) never fails the job: a warning, then the whole try", async () => {
+    const refusals: (() => Response)[] = [
+      () =>
+        new Response(
+          JSON.stringify({ error: { code: 500, message: "boom", status: "INTERNAL" } }),
+          {
+            status: 500,
+          },
+        ),
+      () =>
+        new Response(JSON.stringify({ error: { code: 400, message: "bad", status: "INVALID" } }), {
+          status: 400,
+        }),
+      () =>
+        new Response(
+          JSON.stringify({
+            candidates: [{ finishReason: "IMAGE_SAFETY", content: { parts: [] } }],
+          }),
+          { status: 200 },
+        ),
+    ];
+    for (const [i, editResponse] of refusals.entries()) {
+      const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+      await seed(state, await png(800, 1000));
+      const gemini = geminiImage(await png(1080, 1350), { editResponse });
+      const model = fakeModel({ describe: DESCRIBED, verify: [LABEL_WRONG, allOk()] });
+      const warnings: string[] = [];
+      const { deps } = handlerDeps(api, {
+        fetchFn: gemini.fetchFn,
+        vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
+        productVision: model.productVision,
+        logger: { ...silentLogger, warn: (msg: string) => warnings.push(msg) },
+      });
+      const result = await runImage(deps, `job_r5_${i}`, {
+        prompt: "Tarla",
+        productIds: ["prod_nitro"],
+        approval: APPROVAL,
+      });
+      expect(gemini.kinds).toEqual(["generate", "edit", "generate"]);
+      expect(gemini.prompts[2]).toContain("CORRECTION — try 2");
+      expect(result).toMatchObject({ checkReport: { passed: true } });
+      expect(warnings.some((w) => w.includes("label repair failed"))).toBe(true);
+    }
+  });
+
+  it("STUDIO_IMAGE_LABEL_REPAIR=0: no edit, the whole corrective try as before", async () => {
+    expect(loadAgentSettings({}).imageLabelRepair).toBe(true);
+    expect(loadAgentSettings({ STUDIO_IMAGE_LABEL_REPAIR: "0" }).imageLabelRepair).toBe(false);
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    await seed(state, await png(800, 1000));
+    const gemini = geminiImage(await png(1080, 1350));
+    const model = fakeModel({ describe: DESCRIBED, verify: [LABEL_WRONG, allOk()] });
+    const { deps } = handlerDeps(api, {
+      fetchFn: gemini.fetchFn,
+      vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
+      productVision: model.productVision,
+      env: { STUDIO_IMAGE_LABEL_REPAIR: "0" },
+    });
+    await runImage(deps, "job_r6", {
+      prompt: "Tarla",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+    });
+    expect(gemini.kinds).toEqual(["generate", "generate"]);
+    expect(gemini.prompts[1]).toContain("CORRECTION — try 2");
+  });
+
+  it("a restarted job finds the paid try and its paid repair (`raw`, `edit-1`) and pays nothing", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    await seed(state, await png(800, 1000));
+    const model = fakeModel({ describe: DESCRIBED, verify: [LABEL_WRONG, allOk()] });
+    let calls = 0;
+    const { deps } = handlerDeps(api, {
+      fetchFn: async () => {
+        calls++;
+        throw new Error("no paid call on a restart");
+      },
+      vision: { ocr: { reference: LABEL_OCR, generated: LABEL_OCR } },
+      productVision: model.productVision,
+    });
+    // What the first run kept right after paying (gemini-image.ts cache layout).
+    const dir = path.join(deps.stateDir, "image-results", "job_r7");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "raw.bin"), await png(1080, 1350));
+    await writeFile(
+      path.join(dir, "raw.json"),
+      JSON.stringify({ mimeType: "image/png", model: "gemini-nano-banana-3", file: "raw.bin" }),
+    );
+    await writeFile(path.join(dir, "edit-1.bin"), await png(1080, 1350, EDITED));
+    await writeFile(
+      path.join(dir, "edit-1.json"),
+      JSON.stringify({ mimeType: "image/png", model: "gemini-nano-banana-3", file: "edit-1.bin" }),
+    );
+    const result = await runImage(deps, "job_r7", {
+      prompt: "Tarla",
+      productIds: ["prod_nitro"],
+      approval: APPROVAL,
+    });
+    expect(calls).toBe(0);
+    expect(result).toMatchObject({ checkReport: { passed: true }, reusedGeneration: true });
+    expect(state.approvalCreates[0]?.checkReport?.attempts?.[0]?.labelRepaired).toBe(true);
+    const uploaded = state.assets.get("asset_gen_1")?.bytes ?? new Uint8Array();
+    expect(await pixelOf(uploaded, 540, 675)).toEqual([0x2e, 0x66, 0x41]);
   });
 });
 

@@ -13,7 +13,9 @@
  * products is read first ("birebir tarif": label text verbatim, colours, shape…, cached per
  * photo) and written word for word into the prompt — the model changes only framing, setting,
  * ambience, light and quality, plus the optional style (the request's, else the brand's preset).
- * The result is checked against the product by the AI (`checkReport`). The label composite above
+ * The result is checked against the product by the AI (`checkReport`). A try whose only fault is
+ * its label is first repaired in place (label-repair.ts: a masked edit of the product's region,
+ * laid back onto the try outside the mask) before a whole new try. The label composite above
  * runs only when the request sets `preserveProductLabel` ("Etiketi birebir koruyarak yerleştir").
  * With `approval`, the picture becomes an approval request (with its card in the chat it came
  * from) instead of filling the slot; nothing is ever generated again without the owner.
@@ -48,11 +50,13 @@ import { analyzePicture } from "../vision/analyze.ts";
 import { missingVisionHelper } from "../vision/helper.ts";
 import { buildApprovalCreate, placesWithoutAsking } from "./approval.ts";
 import {
+  type AttemptEvaluation,
   type AttemptRecord,
   attemptEntries,
   correctiveInstructions,
   evaluateAttempt,
   finalReport,
+  keepsAttempts,
   nextStep,
   pickBest,
   problemsTr,
@@ -78,6 +82,14 @@ import {
   normalizeLabelText,
 } from "./label-check.ts";
 import { labelBlocksDelivery } from "./label-pipeline.ts";
+import {
+  blendRepair,
+  buildLabelRepairPrompt,
+  buildRepairMask,
+  labelRepairEnabled,
+  MAX_REPAIR_REFERENCES,
+  wantsLabelRepair,
+} from "./label-repair.ts";
 import {
   describeReference,
   expectedLabelLines,
@@ -830,6 +842,53 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             };
           };
 
+          /** The checks of one picture (a try's, or its label repair's). */
+          const assess = async (raw: {
+            bytes: Uint8Array;
+            mimeType: string;
+            model: string;
+            reused: boolean;
+          }) => {
+            const meta = await sharp(raw.bytes, { animated: false }).metadata();
+            let mimeType = raw.mimeType;
+            if (!SUPPORTED_INLINE_MIMES.has(mimeType)) {
+              mimeType = meta.format === "jpeg" ? "image/jpeg" : "image/png";
+            }
+            const width = meta.width ?? 1080;
+            const height = meta.height ?? 1350;
+            const geometryRaw = await geometryOf(raw.bytes);
+            const zoneCheck = await zoneOf(raw.bytes, geometryRaw.box, { width, height });
+            const shape = await zoneGeometry(
+              geometryRaw.findings,
+              geometryRaw.box,
+              zoneCheck.productBox,
+              { width, height },
+              geometryRaw.cutout,
+            );
+            const geometry = { findings: shape.findings };
+            return {
+              bytes: raw.bytes,
+              mimeType,
+              width,
+              height,
+              model: raw.model,
+              reusedRaw: raw.reused,
+              label: undefined as LabelReport | undefined,
+              labelCheck: undefined as LabelCheck | undefined,
+              strayText: [] as string[],
+              geometry: geometry.findings,
+              zone: { ...zoneCheck, shapeUnmeasured: shape.shapeUnmeasured },
+              checkReport: await check(raw.bytes),
+              /**
+               * The product's box for a label repair: its own box (the zone check's), else
+               * Vision's box of the foreground; with Vision's cut-out (cropped to `visionBox`).
+               */
+              repairBox: zoneCheck.productBox ?? geometryRaw.box,
+              visionBox: geometryRaw.box,
+              cutout: geometryRaw.cutout,
+            };
+          };
+
           /** One try: prompt, paid call, checks. */
           const runAttempt = async (attempt: number, correction: string) => {
             const promptText = productMode
@@ -913,41 +972,118 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
                 : `Deneme ${attempt}/${maxAttempts}: düzeltici tarifle yeniden üretiliyor (${model})`,
             );
             const raw = await callImageModel(dir, attempt, parts);
-
-            const meta = await sharp(raw.bytes, { animated: false }).metadata();
-            let mimeType = raw.mimeType;
-            if (!SUPPORTED_INLINE_MIMES.has(mimeType)) {
-              mimeType = meta.format === "jpeg" ? "image/jpeg" : "image/png";
-            }
-            const width = meta.width ?? 1080;
-            const height = meta.height ?? 1350;
-            const geometryRaw = await geometryOf(raw.bytes);
-            const zoneCheck = await zoneOf(raw.bytes, geometryRaw.box, { width, height });
-            const shape = await zoneGeometry(
-              geometryRaw.findings,
-              geometryRaw.box,
-              zoneCheck.productBox,
-              { width, height },
-              geometryRaw.cutout,
-            );
-            const geometry = { findings: shape.findings };
-            return {
-              bytes: raw.bytes,
-              mimeType,
-              width,
-              height,
-              model: raw.model,
-              reusedRaw: raw.reused,
-              label: undefined as LabelReport | undefined,
-              labelCheck: undefined as LabelCheck | undefined,
-              strayText: [] as string[],
-              geometry: geometry.findings,
-              zone: { ...zoneCheck, shapeUnmeasured: shape.shapeUnmeasured },
-              checkReport: await check(raw.bytes),
-            };
+            return assess(raw);
           };
 
           type AttemptResult = Awaited<ReturnType<typeof runAttempt>>;
+          const evaluate = (result: AttemptResult) =>
+            evaluateAttempt({
+              strategy: strategyChoice.strategy,
+              labelCheck: result.labelCheck,
+              checkReport: result.checkReport,
+              geometry: result.geometry,
+              strayText: result.strayText,
+              zone: result.zone.findings,
+              // Placement not (fully) measured: uncertain, never better than a small miss.
+              zoneUncertain:
+                Boolean(zone) &&
+                (result.zone.measuredBy === null || result.zone.measuredBy === "vision_top"),
+              names,
+            });
+
+          /**
+           * Label repair (label-repair.ts): the try's product region redrawn with a mask (one
+           * paid edit, kept as `edit-<n>` so a retried job pays nothing), laid back onto the
+           * try's own picture outside the mask, and checked like a try. Null when it could not
+           * run: no box, the budget refused it (skipped quietly), or the edit failed (a warning;
+           * the job goes on as before: a whole new try while tries are left).
+           */
+          const repairLabel = async (
+            attempt: number,
+            base: AttemptResult,
+            evaluation: AttemptEvaluation,
+          ): Promise<AttemptResult | null> => {
+            const box = base.repairBox;
+            if (!box) return null;
+            ctx.progress(0.6, "Etiket düzeltiliyor");
+            try {
+              const mask = await buildRepairMask({
+                width: base.width,
+                height: base.height,
+                box,
+                cutout:
+                  base.cutout && base.visionBox
+                    ? { bytes: base.cutout, box: base.visionBox }
+                    : null,
+              });
+              // The reference photos the generation got (the layout guide left out).
+              const refs: {
+                image: { bytes: Uint8Array; mimeType: string };
+                kind: ReferenceKind;
+              }[] = [];
+              for (const [i, image] of modelRefs.entries()) {
+                const kind = refKinds[i] ?? "photo";
+                if (kind === "guide" || (guideImage !== undefined && i === guideImage - 1))
+                  continue;
+                refs.push({ image, kind });
+                if (refs.length >= MAX_REPAIR_REFERENCES) break;
+              }
+              // The base as PNG: the edit was verified with a PNG base (docs/NB3-API-NOTLARI.md §3).
+              const basePng =
+                base.mimeType === "image/png"
+                  ? base.bytes
+                  : new Uint8Array(await sharp(base.bytes, { animated: false }).png().toBuffer());
+              const edited = await imageClient.edit({
+                base: { bytes: basePng, mimeType: "image/png" },
+                mask: { bytes: mask.png, mimeType: "image/png" },
+                references: refs.map((r) => r.image),
+                prompt: buildLabelRepairPrompt({
+                  lines: mainLines,
+                  problems: evaluation.problems,
+                  references: refs.map((r) => r.kind),
+                }),
+                outputMimeType: "image/png",
+                imageSize: payload.imageSize,
+                cache: { dir, name: `edit-${attempt}` },
+              });
+              if (edited.reused) {
+                deps.logger.info(
+                  `[job ${ctx.jobId}] reusing the label repair of try ${attempt} from earlier attempt (no second charge)`,
+                );
+                ctx.progress(0.62, "Daha önce düzeltilen etiket kullanılıyor (yeniden ücret yok)");
+              }
+              const blended = await blendRepair({
+                base: base.bytes,
+                baseMimeType: base.mimeType,
+                edited: edited.bytes,
+                alpha: mask.alpha,
+                width: base.width,
+                height: base.height,
+              });
+              deps.logger.info(
+                `[job ${ctx.jobId}] try ${attempt}: label repaired with a ${mask.source} mask (pad ${mask.padPx} px, soft edge ${mask.featherPx} px)`,
+              );
+              return await assess({
+                bytes: blended.bytes,
+                mimeType: blended.mimeType,
+                model: edited.model,
+                reused: base.reusedRaw && edited.reused,
+              });
+            } catch (error) {
+              if (signal.aborted) throw error;
+              if (isBudgetExceeded(error)) {
+                deps.logger.info(
+                  `[job ${ctx.jobId}] try ${attempt}: label repair skipped: ${(error as Error).message}`,
+                );
+                return null;
+              }
+              deps.logger.warn(
+                `[job ${ctx.jobId}] try ${attempt}: label repair failed, the try stands as it is: ${(error as Error).message}`,
+              );
+              return null;
+            }
+          };
+
           const results: AttemptResult[] = [];
           const records: AttemptRecord[] = [];
           let correction = "";
@@ -965,21 +1101,37 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
               }
               throw error;
             }
-            const evaluation = evaluateAttempt({
-              strategy: strategyChoice.strategy,
-              labelCheck: result.labelCheck,
-              checkReport: result.checkReport,
-              geometry: result.geometry,
-              strayText: result.strayText,
-              zone: result.zone.findings,
-              // Placement not (fully) measured: uncertain, never better than a small miss.
-              zoneUncertain:
-                Boolean(zone) &&
-                (result.zone.measuredBy === null || result.zone.measuredBy === "vision_top"),
-              names,
-            });
+            let evaluation = evaluate(result);
+            // Only the label is wrong: redraw the product's region first (once per try; it does
+            // not use up a try). Kept when it beats the try (`pickBest`), else the try stands.
+            let labelRepaired = false;
+            if (
+              productMode &&
+              labelRepairEnabled(deps.settings) &&
+              wantsLabelRepair(evaluation) &&
+              result.repairBox
+            ) {
+              const repaired = await repairLabel(attempt, result, evaluation);
+              if (repaired) {
+                const repairedEvaluation = evaluate(repaired);
+                const better = pickBest([evaluation, repairedEvaluation]) === 1;
+                deps.logger.info(
+                  `[job ${ctx.jobId}] try ${attempt}: label repair ${repairedEvaluation.passed ? "passed" : `${repairedEvaluation.problems.length} problem(s)`} → ${better ? "kept" : "dropped"}`,
+                );
+                if (better) {
+                  result = repaired;
+                  evaluation = repairedEvaluation;
+                  labelRepaired = true;
+                }
+              }
+            }
             results.push(result);
-            records.push({ attempt, strategy: strategyChoice.strategy, evaluation });
+            records.push({
+              attempt,
+              strategy: strategyChoice.strategy,
+              evaluation,
+              ...(labelRepaired ? { labelRepaired: true } : {}),
+            });
             if (!productMode) break;
             const step = nextStep(evaluation, attempt, maxAttempts);
             deps.logger.info(
@@ -1020,7 +1172,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
             checkReport,
             strategy: productMode ? strategyChoice : undefined,
             attempts:
-              productMode && records.length > 1 ? attemptEntries(records, chosen) : undefined,
+              productMode && keepsAttempts(records) ? attemptEntries(records, chosen) : undefined,
           };
         }
       };

@@ -752,6 +752,46 @@ Hedef kutu payından sonra 6 posttan 3'ü temiz geçti. Kalan üç hata ve düze
   gerçekten küçültüp küçültmediği, iki üründe tabanın asıl hangi nedenle yüksek ölçüldüğü ancak
   gerçek üretimde görülür.
 
+### Etiket onarımı: maskeli düzenleme (2026-12-10)
+
+Bir denemenin kontrolde bulunan sorunlarının **hepsi** etiket türündeyse (`code: "label"`: etiket
+yazısı ya da logo; OCR ya da görsel model), bütün görsel yeniden üretilmeden önce yalnız ürünün
+bölgesi maskeyle düzeltilir (`image/label-repair.ts`, handler `repairLabel`). Şekil, renk, yerleşim,
+kesilme, ikinci ürün gibi başka bir sorun da varsa ya da kontrol bakamadıysa onarım denenmez, eski
+yol (düzeltici tarifle tam yeniden üretim) aynen sürer.
+
+1. **Maske**: üretilen görselle aynı piksel boyutunda siyah-beyaz PNG, beyaz = ürün. Ürünün kutusu
+   bölge şablonunun ürün kutusu (`productBox`), yoksa Vision'ın kutusu; Vision'ın kesimi biliniyorsa
+   onun alfası (ürün silueti) kutusuna yerleştirilir, siluet kutunun %25'inden azını kaplıyorsa kutunun
+   dikdörtgeni kullanılır. Maske kutunun uzun kenarının %2'si (en az 4 px) kadar genişletilir.
+2. **İstek**: `gemini-image.ts` `edit`: taban (PNG'ye çevrilmiş; maske denemesi PNG tabanla
+   doğrulandı), maske, ürünün referans fotoğrafları (üretime gidenlerin ilk 3'ü, düzen kılavuzu hariç),
+   İngilizce istem: yalnız maskeli alan; etiketi referanstakiyle birebir yeniden çiz; ana satırlar
+   (`mainLines`) tırnak içinde, dil kuralı; kontrolün bulduğu hatalar; şekil, konum, ışık ve sahne
+   değişmesin. Çıktı PNG istenir; ücretli sonuç `edit-<n>` adıyla saklanır, yeniden başlatılan iş
+   ikinci kez ödemez.
+3. **Yerel bindirme**: model maske dışını korumuyor (NB3-API-NOTLARI.md §3: kenardan ~30 px taşma,
+   her yerde ±1–4 gürültü). Nihai görsel = taban × (1 − m) + düzenlenmiş × m; `m` maskenin içinde
+   birkaç piksel (payın yarısı, en çok 6 px) yumuşatılır, maskenin dışında 0'dır: maske dışındaki
+   her piksel tabanın kendisidir. Düzenlenmiş görsel tabanın boyutuna getirilir; çıktı tabanın
+   biçiminde kalır (JPEG → JPEG q95 4:4:4, PNG → PNG).
+4. **Karar**: bindirilmiş görsel aynı kontrollerden geçer (Vision geometrisi, bölge, yapay zekâ
+   kontrolü). `pickBest` ölçütüyle denemeden iyiyse o denemenin sonucu ve kaydı onunla değişir;
+   değilse deneme olduğu gibi kalır ve eski yol sürer (o deneme için ikinci onarım yok). Onarım deneme
+   hakkından düşmez ama bütçeden düşer: bütçe reddi onarımı sessizce atlar; API hatası ya da içerik
+   reddi işi düşürmez (uyarı loglanır).
+5. **Rapor**: deneme kaydında `labelRepaired: true` (contract `ApprovalAttempt`, isteğe bağlı alan);
+   deneme satırı "Deneme 1: etiket maskeyle düzeltildi, geçti → seçildi", tek denemede özet
+   "Etiket maskeyle düzeltildi (yalnız ürün bölgesi yeniden çizildi)." ve sohbet mesajında "(etiket
+   maskeyle düzeltildi)". İlerleme: "Etiket düzeltiliyor".
+6. **Kapatma**: `STUDIO_IMAGE_LABEL_REPAIR=0` (varsayılan `1`).
+
+Maliyet: bir onarım ≈ bir deneme (2K çıktı ≈ 0,05 $ + girdi görselleri 5 × 1.120 token ≈ 0,008 $) +
+kontrol. İzin kartındaki "en çok N deneme" tutarı onarımları saymıyor; aylık bütçe yine sınırlar.
+Doğrulanamayan: ücretli deneme yapılmadı. Referans fotoğrafların `edit` isteğindeki yeri (taban ve
+maskeden sonra, metinden önce) gerçek API'de denenmedi; onarımın etiketi gerçekten düzeltip
+düzeltmediği ve sınırda iz bırakıp bırakmadığı ancak gerçek üretimde görülür.
+
 ## Bölge şablonu (2026-12-06; ürün postu, Wecra)
 
 Ürünlü yeni bir **post** (carousel, story ve Reels değil) Wecra motorunda artık tasarım döngüsüne

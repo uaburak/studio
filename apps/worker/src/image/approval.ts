@@ -12,7 +12,7 @@ import type {
   ApprovalTarget,
   ImageGeneratePayload,
 } from "@studio/contract";
-import { attemptsLineFromEntries } from "./attempts.ts";
+import { attemptsLineFromEntries, LABEL_REPAIRED_TR } from "./attempts.ts";
 
 export interface ApprovalMessageInput {
   kind: ApprovalTarget["kind"];
@@ -55,7 +55,9 @@ export function approvalMessageText(input: ApprovalMessageInput): string {
       ? `kontrol: temiz, ürün referans fotoğraflarıyla birebir${
           input.report.attempts && input.report.attempts.length > 1
             ? ` (${attemptsLineFromEntries(input.report.attempts)})`
-            : ""
+            : input.report.attempts?.some((a) => a.labelRepaired)
+              ? ` (${LABEL_REPAIRED_TR.toLocaleLowerCase("tr-TR")})`
+              : ""
         }`
       : `kontrol: ${lowerFirst(input.report.summary || "bazı kısımlar hatalı geldi")}`;
   // A product photo upgrade replaces the product's photo: that one still asks. A post's picture

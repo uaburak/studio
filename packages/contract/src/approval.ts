@@ -56,6 +56,12 @@ export const ApprovalAttempt = z
     problems: z.array(z.string().max(300)).max(12).default([]),
     /** `retried`: another try followed; `chosen`: the picture shown; `discarded`: not the best. */
     outcome: z.enum(["retried", "chosen", "discarded"]),
+    /**
+     * True when the try's label was redrawn in place with a mask (only the product's region, the
+     * scene kept) and that picture replaced the try's ("Etiket maskeyle düzeltildi"). Absent:
+     * not repaired, or an older worker.
+     */
+    labelRepaired: z.boolean().optional(),
   })
   .meta({ id: "ApprovalAttempt" });
 export type ApprovalAttempt = z.infer<typeof ApprovalAttempt>;

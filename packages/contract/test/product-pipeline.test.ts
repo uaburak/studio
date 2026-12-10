@@ -82,6 +82,15 @@ describe("product post line contract", () => {
       ],
     });
     expect(r.attempts?.[1]?.problems).toEqual([]);
+    // Optional: a try whose label was redrawn with a mask; older records have no field.
+    expect(r.attempts?.[1]?.labelRepaired).toBeUndefined();
+    const repaired = ApprovalCheckReport.parse({
+      passed: true,
+      attempts: [
+        { attempt: 1, strategy: "full", passed: true, outcome: "chosen", labelRepaired: true },
+      ],
+    });
+    expect(repaired.attempts?.[0]?.labelRepaired).toBe(true);
   });
 
   it("makes a 3:4 feed post when the brief asks", () => {

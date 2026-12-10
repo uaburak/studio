@@ -752,8 +752,19 @@ describe("image.generate: product pictures", () => {
     };
     const result = (await runJob(handler, "job_p1", payload)) as Record<string, unknown>;
 
-    // One paid call, the exact description in its prompt, the brand's style.
-    expect(gemini.seen).toHaveLength(1);
+    // One paid try, the exact description in its prompt, the brand's style. Only the label was
+    // wrong (OCR), so a masked label repair followed (a second paid call, not a try); it still
+    // reads "Bor %1" here, so the try's own picture stays.
+    expect(gemini.seen).toHaveLength(2);
+    const editParts = (
+      (gemini.seen[1]?.body.contents ?? []) as {
+        parts: { imageMetadata?: { referenceType?: string } }[];
+      }[]
+    )[0]?.parts;
+    expect(editParts?.map((p) => p.imageMetadata?.referenceType).slice(0, 2)).toEqual([
+      "BASE_IMAGE",
+      "MASK",
+    ]);
     const prompt = promptOf(gemini.seen);
     expect(prompt).toContain(PRODUCT_RULE);
     expect(prompt).toContain("    | BORO\n    | Bor %11\n    | Sıvı Gübre");
@@ -802,7 +813,8 @@ describe("image.generate: product pictures", () => {
     const second = { ...payload, approval: { ...payload.approval } };
     await runJob(handler, "job_p2", second);
     expect(model.calls.filter((c) => c.kind === "describe")).toHaveLength(1);
-    expect(gemini.seen).toHaveLength(2);
+    // Its try and its label repair.
+    expect(gemini.seen).toHaveLength(4);
   });
 
   it("posts each variant on its own and links a regenerated picture to the old request", async () => {

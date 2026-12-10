@@ -549,6 +549,20 @@ export interface AttemptRecord {
   attempt: number;
   strategy: ProductImageStrategy;
   evaluation: AttemptEvaluation;
+  /**
+   * The try's label was redrawn in place with a mask (label-repair.ts) and that picture was
+   * better: `evaluation` is the repaired picture's.
+   */
+  labelRepaired?: boolean;
+}
+
+/** Shown when the chosen picture's label was redrawn with a mask (one try, no attempts line). */
+export const LABEL_REPAIRED_TR = "Etiket maskeyle düzeltildi";
+
+/** "etiket maskeyle düzeltildi, " / "etiket maskeyle onarıldı ama yetmedi: " before a try's verdict. */
+function repairedPrefix(repaired: boolean | undefined, passed: boolean): string {
+  if (!repaired) return "";
+  return passed ? "etiket maskeyle düzeltildi, " : "etiket maskeyle onarıldı ama yetmedi: ";
 }
 
 /** The attempts as the approval report keeps them (`ApprovalAttempt`). */
@@ -564,6 +578,7 @@ export function attemptEntries(
       .slice(0, 12)
       .map((p) => clip(`${PROBLEM_LABEL_TR[p.code]}: ${p.note}`, 300)),
     outcome: i === chosen ? "chosen" : i < records.length - 1 ? "retried" : "discarded",
+    ...(r.labelRepaired ? { labelRepaired: true } : {}),
   }));
 }
 
@@ -578,7 +593,7 @@ export function attemptsLine(records: readonly AttemptRecord[], chosen: number):
           : "kontrol edilemedi";
       const then =
         i === chosen ? "seçildi" : i < records.length - 1 ? "yeniden üretildi" : "kullanılmadı";
-      return `Deneme ${r.attempt}: ${what} → ${then}`;
+      return `Deneme ${r.attempt}: ${repairedPrefix(r.labelRepaired, r.evaluation.passed)}${what} → ${then}`;
     })
     .join(" · ");
 }
@@ -593,7 +608,7 @@ export function attemptsLineFromEntries(entries: readonly ApprovalAttempt[]): st
         : [...new Set(a.problems.map((p) => p.split(":")[0]?.trim() ?? ""))]
             .filter(Boolean)
             .join(", ") || "kontrolden geçmedi";
-      return `Deneme ${a.attempt}: ${what} → ${then[a.outcome]}`;
+      return `Deneme ${a.attempt}: ${repairedPrefix(a.labelRepaired, a.passed)}${what} → ${then[a.outcome]}`;
     })
     .join(" · ");
 }
@@ -734,12 +749,21 @@ export function finalReport(input: {
   } else if (summary) {
     parts.push(summary);
   }
+  // One try: no attempts line says it, so one short sentence does.
+  if (records.length === 1 && chosenRecord.labelRepaired) {
+    parts.push(`${LABEL_REPAIRED_TR} (yalnız ürün bölgesi yeniden çizildi).`);
+  }
   if (input.stopNote) parts.push(input.stopNote);
   return {
     passed,
     items: items.slice(0, 40),
     summary: clip(parts.join(" "), 2_000),
-    ...(records.length > 1 ? { attempts: attemptEntries(records, chosen) } : {}),
+    ...(keepsAttempts(records) ? { attempts: attemptEntries(records, chosen) } : {}),
     ...(allFailed ? { needsReview: true } : {}),
   };
+}
+
+/** The tries are listed in the report when there were several, or a label was repaired. */
+export function keepsAttempts(records: readonly AttemptRecord[]): boolean {
+  return records.length > 1 || records.some((r) => r.labelRepaired);
 }

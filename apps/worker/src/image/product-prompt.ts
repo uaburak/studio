@@ -87,7 +87,7 @@ export function physicalIntegration(
 }
 
 /** Latin labels (no Turkish letters) must not get a dotted capital I. */
-function languageRule(lines: readonly string[]): string {
+export function languageRule(lines: readonly string[]): string {
   const turkish = lines.some((l) => /[çğışöüÇĞİŞÖÜ]/.test(l));
   return turkish
     ? "Language: keep the Turkish letters exactly as written (ç, ğ, ı, İ, ö, ş, ü)."

@@ -57,6 +57,11 @@ const AgentEnv = z.object({
   STUDIO_DESIGN_FIX_PASSES: z.coerce.number().int().min(0).max(3).default(1),
   // Product pictures: tries per job when the check finds the product changed (each paid).
   STUDIO_IMAGE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(5).default(3),
+  /**
+   * A try whose only fault is its label: `1` (default) redraws the product's region with a mask
+   * first (one paid edit, image/label-repair.ts); `0` goes straight to a whole new try.
+   */
+  STUDIO_IMAGE_LABEL_REPAIR: z.enum(["0", "1"]).default("1"),
 
   // --- Gemini chat & image provider (.env GEMINI_API_KEY and/or `gemini` CLI) ---
   GEMINI_API_KEY: z.string().trim().min(1).optional(),
@@ -128,6 +133,11 @@ export interface AgentSettings {
   designFixPasses: number;
   /** Product pictures: tries per `image.generate` job when the request does not say (1–5). */
   imageMaxAttempts: number;
+  /**
+   * Product pictures: a label-only fault is first repaired with a masked edit of the product's
+   * region (`STUDIO_IMAGE_LABEL_REPAIR`, default on). Unset counts as on.
+   */
+  imageLabelRepair?: boolean;
   /** Max bytes downloaded per image. */
   imageMaxBytes: number;
   /** Direct Gemini API key from `.env` (never logged). */
@@ -204,6 +214,7 @@ export function loadAgentSettings(env: NodeJS.ProcessEnv = process.env): AgentSe
     imageMaxEdge: e.STUDIO_IMAGE_MAX_EDGE,
     designFixPasses: e.STUDIO_DESIGN_FIX_PASSES,
     imageMaxAttempts: e.STUDIO_IMAGE_MAX_ATTEMPTS,
+    imageLabelRepair: e.STUDIO_IMAGE_LABEL_REPAIR === "1",
     imageMaxBytes: 25 * 1024 * 1024,
     geminiApiKey: e.GEMINI_API_KEY,
     geminiBin: e.STUDIO_GEMINI_BIN,
