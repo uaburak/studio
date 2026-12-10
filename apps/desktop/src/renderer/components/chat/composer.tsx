@@ -479,6 +479,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     placement: "top-start",
     middleware: [offset(8), flip(), shift({ padding: 8 })],
     whileElementsMounted: autoUpdate,
+    // Placed by top / left: the list's opening animation holds `transform`, which would win
+    // over a translate and leave the list in the window's corner.
+    transform: false,
   });
   const setShell = useCallback(
     (el: HTMLDivElement | null) => {
