@@ -91,6 +91,7 @@ export const GEMINI_PRICES: Record<string, GeminiPrice[]> = {
   "gemini-2.5-flash": [{ input: 0.3, inputAudio: 1, output: 2.5, cached: 0.03 }],
   "gemini-2.5-flash-lite": [{ input: 0.1, inputAudio: 0.3, output: 0.4, cached: 0.01 }],
   // Image generation: image output tokens have their own price.
+  "gemini-nano-banana-3": [{ input: 1.5, output: 7.5, outputImage: 30 }],
   "gemini-nano-banana-2.1": [{ input: 1.5, output: 7.5, outputImage: 30 }],
   "gemini-3.1-flash-image": [{ input: 0.5, output: 3, outputImage: 60 }],
   "gemini-3.1-flash-lite-image": [{ input: 0.25, output: 1.5, outputImage: 30 }],
@@ -180,6 +181,24 @@ export function geminiCostUsd(sample: GeminiUsageSample, at: Date = new Date()):
       imageOut * (rates.outputImage ?? rates.output)) /
     1_000_000;
   return roundCost(usd);
+}
+
+/**
+ * Image output tokens of one generated picture, per model and output size (`imageConfig.imageSize`:
+ * "1K", "2K", "4K", "8K"). Model id prefix -> tokens; the longest matching prefix wins. Source:
+ * the pricing page above, checked on 2026-12-10 for `gemini-nano-banana-3`.
+ */
+export const GEMINI_IMAGE_OUTPUT_TOKENS: Record<string, Record<string, number>> = {
+  "gemini-nano-banana-3": { "1K": 1_120, "2K": 1_680, "4K": 3_780, "8K": 11_340 },
+};
+
+/** Tokens of one picture for a model or size the table above does not list (a flat estimate). */
+export const DEFAULT_IMAGE_OUTPUT_TOKENS = 1_290;
+
+/** Image output tokens of one `size` picture from `model`, for cost estimates before the call. */
+export function imageOutputTokens(model: string, size: string): number {
+  const key = longestPrefix(GEMINI_IMAGE_OUTPUT_TOKENS, model);
+  return (key ? GEMINI_IMAGE_OUTPUT_TOKENS[key]?.[size] : undefined) ?? DEFAULT_IMAGE_OUTPUT_TOKENS;
 }
 
 // --- OpenAI -------------------------------------------------------------------------------------
@@ -334,7 +353,7 @@ export interface AiCallEstimate {
   cachedTokens?: number;
   /** Gemini thinking tokens (billed as output). */
   thoughtsTokens?: number;
-  /** Gemini image models: image output tokens (≈ 1,290 per 1K image, 1,120 per 2K…). */
+  /** Gemini image models: image output tokens (per picture: `imageOutputTokens(model, size)`). */
   imageOutputTokens?: number;
 }
 

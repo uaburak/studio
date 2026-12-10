@@ -482,6 +482,12 @@ export const IMAGE_ASPECT_RATIOS = [
   "21:9",
 ] as const;
 
+/**
+ * The picture model image jobs use when none is set (the worker's STUDIO_GEMINI_IMAGE_MODEL
+ * overrides it, e.g. to go back to `gemini-nano-banana-2.1`).
+ */
+export const DEFAULT_IMAGE_MODEL = "gemini-nano-banana-3";
+
 export const ImageGeneratePayload = z
   .object({
     prompt: z.string().trim().min(1).max(4000),

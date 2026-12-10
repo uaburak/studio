@@ -677,16 +677,25 @@ describe("idempotent tools (U7)", () => {
   });
 
   it("shows the model and the estimated cost on the paid image's consent card", () => {
-    const detail = aiImageConsentDetail({
-      model: "gemini-nano-banana-2.1",
+    const card = {
+      model: "gemini-nano-banana-3",
       prompt: "Sabah ışığında tarla",
       aspectRatio: "4:5",
       imageSize: "2K",
       references: 1,
       preserveLabel: true,
-    });
-    expect(detail).toContain("Model: gemini-nano-banana-2.1 · 2K · 4:5 · tahmini ≈ 0,040 $");
+    };
+    const detail = aiImageConsentDetail(card);
+    // Nano Banana 3: 1,680 image tokens at 2K, 1,120 at 1K (30 $/M) + the prompt.
+    expect(detail).toContain("Model: gemini-nano-banana-3 · 2K · 4:5 · tahmini ≈ 0,051 $");
     expect(detail).toContain("ürün etiketi korunacak");
+    expect(aiImageConsentDetail({ ...card, imageSize: "1K" })).toContain(
+      "Model: gemini-nano-banana-3 · 1K · 4:5 · tahmini ≈ 0,034 $",
+    );
+    // The earlier model (STUDIO_GEMINI_IMAGE_MODEL) keeps its flat 1,290-token estimate.
+    expect(aiImageConsentDetail({ ...card, model: "gemini-nano-banana-2.1" })).toContain(
+      "Model: gemini-nano-banana-2.1 · 2K · 4:5 · tahmini ≈ 0,040 $",
+    );
     expect(
       aiImageConsentDetail({
         model: "unknown-image",

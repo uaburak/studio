@@ -27,7 +27,9 @@ import {
   type ApprovalCheckReport,
   type BrandProduct,
   DEFAULT_IMAGE_ATTEMPTS,
+  DEFAULT_IMAGE_MODEL,
   ImageGeneratePayload,
+  imageOutputTokens,
   MAX_IMAGE_ATTEMPTS,
   type ProductImageStrategy,
   productPhotoAngle,
@@ -249,7 +251,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
         payload.model?.trim() ||
         deps.settings.parentEnv.STUDIO_GEMINI_IMAGE_MODEL?.trim() ||
         deps.settings.geminiImageModel ||
-        "gemini-nano-banana-2.1";
+        DEFAULT_IMAGE_MODEL;
       const doFetch = deps.imageFetch ?? deps.geminiFetch ?? globalThis.fetch.bind(globalThis);
       const signal = ctx.signal;
       const visionCaller = (kind: "describe" | "verify") =>
@@ -318,15 +320,16 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
         let usedModelVersion = model;
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
         const usageSink = geminiUsageSink(deps.aiUsage, { kind: "image", jobId: ctx.jobId });
+        const pictureTokens = imageOutputTokens(model, payload.imageSize);
         const estimatedUsd =
           geminiCostUsd(
             {
               model,
               promptTokens: 500,
               cachedTokens: 0,
-              candidatesTokens: 0,
+              candidatesTokens: pictureTokens,
               thoughtsTokens: 0,
-              imageOutputTokens: 1290,
+              imageOutputTokens: pictureTokens,
             },
             new Date(),
           ) ?? 0.04;
