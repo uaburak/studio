@@ -289,9 +289,11 @@ describe("ürün postu şablonu: görsel yerleşince tema", () => {
     expect(results[1]?.summary).toContain("siyaha");
     const facts = factsOf(versions.get(2));
     expect(facts.nodes.find((n) => n.name === "Product name")?.text?.color).toBe("#000000");
-    const gradient = facts.nodes
-      .find((n) => n.name === "Fade")
-      ?.fills.find((f) => f.type === "gradient");
+    // The old Picture / Fade layers were folded into the frame when the post was opened: the
+    // picture (placed through the old layer's id) under, the fade over it.
+    expect(facts.nodes.map((n) => n.name)).toEqual(["Product name"]);
+    expect(facts.frame.fills.map((f) => f.type)).toEqual(["image", "gradient"]);
+    const gradient = facts.frame.fills.find((f) => f.type === "gradient");
     expect(gradient?.type === "gradient" ? gradient.stops[0]?.color : null).toBe("#FFFFFF");
   });
 
@@ -573,12 +575,12 @@ describe("tema dönüşü: metinsiz düzenin üst logosu", () => {
     expect(topLogoColor(facts)).toBe("#FFFFFF");
     // The same box, the same fit (the logo's own 3:1, centred in the template's slot).
     expect(logos[0]?.bounds).toEqual(before?.bounds);
-    // The same place in the stack: right above the Fade.
+    // The same place in the stack: the bottom layer (the old Picture / Fade are the frame's fills).
     const order = facts.nodes.filter((n) => n.parent === null).map((n) => n.name);
-    expect(order.indexOf(POST_LAYER.topLogo)).toBe(order.indexOf("Fade") + 1);
-    const gradient = facts.nodes
-      .find((n) => n.name === "Fade")
-      ?.fills.find((f) => f.type === "gradient");
+    expect(order).not.toContain("Fade");
+    expect(order).not.toContain("Picture");
+    expect(order.indexOf(POST_LAYER.topLogo)).toBe(0);
+    const gradient = facts.frame.fills.find((f) => f.type === "gradient");
     expect(gradient?.type === "gradient" ? gradient.stops[0]?.color : null).toBe("#000000");
   });
 

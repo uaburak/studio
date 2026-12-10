@@ -35,6 +35,7 @@
 //
 // Read only (E3): the workspace locks the canvas (approved, scheduled, published, an older
 // version, an AI run); Wecra's own viewer mode refuses edits then (`Engine.setViewerMode`).
+
 import {
   type ApiClient,
   type ContentType,
@@ -47,6 +48,7 @@ import { type MemoryDocumentSource, memoryDocumentSource } from "@/editor/docume
 import { EMPTY_DOCUMENT } from "@/editor/fixtures";
 import type { Message } from "@/engine/codec";
 import type { Draft, DraftsBridge } from "../../../../shared/drafts.ts";
+import { foldPostLayers } from "../../canvas-runner/fold-layers.ts";
 import { draftEngineOf } from "../adapter/drafts.ts";
 import type { RenderKit } from "../model/brand-kit.ts";
 import { endEditorOpen, markEditorOpen } from "../open-timing.ts";
@@ -662,6 +664,8 @@ export class WecraPostSession {
     } catch {
       // The document opens without it.
     }
+    // An older product post: its Picture / Fade layers become its frame's fills.
+    await foldPostLayers(ed).catch(() => {});
     markEditorOpen("styles");
   }
 

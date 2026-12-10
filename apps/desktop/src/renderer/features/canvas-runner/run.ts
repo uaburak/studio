@@ -50,6 +50,7 @@ import {
   type VersionApi,
 } from "../post-editor/wecra/save.ts";
 import type { DecodeImage } from "../wecra-import/pixel-diff.ts";
+import { foldPostLayers } from "./fold-layers.ts";
 import type { ImportDeps } from "./import.ts";
 import { applyOperations, headlessToolEnv } from "./operations.ts";
 import { matchPostTheme } from "./post-theme.ts";
@@ -157,6 +158,8 @@ async function openVersion(
   sourceVersion: number | null;
   images: BundleImages;
   missing: number;
+  /** Folded layers' ids → their frame's id. */
+  folded: Map<string, string>;
 }> {
   const { api } = deps;
   const content = await api.contents.get(contentId);
@@ -176,10 +179,13 @@ async function openVersion(
   await deps.prepareFonts(content.brandId);
   const editor = await deps.openEditor(bundle.message, bundle.images, content.title);
   servePictures(editor.ed);
+  // An older product post: its Picture / Fade layers become its frame's fills (fold-layers.ts).
+  const folded = await foldPostLayers(editor.ed).catch(() => new Map<string, string>());
   return {
     content,
     version,
     editor,
+    folded,
     sourceVersion: bundle.meta.sourceVersion ?? null,
     images: bundle.images,
     missing: bundle.missing?.length ?? 0,
@@ -212,7 +218,12 @@ export async function applyCanvasJob(job: Job, deps: CanvasRunnerDeps): Promise<
     await deps.settle(ed);
     const before = await documentHash(ed.engine.encodeDocumentKiwi());
     deps.progress?.(0.3, "Wecra işlemleri uygulanıyor");
-    const results = await applyOperations(ed, payload.operations, { fetchAsset: deps.fetchAsset });
+    // An operation written for the old Picture layer (a picture approved since) goes to the frame.
+    const operations = payload.operations.map((op) => {
+      const to = typeof op.args.nodeId === "string" ? opened.folded.get(op.args.nodeId) : undefined;
+      return to ? { ...op, args: { ...op.args, nodeId: to } } : op;
+    });
+    const results = await applyOperations(ed, operations, { fetchAsset: deps.fetchAsset });
     check(deps.signal);
     const failed = results.filter((r) => !r.ok);
     if (failed.length === results.length)
@@ -225,7 +236,7 @@ export async function applyCanvasJob(job: Job, deps: CanvasRunnerDeps): Promise<
     // A product post template's picture: its theme follows the picture (post-theme.ts).
     await deps.settle(ed);
     const kits = deps.api.brandKits;
-    const themed = await matchPostTheme(ed, payload.operations, results, {
+    const themed = await matchPostTheme(ed, operations, results, {
       fetchAsset: deps.fetchAsset,
       decodeImage: deps.decodeImage,
       ...(kits ? { loadKit: () => kits.get(content.brandId) } : {}),
