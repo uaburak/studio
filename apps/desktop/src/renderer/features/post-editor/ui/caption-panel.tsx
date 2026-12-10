@@ -89,7 +89,7 @@ export function CaptionPanel({
       />
       {/* One platform: nothing to choose between. */}
       {platforms.length > 1 && (
-        <div className="px-4 pt-1">
+        <div className="px-4 pt-3">
           <div role="tablist" aria-label="Platform" className="flex rounded-full bg-field p-0.5">
             {platforms.map((p) => (
               <button
@@ -110,7 +110,7 @@ export function CaptionPanel({
         </div>
       )}
       {/* The caption as the brand notes are written: bare text on the panel, hashtags in it. */}
-      <section aria-label="Açıklama" className="border-b border-hairline px-4 pt-2 pb-3">
+      <section aria-label="Açıklama" className="border-b border-hairline px-4 pt-3 pb-3">
         <textarea
           aria-label="Açıklama"
           placeholder="Açıklamayı ve hashtag'leri yaz…"
