@@ -120,7 +120,7 @@ export function ModeSwitch({
               onMode(mode === "chat" ? "edit" : "chat");
             }}
             className={cn(
-              "relative flex h-7 items-center gap-1.5 rounded-full px-2 text-body transition-colors @[640px]:px-2.5",
+              "relative flex h-7 w-8 items-center justify-center rounded-full text-body transition-colors",
               selected ? "text-fg" : "text-fg-2 hover:text-fg",
             )}
           >
@@ -131,11 +131,8 @@ export function ModeSwitch({
                 className="absolute inset-0 rounded-full bg-popover shadow-sm"
               />
             )}
-            <span className="relative flex items-center gap-1.5">
-              {o.icon}
-              {/* A narrow canvas keeps the icons (the name stays the radio's label). */}
-              <span className="hidden @[640px]:inline">{MODE_LABEL[o.value]}</span>
-            </span>
+            {/* Icons only, at every width: the name is the radio's label and its tooltip. */}
+            <span className="relative flex items-center">{o.icon}</span>
           </button>
         );
       })}
