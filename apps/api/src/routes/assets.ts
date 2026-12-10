@@ -11,6 +11,7 @@ import {
   AssetUsageList,
   assetMimeRule,
   EntityId,
+  isTemporaryAsset,
   MAX_ASSET_BYTES,
   THUMBNAILABLE_MIME_TYPES,
   thumbnailWidth,
@@ -28,12 +29,12 @@ import {
   searchAssets,
   withAnalyses,
 } from "../lib/asset-analysis.ts";
-import { libraryAssetCondition } from "../lib/asset-library.ts";
+import { libraryAssetCondition, notTemporaryAssetCondition } from "../lib/asset-library.ts";
 import { assetUsages } from "../lib/asset-usage.ts";
 import { ApiProblem, badRequest, notFound, validationProblem } from "../lib/errors.ts";
 import { newId } from "../lib/ids.ts";
 import { toPage } from "../lib/pagination.ts";
-import { thumbnailPrefix } from "../lib/purge.ts";
+import { deleteAssetForGood, thumbnailPrefix } from "../lib/purge.ts";
 import { type AppEnv, createRouter, errors, IdParams, json } from "../lib/router.ts";
 import { appliesValueFilters, syncFields, syncWindow } from "../lib/sync.ts";
 import { requireBrand } from "./brands.ts";
@@ -251,6 +252,8 @@ export async function storeAsset(env: Env, db: Db, input: StoreAssetInput): Prom
           eq(assets.sha256, sha256),
           eq(assets.kind, kind),
           isNull(assets.deletedAt),
+          // A temporary file goes soon: the canvas must keep a file of its own.
+          notTemporaryAssetCondition(),
         ),
       )
       .limit(1);
@@ -467,6 +470,9 @@ export const assetRoutes = router
       pushScope(c, where, assets.brandId);
       if (kind) where.push(eq(assets.kind, kind));
       if (source) where.push(eq(assets.source, source));
+      // An editor tool's inputs and a job's results on their way into a post's document are no
+      // media of the brand (one file per picture): never listed, synced or found.
+      where.push(notTemporaryAssetCondition());
       if (library) where.push(libraryAssetCondition());
       if (appliesValueFilters(window)) {
         if (deleted === "only") where.push(isNotNull(assets.deletedAt));
@@ -583,7 +589,9 @@ export const assetRoutes = router
       description:
         "Refused (409 `conflict`, one issue per use) while a post version, a product or the " +
         "brand kit uses it (see `/usage`). The bytes stay served until the purge removes them " +
-        "TRASH_RETENTION_DAYS later. Deleting a trashed asset again is a no-op.",
+        "TRASH_RETENTION_DAYS later. Deleting a trashed asset again is a no-op. A temporary " +
+        "file (an editor tool's input or a job's result, `isTemporaryAsset`) goes for good at " +
+        "once: no trash.",
       request: { params: IdParams },
       responses: { 204: { description: "In the trash." }, 404: errors[404], 409: errors[409] },
     }),
@@ -598,6 +606,11 @@ export const assetRoutes = router
           `Dosya kullanılıyor: ${blocking.map((u) => u.label).join(", ")}.`,
           blocking.map((u) => ({ path: `usage.${u.kind}`, message: u.label })),
         );
+      }
+      // One file per picture: a temporary one never waits in "Silinenler".
+      if (isTemporaryAsset(row)) {
+        await deleteAssetForGood(db, c.env.MEDIA, row);
+        return c.body(null, 204);
       }
       await db
         .update(assets)

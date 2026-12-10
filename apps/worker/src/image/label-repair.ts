@@ -142,6 +142,37 @@ function boxBlur(src: Uint8Array, width: number, height: number, radius: number)
   return out;
 }
 
+/**
+ * A 0 / 255 mask's weights for laying an edit over its picture (`image.edit` with `composite`):
+ * 255 deep inside, falling to 0 at the mask's edge over `radius` px, 0 everywhere outside — the
+ * edge softened inside the mask, so nothing outside it ever changes. A mask too thin to shrink
+ * keeps its hard edge.
+ */
+export function featherInside(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  radius: number,
+): Uint8Array {
+  if (radius <= 0) return mask.map((v) => (v ? 255 : 0));
+  const outside = new Uint8Array(width * height);
+  for (let i = 0; i < outside.length; i++) outside[i] = mask[i] ? 0 : 255;
+  // The mask shrunk by `radius` (the outside grown), then blurred by as much: 0 at the edge.
+  const grown = dilateMask(outside, width, height, radius);
+  const core = new Uint8Array(width * height);
+  let any = false;
+  for (let i = 0; i < core.length; i++) {
+    if (!grown[i]) {
+      core[i] = 255;
+      any = true;
+    }
+  }
+  if (!any) return mask.map((v) => (v ? 255 : 0));
+  const soft = boxBlur(core, width, height, radius);
+  for (let i = 0; i < soft.length; i++) if (!mask[i]) soft[i] = 0;
+  return soft;
+}
+
 /** Vision's cut-out (RGBA, cropped to `box`) as a 0 / 255 silhouette on the whole frame. */
 async function silhouetteOf(
   cutout: { bytes: Uint8Array; box: NormBox },

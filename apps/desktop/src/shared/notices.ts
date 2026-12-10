@@ -16,6 +16,8 @@ export const JOB_LABELS: Record<string, string> = {
   "canvas.import": "Wecra aktarımı",
   "content.details": "Post bilgileri",
   "image.generate": "AI görsel üretimi",
+  "image.layers": "Katmanlara ayırma",
+  "image.edit": "Alan düzeltme",
   "schedule.publish": "Zamanlı yayın",
   "chat.turn": "Sohbet yanıtı",
   "demo.echo": "Deneme işi",

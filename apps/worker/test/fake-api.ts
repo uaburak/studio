@@ -100,6 +100,8 @@ export interface FakeApiState {
   publishing?: FakePublishingState;
   jobs: Job[];
   assetRecords: Asset[];
+  /** `assets.delete` calls (asset ids, in order); the record and its bytes go. */
+  assetDeletes: string[];
   /** N12: analyses the worker stored (`workerAssets.putAnalysis`), by asset id. */
   analyses: Map<string, AssetAnalysisPut>;
   /** N12: `assets.backfillAnalysis` calls. */
@@ -236,6 +238,7 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
     scheduleOutcomes: [],
     jobs: [],
     assetRecords: [],
+    assetDeletes: [],
     analyses: new Map(),
     backfills: [],
     uploads: [],
@@ -1235,6 +1238,13 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
         };
         state.assetRecords.push(assetRecord);
         return assetRecord;
+      },
+      delete: async (id: string) => {
+        state.assetDeletes.push(id);
+        const at = state.assetRecords.findIndex((a) => a.id === id);
+        if (at < 0) throw new ApiError("asset not found", 404, "not_found");
+        state.assetRecords.splice(at, 1);
+        state.assets.delete(id);
       },
     },
     approvals: {

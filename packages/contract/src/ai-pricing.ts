@@ -238,6 +238,41 @@ export function estimateImageLayersUsd(
   );
 }
 
+/**
+ * Thinking tokens a masked edit (`image.edit`) is estimated at: the real NB3 try spent ≈ 970
+ * (0,0443 $ in all at 1K, docs/NB3-API-NOTLARI.md §3, §9).
+ */
+export const IMAGE_EDIT_THINKING_TOKENS = 1_000;
+
+/**
+ * The estimated USD of one masked edit ("Alanı düzelt") before it runs (the editor's "≈ X $"): two
+ * input pictures (the picture and its mask) plus `references`, the prompt, the model's thinking and
+ * one picture of `imageSize` out — NB3 1K ≈ 0,045 $ (measured 0,044 $), 2K ≈ 0,062 $. The worker
+ * reserves its own estimate before the call (without the thinking); the recorded cost is the real
+ * one.
+ */
+export function estimateImageEditUsd(
+  model: string,
+  imageSize = "1K",
+  at: Date = new Date(),
+  references = 0,
+): number {
+  const picture = imageOutputTokens(model, imageSize);
+  const inputs = 2 + Math.max(0, Math.floor(references));
+  return (
+    aiCallCostUsd(
+      {
+        provider: "gemini",
+        model,
+        inputTokens: IMAGE_PROMPT_ESTIMATE_TOKENS + inputs * GEMINI_IMAGE_INPUT_TOKENS,
+        thoughtsTokens: IMAGE_EDIT_THINKING_TOKENS,
+        imageOutputTokens: picture,
+      },
+      at,
+    ) ?? UNPRICED_IMAGE_USD
+  );
+}
+
 // --- OpenAI -------------------------------------------------------------------------------------
 
 /**

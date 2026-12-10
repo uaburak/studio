@@ -10,6 +10,8 @@
  *   pixel size and place. Fewer than two is an error; more than `MAX_IMAGE_LAYERS` are cut.
  * - Each layer is uploaded as one asset (`source: generated`, "<kaynak> · katman N"): one file per
  *   picture, no thumbnail or copy. The job touches no post; the editor places the layers itself.
+ *   With `temporary` the layers are temporary files the post editor deletes once read, and a
+ *   source that is a temporary file (the editor's) is deleted when the job ends.
  *
  * A retried job (worker restart, a failed upload) never pays twice and never uploads a layer twice:
  * the paid answer is kept in the job's folder right after the call (`layers.json` + its pictures),
@@ -29,6 +31,8 @@ import {
   ImageLayersPayload,
   MAX_IMAGE_LAYERS,
   MIN_IMAGE_LAYERS,
+  TEMPORARY_ASSET_PREFIX,
+  temporaryAssetName,
 } from "@studio/contract";
 import sharp, { type Metadata } from "sharp";
 import type { AgentDeps } from "../agent.ts";
@@ -36,6 +40,7 @@ import { geminiUsageSink } from "../ai/usage-recorder.ts";
 import { GEMINI_KEY_MISSING, getGeminiApiKey } from "../gemini/json-call.ts";
 import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
 import { createGeminiImageClient, type GeminiImageInput } from "./gemini-image.ts";
+import { deleteTemporaryInputs } from "./temporary.ts";
 
 export interface ImageLayersDeps extends AgentDeps {
   /** Test seam: Gemini's HTTP calls. */
@@ -63,7 +68,7 @@ export const MAX_SOURCE_EDGE = 2048;
 const SUPPORTED_INLINE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 /** The job's folder of kept work (the same root as `image.generate`'s). */
-function resultDir(stateDir: string, jobId: string): string {
+export function resultDir(stateDir: string, jobId: string): string {
   return path.join(stateDir, "image-results", jobId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128));
 }
 
@@ -141,15 +146,22 @@ export async function prepareSource(
   };
 }
 
-/** "<kaynak adı> · katman N" without the source's extension. */
+/**
+ * "<kaynak adı> · katman N" without the source's extension (nor its temporary-file prefix: a
+ * layer is temporary only when the job says so).
+ */
 export function layerFileName(original: string | null | undefined, index: number, ext: string) {
   const base =
     (original ?? "")
+      .replace(TEMPORARY_PREFIX, "")
       .replace(/\.[A-Za-z0-9]{1,5}$/, "")
       .trim()
       .slice(0, 120) || "Görsel";
   return `${base} · katman ${index + 1}.${ext}`;
 }
+
+/** A temporary file's name prefix (`gecici-`), at the start of a name. */
+export const TEMPORARY_PREFIX = new RegExp(`^${TEMPORARY_ASSET_PREFIX}`);
 
 const EXTENSIONS: Record<string, string> = {
   "image/png": "png",
@@ -176,8 +188,10 @@ export function createImageLayersHandler(deps: ImageLayersDeps) {
       const tag = `[job ${ctx.jobId}]`;
       const post = payload.contentId ?? ctx.job.contentId;
       deps.logger.info(
-        `${tag} splitting ${payload.sourceAssetId} into layers (${model}, ${payload.imageSize}${post ? `, post ${post}` : ""})`,
+        `${tag} splitting ${payload.sourceAssetId} into layers (${model}, ${payload.imageSize}${post ? `, post ${post}` : ""}${payload.temporary ? ", temporary" : ""})`,
       );
+      // The source, once read: deleted at the end when it is a temporary file (the editor's).
+      const inputs: Asset[] = [];
       try {
         let asset: Asset;
         try {
@@ -189,6 +203,7 @@ export function createImageLayersHandler(deps: ImageLayersDeps) {
           throw error;
         }
         if (asset.brandId !== brandId) throw new Error("Bu görsel bu markanın medyasında değil.");
+        inputs.push(asset);
         if (asset.deletedAt) {
           throw new Error("Görsel çöp kutusunda; katmanlara ayırmak için önce geri alın.");
         }
@@ -259,6 +274,11 @@ export function createImageLayersHandler(deps: ImageLayersDeps) {
             0.7 + (0.25 * index) / images.length,
             `Katman ${index + 1}/${images.length} medyaya ekleniyor`,
           );
+          const name = layerFileName(
+            asset.originalFilename,
+            index,
+            EXTENSIONS[image.mimeType] ?? "png",
+          );
           const created = await deps.api.client.assets.upload(
             {
               brandId,
@@ -267,11 +287,7 @@ export function createImageLayersHandler(deps: ImageLayersDeps) {
               width,
               height,
               file: new Blob([image.bytes.slice()], { type: image.mimeType }),
-              filename: layerFileName(
-                asset.originalFilename,
-                index,
-                EXTENSIONS[image.mimeType] ?? "png",
-              ),
+              filename: payload.temporary ? temporaryAssetName(name) : name,
             },
             { signal },
           );
@@ -303,6 +319,7 @@ export function createImageLayersHandler(deps: ImageLayersDeps) {
               ]
             : [];
         ctx.progress(1, `Tamamlandı · ${layers.length} katman`);
+        await deleteTemporaryInputs(deps, inputs, tag);
         await rm(dir, { recursive: true, force: true }).catch(() => undefined);
         return {
           layers,
@@ -320,6 +337,7 @@ export function createImageLayersHandler(deps: ImageLayersDeps) {
         if (error instanceof ApiError && (error.status === undefined || error.status >= 500)) {
           throw new RetryableError(error.message);
         }
+        await deleteTemporaryInputs(deps, inputs, tag);
         await rm(dir, { recursive: true, force: true }).catch(() => undefined);
         throw error;
       }

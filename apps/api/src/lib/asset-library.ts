@@ -1,4 +1,22 @@
+import { TEMPORARY_ASSET_PREFIX } from "@studio/contract";
 import { type SQL, sql } from "drizzle-orm";
+
+/**
+ * A temporary file (contract `isTemporaryAsset`: generated, named `gecici-…`): what the post
+ * editor's AI tools hand a job and what the job answers before the editor takes it into its
+ * document. Never a person's upload (`source = upload`). The prefix is a constant without quotes.
+ */
+const TEMPORARY_SQL = `("assets"."source" = 'generated' and coalesce("assets"."original_filename", '') glob '${TEMPORARY_ASSET_PREFIX}*')`;
+
+/** True for a temporary file (the purge's sweep). */
+export function temporaryAssetCondition(): SQL {
+  return sql.raw(TEMPORARY_SQL);
+}
+
+/** Every file but the temporary ones (`GET /api/assets` lists, the canvas save's reuse). */
+export function notTemporaryAssetCondition(): SQL {
+  return sql.raw(`not ${TEMPORARY_SQL}`);
+}
 
 /*
  * The brand's library (`GET /api/assets?library=true`, V-08 / V-17): the files a person picks

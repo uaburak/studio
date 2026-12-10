@@ -66,6 +66,29 @@ export async function closeAccountStreams(
 }
 
 /**
+ * A picture a paid image job works on: an image (or logo) of the job's own brand, not in the
+ * trash — 404 otherwise (another brand's as if it did not exist), 400 for a file that is no
+ * picture. Checked before anything is paid.
+ */
+async function assertBrandPicture(
+  db: ReturnType<typeof createDb>,
+  brandId: string | undefined,
+  value: unknown,
+  path: string,
+  notPicture: string,
+): Promise<void> {
+  const id = String(value ?? "");
+  const row = await db.query.assets.findFirst({
+    columns: { brandId: true, kind: true, deletedAt: true },
+    where: eq(assets.id, id),
+  });
+  if (!row || row.brandId !== brandId || row.deletedAt) throw notFound("asset", id);
+  if (row.kind !== "image" && row.kind !== "logo") {
+    throw badRequest(`the asset at ${path} is not a picture`, [{ path, message: notPicture }]);
+  }
+}
+
+/**
  * Validate and persist a job as `queued`, then tell the Hub. The row in D1 is
  * the commitment: if the notification fails (Hub unreachable), the Hub's
  * periodic sweep or the next worker `hello` still dispatches it.
@@ -149,20 +172,43 @@ export async function createJob(
     }
   }
 
-  // "Katmanlara ayır": only a picture of the job's own brand, before anything is paid (404 for
-  // another brand's, as if it did not exist).
+  // "Katmanlara ayır" / "Alanı düzelt": only pictures of the job's own brand, before anything is
+  // paid (404 for another brand's, as if it did not exist).
   if (input.type === "image.layers") {
-    const sourceId = String(input.payload.sourceAssetId ?? "");
-    const source = await db.query.assets.findFirst({
-      columns: { brandId: true, kind: true, deletedAt: true },
-      where: eq(assets.id, sourceId),
-    });
-    if (!source || source.brandId !== brandId || source.deletedAt)
-      throw notFound("asset", sourceId);
-    if (source.kind !== "image" && source.kind !== "logo") {
-      throw badRequest("the source asset is not a picture", [
-        { path: "payload.sourceAssetId", message: "Yalnızca bir görsel katmanlara ayrılabilir." },
-      ]);
+    await assertBrandPicture(
+      db,
+      brandId,
+      input.payload.sourceAssetId,
+      "payload.sourceAssetId",
+      "Yalnızca bir görsel katmanlara ayrılabilir.",
+    );
+  }
+  if (input.type === "image.edit") {
+    await assertBrandPicture(
+      db,
+      brandId,
+      input.payload.baseAssetId,
+      "payload.baseAssetId",
+      "Yalnızca bir görsel düzeltilebilir.",
+    );
+    await assertBrandPicture(
+      db,
+      brandId,
+      input.payload.maskAssetId,
+      "payload.maskAssetId",
+      "Maske bir görsel olmalı.",
+    );
+    const references = Array.isArray(input.payload.referenceAssetIds)
+      ? input.payload.referenceAssetIds
+      : [];
+    for (const [i, id] of references.entries()) {
+      await assertBrandPicture(
+        db,
+        brandId,
+        id,
+        `payload.referenceAssetIds.${i}`,
+        "Referans bir görsel olmalı.",
+      );
     }
   }
 

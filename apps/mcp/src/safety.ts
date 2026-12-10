@@ -23,6 +23,7 @@ export interface DangerRule {
 export const DANGEROUS_JOB_TYPES = new Set([
   "image.generate",
   "image.layers",
+  "image.edit",
   "content.generate",
   "schedule.publish",
   "brand.analyze",

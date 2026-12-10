@@ -180,6 +180,39 @@ export type AssetListQuery = z.input<typeof AssetListQuery>;
 export const AssetList = syncPageOf(Asset, "AssetList");
 export type AssetList = z.infer<typeof AssetList>;
 
+// --- temporary files ("Bir görsel = tek dosya") ------------------------------------------------
+
+/**
+ * Temporary files: what the post editor's AI tools hand a job (the picture as the layer shows it,
+ * the lasso's mask) and what such a job answers before the editor takes it into its own document
+ * (`image.edit` / `image.layers` with `temporary`). Each picture is stored once — in the post's
+ * document when it is saved — so these never count as the brand's media: a generated file named
+ * `TEMPORARY_ASSET_PREFIX…` is left out of every list (`GET /api/assets`), is never analysed nor
+ * reused by a canvas save, and goes for good at once on `DELETE /api/assets/{id}` (no trash). The
+ * job deletes its temporary inputs when it ends, the editor the results once read, and the Hub's
+ * hourly purge whatever is left `TEMPORARY_ASSET_TTL_MS` after its upload (a closed window).
+ */
+export const TEMPORARY_ASSET_PREFIX = "gecici-";
+/** A temporary file older than this is purged by the Hub (6 hours). */
+export const TEMPORARY_ASSET_TTL_MS = 6 * 60 * 60 * 1000;
+
+/** The name a temporary file is uploaded under (`gecici-<name>`). */
+export function temporaryAssetName(name: string): string {
+  const base = name.trim() || "dosya";
+  return base.startsWith(TEMPORARY_ASSET_PREFIX) ? base : `${TEMPORARY_ASSET_PREFIX}${base}`;
+}
+
+/** A temporary file (see `TEMPORARY_ASSET_PREFIX`): generated, named `gecici-…`. */
+export function isTemporaryAsset(asset: {
+  source: string;
+  originalFilename?: string | null | undefined;
+}): boolean {
+  return (
+    asset.source === "generated" &&
+    (asset.originalFilename ?? "").startsWith(TEMPORARY_ASSET_PREFIX)
+  );
+}
+
 // --- where a file is used (delete safety) ---------------------------------------------
 
 /**

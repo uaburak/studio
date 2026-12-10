@@ -39,6 +39,9 @@ export type JobId = z.infer<typeof JobId>;
  * - `image.layers` ("Katmanlara ayır") splits one picture of the brand's media into full-canvas
  *   layers with the Gemini image model (`ImageLayersPayload`): each layer becomes its own asset
  *   (`ImageLayersOutput`); the editor puts them on the canvas itself.
+ * - `image.edit` ("Alanı düzelt") redraws the masked area of one picture from a prompt with the
+ *   Gemini image model (`ImageEditPayload`): the edited picture becomes an asset
+ *   (`ImageEditOutput`); the post editor keeps only the inside of its own lasso.
  * - `schedule.publish` publishes a due schedule from the local worker.
  * - `chat.turn` runs one agent turn of a conversation (A2). Only the API
  *   creates it (when a user message or answer arrives); `POST /api/jobs`
@@ -89,6 +92,7 @@ export const JobType = z
     "brand.analyze",
     "image.generate",
     "image.layers",
+    "image.edit",
     "schedule.publish",
     "chat.turn",
     "brand.skill_draft",
@@ -127,6 +131,7 @@ export const JOB_TYPE_REQUIREMENTS = {
   "brand.analyze": { brand: true, content: false },
   "image.generate": { brand: true, content: false },
   "image.layers": { brand: true, content: false },
+  "image.edit": { brand: true, content: false },
   "schedule.publish": { brand: true, content: true },
   "chat.turn": { brand: false, content: false },
   "brand.skill_draft": { brand: true, content: false },
@@ -198,6 +203,8 @@ export const JOB_TYPE_LANES = {
   "image.generate": "image",
   // One paid call of 50–70 s (the image model splits a picture): a picture's lane too.
   "image.layers": "image",
+  // One paid masked edit of 10–15 s (the image model redraws an area): a picture's lane too.
+  "image.edit": "image",
   "schedule.publish": "light",
   "chat.turn": "light",
   "brand.skill_draft": "light",
@@ -609,6 +616,12 @@ export const ImageLayersPayload = z
     imageSize: z.enum(["1K", "2K"]).default("1K"),
     /** The image model (default `DEFAULT_IMAGE_MODEL`; layering is verified on NB3 only). */
     model: z.string().trim().max(128).optional(),
+    /**
+     * The layers are temporary files (`isTemporaryAsset`, asset.ts): the post editor takes them
+     * into its own document and deletes them once read ("Bir görsel = tek dosya"). (A source that
+     * is a temporary file is deleted when the job ends, done or failed for good.)
+     */
+    temporary: z.boolean().optional(),
   })
   .meta({ id: "ImageLayersPayload" });
 export type ImageLayersPayload = z.infer<typeof ImageLayersPayload>;
@@ -648,6 +661,76 @@ export const ImageLayersOutput = z
   })
   .meta({ id: "ImageLayersOutput" });
 export type ImageLayersOutput = z.infer<typeof ImageLayersOutput>;
+
+/** Reference pictures one edit may send besides the picture and its mask. */
+export const MAX_IMAGE_EDIT_REFERENCES = 3;
+
+/**
+ * How an edit's mask marks the area to change: `white` — white (light) on black, Gemini's MASK
+ * reference; `alpha` — transparent (alpha below 128) on opaque, the post editor's (Wecra's and
+ * OpenAI's) convention. The worker turns either into Gemini's, at the picture's size.
+ */
+export const ImageEditMaskMode = z.enum(["white", "alpha"]).meta({ id: "ImageEditMaskMode" });
+export type ImageEditMaskMode = z.infer<typeof ImageEditMaskMode>;
+
+/**
+ * `image.edit` ("Alanı düzelt", docs/URETIM-RESIM.md): the masked area of one picture of the
+ * brand's media redrawn from `prompt` by the image model (`gemini-nano-banana-3`, a masked edit:
+ * parts BASE_IMAGE + MASK + references + text, docs/NB3-API-NOTLARI.md §3; PNG out). The answer
+ * is brought to the picture's pixel size and stored as one asset of the brand. Outside the mask
+ * the model is not exact (±1–4 noise, ≈ 30 px spill): with `composite` only the mask's inside
+ * (its edge softened inside) is laid over the picture, so everything outside stays the picture's
+ * own; without it the whole answer is stored (the post editor keeps the inside itself). One paid
+ * call (≈ 0,045 $ at 1K, 10–15 s): `estimateImageEditUsd`.
+ */
+export const ImageEditPayload = z
+  .object({
+    /** The picture to edit (an image asset of the job's brand). */
+    baseAssetId: EntityId,
+    /** The area to change (see `maskMode`), any size: brought to the picture's. */
+    maskAssetId: EntityId,
+    maskMode: ImageEditMaskMode.default("white"),
+    /** What to change in the area (the owner's words). */
+    prompt: z.string().trim().min(1).max(4000),
+    /** Pictures the prompt refers to (a product photo …), in order; at most three. */
+    referenceAssetIds: z.array(EntityId).max(MAX_IMAGE_EDIT_REFERENCES).optional(),
+    /** The answer's size; default the one nearest the picture's long side (1K below ≈ 1450 px). */
+    imageSize: z.enum(["1K", "2K"]).optional(),
+    /** The image model (default `DEFAULT_IMAGE_MODEL`; masked edits are verified on NB3 only). */
+    model: z.string().trim().max(128).optional(),
+    /** The post the picture is in, when there is one (logs only; optional). */
+    contentId: EntityId.optional(),
+    /** Lay the answer over the picture through the softened mask (outside: the picture's own). */
+    composite: z.boolean().optional(),
+    /**
+     * The result is a temporary file (`isTemporaryAsset`, asset.ts) the caller deletes once read.
+     * (Inputs that are temporary files — the post editor's picture and mask — are deleted when the
+     * job ends, done or failed for good, with or without this flag.)
+     */
+    temporary: z.boolean().optional(),
+  })
+  .meta({ id: "ImageEditPayload" });
+export type ImageEditPayload = z.infer<typeof ImageEditPayload>;
+export type ImageEditPayloadInput = z.input<typeof ImageEditPayload>;
+
+export const ImageEditOutput = z
+  .object({
+    /** The edited picture (PNG; with `composite` in the picture's own format). */
+    assetId: EntityId,
+    /** Its pixel size: the picture's, upright. */
+    width: z.number().int().min(1),
+    height: z.number().int().min(1),
+    mimeType: z.string().max(64),
+    /** The model that answered. */
+    model: z.string().max(128),
+    baseAssetId: EntityId.optional(),
+    /** The answer was laid over the picture through the mask (`composite`). */
+    composited: z.boolean().optional(),
+    /** The answer came from an earlier attempt of this job (no second charge). */
+    reusedGeneration: z.boolean().optional(),
+  })
+  .meta({ id: "ImageEditOutput" });
+export type ImageEditOutput = z.infer<typeof ImageEditOutput>;
 
 /**
  * `product.label_read` ("Etiketi yeniden oku"): read the product's cover photo(s) — the label's
@@ -1176,6 +1259,7 @@ export const RETRYABLE_JOB_TYPES = [
   "brand.analyze",
   "image.generate",
   "image.layers",
+  "image.edit",
   "brand.skill_draft",
   "content.check",
   "canvas.read",
@@ -1201,6 +1285,7 @@ export const JOB_PAYLOAD_SCHEMAS: Partial<Record<JobType, z.ZodType>> = {
   "content.render": ContentRenderPayload,
   "image.generate": ImageGeneratePayload,
   "image.layers": ImageLayersPayload,
+  "image.edit": ImageEditPayload,
   "schedule.publish": SchedulePublishPayload,
   "brand.skill_draft": BrandSkillDraftPayload,
   "content.check": ContentCheckPayload,

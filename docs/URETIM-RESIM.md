@@ -982,3 +982,68 @@ Wecra editörü kendisi yerleştirir (ayrı iş). Modelin davranışı: `docs/NB
 Doğrulanmayanlar: 2K katmanlar (gerçek API'de yalnız 1K denendi); oranı listede olmayan bir
 kaynakta modelin oranı koruyup korumadığı; katman sayısının istemle 3–6 arasında kalıp kalmadığı
 (denemelerde istem katmanları tek tek adlandırıyordu, burada model seçiyor).
+
+## Alanı düzelt (`image.edit`) ve düzenleyicinin yapay zekâ araçları (2026-12-10)
+
+Wecra düzenleyicisinin iki görsel aracı Studio'da Mac'teki worker'la (Gemini, `gemini-nano-banana-3`)
+çalışır: "Alanı düzelt" (`edit-area`) `image.edit` işi, "Katmanlara ayır" (`split-layers`)
+`image.layers` işi olur. Modelin maskeli düzenlemedeki davranışı: `docs/NB3-API-NOTLARI.md` §3.
+
+1. **İş** `image.edit`: `POST /api/jobs {type: "image.edit", brandId, contentId?, payload}`.
+   Payload (`ImageEditPayload`): `baseAssetId`, `maskAssetId`, `prompt` (zorunlu);
+   `maskMode` (`"white"` varsayılan: beyaz = değişecek, Gemini'nin MASK'i; `"alpha"`: şeffaf =
+   değişecek, Wecra'nınki), `referenceAssetIds` (en çok 3), `imageSize` (`"1K"` / `"2K"`;
+   verilmezse görselin uzun kenarı 1448 px'ten kısaysa 1K), `model`, `contentId`, `composite`,
+   `temporary`. Görsel şeridi, ücretli (`PAID_JOB_TYPES`, bütçe 409), "Yeniden dene"ye açık, MCP'de
+   `confirm: true`. API ücret ödenmeden görselin, maskenin ve referansların işin markasına ait,
+   çöpte olmayan `image` / `logo` asset'leri olduğunu denetler (başkasınınki ya da olmayan 404,
+   görsel olmayan 400).
+2. **Worker** (`apps/worker/src/image/edit.ts`): görsel dik çevrilir, en çok 2048 px gönderilir;
+   maske o boyuta getirilip beyaz = değişecek siyah-beyaz PNG'ye çevrilir (boş maske Türkçe hata,
+   ücret yok). Tek ücretli çağrı `gemini-image.ts` `edit` (BASE_IMAGE + MASK + referanslar + istem,
+   PNG çıktı). Yanıt görselin kendi piksel boyutuna getirilir. `composite: true` ise yalnız maskenin
+   içi görselin üstüne konur (kenar içeride 2–8 px yumuşatılır, `featherInside`): maskenin dışı
+   bayt bayt görselin kendisidir; yoksa bütün yanıt saklanır (Wecra kendi kementinin içini alır).
+   Sonuç tek asset ("<görsel> · düzeltme.png", `source: generated`). Sonuç
+   (`ImageEditOutput`): `{assetId, width, height, mimeType, model, baseAssetId?, composited?,
+   reusedGeneration?}`. Ücretli yanıt işin klasöründe tutulur (`edit.json`), yüklenen sonuç
+   `uploaded.json`'da: yeniden denemede ikinci ödeme ve ikinci yükleme yok.
+3. **Tahmini tutar** (`estimateImageEditUsd(model, imageSize, at, references)`): 2 girdi görseli
+   (+ referanslar) + istem + 1000 düşünce token'ı + 1 çıktı görseli; NB3 1K ≈ 0,045 $ (ölçülen
+   0,044 $), 2K ≈ 0,062 $. Düzenleyicide düğmenin yanında "≈ 0,045 $" (Katmanlara ayır: "≈ 0,14 $").
+4. **Bir görsel = tek dosya** (geçici dosyalar): düzenleyicinin gönderdiği görsel ve maske ile işin
+   `temporary` sonuçları `source: generated` ve adı `gecici-` ile başlayan dosyalardır
+   (`isTemporaryAsset`, `TEMPORARY_ASSET_PREFIX`). Bunlar markanın medyası sayılmaz: `GET
+   /api/assets` hiçbir listede (Medya, arama, kütüphane, eşitleme) göstermez, görsel etiketlemeye
+   girmez, tuval kaydı aynı baytlı bir geçici dosyayı yeniden kullanmaz, `DELETE /api/assets/{id}`
+   çöpe değil doğrudan kalıcı siler. İş bittiğinde (başarı ya da kalıcı hata) geçici girdilerini
+   worker siler (`image.edit` ve `image.layers`; kişinin kendi dosyasına asla dokunulmaz); sonuçları
+   düzenleyici okur okumaz siler; iptalde, zaman aşımında ya da iş açılamazsa kendi yüklediklerini
+   de o siler. Geride kalan (pencere kapandı, iş hiç çalışmadı) geçici dosyayı Hub'ın saatlik
+   temizliği yüklemesinden 6 saat sonra (`TEMPORARY_ASSET_TTL_MS`) siler. Wecra yanıtı kendi
+   belgesine yeniden kodlayarak alır; post kaydedilince resim bir kez saklanır (`tuval-gorseli`).
+   Neden yeni bir `source` değeri ya da sütun değil: `assets.source` bir CHECK kısıtına bağlı
+   (değiştirmek canlı veritabanında tabloyu yeniden kurmayı ister), yeni sütun da göç ve aynalama
+   ister; ad ön eki göçsüz çalışır.
+5. **Köprü** (`apps/desktop/src/renderer/features/post-editor/wecra/ai-bridge.ts`): Wecra
+   `globalThis.designer?.ai ?? __designerAi` okur; Studio `__designerAi`'yi kurar
+   (`installEditorAiBridge`), açık post düzenleyicisi markasını ve postunu bağlam olarak verir
+   (`setEditorAiContext`, adapter.tsx). Bir çalıştırma: girdiler geçici dosya olarak yüklenir → iş
+   açılır (`temporary: true`, `maskMode: "alpha"`) → 400 ms'de bir izlenir (ilerleme `status`
+   olarak; en çok 5 dk, katmanlar 7 dk) → sonuç(lar) indirilip `image` olayı olarak gönderilir
+   (katmanlar `index` sırasıyla, alttan üste) → `usage` → `done`; işin dosyaları hemen silinir.
+   `cancel` işi iptal eder ve hemen `done {cancelled}` gönderir. Hatalar Türkçe ve Wecra'nın kendi
+   İngilizce kodları dışında (`no-provider`, `unsupported`) gelir ki metin olduğu gibi görünsün;
+   bütçe 409'u API'nin Türkçe cümlesiyle söylenir. Açık post yoksa okunur bir hata döner.
+6. **Sohbet**: görev listesinde postun aşaması "Düzeltme" (`turn-tasks.ts`); İşler listesinde
+   "Alan düzeltme" / "Katmanlara ayırma".
+
+Studio'da hâlâ çalışmayan Wecra araçları: "Arka planı kaldır", "Çözünürlüğü artır", "Ayır"
+(Isolate) yerel model ister (köprü model listesi boş döner: Wecra'nın "model yok" iletisi);
+"Sil" (Erase), "İstemle düzenle", "Görsel yap", "Genişlet" köprüden "Bu araç Studio'da henüz yok."
+alır; Wecra'nın metin eylemleri (katmanları yeniden adlandırma vb.) Wecra'nın kendi İngilizce
+iletisiyle durur. Vektörleştir ve Bulanıklaştır yerelde çalışır.
+
+Doğrulanmayanlar: gerçek API'de `image.edit` (yalnız sahte Gemini'yle test edildi; maske denemesi
+§3'teki elle yapılmış çağrıdır); 2K düzeltme; referanslı düzeltmede modelin referansı maskeye
+yerleştirmesi.
