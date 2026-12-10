@@ -93,6 +93,11 @@
     /* biome-ignore lint/complexity/noImportantStyles: Wecra's drag cursor wins over every element's own (as in Wecra) */
     cursor: col-resize !important;
   }
+  html[data-cursor="grabbing"],
+  html[data-cursor="grabbing"] * {
+    /* biome-ignore lint/complexity/noImportantStyles: Wecra's drag cursor wins over every element's own (as in Wecra) */
+    cursor: grabbing !important;
+  }
   html[data-cursor="row-resize"],
   html[data-cursor="row-resize"] * {
     /* biome-ignore lint/complexity/noImportantStyles: Wecra's drag cursor wins over every element's own (as in Wecra) */
@@ -328,134 +333,4 @@
 .wecra-sidebar-layers [data-ds="LayerRow"] > div {
   padding-right: 6px;
   padding-left: 6px;
-}
-
-/*
- * The crop of a picture on the canvas (crop.tsx): the whole picture faint around its layer, its
- * box and corner handles, and the bar that closes it. Canvas chrome over Wecra's canvas box.
- */
-.studio-crop {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  overflow: hidden;
-  pointer-events: none;
-}
-.studio-crop-layer {
-  position: absolute;
-  top: 0;
-  left: 0;
-  transform-origin: 0 0;
-}
-.studio-crop-picture {
-  position: absolute;
-  cursor: move;
-  pointer-events: auto;
-  outline: 1px solid #0d99ff;
-  touch-action: none;
-}
-.studio-crop-picture > img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0.45;
-  pointer-events: none;
-  user-select: none;
-}
-.studio-crop-frame {
-  position: absolute;
-  inset: 0;
-  outline: 1px dashed #0d99ff;
-  pointer-events: none;
-}
-.studio-crop-handle {
-  position: absolute;
-  width: 9px;
-  height: 9px;
-  background: #fff;
-  border: 1px solid #0d99ff;
-  touch-action: none;
-}
-.studio-crop-handle[data-corner="nw"] {
-  top: -5px;
-  left: -5px;
-  cursor: nwse-resize;
-}
-.studio-crop-handle[data-corner="se"] {
-  right: -5px;
-  bottom: -5px;
-  cursor: nwse-resize;
-}
-.studio-crop-handle[data-corner="ne"] {
-  top: -5px;
-  right: -5px;
-  cursor: nesw-resize;
-}
-.studio-crop-handle[data-corner="sw"] {
-  bottom: -5px;
-  left: -5px;
-  cursor: nesw-resize;
-}
-.studio-crop-bar {
-  position: absolute;
-  top: 12px;
-  left: 50%;
-  display: flex;
-  gap: 4px;
-  align-items: center;
-  padding: 4px 4px 4px 14px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--figma-color-text, #fff);
-  pointer-events: auto;
-  background: var(--figma-color-bg, #2c2c2c);
-  border: 1px solid var(--figma-color-border, rgb(255 255 255 / 12%));
-  border-radius: 9999px;
-  box-shadow: 0 4px 16px rgb(0 0 0 / 25%);
-  transform: translateX(-50%);
-}
-.studio-crop-bar > span {
-  margin-right: 6px;
-}
-.studio-crop-bar > button {
-  height: 24px;
-  padding: 0 10px;
-  font: inherit;
-  color: inherit;
-  background: transparent;
-  border: 0;
-  border-radius: 9999px;
-}
-.studio-crop-bar > button:hover {
-  background: rgb(128 128 128 / 20%);
-}
-.studio-crop-bar > button:disabled {
-  opacity: 0.4;
-}
-.studio-crop-bar > button[data-primary] {
-  color: #fff;
-  background: #0d99ff;
-}
-
-/* The canvas dragged with the right button (pan.tsx): the grabbing hand, as with Space. */
-[data-studio-panning],
-[data-studio-panning] * {
-  cursor: grabbing !important;
-}
-
-/*
- * Figma's outlined fields in the Design panel: the font, its style and its size are drawn with a
- * hairline around them instead of a fill (Wecra leaves them bare until hovered, so they read as
- * loose text among the filled fields).
- */
-.wecra-design [data-ds="Select"][class*="ghostField"],
-.wecra-design [data-ds="PropertyRow"] button[class*="_field_"]:not([data-ds]),
-.wecra-design [data-ds="PropertyRow"]:has([class*="ghostField"]) [data-ds="NumericInput"] {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--figma-color-border);
-}
-.wecra-design [data-ds="Select"][class*="ghostField"]:hover,
-.wecra-design [data-ds="PropertyRow"] button[class*="_field_"]:not([data-ds]):hover {
-  background: var(--figma-color-bg-hover);
 }
