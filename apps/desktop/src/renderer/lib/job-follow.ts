@@ -353,3 +353,116 @@ export function jobsByTurn(
   });
   return out;
 }
+
+// --- a post's production, as the chat tells it --------------------------------------------------
+
+/** The stages a post goes through, in the owner's words; the other job types are plumbing. */
+const STAGE_OF: Record<string, { key: string; label: string; doing: string }> = {
+  "content.generate": { key: "design", label: "Tasarım", doing: "Tasarım hazırlanıyor" },
+  "image.generate": { key: "picture", label: "Görsel", doing: "Görsel üretiliyor" },
+  "canvas.apply": { key: "place", label: "Yerleştirme", doing: "Tasarım güncelleniyor" },
+  "content.render": { key: "place", label: "Yerleştirme", doing: "Tasarım güncelleniyor" },
+  "content.check": { key: "checks", label: "Kontroller", doing: "Kontrol ediliyor" },
+  "content.details": { key: "details", label: "Açıklama", doing: "Açıklama yazılıyor" },
+};
+
+export interface ProductionStage {
+  key: string;
+  label: string;
+  /** The stage's latest job (a retried picture, the checks run again). */
+  job: Job;
+  state: FollowState;
+  /** Grey words after the label: what it does now, why it waits, "3 denemede". */
+  detail: string | null;
+}
+
+export interface PostProduction {
+  contentId: string;
+  /** The oldest job of the post in this turn (the design's): the row's identity. */
+  first: Job;
+  stages: ProductionStage[];
+  kind: FollowState["kind"];
+  /** The closed row's grey words: the stage at work, else "hazır". */
+  line: string;
+}
+
+/** The tries a picture took, when more than one ("3 denemede"). */
+function triesOf(job: Job): string | null {
+  const attempts = (job.output as { attempts?: unknown } | null | undefined)?.attempts;
+  return Array.isArray(attempts) && attempts.length > 1 ? `${attempts.length} denemede` : null;
+}
+
+/**
+ * A turn's jobs as productions: one per post (its design, picture, placing, checks as stages, the
+ * latest job of each), then the jobs that belong to no post. Plumbing jobs (the canvas session,
+ * reads) are left out.
+ */
+export function postProductions(
+  jobs: readonly Job[],
+  presence: WorkerPresence | null | undefined,
+  now: number,
+): { posts: PostProduction[]; others: Job[] } {
+  const byPost = new Map<string, Job[]>();
+  const others: Job[] = [];
+  for (const job of [...jobs].sort((a, b) => -newestFirst(a, b))) {
+    const post = jobContentId(job);
+    if (!post) {
+      others.push(job);
+      continue;
+    }
+    if (!STAGE_OF[job.type]) continue;
+    byPost.set(post, [...(byPost.get(post) ?? []), job]);
+  }
+  const posts: PostProduction[] = [];
+  for (const [contentId, list] of byPost) {
+    const stages: ProductionStage[] = [];
+    for (const job of list) {
+      const stage = STAGE_OF[job.type] as (typeof STAGE_OF)[string];
+      const state = followState(job, presence, now);
+      const detail =
+        state.kind === "done"
+          ? job.type === "image.generate"
+            ? triesOf(job)
+            : null
+          : state.kind === "cancelled"
+            ? "durduruldu"
+            : (state.detail ?? null);
+      const entry: ProductionStage = { key: stage.key, label: stage.label, job, state, detail };
+      const at = stages.findIndex((s) => s.key === stage.key);
+      // Oldest first: a later job of the same stage replaces it in place.
+      if (at >= 0) stages[at] = entry;
+      else stages.push(entry);
+    }
+    const stuck = stages.find((s) => s.state.kind === "stuck");
+    const running = stages.find((s) => s.state.kind === "running");
+    const queued = stages.find((s) => s.state.kind === "queued");
+    const active = stuck ?? running ?? queued;
+    const kind: FollowState["kind"] = active
+      ? active.state.kind
+      : stages.every((s) => s.state.kind === "cancelled")
+        ? "cancelled"
+        : "done";
+    const line = stuck
+      ? `${stuck.label.toLocaleLowerCase("tr-TR")} takıldı`
+      : running
+        ? (STAGE_OF[running.job.type]?.doing ?? running.label)
+        : queued
+          ? "sırada bekliyor"
+          : kind === "cancelled"
+            ? "durduruldu"
+            : "hazır";
+    posts.push({ contentId, first: list[0] as Job, stages, kind, line });
+  }
+  return { posts, others };
+}
+
+/** A post is being worked on right now: any of its jobs waits or runs (its picture's too). */
+export function postWorking(jobs: readonly Job[], contentId: string): boolean {
+  return jobs.some(
+    (j) =>
+      !isTerminalJobStatus(j.status) &&
+      j.type !== "chat.turn" &&
+      j.type !== "schedule.publish" &&
+      jobContentId(j) === contentId,
+  );
+}

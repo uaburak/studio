@@ -673,6 +673,34 @@ describe("generation tools", () => {
     expect(state.parts.some((p) => p.type === "content_ref")).toBe(true);
   });
 
+  it("wait_jobs goes on for the picture a finished design left running: not done before it is placed", async () => {
+    const { state, ex } = executor();
+    await ex.execute("generate_post", { brief: "Ürün postu", type: "post", title: "Ürün" });
+    const design = state.jobs[0];
+    if (!design) throw new Error("no design job");
+    const picture = { ...design, id: "img_1", type: "image.generate", status: "running" };
+    state.jobs.push(picture as typeof design);
+    design.status = "succeeded";
+    (design as { output?: unknown }).output = {
+      version: 1,
+      slotImages: { jobs: [{ slotId: "ai-image", jobId: "img_1" }] },
+    };
+    let pictureDone = false;
+    setTimeout(() => {
+      picture.status = "succeeded";
+      pictureDone = true;
+    }, 60);
+    const waited = await ex.execute("wait_jobs", { jobIds: [design.id], timeoutSec: 5 });
+    expect(pictureDone).toBe(true);
+    expect(waited.data).toMatchObject({
+      finished: true,
+      jobs: [
+        { id: design.id, status: "succeeded" },
+        { id: "img_1", type: "image.generate", status: "succeeded" },
+      ],
+    });
+  });
+
   it("view_post returns the rendered slides as pictures; get_skill returns the text", async () => {
     const { state, ex } = executor();
     const jpg = new Uint8Array(

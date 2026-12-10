@@ -6,10 +6,12 @@
 import { isTerminalJobStatus } from "@studio/contract";
 import { useContext } from "react";
 import { FollowLine, usePostJob } from "../../components/chat/job-follow.tsx";
-import { Spinner } from "../../components/ui/controls.tsx";
+import { cn, Spinner } from "../../components/ui/controls.tsx";
 import { IconChevronRight, IconGrid, IconWarning } from "../../components/ui/icons.tsx";
+import { MeshGradient } from "../../components/ui/mesh-gradient.tsx";
 import { Card } from "../../components/ui/popover.tsx";
 import { decodeOnHover } from "../../lib/image-decode.ts";
+import { postWorking } from "../../lib/job-follow.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { useJobsSnapshot } from "../../state/studio.tsx";
 import { cardState, type PostCard, STATE_LABEL } from "./board.ts";
@@ -36,7 +38,10 @@ export function ChatPostCard({
 }) {
   const content = useContent(contentId);
   const job = usePostJob(contentId, false);
-  const { presence } = useJobsSnapshot();
+  const { presence, jobs } = useJobsSnapshot();
+  // Being made (its design, its picture, the placing, the checks): the soft drifting gradient
+  // over what there is so far, until every job of the post ended.
+  const working = postWorking(jobs, contentId);
   const openImages = useContext(ChatPostLightboxContext);
   // The slides of the current version (like the Mac): an edit after the reply shows up here.
   const version = useVersion(contentId, content.data?.currentVersion?.version);
@@ -110,7 +115,11 @@ export function ChatPostCard({
         {/* Grey words, no coloured pills (2026-12-07, Burak: the chat's quiet design). */}
         <span className="min-w-0 truncate text-footnote text-fg-3">
           ·{" "}
-          {[STATE_LABEL[state], refVersion ? `v${refVersion}` : null, shownNote]
+          {[
+            working ? "Üretiliyor" : STATE_LABEL[state],
+            refVersion ? `v${refVersion}` : null,
+            shownNote,
+          ]
             .filter(Boolean)
             .join(" · ")}
         </span>
@@ -126,8 +135,9 @@ export function ChatPostCard({
             {...decodeOnHover(reelCover ? viewerUrl(reelCover) : null)}
             aria-label="Postu aç"
             data-post-thumb={cardKey ? postThumbId(cardKey, 0) : undefined}
-            className="overflow-hidden rounded-[8px]"
+            className="relative overflow-hidden rounded-[8px]"
           >
+            {working && <MeshGradient className="z-[1]" />}
             <PostMedia
               contentId={c.id}
               title={c.title}
@@ -150,18 +160,24 @@ export function ChatPostCard({
               data-post-thumb={cardKey ? postThumbId(cardKey, index) : undefined}
               className="relative h-[150px] w-[120px] overflow-hidden rounded-[8px] bg-control shadow-[inset_0_0_0_1px_var(--border-hairline)]"
             >
+              {working && <MeshGradient seed={index} />}
               {slide.renderedAssetId ? (
                 <img
                   src={thumbUrl(slide.renderedAssetId, 160)}
                   alt=""
                   draggable={false}
                   loading="lazy"
-                  className="size-full object-cover"
+                  className={cn(
+                    "relative size-full object-cover",
+                    working && "opacity-35 mix-blend-luminosity",
+                  )}
                 />
               ) : (
-                <span className="flex size-full items-center justify-center">
-                  <Spinner size={12} />
-                </span>
+                !working && (
+                  <span className="flex size-full items-center justify-center">
+                    <Spinner size={12} />
+                  </span>
+                )
               )}
               {index === slides.length - 1 && extra > 0 && (
                 <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-body font-medium text-white">

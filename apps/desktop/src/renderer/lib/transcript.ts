@@ -822,6 +822,9 @@ export function stepSummary(steps: ToolStepPart[]): string {
   const counts = new Map<string, number>();
   const counted = new Map<string, boolean>();
   for (const step of steps) {
+    // A step's own sub-step (a post's "AI görsel izni", id `<step>-image`) is part of that step:
+    // one post asked for is one post made.
+    if (steps.some((other) => other !== step && step.id.startsWith(`${other.id}-`))) continue;
     const phrase = PHRASES[step.name] ?? { counted: true, text: "adım tamamladı" };
     if (!counts.has(phrase.text)) order.push(phrase.text);
     counts.set(phrase.text, (counts.get(phrase.text) ?? 0) + 1);

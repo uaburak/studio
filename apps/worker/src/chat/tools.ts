@@ -615,7 +615,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   {
     name: "wait_jobs",
     description:
-      "Kuyruktaki işlerin (ör. generate_post, revise_post) bitmesini bekler ve durumlarını döner. En fazla `timeoutSec` saniye (varsayılan 300, en çok 900).",
+      "Kuyruktaki işlerin (ör. generate_post, revise_post) bitmesini bekler ve durumlarını döner. Bir üretimin kendi postu için arkada bıraktığı işleri de (izin verilen AI görseli, görselin tasarıma yerleştirilmesi, ardından gelen kontroller) bekler: döndüğünde post son haliyle hazırdır, bu işler de `jobs` listesinde gelir. `finished: false` ise bir iş hâlâ sürüyordur: kullanıcıya bitti deme, aynı `jobIds` ile yeniden bekle. En fazla `timeoutSec` saniye (varsayılan 300, en çok 900).",
     inputSchema: {
       type: "object",
       required: ["jobIds"],
@@ -1372,6 +1372,16 @@ const GenerateReelInput = z
     instructions: z.string().max(4_000).optional(),
   })
   .refine((v) => Boolean(v.planItemId || v.brief), "planItemId ya da brief gerekli");
+
+/** What a production may leave running on its post after its own job ended (`wait_jobs`). */
+const FOLLOW_UP_JOB_TYPES: ReadonlySet<string> = new Set([
+  "image.generate",
+  "canvas.apply",
+  "content.render",
+  "content.check",
+]);
+/** How long `wait_jobs` goes on for the follow-up jobs it found (a picture with its tries). */
+const FOLLOW_UP_WAIT_MS = 420_000;
 
 const WaitJobsInput = z.object({
   jobIds: z.array(z.string().trim().min(1)).min(1).max(30),
@@ -4462,17 +4472,35 @@ export class StudioToolExecutor {
   private async waitJobsNow(args: Record<string, unknown>) {
     const parsed = WaitJobsInput.parse(args);
     const pollMs = this.options.jobPollIntervalMs ?? DEFAULT_JOB_POLL_MS;
-    const deadline = Date.now() + parsed.timeoutSec * 1000;
+    let deadline = Date.now() + parsed.timeoutSec * 1000;
+    // The asked jobs, then what they left running for the same posts (the consented picture of a
+    // design, its placing, the checks after it): a production is over when its post stands
+    // finished, not when the first job is (2026-12-10, Burak: "üretim bitmeden bitti demesin").
+    const ids = [...parsed.jobIds];
     let jobs: Job[] = [];
+    let settled = false;
     for (;;) {
       this.options.signal.throwIfAborted();
       jobs = await Promise.all(
-        parsed.jobIds.map((id) =>
-          this.options.api.client.jobs.get(id, { signal: this.options.signal }),
-        ),
+        ids.map((id) => this.options.api.client.jobs.get(id, { signal: this.options.signal })),
       );
-      if (jobs.every((j) => isTerminalJobStatus(j.status))) break;
       const remaining = deadline - Date.now();
+      if (jobs.every((j) => isTerminalJobStatus(j.status))) {
+        const more = (await this.followUpJobs(jobs)).filter((id) => !ids.includes(id));
+        if (more.length > 0) {
+          ids.push(...more);
+          settled = false;
+          // A picture takes its own time (up to three tries): the wait is not cut at the design's.
+          deadline = Math.max(deadline, Date.now() + FOLLOW_UP_WAIT_MS);
+          continue;
+        }
+        // One more look after a pause: a job that ends may queue the next one a moment later.
+        if (settled || ids.length === parsed.jobIds.length || remaining <= 0) break;
+        settled = true;
+        await this.sleep(Math.min(pollMs, Math.max(remaining, 1)), this.options.signal);
+        continue;
+      }
+      settled = false;
       if (remaining <= 0) break;
       await this.sleep(Math.min(pollMs, remaining), this.options.signal);
     }
@@ -4495,6 +4523,41 @@ export class StudioToolExecutor {
       summary: `${done}/${jobs.length} tamamlandı${finished ? "" : " (süre doldu)"}`,
       label: finished ? "Üretim bitti" : "Üretim sürüyor",
     };
+  }
+
+  /**
+   * The jobs a finished production left working on its posts: the picture jobs it queued
+   * (`slotImages` in its output) and whatever still runs on those posts (placing the picture,
+   * rendering, the checks).
+   */
+  private async followUpJobs(jobs: readonly Job[]): Promise<string[]> {
+    const out = new Set<string>();
+    const contentIds = new Set<string>();
+    for (const job of jobs) {
+      if (job.contentId) contentIds.add(job.contentId);
+      const slot = (job.output as { slotImages?: { jobs?: unknown } } | null | undefined)
+        ?.slotImages;
+      if (!Array.isArray(slot?.jobs)) continue;
+      for (const entry of slot.jobs) {
+        const id = (entry as { jobId?: unknown } | null)?.jobId;
+        if (typeof id === "string" && id) out.add(id);
+      }
+    }
+    for (const contentId of contentIds) {
+      for (const status of ["queued", "running"] as const) {
+        try {
+          const page = await this.options.api.client.jobs.list(
+            { contentId, status, limit: 20 },
+            { signal: this.options.signal },
+          );
+          for (const job of page.items) if (FOLLOW_UP_JOB_TYPES.has(job.type)) out.add(job.id);
+        } catch (error) {
+          this.options.signal.throwIfAborted();
+          this.logger.warn(`wait_jobs: follow-up jobs not listed: ${(error as Error).message}`);
+        }
+      }
+    }
+    return [...out];
   }
 
   private async revisePost(args: Record<string, unknown>) {
@@ -6031,7 +6094,7 @@ export class StudioToolExecutor {
 
 /** What the agent tells the owner after a yes to the slot picture (Turkish). */
 const SLOT_IMAGE_ALLOWED_NOTE =
-  "Her postun tasarımı hazır olunca AI görsel yuvası ürün görseli hattıyla üretilecek (ürün fotoğraflarından birebir tarif → üretim → yapay zekâ kontrolü). Kontrol hata bulursa düzeltici tarifle en çok 3 kez yeniden denenir; en iyi görsel yuvaya kendiliğinden yerleştirilir ve kontrol raporuyla bu sohbete kart olarak düşer (sahibe sorulmaz; kontrol geçmediyse 'kontrol gerekli' notu). wait_jobs sonucu `slotImages` alanında görsel işlerini verir.";
+  "Her postun tasarımı hazır olunca AI görsel yuvası ürün görseli hattıyla üretilecek (ürün fotoğraflarından birebir tarif → üretim → yapay zekâ kontrolü). Kontrol hata bulursa düzeltici tarifle en çok 3 kez yeniden denenir; en iyi görsel yuvaya kendiliğinden yerleştirilir ve kontrol raporuyla bu sohbete kart olarak düşer (sahibe sorulmaz; kontrol geçmediyse 'kontrol gerekli' notu). wait_jobs görsel işini ve yerleştirilmesini de bekler: döndüğünde görsel posttadır (`jobs` içindeki image.generate işinin `output` alanı: kontrol raporu, denemeler, `placed`). Görsel gelmeden 'hazır' ya da 'görsel arka planda geliyor' deme; `finished: false` ise yeniden bekle.";
 
 /** What the agent tells the owner after a no (Turkish): how to fill the slot later. */
 const SLOT_IMAGE_DECLINED_NOTE =

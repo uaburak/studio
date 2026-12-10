@@ -5,7 +5,7 @@
 import { isTerminalJobStatus, type Job, type WorkerPresence } from "@studio/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useState } from "react";
-import { invalidatePosts, useContent, useVersion } from "../../features/posts/data.ts";
+import { invalidatePosts, useContent } from "../../features/posts/data.ts";
 import { openPostDetail } from "../../features/posts/store.ts";
 import { ApiContext, describeError } from "../../lib/api.ts";
 import { formatDuration } from "../../lib/format.ts";
@@ -19,6 +19,8 @@ import {
   jobTimeline,
   jobVersion,
   latestPostJob,
+  type PostProduction,
+  postProductions,
   shortDuration,
 } from "../../lib/job-follow.ts";
 import { jobTitle } from "../../lib/usage.ts";
@@ -270,20 +272,26 @@ export function PostJobDetails({ contentId }: { contentId: string }) {
 
 /**
  * A turn's jobs in the chat flow, under its last reply (2026-12-07, Burak: "Claude Code'daki gibi
- * olmalı, sohbet kutusunun üstünde durmamalı"): Claude Code's task list, a framed list always on
- * show, one row per job (filled check, spinner, empty circle), each opening into what it did step
- * by step and its post. It stays when everything is done; a new turn's jobs come under it.
+ * olmalı"; 2026-12-10: "karmaşık olmayan şekilde üretime şahit olmak"): one row per post, saying
+ * what is being done to it now ("Görsel üretiliyor") and "hazır" only when every job of the post
+ * ended. It opens into the post's stages (Tasarım, Görsel, Yerleştirme, Kontroller), one line
+ * each; the plumbing jobs and the step logs are not shown. Jobs of no post keep a row each.
  */
 export function TurnJobs({ jobs }: { jobs: readonly Job[] }) {
   const { presence, logs } = useJobsSnapshot();
   const active = jobs.some((j) => !isTerminalJobStatus(j.status));
   const now = useNow(1_000, active);
-  if (jobs.length === 0) return null;
-  // Claude Code's task list: a framed list, always shown, one row per job.
+  const { posts, others } = postProductions(jobs, presence, now);
+  if (posts.length === 0 && others.length === 0) return null;
   return (
     <section aria-label="İşler" data-testid="turn-jobs" className="my-3">
       <FoldList label="İşler">
-        {jobs.map((job) => (
+        {posts.map((post) => (
+          <FoldListItem key={post.contentId}>
+            <ProductionRow post={post} presence={presence} />
+          </FoldListItem>
+        ))}
+        {others.map((job) => (
           <FoldListItem key={job.id}>
             <JobRow
               job={job}
@@ -295,6 +303,70 @@ export function TurnJobs({ jobs }: { jobs: readonly Job[] }) {
         ))}
       </FoldList>
     </section>
+  );
+}
+
+/** One post's production: its title, what happens now, and its stages when opened. */
+function ProductionRow({
+  post,
+  presence,
+}: {
+  post: PostProduction;
+  presence: WorkerPresence | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const content = useContent(post.contentId);
+  const title = content.data?.title ?? jobTitle(post.first);
+  return (
+    <div data-job={post.first.id} data-follow={post.kind}>
+      <FoldRow
+        state={FOLLOW_FOLD[post.kind] ?? "done"}
+        title={title}
+        meta={post.line}
+        open={open}
+        onToggle={() => setOpen(!open)}
+        strong
+      >
+        <FoldBody className="gap-1">
+          <ol aria-label="İşin adımları" className="flex flex-col gap-1">
+            {post.stages.map((stage) => (
+              <li key={stage.key} className="flex min-w-0 flex-col gap-0.5">
+                {stage.state.kind === "stuck" ? (
+                  <FollowLine job={stage.job} presence={presence} prefix={stage.label} />
+                ) : (
+                  <div className="flex min-w-0 items-center gap-1.5 text-footnote">
+                    <span className="flex size-3.5 shrink-0 items-center justify-center">
+                      <FollowIcon state={stage.state} />
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0",
+                        stage.state.kind === "done" ? "text-fg-2" : "text-fg",
+                      )}
+                    >
+                      {stage.label}
+                    </span>
+                    {stage.detail && (
+                      <span className="min-w-0 truncate text-fg-3" title={stage.detail}>
+                        · {stage.detail}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ol>
+          <button
+            type="button"
+            onClick={() => openPostDetail(post.contentId)}
+            className="flex items-center gap-0.5 self-start text-footnote text-accent-text hover:underline"
+          >
+            Postu aç
+            <IconChevronRight size={10} strokeWidth={2} />
+          </button>
+        </FoldBody>
+      </FoldRow>
+    </div>
   );
 }
 
@@ -318,7 +390,6 @@ function JobRow({
   presence: WorkerPresence | null;
 }) {
   const [open, setOpen] = useState(false);
-  const picture = useJobPicture(job);
   const post = useContent(job.contentId ?? null);
   return (
     <div data-job={job.id} data-follow={state.kind}>
@@ -326,7 +397,6 @@ function JobRow({
         state={FOLLOW_FOLD[state.kind] ?? "done"}
         title={jobTitle(job)}
         meta={post.data?.title && post.data.title !== jobTitle(job) ? post.data.title : null}
-        thumbnails={picture ? [{ assetId: picture, caption: jobTitle(job) }] : []}
         open={open}
         onToggle={() => setOpen(!open)}
         strong
@@ -337,15 +407,4 @@ function JobRow({
       </FoldRow>
     </div>
   );
-}
-
-/** The finished post's picture of a job (its row's thumbnail), when the post is loaded. */
-function useJobPicture(job: Job): string | null {
-  const done = job.status === "succeeded" && Boolean(job.contentId);
-  const content = useContent(done ? (job.contentId ?? null) : null);
-  const version = useVersion(
-    done ? (job.contentId ?? null) : null,
-    content.data?.currentVersion?.version,
-  );
-  return version.data?.slides[0]?.renderedAssetId ?? null;
 }
