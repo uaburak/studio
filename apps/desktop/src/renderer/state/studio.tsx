@@ -116,6 +116,25 @@ export function useJobList(): readonly Job[] {
     .jobs;
 }
 
+/**
+ * A job list that lives only on this page (the chat demo, features/chat-demo): views under it
+ * read these jobs instead of the app's live ones.
+ */
+export function LocalJobsProvider({
+  jobs,
+  children,
+}: {
+  jobs: Pick<JobsController, "subscribe" | "getSnapshot" | "remember">;
+  children: ReactNode;
+}) {
+  const live = useContext(LiveContext);
+  const value = useMemo(
+    () => (live ? { ...live, jobs: jobs as unknown as JobsController } : null),
+    [live, jobs],
+  );
+  return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;
+}
+
 /** The live jobs and the Mac's presence, or an empty feed outside the app's providers. */
 export function useJobsSnapshot(): JobsSnapshot {
   const live = useContext(LiveContext);

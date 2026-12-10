@@ -9,22 +9,17 @@ import type {
   WorkerPresence,
 } from "@studio/contract";
 import { type ReactNode, useState } from "react";
-import {
-  type CardActions,
-  ConsentCard,
-  EventLine,
-  PlanProposalCard,
-  ProgressCard,
-  QuestionCard,
-  StepLine,
-  WorkingLine,
-} from "../components/chat/blocks.tsx";
+import { type CardActions, ConsentCard, EventLine } from "../components/chat/cards.tsx";
 import { JumpToLatest } from "../components/chat/chat-view.tsx";
 import { Composer } from "../components/chat/composer.tsx";
 import { ImageGrid } from "../components/chat/images.tsx";
 import { Markdown } from "../components/chat/markdown.tsx";
 import { UserBubble } from "../components/chat/messages.tsx";
+import { PlanProposalCard } from "../components/chat/plan-card.tsx";
+import { QuestionCard } from "../components/chat/question-card.tsx";
 import { modelMenu, StatusLine, UsageCard } from "../components/chat/status-line.tsx";
+import { ProgressCard, StepLine, WorkingLine } from "../components/chat/steps.tsx";
+import { TaskCardView } from "../components/chat/task-card.tsx";
 import { PanelRow, PanelSection } from "../components/panels/right-panel.tsx";
 import { ConversationRow, GroupHeader, SidebarRow } from "../components/shell/sidebar.tsx";
 import {
@@ -50,6 +45,7 @@ import tokens from "../design/tokens.json";
 import { ChecksGallery } from "../features/checks/checks-gallery.tsx";
 import { type AgentChoice, FALLBACK_CHOICE } from "../lib/models.ts";
 import { stepSummary } from "../lib/transcript.ts";
+import type { TaskCard } from "../lib/turn-tasks.ts";
 import { useAppStore } from "../state/app-store.ts";
 
 const now = new Date().toISOString();
@@ -328,6 +324,37 @@ const message = {
   parts: [],
   createdAt: now,
   updatedAt: now,
+};
+
+/** A story being made, and two pictures made (the turn's task card, both states). */
+const TASKS_RUNNING: TaskCard = {
+  key: "tasks-a",
+  subject: {
+    posts: [{ contentId: "c1", type: "story", failed: false }],
+    pictures: 0,
+    picturesFailed: 0,
+    revision: false,
+  },
+  title: "Story hazırlanıyor",
+  steps: [
+    { key: "consent", label: "İzin verildi", state: "done", job: null, waiting: false },
+    { key: "design", label: "Tasarım", state: "done", job: null, waiting: false },
+    { key: "picture", label: "Görsel", state: "running", job: null, waiting: false },
+    { key: "place", label: "Yerleştirme", state: "pending", job: null, waiting: false },
+  ],
+  finished: false,
+  failed: false,
+};
+const TASKS_DONE: TaskCard = {
+  key: "tasks-b",
+  subject: { posts: [], pictures: 2, picturesFailed: 0, revision: false },
+  title: "2 görsel üretildi",
+  steps: [
+    { key: "consent", label: "İzin verildi", state: "done", job: null, waiting: false },
+    { key: "pictures", label: "2 görsel üretildi", state: "done", job: null, waiting: false },
+  ],
+  finished: true,
+  failed: false,
 };
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -777,6 +804,8 @@ export default function Gallery() {
               }}
               onToggle={() => undefined}
             />
+            <TaskCardView card={TASKS_RUNNING} />
+            <TaskCardView card={TASKS_DONE} />
             <EventLine text="Zamanlanmış post yayınlandı · Instagram" />
             <ProgressCard steps={PROGRESS} />
             <PlanProposalCard plan={PLAN} busy={false} controller={stub} onEdit={() => undefined} />

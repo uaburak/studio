@@ -23,6 +23,7 @@ import {
   type GeminiCommand,
   type GeminiControl,
   type HubToWorkerMessage,
+  IMAGE_LANE_CONCURRENCY,
   isCanvasRunner,
   isTerminalJobStatus,
   type Job,
@@ -1130,6 +1131,7 @@ export class Hub extends DurableObject<Env> {
       const running = {
         heavy: runningRows.filter((r) => jobLane(r.type) === "heavy").length,
         total: runningRows.length,
+        image: runningRows.filter((r) => jobLane(r.type) === "image").length,
       };
       let candidates: JobRow[];
       if (!slots.light) {
@@ -1139,12 +1141,13 @@ export class Hub extends DurableObject<Env> {
           accept,
         );
       } else {
-        const free = slots.concurrency + slots.light - running.total;
+        // Pictures have their own slots (contract `IMAGE_LANE_CONCURRENCY`).
+        const free = slots.concurrency + slots.light - (running.total - running.image);
         const heavyFree = Math.min(free, slots.concurrency - running.heavy);
         const lightTypes = laneTypes(capabilities, "light");
         // Chat turns are read apart from the other light jobs: a row of queued chat turns that
         // may not take the last slot (C-08) must not hide a due publish behind them.
-        const [holding, light, heavy] = await Promise.all([
+        const [holding, light, heavy, image] = await Promise.all([
           this.store.nextQueued(lightTypes.filter(jobHoldsSlotWhileWaiting), free, accept),
           this.store.nextQueued(
             lightTypes.filter((t) => !jobHoldsSlotWhileWaiting(t)),
@@ -1152,10 +1155,15 @@ export class Hub extends DurableObject<Env> {
             accept,
           ),
           this.store.nextQueued(laneTypes(capabilities, "heavy"), heavyFree, accept),
+          this.store.nextQueued(
+            laneTypes(capabilities, "image"),
+            IMAGE_LANE_CONCURRENCY - running.image,
+            accept,
+          ),
         ]);
         // One queue again, ordered as nextQueued orders it: priority desc, then FIFO (ids are
         // time-ordered). Each list is already its own prefix of that order.
-        candidates = [...holding, ...light, ...heavy].sort(
+        candidates = [...holding, ...light, ...heavy, ...image].sort(
           (a, b) => b.priority - a.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
         );
       }
@@ -1176,6 +1184,7 @@ export class Hub extends DurableObject<Env> {
         }
         running.total++;
         if (lane === "heavy") running.heavy++;
+        else if (lane === "image") running.image++;
         await this.ensureAlarmBy(deadline);
         await this.publish(claimed);
       }

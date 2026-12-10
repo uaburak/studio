@@ -20,7 +20,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PlanProposalCard } from "../../src/renderer/components/chat/blocks.tsx";
+import { PlanProposalCard } from "../../src/renderer/components/chat/plan-card.tsx";
 import { FinishedJobRow } from "../../src/renderer/components/panels/finished-job.tsx";
 import { useAssetDelete } from "../../src/renderer/features/media/asset-delete.tsx";
 import { buildBoard } from "../../src/renderer/features/posts/board.ts";

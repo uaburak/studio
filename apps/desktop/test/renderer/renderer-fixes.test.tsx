@@ -18,9 +18,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { createRef, type ReactNode, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PlanProposalCard } from "../../src/renderer/components/chat/blocks.tsx";
 import { useMessageFocus } from "../../src/renderer/components/chat/chat-view.tsx";
 import { Composer } from "../../src/renderer/components/chat/composer.tsx";
+import { PlanProposalCard } from "../../src/renderer/components/chat/plan-card.tsx";
 import { RightPanel } from "../../src/renderer/components/panels/right-panel.tsx";
 import { HostBanner } from "../../src/renderer/components/shell/overlays.tsx";
 import {
@@ -82,6 +82,7 @@ import {
   setBridge,
 } from "../../src/renderer/lib/bridge.ts";
 import { activeMention, insertMention } from "../../src/renderer/lib/composer.ts";
+import { buildTurns } from "../../src/renderer/lib/turns.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
 import { ConversationController } from "../../src/renderer/state/conversation.ts";
 import { focusMessage, useFocusRequests } from "../../src/renderer/state/focus-requests.ts";
@@ -1164,18 +1165,7 @@ describe("F5.6, F5.8, F5.9 — Plans/approvals invalidations, mentions & convers
       const scroller = useRef<HTMLDivElement | null>(null);
       useMessageFocus(
         "c1",
-        [
-          {
-            kind: "user",
-            key: "m1",
-            at: "2026-12-07T10:00:00.000Z",
-            id: "m1",
-            text: "hi",
-            mentions: [],
-            entityMentions: [],
-            images: [],
-          },
-        ],
+        buildTurns({ hasState: true, messages: [message("m1", "user", [text("hi")])] }),
         () => events.push("pause"),
         async () => {
           events.push("ensure");
@@ -1211,18 +1201,7 @@ describe("F5.6, F5.8, F5.9 — Plans/approvals invalidations, mentions & convers
       const scroller = useRef<HTMLDivElement | null>(null);
       useMessageFocus(
         "c1",
-        [
-          {
-            kind: "user",
-            key: "m-target",
-            at: "2026-12-07T10:00:00.000Z",
-            id: "m-target",
-            text: "hi",
-            mentions: [],
-            entityMentions: [],
-            images: [],
-          },
-        ],
+        buildTurns({ hasState: true, messages: [message("m-target", "user", [text("hi")])] }),
         undefined,
         undefined,
         scroller,

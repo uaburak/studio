@@ -360,6 +360,111 @@
     --mesh-text: rgb(255 220 215 / 0.92);
   }
 }
+/* A post's stages each have their colour (2026-12-10, Burak's Figma "Sohbette üretim akışı"):
+   the design purple, the picture orange (the app's own mesh), the checks teal. The frame and the
+   task card's dot of the stage take the same one. */
+:root {
+  --stage-design: #8b7cf6;
+  --stage-picture: #ee8a45;
+  --stage-checks: #14b8a6;
+}
+:root[data-theme="dark"] {
+  --stage-design: #9d8cff;
+  --stage-picture: #f2a65a;
+  --stage-checks: #2dd4bf;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --stage-design: #9d8cff;
+    --stage-picture: #f2a65a;
+    --stage-checks: #2dd4bf;
+  }
+}
+/* The design being made: the mesh in purples. */
+[data-mesh-tone="design"] {
+  --mesh-base-1: #eeebfd;
+  --mesh-base-2: #e6e1fc;
+  --mesh-base-3: #f3f1fe;
+  --mesh-c1: #c4b8fb;
+  --mesh-c2: #a796f8;
+  --mesh-c3: #d8cffc;
+  --mesh-c4: #b6a8fa;
+  --mesh-text: rgb(40 20 110 / 0.7);
+}
+:root[data-theme="dark"] [data-mesh-tone="design"] {
+  --mesh-base-1: #18142e;
+  --mesh-base-2: #1d1838;
+  --mesh-base-3: #141127;
+  --mesh-c1: #4c3bcf;
+  --mesh-c2: #6d5cf0;
+  --mesh-c3: #362a96;
+  --mesh-c4: #5b49dc;
+  --mesh-text: rgb(230 225 255 / 0.9);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) [data-mesh-tone="design"] {
+    --mesh-base-1: #18142e;
+    --mesh-base-2: #1d1838;
+    --mesh-base-3: #141127;
+    --mesh-c1: #4c3bcf;
+    --mesh-c2: #6d5cf0;
+    --mesh-c3: #362a96;
+    --mesh-c4: #5b49dc;
+    --mesh-text: rgb(230 225 255 / 0.9);
+  }
+}
+/* The design over its picture's place (components/chat/frame.tsx): the gradient drifts in the
+   picture's slot, under the texts and the logos; when the picture arrives it fades in there. */
+.frame-design {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+.frame-slot-picture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: studio-fade-in 900ms var(--ease-out) both;
+}
+/* The checks at work: a teal line goes down over the post, a thin teal light at its edge. */
+.frame-scan {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--stage-checks) 75%, transparent);
+  overflow: hidden;
+}
+.frame-scan::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: 34%;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    color-mix(in srgb, var(--stage-checks) 30%, transparent) 70%,
+    color-mix(in srgb, var(--stage-checks) 55%, transparent) 98%,
+    transparent
+  );
+  border-bottom: 1.5px solid color-mix(in srgb, var(--stage-checks) 90%, white);
+  filter: drop-shadow(0 0 6px var(--stage-checks));
+  animation: frame-scan 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+@keyframes frame-scan {
+  from {
+    transform: translateY(-100%);
+  }
+  to {
+    transform: translateY(300%);
+  }
+}
 .mesh-gradient {
   position: absolute;
   inset: 0;
@@ -508,4 +613,41 @@ html[data-lightbox-open] :is(.glass, [class*="backdrop-blur"]):not([data-lightbo
 [data-drawer-open] > .mobile-drawer {
   visibility: visible;
   transition-delay: 0s;
+}
+
+/* The chat's frame of a product being made (components/chat/frame.tsx ProductFrame): the
+   gradient alone fills the frame, so it shows at full strength. */
+.mesh-gradient.generating-frame {
+  opacity: 1;
+}
+
+/* A picture made while watched comes out of its gradient (components/chat/frame.tsx): it clears
+   from a soft blur, a touch large, over the still drifting gradient. */
+.frame-reveal {
+  position: relative;
+  opacity: 0;
+  filter: blur(18px);
+  transform: scale(1.06);
+  transition:
+    opacity 2200ms cubic-bezier(0.4, 0, 0.2, 1),
+    filter 2200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 2200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.frame-reveal[data-reveal="in"] {
+  opacity: 1;
+  filter: blur(0);
+  transform: scale(1);
+}
+/* The design was already showing: the finished post only fades in over it. */
+.frame-reveal[data-reveal-soft] {
+  filter: none;
+  transform: none;
+  transition: opacity 900ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .frame-reveal {
+    filter: none;
+    transform: none;
+    transition: opacity 200ms linear;
+  }
 }

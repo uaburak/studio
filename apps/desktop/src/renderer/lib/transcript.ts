@@ -1,6 +1,7 @@
-// The conversation as a list of display items (pure values, tested without views). Port of
-// StudioMac/Chat/TranscriptModel.swift (TranscriptBuilder + StepSummary), with the Wecra
-// design's grouping of progress steps into one "Plan" card.
+// One reply of the conversation as display blocks (pure values, tested without views): its text,
+// its step rows (Claude Code's "Ran 3 commands"), its cards, the working line, queued messages.
+// The turns and what they produced are lib/turns.ts. Port of StudioMac/Chat/TranscriptModel.swift
+// (TranscriptBuilder + StepSummary).
 import {
   type AgentRun,
   type AttachmentPart,
@@ -8,13 +9,10 @@ import {
   type ConversationAlias,
   type ErrorPart,
   type Message,
-  type MessageEntityMention,
-  type MessageMention,
   type MessagePart,
   type Plan,
   type ProgressPart,
   type QuestionPart,
-  resolveAliasMentions,
   scanAliasTokens,
   type ToolStepPart,
 } from "@studio/contract";
@@ -42,34 +40,22 @@ export interface StepGroup {
   isLive: boolean;
   summary: string;
   hasErrors: boolean;
-  /** The posts each step queued or touched (step id → content ids): its jobs show in the details. */
-  refs?: Readonly<Record<string, readonly string[]>>;
   /** When each running step was first seen (epoch ms): the row's elapsed time. */
   starts?: Readonly<Record<string, number>>;
 }
 
-/** After the owner allowed a consent card: the step that asked, to follow what it does next. */
-export interface ConsentFollow {
-  step: ToolStepPart | null;
-  /** The posts that step queued (their jobs). */
-  refs: readonly string[];
-  /** The reply is still being written (the run is on). */
-  replyActive: boolean;
-}
-
+/**
+ * What one reply shows, in its order. The posts, pictures and plans it produced are not here: they
+ * are the turn's products (lib/turns.ts), shown once at the end of the turn.
+ */
 export type AssistantBlock =
   | { kind: "text"; key: string; markdown: string }
   | { kind: "steps"; key: string; group: StepGroup }
   | { kind: "images"; key: string; images: ChatImage[] }
-  | {
-      kind: "consent";
-      key: string;
-      consent: ConsentPart;
-      busy: boolean;
-      follow: ConsentFollow;
-    }
+  | { kind: "consent"; key: string; consent: ConsentPart; busy: boolean }
   /** One card: the adjacent question parts of a message (one `ask_user` call asks 1–4). */
   | { kind: "question"; key: string; questions: QuestionPart[]; busy: boolean }
+  /** A plan still to decide (or accepted without a production to follow): its card. */
   | {
       kind: "plan";
       key: string;
@@ -81,18 +67,6 @@ export type AssistantBlock =
     }
   | { kind: "progress"; key: string; steps: ProgressPart[] }
   | { kind: "error"; key: string; error: ErrorPart }
-  | { kind: "post"; key: string; contentId: string; version: number | null; note: string | null }
-  /** A generated picture waiting for the owner's word (Onayla / Reddet / Yeniden üret). */
-  /**
-   * Generated pictures (`approval_request`): one, or the pictures of a run of picture messages
-   * merged into the first (the chat shows them as one fold, 2026-12-07).
-   */
-  | { kind: "approvals"; key: string; approvalIds: string[] }
-  /**
-   * An accepted plan's list at the end of its turn: every post of the plan from the start (in
-   * line, being made, ready), its product pictures inside their posts' rows.
-   */
-  | { kind: "plan_progress"; key: string; plan: Plan; approvalIds: string[] }
   | { kind: "notice"; key: string; text: string }
   | { kind: "unknown"; key: string; text: string };
 
@@ -123,7 +97,8 @@ export type WorkingPhase =
   /** The run waits (for the Mac or in line): grey, static dots. */
   | { kind: "queued"; text: string }
   | { kind: "thinking" }
-  | { kind: "step"; label: string }
+  /** `tool`: the running step's tool (absent for a progress step). */
+  | { kind: "step"; label: string; tool?: string }
   | { kind: "writing" };
 
 export interface WorkingItem {
@@ -134,47 +109,6 @@ export interface WorkingItem {
   /** The step group the "›" opens. */
   groupKey: string | null;
 }
-
-export type TranscriptItem =
-  | { kind: "loading"; key: string; trouble: boolean }
-  | { kind: "empty"; key: string }
-  | {
-      kind: "user";
-      key: string;
-      id: string;
-      /** When it was sent (a turn's jobs are the ones queued after it). */
-      at: string;
-      text: string;
-      mentions: MessageMention[];
-      /** `@product` / `@post` references the server resolved. */
-      entityMentions: MessageEntityMention[];
-      images: ChatImage[];
-      /**
-       * A customer conversation's user message: the customer (`client`) or the agency's own
-       * reply (`agency`); null in the owner's own chats.
-       */
-      authorKind?: "client" | "agency" | null;
-    }
-  | {
-      kind: "assistant";
-      key: string;
-      message: Message;
-      blocks: AssistantBlock[];
-      copyText: string;
-      isStreaming: boolean;
-    }
-  | { kind: "event"; key: string; text: string }
-  | {
-      kind: "queued";
-      key: string;
-      id: string;
-      text: string;
-      images: ChatImage[];
-      state: QueuedState;
-      canEdit: boolean;
-      sendNow: boolean;
-    }
-  | { kind: "working"; key: string; working: WorkingItem };
 
 export interface TranscriptInput {
   hasState: boolean;
@@ -253,67 +187,22 @@ export function runningStepKeys(input: TranscriptInput): string[] {
   return keys;
 }
 
-export function buildTranscript(input: TranscriptInput): TranscriptItem[] {
-  if (!input.hasState)
-    return [{ kind: "loading", key: "loading", trouble: input.connectionTrouble ?? false }];
-  const messages = input.messages ?? [];
-  const aliases = input.aliases ?? [];
-  const queue = input.queue ?? [];
-  const items: TranscriptItem[] = [];
-  const live = liveMessageId(input);
-
-  for (const message of messages) {
-    if (message.role === "user") {
-      const text = plainText(message);
-      items.push({
-        kind: "user",
-        key: `m-${message.id}`,
-        id: message.id,
-        at: message.createdAt,
-        text,
-        mentions: message.mentions ?? resolveAliasMentions(text, aliases),
-        entityMentions: message.entityMentions ?? [],
-        images: message.parts.flatMap((p) =>
-          p.type === "attachment" ? [chatImage(p, aliases)] : [],
-        ),
-        authorKind: message.authorKind ?? null,
-      });
-    } else if (message.role === "system") {
-      const text = plainText(message).trim();
-      if (text) items.push({ kind: "event", key: `m-${message.id}`, text });
-    } else {
-      items.push(assistantItem(message, input, message.id === live));
-    }
-  }
-
-  items.splice(0, items.length, ...mergePictureRuns(foldPlanTurns(items)));
-  if (messages.length === 0 && queue.length === 0 && !input.activeRun) {
-    items.push({ kind: "empty", key: "empty" });
-  }
-  const working = workingItem(input, live);
-  if (working) items.push({ kind: "working", key: "working", working });
-  for (const queued of queue) {
-    items.push({
-      kind: "queued",
-      key: `q-${queued.message.clientMessageId}`,
-      id: queued.message.clientMessageId,
-      text: queued.message.text,
-      images: queued.message.attachments.map((a) => ({
-        assetId: a.assetId,
-        caption: a.alias ? `@${a.alias}` : null,
-      })),
-      state: queued.state,
-      canEdit: queued.message.attachments.length === 0 && queued.state.kind !== "sending",
-      sendNow: queued.sendNow,
-    });
-  }
-  return items;
-}
-
-function assistantItem(message: Message, input: TranscriptInput, isLive: boolean): TranscriptItem {
+/**
+ * A reply's blocks, in its order (the parts of one assistant message). `products` (content_ref,
+ * approval_request) are left out: the turn shows them once, at its end. A live reply's running
+ * steps are on the working line.
+ */
+export function replyBlocks(
+  message: Message,
+  input: TranscriptInput,
+  isLive: boolean,
+  /** Parts another view of the turn already tells (its task card): not drawn here. */
+  hidden?: (part: MessagePart) => boolean,
+): AssistantBlock[] {
   const blocks: AssistantBlock[] = [];
   const parts = message.parts;
   const aliases = input.aliases ?? [];
+  const plans = input.plans ?? [];
   const expanded = input.expandedSteps ?? EMPTY_SET;
   let index = 0;
   while (index < parts.length) {
@@ -322,18 +211,12 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
       const start = index;
       const steps: ToolStepPart[] = [];
       while (index < parts.length && parts[index]?.type === "tool_step") {
-        steps.push(parts[index] as ToolStepPart);
+        const step = parts[index] as ToolStepPart;
+        if (!hidden?.(step)) steps.push(withPlanDetails(step, message, plans));
         index += 1;
       }
+      if (steps.length === 0) continue;
       const key = stepGroupKey(message.id, start);
-      const refs: Record<string, readonly string[]> = {};
-      for (let i = start; i < index; i++) {
-        const step = parts[i] as ToolStepPart;
-        const found = stepRefs(parts, i, message, input.plans ?? []);
-        if (found.length > 0) refs[step.id] = found;
-      }
-      const withDetails = steps.map((step) => withPlanDetails(step, message, input.plans ?? []));
-      steps.splice(0, steps.length, ...withDetails);
       const starts: Record<string, number> = {};
       for (const step of steps) {
         const at = input.stepStarts?.[step.id];
@@ -354,7 +237,6 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
           isLive,
           summary: stepSummary(summarized.length > 0 ? summarized : steps),
           hasErrors: steps.some((s) => s.state === "error"),
-          refs,
           starts,
         },
       });
@@ -378,7 +260,7 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
         if (p.stepId !== "thinking") steps.push(p);
         index += 1;
       }
-      // One running step of a live reply is on the working line; two or more form the plan card.
+      // One running step of a live reply is on the working line; two or more form a list.
       if (steps.length === 1 && isLive && steps[0]?.state === "running") continue;
       if (steps.length > 0) blocks.push({ kind: "progress", key: `progress-${start}`, steps });
       continue;
@@ -400,7 +282,7 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
     }
     const at = index;
     index += 1;
-    if (isHiddenInChat(part)) continue;
+    if (isHiddenInChat(part) || hidden?.(part)) continue;
     switch (part.type) {
       case "text":
         if (part.text.trim()) blocks.push({ kind: "text", key: `text-${at}`, markdown: part.text });
@@ -411,7 +293,6 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
           key: `consent-${part.consentId}`,
           consent: part,
           busy: (input.busyConsents ?? EMPTY_SET).has(message.id + part.consentId),
-          follow: consentFollow(parts, at, message, input.plans ?? []),
         });
         break;
       case "plan_proposal":
@@ -419,7 +300,7 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
           kind: "plan",
           key: `plan-${part.planId}`,
           planId: part.planId,
-          plan: (input.plans ?? []).find((p) => p.id === part.planId) ?? null,
+          plan: plans.find((p) => p.id === part.planId) ?? null,
           busy: (input.busyPlans ?? EMPTY_SET).has(part.planId),
           generateError: input.planErrors?.[part.planId] ?? null,
         });
@@ -428,28 +309,9 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
         blocks.push({ kind: "error", key: `error-${at}`, error: part });
         break;
       case "content_ref":
-        blocks.push({
-          kind: "post",
-          key: `post-${at}-${part.contentId}`,
-          contentId: part.contentId,
-          version: part.version,
-          note: part.note,
-        });
+      case "approval_request":
+        // The turn's products (lib/turns.ts).
         break;
-      case "approval_request": {
-        // Pictures side by side in one message are one fold too.
-        const last = blocks[blocks.length - 1];
-        if (last?.kind === "approvals") {
-          last.approvalIds = [...last.approvalIds, part.approvalId];
-          break;
-        }
-        blocks.push({
-          kind: "approvals",
-          key: `approval-${part.approvalId}`,
-          approvalIds: [part.approvalId],
-        });
-        break;
-      }
       default:
         blocks.push({
           kind: "unknown",
@@ -458,121 +320,11 @@ function assistantItem(message: Message, input: TranscriptInput, isLive: boolean
         });
     }
   }
-  pictureMessageOnly(blocks);
   if (message.status === "failed")
     blocks.push({ kind: "notice", key: "status", text: "Yanıt yarıda kaldı." });
   if (message.status === "cancelled")
     blocks.push({ kind: "notice", key: "status", text: "Yanıt durduruldu." });
-  return {
-    kind: "assistant",
-    key: `m-${message.id}`,
-    message,
-    blocks,
-    // A picture's own message is its row: nothing to copy (and no empty row under it).
-    copyText: isPictureItem(blocks) ? "" : plainText(message).trim(),
-    isStreaming: message.status === "streaming",
-  };
-}
-
-/**
- * A picture's own message (its text + its one picture, written by the server when the picture
- * arrives): the text goes (the picture's row says the same), so it is one row in the chat.
- */
-function pictureMessageOnly(blocks: AssistantBlock[]): void {
-  const pictures = blocks.filter((b) => b.kind === "approvals");
-  if (pictures.length !== 1 || blocks.some((b) => b.kind !== "approvals" && b.kind !== "text"))
-    return;
-  blocks.splice(0, blocks.length, pictures[0] as AssistantBlock);
-}
-
-function isPictureItem(blocks: readonly AssistantBlock[]): boolean {
-  return blocks.length === 1 && blocks[0]?.kind === "approvals";
-}
-
-/**
- * A turn that accepted a plan ends with the plan's list (2026-12-07, Burak: "işi başlamamış olsa
- * bile planı belli olması ve orada sırasını beklemesi lazım"): the turn's picture messages go into
- * it (each picture inside its post's row) and the list sits under the turn's last reply.
- */
-export function foldPlanTurns(items: TranscriptItem[]): TranscriptItem[] {
-  const out: TranscriptItem[] = [];
-  let turnStart = 0;
-  const closeTurn = () => {
-    const turn = out.slice(turnStart);
-    const plans: Plan[] = [];
-    for (const item of turn) {
-      if (item.kind !== "assistant") continue;
-      for (const block of item.blocks)
-        if (block.kind === "plan" && block.plan?.status === "accepted") plans.push(block.plan);
-    }
-    if (plans.length === 0) return;
-    const approvalIds: string[] = [];
-    const kept = turn.filter((item) => {
-      if (item.kind !== "assistant" || !isPictureItem(item.blocks)) return true;
-      const block = item.blocks[0] as Extract<AssistantBlock, { kind: "approvals" }>;
-      approvalIds.push(...block.approvalIds);
-      return false;
-    });
-    let last = -1;
-    kept.forEach((item, i) => {
-      if (item.kind === "assistant") last = i;
-    });
-    const host = kept[last];
-    if (host?.kind !== "assistant") return;
-    kept[last] = {
-      ...host,
-      blocks: [
-        ...host.blocks,
-        ...plans.map((plan, i) => ({
-          kind: "plan_progress" as const,
-          key: `plan-progress-${plan.id}`,
-          plan,
-          // The turn's pictures go with its (last) plan.
-          approvalIds: i === plans.length - 1 ? approvalIds : [],
-        })),
-      ],
-    };
-    out.splice(turnStart, turn.length, ...kept);
-  };
-  for (const item of items) {
-    if (item.kind === "user") {
-      closeTurn();
-      turnStart = out.length;
-    }
-    out.push(item);
-  }
-  closeTurn();
-  return out;
-}
-
-/**
- * Consecutive picture messages (a batch's pictures, each its own message) become one item: the
- * first message keeps the run's pictures in one block, the others go (2026-12-07, Burak: "8 ayrı
- * satır yerine tek akordeon").
- */
-export function mergePictureRuns(items: TranscriptItem[]): TranscriptItem[] {
-  const out: TranscriptItem[] = [];
-  for (const item of items) {
-    const prev = out[out.length - 1];
-    if (
-      item.kind === "assistant" &&
-      !item.isStreaming &&
-      isPictureItem(item.blocks) &&
-      prev?.kind === "assistant" &&
-      !prev.isStreaming &&
-      isPictureItem(prev.blocks)
-    ) {
-      const block = prev.blocks[0] as Extract<AssistantBlock, { kind: "approvals" }>;
-      const next = item.blocks[0] as Extract<AssistantBlock, { kind: "approvals" }>;
-      out[out.length - 1] = {
-        ...prev,
-        blocks: [{ ...block, approvalIds: [...block.approvalIds, ...next.approvalIds] }],
-      };
-      continue;
-    }
-    out.push(item);
-  }
-  return out;
+  return blocks;
 }
 
 const SHORT_MONTH = [
@@ -627,65 +379,6 @@ function withPlanDetails(
   };
 }
 
-/** Tools whose step makes a plan's posts (their refs are the plan items' posts). */
-const PLAN_TOOLS = new Set(["accept_and_generate_plan"]);
-
-/**
- * The posts a step queued or touched: the `content_ref` cards that follow it before the next
- * step (the worker writes them while the step runs); a plan's generation step: the posts of the
- * plans this reply proposed (else of the conversation's accepted plans) that have a generation.
- */
-export function stepRefs(
-  parts: readonly MessagePart[],
-  stepIndex: number,
-  message: Pick<Message, "parts">,
-  plans: readonly Plan[],
-): string[] {
-  const step = parts[stepIndex];
-  if (step?.type !== "tool_step") return [];
-  const ids: string[] = [];
-  const add = (id: string | null | undefined) => {
-    if (id && !ids.includes(id)) ids.push(id);
-  };
-  if (PLAN_TOOLS.has(step.name)) {
-    const proposed = new Set(
-      message.parts.flatMap((p) => (p.type === "plan_proposal" ? [p.planId] : [])),
-    );
-    const own = plans.filter((p) => proposed.has(p.id));
-    const chosen = own.length > 0 ? own : plans.filter((p) => p.status === "accepted");
-    for (const plan of chosen) {
-      for (const item of plan.items) if (item.generation) add(item.contentId);
-    }
-    return ids;
-  }
-  for (let i = stepIndex + 1; i < parts.length; i++) {
-    const part = parts[i];
-    if (part?.type === "tool_step") break;
-    if (part?.type === "content_ref") add(part.contentId);
-  }
-  return ids;
-}
-
-/** The step that asked for consent card `consentIndex` (the nearest step before it). */
-function consentFollow(
-  parts: readonly MessagePart[],
-  consentIndex: number,
-  message: Message,
-  plans: readonly Plan[],
-): ConsentFollow {
-  for (let i = consentIndex - 1; i >= 0; i--) {
-    const part = parts[i];
-    if (part?.type === "tool_step") {
-      return {
-        step: part,
-        refs: stepRefs(parts, i, message, plans),
-        replyActive: message.status === "streaming",
-      };
-    }
-  }
-  return { step: null, refs: [], replyActive: message.status === "streaming" };
-}
-
 /** Unique per message and position (tool call ids repeat across turns). */
 export function stepGroupKey(messageId: string, startIndex: number): string {
   return `steps-${messageId}-${startIndex}`;
@@ -727,7 +420,7 @@ export function workingItem(input: TranscriptInput, live: string | null): Workin
       if (!previousWasStep) currentGroupKey = stepGroupKey(message.id, partIndex);
       previousWasStep = true;
       if (part.state === "running") {
-        phase = { kind: "step", label: stepLabel(part.label) };
+        phase = { kind: "step", label: stepLabel(part.label), tool: part.name };
         since = starts[part.id] ?? runStart;
         groupKey = currentGroupKey;
       }
@@ -806,6 +499,18 @@ const PHRASES: Record<string, Phrase> = {
   publish_now: { counted: true, text: "post yayınladı" },
 };
 
+/** The step's phrase; a generation names what it made ("story oluşturdu"), read off its label. */
+function phraseFor(step: ToolStepPart): Phrase {
+  const phrase = PHRASES[step.name] ?? { counted: true, text: "adım tamamladı" };
+  if (step.name !== "generate_post") return phrase;
+  const label = step.label.toLocaleLowerCase("tr");
+  if (label.startsWith("story")) return { counted: true, text: "story oluşturdu" };
+  if (label.startsWith("carousel")) return { counted: true, text: "carousel oluşturdu" };
+  if (label.startsWith("reels")) return { counted: true, text: "Reels oluşturdu" };
+  if (label.startsWith("içerik")) return { counted: true, text: "içerik oluşturdu" };
+  return phrase;
+}
+
 /**
  * "2 görsel üretti, 1 post oluşturdu" (Claude Code's "Ran 3 commands, read 2 files").
  * One step: its own label. Several: grouped phrases in order of first appearance, then
@@ -825,7 +530,7 @@ export function stepSummary(steps: ToolStepPart[]): string {
     // A step's own sub-step (a post's "AI görsel izni", id `<step>-image`) is part of that step:
     // one post asked for is one post made.
     if (steps.some((other) => other !== step && step.id.startsWith(`${other.id}-`))) continue;
-    const phrase = PHRASES[step.name] ?? { counted: true, text: "adım tamamladı" };
+    const phrase = phraseFor(step);
     if (!counts.has(phrase.text)) order.push(phrase.text);
     counts.set(phrase.text, (counts.get(phrase.text) ?? 0) + 1);
     counted.set(phrase.text, phrase.counted);

@@ -37,7 +37,7 @@ import {
   mentionQuery,
   mentionSuggestions,
 } from "../../src/renderer/lib/composer.ts";
-import { buildTranscript } from "../../src/renderer/lib/transcript.ts";
+import { buildTurns, turnsOf } from "../../src/renderer/lib/turns.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
 import { focusMessage, useFocusRequests } from "../../src/renderer/state/focus-requests.ts";
 import { JobsController } from "../../src/renderer/state/jobs.ts";
@@ -200,7 +200,7 @@ describe("approval card", () => {
     const approve = vi.fn(async () => result({ ...a, status: "approved", approvedAssetId: "y" }));
     renderCard(a, { approvals: { approve } as unknown as ApiClient["approvals"] });
     // A picture that still asks comes open, with one verdict.
-    expect(screen.getByText(/onay bekliyor/)).toBeInTheDocument();
+    expect(screen.getByText("Onay bekliyor")).toBeInTheDocument();
     expect(screen.getByRole("list", { name: "Görseldeki sorunlar" })).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Kontrol raporu" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: /Kontrol maddeleri/ }));
@@ -291,66 +291,54 @@ describe("@product / @post mentions", () => {
     expect(list.map((m) => m.type)).toEqual(["entity", "file", "entity"]);
   });
 
-  it("carries entity mentions and approval cards into the transcript", () => {
-    const items = buildTranscript({
-      hasState: true,
-      messages: [
-        message("u1", "user", [text("@boro için görsel")], {
-          entityMentions: [{ kind: "product", id: "p1", name: "boro", start: 0, end: 5 }],
-        }),
-        message("m1", "assistant", [
-          text("Hazır:"),
-          { type: "approval_request", approvalId: "ap1" },
-        ]),
-      ],
-    });
-    const user = items.find((i) => i.kind === "user");
-    expect(user?.kind === "user" && user.entityMentions).toHaveLength(1);
-    const reply = items.find((i) => i.kind === "assistant");
+  it("carries entity mentions and a picture card into the turn (the card is the picture)", () => {
+    const [turn] = turnsOf(
+      buildTurns({
+        hasState: true,
+        messages: [
+          message("u1", "user", [text("@boro için görsel")], {
+            entityMentions: [{ kind: "product", id: "p1", name: "boro", start: 0, end: 5 }],
+          }),
+          message("m1", "assistant", [
+            text("Hazır:"),
+            { type: "approval_request", approvalId: "ap1" },
+          ]),
+        ],
+      }),
+    );
+    expect(turn?.user?.entityMentions).toHaveLength(1);
     // The picture's own sentence goes: the message is the picture's row.
-    expect(reply?.kind === "assistant" && reply.blocks.map((b) => b.kind)).toEqual(["approvals"]);
+    expect(turn?.replies).toEqual([]);
+    expect(turn?.products.approvals).toEqual([{ approvalId: "ap1", messageId: "m1" }]);
   });
 
-  it("puts pictures side by side in one message into one fold", () => {
-    const items = buildTranscript({
-      hasState: true,
-      messages: [
-        message("u1", "user", [text("üret")]),
-        message("m1", "assistant", [
-          text("İşte görseller:"),
-          { type: "approval_request", approvalId: "a1" },
-          { type: "approval_request", approvalId: "a2" },
-          { type: "approval_request", approvalId: "a3" },
-        ]),
-      ],
-    });
-    const reply = items.find((i) => i.kind === "assistant");
-    const folds =
-      reply?.kind === "assistant" ? reply.blocks.filter((b) => b.kind === "approvals") : [];
-    expect(folds).toHaveLength(1);
-    expect(folds[0]?.kind === "approvals" && folds[0].approvalIds).toEqual(["a1", "a2", "a3"]);
-  });
-
-  it("merges a run of picture messages into one fold", () => {
-    const items = buildTranscript({
-      hasState: true,
-      messages: [
-        message("u1", "user", [text("üret")]),
-        message("m1", "assistant", [
-          text("Görsel geldi"),
-          { type: "approval_request", approvalId: "a1" },
-        ]),
-        message("m2", "assistant", [
-          text("Görsel geldi"),
-          { type: "approval_request", approvalId: "a2" },
-        ]),
-        message("m3", "assistant", [{ type: "approval_request", approvalId: "a3" }]),
-      ],
-    });
-    const replies = items.filter((i) => i.kind === "assistant");
-    expect(replies).toHaveLength(1);
-    const block = replies[0]?.kind === "assistant" ? replies[0].blocks[0] : null;
-    expect(block?.kind === "approvals" && block.approvalIds).toEqual(["a1", "a2", "a3"]);
+  it("puts a turn's post pictures into one list, side by side in a message or one by one", () => {
+    const forPost = (id: string) =>
+      [id, approval(id, { contentId: "p1", kind: "product_image" })] as const;
+    const approvals = new Map([forPost("a1"), forPost("a2"), forPost("a3"), forPost("a4")]);
+    const [turn] = turnsOf(
+      buildTurns({
+        hasState: true,
+        approvals,
+        messages: [
+          message("u1", "user", [text("üret")]),
+          message("m1", "assistant", [
+            text("İşte görseller:"),
+            { type: "approval_request", approvalId: "a1" },
+            { type: "approval_request", approvalId: "a2" },
+          ]),
+          message("m2", "assistant", [
+            text("Görsel geldi"),
+            { type: "approval_request", approvalId: "a3" },
+          ]),
+          message("m3", "assistant", [{ type: "approval_request", approvalId: "a4" }]),
+        ],
+      }),
+    );
+    expect(turn?.replies).toEqual([]);
+    expect(turn?.products.approvals.map((a) => a.approvalId)).toEqual(["a1", "a2", "a3", "a4"]);
+    // The post the pictures are for is no product of this turn unless the chat named it.
+    expect(turn?.products.cells).toEqual([]);
   });
 });
 

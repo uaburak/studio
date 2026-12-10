@@ -2,10 +2,15 @@
 // details panel, the panel tool's badge), a conversation's and a post's requests. Decisions and
 // `approval.updated` on the job stream go through `storeApproval`, which updates every cached
 // copy and refreshes what a decision changed (the post's "Onay bekliyor", its picture).
-import type { ApprovalActionResult, ApprovalRegenerate, ApprovalRequest } from "@studio/contract";
+import type {
+  ApiClient,
+  ApprovalActionResult,
+  ApprovalRegenerate,
+  ApprovalRequest,
+} from "@studio/contract";
 import { type QueryClient, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
-import { describeError, useApi } from "../../lib/api.ts";
+import { useContext, useEffect, useRef, useState } from "react";
+import { ApiContext, describeError, useApi } from "../../lib/api.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import { focusMessage } from "../../state/focus-requests.ts";
 import { isHostUp, useHost, useJobs, useJobsController } from "../../state/studio.tsx";
@@ -127,33 +132,42 @@ export function usePendingApprovals(brandId: string | null) {
   });
 }
 
-/** Every request of a conversation (a regenerated card finds the request that replaced it). */
+/**
+ * Every request of a conversation (a regenerated card finds the request that replaced it; the
+ * chat's turns know what each picture is for). Nothing is asked without the API (previews).
+ */
 export function useConversationApprovals(conversationId: string | null, enabled = true) {
-  const api = useApi();
+  const api = useContext(ApiContext);
   return useQuery({
     queryKey: approvalKeys.conversation(conversationId ?? ""),
     queryFn: async () =>
       (
-        await api.approvals.list({
+        await (api as ApiClient).approvals.list({
           conversationId: conversationId ?? "",
           status: "all",
           limit: 100,
         })
       ).items,
-    enabled: useUp() && enabled && conversationId !== null,
+    enabled: useUp() && enabled && conversationId !== null && api !== null,
     staleTime: 30_000,
   });
 }
 
 /** A post's pending requests (the post detail's "Onaya git"). */
 export function useContentApprovals(contentId: string | null, enabled = true) {
-  const api = useApi();
+  // Without the API (a frame drawn alone: tests, the chat lab) it stays off.
+  const api = useContext(ApiContext);
   const hasList = Boolean((api as { approvals?: { list?: unknown } } | null)?.approvals?.list);
   return useQuery({
     queryKey: approvalKeys.content(contentId ?? ""),
     queryFn: async () =>
-      (await api.approvals.list({ contentId: contentId ?? "", status: "pending", limit: 20 }))
-        .items,
+      (
+        await (api as ApiClient).approvals.list({
+          contentId: contentId ?? "",
+          status: "pending",
+          limit: 20,
+        })
+      ).items,
     enabled: useUp() && enabled && contentId !== null && hasList,
     staleTime: 30_000,
   });
@@ -210,13 +224,15 @@ export function useApprovalActions(approval: ApprovalRequest | undefined) {
         (id) => api.approvals.approve(id, assetId ? { assetId } : {}),
         approval?.kind === "product_photo_upgrade"
           ? "Onaylandı; ürünün fotoğrafı güncelleniyor."
-          : "Onaylandı; görsel posta yerleşiyor.",
+          : approval?.contentId
+            ? "Onaylandı; görsel posta yerleşiyor."
+            : "Görsel Medya'da saklandı.",
       ),
     reject: (note?: string) =>
       run(
         "reject",
         (id) => api.approvals.reject(id, note?.trim() ? { note: note.trim() } : {}),
-        "Reddedildi.",
+        approval?.contentId ? "Reddedildi." : "Görsel çöp kutusuna taşındı.",
       ),
     regenerate: (input: ApprovalRegenerate) =>
       run("regenerate", (id) => api.approvals.regenerate(id, input), "Yeniden üretiliyor…"),

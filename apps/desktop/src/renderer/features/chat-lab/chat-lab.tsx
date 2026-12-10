@@ -1,14 +1,15 @@
 // The chat lab (dev only, ?demo=chat-lab; 2026-12-07, Burak: "tarayıcıda canlı canlı hızlıca
-// düzenleyelim, sonra uygulamaya aktarırız"): the production tile's mesh gradient with live
-// controls (they set the CSS variables of styles/app.css on this page only), the board's tiles in
-// every phase.
+// düzenleyelim, sonra uygulamaya aktarırız"): the production frame's mesh gradient with live
+// controls (they set the CSS variables of styles/app.css on this page only), the plan board's
+// tiles in every state.
 // "Değerleri kopyala" gives the tuned :root block to paste into styles/app.css.
 import type { PlanItem } from "@studio/contract";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { type BoardPhase, type BoardTile, TileView } from "../../components/chat/plan-board.tsx";
+import { ProductFrame } from "../../components/chat/frame.tsx";
+import { TileView } from "../../components/chat/plan-board.tsx";
 import { Button, SegmentedControl } from "../../components/ui/controls.tsx";
-import { MeshGradient } from "../../components/ui/mesh-gradient.tsx";
 import { registerLocalAssetUrls } from "../../lib/api.ts";
+import type { PlanTile, ProductState } from "../../lib/turns.ts";
 import { DemoChat } from "../chat-demo/demo-chat.tsx";
 import { DEMO_SCRIPT, demoImageUrls } from "../chat-demo/script.ts";
 
@@ -114,11 +115,11 @@ function rootBlocks(sets: Record<Theme, MeshValues>): string {
   return `${cssBlock(":root", sets.light)}\n${cssBlock(':root[data-theme="dark"]', sets.dark)}`;
 }
 
-const PHASES: BoardPhase[] = ["waiting", "designing", "picture", "placing", "ready", "stuck"];
+const STATES: ProductState[] = ["queued", "making", "done", "failed"];
 
-function sampleTile(phase: BoardPhase, index: number): BoardTile {
+function sampleTile(state: ProductState, index: number): PlanTile {
   const item = {
-    id: `lab-${phase}`,
+    id: `lab-${state}`,
     title: [
       "Kahvaltı sofrası",
       "Zeytin hasadı",
@@ -128,9 +129,17 @@ function sampleTile(phase: BoardPhase, index: number): BoardTile {
       "Cellerate",
     ][index],
     date: `2026-12-${String(3 + index * 3).padStart(2, "0")}`,
+    contentType: index % 2 === 0 ? "post" : "story",
     contentId: null,
   } as unknown as PlanItem;
-  return { item, phase, detail: phase === "stuck" ? "Tasarım ajanı yanıt vermedi" : null };
+  return {
+    item,
+    state,
+    detail: state === "failed" ? "Tasarım ajanı yanıt vermedi" : null,
+    job: null,
+    stage: state === "making" ? "design" : null,
+    approvalIds: [],
+  };
 }
 
 // The demo pictures resolve locally before the first paint (tiles ask for them at once).
@@ -145,7 +154,6 @@ export function ChatLab() {
   );
   const values = sets[theme];
   const [copied, setCopied] = useState(false);
-  const [withPicture, setWithPicture] = useState(true);
   const [part, setPart] = useState<"gradient" | "chat">("chat");
   const picture = DEMO_SCRIPT.images[0]?.id ?? null;
 
@@ -160,7 +168,7 @@ export function ChatLab() {
 
   const set = <K extends keyof MeshValues>(key: K, value: MeshValues[K]) =>
     setSets((all) => ({ ...all, [theme]: { ...all[theme], [key]: value } }));
-  const tiles = useMemo(() => PHASES.map(sampleTile), []);
+  const tiles = useMemo(() => STATES.map(sampleTile), []);
 
   return (
     <div className="flex h-screen min-h-0 bg-page text-fg">
@@ -310,46 +318,29 @@ export function ChatLab() {
         </main>
       ) : (
         <main className="flex min-w-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
-          <Group title="Büyük önizleme">
-            <div className="flex flex-wrap gap-4">
-              <div className="relative h-[300px] w-[225px] overflow-hidden rounded-[14px]">
-                <MeshGradient seed={0} />
-                <span className="absolute inset-0 flex items-center justify-center text-body font-medium text-(--mesh-text)">
-                  Tasarlanıyor
-                </span>
+          <Group title="Büyük önizleme · sohbetteki çerçeve">
+            <div className="flex flex-wrap items-start gap-4">
+              <div className="w-[260px]">
+                <ProductFrame ratio="9 / 16" tone="making" seed={0} label="Story üretiliyor" />
               </div>
-              <div className="relative h-[300px] w-[225px] overflow-hidden rounded-[14px]">
-                <MeshGradient seed={3} />
-                {withPicture && picture && (
-                  <img
-                    src={demoImageUrls()[picture]}
-                    alt=""
-                    className="relative size-full object-cover opacity-35 mix-blend-luminosity"
-                  />
-                )}
-                <span className="absolute inset-0 flex items-center justify-center text-body font-medium text-(--mesh-text)">
-                  Görsel üretiliyor
-                </span>
+              <div className="w-[340px]">
+                <ProductFrame ratio="4 / 5" tone="making" seed={3} label="Post üretiliyor" />
               </div>
             </div>
-            <label className="mt-2 flex items-center gap-2 text-footnote text-fg-2">
-              <input
-                type="checkbox"
-                checked={withPicture}
-                onChange={(e) => setWithPicture(e.target.checked)}
-              />
-              İkinci kartta tasarım taslağı görünsün
-            </label>
           </Group>
-          <Group title="Pano kartları · her aşama (uygulamadaki bileşen)">
-            <ul className="grid max-w-[720px] grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2">
+          <Group title="Pano kartları · her durum (uygulamadaki bileşen)">
+            <ul className="grid max-w-[720px] grid-cols-4 items-start gap-2.5">
               {tiles.map((tile, i) => (
                 <TileView
                   key={tile.item.id}
                   tile={tile}
-                  picture={tile.phase === "picture" || tile.phase === "ready" ? picture : null}
+                  picture={tile.state === "done" ? picture : null}
+                  html={null}
                   view={noViewer}
                   seed={i}
+                  selected={false}
+                  onSelect={() => {}}
+                  onRetry={() => {}}
                 />
               ))}
             </ul>

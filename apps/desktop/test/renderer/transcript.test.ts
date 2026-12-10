@@ -1,11 +1,7 @@
 import type { ApiClient, ConversationStreamMessage, ToolStepPart } from "@studio/contract";
 import { describe, expect, it, vi } from "vitest";
-import {
-  buildTranscript,
-  stepGroupKey,
-  stepSummary,
-  workingLabel,
-} from "../../src/renderer/lib/transcript.ts";
+import { stepGroupKey, stepSummary, workingLabel } from "../../src/renderer/lib/transcript.ts";
+import { buildTurns, type ChatItem, type Turn, turnsOf } from "../../src/renderer/lib/turns.ts";
 import {
   ConversationCache,
   ConversationController,
@@ -26,15 +22,29 @@ const step = (
   summary,
 });
 
-describe("buildTranscript", () => {
+/** The last turn of the chat. */
+function lastTurn(items: ChatItem[]): Turn {
+  const turns = turnsOf(items);
+  const turn = turns.at(-1);
+  if (!turn) throw new Error("no turn");
+  return turn;
+}
+
+function reply(turn: Turn, index = 0) {
+  const r = turn.replies.filter((x) => x.kind === "assistant")[index];
+  if (r?.kind !== "assistant") throw new Error("reply");
+  return r;
+}
+
+describe("buildTurns (replies)", () => {
   it("shows loading until the first snapshot", () => {
-    expect(buildTranscript({ hasState: false, connectionTrouble: true })).toEqual([
+    expect(buildTurns({ hasState: false, connectionTrouble: true })).toEqual([
       { kind: "loading", key: "loading", trouble: true },
     ]);
   });
 
-  it("builds user, assistant and system items with stable keys", () => {
-    const items = buildTranscript({
+  it("builds the turn's user message, reply and system line with stable keys", () => {
+    const items = buildTurns({
       hasState: true,
       aliases: [alias("image")],
       messages: [
@@ -64,24 +74,25 @@ describe("buildTranscript", () => {
         message("s1", "system", [text("Zamanlanmış post yayınlandı · Instagram")]),
       ],
     });
-    expect(items.map((i) => i.key)).toEqual(["m-u1", "m-a1", "m-s1"]);
-    const user = items[0];
-    if (user?.kind !== "user") throw new Error("user");
-    expect(user.mentions.map((m) => m.alias)).toEqual(["image"]);
-    expect(user.images[0]).toMatchObject({ assetId: "asset-image", caption: "@image" });
-    const assistant = items[1];
-    if (assistant?.kind !== "assistant") throw new Error("assistant");
+    expect(items.map((i) => i.key)).toEqual(["t-u1"]);
+    const turn = lastTurn(items);
+    expect(turn.user?.mentions.map((m) => m.alias)).toEqual(["image"]);
+    expect(turn.user?.images[0]).toMatchObject({ assetId: "asset-image", caption: "@image" });
+    expect(turn.replies.map((r) => r.key)).toEqual(["m-a1", "m-s1"]);
+    const assistant = reply(turn);
     expect(assistant.blocks.map((b) => b.kind)).toEqual(["text", "steps"]);
     const group = assistant.blocks[1];
     if (group?.kind !== "steps") throw new Error("steps");
     expect(group.key).toBe(stepGroupKey("a1", 1));
     expect(group.group.summary).toBe("1 görsel üretti, 1 post oluşturdu");
     expect(group.group.thumbnails.map((t) => t.caption)).toEqual(["@image"]);
-    expect(items[2]).toEqual({
+    expect(turn.replies[1]).toEqual({
       kind: "event",
       key: "m-s1",
+      id: "s1",
       text: "Zamanlanmış post yayınlandı · Instagram",
     });
+    expect(turn.messageIds).toEqual(["u1", "a1", "s1"]);
   });
 
   it("puts a live reply's running step on the working line with its start time", () => {
@@ -91,58 +102,57 @@ describe("buildTranscript", () => {
       [step("1", "get_brand_profile", "done"), step("2", "generate_ai_image", "running")],
       { status: "streaming" },
     );
-    const items = buildTranscript({
-      hasState: true,
-      messages: [message("u1", "user", [text("hadi")]), live],
-      activeRun: run(),
-      stepStarts: { "2": 5_000 },
-    });
-    const working = items.find((i) => i.kind === "working");
-    if (working?.kind !== "working") throw new Error("working");
-    expect(working.working).toEqual({
-      phase: { kind: "step", label: "Görsel üretiliyor" },
+    const turn = lastTurn(
+      buildTurns({
+        hasState: true,
+        messages: [message("u1", "user", [text("hadi")]), live],
+        activeRun: run(),
+        stepStarts: { "2": 5_000 },
+      }),
+    );
+    expect(turn.working).toEqual({
+      phase: { kind: "step", label: "Görsel üretiliyor", tool: "generate_ai_image" },
       since: 5_000,
       cancellable: false,
       groupKey: stepGroupKey("a1", 0),
     });
-    const assistant = items.find((i) => i.kind === "assistant");
-    if (assistant?.kind !== "assistant") throw new Error("assistant");
-    const group = assistant.blocks[0];
+    const group = reply(turn).blocks[0];
     if (group?.kind !== "steps") throw new Error("steps");
     // The summary leaves the running step out (it is on the working line).
     expect(group.group.summary).toBe("Görsel üretildi");
   });
 
-  it("thinking → writing → queued phases", () => {
-    const thinking = buildTranscript({ hasState: true, messages: [], activeRun: run() });
-    expect(thinking.at(-1)).toMatchObject({
-      kind: "working",
-      working: { phase: { kind: "thinking" } },
-    });
-    const writing = buildTranscript({
+  it("thinking → writing → queued phases, on the last turn", () => {
+    const thinking = buildTurns({ hasState: true, messages: [], activeRun: run() });
+    expect(lastTurn(thinking).working).toMatchObject({ phase: { kind: "thinking" } });
+    const writing = buildTurns({
       hasState: true,
-      messages: [message("a1", "assistant", [text("Mer")], { status: "streaming" })],
+      messages: [
+        message("u1", "user", [text("eski")]),
+        message("a0", "assistant", [text("tamam")]),
+        message("u2", "user", [text("yeni")]),
+        message("a1", "assistant", [text("Mer")], { status: "streaming" }),
+      ],
       activeRun: run(),
     });
-    const w = writing.at(-1);
-    if (w?.kind !== "working") throw new Error("working");
-    expect(workingLabel(w.working.phase)).toBe("Yazıyor…");
-    const queued = buildTranscript({
+    const turns = turnsOf(writing);
+    expect(turns.map((t) => t.working !== null)).toEqual([false, true]);
+    const working = turns[1]?.working;
+    expect(working && workingLabel(working.phase)).toBe("Yazıyor…");
+    const queued = buildTurns({
       hasState: true,
       messages: [],
       activeRun: run({ status: "queued" }),
       runWaitingForMac: true,
       isOnline: false,
     });
-    expect(queued.at(-1)).toMatchObject({
-      working: {
-        phase: { kind: "queued", text: "Mac sırada bekliyor: Mac çevrimdışı." },
-        cancellable: true,
-      },
+    expect(lastTurn(queued).working).toMatchObject({
+      phase: { kind: "queued", text: "Mac sırada bekliyor: Mac çevrimdışı." },
+      cancellable: true,
     });
   });
 
-  it("groups progress steps into the plan card and hides the done thinking step", () => {
+  it("lists the agent's progress steps (no 'Plan' card) and hides the done thinking step", () => {
     const p = (stepId: string, s: "done" | "running" | "pending") => ({
       type: "progress" as const,
       stepId,
@@ -152,28 +162,30 @@ describe("buildTranscript", () => {
       current: null,
       total: null,
     });
-    const items = buildTranscript({
-      hasState: true,
-      messages: [
-        message("a1", "assistant", [
-          p("thinking", "done"),
-          p("oku", "done"),
-          p("yaz", "running"),
-          p("üret", "pending"),
-        ]),
-      ],
-    });
-    const a = items[0];
-    if (a?.kind !== "assistant") throw new Error("assistant");
-    expect(a.blocks).toHaveLength(1);
-    expect(a.blocks[0]).toMatchObject({
+    const turn = lastTurn(
+      buildTurns({
+        hasState: true,
+        messages: [
+          message("a1", "assistant", [
+            p("thinking", "done"),
+            p("oku", "done"),
+            p("yaz", "running"),
+            p("üret", "pending"),
+          ]),
+        ],
+      }),
+    );
+    expect(turn.user).toBeNull();
+    const blocks = reply(turn).blocks;
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({
       kind: "progress",
       steps: [{ stepId: "oku" }, { stepId: "yaz" }, { stepId: "üret" }],
     });
   });
 
-  it("lists queued messages after the working line and notes stopped replies", () => {
-    const items = buildTranscript({
+  it("lists queued messages after the turns and notes stopped replies", () => {
+    const items = buildTurns({
       hasState: true,
       messages: [message("a1", "assistant", [text("yarım")], { status: "cancelled" })],
       queue: [
@@ -184,10 +196,12 @@ describe("buildTranscript", () => {
         },
       ],
     });
-    expect(items.map((i) => i.kind)).toEqual(["assistant", "queued"]);
-    const a = items[0];
-    if (a?.kind !== "assistant") throw new Error("assistant");
-    expect(a.blocks.at(-1)).toEqual({ kind: "notice", key: "status", text: "Yanıt durduruldu." });
+    expect(items.map((i) => i.kind)).toEqual(["turn", "queued"]);
+    expect(reply(lastTurn(items)).blocks.at(-1)).toEqual({
+      kind: "notice",
+      key: "status",
+      text: "Yanıt durduruldu.",
+    });
     expect(items[1]).toMatchObject({ kind: "queued", text: "sonra", canEdit: true });
   });
 });

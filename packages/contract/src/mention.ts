@@ -54,6 +54,8 @@ export const MentionCandidate = z
     detail: z.string(),
     /** Posts: approval requests still waiting (0 for products). */
     pendingApprovals: z.number().int().min(0),
+    /** Posts: what it is (post, carousel, story, reel); its tag shows that kind's mark. */
+    contentType: z.enum(["post", "carousel", "story", "reel"]).optional(),
   })
   .meta({ id: "MentionCandidate" });
 export type MentionCandidate = z.infer<typeof MentionCandidate>;

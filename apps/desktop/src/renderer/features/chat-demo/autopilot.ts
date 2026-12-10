@@ -1,7 +1,8 @@
 // The simulated user on screen: types into the real composer and presses the real buttons of the
 // cards (an option row, "Diğer" and its field, İleri / Gönder / Atla, "Bir kez izin ver", "Onayla
-// ve üret", an approval's "Onayla", "Yeniden dene", "Durdur"), so every answer goes through the
-// same handlers as a click. When a control is not on screen the step falls back to the engine.
+// ve üret", a picture's "⋯" menu and its Sakla / Sil, a card's "Onayla", "Yeniden dene" on a
+// failed frame or reply, "Durdur"), so every answer goes through the same handlers as a click.
+// When a control is not on screen the step falls back to the engine.
 import { requestComposerAttach } from "../../lib/asset-drag.ts";
 import type { DemoScript, DemoStep } from "./script.ts";
 
@@ -14,6 +15,12 @@ export interface Pilot {
   fallback(): void;
   /** Labels of option ids of the open question card. */
   optionLabels(ids: readonly string[]): string[];
+  /** The message that carries a picture card (its cell in the chat), once it arrived. */
+  cardMessage(approvalId: string): string | null;
+  /** The title of the post a picture card is for (its tile's name). */
+  cardTitle(approvalId: string): string | null;
+  /** The post a job works on. */
+  jobPost(jobId: string): string | null;
   readonly script: DemoScript;
 }
 
@@ -90,7 +97,7 @@ export function playOnScreen(step: DemoStep, pilot: Pilot, stepMs: number): bool
                 {
                   assetId: image.id,
                   brandId: pilot.script.conversation.brandId,
-                  mimeType: "image/svg+xml",
+                  mimeType: image.real ? "image/png" : "image/svg+xml",
                   filename: image.filename,
                   width: image.width,
                   height: image.height,
@@ -189,25 +196,88 @@ export function playOnScreen(step: DemoStep, pilot: Pilot, stepMs: number): bool
       return true;
     }
     case "approve": {
-      const approve = () =>
-        byText(
-          pilot.root() ?? document,
-          (t) => t === "Onayla" || /^\d+\. seçeneği onayla$/.test(t),
-        );
-      if (!approve()) return false;
+      // The card the step names (its details and buttons), else any card on screen.
+      const scope = (): ParentNode | null => {
+        const r = pilot.root() ?? document;
+        if (!step.id) return r;
+        return r.querySelector(`[data-approval="${step.id}"]`)?.parentElement ?? null;
+      };
+      const approve = () => {
+        const s = scope();
+        return s ? byText(s, (t) => t === "Onayla" || /^\d+\. seçeneği onayla$/.test(t)) : null;
+      };
+      const pick = () => {
+        if (!step.pick) return;
+        scope()
+          ?.querySelector<HTMLButtonElement>(
+            `button[role="radio"][aria-label="Seçenek ${step.pick} seç"]`,
+          )
+          ?.click();
+      };
+      if (!approve()) {
+        // A picture's decision is in its details: "⋯" on the plan's post → "Görsel ayrıntısı".
+        const menus = [
+          ...root.querySelectorAll<HTMLButtonElement>(
+            '[data-testid="plan-board"] button[aria-label^="Post menüsü"][aria-expanded="false"]',
+          ),
+        ];
+        const title = step.id ? pilot.cardTitle(step.id) : null;
+        const own = title
+          ? menus.find((b) => b.getAttribute("aria-label") === `Post menüsü: ${title}`)
+          : null;
+        const button = own ?? menus[menus.length - 1];
+        if (!button) return false;
+        button.click();
+        clickLater(pilot, stepMs * 0.2, () => {
+          const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+          return items.find((el) => text(el).startsWith("Görsel ayrıntısı")) ?? null;
+        });
+        clickLater(pilot, stepMs * 0.45, () => {
+          pick();
+          return approve();
+        });
+        return true;
+      }
       if (step.pick) {
-        const radio = root.querySelector<HTMLButtonElement>(
-          `button[role="radio"][aria-label="Seçenek ${step.pick} seç"]`,
-        );
-        radio?.click();
+        pick();
         clickLater(pilot, stepMs * 0.45, approve);
       } else {
         clickLater(pilot, stepMs * 0.25, approve);
       }
       return true;
     }
+    case "keep": {
+      const messageId = pilot.cardMessage(step.approvalId);
+      const trigger = messageId
+        ? root.querySelector<HTMLButtonElement>(
+            `[data-picture][data-message-id="${messageId}"] button[aria-label^="Görsel menüsü"]`,
+          )
+        : null;
+      if (!trigger) return false;
+      trigger.click();
+      const label = step.keep ? "Sakla" : "Sil";
+      clickLater(pilot, stepMs * 0.4, () => {
+        const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+        return items.find((el) => text(el).startsWith(label)) ?? null;
+      });
+      return true;
+    }
+    case "retryJob": {
+      const contentId = pilot.jobPost(step.id);
+      const frame = contentId
+        ? root.querySelector<HTMLElement>(`[data-post-content="${contentId}"]`)
+        : null;
+      const button = frame ? byText(frame, (t) => t === "Yeniden dene") : null;
+      if (!button) return false;
+      button.click();
+      return true;
+    }
     case "retry": {
-      const button = byText(root, (t) => t === "Yeniden dene");
+      // The failed reply's own (a failed frame's is `retryJob`).
+      const all = buttons(root).filter(
+        (b) => !b.disabled && text(b) === "Yeniden dene" && !b.closest("[data-post-content]"),
+      );
+      const button = all[all.length - 1] ?? null;
       if (!button) return false;
       button.click();
       return true;

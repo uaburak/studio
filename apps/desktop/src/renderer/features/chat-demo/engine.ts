@@ -15,7 +15,11 @@ import {
   type ConversationAlias,
   type ConversationState,
   type ConversationStreamMessage,
+  type GenerationEstimate,
+  isTerminalJobStatus,
+  type Job,
   type JobWatchStatus,
+  type MentionCandidate,
   type Message,
   type MessageEntityMention,
   type MessagePart,
@@ -29,7 +33,8 @@ import {
   type UserMessageResult,
   type WorkerPresence,
 } from "@studio/contract";
-import type { DemoConnection, DemoScript, DemoStep } from "./script.ts";
+import type { JobsSnapshot } from "../../state/jobs.ts";
+import type { DemoConnection, DemoPost, DemoScript, DemoStep } from "./script.ts";
 
 export interface DemoListener {
   onMessage(message: ConversationStreamMessage): void;
@@ -73,6 +78,17 @@ export class DemoEngine {
   private card: { messageId: string; page: number; drafts: Record<string, Draft> } | null = null;
   /** Every call the chat made to this local server (tests read it). */
   readonly calls: string[] = [];
+  /** Calls the chat made that this local server has no answer for (tests read it). */
+  readonly misses: string[] = [];
+  /** The conversation's background jobs, oldest first (the chat's live job list). */
+  private jobs = new Map<string, Job>();
+  private jobsSnapshot: JobsSnapshot = { jobs: [], presence: null, status: "open", logs: {} };
+  private jobListeners = new Set<() => void>();
+  /** Posts that have a design now. */
+  private ready = new Set<string>();
+  /** Picture cards the chat has shown (the rest are still to come). */
+  private announced = new Set<string>();
+  private refreshers = new Set<() => void>();
 
   constructor(
     readonly script: DemoScript,
@@ -103,6 +119,178 @@ export class DemoEngine {
       stale: false,
     };
     for (const approval of script.approvals) this.approvals.set(approval.id, clone(approval));
+    for (const post of script.posts) if (post.ready) this.ready.add(post.id);
+    this.publishJobs();
+  }
+
+  // --- the live job list ------------------------------------------------------------------------
+
+  /** The chat's job feed (state/jobs.ts `JobsController`, as far as the chat reads it). */
+  readonly jobsFeed = {
+    subscribe: (listener: () => void): (() => void) => {
+      this.jobListeners.add(listener);
+      return () => this.jobListeners.delete(listener);
+    },
+    getSnapshot: (): JobsSnapshot => this.jobsSnapshot,
+    remember: (job: Job): void => {
+      this.jobs.set(job.id, job);
+      this.publishJobs();
+    },
+  };
+
+  /** Called when what a query read changed here (a post's design, a job's end, a card). */
+  onRefresh(listener: () => void): () => void {
+    this.refreshers.add(listener);
+    return () => this.refreshers.delete(listener);
+  }
+
+  private refresh(): void {
+    for (const l of this.refreshers) l();
+  }
+
+  private publishJobs(): void {
+    this.jobsSnapshot = {
+      jobs: [...this.jobs.values()],
+      presence: this.state?.presence ?? null,
+      status: "open",
+      logs: {},
+    };
+    for (const l of this.jobListeners) l();
+  }
+
+  jobList(): Job[] {
+    return [...this.jobs.values()];
+  }
+
+  job(id: string): Job {
+    const found = this.jobs.get(id);
+    if (!found) throw Object.assign(new Error("Test senaryosu: iş yok."), { status: 404 });
+    return found;
+  }
+
+  /** A job of the script: new, or its next state. */
+  private setJob(step: Extract<DemoStep, { do: "job" }>): void {
+    const at = this.stamp();
+    const before = this.jobs.get(step.id);
+    const post = step.contentId ? this.script.posts.find((p) => p.id === step.contentId) : null;
+    const payload: Record<string, unknown> = before?.payload ?? {
+      conversationId: this.conversationId,
+      ...(step.type === "content.generate" && post ? { type: post.type } : {}),
+      ...(step.picture
+        ? {
+            aspectRatio: step.aspect ?? "4:5",
+            approval: {
+              kind: step.picture === "upgrade" ? "product_photo_upgrade" : "product_image",
+              conversationId: this.conversationId,
+              ...(step.picture === "post" && step.contentId ? { contentId: step.contentId } : {}),
+            },
+          }
+        : {}),
+    };
+    const done = isTerminalJobStatus(step.status);
+    const next: Job = {
+      id: step.id,
+      type: step.type,
+      brandId: this.script.conversation.brandId,
+      createdAt: before?.createdAt ?? at,
+      ...(before?.startedAt ? { startedAt: before.startedAt } : {}),
+      payload,
+      // A post's own jobs name it; a post's picture names it in its payload.
+      ...(step.contentId && step.picture !== "post" ? { contentId: step.contentId } : {}),
+      status: step.status,
+      updatedAt: at,
+      ...(step.status !== "queued" && !before?.startedAt ? { startedAt: at } : {}),
+      ...(done ? { finishedAt: at } : {}),
+      ...(step.progress !== undefined ? { progress: step.progress } : {}),
+      ...(step.message ? { progressMessage: step.message } : {}),
+      ...(step.error ? { error: step.error } : {}),
+      ...(step.approvalId ? { output: { approvalId: step.approvalId } } : {}),
+    };
+    this.jobs.set(step.id, next);
+    if (step.approvalId) {
+      const approval = this.approvals.get(step.approvalId);
+      if (approval) this.approvals.set(approval.id, { ...approval, sourceJobId: step.id });
+    }
+    this.publishJobs();
+    if (done) this.refresh();
+  }
+
+  /** "Yeniden dene": the failed job queued again (the same payload, a new id). */
+  retryJob(id: string): Job {
+    this.calls.push("job.retry");
+    const failed = this.job(id);
+    const at = this.stamp();
+    const { finishedAt: _f, startedAt: _s, error: _e, progress: _p, ...rest } = failed;
+    const next: Job = {
+      ...rest,
+      id: `${id}-retry`,
+      status: "queued",
+      createdAt: at,
+      updatedAt: at,
+    };
+    this.jobs.set(next.id, next);
+    this.publishJobs();
+    return next;
+  }
+
+  cancelJob(id: string): Job {
+    this.calls.push("job.cancel");
+    const job = this.job(id);
+    const at = this.stamp();
+    const next: Job = { ...job, status: "cancelled", updatedAt: at, finishedAt: at };
+    this.jobs.set(id, next);
+    this.publishJobs();
+    return next;
+  }
+
+  /** A finished picture's own message: its card, and its name when it was asked on its own. */
+  private pictureMessage(approvalId: string, text: string): void {
+    const approval = this.approvals.get(approvalId);
+    if (!approval) return;
+    const message = this.newMessage(
+      "assistant",
+      "complete",
+      [
+        { type: "text", text },
+        { type: "approval_request", approvalId },
+      ],
+      null,
+    );
+    this.approvals.set(approvalId, { ...approval, messageId: message.id });
+    this.announced.add(approvalId);
+    if (!approval.contentId && approval.kind !== "product_photo_upgrade") {
+      const added = approval.assetIds.map((assetId) => {
+        const image = this.script.images.find((i) => i.id === assetId);
+        const alias = this.newAlias(
+          assetId,
+          this.freeName("gorsel"),
+          image?.width ?? null,
+          image?.height ?? null,
+          image?.filename ?? null,
+          message.id,
+        );
+        this.namedHere.push(alias);
+        return alias;
+      });
+      this.namedHere = [];
+      this.event({
+        type: "conversation.updated",
+        conversation: { ...this.state.conversation, updatedAt: this.stamp() },
+        aliases: added,
+      });
+    }
+    this.event({ type: "message.created", message });
+    this.refresh();
+  }
+
+  private namedHere: ConversationAlias[] = [];
+
+  /** "gorsel-1", "gorsel-2"… in the order pictures arrive. */
+  private freeName(base: string): string {
+    const used = new Set([...this.state.aliases, ...this.namedHere].map((a) => a.alias));
+    let n = 1;
+    while (used.has(`${base}-${n}`)) n += 1;
+    return `${base}-${n}`;
   }
 
   get conversationId(): string {
@@ -173,7 +361,14 @@ export class DemoEngine {
         ? [
             {
               workerId: "demo-mac",
-              capabilities: ["chat.turn"],
+              capabilities: [
+                "chat.turn",
+                "content.generate",
+                "content.render",
+                "content.check",
+                "canvas.apply",
+                "image.generate",
+              ],
               concurrency: 1,
               connectedAt: at,
               lastSeenAt: at,
@@ -203,6 +398,7 @@ export class DemoEngine {
         return;
       case "presence":
         this.push({ type: "presence", presence: this.presence(step.online) });
+        this.publishJobs();
         return;
       case "run":
         this.setRun(step.status);
@@ -226,6 +422,20 @@ export class DemoEngine {
         return;
       case "planGeneration":
         this.setGeneration(step.id, step.status);
+        return;
+      case "batch":
+        for (const one of step.steps) this.playAgentStep(one);
+        return;
+      case "job":
+        this.setJob(step);
+        return;
+      case "post":
+        if (step.ready) this.ready.add(step.id);
+        else this.ready.delete(step.id);
+        this.refresh();
+        return;
+      case "picture":
+        this.pictureMessage(step.approvalId, step.text);
         return;
       case "system":
         this.event({
@@ -331,6 +541,11 @@ export class DemoEngine {
     const message = this.replyMessage();
     const index = message.parts.length;
     this.keys.set(key, index);
+    if (part.type === "approval_request") {
+      this.announced.add(part.approvalId);
+      const approval = this.approvals.get(part.approvalId);
+      if (approval) this.approvals.set(approval.id, { ...approval, messageId: message.id });
+    }
     this.event({ type: "part.added", messageId: message.id, index, part: clone(part) });
   }
 
@@ -413,7 +628,7 @@ export class DemoEngine {
         type: "attachment",
         assetId: attachment.assetId,
         kind: "image",
-        mimeType: "image/svg+xml",
+        mimeType: image?.real ? "image/png" : "image/svg+xml",
         width: image?.width ?? null,
         height: image?.height ?? null,
         filename: image?.filename ?? null,
@@ -471,7 +686,9 @@ export class DemoEngine {
       previousAliases: [],
       assetId,
       kind: "image",
-      mimeType: "image/svg+xml",
+      mimeType: this.script.images.find((i) => i.id === assetId)?.real
+        ? "image/png"
+        : "image/svg+xml",
       width,
       height,
       filename,
@@ -482,24 +699,73 @@ export class DemoEngine {
     };
   }
 
-  /** `@slug` of the script's products, in text order. */
+  /** `@slug` of the script's products and posts, in text order. */
   private entityMentions(text: string): MessageEntityMention[] {
     const found: MessageEntityMention[] = [];
-    for (const product of this.script.products) {
-      const token = `@${product.slug}`;
+    const named: { kind: "product" | "content"; id: string; slug: string }[] = [
+      ...this.script.products.map((p) => ({ kind: "product" as const, id: p.id, slug: p.slug })),
+      ...this.script.posts.map((p) => ({ kind: "content" as const, id: p.id, slug: p.slug })),
+    ];
+    for (const entity of named) {
+      const token = `@${entity.slug}`;
       let from = text.indexOf(token);
       while (from >= 0) {
-        found.push({
-          kind: "product",
-          id: product.id,
-          name: product.slug,
-          start: from,
-          end: from + token.length,
-        });
+        const after = text[from + token.length] ?? "";
+        if (!/[a-z0-9-]/i.test(after) || after === "")
+          found.push({
+            kind: entity.kind,
+            id: entity.id,
+            name: entity.slug,
+            start: from,
+            end: from + token.length,
+          });
         from = text.indexOf(token, from + token.length);
       }
     }
     return found.sort((a, b) => a.start - b.start);
+  }
+
+  /** What `@` offers: the script's products, and its posts that have a design. */
+  mentionCandidates(): MentionCandidate[] {
+    return [
+      ...this.script.products.map((p) => ({
+        kind: "product" as const,
+        id: p.id,
+        slug: p.slug,
+        label: p.label,
+        imageAssetId: p.imageAssetId,
+        detail: p.detail,
+        pendingApprovals: 0,
+      })),
+      ...this.script.posts
+        .filter((p) => this.ready.has(p.id))
+        .map((p) => ({
+          kind: "content" as const,
+          id: p.id,
+          slug: p.slug,
+          label: p.title,
+          imageAssetId: p.slides[0] ?? null,
+          detail: p.status,
+          pendingApprovals: 0,
+          contentType: p.type,
+        })),
+    ];
+  }
+
+  estimate(count: number): GenerationEstimate {
+    return {
+      count,
+      perItemSeconds: 90,
+      totalSeconds: 90 * count,
+      basis: "history",
+      sampleSize: 12,
+      defaultsAsOf: "2026-12-01",
+      perItemUsd: 0.04,
+      textUsd: 0,
+      imageSlots: 2,
+      reels: 0,
+      perReelSeconds: 0,
+    } as GenerationEstimate;
   }
 
   answerAll(
@@ -557,10 +823,10 @@ export class DemoEngine {
       status: "accepted",
       decidedAt: this.stamp(),
       updatedAt: this.stamp(),
-      items: plan.items.map((item, index) => ({
+      items: plan.items.map((item) => ({
         ...item,
         status: "accepted",
-        contentId: index === 0 ? (this.script.posts[0]?.id ?? null) : `demo-content-item-${index}`,
+        contentId: item.generate === false ? null : (this.script.planPosts[item.id] ?? null),
       })),
     };
     this.event({ type: "plan.updated", plan: next });
@@ -571,6 +837,17 @@ export class DemoEngine {
     this.calls.push("plan.generate");
     const plan = this.setGeneration(id, "queued");
     if (!plan) throw new Error("Test senaryosu: plan yok.");
+    // Each post's design job, in line (the board's tiles follow them).
+    for (const item of plan.items) {
+      if (!item.generation || !item.contentId) continue;
+      this.setJob({
+        do: "job",
+        id: item.generation.jobId,
+        type: "content.generate",
+        status: "queued",
+        contentId: item.contentId,
+      });
+    }
     return { plan, jobs: [], skipped: [] };
   }
 
@@ -598,8 +875,9 @@ export class DemoEngine {
     return found;
   }
 
+  /** The picture cards the chat has shown so far. */
   approvalList(): ApprovalRequest[] {
-    return [...this.approvals.values()];
+    return [...this.approvals.values()].filter((a) => this.announced.has(a.id));
   }
 
   decideApproval(
@@ -628,12 +906,18 @@ export class DemoEngine {
             updatedAt: at,
           };
     this.approvals.set(id, next);
+    this.refresh();
     return { approval: next, content: null, product: null, job: null };
   }
 
-  content(id: string): Content {
+  private post(id: string): DemoPost {
     const post = this.script.posts.find((p) => p.id === id);
     if (!post) throw Object.assign(new Error("Test senaryosu: post yok."), { status: 404 });
+    return post;
+  }
+
+  content(id: string): Content {
+    const post = this.post(id);
     const at = this.script.createdAt;
     return {
       id: post.id,
@@ -644,19 +928,21 @@ export class DemoEngine {
       status: post.status,
       targetPlatforms: ["instagram"],
       caption: "",
-      currentVersion: { id: `${post.id}-v1`, version: 1, contentHash: "0".repeat(64) },
+      // No design until the demo made it: its frame shows instead of a cover.
+      currentVersion: this.ready.has(post.id)
+        ? { id: `${post.id}-v1`, version: 1, contentHash: "0".repeat(64) }
+        : null,
       approval: null,
       createdAt: at,
       updatedAt: at,
-      pendingApprovals: [...this.approvals.values()].filter(
+      pendingApprovals: this.approvalList().filter(
         (a) => a.contentId === post.id && a.status === "pending",
       ).length,
     };
   }
 
   version(id: string, version: number): ContentVersion {
-    const post = this.script.posts.find((p) => p.id === id);
-    if (!post) throw Object.assign(new Error("Test senaryosu: post yok."), { status: 404 });
+    const post = this.post(id);
     const at = this.script.createdAt;
     return {
       id: `${post.id}-v${version}`,
@@ -671,8 +957,8 @@ export class DemoEngine {
       updatedAt: at,
       slides: post.slides.map((assetId) => ({
         html: "",
-        width: 1080,
-        height: 1350,
+        width: post.width,
+        height: post.height,
         renderedAssetId: assetId,
         layers: null,
       })),
@@ -724,11 +1010,25 @@ export class DemoEngine {
         return true;
       }
       case "approve": {
-        const pending = this.pendingApprovalId();
+        const pending =
+          step.id && this.approvals.get(step.id)?.status === "pending"
+            ? step.id
+            : this.pendingApprovalId();
         if (!pending) return false;
         const approval = this.approval(pending);
         const assetId = step.pick ? (approval.assetIds[step.pick - 1] ?? null) : null;
         this.decideApproval(pending, { kind: "approve", assetId });
+        return true;
+      }
+      case "keep": {
+        if (this.approvals.get(step.approvalId)?.status !== "pending") return false;
+        this.decideApproval(step.approvalId, { kind: step.keep ? "approve" : "reject" });
+        return true;
+      }
+      case "retryJob": {
+        const job = this.jobs.get(step.id);
+        if (job?.status !== "failed" || this.jobs.has(`${step.id}-retry`)) return false;
+        this.retryJob(step.id);
         return true;
       }
       case "retry":
@@ -750,11 +1050,11 @@ export class DemoEngine {
   pendingApprovalId(): string | null {
     for (const message of this.state.messages) {
       for (const part of message.parts) {
-        if (
-          part.type === "approval_request" &&
-          this.approvals.get(part.approvalId)?.status === "pending"
-        )
-          return part.approvalId;
+        if (part.type !== "approval_request") continue;
+        const approval = this.approvals.get(part.approvalId);
+        // A picture asked on its own is kept or deleted from its menu, not approved.
+        const own = approval && !approval.contentId && approval.kind !== "product_photo_upgrade";
+        if (approval?.status === "pending" && !own) return part.approvalId;
       }
     }
     return null;

@@ -558,6 +558,13 @@ class AliasBook {
     return true;
   }
 
+  /** The lowest free `base-N` (N from 1): the names of the pictures made in the chat. */
+  numbered(base: string): string {
+    let n = 1;
+    while (this.owners.has(`${base}-${n}`)) n++;
+    return `${base}-${n}`;
+  }
+
   /** Aliases added or renamed in this change (for `conversation.updated.aliases`). */
   changed(): ConversationAlias[] {
     return [...this.touched.values()].map(toConversationAlias);
@@ -1394,11 +1401,36 @@ async function postApprovalMessage(
     where: eq(approvalRequests.id, approvalId),
   });
   if (!approval) throw notFound("approval request", approvalId);
+  const messageId = newId();
+  // A picture made on its own (no post yet; 2026-12-10, Burak: "10 tane kandil resmi isteyeyim,
+  // sonra aralarından seçip bununla story yap diyeyim"): it gets a name in the chat
+  // (@gorsel-3), so the owner and the agent can point at it and a post can be made with it.
+  const book = await AliasBook.load(db, conversationId);
+  const named: string[] = [];
+  if (!approval.contentId && approval.kind !== "product_photo_upgrade") {
+    const rows = approval.assetIds.length
+      ? await db.select().from(assets).where(inArray(assets.id, approval.assetIds))
+      : [];
+    for (const assetId of approval.assetIds) {
+      const asset = rows.find((r) => r.id === assetId);
+      if (!asset || asset.deletedAt !== null) continue;
+      const known = book.targets().find((t) => t.assetId === asset.id);
+      named.push(
+        known
+          ? known.alias
+          : book.ensure(change, asset, messageId, book.numbered(GENERATED_ALIAS_BASE), "approval")
+              .row.alias,
+      );
+    }
+  }
+  const words = [text.trim(), named.length ? `Adı: ${named.map((n) => `@${n}`).join(", ")}.` : ""]
+    .filter(Boolean)
+    .join(" ");
   const parts: MessagePart[] = [];
-  if (text.trim()) parts.push({ type: "text", text: text.trim() });
+  if (words) parts.push({ type: "text", text: words });
   parts.push({ type: "approval_request", approvalId });
   const row: MessageRow = {
-    id: newId(),
+    id: messageId,
     conversationId,
     role: "assistant",
     status: "complete",
@@ -1414,10 +1446,23 @@ async function postApprovalMessage(
     updatedAt: now,
   };
   persistMessage(change, row, true);
+  book.flush(change);
   change.emit(conversationId, { type: "message.created", message: messageRowView(row) });
+  const newAliases = book.changed();
+  if (newAliases.length > 0) {
+    const active = await activeRunOf(db, conversationId);
+    change.emit(conversationId, {
+      type: "conversation.updated",
+      conversation: convView(target, active?.id ?? null),
+      aliases: newAliases,
+    });
+  }
   await change.commit();
   return messageRowView(row);
 }
+
+/** The name base of the pictures made in a chat: @gorsel-1, @gorsel-2, … */
+const GENERATED_ALIAS_BASE = "gorsel";
 
 /**
  * A standalone assistant notice (no run): why a job waits ("Reels yalnızca Mac'te üretilebiliyor…").

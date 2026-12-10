@@ -7,6 +7,7 @@ import type {
   MentionCandidate as EntityCandidate,
   Message,
 } from "@studio/contract";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useMemo, useRef, useSyncExternalStore } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,7 +24,7 @@ import {
 } from "../../src/renderer/features/post-editor/ui/mode-dock.tsx";
 import type { ChatLayers } from "../../src/renderer/features/post-editor/wecra/scope.ts";
 import { chatMentionCandidates } from "../../src/renderer/lib/composer.ts";
-import { buildTranscript } from "../../src/renderer/lib/transcript.ts";
+import { buildTurns } from "../../src/renderer/lib/turns.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
 import {
   ConversationController,
@@ -149,8 +150,7 @@ describe("older messages", () => {
 function Transcript({ controller }: { controller: ConversationController }) {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const items = useMemo(
-    () =>
-      buildTranscript({ hasState: snapshot.state !== null, messages: snapshot.state?.messages }),
+    () => buildTurns({ hasState: snapshot.state !== null, messages: snapshot.state?.messages }),
     [snapshot.state],
   );
   return (
@@ -303,7 +303,11 @@ describe("@ in the post dock", () => {
       stop: () => {},
       restart: () => {},
     };
-    render(<ChatPanel chat={chat} onStarter={() => {}} />);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChatPanel chat={chat} onStarter={() => {}} />
+      </QueryClientProvider>,
+    );
     expect(screen.getByRole("button", { name: "Ürün @boro" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Post @hasat-postu" })).toBeInTheDocument();
   });

@@ -1,13 +1,14 @@
 // The chat's picture cards (`approval_request` parts, docs/URETIM-RESIM.md §12), as Claude Code
-// shows tool rows (2026-12-07, Burak): the pictures of a run of messages are one fold ("8 ürün
+// shows tool rows (2026-12-07, Burak): the pictures of a turn's posts are one fold ("8 ürün
 // görseli üretildi · 3 tanesine bakman gerekiyor ›", thumbnails at the far right) that opens
-// into one row per picture; a row opens in place into the picture, one sentence about it, the
+// into one row per picture (a picture made on its own is a cell of the turn's grid, its details
+// under its "⋯": ApprovalPanel); a row opens in place into the picture, one sentence about it, the
 // problems of the shown picture line by line, and two folds of its own: the check's aspects and
 // the tries. One verdict per picture (hazır / bakman gerekiyor / onay bekliyor), never a green
 // "Onaylandı" next to a red "Kontrolde sorun var". A picture that still asks comes open, with
 // Onayla / Reddet / Yeniden üret ("Yeniden üret" asks first: it is paid). `approval.updated`
 // keeps it live.
-import { type ApprovalAttempt, type ApprovalRequest, isTerminalJobStatus } from "@studio/contract";
+import type { ApprovalAttempt, ApprovalRequest } from "@studio/contract";
 import { useState } from "react";
 import {
   FoldBody,
@@ -18,7 +19,9 @@ import {
 } from "../../components/chat/fold.tsx";
 import { Button, cn, Spinner, TextField } from "../../components/ui/controls.tsx";
 import {
+  IconArrowUpRight,
   IconCheck,
+  IconChevronDown,
   IconChevronRight,
   IconClose,
   IconExpand,
@@ -27,7 +30,6 @@ import {
 } from "../../components/ui/icons.tsx";
 import { useImageZoom } from "../../components/ui/zoomable-image.tsx";
 import { assetUrl } from "../../lib/api.ts";
-import { approvalFollowJob } from "../../lib/job-follow.ts";
 import type { ChatImage } from "../../lib/transcript.ts";
 import { useJobList } from "../../state/studio.tsx";
 import { useContent } from "../posts/data.ts";
@@ -52,10 +54,13 @@ import {
   verdictOf,
 } from "./report-view.ts";
 
-/** The pictures of consecutive picture messages: one row, or one fold over their rows. */
+/**
+ * The picture cards of a turn's posts (and of no post: a product photo): one row, or one fold
+ * over their rows ("8 ürün görseli üretildi · 3 tanesine bakman gerekiyor"). Closed unless a
+ * picture waits for the owner's decision. The pictures being made show on their posts.
+ */
 export function ApprovalGroup({ approvalIds }: { approvalIds: readonly string[] }) {
   const queries = useApprovals(approvalIds);
-  const jobs = useJobList();
   const loaded = queries.flatMap((q) => (q.data ? [q.data] : []));
   const asks = loaded.filter((a) => a.status === "pending").length;
   const [open, setOpen] = useState<boolean | null>(null);
@@ -77,9 +82,8 @@ export function ApprovalGroup({ approvalIds }: { approvalIds: readonly string[] 
     );
   }
   const look = loaded.filter((a) => verdictOf(a) === "look").length;
-  const placing = loaded.some((a) => isPlacing(jobs, a));
   const state: FoldState =
-    loaded.length < approvalIds.length || placing ? "running" : asks > 0 ? "warning" : "done";
+    loaded.length < approvalIds.length ? "running" : asks > 0 ? "warning" : "done";
   const thumbnails: ChatImage[] = loaded.flatMap((a) => {
     const assetId = shownAsset(a);
     return assetId ? [{ assetId, caption: APPROVAL_KIND_LABEL[a.kind] }] : [];
@@ -141,9 +145,52 @@ function shownAsset(approval: ApprovalRequest): string | null {
   return approval.approvedAssetId ?? approval.assetIds[0] ?? null;
 }
 
-function isPlacing(jobs: ReturnType<typeof useJobList>, approval: ApprovalRequest): boolean {
-  const job = approvalFollowJob(jobs, approval);
-  return Boolean(job && !isTerminalJobStatus(job.status));
+/**
+ * A product's picture details, opened from its "⋯" (a picture of the turn's grid, a plan's post):
+ * one picture on its own, several as rows.
+ */
+export function ApprovalPanel({
+  approvalIds,
+  pictures,
+  frame = true,
+}: {
+  approvalIds: readonly string[];
+  /** Show the pictures (a post's slot pictures; a picture's own cell shows it already). */
+  pictures: boolean;
+  /** Its own border and padding (in the chat's flow); false inside a popover. */
+  frame?: boolean;
+}) {
+  const queries = useApprovals(approvalIds);
+  const one = approvalIds.length === 1 ? queries[0] : null;
+  return (
+    <div
+      data-testid="product-detail"
+      className={frame ? "rounded-[12px] border border-hairline px-3.5 py-3" : undefined}
+    >
+      {one ? (
+        one.data ? (
+          <ApprovalDetails approval={one.data} pictures={pictures} bare />
+        ) : (
+          <LoadingRow failed={Boolean(one.isError)} />
+        )
+      ) : (
+        <ul className="flex flex-col divide-y divide-hairline">
+          {approvalIds.map((id, index) => {
+            const q = queries[index];
+            return (
+              <li key={id} className="py-1 first:pt-0 last:pb-0">
+                {q?.data ? (
+                  <ApprovalRow approval={q.data} />
+                ) : (
+                  <LoadingRow failed={Boolean(q?.isError)} />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 const VERDICT_STATE: Record<Verdict, FoldState> = {
@@ -154,77 +201,165 @@ const VERDICT_STATE: Record<Verdict, FoldState> = {
   replaced: "none",
 };
 
-/** One picture: its post, its verdict, the tries; opens into the picture and its report. */
+/**
+ * One picture: a quiet row (its post, its verdict, the tries) that opens into its card. A picture
+ * that waits for the owner comes open.
+ */
 export function ApprovalRow({ approval }: { approval: ApprovalRequest }) {
   const verdict = verdictOf(approval);
   // Open when it asks; once decided it stays as the owner left it (no jump under the cursor).
   const [open, setOpen] = useState(verdict === "asks");
   const content = useContent(approval.contentId);
-  const jobs = useJobList();
-  const placing = isPlacing(jobs, approval);
   const tries = approval.checkReport?.attempts?.length ?? 1;
   const assetId = shownAsset(approval);
+  const title = content.data?.title ?? APPROVAL_KIND_LABEL[approval.kind];
   const flagged = verdict === "look" || verdict === "asks";
-  const meta = [
-    placing ? "posta yerleştiriliyor" : flagged ? null : VERDICT_TEXT[verdict],
-    tries > 1 ? `${tries} denemede` : null,
-  ]
+  const meta = [flagged ? null : VERDICT_TEXT[verdict], tries > 1 ? `${tries} denemede` : null]
     .filter(Boolean)
     .join(" · ");
-  const isOpen = open;
+  if (open) {
+    return (
+      <div data-testid="approval-row" data-verdict={verdict} className="my-1">
+        <ApprovalDetails approval={approval} title={title} onClose={() => setOpen(false)} />
+      </div>
+    );
+  }
   return (
     <div data-testid="approval-row" data-verdict={verdict}>
       <FoldRow
-        state={placing ? "running" : VERDICT_STATE[verdict]}
-        title={content.data?.title ?? APPROVAL_KIND_LABEL[approval.kind]}
+        state={VERDICT_STATE[verdict]}
+        title={title}
         meta={meta || null}
         flag={flagged ? VERDICT_TEXT[verdict] : null}
-        thumbnails={
-          assetId && !isOpen ? [{ assetId, caption: content.data?.title ?? "Görsel" }] : []
-        }
-        open={isOpen}
-        onToggle={() => setOpen(!isOpen)}
-        label={`Ayrıntıları göster: ${content.data?.title ?? APPROVAL_KIND_LABEL[approval.kind]}`}
+        thumbnails={assetId ? [{ assetId, caption: title }] : []}
+        open={false}
+        onToggle={() => setOpen(true)}
+        label={`Ayrıntıları göster: ${title}`}
         strong
       >
-        <ApprovalDetails approval={approval} />
+        {/* Opens into the card above (the row is replaced by it). */}
+        <span hidden />
       </FoldRow>
     </div>
   );
 }
 
-/** What a picture row opens into: the picture, one sentence, its problems, the two folds. */
-export function ApprovalDetails({ approval }: { approval: ApprovalRequest }) {
+const PILL_TONE: Record<Verdict, string> = {
+  asks: "bg-warning/15 text-warning",
+  look: "bg-warning/15 text-warning",
+  ready: "bg-success/15 text-success",
+  rejected: "bg-danger/15 text-danger",
+  replaced: "bg-control text-fg-2",
+};
+
+/** "Onay bekliyor", "Hazır": the picture's verdict as a small coloured label. */
+function VerdictPill({ verdict }: { verdict: Verdict }) {
+  const text = VERDICT_TEXT[verdict];
+  return (
+    <span
+      className={cn(
+        "inline-flex h-5 shrink-0 items-center rounded-full px-2 text-caption font-semibold",
+        PILL_TONE[verdict],
+      )}
+    >
+      {text.charAt(0).toLocaleUpperCase("tr") + text.slice(1)}
+    </span>
+  );
+}
+
+type Opened = "checks" | "tries" | null;
+
+/**
+ * A picture's card (2026-12-10, Burak: "bu kısmı hiç sevmiyorum, daha güzel ve kullanışlı olsun"):
+ * the picture large on the left; on the right its name and verdict, what is wrong in one soft
+ * box (or one sentence when nothing is), the check / the tries / the post as one row of small
+ * links that open under it, and the decision at the bottom. "Yeniden üret" offers the problems
+ * as ready instructions. In a popover (`bare`) it has no frame and no picture of its own.
+ */
+export function ApprovalDetails({
+  approval,
+  pictures = true,
+  bare = false,
+  title,
+  onClose,
+}: {
+  approval: ApprovalRequest;
+  /** Show the candidates (off under a picture's own cell: it shows the picture already). */
+  pictures?: boolean;
+  /** On its own (a product's detail, a popover): no frame. */
+  bare?: boolean;
+  /** The card's name (its post); none: no header. */
+  title?: string;
+  /** Folds the card back into its row. */
+  onClose?: () => void;
+}) {
   const [picked, setPicked] = useState<string | null>(null);
+  const [opened, setOpened] = useState<Opened>(null);
+  const verdict = verdictOf(approval);
   const pending = approval.status === "pending";
   const chosen = pending ? chosenAsset(approval, picked) : approval.approvedAssetId;
   const report = approval.checkReport;
   const problems = report ? shownProblems(report) : [];
   const warnings = report ? report.items.flatMap((i) => itemWarning(i) ?? []) : [];
+  const tries = report?.attempts?.length ?? 1;
+  const toggle = (which: Exclude<Opened, null>) => setOpened(opened === which ? null : which);
+  const showPictures = pictures || approval.assetIds.length > 1;
   return (
-    // Under the row's words, no extra line: the list's frame already holds it (Burak: "toparla").
-    <FoldBody className="ml-[22px] border-l-0 pl-0">
-      <div data-testid="approval-details" className="flex min-w-0 flex-wrap items-start gap-3.5">
-        <Candidates
-          approval={approval}
-          chosen={chosen}
-          onPick={pending && approval.assetIds.length > 1 ? setPicked : null}
-        />
-        {/* One size, one column (2026-12-07, Burak: "bu alan çok karışık, toparla"): the
-            problems, or one sentence when there are none; then the check, the tries and the post
-            as quiet small links. */}
-        <div className="flex min-w-[200px] flex-1 flex-col gap-1.5 text-footnote">
+    <div
+      data-testid="approval-details"
+      data-approval={approval.id}
+      className={cn(
+        "flex min-w-0 flex-col gap-3",
+        !bare && "rounded-[14px] border border-hairline bg-surface-1/60 p-3",
+      )}
+    >
+      <div className="flex min-w-0 flex-wrap items-stretch gap-3.5">
+        {showPictures && (
+          <Candidates
+            approval={approval}
+            chosen={chosen}
+            onPick={pending && approval.assetIds.length > 1 ? setPicked : null}
+          />
+        )}
+        <div className="flex min-w-[220px] flex-1 flex-col gap-2.5">
+          {title !== undefined && (
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="min-w-0 truncate text-body font-semibold text-fg">{title}</span>
+              <VerdictPill verdict={verdict} />
+              {tries > 1 && (
+                <span className="shrink-0 text-footnote text-fg-3">{tries} denemede</span>
+              )}
+              {onClose && (
+                <button
+                  type="button"
+                  aria-label={`Ayrıntıları gizle: ${title}`}
+                  onClick={onClose}
+                  className="ml-auto flex size-6 shrink-0 items-center justify-center rounded-full text-fg-3 hover:bg-control hover:text-fg"
+                >
+                  <IconChevronDown size={14} strokeWidth={1.75} className="rotate-180" />
+                </button>
+              )}
+            </div>
+          )}
           {problems.length > 0 ? (
-            <ul aria-label="Görseldeki sorunlar" className="flex flex-col gap-1.5">
+            <ul
+              aria-label="Görseldeki sorunlar"
+              className="flex flex-col gap-1.5 rounded-[10px] bg-warning/10 px-3 py-2.5"
+            >
               {problems.map((problem, index) => (
                 <ProblemLine key={`${index}-${problem.kind}`} problem={problem} />
               ))}
             </ul>
           ) : (
-            <p className="selectable text-fg-2">{reportSentence(report)}</p>
+            <p className="selectable flex items-start gap-2 text-footnote text-fg-2">
+              {report?.passed && (
+                <IconCheck size={13} strokeWidth={2.25} className="mt-0.5 shrink-0 text-success" />
+              )}
+              {reportSentence(report)}
+            </p>
           )}
           {warnings.length > 0 && (
-            <ul aria-label="Uyarılar" className="flex flex-col gap-1">
+            <ul aria-label="Uyarılar" className="flex flex-col gap-1 text-footnote">
               {warnings.map((warning) => (
                 <li key={warning} className="selectable text-fg-3">
                   {warning}
@@ -235,24 +370,82 @@ export function ApprovalDetails({ approval }: { approval: ApprovalRequest }) {
           {!pending && (approval.status !== "approved" || approval.contentId === null) && (
             <Outcome approval={approval} />
           )}
-          <div className="mt-0.5 flex flex-col">
-            <CheckItems approval={approval} />
-            <Attempts approval={approval} />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <CheckToggle approval={approval} open={opened === "checks"} onToggle={toggle} />
+            {tries > 1 && (
+              <LinkChip
+                label={`${tries} deneme`}
+                open={opened === "tries"}
+                onClick={() => toggle("tries")}
+              />
+            )}
             <PostLink contentId={approval.contentId} />
           </div>
+          {opened === "checks" && <CheckItems approval={approval} />}
+          {opened === "tries" && <Attempts approval={approval} />}
+          {pending && (
+            <div className="mt-auto pt-1">
+              <ApprovalActions
+                approval={approval}
+                assetId={chosen}
+                layout="card"
+                suggestions={problems.map((p) => p.text)}
+              />
+            </div>
+          )}
         </div>
       </div>
-      {pending && <ApprovalActions approval={approval} assetId={chosen} layout="card" />}
-    </FoldBody>
+    </div>
+  );
+}
+
+/** A small rounded link of the card ("Kontrol maddeleri · 8 temiz · 1 sorun ›"). */
+function LinkChip({
+  label,
+  flag,
+  open,
+  onClick,
+  external = false,
+}: {
+  label: string;
+  flag?: string | null;
+  open?: boolean;
+  onClick(): void;
+  external?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={external ? undefined : open}
+      onClick={onClick}
+      className={cn(
+        "flex h-7 items-center gap-1 rounded-full px-2.5 text-footnote transition-colors",
+        open
+          ? "bg-control-hover text-fg"
+          : "bg-control text-fg-2 hover:bg-control-hover hover:text-fg",
+      )}
+    >
+      <span>{label}</span>
+      {flag && <span className="text-warning">· {flag}</span>}
+      {external ? (
+        <IconArrowUpRight size={12} strokeWidth={1.75} className="shrink-0" />
+      ) : (
+        <IconChevronDown
+          size={12}
+          strokeWidth={1.75}
+          className={cn("shrink-0 transition-transform duration-200", open && "rotate-180")}
+        />
+      )}
+    </button>
   );
 }
 
 function ProblemLine({ problem }: { problem: Problem }) {
   return (
     <li className="flex items-start gap-2 text-footnote">
-      <IconWarning size={12} className="mt-[3px] shrink-0 text-warning" />
+      <IconWarning size={13} className="mt-[2px] shrink-0 text-warning" />
       <span className="selectable min-w-0 flex-1">
-        <span className="font-medium text-fg">{problem.kind}</span>
+        <span className="font-semibold text-fg">{problem.kind}</span>
         <span className="text-fg-2"> · {problem.text}</span>
         {problem.pairs.length > 0 && (
           <span className="mt-1 flex flex-col gap-1">
@@ -274,75 +467,71 @@ function ProblemLine({ problem }: { problem: Problem }) {
   );
 }
 
-/** "Kontrol maddeleri · 8 temiz · 1 sorun ›": every aspect the check looked at. */
-function CheckItems({ approval }: { approval: ApprovalRequest }) {
-  const [open, setOpen] = useState(false);
+/** "Kontrol maddeleri · 8 temiz · 1 sorun": opens every aspect the check looked at. */
+function CheckToggle({
+  approval,
+  open,
+  onToggle,
+}: {
+  approval: ApprovalRequest;
+  open: boolean;
+  onToggle(which: "checks"): void;
+}) {
   const report = approval.checkReport;
   if (!report || report.items.length === 0) return null;
-  const failed = report.items.filter((i) => !i.ok);
-  const clean = report.items.length - failed.length;
+  const failed = report.items.filter((i) => !i.ok).length;
   return (
-    <FoldRow
-      state="none"
-      small
-      title="Kontrol maddeleri"
-      meta={`${clean} temiz`}
-      flag={failed.length > 0 ? `${failed.length} sorun` : null}
+    <LinkChip
+      label={`Kontrol maddeleri · ${report.items.length - failed} temiz`}
+      flag={failed > 0 ? `${failed} sorun` : null}
       open={open}
-      onToggle={() => setOpen(!open)}
-    >
-      <FoldBody>
-        <ul aria-label="Kontrol raporu" className="flex flex-col gap-1">
-          {report.items.map((item, index) => {
-            const problem = item.ok ? null : itemProblem(item);
-            const warning = item.ok ? itemWarning(item) : null;
-            return (
-              <li key={`${index}-${item.aspect}`} className="flex items-start gap-2 text-footnote">
-                {item.ok ? (
-                  <IconCheck
-                    size={12}
-                    strokeWidth={2.25}
-                    className="mt-0.5 shrink-0 text-success"
-                  />
-                ) : (
-                  <IconClose size={12} strokeWidth={2.25} className="mt-0.5 shrink-0 text-danger" />
-                )}
-                <span className="selectable min-w-0 flex-1">
-                  <span className={item.ok ? "text-fg-2" : "font-medium text-fg"}>
-                    {problem ? problem.kind : item.aspect}
-                  </span>
-                  {problem && <span className="text-fg-2"> · {problem.text}</span>}
-                  {warning && <span className="text-fg-3"> · {warning}</span>}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      </FoldBody>
-    </FoldRow>
+      onClick={() => onToggle("checks")}
+    />
   );
 }
 
-/** "Denemeler · 3 ›": one row per try (seçildi / yeniden üretildi / kullanılmadı). */
+function CheckItems({ approval }: { approval: ApprovalRequest }) {
+  const report = approval.checkReport;
+  if (!report) return null;
+  return (
+    <ul
+      aria-label="Kontrol raporu"
+      className="flex animate-fade-in flex-col gap-1 rounded-[10px] bg-control/50 px-3 py-2.5"
+    >
+      {report.items.map((item, index) => {
+        const problem = item.ok ? null : itemProblem(item);
+        const warning = item.ok ? itemWarning(item) : null;
+        return (
+          <li key={`${index}-${item.aspect}`} className="flex items-start gap-2 text-footnote">
+            {item.ok ? (
+              <IconCheck size={12} strokeWidth={2.25} className="mt-0.5 shrink-0 text-success" />
+            ) : (
+              <IconClose size={12} strokeWidth={2.25} className="mt-0.5 shrink-0 text-danger" />
+            )}
+            <span className="selectable min-w-0 flex-1">
+              <span className={item.ok ? "text-fg-2" : "font-medium text-fg"}>
+                {problem ? problem.kind : item.aspect}
+              </span>
+              {problem && <span className="text-fg-2"> · {problem.text}</span>}
+              {warning && <span className="text-fg-3"> · {warning}</span>}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** One row per try (seçildi / yeniden üretildi / kullanılmadı). */
 function Attempts({ approval }: { approval: ApprovalRequest }) {
-  const [open, setOpen] = useState(false);
   const attempts = approval.checkReport?.attempts ?? [];
   if (attempts.length < 2) return null;
   return (
-    <FoldRow
-      state="none"
-      small
-      title="Denemeler"
-      meta={`${attempts.length} deneme`}
-      open={open}
-      onToggle={() => setOpen(!open)}
-    >
-      <FoldBody className="gap-0">
-        {attempts.map((attempt) => (
-          <AttemptRow key={attempt.attempt} attempt={attempt} />
-        ))}
-      </FoldBody>
-    </FoldRow>
+    <div className="flex animate-fade-in flex-col rounded-[10px] bg-control/50 px-2 py-1.5">
+      {attempts.map((attempt) => (
+        <AttemptRow key={attempt.attempt} attempt={attempt} />
+      ))}
+    </div>
   );
 }
 
@@ -374,20 +563,11 @@ function AttemptRow({ attempt }: { attempt: ApprovalAttempt }) {
   );
 }
 
-/** "Postu aç ›": the post the picture is for. */
-export function PostLink({ contentId }: { contentId: string | null }) {
+/** "Postu aç ↗": the post the picture is for. */
+function PostLink({ contentId }: { contentId: string | null }) {
   const content = useContent(contentId);
   if (!contentId || !content.data) return null;
-  return (
-    <button
-      type="button"
-      onClick={() => openPostDetail(contentId)}
-      className="group flex min-h-6 w-fit items-center gap-1.5 text-footnote text-fg-2 hover:text-fg"
-    >
-      <span className="group-hover:underline">Postu aç</span>
-      <IconChevronRight size={11} strokeWidth={1.75} className="shrink-0" />
-    </button>
-  );
+  return <LinkChip label="Postu aç" external onClick={() => openPostDetail(contentId)} />;
 }
 
 function Candidates({
@@ -410,7 +590,7 @@ function Candidates({
     <div
       className={cn(
         "grid shrink-0 gap-2",
-        multiple ? "w-[min(100%,232px)] grid-cols-2" : "w-[120px] grid-cols-1",
+        multiple ? "w-[min(100%,288px)] grid-cols-2" : "w-[148px] grid-cols-1",
       )}
     >
       {images.map((image, index) => {
@@ -485,18 +665,12 @@ function Outcome({ approval }: { approval: ApprovalRequest }) {
   const job = approval.regenerateJobId
     ? jobs.find((j) => j.id === approval.regenerateJobId)
     : undefined;
-  const making =
-    superseded && !successor && (job?.status === "queued" || job?.status === "running");
+  // While the new one is being made its frame shows it (one indicator per job).
   const failed =
     superseded && !successor && (job?.status === "failed" || job?.status === "cancelled");
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-footnote text-fg-3">
       <span className="selectable">{outcomeText(approval)}</span>
-      {making && (
-        <span className="flex items-center gap-1.5 text-fg-3">
-          <Spinner size={11} /> Yeni görsel üretiliyor…
-        </span>
-      )}
       {failed && <span className="text-danger">Yeniden üretim başarısız oldu.</span>}
       {successor && (
         <button
@@ -521,6 +695,7 @@ export function ApprovalActions({
   assetId,
   layout,
   chooseInChat = false,
+  suggestions = [],
 }: {
   approval: ApprovalRequest;
   /** The candidate "Onayla" uses. */
@@ -528,6 +703,8 @@ export function ApprovalActions({
   layout: "card" | "row";
   /** Several candidates outside the card: "Seç ve onayla" opens the card to pick one. */
   chooseInChat?: boolean;
+  /** The picture's problems: offered as instructions for a new round. */
+  suggestions?: readonly string[];
 }) {
   const actions = useApprovalActions(approval);
   const [regenerating, setRegenerating] = useState(false);
@@ -567,7 +744,7 @@ export function ApprovalActions({
         </Button>
         <span title={regenerateReason ?? undefined} className="inline-flex">
           <Button
-            variant="secondary"
+            variant={layout === "card" ? "ghost" : "secondary"}
             size={size}
             aria-expanded={regenerating}
             disabled={actions.busy !== null || regenerateReason !== null}
@@ -582,6 +759,7 @@ export function ApprovalActions({
         <RegenerateForm
           busy={actions.busy === "regenerate"}
           compact={layout === "row"}
+          suggestions={suggestions}
           onCancel={() => setRegenerating(false)}
           onSubmit={async (input) => {
             if (await actions.regenerate(input)) setRegenerating(false);
@@ -596,11 +774,14 @@ export function ApprovalActions({
 export function RegenerateForm({
   busy,
   compact = false,
+  suggestions = [],
   onSubmit,
   onCancel,
 }: {
   busy: boolean;
   compact?: boolean;
+  /** Ready instructions (the picture's problems): one click fills the field. */
+  suggestions?: readonly string[];
   onSubmit(input: { preserveLabelComposite: boolean; instructions?: string }): void;
   onCancel(): void;
 }) {
@@ -627,6 +808,21 @@ export function RegenerateForm({
         onChange={(event) => setInstructions(event.target.value)}
         className="w-full"
       />
+      {suggestions.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-footnote text-fg-3">Düzelt:</span>
+          {suggestions.map((text) => (
+            <button
+              key={text}
+              type="button"
+              onClick={() => setInstructions(fixInstruction(text))}
+              className="max-w-full truncate rounded-full bg-control px-2.5 py-1 text-footnote text-fg-2 hover:bg-control-hover hover:text-fg"
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex items-center gap-1.5">
         <Button type="submit" variant="primary" size={compact ? "sm" : "md"} disabled={busy}>
           {busy && <Spinner size={11} />}
@@ -639,4 +835,9 @@ export function RegenerateForm({
       </div>
     </form>
   );
+}
+
+/** A problem as an instruction for the next round ("Düzelt: Ürün üstteki metin bandına giriyor"). */
+function fixInstruction(problem: string): string {
+  return `Şunu düzelt: ${problem.replace(/\.$/, "")}.`;
 }

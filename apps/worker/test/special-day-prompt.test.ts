@@ -31,7 +31,7 @@ describe("special-day story prompt", () => {
     expect(prompt).not.toContain("A proven direction");
     expect(prompt).toContain("Religious day");
     expect(prompt).toContain("BOTTOM ~35 %");
-    expect(prompt).toContain("BRAND WORLD: tarım ilaçları");
+    expect(prompt).not.toContain("BRAND WORLD");
     expect(prompt).toContain("ABSOLUTELY NO TEXT");
   });
 
@@ -62,5 +62,63 @@ describe("special-day story prompt", () => {
     expect(() =>
       ImageGeneratePayload.parse({ prompt: "x", occasion: { name: "x", tone: "neşeli" } }),
     ).toThrow();
+  });
+});
+
+describe("special-day pictures in a design's slot", () => {
+  it("makes a story's picture 9:16, whatever area the design drew", async () => {
+    const { slotAspectRatio } = await import("../src/generate/slot-images.ts");
+    expect(slotAspectRatio({ w: 900, h: 900 }, "story")).toBe("9:16");
+    expect(slotAspectRatio(null, "story")).toBe("9:16");
+    expect(slotAspectRatio({ w: 1080, h: 1350 }, "post")).toBe("4:5");
+  });
+
+  it("recognises the day from the post's title, the owner's occasion first", async () => {
+    const { slotOccasion } = await import("../src/generate/slot-images.ts");
+    expect(
+      slotOccasion({ request: { consented: true }, title: "Regaip Kandili", productCount: 0 }),
+    ).toEqual({ name: "Regaip Kandili", tone: "dini" });
+    expect(
+      slotOccasion({
+        request: { consented: true, occasion: { name: "Sel", tone: "yas" } },
+        title: "x",
+        productCount: 0,
+      }),
+    ).toEqual({ name: "Sel", tone: "yas" });
+    expect(
+      slotOccasion({ request: { consented: true }, title: "Regaip Kandili", productCount: 1 }),
+    ).toBeNull();
+    expect(
+      slotOccasion({ request: { consented: true }, title: "Yeni ürün", productCount: 0 }),
+    ).toBeNull();
+  });
+});
+
+describe("the day's own symbol", () => {
+  it("keeps the brand's world out of religious days and names the day's symbols", async () => {
+    const { buildSpecialDayImagePrompt } = await import("../src/image/special-day-prompt.ts");
+    const p = buildSpecialDayImagePrompt({
+      occasion: "Regaip Kandili",
+      request: "sade ve huzurlu olsun",
+      brandWorld: "tarim, bereket",
+    });
+    expect(p).not.toContain("BRAND WORLD");
+    expect(p).toContain("THE DAY'S OWN SYMBOL IS THE SUBJECT");
+    expect(p).toContain("Ottoman lantern");
+    // A celebration may echo the brand's world, quietly.
+    expect(buildSpecialDayImagePrompt({ occasion: "Anneler Günü", brandWorld: "tarim" })).toContain(
+      "BRAND WORLD: tarim",
+    );
+  });
+
+  it("gives each alternative its own take", async () => {
+    const { buildSpecialDayImagePrompt } = await import("../src/image/special-day-prompt.ts");
+    const take = (index: number) =>
+      buildSpecialDayImagePrompt({ occasion: "Regaip Kandili", variant: { index, count: 3 } })
+        .split("\n")
+        .find((l) => l.startsWith("ALTERNATIVE"));
+    expect(take(1)).toContain("ALTERNATIVE 1 OF 3");
+    expect(new Set([take(1), take(2), take(3)]).size).toBe(3);
+    expect(buildSpecialDayImagePrompt({ occasion: "Regaip Kandili" })).not.toContain("ALTERNATIVE");
   });
 });

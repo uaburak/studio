@@ -181,6 +181,22 @@ export class DemoPlayer {
         this.emit();
       },
       optionLabels: (ids) => optionLabels(engine, ids),
+      cardMessage: (approvalId) => {
+        try {
+          return engine.approval(approvalId).messageId;
+        } catch {
+          return null;
+        }
+      },
+      cardTitle: (approvalId) => {
+        try {
+          const contentId = engine.approval(approvalId).contentId;
+          return contentId ? engine.content(contentId).title : null;
+        } catch {
+          return null;
+        }
+      },
+      jobPost: (jobId) => engine.jobList().find((j) => j.id === jobId)?.contentId ?? null,
       script: this.script,
     };
     if (!playOnScreen(step, pilot, this.stepMs)) pilot.fallback();

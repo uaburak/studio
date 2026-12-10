@@ -77,13 +77,25 @@ function handlers(engine: DemoEngine): Record<string, Handler> {
       engine.decideApproval(id, { kind: "approve", assetId: body?.assetId ?? null }),
     "approvals.reject": (id: string) => engine.decideApproval(id, { kind: "reject" }),
     "approvals.regenerate": (id: string) => engine.decideApproval(id, { kind: "regenerate" }),
+    "plans.list": () => ({ items: engine.current.plans, nextCursor: null }),
+    "jobs.list": (query?: { contentId?: string; status?: string }) => ({
+      items: engine
+        .jobList()
+        .filter((j) => !query?.contentId || j.contentId === query.contentId)
+        .filter((j) => !query?.status || j.status === query.status)
+        .reverse(),
+      nextCursor: null,
+    }),
+    "jobs.get": (id: string) => engine.job(id),
+    "jobs.retry": (id: string) => engine.retryJob(id),
+    "jobs.cancel": (id: string) => engine.cancelJob(id),
+    "estimates.generation": (query?: { count?: number }) => engine.estimate(query?.count ?? 1),
+    "contents.list": () => ({ items: [], nextCursor: null }),
+    "schedules.list": () => ({ items: [], nextCursor: null }),
     "contents.get": (id: string) => engine.content(id),
     "contents.versions.get": (id: string, version: number) => engine.version(id, version),
     "brands.mentionCandidates": (brandId: string) => ({
-      items:
-        brandId === engine.script.conversation.brandId
-          ? engine.script.products.map((p) => ({ kind: "product" as const, ...p }))
-          : [],
+      items: brandId === engine.script.conversation.brandId ? engine.mentionCandidates() : [],
     }),
     "conversations.update": () => engine.current.conversation,
   };
@@ -109,7 +121,10 @@ export function createDemoClient(engine: DemoEngine): ApiClient {
         const name = path.join(".");
         const handler = table[name];
         if (SYNC.has(name)) return (handler as (...a: unknown[]) => unknown)(...args);
-        if (!handler) return Promise.reject(new DemoOfflineError(name));
+        if (!handler) {
+          engine.misses.push(name);
+          return Promise.reject(new DemoOfflineError(name));
+        }
         try {
           return Promise.resolve((handler as (...a: unknown[]) => unknown)(...args));
         } catch (error) {

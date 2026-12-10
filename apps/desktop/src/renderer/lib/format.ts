@@ -39,6 +39,19 @@ export function formatAgo(iso: string | Date, now: Date = new Date()): string {
   return `${date.getDate()} ${MONTHS[date.getMonth()]}`;
 }
 
+/**
+ * When a reply was given, in words (2026-12-10, Burak: "3 dakika önce gibi"): "az önce",
+ * "3 dakika önce", "2 saat önce", "Dün 10:00", "12 Kas".
+ */
+export function formatAgoLong(iso: string | Date, now: Date = new Date()): string {
+  const date = typeof iso === "string" ? new Date(iso) : iso;
+  const diff = Math.max(0, now.getTime() - date.getTime());
+  if (diff < 60_000) return "az önce";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} dakika önce`;
+  if (sameDay(date, now)) return `${Math.floor(diff / 3_600_000)} saat önce`;
+  return formatAgo(date, now);
+}
+
 /** Turkish locative suffix after a time ("22:30'da", "14:00'te", "10:40'ta"). */
 export function timeSuffix(time: string): string {
   // The suffix follows the last spoken word: "yirmi iki otuz" → 'da, "on dört" → 'te.

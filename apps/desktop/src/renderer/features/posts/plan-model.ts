@@ -97,6 +97,22 @@ export function designedItems<T extends Pick<PlanItem, "generate">>(items: reado
 }
 
 /**
+ * An accepted plan whose accepted items Studio designs never got a generation request: it was
+ * accepted without generation ("Yalnızca onayla"), or the generate step failed after the accept,
+ * or the app closed in between. Hand-made items do not count.
+ */
+export function generationNotStarted(plan: Plan): boolean {
+  const items = designedItems(plan.items.filter((i) => i.status === "accepted"));
+  return plan.status === "accepted" && items.length > 0 && items.every((i) => !i.generation);
+}
+
+/** An accepted plan whose every post the user makes by hand: nothing to generate. */
+export function handMadeOnly(plan: Plan): boolean {
+  const items = plan.items.filter((i) => i.status === "accepted");
+  return items.length > 0 && designedItems(items).length === 0;
+}
+
+/**
  * Whether accepting the plan should start the design by default. A plan whose every post the
  * user makes by hand defaults to accepting only (generation would have nothing to do); any other
  * plan defaults to "Onayla ve üret", the usual next step, and "Yalnızca onayla (üretme)" stays

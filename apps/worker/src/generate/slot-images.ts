@@ -24,7 +24,9 @@ import {
   type ApprovalTarget,
   type ContentGenerateJobInput,
   IMAGE_ASPECT_RATIOS,
+  ImageGeneratePayload,
   type ImageGeneratePayloadInput,
+  type ImageOccasion,
   type ImageZoneInput,
   type PostTheme,
   productPhotoAngle,
@@ -33,7 +35,9 @@ import {
 import { parseSlide } from "@studio/design-kit/document";
 import type { StudioApi } from "../api.ts";
 import { abortableSleep } from "../claude/gate.ts";
+import { buildApprovalCreate } from "../image/approval.ts";
 import { type ProductPhotoRef, selectProductReferences } from "../image/references.ts";
+import { knownDay } from "../image/special-day-prompt.ts";
 import type { Logger } from "../log.ts";
 import { extensionForMime, imageInfo } from "../media.ts";
 
@@ -92,6 +96,37 @@ export function aspectRatioForSlot(
     if (Math.abs(Math.log(r / o[1])) < Math.abs(Math.log(r / best[1]))) best = o;
   }
   return best[0];
+}
+
+/**
+ * The picture's ratio for a slot of a post of `contentType`: a story's AI picture is the full
+ * 9:16 frame (the agency's stories are one full-bleed photo with the text and the logo on it),
+ * so a story never gets a square picture because its design drew a square area.
+ */
+export function slotAspectRatio(
+  ratio: { w: number; h: number } | null,
+  contentType: string | null | undefined,
+): ImageGeneratePayloadInput["aspectRatio"] {
+  if (contentType === "story") return "9:16";
+  return aspectRatioForSlot(ratio);
+}
+
+/**
+ * The special day a slot picture is for: the owner's (`slotImage.occasion`), else one the post's
+ * title names (a story or a post titled "Regaip Kandili", "10 Kasım"…; plan items carry the day
+ * as their title). Null: an ordinary picture.
+ */
+export function slotOccasion(input: {
+  request: SlotImageRequest;
+  title?: string | null | undefined;
+  productCount: number;
+}): ImageOccasion | null {
+  if (input.request.occasion) return input.request.occasion;
+  if (input.productCount > 0) return null;
+  const title = input.title?.trim();
+  if (!title) return null;
+  const known = knownDay(title);
+  return known ? { name: title, tone: known.tone } : null;
 }
 
 /** What the picture shows: the asked scene, else the post's image brief, else its topic. */
@@ -251,6 +286,25 @@ export async function queueSlotImageJobs(
         jobs.push({ slotId: slot.slotId, jobId: earlier });
         continue;
       }
+      // A story's picture was started with the design (`queueEarlyStoryImage`): it goes into
+      // the area the design made, no second picture is generated.
+      const early = slot === slots[0] ? ledger[EARLY_SLOT] : undefined;
+      if (early) {
+        const placed = await placeEarlyPicture(deps, {
+          earlyJobId: early,
+          brandId: payload.brandId,
+          contentId: payload.contentId,
+          slotId: slot.slotId,
+          conversationId,
+          signal,
+        });
+        if (placed) {
+          ledger[slot.slotId] = early;
+          await writeLedger(deps.stateDir, input.jobId, ledger);
+          jobs.push({ slotId: slot.slotId, jobId: early });
+          continue;
+        }
+      }
       const approval: ApprovalTarget = {
         kind: "product_image",
         contentId: payload.contentId,
@@ -259,17 +313,27 @@ export async function queueSlotImageJobs(
         ...(productIds[0] ? { productId: productIds[0] } : {}),
       };
       const picture = input.picture;
+      const occasion = slotOccasion({
+        request,
+        title: payload.title,
+        productCount: productIds.length,
+      });
       const imagePayload: ImageGeneratePayloadInput = {
-        prompt: slotImagePrompt({
-          request,
-          imageBrief: payload.imageBrief,
-          title: payload.title,
-          brief: payload.brief,
-          productNames: names,
-          scene: picture?.scene,
-          tone: picture?.tone,
-        }),
-        aspectRatio: picture?.aspectRatio ?? aspectRatioForSlot(slot.ratio),
+        // A special day: the owner's own wish (or the post's image brief) only; the worker wraps
+        // it in the special-day base prompt (image/special-day-prompt.ts).
+        prompt: occasion
+          ? (request.prompt?.trim() || payload.imageBrief?.trim() || occasion.name).slice(0, 4_000)
+          : slotImagePrompt({
+              request,
+              imageBrief: payload.imageBrief,
+              title: payload.title,
+              brief: payload.brief,
+              productNames: names,
+              scene: picture?.scene,
+              tone: picture?.tone,
+            }),
+        aspectRatio: picture?.aspectRatio ?? slotAspectRatio(slot.ratio, payload.type),
+        ...(occasion ? { occasion } : {}),
         ...(picture?.zone ? { zone: picture.zone } : {}),
         imageSize: "2K",
         referenceAssetIds,
@@ -502,4 +566,135 @@ export function renameAiSlot(htmls: readonly string[], slotId: string): string[]
       ? html.replace(new RegExp(`data-layer="${escaped}"`), `data-layer="${slotId}"`)
       : html,
   );
+}
+
+// --- a story's picture, started together with its design ----------------------------------------
+
+/** The ledger key of the picture started before the design had its area. */
+const EARLY_SLOT = "early";
+/** How long the design's end waits for the early picture (it started minutes before). */
+const EARLY_WAIT_MS = 5 * 60_000;
+
+/**
+ * A story's AI photo fills the whole 9:16 frame, so its shape is known before the design exists:
+ * the picture is queued when the design starts and both run side by side (2026-12-10, Burak:
+ * the picture waited ~3 minutes for the design, then took 30 s). The design's end places it
+ * (`placeEarlyPicture`). Returns the job's id, or null when this post's picture waits for the
+ * design as before (not a story, a product picture, a revision, no consent).
+ */
+export async function queueEarlyStoryImage(
+  deps: SlotImageDeps,
+  input: {
+    jobId: string;
+    payload: ContentGenerateJobInput;
+    imageSlot: string;
+    signal: AbortSignal;
+  },
+): Promise<string | null> {
+  const { payload, signal } = input;
+  const request = payload.slotImage;
+  if (request?.consented !== true || input.imageSlot !== "ai_generate") return null;
+  if (payload.type !== "story" || payload.baseVersion !== undefined) return null;
+  if ((request.productIds?.length ?? 0) > 0 || (payload.productIds?.length ?? 0) > 0) return null;
+  try {
+    const ledger = await readLedger(deps.stateDir, input.jobId);
+    if (ledger[EARLY_SLOT]) return ledger[EARLY_SLOT];
+    const occasion = slotOccasion({ request, title: payload.title, productCount: 0 });
+    const variants = payload.variants ?? 1;
+    const imagePayload: ImageGeneratePayloadInput = {
+      prompt: occasion
+        ? (request.prompt?.trim() || payload.imageBrief?.trim() || occasion.name).slice(0, 4_000)
+        : slotImagePrompt({
+            request,
+            imageBrief: payload.imageBrief,
+            title: payload.title,
+            brief: payload.brief,
+            productNames: [],
+          }),
+      aspectRatio: "9:16",
+      ...(occasion ? { occasion } : {}),
+      imageSize: "2K",
+      referenceAssetIds: [],
+      preserveProductLabel: false,
+      ...(request.style !== undefined ? { style: request.style } : {}),
+      ...(variants > 1 && payload.variantIndex
+        ? { variant: { index: payload.variantIndex, count: variants } }
+        : {}),
+    };
+    const job = await deps.api.client.jobs.create(
+      {
+        type: "image.generate",
+        brandId: payload.brandId,
+        contentId: payload.contentId,
+        payload: imagePayload,
+      },
+      { signal },
+    );
+    ledger[EARLY_SLOT] = job.id;
+    await writeLedger(deps.stateDir, input.jobId, ledger);
+    return job.id;
+  } catch (error) {
+    signal.throwIfAborted();
+    deps.logger.warn(
+      `[job ${input.jobId}] early story picture not queued: ${(error as Error).message ?? error}`,
+    );
+    return null;
+  }
+}
+
+/**
+ * Put the early picture into the design's area: wait for its job, make its approval request (the
+ * chat card, "Yeniden üret") and approve it, as the image job itself does for a slot it knows.
+ * False: the picture is not there (failed, too late): the caller queues one the usual way.
+ */
+async function placeEarlyPicture(
+  deps: SlotImageDeps,
+  input: {
+    earlyJobId: string;
+    brandId: string;
+    contentId: string;
+    slotId: string;
+    conversationId: string | undefined;
+    signal: AbortSignal;
+  },
+): Promise<boolean> {
+  const { signal } = input;
+  try {
+    const deadline = Date.now() + EARLY_WAIT_MS;
+    let job = await deps.api.client.jobs.get(input.earlyJobId, { signal });
+    while (job.status === "queued" || job.status === "running") {
+      if (Date.now() > deadline) return false;
+      await abortableSleep(2_000, signal);
+      job = await deps.api.client.jobs.get(input.earlyJobId, { signal });
+    }
+    const assetId = (job.output as { assetId?: unknown } | null | undefined)?.assetId;
+    if (job.status !== "succeeded" || typeof assetId !== "string") return false;
+    const payload = ImageGeneratePayload.parse({
+      ...(job.payload as Record<string, unknown>),
+      approval: {
+        kind: "product_image",
+        contentId: input.contentId,
+        slotId: input.slotId,
+        ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+      },
+    });
+    const approval = await deps.api.client.workerApprovals.create(
+      buildApprovalCreate({
+        brandId: input.brandId,
+        jobId: input.earlyJobId,
+        payload,
+        assetId,
+        checkReport: null,
+      }),
+      { signal },
+    );
+    await deps.api.client.approvals.approve(approval.id, { assetId }, { signal });
+    return true;
+  } catch (error) {
+    signal.throwIfAborted();
+    deps.logger.warn(
+      `[job ${input.earlyJobId}] early story picture not placed: ${(error as Error).message ?? error}`,
+    );
+    return false;
+  }
 }

@@ -1,33 +1,35 @@
-// The chat demo's script ("/demo" or "/test" in a new chat): one data-only JSON shared with the
-// iPhone (StudioKit `ChatDemo`, apps/apple/StudioKit/Sources/StudioKit/Sample/ChatDemoScript.json),
-// so both apps play the same steps in the same order. Its `about` lists every chat part and card
-// kind the steps cover:
-//   text / markdown, streaming text, tool steps (running, done with thumbnail, error), progress
-//   (thinking, plan card, counts), question cards (single with recommended + preview, multiple,
-//   "Diğer" text, text-only, a multi-question card with headers, Atla), consent cards (schedule,
-//   install_tool "Mac'e kurulum izni", denied, expired), plan proposal (items, similar mark,
-//   hand-made item) accepted with generation, approval requests (product image, variant with two
-//   candidates, product photo upgrade), post card (content_ref), generated images (attachments),
-//   a user message with an image attachment + @alias + @product, a queued message, stop (run
-//   cancelled), an error with "Yeniden dene", a failed reply, the Claude limit / Gemini notice,
-//   connection states (connecting, live, waiting, polling) and a run waiting for an offline Mac.
+// The chat demo's script ("/demo" or "/test" in a chat): the steps of one made-up conversation
+// that shows every part of the chat as it works today — the turn's task list, pictures made on
+// their own, a post from its frame to its cover, variants with a failure and "Yeniden dene", a
+// plan and its board, picture cards, tags in both directions, permissions, errors and the
+// connection's states. The steps are built from a cast (cast.ts): the brand's real pictures and
+// posts when it has them, gradient tiles when it has none (scenario.ts builds them).
+//
+// The iPhone plays its own copy (StudioKit `ChatDemo`, ChatDemoScript.json); the two are no
+// longer the same list (2026-12-10: the Mac's follows the new chat).
 import type {
   ApprovalRequest,
   ContentType,
+  JobStatus,
+  JobType,
   MessagePart,
   Plan,
   ProgressPart,
 } from "@studio/contract";
-import raw from "../../../../../apple/StudioKit/Sources/StudioKit/Sample/ChatDemoScript.json";
+import { fallbackCast } from "./cast.ts";
+import { buildScript } from "./scenario.ts";
 
 export interface DemoImage {
   id: string;
   title: string;
+  /** Gradient colours of its tile (a real picture has none: it is read from the brand's media). */
   from: string;
   to: string;
   width: number;
   height: number;
   filename: string;
+  /** A real asset of the brand (no local tile). */
+  real?: boolean;
 }
 
 export interface DemoProduct {
@@ -40,10 +42,16 @@ export interface DemoProduct {
 
 export interface DemoPost {
   id: string;
+  /** Its mention name (`@stoller-n-hib`). */
+  slug: string;
   title: string;
   type: ContentType;
   status: "draft" | "approved";
   slides: string[];
+  width: number;
+  height: number;
+  /** It exists before the conversation (false: the demo makes it; its design comes with a step). */
+  ready: boolean;
 }
 
 export type DemoConnection = "connecting" | "live" | "waiting" | "polling";
@@ -60,6 +68,30 @@ export type DemoStep =
   | { do: "plan"; id: string }
   | { do: "planGeneration"; id: string; status: "running" | "succeeded" }
   | { do: "system"; text: string }
+  /**
+   * A background job of the conversation (new, or its next state): the frames, the task list and
+   * the plan's board follow it. `picture`: a picture job — made on its own, for a post's slot, or
+   * a product photo's upgrade. `approvalId`: the card its finished picture wrote.
+   */
+  | {
+      do: "job";
+      id: string;
+      type: JobType;
+      status: JobStatus;
+      contentId?: string;
+      progress?: number;
+      message?: string;
+      error?: string;
+      aspect?: string;
+      picture?: "own" | "post" | "upgrade";
+      approvalId?: string;
+    }
+  /** Several agent steps at once (a job ends and the next one starts in the same moment). */
+  | { do: "batch"; steps: DemoStep[] }
+  /** A post's design is ready (its cover shows) or gone again. */
+  | { do: "post"; id: string; ready: boolean }
+  /** A finished picture's own message: the server's words and its card (its name in the chat). */
+  | { do: "picture"; approvalId: string; text: string }
   | { do: "pick"; options: string[] }
   | { do: "other"; text: string }
   | { do: "type"; text: string }
@@ -68,7 +100,12 @@ export type DemoStep =
   | { do: "skip" }
   | { do: "consent"; allow: boolean }
   | { do: "acceptPlan"; generate: boolean }
-  | { do: "approve"; pick?: number }
+  /** "Onayla" on a picture card (`id`: that one; else the first one waiting). */
+  | { do: "approve"; id?: string; pick?: number }
+  /** A picture's "⋯" menu: Sakla (keep) or Sil. */
+  | { do: "keep"; approvalId: string; keep: boolean }
+  /** "Yeniden dene" on what failed to be made (its job is queued again). */
+  | { do: "retryJob"; id: string }
   | { do: "retry" }
   | { do: "stop" };
 
@@ -86,6 +123,8 @@ export const USER_STEPS: ReadonlySet<DemoStepKind> = new Set([
   "consent",
   "acceptPlan",
   "approve",
+  "keep",
+  "retryJob",
   "retry",
   "stop",
 ]);
@@ -95,15 +134,20 @@ export interface DemoScript {
   stepMs: number;
   conversation: { id: string; brandId: string; title: string };
   createdAt: string;
+  /** Its pictures and posts are the brand's own (false: gradient tiles). */
+  real: boolean;
   images: DemoImage[];
   products: DemoProduct[];
   posts: DemoPost[];
   plans: Plan[];
+  /** The post each plan item becomes when the plan is accepted. */
+  planPosts: Record<string, string>;
   approvals: ApprovalRequest[];
   steps: DemoStep[];
 }
 
-export const DEMO_SCRIPT = raw as unknown as DemoScript;
+/** The script with gradient tiles (tests, the chat lab, a brand with nothing made yet). */
+export const DEMO_SCRIPT: DemoScript = buildScript(fallbackCast());
 
 /** "/demo" or "/test" (alone) in a new chat starts the demo instead of sending. */
 export function isDemoCommand(text: string): boolean {
@@ -117,15 +161,22 @@ export function demoImageUrl(image: DemoImage): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
+/** Local URLs of the script's tiles (a real picture is read from the brand's media instead). */
 export function demoImageUrls(script: DemoScript = DEMO_SCRIPT): Record<string, string> {
-  return Object.fromEntries(script.images.map((image) => [image.id, demoImageUrl(image)]));
+  return Object.fromEntries(
+    script.images.filter((image) => !image.real).map((image) => [image.id, demoImageUrl(image)]),
+  );
 }
 
 /** Every part type and card kind the script shows (for tests and the banner). */
 export function coveredKinds(script: DemoScript = DEMO_SCRIPT): string[] {
   const kinds = new Set<string>();
-  for (const step of script.steps) {
+  const flat = (steps: DemoStep[]): DemoStep[] =>
+    steps.flatMap((s) => (s.do === "batch" ? flat(s.steps) : [s]));
+  for (const step of flat(script.steps)) {
     if (step.do === "stream") kinds.add("text");
+    if (step.do === "job") kinds.add(`job:${step.type}`);
+    if (step.do === "picture") kinds.add("approval_request");
     if (step.do !== "part" && step.do !== "set") continue;
     const part = step.part;
     if (part.type === "consent") kinds.add(`consent:${part.state}:${part.tool}`);

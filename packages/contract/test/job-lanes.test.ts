@@ -11,8 +11,9 @@ import {
 describe("job lanes (fast lane)", () => {
   it("classifies every job type; long / paid work is heavy, what the owner waits for is light", () => {
     expect(Object.keys(JOB_TYPE_LANES).sort()).toEqual([...JobType.options].sort());
-    for (const type of ["content.generate", "image.generate", "brand.analyze"])
-      expect(jobLane(type)).toBe("heavy");
+    for (const type of ["content.generate", "brand.analyze"]) expect(jobLane(type)).toBe("heavy");
+    // A picture waits on the image model: its own lane, beside the designs.
+    expect(jobLane("image.generate")).toBe("image");
     for (const type of [
       "chat.turn",
       "schedule.publish",
@@ -79,5 +80,17 @@ describe("job lanes (fast lane)", () => {
     const lanes = decodeMessage(JSON.stringify({ ...hello, concurrency: 3, lightConcurrency: 2 }));
     expect(lanes).toMatchObject({ ok: true, message: { lightConcurrency: 2 } });
     expect(decodeMessage(JSON.stringify({ ...hello, lightConcurrency: -1 })).ok).toBe(false);
+  });
+
+  it("starts pictures beside full heavy slots, up to the image lane's own limit", () => {
+    const lanes = { concurrency: 3, light: 2 };
+    // Three designs fill the heavy slots: a picture still starts, a fourth design does not.
+    expect(laneHasRoom(lanes, { heavy: 3, total: 3, image: 0 }, "image")).toBe(true);
+    expect(laneHasRoom(lanes, { heavy: 3, total: 3, image: 0 }, "heavy")).toBe(false);
+    // Running pictures take no heavy or light slot.
+    expect(laneHasRoom(lanes, { heavy: 2, total: 5, image: 3 }, "heavy")).toBe(true);
+    expect(laneHasRoom(lanes, { heavy: 3, total: 7, image: 4 }, "image")).toBe(false);
+    // A worker without lanes keeps one shared pool.
+    expect(laneHasRoom({ concurrency: 1 }, { heavy: 1, total: 1, image: 0 }, "image")).toBe(false);
   });
 });

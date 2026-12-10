@@ -203,6 +203,11 @@ export function pictureAreaNotes(brief: WecraBrief): string[] {
       `Product post: the "${AI_PICTURE_LAYER}" rectangle is the full-bleed AI scene photo (the product in its setting, calm space on top) filled later; the headline block over its top and the logo strip over its bottom are intended. Judge it as the brand's photo posts, never as an empty block; a placed product cut-out, a white background or panels over the picture are problems.`,
     ];
   }
+  if (brief.contentType === "story" && brief.imageSlot === "ai_generate") {
+    return [
+      `Story: the "${AI_PICTURE_LAYER}" rectangle is the full-bleed AI photo of the day, filled later (calm in the top ~40 %). The logo and the light text over it are intended. Never report the photo as missing or the canvas as a flat / empty background, and never ask for panels, colour blocks or coloured gradients: judge only the type, its placement and legibility as if a photo were behind it.`,
+    ];
+  }
   const own = brief.pictures.some((p) => p.kind.startsWith("@") || p.kind.startsWith("ürün"));
   return brief.imageSlot === "ai_generate" || (brief.imageSlot === "user_upload" && !own)
     ? [
@@ -244,6 +249,45 @@ export function pictureAreaProblems(
           : `Exactly one layer named "${wanted}" (found ${count}): the picture fills one area.`,
     },
   ];
+}
+
+/**
+ * On a story with the full-frame AI photo: the filled shapes laid over the photo (panels, white
+ * or coloured blocks, gradients), by node id. Text, pictures (the logo), the photo's own area
+ * and small marks (under 2 % of the frame: an accent rule) stay. 2026-12-10, Burak: "metinlerin
+ * altına beyaz alanlar ekliyor, yapmasın; metinler görselin üstüne".
+ */
+export function storyOverlayIds(
+  brief: WecraBrief,
+  review: CanvasSessionCheckOutput,
+): { id: string; holds: boolean }[] {
+  if (brief.contentType !== "story" || brief.imageSlot !== "ai_generate") return [];
+  const photo = AI_PICTURE_LAYER.toLocaleLowerCase("tr");
+  const ids: { id: string; holds: boolean }[] = [];
+  for (const s of review.slides) {
+    const slide = s as { width?: number; height?: number; layers?: unknown };
+    const frame = (slide.width ?? 0) * (slide.height ?? 0);
+    if (!frame) continue;
+    type Layer = {
+      id?: string;
+      name?: string;
+      parent?: string | null;
+      hidden?: boolean;
+      text?: unknown;
+      fills?: string[];
+      box?: number[];
+    };
+    const layers = (slide.layers as Layer[] | undefined) ?? [];
+    const parents = new Set(layers.map((l) => l.parent).filter(Boolean));
+    for (const l of layers) {
+      if (!l.id || l.hidden || l.text || !l.fills?.length) continue;
+      if (l.fills.some((f) => f.startsWith("image"))) continue;
+      if ((l.name ?? "").trim().toLocaleLowerCase("tr") === photo) continue;
+      const area = Math.max(0, l.box?.[2] ?? 0) * Math.max(0, l.box?.[3] ?? 0);
+      if (area >= 0.02 * frame) ids.push({ id: l.id, holds: parents.has(l.id) });
+    }
+  }
+  return ids;
 }
 
 /** The judge's note on a device frame the owner asked for (or asked to remove). */
@@ -418,6 +462,23 @@ export async function runWecraLoop(input: WecraLoopInput): Promise<WecraLoopOutc
       return lostSession(error);
     }
     if (stale()) return late();
+    // A story's photo carries only type and the logo: panels, colour blocks and gradients the
+    // agent still put over it are taken off here, whatever the prompt achieved.
+    const overlays = storyOverlayIds(brief, review);
+    if (overlays.length) {
+      logger.warn(`[job ${ctx.jobId}] story: removing ${overlays.length} layer(s) over the photo`);
+      try {
+        // A shape that holds other layers (a card with its text) only loses its fill.
+        const emptied = overlays.filter((o) => o.holds).map((o) => ({ nodeId: o.id, fills: [] }));
+        const removed = overlays.filter((o) => !o.holds).map((o) => o.id);
+        if (emptied.length) await session.call("update_nodes", { updates: emptied });
+        if (removed.length) await session.call("delete_nodes", { nodeIds: removed });
+        review = await session.check({ renders: Boolean(judge), renderMaxEdge: 1024 });
+      } catch (error) {
+        return lostSession(error);
+      }
+      if (stale()) return late();
+    }
     const problems = [...review.problems, ...pictureAreaProblems(brief, review)].filter(
       (p) => p.blocking,
     );

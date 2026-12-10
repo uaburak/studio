@@ -158,7 +158,7 @@ export function NewChatView() {
     }
   };
 
-  if (demo) return <DemoChat onExit={() => setDemo(false)} />;
+  if (demo) return <DemoChat brandId={currentBrandId} onExit={() => setDemo(false)} />;
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">

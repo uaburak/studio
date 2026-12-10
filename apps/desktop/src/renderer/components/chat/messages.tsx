@@ -1,39 +1,22 @@
-// Messages of the transcript (Wecra "User bubble", markdown, image tiles): the user's bubble on
-// the right, the assistant's reply without a bubble with an action row on hover, the queued
-// bubble with "Şimdi gönder".
+// Messages of the chat (Wecra "User bubble", markdown, image tiles): the user's bubble on the
+// right, the agent's reply without a bubble with an action row on hover, the queued bubble with
+// "Şimdi gönder". What a turn produced is products.tsx.
 import type { ConversationAlias, MessageEntityMention, MessageMention } from "@studio/contract";
 import { type ReactNode, useState } from "react";
-import { ApprovalGroup } from "../../features/approvals/approval-card.tsx";
-import { ChatPostCard } from "../../features/posts/chat-post-card.tsx";
-import type {
-  AssistantBlock,
-  ChatImage,
-  QueuedState,
-  TranscriptItem,
-} from "../../lib/transcript.ts";
+import { formatAgoLong } from "../../lib/format.ts";
+import type { AssistantBlock, ChatImage, QueuedState } from "../../lib/transcript.ts";
+import type { ChatItem, Reply } from "../../lib/turns.ts";
 import type { ConversationController } from "../../state/conversation.ts";
 import { cn, IconButton } from "../ui/controls.tsx";
-import {
-  IconCheck,
-  IconClose,
-  IconCopy,
-  IconPackage,
-  IconPencil,
-  IconRetry,
-} from "../ui/icons.tsx";
-import { InstaGrid } from "../ui/insta-icons.tsx";
-import {
-  ConsentCard,
-  ErrorBlock,
-  NoticeLine,
-  PlanProposalCard,
-  ProgressCard,
-  QuestionCard,
-  StepLine,
-} from "./blocks.tsx";
+import { IconCheck, IconClose, IconCopy, IconPencil, IconRetry } from "../ui/icons.tsx";
+import { useNow } from "./blocks-clock.ts";
+import { ConsentCard, ErrorBlock, NoticeLine } from "./cards.tsx";
 import { ImageGrid } from "./images.tsx";
 import { Markdown, MentionPill } from "./markdown.tsx";
-import { PlanProgress } from "./plan-progress.tsx";
+import { MentionTag, useEntityCandidate } from "./mention-tag.tsx";
+import { PlanProposalCard } from "./plan-card.tsx";
+import { QuestionCard } from "./question-card.tsx";
+import { ProgressCard, StepLine } from "./steps.tsx";
 
 type TextMention =
   | { type: "file"; start: number; end: number; mention: MessageMention }
@@ -87,9 +70,15 @@ function MentionedText({
     if (m.start > cursor) parts.push(text.slice(cursor, m.start));
     if (m.type === "file") {
       const aliasId = m.mention.aliasId;
-      const name = aliases.find((a) => a.id === aliasId)?.alias ?? m.mention.alias;
+      const alias = aliases.find((a) => a.id === aliasId);
       parts.push(
-        <MentionPill key={`${m.start}`} alias={name} onClick={() => onMention(aliasId)} />,
+        <MentionPill
+          key={`${m.start}`}
+          alias={alias?.alias ?? m.mention.alias}
+          assetId={alias?.assetId}
+          lead={m.start === 0}
+          onClick={() => onMention(aliasId)}
+        />,
       );
     } else {
       const mention = m.mention;
@@ -97,7 +86,9 @@ function MentionedText({
         <EntityPill
           key={`${m.start}`}
           kind={mention.kind}
+          id={mention.id}
           name={mention.name}
+          lead={m.start === 0}
           onClick={onEntity ? () => onEntity(mention) : undefined}
         />,
       );
@@ -111,29 +102,31 @@ function MentionedText({
 /** An `@product` / `@post` chip: its kind's mark and the name. */
 export function EntityPill({
   kind,
+  id,
   name,
+  lead = false,
   onClick,
 }: {
   kind: MessageEntityMention["kind"];
+  /** The product's or post's id: its kind of post and its cover come from the brand's `@` list. */
+  id?: string | undefined;
   name: string;
+  lead?: boolean;
   onClick?: (() => void) | undefined;
 }) {
+  const known = useEntityCandidate(id ?? null);
   const what = kind === "product" ? "Ürün" : "Post";
   return (
-    <button
-      type="button"
+    <MentionTag
+      kind={kind}
+      alias={name}
+      contentType={known?.contentType}
+      assetId={known?.imageAssetId}
+      lead={lead}
       title={`${what}: @${name}`}
-      aria-label={`${what} @${name}`}
+      label={`${what} @${name}`}
       onClick={onClick}
-      className="mx-px inline-flex h-[20px] translate-y-[-1px] items-center gap-1 rounded-full bg-control-hover px-1.5 align-middle text-[0.9em] text-fg hover:bg-control-pressed"
-    >
-      {kind === "product" ? (
-        <IconPackage size={11} strokeWidth={1.75} className="shrink-0 text-icon" />
-      ) : (
-        <InstaGrid size={11} className="shrink-0 text-icon" />
-      )}
-      @{name}
-    </button>
+    />
   );
 }
 
@@ -179,7 +172,7 @@ export function UserBubble({
       {text && (
         <div
           className={cn(
-            "selectable max-w-[78%] rounded-[14px] px-3.5 py-2.5 text-prose whitespace-pre-wrap [overflow-wrap:anywhere]",
+            "selectable max-w-[78%] rounded-[22px] px-3.5 py-2.5 text-prose whitespace-pre-wrap [overflow-wrap:anywhere]",
             customer
               ? "bg-transparent shadow-[inset_0_0_0_1px_var(--border-hairline)]"
               : author === "agency"
@@ -207,7 +200,7 @@ export function QueuedBubble({
   controller,
   onEdit,
 }: {
-  item: Extract<TranscriptItem, { kind: "queued" }>;
+  item: Extract<ChatItem, { kind: "queued" }>;
   controller: ConversationController;
   onEdit(text: string): void;
 }) {
@@ -285,14 +278,17 @@ function queuedLabel(state: QueuedState): string {
 }
 
 export function AssistantMessage({
-  item,
+  reply,
   aliases,
   controller,
   onMention,
   onEditPlan,
   onRetry,
+  actions = true,
 }: {
-  item: Extract<TranscriptItem, { kind: "assistant" }>;
+  reply: Extract<Reply, { kind: "assistant" }>;
+  /** False: the turn draws the reply's last row itself, under what the reply made. */
+  actions?: boolean;
   aliases: ConversationAlias[];
   controller: ConversationController;
   onMention(aliasId: string): void;
@@ -300,42 +296,82 @@ export function AssistantMessage({
   /** The last reply, nothing running: its error offers to send the last message again. */
   onRetry?: (() => Promise<unknown>) | undefined;
 }) {
-  const [copied, setCopied] = useState(false);
   const env = { aliases, onMention };
   return (
     <div className="group/msg relative">
-      {item.blocks.map((block) => (
+      {reply.blocks.map((block) => (
         <AssistantBlockView
           key={block.key}
           block={block}
-          message={item.message}
+          message={reply.message}
           env={env}
           controller={controller}
           onEditPlan={onEditPlan}
           onRetry={onRetry}
         />
       ))}
-      {!item.isStreaming && item.copyText && (
-        <div className="-mt-1.5 flex h-7 items-center gap-0.5 opacity-0 transition-opacity duration-200 ease-snap group-hover/msg:opacity-100 focus-within:opacity-100">
-          <IconButton
-            icon={
-              copied ? (
-                <IconCheck size={14} strokeWidth={2} />
-              ) : (
-                <IconCopy size={14} strokeWidth={1.75} />
-              )
-            }
-            label={copied ? "Kopyalandı" : "Kopyala"}
-            size={24}
-            onClick={() => {
-              void navigator.clipboard?.writeText(item.copyText);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1_500);
-            }}
-          />
-        </div>
-      )}
+      {actions && <ReplyActions reply={reply} />}
     </div>
+  );
+}
+
+/**
+ * A reply's last row: copy, and when it was given. Under the turn's last reply it stands at the
+ * very end, below the pictures, the posts and the task card (2026-12-10, Burak: "yanıtın en
+ * altında olacak, en son nokta"), and is always there; under an earlier one it shows on hover.
+ */
+export function ReplyActions({
+  reply,
+  last = false,
+}: {
+  reply: Extract<Reply, { kind: "assistant" }>;
+  last?: boolean;
+}) {
+  const [copied, setCopied] = useState(false);
+  if (reply.isStreaming || !reply.copyText) return null;
+  return (
+    <div
+      data-testid="reply-actions"
+      className={cn(
+        "flex h-7 items-center gap-0.5",
+        last
+          ? "mt-1"
+          : "-mt-1.5 opacity-0 transition-opacity duration-200 ease-snap group-hover/msg:opacity-100 focus-within:opacity-100",
+      )}
+    >
+      <IconButton
+        icon={
+          copied ? (
+            <IconCheck size={14} strokeWidth={2} />
+          ) : (
+            <IconCopy size={14} strokeWidth={1.75} />
+          )
+        }
+        label={copied ? "Kopyalandı" : "Kopyala"}
+        size={24}
+        onClick={() => {
+          void navigator.clipboard?.writeText(reply.copyText);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1_500);
+        }}
+      />
+      <ReplyTime at={reply.message.updatedAt} />
+    </div>
+  );
+}
+
+/** When the reply was given: "3 dakika önce", the exact time on hover. */
+function ReplyTime({ at }: { at: string }) {
+  const now = useNow(30_000);
+  const date = new Date(at);
+  return (
+    <time
+      dateTime={at}
+      title={date.toLocaleString("tr-TR", { dateStyle: "long", timeStyle: "short" })}
+      className="ml-1.5 text-footnote text-fg-3 tabular-nums"
+    >
+      {formatAgoLong(date, new Date(Math.max(now, date.getTime())))}
+    </time>
   );
 }
 
@@ -348,7 +384,7 @@ function AssistantBlockView({
   onRetry,
 }: {
   block: AssistantBlock;
-  message: Extract<TranscriptItem, { kind: "assistant" }>["message"];
+  message: Extract<Reply, { kind: "assistant" }>["message"];
   env: { aliases: ConversationAlias[]; onMention(aliasId: string): void };
   controller: ConversationController;
   onEditPlan(): void;
@@ -374,7 +410,6 @@ function AssistantBlockView({
           consent={block.consent}
           busy={block.busy}
           controller={controller}
-          follow={block.follow}
         />
       );
     case "question":
@@ -400,19 +435,6 @@ function AssistantBlockView({
       return <ProgressCard steps={block.steps} />;
     case "error":
       return <ErrorBlock error={block.error} onRetry={onRetry} />;
-    case "post":
-      return (
-        <ChatPostCard
-          contentId={block.contentId}
-          version={block.version}
-          note={block.note}
-          cardKey={`${message.id}:${block.key}`}
-        />
-      );
-    case "approvals":
-      return <ApprovalGroup approvalIds={block.approvalIds} />;
-    case "plan_progress":
-      return <PlanProgress plan={block.plan} approvalIds={block.approvalIds} />;
     case "notice":
     case "unknown":
       return <NoticeLine text={block.text} />;

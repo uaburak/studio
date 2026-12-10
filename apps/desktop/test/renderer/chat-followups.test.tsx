@@ -1,27 +1,20 @@
-// The chat's post images in the viewer, its step rows, the active jobs area and the follow-up
-// states after approvals; the viewer's side peeks and its paging slide.
+// The chat's post cells and their viewer, its step rows, a decided consent, the follow-up states
+// of jobs; the viewer's side peeks and its paging slide.
 import type { ConversationStreamMessage, Job, Message, WorkerPresence } from "@studio/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MotionGlobalConfig } from "motion/react";
 import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConsentCard, StepLine } from "../../src/renderer/components/chat/blocks.tsx";
+import { ConsentCard } from "../../src/renderer/components/chat/cards.tsx";
 import { ChatView } from "../../src/renderer/components/chat/chat-view.tsx";
 import { ImageGrid } from "../../src/renderer/components/chat/images.tsx";
 import { Lightbox } from "../../src/renderer/components/chat/lightbox.tsx";
+import { StepLine } from "../../src/renderer/components/chat/steps.tsx";
 import { scopedSource, ZoomableImage } from "../../src/renderer/components/ui/zoomable-image.tsx";
 import { chatPostLightbox } from "../../src/renderer/features/posts/chat-post-lightbox.ts";
-import {
-  activeJobs,
-  approvalFollowJob,
-  conversationJobs,
-  followState,
-  jobTimeline,
-  STALL_MS,
-} from "../../src/renderer/lib/job-follow.ts";
+import { followState, STALL_MS } from "../../src/renderer/lib/job-follow.ts";
 import { PEEK_OPACITY, peekRect } from "../../src/renderer/lib/lightbox.ts";
-import { stepRefs } from "../../src/renderer/lib/transcript.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
 import { appendJobLog } from "../../src/renderer/state/jobs.ts";
 import { conversation, message, presence, state, text } from "./fixtures.ts";
@@ -125,7 +118,7 @@ describe("job follow-up states", () => {
     });
   });
 
-  it("keeps a job's progress lines and lays out its timeline", () => {
+  it("keeps a job's progress lines, each once", () => {
     let log = appendJobLog(undefined, job({ id: "g", status: "queued", updatedAt: T }));
     const step = (message: string, at: string) =>
       job({ id: "g", status: "running", progressMessage: message, updatedAt: at, startedAt: T });
@@ -133,82 +126,6 @@ describe("job follow-up states", () => {
     log = appendJobLog(log, step("Marka profili okunuyor", "2026-11-17T10:00:06.000Z"));
     log = appendJobLog(log, step("Görseller yükleniyor", "2026-11-17T10:01:00.000Z"));
     expect(log).toHaveLength(3);
-    const finished = job({
-      id: "g",
-      type: "content.generate",
-      status: "failed",
-      startedAt: T,
-      finishedAt: "2026-11-17T10:02:00.000Z",
-      error: "x",
-    });
-    expect(jobTimeline(finished, log).map((r) => r.label)).toEqual([
-      "Kuyruğa alındı",
-      "Başladı",
-      "Marka profili okunuyor",
-      "Görseller yükleniyor",
-      "Başarısız oldu",
-    ]);
-  });
-
-  it("finds a conversation's jobs, the active ones, and an approval's placing job", () => {
-    const jobs = [
-      job({
-        id: "a",
-        type: "content.generate",
-        status: "running",
-        payload: { conversationId: "c1" },
-        contentId: "x",
-      }),
-      job({ id: "b", type: "content.render", status: "queued", contentId: "p9" }),
-      job({ id: "c", type: "chat.turn", status: "running", payload: { conversationId: "c1" } }),
-      job({
-        id: "d",
-        type: "content.generate",
-        status: "succeeded",
-        payload: { conversationId: "c2" },
-      }),
-    ];
-    const mine = conversationJobs(jobs, "c1", new Set(["p9"]));
-    expect(mine.map((j) => j.id).sort()).toEqual(["a", "b"]);
-    expect(activeJobs(mine)).toHaveLength(2);
-    const placing = approvalFollowJob(
-      [
-        job({
-          id: "r",
-          type: "content.render",
-          status: "running",
-          contentId: "p1",
-          createdAt: "2026-11-17T10:05:00.000Z",
-        }),
-      ],
-      { contentId: "p1", decidedAt: "2026-11-17T10:05:00.000Z", status: "approved" },
-    );
-    expect(placing?.id).toBe("r");
-  });
-
-  it("links a step to the posts it queued", () => {
-    const parts: Message["parts"] = [
-      {
-        type: "tool_step",
-        id: "s1",
-        name: "get_brand_profile",
-        label: "Marka profili okundu",
-        state: "done",
-        summary: "Gituar",
-      },
-      {
-        type: "tool_step",
-        id: "s2",
-        name: "generate_post",
-        label: "Post üretimi kuyruğa alındı",
-        state: "done",
-        summary: "Kapo · 1 iş",
-      },
-      { type: "content_ref", contentId: "p1", version: null, note: "Üretiliyor" },
-    ];
-    const m = message("m", "assistant", parts);
-    expect(stepRefs(parts, 0, m, [])).toEqual([]);
-    expect(stepRefs(parts, 1, m, [])).toEqual(["p1"]);
   });
 });
 
@@ -224,8 +141,7 @@ describe("step rows", () => {
     summary: "Kapo Kullanım Rehberi · 1 iş",
   };
 
-  it("a step is one collapsed row that opens into its details", () => {
-    const onToggle = vi.fn();
+  it("a step is one row; it opens only into what it found, closed at first", () => {
     const group = {
       key: "g",
       steps: [generate],
@@ -234,25 +150,34 @@ describe("step rows", () => {
       isLive: false,
       summary: generate.label,
       hasErrors: false,
-      refs: { s2: ["p1"] },
     };
-    const view = withQuery(<StepLine group={group} onToggle={onToggle} />);
+    // Nothing more to say: a plain row, no chevron, nothing to open.
+    const plain = withQuery(<StepLine group={group} onToggle={() => undefined} />);
+    expect(screen.queryByRole("button", { name: /Post üretimi kuyruğa alındı/ })).toBeNull();
+    expect(document.querySelector('[data-step="s2"]')?.textContent).toContain(
+      "Kapo Kullanım Rehberi · 1 iş",
+    );
+    plain.unmount();
+    const onToggle = vi.fn();
+    const found = {
+      ...generate,
+      details: [{ title: "Kapo Kullanım Rehberi", sub: "Post", assetId: null, contentId: "p1" }],
+    };
+    const view = withQuery(<StepLine group={{ ...group, steps: [found] }} onToggle={onToggle} />);
     const row = screen.getByRole("button", { name: /Post üretimi kuyruğa alındı/ });
     expect(row).toHaveAttribute("aria-expanded", "false");
-    expect(row.textContent).toContain("Kapo Kullanım Rehberi · 1 iş");
     expect(screen.queryByTestId("step-details")).toBeNull();
     fireEvent.click(row);
     expect(onToggle).toHaveBeenCalledOnce();
     view.rerender(
       <QueryClientProvider client={new QueryClient()}>
-        <StepLine group={{ ...group, isExpanded: true }} onToggle={onToggle} />
+        <StepLine group={{ ...group, steps: [found], isExpanded: true }} onToggle={onToggle} />
       </QueryClientProvider>,
     );
     const details = screen.getByTestId("step-details");
     // What the step did, never the tool's code name (2026-12-07).
     expect(details.textContent).not.toContain("generate_post");
-    // The post's job is not in the feed (no API here): it still offers the post.
-    expect(within(details).getByRole("button", { name: "Postu aç" })).toBeInTheDocument();
+    expect(within(details).getByRole("button", { name: /Kapo Kullanım Rehberi/ })).toBeTruthy();
   });
 
   it("groups several steps; a running one spins with its elapsed time, an error is red", () => {
@@ -307,15 +232,15 @@ describe("step rows", () => {
 
 // --- consent follow-up ----------------------------------------------------------------------------
 
-describe("consent card follow-up", () => {
+describe("consent card", () => {
   const consent = {
     type: "consent" as const,
     consentId: "k1",
     tool: "generate_post",
     title: "AI görsel üretilsin mi?",
-    detail: null,
-    state: "allowed" as const,
-    decidedAt: T,
+    detail: "Ücretli",
+    state: "pending" as const,
+    decidedAt: null,
   };
   const stub = {
     acceptAndGenerate: vi.fn(),
@@ -325,45 +250,29 @@ describe("consent card follow-up", () => {
     decideConsent: vi.fn(),
     answerAll: vi.fn(),
   };
-  const step = {
-    type: "tool_step" as const,
-    id: "s",
-    name: "generate_post",
-    label: "Post üretimi başlatılıyor…",
-    state: "running" as const,
-    summary: null,
-  };
 
-  it("says the work goes on, was cut off, or is stuck", () => {
-    const m = message("m", "assistant", [step, consent], { status: "streaming" });
+  it("asks once; decided, it is one quiet line and what it allowed shows in the turn", () => {
+    const m = message("m", "assistant", [consent], { status: "streaming" });
     const view = withQuery(
-      <ConsentCard
-        message={m}
-        consent={consent}
-        busy={false}
-        controller={stub}
-        follow={{ step, refs: [], replyActive: true }}
-      />,
+      <ConsentCard message={m} consent={consent} busy={false} controller={stub} />,
     );
-    expect(screen.getByTestId("consent-follow")).toHaveAttribute("data-follow", "running");
-    expect(screen.getByText(/Devam ediyor · Post üretimi başlatılıyor/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Bir kez izin ver" }));
+    expect(stub.decideConsent).toHaveBeenCalledWith(m, consent, true);
+    const allowed = { ...consent, state: "allowed" as const, decidedAt: T };
     view.rerender(
       <QueryClientProvider client={new QueryClient()}>
-        <ConsentCard
-          message={m}
-          consent={consent}
-          busy={false}
-          controller={stub}
-          follow={{ step, refs: [], replyActive: false }}
-        />
+        <ConsentCard message={m} consent={allowed} busy={false} controller={stub} />
       </QueryClientProvider>,
     );
-    expect(screen.getByTestId("consent-follow")).toHaveAttribute("data-follow", "stuck");
-    expect(screen.getByText(/Takıldı · yanıt yarıda kaldı/)).toBeInTheDocument();
+    const line = document.querySelector('[data-consent="allowed"]') as HTMLElement;
+    expect(line.textContent).toBe("AI görsel üretilsin mi?· İzin verildi");
+    expect(screen.queryByRole("button")).toBeNull();
+    // No follow-up line of the work here: the production frames say it.
+    expect(screen.queryByTestId("consent-follow")).toBeNull();
   });
 });
 
-// --- the chat: post images in the viewer, the active jobs area, post follow-ups -------------------
+// --- the chat: post cells, their viewer, a post being made or failed --------------------------------
 
 function snapshot(messages: Message[]): ConversationStreamMessage {
   const s = state({ seq: 1, conversation: conversation({ lastSeq: 1 }) });
@@ -395,7 +304,7 @@ function chatApi(method: string, path: string) {
   return undefined;
 }
 
-async function openChat(jobs: Job[]) {
+async function openChat(jobs: Job[], covers = 2) {
   const live = renderLive(
     <>
       <ChatView id="c1" />
@@ -431,12 +340,14 @@ async function openChat(jobs: Job[]) {
       ]),
     );
   });
-  await waitFor(() => expect(screen.getAllByRole("button", { name: /^Slayt/ })).toHaveLength(3));
+  await waitFor(() =>
+    expect(screen.getAllByRole("button", { name: /^Post: / })).toHaveLength(covers),
+  );
   return { live, jobsSocket };
 }
 
-describe("chat post images and jobs", () => {
-  it("a slide opens the viewer across every post image; paging scrolls the chat", async () => {
+describe("chat post cells", () => {
+  it("a cover opens the viewer across every post image; paging scrolls the chat", async () => {
     const scrolled: Element[] = [];
     const original = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = function (this: Element) {
@@ -444,28 +355,40 @@ describe("chat post images and jobs", () => {
     };
     try {
       await openChat([]);
-      const slides = screen.getAllByRole("button", { name: /^Slayt/ });
-      fireEvent.click(slides[1] as HTMLElement); // the first post's second slide
-      expect(await screen.findByText("2 / 3")).toBeInTheDocument();
-      expect(screen.getByText("Birinci post · 2 / 2")).toBeInTheDocument();
-      // Its own thumbnail is the source (hidden while the viewer shows it).
-      const img = (i: number) => (slides[i] as HTMLElement).querySelector("img") as HTMLElement;
-      expect(img(1).style.visibility).toBe("hidden");
+      // Two posts of one turn: side by side in the grid, in the post's own shape.
+      const grid = screen.getByTestId("product-grid");
+      const covers = within(grid).getAllByRole("button", { name: /^Post: / });
+      expect(covers.map((c) => c.getAttribute("aria-label"))).toEqual([
+        "Post: Birinci post",
+        "Post: İkinci post",
+      ]);
+      expect((covers[0] as HTMLElement).style.aspectRatio).toBe("4 / 5");
+      const img = (i: number) => (covers[i] as HTMLElement).querySelector("img") as HTMLElement;
+      expect(img(0)).toHaveAttribute("src", "/api/assets/p1a/content");
+      fireEvent.click(covers[0] as HTMLElement);
+      expect(await screen.findByText("1 / 3")).toBeInTheDocument();
+      expect(screen.getByText("Birinci post · 1 / 2")).toBeInTheDocument();
+      // Its own cover is the source (hidden while the viewer shows it).
+      expect(img(0).style.visibility).toBe("hidden");
       const dialog = screen.getByRole("dialog", { name: "Görsel" });
       expect(within(dialog).getByRole("button", { name: "Postu aç" })).toBeInTheDocument();
 
+      // The first post's second slide: the chat stays at the post.
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      expect(screen.getByText("2 / 3")).toBeInTheDocument();
+      await waitFor(() => expect(scrolled.at(-1)).toBe(covers[0]));
       fireEvent.keyDown(window, { key: "ArrowRight" });
       expect(screen.getByText("3 / 3")).toBeInTheDocument();
       expect(within(dialog).getByText("İkinci post")).toBeInTheDocument();
-      await waitFor(() => expect(scrolled.at(-1)).toBe(slides[2]));
-      expect(img(2).style.visibility).toBe("hidden");
-      expect(img(1).style.visibility).toBe("");
+      await waitFor(() => expect(scrolled.at(-1)).toBe(covers[1]));
+      expect(img(1).style.visibility).toBe("hidden");
+      expect(img(0).style.visibility).toBe("");
     } finally {
       Element.prototype.scrollIntoView = original;
     }
   });
 
-  it("a turn's jobs sit in the chat under its reply and stay once done", async () => {
+  it("a post being made is one generating frame, nothing else follows it", async () => {
     const running = job({
       id: "g1",
       type: "content.generate",
@@ -474,20 +397,20 @@ describe("chat post images and jobs", () => {
       startedAt: T,
       updatedAt: new Date().toISOString(),
       progress: 0.4,
-      progressMessage: "Görseller hazırlanıyor",
+      progressMessage: "Wecra'da tasarlanıyor: update_nodes (7/40)",
       payload: { conversationId: "c1", title: "İkinci post", engine: "wecra" },
       workerId: "mac-1",
     });
-    const { jobsSocket } = await openChat([running]);
-    // Not above the composer any more: in the transcript, a framed task list always on show.
-    expect(screen.queryByTestId("active-jobs")).toBeNull();
-    const fold = await screen.findByTestId("turn-jobs");
-    expect(within(fold).getByRole("list", { name: "İşler" })).toBeInTheDocument();
-    const row = fold.querySelector('[data-job="g1"]') as HTMLElement;
-    expect(row.dataset.follow).toBe("running");
-    // A row opens into what the job did, step by step.
-    fireEvent.click(within(row).getByRole("button", { expanded: false }));
-    expect(within(row).getByRole("list", { name: "İşin adımları" })).toBeInTheDocument();
+    // p2 is being made: only p1 has its cover; p2 is the generating frame in the same place.
+    const { jobsSocket } = await openChat([running], 1);
+    const cell = document.querySelector('[data-post-content="p2"]') as HTMLElement;
+    const frame = within(cell).getByRole("button", { name: "Post üretiliyor" });
+    expect(frame.dataset.generating).toBe("true");
+    // No title, no technical line, no second list of the same job (2026-12-10, Burak).
+    expect(cell.textContent).toBe("");
+    expect(document.body.textContent).not.toContain("update_nodes");
+    expect(screen.queryByTestId("turn-jobs")).toBeNull();
+    expect(screen.queryByText(/Çalışıyor|Bekliyor/)).toBeNull();
     act(() =>
       jobsSocket.push({
         type: "job.updated",
@@ -499,19 +422,14 @@ describe("chat post images and jobs", () => {
         },
       }),
     );
-    // Done: it stays, with a check.
-    await waitFor(() =>
-      expect(
-        (screen.getByTestId("turn-jobs").querySelector('[data-job="g1"]') as HTMLElement).dataset
-          .follow,
-      ).toBe("done"),
-    );
-    // The row opens from anywhere on it, its step list still there.
-    const doneRow = screen.getByTestId("turn-jobs").querySelector('[data-job="g1"]') as HTMLElement;
-    expect(within(doneRow).getByRole("list", { name: "İşin adımları" })).toBeInTheDocument();
+    // Done: its cover settles in the same frame, still no job list.
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /^Post: / })).toHaveLength(2));
+    const done = document.querySelector('[data-post-content="p2"]') as HTMLElement;
+    expect(done.dataset.state).toBe("done");
+    expect(screen.queryByTestId("turn-jobs")).toBeNull();
   });
 
-  it("a failed generation shows Takıldı with the reason and retries", async () => {
+  it("a failed generation is the red frame with the reason and 'Yeniden dene'", async () => {
     const failed = job({
       id: "g2",
       type: "content.generate",
@@ -520,18 +438,17 @@ describe("chat post images and jobs", () => {
       error: "Tasarım ajanı yanıt vermedi",
       payload: { conversationId: "c1", title: "İkinci post" },
     });
-    const { live } = await openChat([failed]);
-    const card = document.querySelector('[data-post-content="p2"]') as HTMLElement;
-    const line = await waitFor(() => {
-      const el = card.querySelector('[data-follow="stuck"]');
-      if (!el) throw new Error("no follow line");
-      return el as HTMLElement;
-    });
-    expect(line.textContent).toContain("Takıldı");
+    const { live } = await openChat([failed], 1);
+    const cell = document.querySelector('[data-post-content="p2"]') as HTMLElement;
+    expect(cell.dataset.state).toBe("failed");
+    expect(within(cell).getByRole("button", { name: "Post üretilemedi" }).dataset.tone).toBe(
+      "stuck",
+    );
+    const line = cell.querySelector('[data-follow="stuck"]') as HTMLElement;
     expect(line.textContent).toContain("Tasarım ajanı yanıt vermedi");
     // The stale "Üretiliyor" note is gone.
-    expect(card.textContent).not.toContain("Üretiliyor");
-    fireEvent.click(within(line).getByRole("button", { name: /Yeniden dene/ }));
+    expect(cell.textContent).not.toContain("Üretiliyor");
+    fireEvent.click(within(line).getByRole("button", { name: "Yeniden dene" }));
     await waitFor(() =>
       expect(live.calls.some((c) => c.method === "POST" && c.path === "/api/jobs/g2/retry")).toBe(
         true,

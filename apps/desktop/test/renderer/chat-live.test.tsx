@@ -11,17 +11,15 @@ import {
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  generationNotStarted,
-  PlanProposalCard,
-  QuestionCard,
-} from "../../src/renderer/components/chat/blocks.tsx";
 import { TranscriptItems } from "../../src/renderer/components/chat/chat-view.tsx";
 import { Composer } from "../../src/renderer/components/chat/composer.tsx";
 import { NewChatView } from "../../src/renderer/components/chat/new-chat-view.tsx";
+import { PlanProposalCard } from "../../src/renderer/components/chat/plan-card.tsx";
+import { QuestionCard } from "../../src/renderer/components/chat/question-card.tsx";
+import { generationNotStarted } from "../../src/renderer/features/posts/plan-model.ts";
 import { ApiContext } from "../../src/renderer/lib/api.ts";
 import { sendProblem } from "../../src/renderer/lib/composer.ts";
-import { buildTranscript } from "../../src/renderer/lib/transcript.ts";
+import { buildTurns, turnsOf } from "../../src/renderer/lib/turns.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
 import {
   ConversationCache,
@@ -173,7 +171,17 @@ describe("A2: Onayla ve üret when the generation cannot start", () => {
       answerAll: vi.fn(),
     };
     render(<PlanProposalCard plan={started} busy={false} controller={stub} onEdit={() => {}} />);
-    expect(screen.getByText(/Üretim: 0\/1 hazır · 1 tasarlanıyor/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Üret" })).toBeNull();
+    // In the chat a started plan is its production board, not this card.
+    const [turn] = turnsOf(
+      buildTurns({
+        hasState: true,
+        plans: [started],
+        messages: [message("a1", "assistant", [{ type: "plan_proposal", planId: started.id }])],
+      }),
+    );
+    expect(turn?.replies).toEqual([]);
+    expect(turn?.products.plans[0]?.tiles.map((t) => t.state)).toEqual(["making"]);
   });
 
   const cardStub = () => ({
@@ -275,14 +283,16 @@ describe("A2: Onayla ve üret when the generation cannot start", () => {
     expect(screen.queryByRole("button", { name: "Üret" })).toBeNull();
   });
 
-  it("transcript blocks carry the plan's failure", () => {
-    const items = buildTranscript({
+  it("a plan whose generation failed stays its card (with the failure), not a board", () => {
+    const items = buildTurns({
       hasState: true,
       messages: [message("a1", "assistant", [{ type: "plan_proposal", planId: "pl1" }])],
       plans: [plan([])],
       planErrors: { pl1: "olmadı" },
     });
-    const assistant = items.find((i) => i.kind === "assistant");
+    const turn = turnsOf(items)[0];
+    expect(turn?.products.plans).toEqual([]);
+    const assistant = turn?.replies[0];
     expect(assistant?.kind === "assistant" && assistant.blocks[0]).toMatchObject({
       kind: "plan",
       generateError: "olmadı",
@@ -613,7 +623,7 @@ describe("the error block's Yeniden dene", () => {
     const retryLast = vi.fn(async () => true);
     const stub = { retryLast, toggleSteps: vi.fn() } as unknown as ConversationController;
     const items = (extra: ReturnType<typeof message>[] = []) =>
-      buildTranscript({
+      buildTurns({
         hasState: true,
         messages: [
           message("u1", "user", [text("bir")]),

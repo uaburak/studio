@@ -1,9 +1,16 @@
 // A conversation: the transcript (710 pt column, follows the bottom without jumps), the glass
 // composer floating over it, the status line, "jump to latest".
-import type { Conversation, ConversationAlias, Job, WorkerPresence } from "@studio/contract";
+import type {
+  ApprovalRequest,
+  Conversation,
+  ConversationAlias,
+  Job,
+  WorkerPresence,
+} from "@studio/contract";
 import { useQueryClient } from "@tanstack/react-query";
 import { useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useConversationApprovals } from "../../features/approvals/approvals-data.ts";
 import { DemoChat } from "../../features/chat-demo/demo-chat.tsx";
 import { isDemoCommand } from "../../features/chat-demo/script.ts";
 import { AgencyReplyComposer } from "../../features/client-chat/agency-reply.tsx";
@@ -17,9 +24,8 @@ import {
   postThumb,
 } from "../../features/posts/chat-post-lightbox.ts";
 import { openPostDetail } from "../../features/posts/store.ts";
-import { conversationJobs, jobsByTurn } from "../../lib/job-follow.ts";
 import { ScrollFollower, type ScrollMetrics, showJumpToLatest } from "../../lib/scroll-follow.ts";
-import { buildTranscript, type TranscriptItem } from "../../lib/transcript.ts";
+import { buildTurns, type ChatItem, turnsOf } from "../../lib/turns.ts";
 import { canRunChat } from "../../lib/usage.ts";
 import { useAppStore } from "../../state/app-store.ts";
 import type { ConversationController, ConversationSnapshot } from "../../state/conversation.ts";
@@ -29,11 +35,11 @@ import { useConversationActions } from "../shell/conversation-actions.ts";
 import { Button, cn, WorkingDots } from "../ui/controls.tsx";
 import { ErrorDetail } from "../ui/error-detail.tsx";
 import { IconArrowUp, IconClose } from "../ui/icons.tsx";
-import { EventLine, WorkingLine } from "./blocks.tsx";
 import { Composer, type ComposerHandle } from "./composer.tsx";
-import { TurnJobs } from "./job-follow.tsx";
-import { AssistantMessage, QueuedBubble, UserBubble } from "./messages.tsx";
+import { MentionEntities } from "./markdown.tsx";
+import { QueuedBubble } from "./messages.tsx";
 import { StatusLine } from "./status-line.tsx";
+import { TurnView } from "./turn.tsx";
 
 export const COLUMN = "mx-auto w-full max-w-[758px] px-6";
 
@@ -122,47 +128,24 @@ export function ChatView({ id }: { id: string }) {
   const [demo, setDemo] = useState(false);
   const follow = useFollowBottom();
   const older = useOlderMessages(controller, conversation, follow.scroller);
-  const presence: WorkerPresence | null = state?.presence ?? jobs.presence;
+  const presence = state?.presence ?? jobs.presence;
   const aliases = state?.aliases ?? [];
   const entities = useMentionCandidates(state?.conversation.brandId ?? null);
+  const entityBrandId = state?.conversation.brandId ?? null;
+  const mentionEntities = useMemo(
+    () => ({
+      entities,
+      onEntity: (entity: { kind: "product" | "content"; id: string }) =>
+        openEntityMention(entity, entityBrandId),
+    }),
+    [entities, entityBrandId],
+  );
 
   useLayoutEffect(() => {
     if (focusSignal) composer.current?.focus();
   }, [focusSignal]);
 
-  const items = useMemo(
-    () =>
-      buildTranscript({
-        hasState: state !== null,
-        connectionTrouble: conversation.live === "closed",
-        messages: state?.messages ?? [],
-        plans: state?.plans ?? [],
-        aliases,
-        activeRun: state?.activeRun ?? null,
-        runWaitingForMac: state?.activeRun?.status === "queued" && !canRunChat(presence),
-        isOnline: presence?.online ?? true,
-        expandedSteps: conversation.expandedSteps,
-        busyPlans: conversation.busyPlans,
-        busyQuestions: conversation.busyQuestions,
-        busyConsents: conversation.busyConsents,
-        planErrors: conversation.planErrors,
-        queue: conversation.queue,
-        stepStarts: conversation.stepStarts,
-      }),
-    [
-      state,
-      aliases,
-      presence,
-      conversation.live,
-      conversation.expandedSteps,
-      conversation.busyPlans,
-      conversation.busyQuestions,
-      conversation.busyConsents,
-      conversation.planErrors,
-      conversation.queue,
-      conversation.stepStarts,
-    ],
-  );
+  const items = useChatItems(id, conversation, presence, jobs.jobs);
 
   const queryClient = useQueryClient();
   const reduceMotion = useReducedMotion() === true;
@@ -178,13 +161,18 @@ export function ChatView({ id }: { id: string }) {
       );
       if (!box) return false;
       const thumb = (i: number) => postThumb(scroller.current, box.owners[i]);
+      // A post cell shows its cover only: paging to its other slides follows the cell itself.
+      const cell = (i: number) => {
+        const owner = box.owners[i];
+        return owner ? postThumb(scroller.current, { ...owner, slide: 0 }) : null;
+      };
       openLightbox({
         images: box.images,
         index: box.index,
-        // The clicked thumbnail itself for the opened image; the others in this transcript only.
+        // The clicked cover itself for the opened image; the other covers in this transcript.
         sourceOf: (i) => (i === box.index && clicked?.isConnected ? clicked : thumb(i)),
         onIndexChange: (i) => {
-          const el = thumb(i);
+          const el = cell(i);
           if (!el) return;
           pauseFollow();
           el.scrollIntoView?.({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
@@ -201,12 +189,6 @@ export function ChatView({ id }: { id: string }) {
     },
     [queryClient, openLightbox, scroller, pauseFollow, reduceMotion],
   );
-
-  // Each turn's jobs (its own and its posts'), in the chat under the turn's last reply.
-  const turnJobs = useMemo(() => {
-    const contentIds = new Set(chatPostEntries(items).map((e) => e.contentId));
-    return jobsByTurn(items, conversationJobs(jobs.jobs, id, contentIds));
-  }, [items, jobs.jobs, id]);
 
   const onMention = (aliasId: string) => {
     const alias = aliases.find((a) => a.id === aliasId);
@@ -228,7 +210,8 @@ export function ChatView({ id }: { id: string }) {
   const working = conversation.isReplyActive;
   /** A customer conversation: the agency answers the customer; no talking to the agent here. */
   const clientChat = state?.conversation.audience === "client";
-  if (demo) return <DemoChat onExit={() => setDemo(false)} />;
+  if (demo)
+    return <DemoChat brandId={state?.conversation.brandId ?? null} onExit={() => setDemo(false)} />;
   return (
     <div className="relative min-h-0 flex-1">
       <div
@@ -246,22 +229,23 @@ export function ChatView({ id }: { id: string }) {
         <div ref={follow.content} className={cn(COLUMN, "pt-7 pb-[148px]")}>
           <OlderMessages snapshot={conversation} onLoad={older.load} />
           <ChatPostLightboxContext.Provider value={openPostImages}>
-            <TranscriptItems
-              items={items}
-              aliases={aliases}
-              controller={controller}
-              brandId={state?.conversation.brandId ?? null}
-              scroller={follow.scroller}
-              onFocusScroll={follow.pause}
-              onMention={onMention}
-              onEditPlan={() => {
-                setPlaceholder("Planda neyi değiştireyim?");
-                composer.current?.focus();
-              }}
-              onEditQueued={(text) => composer.current?.setText(text)}
-              audience={clientChat ? "client" : "owner"}
-              turnJobs={turnJobs}
-            />
+            <MentionEntities.Provider value={mentionEntities}>
+              <TranscriptItems
+                items={items}
+                aliases={aliases}
+                controller={controller}
+                brandId={state?.conversation.brandId ?? null}
+                scroller={follow.scroller}
+                onFocusScroll={follow.pause}
+                onMention={onMention}
+                onEditPlan={() => {
+                  setPlaceholder("Planda neyi değiştireyim?");
+                  composer.current?.focus();
+                }}
+                onEditQueued={(text) => composer.current?.setText(text)}
+                audience={clientChat ? "client" : "owner"}
+              />
+            </MentionEntities.Provider>
           </ChatPostLightboxContext.Provider>
         </div>
       </div>
@@ -334,6 +318,64 @@ export function ChatView({ id }: { id: string }) {
   );
 }
 
+/**
+ * The conversation as turns (lib/turns.ts): its messages, what its jobs are doing now, and its
+ * picture cards (what each is for, the owner's decision).
+ */
+export function useChatItems(
+  conversationId: string,
+  conversation: Pick<
+    ConversationSnapshot,
+    | "state"
+    | "live"
+    | "expandedSteps"
+    | "busyPlans"
+    | "busyQuestions"
+    | "busyConsents"
+    | "planErrors"
+    | "queue"
+    | "stepStarts"
+  > | null,
+  presence: WorkerPresence | null,
+  jobs: readonly Job[],
+): ChatItem[] {
+  const state = conversation?.state ?? null;
+  const approvalList = useConversationApprovals(
+    conversationId,
+    state !== null && state.conversation.audience !== "client",
+  );
+  const approvals = useMemo(
+    () => new Map<string, ApprovalRequest>((approvalList.data ?? []).map((a) => [a.id, a])),
+    [approvalList.data],
+  );
+  return useMemo(
+    () =>
+      conversation
+        ? buildTurns({
+            hasState: state !== null,
+            connectionTrouble: conversation.live === "closed",
+            messages: state?.messages ?? [],
+            plans: state?.plans ?? [],
+            aliases: state?.aliases ?? [],
+            activeRun: state?.activeRun ?? null,
+            runWaitingForMac: state?.activeRun?.status === "queued" && !canRunChat(presence),
+            isOnline: presence?.online ?? true,
+            expandedSteps: conversation.expandedSteps,
+            busyPlans: conversation.busyPlans,
+            busyQuestions: conversation.busyQuestions,
+            busyConsents: conversation.busyConsents,
+            planErrors: conversation.planErrors,
+            queue: conversation.queue,
+            stepStarts: conversation.stepStarts,
+            conversationId,
+            jobs,
+            approvals,
+          })
+        : [],
+    [conversation, state, presence, conversationId, jobs, approvals],
+  );
+}
+
 /** An archived conversation (opened from Arşiv) is read-only until it is taken back. */
 function ArchivedBar({ conversation }: { conversation: Conversation }) {
   const actions = useConversationActions();
@@ -357,11 +399,9 @@ function ArchivedBar({ conversation }: { conversation: Conversation }) {
   );
 }
 
-/** The message a transcript item shows (users' and the assistant's), else null. */
-export function itemMessageId(item: TranscriptItem): string | null {
-  if (item.kind === "user") return item.id;
-  if (item.kind === "assistant") return item.message.id;
-  return null;
+/** The chat shows this message (in one of its turns). */
+function showsMessage(items: readonly ChatItem[], messageId: string): boolean {
+  return turnsOf(items).some((turn) => turn.messageIds.includes(messageId));
 }
 
 /**
@@ -371,7 +411,7 @@ export function itemMessageId(item: TranscriptItem): string | null {
  */
 export function useMessageFocus(
   conversationId: string,
-  items: readonly TranscriptItem[],
+  items: readonly ChatItem[],
   onBeforeScroll?: () => void,
   /**
    * Loads older messages until `messageId` is in the transcript (ConversationController
@@ -396,7 +436,7 @@ export function useMessageFocus(
   useEffect(() => {
     if (!request || request.conversationId !== conversationId) return;
     const target = request.messageId;
-    if (!items.some((i) => itemMessageId(i) === target)) {
+    if (!showsMessage(items, target)) {
       const load = ensureRef.current;
       if (!load) {
         if (ready) useFocusRequests.getState().takeMessage(request.nonce);
@@ -527,33 +567,6 @@ export function OlderMessages({
   );
 }
 
-function MessageAnchor({
-  id,
-  highlighted,
-  className,
-  children,
-}: {
-  id: string;
-  highlighted: boolean;
-  className?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div
-      data-message-id={id}
-      data-highlighted={highlighted || undefined}
-      className={cn(
-        "rounded-[14px] transition-[background-color,box-shadow] duration-700 ease-out",
-        highlighted &&
-          "bg-accent-subtle/40 shadow-[0_0_0_8px_color-mix(in_srgb,var(--accent-subtle)_40%,transparent)]",
-        className,
-      )}
-    >
-      {children}
-    </div>
-  );
-}
-
 export function TranscriptItems({
   items,
   aliases,
@@ -565,13 +578,10 @@ export function TranscriptItems({
   onEditPlan,
   onEditQueued,
   audience = "owner",
-  turnJobs,
 }: {
-  /** The jobs shown after an item (its turn's jobs), by item index. */
-  turnJobs?: ReadonlyMap<number, Job[]>;
   /** A customer conversation: who wrote each message is shown (customer / agency / agent). */
   audience?: "owner" | "client";
-  items: TranscriptItem[];
+  items: ChatItem[];
   aliases: ConversationAlias[];
   controller: ConversationController;
   /** The conversation's brand (an @product chip opens the product on it). */
@@ -595,11 +605,12 @@ export function TranscriptItems({
     scroller,
   );
   // Only the last reply's error offers "Yeniden dene", and only while nothing runs or waits.
-  const busy = items.some((i) => i.kind === "working" || i.kind === "queued");
-  let lastAssistant = -1;
+  const busy = items.some(
+    (i) => i.kind === "queued" || (i.kind === "turn" && i.turn.working !== null),
+  );
+  let lastTurn = -1;
   items.forEach((item, index) => {
-    if (item.kind === "assistant") lastAssistant = index;
-    else if (item.kind === "user") lastAssistant = -1;
+    if (item.kind === "turn") lastTurn = index;
   });
   return (
     <>
@@ -618,72 +629,20 @@ export function TranscriptItems({
                 Henüz mesaj yok.
               </div>
             );
-          case "user":
+          case "turn":
             return (
-              <MessageAnchor
+              <TurnView
                 key={item.key}
-                id={item.id}
-                highlighted={highlight === item.id}
-                className="my-5 first:mt-0"
-              >
-                <UserBubble
-                  text={item.text}
-                  mentions={item.mentions}
-                  entityMentions={item.entityMentions}
-                  images={item.images}
-                  aliases={aliases}
-                  onMention={onMention}
-                  onEntity={(mention) => openEntityMention(mention, brandId)}
-                  author={
-                    audience === "client"
-                      ? item.authorKind === "agency"
-                        ? "agency"
-                        : "client"
-                      : null
-                  }
-                />
-              </MessageAnchor>
-            );
-          case "assistant":
-            return (
-              <MessageAnchor
-                key={item.key}
-                id={item.message.id}
-                highlighted={highlight === item.message.id}
-              >
-                {audience === "client" && (
-                  <div data-author="assistant" className="mb-1 text-footnote font-medium text-fg-3">
-                    Ajan · müşteriye cevap
-                  </div>
-                )}
-                <AssistantMessage
-                  item={item}
-                  aliases={aliases}
-                  controller={controller}
-                  onMention={onMention}
-                  onEditPlan={onEditPlan}
-                  onRetry={
-                    audience !== "client" && index === lastAssistant && !busy && !item.isStreaming
-                      ? () => controller.retryLast()
-                      : undefined
-                  }
-                />
-                {turnJobs?.get(index) && <TurnJobs jobs={turnJobs.get(index) as Job[]} />}
-              </MessageAnchor>
-            );
-          case "event":
-            return <EventLine key={item.key} text={item.text} />;
-          case "working":
-            return (
-              <WorkingLine
-                key={item.key}
-                working={item.working}
-                onOpenGroup={
-                  item.working.groupKey
-                    ? () => controller.toggleSteps(item.working.groupKey as string)
-                    : undefined
-                }
-                onCancel={() => void controller.cancelRun()}
+                turn={item.turn}
+                isLast={index === lastTurn}
+                busy={busy}
+                aliases={aliases}
+                controller={controller}
+                brandId={brandId}
+                highlight={highlight}
+                audience={audience}
+                onMention={onMention}
+                onEditPlan={onEditPlan}
               />
             );
           case "queued":

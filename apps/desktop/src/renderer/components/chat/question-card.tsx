@@ -33,6 +33,7 @@ import {
 import type { ConversationController } from "../../state/conversation.ts";
 import { Button, cn, Kbd } from "../ui/controls.tsx";
 import { IconCheck, IconChevronLeft, IconChevronRight } from "../ui/icons.tsx";
+import { CheckMark } from "./fold.tsx";
 
 export type QuestionActions = Pick<ConversationController, "answerAll">;
 
@@ -58,7 +59,7 @@ function AnsweredCard({ questions }: { questions: readonly QuestionPart[] }) {
     <div className="my-3.5 rounded-[12px] border border-hairline px-4 py-2.5">
       {questions.map((q) => (
         <div key={q.questionId} className="flex items-baseline gap-2 py-1 text-body">
-          <IconCheck size={13} className="shrink-0 translate-y-[2px] text-fg-3" />
+          <CheckMark className="translate-y-[2px]" />
           <span className="min-w-0 flex-1">
             <span className="text-fg-2">{q.header ?? q.prompt}</span>
             <span className="text-fg-3"> · </span>

@@ -85,6 +85,7 @@ export async function mentionCandidates(db: Db, brandId: string): Promise<Mentio
       id: contents.id,
       title: contents.title,
       status: contents.status,
+      type: contents.type,
       versionId: contents.currentVersionId,
     })
     .from(contents)
@@ -120,6 +121,7 @@ export async function mentionCandidates(db: Db, brandId: string): Promise<Mentio
         imageAssetId: (p.versionId ? covers.get(p.versionId) : null) ?? null,
         detail: p.status,
         pendingApprovals: pending.get(p.id) ?? 0,
+        contentType: p.type,
       }),
     ),
   ];

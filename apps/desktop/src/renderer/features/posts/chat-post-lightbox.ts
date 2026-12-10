@@ -1,18 +1,17 @@
-// The chat's image viewer over its post cards (plain values): a click on a post's slide opens
-// the viewer on it among every post image of the conversation, in transcript order (each post
-// once, at the card that was clicked or else its latest card); ‹ › page across posts and the
-// chat follows (`postThumb` finds the thumbnail to scroll to and to zoom back into).
+// The chat's image viewer over its post cells (plain values): a click on a post's picture opens
+// the viewer on it among every post image of the conversation, in chat order (each post once, at
+// the cell that was clicked or else its latest cell); ‹ › page across posts and the chat follows
+// (`postThumb` finds the frame to scroll to and to zoom back into). The original files only.
 import type { Content, ContentVersion } from "@studio/contract";
 import type { QueryClient } from "@tanstack/react-query";
 import { createContext } from "react";
+import { assetUrl } from "../../lib/api.ts";
 import type { LightboxImage } from "../../lib/lightbox.ts";
-import { thumbUrl } from "../../lib/thumbnail.ts";
-import type { TranscriptItem } from "../../lib/transcript.ts";
+import type { ChatItem } from "../../lib/turns.ts";
 import { postKeys } from "./data.ts";
-import { viewerUrl } from "./post-lightbox.ts";
 import { coverAssetId } from "./post-media.tsx";
 
-/** A post card in the transcript: its unique key (message + block) and its post. */
+/** A post cell in the chat: its unique key (turn + cell) and its post. */
 export interface ChatPostEntry {
   key: string;
   contentId: string;
@@ -35,16 +34,18 @@ export interface ChatPostData {
   version: ContentVersion | null;
 }
 
-/** The CSS width the chat's slide thumbnails are drawn at (their URL: already in the cache). */
-export const CHAT_THUMB_WIDTH = 96;
+/** A post cell's key in the chat (turn + cell). */
+export function chatPostKey(turnKey: string, cellKey: string): string {
+  return `${turnKey}:${cellKey}`;
+}
 
-/** Every post card of a transcript, in order. */
-export function chatPostEntries(items: readonly TranscriptItem[]): ChatPostEntry[] {
+/** Every post cell of the chat, in order. */
+export function chatPostEntries(items: readonly ChatItem[]): ChatPostEntry[] {
   return items.flatMap((item) =>
-    item.kind === "assistant"
-      ? item.blocks.flatMap((block) =>
-          block.kind === "post"
-            ? [{ key: `${item.message.id}:${block.key}`, contentId: block.contentId }]
+    item.kind === "turn"
+      ? item.turn.products.cells.flatMap((cell) =>
+          cell.kind === "post"
+            ? [{ key: chatPostKey(item.turn.key, cell.key), contentId: cell.contentId }]
             : [],
         )
       : [],
@@ -68,8 +69,7 @@ function imagesOf(post: ChatPostData): { image: LightboxImage; slide: number }[]
               width: first?.width ?? null,
               height: first?.height ?? null,
               caption: title,
-              url: viewerUrl(cover),
-              preview: thumbUrl(cover, CHAT_THUMB_WIDTH),
+              url: assetUrl(cover),
               playable: true,
             },
           },
@@ -88,8 +88,7 @@ function imagesOf(post: ChatPostData): { image: LightboxImage; slide: number }[]
       width: r.width,
       height: r.height,
       caption: title,
-      url: viewerUrl(r.assetId),
-      preview: thumbUrl(r.assetId, CHAT_THUMB_WIDTH),
+      url: assetUrl(r.assetId),
       group: { id: post.content.id, index, count: rendered.length },
     },
   }));

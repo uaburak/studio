@@ -90,6 +90,38 @@ export const SPECIAL_DAY_TONE_GUIDE: Record<SpecialDayTone, string> = {
   farkindalik: "farkındalık / bilgi tonu; markanın uzmanlığıyla ilgili faydalı bir bilgi",
 };
 
+/**
+ * A special-day story picture's mood: the special-day tones plus `yas` (grief, a disaster, a
+ * condolence: "geçmiş olsun", "başsağlığı").
+ */
+export const OccasionTone = z.enum([...SpecialDayTone.options, "yas"]).meta({ id: "OccasionTone" });
+export type OccasionTone = z.infer<typeof OccasionTone>;
+
+/** Where the story's headline and message will sit (the picture keeps that room calm). */
+export const OccasionTextArea = z
+  .enum(["top", "center", "bottom", "none"])
+  .meta({ id: "OccasionTextArea" });
+export type OccasionTextArea = z.infer<typeof OccasionTextArea>;
+
+/**
+ * A special-day picture (özel gün hikâyesi): the worker wraps `prompt` (the owner's own wish)
+ * in the house special-day base prompt (worker image/special-day-prompt.ts) — one full-bleed,
+ * text-free photograph with room for the headline and the logo added later in the design.
+ */
+export const ImageOccasion = z
+  .object({
+    /** The day ("10 Kasım", "Kurban Bayramı", "Sel felaketi"). */
+    name: z.string().trim().min(1).max(200),
+    /** Absent: inferred from the name. */
+    tone: OccasionTone.optional(),
+    /** Absent: `top`. */
+    textArea: OccasionTextArea.optional(),
+    /** The brand's world in a few words ("tarım ilaçları ve gübre"); optional. */
+    brandWorld: z.string().trim().max(300).optional(),
+  })
+  .meta({ id: "ImageOccasion" });
+export type ImageOccasion = z.infer<typeof ImageOccasion>;
+
 export const SpecialDayImportance = z
   .enum(["high", "normal", "low"])
   .meta({ id: "SpecialDayImportance" });

@@ -9,12 +9,12 @@ import { type EditorApi, PostEditor } from "../../src/renderer/features/post-det
 import { EditorView } from "../../src/renderer/features/post-detail/post-detail.tsx";
 import { usePostActions } from "../../src/renderer/features/posts/actions.ts";
 import { buildBoard } from "../../src/renderer/features/posts/board.ts";
-import { ChatPostCard } from "../../src/renderer/features/posts/chat-post-card.tsx";
+import { ChatPostCell } from "../../src/renderer/features/posts/chat-post-card.tsx";
 import { postKeys } from "../../src/renderer/features/posts/data.ts";
 import { Board } from "../../src/renderer/features/posts/posts-page.tsx";
 import { usePostsStore } from "../../src/renderer/features/posts/store.ts";
 import { ApiContext } from "../../src/renderer/lib/api.ts";
-import { buildTranscript } from "../../src/renderer/lib/transcript.ts";
+import { buildTurns, type PostCell, turnsOf } from "../../src/renderer/lib/turns.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
 import { message } from "./fixtures.ts";
 import {
@@ -64,42 +64,88 @@ afterEach(() => {
   useAppStore.setState({ toasts: [], lightbox: null });
 });
 
-describe("chat post card", () => {
-  it("shows the referred post's title, status and slides and opens it", async () => {
+function cell(over: Partial<PostCell> = {}): PostCell {
+  return {
+    kind: "post",
+    key: "post-p1",
+    contentId: "p1",
+    messageId: "m1",
+    live: true,
+    state: "done",
+    job: null,
+    stage: null,
+    type: null,
+    version: null,
+    ...over,
+  };
+}
+
+describe("chat post cell", () => {
+  it("is the post's cover in its own frame, its title over it on hover; both open the post", async () => {
     const v = version("p1", 2, [
       slide({ renderedAssetId: "r1" }),
       slide({ renderedAssetId: "r2" }),
     ]);
     const c = contentFor(v);
-    providers(<ChatPostCard contentId="p1" version={2} note="İlk taslak" />, {}, (q) => {
+    providers(<ChatPostCell cell={cell()} cardKey="t-u1:post-p1" single />, {}, (q) => {
       q.setQueryData(postKeys.content("p1"), c);
       q.setQueryData(postKeys.version("p1", 2), v);
     });
-    expect(screen.getByText("Hasat sonrası toprak bakımı")).toBeInTheDocument();
-    // State, version and note in grey words (no pills).
-    expect(screen.getByText("· Onay bekliyor · v2 · İlk taslak")).toBeInTheDocument();
-    const thumbs = screen.getAllByRole("button", { name: /^Slayt/ });
-    expect(thumbs).toHaveLength(2);
-    // A small copy (A4), not the full render.
-    expect((thumbs[1] as HTMLElement).querySelector("img")).toHaveAttribute(
-      "src",
-      "/api/assets/r2/thumbnail?w=160",
-    );
-    await userEvent.click(thumbs[0] as HTMLElement);
+    const frame = screen.getByRole("button", { name: "Post: Hasat sonrası toprak bakımı" });
+    expect(frame.style.aspectRatio).toBe("4 / 5");
+    // The original file, loaded lazily (one file per picture: no thumbnail copies).
+    const img = frame.querySelector("img");
+    expect(img).toHaveAttribute("src", "/api/assets/r1/content");
+    expect(img).toHaveAttribute("loading", "lazy");
+    expect(img).toHaveAttribute("decoding", "async");
+    // Its title over the cover, as on every picture; a carousel says how many slides it has.
+    const caption = screen.getByTestId("picture-name");
+    expect(caption.textContent).toBe("Hasat sonrası toprak bakımı · 2 slayt");
+    expect(screen.queryByText(/Onay bekliyor|Üretiliyor/)).toBeNull();
+    // No chat viewer around it: the cover opens the post.
+    await userEvent.click(frame);
     expect(usePostsStore.getState().opened?.contentId).toBe("p1");
     usePostsStore.getState().close();
     await userEvent.click(
-      screen.getByRole("button", { name: "Postu aç: Hasat sonrası toprak bakımı" }),
+      screen.getByRole("button", { name: "Post menüsü: Hasat sonrası toprak bakımı" }),
     );
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Postu aç/ }));
     expect(usePostsStore.getState().opened?.contentId).toBe("p1");
   });
 
+  it("while being made is the frame alone, in its shape; a story is never called a post", () => {
+    providers(<ChatPostCell cell={cell({ state: "making", type: "story" })} cardKey="k" single />);
+    const frame = screen.getByRole("button", { name: "Story üretiliyor" });
+    expect(frame.style.aspectRatio).toBe("9 / 16");
+    expect(frame.dataset.generating).toBe("true");
+    expect(frame.querySelector("img")).toBeNull();
+    expect(frame.closest("[data-post-content]")?.textContent).toBe("");
+  });
+
+  it("failed, is red with one line and 'Yeniden dene'", async () => {
+    const retry = vi.fn(async () => ({}));
+    const failed = job({
+      id: "g9",
+      type: "content.generate",
+      status: "failed",
+      error: "Zaman aşımı",
+    });
+    providers(<ChatPostCell cell={cell({ state: "failed", job: failed })} cardKey="k" single />, {
+      jobs: { retry },
+    });
+    const frame = screen.getByRole("button", { name: "Post üretilemedi" });
+    expect(frame.dataset.tone).toBe("stuck");
+    expect(screen.getByText("Zaman aşımı")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Yeniden dene" }));
+    expect(retry).toHaveBeenCalledWith("g9");
+  });
+
   it("says when the post is gone, and only waits while the server is down", () => {
-    const first = providers(<ChatPostCard contentId="nope" note={null} />);
+    const first = providers(<ChatPostCell cell={cell({ contentId: "nope" })} cardKey="k" single />);
     // No host: not "gone" (A10).
     expect(screen.getByText("Post, sunucu açılınca görünecek")).toBeInTheDocument();
     first.unmount();
-    providers(<ChatPostCard contentId="nope" note={null} />, {}, (q) => {
+    providers(<ChatPostCell cell={cell({ contentId: "nope" })} cardKey="k" single />, {}, (q) => {
       q.getQueryCache()
         .build(q, { queryKey: postKeys.content("nope") })
         .setState({
@@ -111,23 +157,19 @@ describe("chat post card", () => {
     expect(screen.getByText("Post bulunamadı")).toBeInTheDocument();
   });
 
-  it("comes from a content_ref part of a reply", () => {
-    const items = buildTranscript({
-      hasState: true,
-      messages: [
-        message("m1", "assistant", [
-          { type: "content_ref", contentId: "p1", version: 3, note: "Hazır" },
-        ]),
-      ],
-    });
-    const reply = items.find((i) => i.kind === "assistant");
-    expect(reply?.kind === "assistant" && reply.blocks[0]).toEqual({
-      kind: "post",
-      key: "post-0-p1",
-      contentId: "p1",
-      version: 3,
-      note: "Hazır",
-    });
+  it("comes from a content_ref part of a reply, as a product of its turn", () => {
+    const [turn] = turnsOf(
+      buildTurns({
+        hasState: true,
+        messages: [
+          message("m1", "assistant", [
+            { type: "content_ref", contentId: "p1", version: 3, note: "Hazır" },
+          ]),
+        ],
+      }),
+    );
+    expect(turn?.replies).toEqual([]);
+    expect(turn?.products.cells).toEqual([cell({ messageId: "m1", job: null, version: null })]);
   });
 });
 

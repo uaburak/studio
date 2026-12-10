@@ -17,9 +17,28 @@ export type FoldState =
   | "error"
   | "none"
   /** A finished task of the turn's list (Claude Code's filled check). */
-  | "complete";
+  | "complete"
+  /** A task of the turn's list still to come (a dashed circle). */
+  | "pending"
+  /** A task of the turn's list that will not be done (a grey cross). */
+  | "skipped";
 
-/** The row's state mark: check, spinner, empty circle, warning or red cross. */
+/** The row's state mark: check, spinner, empty or dashed circle, warning, red or grey cross. */
+/** The chat's one check: a tick in a filled grey circle. */
+export function CheckMark({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "flex size-[14px] shrink-0 items-center justify-center rounded-full bg-fg-3 text-page",
+        className,
+      )}
+    >
+      <IconCheck size={9} strokeWidth={3.25} />
+    </span>
+  );
+}
+
 export function FoldMark({ state }: { state: FoldState }) {
   return (
     <span aria-hidden="true" className="flex size-3.5 shrink-0 items-center justify-center">
@@ -27,16 +46,18 @@ export function FoldMark({ state }: { state: FoldState }) {
         <Spinner size={12} />
       ) : state === "waiting" ? (
         <span className="size-[11px] rounded-full border-[1.5px] border-fg-3" />
+      ) : state === "pending" ? (
+        <span className="size-[12px] rounded-full border-[1.5px] border-dashed border-fg-3" />
+      ) : state === "skipped" ? (
+        <IconCircleX size={13} className="text-fg-3" />
       ) : state === "warning" ? (
         <IconWarning size={13} className="text-warning" />
       ) : state === "error" ? (
         <IconCircleX size={13} className="text-danger" />
-      ) : state === "complete" ? (
-        <span className="flex size-[14px] items-center justify-center rounded-full bg-fg-3 text-page">
-          <IconCheck size={9} strokeWidth={3.25} />
-        </span>
-      ) : state === "done" ? (
-        <IconCheck size={13} strokeWidth={2} className="text-fg-3" />
+      ) : state === "complete" || state === "done" ? (
+        // One check everywhere in the chat: the filled grey circle (2026-12-10, Burak: "tüm tik
+        // olanlar İzin verildi'deki gibi olsun").
+        <CheckMark />
       ) : null}
     </span>
   );

@@ -50,6 +50,8 @@ export interface MentionCandidate {
   label?: string;
   /** Products: the category; posts: the status. */
   detail?: string;
+  /** Posts: post, carousel, story or reel. */
+  contentType?: ContractMentionCandidate["contentType"];
 }
 
 /** Folded for matching: Turkish letters to ASCII, spaces to `-` (`"Venta Böro"` → `venta-boro`). */
@@ -98,6 +100,7 @@ export function entityCandidates(
       kind: item.kind,
       label: item.label,
       detail: item.detail,
+      contentType: item.contentType,
     }));
 }
 
@@ -214,4 +217,42 @@ export function makeMessage(
 export function sendButtonMode(hasContent: boolean, working: boolean): "send" | "stop" | "idle" {
   if (hasContent) return "send";
   return working ? "stop" : "idle";
+}
+
+/** A piece of the composer's text: plain, or a known `@name` (drawn as a badge). */
+export type TextPiece = { text: string; candidate: MentionCandidate | null };
+
+/** The text cut at every `@name` that names something `@` offers (a file, a product, a post). */
+export function mentionPieces(text: string, candidates: readonly MentionCandidate[]): TextPiece[] {
+  const known = new Map(candidates.map((c) => [c.alias, c]));
+  const pieces: TextPiece[] = [];
+  let last = 0;
+  for (const m of text.matchAll(/@([\p{L}\p{N}_][\p{L}\p{N}_-]*)/gu)) {
+    const at = m.index;
+    // An e-mail's "@" is no mention.
+    if (at > 0 && /[\p{L}\p{N}_.]/u.test(text[at - 1] as string)) continue;
+    // The longest known name the token starts with ("@gorsel-1." keeps its dot outside).
+    let name = m[1] as string;
+    while (name && !known.has(name)) name = name.replace(/-?[^-]*$/u, "");
+    const candidate = name ? known.get(name) : undefined;
+    if (!candidate) continue;
+    if (at > last) pieces.push({ text: text.slice(last, at), candidate: null });
+    pieces.push({ text: `@${name}`, candidate });
+    last = at + name.length + 1;
+  }
+  if (last < text.length) pieces.push({ text: text.slice(last), candidate: null });
+  return pieces;
+}
+
+/** `@alias ` put in at `caret`, with a space before it when it would touch a word. */
+export function insertAlias(
+  text: string,
+  caret: number,
+  alias: string,
+): { text: string; caret: number } {
+  const at = Math.max(0, Math.min(caret, text.length));
+  const head = text.slice(0, at);
+  const tail = text.slice(at).replace(/^ /, "");
+  const token = `${head && !/\s$/.test(head) ? " " : ""}@${alias} `;
+  return { text: head + token + tail, caret: head.length + token.length };
 }

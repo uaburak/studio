@@ -61,7 +61,7 @@ import { type DeviceFrameRule, deviceFrameFailure, deviceFrameOutput } from "../
 import { assertDesignable } from "../guards.ts";
 import type { ContentGenerateDeps } from "../handler.ts";
 import { slideBounds } from "../pipeline.ts";
-import { type EmptyImageSlot, queueSlotImageJobs } from "../slot-images.ts";
+import { type EmptyImageSlot, queueEarlyStoryImage, queueSlotImageJobs } from "../slot-images.ts";
 import {
   deviceFrameProblems,
   runWecraLoop,
@@ -106,6 +106,13 @@ import {
   requireCanvasRunner,
 } from "./runner.ts";
 import { CanvasSession, isCanvasBusy, isCanvasSessionLost } from "./session.ts";
+import {
+  buildTemplateStory,
+  STORY_HEIGHT,
+  STORY_WIDTH,
+  type StoryTemplateInput,
+  storyTemplateJob,
+} from "./story-template.ts";
 
 /** What the generation handler lends the engine (kept there: media aliases, the checks). */
 export interface WecraHelpers {
@@ -349,6 +356,23 @@ async function designOnCanvas(
     productScene,
   };
 
+  // A story's full-frame AI photo starts now, beside the design (slot-images.ts).
+  // A special-day story is built from one of the agency's four story templates (no design
+  // loop, story-template.ts); its photo is asked with the template's text area.
+  const storyJob = abilities.sessions
+    ? storyTemplateJob(payload, {
+        contentType,
+        imageSlot: brief.imageSlot,
+        productCount: productIds.length,
+      })
+    : null;
+  await queueEarlyStoryImage(deps, {
+    jobId: ctx.jobId,
+    payload: storyJob?.payload ?? payload,
+    imageSlot: brief.imageSlot,
+    signal,
+  });
+
   // The model: Claude (Gemini when Claude is out or a Gemini model was picked), with the web.
   const route = resolveStructuredRoute({
     requestedModel: helpers.requestedModel,
@@ -455,6 +479,41 @@ async function designOnCanvas(
             },
           }
         : {}),
+    };
+  }
+
+  if (storyJob) {
+    const out = await designStoryFromTemplate({
+      ctx,
+      deps,
+      payload: storyJob.payload,
+      content,
+      brand,
+      template: storyJob.template,
+      pictureAssetId: storyJob.pictureAssetId,
+      title,
+      brief: briefText,
+      occasion: storyJob.payload.slotImage?.occasion?.name ?? title,
+      platforms: platforms as Platform[],
+      open: (input) => openWhenFree(ctx, runner, content, input),
+      ask,
+      check: helpers.check,
+      unresolved: media.unresolved,
+    });
+    ctx.progress(1, "Tamamlandı");
+    return {
+      ...out,
+      media: media.files.map((m) => `@${m.alias}`),
+      unresolvedAliases: media.unresolved,
+      brandSkills: skillsUsed,
+      brandProfile: {
+        mode: brand.mode,
+        version: brand.profile?.version ?? null,
+        ...(brand.fallbackReason ? { note: brand.fallbackReason } : {}),
+      },
+      calls,
+      provider,
+      model,
     };
   }
 
@@ -864,6 +923,73 @@ async function designFromTemplate(
   };
 }
 
+/** A special-day story from its template: the layers, the caption, the checks, the photo. */
+async function designStoryFromTemplate(
+  input: StoryTemplateInput & {
+    check: WecraHelpers["check"];
+    unresolved: readonly string[];
+  },
+): Promise<Record<string, unknown>> {
+  const { ctx, deps, payload, content, brand, template } = input;
+  const signal = ctx.signal;
+  const built = await buildTemplateStory(input);
+  const finished = finishCaption(
+    brand,
+    captionWithHashtags(built.copy.caption, built.copy.hashtags),
+  );
+  if (finished.caption && finished.caption !== content.caption) {
+    await deps.api.client.contents
+      .update(content.id, { caption: finished.caption }, { signal })
+      .then(() => forgetCaption(deps.stateDir, ctx.jobId))
+      .catch((error: unknown) =>
+        deps.logger.warn(`could not store the caption: ${(error as Error).message}`),
+      );
+  }
+  const final = await readVersion(deps, content.id, built.version, signal, false);
+  const checks = await input.check({
+    contentId: content.id,
+    version: built.version,
+    fix: false,
+    brand,
+    unresolvedAliases: input.unresolved,
+  });
+  const slotImages = input.pictureAssetId
+    ? undefined
+    : await queueSlotImageJobs(deps, {
+        jobId: ctx.jobId,
+        payload,
+        slides: [],
+        slots: aiPictureSlots(final.outline),
+        imageSlot: "ai_generate",
+        signal,
+      });
+  return {
+    contentId: content.id,
+    engine: "wecra",
+    version: built.version,
+    generatedVersion: built.version,
+    versionId: final.versionId,
+    contentHash: final.contentHash,
+    renderedAssetIds: final.renderedAssetIds,
+    checks: checks?.brief ?? null,
+    slides: 1,
+    size: { width: STORY_WIDTH, height: STORY_HEIGHT },
+    canvasJobIds: [built.canvasJobId],
+    passes: 0,
+    loop: { mode: "template" },
+    template: {
+      story: template.id,
+      label: template.label,
+      texts: { headline: built.copy.headline, message: built.copy.message },
+    },
+    notApplied: built.problems.slice(0, 12),
+    critique: [],
+    rationale: `Story şablonu: ${template.label}.`,
+    caption: finished.caption || null,
+    ...(slotImages ? { slotImages } : {}),
+  };
+}
+
 /**
  * A retried template post's picture (its version is stored already): queued for its `Picture`
  * with the zone its layers leave and the plan's scene. Undefined: not a template post.
@@ -1012,7 +1138,9 @@ async function designOneShot(d: DesignContext): Promise<CanvasDesign> {
   // Pictures by their real asset ids only (picture-ids.ts): a logo name or path is a 404.
   const pictureIds = pictureIdIndex(brief.pictures, brand);
   const firstOps = resolvePictureIds(
-    brief.productScene ? withSceneArea(plan.operations, size) : plan.operations,
+    brief.productScene || (brief.contentType === "story" && brief.imageSlot === "ai_generate")
+      ? withSceneArea(plan.operations, size)
+      : plan.operations,
     pictureIds,
   );
   if (firstOps.problems.length)

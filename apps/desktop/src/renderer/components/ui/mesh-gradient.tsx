@@ -3,8 +3,11 @@
 // the phase so tiles side by side do not move in step. The CSS is in styles/app.css.
 import type { CSSProperties } from "react";
 
-/** making: the theme's colours; waiting: grey (a post in line); stuck: red (it failed). */
-export type MeshTone = "making" | "waiting" | "stuck";
+/**
+ * making: the theme's colours (a picture being made: orange); design: purple (a post's design
+ * being made); waiting: grey (a post in line); stuck: red (it failed).
+ */
+export type MeshTone = "making" | "design" | "waiting" | "stuck";
 
 export function MeshGradient({
   seed = 0,

@@ -2,11 +2,11 @@
 // (messages, steps, cards, the working line, queued messages), following the bottom; its
 // message box is the dock at the bottom of the canvas. Before the first message: what the chat
 // is for and a few starting points.
-import { useMemo } from "react";
 import {
   JumpToLatest,
   OlderMessages,
   TranscriptItems,
+  useChatItems,
   useFollowBottom,
   useOlderMessages,
 } from "../../../components/chat/chat-view.tsx";
@@ -15,8 +15,6 @@ import { cn, IconButton } from "../../../components/ui/controls.tsx";
 import { ErrorDetail } from "../../../components/ui/error-detail.tsx";
 import { IconChat, IconClose, IconEllipsis } from "../../../components/ui/icons.tsx";
 import { MenuButton } from "../../../components/ui/menu.tsx";
-import { buildTranscript } from "../../../lib/transcript.ts";
-import { canRunChat } from "../../../lib/usage.ts";
 import { useAppStore } from "../../../state/app-store.ts";
 import { useJobsSnapshot } from "../../../state/studio.tsx";
 import type { PostChat } from "../chat.ts";
@@ -46,29 +44,7 @@ export function ChatPanel({
   const presence = state?.presence ?? jobs.presence;
   const aliases = state?.aliases ?? [];
 
-  const items = useMemo(
-    () =>
-      snapshot
-        ? buildTranscript({
-            hasState: state !== null,
-            connectionTrouble: snapshot.live === "closed",
-            messages: state?.messages ?? [],
-            plans: state?.plans ?? [],
-            aliases,
-            activeRun: state?.activeRun ?? null,
-            runWaitingForMac: state?.activeRun?.status === "queued" && !canRunChat(presence),
-            isOnline: presence?.online ?? true,
-            expandedSteps: snapshot.expandedSteps,
-            busyPlans: snapshot.busyPlans,
-            planErrors: snapshot.planErrors,
-            busyQuestions: snapshot.busyQuestions,
-            busyConsents: snapshot.busyConsents,
-            queue: snapshot.queue,
-            stepStarts: snapshot.stepStarts,
-          })
-        : [],
-    [snapshot, state, aliases, presence],
-  );
+  const items = useChatItems(controller?.id ?? "", snapshot ?? null, presence, jobs.jobs);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-chat-panel="">

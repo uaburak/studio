@@ -16,12 +16,12 @@ import {
 import { ContentVersionOrigin, MAX_ARTBOARD_PX, SLIDE_LIMITS } from "./content.ts";
 import { ContentCheckPayload } from "./content-check.ts";
 import { CommentsSuggestPayload, CommentsSyncPayload, InsightsSyncPayload } from "./engagement.ts";
-import { ApprovalTarget, MAX_GENERATION_VARIANTS } from "./generation.ts";
+import { ApprovalTarget, MAX_IMAGE_VARIANTS } from "./generation.ts";
 import { ImageZone } from "./image-zone.ts";
 import { InstagramImportPayload } from "./instagram-import.ts";
 import { MusicAnalyzePayload, MusicGeneratePayload } from "./music.ts";
 import { ReelSpecPatch } from "./reel.ts";
-import { SpecialDayTone } from "./special-days.ts";
+import { ImageOccasion } from "./special-days.ts";
 import { ToolInstallPayload, ToolStatus, ToolUninstallPayload } from "./tools.ts";
 import { CanvasImportPayload } from "./wecra-import.ts";
 
@@ -180,7 +180,7 @@ export const JOB_TYPE_REQUIREMENTS = {
  *   due on it.
  * Unknown types count as heavy, so they can never take a reserved light slot.
  */
-export const JOB_LANES = ["heavy", "light"] as const;
+export const JOB_LANES = ["heavy", "light", "image"] as const;
 export type JobLane = (typeof JOB_LANES)[number];
 
 export const JOB_TYPE_LANES = {
@@ -188,7 +188,9 @@ export const JOB_TYPE_LANES = {
   "content.generate": "heavy",
   "content.render": "light",
   "brand.analyze": "heavy",
-  "image.generate": "heavy",
+  // Its own lane (2026-12-10, Burak: "görsel niye sırada bekliyor, direkt başlat"): a picture
+  // is a wait on the image model, so it starts beside the designs that fill the heavy slots.
+  "image.generate": "image",
   "schedule.publish": "light",
   "chat.turn": "light",
   "brand.skill_draft": "light",
@@ -217,6 +219,12 @@ export const JOB_TYPE_LANES = {
 export function jobLane(type: string): JobLane {
   return (JOB_TYPE_LANES as Record<string, JobLane>)[type] ?? "heavy";
 }
+
+/**
+ * Pictures a worker with lanes makes at once, on top of its heavy and light slots (a story with
+ * three alternatives starts its three pictures together).
+ */
+export const IMAGE_LANE_CONCURRENCY = 4;
 
 /** Light slots the Mac worker reserves next to its heavy `concurrency` by default. */
 export const DEFAULT_LIGHT_CONCURRENCY = 2;
@@ -248,16 +256,20 @@ export function jobHoldsSlotWhileWaiting(type: string): boolean {
  */
 export function laneHasRoom(
   slots: { concurrency: number; light?: number | undefined },
-  running: { heavy: number; total: number },
+  running: { heavy: number; total: number; image?: number },
   lane: JobLane,
   holdsSlot = false,
 ): boolean {
   const light = slots.light ?? 0;
+  // `running.total` counts every job; the pictures of the image lane (`running.image`) have
+  // their own slots on a worker with lanes and are taken out of the shared count there.
+  const images = running.image ?? 0;
   if (light <= 0) return running.total < slots.concurrency;
+  if (lane === "image") return images < IMAGE_LANE_CONCURRENCY;
   const total = slots.concurrency + light;
-  if (running.total >= total) return false;
+  if (running.total - images >= total) return false;
   if (lane === "heavy") return running.heavy < slots.concurrency;
-  return !(holdsSlot && light >= 2 && running.total + 1 >= total);
+  return !(holdsSlot && light >= 2 && running.total - images + 1 >= total);
 }
 
 export const MAX_JOB_PAYLOAD_BYTES = 100_000;
@@ -484,38 +496,6 @@ export const IMAGE_ASPECT_RATIOS = [
   "21:9",
 ] as const;
 
-/**
- * A special-day story picture's mood: the special-day tones plus `yas` (grief, a disaster, a
- * condolence: "geçmiş olsun", "başsağlığı").
- */
-export const OccasionTone = z.enum([...SpecialDayTone.options, "yas"]).meta({ id: "OccasionTone" });
-export type OccasionTone = z.infer<typeof OccasionTone>;
-
-/** Where the story's headline and message will sit (the picture keeps that room calm). */
-export const OccasionTextArea = z
-  .enum(["top", "center", "bottom", "none"])
-  .meta({ id: "OccasionTextArea" });
-export type OccasionTextArea = z.infer<typeof OccasionTextArea>;
-
-/**
- * A special-day picture (özel gün hikâyesi): the worker wraps `prompt` (the owner's own wish)
- * in the house special-day base prompt (worker image/special-day-prompt.ts) — one full-bleed,
- * text-free photograph with room for the headline and the logo added later in the design.
- */
-export const ImageOccasion = z
-  .object({
-    /** The day ("10 Kasım", "Kurban Bayramı", "Sel felaketi"). */
-    name: z.string().trim().min(1).max(200),
-    /** Absent: inferred from the name. */
-    tone: OccasionTone.optional(),
-    /** Absent: `top`. */
-    textArea: OccasionTextArea.optional(),
-    /** The brand's world in a few words ("tarım ilaçları ve gübre"); optional. */
-    brandWorld: z.string().trim().max(300).optional(),
-  })
-  .meta({ id: "ImageOccasion" });
-export type ImageOccasion = z.infer<typeof ImageOccasion>;
-
 export const ImageGeneratePayload = z
   .object({
     prompt: z.string().trim().min(1).max(4000),
@@ -565,8 +545,8 @@ export const ImageGeneratePayload = z
     /** One of N variants asked for at once (each its own job and approval request). */
     variant: z
       .object({
-        index: z.number().int().min(1).max(MAX_GENERATION_VARIANTS),
-        count: z.number().int().min(1).max(MAX_GENERATION_VARIANTS),
+        index: z.number().int().min(1).max(MAX_IMAGE_VARIANTS),
+        count: z.number().int().min(1).max(MAX_IMAGE_VARIANTS),
       })
       .optional(),
     /**

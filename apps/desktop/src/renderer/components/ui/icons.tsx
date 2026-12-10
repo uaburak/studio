@@ -7,6 +7,7 @@ export {
   Archive as IconArchive,
   ArrowRight as IconArrowRight,
   ArrowUp as IconArrowUp,
+  ArrowUpRight as IconArrowUpRight,
   Calendar as IconCalendar,
   ChartColumn as IconChart,
   Check as IconCheck,

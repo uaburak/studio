@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { EntityId } from "./common.ts";
 import { ARTBOARDS, type ContentType } from "./content.ts";
+import { ImageOccasion } from "./special-days.ts";
 
 /*
  * Post production choices shared by every engine (docs/URETIM-RESIM.md, Faz 0).
@@ -177,6 +178,25 @@ export const MAX_GENERATION_VARIANTS = 4;
 
 export const GenerationVariants = z.number().int().min(1).max(MAX_GENERATION_VARIANTS);
 
+/**
+ * At most this many pictures in one "only the picture" request (2026-12-10, Burak: "10 tane kandil
+ * resmi isteyeyim"). Each is paid and shown on the consent card; a second request adds more.
+ */
+export const MAX_IMAGE_VARIANTS = 30;
+
+/**
+ * A picture the owner chose for the post (one made in the chat, `@gorsel-3`, or an upload): the
+ * post is made with it, nothing is generated.
+ */
+export const ChosenPicture = z
+  .object({
+    assetId: EntityId,
+    /** The special day the post is for, when it is one (its text area picks the story template). */
+    occasion: ImageOccasion.optional(),
+  })
+  .meta({ id: "ChosenPicture" });
+export type ChosenPicture = z.infer<typeof ChosenPicture>;
+
 // --- approval requests (approval.ts has the records and the API) ----------------------------
 
 export const ApprovalKind = z
@@ -225,6 +245,11 @@ export const SlotImageRequest = z
     prompt: z.string().trim().max(4_000).optional(),
     /** The chat the approval card goes to (default: the generation's `conversationId`). */
     conversationId: EntityId.optional(),
+    /**
+     * A special-day story / post (özel gün): the picture is made with the special-day base
+     * prompt (see `ImageGeneratePayload.occasion`).
+     */
+    occasion: ImageOccasion.optional(),
   })
   .meta({ id: "SlotImageRequest" });
 export type SlotImageRequest = z.infer<typeof SlotImageRequest>;

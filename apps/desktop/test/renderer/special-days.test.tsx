@@ -15,7 +15,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { PlanProposalCard } from "../../src/renderer/components/chat/blocks.tsx";
+import { PlanProposalCard } from "../../src/renderer/components/chat/plan-card.tsx";
 import { DetailSlot } from "../../src/renderer/features/brand/detail-slot.tsx";
 import {
   SpecialDaysForm,

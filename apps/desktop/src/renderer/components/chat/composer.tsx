@@ -9,6 +9,7 @@ import { autoUpdate, FloatingPortal, flip, offset, shift, useFloating } from "@f
 import type { ConversationAlias, MentionCandidate as EntityCandidate } from "@studio/contract";
 import { aliasBaseFor } from "@studio/contract";
 import {
+  type CSSProperties,
   forwardRef,
   useCallback,
   useEffect,
@@ -24,6 +25,7 @@ import {
   attachDecision,
   hasAssetDrag,
   onComposerAttach,
+  onComposerInsert,
   readAssetDrag,
 } from "../../lib/asset-drag.ts";
 import {
@@ -31,9 +33,11 @@ import {
   canSend,
   type Draft,
   entityCandidates,
+  insertAlias,
   insertMention,
   type MentionCandidate,
   makeMessage,
+  mentionPieces,
   mentionQuery,
   mentionSuggestions,
   sendButtonMode,
@@ -41,6 +45,7 @@ import {
 } from "../../lib/composer.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import type { OutgoingMessage } from "../../lib/transcript.ts";
+import { useAppStore } from "../../state/app-store.ts";
 import { newClientMessageId } from "../../state/conversation.ts";
 import { cn, IconButton, Spinner } from "../ui/controls.tsx";
 import {
@@ -53,6 +58,8 @@ import {
   IconWarning,
 } from "../ui/icons.tsx";
 import { ZoomableImage } from "../ui/zoomable-image.tsx";
+import { MentionPreview } from "./mention-preview.tsx";
+import { MentionIcon, tagColor } from "./mention-tag.tsx";
 
 export interface ComposerHandle {
   focus(): void;
@@ -78,6 +85,27 @@ export interface ComposerProps {
   initialText?: string;
   /** Show the focused look without focus (gallery). */
   forceFocus?: boolean;
+}
+
+/** The wide space on each side of a chosen name: the tag's padding in the message box. */
+const TAG_PAD = "\u2003";
+
+/**
+ * A just placed `@alias ` (the caret after its space) gets a wide space on each side; they are
+ * the room the tag is drawn in, and leave with the message (`withoutTagPads`).
+ */
+function padTag(
+  next: { text: string; caret: number },
+  alias: string,
+): { text: string; caret: number } {
+  const start = next.caret - alias.length - 2;
+  if (start < 0 || next.text.slice(start, next.caret) !== `@${alias} `) return next;
+  const head = `${next.text.slice(0, start)}${TAG_PAD}@${alias}${TAG_PAD} `;
+  return { text: head + next.text.slice(next.caret), caret: head.length };
+}
+
+function withoutTagPads(text: string): string {
+  return text.replace(/ ?\u2003 ?/g, " ").trim();
 }
 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
@@ -118,6 +146,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const [dismissedQueryAt, setDismissedQueryAt] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
+  const mirror = useRef<HTMLDivElement | null>(null);
+  const [gutter, setGutter] = useState(0);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const shell = useRef<HTMLDivElement | null>(null);
 
@@ -140,6 +170,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     if (!el) return;
     el.style.height = "0px";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    // The text is drawn by the layer under the textarea: it wraps where the textarea does only
+    // when it is as wide (a scrollbar takes its width from the textarea's lines).
+    setGutter(el.offsetWidth - el.clientWidth);
+    if (mirror.current) mirror.current.scrollTop = el.scrollTop;
   }, [text]);
 
   // Object URLs of local images: revoked when the chip is removed, the message went out, or the
@@ -416,6 +450,88 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     ];
     return [...files, ...entityCandidates(entities, new Set(files.map((f) => f.alias)))];
   }, [drafts, aliases, entities]);
+  // The names in the text as tags (2026-12-10, Burak: "@ yalnızca yazarken olsun, seçince
+  // etiketlenmiş hali"): the textarea's own letters are invisible and a layer under it draws the
+  // text, a chosen name as a pill without its "@" in the very width "@name" takes, so the caret
+  // and the selection stay where the textarea has them. The pointer finds a tag by its box there.
+  // A tag is as wide as a chat's: a chosen name stands between two wide spaces (`padTag`), and
+  // the tag covers them as its padding.
+  const pieces = useMemo(() => {
+    const list = mentionPieces(text, candidates).map((piece) => ({ ...piece }));
+    list.forEach((piece, i) => {
+      if (!piece.candidate) return;
+      const before = list[i - 1];
+      const after = list[i + 1];
+      if (before && !before.candidate && before.text.endsWith(TAG_PAD)) {
+        before.text = before.text.slice(0, -1);
+        piece.text = TAG_PAD + piece.text;
+      }
+      if (after && !after.candidate && after.text.startsWith(TAG_PAD)) {
+        after.text = after.text.slice(1);
+        piece.text += TAG_PAD;
+      }
+    });
+    return list;
+  }, [text, candidates]);
+  const [hovered, setHovered] = useState<{ candidate: MentionCandidate; rect: DOMRect } | null>(
+    null,
+  );
+  const badgeAt = (x: number, y: number) => {
+    for (const el of mirror.current?.querySelectorAll<HTMLElement>("[data-mention]") ?? []) {
+      // A name broken over two lines has a box per line.
+      for (const rect of el.getClientRects()) {
+        if (x >= rect.left - 2 && x <= rect.right + 2 && y >= rect.top && y <= rect.bottom) {
+          const candidate = candidates.find((c) => c.alias === el.dataset.mention);
+          if (candidate) return { candidate, rect };
+        }
+      }
+    }
+    return null;
+  };
+  const pictureOf = (c: MentionCandidate) =>
+    (c.kind ?? "file") === "file"
+      ? (c.previewUrl ?? (c.assetId ? assetUrl(c.assetId) : null))
+      : null;
+  const openBadge = (c: MentionCandidate) => {
+    if ((c.kind ?? "file") !== "file" || !c.assetId) return;
+    const alias = aliases.find((a) => a.alias === c.alias);
+    useAppStore.getState().openLightbox({
+      images: [
+        {
+          assetId: c.assetId,
+          width: alias?.width ?? null,
+          height: alias?.height ?? null,
+          caption: `@${c.alias}`,
+          aliasId: alias?.id ?? null,
+        },
+      ],
+      index: 0,
+    });
+  };
+
+  // "İsteme ekle" (a picture's ⋯ in the chat): its name at the caret, as if typed.
+  const caretRef = useRef(caret);
+  caretRef.current = caret;
+  const touched = useRef(false);
+  useEffect(
+    () =>
+      onComposerInsert((alias) => {
+        const current = textRef.current;
+        const next = padTag(
+          insertAlias(current, touched.current ? caretRef.current : current.length, alias),
+          alias,
+        );
+        touched.current = true;
+        setText(next.text);
+        setCaret(next.caret);
+        requestAnimationFrame(() => {
+          textarea.current?.focus();
+          textarea.current?.setSelectionRange(next.caret, next.caret);
+        });
+      }),
+    [],
+  );
+
   const query = focused ? mentionQuery(text, caret) : null;
   const suggestions =
     query && query.start !== dismissedQueryAt
@@ -426,7 +542,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const pick = (alias: string) => {
     if (!query) return;
-    const next = insertMention(text, query.start, caret, alias);
+    const next = padTag(insertMention(text, query.start, caret, alias), alias);
     setText(next.text);
     setCaret(next.caret);
     requestAnimationFrame(() => textarea.current?.setSelectionRange(next.caret, next.caret));
@@ -443,7 +559,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       return;
     }
     if (drafts.some((d) => (d.brandId ?? brandId) !== brandId)) return;
-    const message = makeMessage(text, drafts, newClientMessageId());
+    const message = makeMessage(withoutTagPads(text), drafts, newClientMessageId());
     const savedText = text;
     const savedDrafts = drafts;
     setText("");
@@ -559,57 +675,129 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               event.target.value = "";
             }}
           />
-          <textarea
-            ref={textarea}
-            rows={1}
-            value={text}
-            disabled={disabled}
-            aria-label="Mesaj"
-            placeholder={working && workingPlaceholder ? workingPlaceholder : placeholder}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            onChange={(event) => {
-              setText(event.target.value);
-              setCaret(event.target.selectionStart);
-              setDismissedQueryAt(null);
-            }}
-            onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-            onPaste={(event) => {
-              const files = [...event.clipboardData.files].filter((f) =>
-                f.type.startsWith("image/"),
-              );
-              if (files.length > 0) {
-                event.preventDefault();
-                upload(files);
-              }
-            }}
-            onKeyDown={(event) => {
-              if (suggestions.length > 0) {
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          <div className="relative my-[5px] flex min-w-0 flex-1">
+            <div
+              ref={mirror}
+              aria-hidden="true"
+              data-testid="composer-badges"
+              style={gutter ? { right: gutter } : undefined}
+              className="pointer-events-none absolute inset-x-0 -inset-y-[5px] overflow-hidden px-1.5 py-[5px] text-prose leading-[22px] break-words whitespace-pre-wrap text-fg"
+            >
+              {pieces.map((piece, index) => {
+                const start = pieces.slice(0, index).reduce((n, p) => n + p.text.length, 0);
+                // The name still being typed (its suggestions are open) keeps its "@".
+                const typing = suggestions.length > 0 && query?.start === start;
+                return piece.candidate && !typing ? (
+                  <span
+                    key={start}
+                    data-mention={piece.candidate.alias}
+                    data-hovered={hovered?.candidate.alias === piece.candidate.alias || undefined}
+                    style={
+                      {
+                        "--tag": tagColor(
+                          piece.candidate.kind ?? "file",
+                          piece.candidate.alias,
+                          piece.candidate.contentType,
+                        ),
+                      } as CSSProperties
+                    }
+                    className="relative rounded-full bg-[color-mix(in_srgb,var(--tag)_14%,transparent)] py-[6px] transition-colors duration-150 data-hovered:bg-[color-mix(in_srgb,var(--tag)_26%,transparent)]"
+                  >
+                    <span className="invisible">{piece.text}</span>
+                    <span className="absolute inset-0 flex items-center justify-center gap-[5px] font-medium whitespace-nowrap">
+                      <MentionIcon
+                        kind={piece.candidate.kind ?? "file"}
+                        alias={piece.candidate.alias}
+                        contentType={piece.candidate.contentType}
+                        size={12}
+                        className="text-[var(--tag)]"
+                      />
+                      {piece.candidate.alias}
+                    </span>
+                  </span>
+                ) : (
+                  <span key={start}>{piece.text}</span>
+                );
+              })}
+              {/* A last empty line has its height in the textarea too. */}
+              {"\u200b"}
+            </div>
+            <textarea
+              ref={textarea}
+              rows={1}
+              value={text}
+              disabled={disabled}
+              aria-label="Mesaj"
+              placeholder={working && workingPlaceholder ? workingPlaceholder : placeholder}
+              onFocus={() => {
+                touched.current = true;
+                setFocused(true);
+              }}
+              onBlur={() => setFocused(false)}
+              onScroll={(event) => {
+                if (mirror.current) mirror.current.scrollTop = event.currentTarget.scrollTop;
+                setHovered(null);
+              }}
+              onMouseMove={(event) => {
+                const hit = badgeAt(event.clientX, event.clientY);
+                if (hit?.candidate.alias !== hovered?.candidate.alias) setHovered(hit);
+              }}
+              onMouseLeave={() => setHovered(null)}
+              onClick={(event) => {
+                const el = event.currentTarget;
+                if (el.selectionStart !== el.selectionEnd) return;
+                const hit = badgeAt(event.clientX, event.clientY);
+                if (hit) openBadge(hit.candidate);
+              }}
+              style={hovered ? { cursor: "pointer" } : undefined}
+              onChange={(event) => {
+                setText(event.target.value);
+                setCaret(event.target.selectionStart);
+                setDismissedQueryAt(null);
+              }}
+              onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+              onPaste={(event) => {
+                const files = [...event.clipboardData.files].filter((f) =>
+                  f.type.startsWith("image/"),
+                );
+                if (files.length > 0) {
                   event.preventDefault();
-                  const delta = event.key === "ArrowDown" ? 1 : -1;
-                  setSuggestionIndex((i) => (i + delta + suggestions.length) % suggestions.length);
-                  return;
+                  upload(files);
                 }
-                if (event.key === "Enter" || event.key === "Tab") {
+              }}
+              onKeyDown={(event) => {
+                if (suggestions.length > 0) {
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    const delta = event.key === "ArrowDown" ? 1 : -1;
+                    setSuggestionIndex(
+                      (i) => (i + delta + suggestions.length) % suggestions.length,
+                    );
+                    return;
+                  }
+                  if (event.key === "Enter" || event.key === "Tab") {
+                    event.preventDefault();
+                    const s = suggestions[suggestionIndex];
+                    if (s) pick(s.alias);
+                    return;
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setDismissedQueryAt(query?.start ?? null);
+                    return;
+                  }
+                }
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
-                  const s = suggestions[suggestionIndex];
-                  if (s) pick(s.alias);
-                  return;
+                  void submit(working && event.metaKey);
                 }
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  setDismissedQueryAt(query?.start ?? null);
-                  return;
-                }
-              }
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                void submit(working && event.metaKey);
-              }
-            }}
-            className="selectable my-[5px] max-h-[200px] min-h-[22px] flex-1 resize-none bg-transparent px-1.5 text-prose leading-[22px] text-fg outline-none placeholder:text-fg-3 focus-visible:shadow-none"
-          />
+              }}
+              className="selectable relative max-h-[200px] min-h-[22px] w-full resize-none bg-transparent px-1.5 text-prose leading-[22px] text-transparent caret-fg outline-none placeholder:text-fg-3 focus-visible:shadow-none"
+            />
+          </div>
+          {hovered && pictureOf(hovered.candidate) && (
+            <MentionPreview rect={hovered.rect} src={pictureOf(hovered.candidate) as string} />
+          )}
           <IconButton
             icon={<IconMic size={16} strokeWidth={1.5} />}
             label="Sesle yaz (bir sonraki sürümde)"

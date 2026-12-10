@@ -13,7 +13,7 @@ import {
   isBriefCard,
   rowsOf,
 } from "../../src/renderer/lib/question-card.ts";
-import { buildTranscript } from "../../src/renderer/lib/transcript.ts";
+import { buildTurns, turnsOf } from "../../src/renderer/lib/turns.ts";
 import { message, T } from "./fixtures.ts";
 
 const motor: QuestionPart = {
@@ -297,7 +297,7 @@ describe("QuestionCard", () => {
 
 describe("transcript", () => {
   it("groups adjacent question parts into one card", () => {
-    const items = buildTranscript({
+    const items = buildTurns({
       hasState: true,
       messages: [
         message("a1", "assistant", [
@@ -308,7 +308,7 @@ describe("transcript", () => {
         ]),
       ],
     });
-    const assistant = items.find((i) => i.kind === "assistant");
+    const assistant = turnsOf(items)[0]?.replies[0];
     const blocks = assistant?.kind === "assistant" ? assistant.blocks : [];
     expect(blocks.map((b) => b.kind)).toEqual(["text", "question", "text"]);
     const card = blocks[1];

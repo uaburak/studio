@@ -729,6 +729,13 @@ describe("generation tools", () => {
     const post = await ex.execute("view_post", { contentId: "cnt_1" });
     expect(post.images).toHaveLength(1);
     expect(post.data).toMatchObject({ shownSlides: 1, notRendered: [2], version: 1 });
+    // The agent looking is not the owner seeing: the card comes only when asked for.
+    expect(state.parts.some((p) => p.type === "content_ref")).toBe(false);
+    await ex.execute("view_post", { contentId: "cnt_1", show: true });
+    expect(state.parts.find((p) => p.type === "content_ref")).toMatchObject({
+      contentId: "cnt_1",
+      version: 1,
+    });
     const skill = await ex.execute("get_skill", { name: "/carousel" });
     expect(skill.data).toMatchObject({ name: "carousel", instructions: "Adımlar" });
     const missing = await ex.execute("get_skill", { name: "yok" });

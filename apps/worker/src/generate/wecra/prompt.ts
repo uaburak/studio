@@ -187,6 +187,21 @@ function productSceneRule(brief: WecraBrief): string {
   ].join(" ");
 }
 
+/**
+ * A story with an AI picture (the agency's special-day and announcement stories): one full-bleed
+ * 9:16 photo, the logo small at the top centre, the headline and a short message on the photo's
+ * calm area, nothing boxed over it.
+ */
+function storyPictureRule(brief: WecraBrief): string {
+  const { width, height } = brief.size;
+  return [
+    `STORY: an AI photo${brief.imageBrief ? ` (it will show: ${asData(brief.imageBrief)})` : ""} fills the WHOLE frame later.`,
+    `Leave exactly one RECTANGLE named exactly "${AI_PICTURE_LAYER}" at x 0, y 0, ${width}x${height} (full bleed, a quiet tint matching the day's mood), as the bottom layer behind everything; never shrink, move or fill it.`,
+    "The photo is the design: only type and the logo sit on it. In the top ~40 % of the frame (the photo is kept calm there): the brand logo small and centred near the top, below it a centred headline (the day's name or the greeting) and, if needed, a short 2–4 line message, in the brand's type, white or a light cream (the photo is not known yet, so never dark text).",
+    "NEVER put anything else over the photo: no panels, cards, colour blocks, white or tinted areas behind the text, frames, boxes, shapes, and no gradient or overlay of any colour, anywhere. Every filled shape over the photo is deleted by Studio when you finish, so a layout that needs one breaks: place the text where the photo is calm (its top ~40 %) and let it stand directly on the photo, as in the agency's own special-day stories.",
+  ].join(" ");
+}
+
 function pictureRule(brief: WecraBrief): string {
   const own = brief.pictures.filter((p) => p.kind.startsWith("@") || p.kind.startsWith("ürün"));
   switch (brief.imageSlot) {
@@ -196,6 +211,7 @@ function pictureRule(brief: WecraBrief): string {
         : `The user adds the photo later: leave one picture area — a RECTANGLE named exactly "${USER_PICTURE_LAYER}" with a quiet brand tint — that works with a busy photo; never put text over it.`;
     case "ai_generate":
       if (isProductScenePost(brief)) return productSceneRule(brief);
+      if (brief.contentType === "story") return storyPictureRule(brief);
       return `An AI picture fills a picture area later${brief.imageBrief ? ` (it will show: ${asData(brief.imageBrief)})` : ""}: leave exactly one RECTANGLE named exactly "${AI_PICTURE_LAYER}" (a quiet brand tint, the size and ratio the layout needs) and never put text over it.`;
     default:
       return own.length

@@ -248,10 +248,15 @@ export class JobRunner {
   /** A free slot for this job's lane, counted as the hub counts (contract `laneHasRoom`). */
   private hasRoomFor(job: Job): boolean {
     let heavy = 0;
-    for (const entry of this.active.values()) if (jobLane(entry.job.type) === "heavy") heavy++;
+    let image = 0;
+    for (const entry of this.active.values()) {
+      const lane = jobLane(entry.job.type);
+      if (lane === "heavy") heavy++;
+      else if (lane === "image") image++;
+    }
     return laneHasRoom(
       { concurrency: this.options.concurrency, light: this.options.lightConcurrency },
-      { heavy, total: this.active.size },
+      { heavy, total: this.active.size, image },
       jobLane(job.type),
       jobHoldsSlotWhileWaiting(job.type),
     );

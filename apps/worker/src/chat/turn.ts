@@ -794,6 +794,14 @@ async function runChatTurn(
         : {}),
       now,
     });
+    // A post the owner names in the message is shown in the reply (2026-12-10, Burak: "@post bu
+    // neydi" → "postu da getirsin"): naming it is asking about it. The agency's chat only.
+    if (!clientMode) {
+      for (const { content } of (context.mentionedContents ?? []).slice(0, 3)) {
+        if (content.currentVersion)
+          await executor.showPost(content.id, content.currentVersion.version);
+      }
+    }
     executorRef = executor;
 
     if (route.provider === "codex") {

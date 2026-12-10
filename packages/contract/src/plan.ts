@@ -11,6 +11,7 @@ import {
 } from "./common.ts";
 import { ContentType } from "./content.ts";
 import {
+  ChosenPicture,
   DeviceFrameRequest,
   GenerationEngine,
   GenerationVariants,
@@ -541,6 +542,8 @@ export const ContentGeneratePayload = z
      * (HTML engine; only after the owner consented to the paid generation).
      */
     slotImage: SlotImageRequest.optional(),
+    /** The picture the owner chose for this post (made earlier in the chat, or uploaded). */
+    picture: ChosenPicture.optional(),
     /**
      * A device frame the design must (`required: true`) or must not (`false`) use: the owner's
      * request in the chat, or the brand's series requirement (`source: "series"`). Absent: the

@@ -2,17 +2,32 @@
 // (filled dot, nested hollow circle), numbered lists, inline code pills, code blocks with a
 // copy button, tables with a hairline grid, quotes and links. Tokens from `marked`'s lexer are
 // rendered as React elements (no HTML injection), so partial (streaming) text is safe.
-import { type ConversationAlias, resolveAliasMentions } from "@studio/contract";
+import {
+  type ConversationAlias,
+  type MentionCandidate,
+  resolveAliasMentions,
+  scanAliasTokens,
+} from "@studio/contract";
 import { Lexer, type Token, type Tokens } from "marked";
 import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
 import { bridge } from "../../lib/bridge.ts";
 import { cn } from "../ui/controls.tsx";
 import { IconCheck, IconCopy } from "../ui/icons.tsx";
+import { MentionTag } from "./mention-tag.tsx";
 
 export interface MarkdownEnv {
   aliases: ConversationAlias[];
   onMention?(aliasId: string): void;
 }
+
+/**
+ * The brand's products and posts (2026-12-10, Burak: "yapay zekanın yanıtında da bu etiketler
+ * olsun"): their `@name` in a reply is a tag too. The chat provides them around its messages.
+ */
+export const MentionEntities = createContext<{
+  entities: readonly MentionCandidate[];
+  onEntity?(entity: MentionCandidate): void;
+}>({ entities: [] });
 
 const EnvContext = createContext<MarkdownEnv>({ aliases: [] });
 
@@ -323,41 +338,70 @@ export function MentionText({
   const env = useContext(EnvContext);
   const list = aliases ?? env.aliases;
   const open = onMention ?? env.onMention;
-  if (list.length === 0 || !text.includes("@")) return <>{text}</>;
-  const mentions = resolveAliasMentions(text, list);
-  if (mentions.length === 0) return <>{text}</>;
+  const { entities, onEntity } = useContext(MentionEntities);
+  if ((list.length === 0 && entities.length === 0) || !text.includes("@")) return <>{text}</>;
+  // A file's name first, then a product's or post's (the order a sent `@name` resolves in).
+  const files = new Map(resolveAliasMentions(text, list).map((m) => [m.start, m]));
   const parts: ReactNode[] = [];
   let cursor = 0;
-  for (const m of mentions) {
-    if (m.start > cursor) parts.push(text.slice(cursor, m.start));
-    const current = list.find((a) => a.id === m.aliasId)?.alias ?? m.alias;
-    parts.push(
-      <MentionPill
-        key={`${m.start}-${m.aliasId}`}
-        alias={current}
-        onClick={open ? () => open(m.aliasId) : undefined}
-      />,
-    );
-    cursor = m.end;
+  for (const token of scanAliasTokens(text)) {
+    const file = files.get(token.start);
+    const entity = file ? undefined : entities.find((e) => e.slug === token.alias);
+    if (!file && !entity) continue;
+    if (token.start > cursor) parts.push(text.slice(cursor, token.start));
+    if (file) {
+      const alias = list.find((a) => a.id === file.aliasId);
+      parts.push(
+        <MentionPill
+          key={`${token.start}-${file.aliasId}`}
+          alias={alias?.alias ?? file.alias}
+          assetId={alias?.assetId}
+          inline
+          onClick={open ? () => open(file.aliasId) : undefined}
+        />,
+      );
+    } else if (entity) {
+      parts.push(
+        <MentionTag
+          key={`${token.start}-${entity.id}`}
+          kind={entity.kind}
+          alias={entity.slug}
+          contentType={entity.contentType}
+          assetId={entity.imageAssetId}
+          title={entity.label}
+          inline
+          onClick={onEntity ? () => onEntity(entity) : undefined}
+        />,
+      );
+    }
+    cursor = token.end;
   }
+  if (parts.length === 0) return <>{text}</>;
   if (cursor < text.length) parts.push(text.slice(cursor));
   return <>{parts}</>;
 }
 
 export function MentionPill({
   alias,
+  assetId,
+  lead = false,
+  inline = false,
   onClick,
 }: {
   alias: string;
+  inline?: boolean;
+  assetId?: string | null | undefined;
+  lead?: boolean;
   onClick?: (() => void) | undefined;
 }) {
   return (
-    <button
-      type="button"
+    <MentionTag
+      kind="file"
+      alias={alias}
+      assetId={assetId}
+      lead={lead}
+      inline={inline}
       onClick={onClick}
-      className="mx-px inline-flex h-[20px] translate-y-[-1px] items-center rounded-full bg-accent-subtle px-1.5 align-middle text-[0.9em] text-accent-text hover:bg-accent-subtle/80"
-    >
-      @{alias}
-    </button>
+    />
   );
 }

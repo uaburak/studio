@@ -96,3 +96,20 @@ export function requestComposerAttach(payloads: AssetDragPayload[]): boolean {
   for (const l of listeners) l(payloads);
   return true;
 }
+
+// --- "İsteme ekle": a picture's name goes into the mounted composer, as if typed ------------------
+
+type InsertListener = (alias: string) => void;
+const insertListeners = new Set<InsertListener>();
+
+export function onComposerInsert(listener: InsertListener): () => void {
+  insertListeners.add(listener);
+  return () => insertListeners.delete(listener);
+}
+
+/** Put `@alias` into the composer on screen. Returns false when no composer is mounted. */
+export function requestComposerInsert(alias: string): boolean {
+  if (insertListeners.size === 0) return false;
+  for (const l of insertListeners) l(alias);
+  return true;
+}

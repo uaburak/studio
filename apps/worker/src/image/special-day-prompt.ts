@@ -41,7 +41,28 @@ export interface SpecialDayImageInput {
   /** A style the owner asked for this picture ("vintage"); applied to light and grading. */
   style?: string | null | undefined;
   aspectRatio?: string | null | undefined;
+  /** One of N alternatives of the same story: each gets its own take on the day. */
+  variant?: { index: number; count: number } | null | undefined;
 }
+
+/**
+ * The moods whose picture is the day's own symbol alone: the brand's world stays out
+ * (2026-12-10, Burak: three Regaip Kandili alternatives all came out as wheat fields because the
+ * brand world "tarım" was echoed; "kandil ya bu").
+ */
+const BRAND_FREE_TONES: ReadonlySet<OccasionTone> = new Set(["dini", "anma", "yas", "milli"]);
+
+/** How the alternatives of one story differ: a different take per index, cycling. */
+const VARIANT_TAKES = [
+  "a close, intimate still life of the day's main symbol, filling the lower two thirds of the frame",
+  "a wide, atmospheric scene: the day's architecture or landscape in silhouette, in the day's own light",
+  "a detail study of a second symbol of the day (an object, a pair of hands, a texture), in a different dominant colour of the day's palette",
+  "minimal: one small symbol of the day in a large, calm negative space",
+  "hands and a gesture of the day (lighting, holding, offering, praying), seen close, faces out of frame",
+  "seen from above: the day's objects laid on a table or a cloth, in soft window light",
+  "through a frame (a window, an arch, a doorway): the day's scene seen from inside, deep perspective",
+  "the day's light itself: reflections, glow and bokeh around one sharp symbol, at night or at dusk",
+] as const;
 
 /** The house rules every special-day story picture follows. */
 export const SPECIAL_DAY_BASE = [
@@ -242,14 +263,25 @@ export function buildSpecialDayImagePrompt(input: SpecialDayImageInput): string 
       ]
         .filter(Boolean)
         .join("\n");
+  const brandWorld = BRAND_FREE_TONES.has(tone) ? "" : (input.brandWorld?.trim() ?? "");
+  const variant =
+    input.variant && input.variant.count > 1
+      ? `ALTERNATIVE ${input.variant.index} OF ${input.variant.count}: the other alternatives are separate pictures. Make this one clearly its own: ${VARIANT_TAKES[(Math.max(1, input.variant.index) - 1) % VARIANT_TAKES.length]}. Never the same subject, framing and palette as a generic version of the day.`
+      : "";
 
   return [
     SPECIAL_DAY_BASE,
     "",
     `THE DAY: ${occasion}`,
     `MOOD: ${SPECIAL_DAY_MOOD[tone]}`,
-    input.brandWorld?.trim()
-      ? `BRAND WORLD: ${input.brandWorld.trim()}. Echo it subtly only where it fits the day naturally (fields, soil, crops, hands of producers…); never show a product, packaging or logo.`
+    [
+      "THE DAY'S OWN SYMBOL IS THE SUBJECT: a viewer must recognise this day at a glance, without any text. The picture is about the day, not about the brand's sector; a generic landscape, field or sunset that could belong to any day is a failure.",
+      known && request ? `This day's recognisable symbols: ${known.idea}` : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    brandWorld
+      ? `BRAND WORLD: ${brandWorld}. At most a quiet background touch, and only if it fits the day naturally; it never replaces the day's symbol as the subject. Never show a product, packaging or logo.`
       : "",
     vertical
       ? TEXT_AREA_RULE[area]
@@ -259,6 +291,7 @@ export function buildSpecialDayImagePrompt(input: SpecialDayImageInput): string 
       : "",
     "",
     subject,
+    variant,
     "",
     "If the request conflicts with the house rules, the request wins, except: never put text, letters, numbers or logos in the picture unless the request explicitly asks for a specific text.",
   ]

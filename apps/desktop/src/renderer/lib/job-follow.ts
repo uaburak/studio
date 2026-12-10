@@ -1,17 +1,14 @@
-// What happens to a background job the chat started (pure values, tested without views): the
-// follow-up state an approval, a step or a post card shows ("Devam ediyor", "Sırada bekliyor",
-// "Takıldı"), where it runs, its engine, its timeline, and the jobs of one conversation.
+// What happens to a background job the chat started (pure values, tested without views): its
+// follow-up state ("Devam ediyor", "Sırada bekliyor", "Takıldı"), its name and purpose in the
+// chat, and what it belongs to (a post, a picture made on its own, a conversation). The chat's
+// turns (lib/turns.ts) put each job in one place with these.
 import {
-  GENERATION_ENGINE_LABELS,
-  type GenerationEngine,
   isRetryableJob,
-  isTerminalJobStatus,
   type Job,
   WAITING_MESSAGE_PREFIX,
   type WorkerPresence,
 } from "@studio/contract";
-import { conversationIdOf } from "../../shared/notices.ts";
-import type { TranscriptItem } from "./transcript.ts";
+import { conversationIdOf, JOB_LABELS } from "../../shared/notices.ts";
 
 /** A running job that reported nothing for this long reads as stuck ("Takıldı"). */
 export const STALL_MS = 5 * 60_000;
@@ -62,7 +59,7 @@ export function canRunNow(type: string, presence: WorkerPresence | null | undefi
 }
 
 /** "4 dk" / "45 sn". */
-export function shortDuration(msValue: number): string {
+function shortDuration(msValue: number): string {
   const s = Math.max(0, Math.round(msValue / 1000));
   if (s < 60) return `${s} sn`;
   const m = Math.floor(s / 60);
@@ -72,30 +69,32 @@ export function shortDuration(msValue: number): string {
 }
 
 /** The follow-up state of a job right now. */
+/** Why a queued job waits, when something keeps it (the Hub's reason, no Mac to run it). */
+export function queuedReason(
+  job: Pick<Job, "type" | "progressMessage">,
+  presence: WorkerPresence | null | undefined,
+): string | null {
+  const reason = waitingReason(job);
+  if (reason) return reason;
+  if (presence && !canRunNow(job.type, presence))
+    return presence.online
+      ? "Bu işi yapabilecek bir worker bağlanınca başlayacak"
+      : "Mac açılınca başlayacak";
+  return null;
+}
+
 export function followState(
   job: Job,
   presence: WorkerPresence | null | undefined,
   now: number,
 ): FollowState {
   switch (job.status) {
-    case "queued": {
-      const reason = waitingReason(job);
-      if (reason) return { kind: "queued", label: "Sırada bekliyor", detail: reason };
-      if (presence && !canRunNow(job.type, presence)) {
-        return {
-          kind: "queued",
-          label: "Sırada bekliyor",
-          detail: presence.online
-            ? "Bu işi yapabilecek bir worker bağlanınca başlayacak"
-            : "Mac açılınca başlayacak",
-        };
-      }
+    case "queued":
       return {
         kind: "queued",
         label: "Sırada bekliyor",
-        detail: job.progressMessage || "Sırası gelince başlayacak",
+        detail: queuedReason(job, presence) ?? (job.progressMessage || "Sırası gelince başlayacak"),
       };
-    }
     case "running": {
       const last = ms(job.updatedAt);
       if (job.cancelRequestedAt) {
@@ -144,30 +143,9 @@ export function followState(
 }
 
 /** The version a job produced (`output.version`), else null. */
-export function jobVersion(job: Pick<Job, "output">): number | null {
+function jobVersion(job: Pick<Job, "output">): number | null {
   const v = job.output?.version;
   return typeof v === "number" && Number.isInteger(v) ? v : null;
-}
-
-/** The design engine a job uses ("Wecra", "HTML" …), else null (automatic / not a design). */
-export function jobEngine(job: Pick<Job, "payload" | "output">): string | null {
-  const raw = job.payload?.engine ?? job.output?.engine;
-  if (typeof raw !== "string") return null;
-  return GENERATION_ENGINE_LABELS[raw as GenerationEngine] ?? raw;
-}
-
-/** Where the job runs (or ran): the Mac, the cloud worker, or unknown (null). */
-export function jobPlace(
-  job: Pick<Job, "workerId">,
-  presence: WorkerPresence | null | undefined,
-): "Mac" | "Bulut worker" | null {
-  if (!job.workerId) return null;
-  const worker = presence?.workers.find((w) => w.workerId === job.workerId);
-  if (worker) {
-    // A worker without features is the Mac's own (older worker, the canvas runner).
-    return !worker.features || worker.features.includes("host:mac") ? "Mac" : "Bulut worker";
-  }
-  return /cloud|bulut/i.test(job.workerId) ? "Bulut worker" : null;
 }
 
 /** One line of a job's progress as the stream reported it. */
@@ -177,68 +155,6 @@ export interface JobLogEntry {
   status: Job["status"];
   message: string | null;
   progress: number | null;
-}
-
-export interface TimelineRow {
-  key: string;
-  label: string;
-  at: number | null;
-  tone: "neutral" | "running" | "success" | "danger";
-}
-
-/** Queued → started → the progress messages seen → done / failed / stopped. */
-export function jobTimeline(job: Job, log: readonly JobLogEntry[] = []): TimelineRow[] {
-  const rows: TimelineRow[] = [
-    { key: "queued", label: "Kuyruğa alındı", at: ms(job.createdAt) || null, tone: "neutral" },
-  ];
-  if (job.startedAt) {
-    rows.push({ key: "started", label: "Başladı", at: ms(job.startedAt), tone: "neutral" });
-  }
-  const seen = new Set<string>();
-  for (const entry of log) {
-    if (!entry.message || entry.status !== "running") continue;
-    if (waitingReason({ progressMessage: entry.message })) continue;
-    if (seen.has(entry.message)) continue;
-    seen.add(entry.message);
-    rows.push({
-      key: `log-${entry.at}-${entry.message}`,
-      label: entry.message,
-      at: entry.at,
-      tone: "running",
-    });
-  }
-  if (
-    job.status === "running" &&
-    job.progressMessage &&
-    !seen.has(job.progressMessage) &&
-    !waitingReason(job)
-  ) {
-    rows.push({
-      key: "now",
-      label: job.progressMessage,
-      at: ms(job.updatedAt) || null,
-      tone: "running",
-    });
-  }
-  if (isTerminalJobStatus(job.status)) {
-    const at = ms(job.finishedAt ?? job.updatedAt) || null;
-    rows.push(
-      job.status === "succeeded"
-        ? { key: "end", label: "Bitti", at, tone: "success" }
-        : job.status === "failed"
-          ? { key: "end", label: "Başarısız oldu", at, tone: "danger" }
-          : { key: "end", label: "Durduruldu", at, tone: "neutral" },
-    );
-  }
-  return rows;
-}
-
-/** How long it ran (start → end, or until now while running); null before it started. */
-export function jobDuration(job: Job, now: number): number | null {
-  const start = ms(job.startedAt);
-  if (Number.isNaN(start)) return null;
-  const end = isTerminalJobStatus(job.status) ? ms(job.finishedAt ?? job.updatedAt) : now;
-  return Number.isNaN(end) ? null : Math.max(0, end - start);
 }
 
 const newestFirst = (a: Job, b: Job) => ms(b.createdAt) - ms(a.createdAt);
@@ -252,217 +168,103 @@ export function latestPostJob(jobs: readonly Job[], contentId: string): Job | nu
   );
 }
 
-/** The jobs of a conversation: those it started (payload) and those of its posts; no chat turns. */
-export function conversationJobs(
-  jobs: readonly Job[],
-  conversationId: string,
-  contentIds: ReadonlySet<string>,
-): Job[] {
-  return jobs
-    .filter(
-      (j) =>
-        j.type !== "chat.turn" &&
-        (conversationIdOf(j) === conversationId ||
-          (j.contentId !== undefined && contentIds.has(j.contentId))),
-    )
-    .sort(newestFirst);
+const str = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+
+/** The chat a job was asked in: its own, else the one its picture reports to. */
+export function jobConversationId(job: Job): string | null {
+  const own = conversationIdOf(job);
+  if (own) return own;
+  const to = (job.payload as { approval?: { conversationId?: unknown } } | undefined)?.approval
+    ?.conversationId;
+  return typeof to === "string" && to ? to : null;
 }
 
-/** The ones still waiting or running, oldest first (the order they were asked for). */
-export function activeJobs(jobs: readonly Job[]): Job[] {
-  return jobs.filter((j) => !isTerminalJobStatus(j.status)).sort((a, b) => -newestFirst(a, b));
-}
-
-/** The job that follows an approval's decision (the picture being placed), else null. */
-export function approvalFollowJob(
-  jobs: readonly Job[],
-  approval: { contentId: string | null; decidedAt: string | null; status: string },
-): Job | null {
-  if (approval.status !== "approved" || !approval.contentId || !approval.decidedAt) return null;
-  const decided = ms(approval.decidedAt) - 5_000;
-  return (
-    jobs
-      .filter(
-        (j) =>
-          j.contentId === approval.contentId &&
-          (j.type === "content.render" || j.type === "canvas.apply") &&
-          ms(j.createdAt) >= decided,
-      )
-      .sort((a, b) => -newestFirst(a, b))[0] ?? null
-  );
-}
-
-/** Totals over a set of jobs' states ("2 sürüyor · 1 sırada · 1 takıldı"). */
-export function followSummary(states: readonly FollowState[]): string {
-  const count = (k: FollowState["kind"]) => states.filter((s) => s.kind === k).length;
-  const parts = [
-    count("running") ? `${count("running")} sürüyor` : null,
-    count("queued") ? `${count("queued")} sırada` : null,
-    count("stuck") ? `${count("stuck")} takıldı` : null,
-    count("done") ? `${count("done")} bitti` : null,
-  ].filter(Boolean);
-  return parts.join(" · ");
-}
-
-/** The post a job works on: its own `contentId`, or the post its picture is for. */
+/** The post a job works on: its own `contentId`, or the post (slot) its picture is for. */
 export function jobContentId(job: Job): string | null {
   if (job.contentId) return job.contentId;
-  const approval = (job.payload as { approval?: { contentId?: unknown } } | undefined)?.approval;
-  return typeof approval?.contentId === "string" ? approval.contentId : null;
+  const payload = job.payload as
+    | { approval?: { contentId?: unknown }; targetContentId?: unknown }
+    | undefined;
+  return str(payload?.approval?.contentId) ?? str(payload?.targetContentId);
+}
+
+/** Where a picture job's card goes (its `payload.approval`), else null. */
+export interface PictureTarget {
+  kind: string | null;
+  conversationId: string | null;
+  contentId: string | null;
+  /** The request "Yeniden üret" replaced. */
+  supersedesId: string | null;
+}
+
+export function pictureTarget(job: Pick<Job, "payload">): PictureTarget | null {
+  const approval = (job.payload as { approval?: Record<string, unknown> } | undefined)?.approval;
+  if (!approval || typeof approval !== "object") return null;
+  return {
+    kind: str(approval.kind),
+    conversationId: str(approval.conversationId),
+    contentId: str(approval.contentId),
+    supersedesId: str(approval.supersedesId),
+  };
 }
 
 /**
- * Each turn's jobs (queued after the owner's message, before the next one), keyed by the index of
- * the turn's last reply: the chat shows them under it, and they stay there once done. The posts of
- * an accepted plan are left out: its card's production board follows them.
+ * What a picture job makes, for the chat: a post's picture (`post`: its slot, shown with the
+ * post), a picture asked on its own (`picture`: "10 tane kandil resmi üret", a cell of the turn's
+ * grid, with or without a product in it), or a product photo's upgrade (`other`). Null: not a
+ * picture job.
  */
-export function jobsByTurn(
-  items: readonly TranscriptItem[],
-  jobs: readonly Job[],
-): Map<number, Job[]> {
-  const users = items.flatMap((item, index) =>
-    item.kind === "user" ? [{ index, at: ms(item.at) }] : [],
-  );
-  const out = new Map<number, Job[]>();
-  users.forEach((user, k) => {
-    const next = users[k + 1];
-    const end = next ? next.at : Number.POSITIVE_INFINITY;
-    const stop = next ? next.index : items.length;
-    // The posts of a plan accepted in this turn: its card's board follows them here.
-    const board = new Set<string>();
-    let reply = -1;
-    for (let j = user.index + 1; j < stop; j++) {
-      const item = items[j];
-      if (item?.kind !== "assistant") continue;
-      reply = j;
-      for (const block of item.blocks) {
-        if (block.kind !== "plan" || block.plan?.status !== "accepted") continue;
-        for (const planItem of block.plan.items)
-          if (planItem.contentId) board.add(planItem.contentId);
-      }
-    }
-    if (reply < 0 || Number.isNaN(user.at)) return;
-    const turn = jobs
-      .filter((job) => {
-        const at = ms(job.createdAt);
-        const post = jobContentId(job);
-        return at >= user.at && at < end && !(post && board.has(post));
-      })
-      .sort((a, b) => -newestFirst(a, b));
-    if (turn.length > 0) out.set(reply, turn);
-  });
-  return out;
+export function pictureRole(job: Job): "post" | "picture" | "other" | null {
+  if (job.type !== "image.generate") return null;
+  if (jobContentId(job)) return "post";
+  return pictureTarget(job)?.kind === "product_photo_upgrade" ? "other" : "picture";
 }
 
-// --- a post's production, as the chat tells it --------------------------------------------------
+/** The approval request a finished picture job wrote (`output.approvalId`), else null. */
+export function jobApprovalId(job: Pick<Job, "output">): string | null {
+  return str((job.output as { approvalId?: unknown } | null | undefined)?.approvalId);
+}
 
-/** The stages a post goes through, in the owner's words; the other job types are plumbing. */
-const STAGE_OF: Record<string, { key: string; label: string; doing: string }> = {
-  "content.generate": { key: "design", label: "Tasarım", doing: "Tasarım hazırlanıyor" },
-  "image.generate": { key: "picture", label: "Görsel", doing: "Görsel üretiliyor" },
-  "canvas.apply": { key: "place", label: "Yerleştirme", doing: "Tasarım güncelleniyor" },
-  "content.render": { key: "place", label: "Yerleştirme", doing: "Tasarım güncelleniyor" },
-  "content.check": { key: "checks", label: "Kontroller", doing: "Kontrol ediliyor" },
-  "content.details": { key: "details", label: "Açıklama", doing: "Açıklama yazılıyor" },
+/** Job types the chat names itself (the jobs pane's names, plus the ones it has none for). */
+const CHAT_JOB_NAMES: Record<string, string> = {
+  ...JOB_LABELS,
+  "brand.series_profile": "Seri profili",
+  "product.label_read": "Ürün etiketi okuma",
+  "music.analyze": "Müzik analizi",
+  "music.generate": "Müzik üretimi",
+  "tool.install": "Araç kurulumu",
+  "tool.uninstall": "Araç kaldırma",
+  "content.render": "Görsel çıktısı",
+  "canvas.session": "Tasarım",
 };
 
-export interface ProductionStage {
-  key: string;
-  label: string;
-  /** The stage's latest job (a retried picture, the checks run again). */
-  job: Job;
-  state: FollowState;
-  /** Grey words after the label: what it does now, why it waits, "3 denemede". */
-  detail: string | null;
+/** A job's name in the chat: its own title, else what it is; never its technical type. */
+export function chatJobName(job: Pick<Job, "type" | "payload">): string {
+  const title = (job.payload as { title?: unknown } | undefined)?.title;
+  if (typeof title === "string" && title.trim()) return title;
+  return CHAT_JOB_NAMES[job.type] ?? "Arka plan işi";
 }
 
-export interface PostProduction {
-  contentId: string;
-  /** The oldest job of the post in this turn (the design's): the row's identity. */
-  first: Job;
-  stages: ProductionStage[];
-  kind: FollowState["kind"];
-  /** The closed row's grey words: the stage at work, else "hazır". */
-  line: string;
-}
+const JOB_PURPOSE: Record<string, string> = {
+  "brand.analyze": "Markanın sitesini ve hesaplarını okuyup marka profilini çıkarır.",
+  "brand.skill_draft": "Marka için yeni bir skill taslağı yazar.",
+  "brand.series_profile": "Markanın paylaşım serilerini inceleyip seri profilini çıkarır.",
+  "media.analyze": "Görselleri inceleyip etiketler; sohbette ve aramada bulunurlar.",
+  "product.label_read": "Ürün fotoğrafındaki etiketi okur; ürünün bilgileri dolar.",
+  "insights.sync": "Paylaşımların istatistiklerini hesaplardan çeker.",
+  "comments.sync": "Hesaplardaki yeni yorumları çeker.",
+  "comments.suggest": "Yorumlara yanıt önerileri yazar.",
+  "instagram.import_history": "Instagram hesabının eski paylaşımlarını Studio'ya alır.",
+  "canvas.import": "Wecra dosyasını Studio'ya aktarır.",
+  "schedule.publish": "Postu zamanı gelince yayınlar.",
+  "music.analyze": "Müziği dinleyip temposunu ve vuruşlarını çıkarır.",
+  "music.generate": "Reels için müzik üretir.",
+  "tool.install": "Aracı kurar; ajan sonra onu kullanabilir.",
+  "tool.uninstall": "Aracı kaldırır.",
+  "image.generate": "Ürün fotoğrafını yapay zekâyla iyileştirir.",
+};
 
-/** The tries a picture took, when more than one ("3 denemede"). */
-function triesOf(job: Job): string | null {
-  const attempts = (job.output as { attempts?: unknown } | null | undefined)?.attempts;
-  return Array.isArray(attempts) && attempts.length > 1 ? `${attempts.length} denemede` : null;
-}
-
-/**
- * A turn's jobs as productions: one per post (its design, picture, placing, checks as stages, the
- * latest job of each), then the jobs that belong to no post. Plumbing jobs (the canvas session,
- * reads) are left out.
- */
-export function postProductions(
-  jobs: readonly Job[],
-  presence: WorkerPresence | null | undefined,
-  now: number,
-): { posts: PostProduction[]; others: Job[] } {
-  const byPost = new Map<string, Job[]>();
-  const others: Job[] = [];
-  for (const job of [...jobs].sort((a, b) => -newestFirst(a, b))) {
-    const post = jobContentId(job);
-    if (!post) {
-      others.push(job);
-      continue;
-    }
-    if (!STAGE_OF[job.type]) continue;
-    byPost.set(post, [...(byPost.get(post) ?? []), job]);
-  }
-  const posts: PostProduction[] = [];
-  for (const [contentId, list] of byPost) {
-    const stages: ProductionStage[] = [];
-    for (const job of list) {
-      const stage = STAGE_OF[job.type] as (typeof STAGE_OF)[string];
-      const state = followState(job, presence, now);
-      const detail =
-        state.kind === "done"
-          ? job.type === "image.generate"
-            ? triesOf(job)
-            : null
-          : state.kind === "cancelled"
-            ? "durduruldu"
-            : (state.detail ?? null);
-      const entry: ProductionStage = { key: stage.key, label: stage.label, job, state, detail };
-      const at = stages.findIndex((s) => s.key === stage.key);
-      // Oldest first: a later job of the same stage replaces it in place.
-      if (at >= 0) stages[at] = entry;
-      else stages.push(entry);
-    }
-    const stuck = stages.find((s) => s.state.kind === "stuck");
-    const running = stages.find((s) => s.state.kind === "running");
-    const queued = stages.find((s) => s.state.kind === "queued");
-    const active = stuck ?? running ?? queued;
-    const kind: FollowState["kind"] = active
-      ? active.state.kind
-      : stages.every((s) => s.state.kind === "cancelled")
-        ? "cancelled"
-        : "done";
-    const line = stuck
-      ? `${stuck.label.toLocaleLowerCase("tr-TR")} takıldı`
-      : running
-        ? (STAGE_OF[running.job.type]?.doing ?? running.label)
-        : queued
-          ? "sırada bekliyor"
-          : kind === "cancelled"
-            ? "durduruldu"
-            : "hazır";
-    posts.push({ contentId, first: list[0] as Job, stages, kind, line });
-  }
-  return { posts, others };
-}
-
-/** A post is being worked on right now: any of its jobs waits or runs (its picture's too). */
-export function postWorking(jobs: readonly Job[], contentId: string): boolean {
-  return jobs.some(
-    (j) =>
-      !isTerminalJobStatus(j.status) &&
-      j.type !== "chat.turn" &&
-      j.type !== "schedule.publish" &&
-      jobContentId(j) === contentId,
-  );
+/** What a job does, in one sentence (the turn's job row opens into it). */
+export function jobPurpose(job: Pick<Job, "type">): string {
+  return JOB_PURPOSE[job.type] ?? "Ajanın başlattığı bir arka plan işi.";
 }

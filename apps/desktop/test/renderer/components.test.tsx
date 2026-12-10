@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { StepLine, WorkingLine } from "../../src/renderer/components/chat/blocks.tsx";
 import { Composer } from "../../src/renderer/components/chat/composer.tsx";
 import { Lightbox } from "../../src/renderer/components/chat/lightbox.tsx";
 import {
@@ -12,6 +11,7 @@ import {
   parseMarkdown,
 } from "../../src/renderer/components/chat/markdown.tsx";
 import { modelMenu, StatusLine } from "../../src/renderer/components/chat/status-line.tsx";
+import { StepLine, WorkingLine } from "../../src/renderer/components/chat/steps.tsx";
 import {
   ConversationRow,
   SidebarBody,
@@ -279,7 +279,8 @@ describe("composer", () => {
         .map((o) => o.textContent),
     ).toEqual(["@image"]);
     await userEvent.keyboard("{Enter}");
-    expect(box).toHaveValue("şuna bak @image ");
+    // A wide space on each side: the room the tag is drawn in (they leave with the message).
+    expect(box).toHaveValue("şuna bak \u2003@image\u2003 ");
   });
 
   it("uploads attached images and sends them with their alias", async () => {

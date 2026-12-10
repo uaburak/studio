@@ -47,6 +47,7 @@ import {
   type Job,
   MAX_GENERATION_VARIANTS,
   MAX_IMAGE_ATTEMPTS,
+  MAX_IMAGE_VARIANTS,
   MAX_PLAN_ITEM_PRODUCTS,
   MAX_QUESTIONS_PER_CARD,
   OccasionTextArea,
@@ -479,13 +480,18 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   {
     name: "view_post",
     description:
-      "Bir postun render edilmiş slaytlarını görsel olarak gösterir (en fazla 10 slayt). Sürüm verilmezse güncel sürüm.",
+      "Bir postun render edilmiş slaytlarını sana görsel olarak gösterir (en fazla 10 slayt). Sürüm verilmezse güncel sürüm. `show: true` ile postun kartı kullanıcıya da sohbette gösterilir.",
     inputSchema: {
       type: "object",
       required: ["contentId"],
       properties: {
         contentId: { type: "string", description: "İçerik id'si." },
         version: { type: "integer", description: "Sürüm numarası (boşsa güncel sürüm)." },
+        show: {
+          type: "boolean",
+          description:
+            "true: postun kartı yanıtta kullanıcıya da gösterilir. Kullanıcı bir postu sorduğunda ya da görmek istediğinde ver; kendi kontrolün için bakıyorsan verme.",
+        },
       },
     },
   },
@@ -510,6 +516,11 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
           description: "Görsel tarifi; kullanıcı görseli için başına @takma-ad yaz.",
         },
         instructions: { type: "string", description: "Bu üretim için ek talimat." },
+        picture: {
+          type: "string",
+          description:
+            "Kullanıcının seçtiği hazır görsel: sohbette üretilmiş ya da yüklenmiş görselin takma adı (ör. '@gorsel-3'). Post / story bu görselle kurulur, yeni görsel üretilmez ve ücret çıkmaz (imageSlot ve imageBrief verme). Story'de görsel tam kadraj zemin olur, logo ve metin şablonla üstüne yerleşir; özel gün ise `occasion` da ver.",
+        },
         engine: {
           type: "string",
           enum: ["wecra", "html", "svg", "code"],
@@ -541,6 +552,18 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
           type: "string",
           description:
             "AI görselinin stili (ör. 'vintage', 'retro'); boşsa markanın görsel stili ön ayarı, '' = stil yok.",
+        },
+        occasion: {
+          type: "object",
+          description:
+            "Özel gün içeriği (bayram, anma, kandil, toplumsal gün, geçmiş olsun / başsağlığı): AI görseli ajansın özel gün temel tarifiyle üretilir (tek, tam kadraj, yazısız sinematik fotoğraf; güne göre palet). `imageBrief`'e yalnızca kullanıcının özel isteğini yaz; isteği yoksa boş bırak. Başlığı günün adı olan story'lerde verilmese de gün tanınır.",
+          required: ["name"],
+          properties: {
+            name: { type: "string", description: "Günün adı (ör. 'Regaip Kandili')." },
+            tone: { type: "string", enum: [...OccasionTone.options] },
+            textArea: { type: "string", enum: [...OccasionTextArea.options] },
+            brandWorld: { type: "string" },
+          },
         },
         deviceFrame: DEVICE_FRAME_INPUT_SCHEMA,
       },
@@ -972,7 +995,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
         variants: {
           type: "integer",
           description:
-            "Kaç görsel (1-4, varsayılan 1). Her biri ayrı ücretlidir, hazır oldukça ayrı onay kartıyla sohbete düşer.",
+            "Kaç görsel (1-30, varsayılan 1; kullanıcı kaç tane istediyse o kadar, ör. '10 kandil resmi' → 10). Her biri ayrı ücretlidir (izin kartı toplamı gösterir), birbirinden farklı üretilir ve hazır oldukça sohbete @gorsel-1, @gorsel-2… adlarıyla düşer.",
         },
         maxAttempts: {
           type: "integer",
@@ -1009,7 +1032,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
             brandWorld: {
               type: "string",
               description:
-                "Markanın dünyası birkaç kelimeyle (ör. 'tarım ilaçları ve gübre'); güne doğal uyuyorsa sahneye hafifçe yansır.",
+                "Yalnizca kutlama / farkindalik gunlerinde: markanin dunyasi birkac kelimeyle. Dini, anma, milli ve yas gunlerinde verme (gorselin konusu gunun kendi semboludur).",
             },
           },
         },
@@ -1347,6 +1370,7 @@ const ViewAliasInput = z.object({ alias: z.string().trim().min(1) });
 const ViewPostInput = z.object({
   contentId: z.string().trim().min(1),
   version: z.coerce.number().int().min(1).optional(),
+  show: z.boolean().optional(),
 });
 
 const GeneratePostInput = z
@@ -1360,12 +1384,14 @@ const GeneratePostInput = z
     imageSlot: z.enum(["none", "user_upload", "ai_generate"]).optional(),
     imageBrief: trimmed(4_000).optional(),
     instructions: z.string().max(4_000).optional(),
+    picture: trimmed(200).optional(),
     engine: GenerationEngine.optional(),
     variants: z.coerce.number().int().min(1).max(MAX_GENERATION_VARIANTS).default(1),
     products: z.array(z.string().trim().min(1)).max(8).default([]),
     aiImage: z.boolean().default(true),
     imageView: trimmed(80).optional(),
     imageStyle: z.string().trim().max(500).optional(),
+    occasion: ImageOccasion.optional(),
     deviceFrame: DeviceFrameInput.optional(),
   })
   .refine((v) => Boolean(v.planItemId || v.brief), "planItemId ya da brief gerekli");
@@ -1538,7 +1564,7 @@ const GenerateAiImageInput = z.object({
   referenceProducts: z.array(z.string().trim().min(1)).max(4).default([]),
   view: trimmed(80).optional(),
   style: trimmed(500).optional(),
-  variants: z.coerce.number().int().min(1).max(MAX_GENERATION_VARIANTS).default(1),
+  variants: z.coerce.number().int().min(1).max(MAX_IMAGE_VARIANTS).default(1),
   // Ignored (cut-and-paste is not used any more, 2026-11-30); kept so older calls still parse.
   preserveProductLabel: z.boolean().default(false),
   targetContentId: z.string().trim().min(1).optional(),
@@ -1763,6 +1789,8 @@ export class StudioToolExecutor {
 
   /** Calls that create work or spend money, per conversation (U7). */
   private readonly ledger: ToolCallLedger;
+  /** Posts whose card is already in this reply (`showPost`). */
+  private readonly shownPosts = new Set<string>();
 
   constructor(private readonly options: StudioToolExecutorOptions) {
     this.brandId = options.initialBrandId;
@@ -1906,14 +1934,22 @@ export class StudioToolExecutor {
         return this.runSafe(stepId, name, "Posta bakılıyor…", "Posta bakıldı", () =>
           this.viewPost(args),
         );
-      case "generate_post":
+      case "generate_post": {
+        // The step names what is made ("Story üretimi…"): the chat's summary row reads it.
+        const noun =
+          typeof args.type === "string"
+            ? contentNoun(args.type)
+            : typeof args.planItemId === "string"
+              ? "İçerik"
+              : "Post";
         return this.runSafe(
           stepId,
           name,
-          "Post üretimi başlatılıyor…",
-          "Post üretimi kuyruğa alındı",
+          `${noun} üretimi başlatılıyor…`,
+          `${noun} üretimi kuyruğa alındı`,
           () => this.generatePost(args, rawCallId, stepId),
         );
+      }
       case "list_products":
         return this.runSafe(stepId, name, "Ürünler listeleniyor…", "Ürünler listelendi", () =>
           this.listProducts(args),
@@ -3170,6 +3206,20 @@ export class StudioToolExecutor {
     };
   }
 
+  /**
+   * A post's card in the reply, once (2026-12-10, Burak: "@post bu neydi" → "postu da getirsin"):
+   * the turn shows the posts the owner named in the message, `view_post` the one it is asked to.
+   */
+  async showPost(contentId: string, version: number | null): Promise<void> {
+    if (this.shownPosts.has(contentId)) return;
+    this.shownPosts.add(contentId);
+    await this.options.writer
+      .setPart({ type: "content_ref", contentId, version, note: null })
+      .catch((error: unknown) => {
+        if (error instanceof RunClosedError) throw error;
+      });
+  }
+
   private async viewPost(args: Record<string, unknown>) {
     const parsed = ViewPostInput.parse(args);
     parsed.contentId = await this.contentRef(parsed.contentId);
@@ -3192,6 +3242,7 @@ export class StudioToolExecutor {
       if (picture) images.push(picture);
       else missing.push(i + 1);
     }
+    if (parsed.show) await this.showPost(content.id, version.version);
     return {
       data: {
         ok: true,
@@ -3544,6 +3595,8 @@ export class StudioToolExecutor {
             view: input.imageView ?? item.imageView ?? undefined,
             style: input.imageStyle,
             aspectRatio: slotImageAspectRatio(templatePost),
+            contentType: item.contentType,
+            ...(input.occasion ? { occasion: input.occasion } : {}),
           })
         : null;
       const gen = await this.options.api.client.plans.generate(
@@ -3662,6 +3715,23 @@ export class StudioToolExecutor {
         input.imageBrief = scene.imageBrief;
       }
     }
+    // A picture the owner chose (made earlier in this chat, or uploaded): the post is made with it.
+    // Nothing is generated, so no consent card. The alias is named in the instructions too, so
+    // every engine gets the file (a story on Wecra places it straight into its template).
+    let pictureAssetId: string | undefined;
+    if (input.picture) {
+      const alias = input.picture.trim().replace(/^@/, "");
+      pictureAssetId = await this.resolveAliasToAssetId(alias);
+      input.imageSlot = "user_upload";
+      input.imageBrief = undefined;
+      input.instructions = [
+        input.instructions?.trim(),
+        `Görsel olarak @${alias} kullanılacak: tam kadraj, kırpmadan önce konusu görünür kalsın; başka fotoğraf ya da AI görsel yuvası ekleme.`,
+      ]
+        .filter(Boolean)
+        .join("\n")
+        .slice(0, 4_000);
+    }
     // The "AI görsel" slot: one paid-consent card for every variant's picture (asked with the
     // post request); declined, the posts are made with the slot left empty.
     // A product post on Wecra is built from the brand's post template (3:4, its picture 3:4 too).
@@ -3683,6 +3753,8 @@ export class StudioToolExecutor {
             view: input.imageView,
             style: input.imageStyle,
             aspectRatio: slotImageAspectRatio(templatePost),
+            contentType: input.type,
+            ...(input.occasion ? { occasion: input.occasion } : {}),
           })
         : null;
     // A product post is made only with its AI scene picture (product-post.ts): no consent, no post
@@ -3706,6 +3778,9 @@ export class StudioToolExecutor {
     // the post's own; only the post's name carries "Varyant i/N".
     const contentIds: string[] = [];
     const jobIds: string[] = [];
+    const chosenPicture = pictureAssetId
+      ? { assetId: pictureAssetId, ...(input.occasion ? { occasion: input.occasion } : {}) }
+      : undefined;
     const variantGroup = input.variants > 1 ? randomUUID() : undefined;
     for (let index = 1; index <= input.variants; index++) {
       const variantTitle =
@@ -3738,6 +3813,7 @@ export class StudioToolExecutor {
           : {}),
         ...(productIds.length ? { productIds } : {}),
         ...(slot?.request ? { slotImage: slot.request } : {}),
+        ...(chosenPicture ? { picture: chosenPicture } : {}),
         ...(deviceFrame ? { deviceFrame } : {}),
       };
       const job = await this.options.api.client.jobs.create(
@@ -3786,6 +3862,10 @@ export class StudioToolExecutor {
       style?: string | undefined;
       /** The picture's ratio on the card (default 4:5; a template product post: 3:4). */
       aspectRatio?: string | undefined;
+      /** What is made ("post", "story", "carousel"): the card names it. */
+      contentType?: string | undefined;
+      /** A special day: the picture uses the special-day base prompt. */
+      occasion?: ImageOccasion | undefined;
     },
     tool: "generate_post" | "generate_from_template" = "generate_post",
   ): Promise<{
@@ -3815,14 +3895,18 @@ export class StudioToolExecutor {
       title:
         shown.length > 0
           ? "Ürün görseli de üreteyim mi? (ücretli)"
-          : "Post için AI görsel de üreteyim mi? (ücretli)",
+          : `${contentNoun(input.contentType, "için")} AI görsel de üreteyim mi? (ücretli)`,
       detail: slotImageConsentDetail({
         model,
         posts: input.posts,
         products: shown.map((p) => p.name),
         prompt: input.imageBrief || input.title,
         references: shown.reduce((n, p) => n + Math.min(3, p.imageAssetIds.length), 0),
-        ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
+        ...(input.aspectRatio
+          ? { aspectRatio: input.aspectRatio }
+          : input.contentType === "story"
+            ? { aspectRatio: "9:16" }
+            : {}),
       }),
       stepId: id,
       stepIndex,
@@ -3854,6 +3938,7 @@ export class StudioToolExecutor {
         ...(shown.length > 0 ? { productIds: shown.map((p) => p.id) } : {}),
         ...(input.view ? { view: input.view } : {}),
         ...(input.style !== undefined ? { style: input.style } : {}),
+        ...(input.occasion ? { occasion: input.occasion } : {}),
         conversationId: this.options.conversationId,
       },
       result: {
@@ -5657,7 +5742,7 @@ export class StudioToolExecutor {
         note:
           productIds.length > 0
             ? "Her görsel hazır olunca (kontrol hata bulursa düzeltici tarifle en çok izin verilen deneme kadar yeniden üretilip en iyisi seçilerek) en iyisi post yuvasına kendiliğinden yerleştirilir ve kontrol raporu ve deneme geçmişiyle bu sohbete kart olarak düşer (sahibe ayrıca sorulmaz; kontrol geçmediyse 'kontrol gerekli' notu düşer). Hedef post yoksa görsel kartta bekler."
-            : "Her görsel hazır olunca bu sohbete kart olarak düşer; hedef post yuvası varsa görsel oraya kendiliğinden yerleştirilir.",
+            : "Görseller bu yanıtın hemen altında, yan yana üretiliyor ve bitince aynı yerde adlarıyla (@gorsel-N) görünüyor; kullanıcıya 'kart olarak düşecek' deme, kısaca 'aşağıda üretiliyor' de. Hedef post yuvası varsa görsel oraya kendiliğinden yerleştirilir.",
       };
       await this.ledger.put({ key, tool, callId: callId ?? null, data });
       await this.options.writer.setPart(
@@ -6301,4 +6386,18 @@ export function planItemProducts(
     notes.push(`item ${index + 1}: products cut to ${MAX_PLAN_ITEM_PRODUCTS}`);
   }
   return out.slice(0, MAX_PLAN_ITEM_PRODUCTS);
+}
+
+/** "Post" / "Story" / "Carousel" / "Reels" (+ a suffix: "Story için"), for the chat's labels. */
+export function contentNoun(contentType: string | null | undefined, suffix?: string): string {
+  const noun =
+    contentType === "story"
+      ? "Story"
+      : contentType === "carousel"
+        ? "Carousel"
+        : contentType === "reel"
+          ? "Reels"
+          : "Post";
+  if (!suffix) return noun;
+  return `${noun} ${suffix}`;
 }

@@ -67,7 +67,7 @@ import {
   useJobs,
   useSettings,
 } from "../../state/studio.tsx";
-import { useNow } from "../chat/blocks.tsx";
+import { useNow } from "../chat/blocks-clock.ts";
 import { cn, Meter, Switch } from "../ui/controls.tsx";
 import {
   IconCalendar,

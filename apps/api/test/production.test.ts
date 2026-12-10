@@ -441,8 +441,27 @@ describe("approval requests", () => {
     const msg = list.items.find((m) => m.id === req.messageId);
     expect(msg).toMatchObject({ role: "assistant", status: "complete", runId: null });
     expect(msg?.parts).toEqual([
-      { type: "text", text: "Görsel geldi; kontrol: kapak rengi farklı. Onaylıyor musun?" },
+      {
+        type: "text",
+        text: "Görsel geldi; kontrol: kapak rengi farklı. Onaylıyor musun? Adı: @gorsel-1.",
+      },
       { type: "approval_request", approvalId: req.id },
+    ]);
+    // A picture made on its own gets a name in the chat; the next one the next number.
+    const b = await upload(brand.id);
+    await createApproval({
+      brandId: brand.id,
+      kind: "variant",
+      conversationId: conv.id,
+      assetIds: [b.id],
+      chatMessage: { text: "Görsel hazır." },
+    });
+    const names = (await api("GET", `/api/conversations/${conv.id}/aliases`)).body as {
+      items: { alias: string; assetId: string }[];
+    };
+    expect(names.items.map((x) => [x.alias, x.assetId])).toEqual([
+      ["gorsel-1", a.id],
+      ["gorsel-2", b.id],
     ]);
     // Without a conversation there is nothing to post.
     const quiet = await createApproval({

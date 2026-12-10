@@ -1045,6 +1045,7 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
                         brandWorld: payload.occasion.brandWorld,
                         style,
                         aspectRatio: payload.aspectRatio,
+                        variant: payload.variant,
                       })
                     : withStyle(payload.prompt, style),
                   zone

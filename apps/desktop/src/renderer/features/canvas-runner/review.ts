@@ -297,6 +297,9 @@ export function reviewSession(ed: EditorController, o: ReviewOptions): SessionRe
     for (const pic of pictureAreas) {
       const filled = pic.fills.some((p) => p.type === "image");
       if (filled) continue;
+      // A full-bleed area is the background photo (a story, a product scene): the text sits on it
+      // by design (2026-12-10: the check sent story designs round in circles).
+      if (area(pic.bounds) >= 0.9 * outline.width * outline.height) continue;
       for (const t of texts) {
         if (overlap(pic.bounds, t.bounds) > 0)
           add({

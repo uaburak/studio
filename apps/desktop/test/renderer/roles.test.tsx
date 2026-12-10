@@ -85,7 +85,7 @@ import {
   setBridge,
 } from "../../src/renderer/lib/bridge.ts";
 import { thumbUrl } from "../../src/renderer/lib/thumbnail.ts";
-import { buildTranscript } from "../../src/renderer/lib/transcript.ts";
+import { buildTurns, turnsOf } from "../../src/renderer/lib/turns.ts";
 import { useAppStore } from "../../src/renderer/state/app-store.ts";
 import {
   CLIENT_CONVERSATION_KEY,
@@ -1058,7 +1058,7 @@ describe("customer conversations (the agency)", () => {
   });
 
   it("customer, agency and agent messages look different", () => {
-    const items = buildTranscript({
+    const items = buildTurns({
       hasState: true,
       connectionTrouble: false,
       messages: [
@@ -1078,11 +1078,8 @@ describe("customer conversations (the agency)", () => {
       queue: [],
       stepStarts: {},
     } as never);
-    const users = items.filter((i) => i.kind === "user");
-    expect(users.map((u) => (u as { authorKind?: string }).authorKind)).toEqual([
-      "client",
-      "agency",
-    ]);
+    const users = turnsOf(items).map((t) => t.user);
+    expect(users.map((u) => u?.authorKind)).toEqual(["client", "agency"]);
     const { container } = render(
       <>
         <UserBubble
