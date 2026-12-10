@@ -471,18 +471,11 @@ describe("opening a post", () => {
     expect(within(workspace() as HTMLElement).queryAllByRole("button", { name: back })).toEqual([]);
   });
 
-  it("folds the sidebar's layers under their header and back (remembered)", async () => {
+  it("shows the layers in the sidebar under Wecra's own header (no second Studio header)", async () => {
     await setup();
     await openPost();
     const layers = await within(slot("sidebar")).findByRole("region", { name: "Katmanlar" });
-    const header = within(layers).getByRole("button", { name: "Katmanlar" });
-    expect(header).toHaveAttribute("aria-expanded", "true");
-    await userEvent.click(header);
-    expect(within(layers).queryByRole("tree")).toBeNull();
-    expect(header).toHaveAttribute("aria-expanded", "false");
-    expect(useWorkspaceStore.getState().layersOpen).toBe(false);
-    expect(localStorage.getItem("studio.post-workspace.layers-open")).toBe("0");
-    await userEvent.click(header);
+    expect(within(layers).queryByRole("button", { name: "Katmanlar" })).toBeNull();
     expect(within(layers).getByRole("tree", { name: "Wecra katmanları" })).toBeInTheDocument();
   });
 

@@ -8,9 +8,7 @@
 // properties right.
 import type { ReactNode } from "react";
 import type { EditorController } from "@/editor/controller";
-import { GroupHeader } from "../../../components/shell/sidebar.tsx";
 import { WecraLayers, WecraScope } from "../wecra/host.tsx";
-import { useWorkspaceStore } from "../workspace-store.ts";
 
 export function SidebarLayers({
   ed,
@@ -19,28 +17,22 @@ export function SidebarLayers({
   ed?: EditorController | null;
   children?: ReactNode;
 }) {
-  const open = useWorkspaceStore((s) => s.layersOpen);
+  // Wecra's own panel header ("Katmanlar", collapse all) is the header: no second one here.
   return (
     <section
       aria-label="Katmanlar"
       data-sidebar-layers=""
       className="flex min-h-0 flex-1 flex-col pb-3"
     >
-      <GroupHeader
-        label="Katmanlar"
-        expanded={open}
-        onToggle={() => useWorkspaceStore.getState().setLayersOpen(!open)}
-      />
-      {open &&
-        (children !== undefined ? (
-          children
-        ) : ed ? (
-          <WecraScope ed={ed}>
-            <WecraLayers sidebar className="min-h-0 flex-1" />
-          </WecraScope>
-        ) : (
-          <p className="px-5 pt-1 text-footnote text-fg-3">Katmanlar hazırlanıyor…</p>
-        ))}
+      {children !== undefined ? (
+        children
+      ) : ed ? (
+        <WecraScope ed={ed}>
+          <WecraLayers sidebar className="min-h-0 flex-1" />
+        </WecraScope>
+      ) : (
+        <p className="px-5 pt-1 text-footnote text-fg-3">Katmanlar hazırlanıyor…</p>
+      )}
     </section>
   );
 }

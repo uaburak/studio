@@ -35,6 +35,7 @@ import { applyLocale } from "@/i18n";
 import { restrictWecraCommands } from "./commands.ts";
 import { WecraImageCrop } from "./crop.tsx";
 import { WECRA_OVERLAYS, WECRA_REGION } from "./embed.ts";
+import { WecraRightPan } from "./pan.tsx";
 
 // Only the commands a post editor has (E16): the others leave Wecra's registry, keys and menus.
 restrictWecraCommands();
@@ -173,6 +174,7 @@ export function WecraEditor({
       {ed ? (
         <WecraScope ed={ed}>
           <WecraImageCrop />
+          <WecraRightPan />
           {children}
         </WecraScope>
       ) : null}

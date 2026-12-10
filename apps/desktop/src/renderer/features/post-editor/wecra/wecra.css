@@ -282,14 +282,29 @@
   --figma-color-icon-tertiary: var(--icon-default);
   --figma-color-border-selected: var(--accent-default);
 }
+/* Figma's panel header: the title between two hairlines, over the tree. */
+.wecra-sidebar-layers > [data-ds="PanelSection"] {
+  border: 0;
+}
+.wecra-sidebar-layers > [data-ds="PanelSection"] > :first-child {
+  margin-bottom: 4px;
+  font-family: var(--font-sans);
+  border-top: 1px solid var(--border-hairline);
+  border-bottom: 1px solid var(--border-hairline);
+}
 /* Figma's row: 12 px names, the top-level frames a step heavier; the highlight a full pill. */
 .wecra-sidebar-layers [data-ds="LayerRow"] {
   --ds-radius-medium: 9999px;
   --ds-radius-medium-large: 9999px;
   font-family: var(--font-sans);
   font-size: 12px;
-  font-weight: 450;
+  font-weight: 500;
   letter-spacing: normal;
+}
+/* Figma's glyphs and chevrons: light, not dimmed. */
+.wecra-sidebar-layers {
+  --figma-color-icon-secondary: var(--text-secondary);
+  --figma-color-icon-tertiary: var(--text-secondary);
 }
 .wecra-sidebar-layers [data-ds="LayerRow"][aria-level="1"] {
   font-weight: 600;
@@ -297,12 +312,6 @@
 .wecra-sidebar-layers [data-ds="LayerRow"] > div {
   padding-right: 6px;
   padding-left: 6px;
-}
-.wecra-sidebar-layers > [data-ds="PanelSection"] {
-  border: 0;
-}
-.wecra-sidebar-layers > [data-ds="PanelSection"] > :first-child {
-  display: none;
 }
 
 /*
@@ -411,4 +420,10 @@
 .studio-crop-bar > button[data-primary] {
   color: #fff;
   background: #0d99ff;
+}
+
+/* The canvas dragged with the right button (pan.tsx): the grabbing hand, as with Space. */
+[data-studio-panning],
+[data-studio-panning] * {
+  cursor: grabbing !important;
 }
