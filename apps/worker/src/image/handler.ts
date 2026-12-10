@@ -34,18 +34,14 @@ import {
   DEFAULT_IMAGE_ATTEMPTS,
   DEFAULT_IMAGE_MODEL,
   ImageGeneratePayload,
-  imageOutputTokens,
   MAX_IMAGE_ATTEMPTS,
   type ProductImageStrategy,
   productPhotoAngle,
 } from "@studio/contract";
 import sharp from "sharp";
 import { isBudgetExceeded } from "../ai/policy.ts";
-import { geminiUsageSink, reserveSinkBudget } from "../ai/usage-recorder.ts";
-import { abortableSleep } from "../claude/gate.ts";
+import { geminiUsageSink } from "../ai/usage-recorder.ts";
 import { GEMINI_KEY_MISSING, getGeminiApiKey } from "../gemini/json-call.ts";
-import { type GeminiUsageMetadata, geminiCostUsd, sampleFromMetadata } from "../gemini/pricing.ts";
-import { GEMINI_RATE_LIMIT_TRIES, rateLimitDelayMs } from "../gemini/retry.ts";
 import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
 import { type ContentRenderDeps, executeContentRender } from "../render/handler.ts";
 import { analyzePicture } from "../vision/analyze.ts";
@@ -64,6 +60,7 @@ import {
   type ZoneMeasuredBy,
 } from "./attempts.ts";
 import { cutoutProduct, removeDir, visionWorkDir, writeUpright } from "./compose.ts";
+import { createGeminiImageClient } from "./gemini-image.ts";
 import {
   colorFindings,
   compareGeometry,
@@ -184,42 +181,8 @@ interface StoredImage {
   attempts?: ApprovalAttempt[];
 }
 
-interface RawStoredImage {
-  mimeType: string;
-  model: string;
-  file: string;
-}
-
 function resultDir(stateDir: string, jobId: string): string {
   return path.join(stateDir, "image-results", jobId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128));
-}
-
-async function loadRawStoredImage(
-  dir: string,
-  name = "raw",
-): Promise<{ meta: RawStoredImage; bytes: Uint8Array } | null> {
-  try {
-    const meta = JSON.parse(
-      await readFile(path.join(dir, `${name}.json`), "utf8"),
-    ) as RawStoredImage;
-    const bytes = new Uint8Array(await readFile(path.join(dir, meta.file)));
-    return bytes.byteLength > 0 ? { meta, bytes } : null;
-  } catch {
-    return null;
-  }
-}
-
-async function saveRawStoredImage(
-  dir: string,
-  name: string,
-  meta: RawStoredImage,
-  bytes: Uint8Array,
-): Promise<void> {
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, meta.file), bytes);
-  const tmp = path.join(dir, `${name}.json.${randomUUID()}.tmp`);
-  await writeFile(tmp, JSON.stringify(meta), "utf8");
-  await rename(tmp, path.join(dir, `${name}.json`));
 }
 
 async function loadStoredImage(
@@ -243,11 +206,6 @@ async function saveStoredImage(dir: string, meta: StoredImage, bytes?: Uint8Arra
 }
 
 const SUPPORTED_INLINE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
-
-function sanitizeSecret(text: string, secret: string): string {
-  if (!secret || secret.length < 4) return text;
-  return text.split(secret).join("[REDACTED]");
-}
 
 async function normalizeReferenceForGemini(
   bytes: Uint8Array,
@@ -332,166 +290,38 @@ export function createImageGenerateHandler(deps: ImageGenerateDeps) {
       const style = resolveStyle(payload.style, brandStyle);
 
       /**
-       * One paid Gemini call: the raw picture of try `attempt`, kept on disk right after it is
-       * paid for, so a retried job (worker restart, failed upload) reuses it instead of paying
-       * again.
+       * One paid Gemini call (`gemini-image.ts` `generate`): the raw picture of try `attempt`,
+       * kept on disk right after it is paid for (`raw`, `raw-N`), so a retried job (worker
+       * restart, failed upload) reuses it instead of paying again.
        */
+      const imageClient = createGeminiImageClient({
+        apiKey,
+        model,
+        fetch: doFetch,
+        sleep: deps.imageSleep,
+        signal,
+        usage: geminiUsageSink(deps.aiUsage, { kind: "image", jobId: ctx.jobId }),
+        logger: deps.logger,
+        jobId: ctx.jobId,
+      });
       const callImageModel = async (
         dir: string,
         attempt: number,
         parts: Record<string, unknown>[],
       ): Promise<{ bytes: Uint8Array; mimeType: string; model: string; reused: boolean }> => {
-        const rawName = attempt === 1 ? "raw" : `raw-${attempt}`;
-        const cachedRaw = await loadRawStoredImage(dir, rawName);
-        if (cachedRaw) {
+        const raw = await imageClient.generate({
+          parts,
+          aspectRatio: payload.aspectRatio,
+          imageSize: payload.imageSize,
+          cache: { dir, name: attempt === 1 ? "raw" : `raw-${attempt}` },
+        });
+        if (raw.reused) {
           deps.logger.info(
             `[job ${ctx.jobId}] reusing raw generated picture of try ${attempt} from earlier attempt (no second charge)`,
           );
           ctx.progress(0.55, "Daha önce üretilen ham görsel kullanılıyor (yeniden ücret yok)");
-          return {
-            bytes: cachedRaw.bytes,
-            mimeType: cachedRaw.meta.mimeType,
-            model: cachedRaw.meta.model,
-            reused: true,
-          };
         }
-        let usedModelVersion = model;
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-        const usageSink = geminiUsageSink(deps.aiUsage, { kind: "image", jobId: ctx.jobId });
-        const pictureTokens = imageOutputTokens(model, payload.imageSize);
-        const estimatedUsd =
-          geminiCostUsd(
-            {
-              model,
-              promptTokens: 500,
-              cachedTokens: 0,
-              candidatesTokens: pictureTokens,
-              thoughtsTokens: 0,
-              imageOutputTokens: pictureTokens,
-            },
-            new Date(),
-          ) ?? 0.04;
-        let res: Response;
-        let rawBody: unknown;
-        for (let tries = 0; ; tries++) {
-          // "Bütçe dolunca dur": reserve estimated cost before the paid call (S7); the general
-          // and the brand's monthly cap both apply (the job's brand).
-          const releaseBudget = await reserveSinkBudget(usageSink, estimatedUsd);
-          try {
-            res = await doFetch(url, {
-              method: "POST",
-              headers: {
-                "x-goog-api-key": apiKey,
-                "content-type": "application/json",
-              },
-              body: JSON.stringify({
-                contents: [{ role: "user", parts }],
-                generationConfig: {
-                  responseModalities: ["IMAGE"],
-                  imageConfig: {
-                    aspectRatio: payload.aspectRatio,
-                    imageSize: payload.imageSize,
-                  },
-                },
-              }),
-              signal,
-            });
-            const rawText = await res.text().catch(() => "");
-            try {
-              rawBody = JSON.parse(rawText);
-            } catch {
-              rawBody = {};
-            }
-            if (res.ok) {
-              const usage = (
-                rawBody as { usageMetadata?: GeminiUsageMetadata; modelVersion?: string }
-              ).usageMetadata;
-              const version = (rawBody as { modelVersion?: string }).modelVersion;
-              if (version) usedModelVersion = version;
-              releaseBudget();
-              if (usage) {
-                usageSink?.(sampleFromMetadata(version ?? model, usage));
-              }
-              break;
-            }
-            releaseBudget();
-            if (res.status !== 429) break;
-            // A per-minute quota: wait as long as Google says and ask again (U4).
-            const delay = rateLimitDelayMs(res.headers, rawText, tries);
-            if (delay === null || tries + 1 >= GEMINI_RATE_LIMIT_TRIES) break;
-            await (deps.imageSleep ?? abortableSleep)(delay, signal);
-          } finally {
-            releaseBudget();
-          }
-        }
-        if (!res.ok) {
-          const errObj = (rawBody as { error?: { message?: string; status?: string } }).error ?? {};
-          const msg = sanitizeSecret(String(errObj.message ?? `HTTP ${res.status}`), apiKey).slice(
-            0,
-            500,
-          );
-          deps.logger.warn(`[job ${ctx.jobId}] gemini image error ${res.status}: ${msg}`);
-          if (res.status >= 500 || res.status === 429) {
-            throw new RetryableError(
-              res.status === 429
-                ? "Gemini görsel kotası doldu (çok istek); biraz sonra yeniden denenecek."
-                : "Gemini görsel servisi şu an yanıt vermiyor; yeniden denenecek.",
-            );
-          }
-          if (res.status === 401 || res.status === 403) {
-            throw new Error(
-              "Gemini anahtarı kabul edilmedi. Ayarlar → Yapay zekâ'dan anahtarı yeniden girin.",
-            );
-          }
-          throw new Error(
-            `Gemini görsel üretimi başarısız oldu (HTTP ${res.status}). Tarifi değiştirip yeniden deneyin.`,
-          );
-        }
-
-        const candidate = (
-          rawBody as {
-            candidates?: {
-              finishReason?: string;
-              content?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] };
-            }[];
-            promptFeedback?: { blockReason?: string };
-          }
-        ).candidates?.[0];
-        const imagePart = (candidate?.content?.parts ?? []).find((p) => p.inlineData?.data);
-        if (!imagePart?.inlineData?.data) {
-          const reason =
-            candidate?.finishReason ??
-            (rawBody as { promptFeedback?: { blockReason?: string } }).promptFeedback
-              ?.blockReason ??
-            "yok";
-          deps.logger.warn(
-            `[job ${ctx.jobId}] gemini returned no picture (finishReason=${reason})`,
-          );
-          throw new Error(
-            reason === "SAFETY" || reason === "PROHIBITED_CONTENT" || reason === "IMAGE_SAFETY"
-              ? "Gemini bu tarifle görsel üretmedi (içerik kuralları). Tarifi değiştirip yeniden deneyin."
-              : "Gemini görsel döndürmedi. Tarifi değiştirip yeniden deneyin.",
-          );
-        }
-
-        const rawGeneratedBuf = Buffer.from(imagePart.inlineData.data, "base64");
-        const bytes = new Uint8Array(
-          rawGeneratedBuf.buffer,
-          rawGeneratedBuf.byteOffset,
-          rawGeneratedBuf.byteLength,
-        );
-        const mimeType = imagePart.inlineData.mimeType ?? "image/png";
-        // Persist raw bytes immediately after the paid model call so retries during OCR /
-        // compositing / verification reuse the paid image instead of double-billing.
-        await saveRawStoredImage(
-          dir,
-          rawName,
-          { mimeType, model: usedModelVersion, file: `${rawName}.bin` },
-          bytes,
-        ).catch((error: unknown) =>
-          deps.logger.warn(`could not keep raw generated picture: ${(error as Error).message}`),
-        );
-        return { bytes, mimeType, model: usedModelVersion, reused: false };
+        return raw;
       };
 
       /**
