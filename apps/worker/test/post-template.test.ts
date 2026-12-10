@@ -43,6 +43,9 @@ import {
   logoWarnings,
   MAX_BALANCE_TRIES,
   orderFooterLogos,
+  POST_PICTURE_PLACEHOLDER,
+  plannedFadeStops,
+  postFrameFills,
   postLayerNodes,
   readContentPlan,
   type SeenLayer,
@@ -176,16 +179,18 @@ describe("katmanlar", () => {
     { layout: L, logos: LOGOS, productNames: ["Sett"] },
   );
 
-  it("Figma iskeleti: Picture, Fade, metinler, Footer (logolar FIT)", () => {
-    const nodes = postLayerNodes(L, plan, { fontFamily: "Matter", logos: LOGOS });
-    expect(nodes.map((n) => n.name)).toEqual([
-      "Picture",
-      "Fade",
-      "Product name",
-      "Product type",
-      "Footer",
-    ]);
-    expect(nodes[0]).toMatchObject({ x: 0, y: 0, width: 1080, height: 1440 });
+  it("Figma iskeleti: metinler, Footer (logolar FIT); resim ve geçiş karenin dolgusu", () => {
+    const nodes = [
+      null,
+      null,
+      ...postLayerNodes(L, plan, { fontFamily: "Matter", logos: LOGOS }),
+    ] as Record<string, unknown>[];
+    // No Picture / Fade layers: the frame's fills carry them (the tint, then the gradient).
+    expect(nodes.slice(2).map((n) => n.name)).toEqual(["Product name", "Product type", "Footer"]);
+    const fills = postFrameFills(plannedFadeStops(L, plan)) as unknown[];
+    expect(fills[0]).toBe(POST_PICTURE_PLACEHOLDER);
+    expect(fills[1]).toMatchObject({ type: "GRADIENT_LINEAR" });
+    expect(postFrameFills(null)).toEqual([POST_PICTURE_PLACEHOLDER]);
     expect(nodes[2]).toMatchObject({
       characters: "SETT",
       x: 60,
@@ -216,8 +221,7 @@ describe("katmanlar", () => {
     expect((alone?.box.x ?? 0) + (alone?.box.width ?? 0) / 2).toBe(961 / 2);
     const bare = postLayerNodes(L, { ...plan, logos: {} }, { fontFamily: "Matter", logos: LOGOS });
     expect(bare.map((n) => n.name)).not.toContain("Footer");
-    const fade = bare.find((n) => n.name === "Fade") as { fills: { stops: unknown[] }[] };
-    expect(fade.fills[0]?.stops).toHaveLength(2);
+    expect(plannedFadeStops(L, { ...plan, logos: {} })).toHaveLength(2);
   });
 });
 
@@ -439,6 +443,36 @@ describe("yeniden denemede kayıtlı sürümden Picture ve bölge", () => {
           layers: [{ id: "1:1", name: "Picture", box: [0, 0, 1080, 1440], fills: ["image abc"] }],
         },
       ]),
+    ).toBeNull();
+  });
+
+  it("Picture katmanı olmayan postta yuva karenin kendisidir (dolgusunda resim yoksa)", () => {
+    const layers = [
+      {
+        id: "1:2",
+        name: "Product name",
+        box: [60, 150, 960, 92],
+        text: { size: 92, color: "#FFFFFF" },
+      },
+      { id: "1:3", name: "Footer", box: [59, 1309, 961, 65] },
+    ];
+    const empty = {
+      slide: 1,
+      frameId: "7:1",
+      background: "#8c9189",
+      fills: ["#8C9189", "gradient"],
+      layers,
+    };
+    const found = templatePictureOf(L, [empty]);
+    expect(found?.slot).toMatchObject({ slide: 0, slotId: "7:1" });
+    expect(found?.theme).toBe("dark");
+    // The picture is among the frame's fills: nothing to queue.
+    expect(
+      templatePictureOf(L, [{ ...empty, background: null, fills: ["image", "gradient"] }]),
+    ).toBeNull();
+    // Not a template post (its frame is not on the template's tint).
+    expect(
+      templatePictureOf(L, [{ ...empty, background: "#FFFFFF", fills: ["#FFFFFF"] }]),
     ).toBeNull();
   });
 });
@@ -1192,17 +1226,20 @@ describe("ürün postu şablonu: bütün iş (content.generate, engine wecra)", 
     expect(asked[0]?.content.some((b) => b.type === "image")).toBe(true);
 
     // The layers (bottom first) as the Figma skeleton names them.
-    const created = calls[0];
+    // The frame's fills first (the picture's tint, the fade over it), then the layers.
+    expect(calls[0]?.tool).toBe("update_nodes");
+    const dressed = (calls[0]?.args.updates as { nodeId: string; fills: unknown[] }[])[0];
+    expect(dressed?.nodeId).toBe("7:1");
+    expect(dressed?.fills[0]).toBe(POST_PICTURE_PLACEHOLDER);
+    expect(dressed?.fills[1]).toMatchObject({ type: "GRADIENT_LINEAR" });
+    const created = calls[1];
     expect(created?.tool).toBe("create_nodes");
     expect(created?.args.parentId).toBe("7:1");
-    const made = created?.args.nodes as Record<string, unknown>[];
-    expect(made.map((n) => n.name)).toEqual([
-      "Picture",
-      "Fade",
-      "Product name",
-      "Product type",
-      "Footer",
-    ]);
+    const made = [null, null, ...(created?.args.nodes as Record<string, unknown>[])] as Record<
+      string,
+      unknown
+    >[];
+    expect(made.slice(2).map((n) => n.name)).toEqual(["Product name", "Product type", "Footer"]);
     expect(made[2]).toMatchObject({ characters: "SETT KALSİYUM BOR KOMPLEKS", fills: "#FFFFFF" });
     const footer = ((made[4]?.children ?? []) as Record<string, unknown>[]).map((c) => c.image);
     expect(footer).toEqual([
@@ -1216,12 +1253,11 @@ describe("ürün postu şablonu: bütün iş (content.generate, engine wecra)", 
     const type = byName("Product type") as FakeNode;
     expect(lineCount(name)).toBe(2);
     expect(type.y).toBe(150 + heightOf(name) + 40);
-    const fadeUpdate = calls.find(
+    const fadeUpdates = calls.filter(
       (c) =>
-        c.tool === "update_nodes" &&
-        (c.args.updates as { nodeId: string }[])[0]?.nodeId === byName("Fade")?.id,
+        c.tool === "update_nodes" && (c.args.updates as { nodeId: string }[])[0]?.nodeId === "7:1",
     );
-    expect(fadeUpdate).toBeDefined();
+    expect(fadeUpdates).toHaveLength(2);
 
     // The picture job: the Picture layer, its zone (under the real text block, over the logos),
     // the post's shape and the plan's scene and tone.
@@ -1234,7 +1270,7 @@ describe("ürün postu şablonu: bütün iş (content.generate, engine wecra)", 
     expect(payload).toMatchObject({
       aspectRatio: "3:4",
       productIds: ["prod_sett"],
-      approval: { kind: "product_image", contentId: "content_1", slotId: byName("Picture")?.id },
+      approval: { kind: "product_image", contentId: "content_1", slotId: "7:1" },
     });
     const textBottom = type.y + heightOf(type);
     // The series line: the box starts at y613 however short the text block is.

@@ -295,6 +295,78 @@ describe("ürün postu şablonu: görsel yerleşince tema", () => {
     expect(gradient?.type === "gradient" ? gradient.stops[0]?.color : null).toBe("#FFFFFF");
   });
 
+  it("yeni yapı: resim ve geçiş karenin dolgusu; resim yerleşince geçiş üstte kalır, tema döner", async () => {
+    const { deps, versions } = fakeRunner(flat(245));
+    const stops = postFadeStops(L, "dark", { topBottom: 242, footerTop: null }) ?? [];
+    await createCanvasJob(
+      job("canvas.create", {
+        slides: 1,
+        width: L.width,
+        height: L.height,
+        note: "Ürün postu şablonuyla kuruldu",
+        operations: [
+          {
+            tool: "update_nodes",
+            args: { updates: [{ nodeId: "frame:1", fills: ["#8C9189", postFadePaint(stops)] }] },
+          },
+          {
+            tool: "create_nodes",
+            args: {
+              parentId: "frame:1",
+              nodes: [
+                {
+                  type: "TEXT",
+                  name: "Product name",
+                  characters: "SETT",
+                  x: 60,
+                  y: 150,
+                  width: 960,
+                  fontFamily: "Inter",
+                  fontStyle: "Bold",
+                  fontSize: 92,
+                  lineHeight: "100%",
+                  textAlignHorizontal: "CENTER",
+                  textAutoResize: "HEIGHT",
+                  fills: "#FFFFFF",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      deps,
+    );
+    const built = factsOf(versions.get(1));
+    // No Picture / Fade layers: the frame carries the tint and the gradient.
+    expect(built.nodes.map((n) => n.name)).toEqual(["Product name"]);
+    expect(built.frame.fills.map((f) => f.type)).toEqual(["solid", "gradient"]);
+    expect(built.frame.background).toBe("#8C9189");
+    const out = await applyCanvasJob(
+      job("canvas.apply", {
+        version: 1,
+        operations: [
+          {
+            tool: "place_image",
+            args: { nodeId: built.frame.id, assetId: "photo-1", scaleMode: "FILL" },
+          },
+        ],
+      }),
+      deps,
+    );
+    const results = out.results as CanvasOperationResult[];
+    expect(results.map((r) => [r.tool, r.ok])).toEqual([
+      ["place_image", true],
+      ["update_nodes", true],
+    ]);
+    const facts = factsOf(versions.get(2));
+    expect(facts.nodes.map((n) => n.name)).toEqual(["Product name"]);
+    // The picture under, the fade over it, turned to the light theme with the text.
+    expect(facts.frame.fills.map((f) => f.type)).toEqual(["image", "gradient"]);
+    const gradient = facts.frame.fills.find((f) => f.type === "gradient");
+    expect(gradient?.type === "gradient" ? gradient.stops[0]?.color : null).toBe("#FFFFFF");
+    expect(facts.nodes[0]?.text?.color).toBe("#000000");
+  });
+
   it("koyu bir görselde koyu post olduğu gibi kalır", async () => {
     const { deps, versions } = fakeRunner(flat(10));
     await templatePost(deps);
@@ -494,7 +566,7 @@ describe("tema dönüşü: metinsiz düzenin üst logosu", () => {
     expect(topLogoColor(first)).toBe("#000000");
     const { results, facts } = await placePicture(deps, versions);
     expect(results[1]?.ok).toBe(true);
-    expect(results[1]?.summary).toContain("Fade'in üst rengi siyaha");
+    expect(results[1]?.summary).toContain("üst geçişin rengi siyaha");
     expect(results[1]?.summary).toContain("Üst logo koyu zemin sürümüne");
     const logos = facts.nodes.filter((n) => n.name === POST_LAYER.topLogo && n.parent === null);
     expect(logos).toHaveLength(1);
@@ -541,7 +613,7 @@ describe("tema dönüşü: metinsiz düzenin üst logosu", () => {
     const { deps, versions } = fakeRunner(flat(8));
     await textlessPost(deps, "logo-black", "light");
     const { results, facts } = await placePicture(deps, versions);
-    expect(results[1]?.summary).toContain("Fade'in üst rengi siyaha");
+    expect(results[1]?.summary).toContain("üst geçişin rengi siyaha");
     expect(results[1]?.summary).toContain("Uyarı: üst logo");
     expect(topLogoColor(facts)).toBe("#000000");
   });

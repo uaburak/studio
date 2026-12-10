@@ -69,6 +69,8 @@ export interface CanvasOutlineSlide {
   width: number;
   height: number;
   background: string | null;
+  /** The frame's own fills, bottom first (as a layer's: a colour, "gradient", "image"). */
+  fills?: string[];
   layers: CanvasOutlineLayer[];
   /** Layers left out (a very busy slide). */
   more?: number;
@@ -170,6 +172,7 @@ export function canvasOutline(
     width: round(facts.frame.width),
     height: round(facts.frame.height),
     background: facts.frame.background,
+    ...(facts.frame.fills.length ? { fills: facts.frame.fills.map(paintText) } : {}),
     layers,
     ...(facts.nodes.length > maxLayers ? { more: facts.nodes.length - maxLayers } : {}),
     fonts,

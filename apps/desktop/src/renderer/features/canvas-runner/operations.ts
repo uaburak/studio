@@ -17,6 +17,7 @@ import {
 import { runTool, type ToolEnv } from "@/editor/agents/mcpTools";
 import { AgentTurns } from "@/editor/agents/turns";
 import type { EditorController } from "@/editor/controller";
+import { pageFrames } from "@/editor/exporting";
 
 const ALLOWED = new Set<string>(CANVAS_EDIT_TOOLS);
 const MAX_SUMMARY = 1_500;
@@ -212,6 +213,30 @@ function svgAtSpecSize(out: Record<string, unknown>, svg: string, size: Size | n
   return sizedSvg(svg, { width, height });
 }
 
+type RawPaint = { type?: string };
+
+/** A node's fills as the engine keeps them (bottom first). */
+export function rawFills(ed: EditorController, id: string): RawPaint[] {
+  const node = ed.engine.readNode(id as never, { fields: ["fillPaints"] }) as {
+    fillPaints?: RawPaint[];
+  } | null;
+  return node?.fillPaints ?? [];
+}
+
+/** The gradient fills of `nodeId` when it is a slide frame that has some, else null. */
+function frameGradients(
+  ed: EditorController,
+  nodeId: unknown,
+): { id: string; paints: RawPaint[] } | null {
+  if (typeof nodeId !== "string") return null;
+  const frames = pageFrames(ed).map((f) => String(f.ref));
+  const alias = /^frame:(\d+)$/.exec(nodeId);
+  const id = alias ? frames[Number(alias[1]) - 1] : frames.find((f) => f === nodeId);
+  if (!id) return null;
+  const paints = rawFills(ed, id).filter((p) => String(p.type).startsWith("GRADIENT"));
+  return paints.length ? { id, paints } : null;
+}
+
 /** The operation's arguments with every picture named by `assetId` read into `data`. */
 export async function resolveImages(
   op: CanvasOperation,
@@ -340,7 +365,17 @@ export async function applyOperations(
         });
         continue;
       }
-      results.push(resultOf(op.tool, await runTool(env, op.tool, args)));
+      // A picture placed on a slide frame itself is its bottom fill: the gradients over it stay
+      // (a product post's fade is a fill of its frame, post-theme.ts).
+      const over = op.tool === "place_image" ? frameGradients(ed, args.nodeId) : null;
+      const result = resultOf(op.tool, await runTool(env, op.tool, args));
+      if (over && result.ok) {
+        const placed = rawFills(ed, over.id);
+        env.write("Place image", () => {
+          ed.engine.setProps([over.id], { fillPaints: [...placed, ...over.paints] as never });
+        });
+      }
+      results.push(result);
     }
   } finally {
     env.dispose();

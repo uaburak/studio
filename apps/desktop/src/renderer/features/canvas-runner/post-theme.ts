@@ -9,7 +9,9 @@
 // - the texts take the brand's text colour for that theme (`BrandKit.postLayout.textColor` over
 //   the defaults, as the worker built them); a kit colour that does not read on the theme's fade
 //   (contrast under `MIN_TEXT_CONTRAST`) falls back to the default black / white, and says so;
-// - the `Fade` layer's top colour becomes the theme's (the kit's fade colours over the defaults);
+// - the fade's top colour becomes the theme's (the kit's fade colours over the defaults). The
+//   picture and the fade are fills of the slide frame itself (the picture under, the gradient
+//   over it); posts built before that carry them as `Picture` / `Fade` layers, still handled;
 // - the textless layout's top `Logo` becomes the same logo's version for the other background
 //   (`@studio/contract` `logoFor`, the worker's rule), in the same box with the same fit; without
 //   such a version in the kit it stays and the result warns.
@@ -44,7 +46,14 @@ import type { EditorController } from "@/editor/controller";
 import { pageFrames } from "@/editor/exporting";
 import { canvasFacts } from "../post-editor/wecra/facts.ts";
 import type { DecodeImage } from "../wecra-import/pixel-diff.ts";
-import { applyOperations, headlessToolEnv, rasterSize, svgSize, svgText } from "./operations.ts";
+import {
+  applyOperations,
+  headlessToolEnv,
+  rasterSize,
+  rawFills,
+  svgSize,
+  svgText,
+} from "./operations.ts";
 
 /** The picture is read this small (a band's mean brightness needs no detail). */
 const SAMPLE_W = 60;
@@ -108,7 +117,7 @@ export function themeTextColor(
  */
 export function themeUpdates(
   texts: readonly CanvasNode[],
-  fade: CanvasNode | undefined,
+  fade: Pick<CanvasNode, "id" | "fills"> | undefined,
   theme: PostTheme,
   layout: PostLayout = DEFAULT_POST_LAYOUT,
   color: string = layout.textColor[theme],
@@ -130,7 +139,7 @@ export function themeUpdates(
 }
 
 /** The theme the fade's top says (a light colour behind the top: the light theme). */
-function themeOfFade(fade: CanvasNode | undefined): PostTheme | null {
+function themeOfFade(fade: Pick<CanvasNode, "fills"> | undefined): PostTheme | null {
   const gradient = fade?.fills.find((f) => f.type === "gradient");
   if (gradient?.type !== "gradient") return null;
   const top = [...gradient.stops]
@@ -319,20 +328,31 @@ export async function matchPostTheme(
       : [],
   );
   if (!placed.length) return null;
-  for (const frame of pageFrames(ed)) {
-    let nodes: CanvasNode[];
+  for (const [frameAt, frame] of pageFrames(ed).entries()) {
+    let facts: ReturnType<typeof canvasFacts>;
     try {
-      nodes = canvasFacts(ed, frame.ref).nodes;
+      facts = canvasFacts(ed, frame.ref);
     } catch {
       continue;
     }
+    const nodes = facts.nodes;
     for (const p of placed) {
-      const picture = nodes.find((n) => n.id === p.nodeId && nameIs(n, POST_LAYER.picture));
+      // The picture is a fill of the frame itself (its fade a gradient fill over it); posts built
+      // before that keep theirs on a `Picture` layer under a `Fade` layer.
+      const onFrame = p.nodeId === frame.ref || p.nodeId === `frame:${frameAt + 1}`;
+      const layer = nodes.find((n) => n.id === p.nodeId && nameIs(n, POST_LAYER.picture));
+      const picture = onFrame
+        ? { bounds: { x: 0, y: 0, w: facts.frame.width, h: facts.frame.height } }
+        : layer;
       if (!picture || picture.bounds.w <= 0 || picture.bounds.h <= 0) continue;
       const texts = nodes.filter(
         (n) => n.text && n.visible && TEXT_NAMES.has(n.name.trim().toLocaleLowerCase("tr")),
       );
-      const fade = nodes.find((n) => nameIs(n, POST_LAYER.fade));
+      const fade: Pick<CanvasNode, "id" | "fills"> | undefined = onFrame
+        ? facts.frame.fills.some((f) => f.type === "gradient")
+          ? { id: frame.ref, fills: facts.frame.fills }
+          : undefined
+        : nodes.find((n) => nameIs(n, POST_LAYER.fade));
       // The textless layout: its logo on top (a layer of the slide itself, not the footer's).
       const topLogo = texts.length
         ? undefined
@@ -367,8 +387,19 @@ export async function matchPostTheme(
       if (updates.length) {
         const env = headlessToolEnv(ed);
         try {
+          // The frame's fade is one of its fills: the others (the picture) stay under it.
+          const under =
+            onFrame && fade
+              ? rawFills(ed, frame.ref).filter((f) => !String(f.type).startsWith("GRADIENT"))
+              : [];
           const r = await runTool(env, "update_nodes", { updates });
           ok = !r.isError;
+          if (ok && under.length) {
+            const gradients = rawFills(ed, frame.ref);
+            env.write("Fade", () => {
+              ed.engine.setProps([frame.ref], { fillPaints: [...under, ...gradients] as never });
+            });
+          }
         } finally {
           env.dispose();
         }
@@ -388,8 +419,8 @@ export async function matchPostTheme(
         if (fade)
           parts.push(
             fadeColor === DEFAULT_POST_LAYOUT.fade[theme].topColor.toUpperCase()
-              ? `Fade'in üst rengi ${theme === "dark" ? "siyaha" : "beyaza"}`
-              : `Fade'in üst rengi kitin ${zemin(theme)} rengine (${fadeColor})`,
+              ? `üst geçişin rengi ${theme === "dark" ? "siyaha" : "beyaza"}`
+              : `üst geçişin rengi kitin ${zemin(theme)} rengine (${fadeColor})`,
           );
         notes.push(parts.length ? `${head}: ${parts.join(", ")} çevrildi.` : `${head}.`);
         if (text.fallback && texts.length)

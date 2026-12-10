@@ -663,45 +663,41 @@ function hasFooter(plan: PostContentPlan): boolean {
   return Object.keys(plan.logos).length > 0;
 }
 
-/** The post's layers for one `create_nodes` on the slide frame, bottom first. */
-export function postLayerNodes(
-  layout: PostLayout,
-  plan: PostContentPlan,
-  options: { fontFamily: string; logos: readonly TemplateLogo[] },
-): Node[] {
-  const { width: W, height: H } = layout;
-  const color = layout.textColor[plan.theme];
-  const nodes: Node[] = [
-    {
-      type: "RECTANGLE",
-      name: POST_LAYER.picture,
-      x: 0,
-      y: 0,
-      width: W,
-      height: H,
-      fills: "#8C9189",
-    },
-  ];
+/** The frame's fill until its picture is placed (also what tells a template post without one). */
+export const POST_PICTURE_PLACEHOLDER = "#8C9189";
+
+/**
+ * The slide frame's fills, bottom first: the picture's place (a quiet tint until the picture is
+ * placed on the frame itself, `place_image`), then the fade over it as a gradient fill. The post
+ * has no `Picture` / `Fade` layers: both are fills of the frame, as in the owner's Figma files.
+ */
+export function postFrameFills(stops: Parameters<typeof postFadePaint>[0] | null): unknown[] {
+  return [POST_PICTURE_PLACEHOLDER, ...(stops ? [postFadePaint(stops)] : [])];
+}
+
+/** The fade's stops from the plan's estimated text boxes (the real ones replace them once fitted). */
+export function plannedFadeStops(layout: PostLayout, plan: PostContentPlan) {
   const texts = estimatedTextBoxes(layout, plan);
   const topBottom = texts.length
     ? Math.max(...texts.map((t) => t.y + t.height))
     : plan.topLogo
       ? layout.topLogo.y + layout.topLogo.height
       : null;
-  const stops = postFadeStops(layout, plan.theme, {
+  return postFadeStops(layout, plan.theme, {
     topBottom: hasTop(plan) ? topBottom : null,
     footerTop: hasFooter(plan) ? layout.footer.y : null,
   });
-  if (stops)
-    nodes.push({
-      type: "RECTANGLE",
-      name: POST_LAYER.fade,
-      x: 0,
-      y: 0,
-      width: W,
-      height: H,
-      fills: [postFadePaint(stops)],
-    });
+}
+
+/** The post's layers for one `create_nodes` on the slide frame, bottom first. */
+export function postLayerNodes(
+  layout: PostLayout,
+  plan: PostContentPlan,
+  options: { fontFamily: string; logos: readonly TemplateLogo[] },
+): Node[] {
+  const color = layout.textColor[plan.theme];
+  const nodes: Node[] = [];
+  const texts = estimatedTextBoxes(layout, plan);
   for (const t of texts) {
     const s = layout.styles[t.role];
     nodes.push({
@@ -1119,6 +1115,10 @@ export async function buildTemplatePost(input: PostTemplateInput): Promise<PostT
   try {
     const frameId = session.frameIds[0] ?? "frame:1";
     const nodes = postLayerNodes(layout, plan, { fontFamily: displayFont(brand), logos });
+    const dressed = await session.call("update_nodes", {
+      updates: [{ nodeId: frameId, fills: postFrameFills(plannedFadeStops(layout, plan)) }],
+    });
+    if (!dressed.ok) throw new Error("Post şablonunun zemini (karenin dolgusu) kurulamadı.");
     const made = await session.call("create_nodes", { parentId: frameId, nodes });
     if (!made.ok)
       throw new Error(
@@ -1180,16 +1180,12 @@ export async function buildTemplatePost(input: PostTemplateInput): Promise<PostT
       ? (seen.footer?.box.y ?? Math.min(...seen.footerLogos.map((l) => l.box.y)))
       : null;
     const stops = postFadeStops(layout, plan.theme, { topBottom, footerTop });
-    if (seen.fade && stops) {
-      const r = await session.call("update_nodes", {
-        updates: [{ nodeId: seen.fade.id, fills: [postFadePaint(stops)] }],
-      });
-      if (!r.ok) problems.push("Fade katmanının geçişi güncellenemedi.");
-    }
+    const r = await session.call("update_nodes", {
+      updates: [{ nodeId: frameId, fills: postFrameFills(stops) }],
+    });
+    if (!r.ok) problems.push("Karenin geçiş dolgusu güncellenemedi.");
 
     // 5. The zone from the real boxes, then the version.
-    const picture = seen.picture;
-    if (!picture) throw new Error("Post şablonunun Picture katmanı tuvalde bulunamadı.");
     const final = seenLayers(firstSlideLayers(await session.check()));
     const zone = zoneOfLayers(layout, final);
     ctx.progress(0.8, "Tasarım kaydediliyor");
@@ -1201,7 +1197,7 @@ export async function buildTemplatePost(input: PostTemplateInput): Promise<PostT
       version: committed.version,
       plan,
       zone,
-      pictureId: picture.id,
+      pictureId: frameId,
       fitted,
       warnings: logoWarnings(plan, logos, brand.brand.name),
       canvasJobId: session.openJobId,
@@ -1220,25 +1216,38 @@ function firstSlideLayers(check: { slides: Record<string, unknown>[] }): unknown
 /** The template post's picture slot and its zone, from a stored version's outline (a retry). */
 export function templatePictureOf(
   layout: PostLayout,
-  outline: readonly { slide: number; layers: readonly unknown[] }[],
+  outline: readonly {
+    slide: number;
+    layers: readonly unknown[];
+    frameId?: string;
+    background?: string | null;
+    fills?: readonly string[];
+  }[],
 ): { slot: EmptyImageSlot; zone: ImageZone; theme: PostTheme | null } | null {
   const slide = outline[0];
   if (!slide) return null;
   const layers = seenLayers(slide.layers);
   const t = templateLayers(layers);
-  if (!t.picture) return null;
-  const raw = slide.layers.find((l) => isRecord(l) && l.id === t.picture?.id) as
-    | { fills?: unknown }
-    | undefined;
-  const filled =
-    Array.isArray(raw?.fills) &&
-    raw.fills.some((f) => typeof f === "string" && f.startsWith("image"));
-  if (filled) return null;
+  const isImage = (f: unknown) => typeof f === "string" && f.startsWith("image");
+  let slotId: string;
+  if (t.picture) {
+    // A post built before the picture was a fill of the frame: its `Picture` layer.
+    const raw = slide.layers.find((l) => isRecord(l) && l.id === t.picture?.id) as
+      | { fills?: unknown }
+      | undefined;
+    if (Array.isArray(raw?.fills) && raw.fills.some(isImage)) return null;
+    slotId = t.picture.id;
+  } else {
+    // The frame itself: still on the template's tint, no picture among its fills.
+    if (!slide.frameId || slide.fills?.some(isImage)) return null;
+    if (slide.background?.toUpperCase() !== POST_PICTURE_PLACEHOLDER) return null;
+    slotId = slide.frameId;
+  }
   const firstText = Object.values(t.texts)[0];
   return {
     slot: {
       slide: slide.slide - 1,
-      slotId: t.picture.id,
+      slotId,
       ratio: { w: layout.width, h: layout.height },
       label: POST_LAYER.picture,
     },
