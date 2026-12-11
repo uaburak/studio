@@ -8,6 +8,7 @@ import type { ConversationList } from "@studio/contract";
 import { type InfiniteData, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useDetailSlot } from "../../features/brand/detail-slot.tsx";
+import { newChatBrandId, useChatScope } from "../../features/chat-scope.ts";
 import { isPageRoute, PageTitle } from "../../features/page-title.tsx";
 import { WorkspaceSlot } from "../../features/post-editor/slots.tsx";
 import { useWorkspaceStore } from "../../features/post-editor/workspace-store.ts";
@@ -159,6 +160,8 @@ function TitleButton() {
   const renameRequest = useAppStore((s) => s.renameRequest);
   const currentBrandId = useAppStore((s) => s.currentBrandId);
   const setCurrentBrand = useAppStore((s) => s.setCurrentBrand);
+  const setChatScope = useAppStore((s) => s.setChatScope);
+  const scope = useChatScope();
   const conversations = useConversations();
   const brands = useBrands();
   const actions = useConversationActions();
@@ -223,6 +226,16 @@ function TitleButton() {
   }
 
   const isNew = route.kind === "new";
+  // The brand a new chat goes with (none in Genel); picking one moves the switch along.
+  const newBrandId = newChatBrandId(scope, currentBrandId);
+  const pickBrand = (id: string | null) => {
+    if (scope === null) {
+      setCurrentBrand(id);
+      return;
+    }
+    if (id) setCurrentBrand(id);
+    setChatScope(id ? "brand" : "general");
+  };
   const activeBrands = (brands.data ?? []).filter((b) => b.status === "active");
   const title = isNew ? "Yeni sohbet" : conversation?.title || "Adsız sohbet";
   const entries = (): MenuEntry[] =>
@@ -232,22 +245,25 @@ function TitleButton() {
           ...activeBrands.map((b, i) => ({
             id: b.id,
             label: b.name,
-            checked: b.id === currentBrandId,
+            checked: b.id === newBrandId,
             shortcut: i < 9 ? String(i + 1) : undefined,
-            onSelect: () => setCurrentBrand(b.id),
+            onSelect: () => pickBrand(b.id),
           })),
           { type: "separator" },
           {
             id: "none",
-            label: "Markasız",
-            checked: currentBrandId === null,
-            onSelect: () => setCurrentBrand(null),
+            label: scope !== null ? "Genel (markasız)" : "Markasız",
+            checked: newBrandId === null,
+            onSelect: () => pickBrand(null),
           },
         ]
       : conversation
         ? actions.menu(conversation)
         : [];
-  const brandName = isNew ? activeBrands.find((b) => b.id === currentBrandId)?.name : undefined;
+  const brandName = isNew
+    ? (activeBrands.find((b) => b.id === newBrandId)?.name ??
+      (scope === "general" ? "Genel" : undefined))
+    : undefined;
   return (
     <MenuButton entries={entries} placement="bottom-start" label="Sohbet menüsü" width={248}>
       {({ ref, onClick, onKeyDown, open, ...aria }) => (

@@ -25,6 +25,7 @@ export const defaultSession: DesktopSettings["session"] = {
   panelWidth: 357,
   route: "new",
   currentBrandId: null,
+  chatScope: "brand",
   collapsedGroups: [],
 };
 

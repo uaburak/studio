@@ -19,7 +19,11 @@ export const useChatDraft = create<ChatDraftState>((set, get) => ({
 
 export function startChat(text: string, brandId: string | null | undefined): void {
   const app = useAppStore.getState();
-  if (brandId !== undefined) app.setCurrentBrand(brandId);
+  if (brandId !== undefined) {
+    // A brand's text opens in Marka; one without a brand in Genel (the sidebar's switch).
+    if (brandId) app.setCurrentBrand(brandId);
+    app.setChatScope(brandId ? "brand" : "general");
+  }
   useChatDraft.setState({ text });
   app.navigate({ kind: "new" });
   app.requestComposerFocus();

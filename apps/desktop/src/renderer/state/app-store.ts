@@ -69,6 +69,13 @@ export type Route =
   /** The current brand's comment inbox (N16). */
   | { kind: "comments" };
 
+/**
+ * The sidebar's Genel / Marka switch: "general" lists brand-less conversations and opens new
+ * chats without a brand (the agent reaches every brand from there); "brand" is the brand's menu
+ * and its conversations.
+ */
+export type ChatScope = "general" | "brand";
+
 /** A place in the history: a route and the post opened over it (if any). */
 export interface Location {
   route: Route;
@@ -222,6 +229,8 @@ interface AppState {
   /** What the panel showed before the open post took it over (back to it when the post closes). */
   panelReturn: { presented: boolean; pane: Exclude<PanelPane, "post"> } | null;
   currentBrandId: string | null;
+  /** The sidebar's Genel / Marka switch (saved with the session). */
+  chatScope: ChatScope;
   collapsedGroups: string[];
   searchOpen: boolean;
   settingsOpen: boolean;
@@ -259,6 +268,7 @@ interface AppState {
   /** The post closed: the panel shows what it showed before (unless another pane was picked). */
   releasePostPanel(): void;
   setCurrentBrand(id: string | null): void;
+  setChatScope(scope: ChatScope): void;
   toggleGroup(id: string): void;
   setSearchOpen(open: boolean): void;
   setSettingsOpen(open: boolean): void;
@@ -287,6 +297,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   panelWidth: PANEL_WIDTH,
   panelReturn: null,
   currentBrandId: null,
+  chatScope: "brand",
   collapsedGroups: [],
   searchOpen: false,
   settingsOpen: false,
@@ -454,6 +465,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   setCurrentBrand(id) {
     set({ currentBrandId: id });
   },
+  setChatScope(scope) {
+    if (get().chatScope !== scope) set({ chatScope: scope });
+  },
   toggleGroup(id) {
     const groups = get().collapsedGroups;
     set({
@@ -508,6 +522,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       panelExpanded: session.panelExpanded,
       panelWidth: savedWidth(session.panelWidth, PANEL_WIDTH, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH),
       currentBrandId: session.currentBrandId,
+      chatScope: session.chatScope === "general" ? "general" : "brand",
       collapsedGroups: session.collapsedGroups,
     });
   },
@@ -525,6 +540,7 @@ export function sessionOf(state: AppState): SessionState {
     panelWidth: state.panelWidth,
     route: state.route.kind === "gallery" ? "new" : routeKey(state.route),
     currentBrandId: state.currentBrandId,
+    chatScope: state.chatScope,
     collapsedGroups: state.collapsedGroups,
   };
 }

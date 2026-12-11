@@ -15,6 +15,7 @@ import { useAccess } from "../../features/access/use-access.tsx";
 import { useApprovalStream } from "../../features/approvals/approvals-data.ts";
 import { openApprovalNoticeRoute } from "../../features/approvals/notice-route.ts";
 import { requestNewBrand } from "../../features/brand/new-brand-request.ts";
+import { useChatScopeSync } from "../../features/chat-scope.ts";
 import { CloudPrompts } from "../../features/cloud/prompts.tsx";
 import { currentSignInGate, signInBlocksApp } from "../../features/directory/store.ts";
 import { OnboardingSheet } from "../../features/onboarding/onboarding-sheet.tsx";
@@ -298,6 +299,7 @@ function useCommands() {
 export function AppShell() {
   useCommands();
   useApprovalStream();
+  useChatScopeSync();
   // The setup guide (Claude sign-in, the first brand) is the owner's; an Admin has neither.
   const owner = isOwner(useAccess());
   const route = useAppStore((s) => s.route);
