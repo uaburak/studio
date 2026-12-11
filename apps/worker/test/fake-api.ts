@@ -18,7 +18,9 @@ import {
   BrandCheckSettingsPut,
   type BrandCreate,
   type BrandKit,
+  BrandKitPut,
   type BrandProduct,
+  BrandProductCreate,
   type BrandProfile,
   type BrandProfileCreate,
   type BrandSkill,
@@ -52,6 +54,7 @@ import {
   type Schedule,
   type ScheduleCreate,
   type SocialAccount,
+  SocialAccountCreate,
   type SpecialDay,
   slugify,
   sortCheckResults,
@@ -123,6 +126,8 @@ export interface FakeApiState {
   checkSettings: Map<string, BrandCheckSettings>;
   /** Brand products (every brand). */
   products: BrandProduct[];
+  /** `brandKits.put` bodies, in order (parsed as the server does). */
+  kitPuts: { brandId: string; input: BrandKitPut }[];
   /** `brandProducts.update` calls (product id + patch), in order. */
   productUpdates: { productId: string; patch: Record<string, unknown> }[];
   /** Approval requests the worker created (`workerApprovals.create`), in order. */
@@ -252,6 +257,7 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
     checkSettings: new Map(),
     products: [],
     productUpdates: [],
+    kitPuts: [],
     approvalCreates: [],
     approvalApproves: [],
     approvalRecords: [],
@@ -636,6 +642,19 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
         if (!p) throw new ApiError("product not found", 404, "not_found");
         return p;
       },
+      create: async (brandId: string, raw: unknown) => {
+        const input = BrandProductCreate.parse(raw);
+        const product = {
+          id: `product_${state.products.length + 1}`,
+          brandId,
+          slug: slugify(input.name),
+          ...input,
+          createdAt: NOW,
+          updatedAt: NOW,
+        } as unknown as BrandProduct;
+        state.products.push(product);
+        return product;
+      },
       update: async (brandId: string, productId: string, patch: Record<string, unknown>) => {
         const i = state.products.findIndex((x) => x.brandId === brandId && x.id === productId);
         if (i < 0) throw new ApiError("product not found", 404, "not_found");
@@ -651,6 +670,28 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
           throw new ApiError("brand not found", 404, "not_found");
         }
         return state.kits.get(brandId) ?? emptyBrandKit(brandId);
+      },
+      put: async (brandId: string, raw: unknown) => {
+        if (!state.brands.some((b) => b.id === brandId) && state.context?.brand?.id !== brandId) {
+          throw new ApiError("brand not found", 404, "not_found");
+        }
+        const input = BrandKitPut.parse(raw);
+        state.kitPuts.push({ brandId, input });
+        const before = state.kits.get(brandId);
+        const avatar =
+          input.avatarAssetId === undefined ? before?.avatarAssetId : input.avatarAssetId;
+        const kit: BrandKit = {
+          brandId,
+          logos: input.logos,
+          fonts: input.fonts,
+          palette: input.palette,
+          samples: input.samples,
+          notes: input.notes,
+          ...(avatar ? { avatarAssetId: avatar } : {}),
+          updatedAt: NOW,
+        };
+        state.kits.set(brandId, kit);
+        return kit;
       },
     },
     brandProfiles: {
@@ -728,6 +769,34 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
         const a = state.socialAccounts.find((x) => x.id === id);
         if (!a) throw new ApiError("social account not found", 404, "not_found");
         return a;
+      },
+      create: async (raw: unknown) => {
+        const input = SocialAccountCreate.parse(raw);
+        const account = {
+          id: `sa_${state.socialAccounts.length + 1}`,
+          brandId: input.brandId,
+          platform: input.platform,
+          handle: input.handle,
+          externalId: input.externalId ?? null,
+          status: input.status,
+          createdAt: NOW,
+          updatedAt: NOW,
+        } as unknown as SocialAccount;
+        state.socialAccounts.push(account);
+        return account;
+      },
+    },
+    workerInstagramImport: {
+      context: async (id: string) => {
+        const a = state.socialAccounts.find((x) => x.id === id);
+        if (!a) throw new ApiError("social account not found", 404, "not_found");
+        return {
+          socialAccountId: a.id,
+          brandId: a.brandId,
+          igUserId: a.externalId ?? "",
+          handle: a.handle,
+          accessToken: state.accountTokens.get(a.id) ?? null,
+        };
       },
     },
     schedules: {

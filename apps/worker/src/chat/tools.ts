@@ -83,6 +83,17 @@ import { silentLogger } from "../log.ts";
 import { prepareModelImage } from "../media.ts";
 import { ELEVENLABS_DEFAULT_MODEL } from "../video/tts.ts";
 import {
+  addSocialAccountTool,
+  BRAND_SETUP_TOOLS,
+  type BrandSetupToolEnv,
+  createProductTool,
+  importMediaFromUrlTool,
+  inspectInstagramTool,
+  inspectWebsiteTool,
+  updateBrandKitTool,
+  updateProductTool,
+} from "./brand-setup-tools.ts";
+import {
   analyzeBriefs,
   answerLines,
   assumptionLine,
@@ -152,6 +163,7 @@ import {
   TOOL_MANAGER_TOOLS,
   type ToolManagerToolEnv,
 } from "./tool-manager-tools.ts";
+import type { FetchLike, LookupLike } from "./web-inspect.ts";
 import { conversationWorkDir } from "./workdir.ts";
 import { RunClosedError, type TurnWriter } from "./writer.ts";
 
@@ -504,6 +516,11 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
+        brandId: {
+          type: "string",
+          description:
+            "Marka id'si ya da slug'ı (boşsa konuşmanın markası; markasız konuşmada gerekli).",
+        },
         planItemId: { type: "string", description: "Kabul edilmiş plan kaleminin id'si." },
         brief: { type: "string", description: "Plan kalemi yoksa: postun ana mesajı ve içeriği." },
         title: { type: "string", description: "Kısa başlık." },
@@ -590,6 +607,11 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
       type: "object",
       required: ["product"],
       properties: {
+        brandId: {
+          type: "string",
+          description:
+            "Marka id'si ya da slug'ı (boşsa konuşmanın markası; markasız konuşmada gerekli).",
+        },
         product: { type: "string", description: "Ürünün @adı (ör. 'boro') ya da id'si." },
         withPhotos: {
           type: "boolean",
@@ -606,6 +628,11 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
       type: "object",
       required: ["product"],
       properties: {
+        brandId: {
+          type: "string",
+          description:
+            "Marka id'si ya da slug'ı (boşsa konuşmanın markası; markasız konuşmada gerekli).",
+        },
         product: { type: "string", description: "Ürünün @adı ya da id'si." },
         force: {
           type: "boolean",
@@ -623,6 +650,11 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
       type: "object",
       required: ["product"],
       properties: {
+        brandId: {
+          type: "string",
+          description:
+            "Marka id'si ya da slug'ı (boşsa konuşmanın markası; markasız konuşmada gerekli).",
+        },
         product: { type: "string", description: "Ürünün @adı ya da id'si." },
         assetId: {
           type: "string",
@@ -660,6 +692,11 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
+        brandId: {
+          type: "string",
+          description:
+            "Marka id'si ya da slug'ı (boşsa konuşmanın markası; markasız konuşmada gerekli).",
+        },
         planItemId: { type: "string", description: "Kabul edilmiş reel plan kaleminin id'si." },
         brief: { type: "string", description: "Plan kalemi yoksa: videonun ana mesajı." },
         title: { type: "string", description: "Kısa başlık." },
@@ -859,6 +896,11 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
           type: "string",
           description: "Varsayılan içerik dili (ör. 'tr' veya 'en'; varsayılan 'tr').",
         },
+        attachToConversation: {
+          type: "boolean",
+          description:
+            "false: markasız (genel) konuşma markasız kalır; sonraki araçlara brandId ver. Varsayılan true: konuşmanın markası yoksa yeni markaya bağlanır.",
+        },
       },
     },
   },
@@ -893,7 +935,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   {
     name: "update_brand_settings",
     description:
-      "Markanın ayarlarını yazar: marka kitinin renk paleti ve marka notları (Marka → Kit), varsayılan dil, görsel stili ve seri tutarlılığı. Yeni marka kurulurken sahibin verdiği web sitesi / Instagram / diğer hesaplar web'de araştırıldıktan sonra bulunanları (marka tanımı, ürün/hizmetler, hedef kitle, ses tonu, renkler, iletişim bilgileri, hesap adresleri) buraya kaydet; ardından `analyze_brand` ile profil üret. Palet renk adına göre birleşir (aynı ad güncellenir); notlar varsayılan olarak mevcut notların sonuna eklenir. Logolara, fontlara ve örnek postlara dokunmaz.",
+      "Markanın ayarlarını yazar: marka kitinin renk paleti ve marka notları (Marka → Kit), varsayılan dil, görsel stili ve seri tutarlılığı. Yeni marka kurulurken sahibin verdiği web sitesi / Instagram / diğer hesaplar web'de araştırıldıktan sonra bulunanları (marka tanımı, ürün/hizmetler, hedef kitle, ses tonu, renkler, iletişim bilgileri, hesap adresleri) buraya kaydet; ardından `analyze_brand` ile profil üret. Palet renk adına göre birleşir (aynı ad güncellenir); notlar varsayılan olarak mevcut notların sonuna eklenir. Logolara, fontlara ve örnek postlara dokunmaz (onlar için `update_brand_kit`).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1150,6 +1192,8 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
       },
     },
   },
+  // Brand setup from the chat: web site / Instagram reading, kit, products (brand-setup-tools.ts).
+  ...BRAND_SETUP_TOOLS,
   // Posts saved from the Mac's design canvas: their Wecra document (canvas-tools.ts).
   ...CANVAS_TOOLS,
   // Brand templates and repurposing (N9, N10; template-tools.ts).
@@ -1506,6 +1550,7 @@ const CreateBrandInput = z.object({
   name: trimmed(120).refine((s) => s.length >= 1, "Marka adı boş olamaz"),
   slug: z.string().trim().min(2).max(64).optional(),
   defaultLanguage: z.string().trim().min(2).max(16).default("tr"),
+  attachToConversation: z.boolean().default(true),
 });
 
 const AnalyzeBrandInput = z.object({
@@ -1699,6 +1744,11 @@ export interface StudioToolExecutorOptions {
    * asks for is never lost when the agent leaves `deviceFrame` out (chat/device-frame.ts).
    */
   ownerMessage?: OwnerMessage | null;
+  /** Brand setup web reads (`inspect_website`, `import_media_from_url`); tests: fakes. */
+  webFetch?: FetchLike;
+  dnsLookup?: LookupLike;
+  /** `inspect_instagram`'s Meta Graph calls; tests: the fake Graph API. */
+  graphFetch?: FetchLike;
   /**
    * `client`: a customer conversation (client-chat.ts): only `CLIENT_TOOLS` are offered and run;
    * every other tool name is refused. Absent / `owner`: the owner's chat (unchanged).
@@ -2014,6 +2064,46 @@ export class StudioToolExecutor {
           "Marka analizi kuyruğa alındı",
           () => this.analyzeBrand(args),
         );
+      case "inspect_website":
+        return this.runSafe(stepId, name, "Web sitesi inceleniyor…", "Web sitesi incelendi", () => {
+          this.webContentRead = true;
+          return inspectWebsiteTool(this.brandSetupEnv(), args);
+        });
+      case "inspect_instagram":
+        return this.runSafe(
+          stepId,
+          name,
+          "Instagram hesabı inceleniyor…",
+          "Instagram hesabı incelendi",
+          () => {
+            this.webContentRead = true;
+            return inspectInstagramTool(this.brandSetupEnv(), args);
+          },
+        );
+      case "import_media_from_url":
+        return this.runSafe(stepId, name, "Görsel alınıyor…", "Görsel medyaya eklendi", () =>
+          importMediaFromUrlTool(this.brandSetupEnv(), args),
+        );
+      case "update_brand_kit":
+        return this.runSafe(
+          stepId,
+          name,
+          "Marka kiti güncelleniyor…",
+          "Marka kiti güncellendi",
+          () => updateBrandKitTool(this.brandSetupEnv(), args),
+        );
+      case "create_product":
+        return this.runSafe(stepId, name, "Ürün ekleniyor…", "Ürün eklendi", () =>
+          createProductTool(this.brandSetupEnv(), args),
+        );
+      case "update_product":
+        return this.runSafe(stepId, name, "Ürün güncelleniyor…", "Ürün güncellendi", () =>
+          updateProductTool(this.brandSetupEnv(), args),
+        );
+      case "add_social_account":
+        return this.runSafe(stepId, name, "Sosyal hesap ekleniyor…", "Sosyal hesap eklendi", () =>
+          addSocialAccountTool(this.brandSetupEnv(), args),
+        );
       case "generate_ai_image":
         return this.generateAiImage(stepId, args, rawCallId);
       case "upgrade_product_photo":
@@ -2250,6 +2340,40 @@ export class StudioToolExecutor {
     } catch (error) {
       return this.failStep(stepId, tool, runningLabel, stepIndex, error);
     }
+  }
+
+  /** What the brand setup tools use of this turn (brand-setup-tools.ts). */
+  private brandSetupEnv(): BrandSetupToolEnv {
+    return {
+      api: this.options.api,
+      signal: this.options.signal,
+      logger: this.logger,
+      brandFor: async (raw) => {
+        const id = await this.requireBrandId(raw);
+        const brand = await this.resolveBrand(id);
+        return { id: brand.id, name: brand.name };
+      },
+      productRef: (raw, brandId) => this.productRef(raw, brandId),
+      webFetch: this.options.webFetch,
+      dnsLookup: this.options.dnsLookup,
+      graphFetch: this.options.graphFetch,
+    };
+  }
+
+  /**
+   * The brand a call means (the central resolver for brand-bound tools): its `brandId` argument
+   * (id or slug; another brand than the conversation's, or a brandless conversation), else the
+   * conversation's brand. The conversation's own brand is never changed here.
+   */
+  private async brandIdFor(raw: unknown): Promise<string | null> {
+    if (typeof raw === "string" && raw.trim()) return (await this.resolveBrand(raw.trim())).id;
+    return this.brandId;
+  }
+
+  private async requireBrandId(raw: unknown): Promise<string> {
+    const id = await this.brandIdFor(raw);
+    if (!id) throw new Error(NO_BRAND_ERROR);
+    return id;
   }
 
   /**
@@ -3629,8 +3753,7 @@ export class StudioToolExecutor {
         summary: `${item.title} · ${gen.jobs.length} iş`,
       };
     }
-    const brandId = this.brandId;
-    if (!brandId) throw new Error("Konuşmanın markası yok; önce set_conversation_brand kullan.");
+    const brandId = await this.requireBrandId(args.brandId);
     const { engine, source: engineSource } = await this.engineFor(
       brandId,
       input.engine,
@@ -4082,8 +4205,7 @@ export class StudioToolExecutor {
    */
   private async readProductLabel(args: Record<string, unknown>) {
     const parsed = ReadProductLabelInput.parse(args);
-    const brandId = this.brandId;
-    if (!brandId) throw new Error("Konuşmanın markası yok; önce set_conversation_brand kullan.");
+    const brandId = await this.requireBrandId(args.brandId);
     const product = await this.productRef(parsed.product, brandId);
     if (product.imageAssetIds.length === 0) {
       throw new Error(`"${product.name}" ürününün fotoğrafı yok; önce ürüne fotoğraf eklenmeli.`);
@@ -4114,8 +4236,7 @@ export class StudioToolExecutor {
 
   private async getProduct(args: Record<string, unknown>) {
     const parsed = GetProductInput.parse(args);
-    const brandId = this.brandId;
-    if (!brandId) throw new Error("Konuşmanın markası yok; önce set_conversation_brand kullan.");
+    const brandId = await this.requireBrandId(args.brandId);
     const product = await this.productRef(parsed.product, brandId);
     const photos = [];
     const images: StudioToolImage[] = [];
@@ -4257,8 +4378,7 @@ export class StudioToolExecutor {
     });
     try {
       const parsed = UpgradeProductPhotoInput.parse(args);
-      const brandId = this.brandId;
-      if (!brandId) throw new Error("Konuşmanın markası yok; önce set_conversation_brand kullan.");
+      const brandId = await this.requireBrandId(args.brandId);
       const product = await this.productRef(parsed.product, brandId);
       const photos = await this.productPhotoRefs(product);
       if (photos.length === 0) throw new Error(`"${product.name}" ürününün fotoğrafı yok.`);
@@ -4477,8 +4597,7 @@ export class StudioToolExecutor {
           .join(" "),
       });
     }
-    const brandId = this.brandId;
-    if (!brandId) throw new Error("Konuşmanın markası yok; önce set_conversation_brand kullan.");
+    const brandId = await this.requireBrandId(args.brandId);
     const clipAssetId = input.clipAlias
       ? await this.resolveAliasToAssetId(input.clipAlias)
       : undefined;
@@ -5392,7 +5511,7 @@ export class StudioToolExecutor {
       { signal: this.options.signal },
     );
 
-    if (!this.brandId) {
+    if (!this.brandId && parsed.attachToConversation) {
       await this.options.api.client.conversations
         .update(
           this.options.conversationId,
@@ -5408,6 +5527,11 @@ export class StudioToolExecutor {
         ok: true,
         brand: created,
         attachedToConversation: this.brandId === created.id,
+        ...(this.brandId === created.id
+          ? {}
+          : {
+              note: `Konuşma bu markaya bağlanmadı: bu markanın işlerinde brandId "${created.id}" ver.`,
+            }),
       },
       summary: `${created.name} (${created.slug})`,
     };
@@ -6212,6 +6336,10 @@ export class StudioToolExecutor {
     return `step-${seq}`;
   }
 }
+
+/** A brand-bound tool in a conversation without a brand, called without `brandId` (Turkish). */
+const NO_BRAND_ERROR =
+  "Bu konuşmanın markası yok: brandId ver (list_brands ile bul) ya da kullanıcıya hangi marka olduğunu sor. Marka hiç yoksa kurulumunu öner.";
 
 /** What the agent tells the owner after a yes to the slot picture (Turkish). */
 const SLOT_IMAGE_ALLOWED_NOTE =
