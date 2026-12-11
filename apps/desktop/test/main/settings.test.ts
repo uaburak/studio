@@ -33,6 +33,21 @@ describe("desktop settings: side panel widths", () => {
     expect(broken).toMatchObject({ sidebarWidth: 265, panelWidth: 357 });
   });
 
+  it("keeps the sidebar's Genel / Marka switch; older files pick it from the current brand", () => {
+    expect(defaults.session.chatScope).toBe("general");
+    expect(normalizeSettings({ session: { chatScope: "brand" } }, defaults).session.chatScope).toBe(
+      "brand",
+    );
+    expect(
+      normalizeSettings({ session: { currentBrandId: "b1" } }, defaults).session.chatScope,
+    ).toBe("brand");
+    expect(normalizeSettings({ session: {} }, defaults).session.chatScope).toBe("general");
+    expect(
+      normalizeSettings({ session: { chatScope: "code", currentBrandId: null } }, defaults).session
+        .chatScope,
+    ).toBe("general");
+  });
+
   it("persists a width change to the file", () => {
     const file = join(mkdtempSync(join(tmpdir(), "studio-settings-")), "desktop-settings.json");
     const store = new SettingsStore(file, defaults);

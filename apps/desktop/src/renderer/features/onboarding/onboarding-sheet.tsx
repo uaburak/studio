@@ -834,7 +834,11 @@ function DonePage({
   return (
     <Page
       title="Hazırsın"
-      text="Bundan sonra Yeni sohbet'ten bir şey iste: “Bu ayın postlarını planla” gibi. Ekranı tanımak istersen kısa turu başlat."
+      text={
+        brandName
+          ? "Bundan sonra Yeni sohbet'ten bir şey iste: “Bu ayın postlarını planla” gibi. Ekranı tanımak istersen kısa turu başlat."
+          : "Bundan sonra Yeni sohbet'e Instagram hesabını (@...) ya da web siteni yaz, markanı sohbetten kurayım. Ekranı tanımak istersen kısa turu başlat."
+      }
     >
       <ul className="flex flex-col gap-2.5" aria-label="Kurulum özeti">
         {lines.map((line) => {

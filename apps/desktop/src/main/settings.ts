@@ -38,6 +38,7 @@ export function defaultSettings(repoPath: string): DesktopSettings {
       panelWidth: 357,
       route: "new",
       currentBrandId: null,
+      chatScope: "general",
       collapsedGroups: [],
     },
     settingsSection: "",
@@ -101,6 +102,13 @@ export function normalizeSettings(raw: unknown, defaults: DesktopSettings): Desk
     panelWidth: width(s.panelWidth, d.panelWidth, 300, 720),
     route: str(s.route, d.route),
     currentBrandId: typeof s.currentBrandId === "string" ? s.currentBrandId : null,
+    // Sessions saved before the switch: Marka when a brand was picked, else Genel.
+    chatScope:
+      s.chatScope === "general" || s.chatScope === "brand"
+        ? s.chatScope
+        : typeof s.currentBrandId === "string"
+          ? "brand"
+          : d.chatScope,
     collapsedGroups: Array.isArray(s.collapsedGroups)
       ? s.collapsedGroups.filter((x): x is string => typeof x === "string")
       : [],

@@ -119,6 +119,12 @@ export interface SegmentOption<T extends string> {
   count?: number;
   /** "danger": the count is a problem count (failed checks), shown in red. */
   countTone?: "neutral" | "danger";
+  /** A glyph before the label. */
+  icon?: ReactNode;
+  /** The segment's tooltip. */
+  hint?: string;
+  /** Not selectable (its tooltip says why). */
+  disabled?: boolean;
 }
 
 export function SegmentedControl<T extends string>({
@@ -127,12 +133,15 @@ export function SegmentedControl<T extends string>({
   onChange,
   label,
   className,
+  fill = false,
 }: {
   options: SegmentOption<T>[];
   value: T | null;
   onChange(value: T): void;
   label: string;
   className?: string;
+  /** The segments share the control's whole width. */
+  fill?: boolean;
 }) {
   const refs = useRef(new Map<T, HTMLButtonElement>());
   const [thumb, setThumb] = useState<{ left: number; width: number } | null>(null);
@@ -169,6 +178,8 @@ export function SegmentedControl<T extends string>({
             type="button"
             role="radio"
             aria-checked={selected}
+            title={option.hint}
+            disabled={option.disabled}
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => {
               const index = options.findIndex((o) => o.value === value);
@@ -176,7 +187,7 @@ export function SegmentedControl<T extends string>({
               if (!delta) return;
               event.preventDefault();
               const next = options[(index + delta + options.length) % options.length];
-              if (next) {
+              if (next && !next.disabled) {
                 onChange(next.value);
                 refs.current.get(next.value)?.focus();
               }
@@ -184,8 +195,16 @@ export function SegmentedControl<T extends string>({
             className={cn(
               "relative z-10 h-6 rounded-full px-2.5 text-body whitespace-nowrap transition-colors duration-150",
               selected ? "text-fg" : "text-fg-2 hover:text-fg",
+              option.icon != null && "inline-flex items-center justify-center gap-1.5",
+              fill && "flex-1",
+              option.disabled && "cursor-default opacity-50 hover:text-fg-2",
             )}
           >
+            {option.icon && (
+              <span aria-hidden="true" className="flex shrink-0 items-center">
+                {option.icon}
+              </span>
+            )}
             {option.label}
             {option.count !== undefined && (
               <span

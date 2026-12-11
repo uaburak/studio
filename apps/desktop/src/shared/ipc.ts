@@ -71,6 +71,8 @@ export interface SessionState {
   /** Last route: "new", "c:<conversationId>", "brands", "brand:<id>/<tab>" … */
   route: string;
   currentBrandId: string | null;
+  /** The sidebar's Genel / Marka switch. */
+  chatScope: "general" | "brand";
   collapsedGroups: string[];
 }
 

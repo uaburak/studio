@@ -1,9 +1,12 @@
-// Left sidebar (Wecra "Sidebar"): window controls row (back / forward at its right edge),
-// navigation rows, conversations grouped by brand (collapsible) — the open post's layers instead
+// Left sidebar (Wecra "Sidebar"): window controls row (back / forward at its right edge), the
+// owner's Genel / Marka switch (features/chat-scope.ts: Genel lists brand-less chats only, Marka
+// the brand's pages and the brands' chats), navigation rows, conversations grouped by brand
+// (collapsible) — the open post's layers instead
 // while a post is on the canvas —, footer with avatar, name, brand menu and settings. Its width is
 // the user's (dragged by the inner edge, see app-shell).
 import type { Brand, Conversation } from "@studio/contract";
 import { type ReactNode, useMemo } from "react";
+import { type ChatScope, selectChatScope, useChatScope } from "../../features/chat-scope.ts";
 import {
   useClientConversations,
   useClientSummary,
@@ -17,11 +20,12 @@ import { windowChrome } from "../../lib/platform.ts";
 import { SIDEBAR_WIDTH, useAppStore } from "../../state/app-store.ts";
 import { useOwnerIdentity } from "../../state/owner-name.ts";
 import { useBrands, useConversations, useHost, useJobs } from "../../state/studio.tsx";
-import { cn, IconButton, WorkingDots } from "../ui/controls.tsx";
+import { cn, IconButton, SegmentedControl, WorkingDots } from "../ui/controls.tsx";
 import {
   IconArchive,
   IconCalendar,
   IconChart,
+  IconChat,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
@@ -298,6 +302,59 @@ export function groupConversations(
   return groups;
 }
 
+/**
+ * The sidebar's groups for the switch: Genel → only the brand-less conversations; Marka → the
+ * brands' groups (brand-less ones live in Genel); no switch (not the owner) → every group.
+ */
+export function scopedGroups(groups: Group[], scope: ChatScope | null): Group[] {
+  if (scope === "general") {
+    const general = groups.find((g) => g.id === "general");
+    return [{ id: "general", label: "Sohbetler", conversations: general?.conversations ?? [] }];
+  }
+  if (scope === "brand") return groups.filter((g) => g.id !== "general");
+  return groups;
+}
+
+/** Genel / Marka (like Claude's Chat / Code): which chats and pages the sidebar shows. */
+export function ChatScopeSwitch({
+  scope,
+  hasBrands,
+  onChange,
+}: {
+  scope: ChatScope;
+  hasBrands: boolean;
+  onChange(scope: ChatScope): void;
+}) {
+  return (
+    <div className="flex shrink-0 px-2 pb-1.5" data-chat-scope={scope}>
+      <SegmentedControl<ChatScope>
+        label="Sohbet alanı"
+        fill
+        className="flex w-full"
+        value={scope}
+        onChange={onChange}
+        options={[
+          {
+            value: "general",
+            label: "Genel",
+            icon: <IconChat size={14} strokeWidth={1.5} />,
+            hint: "Markasız sohbetler: bütün markalara erişir, yeni marka kurdurur",
+          },
+          {
+            value: "brand",
+            label: "Marka",
+            icon: <IconTag size={14} strokeWidth={1.5} />,
+            hint: hasBrands
+              ? "Seçili markanın sayfaları ve markaların sohbetleri"
+              : "Henüz marka yok: Genel'de markanı kurdur",
+            disabled: !hasBrands && scope !== "brand",
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
 export function Sidebar({ width = SIDEBAR_WIDTH }: { width?: number }) {
   const route = useAppStore((s) => s.route);
   const navigate = useAppStore((s) => s.navigate);
@@ -315,14 +372,20 @@ export function Sidebar({ width = SIDEBAR_WIDTH }: { width?: number }) {
   const clientSummary = useClientSummary();
   const waiting = useMemo(() => waitingIds(clientSummary.data), [clientSummary.data]);
   const customers = clientConversations.data ?? [];
+  const scope = useChatScope();
+  const general = scope === "general";
+  const hasBrands = (brands.data ?? []).some((b) => b.status === "active");
   const groups = useMemo(
     () =>
-      groupConversations(
-        conversations.data ?? [],
-        (brands.data ?? []).filter((b) => b.status === "active"),
-        currentBrandId,
+      scopedGroups(
+        groupConversations(
+          conversations.data ?? [],
+          (brands.data ?? []).filter((b) => b.status === "active"),
+          currentBrandId,
+        ),
+        scope,
       ),
-    [conversations.data, brands.data, currentBrandId],
+    [conversations.data, brands.data, currentBrandId, scope],
   );
 
   return (
@@ -334,7 +397,17 @@ export function Sidebar({ width = SIDEBAR_WIDTH }: { width?: number }) {
       <div className="drag">
         <WindowControls inset={!fullScreen} placement="sidebar" />
       </div>
-      <nav className="flex shrink-0 flex-col gap-0 pt-0.5 pb-1">
+      {scope !== null && (
+        <ChatScopeSwitch
+          scope={scope}
+          hasBrands={hasBrands}
+          onChange={(next) => selectChatScope(next, conversations.data)}
+        />
+      )}
+      <nav
+        className="flex shrink-0 flex-col gap-0 pt-0.5 pb-1"
+        aria-label={general ? "Genel" : "Marka"}
+      >
         <SidebarRow
           icon={<IconPlus size={16} strokeWidth={1.5} />}
           label="Yeni sohbet"
@@ -348,40 +421,44 @@ export function Sidebar({ width = SIDEBAR_WIDTH }: { width?: number }) {
           shortcut="⌘K"
           onClick={() => setSearchOpen(true)}
         />
-        <SidebarRow
-          icon={<IconGrid size={16} strokeWidth={1.5} />}
-          label="Profil"
-          tourId="posts"
-          selected={route.kind === "posts"}
-          onClick={() => navigate({ kind: "posts" })}
-        />
-        <SidebarRow
-          icon={<IconCalendar size={16} strokeWidth={1.5} />}
-          label="Takvim"
-          tourId="calendar"
-          selected={route.kind === "calendar"}
-          onClick={() => navigate({ kind: "calendar" })}
-        />
-        <SidebarRow
-          icon={<IconImage size={16} strokeWidth={1.5} />}
-          label="Medya"
-          tourId="media"
-          selected={route.kind === "media"}
-          onClick={() => navigate({ kind: "media" })}
-        />
-        <SidebarRow
-          icon={<IconChart size={16} strokeWidth={1.5} />}
-          label="Performans"
-          selected={route.kind === "performance"}
-          onClick={() => navigate({ kind: "performance" })}
-        />
-        <SidebarRow
-          icon={<IconComments size={16} strokeWidth={1.5} />}
-          label="Yorumlar"
-          selected={route.kind === "comments"}
-          onClick={() => navigate({ kind: "comments" })}
-          trailing={<UnreadBadge count={unreadComments} />}
-        />
+        {!general && (
+          <>
+            <SidebarRow
+              icon={<IconGrid size={16} strokeWidth={1.5} />}
+              label="Profil"
+              tourId="posts"
+              selected={route.kind === "posts"}
+              onClick={() => navigate({ kind: "posts" })}
+            />
+            <SidebarRow
+              icon={<IconCalendar size={16} strokeWidth={1.5} />}
+              label="Takvim"
+              tourId="calendar"
+              selected={route.kind === "calendar"}
+              onClick={() => navigate({ kind: "calendar" })}
+            />
+            <SidebarRow
+              icon={<IconImage size={16} strokeWidth={1.5} />}
+              label="Medya"
+              tourId="media"
+              selected={route.kind === "media"}
+              onClick={() => navigate({ kind: "media" })}
+            />
+            <SidebarRow
+              icon={<IconChart size={16} strokeWidth={1.5} />}
+              label="Performans"
+              selected={route.kind === "performance"}
+              onClick={() => navigate({ kind: "performance" })}
+            />
+            <SidebarRow
+              icon={<IconComments size={16} strokeWidth={1.5} />}
+              label="Yorumlar"
+              selected={route.kind === "comments"}
+              onClick={() => navigate({ kind: "comments" })}
+              trailing={<UnreadBadge count={unreadComments} />}
+            />
+          </>
+        )}
         <SidebarRow
           icon={<IconTag size={16} strokeWidth={1.5} />}
           label="Markalar"
@@ -396,7 +473,13 @@ export function Sidebar({ width = SIDEBAR_WIDTH }: { width?: number }) {
             <p className="px-5 pt-3 text-footnote text-fg-3">Sohbetler yükleniyor…</p>
           )}
           {groups.map((group) => {
-            if (group.conversations.length === 0 && group.id === "general") return null;
+            if (group.conversations.length === 0 && group.id === "general") {
+              return general && !conversations.isLoading ? (
+                <p key={group.id} className="px-5 pt-3 text-footnote text-fg-3">
+                  Henüz genel sohbet yok
+                </p>
+              ) : null;
+            }
             const expanded = !collapsed.includes(group.id);
             return (
               <section key={group.id} aria-label={group.label} className="flex flex-col">
@@ -419,7 +502,7 @@ export function Sidebar({ width = SIDEBAR_WIDTH }: { width?: number }) {
               </section>
             );
           })}
-          {customers.length > 0 && (
+          {!general && customers.length > 0 && (
             <section aria-label="Müşteriler" className="flex flex-col" data-client-group="">
               <GroupHeader
                 label="Müşteriler"
@@ -472,6 +555,7 @@ function SidebarFooter({ brands }: { brands: Brand[] }) {
   const setCurrentBrand = useAppStore((s) => s.setCurrentBrand);
   const host = useHost();
   const owner = useOwnerIdentity();
+  const scope = useChatScope();
   const name = owner.name || "Studio";
   const brand = brands.find((b) => b.id === currentBrandId);
   const active = brands.filter((b) => b.status === "active");
@@ -482,9 +566,13 @@ function SidebarFooter({ brands }: { brands: Brand[] }) {
       label: b.name,
       checked: b.id === currentBrandId,
       shortcut: i < 9 ? String(i + 1) : undefined,
-      onSelect: () => setCurrentBrand(b.id),
+      onSelect: () => {
+        setCurrentBrand(b.id);
+        if (scope === "general") selectChatScope("brand");
+      },
     })),
   ];
+  const place = scope === "general" ? "Genel" : (brand?.name ?? "Studio");
   return (
     <footer className="flex h-[52px] shrink-0 items-center gap-2 border-t border-hairline pr-2.5 pl-4">
       {owner.picture ? (
@@ -511,7 +599,7 @@ function SidebarFooter({ brands }: { brands: Brand[] }) {
             className="no-drag flex min-w-0 flex-1 items-center gap-1 rounded-full py-1 text-left"
           >
             <span className="truncate text-body font-medium text-fg">{name}</span>
-            <span className="truncate text-footnote text-fg-2">· {brand?.name ?? "Studio"}</span>
+            <span className="truncate text-footnote text-fg-2">· {place}</span>
             <IconChevronDown size={12} className={cn("shrink-0 text-fg-3", open && "text-fg-2")} />
           </button>
         )}
