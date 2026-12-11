@@ -8,7 +8,7 @@ import {
   WAITING_MESSAGE_PREFIX,
   type WorkerPresence,
 } from "@studio/contract";
-import { conversationIdOf, JOB_LABELS } from "../../shared/notices.ts";
+import { conversationIdOf, imageEditModeLabel, JOB_LABELS } from "../../shared/notices.ts";
 
 /** A running job that reported nothing for this long reads as stuck ("Takıldı"). */
 export const STALL_MS = 5 * 60_000;
@@ -242,7 +242,7 @@ const CHAT_JOB_NAMES: Record<string, string> = {
 export function chatJobName(job: Pick<Job, "type" | "payload">): string {
   const title = (job.payload as { title?: unknown } | undefined)?.title;
   if (typeof title === "string" && title.trim()) return title;
-  return CHAT_JOB_NAMES[job.type] ?? "Arka plan işi";
+  return imageEditModeLabel(job) ?? CHAT_JOB_NAMES[job.type] ?? "Arka plan işi";
 }
 
 const JOB_PURPOSE: Record<string, string> = {

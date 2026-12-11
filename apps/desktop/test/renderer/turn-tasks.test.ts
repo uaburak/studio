@@ -5,6 +5,7 @@ import type { ConsentPart, Job, Message, MessagePart, ToolStepPart } from "@stud
 import { describe, expect, it } from "vitest";
 import { taskTitle } from "../../src/renderer/lib/turn-tasks.ts";
 import { buildTurns, type Turn, type TurnsInput, turnsOf } from "../../src/renderer/lib/turns.ts";
+import { jobTitle } from "../../src/shared/notices.ts";
 import { alias, message, run, text } from "./fixtures.ts";
 
 const at = (minute: number, second = 0) =>
@@ -263,6 +264,19 @@ describe("a producing turn's task card", () => {
     expect(steps(editing)).toEqual(["done Tasarım", "running Düzeltme"]);
     const [edited] = turns({ messages, jobs: [designed, { ...edit, status: "succeeded" }] });
     expect(steps(edited)).toEqual(["done Tasarım", "done Düzeltme"]);
+    // The post editor's other tools are named by their mode; several at once "Görsel araçları".
+    const bg = { ...edit, payload: { mode: "remove-background", baseAssetId: "a1" } };
+    const [removing] = turns({ messages, jobs: [designed, bg] });
+    expect(steps(removing)).toEqual(["done Tasarım", "running Arka plan"]);
+    const up = { ...edit, id: "up", payload: { mode: "upscale", baseAssetId: "a1" } };
+    const [both] = turns({
+      messages,
+      jobs: [designed, { ...bg, status: "succeeded" }, { ...up, status: "succeeded" }],
+    });
+    expect(steps(both)).toEqual(["done Tasarım", "done Görsel araçları"]);
+    expect(jobTitle(bg)).toBe("Arka plan kaldırma");
+    expect(jobTitle(up)).toBe("Görsel büyütme");
+    expect(jobTitle(edit)).toBe("Alan düzeltme");
   });
 
   it("counts variants per stage ('Tasarım · 2/3') and never spins twice", () => {

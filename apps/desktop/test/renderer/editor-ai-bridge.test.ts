@@ -176,6 +176,7 @@ describe("Alanı düzelt (edit-area → image.edit)", () => {
         brandId: "brand_1",
         contentId: "cnt_7",
         payload: {
+          mode: "area",
           baseAssetId: "tmp_1",
           maskAssetId: "tmp_2",
           maskMode: "alpha",
@@ -228,6 +229,152 @@ describe("Alanı düzelt (edit-area → image.edit)", () => {
     ]);
     expect(of("b")[0]).toMatchObject({ type: "error", message: "Görselde bir alan seçin." });
     expect(studio.uploads).toEqual([]);
+  });
+});
+
+describe("Wecra's other tools → image.edit modes", () => {
+  const done = (width = 280, height = 160): Partial<Job>[] => [
+    {
+      status: "succeeded",
+      output: {
+        assetId: "asset_out",
+        width,
+        height,
+        mimeType: "image/png",
+        model: "gemini-nano-banana-3",
+      },
+    },
+  ];
+  async function runOne(request: Record<string, unknown>) {
+    const studio = fakeStudio({ states: done() });
+    const { bridge, of } = bridgeFor();
+    bridge.setContext({ api: studio.api, brandId: "brand_1" });
+    await bridge.image({ runId: "r", ...request } as never);
+    return { studio, events: of("r") };
+  }
+
+  it("remove-background and isolate-object: the picture alone, mode remove-background", async () => {
+    for (const action of ["remove-background", "isolate-object"]) {
+      const { studio, events } = await runOne({
+        action,
+        image: PICTURE,
+        size: { width: 280, height: 160 },
+      });
+      expect(studio.creates[0]?.payload).toEqual({
+        mode: "remove-background",
+        baseAssetId: "tmp_1",
+        temporary: true,
+      });
+      expect(studio.uploads.map((u) => u.filename)).toEqual(["gecici-gorsel.png"]);
+      expect(events.at(-1)).toEqual({ type: "done" });
+      expect(events.some((e) => e.type === "image")).toBe(true);
+      // The job's picture goes once read
+      expect(studio.deletes).toEqual(["asset_out"]);
+    }
+  });
+
+  it("boost-resolution: upscale, 4K only when Wecra's planned size is over 2048", async () => {
+    const small = await runOne({
+      action: "boost-resolution",
+      image: PICTURE,
+      size: { width: 560, height: 320 },
+    });
+    expect(small.studio.creates[0]?.payload).toEqual({
+      mode: "upscale",
+      baseAssetId: "tmp_1",
+      temporary: true,
+    });
+    const big = await runOne({
+      action: "boost-resolution",
+      image: PICTURE,
+      size: { width: 4096, height: 2048 },
+    });
+    expect(big.studio.creates[0]?.payload).toMatchObject({ mode: "upscale", imageSize: "4K" });
+  });
+
+  it("erase-object and expand-image: picture + mask (alpha), no prompt unless given", async () => {
+    const erase = await runOne({
+      action: "erase-object",
+      image: PICTURE,
+      mask: MASK,
+      size: { width: 280, height: 160 },
+    });
+    expect(erase.studio.creates[0]?.payload).toEqual({
+      mode: "erase",
+      baseAssetId: "tmp_1",
+      maskAssetId: "tmp_2",
+      maskMode: "alpha",
+      temporary: true,
+    });
+    const expand = await runOne({
+      action: "expand-image",
+      image: PICTURE,
+      mask: MASK,
+      prompt: " deniz ",
+      size: { width: 400, height: 160 },
+    });
+    expect(expand.studio.creates[0]?.payload).toMatchObject({
+      mode: "expand",
+      maskAssetId: "tmp_2",
+      prompt: "deniz",
+    });
+    const noMask = await runOne({ action: "erase-object", image: PICTURE });
+    expect(noMask.events[0]).toMatchObject({ type: "error", message: "Görselde bir alan seçin." });
+    expect(noMask.studio.uploads).toEqual([]);
+  });
+
+  it("edit-image and make-image: the words and the reference; make has no picture, the nearest aspect and its size", async () => {
+    const edit = await runOne({
+      action: "edit-image",
+      image: PICTURE,
+      prompt: "kış yap",
+      reference: MASK,
+    });
+    expect(edit.studio.creates[0]?.payload).toEqual({
+      mode: "edit",
+      baseAssetId: "tmp_1",
+      prompt: "kış yap",
+      referenceAssetIds: ["tmp_2"],
+      temporary: true,
+    });
+    expect(edit.studio.uploads.map((u) => u.filename)).toEqual([
+      "gecici-gorsel.png",
+      "gecici-referans-1.png",
+    ]);
+    const make = await runOne({
+      action: "make-image",
+      prompt: "sisli tarla",
+      size: { width: 1920, height: 1080 },
+    });
+    expect(make.studio.creates[0]?.payload).toEqual({
+      mode: "generate",
+      prompt: "sisli tarla",
+      aspectRatio: "16:9",
+      imageSize: "2K",
+      temporary: true,
+    });
+    expect(make.studio.uploads).toEqual([]);
+    const asked = await runOne({
+      action: "make-image",
+      prompt: "x",
+      size: { width: 1024, height: 1024 },
+      aspectRatio: "4:5",
+    });
+    expect(asked.studio.creates[0]?.payload).toMatchObject({ aspectRatio: "4:5", imageSize: "1K" });
+    const empty = await runOne({ action: "make-image", prompt: "  " });
+    expect(empty.events[0]).toMatchObject({ type: "error", message: "Ne istediğinizi yazın." });
+  });
+
+  it("a failed mode says its own Turkish reason", async () => {
+    const studio = fakeStudio({ states: [{ status: "failed", error: "" }] });
+    const { bridge, of } = bridgeFor();
+    bridge.setContext({ api: studio.api, brandId: "brand_1" });
+    await bridge.image({ runId: "f", action: "remove-background", image: PICTURE } as never);
+    expect(of("f")).toContainEqual({
+      type: "error",
+      code: "no-provider",
+      message: "Arka plan kaldırılamadı.",
+    });
   });
 });
 
@@ -373,28 +520,46 @@ describe("a run that does not end well", () => {
 });
 
 describe("what the bridge says without running", () => {
-  it("prices the two tools in Turkish beside their buttons; nothing for the rest", async () => {
+  it("prices every tool in Turkish beside its button", async () => {
     const { bridge } = bridgeFor();
     expect(await bridge.priceLabel("edit-area")).toBe("≈ 0,045 $");
+    expect(await bridge.priceLabel("erase-object")).toBe("≈ 0,045 $");
+    expect(await bridge.priceLabel("expand-image")).toBe("≈ 0,045 $");
+    expect(await bridge.priceLabel("remove-background")).toBe("≈ 0,044 $");
+    expect(await bridge.priceLabel("edit-image")).toBe("≈ 0,044 $");
+    expect(await bridge.priceLabel("make-image")).toBe("≈ 0,042 $");
+    expect(await bridge.priceLabel("boost-resolution")).toBe("≈ 0,052 $");
+    // Ayır: the cut-out and the background's erase
+    expect(await bridge.priceLabel("isolate-object")).toBe("≈ 0,089 $");
     expect(await bridge.priceLabel("split-layers")).toBe("≈ 0,14 $");
-    expect(await bridge.priceLabel("make-image")).toBeNull();
-    expect(editorAiPriceLabel("expand-image")).toBeNull();
+    expect(editorAiPriceLabel("vectorize" as never)).toBeNull();
     expect(editorAiPrice(0.0443)).toBe("≈ 0,044 $");
     expect(editorAiPrice(1.2)).toBe("≈ 1,20 $");
   });
 
-  it("answers Wecra's other tools 'not in Studio yet', in Turkish, without uploading", async () => {
-    const studio = fakeStudio();
+  it("says it runs every image tool (Wecra skips its local models); an unknown one stays unsupported", async () => {
     const { bridge, of } = bridgeFor();
-    bridge.setContext({ api: studio.api, brandId: "brand_1" });
-    for (const action of ["make-image", "edit-image", "expand-image", "erase-object"]) {
-      await bridge.image({ runId: action, action, prompt: "x", image: PICTURE } as never);
-      expect(of(action)).toEqual([
-        { type: "error", code: "unsupported", message: EDITOR_AI_UNSUPPORTED },
-        { type: "done" },
-      ]);
+    for (const action of [
+      "remove-background",
+      "boost-resolution",
+      "isolate-object",
+      "erase-object",
+      "edit-area",
+      "split-layers",
+      "make-image",
+      "edit-image",
+      "expand-image",
+    ]) {
+      expect(await bridge.supportsImage(action as never)).toBe(true);
     }
-    expect(EDITOR_AI_UNSUPPORTED).toBe("Bu araç Studio'da henüz yok.");
+    expect(await bridge.supportsImage("vectorize" as never)).toBe(false);
+    const studio = fakeStudio();
+    bridge.setContext({ api: studio.api, brandId: "brand_1" });
+    await bridge.image({ runId: "v", action: "vectorize", image: PICTURE } as never);
+    expect(of("v")).toEqual([
+      { type: "error", code: "unsupported", message: EDITOR_AI_UNSUPPORTED },
+      { type: "done" },
+    ]);
     expect(studio.uploads).toEqual([]);
   });
 

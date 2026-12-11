@@ -41,7 +41,9 @@ export type JobId = z.infer<typeof JobId>;
  *   (`ImageLayersOutput`); the editor puts them on the canvas itself.
  * - `image.edit` ("Alanı düzelt") redraws the masked area of one picture from a prompt with the
  *   Gemini image model (`ImageEditPayload`): the edited picture becomes an asset
- *   (`ImageEditOutput`); the post editor keeps only the inside of its own lasso.
+ *   (`ImageEditOutput`); the post editor keeps only the inside of its own lasso. Its `mode` also
+ *   runs the post editor's other AI image tools on the same model (`ImageEditMode`: erase,
+ *   remove the background, upscale, expand, edit with a prompt, make a picture).
  * - `schedule.publish` publishes a due schedule from the local worker.
  * - `chat.turn` runs one agent turn of a conversation (A2). Only the API
  *   creates it (when a user message or answer arrives); `POST /api/jobs`
@@ -752,6 +754,65 @@ export const ImageEditMaskMode = z.enum(["white", "alpha"]).meta({ id: "ImageEdi
 export type ImageEditMaskMode = z.infer<typeof ImageEditMaskMode>;
 
 /**
+ * What an `image.edit` does (docs/URETIM-RESIM.md "Düzenleyicinin yapay zekâ araçları"), one paid
+ * Nano Banana 3 call each:
+ * - `area` (the default, "Alanı düzelt"): the masked area redrawn from `prompt`.
+ * - `erase` ("Sil"): the masked area filled from its surroundings (no prompt needed); always
+ *   composited — outside the mask the picture's own pixels.
+ * - `remove-background` ("Arka planı kaldır"): the picture with a transparent background
+ *   (`imageConfig.background: TRANSPARENT`, an RGBA PNG at the picture's size). The post editor's
+ *   "Ayır" sends the lasso's crop this way.
+ * - `upscale` ("Çözünürlüğü artır"): the picture larger (`imageConfig.task: UPSCALE`, no text:
+ *   the API refuses text; NB3 makes exactly ×2). `imageSize` 2K or 4K (default by the picture).
+ * - `expand` ("Genişlet"): the larger canvas (`baseAssetId`, the new area anything) and its mask
+ *   (the new area marked); the new area drawn, the original area composited back exactly.
+ * - `edit` ("İstemle düzenle"): the whole picture changed from `prompt` (+ references), no mask.
+ * - `generate` ("Görsel üret"): a new picture from `prompt` (+ references) at `aspectRatio`;
+ *   no picture in, no product check (an editor tool).
+ */
+export const ImageEditMode = z
+  .enum(["area", "erase", "remove-background", "upscale", "expand", "edit", "generate"])
+  .meta({ id: "ImageEditMode" });
+export type ImageEditMode = z.infer<typeof ImageEditMode>;
+
+/** Modes that send a picture (`baseAssetId`), a mask (`maskAssetId`), and need a prompt. */
+export const IMAGE_EDIT_MODE_NEEDS: Record<
+  ImageEditMode,
+  { base: boolean; mask: boolean; prompt: "required" | "optional" | "none" }
+> = {
+  area: { base: true, mask: true, prompt: "required" },
+  erase: { base: true, mask: true, prompt: "optional" },
+  "remove-background": { base: true, mask: false, prompt: "none" },
+  upscale: { base: true, mask: false, prompt: "none" },
+  expand: { base: true, mask: true, prompt: "optional" },
+  edit: { base: true, mask: false, prompt: "required" },
+  generate: { base: false, mask: false, prompt: "required" },
+};
+
+/** An edit's mode (absent: `area`, the first one). */
+export const imageEditMode = (payload: { mode?: ImageEditMode | undefined }): ImageEditMode =>
+  payload.mode ?? "area";
+
+/** The model's aspect ratio nearest `width` × `height` (by the log of the ratio). */
+export function nearestImageAspect(
+  width: number,
+  height: number,
+): (typeof IMAGE_ASPECT_RATIOS)[number] {
+  const want = Math.log(Math.max(1, width) / Math.max(1, height));
+  let best: (typeof IMAGE_ASPECT_RATIOS)[number] = IMAGE_ASPECT_RATIOS[0];
+  let gap = Number.POSITIVE_INFINITY;
+  for (const ratio of IMAGE_ASPECT_RATIOS) {
+    const [w, h] = ratio.split(":").map(Number) as [number, number];
+    const d = Math.abs(Math.log(w / h) - want);
+    if (d < gap) {
+      gap = d;
+      best = ratio;
+    }
+  }
+  return best;
+}
+
+/**
  * `image.edit` ("Alanı düzelt", docs/URETIM-RESIM.md): the masked area of one picture of the
  * brand's media redrawn from `prompt` by the image model (`gemini-nano-banana-3`, a masked edit:
  * parts BASE_IMAGE + MASK + references + text, docs/NB3-API-NOTLARI.md §3; PNG out). The answer
@@ -763,17 +824,27 @@ export type ImageEditMaskMode = z.infer<typeof ImageEditMaskMode>;
  */
 export const ImageEditPayload = z
   .object({
-    /** The picture to edit (an image asset of the job's brand). */
-    baseAssetId: EntityId,
-    /** The area to change (see `maskMode`), any size: brought to the picture's. */
-    maskAssetId: EntityId,
+    /** What the edit does (`ImageEditMode`; absent: `area`). */
+    mode: ImageEditMode.optional(),
+    /** The picture to edit (an image asset of the job's brand); every mode but `generate`. */
+    baseAssetId: EntityId.optional(),
+    /**
+     * The area to change (see `maskMode`), any size: brought to the picture's. `area`, `erase`
+     * and `expand` (the new area) only.
+     */
+    maskAssetId: EntityId.optional(),
     maskMode: ImageEditMaskMode.default("white"),
-    /** What to change in the area (the owner's words). */
-    prompt: z.string().trim().min(1).max(4000),
+    /** What to change in the area (the owner's words); see `IMAGE_EDIT_MODE_NEEDS`. */
+    prompt: z.string().trim().min(1).max(4000).optional(),
     /** Pictures the prompt refers to (a product photo …), in order; at most three. */
     referenceAssetIds: z.array(EntityId).max(MAX_IMAGE_EDIT_REFERENCES).optional(),
-    /** The answer's size; default the one nearest the picture's long side (1K below ≈ 1450 px). */
-    imageSize: z.enum(["1K", "2K"]).optional(),
+    /**
+     * The answer's size; default the one nearest the picture's long side (1K below ≈ 1450 px).
+     * 4K only with `upscale` (default there: 2K up to a 1K picture, else 4K).
+     */
+    imageSize: z.enum(["1K", "2K", "4K"]).optional(),
+    /** `generate`: the picture's aspect ratio (one the model takes; default 1:1). */
+    aspectRatio: z.enum(IMAGE_ASPECT_RATIOS).optional(),
     /** The image model (default `DEFAULT_IMAGE_MODEL`; masked edits are verified on NB3 only). */
     model: z.string().trim().max(128).optional(),
     /** The post the picture is in, when there is one (logs only; optional). */
@@ -799,6 +870,24 @@ export const ImageEditPayload = z
     message: "an edit that becomes an approval request is never a temporary file",
     path: ["temporary"],
   })
+  .superRefine((p, ctx) => {
+    const mode = imageEditMode(p);
+    const needs = IMAGE_EDIT_MODE_NEEDS[mode];
+    const issue = (path: string, message: string) =>
+      ctx.addIssue({ code: "custom", path: [path], message });
+    if (needs.base && !p.baseAssetId) issue("baseAssetId", `${mode} needs the picture`);
+    if (!needs.base && p.baseAssetId) issue("baseAssetId", `${mode} takes no picture`);
+    if (needs.mask && !p.maskAssetId) issue("maskAssetId", `${mode} needs a mask`);
+    if (!needs.mask && p.maskAssetId) issue("maskAssetId", `${mode} takes no mask`);
+    if (needs.prompt === "required" && !p.prompt) issue("prompt", `${mode} needs a prompt`);
+    if (needs.prompt === "none" && p.prompt) issue("prompt", `${mode} takes no prompt`);
+    if (p.imageSize === "4K" && mode !== "upscale") issue("imageSize", "4K is for upscale only");
+    if (p.aspectRatio && mode !== "generate") issue("aspectRatio", "for generate only");
+    if (p.approvalId && mode !== "area") issue("approvalId", "only an area edit");
+    if (p.referenceAssetIds?.length && (mode === "upscale" || mode === "remove-background")) {
+      issue("referenceAssetIds", `${mode} takes no references`);
+    }
+  })
   .meta({ id: "ImageEditPayload" });
 export type ImageEditPayload = z.infer<typeof ImageEditPayload>;
 export type ImageEditPayloadInput = z.input<typeof ImageEditPayload>;
@@ -807,7 +896,7 @@ export const ImageEditOutput = z
   .object({
     /** The edited picture (PNG; with `composite` in the picture's own format). */
     assetId: EntityId,
-    /** Its pixel size: the picture's, upright. */
+    /** Its pixel size: the picture's, upright (`upscale`, `generate`: the answer's own). */
     width: z.number().int().min(1),
     height: z.number().int().min(1),
     mimeType: z.string().max(64),
@@ -816,6 +905,8 @@ export const ImageEditOutput = z
     baseAssetId: EntityId.optional(),
     /** The answer was laid over the picture through the mask (`composite`). */
     composited: z.boolean().optional(),
+    /** The edit's mode when it is not `area`. */
+    mode: ImageEditMode.optional(),
     /** The answer came from an earlier attempt of this job (no second charge). */
     reusedGeneration: z.boolean().optional(),
     /** With `approvalId`: the new approval request that carries the picture. */

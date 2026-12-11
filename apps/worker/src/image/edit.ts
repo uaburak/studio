@@ -15,6 +15,19 @@
  *   caller deletes once read). Inputs that are temporary files (the editor's picture and mask)
  *   are deleted when the job ends — done, or failed for good: one file per picture.
  *
+ * `mode` (`ImageEditMode`) runs the post editor's other AI image tools the same way, one paid call
+ * each, the result stored once as above:
+ * - `erase`: the masked edit with a fixed "remove and fill" prompt, always composited (outside the
+ *   mask the picture's own pixels).
+ * - `expand`: the larger canvas (its new area flattened to grey for the model) + its mask (the new
+ *   area); composited with the hard mask — the original area is the picture's, byte for byte.
+ * - `remove-background`: the picture as a plain part with `background: TRANSPARENT` (an RGBA PNG,
+ *   docs/NB3-API-NOTLARI.md §5), brought to the picture's size.
+ * - `edit`: the picture as a plain part + references + the owner's words, at the picture's size.
+ * - `upscale`: `client.upscale` (`task: UPSCALE`, no text, ×2), stored at the answer's own size.
+ * - `generate`: references + the owner's words at `aspectRatio`, the answer's own size; no
+ *   product check (an editor tool).
+ *
  * A retried job never pays twice and never uploads twice: the paid answer is kept in the job's
  * folder right after the call, the uploaded result in `uploaded.json` right after its upload. The
  * folder goes when the job ends.
@@ -30,9 +43,12 @@ import {
   approvalEditBase,
   approvalEditPlan,
   DEFAULT_IMAGE_MODEL,
+  IMAGE_EDIT_MODE_NEEDS,
   type ImageEditMaskMode,
+  type ImageEditMode,
   type ImageEditOutput,
   ImageEditPayload,
+  imageEditMode,
   temporaryAssetName,
 } from "@studio/contract";
 import sharp, { type Metadata, type OutputInfo } from "sharp";
@@ -41,7 +57,13 @@ import { geminiUsageSink } from "../ai/usage-recorder.ts";
 import { GEMINI_KEY_MISSING, getGeminiApiKey } from "../gemini/json-call.ts";
 import { defineHandler, type JobContext, RetryableError } from "../registry.ts";
 import { buildEditApprovalCreate } from "./approval.ts";
-import { createGeminiImageClient, type GeminiImageInput } from "./gemini-image.ts";
+import {
+  createGeminiImageClient,
+  type GeminiImageInput,
+  type GeminiImageResult,
+  type GeminiImageSize,
+  geminiInlinePart,
+} from "./gemini-image.ts";
 import { blendRepair, featherInside } from "./label-repair.ts";
 import { MAX_SOURCE_EDGE, resultDir, TEMPORARY_PREFIX } from "./layers.ts";
 import { deleteTemporaryInputs } from "./temporary.ts";
@@ -64,6 +86,88 @@ export function editImageSize(width: number, height: number): "1K" | "2K" {
 /** The softened band inside the mask's edge with `composite`: 2–8 px by the picture's size. */
 export function compositeFeather(width: number, height: number): number {
   return Math.max(2, Math.min(8, Math.round(Math.min(width, height) / 256)));
+}
+
+/** Below this long side (px) an upscale asks 2K (×2 of a 1K picture), else 4K. */
+export const UPSCALE_4K_FROM_EDGE = EDIT_2K_FROM_EDGE;
+
+/** The upscale's size by the picture's long side. */
+export function upscaleImageSize(width: number, height: number): "2K" | "4K" {
+  return Math.max(width, height) < UPSCALE_4K_FROM_EDGE ? "2K" : "4K";
+}
+
+/** Per mode: the key error's verb, the progress line while the model works, the file's suffix. */
+export const IMAGE_EDIT_MODE_TEXT: Record<
+  ImageEditMode,
+  { need: string; working: string; suffix: string }
+> = {
+  area: {
+    need: "Alanı düzeltmek",
+    working: "Alan yapay zekâ ile düzeltiliyor (yaklaşık 15 saniye)",
+    suffix: "düzeltme",
+  },
+  erase: {
+    need: "Seçilen alanı silmek",
+    working: "Seçilen alan yapay zekâ ile siliniyor (yaklaşık 15 saniye)",
+    suffix: "silme",
+  },
+  "remove-background": {
+    need: "Arka planı kaldırmak",
+    working: "Arka plan yapay zekâ ile kaldırılıyor (yaklaşık 15 saniye)",
+    suffix: "arka plansız",
+  },
+  upscale: {
+    need: "Görseli büyütmek",
+    working: "Görsel yapay zekâ ile büyütülüyor (yaklaşık 15 saniye)",
+    suffix: "büyütülmüş",
+  },
+  expand: {
+    need: "Görseli genişletmek",
+    working: "Görsel yapay zekâ ile genişletiliyor (yaklaşık 15 saniye)",
+    suffix: "genişletilmiş",
+  },
+  edit: {
+    need: "Görseli düzenlemek",
+    working: "Görsel yapay zekâ ile düzenleniyor (yaklaşık 15 saniye)",
+    suffix: "düzenleme",
+  },
+  generate: {
+    need: "Görsel üretmek",
+    working: "Görsel yapay zekâ ile üretiliyor (yaklaşık 15 saniye)",
+    suffix: "AI görsel",
+  },
+};
+
+/** `erase`: the white area removed and filled from its surroundings (`hint`: the owner's words). */
+export function imageErasePrompt(hint?: string): string {
+  return [
+    "Remove everything inside the area that the mask image marks in white and fill it in naturally from its surroundings (background, texture, lighting, perspective), as if nothing had ever been there. The area marked in black must stay exactly as it is.",
+    ...(hint?.trim() ? [`Note: ${hint.trim()}`] : []),
+    "Do not add any new object, text or logo. Output only the edited image.",
+  ].join("\n");
+}
+
+/** `expand`: the white area is new canvas around the original, to be continued seamlessly. */
+export function imageExpandPrompt(hint?: string): string {
+  return [
+    "Extend this picture outward. The area that the mask image marks in white is new, empty canvas around the original picture: fill it so the scene continues seamlessly beyond the original's edges, with the same style, lighting, colours and perspective. The area marked in black is the original picture and must stay exactly as it is.",
+    ...(hint?.trim() ? [`In the new area: ${hint.trim()}`] : []),
+    "Do not add frames, borders, text or logos. Output only the image.",
+  ].join("\n");
+}
+
+/** `remove-background`: the subject kept exactly, everything else transparent. */
+export const REMOVE_BACKGROUND_PROMPT = [
+  "Remove the background of this image completely. Keep only the main subject (or subjects) exactly as it is: its shape, colours, details, text and labels unchanged, at the same size and position in the frame.",
+  "Everything else must be fully transparent. Output only the image.",
+].join("\n");
+
+/** `edit`: the whole picture changed from the owner's words. */
+export function imageWholeEditPrompt(prompt: string): string {
+  return [
+    `Edit this image: ${prompt.trim()}`,
+    "Keep its framing, aspect ratio and everything the instruction does not mention; keep every text, logo and label unchanged unless the instruction asks otherwise. Output only the edited image.",
+  ].join("\n");
 }
 
 /** The owner's words as the edit's prompt: change the white area only, keep the rest. */
@@ -185,15 +289,19 @@ export async function geminiMaskPng(
   return { bytes: toBytes(png), mimeType: "image/png" };
 }
 
-/** "<görsel adı> · düzeltme.<ext>" without the picture's extension. */
-export function editFileName(original: string | null | undefined, ext: string): string {
+/** "<görsel adı> · düzeltme.<ext>" (or the mode's `suffix`) without the picture's extension. */
+export function editFileName(
+  original: string | null | undefined,
+  ext: string,
+  suffix = "düzeltme",
+): string {
   const base =
     (original ?? "")
       .replace(TEMPORARY_PREFIX, "")
       .replace(/\.[A-Za-z0-9]{1,5}$/, "")
       .trim()
       .slice(0, 120) || "Görsel";
-  return `${base} · düzeltme.${ext}`;
+  return `${base} · ${suffix}.${ext}`;
 }
 
 const EXTENSIONS: Record<string, string> = {
@@ -263,15 +371,33 @@ async function saveUploaded(dir: string, edit: UploadedEdit): Promise<void> {
   await rename(tmp, path.join(dir, "uploaded.json"));
 }
 
+/** The edit's picture (every mode but `generate` has one; the payload's check makes sure). */
+function needPicture(base: EditPicture | null): EditPicture {
+  if (!base) throw new Error("Düzenlenecek görsel verilmedi.");
+  return base;
+}
+
+/** A picture with its transparent pixels flattened onto mid grey (PNG). */
+async function flatGrey(image: GeminiImageInput): Promise<GeminiImageInput> {
+  const png = await sharp(image.bytes, { animated: false })
+    .flatten({ background: "#808080" })
+    .png()
+    .toBuffer();
+  return { bytes: toBytes(png), mimeType: "image/png" };
+}
+
 export function createImageEditHandler(deps: ImageEditDeps) {
   return defineHandler({
     payload: ImageEditPayload,
     run: async (payload, ctx: JobContext): Promise<ImageEditOutput> => {
       const brandId = ctx.job.brandId;
       if (!brandId) throw new Error("image.edit işi için brandId gerekli.");
+      const mode = imageEditMode(payload);
+      const needs = IMAGE_EDIT_MODE_NEEDS[mode];
+      const words = IMAGE_EDIT_MODE_TEXT[mode];
       const apiKey = getGeminiApiKey(deps.settings);
       if (!apiKey) {
-        throw new Error(`Alanı düzeltmek için Gemini API anahtarı gerekli. ${GEMINI_KEY_MISSING}`);
+        throw new Error(`${words.need} için Gemini API anahtarı gerekli. ${GEMINI_KEY_MISSING}`);
       }
       // Masked edits are verified on NB3 only: STUDIO_GEMINI_IMAGE_MODEL (generation) does not apply.
       const model = payload.model?.trim() || DEFAULT_IMAGE_MODEL;
@@ -281,7 +407,7 @@ export function createImageEditHandler(deps: ImageEditDeps) {
       const post = payload.contentId ?? ctx.job.contentId;
       const references = payload.referenceAssetIds ?? [];
       deps.logger.info(
-        `${tag} editing an area of ${payload.baseAssetId} (${model}, mask ${payload.maskMode}${references.length ? `, ${references.length} reference(s)` : ""}${payload.composite ? ", composite" : ""}${post ? `, post ${post}` : ""})`,
+        `${tag} image edit (${mode}) of ${payload.baseAssetId ?? "nothing"} (${model}, mask ${payload.maskMode}${references.length ? `, ${references.length} reference(s)` : ""}${payload.composite ? ", composite" : ""}${post ? `, post ${post}` : ""})`,
       );
       const inputs: Asset[] = [];
       const input = async (id: string, missing: string): Promise<Asset> => {
@@ -300,38 +426,48 @@ export function createImageEditHandler(deps: ImageEditDeps) {
         return asset;
       };
       try {
-        const baseAsset = await input(
-          payload.baseAssetId,
-          "Düzeltilecek görsel bulunamadı; silinmiş olabilir.",
-        );
-        await input(payload.maskAssetId, "Düzeltme maskesi bulunamadı; silinmiş olabilir.");
+        const baseAsset = payload.baseAssetId
+          ? await input(payload.baseAssetId, "Düzeltilecek görsel bulunamadı; silinmiş olabilir.")
+          : null;
+        if (needs.base && !baseAsset) throw new Error("Düzenlenecek görsel verilmedi.");
+        if (payload.maskAssetId) {
+          await input(payload.maskAssetId, "Düzeltme maskesi bulunamadı; silinmiş olabilir.");
+        }
         for (const id of references) {
           await input(id, "Referans görsel bulunamadı; silinmiş olabilir.");
         }
-        const edited = payload.approvalId
-          ? await editedApproval(deps, payload.approvalId, brandId, payload.baseAssetId, signal)
-          : null;
+        const edited =
+          payload.approvalId && payload.baseAssetId
+            ? await editedApproval(deps, payload.approvalId, brandId, payload.baseAssetId, signal)
+            : null;
 
         ctx.progress(0.05, "Görsel hazırlanıyor");
         const download = (id: string) =>
           deps.api.downloadAsset(id, { maxBytes: deps.settings.imageMaxBytes, signal });
-        const baseFile = await download(payload.baseAssetId);
-        const base = await readEditPicture(
-          baseFile.bytes,
-          baseFile.contentType,
-          "Düzeltilecek görsel okunamadı.",
-        );
-        const maskFile = await download(payload.maskAssetId);
-        const sentMask = await readEditMask(
-          maskFile.bytes,
-          payload.maskMode,
-          base.sentWidth,
-          base.sentHeight,
-        );
-        if (!sentMask.some((v) => v)) {
-          throw new Error(
-            "Maskede değiştirilecek alan yok; görselde bir alan seçip yeniden deneyin.",
+        let base: EditPicture | null = null;
+        if (payload.baseAssetId) {
+          const baseFile = await download(payload.baseAssetId);
+          base = await readEditPicture(
+            baseFile.bytes,
+            baseFile.contentType,
+            "Düzeltilecek görsel okunamadı.",
           );
+        }
+        let maskFile: { bytes: Uint8Array } | null = null;
+        let sentMask: Uint8Array | null = null;
+        if (payload.maskAssetId && base) {
+          maskFile = await download(payload.maskAssetId);
+          sentMask = await readEditMask(
+            maskFile.bytes,
+            payload.maskMode,
+            base.sentWidth,
+            base.sentHeight,
+          );
+          if (!sentMask.some((v) => v)) {
+            throw new Error(
+              "Maskede değiştirilecek alan yok; görselde bir alan seçip yeniden deneyin.",
+            );
+          }
         }
         const referenceImages: GeminiImageInput[] = [];
         for (const id of references) {
@@ -343,9 +479,15 @@ export function createImageEditHandler(deps: ImageEditDeps) {
           );
           referenceImages.push(ref.sent);
         }
-        const imageSize = payload.imageSize ?? editImageSize(base.width, base.height);
+        const imageSize: GeminiImageSize =
+          payload.imageSize ??
+          (!base
+            ? "1K"
+            : mode === "upscale"
+              ? upscaleImageSize(base.width, base.height)
+              : editImageSize(base.width, base.height));
 
-        ctx.progress(0.15, "Alan yapay zekâ ile düzeltiliyor (yaklaşık 15 saniye)");
+        ctx.progress(0.15, words.working);
         const client = createGeminiImageClient({
           apiKey,
           model,
@@ -356,27 +498,85 @@ export function createImageEditHandler(deps: ImageEditDeps) {
           logger: deps.logger,
           jobId: ctx.jobId,
         });
-        const answer = await client.edit({
-          base: base.sent,
-          mask: await geminiMaskPng(sentMask, base.sentWidth, base.sentHeight),
-          ...(referenceImages.length ? { references: referenceImages } : {}),
-          prompt: imageEditPrompt(payload.prompt),
-          imageSize,
-          outputMimeType: "image/png",
-          cache: { dir, name: "edit" },
-        });
+        const cache = { dir, name: "edit" };
+        const prompt = payload.prompt ?? "";
+        let answer: GeminiImageResult;
+        if (mode === "generate") {
+          answer = await client.generate({
+            parts: [...referenceImages.map((ref) => geminiInlinePart(ref)), { text: prompt }],
+            aspectRatio: payload.aspectRatio ?? "1:1",
+            imageSize,
+            outputMimeType: "image/png",
+            cache,
+          });
+        } else if (mode === "upscale") {
+          answer = await client.upscale({
+            image: needPicture(base).sent,
+            imageSize,
+            outputMimeType: "image/png",
+            cache,
+          });
+        } else if (sentMask) {
+          const pic = needPicture(base);
+          answer = await client.edit({
+            // Expand's new area is transparent: the model gets it flat grey.
+            base: mode === "expand" ? await flatGrey(pic.sent) : pic.sent,
+            mask: await geminiMaskPng(sentMask, pic.sentWidth, pic.sentHeight),
+            ...(referenceImages.length ? { references: referenceImages } : {}),
+            prompt:
+              mode === "erase"
+                ? imageErasePrompt(prompt)
+                : mode === "expand"
+                  ? imageExpandPrompt(prompt)
+                  : imageEditPrompt(prompt),
+            imageSize,
+            outputMimeType: "image/png",
+            cache,
+          });
+        } else {
+          // Unmasked: remove-background (transparent PNG by itself, as verified) or edit.
+          const background = mode === "remove-background";
+          answer = await client.edit({
+            base: needPicture(base).sent,
+            ...(referenceImages.length ? { references: referenceImages } : {}),
+            prompt: background ? REMOVE_BACKGROUND_PROMPT : imageWholeEditPrompt(prompt),
+            imageSize,
+            ...(background
+              ? { background: "TRANSPARENT" as const }
+              : { outputMimeType: "image/png" as const }),
+            cache,
+          });
+        }
         if (answer.reused) {
           deps.logger.info(`${tag} reusing the edit an earlier attempt paid for`);
           ctx.progress(0.7, "Daha önce düzeltilen görsel kullanılıyor (yeniden ücret yok)");
         }
 
+        // Erase and expand keep the picture outside the mask always; area when asked.
+        const composite = payload.composite === true || mode === "erase" || mode === "expand";
         let uploaded = await loadUploaded(dir);
         if (!uploaded) {
           ctx.progress(0.8, "Sonuç hazırlanıyor");
-          const { width, height } = base;
+          let width = base?.width ?? 0;
+          let height = base?.height ?? 0;
           let result: GeminiImageInput;
           try {
-            if (payload.composite) {
+            if (!base || mode === "upscale") {
+              // The answer's own size (a new picture, a larger one).
+              const meta = await sharp(answer.bytes, { animated: false }).metadata();
+              if (!(meta.width && meta.height)) throw new Error("no size");
+              width = meta.width;
+              height = meta.height;
+              result =
+                meta.format === "png"
+                  ? { bytes: answer.bytes, mimeType: "image/png" }
+                  : {
+                      bytes: toBytes(
+                        await sharp(answer.bytes, { animated: false }).png().toBuffer(),
+                      ),
+                      mimeType: "image/png",
+                    };
+            } else if (composite && sentMask && maskFile) {
               const mask =
                 width === base.sentWidth && height === base.sentHeight
                   ? sentMask
@@ -385,7 +585,11 @@ export function createImageEditHandler(deps: ImageEditDeps) {
                 base: base.upright.bytes,
                 baseMimeType: base.upright.mimeType,
                 edited: answer.bytes,
-                alpha: featherInside(mask, width, height, compositeFeather(width, height)),
+                // Expand: the hard mask (the new area is empty in the base: nothing to blend).
+                alpha:
+                  mode === "expand"
+                    ? mask
+                    : featherInside(mask, width, height, compositeFeather(width, height)),
                 width,
                 height,
               });
@@ -410,8 +614,9 @@ export function createImageEditHandler(deps: ImageEditDeps) {
           signal.throwIfAborted();
           ctx.progress(0.9, payload.temporary ? "Sonuç gönderiliyor" : "Medyaya ekleniyor");
           const name = editFileName(
-            baseAsset.originalFilename,
+            baseAsset ? baseAsset.originalFilename : prompt.slice(0, 60),
             EXTENSIONS[result.mimeType] ?? "png",
+            words.suffix,
           );
           const created = await deps.api.client.assets.upload(
             {
@@ -476,8 +681,9 @@ export function createImageEditHandler(deps: ImageEditDeps) {
           ...(newApproval ? { approvalId: newApproval } : {}),
           ...(approved ? { approved: true } : {}),
           model: answer.model,
-          baseAssetId: payload.baseAssetId,
-          ...(payload.composite ? { composited: true } : {}),
+          ...(payload.baseAssetId ? { baseAssetId: payload.baseAssetId } : {}),
+          ...(composite && sentMask ? { composited: true } : {}),
+          ...(mode !== "area" ? { mode } : {}),
           ...(answer.reused ? { reusedGeneration: true } : {}),
         };
       } catch (error) {

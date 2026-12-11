@@ -185,20 +185,25 @@ export async function createJob(
     );
   }
   if (input.type === "image.edit") {
-    await assertBrandPicture(
-      db,
-      brandId,
-      input.payload.baseAssetId,
-      "payload.baseAssetId",
-      "Yalnızca bir görsel düzeltilebilir.",
-    );
-    await assertBrandPicture(
-      db,
-      brandId,
-      input.payload.maskAssetId,
-      "payload.maskAssetId",
-      "Maske bir görsel olmalı.",
-    );
+    // Every mode but `generate` has a picture; area, erase and expand a mask (the payload's check).
+    if (input.payload.baseAssetId !== undefined) {
+      await assertBrandPicture(
+        db,
+        brandId,
+        input.payload.baseAssetId,
+        "payload.baseAssetId",
+        "Yalnızca bir görsel düzeltilebilir.",
+      );
+    }
+    if (input.payload.maskAssetId !== undefined) {
+      await assertBrandPicture(
+        db,
+        brandId,
+        input.payload.maskAssetId,
+        "payload.maskAssetId",
+        "Maske bir görsel olmalı.",
+      );
+    }
     // "Alanı düzelt" in the chat's viewer: the request's own picture, while it can be corrected.
     if (typeof input.payload.approvalId === "string") {
       const approvalId = input.payload.approvalId;

@@ -29,6 +29,27 @@ export const JOB_LABELS: Record<string, string> = {
   "instagram.import_history": "Instagram geçmişini çekme",
 };
 
+/**
+ * `image.edit`'s modes (the post editor's AI image tools, docs/URETIM-RESIM.md), as the jobs
+ * pane names them; no mode is "Alan düzeltme".
+ */
+export const IMAGE_EDIT_MODE_LABELS: Record<string, string> = {
+  area: "Alan düzeltme",
+  erase: "Alan silme",
+  "remove-background": "Arka plan kaldırma",
+  upscale: "Görsel büyütme",
+  expand: "Görsel genişletme",
+  edit: "Görsel düzenleme",
+  generate: "Düzenleyicide görsel üretimi",
+};
+
+/** An `image.edit`'s label by its mode (null: another job, or an unknown mode). */
+export function imageEditModeLabel(job: { type: string; payload?: unknown }): string | null {
+  if (job.type !== "image.edit") return null;
+  const mode = (job.payload as { mode?: unknown } | null | undefined)?.mode;
+  return IMAGE_EDIT_MODE_LABELS[typeof mode === "string" ? mode : "area"] ?? null;
+}
+
 export interface JobLike {
   id: string;
   type: string;
@@ -54,7 +75,7 @@ export function jobTitle(job: Pick<JobLike, "type" | "payload">): string {
   if (typeof payload.title === "string" && payload.title) return payload.title;
   if (job.type === "demo.echo" && typeof payload.text === "string" && payload.text)
     return payload.text;
-  return JOB_LABELS[job.type] ?? job.type;
+  return imageEditModeLabel(job) ?? JOB_LABELS[job.type] ?? job.type;
 }
 
 /** Jobs whose end is worth a notification (besides chat replies). */

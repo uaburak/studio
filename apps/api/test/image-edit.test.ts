@@ -104,6 +104,43 @@ describe("image.edit jobs", () => {
     expect(full.body).toMatchObject({ brandId: brand.id, contentId: content.id });
   });
 
+  it("queues the editor's other tools by mode; each mode's picture checked, generate with none", async () => {
+    const brand = await createBrand();
+    const other = await createBrand();
+    const picture = await temporary(brand.id, "gorsel.png");
+    const mask = await temporary(brand.id, "maske.png");
+    const foreign = await upload(other.id);
+    const job = (payload: Record<string, unknown>) =>
+      editJob({ type: "image.edit", brandId: brand.id, payload });
+    for (const payload of [
+      { mode: "remove-background", baseAssetId: picture.id, temporary: true },
+      { mode: "upscale", baseAssetId: picture.id, imageSize: "4K", temporary: true },
+      { mode: "erase", baseAssetId: picture.id, maskAssetId: mask.id, maskMode: "alpha" },
+      { mode: "expand", baseAssetId: picture.id, maskAssetId: mask.id, maskMode: "alpha" },
+      { mode: "edit", baseAssetId: picture.id, prompt: "kış yap" },
+      { mode: "generate", prompt: "bir tarla", aspectRatio: "4:5", temporary: true },
+    ]) {
+      const res = await job(payload);
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      expect(Job.parse(res.body).payload).toMatchObject({ mode: payload.mode });
+    }
+    expectError(
+      await job({ mode: "remove-background", baseAssetId: foreign.id }),
+      404,
+      "not_found",
+    );
+    expectError(
+      await job({ mode: "generate", baseAssetId: picture.id, prompt: "x" }),
+      400,
+      "validation_error",
+    );
+    expectError(
+      await job({ mode: "upscale", baseAssetId: picture.id, prompt: "x" }),
+      400,
+      "validation_error",
+    );
+  });
+
   it("refuses a missing, foreign or non-picture picture, mask or reference before anything is paid", async () => {
     const brand = await createBrand();
     const other = await createBrand();

@@ -3,7 +3,9 @@
  * task, with everything a paid picture needs around it:
  *
  * - `generate`: today's picture generation (`image.generate`), the request body unchanged,
- * - `edit`: a base picture + a PNG mask (+ optional reference pictures) + text,
+ * - `edit`: a base picture + a PNG mask (+ optional reference pictures) + text; without a mask the
+ *   picture is a plain part (an unmasked edit: "İstemle düzenle", "Arka planı kaldır" with
+ *   `background: TRANSPARENT`),
  * - `layers`: one picture split into full-canvas layers; every picture of the answer, in order,
  * - `upscale`: one picture made larger (no text: the API answers 400 to text).
  *
@@ -74,8 +76,11 @@ export interface GeminiGenerateRequest extends GeminiImageCallOptions {
 
 export interface GeminiEditRequest extends GeminiImageCallOptions {
   base: GeminiImageInput;
-  /** White where the picture may change, black where it stays (PNG, the base's size). */
-  mask: GeminiImageInput;
+  /**
+   * White where the picture may change, black where it stays (PNG, the base's size). None: an
+   * unmasked edit — the picture goes as a plain part (no `referenceType`), as layers sends it.
+   */
+  mask?: GeminiImageInput;
   references?: readonly GeminiImageInput[];
   prompt: string;
 }
@@ -538,14 +543,15 @@ export function createGeminiImageClient(options: GeminiImageClientOptions): Gemi
       }),
 
     edit: async (request) => {
-      if (request.mask.mimeType !== "image/png") {
+      if (request.mask && request.mask.mimeType !== "image/png") {
         throw new Error("Düzenleme maskesi PNG olmalı.");
       }
       return single({
         task: "edit",
         parts: [
-          geminiInlinePart(request.base, "BASE_IMAGE"),
-          geminiInlinePart(request.mask, "MASK"),
+          ...(request.mask
+            ? [geminiInlinePart(request.base, "BASE_IMAGE"), geminiInlinePart(request.mask, "MASK")]
+            : [geminiInlinePart(request.base)]),
           ...(request.references ?? []).map((ref) => geminiInlinePart(ref)),
           { text: request.prompt },
         ],

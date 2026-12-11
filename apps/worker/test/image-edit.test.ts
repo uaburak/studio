@@ -22,7 +22,12 @@ import {
   editImageSize,
   type ImageEditDeps,
   imageEditPrompt,
+  imageErasePrompt,
+  imageExpandPrompt,
+  imageWholeEditPrompt,
+  REMOVE_BACKGROUND_PROMPT,
   readEditMask,
+  upscaleImageSize,
 } from "../src/image/edit.ts";
 import { featherInside } from "../src/image/label-repair.ts";
 import { silentLogger } from "../src/log.ts";
@@ -504,6 +509,219 @@ describe("image.edit: an area of the picture redrawn, one asset back", () => {
     });
     await expect(createImageEditHandler(deps).run(payload, ctxFor(payload).ctx)).rejects.toThrow(
       "Alanı düzeltmek için Gemini API anahtarı gerekli.",
+    );
+    expect(gemini.seen).toEqual([]);
+  });
+});
+
+describe("image.edit modes: the post editor's other AI tools on the same model", () => {
+  const temp = (name: string) => ({ source: "generated" as const, originalFilename: name });
+  const textOf = (parts: Record<string, unknown>[]) =>
+    parts.filter((p) => typeof p.text === "string").map((p) => String(p.text));
+
+  it("remove-background: the picture as a plain part, TRANSPARENT asked (no PNG format), RGBA at the picture's size; temporary inputs go", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    seed(state, BASE_ID, await solid(40, 50, "#5a7d3a"), temp("gecici-gorsel.png"));
+    // The answer: half size, left half kept, right half transparent
+    const gemini = geminiAnswer(
+      await drawn(20, 25, (x) => x < 10, [200, 10, 10, 255], [0, 0, 0, 0]),
+    );
+    const deps = makeDeps(api, gemini.fetchFn);
+    const payload = ImageEditPayload.parse({
+      mode: "remove-background",
+      baseAssetId: BASE_ID,
+      temporary: true,
+    });
+    const { ctx, progress } = ctxFor(payload);
+    const out = ImageEditOutput.parse(await createImageEditHandler(deps).run(payload, ctx));
+    const body = gemini.seen[0] as unknown as SentBody;
+    const parts = body.contents[0]?.parts ?? [];
+    expect(parts).toHaveLength(2);
+    expect(parts[0]?.imageMetadata).toBeUndefined();
+    expect(parts[1]).toEqual({ text: REMOVE_BACKGROUND_PROMPT });
+    expect(body.generationConfig).toEqual({
+      responseModalities: ["IMAGE"],
+      imageConfig: { background: "TRANSPARENT", imageSize: "1K" },
+    });
+    expect(out).toMatchObject({
+      width: 40,
+      height: 50,
+      mimeType: "image/png",
+      mode: "remove-background",
+    });
+    expect(out.composited).toBeUndefined();
+    const stored = await rgbaOf(state.assets.get(out.assetId)?.bytes ?? new Uint8Array());
+    expect([stored.width, stored.height]).toEqual([40, 50]);
+    expect(stored.data[(25 * 40 + 5) * 4 + 3]).toBe(255);
+    expect(stored.data[(25 * 40 + 35) * 4 + 3]).toBe(0);
+    expect(state.assetDeletes).toEqual([BASE_ID]);
+    expect(state.assetRecords.find((a) => a.id === out.assetId)?.originalFilename).toBe(
+      "gecici-gorsel · arka plansız.png",
+    );
+    expect(progress).toContain("Arka plan yapay zekâ ile kaldırılıyor (yaklaşık 15 saniye)");
+  });
+
+  it("upscale: one picture, no text, task UPSCALE at 2K; stored at the answer's own size", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    seed(state, BASE_ID, await solid(40, 50, "#5a7d3a"));
+    const gemini = geminiAnswer(await solid(80, 100, "#5a7d3a"));
+    const deps = makeDeps(api, gemini.fetchFn);
+    const payload = ImageEditPayload.parse({ mode: "upscale", baseAssetId: BASE_ID });
+    const out = ImageEditOutput.parse(
+      await createImageEditHandler(deps).run(payload, ctxFor(payload).ctx),
+    );
+    const body = gemini.seen[0] as unknown as SentBody;
+    const parts = body.contents[0]?.parts ?? [];
+    expect(parts).toHaveLength(1);
+    expect(textOf(parts)).toEqual([]);
+    expect(body.generationConfig).toEqual({
+      responseModalities: ["IMAGE"],
+      imageConfig: { task: "UPSCALE", imageSize: "2K" },
+      responseFormat: { image: { mimeType: "IMAGE_PNG" } },
+    });
+    expect(out).toMatchObject({ width: 80, height: 100, mode: "upscale" });
+    expect(upscaleImageSize(1024, 1024)).toBe("2K");
+    expect(upscaleImageSize(2000, 1500)).toBe("4K");
+  });
+
+  it("erase: the masked edit with the fixed prompt, always composited (outside the mask byte for byte)", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const W = 64;
+    const H = 80;
+    const base = await drawn(W, H, (x) => x % 2 === 0, [10, 120, 40, 255], [30, 90, 200, 255]);
+    seed(state, BASE_ID, base, temp("gecici-gorsel.png"));
+    seed(state, MASK_ID, await alphaMask(W, H), temp("gecici-maske.png"));
+    const gemini = geminiAnswer(await solid(W, H, "#808080"));
+    const deps = makeDeps(api, gemini.fetchFn);
+    const payload = ImageEditPayload.parse({
+      mode: "erase",
+      baseAssetId: BASE_ID,
+      maskAssetId: MASK_ID,
+      maskMode: "alpha",
+      temporary: true,
+    });
+    const out = ImageEditOutput.parse(
+      await createImageEditHandler(deps).run(payload, ctxFor(payload).ctx),
+    );
+    const parts = (gemini.seen[0] as unknown as SentBody).contents[0]?.parts ?? [];
+    expect(
+      parts.map((p) => (p.imageMetadata as { referenceType?: string })?.referenceType),
+    ).toEqual(["BASE_IMAGE", "MASK", undefined]);
+    expect(textOf(parts)).toEqual([imageErasePrompt()]);
+    expect(out).toMatchObject({ composited: true, mode: "erase", width: W, height: H });
+    const before = await rgbaOf(base);
+    const after = await rgbaOf(state.assets.get(out.assetId)?.bytes ?? new Uint8Array());
+    const inside = inBox(W, H);
+    let changed = 0;
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        if (inside(x, y)) continue;
+        const i = (y * W + x) * 4;
+        for (let c = 0; c < 4; c++) if (after.data[i + c] !== before.data[i + c]) changed++;
+      }
+    expect(changed).toBe(0);
+    expect([
+      ...after.data.subarray(((H / 2) * W + W / 2) * 4, ((H / 2) * W + W / 2) * 4 + 3),
+    ]).toEqual([128, 128, 128]);
+    expect(state.assetDeletes).toEqual([BASE_ID, MASK_ID]);
+  });
+
+  it("expand: the new area flattened grey for the model, the original area composited back exactly (hard mask)", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const W = 60;
+    const H = 40;
+    // The editor's canvas: the original in the middle (x 20…39), the new area transparent
+    const inner = (x: number) => x >= 20 && x < 40;
+    const canvas = await drawn(W, H, inner, [10, 120, 40, 255], [0, 0, 0, 0]);
+    seed(state, BASE_ID, canvas);
+    // Its mask: transparent = change (the new area)
+    seed(state, MASK_ID, await drawn(W, H, inner, [0, 0, 0, 255], [0, 0, 0, 0]));
+    const gemini = geminiAnswer(await solid(W, H, "#c0392b"));
+    const deps = makeDeps(api, gemini.fetchFn);
+    const payload = ImageEditPayload.parse({
+      mode: "expand",
+      baseAssetId: BASE_ID,
+      maskAssetId: MASK_ID,
+      maskMode: "alpha",
+      prompt: "deniz",
+    });
+    const out = ImageEditOutput.parse(
+      await createImageEditHandler(deps).run(payload, ctxFor(payload).ctx),
+    );
+    const parts = (gemini.seen[0] as unknown as SentBody).contents[0]?.parts ?? [];
+    const sent = await rgbaOf(inlineBytes(parts[0]));
+    expect([...sent.data.subarray(0, 4)]).toEqual([128, 128, 128, 255]);
+    expect(textOf(parts)).toEqual([imageExpandPrompt("deniz")]);
+    expect(out).toMatchObject({ composited: true, mode: "expand" });
+    const after = await rgbaOf(state.assets.get(out.assetId)?.bytes ?? new Uint8Array());
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const px = [...after.data.subarray((y * W + x) * 4, (y * W + x) * 4 + 4)];
+        expect(px).toEqual(inner(x) ? [10, 120, 40, 255] : [0xc0, 0x39, 0x2b, 255]);
+      }
+  });
+
+  it("edit: the picture plain + the words, PNG, at the picture's size", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    seed(state, BASE_ID, await solid(40, 50, "#5a7d3a"));
+    seed(state, REF_ID, await solid(30, 30, "#f1c40f"));
+    const gemini = geminiAnswer(await solid(48, 60, "#c0392b"));
+    const deps = makeDeps(api, gemini.fetchFn);
+    const payload = ImageEditPayload.parse({
+      mode: "edit",
+      baseAssetId: BASE_ID,
+      prompt: "gün batımı",
+      referenceAssetIds: [REF_ID],
+    });
+    const out = ImageEditOutput.parse(
+      await createImageEditHandler(deps).run(payload, ctxFor(payload).ctx),
+    );
+    const body = gemini.seen[0] as unknown as SentBody;
+    const parts = body.contents[0]?.parts ?? [];
+    expect(parts).toHaveLength(3);
+    expect(parts[0]?.imageMetadata).toBeUndefined();
+    expect(textOf(parts)).toEqual([imageWholeEditPrompt("gün batımı")]);
+    expect(body.generationConfig).toMatchObject({
+      responseFormat: { image: { mimeType: "IMAGE_PNG" } },
+    });
+    expect(out).toMatchObject({ width: 40, height: 50, mode: "edit" });
+  });
+
+  it("generate: no picture in, the aspect ratio asked, the answer's own size, named after the words", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const gemini = geminiAnswer(await solid(64, 36, "#c0392b"));
+    const deps = makeDeps(api, gemini.fetchFn);
+    const payload = ImageEditPayload.parse({
+      mode: "generate",
+      prompt: "sisli bir tarla",
+      aspectRatio: "16:9",
+      temporary: true,
+    });
+    const out = ImageEditOutput.parse(
+      await createImageEditHandler(deps).run(payload, ctxFor(payload).ctx),
+    );
+    const body = gemini.seen[0] as unknown as SentBody;
+    expect(body.contents[0]?.parts).toEqual([{ text: "sisli bir tarla" }]);
+    expect(body.generationConfig).toEqual({
+      responseModalities: ["IMAGE"],
+      imageConfig: { aspectRatio: "16:9", imageSize: "1K" },
+      responseFormat: { image: { mimeType: "IMAGE_PNG" } },
+    });
+    expect(out).toMatchObject({ width: 64, height: 36, mode: "generate" });
+    expect(out.baseAssetId).toBeUndefined();
+    expect(state.assetRecords.find((a) => a.id === out.assetId)?.originalFilename).toMatch(
+      /sisli bir tarla · AI görsel\.png$/,
+    );
+  });
+
+  it("asks for the key in the mode's words", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    seed(state, BASE_ID, await solid(40, 50, "#5a7d3a"));
+    const gemini = geminiAnswer(await solid(40, 50, "#5a7d3a"));
+    const deps = makeDeps(api, gemini.fetchFn, {});
+    const payload = ImageEditPayload.parse({ mode: "upscale", baseAssetId: BASE_ID });
+    await expect(createImageEditHandler(deps).run(payload, ctxFor(payload).ctx)).rejects.toThrow(
+      /^Görseli büyütmek için Gemini API anahtarı gerekli/,
     );
     expect(gemini.seen).toEqual([]);
   });

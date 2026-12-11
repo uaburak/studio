@@ -258,29 +258,52 @@ export const IMAGE_EDIT_THINKING_TOKENS = 1_000;
  * input pictures (the picture and its mask) plus `references`, the prompt, the model's thinking and
  * one picture of `imageSize` out — NB3 1K ≈ 0,045 $ (measured 0,044 $), 2K ≈ 0,062 $. The worker
  * reserves its own estimate before the call (without the thinking); the recorded cost is the real
- * one.
+ * one. `mode` (`image.edit`'s): `erase` / `expand` as `area`; `remove-background` / `edit` one
+ * picture in (≈ 0,044 $ at 1K); `generate` none but the references; `upscale` one picture in, no
+ * text, no thinking, the output at `imageSize` (2K ≈ 0,052 $, 4K ≈ 0,115 $).
  */
 export function estimateImageEditUsd(
   model: string,
   imageSize = "1K",
   at: Date = new Date(),
   references = 0,
+  mode: ImageEditEstimateMode = "area",
 ): number {
   const picture = imageOutputTokens(model, imageSize);
-  const inputs = 2 + Math.max(0, Math.floor(references));
+  // Pictures in: the picture (none to generate) and its mask (area, erase, expand) + references.
+  const own =
+    mode === "generate" ? 0 : mode === "area" || mode === "erase" || mode === "expand" ? 2 : 1;
+  const refs =
+    mode === "upscale" || mode === "remove-background" ? 0 : Math.max(0, Math.floor(references));
+  // An upscale sends no text and the model doesn't think (docs/NB3-API-NOTLARI.md §6).
+  const upscale = mode === "upscale";
   return (
     aiCallCostUsd(
       {
         provider: "gemini",
         model,
-        inputTokens: IMAGE_PROMPT_ESTIMATE_TOKENS + inputs * GEMINI_IMAGE_INPUT_TOKENS,
-        thoughtsTokens: IMAGE_EDIT_THINKING_TOKENS,
+        inputTokens:
+          (upscale ? 0 : IMAGE_PROMPT_ESTIMATE_TOKENS) + (own + refs) * GEMINI_IMAGE_INPUT_TOKENS,
+        thoughtsTokens: upscale ? 0 : IMAGE_EDIT_THINKING_TOKENS,
         imageOutputTokens: picture,
       },
       at,
     ) ?? UNPRICED_IMAGE_USD
   );
 }
+
+/**
+ * `image.edit`'s modes as the estimate counts them (the contract's `ImageEditMode`, kept here as
+ * plain strings: pricing does not import the job schemas).
+ */
+export type ImageEditEstimateMode =
+  | "area"
+  | "erase"
+  | "remove-background"
+  | "upscale"
+  | "expand"
+  | "edit"
+  | "generate";
 
 // --- OpenAI -------------------------------------------------------------------------------------
 

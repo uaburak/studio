@@ -1,7 +1,10 @@
 // The post editor's AI image tools (Wecra's `designer.ai`, docs/URETIM-RESIM.md "Düzenleyicinin
-// yapay zekâ araçları"): Wecra's "Alanı düzelt" (`edit-area`) and "Katmanlara ayır"
-// (`split-layers`) run as Studio jobs (`image.edit`, `image.layers`) on the Mac's worker
-// (Gemini, `gemini-nano-banana-3`), paid from the owner's budget like every image.
+// yapay zekâ araçları"): every AI image tool of Wecra's runs as a Studio job on the Mac's worker
+// (Gemini, `gemini-nano-banana-3`), paid from the owner's budget like every image —
+// "Katmanlara ayır" (`split-layers`) as `image.layers`, all the others as `image.edit` with a
+// `mode` (`EDITOR_AI_MODES`: Alanı düzelt, Sil, Arka planı kaldır, Ayır, Çözünürlüğü artır,
+// Genişlet, İstemle düzenle, Görsel üret). `supportsImage` says yes to each, so Wecra sends its
+// local-model tools (Arka planı kaldır, Çözünürlüğü artır, Ayır, Sil) here too.
 //
 // Wecra reads `globalThis.designer?.ai ?? globalThis.__designerAi` (Studio's preload gives
 // `designer` its fonts only), so the bridge is `__designerAi`: one object for the window, which
@@ -21,8 +24,8 @@
 // `cancel` cancels the job and answers `done {cancelled}` at once.
 //
 // Errors come as Turkish sentences with codes Wecra shows as they are ("no-provider",
-// "unsupported": not its own English run codes). Other actions (make, edit, expand, erase) are
-// not Studio's yet; text runs, local models and image routes answer harmless empties.
+// "unsupported": not its own English run codes). Text runs, local models and image routes answer
+// harmless empties.
 
 import type { AiApi } from "@shared/ai/api";
 import type {
@@ -39,11 +42,15 @@ import {
   DEFAULT_IMAGE_MODEL,
   estimateImageEditUsd,
   estimateImageLayersUsd,
+  IMAGE_ASPECT_RATIOS,
+  type ImageEditMode,
   ImageEditOutput,
   type ImageEditPayloadInput,
   ImageLayersOutput,
   type ImageLayersPayloadInput,
   type Job,
+  MAX_IMAGE_EDIT_REFERENCES,
+  nearestImageAspect,
 } from "@studio/contract";
 import {
   aiPriceLabel,
@@ -64,9 +71,33 @@ type ImageAction = AiImageRequest["action"];
 /** Wecra's actions that run in Studio, and the job type of each. */
 const STUDIO_JOBS = {
   "edit-area": "image.edit",
+  "erase-object": "image.edit",
+  "remove-background": "image.edit",
+  "isolate-object": "image.edit",
+  "boost-resolution": "image.edit",
+  "expand-image": "image.edit",
+  "edit-image": "image.edit",
+  "make-image": "image.edit",
   "split-layers": "image.layers",
-} as const satisfies Partial<Record<ImageAction, Job["type"]>>;
+} as const satisfies Record<ImageAction, Job["type"]>;
 type StudioAction = keyof typeof STUDIO_JOBS;
+type EditAction = Exclude<StudioAction, "split-layers">;
+
+/**
+ * `image.edit`'s mode per Wecra action. "Ayır" (`isolate-object`) sends the lasso's crop as a
+ * Remove background (Wecra keeps only the answer's alpha inside its lasso, then erases the object
+ * from the background with a second `erase-object` run).
+ */
+export const EDITOR_AI_MODES: Record<EditAction, ImageEditMode> = {
+  "edit-area": "area",
+  "erase-object": "erase",
+  "remove-background": "remove-background",
+  "isolate-object": "remove-background",
+  "boost-resolution": "upscale",
+  "expand-image": "expand",
+  "edit-image": "edit",
+  "make-image": "generate",
+};
 
 const isStudioAction = (action: string): action is StudioAction => action in STUDIO_JOBS;
 
@@ -77,9 +108,16 @@ export const EDITOR_AI_TEXT_UNSUPPORTED = "Yapay zekâ metin eylemleri Studio'da
 export const EDITOR_AI_TIMEOUT = IMAGE_JOB_TIMEOUT;
 export const EDITOR_AI_BUDGET = IMAGE_JOB_BUDGET;
 
-/** A run's longest wait: Alanı düzelt 10–15 s (5 min), Katmanlara ayır 50–70 s (7 min). */
+/** A run's longest wait: one picture 10–17 s (5 min), Katmanlara ayır 50–70 s (7 min). */
 export const EDITOR_AI_TIMEOUT_MS: Record<StudioAction, number> = {
   "edit-area": 300_000,
+  "erase-object": 300_000,
+  "remove-background": 300_000,
+  "isolate-object": 300_000,
+  "boost-resolution": 300_000,
+  "expand-image": 300_000,
+  "edit-image": 300_000,
+  "make-image": 300_000,
   "split-layers": 420_000,
 };
 export const EDITOR_AI_POLL_MS = IMAGE_JOB_POLL_MS;
@@ -118,13 +156,41 @@ export interface EditorAiBridgeOptions {
 /** "≈ 0,045 $", "≈ 0,14 $": a run's estimate, Turkish decimals. */
 export const editorAiPrice = aiPriceLabel;
 
-/** A run's price beside Wecra's button (1K: the size of most pictures in a post). */
-export function editorAiPriceLabel(action: ImageAction): string | null {
-  if (action === "edit-area") return editorAiPrice(estimateImageEditUsd(DEFAULT_IMAGE_MODEL, "1K"));
-  if (action === "split-layers") {
-    return editorAiPrice(estimateImageLayersUsd(DEFAULT_IMAGE_MODEL, "1K"));
+/**
+ * A run's estimate in USD (1K: the size of most pictures in a post; an upscale 2K, its usual
+ * answer). "Ayır" is two runs: the cut-out and the background's erase.
+ */
+export function editorAiUsd(action: ImageAction): number | null {
+  const m = DEFAULT_IMAGE_MODEL;
+  if (!isStudioAction(action)) return null;
+  if (action === "split-layers") return estimateImageLayersUsd(m, "1K");
+  if (action === "isolate-object") {
+    return (
+      estimateImageEditUsd(m, "1K", undefined, 0, "remove-background") +
+      estimateImageEditUsd(m, "1K", undefined, 0, "erase")
+    );
   }
-  return null;
+  const mode = EDITOR_AI_MODES[action];
+  return estimateImageEditUsd(m, mode === "upscale" ? "2K" : "1K", undefined, 0, mode);
+}
+
+/** A run's price beside Wecra's button ("≈ 0,045 $"). */
+export function editorAiPriceLabel(action: ImageAction): string | null {
+  const usd = editorAiUsd(action);
+  return usd === null ? null : editorAiPrice(usd);
+}
+
+/** Wecra's long side (px) from which a new picture is asked at 2K. */
+const MAKE_2K_FROM_EDGE = 1448;
+/** Boost: Wecra's planned size above this long side asks 4K (NB3 ×2 of a 2K picture). */
+const UPSCALE_4K_ABOVE_EDGE = 2048;
+
+/** The aspect ratio Wecra asked when the model takes it, else the one nearest its size. */
+function aspectOf(request: AiImageRequest): (typeof IMAGE_ASPECT_RATIOS)[number] {
+  const asked = request.aspectRatio?.trim();
+  const known = IMAGE_ASPECT_RATIOS.find((r) => r === asked);
+  if (known) return known;
+  return request.size ? nearestImageAspect(request.size.width, request.size.height) : "1:1";
 }
 
 /** A failed request as the editor says it (Turkish; the budget's 409 plainly). */
@@ -216,6 +282,9 @@ export class EditorAiBridge implements AiApi {
 
   priceLabel = async (action: ImageAction): Promise<string | null> => editorAiPriceLabel(action);
 
+  /** Every Wecra image action runs here (Wecra then skips its local models). */
+  supportsImage = async (action: ImageAction): Promise<boolean> => isStudioAction(action);
+
   onEvent = (cb: (m: AiRunEventMsg) => void): (() => void) => {
     this.listeners.add(cb);
     return () => {
@@ -290,43 +359,67 @@ export class EditorAiBridge implements AiApi {
   ): Promise<void> {
     const { ctx } = run;
     const prompt = request.prompt?.trim() ?? "";
-    if (!request.image) {
-      this.finish(runId, run, error("unsupported", "Gönderilecek görsel yok."));
-      return;
-    }
-    if (action === "edit-area" && (!request.mask || !prompt)) {
-      this.finish(
-        runId,
-        run,
-        error(
-          "unsupported",
-          !prompt ? "Alanda neyin değişeceğini yazın." : "Görselde bir alan seçin.",
-        ),
-      );
+    const mode = action === "split-layers" ? null : EDITOR_AI_MODES[action];
+    const masked = mode === "area" || mode === "erase" || mode === "expand";
+    const refusal =
+      mode !== "generate" && !request.image
+        ? "Gönderilecek görsel yok."
+        : masked && !request.mask
+          ? "Görselde bir alan seçin."
+          : (mode === "area" || mode === "edit" || mode === "generate") && !prompt
+            ? mode === "area"
+              ? "Alanda neyin değişeceğini yazın."
+              : "Ne istediğinizi yazın."
+            : null;
+    if (refusal) {
+      this.finish(runId, run, error("unsupported", refusal));
       return;
     }
 
-    this.status(runId, run, "Görsel gönderiliyor…");
-    const base = await this.upload(run, request.image, "gorsel.png");
+    this.status(runId, run, mode === "generate" ? "İstek gönderiliyor…" : "Görsel gönderiliyor…");
+    const base = request.image ? await this.upload(run, request.image, "gorsel.png") : null;
     if (run.cancelled) return void (await deleteFiles(ctx.api, run.inputs));
-    const mask =
-      action === "edit-area" && request.mask
-        ? await this.upload(run, request.mask, "maske.png")
-        : null;
+    const mask = masked && request.mask ? await this.upload(run, request.mask, "maske.png") : null;
     if (run.cancelled) return void (await deleteFiles(ctx.api, run.inputs));
+    // Edit / make: Wecra's reference picture(s), at most three.
+    const references: string[] = [];
+    if (mode === "edit" || mode === "generate") {
+      const pictures = [
+        ...(request.reference ? [request.reference] : []),
+        ...(request.references ?? []).map((r) => r.data),
+      ].slice(0, MAX_IMAGE_EDIT_REFERENCES);
+      for (const [i, data] of pictures.entries()) {
+        references.push(await this.upload(run, data, `referans-${i + 1}.png`));
+        if (run.cancelled) return void (await deleteFiles(ctx.api, run.inputs));
+      }
+    }
 
     const contentId = ctx.contentId ?? undefined;
-    const payload: ImageEditPayloadInput | ImageLayersPayloadInput =
-      action === "edit-area"
-        ? {
-            baseAssetId: base,
-            maskAssetId: mask ?? "",
-            maskMode: "alpha",
-            prompt,
-            temporary: true,
-            ...(contentId ? { contentId } : {}),
-          }
-        : { sourceAssetId: base, temporary: true, ...(contentId ? { contentId } : {}) };
+    const post = contentId ? { contentId } : {};
+    let payload: ImageEditPayloadInput | ImageLayersPayloadInput;
+    if (mode === null) {
+      payload = { sourceAssetId: base ?? "", temporary: true, ...post };
+    } else {
+      const longSide = request.size ? Math.max(request.size.width, request.size.height) : 0;
+      payload = {
+        mode,
+        ...(base ? { baseAssetId: base } : {}),
+        ...(mask ? { maskAssetId: mask, maskMode: "alpha" as const } : {}),
+        ...(prompt && mode !== "upscale" && mode !== "remove-background" ? { prompt } : {}),
+        ...(references.length ? { referenceAssetIds: references } : {}),
+        ...(mode === "upscale" && longSide > UPSCALE_4K_ABOVE_EDGE
+          ? { imageSize: "4K" as const }
+          : {}),
+        ...(mode === "generate"
+          ? {
+              aspectRatio: aspectOf(request),
+              imageSize: longSide >= MAKE_2K_FROM_EDGE ? ("2K" as const) : ("1K" as const),
+            }
+          : {}),
+        temporary: true,
+        ...post,
+      };
+    }
     const job = await ctx.api.jobs.create({
       type: STUDIO_JOBS[action],
       brandId: ctx.brandId,
@@ -465,13 +558,25 @@ function error(code: "unsupported" | "no-provider", message: string): AiRunEvent
   return { type: "error", code, message };
 }
 
+const FAILURES: Record<StudioAction, string> = {
+  "edit-area": "Alan düzeltilemedi.",
+  "erase-object": "Seçilen alan silinemedi.",
+  "remove-background": "Arka plan kaldırılamadı.",
+  "isolate-object": "Nesne ayrılamadı.",
+  "boost-resolution": "Görsel büyütülemedi.",
+  "expand-image": "Görsel genişletilemedi.",
+  "edit-image": "Görsel düzenlenemedi.",
+  "make-image": "Görsel üretilemedi.",
+  "split-layers": "Görsel katmanlara ayrılamadı.",
+};
+
 function failureOf(action: StudioAction): string {
-  return action === "edit-area" ? "Alan düzeltilemedi." : "Görsel katmanlara ayrılamadı.";
+  return FAILURES[action];
 }
 
 /** A finished job's pictures, in the order Wecra places them (layers: bottom to top). */
 function picturesOf(action: StudioAction, job: Job): { pictures: Picture[]; model: string } {
-  if (action === "edit-area") {
+  if (action !== "split-layers") {
     const out = ImageEditOutput.safeParse(job.output);
     if (!out.success) return { pictures: [], model: DEFAULT_IMAGE_MODEL };
     const { assetId, width, height, mimeType, model } = out.data;

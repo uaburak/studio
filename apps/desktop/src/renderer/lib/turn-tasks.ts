@@ -125,6 +125,32 @@ interface Stage {
   key: string;
   label: string;
   types: ReadonlySet<string>;
+  /** The stage's name by its jobs, when they say more than `label` (image.edit's modes). */
+  labelOf?: (jobs: readonly Job[]) => string | null;
+}
+
+/** `image.edit`'s modes as a post's stage ("Alanı düzelt" is "Düzeltme"). */
+export const IMAGE_EDIT_STAGE_LABELS: Record<string, string> = {
+  area: "Düzeltme",
+  erase: "Silme",
+  "remove-background": "Arka plan",
+  upscale: "Büyütme",
+  expand: "Genişletme",
+  edit: "Düzenleme",
+  generate: "Görsel üretimi",
+};
+
+/** One mode's name; several modes in the turn: "Görsel araçları". */
+function imageEditStage(jobs: readonly Job[]): string | null {
+  const modes = new Set(
+    jobs.map((j) => {
+      const mode = (j.payload as { mode?: unknown } | undefined)?.mode;
+      return typeof mode === "string" ? mode : "area";
+    }),
+  );
+  if (modes.size === 0) return null;
+  if (modes.size > 1) return "Görsel araçları";
+  return IMAGE_EDIT_STAGE_LABELS[[...modes][0] as string] ?? null;
 }
 
 /** A post's stages, in order, by the jobs that do them (the canvas session is the design's). */
@@ -137,8 +163,9 @@ const STAGES: readonly Stage[] = [
   { key: "picture", label: "Görsel", types: new Set(["image.generate"]) },
   // "Katmanlara ayır": a post's picture split into layers (`image.layers`, with the post's id).
   { key: "layers", label: "Katmanlar", types: new Set(["image.layers"]) },
-  // "Alanı düzelt": an area of a post's picture redrawn (`image.edit`, with the post's id).
-  { key: "edit", label: "Düzeltme", types: new Set(["image.edit"]) },
+  // "Alanı düzelt" and the post editor's other AI image tools (`image.edit` with a `mode`, with
+  // the post's id): named by the mode ("Arka plan", "Büyütme", …).
+  { key: "edit", label: "Düzeltme", types: new Set(["image.edit"]), labelOf: imageEditStage },
   { key: "place", label: "Yerleştirme", types: new Set(["canvas.apply", "content.render"]) },
   { key: "checks", label: "Kontroller", types: new Set(["content.check"]) },
   { key: "details", label: "Açıklama", types: new Set(["content.details"]) },
@@ -292,9 +319,10 @@ function postSteps(
     if (present.length === 0) continue;
     const total = present.length;
     const done = present.filter((s) => s.status === "done").length;
-    const label = `${stage.key === "design" && revision ? "Düzeltme" : stage.label}${
-      total > 1 ? ` · ${done}/${total}` : ""
-    }`;
+    const own = posts.flatMap((post) => jobsOf(post).filter((j) => stage.types.has(j.type)));
+    const name =
+      stage.key === "design" && revision ? "Düzeltme" : (stage.labelOf?.(own) ?? stage.label);
+    const label = `${name}${total > 1 ? ` · ${done}/${total}` : ""}`;
     const running = present.find((s) => s.status === "running");
     const queued = present.find((s) => s.status === "queued");
     const failed = present.find((s) => s.status === "failed");

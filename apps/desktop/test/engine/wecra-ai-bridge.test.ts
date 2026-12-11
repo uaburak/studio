@@ -117,7 +117,13 @@ const px = (img: Rgba, x: number, y: number) =>
  * The API the bridge calls: uploads kept (their bytes), a job that succeeds on its first read with
  * the pictures `answer` makes from what was uploaded, deletes recorded.
  */
-function fakeStudio(answer: (type: Job["type"], uploads: Uint8Array[]) => Rgba[]) {
+type Answer = (
+  type: Job["type"],
+  uploads: Uint8Array[],
+  payload: Record<string, unknown>,
+) => Rgba[];
+
+function fakeStudio(answer: Answer) {
   const files = new Map<string, Uint8Array>();
   const uploads: { id: string; filename: string; bytes: Uint8Array }[] = [];
   const creates: Record<string, unknown>[] = [];
@@ -157,6 +163,7 @@ function fakeStudio(answer: (type: Job["type"], uploads: Uint8Array[]) => Rgba[]
         const pictures = answer(
           created.type,
           uploads.map((u) => u.bytes),
+          created.payload,
         );
         const ids = pictures.map((p, i) => {
           const id = `out_${i + 1}`;
@@ -214,7 +221,7 @@ function fakeStudio(answer: (type: Job["type"], uploads: Uint8Array[]) => Rgba[]
 
 const ORIGINAL = fill(56, 32, (x) => (x < 28 ? [255, 0, 0, 255] : [0, 255, 0, 255]));
 
-async function setup(answer: (type: Job["type"], uploads: Uint8Array[]) => Rgba[]) {
+async function setup(answer: Answer) {
   const store = memoryImageStore();
   const source = memoryDocumentSource(SAMPLE_DOCUMENT, { fileName: "AI", images: store });
   const engine = await Engine.create(null, { sessionID: 1 });
@@ -306,6 +313,7 @@ describe("Wecra's AI image tools through Studio's bridge (real engine)", () => {
         brandId: "brand_1",
         contentId: "cnt_1",
         payload: {
+          mode: "area",
           baseAssetId: "tmp_1",
           maskAssetId: "tmp_2",
           maskMode: "alpha",
@@ -342,6 +350,77 @@ describe("Wecra's AI image tools through Studio's bridge (real engine)", () => {
     expect(s.studio.deletes).toEqual(["out_1"]);
     s.engine.command("UNDO");
     expect(s.target().hash).toBe(s.original.hash);
+  });
+
+  it("Arka planı kaldır: Wecra asks the bridge first (no local model), an image.edit remove-background job, APPEND in one step", async () => {
+    // The worker answers the picture with its right half transparent, at another size.
+    const s = await setup(() => [fill(112, 64, (x) => (x < 56 ? [255, 0, 0, 255] : [0, 0, 0, 0]))]);
+    expect(await tools.removeBackground(s.env, [s.target()])).toBe(1);
+    expect(s.studio.uploads.map((u) => u.filename)).toEqual(["gecici-gorsel.png"]);
+    expect(decodePng(s.studio.uploads[0]?.bytes ?? new Uint8Array())).toEqual(ORIGINAL);
+    expect(s.studio.creates).toEqual([
+      {
+        type: "image.edit",
+        brandId: "brand_1",
+        contentId: "cnt_1",
+        payload: {
+          mode: "remove-background",
+          baseAssetId: "tmp_1",
+          temporary: true,
+          contentId: "cnt_1",
+        },
+      },
+    ]);
+    const out = s.pixels.get(s.target().hash);
+    if (!out) throw new Error("no result picture");
+    // Stretched to the picture's own size; the original paint kept below, hidden
+    expect([out.width, out.height]).toEqual([56, 32]);
+    expect(px(out, 5, 16)).toEqual([255, 0, 0, 255]);
+    expect(px(out, 50, 16)[3]).toBe(0);
+    expect(s.engine.readNode("1:5")?.fillPaints).toHaveLength(2);
+    expect(s.labels).toEqual(["Remove background"]);
+    expect(s.recorded.at(-1)).toMatchObject({
+      action: "remove-background",
+      providerId: "gemini-images",
+      local: false,
+      ok: true,
+    });
+    expect(s.studio.deletes).toEqual(["out_1"]);
+    s.engine.command("UNDO");
+    expect(s.target().hash).toBe(s.original.hash);
+  });
+
+  it("Ayır: the lasso's crop as a remove-background job, then an erase job for the background", async () => {
+    const s = await setup((_type, uploads, payload) => {
+      const sent = decodePng(uploads.at(payload.mode === "erase" ? -2 : -1) ?? new Uint8Array());
+      return payload.mode === "remove-background"
+        ? [
+            fill(sent.width, sent.height, (x) =>
+              x < sent.width / 2 ? [1, 2, 3, 255] : [0, 0, 0, 0],
+            ),
+          ]
+        : [fill(sent.width, sent.height, () => [128, 128, 128, 255])];
+    });
+    const box = [
+      { x: 100, y: 40 },
+      { x: 180, y: 40 },
+      { x: 180, y: 120 },
+      { x: 100, y: 120 },
+    ];
+    const id = await tools.isolateArea(s.env, s.target(), box);
+    expect(s.studio.creates.map((c) => (c.payload as { mode?: string }).mode)).toEqual([
+      "remove-background",
+      "erase",
+    ]);
+    const layer = tools.imageTargetOf(s.engine.readNode(id));
+    const cut = layer && s.pixels.get(layer.hash);
+    if (!cut) throw new Error("no isolated picture");
+    expect(px(cut, cut.width - 5, Math.floor(cut.height / 2))[3]).toBe(0);
+    expect(px(cut, 10, Math.floor(cut.height / 2))[3]).toBe(255);
+    const bg = s.pixels.get(s.target().hash);
+    expect(bg && px(bg, 140, 80)).toEqual([128, 128, 128, 255]);
+    expect(s.engine.readNode("1:5")?.name).toBe("Background");
+    expect(s.labels).toEqual(["Isolate"]);
   });
 
   it("Katmanlara ayır: an image.layers job; the layers bottom to top in a group above the picture", async () => {

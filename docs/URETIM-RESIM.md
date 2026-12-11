@@ -985,19 +985,43 @@ kaynakta modelin oranı koruyup korumadığı; katman sayısının istemle 3–6
 
 ## Alanı düzelt (`image.edit`) ve düzenleyicinin yapay zekâ araçları (2026-12-10)
 
-Wecra düzenleyicisinin iki görsel aracı Studio'da Mac'teki worker'la (Gemini, `gemini-nano-banana-3`)
-çalışır: "Alanı düzelt" (`edit-area`) `image.edit` işi, "Katmanlara ayır" (`split-layers`)
-`image.layers` işi olur. Modelin maskeli düzenlemedeki davranışı: `docs/NB3-API-NOTLARI.md` §3.
+Wecra düzenleyicisinin bütün yapay zekâ görsel araçları Studio'da Mac'teki worker'la (Gemini,
+`gemini-nano-banana-3`) çalışır (2026-12-11'den beri): "Katmanlara ayır" (`split-layers`)
+`image.layers` işi, ötekilerin hepsi bir `mode` ile `image.edit` işi olur (aşağıdaki tablo).
+Modelin maskeli düzenlemedeki davranışı: `docs/NB3-API-NOTLARI.md` §3.
+
+| Wecra aracı (eylem) | `image.edit` `mode` | İstek (NB3, `generateContent`) | Sonuç |
+|---|---|---|---|
+| Alanı düzelt (`edit-area`) | `area` (varsayılan) | BASE_IMAGE + MASK + referanslar + istem, PNG | görselin boyutu; Wecra kement içini alır |
+| Sil (`erase-object`) | `erase` | BASE_IMAGE + MASK + sabit "sil ve çevresinden doldur" istemi, PNG | her zaman composite: maske dışı bayt bayt aynı |
+| Arka planı kaldır (`remove-background`) | `remove-background` | düz görsel parçası + istem, `imageConfig.background: "TRANSPARENT"` (PNG biçimi istenmez: doğrulanan istek böyle) | RGBA PNG, görselin boyutu |
+| Ayır (`isolate-object`) | `remove-background` (kement kırpıntısı) + ardından `erase` (arka plan) | iki iş | Wecra yanıtın yalnız alfasını kement içinde kırpıntının kendi piksellerine uygular |
+| Çözünürlüğü artır (`boost-resolution`) | `upscale` | tek görsel parçası, metin YOK, `imageConfig.task: "UPSCALE"` + `imageSize` (2K; Wecra'nın hedefi 2048 px'i aşarsa 4K) | yanıtın kendi boyutu (NB3 tam ×2); Wecra kendi hedef boyutuna esnetir |
+| Genişlet (`expand-image`) | `expand` | büyütülmüş tuval (yeni alan griye düzlenir) + MASK (yeni alan) + istem, PNG | sert maskeyle composite: özgün bölge bayt bayt aynı |
+| İstemle düzenle (`edit-image`) | `edit` | düz görsel parçası + referans + istem, PNG | görselin boyutu |
+| Görsel yap (`make-image`) | `generate` | referanslar + istem, `aspectRatio` (Wecra'nın istediği, yoksa boyutuna en yakın NB3 oranı, `nearestImageAspect`), uzun kenar ≥ 1448 ise 2K | yanıtın kendi boyutu; ürün doğrulaması YOK (editör aracı) |
+| Katmanlara ayır (`split-layers`) | — (`image.layers`) | aşağıda | katmanlar alttan üste |
+
+Neden yeni iş tipi değil: yükleme, izleme, iptal, geçici dosya temizliği, bütçe / ücretli iş
+listeleri (`PAID_JOB_TYPES`, worker `AI_JOB_TYPES`, MCP `DANGEROUS_JOB_TYPES`), API'nin ücret öncesi
+asset denetimi, yeniden denemede ikinci ödeme olmaması ve sonucun biçimi (`ImageEditOutput`)
+hepsinde aynı; tek fark modele giden parçalar. Bir `mode` alanı bunları tek yerde tutar.
+Wecra tarafı (DesignerV2 `docs/ai.md` §4.1, `docs/studio.md` §10): köprü `supportsImage(action)`
+ile her eyleme "evet" der; Wecra bunu görünce yerel modelleri (ISNet, Swin2SR, LaMa) atlayıp
+köprüye gelir. Wecra tek başına (kendi uygulamasında) eskisi gibi yerel modellerle çalışır.
 
 1. **İş** `image.edit`: `POST /api/jobs {type: "image.edit", brandId, contentId?, payload}`.
-   Payload (`ImageEditPayload`): `baseAssetId`, `maskAssetId`, `prompt` (zorunlu);
+   Payload (`ImageEditPayload`): `mode` (yoksa `area`), `baseAssetId`, `maskAssetId`, `prompt`
+   (hangisinin gerektiği moda göre: `IMAGE_EDIT_MODE_NEEDS`; `area` için üçü de zorunlu, `generate`
+   görsel almaz, `upscale` / `remove-background` istem ve maske almaz), `aspectRatio` (yalnız
+   `generate`), `imageSize` (`"4K"` yalnız `upscale`);
    `maskMode` (`"white"` varsayılan: beyaz = değişecek, Gemini'nin MASK'i; `"alpha"`: şeffaf =
    değişecek, Wecra'nınki), `referenceAssetIds` (en çok 3), `imageSize` (`"1K"` / `"2K"`;
    verilmezse görselin uzun kenarı 1448 px'ten kısaysa 1K), `model`, `contentId`, `composite`,
-   `temporary`. Görsel şeridi, ücretli (`PAID_JOB_TYPES`, bütçe 409), "Yeniden dene"ye açık, MCP'de
+   `temporary`; `approvalId` yalnız `area`. Görsel şeridi, ücretli (`PAID_JOB_TYPES`, bütçe 409), "Yeniden dene"ye açık, MCP'de
    `confirm: true`. API ücret ödenmeden görselin, maskenin ve referansların işin markasına ait,
    çöpte olmayan `image` / `logo` asset'leri olduğunu denetler (başkasınınki ya da olmayan 404,
-   görsel olmayan 400).
+   görsel olmayan 400); `generate`'te görsel, maskesiz modlarda maske denetimi atlanır.
 2. **Worker** (`apps/worker/src/image/edit.ts`): görsel dik çevrilir, en çok 2048 px gönderilir;
    maske o boyuta getirilip beyaz = değişecek siyah-beyaz PNG'ye çevrilir (boş maske Türkçe hata,
    ücret yok). Tek ücretli çağrı `gemini-image.ts` `edit` (BASE_IMAGE + MASK + referanslar + istem,
@@ -1007,10 +1031,19 @@ Wecra düzenleyicisinin iki görsel aracı Studio'da Mac'teki worker'la (Gemini,
    Sonuç tek asset ("<görsel> · düzeltme.png", `source: generated`). Sonuç
    (`ImageEditOutput`): `{assetId, width, height, mimeType, model, baseAssetId?, composited?,
    reusedGeneration?}`. Ücretli yanıt işin klasöründe tutulur (`edit.json`), yüklenen sonuç
-   `uploaded.json`'da: yeniden denemede ikinci ödeme ve ikinci yükleme yok.
+   `uploaded.json`'da: yeniden denemede ikinci ödeme ve ikinci yükleme yok. Öteki modlar aynı
+   akışla (tablo); dosya adı moda göre ("· silme", "· arka plansız", "· büyütülmüş",
+   "· genişletilmiş", "· düzenleme", "<istem> · AI görsel"), sonuçta `mode` (area dışında), anahtar
+   hatası ve ilerleme satırı moda göre Türkçe (`IMAGE_EDIT_MODE_TEXT`). İstemci
+   (`gemini-image.ts` `edit`) maskesiz de çalışır: görsel `referenceType`'sız düz parça olur.
 3. **Tahmini tutar** (`estimateImageEditUsd(model, imageSize, at, references)`): 2 girdi görseli
    (+ referanslar) + istem + 1000 düşünce token'ı + 1 çıktı görseli; NB3 1K ≈ 0,045 $ (ölçülen
-   0,044 $), 2K ≈ 0,062 $. Düzenleyicide düğmenin yanında "≈ 0,045 $" (Katmanlara ayır: "≈ 0,14 $").
+   0,044 $), 2K ≈ 0,062 $. Beşinci parametre `mode`: sil / genişlet alanla aynı (≈ 0,045 $);
+   arka planı kaldır ve istemle düzenle tek girdi görseli (≈ 0,044 $); görsel yap girdi görselsiz
+   (≈ 0,042 $); büyütme metinsiz, düşüncesiz, çıktı 2K (≈ 0,052 $) / 4K (≈ 0,115 $). Düzenleyicide
+   her ücretli düğmenin yanında (`editorAiPriceLabel`): Alanı düzelt / Sil / Genişlet "≈ 0,045 $",
+   Arka planı kaldır / İstemle düzenle "≈ 0,044 $", Görsel yap "≈ 0,042 $", Çözünürlüğü artır
+   "≈ 0,052 $", Ayır (iki iş) "≈ 0,089 $", Katmanlara ayır "≈ 0,14 $". Onay sorulmaz.
 4. **Bir görsel = tek dosya** (geçici dosyalar): düzenleyicinin gönderdiği görsel ve maske ile işin
    `temporary` sonuçları `source: generated` ve adı `gecici-` ile başlayan dosyalardır
    (`isTemporaryAsset`, `TEMPORARY_ASSET_PREFIX`). Bunlar markanın medyası sayılmaz: `GET
@@ -1035,8 +1068,12 @@ Wecra düzenleyicisinin iki görsel aracı Studio'da Mac'teki worker'la (Gemini,
    `cancel` işi iptal eder ve hemen `done {cancelled}` gönderir. Hatalar Türkçe ve Wecra'nın kendi
    İngilizce kodları dışında (`no-provider`, `unsupported`) gelir ki metin olduğu gibi görünsün;
    bütçe 409'u API'nin Türkçe cümlesiyle söylenir. Açık post yoksa okunur bir hata döner.
-6. **Sohbet**: görev listesinde postun aşaması "Düzeltme" (`turn-tasks.ts`); İşler listesinde
-   "Alan düzeltme" / "Katmanlara ayırma".
+6. **Sohbet**: görev listesinde postun aşaması moda göre (`turn-tasks.ts`): "Düzeltme", "Silme",
+   "Arka plan", "Büyütme", "Genişletme", "Düzenleme", "Görsel üretimi"; aynı turda birden çok mod
+   "Görsel araçları". İşler listesinde ve sohbetteki iş adlarında (`notices.ts`
+   `IMAGE_EDIT_MODE_LABELS`): "Alan düzeltme", "Alan silme", "Arka plan kaldırma", "Görsel
+   büyütme", "Görsel genişletme", "Görsel düzenleme", "Düzenleyicide görsel üretimi"; ayrıca
+   "Katmanlara ayırma".
 7. **Sohbetteki görüntüleyicide "Alanı düzelt"** (Mac, `features/area-fix`): onay kartının görseli,
    tek başına istenmiş bir görsel ya da postun görseli büyütülünce alt çubukta "Alanı düzelt"
    çıkar (yalnız arkasında düzeltilebilir bir yapay zekâ görseli varsa). Görüntüleyici postun
@@ -1060,12 +1097,12 @@ Wecra düzenleyicisinin iki görsel aracı Studio'da Mac'teki worker'la (Gemini,
    denetler (404 / 409 / 400), ücret ödenmeden; worker da aynı denetimi yapar. İstek oluşamazsa
    sonuç dosyası silinir.
 
-Studio'da hâlâ çalışmayan Wecra araçları: "Arka planı kaldır", "Çözünürlüğü artır", "Ayır"
-(Isolate) yerel model ister (köprü model listesi boş döner: Wecra'nın "model yok" iletisi);
-"Sil" (Erase), "İstemle düzenle", "Görsel yap", "Genişlet" köprüden "Bu araç Studio'da henüz yok."
-alır; Wecra'nın metin eylemleri (katmanları yeniden adlandırma vb.) Wecra'nın kendi İngilizce
-iletisiyle durur. Vektörleştir ve Bulanıklaştır yerelde çalışır.
+Studio'da çalışmayan: Wecra'nın metin eylemleri (katmanları yeniden adlandırma vb.) Wecra'nın
+kendi İngilizce iletisiyle durur. Vektörleştir ve Bulanıklaştır yerelde, ücretsiz çalışır.
 
 Doğrulanmayanlar: gerçek API'de `image.edit` (yalnız sahte Gemini'yle test edildi; maske denemesi
 §3'teki elle yapılmış çağrıdır); 2K düzeltme; referanslı düzeltmede modelin referansı maskeye
-yerleştirmesi.
+yerleştirmesi. Yeni modlar da yalnız sahte Gemini'yle test edildi: girdi görselli şeffaf arka plan
+(NB3 notlarındaki şeffaflık denemesi görselsiz bir üretimdi), 4K büyütme ve 2K'dan büyük girdinin
+×2'si, maskeli silmede modelin nesneyi gerçekten kaldırması, griye düzlenmiş tuvalle genişletme,
+maskesiz düz parçayla istemli düzenleme.
