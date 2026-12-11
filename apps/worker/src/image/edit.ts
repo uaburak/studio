@@ -19,8 +19,10 @@
  * each, the result stored once as above:
  * - `erase`: the masked edit with a fixed "remove and fill" prompt, always composited (outside the
  *   mask the picture's own pixels).
- * - `expand`: the larger canvas (its new area flattened to grey for the model) + its mask (the new
- *   area); composited with the hard mask — the original area is the picture's, byte for byte.
+ * - `expand`: the larger canvas (its new area filled with the picture's own edge colours smeared
+ *   outward, `smearEdges` — not grey, which NB3 continued as a grey studio backdrop) + its mask
+ *   (the new area); composited with the hard mask — the original area is the picture's, byte for
+ *   byte.
  * - `remove-background`: the picture as a plain part with `background: TRANSPARENT` (an RGBA PNG,
  *   docs/NB3-API-NOTLARI.md §5), brought to the picture's size.
  * - `edit`: the picture as a plain part + references + the owner's words, at the picture's size.
@@ -151,6 +153,7 @@ export function imageErasePrompt(hint?: string): string {
 export function imageExpandPrompt(hint?: string): string {
   return [
     "Extend this picture outward. The area that the mask image marks in white is new, empty canvas around the original picture: fill it so the scene continues seamlessly beyond the original's edges, with the same style, lighting, colours and perspective. The area marked in black is the original picture and must stay exactly as it is.",
+    "In the base image the new area only holds a blurred smear of the original's edge colours as a placeholder: replace it with the natural continuation of the surrounding scene itself — the same ground, sky, landscape, surfaces and background objects, carried on in the same perspective. Do not turn it into a plain studio backdrop, a flat colour or a gradient unless the original's own background is one.",
     ...(hint?.trim() ? [`In the new area: ${hint.trim()}`] : []),
     "Do not add frames, borders, text or logos. Output only the image.",
   ].join("\n");
@@ -377,13 +380,117 @@ function needPicture(base: EditPicture | null): EditPicture {
   return base;
 }
 
-/** A picture with its transparent pixels flattened onto mid grey (PNG). */
-async function flatGrey(image: GeminiImageInput): Promise<GeminiImageInput> {
-  const png = await sharp(image.bytes, { animated: false })
-    .flatten({ background: "#808080" })
+/**
+ * Expand's canvas for the model: its transparent (new) pixels filled with the picture's own colours
+ * smeared outward from its edges (`smearFill`), opaque PNG. Until 2026-12-11 they were flat mid
+ * grey; NB3 read the grey as a studio backdrop and carried it on (the owner's field photo came back
+ * as a grey studio, job 01a26322). The smear is neutral: it only says "more of what is at the edge".
+ */
+async function smearEdges(image: GeminiImageInput): Promise<GeminiImageInput> {
+  const { data, info } = await sharp(image.bytes, { animated: false })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const filled = smearFill(new Uint8Array(data), info.width, info.height);
+  const png = await sharp(Buffer.from(filled), {
+    raw: { width: info.width, height: info.height, channels: 4 },
+  })
     .png()
     .toBuffer();
   return { bytes: toBytes(png), mimeType: "image/png" };
+}
+
+/**
+ * Pull-push fill (RGBA, straight alpha): the clear pixels get the opaque ones' colours spread
+ * outward — a pyramid of alpha-weighted averages, each coarser level filling the finer one's gaps —
+ * and the soft ones are blended onto it; opaque pixels stay byte for byte, the result is opaque.
+ * A picture with no opaque pixel at all comes back mid grey.
+ */
+export function smearFill(rgba: Uint8Array, width: number, height: number): Uint8Array {
+  interface Level {
+    w: number;
+    h: number;
+    /** Colour × weight (premultiplied), 3 per pixel */
+    c: Float32Array;
+    /** Weight (coverage), at most 1 */
+    a: Float32Array;
+  }
+  const level = (w: number, h: number): Level => ({
+    w,
+    h,
+    c: new Float32Array(w * h * 3),
+    a: new Float32Array(w * h),
+  });
+  const first = level(width, height);
+  for (let i = 0; i < width * height; i++) {
+    const a = (rgba[i * 4 + 3] ?? 0) / 255;
+    first.a[i] = a;
+    for (let k = 0; k < 3; k++) first.c[i * 3 + k] = (rgba[i * 4 + k] ?? 0) * a;
+  }
+  const levels: Level[] = [first];
+  // Down: 2×2 sums (premultiplied), the weight capped at 1
+  let f = first;
+  while (f.w > 1 || f.h > 1) {
+    const n = level(Math.max(1, Math.ceil(f.w / 2)), Math.max(1, Math.ceil(f.h / 2)));
+    for (let y = 0; y < f.h; y++)
+      for (let x = 0; x < f.w; x++) {
+        const i = y * f.w + x;
+        const j = (y >> 1) * n.w + (x >> 1);
+        n.a[j] = (n.a[j] ?? 0) + (f.a[i] ?? 0);
+        for (let k = 0; k < 3; k++) n.c[j * 3 + k] = (n.c[j * 3 + k] ?? 0) + (f.c[i * 3 + k] ?? 0);
+      }
+    for (let j = 0; j < n.w * n.h; j++) {
+      const a = n.a[j] ?? 0;
+      if (a <= 1) continue;
+      for (let k = 0; k < 3; k++) n.c[j * 3 + k] = (n.c[j * 3 + k] ?? 0) / a;
+      n.a[j] = 1;
+    }
+    levels.push(n);
+    f = n;
+  }
+  if ((f.a[0] ?? 0) <= 0) {
+    f.a[0] = 1;
+    f.c.set([128, 128, 128]);
+  }
+  // Up: what a level lacks comes from the coarser one, bilinear (no blocks)
+  for (let l = levels.length - 2; l >= 0; l--) {
+    const fine = levels[l];
+    const g = levels[l + 1];
+    if (!fine || !g) continue;
+    const at = (xx: number, yy: number, k: number) => g.c[(yy * g.w + xx) * 3 + k] ?? 0;
+    for (let y = 0; y < fine.h; y++)
+      for (let x = 0; x < fine.w; x++) {
+        const i = y * fine.w + x;
+        const lack = 1 - (fine.a[i] ?? 0);
+        if (lack <= 0) continue;
+        const gx = Math.min(g.w - 1, Math.max(0, (x + 0.5) / 2 - 0.5));
+        const gy = Math.min(g.h - 1, Math.max(0, (y + 0.5) / 2 - 0.5));
+        const x0 = Math.floor(gx);
+        const y0 = Math.floor(gy);
+        const x1 = Math.min(g.w - 1, x0 + 1);
+        const y1 = Math.min(g.h - 1, y0 + 1);
+        const tx = gx - x0;
+        const ty = gy - y0;
+        for (let k = 0; k < 3; k++) {
+          const v =
+            (at(x0, y0, k) * (1 - tx) + at(x1, y0, k) * tx) * (1 - ty) +
+            (at(x0, y1, k) * (1 - tx) + at(x1, y1, k) * tx) * ty;
+          fine.c[i * 3 + k] = (fine.c[i * 3 + k] ?? 0) + lack * v;
+        }
+        fine.a[i] = 1;
+      }
+  }
+  const out = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    if (rgba[i * 4 + 3] === 255) {
+      out.set(rgba.subarray(i * 4, i * 4 + 4), i * 4);
+      continue;
+    }
+    for (let k = 0; k < 3; k++)
+      out[i * 4 + k] = Math.max(0, Math.min(255, Math.round(first.c[i * 3 + k] ?? 0)));
+    out[i * 4 + 3] = 255;
+  }
+  return out;
 }
 
 export function createImageEditHandler(deps: ImageEditDeps) {
@@ -519,8 +626,8 @@ export function createImageEditHandler(deps: ImageEditDeps) {
         } else if (sentMask) {
           const pic = needPicture(base);
           answer = await client.edit({
-            // Expand's new area is transparent: the model gets it flat grey.
-            base: mode === "expand" ? await flatGrey(pic.sent) : pic.sent,
+            // Expand's new area is transparent: the model gets the picture's edges smeared into it.
+            base: mode === "expand" ? await smearEdges(pic.sent) : pic.sent,
             mask: await geminiMaskPng(sentMask, pic.sentWidth, pic.sentHeight),
             ...(referenceImages.length ? { references: referenceImages } : {}),
             prompt:

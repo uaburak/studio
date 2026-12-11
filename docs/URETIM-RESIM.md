@@ -997,7 +997,7 @@ Modelin maskeli düzenlemedeki davranışı: `docs/NB3-API-NOTLARI.md` §3.
 | Arka planı kaldır (`remove-background`) | `remove-background` | düz görsel parçası + istem, `imageConfig.background: "TRANSPARENT"` (PNG biçimi istenmez: doğrulanan istek böyle) | RGBA PNG, görselin boyutu |
 | Ayır (`isolate-object`) | `remove-background` (kement kırpıntısı) + ardından `erase` (arka plan) | iki iş | Wecra yanıtın yalnız alfasını kement içinde kırpıntının kendi piksellerine uygular |
 | Çözünürlüğü artır (`boost-resolution`) | `upscale` | tek görsel parçası, metin YOK, `imageConfig.task: "UPSCALE"` + `imageSize` (2K; Wecra'nın hedefi 2048 px'i aşarsa 4K) | yanıtın kendi boyutu (NB3 tam ×2); Wecra kendi hedef boyutuna esnetir |
-| Genişlet (`expand-image`) | `expand` | büyütülmüş tuval (yeni alan griye düzlenir) + MASK (yeni alan) + istem, PNG | sert maskeyle composite: özgün bölge bayt bayt aynı |
+| Genişlet (`expand-image`) | `expand` | büyütülmüş tuval (yeni alan görselin kenar renkleriyle yayılarak doldurulur, `smearFill`; gri değil: NB3 griyi stüdyo fonu diye sürdürüyordu, iş 01a26322) + MASK (yeni alan) + istem ("çevredeki sahnenin devamı", düz fon değil), PNG | sert maskeyle composite: özgün bölge bayt bayt aynı |
 | İstemle düzenle (`edit-image`) | `edit` | düz görsel parçası + referans + istem, PNG | görselin boyutu |
 | Görsel yap (`make-image`) | `generate` | referanslar + istem, `aspectRatio` (Wecra'nın istediği, yoksa boyutuna en yakın NB3 oranı, `nearestImageAspect`), uzun kenar ≥ 1448 ise 2K | yanıtın kendi boyutu; ürün doğrulaması YOK (editör aracı) |
 | Katmanlara ayır (`split-layers`) | — (`image.layers`) | aşağıda | katmanlar alttan üste |
