@@ -4,6 +4,7 @@
  * brandless (Genel) conversation, and owner-only gating (never in a customer conversation).
  */
 import type {
+  BrandKit,
   BrandProduct,
   BrandProfile,
   Content,
@@ -686,6 +687,39 @@ describe("special-day overrides", () => {
       expect((list.data.overrides as unknown[]).length).toBe(1);
       await run("set_special_day_override", { year: 2027, remove: true });
       expect(state.brandAdmin.overrides).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+});
+
+describe("brand kit (read)", () => {
+  it("reads the kit's notes and palette, also for another brand from a general chat", async () => {
+    const { run, stop } = setup({
+      brandId: null,
+      init: {
+        kits: new Map([
+          [
+            "brand_2",
+            {
+              brandId: "brand_2",
+              logos: [],
+              fonts: [],
+              palette: [{ hex: "#0A84FF", name: "Mavi" }],
+              samples: [],
+              notes: "- Her postta akor diyagramı olur.",
+              updatedAt: NOW,
+            } as unknown as BrandKit,
+          ],
+        ]),
+      },
+    });
+    try {
+      const out = await run("get_brand_kit", { brandId: "gituar" });
+      expect(out.isError).toBe(false);
+      expect(out.data).toMatchObject({ ok: true, brandId: "brand_2" });
+      expect(out.data.notes).toContain("akor diyagramı");
+      expect(out.data.palette).toEqual([expect.objectContaining({ hex: "#0A84FF" })]);
     } finally {
       stop();
     }

@@ -290,6 +290,13 @@ export const BRAND_ADMIN_TOOLS: readonly StudioToolDefinition[] = [
       },
     },
   },
+  // Kit (read)
+  {
+    name: "get_brand_kit",
+    description:
+      "Markanın kitini okur: notlar (update_brand_settings ile yazılan kurallar ve bilgiler, tam metin), renk paleti, logolar, yazı tipleri, örnek postlar (açıklamalarıyla) ve profil resmi. Notlardaki kuralları skill'e taşımadan ya da kiti düzenlemeden önce bununla oku.",
+    inputSchema: { type: "object", properties: { brandId: brandIdProp } },
+  },
   // Settings
   {
     name: "get_brand_admin_settings",
@@ -613,6 +620,7 @@ export const BRAND_ADMIN_STEP_LABELS: Readonly<Record<string, readonly [string, 
   approve_brand_profile: ["Marka profili onaylanıyor…", "Marka profili onaylandı"],
   update_brand: ["Marka güncelleniyor…", "Marka güncellendi"],
   archive_brand: ["Marka arşivi değişiyor…", "Marka arşivi değişti"],
+  get_brand_kit: ["Marka kiti okunuyor…", "Marka kiti okundu"],
   get_brand_admin_settings: ["Marka ayarları okunuyor…", "Marka ayarları okundu"],
   update_planning_settings: ["Planlama ayarları kaydediliyor…", "Planlama ayarları kaydedildi"],
   update_check_settings: ["Kontrol ayarları kaydediliyor…", "Kontrol ayarları kaydedildi"],
@@ -1241,6 +1249,27 @@ export async function runBrandAdminTool(
         },
         summary: `${updated.name} ${parsed.archived ? "arşivlendi" : "arşivden çıkarıldı"}`,
         label: parsed.archived ? "Marka arşivlendi" : "Marka arşivden çıkarıldı",
+      };
+    }
+
+    // --- kit ---
+    case "get_brand_kit": {
+      const { brandId } = OptBrand.parse(args);
+      const brand = await env.brandFor(brandId);
+      const kit = await c.brandKits.get(brand.id, init);
+      return {
+        data: {
+          ok: true,
+          brandId: brand.id,
+          notes: kit.notes,
+          palette: kit.palette,
+          logos: kit.logos,
+          fonts: kit.fonts,
+          samples: kit.samples,
+          avatarAssetId: kit.avatarAssetId ?? null,
+          updatedAt: kit.updatedAt,
+        },
+        summary: `${brand.name}: ${kit.palette.length} renk, ${kit.logos.length} logo, ${kit.samples.length} örnek, notlar ${kit.notes.length} karakter`,
       };
     }
 
