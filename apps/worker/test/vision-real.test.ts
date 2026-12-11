@@ -114,5 +114,31 @@ describe.skipIf(!vision)(
       expect(analysis.orientation).toBe("portrait");
       expect(analysis.colors?.length ?? 0).toBeGreaterThan(0);
     }, 180_000);
+
+    it("Nesne seçimi: one grey mask per object, the bag first, at the masks' size", async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "worker-real-segment-"));
+      const file = path.join(dir, "product.png");
+      await sharp(await productPhoto()).toFile(file);
+      const found = await helper.instanceMasks(file, { maxSide: 256 });
+      expect([found.width, found.height]).toEqual([205, 256]);
+      expect(found.objects.length).toBeGreaterThan(0);
+      const bag = found.objects[0];
+      // The drawn bag: x 198…702 of 900, y 202…944 of 1125.
+      expect(bag?.box.x).toBeCloseTo(0.22, 1);
+      expect(bag?.box.y).toBeCloseTo(0.18, 1);
+      const mask = Buffer.from(bag?.png ?? "", "base64");
+      expect(await sharp(mask).metadata()).toMatchObject({
+        width: 205,
+        height: 256,
+        channels: 1,
+        hasAlpha: false,
+      });
+      const { data } = await sharp(mask)
+        .extractChannel(0)
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      expect(data[128 * 205 + 102]).toBe(255);
+      expect(data[0]).toBe(0);
+    }, 180_000);
   },
 );

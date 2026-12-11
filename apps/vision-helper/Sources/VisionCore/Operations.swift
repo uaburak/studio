@@ -320,6 +320,132 @@ public func foregroundMask(
         output: written, png: inline)
 }
 
+// MARK: - Instance masks (one mask per object; VNGenerateForegroundInstanceMaskRequest, macOS 14+)
+
+/// `instance-masks`' default long side of the masks.
+public let defaultInstanceMaskSide = 1024
+/// The most objects one `instance-masks` returns (the largest first).
+public let maxInstanceMasks = 16
+
+/// The masks' size: the image's long side brought down to `maxSide` (never up), aspect kept.
+public func instanceMaskSize(width: Int, height: Int, maxSide: Int) -> (width: Int, height: Int) {
+    let w = max(1, width)
+    let h = max(1, height)
+    let side = max(1, maxSide)
+    let long = max(w, h)
+    guard long > side else { return (w, h) }
+    let scale = Double(side) / Double(long)
+    return (
+        max(1, min(side, Int((Double(w) * scale).rounded()))),
+        max(1, min(side, Int((Double(h) * scale).rounded())))
+    )
+}
+
+/// PNG bytes of an opaque 8-bit grey picture (`pixels` row-major, top row first).
+func greyPNG(_ pixels: [UInt8], width: Int, height: Int) throws -> Data {
+    guard pixels.count == width * height,
+        let provider = CGDataProvider(data: Data(pixels) as CFData),
+        let image = CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8,
+            bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    else {
+        throw HelperError("encode_failed", "Maske PNG'si yazılamadı.")
+    }
+    return try pngData(of: image)
+}
+
+/// Every object Vision separates from the background, each its own mask: the full-resolution soft
+/// mask of that one instance (`generateScaledMaskForImage`), averaged down to the masks' size and
+/// cut at 0.5 (255 the object, 0 the rest). Box and area come from the full-resolution mask (0.5
+/// too). Largest first, at most `maxInstanceMasks`; no object is an empty list (not an error).
+public func instanceMasks(_ image: CGImage, maxSide: Int = defaultInstanceMaskSide) throws
+    -> InstanceMasksResult
+{
+    guard #available(macOS 14.0, *) else {
+        throw HelperError.unsupportedOS("Nesne seçimi macOS 14 ya da üstünü ister.")
+    }
+    guard maxSide >= 1 else { throw HelperError.badRequest("maxSide en az 1 olmalı.") }
+    let size = instanceMaskSize(width: image.width, height: image.height, maxSide: min(8192, maxSide))
+    let request = VNGenerateForegroundInstanceMaskRequest()
+    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+    do {
+        try handler.perform([request])
+    } catch {
+        throw HelperError.vision(error)
+    }
+    guard let observation = request.results?.first, !observation.allInstances.isEmpty else {
+        return InstanceMasksResult(width: size.width, height: size.height, objects: [])
+    }
+
+    let outW = size.width
+    let outH = size.height
+    var objects: [InstanceMaskObject] = []
+    for instance in observation.allInstances {
+        let scaled: CVPixelBuffer
+        do {
+            scaled = try observation.generateScaledMaskForImage(
+                forInstances: IndexSet(integer: instance), from: handler)
+        } catch {
+            throw HelperError.vision(error)
+        }
+        let found = try withLockedBuffer(
+            scaled, expectedFormat: kCVPixelFormatType_OneComponent32Float
+        ) {
+            base, width, height, rowBytes
+                -> (pixels: [UInt8], on: Int, minX: Int, minY: Int, maxX: Int, maxY: Int, width: Int, height: Int) in
+            var sums = [Float](repeating: 0, count: outW * outH)
+            var cells = [Int32](repeating: 0, count: outW * outH)
+            let column = (0..<width).map { min(outW - 1, $0 * outW / max(1, width)) }
+            var on = 0
+            var minX = width
+            var minY = height
+            var maxX = -1
+            var maxY = -1
+            // The mask's first row is the top of the picture (as in `foregroundMask`).
+            for y in 0..<height {
+                let row = base.advanced(by: y * rowBytes).assumingMemoryBound(to: Float.self)
+                let rowCell = min(outH - 1, y * outH / max(1, height)) * outW
+                for x in 0..<width {
+                    let value = row[x]
+                    let cell = rowCell + column[x]
+                    sums[cell] += value
+                    cells[cell] += 1
+                    if value >= 0.5 {
+                        on += 1
+                        if x < minX { minX = x }
+                        if x > maxX { maxX = x }
+                        if y < minY { minY = y }
+                        if y > maxY { maxY = y }
+                    }
+                }
+            }
+            var pixels = [UInt8](repeating: 0, count: outW * outH)
+            for i in 0..<pixels.count where cells[i] > 0 && sums[i] / Float(cells[i]) >= 0.5 {
+                pixels[i] = 255
+            }
+            return (pixels, on, minX, minY, maxX, maxY, width, height)
+        }
+        // Too small to show at the masks' size (or nothing at all): not a selectable object.
+        guard found.on > 0, found.pixels.contains(255) else { continue }
+        let maskW = Double(max(1, found.width))
+        let maskH = Double(max(1, found.height))
+        let box = Box(
+            x: clamp01(Double(found.minX) / maskW), y: clamp01(Double(found.minY) / maskH),
+            width: clamp01(Double(found.maxX - found.minX + 1) / maskW),
+            height: clamp01(Double(found.maxY - found.minY + 1) / maskH))
+        let png = try greyPNG(found.pixels, width: outW, height: outH)
+        objects.append(
+            InstanceMaskObject(
+                instance: instance, area: clamp01(Double(found.on) / (maskW * maskH)), box: box,
+                png: png.base64EncodedString()))
+    }
+    objects.sort { $0.area > $1.area }
+    return InstanceMasksResult(
+        width: outW, height: outH, objects: Array(objects.prefix(maxInstanceMasks)))
+}
+
 // MARK: - Saliency (VNGenerateAttentionBasedSaliencyImageRequest)
 
 public func saliency(_ image: CGImage, columns: Int = 12, rows: Int = 12) throws -> SaliencyResult {

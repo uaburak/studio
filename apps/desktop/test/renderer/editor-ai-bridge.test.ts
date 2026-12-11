@@ -2,7 +2,8 @@
 // ayır" as `image.edit` / `image.layers` jobs — the request's pictures up as temporary files, the
 // job created and followed, its pictures sent as Wecra's events (layers bottom to top), then
 // `usage` and `done`; the job's files deleted once read; cancel, failures, the budget's 409,
-// the price beside the buttons, the tools Studio doesn't have, no open post.
+// the price beside the buttons, the tools Studio doesn't have, no open post; "Nesne seçimi"
+// (`segmentObjects`) as a free `image.segment` job whose masks go to Wecra as they are.
 import { ApiError, type Job } from "@studio/contract";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -11,6 +12,7 @@ import {
   EDITOR_AI_TEXT_UNSUPPORTED,
   EDITOR_AI_TIMEOUT,
   EDITOR_AI_UNSUPPORTED,
+  EDITOR_SEGMENT_FAILED,
   EditorAiBridge,
   type EditorAiContext,
   editorAiPrice,
@@ -605,5 +607,65 @@ describe("what the bridge says without running", () => {
     ]);
     // A cancel of an unknown run does nothing.
     await bridge.cancel("nope");
+  });
+});
+
+describe("Nesne seçimi (segmentObjects → image.segment)", () => {
+  const output = {
+    sourceAssetId: "tmp_1",
+    sourceWidth: 280,
+    sourceHeight: 160,
+    width: 280,
+    height: 160,
+    objects: [
+      { mask: MASK, box: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 }, area: 0.12 },
+      { mask: PICTURE, box: { x: 0.5, y: 0.5, width: 0.2, height: 0.2 }, area: 0.04 },
+    ],
+  };
+  const request = { image: PICTURE, size: { width: 280, height: 160 } };
+
+  it("uploads the picture as a temporary file, runs the free job and hands Wecra each mask", async () => {
+    const studio = fakeStudio({
+      states: [{ status: "running" }, { status: "succeeded", type: "image.segment", output }],
+    });
+    const { bridge } = bridgeFor();
+    bridge.setContext({ api: studio.api, brandId: "brand_1", contentId: "c1" });
+    const answer = await bridge.segmentObjects(request);
+    expect(studio.uploads).toHaveLength(1);
+    expect(studio.uploads[0]?.filename).toContain("nesne-secimi");
+    expect(studio.creates).toEqual([
+      {
+        type: "image.segment",
+        brandId: "brand_1",
+        contentId: "c1",
+        payload: { sourceAssetId: "tmp_1", temporary: true, contentId: "c1" },
+      },
+    ]);
+    expect(answer).toEqual({
+      objects: [
+        { mask: MASK, box: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 } },
+        { mask: PICTURE, box: { x: 0.5, y: 0.5, width: 0.2, height: 0.2 } },
+      ],
+    });
+    // The job deletes its own input: nothing left for the bridge.
+    expect(studio.deletes).toEqual([]);
+  });
+
+  it("no open post refuses; a failed job rejects in Turkish and its input goes", async () => {
+    const failed = fakeStudio({ states: [{ status: "failed" }] });
+    const { bridge } = bridgeFor();
+    await expect(bridge.segmentObjects(request)).rejects.toThrow(EDITOR_AI_NO_POST);
+    bridge.setContext({ api: failed.api, brandId: "brand_1" });
+    await expect(bridge.segmentObjects(request)).rejects.toThrow(EDITOR_SEGMENT_FAILED);
+    expect(failed.deletes).toEqual(["tmp_1"]);
+  });
+
+  it("a wait that runs out cancels the job", async () => {
+    const studio = fakeStudio({ states: [{ status: "running" }] });
+    const bridge = new EditorAiBridge({ pollMs: 0, sleep: async () => {}, segmentTimeoutMs: -1 });
+    bridge.setContext({ api: studio.api, brandId: "brand_1" });
+    await expect(bridge.segmentObjects(request)).rejects.toThrow(EDITOR_AI_TIMEOUT);
+    expect(studio.cancels).toEqual(["job_1"]);
+    expect(studio.deletes).toEqual(["tmp_1"]);
   });
 });

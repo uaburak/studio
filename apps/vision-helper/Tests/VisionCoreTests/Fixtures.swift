@@ -137,3 +137,19 @@ func folded(_ text: String) -> String {
     }.joined()
     return mapped.folding(options: [.diacriticInsensitive], locale: nil)
 }
+
+/// A picture's pixels as 8-bit grey, row-major from the top row (masks of `instance-masks`).
+func grey(_ image: CGImage) -> [UInt8] {
+    let width = image.width
+    let height = image.height
+    var bytes = [UInt8](repeating: 0, count: width * height)
+    bytes.withUnsafeMutableBytes { raw in
+        let context = CGContext(
+            data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        context.interpolationQuality = .none
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+    return bytes
+}

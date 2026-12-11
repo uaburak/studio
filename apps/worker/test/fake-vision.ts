@@ -9,6 +9,7 @@ import sharp from "sharp";
 import type {
   AnalyzeResult,
   Box,
+  InstanceMasksResult,
   MaskResult,
   OcrLine,
   OcrResult,
@@ -26,6 +27,10 @@ export interface FakeVisionOptions {
   analyze?: AnalyzeResult;
   /** foreground-mask fails with this code. */
   maskError?: string;
+  /** instance-masks: the objects (boxes, normalized); each mask is its box filled white. */
+  instances?: { box: Box; area?: number }[];
+  /** instance-masks fails with this code (and message). */
+  instancesError?: { code: string; message: string };
 }
 
 export interface FakeVision extends VisionHelper {
@@ -118,6 +123,38 @@ export function fakeVision(options: FakeVisionOptions = {}): FakeVision {
           grid: [1, 1, 0, 0],
         }
       );
+    },
+    instanceMasks: async (file, opts): Promise<InstanceMasksResult> => {
+      calls.push({ command: "instance-masks", file });
+      if (options.instancesError) {
+        throw new VisionHelperError(options.instancesError.code, options.instancesError.message);
+      }
+      const meta = await sharp(file).metadata();
+      const w = meta.width ?? 1;
+      const h = meta.height ?? 1;
+      const side = opts?.maxSide ?? 1024;
+      const scale = Math.max(w, h) > side ? side / Math.max(w, h) : 1;
+      const width = Math.max(1, Math.round(w * scale));
+      const height = Math.max(1, Math.round(h * scale));
+      const objects: InstanceMasksResult["objects"] = [];
+      for (const [i, object] of (options.instances ?? []).entries()) {
+        const pixels = Buffer.alloc(width * height);
+        const x0 = Math.round(object.box.x * width);
+        const y0 = Math.round(object.box.y * height);
+        const x1 = Math.round((object.box.x + object.box.width) * width);
+        const y1 = Math.round((object.box.y + object.box.height) * height);
+        for (let y = y0; y < y1; y++) pixels.fill(255, y * width + x0, y * width + x1);
+        const png = await sharp(pixels, { raw: { width, height, channels: 1 } })
+          .png()
+          .toBuffer();
+        objects.push({
+          instance: i + 1,
+          area: object.area ?? object.box.width * object.box.height,
+          box: object.box,
+          png: png.toString("base64"),
+        });
+      }
+      return { width, height, objects };
     },
     analyze: async (file, ops) => {
       calls.push({ command: `analyze:${ops.join(",")}`, file });

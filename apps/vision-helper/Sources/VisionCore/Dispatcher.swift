@@ -58,6 +58,9 @@ public func handle(_ request: HelperRequest) -> HelperResponse {
                 try foregroundMask(
                     image, instances: request.instances ?? "all", crop: request.crop ?? true,
                     output: request.output))
+        case "instance-masks":
+            response.result = .instanceMasks(
+                try instanceMasks(image, maxSide: request.maxSide ?? defaultInstanceMaskSide))
         case "saliency":
             response.result = .saliency(
                 try saliency(

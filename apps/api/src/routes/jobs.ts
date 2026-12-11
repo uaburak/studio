@@ -184,6 +184,16 @@ export async function createJob(
       "Yalnızca bir görsel katmanlara ayrılabilir.",
     );
   }
+  // "Nesne seçimi" (free, Vision on the Mac): the same check, so another brand's picture is a 404.
+  if (input.type === "image.segment") {
+    await assertBrandPicture(
+      db,
+      brandId,
+      input.payload.sourceAssetId,
+      "payload.sourceAssetId",
+      "Yalnızca bir görselde nesne seçilebilir.",
+    );
+  }
   if (input.type === "image.edit") {
     // Every mode but `generate` has a picture; area, erase and expand a mask (the payload's check).
     if (input.payload.baseAssetId !== undefined) {

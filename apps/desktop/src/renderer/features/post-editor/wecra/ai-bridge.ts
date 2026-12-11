@@ -23,11 +23,17 @@
 //      the bridge does.
 // `cancel` cancels the job and answers `done {cancelled}` at once.
 //
+// "Nesne seçimi" (`segmentObjects`, Wecra's Alan seç › Nesne seçimi): the picture goes up as a
+// temporary file and a free `image.segment` job finds its objects with Apple Vision on the Mac
+// (studio-vision `instance-masks`); the job's output carries one mask PNG per object, handed to
+// Wecra as they are (gray, white = the object). No price, no budget, nothing stored: the job
+// deletes its input; the bridge does when it never got that far.
+//
 // Errors come as Turkish sentences with codes Wecra shows as they are ("no-provider",
 // "unsupported": not its own English run codes). Text runs, local models and image routes answer
 // harmless empties.
 
-import type { AiApi } from "@shared/ai/api";
+import type { AiApi, AiSegmentRequest, AiSegmentResult } from "@shared/ai/api";
 import type {
   AiImageRequest,
   AiModelId,
@@ -48,6 +54,8 @@ import {
   type ImageEditPayloadInput,
   ImageLayersOutput,
   type ImageLayersPayloadInput,
+  ImageSegmentOutput,
+  type ImageSegmentPayloadInput,
   type Job,
   MAX_IMAGE_EDIT_REFERENCES,
   nearestImageAspect,
@@ -122,6 +130,10 @@ export const EDITOR_AI_TIMEOUT_MS: Record<StudioAction, number> = {
 };
 export const EDITOR_AI_POLL_MS = IMAGE_JOB_POLL_MS;
 
+/** "Nesne seçimi": Vision answers in well under a second; a queue or a first run waits longer. */
+export const EDITOR_SEGMENT_TIMEOUT_MS = 60_000;
+export const EDITOR_SEGMENT_FAILED = "Görseldeki nesneler bulunamadı.";
+
 /** Who answers (Wecra's ledger): the worker's Gemini API. */
 const PROVIDER_ID = "gemini-images";
 
@@ -150,6 +162,8 @@ export interface EditorAiBridgeOptions {
   fetchBytes?: (api: EditorAiContext["api"], assetId: string) => Promise<Uint8Array>;
   pollMs?: number;
   timeoutMs?: Partial<Record<StudioAction, number>>;
+  /** "Nesne seçimi"'s longest wait (default `EDITOR_SEGMENT_TIMEOUT_MS`). */
+  segmentTimeoutMs?: number;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -241,12 +255,14 @@ export class EditorAiBridge implements AiApi {
   private readonly fetchBytes: NonNullable<EditorAiBridgeOptions["fetchBytes"]>;
   private readonly pollMs: number;
   private readonly timeouts: Record<StudioAction, number>;
+  private readonly segmentTimeoutMs: number;
   private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(options: EditorAiBridgeOptions = {}) {
     this.fetchBytes = options.fetchBytes ?? defaultFetchBytes;
     this.pollMs = options.pollMs ?? EDITOR_AI_POLL_MS;
     this.timeouts = { ...EDITOR_AI_TIMEOUT_MS, ...options.timeoutMs };
+    this.segmentTimeoutMs = options.segmentTimeoutMs ?? EDITOR_SEGMENT_TIMEOUT_MS;
     this.sleep = options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
@@ -290,6 +306,55 @@ export class EditorAiBridge implements AiApi {
     return () => {
       this.listeners.delete(cb);
     };
+  };
+
+  /**
+   * "Nesne seçimi": the objects in Wecra's picture, one mask each (a free `image.segment` job on
+   * the Mac's Apple Vision). Rejects with a Turkish sentence Wecra shows as it is.
+   */
+  segmentObjects = async (request: AiSegmentRequest): Promise<AiSegmentResult> => {
+    const ctx = this.context;
+    if (!ctx) throw new Error(EDITOR_AI_NO_POST);
+    if (!request?.image) throw new Error("Gönderilecek görsel yok.");
+    const run: Run = { ctx, inputs: [], jobId: null, cancelled: false, finished: false };
+    try {
+      const source = await this.upload(run, request.image, "nesne-secimi.png");
+      const contentId = ctx.contentId ?? undefined;
+      const payload: ImageSegmentPayloadInput = {
+        sourceAssetId: source,
+        temporary: true,
+        ...(contentId ? { contentId } : {}),
+      };
+      const job = await ctx.api.jobs.create({
+        type: "image.segment",
+        brandId: ctx.brandId,
+        ...(contentId ? { contentId } : {}),
+        payload: payload as Record<string, unknown>,
+      });
+      run.jobId = job.id;
+      const result = await followJob(ctx.api, job, {
+        timeoutMs: this.segmentTimeoutMs,
+        pollMs: this.pollMs,
+        sleep: this.sleep,
+      });
+      if (result.kind !== "ended") {
+        await ctx.api.jobs.cancel(job.id).catch(() => undefined);
+        throw new Error(EDITOR_AI_TIMEOUT);
+      }
+      const done = result.job;
+      if (done.status !== "succeeded") {
+        throw new Error(done.error?.trim() || "İş iptal edildi.");
+      }
+      const out = ImageSegmentOutput.safeParse(done.output);
+      if (!out.success) throw new Error("Sonuç okunamadı.");
+      return {
+        objects: out.data.objects.map(({ mask, box }) => ({ mask, box })),
+      };
+    } catch (error) {
+      // The job deletes its input when it ran; whatever is left goes now.
+      await deleteFiles(ctx.api, run.inputs);
+      throw new Error(editorAiErrorMessage(error, EDITOR_SEGMENT_FAILED));
+    }
   };
 
   /** Text runs are not Studio's yet: an error and the end, at once. */

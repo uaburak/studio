@@ -103,6 +103,65 @@ final class VisionCoreTests: XCTestCase {
         XCTAssertGreaterThan(pixels.alpha(cutout.width / 2, cutout.height / 2), 240)
     }
 
+    func testInstanceMaskSizeKeepsTheAspectAndNeverEnlarges() {
+        XCTAssertTrue(instanceMaskSize(width: 900, height: 1125, maxSide: 256) == (205, 256))
+        XCTAssertTrue(instanceMaskSize(width: 2000, height: 1000, maxSide: 1024) == (1024, 512))
+        XCTAssertTrue(instanceMaskSize(width: 300, height: 200, maxSide: 1024) == (300, 200))
+        XCTAssertTrue(instanceMaskSize(width: 5000, height: 1, maxSide: 64) == (64, 1))
+    }
+
+    func testInstanceMasksFindTheProductThroughTheJsonProtocol() throws {
+        guard foregroundMaskAvailable else { throw XCTSkip("macOS 14+ only") }
+        let photo = productPhoto()
+        let path = try temporaryFile("instances.png", try pngData(of: photo.image))
+        var request = HelperRequest(command: "instance-masks", path: path)
+        request.maxSide = 256
+        let response = handle(request)
+        XCTAssertTrue(response.ok, "\(String(describing: response.error))")
+        guard case .instanceMasks(let result) = response.result else {
+            return XCTFail("no instance masks")
+        }
+        XCTAssertEqual(result.width, 205)
+        XCTAssertEqual(result.height, 256)
+        XCTAssertFalse(result.objects.isEmpty)
+        XCTAssertLessThanOrEqual(result.objects.count, maxInstanceMasks)
+        // Largest first.
+        XCTAssertEqual(result.objects.map(\.area), result.objects.map(\.area).sorted(by: >))
+        // The largest object is the bag: its box overlaps the drawn bag closely.
+        let first = result.objects[0]
+        let box = CGRect(x: first.box.x, y: first.box.y, width: first.box.width, height: first.box.height)
+        let overlap = box.intersection(photo.productRect)
+        let union = box.union(photo.productRect)
+        XCTAssertGreaterThan((overlap.width * overlap.height) / (union.width * union.height), 0.6)
+        XCTAssertGreaterThan(first.area, 0.15)
+        for object in result.objects {
+            // Each mask: an opaque grey PNG of the result's size, only 0 and 255.
+            let data = try XCTUnwrap(Data(base64Encoded: object.png))
+            let mask = try loadImage(data: data)
+            XCTAssertEqual(mask.width, result.width)
+            XCTAssertEqual(mask.height, result.height)
+            XCTAssertEqual(mask.bitsPerPixel, 8)
+            let pixels = grey(mask)
+            XCTAssertTrue(pixels.allSatisfy { $0 == 0 || $0 == 255 })
+            XCTAssertTrue(pixels.contains(255))
+        }
+        let pixels = grey(try loadImage(data: Data(base64Encoded: first.png)!))
+        // The bag's centre is white, the corner black.
+        XCTAssertEqual(pixels[(result.height / 2) * result.width + result.width / 2], 255)
+        XCTAssertEqual(pixels[0], 0)
+    }
+
+    func testInstanceMasksOfAPlainPictureAreAnEmptyList() throws {
+        guard foregroundMaskAvailable else { throw XCTSkip("macOS 14+ only") }
+        let context = rgbContext(width: 400, height: 300)
+        context.setFillColor(CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+        let result = try instanceMasks(context.makeImage()!, maxSide: 1024)
+        XCTAssertEqual(result.width, 400)
+        XCTAssertEqual(result.height, 300)
+        XCTAssertEqual(result.objects.count, 0)
+    }
+
     func testSaliencyGridIsNormalized() throws {
         let result = try saliency(productPhoto().image, columns: 8, rows: 10)
         XCTAssertEqual(result.columns, 8)

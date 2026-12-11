@@ -73,6 +73,23 @@ export interface MaskResult {
   png: string | null;
 }
 
+/** `instance-masks` (helper 1.1.0+): one mask per object, largest first (at most 16). */
+export interface InstanceMasksResult {
+  /** The masks' size: the image's long side brought down to `maxSide`, aspect kept. */
+  width: number;
+  height: number;
+  objects: {
+    /** Vision's instance number. */
+    instance: number;
+    /** Share of the image's area, 0…1. */
+    area: number;
+    /** Normalized, top-left origin. */
+    box: Box;
+    /** Opaque 8-bit grey PNG, base64 (no `data:` prefix): 255 the object, 0 the rest. */
+    png: string;
+  }[];
+}
+
 export interface SaliencyResult {
   objects: { box: Box; confidence: number }[];
   columns: number;
@@ -138,6 +155,11 @@ export interface VisionHelper {
     file: string,
     options?: RunOptions & { columns?: number; rows?: number },
   ): Promise<SaliencyResult>;
+  /** Every object of the picture, one mask each (`maxSide`: the masks' long side, default 1024). */
+  instanceMasks(
+    file: string,
+    options?: RunOptions & { maxSide?: number },
+  ): Promise<InstanceMasksResult>;
   analyze(
     file: string,
     ops: ("classify" | "ocr" | "feature-print" | "saliency")[],
@@ -386,6 +408,11 @@ export function createVisionHelper(options: VisionHelperOptions): VisionHelper {
           gridColumns: opts?.columns ?? 12,
           gridRows: opts?.rows ?? 12,
         },
+        opts,
+      ),
+    instanceMasks: (file, opts) =>
+      result<InstanceMasksResult>(
+        { command: "instance-masks", path: file, maxSide: opts?.maxSide ?? 1024 },
         opts,
       ),
     analyze: async (file, ops, opts) => {

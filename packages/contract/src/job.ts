@@ -44,6 +44,9 @@ export type JobId = z.infer<typeof JobId>;
  *   (`ImageEditOutput`); the post editor keeps only the inside of its own lasso. Its `mode` also
  *   runs the post editor's other AI image tools on the same model (`ImageEditMode`: erase,
  *   remove the background, upscale, expand, edit with a prompt, make a picture).
+ * - `image.segment` ("Nesne seçimi") finds the objects of one picture of the brand's media with
+ *   Apple's Vision on the Mac (`ImageSegmentPayload`, free) and returns one pixel mask per object
+ *   (`ImageSegmentOutput`); nothing is stored.
  * - `schedule.publish` publishes a due schedule from the local worker.
  * - `chat.turn` runs one agent turn of a conversation (A2). Only the API
  *   creates it (when a user message or answer arrives); `POST /api/jobs`
@@ -98,6 +101,7 @@ export const JobType = z
     "image.generate",
     "image.layers",
     "image.edit",
+    "image.segment",
     "image.batch_submit",
     "schedule.publish",
     "chat.turn",
@@ -138,6 +142,7 @@ export const JOB_TYPE_REQUIREMENTS = {
   "image.generate": { brand: true, content: false },
   "image.layers": { brand: true, content: false },
   "image.edit": { brand: true, content: false },
+  "image.segment": { brand: true, content: false },
   "image.batch_submit": { brand: true, content: true },
   "schedule.publish": { brand: true, content: true },
   "chat.turn": { brand: false, content: false },
@@ -181,6 +186,7 @@ export const JOB_TYPE_REQUIREMENTS = {
  * - light: what the owner waits for, or must never wait behind a generation batch — `chat.turn`
  *   (the owner talks to the chat while posts generate), `schedule.publish` (a due post must go
  *   out on time), `content.check` (no model pass, seconds), `media.analyze` (Vision, seconds),
+ *   `image.segment` (free Vision object masks on the Mac, seconds; the editor waits for it),
  *   `insights.sync` / `comments.sync` (network reads), `comments.suggest`, `content.details` and
  *   `brand.skill_draft` (one model pass the owner is waiting for), `content.render` (no model;
  *   triggered by editor saves, slot fills and approvals — seconds for images, a reel re-render can
@@ -212,6 +218,8 @@ export const JOB_TYPE_LANES = {
   "image.layers": "image",
   // One paid masked edit of 10–15 s (the image model redraws an area): a picture's lane too.
   "image.edit": "image",
+  // Free Vision object masks on the Mac (seconds): the post editor waits for them.
+  "image.segment": "light",
   // Prepares a post's picture requests (product photos read, cached) and hands them to the
   // Gemini Batch API: seconds to a minute, no picture made here.
   "image.batch_submit": "image",
@@ -1431,6 +1439,69 @@ export const INTERNAL_JOB_TYPES = [
   "music.generate",
 ] as const satisfies readonly JobType[];
 
+/** The most objects one `image.segment` returns (the largest first). */
+export const MAX_IMAGE_SEGMENT_OBJECTS = 16;
+
+/**
+ * `image.segment` ("Nesne seçimi", the post editor): the objects of one picture of the brand's
+ * media found by Apple's Vision on the Mac (`VNGenerateForegroundInstanceMaskRequest`, the
+ * vision helper's `instance-masks`). Free (no model call, seconds); nothing is stored: the masks
+ * come back in the job's output (`ImageSegmentOutput`).
+ */
+export const ImageSegmentPayload = z
+  .object({
+    /** The picture (an image asset of the job's brand). */
+    sourceAssetId: EntityId,
+    /**
+     * The picture is a temporary file (`isTemporaryAsset`, asset.ts) the post editor uploaded:
+     * it is deleted when the job ends, done or failed for good (with or without this flag).
+     */
+    temporary: z.boolean().optional(),
+    /** The post the picture is in, when there is one (logs only; optional). */
+    contentId: EntityId.optional(),
+    /** The masks' long side in pixels (the picture's aspect kept; never larger than it). */
+    maxSide: z.number().int().min(64).max(2048).default(1024),
+  })
+  .meta({ id: "ImageSegmentPayload" });
+export type ImageSegmentPayload = z.infer<typeof ImageSegmentPayload>;
+export type ImageSegmentPayloadInput = z.input<typeof ImageSegmentPayload>;
+
+/** One object of a picture: its mask and where it is. */
+export const ImageSegmentObject = z
+  .object({
+    /**
+     * PNG, base64 without a `data:` prefix, `width` × `height` of the output: opaque 8-bit grey,
+     * 255 (white) the object, 0 (black) the rest.
+     */
+    mask: z.string().min(1),
+    /** The object's bounding box, 0…1 of the picture, from its top-left corner. */
+    box: z.object({
+      x: z.number().min(0).max(1),
+      y: z.number().min(0).max(1),
+      width: z.number().min(0).max(1),
+      height: z.number().min(0).max(1),
+    }),
+    /** The share of the picture the object covers, 0…1. */
+    area: z.number().min(0).max(1),
+  })
+  .meta({ id: "ImageSegmentObject" });
+export type ImageSegmentObject = z.infer<typeof ImageSegmentObject>;
+
+export const ImageSegmentOutput = z
+  .object({
+    sourceAssetId: EntityId,
+    /** The picture's pixel size, upright. */
+    sourceWidth: z.number().int().min(1),
+    sourceHeight: z.number().int().min(1),
+    /** The masks' pixel size: the picture's long side brought to `maxSide`, aspect kept. */
+    width: z.number().int().min(1),
+    height: z.number().int().min(1),
+    /** Largest (`area`) first; empty when Vision finds no object (not an error). */
+    objects: z.array(ImageSegmentObject).max(MAX_IMAGE_SEGMENT_OBJECTS),
+  })
+  .meta({ id: "ImageSegmentOutput" });
+export type ImageSegmentOutput = z.infer<typeof ImageSegmentOutput>;
+
 /**
  * Job types `POST /api/jobs/{id}/retry` queues again (a new job: same type, brand, content and
  * payload; a plan item's generation goes through the plan, so the item follows the new job).
@@ -1471,6 +1542,7 @@ export const JOB_PAYLOAD_SCHEMAS: Partial<Record<JobType, z.ZodType>> = {
   "image.generate": ImageGeneratePayload,
   "image.layers": ImageLayersPayload,
   "image.edit": ImageEditPayload,
+  "image.segment": ImageSegmentPayload,
   "image.batch_submit": ImageBatchSubmitPayload,
   "schedule.publish": SchedulePublishPayload,
   "brand.skill_draft": BrandSkillDraftPayload,

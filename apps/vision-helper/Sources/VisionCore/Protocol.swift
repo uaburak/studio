@@ -2,7 +2,7 @@
 //
 // Request (stdin, one object):
 //   { "command": "version" | "ocr" | "classify" | "feature-print" | "foreground-mask"
-//                | "saliency" | "analyze" | "feature-distance",
+//                | "saliency" | "analyze" | "feature-distance" | "instance-masks",
 //     "path": "/abs/image.png"  or  "base64": "<image bytes>",
 //     … the command's options (below) }
 //
@@ -14,7 +14,7 @@
 // start bottom-left; they are flipped here so the worker can use them with sharp directly).
 import Foundation
 
-public let helperVersion = "1.0.0"
+public let helperVersion = "1.1.0"
 
 public struct HelperRequest: Decodable, Sendable {
     public var command: String
@@ -43,6 +43,8 @@ public struct HelperRequest: Decodable, Sendable {
     public var gridRows: Int?
     /// `analyze`: which parts to run (default classify, ocr, feature-print).
     public var ops: [String]?
+    /// `instance-masks`: the masks' long side in pixels (default 1024; never above the image's).
+    public var maxSide: Int?
 
     public init(command: String, path: String? = nil) {
         self.command = command
@@ -127,6 +129,27 @@ public struct MaskResult: Codable, Sendable {
     public var png: String?
 }
 
+/// One object of `instance-masks`.
+public struct InstanceMaskObject: Codable, Sendable {
+    /// Vision's instance number.
+    public var instance: Int
+    /// Share of the image's area (pixels at or above 0.5 in the full-resolution mask).
+    public var area: Double
+    /// The object's extent (normalized, top-left origin).
+    public var box: Box
+    /// 8-bit grey PNG, base64, `width` × `height` of the result: 255 the object, 0 the rest.
+    public var png: String
+}
+
+/// `instance-masks`: every object Vision separates from the background, largest first (at most
+/// `maxInstanceMasks`); no object is an empty list, not an error.
+public struct InstanceMasksResult: Codable, Sendable {
+    /// The masks' size: the image's long side brought down to `maxSide`, aspect kept.
+    public var width: Int
+    public var height: Int
+    public var objects: [InstanceMaskObject]
+}
+
 public struct SalientObject: Codable, Sendable {
     public var box: Box
     public var confidence: Double
@@ -175,6 +198,7 @@ public enum HelperResult: Sendable {
     case saliency(SaliencyResult)
     case analyze(AnalyzeResult)
     case distance(DistanceResult)
+    case instanceMasks(InstanceMasksResult)
 }
 
 public struct HelperError: Error, Sendable, Equatable {
@@ -239,6 +263,7 @@ public struct HelperResponse: Encodable, Sendable {
         case .saliency(let r): try c.encode(r, forKey: .result)
         case .analyze(let r): try c.encode(r, forKey: .result)
         case .distance(let r): try c.encode(r, forKey: .result)
+        case .instanceMasks(let r): try c.encode(r, forKey: .result)
         case nil: break
         }
     }

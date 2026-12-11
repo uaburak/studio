@@ -62,6 +62,7 @@ import { createImageEditHandler } from "./image/edit.ts";
 import { createImageGenerateHandler } from "./image/handler.ts";
 import { createImageLayersHandler } from "./image/layers.ts";
 import { createProductLabelReadHandler } from "./image/product-label.ts";
+import { createImageSegmentHandler } from "./image/segment.ts";
 import { createInstagramImportHandler } from "./instagram/import.ts";
 import type { Logger } from "./log.ts";
 import { StudioMcpServer } from "./mcp/server.ts";
@@ -88,12 +89,15 @@ import {
  * `insights.sync` / `comments.sync` only read Meta (N15, N16); `comments.suggest` needs AI.
  * `brand.series_profile` measures stored posts (vision only when a model is there, else pixels).
  * `instagram.import_history` reads Meta and downloads (Faz I1): no AI either.
+ * `image.segment` ("Nesne seçimi") is Vision on the Mac only (free); without the helper (Windows,
+ * a missing build) it fails in Turkish. The cloud worker never announces it (no Apple Vision).
  */
 export const ALWAYS_JOB_TYPES = [
   "content.render",
   "schedule.publish",
   "content.check",
   "media.analyze",
+  "image.segment",
   "insights.sync",
   "comments.sync",
   "brand.series_profile",
@@ -606,7 +610,8 @@ export class AgentRuntime {
       // Structured jobs need Claude or Gemini; chat turns also run on Codex / OpenAI / Antigravity.
       out.push("chat.turn");
     }
-    return out;
+    // No Apple Vision in the cloud: object selection waits for the Mac.
+    return this.cloud ? out.filter((t) => t !== "image.segment") : out;
   }
 
   versionSuffix(): string {
@@ -629,6 +634,8 @@ export class AgentRuntime {
         .register("brand.skill_draft", createBrandSkillDraftHandler(this.deps))
         .register("content.check", createContentCheckHandler(this.deps))
         .register("media.analyze", createMediaAnalyzeHandler({ ...this.deps, vision: this.vision }))
+        // "Nesne seçimi" (the post editor): free object masks from Vision on the Mac.
+        .register("image.segment", createImageSegmentHandler({ ...this.deps, vision: this.vision }))
         .register("insights.sync", createInsightsSyncHandler(this.deps))
         .register("comments.sync", createCommentsSyncHandler(this.deps))
         .register("comments.suggest", createCommentsSuggestHandler(this.deps))

@@ -1010,6 +1010,17 @@ Wecra tarafı (DesignerV2 `docs/ai.md` §4.1, `docs/studio.md` §10): köprü `s
 ile her eyleme "evet" der; Wecra bunu görünce yerel modelleri (ISNet, Swin2SR, LaMa) atlayıp
 köprüye gelir. Wecra tek başına (kendi uygulamasında) eskisi gibi yerel modellerle çalışır.
 
+**Nesne seçimi** (2026-12-11, Wecra'nın Alan seç › [Kement | Nesne seçimi]): köprünün
+`segmentObjects({image, size})` yöntemi. Görsel geçici dosya olarak yüklenir, ÜCRETSİZ
+`image.segment` işi (hafif şerit, bütçe denetimi yok) Mac'teki studio-vision'ın `instance-masks`
+komutunu (Apple Vision `VNGenerateForegroundInstanceMaskRequest`, nesne başına tam çözünürlük maske,
+uzun kenarı en çok 1024 px gri PNG, beyaz = nesne, büyükten küçüğe en çok 16) çalıştırır; maskeler
+iş çıktısında (`ImageSegmentOutput.objects[].mask`) döner, köprü onları Wecra'ya olduğu gibi verir.
+Hiçbir şey saklanmaz; geçici girdiyi iş siler. Eski studio-vision (1.0.0) komutu bilmez: iş "eski
+sürüm" hatasıyla biter (Studio'yu güncelleyin / `swift build -c release --package-path apps/vision-helper`).
+Genişlet artık saydam pikselli görselleri reddetmez: Wecra saydam ve boş (çerçeve görselden büyük)
+alanları da maskeye koyar, yalnız tam opak özgün pikselleri geri koyar.
+
 1. **İş** `image.edit`: `POST /api/jobs {type: "image.edit", brandId, contentId?, payload}`.
    Payload (`ImageEditPayload`): `mode` (yoksa `area`), `baseAssetId`, `maskAssetId`, `prompt`
    (hangisinin gerektiği moda göre: `IMAGE_EDIT_MODE_NEEDS`; `area` için üçü de zorunlu, `generate`
