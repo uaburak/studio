@@ -944,6 +944,13 @@ export class WecraPostSession {
       return PICTURES_LOADING;
     }
     const capture = captureDocument(ed, closing);
+    if (capture.captured.some((f) => f.incomplete)) {
+      // Closing before the engine drew every picture / font at full quality (the bytes were in, but
+      // not decoded yet): a render now would carry a blurred placeholder, so no version is made —
+      // the edits stay this Mac's draft, saved properly the next time the post is opened.
+      void this.storeDraft(capture.document, capture.slides, null);
+      return PICTURES_LOADING;
+    }
     // A text drawn without its font would be published in the fallback (E9): the draft keeps it.
     const missing = missingFontMessage(missingFamilies(capture.facts));
     if (missing) {

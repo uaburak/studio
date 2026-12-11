@@ -58,6 +58,12 @@ export interface CapturedFrame {
   out: ExportOutput;
   /** The profile the engine drew the pixels in (the document's), read with them. */
   profile: ColorProfile;
+  /**
+   * Drawn with a font or an image still on its way (a closing save only): an image the engine has not
+   * decoded yet is its blurred ThumbHash, a text its fallback font. Never published: session.ts keeps
+   * the draft instead of making a version from it.
+   */
+  incomplete?: boolean;
 }
 
 /** The profile a slide's PNG is written and tagged in (SLIDE_EXPORT's: the document's own). */
@@ -103,15 +109,17 @@ export function exportFrames(
 ): CapturedFrame[] {
   if (ed.engine.destroyed) throw new Error("Tuval hazır değil.");
   const profile = ed.engine.colorProfile;
-  return slides.map((slide) => ({
-    slide,
-    out: ed.engine.exportNodes(
-      [slide.guid],
-      SLIDE_EXPORT,
-      closing ? { allowPending: true } : undefined,
-    ),
-    profile,
-  }));
+  return slides.map((slide) => {
+    const out = ed.engine.exportNodes([slide.guid], SLIDE_EXPORT);
+    if (out.status !== "busy" || !closing) return { slide, out, profile };
+    // The editor is going: drawn as it is, and marked so it never becomes the published render.
+    return {
+      slide,
+      out: ed.engine.exportNodes([slide.guid], SLIDE_EXPORT, { allowPending: true }),
+      profile,
+      incomplete: true,
+    };
+  });
 }
 
 /**

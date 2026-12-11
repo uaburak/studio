@@ -33,7 +33,10 @@ import {
   importSlides,
   slideSpec,
 } from "../../src/renderer/features/post-editor/wecra/import.ts";
-import { WecraPostSession } from "../../src/renderer/features/post-editor/wecra/session.ts";
+import {
+  PICTURES_LOADING,
+  WecraPostSession,
+} from "../../src/renderer/features/post-editor/wecra/session.ts";
 import { memoryDrafts } from "../../src/renderer/lib/bridge.ts";
 
 // PNG encoding needs an OffscreenCanvas (the browser's): the engine's pixels, as raw bytes here.
@@ -608,8 +611,10 @@ describe("pictures as the brand's assets (E13)", () => {
     const { api, v2, session } = await savedPost();
     const { engine, frame } = await show(session, v2);
     const sha1 = await session.images.put(PNG);
+    // The browser's decoder (jsdom has none): the picture's pixels handed to the engine, so the
+    // closing save draws it in full.
+    engine.addImageRgba(sha1, 2, 2, new Uint8Array(16).fill(200));
     engine.setProps([frame], { fillPaints: imageFill(sha1) } as never);
-    // (jsdom can't decode the picture: the frames are drawn as they are, as when closing.)
     expect(await session.save(undefined, { closing: true })).toBe(true);
     const pictures = () => api.uploads().filter((u) => u.name === "tuval-gorseli.png");
     expect(pictures()).toEqual([expect.objectContaining({ kind: "image", source: "upload" })]);
@@ -621,6 +626,21 @@ describe("pictures as the brand's assets (E13)", () => {
     expect(await session.save(undefined, { closing: true })).toBe(true);
     expect(pictures()).toHaveLength(1);
     expect(api.versionsCreated()).toHaveLength(2);
+  });
+});
+
+describe("closing before a picture is drawn", () => {
+  it("makes no version from a placeholder render: the edits stay this Mac's draft", async () => {
+    const { api, v2, session } = await savedPost();
+    const { engine, frame } = await show(session, v2);
+    // (Its own bytes: the engine's image registry is module-wide, another test's picture is decoded.)
+    const sha1 = await session.images.put(new Uint8Array([...PNG, 0x42]));
+    // The bytes are in, but the engine has not decoded the picture (jsdom never does): a render now
+    // would carry its blurred placeholder.
+    engine.setProps([frame], { fillPaints: imageFill(sha1) } as never);
+    expect(await session.save(undefined, { closing: true })).toBe(false);
+    expect(api.versionsCreated()).toHaveLength(0);
+    expect(session.state.saveError).toBe(PICTURES_LOADING);
   });
 });
 
