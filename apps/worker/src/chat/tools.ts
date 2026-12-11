@@ -122,6 +122,12 @@ import {
   canvasScreenshotTool,
 } from "./canvas-tools.ts";
 import {
+  CONTENT_MEDIA_STEP_LABELS,
+  CONTENT_MEDIA_TOOL_NAMES,
+  CONTENT_MEDIA_TOOLS,
+  runContentMediaTool,
+} from "./content-media-tools.ts";
+import {
   DEVICE_FRAME_INPUT_SCHEMA,
   DeviceFrameInput,
   deviceFrameSummary,
@@ -1202,6 +1208,8 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   ...PUBLISH_TOOLS,
   // The Mac's tools: status and consent-gated installs (tool-manager-tools.ts).
   ...TOOL_MANAGER_TOOLS,
+  // Posts (delete, versions, checks, customer share, templates), media and music (content-media-tools.ts).
+  ...CONTENT_MEDIA_TOOLS,
 ];
 
 /**
@@ -1754,6 +1762,8 @@ export interface StudioToolExecutorOptions {
    * every other tool name is refused. Absent / `owner`: the owner's chat (unchanged).
    */
   audience?: "owner" | "client";
+  /** `import_media_from_file`'s home folder (tests: a temporary folder; default: the user's). */
+  homeDir?: string;
   /**
    * What the brief gate (chat/brief-gaps.ts) reads besides the brief: the conversation (the
    * owner's messages and answers) and the conversation brand's facts and kit notes.
@@ -1927,6 +1937,8 @@ export class StudioToolExecutor {
         isError: true,
       };
     }
+
+    if (CONTENT_MEDIA_TOOL_NAMES.has(name)) return this.contentMediaStep(stepId, name, args);
 
     switch (name) {
       case "list_brands":
@@ -2333,6 +2345,64 @@ export class StudioToolExecutor {
           label: doneLabel,
           state: "done",
           summary: out.summary.slice(0, 300),
+        },
+        stepIndex,
+      );
+      return { data: out.data, isError: false };
+    } catch (error) {
+      return this.failStep(stepId, tool, runningLabel, stepIndex, error);
+    }
+  }
+
+  /**
+   * A post / media / music tool (content-media-tools.ts) in its chat step; a guarded one shows its
+   * consent card next to the step (the card's answer closes the step when it is not a yes).
+   */
+  private async contentMediaStep(
+    stepId: string,
+    tool: string,
+    args: Record<string, unknown>,
+  ): Promise<StudioToolExecutionResult> {
+    const [runningLabel, doneLabel, noun] = CONTENT_MEDIA_STEP_LABELS[tool] ?? [
+      "Çalışıyor…",
+      "Bitti",
+      tool,
+    ];
+    this.options.signal.throwIfAborted();
+    const stepIndex = await this.options.writer.setPart({
+      type: "tool_step",
+      id: stepId,
+      name: tool,
+      label: runningLabel,
+      state: "running",
+      summary: null,
+    });
+    try {
+      const out = await runContentMediaTool(
+        {
+          api: this.options.api,
+          signal: this.options.signal,
+          audience: this.options.audience ?? "owner",
+          ...(this.options.homeDir ? { homeDir: this.options.homeDir } : {}),
+          brandFor: async (raw) => {
+            const brand = await this.resolveBrand(await this.requireBrandId(raw));
+            return { id: brand.id, name: brand.name };
+          },
+          consent: (input) =>
+            this.awaitConsent({ tool, ...input, stepId, stepIndex, doneLabel: noun }),
+        },
+        tool,
+        args,
+      );
+      if (out.data.allowed === false) return { data: out.data, isError: false };
+      await this.options.writer.setPart(
+        {
+          type: "tool_step",
+          id: stepId,
+          name: tool,
+          label: out.data.ok === false ? noun : (out.label ?? doneLabel),
+          state: "done",
+          summary: out.summary ? out.summary.slice(0, 300) : null,
         },
         stepIndex,
       );
