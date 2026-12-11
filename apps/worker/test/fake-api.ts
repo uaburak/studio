@@ -149,6 +149,8 @@ export interface FakeApiState {
   specialDays: SpecialDay[];
   planningCalls: { brandId: string; periodStart: string; periodEnd: string }[];
   closed: boolean;
+  /** Posts / media / music management fakes (content-media-tools.ts); see `installContentMediaFakes`. */
+  contentMedia?: ContentMediaFakeState;
   /** Simulate the owner clicking Allow or Deny on a pending consent card. */
   decideConsent(consentId: string, allow: boolean): void;
 }
@@ -1630,6 +1632,8 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
     return p;
   };
 
+  installContentMediaFakes(client as unknown as Record<string, Record<string, unknown>>, state);
+
   const api: StudioApi = {
     client: client as unknown as ApiClient,
     baseUrl: "http://fake",
@@ -1640,4 +1644,317 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
     },
   };
   return { api, state };
+}
+
+// --- posts / media / music management (content-media-tools.ts) ----------------------------------
+
+export interface ContentMediaFakeState {
+  /** `contents.delete` calls; a set message makes the next delete a 409 with it. */
+  contentDeletes: string[];
+  contentDeleteRefusal: string | null;
+  contentRestores: string[];
+  duplicates: { id: string; title: string | undefined }[];
+  versionRestores: { contentId: string; version: number; note: string | undefined }[];
+  /** Customer shares by content id. */
+  shares: Map<string, Record<string, unknown>>;
+  shareSends: { contentId: string; input: Record<string, unknown> }[];
+  withdrawals: string[];
+  verbalApprovals: { contentId: string; input: Record<string, unknown> }[];
+  templates: Map<string, Record<string, unknown>>;
+  templateCreates: Record<string, unknown>[];
+  templateUpdates: { id: string; input: Record<string, unknown> }[];
+  templateDeletes: string[];
+  /** Assets `assets.delete` moved to the trash (restorable here). */
+  trashedAssets: Asset[];
+  assetUsages: Map<string, { blocking: boolean; label: string }[]>;
+  assetRestores: string[];
+  music: Record<string, unknown>[];
+  musicGenerationEnabled: boolean;
+  musicUpdates: { id: string; input: Record<string, unknown> }[];
+  musicDeletes: string[];
+  musicGenerates: Record<string, unknown>[];
+}
+
+function installContentMediaFakes(
+  client: Record<string, Record<string, unknown>>,
+  state: FakeApiState,
+): void {
+  state.contentMedia ??= {
+    contentDeletes: [],
+    contentDeleteRefusal: null,
+    contentRestores: [],
+    duplicates: [],
+    versionRestores: [],
+    shares: new Map(),
+    shareSends: [],
+    withdrawals: [],
+    verbalApprovals: [],
+    templates: new Map(),
+    templateCreates: [],
+    templateUpdates: [],
+    templateDeletes: [],
+    trashedAssets: [],
+    assetUsages: new Map(),
+    assetRestores: [],
+    music: [],
+    musicGenerationEnabled: false,
+    musicUpdates: [],
+    musicDeletes: [],
+    musicGenerates: [],
+  };
+  const cm = state.contentMedia;
+  const notFound = (what: string) => new ApiError(`${what} not found`, 404, "not_found");
+  const contents = client.contents as Record<string, unknown>;
+  const content = (id: string) => {
+    const c = state.contents.get(id);
+    if (!c) throw notFound("content");
+    return c;
+  };
+
+  const baseList = contents.list as (q?: Record<string, unknown>) => Promise<{ items: Content[] }>;
+  contents.list = async (query?: Record<string, unknown>) => {
+    const page = await baseList(query);
+    const deleted = (query?.deleted as string | undefined) ?? "exclude";
+    const items = page.items.filter((c) =>
+      deleted === "only" ? Boolean(c.deletedAt) : deleted === "include" ? true : !c.deletedAt,
+    );
+    return { items, nextCursor: null };
+  };
+  contents.delete = async (id: string) => {
+    const c = content(id);
+    cm.contentDeletes.push(id);
+    if (cm.contentDeleteRefusal) throw conflict(cm.contentDeleteRefusal);
+    state.contents.set(id, { ...c, deletedAt: NOW });
+  };
+  contents.restore = async (id: string) => {
+    const c = content(id);
+    cm.contentRestores.push(id);
+    const restored: Content = { ...c, deletedAt: null };
+    state.contents.set(id, restored);
+    return restored;
+  };
+  contents.duplicate = async (id: string, input: { title?: string } = {}) => {
+    const c = content(id);
+    cm.duplicates.push({ id, title: input.title });
+    const copy: Content = {
+      ...c,
+      id: `cnt_copy_${cm.duplicates.length}`,
+      title: input.title ?? `${c.title} (kopya)`,
+      status: "draft",
+      approval: null,
+    };
+    state.contents.set(copy.id, copy);
+    return copy;
+  };
+  const versions = contents.versions as Record<string, unknown>;
+  versions.restore = async (contentId: string, version: number, input: { note?: string } = {}) => {
+    content(contentId);
+    const from = state.versions.find((v) => v.contentId === contentId && v.version === version);
+    if (!from) throw notFound("version");
+    cm.versionRestores.push({ contentId, version, note: input.note });
+    const next = state.versions.filter((v) => v.contentId === contentId).length + 1;
+    const restored: ContentVersion = {
+      ...from,
+      id: `ver_${state.versions.length + 1}`,
+      version: next,
+      origin: "manual_edit",
+      note: input.note ?? `v${version} geri yüklendi.`,
+    };
+    state.versions.push(restored);
+    return restored;
+  };
+
+  const share = (contentId: string, extra: Record<string, unknown>) => {
+    const c = content(contentId);
+    const status = {
+      contentId,
+      brandId: c.brandId,
+      versionId: c.currentVersion?.id ?? "ver_1",
+      version: c.currentVersion?.version ?? 1,
+      contentHash: c.currentVersion?.contentHash ?? "a".repeat(64),
+      mode: "approval",
+      state: "pending",
+      title: null,
+      message: null,
+      sharedAt: NOW,
+      sharedBy: "owner",
+      decidedAt: null,
+      decidedBy: null,
+      stale: false,
+      decisionSource: null,
+      decisionNote: null,
+      visible: true,
+      ...extra,
+    };
+    cm.shares.set(contentId, status);
+    return status;
+  };
+  client.clientShares = {
+    get: async (contentId: string) => {
+      const s = cm.shares.get(contentId);
+      if (!s) throw notFound("client share");
+      return s;
+    },
+    send: async (contentId: string, input: Record<string, unknown>) => {
+      cm.shareSends.push({ contentId, input });
+      return share(contentId, {
+        mode: input.mode ?? "approval",
+        title: input.title ?? null,
+        message: input.message ?? null,
+      });
+    },
+    withdraw: async (contentId: string) => {
+      if (!cm.shares.has(contentId)) throw notFound("client share");
+      cm.withdrawals.push(contentId);
+      cm.shares.delete(contentId);
+    },
+    verbalApproval: async (contentId: string, input: Record<string, unknown> = {}) => {
+      cm.verbalApprovals.push({ contentId, input });
+      const before = cm.shares.get(contentId);
+      return share(contentId, {
+        ...(before ?? { visible: false }),
+        state: "approved",
+        decidedAt: NOW,
+        decisionSource: "agency",
+        decisionNote: input.note ?? null,
+      });
+    },
+  };
+
+  client.templates = {
+    list: async (brandId: string) => ({
+      items: [...cm.templates.values()].filter((t) => t.brandId === brandId),
+      nextCursor: null,
+    }),
+    get: async (id: string) => {
+      const t = cm.templates.get(id);
+      if (!t) throw notFound("template");
+      return t;
+    },
+    create: async (input: Record<string, unknown>) => {
+      const c = content(String(input.contentId));
+      if (c.status !== "approved" && c.status !== "published") {
+        throw conflict("Yalnız onaylı ya da yayınlanmış bir post şablon olabilir.");
+      }
+      cm.templateCreates.push(input);
+      const t = {
+        id: `tpl_${cm.templateCreates.length}`,
+        brandId: c.brandId,
+        name: (input.name as string | undefined) ?? c.title,
+        description: (input.description as string | undefined) ?? "",
+        kind: "html",
+        contentType: c.type,
+        width: 1080,
+        height: 1080,
+        slideCount: 1,
+        fields: [{ key: "headline", label: "Başlık", kind: "text" }],
+      };
+      cm.templates.set(t.id, t);
+      return t;
+    },
+    update: async (id: string, input: Record<string, unknown>) => {
+      const t = cm.templates.get(id);
+      if (!t) throw notFound("template");
+      cm.templateUpdates.push({ id, input });
+      const updated = {
+        ...t,
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+      };
+      cm.templates.set(id, updated);
+      return updated;
+    },
+    delete: async (id: string) => {
+      if (!cm.templates.delete(id)) throw notFound("template");
+      cm.templateDeletes.push(id);
+    },
+  };
+
+  const assets = client.assets as Record<string, unknown>;
+  const baseAssetList = assets.list as (
+    q?: Record<string, unknown>,
+  ) => Promise<{ items: Asset[]; nextCursor: null }>;
+  assets.list = async (query?: Record<string, unknown>) => {
+    if (query?.deleted === "only") {
+      return {
+        items: cm.trashedAssets.filter((a) => !query.brandId || a.brandId === query.brandId),
+        nextCursor: null,
+      };
+    }
+    return baseAssetList(query);
+  };
+  const baseAssetDelete = assets.delete as (id: string) => Promise<void>;
+  assets.delete = async (id: string) => {
+    if ((cm.assetUsages.get(id) ?? []).some((u) => u.blocking)) {
+      state.assetDeletes.push(id);
+      throw conflict("asset is in use");
+    }
+    const record = state.assetRecords.find((a) => a.id === id);
+    await baseAssetDelete(id);
+    if (record) cm.trashedAssets.push({ ...record, deletedAt: NOW });
+  };
+  assets.usage = async (id: string) => {
+    const usages = (cm.assetUsages.get(id) ?? []).map((u) => ({
+      kind: "content",
+      contentId: null,
+      version: null,
+      productId: null,
+      conversationId: null,
+      ...u,
+    }));
+    return { assetId: id, usages, deletable: !usages.some((u) => u.blocking) };
+  };
+  assets.restore = async (id: string) => {
+    const at = cm.trashedAssets.findIndex((a) => a.id === id);
+    if (at < 0) throw notFound("asset");
+    const [record] = cm.trashedAssets.splice(at, 1);
+    const restored = { ...(record as Asset), deletedAt: null };
+    state.assetRecords.push(restored);
+    cm.assetRestores.push(id);
+    return restored;
+  };
+
+  const track = (id: string) => {
+    const t = cm.music.find((m) => m.id === id);
+    if (!t) throw notFound("track");
+    return t;
+  };
+  client.music = {
+    list: async (query?: { brandId?: string; scope?: string }) => ({
+      items: cm.music.filter((t) => {
+        const scope = query?.scope ?? "all";
+        if (scope === "global") return t.brandId === null;
+        if (scope === "brand") return t.brandId === query?.brandId;
+        return t.brandId === null || !query?.brandId || t.brandId === query.brandId;
+      }),
+      generationEnabled: cm.musicGenerationEnabled,
+      canManageGlobal: true,
+    }),
+    get: async (id: string) => track(id),
+    update: async (id: string, input: Record<string, unknown>) => {
+      const t = track(id);
+      cm.musicUpdates.push({ id, input });
+      Object.assign(t, input);
+      return t;
+    },
+    delete: async (id: string) => {
+      track(id);
+      cm.musicDeletes.push(id);
+      cm.music = cm.music.filter((m) => m.id !== id);
+    },
+    generate: async (input: Record<string, unknown>) => {
+      if (!cm.musicGenerationEnabled) throw conflict("Müzik üretimi kapalı.");
+      cm.musicGenerates.push(input);
+      const job: Job = {
+        id: `job_music_${cm.musicGenerates.length}`,
+        type: "music.generate",
+        status: "queued",
+        payload: input,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      state.jobs.push(job);
+      return job;
+    },
+  };
 }
