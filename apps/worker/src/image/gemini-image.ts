@@ -57,6 +57,9 @@ export interface GeminiImageCache {
   name: string;
 }
 
+/** The NB3 thinking level used ("minimal" verified; "low" is refused). */
+export type GeminiThinkingLevel = "minimal";
+
 export interface GeminiImageCallOptions {
   imageSize?: GeminiImageSize;
   aspectRatio?: string;
@@ -65,6 +68,13 @@ export interface GeminiImageCallOptions {
   outputMimeType?: "image/png";
   /** Time limit of one HTTP request (default 300 s; layers at least 300 s). */
   timeoutMs?: number;
+  /**
+   * How much the model thinks first (`thinkingConfig.thinkingLevel`); left out, its own default.
+   * "minimal" cut Expand from ~21 s to ~16 s with the same result (2026-12-11, 9 real tries); on
+   * Remove background it moved and enlarged the product, so only Expand asks for it. "low" is
+   * refused (HTTP 400).
+   */
+  thinkingLevel?: GeminiThinkingLevel;
   /** Keep the paid picture(s) here; a kept one is returned without a new call. */
   cache?: GeminiImageCache;
 }
@@ -347,6 +357,7 @@ export function generationConfig(config: {
   aspectRatio?: string | undefined;
   imageSize?: string | undefined;
   outputMimeType?: "image/png" | undefined;
+  thinkingLevel?: GeminiThinkingLevel | undefined;
 }): Record<string, unknown> {
   const imageConfig = {
     ...(config.task ? { task: config.task } : {}),
@@ -357,6 +368,7 @@ export function generationConfig(config: {
   return {
     responseModalities: config.modalities,
     ...(Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
+    ...(config.thinkingLevel ? { thinkingConfig: { thinkingLevel: config.thinkingLevel } } : {}),
     ...(config.outputMimeType === "image/png"
       ? { responseFormat: { image: { mimeType: "IMAGE_PNG" } } }
       : {}),
@@ -561,6 +573,7 @@ export function createGeminiImageClient(options: GeminiImageClientOptions): Gemi
           aspectRatio: request.aspectRatio,
           imageSize: request.imageSize,
           outputMimeType: request.outputMimeType,
+          thinkingLevel: request.thinkingLevel,
         }),
         imageSize: request.imageSize,
         outputImages: 1,

@@ -609,6 +609,10 @@ describe("image.edit modes: the post editor's other AI tools on the same model",
       parts.map((p) => (p.imageMetadata as { referenceType?: string })?.referenceType),
     ).toEqual(["BASE_IMAGE", "MASK", undefined]);
     expect(textOf(parts)).toEqual([imageErasePrompt()]);
+    // Only Expand asks for minimal thinking: the model's own default here
+    expect((gemini.seen[0] as unknown as SentBody).generationConfig).not.toHaveProperty(
+      "thinkingConfig",
+    );
     expect(out).toMatchObject({ composited: true, mode: "erase", width: W, height: H });
     const before = await rgbaOf(base);
     const after = await rgbaOf(state.assets.get(out.assetId)?.bytes ?? new Uint8Array());
@@ -657,6 +661,10 @@ describe("image.edit modes: the post editor's other AI tools on the same model",
     expect(textOf(parts)).toEqual([imageExpandPrompt("deniz")]);
     expect(imageExpandPrompt()).toContain(EXPAND_FILL);
     expect(imageExpandPrompt()).toMatch(/depth of field/);
+    // Expand thinks minimally (a quarter faster, the same picture; 2026-12-11)
+    expect((gemini.seen[0] as unknown as SentBody).generationConfig).toMatchObject({
+      thinkingConfig: { thinkingLevel: "minimal" },
+    });
     // Pasted back here the original left a rectangle (owner, 2026-12-11): Wecra's recomposite does it
     expect(out).toMatchObject({ mode: "expand" });
     expect(out.composited).not.toBe(true);

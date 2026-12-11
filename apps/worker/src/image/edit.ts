@@ -547,6 +547,8 @@ export function createImageEditHandler(deps: ImageEditDeps) {
                   : imageEditPrompt(prompt),
             imageSize,
             outputMimeType: "image/png",
+            // Expand only: a quarter faster, the same picture (`GeminiImageCallOptions.thinkingLevel`)
+            ...(mode === "expand" ? { thinkingLevel: "minimal" as const } : {}),
             cache,
           });
         } else {
