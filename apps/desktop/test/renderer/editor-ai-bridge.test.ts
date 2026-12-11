@@ -320,6 +320,19 @@ describe("Wecra's other tools → image.edit modes", () => {
       maskAssetId: "tmp_2",
       prompt: "deniz",
     });
+    const harmonize = await runOne({
+      action: "harmonize-image",
+      image: PICTURE,
+      mask: MASK,
+      size: { width: 280, height: 160 },
+    });
+    expect(harmonize.studio.creates[0]?.payload).toEqual({
+      mode: "harmonize",
+      baseAssetId: "tmp_1",
+      maskAssetId: "tmp_2",
+      maskMode: "alpha",
+      temporary: true,
+    });
     const noMask = await runOne({ action: "erase-object", image: PICTURE });
     expect(noMask.events[0]).toMatchObject({ type: "error", message: "Görselde bir alan seçin." });
     expect(noMask.studio.uploads).toEqual([]);
@@ -527,6 +540,7 @@ describe("what the bridge says without running", () => {
     expect(await bridge.priceLabel("edit-area")).toBe("≈ 0,045 $");
     expect(await bridge.priceLabel("erase-object")).toBe("≈ 0,045 $");
     expect(await bridge.priceLabel("expand-image")).toBe("≈ 0,045 $");
+    expect(await bridge.priceLabel("harmonize-image")).toBe("≈ 0,045 $");
     expect(await bridge.priceLabel("remove-background")).toBe("≈ 0,044 $");
     expect(await bridge.priceLabel("edit-image")).toBe("≈ 0,044 $");
     expect(await bridge.priceLabel("make-image")).toBe("≈ 0,042 $");
@@ -551,6 +565,7 @@ describe("what the bridge says without running", () => {
       "make-image",
       "edit-image",
       "expand-image",
+      "harmonize-image",
     ]) {
       expect(await bridge.supportsImage(action as never)).toBe(true);
     }

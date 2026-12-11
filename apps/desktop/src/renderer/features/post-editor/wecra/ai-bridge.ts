@@ -86,6 +86,7 @@ const STUDIO_JOBS = {
   "expand-image": "image.edit",
   "edit-image": "image.edit",
   "make-image": "image.edit",
+  "harmonize-image": "image.edit",
   "split-layers": "image.layers",
 } as const satisfies Record<ImageAction, Job["type"]>;
 type StudioAction = keyof typeof STUDIO_JOBS;
@@ -105,6 +106,7 @@ export const EDITOR_AI_MODES: Record<EditAction, ImageEditMode> = {
   "expand-image": "expand",
   "edit-image": "edit",
   "make-image": "generate",
+  "harmonize-image": "harmonize",
 };
 
 const isStudioAction = (action: string): action is StudioAction => action in STUDIO_JOBS;
@@ -126,6 +128,7 @@ export const EDITOR_AI_TIMEOUT_MS: Record<StudioAction, number> = {
   "expand-image": 300_000,
   "edit-image": 300_000,
   "make-image": 300_000,
+  "harmonize-image": 300_000,
   "split-layers": 420_000,
 };
 export const EDITOR_AI_POLL_MS = IMAGE_JOB_POLL_MS;
@@ -425,7 +428,7 @@ export class EditorAiBridge implements AiApi {
     const { ctx } = run;
     const prompt = request.prompt?.trim() ?? "";
     const mode = action === "split-layers" ? null : EDITOR_AI_MODES[action];
-    const masked = mode === "area" || mode === "erase" || mode === "expand";
+    const masked = mode === "area" || mode === "erase" || mode === "expand" || mode === "harmonize";
     const refusal =
       mode !== "generate" && !request.image
         ? "Gönderilecek görsel yok."
@@ -632,6 +635,7 @@ const FAILURES: Record<StudioAction, string> = {
   "expand-image": "Görsel genişletilemedi.",
   "edit-image": "Görsel düzenlenemedi.",
   "make-image": "Görsel üretilemedi.",
+  "harmonize-image": "Katman uyumlu hale getirilemedi.",
   "split-layers": "Görsel katmanlara ayrılamadı.",
 };
 

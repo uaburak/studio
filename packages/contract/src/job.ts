@@ -777,9 +777,21 @@ export type ImageEditMaskMode = z.infer<typeof ImageEditMaskMode>;
  * - `edit` ("İstemle düzenle"): the whole picture changed from `prompt` (+ references), no mask.
  * - `generate` ("Görsel üret"): a new picture from `prompt` (+ references) at `aspectRatio`;
  *   no picture in, no product check (an editor tool).
+ * - `harmonize` ("Uyumlu hale getir", Photoshop's Harmonize): a layer pasted onto a scene and its
+ *   mask (the layer and the room for its shadow marked); the subject relit to the scene, its
+ *   shadows drawn, its edges blended; shape, identity, text and logos kept (`prompt` optional).
  */
 export const ImageEditMode = z
-  .enum(["area", "erase", "remove-background", "upscale", "expand", "edit", "generate"])
+  .enum([
+    "area",
+    "erase",
+    "remove-background",
+    "upscale",
+    "expand",
+    "edit",
+    "generate",
+    "harmonize",
+  ])
   .meta({ id: "ImageEditMode" });
 export type ImageEditMode = z.infer<typeof ImageEditMode>;
 
@@ -795,6 +807,7 @@ export const IMAGE_EDIT_MODE_NEEDS: Record<
   expand: { base: true, mask: true, prompt: "optional" },
   edit: { base: true, mask: false, prompt: "required" },
   generate: { base: false, mask: false, prompt: "required" },
+  harmonize: { base: true, mask: true, prompt: "optional" },
 };
 
 /** An edit's mode (absent: `area`, the first one). */

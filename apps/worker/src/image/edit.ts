@@ -137,6 +137,11 @@ export const IMAGE_EDIT_MODE_TEXT: Record<
     working: "Görsel yapay zekâ ile üretiliyor (yaklaşık 15 saniye)",
     suffix: "AI görsel",
   },
+  harmonize: {
+    need: "Katmanı uyumlu hale getirmek",
+    working: "Katman sahneye yapay zekâ ile uyduruluyor (yaklaşık 15 saniye)",
+    suffix: "uyumlu",
+  },
 };
 
 /** `erase`: the white area removed and filled from its surroundings (`hint`: the owner's words). */
@@ -162,6 +167,23 @@ export function imageExpandPrompt(hint?: string): string {
     "Everything that touches the edge — leaves, stems, plants, soil, stones, horizon, walls, objects — must carry on across the edge without a break, at the same position, scale and angle. Do not make the new area blurrier or softer than the neighbouring part of the photograph; do not turn it into a studio backdrop, a flat colour or a gradient unless the photograph's own background is one; no second horizon, ground plane or vanishing point; no new subjects.",
     ...(hint?.trim() ? [`In the new area: ${hint.trim()}`] : []),
     "No frames, borders, text or logos. If any grey is left, the task has failed. Output only the image.",
+  ].join("\n");
+}
+
+/**
+ * `harmonize` (Photoshop's Harmonize): a layer pasted onto a scene, the mask marking it and the
+ * room for its shadows; the subject relit to the scene, never redrawn. Tried 2026-12-11 on a
+ * fertiliser can in a field, a man before the Eiffel Tower, a car on a mountain road and a cup in a
+ * café: the light, shadows and contact came right while the label's smallest letters and the face
+ * stayed the same.
+ */
+export function imageHarmonizePrompt(hint?: string): string {
+  return [
+    "Harmonize. The subject inside the white area of the mask was pasted onto this photo from another picture and does not belong to it yet.",
+    "Make the whole picture look like one photograph taken at the same moment with the same camera: relight the subject to match the scene's light direction, colour temperature, exposure, contrast and atmosphere; add the shadows it casts and receives (a clear contact shadow and a cast shadow where it stands on a surface, following the scene's light) and let it settle into the surface it stands on; blend its edges into the scene with no halo or cut-out line; match the scene's grain, sharpness and depth of field; reflections where the surface would show them.",
+    "Keep the subject itself: its exact shape, size, position, pose and proportions. A person stays the same person: the same face, features, expression, hair and clothes. Every letter, number and logo stays exactly as it is. Relight it, do not redraw it.",
+    ...(hint?.trim() ? [`Note: ${hint.trim()}`] : []),
+    "Change nothing outside the white area of the mask. No new objects, no text. Output only the image.",
   ].join("\n");
 }
 
@@ -544,7 +566,9 @@ export function createImageEditHandler(deps: ImageEditDeps) {
                 ? imageErasePrompt(prompt)
                 : mode === "expand"
                   ? imageExpandPrompt(prompt)
-                  : imageEditPrompt(prompt),
+                  : mode === "harmonize"
+                    ? imageHarmonizePrompt(prompt)
+                    : imageEditPrompt(prompt),
             imageSize,
             outputMimeType: "image/png",
             // Expand only: a quarter faster, the same picture (`GeminiImageCallOptions.thinkingLevel`)

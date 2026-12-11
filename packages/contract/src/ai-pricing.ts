@@ -272,7 +272,11 @@ export function estimateImageEditUsd(
   const picture = imageOutputTokens(model, imageSize);
   // Pictures in: the picture (none to generate) and its mask (area, erase, expand) + references.
   const own =
-    mode === "generate" ? 0 : mode === "area" || mode === "erase" || mode === "expand" ? 2 : 1;
+    mode === "generate"
+      ? 0
+      : mode === "area" || mode === "erase" || mode === "expand" || mode === "harmonize"
+        ? 2
+        : 1;
   const refs =
     mode === "upscale" || mode === "remove-background" ? 0 : Math.max(0, Math.floor(references));
   // An upscale sends no text and the model doesn't think (docs/NB3-API-NOTLARI.md §6).
@@ -303,7 +307,8 @@ export type ImageEditEstimateMode =
   | "upscale"
   | "expand"
   | "edit"
-  | "generate";
+  | "generate"
+  | "harmonize";
 
 // --- OpenAI -------------------------------------------------------------------------------------
 

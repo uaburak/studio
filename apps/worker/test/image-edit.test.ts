@@ -25,6 +25,7 @@ import {
   imageEditPrompt,
   imageErasePrompt,
   imageExpandPrompt,
+  imageHarmonizePrompt,
   imageWholeEditPrompt,
   REMOVE_BACKGROUND_PROMPT,
   readEditMask,
@@ -673,6 +674,38 @@ describe("image.edit modes: the post editor's other AI tools on the same model",
       expect([...after.data.subarray((20 * W + x) * 4, (20 * W + x) * 4 + 4)]).toEqual([
         0xc0, 0x39, 0x2b, 255,
       ]);
+  });
+
+  it("harmonize: the masked edit with the fixed prompt (+ the owner's note), model's own thinking, the answer as it came", async () => {
+    const { api, state } = createFakeApi({ brands: [fakeBrand()] });
+    const W = 64;
+    const H = 80;
+    seed(state, BASE_ID, await solid(W, H, "#3080c0"), temp("gecici-gorsel.png"));
+    seed(state, MASK_ID, await alphaMask(W, H), temp("gecici-maske.png"));
+    const gemini = geminiAnswer(await solid(W, H, "#808080"));
+    const deps = makeDeps(api, gemini.fetchFn);
+    const payload = ImageEditPayload.parse({
+      mode: "harmonize",
+      baseAssetId: BASE_ID,
+      maskAssetId: MASK_ID,
+      maskMode: "alpha",
+      prompt: "akşam ışığı",
+      temporary: true,
+    });
+    const out = ImageEditOutput.parse(
+      await createImageEditHandler(deps).run(payload, ctxFor(payload).ctx),
+    );
+    const sent = gemini.seen[0] as unknown as SentBody;
+    const parts = sent.contents[0]?.parts ?? [];
+    expect(
+      parts.map((p) => (p.imageMetadata as { referenceType?: string })?.referenceType),
+    ).toEqual(["BASE_IMAGE", "MASK", undefined]);
+    expect(textOf(parts)).toEqual([imageHarmonizePrompt("akşam ışığı")]);
+    expect(imageHarmonizePrompt()).toMatch(/same face/);
+    expect(imageHarmonizePrompt()).toMatch(/do not redraw/);
+    expect(sent.generationConfig).not.toHaveProperty("thinkingConfig");
+    expect(out).toMatchObject({ mode: "harmonize", width: W, height: H });
+    expect(out.composited).not.toBe(true);
   });
 
   it("edit: the picture plain + the words, PNG, at the picture's size", async () => {
