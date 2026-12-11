@@ -182,6 +182,12 @@ const REWRITES = [
     '{mode !== "dev" && <ToolButton icon="24.actions"',
     '{mode !== "dev" && !hideActions && <ToolButton icon="24.actions"',
   ],
+  // The line after a mode's slot is Actions' (no Actions here: Studio's dock draws its own line)
+  [
+    "src/renderer/src/ds/components/EditorToolbar.tsx",
+    '          {slot}\n          {mode !== "dev" && <ToolbarDivider />}',
+    '          {slot}\n          {mode !== "dev" && !hideActions && <ToolbarDivider />}',
+  ],
   // Keys and the clipboard: only what happens in the editor's places (the canvas, its panels,
   // its overlays) — Studio's fields, buttons and chat keep theirs.
   [
