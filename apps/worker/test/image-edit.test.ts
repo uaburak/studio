@@ -627,7 +627,7 @@ describe("image.edit modes: the post editor's other AI tools on the same model",
     expect(state.assetDeletes).toEqual([BASE_ID, MASK_ID]);
   });
 
-  it("expand: the new area holds the picture's edge colours for the model (not grey), the original area composited back exactly (hard mask)", async () => {
+  it("expand: the new area holds the picture's edge colours for the model (not grey); the answer comes back as it is (the editor puts the original back, tone-matched)", async () => {
     const { api, state } = createFakeApi({ brands: [fakeBrand()] });
     const W = 60;
     const H = 40;
@@ -655,13 +655,14 @@ describe("image.edit modes: the post editor's other AI tools on the same model",
     expect([...sent.data.subarray(0, 4)]).toEqual([10, 120, 40, 255]);
     expect([...sent.data.subarray((W - 1) * 4, W * 4)]).toEqual([10, 120, 40, 255]);
     expect(textOf(parts)).toEqual([imageExpandPrompt("deniz")]);
-    expect(out).toMatchObject({ composited: true, mode: "expand" });
+    // Pasted back here the original left a rectangle (owner, 2026-12-11): Wecra's recomposite does it
+    expect(out).toMatchObject({ mode: "expand" });
+    expect(out.composited).not.toBe(true);
     const after = await rgbaOf(state.assets.get(out.assetId)?.bytes ?? new Uint8Array());
-    for (let y = 0; y < H; y++)
-      for (let x = 0; x < W; x++) {
-        const px = [...after.data.subarray((y * W + x) * 4, (y * W + x) * 4 + 4)];
-        expect(px).toEqual(inner(x) ? [10, 120, 40, 255] : [0xc0, 0x39, 0x2b, 255]);
-      }
+    for (const x of [0, 30, W - 1])
+      expect([...after.data.subarray((20 * W + x) * 4, (20 * W + x) * 4 + 4)]).toEqual([
+        0xc0, 0x39, 0x2b, 255,
+      ]);
   });
 
   it("edit: the picture plain + the words, PNG, at the picture's size", async () => {

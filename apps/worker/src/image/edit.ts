@@ -21,8 +21,8 @@
  *   mask the picture's own pixels).
  * - `expand`: the larger canvas (its new area filled with the picture's own edge colours smeared
  *   outward, `smearEdges` — not grey, which NB3 continued as a grey studio backdrop) + its mask
- *   (the new area); composited with the hard mask — the original area is the picture's, byte for
- *   byte.
+ *   (the new area); the answer comes back as it is: the editor puts the original back itself, the
+ *   answer's tone matched to it where they meet (a paste here left a rectangle, 2026-12-11).
  * - `remove-background`: the picture as a plain part with `background: TRANSPARENT` (an RGBA PNG,
  *   docs/NB3-API-NOTLARI.md §5), brought to the picture's size.
  * - `edit`: the picture as a plain part + references + the owner's words, at the picture's size.
@@ -659,8 +659,11 @@ export function createImageEditHandler(deps: ImageEditDeps) {
           ctx.progress(0.7, "Daha önce düzeltilen görsel kullanılıyor (yeniden ücret yok)");
         }
 
-        // Erase and expand keep the picture outside the mask always; area when asked.
-        const composite = payload.composite === true || mode === "erase" || mode === "expand";
+        // Erase keeps the picture outside the mask always; area when asked. Expand never: the model
+        // redraws the original part in a slightly different light, and pasted back here it left a
+        // rectangle (owner, 2026-12-11). The editor puts the original back itself, the answer's tone
+        // matched to it where they meet (Wecra `recomposite`), which needs the answer as it came.
+        const composite = payload.composite === true || mode === "erase";
         let uploaded = await loadUploaded(dir);
         if (!uploaded) {
           ctx.progress(0.8, "Sonuç hazırlanıyor");
