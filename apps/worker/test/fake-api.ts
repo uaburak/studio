@@ -13,21 +13,26 @@ import {
   type AssetAnalysisPut,
   allocateMentionSlugs,
   assetMatchesQuery,
+  type BestTimes,
   type Brand,
   type BrandCheckSettings,
   BrandCheckSettingsPut,
   type BrandCreate,
   type BrandKit,
   BrandKitPut,
+  type BrandPerformance,
   type BrandProduct,
   BrandProductCreate,
   type BrandProfile,
   type BrandProfileCreate,
   type BrandSkill,
   BrandSkillCreate,
+  type CommentListQuery,
+  type CommentThread,
   type Content,
   type ContentCheckRun,
   ContentCheckRunCreate,
+  type ContentPerformance,
   type ContentStatus,
   type ContentVersion,
   type ContentVersionCreate,
@@ -44,6 +49,7 @@ import {
   type JobCreate,
   type Message,
   type MessagePart,
+  type PerformanceSummary,
   type Plan,
   type PlanAccept,
   type PlanGenerate,
@@ -101,6 +107,8 @@ export interface FakeApiState {
   scheduleOutcomes: { id: string; outcome: WorkerScheduleOutcome }[];
   /** Local publishing (claims, saved publisher states, stale-claim sweeps); see `workerSchedules`. */
   publishing?: FakePublishingState;
+  /** Comments and performance (engagement-tools.ts); see `engagementState`. */
+  engagement?: FakeEngagementState;
   jobs: Job[];
   assetRecords: Asset[];
   /** `assets.delete` calls (asset ids, in order); the record and its bytes go. */
@@ -156,6 +164,17 @@ export interface FakePublishingState {
   claimedAt: Map<string, number>;
   /** Make the next N state saves fail (API down). */
   failSaves: number;
+}
+
+/** Comment inbox and statistics the chat's engagement tools read and change. */
+export interface FakeEngagementState {
+  threads: CommentThread[];
+  /** Calls in order: `[method, id or null, body / query]`. */
+  calls: [string, string | null, unknown][];
+  brandPerformance: Map<string, BrandPerformance>;
+  bestTimes: Map<string, BestTimes>;
+  summaries: Map<string, PerformanceSummary>;
+  contentPerformance: Map<string, ContentPerformance>;
 }
 
 export function fakeRun(overrides: Partial<AgentRun> = {}): AgentRun {
@@ -1452,6 +1471,163 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
       maxLatenessMs: publishingState().maxLatenessMs,
     }),
     report: async () => ({ cloud: null, syncRequestedAt: null }),
+  };
+
+  // --- comments and performance (engagement-tools.ts) ---------------------------------------
+  function engagementState(): FakeEngagementState {
+    state.engagement ??= {
+      threads: [],
+      calls: [],
+      brandPerformance: new Map(),
+      bestTimes: new Map(),
+      summaries: new Map(),
+      contentPerformance: new Map(),
+    };
+    return state.engagement;
+  }
+  const findThread = (id: string): CommentThread => {
+    const t = engagementState().threads.find((x) => x.id === id);
+    if (!t) throw new ApiError("comment not found", 404, "not_found");
+    return t;
+  };
+  const engagementJob = (type: string, payload: Record<string, unknown>): Job => {
+    const job: Job = {
+      id: `job_created_${state.jobs.length + 1}`,
+      type,
+      status: "queued",
+      payload,
+      createdAt: NOW,
+      updatedAt: NOW,
+    } as Job;
+    state.jobs.push(job);
+    return job;
+  };
+  const noData = (what: string) => new ApiError(`${what} not found`, 404, "not_found");
+  (client as Record<string, unknown>).comments = {
+    list: async (query: CommentListQuery = {}) => {
+      const e = engagementState();
+      e.calls.push(["list", null, query]);
+      const items = e.threads.filter(
+        (t) =>
+          (!query.brandId || t.brandId === query.brandId) &&
+          (!query.contentId || t.contentId === query.contentId) &&
+          (query.filter !== "unread" || t.readAt === null) &&
+          (query.filter !== "unanswered" || !t.answered),
+      );
+      return { items: items.slice(0, Number(query.limit ?? 50)), nextCursor: null };
+    },
+    get: async (id: string) => findThread(id),
+    summary: async (query: { brandId?: string } = {}) => {
+      const e = engagementState();
+      e.calls.push(["summary", null, query]);
+      const ts = e.threads.filter((t) => !query.brandId || t.brandId === query.brandId);
+      const brandIds = [...new Set(ts.map((t) => t.brandId))];
+      return {
+        unread: ts.filter((t) => t.readAt === null).length,
+        brands: brandIds.map((brandId) => ({
+          brandId,
+          unread: ts.filter((t) => t.brandId === brandId && t.readAt === null).length,
+          unanswered: ts.filter((t) => t.brandId === brandId && !t.answered).length,
+        })),
+        contents: [],
+        lastSyncAt: NOW,
+        needsReconnect: [],
+      };
+    },
+    reply: async (id: string, input: { text: string }) => {
+      const t = findThread(id);
+      engagementState().calls.push(["reply", id, input]);
+      t.answered = true;
+      t.pendingAction = {
+        id: `cact_${engagementState().calls.length}`,
+        kind: "reply",
+        status: "pending",
+        text: input.text,
+        error: null,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      return t;
+    },
+    moderate: async (id: string, input: { action: "hide" | "unhide" | "delete" }) => {
+      const t = findThread(id);
+      engagementState().calls.push(["moderate", id, input]);
+      t.pendingAction = {
+        id: `cact_${engagementState().calls.length}`,
+        kind: input.action,
+        status: "pending",
+        text: null,
+        error: null,
+        createdAt: NOW,
+        updatedAt: NOW,
+      };
+      return t;
+    },
+    retryAction: async (id: string) => {
+      const t = findThread(id);
+      if (t.pendingAction?.status !== "failed") {
+        throw new ApiError("Yeniden denenecek bir işlem yok.", 409, "conflict");
+      }
+      engagementState().calls.push(["retry", id, null]);
+      t.pendingAction = { ...t.pendingAction, status: "pending", error: null };
+      return t;
+    },
+    read: async (input: {
+      ids?: string[];
+      brandId?: string;
+      contentId?: string;
+      unread?: boolean;
+    }) => {
+      const e = engagementState();
+      e.calls.push(["read", null, input]);
+      const hit = e.threads.filter((t) =>
+        input.ids
+          ? input.ids.includes(t.id)
+          : (!input.brandId || t.brandId === input.brandId) &&
+            (!input.contentId || t.contentId === input.contentId),
+      );
+      for (const t of hit) t.readAt = input.unread ? null : NOW;
+      return { updated: hit.length };
+    },
+    suggest: async (id: string, input: { instruction?: string } = {}) => {
+      findThread(id);
+      engagementState().calls.push(["suggest", id, input]);
+      return engagementJob("comments.suggest", { commentId: id, ...input });
+    },
+    sync: async (input: { brandId?: string } = {}) => {
+      engagementState().calls.push(["sync", null, input]);
+      return engagementJob("comments.sync", input);
+    },
+  };
+  (client as Record<string, unknown>).insights = {
+    brand: async (brandId: string, query: unknown) => {
+      engagementState().calls.push(["insights.brand", brandId, query]);
+      const p = engagementState().brandPerformance.get(brandId);
+      if (!p) throw noData("performance");
+      return p;
+    },
+    bestTimes: async (brandId: string, query: unknown) => {
+      engagementState().calls.push(["insights.bestTimes", brandId, query]);
+      const b = engagementState().bestTimes.get(brandId);
+      if (!b) throw noData("best times");
+      return b;
+    },
+    summary: async (brandId: string, query: unknown) => {
+      engagementState().calls.push(["insights.summary", brandId, query]);
+      const s = engagementState().summaries.get(brandId);
+      if (!s) throw noData("summary");
+      return s;
+    },
+    sync: async (input: { brandId?: string; contentId?: string } = {}) => {
+      engagementState().calls.push(["insights.sync", null, input]);
+      return engagementJob("insights.sync", input);
+    },
+  };
+  (client.contents as Record<string, unknown>).performance = async (id: string) => {
+    engagementState().calls.push(["contents.performance", id, null]);
+    const p = engagementState().contentPerformance.get(id);
+    if (!p) throw noData("content performance");
+    return p;
   };
 
   const api: StudioApi = {

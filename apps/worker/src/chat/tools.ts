@@ -128,6 +128,12 @@ import {
   type OwnerMessage,
   resolveDeviceFrameRequest,
 } from "./device-frame.ts";
+import {
+  ENGAGEMENT_TOOL_LABELS,
+  ENGAGEMENT_TOOL_NAMES,
+  ENGAGEMENT_TOOLS,
+  executeEngagementTool,
+} from "./engagement-tools.ts";
 import { estimateLine } from "./estimate-text.ts";
 import { compactPlanSchedule, planScheduleDetail } from "./plan-schedule.ts";
 import {
@@ -1202,6 +1208,8 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   ...PUBLISH_TOOLS,
   // The Mac's tools: status and consent-gated installs (tool-manager-tools.ts).
   ...TOOL_MANAGER_TOOLS,
+  // Comments and performance (N15 / N16; engagement-tools.ts). Owner chat only.
+  ...ENGAGEMENT_TOOLS,
 ];
 
 /**
@@ -1928,6 +1936,9 @@ export class StudioToolExecutor {
       };
     }
 
+    // Comments and performance (engagement-tools.ts): replies and moderation ask on a card.
+    if (ENGAGEMENT_TOOL_NAMES.has(name)) return this.runEngagementTool(stepId, name, args);
+
     switch (name) {
       case "list_brands":
         return this.runSafe(stepId, name, "Markalar listeleniyor…", "Markalar okundu", () =>
@@ -2333,6 +2344,68 @@ export class StudioToolExecutor {
           label: doneLabel,
           state: "done",
           summary: out.summary.slice(0, 300),
+        },
+        stepIndex,
+      );
+      return { data: out.data, isError: false };
+    } catch (error) {
+      return this.failStep(stepId, tool, runningLabel, stepIndex, error);
+    }
+  }
+
+  /**
+   * Comments and performance (engagement-tools.ts): one step per call; replying, moderating and
+   * retrying go through a consent card on that step (the card warns after web reads).
+   */
+  private async runEngagementTool(
+    stepId: string,
+    tool: string,
+    args: Record<string, unknown>,
+  ): Promise<StudioToolExecutionResult> {
+    const [runningLabel, doneLabel] = ENGAGEMENT_TOOL_LABELS[tool] ?? ["Çalışıyor…", "Bitti"];
+    this.options.signal.throwIfAborted();
+    const stepIndex = await this.options.writer.setPart({
+      type: "tool_step",
+      id: stepId,
+      name: tool,
+      label: runningLabel,
+      state: "running",
+      summary: null,
+    });
+    try {
+      const out = await executeEngagementTool(
+        {
+          api: this.options.api,
+          signal: this.options.signal,
+          brandFor: async (raw) => {
+            const brand = await this.resolveBrand(await this.requireBrandId(raw));
+            return { id: brand.id, name: brand.name };
+          },
+          brandIdOrNull: (raw) => this.brandIdFor(raw),
+          consent: (input) =>
+            this.awaitConsent({
+              tool,
+              title: input.title,
+              detail: input.detail,
+              stepId,
+              stepIndex,
+              doneLabel,
+            }),
+          webContentRead: () => this.webContentRead,
+        },
+        tool,
+        args,
+      );
+      // A declined card already closed the step ("Kullanıcı izin vermedi" / "Onay süresi doldu").
+      if (out.data.allowed === false) return { data: out.data, isError: false };
+      await this.options.writer.setPart(
+        {
+          type: "tool_step",
+          id: stepId,
+          name: tool,
+          label: doneLabel,
+          state: "done",
+          summary: out.summary ? out.summary.slice(0, 300) : null,
         },
         stepIndex,
       );
