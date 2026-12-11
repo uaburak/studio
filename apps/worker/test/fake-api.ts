@@ -27,6 +27,8 @@ import {
   type BrandProfileCreate,
   type BrandSkill,
   BrandSkillCreate,
+  type BrandSkillVersion,
+  type BrandUser,
   type CommentListQuery,
   type CommentThread,
   type Content,
@@ -149,6 +151,8 @@ export interface FakeApiState {
   specialDays: SpecialDay[];
   planningCalls: { brandId: string; periodStart: string; periodEnd: string }[];
   closed: boolean;
+  /** Brand administration, plan items and schedules (brand-admin-tools.ts); see the block below. */
+  brandAdmin: FakeBrandAdminState;
   /** Posts / media / music management fakes (content-media-tools.ts); see `installContentMediaFakes`. */
   contentMedia?: ContentMediaFakeState;
   /** Simulate the owner clicking Allow or Deny on a pending consent card. */
@@ -286,6 +290,7 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
     specialDays: [],
     planningCalls: [],
     closed: false,
+    brandAdmin: emptyBrandAdminState(),
     decideConsent(consentId: string, allow: boolean) {
       const idx = state.parts.findIndex((p) => p.type === "consent" && p.consentId === consentId);
       const card = idx >= 0 ? state.parts[idx] : undefined;
@@ -1634,6 +1639,8 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
 
   installContentMediaFakes(client as unknown as Record<string, Record<string, unknown>>, state);
 
+  installBrandAdminFakes(client as unknown as Record<string, Record<string, unknown>>, state);
+
   const api: StudioApi = {
     client: client as unknown as ApiClient,
     baseUrl: "http://fake",
@@ -1644,6 +1651,434 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
     },
   };
   return { api, state };
+}
+
+// --- Brand administration, plan items and schedules (brand-admin-tools.ts) ------------------------
+
+export interface FakeBrandAdminState {
+  skillVersions: BrandSkillVersion[];
+  brandUpdates: { id: string; input: Record<string, unknown> }[];
+  productDeletes: string[];
+  users: BrandUser[];
+  /** Answer 403 on the brand-user routes (the API refuses the worker token there). */
+  usersForbidden: boolean;
+  userCreates: { brandId: string; input: Record<string, unknown> }[];
+  invites: { brandId: string; userId: string }[];
+  planRejects: { id: string; reason?: string }[];
+  planItemAdds: { id: string; input: Record<string, unknown> }[];
+  planItemRemoves: { id: string; itemId: string }[];
+  scheduleCancels: string[];
+  scheduleUpdates: { id: string; scheduledAt: string }[];
+  preflights: Record<string, unknown>[];
+  planningSettings: Map<string, { sectorTags: string[]; disabledCategories: string[] }>;
+  seriesSettings: Map<
+    string,
+    { disabledFamilies: string[]; rhythm: string; customGrounds: string[] }
+  >;
+  aiCaps: Map<string, number | null>;
+  locations: Map<string, { id: string; name: string }[]>;
+  overrides: { year: number; ramazanBayrami: string | null; kurbanBayrami: string | null }[];
+  profileUpdates: { brandId: string; version: number; input: Record<string, unknown> }[];
+}
+
+export function emptyBrandAdminState(): FakeBrandAdminState {
+  return {
+    skillVersions: [],
+    brandUpdates: [],
+    productDeletes: [],
+    users: [],
+    usersForbidden: false,
+    userCreates: [],
+    invites: [],
+    planRejects: [],
+    planItemAdds: [],
+    planItemRemoves: [],
+    scheduleCancels: [],
+    scheduleUpdates: [],
+    preflights: [],
+    planningSettings: new Map(),
+    seriesSettings: new Map(),
+    aiCaps: new Map(),
+    locations: new Map(),
+    overrides: [],
+    profileUpdates: [],
+  };
+}
+
+function installBrandAdminFakes(
+  client: Record<string, Record<string, unknown>>,
+  state: FakeApiState,
+): void {
+  const a = state.brandAdmin;
+  const notFound = (what: string) => new ApiError(`${what} not found`, 404, "not_found");
+  const forbidden = () => {
+    if (a.usersForbidden) throw new ApiError("only the owner", 403, "forbidden");
+  };
+  const ensure = (key: string) => {
+    client[key] ??= {};
+    return client[key] as Record<string, unknown>;
+  };
+  const skillAt = (brandId: string, skillId: string) => {
+    const i = state.skills.findIndex((x) => x.brandId === brandId && x.id === skillId);
+    if (i < 0) throw notFound("skill");
+    return i;
+  };
+  const addVersion = (s: BrandSkill, origin: BrandSkill["origin"], note = "") =>
+    a.skillVersions.push({
+      id: `skv_${a.skillVersions.length + 1}`,
+      skillId: s.id,
+      brandId: s.brandId,
+      version: s.version,
+      name: s.name,
+      description: s.description,
+      body: s.body,
+      origin,
+      note,
+      jobId: null,
+      createdAt: NOW,
+    });
+  const versionsOf = (skillId: string) => {
+    const s = state.skills.find((x) => x.id === skillId);
+    if (s && !a.skillVersions.some((v) => v.skillId === skillId && v.version === s.version)) {
+      addVersion(s, s.origin);
+    }
+    return a.skillVersions.filter((v) => v.skillId === skillId);
+  };
+
+  const skills = ensure("brandSkills");
+  const createSkill = skills.create as (b: string, i: unknown) => Promise<BrandSkill>;
+  Object.assign(skills, {
+    create: async (brandId: string, raw: unknown) => {
+      const created = await createSkill(brandId, raw);
+      addVersion(created, created.origin);
+      return created;
+    },
+    get: async (brandId: string, skillId: string) => state.skills[skillAt(brandId, skillId)],
+    update: async (brandId: string, skillId: string, input: Record<string, unknown>) => {
+      const i = skillAt(brandId, skillId);
+      const before = state.skills[i] as BrandSkill;
+      versionsOf(skillId);
+      const textChanged = ["name", "description", "body"].some(
+        (k) => input[k] !== undefined && input[k] !== before[k as keyof BrandSkill],
+      );
+      const next: BrandSkill = {
+        ...before,
+        ...(input.name !== undefined ? { name: input.name as string } : {}),
+        ...(input.description !== undefined ? { description: input.description as string } : {}),
+        ...(input.body !== undefined ? { body: input.body as string } : {}),
+        ...(input.enabled !== undefined ? { enabled: input.enabled as boolean } : {}),
+        version: textChanged ? before.version + 1 : before.version,
+        origin: textChanged ? "manual" : before.origin,
+        updatedAt: NOW,
+      };
+      state.skills[i] = next;
+      if (textChanged) addVersion(next, "manual", (input.note as string) ?? "");
+      return next;
+    },
+    versions: {
+      list: async (_brandId: string, skillId: string) => ({
+        items: [...versionsOf(skillId)].sort((x, y) => y.version - x.version),
+        nextCursor: null,
+      }),
+      get: async (_brandId: string, skillId: string, version: number) => {
+        const v = versionsOf(skillId).find((x) => x.version === version);
+        if (!v) throw notFound("skill version");
+        return v;
+      },
+      restore: async (brandId: string, skillId: string, version: number) => {
+        const i = skillAt(brandId, skillId);
+        const v = versionsOf(skillId).find((x) => x.version === version);
+        if (!v) throw notFound("skill version");
+        const before = state.skills[i] as BrandSkill;
+        const next: BrandSkill = {
+          ...before,
+          name: v.name,
+          description: v.description,
+          body: v.body,
+          version: before.version + 1,
+          origin: "restore",
+          updatedAt: NOW,
+        };
+        state.skills[i] = next;
+        addVersion(next, "restore", `v${version}`);
+        return next;
+      },
+    },
+  });
+
+  Object.assign(ensure("brandProfiles"), {
+    update: async (brandId: string, version: number, input: Record<string, unknown>) => {
+      const i = state.profileHistory.findIndex(
+        (p) => p.brandId === brandId && p.version === version,
+      );
+      if (i < 0) throw notFound("profile");
+      const p = state.profileHistory[i] as BrandProfile;
+      if (p.status !== "draft") throw conflict("only drafts can be edited");
+      a.profileUpdates.push({ brandId, version, input });
+      const next = { ...p, ...input, updatedAt: NOW } as BrandProfile;
+      state.profileHistory[i] = next;
+      return next;
+    },
+  });
+
+  Object.assign(ensure("brands"), {
+    update: async (id: string, input: Record<string, unknown>) => {
+      const i = state.brands.findIndex((b) => b.id === id);
+      if (i < 0) throw notFound("brand");
+      a.brandUpdates.push({ id, input });
+      const next = { ...(state.brands[i] as Brand), ...input, updatedAt: NOW } as Brand;
+      state.brands[i] = next;
+      return next;
+    },
+  });
+
+  Object.assign(ensure("brandProducts"), {
+    delete: async (brandId: string, productId: string) => {
+      const i = state.products.findIndex((p) => p.brandId === brandId && p.id === productId);
+      if (i < 0) throw notFound("product");
+      state.products.splice(i, 1);
+      a.productDeletes.push(productId);
+    },
+  });
+
+  const invite = () => ({ token: `sui_${"x".repeat(40)}`, expiresAt: "2026-11-23T10:00:00.000Z" });
+  Object.assign(ensure("brandUsers"), {
+    list: async (brandId: string) => {
+      forbidden();
+      return { items: a.users.filter((u) => u.brandIds.includes(brandId)) };
+    },
+    create: async (brandId: string, input: Record<string, unknown>) => {
+      forbidden();
+      if ("password" in input) throw new Error("the chat never sets a password");
+      a.userCreates.push({ brandId, input });
+      const user = {
+        id: `user_${a.users.length + 1}`,
+        tenantId: "tenant_1",
+        email: (input.email as string) ?? null,
+        username: (input.username as string) ?? null,
+        name: input.name as string,
+        role: input.role as BrandUser["role"],
+        roleLabel: input.role === "client" ? "Müşteri" : "Admin",
+        status: "invited",
+        brandIds: [brandId],
+        createdAt: NOW,
+        updatedAt: NOW,
+      } as BrandUser;
+      a.users.push(user);
+      return { user, invite: invite() };
+    },
+    invite: async (brandId: string, userId: string) => {
+      forbidden();
+      const user = a.users.find((u) => u.id === userId && u.brandIds.includes(brandId));
+      if (!user) throw notFound("user");
+      a.invites.push({ brandId, userId });
+      return { user, invite: invite() };
+    },
+    aiSpend: async (brandId: string) => {
+      forbidden();
+      const cap = a.aiCaps.get(brandId) ?? null;
+      const totals = { usd: 0, calls: 0 };
+      return {
+        brandId,
+        currency: "USD",
+        today: totals,
+        month: totals,
+        monthlyCapUsd: cap,
+        remainingUsd: cap,
+        usedPercent: cap === null ? null : 0,
+        warning: false,
+        exhausted: false,
+        dayStart: NOW,
+        monthStart: NOW,
+      };
+    },
+    setAiCap: async (brandId: string, input: { monthlyUsd: number | null }) => {
+      forbidden();
+      a.aiCaps.set(brandId, input.monthlyUsd);
+      return (client.brandUsers as { aiSpend: (b: string) => Promise<unknown> }).aiSpend(brandId);
+    },
+  });
+
+  const planning = ensure("planning");
+  Object.assign(planning, {
+    settings: async (brandId: string) => ({
+      brandId,
+      sectorTags: [],
+      disabledCategories: [],
+      suggestedTags: [],
+      updatedAt: null,
+      ...a.planningSettings.get(brandId),
+    }),
+    putSettings: async (
+      brandId: string,
+      input: { sectorTags: string[]; disabledCategories: string[] },
+    ) => {
+      a.planningSettings.set(brandId, input);
+      return { brandId, ...input, suggestedTags: [], updatedAt: NOW };
+    },
+    overrides: async () => ({ overrides: a.overrides, updatedAt: null }),
+    putOverrides: async (input: { overrides: FakeBrandAdminState["overrides"] }) => {
+      a.overrides = input.overrides;
+      return { overrides: input.overrides, updatedAt: NOW };
+    },
+  });
+
+  Object.assign(ensure("brandSeries"), {
+    get: async (brandId: string) => ({
+      brandId,
+      profile: null,
+      settings: a.seriesSettings.get(brandId) ?? {
+        disabledFamilies: [],
+        rhythm: "auto",
+        customGrounds: [],
+      },
+      next: null,
+      updatedAt: null,
+    }),
+    putSettings: async (
+      brandId: string,
+      input: FakeBrandAdminState["seriesSettings"] extends Map<string, infer V> ? V : never,
+    ) => {
+      a.seriesSettings.set(brandId, input);
+      return { brandId, profile: null, settings: input, next: null, updatedAt: NOW };
+    },
+    refresh: async (brandId: string) =>
+      (client.jobs as { create: (i: JobCreate) => Promise<Job> }).create({
+        type: "brand.series_profile",
+        brandId,
+        payload: {},
+      }),
+  });
+
+  Object.assign(ensure("publishLocations"), {
+    list: async (brandId: string) => ({ items: a.locations.get(brandId) ?? [] }),
+    add: async (brandId: string, input: { id: string; name: string }) => {
+      const list = [...(a.locations.get(brandId) ?? []).filter((l) => l.id !== input.id), input];
+      a.locations.set(brandId, list);
+      return { items: list };
+    },
+    remove: async (brandId: string, locationId: string) => {
+      const list = (a.locations.get(brandId) ?? []).filter((l) => l.id !== locationId);
+      a.locations.set(brandId, list);
+      return { items: list };
+    },
+  });
+
+  const planAt = (id: string) => {
+    const p = state.storedPlans.get(id);
+    if (!p) throw notFound("plan");
+    return p;
+  };
+  Object.assign(ensure("plans"), {
+    reject: async (id: string, input: { reason?: string } = {}) => {
+      const p = planAt(id);
+      a.planRejects.push({ id, ...input });
+      const next: Plan = { ...p, status: "rejected", decidedAt: NOW };
+      state.storedPlans.set(id, next);
+      return next;
+    },
+    addItem: async (id: string, input: Record<string, unknown>) => {
+      const p = planAt(id);
+      a.planItemAdds.push({ id, input });
+      const item = {
+        id: `item_added_${a.planItemAdds.length}`,
+        planId: id,
+        position: p.items.length,
+        date: null,
+        brief: "",
+        pillar: null,
+        hook: null,
+        imageSlot: "none",
+        imageBrief: null,
+        productIds: [],
+        imageView: null,
+        similar: [],
+        contentId: null,
+        generation: null,
+        createdAt: NOW,
+        updatedAt: NOW,
+        ...input,
+        status: p.status === "accepted" ? "accepted" : "proposed",
+      } as unknown as Plan["items"][number];
+      const next: Plan = { ...p, revision: p.revision + 1, items: [...p.items, item] };
+      state.storedPlans.set(id, next);
+      return next;
+    },
+    removeItem: async (id: string, itemId: string) => {
+      const p = planAt(id);
+      if (!p.items.some((i) => i.id === itemId)) throw notFound("plan item");
+      a.planItemRemoves.push({ id, itemId });
+      const next: Plan = {
+        ...p,
+        revision: p.revision + 1,
+        items: p.items.filter((i) => i.id !== itemId),
+      };
+      state.storedPlans.set(id, next);
+      return { plan: next, trashedContentId: null };
+    },
+  });
+
+  const scheduleAt = (id: string) => {
+    const i = state.schedules.findIndex((x) => x.id === id);
+    if (i < 0) throw notFound("schedule");
+    return i;
+  };
+  const schedules = ensure("schedules");
+  Object.assign(schedules, {
+    list: async (query: { brandId?: string; status?: string; contentId?: string } = {}) => ({
+      items: state.schedules.filter(
+        (s) =>
+          (!query.brandId || s.brandId === query.brandId) &&
+          (!query.status || s.status === query.status) &&
+          (!query.contentId || s.contentId === query.contentId),
+      ),
+      nextCursor: null,
+    }),
+    cancel: async (id: string) => {
+      const i = scheduleAt(id);
+      a.scheduleCancels.push(id);
+      const next: Schedule = {
+        ...(state.schedules[i] as Schedule),
+        status: "cancelled",
+        cancelledAt: NOW,
+      };
+      state.schedules[i] = next;
+      return next;
+    },
+    update: async (id: string, input: { scheduledAt: string }) => {
+      const i = scheduleAt(id);
+      a.scheduleUpdates.push({ id, scheduledAt: input.scheduledAt });
+      const next: Schedule = {
+        ...(state.schedules[i] as Schedule),
+        scheduledAt: input.scheduledAt,
+      };
+      state.schedules[i] = next;
+      return next;
+    },
+    preflight: async (input: Record<string, unknown>) => {
+      a.preflights.push(input);
+      const content = state.contents.get(input.contentId as string);
+      const approved = content?.status === "approved";
+      return {
+        mode: "local",
+        ok: approved,
+        errors: approved
+          ? []
+          : [{ code: "not_approved", path: "content", message: "Post onaylı değil." }],
+        targets: state.socialAccounts
+          .filter((s) => s.brandId === content?.brandId)
+          .map((s) => ({
+            socialAccountId: s.id,
+            platform: s.platform,
+            handle: s.handle,
+            kind: `${s.platform}.image`,
+            ok: true,
+            errors: [],
+            warnings: [],
+          })),
+      };
+    },
+  });
 }
 
 // --- posts / media / music management (content-media-tools.ts) ----------------------------------

@@ -83,6 +83,14 @@ import { silentLogger } from "../log.ts";
 import { prepareModelImage } from "../media.ts";
 import { ELEVENLABS_DEFAULT_MODEL } from "../video/tts.ts";
 import {
+  BRAND_ADMIN_CONSENT_TOOLS,
+  BRAND_ADMIN_STEP_LABELS,
+  BRAND_ADMIN_TOOLS,
+  type BrandAdminToolEnv,
+  isBrandAdminTool,
+  runBrandAdminTool,
+} from "./brand-admin-tools.ts";
+import {
   addSocialAccountTool,
   BRAND_SETUP_TOOLS,
   type BrandSetupToolEnv,
@@ -1218,6 +1226,8 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   ...ENGAGEMENT_TOOLS,
   // Posts (delete, versions, checks, customer share, templates), media and music (content-media-tools.ts).
   ...CONTENT_MEDIA_TOOLS,
+  // Brand administration, plan items and schedules (brand-admin-tools.ts).
+  ...BRAND_ADMIN_TOOLS,
 ];
 
 /**
@@ -2219,6 +2229,8 @@ export class StudioToolExecutor {
           () => this.onceThenRef(name, args, rawCallId, repurposeContentTool),
         );
       default:
+        // Brand administration, plan items and schedules (brand-admin-tools.ts).
+        if (isBrandAdminTool(name)) return this.brandAdminStep(stepId, name, args);
         return {
           data: { ok: false, error: `Bilinmeyen araç: ${name}` },
           isError: true,
@@ -2474,6 +2486,68 @@ export class StudioToolExecutor {
           id: stepId,
           name: tool,
           label: out.data.ok === false ? noun : (out.label ?? doneLabel),
+          state: "done",
+          summary: out.summary ? out.summary.slice(0, 300) : null,
+        },
+        stepIndex,
+      );
+      return { data: out.data, isError: false };
+    } catch (error) {
+      return this.failStep(stepId, tool, runningLabel, stepIndex, error);
+    }
+  }
+
+  /**
+   * A brand-admin tool's step (brand-admin-tools.ts): its consent card, when it has one, goes next
+   * to the step; a denied or expired card leaves the step as `awaitConsent` closed it.
+   */
+  private async brandAdminStep(
+    stepId: string,
+    tool: string,
+    args: Record<string, unknown>,
+  ): Promise<StudioToolExecutionResult> {
+    const [runningLabel, doneLabel] = BRAND_ADMIN_STEP_LABELS[tool] ?? ["Çalışıyor…", "Bitti"];
+    this.options.signal.throwIfAborted();
+    const stepIndex = await this.options.writer.setPart({
+      type: "tool_step",
+      id: stepId,
+      name: tool,
+      label: runningLabel,
+      state: "running",
+      summary: BRAND_ADMIN_CONSENT_TOOLS.has(tool) ? "Kullanıcı izni bekleniyor…" : null,
+    });
+    try {
+      const env: BrandAdminToolEnv = {
+        api: this.options.api,
+        signal: this.options.signal,
+        brandFor: async (raw) => {
+          const brand = await this.resolveBrand(await this.requireBrandId(raw));
+          return { id: brand.id, name: brand.name };
+        },
+        brandIdOrNull: (raw) => this.brandIdFor(raw),
+        productRef: (raw, brandId) => this.productRef(raw, brandId),
+        openPlanId: () => this.openPlan?.id ?? null,
+        planChanged: (plan) => {
+          if (this.openPlan?.id === plan.id) this.openPlan = plan;
+        },
+        consent: (input) =>
+          this.awaitConsent({
+            tool,
+            title: input.title,
+            detail: input.detail,
+            stepId,
+            stepIndex,
+            doneLabel,
+          }),
+      };
+      const out = await runBrandAdminTool(env, tool, args);
+      if (out.data.allowed === false) return { data: out.data, isError: false };
+      await this.options.writer.setPart(
+        {
+          type: "tool_step",
+          id: stepId,
+          name: tool,
+          label: out.label ?? doneLabel,
           state: "done",
           summary: out.summary ? out.summary.slice(0, 300) : null,
         },
