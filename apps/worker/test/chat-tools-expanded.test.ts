@@ -183,7 +183,11 @@ describe("Expanded Studio Chat Agent Tools (Wave 2A)", () => {
                       functionCall: {
                         id: "t1",
                         name: "create_brand",
-                        args: { name: "MTM Agro", defaultLanguage: "tr" },
+                        args: {
+                          name: "MTM Agro",
+                          defaultLanguage: "tr",
+                          attachToConversation: true,
+                        },
                       },
                     },
                     {

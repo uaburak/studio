@@ -899,7 +899,7 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
         attachToConversation: {
           type: "boolean",
           description:
-            "false: markasız (genel) konuşma markasız kalır; sonraki araçlara brandId ver. Varsayılan true: konuşmanın markası yoksa yeni markaya bağlanır.",
+            "true: markasız konuşmayı yeni markaya bağlar (sahip açıkça 'bu sohbette bu markayla devam et' derse). Varsayılan false: markasız konuşma Genel sohbet olarak kalır (kenar çubuğunun Genel tarafı); sonraki araçlara yeni markanın brandId'sini ver.",
         },
       },
     },
@@ -1550,7 +1550,7 @@ const CreateBrandInput = z.object({
   name: trimmed(120).refine((s) => s.length >= 1, "Marka adı boş olamaz"),
   slug: z.string().trim().min(2).max(64).optional(),
   defaultLanguage: z.string().trim().min(2).max(16).default("tr"),
-  attachToConversation: z.boolean().default(true),
+  attachToConversation: z.boolean().default(false),
 });
 
 const AnalyzeBrandInput = z.object({
