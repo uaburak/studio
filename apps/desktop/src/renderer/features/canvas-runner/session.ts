@@ -58,6 +58,7 @@ import {
   LOCKED,
   type OpenedEditor,
   picturesReady,
+  requirePictures,
   servePictures,
 } from "./run.ts";
 import {
@@ -579,7 +580,7 @@ async function commitSession(
   const blocker = frameBlocker(content.type, canvasFrames(ed), postFormat(content.type, s.size));
   if (blocker) throw new CanvasJobError(`Sürüm oluşmadı: ${blocker}`);
   await deps.settle(ed);
-  await picturesReady(ed);
+  await requirePictures(ed);
   check(deps.signal);
   deps.progress?.(0.6, "Kareler dışa aktarılıyor");
   const capture = captureDocument(ed);

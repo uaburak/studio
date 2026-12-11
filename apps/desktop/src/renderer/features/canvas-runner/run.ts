@@ -124,6 +124,23 @@ export function servePictures(ed: EditorController): void {
 /** How long the slides' pictures may take to load and decode before the export goes on. */
 const PICTURES_TIMEOUT_MS = 20_000;
 
+/** How long a version's export waits for its pictures before the job gives up (never a blurred render). */
+export const SAVE_PICTURES_TIMEOUT_MS = 60_000;
+
+export const PICTURES_NOT_LOADED =
+  "Görseller zamanında yüklenmedi; bulanık render kaydedilmedi, sürüm oluşmadı. İşi yeniden dene.";
+
+/**
+ * Before a version is made: every slide's pictures are drawn in full. When they are not in time the
+ * job fails rather than export (Wecra's export would draw the pictures' ThumbHash blur instead).
+ */
+export async function requirePictures(
+  ed: EditorController,
+  timeoutMs = SAVE_PICTURES_TIMEOUT_MS,
+): Promise<void> {
+  if (!(await picturesReady(ed, timeoutMs))) throw new CanvasJobError(PICTURES_NOT_LOADED);
+}
+
 /**
  * Every slide can be drawn with its pictures (the full images in the engine, not their
  * placeholders): the engine is asked what each slide's export lacks (which requests it) and the
@@ -258,7 +275,7 @@ export async function applyCanvasJob(job: Job, deps: CanvasRunnerDeps): Promise<
     );
     if (blocker) throw new CanvasJobError(`Sürüm oluşmadı: ${blocker}`);
     await deps.settle(ed);
-    await picturesReady(ed);
+    await requirePictures(ed);
     check(deps.signal);
     deps.progress?.(0.6, "Kareler dışa aktarılıyor");
     const capture = captureDocument(ed);
@@ -435,7 +452,7 @@ export async function createCanvasJob(
     const blocker = frameBlocker(content.type, canvasFrames(ed), postFormat(content.type, size));
     if (blocker) throw new CanvasJobError(`Sürüm oluşmadı: ${blocker}`);
     await deps.settle(ed);
-    await picturesReady(ed);
+    await requirePictures(ed);
     check(deps.signal);
     deps.progress?.(0.6, "Kareler dışa aktarılıyor");
     const capture = captureDocument(ed);

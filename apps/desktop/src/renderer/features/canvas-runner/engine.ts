@@ -15,6 +15,10 @@ import { installStudioFonts } from "../post-editor/wecra/fonts.ts";
 import type { OpenedEditor } from "./run.ts";
 
 let sessions = 0;
+
+/** The longest a closed editor waits for its pictures before its engine goes (engine.ts close). */
+const CLOSE_WAIT_MS = 30_000;
+
 /** A session of its own per document (new layers' ids are `session:local`). */
 const nextSession = () =>
   1_000_000 + (Math.floor(Date.now() / 1000) % 1_000_000) * 10 + (++sessions % 10);
@@ -59,10 +63,19 @@ export async function openEditor(
     ed.canvas = canvas;
     return {
       ed,
+      // Destroyed once the pictures it asked for are in (or after CLOSE_WAIT_MS): the engine's
+      // image registry is the module's, so a hash requested by an editor destroyed before its
+      // bytes came stays "asked for" and the next editor of that picture never gets it — its
+      // export drew the ThumbHash blur (a job that failed fast left the post's next renders blurred).
       close: () => {
         ed.dispose();
-        live.destroy();
-        canvas.remove();
+        void Promise.race([
+          live.imagesSettled().catch(() => undefined),
+          new Promise((resolve) => setTimeout(resolve, CLOSE_WAIT_MS)),
+        ]).finally(() => {
+          live.destroy();
+          canvas.remove();
+        });
       },
     };
   } catch (e) {
