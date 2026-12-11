@@ -18,6 +18,7 @@ import {
   compositeFeather,
   createImageEditHandler,
   EDIT_2K_FROM_EDGE,
+  EXPAND_FILL,
   editFileName,
   editImageSize,
   type ImageEditDeps,
@@ -27,7 +28,6 @@ import {
   imageWholeEditPrompt,
   REMOVE_BACKGROUND_PROMPT,
   readEditMask,
-  smearFill,
   upscaleImageSize,
 } from "../src/image/edit.ts";
 import { featherInside } from "../src/image/label-repair.ts";
@@ -651,10 +651,12 @@ describe("image.edit modes: the post editor's other AI tools on the same model",
     );
     const parts = (gemini.seen[0] as unknown as SentBody).contents[0]?.parts ?? [];
     const sent = await rgbaOf(inlineBytes(parts[0]));
-    // The original is one colour: the new area is that colour smeared out (grey made NB3 draw a studio, job 01a26322)
-    expect([...sent.data.subarray(0, 4)]).toEqual([10, 120, 40, 255]);
-    expect([...sent.data.subarray((W - 1) * 4, W * 4)]).toEqual([10, 120, 40, 255]);
+    // The new area is flat EXPAND_FILL grey, named in the prompt as the placeholder to replace
+    expect([...sent.data.subarray(0, 4)]).toEqual([0xb0, 0xb0, 0xb0, 255]);
+    expect([...sent.data.subarray((W - 1) * 4, W * 4)]).toEqual([0xb0, 0xb0, 0xb0, 255]);
     expect(textOf(parts)).toEqual([imageExpandPrompt("deniz")]);
+    expect(imageExpandPrompt()).toContain(EXPAND_FILL);
+    expect(imageExpandPrompt()).toMatch(/depth of field/);
     // Pasted back here the original left a rectangle (owner, 2026-12-11): Wecra's recomposite does it
     expect(out).toMatchObject({ mode: "expand" });
     expect(out.composited).not.toBe(true);
@@ -909,33 +911,5 @@ describe("image.edit with approvalId: the corrected picture becomes the request'
         temporary: true,
       }).success,
     ).toBe(false);
-  });
-});
-
-describe("smearFill (Expand's placeholder for the model)", () => {
-  it("keeps opaque pixels, fills clear ones from the nearest colours, blends soft ones; opaque out", () => {
-    const W = 8;
-    const H = 2;
-    const rgba = new Uint8Array(W * H * 4);
-    for (let y = 0; y < H; y++)
-      for (let x = 0; x < W; x++) {
-        const i = (y * W + x) * 4;
-        if (x === 0) rgba.set([200, 0, 0, 255], i);
-        else if (x === W - 1) rgba.set([0, 0, 200, 255], i);
-        else if (x === 1) rgba.set([0, 200, 0, 128], i);
-      }
-    const out = smearFill(rgba, W, H);
-    const at = (x: number): number[] => Array.from(out.subarray(x * 4, x * 4 + 4));
-    expect(at(0)).toEqual([200, 0, 0, 255]);
-    expect(at(W - 1)).toEqual([0, 0, 200, 255]);
-    for (let x = 0; x < W; x++) expect(at(x)[3]).toBe(255);
-    // Left: reddish, right: bluish
-    expect(at(2)[0]).toBeGreaterThan(at(2)[2] ?? 0);
-    expect(at(W - 2)[2]).toBeGreaterThan(at(W - 2)[0] ?? 0);
-    // The soft green pixel: half its own green
-    expect(at(1)[1]).toBeGreaterThanOrEqual(100);
-    expect(smearFill(new Uint8Array(16), 2, 2).subarray(0, 4)).toEqual(
-      new Uint8Array([128, 128, 128, 255]),
-    );
   });
 });
