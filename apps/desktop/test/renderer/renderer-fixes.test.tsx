@@ -1445,8 +1445,7 @@ describe("F5.10, F5.11, F5.13, F5.14 — Tools, packaging, PlanProposalCard, Bra
     );
 
     render(<ModeSwitch mode="edit" onMode={() => {}} />);
-    expect(screen.getByRole("radio", { name: "Sohbet" })).toHaveAttribute("title", "Sohbet");
-    expect(screen.getByRole("radio", { name: "Düzenle" })).toHaveAttribute("title", "Düzenle (V)");
+    expect(screen.getByRole("button", { name: "Sohbet" })).toHaveAttribute("title", "Sohbet");
 
     expect(
       syncStateText({

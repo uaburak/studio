@@ -1,8 +1,8 @@
-// The one floating object at the bottom of the canvas (Wecra's bottom toolbar: tools, a
-// full-height line, the mode switch at the right). Its mode switch is Sohbet / Düzenle:
-// Düzenle shows Wecra's own tools (its bottom toolbar's tool set: Move ▾, Region ▾, Shape ▾,
-// Creation ▾, Text ▾), Sohbet turns the same object into the post's message box — the capsule
-// morphs (width, height and content, `motion` layout animation) and back.
+// The one floating object at the bottom of the canvas: one toolbar (owner's Figma board "Tek araç
+// çubuğu · ikonlar ve alt araçlar", 2026-12-11) — the editor's tools (Wecra's: Select ▾, AI ▾,
+// Edit ▾), then Sohbet, no line between. Sohbet turns the same object into the post's message box
+// — the capsule morphs (width, height and content, `motion` layout animation) — and pressed again
+// goes back to the tools.
 import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react";
 import {
   forwardRef,
@@ -16,7 +16,7 @@ import {
 } from "react";
 import { MentionOptionBody } from "../../../components/chat/composer.tsx";
 import { cn, IconButton } from "../../../components/ui/controls.tsx";
-import { IconChat, IconClose, IconPencil } from "../../../components/ui/icons.tsx";
+import { IconChat, IconClose } from "../../../components/ui/icons.tsx";
 import { Popover } from "../../../components/ui/popover.tsx";
 import {
   activeMention,
@@ -33,7 +33,7 @@ const SPRING = { type: "spring", duration: 0.42, bounce: 0.16 } as const;
 
 export const MODE_LABEL: Record<WorkspaceMode, string> = { chat: "Sohbet", edit: "Düzenle" };
 
-/** The morphing capsule: the mode's content, a line, the mode switch. */
+/** The morphing capsule: the mode's content, then Sohbet. */
 export function ModeDock({
   mode,
   onMode,
@@ -54,7 +54,7 @@ export function ModeDock({
           data-mode={mode}
           data-testid="mode-dock"
           style={{ borderRadius: 24 }}
-          className="glass-composer pointer-events-auto relative flex max-w-full items-end gap-1.5 p-2"
+          className="glass-composer pointer-events-auto relative flex max-w-full items-end gap-1 p-1.5"
         >
           <AnimatePresence mode="popLayout" initial={false}>
             <motion.div
@@ -69,12 +69,6 @@ export function ModeDock({
               {mode === "edit" ? edit : chat}
             </motion.div>
           </AnimatePresence>
-          <motion.span
-            layout="position"
-            transition={SPRING}
-            aria-hidden="true"
-            className="-my-2 w-px self-stretch bg-hairline"
-          />
           <motion.div layout="position" transition={SPRING} className="flex">
             <ModeSwitch mode={mode} onMode={onMode} />
           </motion.div>
@@ -84,7 +78,10 @@ export function ModeDock({
   );
 }
 
-/** Sohbet · Düzenle (Wecra's mode switch: a track, the chosen one a raised thumb). */
+/**
+ * Sohbet: the toolbar's last tool (a round icon button, lit while the message box is open);
+ * pressed again it goes back to the tools (Düzenle).
+ */
 export function ModeSwitch({
   mode,
   onMode,
@@ -92,51 +89,21 @@ export function ModeSwitch({
   mode: WorkspaceMode;
   onMode(mode: WorkspaceMode): void;
 }) {
-  const options: { value: WorkspaceMode; icon: ReactNode; keys?: string }[] = [
-    { value: "chat", icon: <IconChat size={14} strokeWidth={1.6} /> },
-    { value: "edit", icon: <IconPencil size={14} strokeWidth={1.6} />, keys: "V" },
-  ];
+  const chat = mode === "chat";
   return (
-    <div
-      role="radiogroup"
-      aria-label="Mod"
-      className="no-drag flex h-8 items-center gap-0.5 rounded-full bg-field p-0.5"
+    <button
+      type="button"
+      aria-pressed={chat}
+      aria-label={MODE_LABEL.chat}
+      title={chat ? "Araçlara dön (V)" : MODE_LABEL.chat}
+      onClick={() => onMode(chat ? "edit" : "chat")}
+      className={cn(
+        "no-drag flex size-9 shrink-0 items-center justify-center rounded-full transition-colors duration-150",
+        chat ? "bg-accent text-on-accent hover:bg-accent-hover" : "text-fg hover:bg-control",
+      )}
     >
-      {options.map((o) => {
-        const selected = o.value === mode;
-        return (
-          // biome-ignore lint/a11y/useSemanticElements: a two-way segmented switch, as SegmentedControl
-          <button
-            key={o.value}
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            title={o.keys ? `${MODE_LABEL[o.value]} (${o.keys})` : MODE_LABEL[o.value]}
-            aria-label={MODE_LABEL[o.value]}
-            onClick={() => onMode(o.value)}
-            onKeyDown={(e) => {
-              if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-              e.preventDefault();
-              onMode(mode === "chat" ? "edit" : "chat");
-            }}
-            className={cn(
-              "relative flex h-7 w-8 items-center justify-center rounded-full text-body transition-colors",
-              selected ? "text-fg" : "text-fg-2 hover:text-fg",
-            )}
-          >
-            {selected && (
-              <motion.span
-                layoutId="mode-thumb"
-                transition={SPRING}
-                className="absolute inset-0 rounded-full bg-popover shadow-sm"
-              />
-            )}
-            {/* Icons only, at every width: the name is the radio's label and its tooltip. */}
-            <span className="relative flex items-center">{o.icon}</span>
-          </button>
-        );
-      })}
-    </div>
+      <IconChat size={18} strokeWidth={1.5} />
+    </button>
   );
 }
 

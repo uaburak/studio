@@ -253,20 +253,17 @@ describe("mode dock", () => {
     );
   }
 
-  it("is one object: tools on Düzenle, the message box on Sohbet, the switch on its right", async () => {
+  it("is one object: tools on Düzenle, the message box on Sohbet, Sohbet the toolbar's last button", async () => {
     const onMode = vi.fn();
     render(<Dock onMode={onMode} />);
     const dock = screen.getByTestId("mode-dock");
     expect(dock).toHaveAttribute("data-mode", "edit");
     expect(within(dock).getByRole("toolbar", { name: "Araçlar" })).toBeInTheDocument();
     expect(within(dock).queryByRole("textbox")).toBeNull();
-    const modes = within(dock).getByRole("radiogroup", { name: "Mod" });
-    expect(within(modes).getByRole("radio", { name: /Düzenle/ })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+    const chat = within(dock).getByRole("button", { name: "Sohbet" });
+    expect(chat).toHaveAttribute("aria-pressed", "false");
 
-    await userEvent.click(within(modes).getByRole("radio", { name: /Sohbet/ }));
+    await userEvent.click(chat);
     expect(onMode).toHaveBeenLastCalledWith("chat");
     // The same object (no second dock), now the message box.
     expect(screen.getAllByTestId("mode-dock")).toHaveLength(1);
@@ -275,8 +272,10 @@ describe("mode dock", () => {
     expect(within(dock).getByRole("textbox", { name: "Post hakkında yaz" })).toBeInTheDocument();
     await waitFor(() => expect(within(dock).queryByRole("toolbar")).toBeNull());
 
-    // ← → move the switch too.
-    fireEvent.keyDown(within(modes).getByRole("radio", { name: /Sohbet/ }), { key: "ArrowRight" });
+    // Sohbet again goes back to the tools.
+    const lit = within(dock).getByRole("button", { name: "Sohbet" });
+    expect(lit).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(lit);
     expect(onMode).toHaveBeenLastCalledWith("edit");
     expect(await within(dock).findByRole("toolbar", { name: "Araçlar" })).toBeInTheDocument();
     await waitFor(() => expect(within(dock).queryByRole("textbox")).toBeNull());
@@ -482,7 +481,7 @@ describe("opening a post", () => {
   it("remembers Sohbet for the post and opens it there next time", async () => {
     await setup();
     await openPost();
-    await userEvent.click(screen.getByRole("radio", { name: /Sohbet/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Sohbet" }));
     expect(screen.getByTestId("mode-dock")).toHaveAttribute("data-mode", "chat");
     expect(within(slot("panel")).getByText("Bu post hakkında sohbet")).toBeInTheDocument();
     expect(modeOf(useWorkspaceStore.getState(), "p1")).toBe("chat");
@@ -491,7 +490,7 @@ describe("opening a post", () => {
     await waitFor(() => expect(workspace()).toBeNull());
     await openPost();
     expect(screen.getByTestId("mode-dock")).toHaveAttribute("data-mode", "chat");
-    expect(screen.getByRole("radio", { name: /Sohbet/ })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("button", { name: "Sohbet" })).toHaveAttribute("aria-pressed", "true");
     expect(within(slot("panel")).getByText("Bu post hakkında sohbet")).toBeInTheDocument();
   });
 
@@ -514,17 +513,17 @@ describe("the post's panel", () => {
       "Hasat bitti ama iş bitmedi.\n\n#hasat #toprak",
     );
     // Sohbet: the chat panel, the header says so.
-    await userEvent.click(screen.getByRole("radio", { name: /Sohbet/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Sohbet" }));
     expect(slot("panel").querySelector('[data-post-panel="chat"]')).not.toBeNull();
     expect(within(slot("panel-header")).getByText("Sohbet")).toBeInTheDocument();
     // Back to Düzenle: the tab picked stays.
-    await userEvent.click(screen.getByRole("radio", { name: /Düzenle/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Sohbet" }));
     expect(slot("panel").querySelector('[data-post-panel="edit"]')).not.toBeNull();
     expect(within(slot("panel-header")).getByRole("radio", { name: "Açıklama" })).toBeChecked();
     // Another pane from the top bar; the mode switch brings the post's panel back.
     act(() => useAppStore.getState().togglePanel("calendar"));
     expect(useAppStore.getState().panelPane).toBe("calendar");
-    await userEvent.click(screen.getByRole("radio", { name: /Sohbet/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Sohbet" }));
     expect(useAppStore.getState().panelPane).toBe("post");
     expect(useAppStore.getState().panelPresented).toBe(true);
   });
@@ -536,7 +535,7 @@ describe("the post's Sohbet", () => {
     const { chat, fake } = await setup({ converted: true });
     await openPost();
     await screen.findByTestId("wecra-canvas");
-    await userEvent.click(screen.getByRole("radio", { name: /Sohbet/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Sohbet" }));
     const dock = screen.getByTestId("mode-dock");
     const input = within(dock).getByRole("textbox", { name: "Post hakkında yaz" });
     await userEvent.type(input, "Kısalt{Enter}");
@@ -1023,8 +1022,8 @@ describe("the post's draft on this Mac (S5)", () => {
     // Switch to Tasarım, Kontroller, and Sohbet, then back to Açıklama:
     await userEvent.click(within(slot("panel-header")).getByRole("radio", { name: "Tasarım" }));
     await userEvent.click(within(slot("panel-header")).getByRole("radio", { name: "Kontroller" }));
-    await userEvent.click(screen.getByRole("radio", { name: "Sohbet" }));
-    await userEvent.click(screen.getByRole("radio", { name: "Düzenle" }));
+    await userEvent.click(screen.getByRole("button", { name: "Sohbet" }));
+    await userEvent.click(screen.getByRole("button", { name: "Sohbet" }));
     await userEvent.click(within(slot("panel-header")).getByRole("radio", { name: "Açıklama" }));
 
     expect(screen.getByRole("textbox", { name: "Açıklama" })).toHaveValue(

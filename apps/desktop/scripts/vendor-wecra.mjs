@@ -150,22 +150,12 @@ const REWRITES = [
     "{!hidden && !shortcuts && <Help />}",
     "{!hidden && !shortcuts && !embedded() && <Help />}",
   ],
-  // The bottom toolbar in Studio's dock: in flow, no mode switch (the post editor is Design
-  // mode), no Comment group and no Actions (Studio has neither).
+  // The one toolbar in Studio's dock (Wecra's `BottomToolbar embedded`: CompactToolbar) offers
+  // only the tools Studio keeps (no Section, Slice …).
   [
-    "src/renderer/src/editor/canvas/BottomToolbar.tsx",
-    "export function BottomToolbar() {",
-    "export function BottomToolbar({ embedded = false }: { embedded?: boolean } = {}) {",
-  ],
-  [
-    "src/renderer/src/editor/canvas/BottomToolbar.tsx",
-    "      <EditorToolbar\n      floating\n",
-    `      <EditorToolbar\n      floating={!embedded}\n      hiddenGroups={embedded ? ["comment"] : undefined}\n      hideActions={embedded}\n`,
-  ],
-  [
-    "src/renderer/src/editor/canvas/BottomToolbar.tsx",
-    "      modes={modes}\n",
-    "      modes={embedded ? [] : modes}\n",
+    "src/renderer/src/editor/canvas/CompactToolbar.tsx",
+    "export function compactToolShown(_id: ToolId): boolean {\n  return true;\n}",
+    `export function compactToolShown(_id: ToolId): boolean {\n  return ${EMBED}?.tool?.(_id) !== false;\n}`,
   ],
   [
     "src/renderer/src/ds/components/EditorToolbar.tsx",
