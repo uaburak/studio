@@ -28,7 +28,9 @@ import {
   CHECK_IDS,
   CheckStrictness,
   ContentType,
+  type GridOrder,
   ImageSlotExpectation,
+  MAX_GRID_REORDER,
   MAX_SKILL_BODY_CHARS,
   MAX_SKILL_DESCRIPTION_CHARS,
   type Plan,
@@ -296,6 +298,39 @@ export const BRAND_ADMIN_TOOLS: readonly StudioToolDefinition[] = [
     description:
       "Markanın kitini okur: notlar (update_brand_settings ile yazılan kurallar ve bilgiler, tam metin), renk paleti, logolar, yazı tipleri, örnek postlar (açıklamalarıyla) ve profil resmi. Notlardaki kuralları skill'e taşımadan ya da kiti düzenlemeden önce bununla oku.",
     inputSchema: { type: "object", properties: { brandId: brandIdProp } },
+  },
+  // Profile grid order (the Postlar screen's grid, like Instagram's grid planner)
+  {
+    name: "reorder_posts",
+    description:
+      "Profil ızgarasındaki (Postlar ekranı: Gönderiler / Reels / Hikâyeler) postların sırasını değiştirir. Verdiğin postlar ızgarada şu an durdukları yerlere, verdiğin sırayla yerleşir; vermediğin postlar yerinde kalır. İki postun yerini değiştirmek için ikisini yeni sırasıyla ver (ör. Hierro'yu Boro'nun önüne almak: [hierroId, boroId]). Izgarada ilk post sol üstteki karedir. Önce list_contents ile güncel sırayı (gridIndex) oku. Sıra Mac'teki ızgarada, iPhone'da ve sürükle-bırakta aynıdır; uygulamada elle sürüklenen sıra da buraya yazılır.",
+    inputSchema: {
+      type: "object",
+      required: ["contentIds"],
+      properties: {
+        brandId: brandIdProp,
+        contentIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Postların id'leri, yeni sırasıyla (en az 1).",
+        },
+      },
+    },
+  },
+  {
+    name: "move_post",
+    description:
+      "Tek bir postu profil ızgarasında başka bir postun hemen önüne (`beforeId`) ya da hemen arkasına (`afterId`) taşır; aradaki postlar bir kayar. Yalnızca birini ver. Önce list_contents ile güncel sırayı oku.",
+    inputSchema: {
+      type: "object",
+      required: ["contentId"],
+      properties: {
+        brandId: brandIdProp,
+        contentId: { type: "string", description: "Taşınacak postun id'si." },
+        beforeId: { type: "string", description: "Bu postun hemen önüne koy." },
+        afterId: { type: "string", description: "Bu postun hemen arkasına koy." },
+      },
+    },
   },
   // Settings
   {
@@ -621,6 +656,8 @@ export const BRAND_ADMIN_STEP_LABELS: Readonly<Record<string, readonly [string, 
   update_brand: ["Marka güncelleniyor…", "Marka güncellendi"],
   archive_brand: ["Marka arşivi değişiyor…", "Marka arşivi değişti"],
   get_brand_kit: ["Marka kiti okunuyor…", "Marka kiti okundu"],
+  reorder_posts: ["Izgara sırası değişiyor…", "Izgara sırası değişti"],
+  move_post: ["Post ızgarada taşınıyor…", "Post ızgarada taşındı"],
   get_brand_admin_settings: ["Marka ayarları okunuyor…", "Marka ayarları okundu"],
   update_planning_settings: ["Planlama ayarları kaydediliyor…", "Planlama ayarları kaydedildi"],
   update_check_settings: ["Kontrol ayarları kaydediliyor…", "Kontrol ayarları kaydedildi"],
@@ -661,6 +698,20 @@ export const BRAND_ADMIN_CONSENT_TOOLS: ReadonlySet<string> = new Set([
 
 const Id = z.string().trim().min(1);
 const OptBrand = z.object({ brandId: Id.optional() });
+const ReorderPostsInput = z.object({
+  brandId: Id.optional(),
+  contentIds: z.array(Id).min(1).max(MAX_GRID_REORDER),
+});
+const MovePostInput = z
+  .object({
+    brandId: Id.optional(),
+    contentId: Id,
+    beforeId: Id.optional(),
+    afterId: Id.optional(),
+  })
+  .refine((v) => (v.beforeId === undefined) !== (v.afterId === undefined), {
+    message: "beforeId ya da afterId'den yalnızca birini ver.",
+  });
 const Version = z.coerce.number().int().min(1);
 const IsoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Tarih YYYY-MM-DD olmalı");
 
@@ -1273,6 +1324,35 @@ export async function runBrandAdminTool(
       };
     }
 
+    // --- profile grid order ---
+    case "reorder_posts": {
+      const parsed = ReorderPostsInput.parse(args);
+      const brand = await env.brandFor(parsed.brandId);
+      const grid = await c.contents.reorderGrid(brand.id, { contentIds: parsed.contentIds }, init);
+      return {
+        data: { ok: true, brandId: brand.id, ...gridByTab(grid) },
+        summary: `${brand.name}: ${parsed.contentIds.length} postun ızgara sırası değişti`,
+      };
+    }
+    case "move_post": {
+      const parsed = MovePostInput.parse(args);
+      const brand = await env.brandFor(parsed.brandId);
+      const grid = await c.contents.moveInGrid(
+        brand.id,
+        {
+          contentId: parsed.contentId,
+          ...(parsed.beforeId ? { beforeId: parsed.beforeId } : {}),
+          ...(parsed.afterId ? { afterId: parsed.afterId } : {}),
+        },
+        init,
+      );
+      const moved = grid.items.find((i) => i.id === parsed.contentId);
+      return {
+        data: { ok: true, brandId: brand.id, ...gridByTab(grid) },
+        summary: `${moved?.title ?? "Post"} ızgarada taşındı`,
+      };
+    }
+
     // --- settings ---
     case "get_brand_admin_settings": {
       const { brandId } = OptBrand.parse(args);
@@ -1822,4 +1902,29 @@ export async function runBrandAdminTool(
     default:
       throw new Error(`Bilinmeyen araç: ${name}`);
   }
+}
+
+/** Most tiles per tab a grid answer lists (the first ones: the grid's top). */
+const GRID_LIST_LIMIT = 60;
+
+/**
+ * The brand's grid per profile tab, first tile (top left) first: what the chat reads back after
+ * a reorder (`gridIndex` counts from 1 within the tab).
+ */
+export function gridByTab(grid: GridOrder): Record<string, unknown> {
+  const tabs = { gonderiler: [] as unknown[], reels: [] as unknown[], hikayeler: [] as unknown[] };
+  const counts = { gonderiler: 0, reels: 0, hikayeler: 0 };
+  for (const item of grid.items) {
+    const tab = item.type === "reel" ? "reels" : item.type === "story" ? "hikayeler" : "gonderiler";
+    counts[tab] += 1;
+    if (tabs[tab].length < GRID_LIST_LIMIT)
+      tabs[tab].push({
+        gridIndex: counts[tab],
+        id: item.id,
+        title: item.title,
+        type: item.type,
+        status: item.status,
+      });
+  }
+  return { grid: tabs, gridCounts: counts };
 }

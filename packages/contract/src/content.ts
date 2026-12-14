@@ -554,6 +554,11 @@ export const Content = z
      */
     publishDetails: PublishDetails.nullable().optional(),
     /**
+     * Manual place in the profile grid (`compareGridOrder`, grid-order.ts; null: never ordered,
+     * placed by its day / creation time; absent from older servers = null).
+     */
+    gridPosition: z.number().int().nullable().optional(),
+    /**
      * Approval requests of this post still waiting for the owner (`ApprovalRequest`); above 0 the
      * post shows as "Onay bekliyor". Always sent by this server; absent from older ones (= 0).
      */

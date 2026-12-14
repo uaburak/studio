@@ -28,6 +28,7 @@ export * from "./device.ts";
 export * from "./directory.ts";
 export * from "./engagement.ts";
 export * from "./generation.ts";
+export * from "./grid-order.ts";
 export * from "./health.ts";
 export * from "./hijri.ts";
 export * from "./host-settings.ts";

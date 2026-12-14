@@ -99,6 +99,30 @@ struct PostBoardTests {
         #expect(cards[2].placeholderTone == .light)
     }
 
+    @Test func gridPositionsComeFirstThenDayAndCreation() throws {
+        var boro = try Fixture.decode(Content.self, "content")
+        boro.id = "boro"
+        boro.createdAt = Date(timeIntervalSince1970: 1_000)
+        var hierro = boro
+        hierro.id = "hierro"
+        hierro.createdAt = Date(timeIntervalSince1970: 2_000)
+        var zenfer = boro
+        zenfer.id = "zenfer"
+        zenfer.createdAt = Date(timeIntervalSince1970: 3_000)
+        // Never ordered: creation time.
+        #expect(PostBoard(contents: [zenfer, hierro, boro], versions: [:], plans: [], schedules: []).cards.map(\.id) == ["boro", "hierro", "zenfer"])
+        // Hierro before Boro (the Mac's drag and drop / the chat's reorder_posts); new posts after.
+        hierro.gridPosition = 0
+        boro.gridPosition = 1
+        #expect(PostBoard(contents: [zenfer, boro, hierro], versions: [:], plans: [], schedules: []).cards.map(\.id) == ["hierro", "boro", "zenfer"])
+        // The server's field decodes.
+        var raw = try JSONSerialization.jsonObject(with: Fixture.data("content")) as! [String: Any]
+        raw["gridPosition"] = 4
+        #expect(try StudioJSON.decoder().decode(Content.self, from: JSONSerialization.data(withJSONObject: raw)).gridPosition == 4)
+        raw["gridPosition"] = NSNull()
+        #expect(try StudioJSON.decoder().decode(Content.self, from: JSONSerialization.data(withJSONObject: raw)).gridPosition == nil)
+    }
+
     @Test func approvableCardsCarryAVerifiedHash() {
         let ready = PostBoard.approvable(board().cards)
         #expect(ready.count == 3)

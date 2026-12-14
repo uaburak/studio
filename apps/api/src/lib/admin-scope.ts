@@ -433,6 +433,10 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "POST", path: "/api/brands/{brandId}/series-profile/refresh", rule: brandParam() },
   { method: "GET", path: "/api/brands/{brandId}/templates", rule: brandParam() },
   { method: "GET", path: "/api/brands/{id}/publish-locations", rule: brandParam("id") },
+  // The profile grid's order: the ids in the body are checked by `foreignIds` (another brand: 404).
+  { method: "GET", path: "/api/brands/{id}/grid", rule: brandParam("id") },
+  { method: "POST", path: "/api/brands/{id}/grid/reorder", rule: brandParam("id") },
+  { method: "POST", path: "/api/brands/{id}/grid/move", rule: brandParam("id") },
   { method: "POST", path: "/api/brands/{id}/publish-locations", rule: brandParam("id") },
   {
     method: "DELETE",

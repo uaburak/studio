@@ -304,18 +304,12 @@ final class IOSPostsViewController: UIViewController, UICollectionViewDelegate, 
 
     // MARK: Render
 
-    /// Every post of the brand on the tab matching the active filter, newest day first (undated last).
+    /// Every post of the brand on the tab matching the active filter, in the profile grid's order
+    /// (the Mac's: the owner's drag-and-drop order first, then day and creation time).
     private func cards(on tab: PostTab) -> [PostCard] {
         model.board.cards
             .filter { tab.matches($0.content.type) && model.filter.matches($0.state) }
-            .sorted { lhs, rhs in
-                switch (lhs.day, rhs.day) {
-                case let (l?, r?): l != r ? l > r : lhs.title < rhs.title
-                case (_?, nil): true
-                case (nil, _?): false
-                default: lhs.title < rhs.title
-                }
-            }
+            .sorted(by: PostBoard.gridOrder)
     }
 
     private func render() {

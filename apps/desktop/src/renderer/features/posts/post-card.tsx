@@ -137,6 +137,7 @@ const PostCardBody = forwardRef<
     <li
       ref={ref}
       data-card-id={card.id}
+      data-brand-id={card.content.brandId}
       data-selected={selected || undefined}
       data-picked={picked || undefined}
       aria-current={selected || undefined}

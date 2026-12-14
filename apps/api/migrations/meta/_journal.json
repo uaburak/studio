@@ -365,6 +365,13 @@
       "when": 1796881515580,
       "tag": "0170_hide_canvas_copies",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1797255020793,
+      "tag": "0180_grid_position",
+      "breakpoints": true
     }
   ]
 }

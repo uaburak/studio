@@ -255,6 +255,7 @@ import {
   WorkerInsightsAck,
   type WorkerInsightsReport,
 } from "./engagement.ts";
+import { type GridMove, GridOrder, type GridReorder } from "./grid-order.ts";
 import { HealthResponse } from "./health.ts";
 import {
   HostSettingsChange,
@@ -1185,6 +1186,23 @@ export function createApiClient(options: ApiClientOptions = {}) {
       /** Statistics of every account the post went to, with their history (N15). */
       performance: (id: string, init?: RequestInit) =>
         call(ContentPerformance, `/api/contents/${enc(id)}/performance`, { init }),
+      /** The brand's profile grid in order (`gridPosition`, grid-order.ts). */
+      gridOrder: (brandId: string, init?: RequestInit) =>
+        call(GridOrder, `/api/brands/${enc(brandId)}/grid`, { init }),
+      /** The listed posts take the grid slots they hold now, in this order. */
+      reorderGrid: (brandId: string, input: GridReorder, init?: RequestInit) =>
+        call(GridOrder, `/api/brands/${enc(brandId)}/grid/reorder`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
+      /** One post right before / after another in the grid. */
+      moveInGrid: (brandId: string, input: GridMove, init?: RequestInit) =>
+        call(GridOrder, `/api/brands/${enc(brandId)}/grid/move`, {
+          method: "POST",
+          json: input,
+          init,
+        }),
       /** One instruction applied to many posts (N3): revision jobs, canvas posts via the chat. */
       revise: (input: ContentReviseRequest, init?: RequestInit) =>
         call(ContentReviseResult, "/api/contents/revise", { method: "POST", json: input, init }),

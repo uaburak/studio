@@ -725,3 +725,93 @@ describe("brand kit (read)", () => {
     }
   });
 });
+
+describe("profile grid order", () => {
+  const post = (id: string, title: string, type: Content["type"] = "post") =>
+    [
+      id,
+      {
+        id,
+        brandId: "brand_1",
+        type,
+        title,
+        status: "draft",
+        caption: "",
+        targetPlatforms: ["instagram"],
+        currentVersion: null,
+        approval: null,
+        createdAt: NOW,
+        updatedAt: NOW,
+      } as unknown as Content,
+    ] as const;
+  const contents = () =>
+    new Map([
+      post("cnt_a", "Venta Boro"),
+      post("cnt_b", "Venta Hierro"),
+      post("cnt_c", "Venta Zenfer"),
+      post("cnt_r", "Reels", "reel"),
+    ]);
+
+  it("list_contents shows each post's place in its tab, in grid order", async () => {
+    const { run, stop } = setup({ init: { contents: contents() } });
+    try {
+      const out = await run("list_contents", {});
+      expect(out.isError).toBe(false);
+      const rows = out.data.contents as { id: string; gridTab: string; gridIndex: number }[];
+      expect(rows.map((r) => [r.id, r.gridTab, r.gridIndex])).toEqual([
+        ["cnt_a", "gonderiler", 1],
+        ["cnt_b", "gonderiler", 2],
+        ["cnt_c", "gonderiler", 3],
+        ["cnt_r", "reels", 1],
+      ]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("reorder_posts swaps Hierro in front of Boro and list_contents follows", async () => {
+    const { run, state, stop } = setup({ init: { contents: contents() } });
+    try {
+      const out = await run("reorder_posts", { contentIds: ["cnt_b", "cnt_a"] });
+      expect(out.isError).toBe(false);
+      expect(consents(state)).toHaveLength(0);
+      expect(state.gridWrites).toEqual([
+        { brandId: "brand_1", order: ["cnt_b", "cnt_a", "cnt_c", "cnt_r"] },
+      ]);
+      const grid = (out.data.grid as { gonderiler: { id: string }[] }).gonderiler;
+      expect(grid.map((g) => g.id)).toEqual(["cnt_b", "cnt_a", "cnt_c"]);
+      const list = await run("list_contents", {});
+      expect((list.data.contents as { id: string }[]).map((c) => c.id)).toEqual([
+        "cnt_b",
+        "cnt_a",
+        "cnt_c",
+        "cnt_r",
+      ]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("move_post puts one post before another, for another brand too; one target only", async () => {
+    const { run, state, stop } = setup({ brandId: null, init: { contents: contents() } });
+    try {
+      const out = await run("move_post", {
+        brandId: "brand_1",
+        contentId: "cnt_c",
+        beforeId: "cnt_a",
+      });
+      expect(out.isError).toBe(false);
+      expect(state.gridWrites.at(-1)?.order).toEqual(["cnt_c", "cnt_a", "cnt_b", "cnt_r"]);
+      const bad = await run("move_post", {
+        brandId: "brand_1",
+        contentId: "cnt_c",
+        beforeId: "cnt_a",
+        afterId: "cnt_b",
+      });
+      expect(bad.isError).toBe(true);
+      expect(state.gridWrites).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+});

@@ -41,16 +41,19 @@ import {
   type ContentVersionUpdate,
   type Conversation,
   type ConversationAlias,
+  compareGridOrder,
   decodeFeaturePrint,
   defaultCheckSettings,
   type ErrorIssue,
   emptyBrandKit,
   featureDistance,
   featureSimilarity,
+  type GridOrder,
   type Job,
   type JobCreate,
   type Message,
   type MessagePart,
+  moveInOrder,
   type PerformanceSummary,
   type Plan,
   type PlanAccept,
@@ -59,6 +62,7 @@ import {
   type PlanningContext,
   type PlanningHistoryEntry,
   type PlanProposalPut,
+  reorderInSlots,
   type Schedule,
   type ScheduleCreate,
   type SocialAccount,
@@ -96,6 +100,8 @@ export interface FakeApiState {
   profiles: Map<string, BrandProfile>;
   profileHistory: BrandProfile[];
   contents: Map<string, Content>;
+  /** Grid orders written (`reorderGrid` / `moveInGrid`), the brand's whole order each. */
+  gridWrites: { brandId: string; order: string[] }[];
   contentApprovals: { id: string; hash: string; acknowledgeChecks?: true }[];
   /** The API's approval gate (E7): set, an approval without `acknowledgeChecks` gets this 409. */
   approvalGate: { message: string; issues: ErrorIssue[] } | null;
@@ -258,6 +264,7 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
     profiles: new Map(),
     profileHistory: [],
     contents: new Map(),
+    gridWrites: [],
     contentApprovals: [],
     approvalGate: null,
     contentTransitions: [],
@@ -1074,6 +1081,24 @@ export function createFakeApi(init: Partial<FakeApiState> = {}): {
         };
         state.contents.set(created.id, created);
         return created;
+      },
+      gridOrder: async (brandId: string) => fakeGrid(state, brandId),
+      reorderGrid: async (brandId: string, input: { contentIds: string[] }) => {
+        const ids = fakeGrid(state, brandId).items.map((i) => i.id);
+        const missing = input.contentIds.filter((id) => !ids.includes(id));
+        if (missing.length)
+          throw new ApiError(`not posts of the brand: ${missing}`, 400, "validation_error");
+        return storeFakeGrid(state, brandId, reorderInSlots(ids, input.contentIds));
+      },
+      moveInGrid: async (
+        brandId: string,
+        input: { contentId: string; beforeId?: string; afterId?: string },
+      ) => {
+        const ids = fakeGrid(state, brandId).items.map((i) => i.id);
+        const named = [input.contentId, input.beforeId ?? input.afterId ?? ""];
+        if (named.some((id) => !ids.includes(id)))
+          throw new ApiError("not a post of the brand", 400, "validation_error");
+        return storeFakeGrid(state, brandId, moveInOrder(ids, input.contentId, input));
       },
       list: async (query?: { brandId?: string; status?: string; type?: string }) => ({
         items: [...state.contents.values()].filter(
@@ -2392,4 +2417,43 @@ function installContentMediaFakes(
       return job;
     },
   };
+}
+
+/** The brand's grid as the API orders it (no schedules or plans in the fake). */
+function fakeGrid(state: FakeApiState, brandId: string): GridOrder {
+  const items = [...state.contents.values()]
+    .filter((c) => c.brandId === brandId && !c.deletedAt)
+    .sort((a, b) =>
+      compareGridOrder(
+        {
+          id: a.id,
+          gridPosition: a.gridPosition,
+          day: null,
+          createdAt: Date.parse(a.createdAt) || 0,
+        },
+        {
+          id: b.id,
+          gridPosition: b.gridPosition,
+          day: null,
+          createdAt: Date.parse(b.createdAt) || 0,
+        },
+      ),
+    )
+    .map((c) => ({
+      id: c.id,
+      type: c.type ?? "post",
+      title: c.title,
+      status: c.status,
+      gridPosition: c.gridPosition ?? null,
+    }));
+  return { brandId, items };
+}
+
+function storeFakeGrid(state: FakeApiState, brandId: string, order: string[]): GridOrder {
+  order.forEach((id, gridPosition) => {
+    const c = state.contents.get(id);
+    if (c) state.contents.set(id, { ...c, gridPosition });
+  });
+  state.gridWrites.push({ brandId, order });
+  return fakeGrid(state, brandId);
 }

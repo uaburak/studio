@@ -241,6 +241,9 @@ public struct Content: Codable, Sendable, Hashable, Identifiable {
     /// What the brand's customers were sent and decided (nil: never sent, or a server / an
     /// answer that does not carry it). Read from the list itself: no request per card.
     public var clientShare: ContentClientShare?
+    /// Manual place in the profile grid (`Content.gridPosition` in content.ts; nil: never ordered,
+    /// placed by its day / creation time). Set on the Mac by drag and drop or by the chat agent.
+    public var gridPosition: Int?
 
     /// `pendingApprovals`, 0 when the server did not say.
     public var waitingApprovals: Int { max(0, pendingApprovals ?? 0) }
@@ -251,9 +254,10 @@ public struct Content: Codable, Sendable, Hashable, Identifiable {
         currentVersion: ContentVersionRef?, approval: ContentApproval? = nil, createdAt: Date, updatedAt: Date,
         deletedAt: Date? = nil, pendingApprovals: Int? = nil,
         templateId: EntityID? = nil, source: JSONValue? = nil, publishDetails: JSONObject? = nil,
-        clientShare: ContentClientShare? = nil
+        clientShare: ContentClientShare? = nil, gridPosition: Int? = nil
     ) {
         self.clientShare = clientShare
+        self.gridPosition = gridPosition
         self.deletedAt = deletedAt
         self.pendingApprovals = pendingApprovals
         self.templateId = templateId

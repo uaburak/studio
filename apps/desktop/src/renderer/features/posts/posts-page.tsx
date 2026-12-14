@@ -68,6 +68,7 @@ import {
   exportMenuEntries,
   usePostExport,
 } from "./export.ts";
+import { useGridDrag, useReorderGrid } from "./grid-reorder.ts";
 import { NewPostMenu } from "./new-post-menu.tsx";
 import { PlansView } from "./plans-view.tsx";
 import type { PostCardActions } from "./post-card.tsx";
@@ -308,6 +309,22 @@ export function Board({
     }
     return callback;
   };
+
+  // Drag and drop in the grid (grid-reorder.ts): the dropped order is stored for the brand.
+  const reorderGrid = useReorderGrid();
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
+  const gridDrag = useGridDrag({
+    enabled: !trashOpen,
+    itemRefs,
+    scrollRef: gridRef,
+    onDrop: (dropBrandId, ids) => {
+      const brandOrder = cardsRef.current
+        .filter((c) => c.content.brandId === dropBrandId)
+        .map((c) => c.id);
+      void reorderGrid(dropBrandId, brandOrder, ids);
+    },
+  });
 
   // The first load picks the month with the nearest posts; keep it once the owner moves.
   useEffect(() => {
@@ -636,8 +653,18 @@ export function Board({
                 <span className="text-body font-normal text-fg-3">{group.cards.length}</span>
               </h2>
             )}
-            <ul className={GRID} aria-label="Post kartları">
-              {group.cards.map((card) => (
+            <ul
+              className={cn(
+                GRID,
+                "[&>li[data-grid-dragging]]:opacity-25 [&>li[data-grid-dragging]]:transition-opacity",
+              )}
+              aria-label="Post kartları"
+              {...gridDrag.listProps(
+                group.brandId,
+                group.cards.map((c) => c.id),
+              )}
+            >
+              {gridDrag.ordered(group.brandId, group.cards).map((card) => (
                 <PostCardView
                   key={card.id}
                   ref={refFor(card.id)}

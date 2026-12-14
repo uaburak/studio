@@ -473,7 +473,8 @@ export const STUDIO_TOOLS: readonly StudioToolDefinition[] = [
   },
   {
     name: "list_contents",
-    description: "Markanın son postlarını / içeriklerini durumlarıyla birlikte listeler.",
+    description:
+      "Markanın son postlarını / içeriklerini durumlarıyla birlikte listeler. Bir markanın postları profil ızgarasının sırasıyla gelir (gridIndex: postun Gönderiler / Reels / Hikâyeler sekmesindeki yeri, 1 sol üst).",
     inputSchema: {
       type: "object",
       properties: {
@@ -3199,6 +3200,9 @@ export class StudioToolExecutor {
       },
       { signal: this.options.signal },
     );
+    // The profile grid's order (Postlar: Gönderiler / Reels / Hikâyeler), when one brand is
+    // listed: each post's place in its tab (`gridIndex`, 1 = top left), the list in that order.
+    const places = brandId ? await this.gridPlaces(brandId) : null;
     const contents = res.items.map((c) => ({
       id: c.id,
       brandId: c.brandId,
@@ -3210,9 +3214,52 @@ export class StudioToolExecutor {
       currentVersion: c.currentVersion,
       approval: c.approval,
       updatedAt: c.updatedAt,
+      ...(places?.has(c.id)
+        ? { gridTab: places.get(c.id)?.tab, gridIndex: places.get(c.id)?.index }
+        : {}),
     }));
+    if (places) {
+      const rank = (id: string) => places.get(id)?.rank ?? Number.MAX_SAFE_INTEGER;
+      contents.sort((a, b) => rank(a.id) - rank(b.id));
+    }
     const summary = contents.length === 0 ? "Kayıtlı post yok" : `${contents.length} post okundu`;
-    return { data: { ok: true, contents }, summary };
+    return {
+      data: {
+        ok: true,
+        ...(places
+          ? {
+              gridOrder:
+                "Liste profil ızgarasının sırasında: gridIndex postun kendi sekmesindeki (gonderiler / reels / hikayeler) yeri, 1 sol üst. Sırayı reorder_posts ya da move_post ile değiştirebilirsin.",
+            }
+          : {}),
+        contents,
+      },
+      summary,
+    };
+  }
+
+  /** Each post's place in the brand's profile grid (null when the grid cannot be read). */
+  private async gridPlaces(
+    brandId: string,
+  ): Promise<Map<string, { tab: string; index: number; rank: number }> | null> {
+    try {
+      const grid = await this.options.api.client.contents.gridOrder(brandId, {
+        signal: this.options.signal,
+      });
+      const counts: Record<string, number> = {};
+      const places = new Map<string, { tab: string; index: number; rank: number }>();
+      grid.items.forEach((item, rank) => {
+        const tab =
+          item.type === "reel" ? "reels" : item.type === "story" ? "hikayeler" : "gonderiler";
+        counts[tab] = (counts[tab] ?? 0) + 1;
+        places.set(item.id, { tab, index: counts[tab], rank });
+      });
+      return places;
+    } catch (error) {
+      this.options.signal.throwIfAborted();
+      if (error instanceof ApiError) return null;
+      throw error;
+    }
   }
 
   private async getContent(args: Record<string, unknown>) {

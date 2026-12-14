@@ -564,6 +564,11 @@ export const contents = sqliteTable(
      * Reels cover (`PublishDetails` JSON). Not part of the approval.
      */
     publishDetails: text("publish_details", { mode: "json" }).$type<Record<string, unknown>>(),
+    /**
+     * Manual place in the profile grid (0180; null: never ordered, placed by its day / creation
+     * time). `compareGridOrder` in the contract; written by /api/brands/{id}/grid/*.
+     */
+    gridPosition: integer("grid_position"),
   },
   (t) => [
     index("contents_brand_idx").on(t.brandId, t.id),

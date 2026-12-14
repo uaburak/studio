@@ -7,7 +7,9 @@ import {
   type Content,
   type ContentType,
   type ContentVersion,
+  compareGridOrder,
   computeContentHash,
+  type GridSortKey,
   isTerminalJobStatus,
   type Job,
   type Plan,
@@ -307,16 +309,26 @@ export function buildBoard(input: BoardInput): PostCard[] {
   return sortCards(cards);
 }
 
-/** By day (undated last), then creation time. */
+/** What the grid order of a card depends on (`compareGridOrder`). */
+export function gridKey(card: PostCard): GridSortKey {
+  return {
+    id: card.id,
+    gridPosition: card.content.gridPosition ?? null,
+    day: cardDay(card)?.getTime() ?? null,
+    createdAt: Date.parse(card.content.createdAt),
+  };
+}
+
+/**
+ * The profile grid's order (`compareGridOrder`, the same on the API and the iPhone): posts the
+ * owner ordered (drag and drop, the chat's `reorder_posts`) by their place, then the others by
+ * day (undated last) and creation time.
+ */
 export function sortCards(cards: PostCard[]): PostCard[] {
-  return [...cards].sort((a, b) => {
-    const x = cardDay(a);
-    const y = cardDay(b);
-    if (x && y && x.getTime() !== y.getTime()) return x.getTime() - y.getTime();
-    if (x && !y) return -1;
-    if (!x && y) return 1;
-    return Date.parse(a.content.createdAt) - Date.parse(b.content.createdAt);
-  });
+  const keys = new Map(cards.map((c) => [c.id, gridKey(c)]));
+  return [...cards].sort((a, b) =>
+    compareGridOrder(keys.get(a.id) as GridSortKey, keys.get(b.id) as GridSortKey),
+  );
 }
 
 export function cardsInMonth(cards: readonly PostCard[], month: MonthKey): PostCard[] {

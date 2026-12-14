@@ -222,6 +222,7 @@ export function toContent(
         ? { contentId: r.sourceContentId, version: r.sourceVersion, kind: r.sourceKind }
         : null,
     ...publishDetailsOf(r.publishDetails),
+    gridPosition: r.gridPosition ?? null,
     ...(pendingApprovals !== undefined ? { pendingApprovals } : {}),
   };
 }

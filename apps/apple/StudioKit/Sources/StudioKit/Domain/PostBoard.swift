@@ -160,6 +160,13 @@ public struct PostCard: Sendable, Hashable, Identifiable {
         version?.slides.compactMap(\.renderedAssetId) ?? []
     }
 
+    /// Publication moment for the grid's order: the schedule's time, else the day's midnight.
+    var gridInstant: Date? {
+        if let schedule { return schedule.scheduledAt }
+        if let client { return client.day }
+        return planItem?.date?.date()
+    }
+
     /// Publication day: the active schedule, else the plan's date.
     public var day: CalendarDay? {
         if let schedule { return CalendarDay(schedule.scheduledAt) }
@@ -304,16 +311,31 @@ public struct PostBoard: Sendable, Equatable {
         sort()
     }
 
-    /// By day (undated last), then creation time.
+    /// The profile grid's order, the same as the Mac and the API (`compareGridOrder` in
+    /// packages/contract grid-order.ts): posts the owner ordered (drag and drop on the Mac, the
+    /// chat's `reorder_posts`) by their place first, then the others by day (undated last) and
+    /// creation time.
     public mutating func sort() {
-        cards.sort { a, b in
-            switch (a.day, b.day) {
+        cards.sort(by: PostBoard.gridOrder)
+    }
+
+    /// Whether `a` comes before `b` in the profile grid.
+    public static func gridOrder(_ a: PostCard, _ b: PostCard) -> Bool {
+        switch (a.content.gridPosition, b.content.gridPosition) {
+        case let (x?, y?) where x != y: return x < y
+        case (.some, nil): return true
+        case (nil, .some): return false
+        case (.some, .some): break
+        case (nil, nil):
+            switch (a.gridInstant, b.gridInstant) {
             case let (x?, y?) where x != y: return x < y
             case (.some, nil): return true
             case (nil, .some): return false
-            default: return a.content.createdAt < b.content.createdAt
+            default: break
             }
         }
+        if a.content.createdAt != b.content.createdAt { return a.content.createdAt < b.content.createdAt }
+        return a.id < b.id
     }
 
     /// Cards of `month`; undated cards belong to the month they were created in.

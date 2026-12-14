@@ -38,6 +38,7 @@ import { contentRoutes } from "./routes/contents.ts";
 import { conversationRoutes } from "./routes/conversations.ts";
 import { deviceRoutes, readRoutes } from "./routes/devices.ts";
 import { directoryRoutes } from "./routes/directory.ts";
+import { gridOrderRoutes } from "./routes/grid-order.ts";
 import { hostSettingsRoutes } from "./routes/host-settings.ts";
 import { hubRoutes } from "./routes/hub.ts";
 import { insightRoutes } from "./routes/insights.ts";
@@ -159,6 +160,7 @@ app.route("/", assetRoutes);
 app.route("/", assetAnalysisRoutes); // /api/assets/{id}/similar, backfill, /api/worker/assets/* (N12)
 app.route("/", musicRoutes); // /api/music/*, /api/worker/music/* (Reels music library)
 app.route("/", contentRoutes);
+app.route("/", gridOrderRoutes); // /api/brands/{id}/grid* (the profile grid's manual order, 0180)
 app.route("/", contentCheckRoutes); // /api/contents/{id}/checks, /api/brands/{id}/check-settings (roadmap 13)
 app.route("/", jobRoutes);
 app.route("/", bulkRoutes); // /api/contents/revise, /api/jobs/{id}/retry, /api/estimates/*, /api/maintenance/purge
