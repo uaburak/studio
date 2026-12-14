@@ -33,7 +33,13 @@ import { awaitingApproval } from "./adapter.ts";
 import { ClientAccount } from "./client-account.tsx";
 import { ClientCalendar } from "./client-calendar.tsx";
 import { ClientChat } from "./client-chat.tsx";
-import { ClientContext, type ClientPage, clientKeys, useClient } from "./client-context.ts";
+import {
+  ClientContext,
+  type ClientNav,
+  type ClientPage,
+  clientKeys,
+  useClient,
+} from "./client-context.ts";
 import { ClientMobile } from "./client-mobile.tsx";
 import { ClientProfile, useClientContents } from "./client-profile.tsx";
 import { ClientResults } from "./client-results.tsx";
@@ -201,6 +207,7 @@ export function ClientShell({ api }: { api: ClientPortalApi }) {
   useEffect(() => () => setAssetSource("owner"), []);
   const [page, setPage] = useState<ClientPage>("profile");
   const [picked, setPicked] = useState<string | null>(null);
+  const [nav, setNav] = useState<ClientNav | null>(null);
   const brands = useQuery({
     queryKey: clientKeys.brands,
     queryFn: async () => (await api.brands()).items,
@@ -209,8 +216,8 @@ export function ClientShell({ api }: { api: ClientPortalApi }) {
   const list = brands.data ?? [];
   const brandId = list.some((b) => b.id === picked) ? picked : (list[0]?.id ?? null);
   const value = useMemo(
-    () => ({ api, brands: list, brandId, setBrand: setPicked, page, setPage }),
-    [api, list, brandId, page],
+    () => ({ api, brands: list, brandId, setBrand: setPicked, page, setPage, nav, setNav }),
+    [api, list, brandId, page, nav],
   );
   const mobile = useWebLayout() === "mobile";
   const body = brands.isError ? (

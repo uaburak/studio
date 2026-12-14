@@ -589,9 +589,104 @@ html[data-lightbox-open] :is(.glass, [class*="backdrop-blur"]):not([data-lightbo
   overscroll-behavior: none;
   touch-action: manipulation;
 }
-/* The visible screen, also while Safari's bars come and go. */
+/* The visible screen, also while Safari's bars come and go (the owner's pages). */
 :root[data-web-layout="mobile"] #root {
   height: 100dvh;
+}
+/* What covers the page's foot: Safari's toolbar (large minus dynamic viewport), at least the home
+   indicator. */
+:root[data-web-layout="mobile"] {
+  --mobile-bottom: max(env(safe-area-inset-bottom), calc(100lvh - 100dvh));
+}
+/* The customer's pages (mobile-shell.tsx floatingBar): the document itself scrolls, as on any site,
+   so Safari lets the page run under its status bar and its floating toolbar, edge to edge;
+   nothing is cut off. The bar's controls float on top; a composer
+   follows the content. */
+:root[data-doc-scroll],
+:root[data-doc-scroll] body,
+:root[data-doc-scroll] #root {
+  height: auto;
+  min-height: 100%;
+  overflow: visible;
+}
+:root[data-doc-scroll] body {
+  overscroll-behavior: auto;
+}
+/* Safari's toolbar floats over the foot (its full height while it shows). */
+:root[data-doc-scroll] {
+  --mobile-bottom: calc(env(safe-area-inset-bottom) + 64px);
+}
+:root[data-doc-scroll] [data-mobile-shell] {
+  height: auto;
+  min-height: 100lvh;
+  overflow: visible;
+}
+:root[data-doc-scroll] .mobile-drawer {
+  position: fixed;
+  height: 100lvh;
+}
+:root[data-doc-scroll] .mobile-page-floating {
+  position: relative;
+  min-height: 100lvh;
+  overflow: visible;
+}
+/* The bar's controls float on their own, each a small fixed element: Safari 26 paints its status
+   bar solid in the colour of a full-width fixed element at the top, hiding the page under it, so
+   no such element exists here (no bar box, no blur band); the page runs under the status bar. */
+:root[data-doc-scroll] .mobile-page-floating > header {
+  position: static;
+  height: 0 !important;
+  padding: 0 !important;
+  overflow: visible;
+}
+:root[data-doc-scroll] .mobile-page-floating > header > * {
+  position: fixed;
+  z-index: 2;
+  top: calc(env(safe-area-inset-top) + 4px);
+}
+:root[data-doc-scroll] .mobile-page-floating > header > :first-child {
+  left: max(12px, env(safe-area-inset-left));
+}
+:root[data-doc-scroll] .mobile-page-floating > header > :nth-child(2) {
+  left: 50%;
+  translate: -50% 0;
+  max-width: 55vw;
+  padding: 0 14px;
+  line-height: 44px;
+  border-radius: 999px;
+  background: var(--surface-glass);
+  -webkit-backdrop-filter: blur(var(--glass-popover-blur)) saturate(1.6);
+  backdrop-filter: blur(var(--glass-popover-blur)) saturate(1.6);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-stroke),
+    var(--glass-popover-shadow);
+}
+:root[data-doc-scroll] .mobile-page-floating > header > :nth-child(2):empty {
+  display: none;
+}
+:root[data-doc-scroll] .mobile-page-floating > header > :last-child {
+  right: max(12px, env(safe-area-inset-right));
+}
+.mobile-page-floating .scroll-area {
+  overflow: visible;
+  padding-top: var(--mobile-bar-h);
+  padding-bottom: var(--mobile-bottom);
+}
+.mobile-page-floating .scroll-area .scroll-area {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.mobile-page-floating .scroll-area:has(+ [data-mobile-foot]) {
+  padding-bottom: 0;
+}
+/* A composer follows the page's content (Safari places sticky / fixed feet under its toolbar while
+   that shows); the document's end keeps it clear of the toolbar. */
+.mobile-page-floating [data-mobile-foot] {
+  padding-bottom: var(--mobile-bottom);
+}
+/* Behind Safari's status bar and floating toolbar the page's own colour, never black bands. */
+:root:not([data-electron]) {
+  background: var(--bg-page);
 }
 /* 16 px fields: Safari on the iPhone does not zoom into them on focus. */
 :root[data-web-layout="mobile"] :is(input, textarea, select) {

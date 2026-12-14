@@ -34,6 +34,15 @@ if (import.meta.env.DEV && container && params.get("demo") === "post-editor") {
       </StrictMode>,
     ),
   );
+} else if (import.meta.env.DEV && container && params.get("demo") === "client") {
+  // The customer app on sample posts, no server or sign-in (features/client/demo.tsx).
+  void import("./features/client/demo.tsx").then(({ ClientDemo }) =>
+    createRoot(container).render(
+      <StrictMode>
+        <ClientDemo />
+      </StrictMode>,
+    ),
+  );
 } else if (import.meta.env.DEV && container && params.get("demo") === "chat-lab") {
   // The chat lab: live mesh gradient controls, the board's tiles, the /demo conversation.
   void import("./features/chat-lab/chat-lab.tsx").then(({ ChatLab }) =>

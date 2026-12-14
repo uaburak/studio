@@ -1,30 +1,23 @@
-// The customer's Profil and "Onay bekleyenler": the owner's Profil grid with the very same tiles
-// (state labels, carousel / Reels marks) and image viewer, fed by the adapter (adapter.ts) from
-// `/api/client/contents`. Nothing to edit, delete or schedule: a tile opens the viewer, whose
-// "Ayrıntı" (and a second click) opens the post's sheet with "Onayla", "Revize iste" and a note.
-import type { ClientContent, ClientContentSummary, ClientFeedback } from "@studio/contract";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
-import { Button, Spinner } from "../../components/ui/controls.tsx";
-import { Dialog } from "../../components/ui/dialog.tsx";
-import { assetUrl, describeError } from "../../lib/api.ts";
-import { thumbUrl } from "../../lib/thumbnail.ts";
-import { useAppStore } from "../../state/app-store.ts";
-import { PLATFORM_NAME } from "../brand/brand-model.ts";
-import type { PostCard } from "../posts/board.ts";
-import { PostCardView, type PostCardViewActions, StateLabel } from "../posts/post-card.tsx";
-import { postLightbox } from "../posts/post-lightbox.ts";
-import { ProfileAvatar } from "../posts/posts-page.tsx";
-import {
-  awaitingApproval,
-  CLIENT_STATE,
-  changesRequested,
-  clientActions,
-  clientCard,
-  clientTime,
-  feedbackKindText,
-} from "./adapter.ts";
+// The customer's Profil and "Onay bekleyenler", after Instagram's profile (2026-12-14): the
+// brand's picture, name (a menu of the customer's brands when there are several, like
+// Instagram's account switcher) and counts, the Gönderiler / Reels / Hikâyeler tabs and the
+// three-column grid with the owner's tiles (state labels, carousel / Reels marks). A tile opens
+// the post's "Gönderi" page in place (client-post-page.tsx): no image viewer, no dialog; the
+// browser's back (and a phone's back gesture) returns to the grid where it was.
+import type { ClientContentSummary } from "@studio/contract";
+import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { cn, Spinner } from "../../components/ui/controls.tsx";
+import { IconChevronDown } from "../../components/ui/icons.tsx";
+import { InstaGrid, InstaReels, InstaStories } from "../../components/ui/insta-icons.tsx";
+import { MenuButton, type MenuEntry } from "../../components/ui/menu.tsx";
+import { describeError } from "../../lib/api.ts";
+import type { PostCard, ProfileTab } from "../posts/board.ts";
+import { PROFILE_TABS, tabMatches } from "../posts/board.ts";
+import { PostCardView, type PostCardViewActions } from "../posts/post-card.tsx";
+import { awaitingApproval, changesRequested, clientCard } from "./adapter.ts";
 import { clientKeys, useClient } from "./client-context.ts";
+import { BrandAvatar, ClientPostPage } from "./client-post-page.tsx";
 
 const GRID = "grid grid-cols-3 gap-[1.5px]";
 
@@ -52,7 +45,35 @@ export function useClientContents() {
   });
 }
 
-/** A grid of the customer's posts (same tiles as the owner's Profil). */
+/**
+ * The post open on a page (Profil, Onay bekleyenler, Takvim): opening pushes a history entry so
+ * the browser's back closes it; switching brand or page closes it.
+ */
+export function useOpenedPost(): [string | null, (id: string) => void, () => void] {
+  const { brandId } = useClient();
+  const [opened, setOpened] = useState<string | null>(null);
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      const id = (e.state as { clientPost?: unknown } | null)?.clientPost;
+      setOpened(typeof id === "string" ? id : null);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  useEffect(() => setOpened(null), [brandId]);
+  const open = useCallback((id: string) => {
+    window.history.pushState({ clientPost: id }, "");
+    setOpened(id);
+  }, []);
+  const close = useCallback(() => {
+    const state = window.history.state as { clientPost?: unknown } | null;
+    if (typeof state?.clientPost === "string") window.history.back();
+    else setOpened(null);
+  }, []);
+  return [opened, open, close];
+}
+
+/** A grid of the customer's posts (same tiles as the owner's Profil); a tile opens its page. */
 export function ClientGrid({
   items,
   onOpen,
@@ -60,64 +81,16 @@ export function ClientGrid({
   items: readonly ClientContentSummary[];
   onOpen(id: string): void;
 }) {
-  const { api } = useClient();
-  const queryClient = useQueryClient();
-  const openLightbox = useAppStore((s) => s.openLightbox);
-  const tiles = useRef(new Map<string, HTMLLIElement>());
   const cards = useMemo(() => items.map(clientCard), [items]);
-  const latest = useRef(cards);
-  latest.current = cards;
   const actions = useMemo<PostCardViewActions>(
-    () => ({
-      open: (card: PostCard) => {
-        void (async () => {
-          // The tile knows only the cover: the detail brings every slide of a carousel.
-          let detail: ClientContent | null = null;
-          try {
-            detail = await queryClient.fetchQuery({
-              queryKey: clientKeys.content(card.id),
-              queryFn: () => api.content(card.id),
-              staleTime: 30_000,
-            });
-          } catch {
-            detail = null;
-          }
-          const shown = latest.current.map((c) =>
-            c.id === card.id && detail ? clientCard(detail) : c,
-          );
-          const box = postLightbox(shown, card.id);
-          if (!box) {
-            onOpen(card.id);
-            return;
-          }
-          const media = (id: string | undefined) =>
-            id ? (tiles.current.get(id)?.querySelector("[data-media]") ?? null) : null;
-          openLightbox({
-            images: box.images,
-            index: box.index,
-            sourceOf: (i) => media(box.owners[i]),
-            command: {
-              label: "Ayrıntı",
-              run: (i) => {
-                const id = box.owners[i];
-                if (id) onOpen(id);
-              },
-            },
-          });
-        })();
-      },
-    }),
-    [api, queryClient, openLightbox, onOpen],
+    () => ({ open: (card: PostCard) => onOpen(card.id) }),
+    [onOpen],
   );
   return (
     <ul className={GRID} aria-label="Postlar">
       {cards.map((card) => (
         <PostCardView
           key={card.id}
-          ref={(el: HTMLLIElement | null) => {
-            if (el) tiles.current.set(card.id, el);
-            else tiles.current.delete(card.id);
-          }}
           card={card}
           aspect={
             card.content.type === "reel" || card.content.type === "story" ? "9 / 16" : "3 / 4"
@@ -129,294 +102,222 @@ export function ClientGrid({
   );
 }
 
-function brandName(brands: readonly { id: string; name: string }[], id: string | null) {
-  return brands.find((b) => b.id === id)?.name ?? "Marka";
+const TAB_ICON: Record<ProfileTab, (props: { size?: number }) => React.ReactNode> = {
+  grid: InstaGrid,
+  reels: InstaReels,
+  stories: InstaStories,
+};
+
+/** The brand's name; with several brands, Instagram's account switcher (a menu of them). */
+function BrandSwitcher({ className }: { className?: string }) {
+  const { brands, brandId, setBrand } = useClient();
+  const brand = brands.find((b) => b.id === brandId);
+  const name = brand?.name ?? "Marka";
+  if (brands.length < 2) {
+    return <h1 className={cn("truncate font-semibold text-fg", className)}>{name}</h1>;
+  }
+  const entries: MenuEntry[] = [
+    { type: "label", label: "Markaların" },
+    ...brands.map((b) => ({
+      id: b.id,
+      label: b.name,
+      checked: b.id === brandId,
+      onSelect: () => setBrand(b.id),
+    })),
+  ];
+  return (
+    <MenuButton entries={entries} placement="bottom-start" label="Marka değiştir" width={240}>
+      {({ ref, onClick, onKeyDown, open, ...aria }) => (
+        <button
+          ref={ref}
+          type="button"
+          {...aria}
+          aria-label={`Marka değiştir (şu an ${name})`}
+          onClick={onClick}
+          onKeyDown={onKeyDown}
+          className="no-drag flex min-w-0 max-w-full items-center gap-1 rounded-[8px] text-left"
+        >
+          <h1 className={cn("truncate font-semibold text-fg", className)}>{name}</h1>
+          <IconChevronDown
+            size={16}
+            className={cn("shrink-0 text-fg-2 transition-transform", open && "rotate-180")}
+          />
+        </button>
+      )}
+    </MenuButton>
+  );
 }
 
-export function ClientProfile({ only }: { only?: "approvals" }) {
-  const { brands, brandId } = useClient();
-  const contents = useClientContents();
-  const [opened, setOpened] = useState<string | null>(null);
-  const all = contents.data ?? [];
-  const waiting = awaitingApproval(all);
-  const revising = only === "approvals" ? changesRequested(all) : [];
-  const items = only === "approvals" ? waiting : all;
-  const name = brandName(brands, brandId);
+function Stat({ value, label }: { value: number; label: string }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="scroll-area min-h-0 flex-1">
-        <div className="mx-auto w-full max-w-[960px] px-6 pt-6 pb-12">
-          {only === "approvals" ? (
-            <header className="pb-5">
-              <h1 className="text-title font-semibold text-fg">Onay bekleyenler</h1>
-              <p className="text-body text-fg-2">
-                {waiting.length > 0
-                  ? `${waiting.length} post senin onayını bekliyor. Bir posta tıkla, bak, onayla ya da revize iste.`
-                  : "Şu an onayını bekleyen post yok."}
-              </p>
-            </header>
-          ) : (
-            <header className="flex items-center gap-8 pb-6">
-              <ProfileAvatar name={name} waiting={waiting.length > 0} />
-              <div className="min-w-0">
-                <h1 className="truncate text-title font-semibold text-fg">{name}</h1>
-                <p className="text-body text-fg-2">
-                  {`${all.length} post`}
-                  {waiting.length > 0 ? ` · ${waiting.length} onay bekliyor` : ""}
-                </p>
-              </div>
-            </header>
-          )}
-          {contents.isLoading ? (
-            <p className="flex items-center gap-2 text-body text-fg-2">
-              <Spinner /> Yükleniyor…
-            </p>
-          ) : contents.isError ? (
-            <p role="alert" className="text-body text-danger">
-              {describeError(contents.error)}
-            </p>
-          ) : items.length === 0 ? (
-            only === "approvals" ? null : (
-              <p className="text-body text-fg-2">Ajansın henüz sana bir post göndermedi.</p>
-            )
-          ) : (
-            <ClientGrid items={items} onOpen={setOpened} />
-          )}
-          {only === "approvals" && revising.length > 0 && (
-            <section aria-label="Revize istediklerin" className="pt-8">
-              <h2 className="pb-1 text-heading font-semibold text-fg">Revize istediklerin</h2>
-              <p className="pb-4 text-body text-fg-2">
-                Ajans yeni sürümü hazırlayınca burada yeniden onayına gelir.
-              </p>
-              <ClientGrid items={revising} onOpen={setOpened} />
-            </section>
-          )}
+    <span className="flex flex-col leading-tight max-sm:items-start sm:flex-row sm:items-baseline sm:gap-1">
+      <span className="text-body font-semibold text-fg tabular-nums">{value}</span>
+      <span className="text-body text-fg-2">{label}</span>
+    </span>
+  );
+}
+
+function ProfileHeader({ all }: { all: readonly ClientContentSummary[] }) {
+  const { brands, brandId } = useClient();
+  const brand = brands.find((b) => b.id === brandId);
+  const name = brand?.name ?? "Marka";
+  const waiting = awaitingApproval(all).length;
+  const live = all.filter((i) => i.state === "published").length;
+  const planned = all.filter((i) => i.state === "scheduled").length;
+  return (
+    <header className="px-4 pt-4 pb-5 sm:px-6 sm:pt-8 sm:pb-10">
+      <div className="flex items-center gap-5 sm:gap-16 sm:pl-10">
+        <span className="sm:hidden">
+          <BrandAvatar
+            name={name}
+            logoAssetId={brand?.logoAssetId ?? null}
+            size={86}
+            ring={waiting > 0}
+          />
+        </span>
+        <span className="max-sm:hidden">
+          <BrandAvatar
+            name={name}
+            logoAssetId={brand?.logoAssetId ?? null}
+            size={150}
+            ring={waiting > 0}
+          />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-3 sm:gap-5">
+          <BrandSwitcher className="text-heading sm:text-title" />
+          <div className="flex gap-6 sm:gap-10">
+            <Stat value={all.length} label="gönderi" />
+            <Stat value={waiting} label="onay bekliyor" />
+            <Stat
+              value={live > 0 || planned === 0 ? live : planned}
+              label={live > 0 || planned === 0 ? "yayında" : "zamanlandı"}
+            />
+          </div>
         </div>
       </div>
-      <ClientPostSheet id={opened} onClose={() => setOpened(null)} />
+      {waiting > 0 && (
+        <p className="pt-4 text-body text-fg sm:pl-10">
+          {`${waiting} post onayını bekliyor. Bir posta dokun, bak, onayla ya da revize iste.`}
+        </p>
+      )}
+    </header>
+  );
+}
+
+function ProfileTabs({
+  value,
+  onChange,
+  counts,
+}: {
+  value: ProfileTab;
+  onChange(tab: ProfileTab): void;
+  counts: Record<ProfileTab, number>;
+}) {
+  const tabs = PROFILE_TABS.filter((t) => t.id !== "stories" || counts.stories > 0);
+  return (
+    <div
+      role="tablist"
+      aria-label="Profil sekmeleri"
+      className="mb-[1.5px] flex border-t border-hairline"
+    >
+      {tabs.map((tab) => {
+        const Icon = TAB_ICON[tab.id];
+        const active = tab.id === value;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            aria-label={`${tab.label} (${counts[tab.id]})`}
+            onClick={() => onChange(tab.id)}
+            className={cn(
+              "relative flex h-12 flex-1 items-center justify-center gap-2 text-body font-medium transition-colors",
+              active ? "text-fg" : "text-fg-3 hover:text-fg-2",
+            )}
+          >
+            <Icon size={22} />
+            <span className="max-sm:hidden">{tab.label}</span>
+            {active && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-x-0 bottom-0 h-[1.5px] bg-fg sm:top-0 sm:bottom-auto"
+              />
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }
 
-// --- the post's sheet ---------------------------------------------------------------------------
-
-function FeedbackLine({ item }: { item: ClientFeedback }) {
-  const kind = feedbackKindText(item);
+export function ClientProfile({ only }: { only?: "approvals" }) {
+  const contents = useClientContents();
+  const [opened, open, close] = useOpenedPost();
+  const [tab, setTab] = useState<ProfileTab>("grid");
+  const all = contents.data ?? [];
+  const waiting = awaitingApproval(all);
+  const revising = only === "approvals" ? changesRequested(all) : [];
+  const counts = useMemo(() => {
+    const c: Record<ProfileTab, number> = { grid: 0, reels: 0, stories: 0 };
+    for (const item of all)
+      for (const t of PROFILE_TABS) if (tabMatches(t.id, item.type)) c[t.id] += 1;
+    return c;
+  }, [all]);
+  const items = only === "approvals" ? waiting : all.filter((i) => tabMatches(tab, i.type));
   return (
-    <li className="flex flex-col gap-0.5 border-b border-hairline py-2">
-      <span className="text-footnote text-fg-3">
-        {item.author.kind === "agency" ? `${item.author.name} · Ajans` : item.author.name}
-        {kind ? ` · ${kind}` : ""}
-        {item.slideIndex !== null ? ` · ${item.slideIndex + 1}. kare` : ""}
-        {` · ${clientTime(item.createdAt)}`}
-      </span>
-      {item.body && <span className="selectable text-body text-fg">{item.body}</span>}
-    </li>
-  );
-}
-
-export function ClientPostSheet({ id, onClose }: { id: string | null; onClose(): void }) {
-  const { api, brandId } = useClient();
-  const queryClient = useQueryClient();
-  const showToast = useAppStore((s) => s.showToast);
-  const content = useQuery({
-    queryKey: clientKeys.content(id ?? ""),
-    queryFn: () => api.content(id as string),
-    enabled: id !== null,
-  });
-  const feedback = useQuery({
-    queryKey: clientKeys.feedback(id ?? ""),
-    queryFn: async () => (await api.feedback(id as string)).items,
-    enabled: id !== null,
-  });
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  if (!id) return null;
-  const post = content.data;
-  const can = post ? clientActions(post) : { approve: false, revise: false, note: false };
-
-  const done = async (fresh: ClientContent | null, message: string) => {
-    if (fresh) queryClient.setQueryData(clientKeys.content(fresh.id), fresh);
-    setText("");
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: clientKeys.contents(brandId) }),
-      queryClient.invalidateQueries({ queryKey: clientKeys.feedback(id) }),
-    ]);
-    showToast({ message });
-  };
-  const run = async (fn: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await fn();
-    } catch (e) {
-      if ((e as { code?: unknown }).code === "hash_mismatch") {
-        setError("Ajans bu postun yeni bir sürümünü gönderdi; yenisine bakıp yeniden karar ver.");
-        void queryClient.invalidateQueries({ queryKey: clientKeys.content(id) });
-      } else {
-        setError(describeError(e));
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-  const approve = () =>
-    run(async () => {
-      if (!post) return;
-      const fresh = await api.approve(post.id, {
-        contentHash: post.contentHash,
-        ...(text.trim() ? { comment: text.trim() } : {}),
-      });
-      await done(fresh, "Onaylandı; ajansın haberi oldu.");
-    });
-  const revise = () =>
-    run(async () => {
-      if (!post) return;
-      if (!text.trim()) {
-        setError("Neyin değişmesini istediğini yaz.");
-        return;
-      }
-      const fresh = await api.requestChanges(post.id, { body: text.trim() });
-      await done(fresh, "Revize isteğin ajansa iletildi.");
-    });
-  const note = () =>
-    run(async () => {
-      if (!post || !text.trim()) {
-        setError("Notunu yaz.");
-        return;
-      }
-      await api.comment(post.id, { body: text.trim() });
-      await done(null, "Notun ajansa iletildi.");
-    });
-
-  const look = post ? CLIENT_STATE[post.state] : null;
-  const slides = post ? [...post.slides].sort((a, b) => a.index - b.index) : [];
-  return (
-    <Dialog open title={post?.title ?? "Post"} onClose={onClose} width={820}>
-      {content.isLoading || !post ? (
-        <p className="flex items-center gap-2 text-body text-fg-2">
-          {content.isError ? describeError(content.error) : <Spinner />}
-        </p>
-      ) : (
-        // A phone (the web app): the slides above the decision, full width.
-        <div className="flex gap-5 max-sm:flex-col">
-          <div className="scroll-area flex max-h-[60vh] w-[360px] shrink-0 flex-col gap-2 max-sm:max-h-none max-sm:w-full">
-            {slides.map((slide) =>
-              slide.videoAssetId ? (
-                // biome-ignore lint/a11y/useMediaCaption: the customer's own reel, no captions file
-                <video
-                  key={slide.index}
-                  controls
-                  src={assetUrl(slide.videoAssetId)}
-                  poster={slide.imageAssetId ? thumbUrl(slide.imageAssetId, 360) : undefined}
-                  className="w-full rounded-[10px] bg-black"
-                />
-              ) : slide.imageAssetId ? (
-                <img
-                  key={slide.index}
-                  src={thumbUrl(slide.imageAssetId, 360)}
-                  alt={`${slide.index + 1}. kare`}
-                  className="w-full rounded-[10px] bg-field"
-                  style={{ aspectRatio: `${slide.width} / ${slide.height}` }}
-                />
-              ) : (
-                <div
-                  key={slide.index}
-                  className="flex w-full items-center justify-center rounded-[10px] bg-field text-footnote text-fg-3"
-                  style={{ aspectRatio: `${slide.width} / ${slide.height}` }}
-                >
-                  Görsel hazırlanıyor
-                </div>
-              ),
-            )}
-          </div>
-          <div className="flex min-w-0 flex-1 flex-col gap-3">
-            {look && (
-              <div className="flex items-center gap-2">
-                <StateLabel state={look.state} text={look.label} />
-                <span className="text-footnote text-fg-3">{`Sürüm ${post.version}`}</span>
-              </div>
-            )}
-            {post.schedules.length > 0 && (
-              <ul className="text-body text-fg-2">
-                {post.schedules.map((s) => (
-                  <li key={`${s.platform}-${s.scheduledAt}`}>
-                    {`${PLATFORM_NAME[s.platform] ?? s.platform} · ${s.status === "published" ? "yayımlandı" : "zamanlandı"} · ${clientTime(s.publishedAt ?? s.scheduledAt)}`}
-                    {s.permalink && (
-                      <>
-                        {" · "}
-                        <a
-                          href={s.permalink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-accent-text hover:underline"
-                        >
-                          Gönderiyi aç
-                        </a>
-                      </>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {post.message && (
-              <div className="rounded-[10px] bg-field px-3 py-2 text-body text-fg">
-                <div className="text-footnote text-fg-3">Ajansın notu</div>
-                <div className="selectable whitespace-pre-wrap">{post.message}</div>
-              </div>
-            )}
-            {post.caption && (
-              <div>
-                <div className="text-footnote text-fg-3">Açıklama</div>
-                <p className="selectable text-body whitespace-pre-wrap text-fg">{post.caption}</p>
-              </div>
-            )}
-            {(feedback.data ?? []).length > 0 && (
-              <div>
-                <div className="text-footnote text-fg-3">Yazışma</div>
-                <ul>
-                  {(feedback.data ?? []).map((f) => (
-                    <FeedbackLine key={f.id} item={f} />
-                  ))}
-                </ul>
-              </div>
-            )}
-            <textarea
-              aria-label="Not"
-              placeholder={
-                can.revise
-                  ? "Not ya da değişiklik isteğin (revize için gerekli)…"
-                  : "Ajansa bir not bırak…"
-              }
-              rows={3}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              className="selectable w-full resize-none rounded-[10px] bg-field px-3 py-2 text-body text-fg shadow-[inset_0_0_0_1px_var(--border-hairline)] outline-none placeholder:text-fg-3"
-            />
-            {error && (
-              <p role="alert" className="text-footnote text-danger">
-                {error}
+    <div className="flex min-h-0 flex-1 flex-col">
+      {opened && <ClientPostPage id={opened} onBack={close} />}
+      {/* The grid stays mounted under the post, so back returns to where it was. */}
+      <div className={cn("scroll-area min-h-0 flex-1", opened && "hidden")}>
+        <div className="mx-auto w-full max-w-[935px] pb-12">
+          {only === "approvals" ? (
+            <header className="px-4 pt-6 pb-5 sm:px-6">
+              <BrandSwitcher className="text-title" />
+              <p className="pt-1 text-body text-fg-2">
+                {waiting.length > 0
+                  ? `${waiting.length} post senin onayını bekliyor. Bir posta dokun, bak, onayla ya da revize iste.`
+                  : "Şu an onayını bekleyen post yok."}
               </p>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              {can.approve && (
-                <Button variant="primary" disabled={busy} onClick={() => void approve()}>
-                  Onayla
-                </Button>
-              )}
-              {can.revise && (
-                <Button disabled={busy} onClick={() => void revise()}>
-                  Revize iste
-                </Button>
-              )}
-              <Button variant="ghost" disabled={busy || !text.trim()} onClick={() => void note()}>
-                Not bırak
-              </Button>
-            </div>
-          </div>
+            </header>
+          ) : (
+            <>
+              <ProfileHeader all={all} />
+              <ProfileTabs value={tab} onChange={setTab} counts={counts} />
+            </>
+          )}
+          {contents.isLoading ? (
+            <p className="flex items-center gap-2 px-4 py-8 text-body text-fg-2">
+              <Spinner /> Yükleniyor…
+            </p>
+          ) : contents.isError ? (
+            <p role="alert" className="px-4 py-8 text-body text-danger">
+              {describeError(contents.error)}
+            </p>
+          ) : items.length === 0 ? (
+            only === "approvals" ? null : (
+              <p className="px-4 py-16 text-center text-body text-fg-2">
+                {all.length === 0
+                  ? "Ajansın henüz sana bir post göndermedi."
+                  : "Bu sekmede henüz bir şey yok."}
+              </p>
+            )
+          ) : (
+            <ClientGrid items={items} onOpen={open} />
+          )}
+          {only === "approvals" && revising.length > 0 && (
+            <section aria-label="Revize istediklerin" className="pt-8">
+              <h2 className="px-4 pb-1 text-heading font-semibold text-fg sm:px-6">
+                Revize istediklerin
+              </h2>
+              <p className="px-4 pb-4 text-body text-fg-2 sm:px-6">
+                Ajans yeni sürümü hazırlayınca burada yeniden onayına gelir.
+              </p>
+              <ClientGrid items={revising} onOpen={open} />
+            </section>
+          )}
         </div>
-      )}
-    </Dialog>
+      </div>
+    </div>
   );
 }

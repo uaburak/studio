@@ -1,19 +1,19 @@
 // The customer's Takvim: what is scheduled and published for their brand (only posts the agency
 // sent them), day by day (`/api/client/calendar`, 30 days back to 60 ahead by default). A post
-// opens its sheet (approve / revise / note), like on the Profil.
+// opens its "Gönderi" page (approve / revise / comment), like on the Profil.
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
 import { cn, Spinner } from "../../components/ui/controls.tsx";
 import { PlatformIcon } from "../../components/ui/icons.tsx";
 import { describeError } from "../../lib/api.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { calendarDays, clientTime } from "./adapter.ts";
 import { clientKeys, useClient } from "./client-context.ts";
-import { ClientPostSheet } from "./client-profile.tsx";
+import { ClientPostPage } from "./client-post-page.tsx";
+import { useOpenedPost } from "./client-profile.tsx";
 
 export function ClientCalendar() {
   const { api, brandId } = useClient();
-  const [opened, setOpened] = useState<string | null>(null);
+  const [opened, open, close] = useOpenedPost();
   const calendar = useQuery({
     queryKey: clientKeys.calendar(brandId),
     queryFn: () => api.calendar(brandId ? { brandId } : {}),
@@ -29,7 +29,8 @@ export function ClientCalendar() {
   }).format(new Date());
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="scroll-area min-h-0 flex-1">
+      {opened && <ClientPostPage id={opened} onBack={close} />}
+      <div className={cn("scroll-area min-h-0 flex-1", opened && "hidden")}>
         <div className="mx-auto w-full max-w-[760px] px-6 pt-6 pb-12">
           <header className="pb-5">
             <h1 className="text-title font-semibold text-fg">Takvim</h1>
@@ -62,7 +63,7 @@ export function ClientCalendar() {
                       <li key={`${item.contentId}-${item.platform}-${item.scheduledAt}`}>
                         <button
                           type="button"
-                          onClick={() => setOpened(item.contentId)}
+                          onClick={() => open(item.contentId)}
                           className="flex w-full items-center gap-3 rounded-[10px] px-2 py-1.5 text-left hover:bg-control"
                         >
                           <span className="size-11 shrink-0 overflow-hidden rounded-[6px] bg-field">
@@ -93,7 +94,6 @@ export function ClientCalendar() {
           )}
         </div>
       </div>
-      <ClientPostSheet id={opened} onClose={() => setOpened(null)} />
     </div>
   );
 }

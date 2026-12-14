@@ -19,6 +19,8 @@ const EDGE = 24;
 export function MobileShell({
   title,
   trailing,
+  leading,
+  floatingBar = false,
   drawer,
   drawerOpen,
   onDrawerOpenChange,
@@ -28,6 +30,18 @@ export function MobileShell({
   title?: ReactNode;
   /** The navigation bar's right-hand control. */
   trailing?: ReactNode;
+  /**
+   * In place of the drawer's button (a pushed page's "‹"): the drawer then stays shut, and a
+   * swipe from the left edge does not open it.
+   */
+  leading?: ReactNode;
+  /**
+   * Edge to edge, as in iOS: the document scrolls, the page runs under Safari's status bar and
+   * toolbar, and the bar's controls float over it (styles/app.css `data-doc-scroll`). A page's
+   * `.scroll-area` is padded by `--mobile-bar-h` at its top and `--mobile-bottom` at its foot; a
+   * composer below it is `data-mobile-foot`.
+   */
+  floatingBar?: boolean;
   drawer: ReactNode;
   drawerOpen: boolean;
   onDrawerOpenChange(open: boolean): void;
@@ -35,6 +49,17 @@ export function MobileShell({
 }) {
   const touch = useRef<{ x: number; y: number; open: boolean } | null>(null);
   const close = useCallback(() => onDrawerOpenChange(false), [onDrawerOpenChange]);
+
+  // The floating bar's pages scroll the document itself (styles/app.css `data-doc-scroll`): only
+  // then does Safari run the page under its status bar and toolbar.
+  useEffect(() => {
+    if (!floatingBar) return;
+    const root = document.documentElement;
+    root.dataset.docScroll = "";
+    return () => {
+      delete root.dataset.docScroll;
+    };
+  }, [floatingBar]);
 
   // Esc closes the drawer (a keyboard on a tablet).
   useEffect(() => {
@@ -57,7 +82,9 @@ export function MobileShell({
         if (!t) return;
         // Closed: only from the left edge (the page's own sideways scrollers keep their swipes).
         touch.current =
-          drawerOpen || t.clientX <= EDGE ? { x: t.clientX, y: t.clientY, open: drawerOpen } : null;
+          drawerOpen || (t.clientX <= EDGE && !leading)
+            ? { x: t.clientX, y: t.clientY, open: drawerOpen }
+            : null;
       }}
       onTouchEnd={(event) => {
         const start = touch.current;
@@ -83,12 +110,19 @@ export function MobileShell({
       <div
         className={cn(
           "mobile-page absolute inset-0 flex flex-col overflow-hidden bg-page",
+          floatingBar && "mobile-page-floating",
           drawerOpen && "rounded-[28px] shadow-lg",
         )}
-        style={{ transform: drawerOpen ? "translateX(var(--drawer-w))" : undefined }}
+        style={{
+          transform: drawerOpen ? "translateX(var(--drawer-w))" : undefined,
+          ["--mobile-bar-h" as string]: "calc(52px + env(safe-area-inset-top))",
+        }}
       >
         <header
-          className="flex shrink-0 items-center gap-1 px-3"
+          className={cn(
+            "flex shrink-0 items-center gap-1 px-3",
+            floatingBar && "absolute inset-x-0 top-0 z-[2]",
+          )}
           style={{
             paddingTop: "env(safe-area-inset-top)",
             height: "calc(52px + env(safe-area-inset-top))",
@@ -96,15 +130,17 @@ export function MobileShell({
             paddingRight: "max(12px, env(safe-area-inset-right))",
           }}
         >
-          <button
-            type="button"
-            aria-label="Kenar çubuğunu aç"
-            aria-expanded={drawerOpen}
-            onClick={() => onDrawerOpenChange(!drawerOpen)}
-            className="glass flex size-11 shrink-0 items-center justify-center rounded-full text-fg"
-          >
-            <IconSidebar size={20} strokeWidth={1.6} />
-          </button>
+          {leading ?? (
+            <button
+              type="button"
+              aria-label="Kenar çubuğunu aç"
+              aria-expanded={drawerOpen}
+              onClick={() => onDrawerOpenChange(!drawerOpen)}
+              className="glass flex size-11 shrink-0 items-center justify-center rounded-full text-fg"
+            >
+              <IconSidebar size={20} strokeWidth={1.6} />
+            </button>
+          )}
           <div className="min-w-0 flex-1 truncate px-2 text-center text-[17px] font-semibold text-fg">
             {title}
           </div>
@@ -113,7 +149,8 @@ export function MobileShell({
         <div
           className="flex min-h-0 flex-1 flex-col"
           style={{
-            paddingBottom: "env(safe-area-inset-bottom)",
+            // Without the floating bar the page stops above Safari's toolbar.
+            paddingBottom: floatingBar ? undefined : "var(--mobile-bottom)",
             paddingLeft: "env(safe-area-inset-left)",
             paddingRight: "env(safe-area-inset-right)",
           }}

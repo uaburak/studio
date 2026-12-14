@@ -16,7 +16,7 @@ import type {
   User,
 } from "@studio/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -834,30 +834,46 @@ describe("the customer app", () => {
     expect(screen.getByRole("status", { name: "1 post onay bekliyor" })).toBeInTheDocument();
   });
 
-  it("a post opens the viewer; Ayrıntı: Onayla (with the hash), Revize iste, a note", async () => {
+  it("a post opens its Gönderi page: caption, Onayla (with the hash), Revize iste, back", async () => {
     state.host = cloudHost("client");
     const api = portal();
     wrap(<ClientShell api={api} />, {}, CUSTOMER);
     const grid = await screen.findByRole("list", { name: "Postlar" });
     await userEvent.click(within(grid).getByRole("button", { name: /Postu önizle: Hasat/ }));
-    await waitFor(() => expect(useAppStore.getState().lightbox).not.toBeNull());
-    const box = useAppStore.getState().lightbox;
-    // Every slide of the clicked carousel (the detail was read), then the next post, all from
-    // the customer's routes (like the owner's viewer over the visible posts).
-    expect(box?.index).toBe(0);
-    expect(box?.images.map((i) => i.group?.count ?? 1)).toEqual([2, 2, 1]);
-    expect(box?.images[1]?.url).toMatch(/^\/api\/client\/media\/a2\/thumbnail/);
-    expect(box?.command?.label).toBe("Ayrıntı");
-    act(() => box?.command?.run(0));
-    act(() => useAppStore.getState().closeLightbox());
-    const sheet = await screen.findByRole("dialog", { name: "Hasat kampanyası" });
-    expect(await within(sheet).findByText("Bakıp onaylar mısın?")).toBeInTheDocument();
-    expect(within(sheet).queryByRole("button", { name: /Sil|Zamanla|Düzenle/ })).toBeNull();
-    await userEvent.click(within(sheet).getByRole("button", { name: "Revize iste" }));
-    expect(within(sheet).getByRole("alert")).toHaveTextContent("Neyin değişmesini");
+    // A page in place of the grid, never the image viewer or a dialog.
+    expect(await screen.findByRole("heading", { name: "Gönderi" })).toBeInTheDocument();
+    expect(useAppStore.getState().lightbox).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const post = await screen.findByRole("article", { name: "Hasat kampanyası" });
+    expect(await within(post).findByText("Bakıp onaylar mısın?")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Sil|Zamanla|Düzenle/ })).toBeNull();
+    // "Revize iste" with nothing written asks what should change; nothing is sent yet.
+    await userEvent.click(screen.getByRole("button", { name: "Revize iste" }));
+    expect(screen.getByRole("textbox", { name: "Revize isteği" })).toHaveFocus();
     expect(api.requestChanges).not.toHaveBeenCalled();
-    await userEvent.click(within(sheet).getByRole("button", { name: "Onayla" }));
+    await userEvent.click(screen.getByRole("button", { name: "Onayla" }));
     await waitFor(() => expect(api.approve).toHaveBeenCalledWith("p1", { contentHash: HASH }));
+    await userEvent.click(screen.getByRole("button", { name: "Geri" }));
+    expect(await screen.findByRole("list", { name: "Postlar" })).toBeVisible();
+  });
+
+  it("a customer of several brands switches them from the profile's name", async () => {
+    state.host = cloudHost("client");
+    const api = portal({
+      brands: vi.fn(async () => ({
+        items: [
+          { id: "b1", name: "MTM Agro", logoAssetId: null },
+          { id: "b2", name: "Partner Agro", logoAssetId: null },
+        ],
+      })),
+    });
+    wrap(<ClientShell api={api} />, {}, CUSTOMER);
+    await screen.findByRole("list", { name: "Postlar" });
+    await userEvent.click(screen.getByRole("button", { name: /^Marka değiştir/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Partner Agro/ }));
+    await waitFor(() =>
+      expect(api.contents).toHaveBeenCalledWith(expect.objectContaining({ brandId: "b2" })),
+    );
   });
 
   it("Onay bekleyenler lists only what waits", async () => {

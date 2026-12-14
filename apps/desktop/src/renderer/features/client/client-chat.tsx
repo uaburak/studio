@@ -223,7 +223,7 @@ export function Transcript({ id }: { id: string }) {
           <div ref={bottom} />
         </div>
       </div>
-      <div className="mx-auto w-full max-w-[720px] px-6 pb-4">
+      <div data-mobile-foot="" className="mx-auto w-full max-w-[720px] px-6 pb-4">
         <div className="glass-composer flex items-end gap-2 rounded-[22px] py-1.5 pr-1.5 pl-4">
           <textarea
             aria-label="Mesaj"

@@ -26,6 +26,7 @@ import {
   IconTag,
   IconUpload,
 } from "../../components/ui/icons.tsx";
+import { InstaChevronLeft } from "../../components/ui/insta-icons.tsx";
 import { describeError } from "../../lib/api.ts";
 import { useAccess } from "../access/use-access.tsx";
 import { awaitingApproval } from "./adapter.ts";
@@ -76,7 +77,7 @@ function ChatPage({
 }
 
 export function ClientMobile({ body }: { body: React.ReactNode }) {
-  const { api, page, setPage, brands, brandId, setBrand } = useClient();
+  const { api, page, setPage, brands, brandId, setBrand, nav } = useClient();
   const access = useAccess();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -194,7 +195,25 @@ export function ClientMobile({ body }: { body: React.ReactNode }) {
 
   return (
     <div className="h-full w-full" data-surface="client-mobile">
-      <MobileShell title={title} drawerOpen={open} onDrawerOpenChange={setOpen} drawer={drawer}>
+      <MobileShell
+        title={nav ? nav.title : title}
+        leading={
+          nav ? (
+            <button
+              type="button"
+              aria-label="Geri"
+              onClick={nav.back}
+              className="glass flex size-11 shrink-0 items-center justify-center rounded-full text-fg"
+            >
+              <InstaChevronLeft size={20} />
+            </button>
+          ) : undefined
+        }
+        floatingBar
+        drawerOpen={open && !nav}
+        onDrawerOpenChange={setOpen}
+        drawer={drawer}
+      >
         {page === "chat" ? (
           <ChatPage id={currentChat} creating={creating} onCreate={() => void create()} />
         ) : (

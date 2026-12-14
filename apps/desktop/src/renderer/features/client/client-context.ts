@@ -14,6 +14,12 @@ export type ClientPage =
   | "results"
   | "uploads";
 
+/** A page pushed over the current one (a post's "Gönderi"): the phone's bar shows its "‹". */
+export interface ClientNav {
+  title: string;
+  back(): void;
+}
+
 export interface ClientValue {
   api: ClientPortalApi;
   brands: readonly ClientBrand[];
@@ -22,6 +28,9 @@ export interface ClientValue {
   setBrand(id: string): void;
   page: ClientPage;
   setPage(page: ClientPage): void;
+  /** The pushed page, if any (the phone's navigation bar takes its title and back button). */
+  nav: ClientNav | null;
+  setNav(nav: ClientNav | null): void;
 }
 
 export const ClientContext = createContext<ClientValue | null>(null);
