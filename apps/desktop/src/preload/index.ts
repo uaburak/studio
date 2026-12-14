@@ -82,6 +82,8 @@ const bridge: StudioBridge = {
     save: (request) => ipcRenderer.invoke(POST_FILES_IPC.save, request),
     share: (request) => ipcRenderer.invoke(POST_FILES_IPC.share, request),
     reveal: (paths) => ipcRenderer.invoke(POST_FILES_IPC.reveal, paths),
+    copy: (request, text) => ipcRenderer.invoke(POST_FILES_IPC.copy, request, String(text)),
+    whatsapp: (request, text) => ipcRenderer.invoke(POST_FILES_IPC.whatsapp, request, String(text)),
   },
   lifecycle: {
     onFlushRequest: (listener) => subscribe(DRAFTS_IPC.flushRequest, listener),

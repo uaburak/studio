@@ -306,14 +306,76 @@ export function usePostExport() {
         ),
       exportReel: (content: Content, version: ContentVersion, cover: boolean) =>
         deliver(reelRequest(content, version, cover), "save"),
-      /** Every slide as JPEG (a reel: its MP4) in the macOS share menu. */
-      share: (content: Content, version: ContentVersion) =>
-        deliver(
+      /** Every slide as JPEG (a reel: its MP4) and the caption in the macOS share menu. */
+      share: (content: Content, version: ContentVersion) => {
+        const files =
           content.type === "reel"
             ? reelRequest(content, version, false)
-            : slideRequest(content, version, { format: "jpeg", slides: null }),
-          "share",
-        ),
+            : slideRequest(content, version, { format: "jpeg", slides: null });
+        const text = content.caption.trim();
+        return deliver(text ? async () => ({ ...(await files()), text }) : files, "share");
+      },
+      /**
+       * "Postu kopyala": the post's picture (full-size render of the first slide; a reel: its
+       * cover) and the caption with hashtags, together on the clipboard.
+       */
+      copyPost: async (
+        content: Content,
+        version: ContentVersion,
+        target: "clipboard" | "whatsapp" = "clipboard",
+      ) => {
+        const files = bridge().postFiles;
+        const send = target === "whatsapp" ? files?.whatsapp : files?.copy;
+        if (!files || !send) {
+          toast("Kopyalama yalnızca Studio uygulamasında çalışır.", { tone: "danger" });
+          return;
+        }
+        try {
+          let file: PostFile;
+          if (content.type === "reel") {
+            const cover = reelFile(content, version, true);
+            if (typeof cover === "string") throw new Error(cover);
+            file = cover;
+          } else {
+            const [first] = await exportFiles(api, content, version, {
+              format: "jpeg",
+              slides: [0],
+            });
+            if (!first) throw new Error("Görsel yok.");
+            file = first;
+          }
+          const result = await send.call(files, { format: "jpeg", files: [file] }, content.caption);
+          if (!result.ok) {
+            toast(`Kopyalanamadı: ${"message" in result ? result.message : "olmadı."}`, {
+              tone: "danger",
+            });
+            return;
+          }
+          const extra =
+            content.type === "reel"
+              ? " (kapak görseli)"
+              : version.slides.length > 1
+                ? " (ilk slayt)"
+                : "";
+          if (target === "whatsapp") {
+            const twoStep = result.paths[0] !== "fallback" && content.caption.trim();
+            toast(
+              twoStep
+                ? `WhatsApp'ta sohbeti aç: ⌘V ile görseli${extra} yapıştır, açıklama alanında tekrar ⌘V, sonra gönder.`
+                : `Görsel${extra} panoda: WhatsApp'ta sohbeti seçip ⌘V ile yapıştır.`,
+              { durationMs: 15_000 },
+            );
+            return;
+          }
+          toast(
+            content.caption.trim()
+              ? `Görsel${extra} ve açıklama kopyalandı.`
+              : `Görsel${extra} kopyalandı (açıklama boş).`,
+          );
+        } catch (e) {
+          toast(`Kopyalanamadı: ${describeError(e)}`, { tone: "danger" });
+        }
+      },
       /** Shows the last export's files in Finder. */
       revealLast: () => {
         if (lastExport.length > 0) void bridge().postFiles?.reveal(lastExport);
@@ -341,6 +403,42 @@ export function downloadMenuEntry(
       if (version) void exporter.download(content, version);
     },
   };
+}
+
+/**
+ * "WhatsApp'a gönder" and "Postu kopyala" of a post's menus. WhatsApp for Mac has no share
+ * extension and takes only the picture from the clipboard, so "WhatsApp'a gönder" puts the
+ * picture on the clipboard and opens WhatsApp with the caption already typed.
+ */
+export function copyPostMenuEntries(
+  exporter: PostExport,
+  content: Content,
+  version: ContentVersion | null,
+): MenuEntry[] {
+  const reelCover =
+    content.type === "reel" &&
+    !readReelVersionInfo(version?.slides[0]?.html ?? "").coverAssetId &&
+    !version?.slides[0]?.renderedAssetId;
+  const blocker = !bridge().postFiles?.copy
+    ? "Kopyalama yalnızca Studio uygulamasında çalışır."
+    : !version
+      ? "Kopyalanacak bir sürüm yok."
+      : reelCover
+        ? "Kapak görseli yok."
+        : null;
+  const entry = (id: string, label: string, target: "clipboard" | "whatsapp"): MenuEntry => ({
+    id,
+    label,
+    disabled: blocker !== null,
+    ...(blocker ? { detail: blocker } : {}),
+    onSelect: () => {
+      if (version) void exporter.copyPost(content, version, target);
+    },
+  });
+  return [
+    entry("whatsapp", "WhatsApp'a gönder", "whatsapp"),
+    entry("copy-post", "Postu kopyala", "clipboard"),
+  ];
 }
 
 /** "Dışa aktar ▸" and "Paylaş…" entries of a post's menus. */

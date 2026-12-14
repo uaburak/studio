@@ -62,7 +62,12 @@ import {
 import { BulkBar } from "./bulk-bar.tsx";
 import { useBoard, useContentsTruncated, useTrash } from "./data.ts";
 import { addMonths, monthKeyOf, monthName, monthTitle } from "./dates.ts";
-import { downloadMenuEntry, exportMenuEntries, usePostExport } from "./export.ts";
+import {
+  copyPostMenuEntries,
+  downloadMenuEntry,
+  exportMenuEntries,
+  usePostExport,
+} from "./export.ts";
 import { NewPostMenu } from "./new-post-menu.tsx";
 import { PlansView } from "./plans-view.tsx";
 import type { PostCardActions } from "./post-card.tsx";
@@ -432,6 +437,7 @@ export function Board({
       { type: "separator" },
       ...client,
       { type: "separator" },
+      ...copyPostMenuEntries(exporter, card.content, card.version),
       {
         id: "caption",
         label: "Açıklamayı kopyala",

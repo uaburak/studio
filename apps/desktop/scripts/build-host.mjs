@@ -8,6 +8,7 @@
 //                          by scripts/vendor-device-frames.mjs; never in git); missing → the
 //                          device frame tools say so
 //     bin/studio-vision    Apple Vision helper (apps/vision-helper, `swift build -c release`);
+//     bin/studio-pasteboard  clipboard helper of "WhatsApp'a gönder" (same package);
 //                          the worker finds it next to worker/; missing → features say so
 //     api/index.js         the API Worker, bundled (`wrangler deploy --dry-run`)
 //     api/wrangler.json    its configuration (paths filled in by the app at start)
@@ -233,6 +234,15 @@ function buildVisionHelper() {
   const dest = join(out, "bin", "studio-vision");
   cpSync(built, dest);
   chmodSync(dest, 0o755);
+  // studio-pasteboard ("WhatsApp'a gönder": picture, then caption after the paste), same package.
+  const pasteboard = join(pkg, ".build", "release", "studio-pasteboard");
+  if (existsSync(pasteboard)) {
+    const pasteDest = join(out, "bin", "studio-pasteboard");
+    cpSync(pasteboard, pasteDest);
+    chmodSync(pasteDest, 0o755);
+  } else {
+    log("WARNING: studio-pasteboard was not built; WhatsApp'a gönder falls back to one paste");
+  }
   return relative(out, dest);
 }
 

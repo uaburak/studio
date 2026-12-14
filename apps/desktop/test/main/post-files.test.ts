@@ -24,17 +24,21 @@ function setup(over: { file?: string | null; folder?: string | null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "studio-export-"));
   const { fn, calls } = fakeFetch();
   const shared: string[][] = [];
+  const texts: (string | undefined)[] = [];
   const revealed: string[] = [];
   const files = new PostFiles({
     target: () => ({ port: 9999, ownerSecret: "owner" }),
     chooseFile: async () => (over.file === undefined ? join(dir, "chosen.jpg") : over.file),
     chooseFolder: async () => (over.folder === undefined ? dir : over.folder),
     shareDir: join(dir, "share"),
-    showShareMenu: (paths) => shared.push(paths),
+    showShareMenu: (paths, text) => {
+      shared.push(paths);
+      texts.push(text);
+    },
     showInFolder: (path) => revealed.push(path),
     fetch: fn,
   });
-  return { dir, files, calls, shared, revealed };
+  return { dir, files, calls, shared, texts, revealed };
 }
 
 describe("post files", () => {
@@ -100,7 +104,7 @@ describe("post files", () => {
   });
 
   it("shares from a fresh cache folder through the share menu", async () => {
-    const { files, shared, dir } = setup();
+    const { files, shared, texts, dir } = setup();
     const result = await files.share({
       format: "mp4",
       files: [{ assetId: "v1", name: "reel.mp4" }],
@@ -112,6 +116,14 @@ describe("post files", () => {
     // The next share clears the previous one's files.
     await files.share({ format: "mp4", files: [{ assetId: "v2", name: "reel.mp4" }] });
     expect(existsSync(path)).toBe(false);
+    expect(texts).toEqual([undefined, undefined]);
+    // With a caption, the share menu gets it next to the files (WhatsApp: under the picture).
+    await files.share({
+      format: "jpeg",
+      files: [{ assetId: "s1", name: "a.jpg" }],
+      text: "Metin #etiket",
+    });
+    expect(texts[2]).toBe("Metin #etiket");
   });
 
   it("reveals only files it wrote", async () => {
@@ -122,6 +134,96 @@ describe("post files", () => {
     if (!result.ok) throw new Error("save failed");
     files.reveal(result.paths);
     expect(revealed).toEqual([join(dir, "chosen.jpg")]);
+  });
+
+  it("copies the first picture and the caption to the clipboard together", async () => {
+    const { fn } = fakeFetch();
+    const written: { image: string; text: string }[] = [];
+    const files = new PostFiles({
+      target: () => ({ port: 9999, ownerSecret: "owner" }),
+      chooseFile: async () => null,
+      chooseFolder: async () => null,
+      shareDir: tmpdir(),
+      showShareMenu: () => {},
+      showInFolder: () => {},
+      writeClipboard: async (image, text) => {
+        written.push({ image: new TextDecoder().decode(image), text });
+        return true;
+      },
+      fetch: fn,
+    });
+    const ok = await files.copy(
+      { format: "jpeg", files: [{ assetId: "s1", name: "a.jpg" }] },
+      "Metin #etiket",
+    );
+    expect(ok).toEqual({ ok: true, paths: [] });
+    expect(written).toEqual([{ image: "bytes:s1", text: "Metin #etiket" }]);
+    const video = await files.copy({ format: "mp4", files: [{ assetId: "v", name: "v.mp4" }] }, "");
+    expect(video.ok).toBe(false);
+    const missing = await files.copy(
+      { format: "jpeg", files: [{ assetId: "missing", name: "m.jpg" }] },
+      "",
+    );
+    expect(missing.ok).toBe(false);
+  });
+
+  it("puts the picture on the clipboard and opens WhatsApp with the caption", async () => {
+    const { fn } = fakeFetch();
+    const written: string[] = [];
+    const opened: string[] = [];
+    const files = new PostFiles({
+      target: () => ({ port: 9999, ownerSecret: "owner" }),
+      chooseFile: async () => null,
+      chooseFolder: async () => null,
+      shareDir: tmpdir(),
+      showShareMenu: () => {},
+      showInFolder: () => {},
+      writeClipboard: async (_image, text) => {
+        written.push(text);
+        return true;
+      },
+      openExternal: async (url) => {
+        opened.push(url);
+      },
+      fetch: fn,
+    });
+    const ok = await files.whatsapp(
+      { format: "jpeg", files: [{ assetId: "s1", name: "a.jpg" }] },
+      "Kalsiyum & bor #Sett",
+    );
+    expect(ok.ok).toBe(true);
+    expect(written).toEqual([""]);
+    expect(opened).toEqual(["whatsapp://send?text=Kalsiyum%20%26%20bor%20%23Sett"]);
+    expect(ok).toEqual({ ok: true, paths: ["fallback"] });
+  });
+
+  it("with the paste helper: picture first, caption after the paste, WhatsApp in front", async () => {
+    const { fn } = fakeFetch();
+    const sequences: { image: string; caption: string }[] = [];
+    const opened: string[] = [];
+    const files = new PostFiles({
+      target: () => ({ port: 9999, ownerSecret: "owner" }),
+      chooseFile: async () => null,
+      chooseFolder: async () => null,
+      shareDir: tmpdir(),
+      showShareMenu: () => {},
+      showInFolder: () => {},
+      openExternal: async (url) => {
+        opened.push(url);
+      },
+      pasteSequence: async (image, caption) => {
+        sequences.push({ image: new TextDecoder().decode(image), caption });
+        return true;
+      },
+      fetch: fn,
+    });
+    const ok = await files.whatsapp(
+      { format: "jpeg", files: [{ assetId: "s1", name: "a.jpg" }] },
+      "  Metin #etiket ",
+    );
+    expect(ok).toEqual({ ok: true, paths: [] });
+    expect(sequences).toEqual([{ image: "bytes:s1", caption: "Metin #etiket" }]);
+    expect(opened).toEqual(["whatsapp://"]);
   });
 
   it("numbers names until one is free", () => {

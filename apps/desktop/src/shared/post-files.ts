@@ -17,6 +17,8 @@ export interface PostFile {
 export interface PostFilesRequest {
   format: PostFileFormat;
   files: PostFile[];
+  /** "Paylaş…": the caption sent with the files (WhatsApp puts it under the picture). */
+  text?: string;
 }
 
 export type PostFilesResult =
@@ -31,12 +33,26 @@ export interface PostFilesBridge {
   share(request: PostFilesRequest): Promise<PostFilesResult>;
   /** Shows files written by `save` in Finder (others are ignored). */
   reveal(paths: string[]): Promise<void>;
+  /**
+   * "Postu kopyala": the first picture of `request` and `text` (the caption) on the clipboard
+   * as one item, so a paste in WhatsApp / Mail brings the image and the text together.
+   */
+  copy?(request: PostFilesRequest, text: string): Promise<PostFilesResult>;
+  /**
+   * "WhatsApp'a gönder" (WhatsApp for Mac has no share extension): the picture on the clipboard
+   * and WhatsApp in front; once the picture is pasted the clipboard holds the caption, for the
+   * photo preview's caption field. `paths: ["fallback"]`: no helper, the caption was typed into
+   * WhatsApp's message box instead.
+   */
+  whatsapp?(request: PostFilesRequest, text: string): Promise<PostFilesResult>;
 }
 
 export const POST_FILES_IPC = {
   save: "post-files:save",
   share: "post-files:share",
   reveal: "post-files:reveal",
+  copy: "post-files:copy",
+  whatsapp: "post-files:whatsapp",
 } as const;
 
 export const FORMAT_EXTENSION: Record<PostFileFormat, string> = {

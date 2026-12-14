@@ -16,6 +16,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .executable(name: "studio-vision", targets: ["studio-vision"]),
+        .executable(name: "studio-pasteboard", targets: ["studio-pasteboard"]),
     ],
     targets: [
         .target(name: "VisionCore", path: "Sources/VisionCore"),
@@ -23,6 +24,11 @@ let package = Package(
             name: "studio-vision",
             dependencies: ["VisionCore"],
             path: "Sources/studio-vision"
+        ),
+        // "WhatsApp'a gönder": picture first, caption after it is pasted (main.swift).
+        .executableTarget(
+            name: "studio-pasteboard",
+            path: "Sources/studio-pasteboard"
         ),
         .testTarget(
             name: "VisionCoreTests",
