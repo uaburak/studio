@@ -10,6 +10,7 @@
 //   robots.txt are written into dist/.
 // Dev (`pnpm --filter @studio/web dev`): `/api` (WebSockets too) goes to a local API in cloud mode
 // (`STUDIO_WEB_API`, default http://127.0.0.1:8787, with STUDIO_WEB_ORIGINS=http://localhost:5190).
+import { rmSync } from "node:fs";
 import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -55,6 +56,11 @@ function studioWeb(): Plugin {
     generateBundle() {
       this.emitFile({ type: "asset", fileName: "_headers", source: securityHeaders(WEB_ORIGIN) });
       this.emitFile({ type: "asset", fileName: "robots.txt", source: ROBOTS_TXT });
+    },
+    // public/demo-client holds local demo pictures (git-excluded) for `?demo=client` in dev only:
+    // they never ship.
+    writeBundle(options) {
+      if (options.dir) rmSync(resolve(options.dir, "demo-client"), { recursive: true, force: true });
     },
   };
 }
