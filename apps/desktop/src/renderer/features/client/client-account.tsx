@@ -152,10 +152,6 @@ export function ClientAccount() {
 
 // --- the phone's settings list (Instagram's: flat rows, no cards) --------------------------------
 
-function SectionTitle({ children }: { children: ReactNode }) {
-  return <h2 className="px-4 pt-6 pb-2 text-footnote font-semibold text-fg-3">{children}</h2>;
-}
-
 function Row({
   icon,
   label,
@@ -264,7 +260,6 @@ export function ClientAccountMobile({ go }: { go(page: ClientPage): void }) {
 
         {brands.length > 0 && (
           <>
-            <SectionTitle>{brands.length > 1 ? "Markaların" : "Markan"}</SectionTitle>
             {brands.map((b) => (
               <Row
                 key={b.id}
@@ -283,7 +278,7 @@ export function ClientAccountMobile({ go }: { go(page: ClientPage): void }) {
           </>
         )}
 
-        <SectionTitle>Ajansınla</SectionTitle>
+        <div aria-hidden className="h-4" />
         <Row
           icon={<IconChart size={22} strokeWidth={1.7} />}
           label="Sonuçlar"
@@ -297,7 +292,7 @@ export function ClientAccountMobile({ go }: { go(page: ClientPage): void }) {
           onClick={() => go("uploads")}
         />
 
-        <SectionTitle>Hesap</SectionTitle>
+        <div aria-hidden className="h-4" />
         <Row
           icon={<InstaLock size={24} />}
           label="Şifre"

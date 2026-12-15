@@ -184,6 +184,35 @@ function detail(p: Post, brandId: string): ClientContent {
   };
 }
 
+/** Takvim: the last month's published posts and the next weeks' scheduled ones, some days with two
+// (Instagram and Facebook), at the agency's usual hours. */
+function calendarItems(brandId: string) {
+  const hours = [10, 13, 18, 20];
+  const items = [];
+  for (let d = -28; d <= 45; d++) {
+    // Not every day: about two posts a week, more around today.
+    if (d % 3 !== 0 && !(d >= -2 && d <= 4)) continue;
+    const post = POSTS[(d + 60) % POSTS.length] as Post;
+    const date = new Date();
+    date.setDate(date.getDate() + d);
+    date.setHours(hours[(d + 40) % hours.length] ?? 10, d % 2 === 0 ? 0 : 30, 0, 0);
+    const scheduledAt = date.toISOString();
+    const status = date.getTime() < Date.now() ? ("published" as const) : ("scheduled" as const);
+    const base = {
+      contentId: post.id,
+      brandId,
+      type: post.type,
+      title: post.title,
+      scheduledAt,
+      status,
+      coverAssetId: post.coverAssetId,
+    };
+    items.push({ ...base, platform: "instagram" as const });
+    if (d % 6 === 0) items.push({ ...base, platform: "facebook" as const });
+  }
+  return items;
+}
+
 function demoApi(): ClientPortalApi {
   const wait = <T,>(value: T) => new Promise<T>((r) => setTimeout(() => r(value), 120));
   const find = (id: string) => POSTS.find((p) => p.id === id) ?? (POSTS[0] as Post);
@@ -233,7 +262,7 @@ function demoApi(): ClientPortalApi {
     requestChanges: async (id: string) =>
       wait({ ...detail(find(id), brand), state: "changes_requested" }),
     comment: async () => wait({ items: [] }),
-    calendar: async () => wait({ from: at(30), to: at(-60), items: [] }),
+    calendar: async () => wait({ from: at(30), to: at(-60), items: calendarItems(brand) }),
     conversations: {
       list: async () => wait({ items: [], nextCursor: null }),
       create: async () => {

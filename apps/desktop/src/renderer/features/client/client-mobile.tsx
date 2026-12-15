@@ -235,7 +235,7 @@ export function ClientMobile({ body }: { body: React.ReactNode }) {
       {/* The top bar, solid like Instagram's: Safari paints the status bar in its colour. */}
       {bar && (
         <header
-          className="fixed inset-x-0 top-0 z-[5] grid grid-cols-[56px_1fr_56px] items-center bg-page"
+          className="fixed inset-x-0 top-0 z-[5] grid grid-cols-[56px_1fr_56px] items-center border-b border-hairline bg-page"
           style={{
             paddingTop: "env(safe-area-inset-top)",
             height: "var(--mobile-bar-h)",

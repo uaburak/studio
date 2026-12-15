@@ -3,13 +3,19 @@
 // "‹ Gönderi", the brand's avatar and name with the post's state, the slides (a carousel swipes,
 // dots under it; a reel plays), the caption in full under the brand's name (hashtags in
 // blue), the date, the agency's note, the conversation as comments and "Yorum ekle…" at the
-// bottom: a note to the agency, or the change request after "Revize iste". Onayla / Revize iste
-// (when the post waits for the customer) span the bottom in equal halves (2026-12-15).
+// bottom: a note to the agency, or a change request with "Revize iste" on. Under the picture,
+// Instagram's row (2026-12-15): the heart approves, the bubble opens the comment field; a change
+// request shows in the comments with a small "Revize" badge.
 import type { ClientContent, ClientFeedback } from "@studio/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Spinner } from "../../components/ui/controls.tsx";
-import { InstaChevronLeft } from "../../components/ui/insta-icons.tsx";
+import {
+  InstaChevronLeft,
+  InstaComment,
+  InstaLike,
+  InstaLikeFilled,
+} from "../../components/ui/insta-icons.tsx";
 import { assetUrl, describeError } from "../../lib/api.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { useWebLayout } from "../../lib/web-layout.ts";
@@ -238,7 +244,9 @@ function Slides({ post }: { post: ClientContent }) {
 
 /** One comment as Instagram lays it out: the round picture, the name with the text, the age under. */
 function Comment({ item }: { item: ClientFeedback }) {
-  const kind = feedbackKindText(item);
+  // A change request is a comment with a small "Revize" badge; an approval says so in words.
+  const revise = item.kind === "changes_requested";
+  const kind = revise ? "" : feedbackKindText(item);
   // Where Instagram has "beğenme · Yanıtla": the writer's title.
   const title = item.author.kind === "agency" ? "Ajans" : "Müşteri";
   return (
@@ -254,7 +262,7 @@ function Comment({ item }: { item: ClientFeedback }) {
             </>
           ) : null}
         </p>
-        <span className="text-caption font-semibold text-fg-3">
+        <span className="flex items-center gap-2 text-caption font-semibold text-fg-3">
           {[
             shortAge(item.createdAt),
             title,
@@ -263,9 +271,19 @@ function Comment({ item }: { item: ClientFeedback }) {
           ]
             .filter(Boolean)
             .join("  ·  ")}
+          {revise && <ReviseBadge />}
         </span>
       </div>
     </li>
+  );
+}
+
+/** The small mark on a change request (in the comments and on the agency's note). */
+function ReviseBadge() {
+  return (
+    <span className="rounded-full bg-accent/15 px-2 py-px text-[11px] font-semibold text-accent">
+      Revize
+    </span>
   );
 }
 
@@ -363,15 +381,6 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
       });
       await done(fresh, "Onaylandı; ajansın haberi oldu.");
     });
-  const askRevise = () => {
-    if (text.trim()) {
-      void sendRevise();
-      return;
-    }
-    setMode("revise");
-    setError(null);
-    input.current?.focus();
-  };
   const sendRevise = () =>
     run(async () => {
       if (!post) return;
@@ -391,41 +400,37 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
   const send = () => (mode === "revise" ? sendRevise() : sendNote());
 
   const look = post ? CLIENT_STATE[post.state] : null;
-  const decide = can.approve || can.revise;
-  // Onayla / Revize iste: equal halves across the bottom. A phone keeps them in a fixed bar in the
-  // page's colour just above the tab bar; elsewhere they sit above the composer.
-  const actions = decide && (
-    <div
-      data-post-actions=""
-      className={
-        phone
-          ? "fixed inset-x-0 bottom-[var(--mobile-tabs-h,0px)] z-[4] border-t border-hairline bg-page px-3 py-2"
-          : "shrink-0 border-t border-hairline bg-page px-3 pt-2"
-      }
-    >
-      <div className="mx-auto flex w-full max-w-[470px] gap-2">
-        {can.approve && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void approve()}
-            className="h-11 min-w-0 flex-1 rounded-full bg-accent text-body font-semibold text-on-accent transition-opacity disabled:opacity-50"
-          >
-            Onayla
-          </button>
+  // Instagram's row under the picture: the heart approves (filled once approved), the speech
+  // bubble opens the comment field, where a change request is a comment marked "Revize".
+  const approved =
+    post?.state === "approved" || post?.state === "scheduled" || post?.state === "published";
+  const actions = post && (
+    <div className="flex h-11 items-center gap-1 px-1.5">
+      <button
+        type="button"
+        aria-label={approved ? "Onaylandı" : "Onayla"}
+        aria-pressed={approved}
+        disabled={busy || !can.approve}
+        onClick={() => void approve()}
+        className="flex size-10 items-center justify-center text-fg transition-transform active:scale-90 disabled:cursor-default"
+      >
+        {approved ? (
+          <InstaLikeFilled size={26} className="text-[#ff3040]" />
+        ) : (
+          <InstaLike size={26} />
         )}
-        {can.revise && (
-          <button
-            type="button"
-            disabled={busy}
-            aria-pressed={mode === "revise"}
-            onClick={askRevise}
-            className="h-11 min-w-0 flex-1 rounded-full bg-control text-body font-semibold text-fg transition-colors hover:bg-control-hover disabled:opacity-50 aria-pressed:shadow-[inset_0_0_0_1.5px_var(--accent-default)]"
-          >
-            Revize iste
-          </button>
-        )}
-      </div>
+      </button>
+      <button
+        type="button"
+        aria-label="Yorum yap"
+        onClick={() => {
+          setError(null);
+          input.current?.focus();
+        }}
+        className="flex size-10 items-center justify-center text-fg"
+      >
+        <InstaComment size={26} />
+      </button>
     </div>
   );
   const caption = post?.caption.trim() ?? "";
@@ -465,26 +470,20 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
               {look && <StateLabel state={look.state} text={stateLabel(post)} />}
             </div>
             <Slides post={post} />
-            {/* Room for the carousel's dots (they hang 24 px under the slides). */}
-            <div className={post.slides.length > 1 ? "h-8" : "h-2"} />
+            {/* The carousel's dots hang 24 px under the slides, in the row's middle. */}
+            {actions}
             <div className="flex flex-col gap-1 px-3">
-              {/* The caption in full (no "devamı"), laid out like the comments under it. */}
-              <div className="flex gap-3 py-2">
-                <BrandAvatar name={name} logoAssetId={brand?.logoAssetId ?? null} size={32} />
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  {caption && (
-                    <p className="selectable text-body break-words whitespace-pre-wrap text-fg">
-                      <span className="font-semibold">{name}</span> <CaptionText text={caption} />
-                    </p>
-                  )}
-                  {!caption && <p className="text-body font-semibold text-fg">{name}</p>}
-                  <span className="text-caption font-semibold text-fg-3">
-                    {[date ? shortAge(date) : "", `Sürüm ${post.version}`]
-                      .filter(Boolean)
-                      .join("  ·  ")}
-                  </span>
-                </div>
-              </div>
+              {/* Instagram's caption: the name in bold running into the text, the date under. */}
+              <p className="selectable text-body break-words whitespace-pre-wrap text-fg">
+                <span className="font-semibold">{name}</span>
+                {caption && (
+                  <>
+                    {" "}
+                    <CaptionText text={caption} />
+                  </>
+                )}
+              </p>
+              {date && <span className="pt-1 text-footnote text-fg-3">{postDate(date)}</span>}
               {post.schedules.length > 0 && (
                 <ul className="text-footnote text-fg-2">
                   {post.schedules.map((s) => (
@@ -509,7 +508,10 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
               )}
               {post.message && (
                 <div className="mt-2 rounded-[10px] bg-field px-3 py-2 text-body text-fg">
-                  <div className="text-footnote text-fg-3">Ajansın notu</div>
+                  <div className="flex items-center gap-2 text-footnote text-fg-3">
+                    Ajansın notu
+                    {post.state === "changes_requested" && <ReviseBadge />}
+                  </div>
                   <div className="selectable whitespace-pre-wrap">{post.message}</div>
                 </div>
               )}
@@ -526,23 +528,26 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
           </article>
         )}
       </div>
-      {post && !phone && actions}
       {post && (
-        <div
-          data-mobile-foot=""
-          className="shrink-0 border-t border-hairline bg-page"
-          // A phone: the document's end clears the fixed Onayla / Revize iste bar, no more.
-          style={
-            phone && decide ? { paddingBottom: "calc(var(--mobile-bottom) + 61px)" } : undefined
-          }
-        >
+        <div data-mobile-foot="" className="shrink-0 border-t border-hairline bg-page">
           <div className="mx-auto flex w-full max-w-[470px] flex-col gap-1.5 px-3 py-3">
-            {mode === "revise" && (
-              <div className="flex items-center gap-2 text-footnote text-fg-2">
-                <span>Revize isteği: neyin değişmesini istediğini yaz.</span>
-                <button type="button" onClick={() => setMode("note")} className="text-[#4f8ef7]">
-                  Vazgeç
+            {can.revise && (
+              <div className="flex items-center gap-2 pl-[42px]">
+                <button
+                  type="button"
+                  aria-pressed={mode === "revise"}
+                  onClick={() => {
+                    setMode(mode === "revise" ? "note" : "revise");
+                    setError(null);
+                    input.current?.focus();
+                  }}
+                  className="h-7 rounded-full border border-hairline px-3 text-footnote font-semibold text-fg-2 aria-pressed:border-accent aria-pressed:bg-accent/15 aria-pressed:text-accent"
+                >
+                  Revize iste
                 </button>
+                {mode === "revise" && (
+                  <span className="text-footnote text-fg-3">Neyin değişmesini istediğini yaz.</span>
+                )}
               </div>
             )}
             {error && (
@@ -588,7 +593,6 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
           </div>
         </div>
       )}
-      {post && phone && actions}
     </div>
   );
 }
