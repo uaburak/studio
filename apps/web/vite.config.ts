@@ -60,7 +60,8 @@ function studioWeb(): Plugin {
     // public/demo-client holds local demo pictures (git-excluded) for `?demo=client` in dev only:
     // they never ship.
     writeBundle(options) {
-      if (options.dir) rmSync(resolve(options.dir, "demo-client"), { recursive: true, force: true });
+      if (options.dir)
+        rmSync(resolve(options.dir, "demo-client"), { recursive: true, force: true });
     },
   };
 }

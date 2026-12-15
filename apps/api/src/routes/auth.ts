@@ -667,9 +667,9 @@ authRoutes.openapi(
     // concurrent bootstraps only one creates an account; its audit entry follows only then.
     await db.batch([
       db.insert(users).select(
-        // Every column of `users`, in the table's order (username, password_set_at last).
+        // Every column of `users`, in the table's order (username, password_set_at, role_id last).
         sql`select ${id}, ${DEFAULT_TENANT_ID}, ${input.email}, ${input.name}, 'owner',
-          ${passwordHash}, null, ${now}, ${now}, null, ${now}
+          ${passwordHash}, null, ${now}, ${now}, null, ${now}, null
         where not exists (select 1 from ${users} where ${users.role} = 'owner')`,
       ),
       auditStatement(

@@ -150,27 +150,9 @@ public struct RoleSurface: Sendable, Equatable {
     /// whoever can connect the accounts again, the owner. Admins and customers get none.
     public var getsTokenNotices: Bool { canConnectSocialAccounts }
 
-    /// Marka → "Kullanıcılar".
-    public var canManageBrandUsers: Bool {
-        kind != .client && (access.has(.brandClientsManage) || access.has(.brandAdminsManage) || access.has(.usersManage))
-    }
-
-    /// Roles the users tab can add: the owner Admin and Müşteri, an Admin customers only.
-    public var addableBrandUserRoles: [BrandUserRole] {
-        guard canManageBrandUsers else { return [] }
-        if kind == .owner || access.has(.brandAdminsManage) { return [.member, .client] }
-        return [.client]
-    }
-
-    /// Changing a brand user's role (Admin ↔ Müşteri): the owner only.
-    public var canChangeBrandUserRole: Bool { kind == .owner || access.has(.brandAdminsManage) }
-
-    /// Whether this account may re-invite or remove `user` on the users tab (an Admin: customers).
-    public func canManage(_ user: BrandUser) -> Bool {
-        guard canManageBrandUsers else { return false }
-        if kind == .owner { return user.role != .owner }
-        return user.role == .client
-    }
+    /// Marka → "Kullanıcılar" (read only) and Ayarlar → Kullanıcılar ve Yetkiler: the owner only.
+    /// Since 2026-12-14 an Admin manages no accounts.
+    public var canSeeBrandUsers: Bool { kind == .owner }
 
     public var canReadBrandSpend: Bool { kind != .client && (access.has(.brandSpendRead) || kind == .owner) }
     public var canSetBrandCap: Bool { kind == .owner && (access.has(.brandSpendCap) || access.role == .owner) }

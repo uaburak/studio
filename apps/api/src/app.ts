@@ -51,6 +51,7 @@ import { planningRoutes } from "./routes/planning.ts";
 import { agentRunRoutes, planRoutes } from "./routes/plans.ts";
 import { publishDetailRoutes } from "./routes/publish-details.ts";
 import { publishingRoutes } from "./routes/publishing.ts";
+import { roleRoutes } from "./routes/roles.ts";
 import { scheduleRoutes } from "./routes/schedules.ts";
 import { seriesProfileRoutes } from "./routes/series-profile.ts";
 import { socialAccountRoutes } from "./routes/social-accounts.ts";
@@ -201,6 +202,7 @@ app.route("/", deviceRoutes);
 
 app.route("/", authRoutes); // /api/auth/* (public sign-in and invites; account sessions)
 app.route("/", userRoutes); // /api/users/* (owner)
+app.route("/", roleRoutes); // /api/roles/* (owner)
 app.route("/", brandUserRoutes); // /api/brands/{id}/users*, ai-spend, ai-cap (owner; Admin scoped)
 app.route("/", auditLogRoutes); // /api/audit-log (owner; paket 1.3)
 

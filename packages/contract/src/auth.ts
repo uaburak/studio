@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { EntityId, Timestamp } from "./common.ts";
+import { RolePermissions } from "./roles.ts";
 
 /*
  * Accounts (paket 1.1: kimlik temeli). Today Studio has one owner who works through the Mac
@@ -391,7 +392,7 @@ export const AccessCapability = z
     "studio",
     /** Accounts of every role, every brand (`/api/users`). */
     "users.manage",
-    /** Customer accounts of `access.brands` (`/api/brands/{id}/users`). */
+    /** Customer accounts of a brand (`/api/brands/{id}/users`): the owner's only since 2026-12-14. */
     "brand.clients.manage",
     /** Admin accounts of a brand (`/api/brands/{id}/users` with role `member`). */
     "brand.admins.manage",
@@ -418,6 +419,13 @@ export const AccessInfo = z
     /** The brands the account is limited to (name included), oldest first. */
     brands: z.array(AccessBrand),
     capabilities: z.array(AccessCapability),
+    /**
+     * What the account's role allows, area by area (roles.ts); absent for the owner (everything)
+     * and from an older server (then: the side's built-in role).
+     */
+    permissions: RolePermissions.optional(),
+    /** The role's name ("İçerik editörü"…); absent like `permissions`. */
+    roleName: z.string().optional(),
   })
   .meta({ id: "AccessInfo" });
 export type AccessInfo = z.infer<typeof AccessInfo>;

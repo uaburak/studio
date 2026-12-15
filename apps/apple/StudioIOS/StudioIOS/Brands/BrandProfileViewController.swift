@@ -3,7 +3,7 @@ import UIKit
 
 /// The sections of a brand's page, as on the Mac's brand page.
 enum BrandTab: Int, CaseIterable {
-    case general, kit, profile, accounts, products, templates, users
+    case general, kit, profile, accounts, products, templates
 
     var title: String {
         switch self {
@@ -13,7 +13,6 @@ enum BrandTab: Int, CaseIterable {
         case .accounts: "Hesaplar"
         case .products: "Ürünler"
         case .templates: "Şablonlar"
-        case .users: "Kullanıcılar"
         }
     }
 }
@@ -25,7 +24,7 @@ enum BrandTab: Int, CaseIterable {
 /// editing goes into sheets (a skill's editor too), the longer lists (checks, special days) and a
 /// product's page are pushed.
 final class BrandProfileViewController: UIViewController, UIScrollViewDelegate, DrawerSwipeBlocking {
-    private unowned let app: IOSAppModel
+    unowned let app: IOSAppModel
     let brandId: EntityID
     let model: BrandPageModel
     private(set) var currentTab: BrandTab
@@ -345,7 +344,6 @@ final class BrandProfileViewController: UIViewController, UIScrollViewDelegate, 
         hasher.combine(app.currentBrandId == brandId)
         hasher.combine(app.accounts(of: brandId))
         if let accessModel {
-            hasher.combine(accessModel.users)
             hasher.combine(accessModel.hasLoaded)
             hasher.combine(accessModel.error)
             hasher.combine(accessModel.spend?.monthlyCapUsd)
@@ -447,7 +445,6 @@ final class BrandProfileViewController: UIViewController, UIScrollViewDelegate, 
         case .accounts: buildAccounts(overview)
         case .products: buildProducts()
         case .templates: buildTemplates()
-        case .users: buildUsers()
         }
     }
 

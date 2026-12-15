@@ -85,7 +85,7 @@ export function rasterizeMask(strokes: readonly MaskStroke[], width: number, hei
         for (let x = x0; x <= x1; x++) {
           const px = x + 0.5;
           let t = len2 > 0 ? ((px - a.x) * dx + (py - a.y) * dy) / len2 : 0;
-          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          t = Math.min(1, Math.max(0, t));
           const cx = a.x + t * dx - px;
           const cy = a.y + t * dy - py;
           if (cx * cx + cy * cy <= r2) mask[y * width + x] = value;

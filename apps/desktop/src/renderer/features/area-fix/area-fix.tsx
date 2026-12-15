@@ -362,7 +362,6 @@ function FixEditor({
         </button>
       </div>
 
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: the painting surface (the keys: b, e, [ ], ⌘Z) */}
       <div
         ref={stageRef}
         data-testid="area-fix-stage"

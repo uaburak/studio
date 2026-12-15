@@ -41,7 +41,7 @@ extension APIClient {
     }
 }
 
-// MARK: - The owner's accounts (Ayarlar → Kullanıcılar)
+// MARK: - The owner's accounts (Ayarlar → Kullanıcılar ve roller)
 
 /// Every account (`/api/users`): the owner, on the Mac or a phone connected to it (accounts
 /// belong to the Mac; tests inject a stand-in). `owner` accounts are the Mac's alone (403 here).
@@ -50,6 +50,10 @@ public protocol UsersService: Sendable {
     func createUser(_ input: UserCreate) async throws -> UserCreated
     func updateUser(id: EntityID, _ input: UserUpdate) async throws -> AccountUser
     func setUserPassword(id: EntityID, password: String) async throws -> AccountUser
+    /// A new invite (also a password reset); earlier unused invites stop working.
+    func inviteUser(id: EntityID) async throws -> UserWithInvite
+    /// Deletes the account, its sessions, invites and brand links for good.
+    func deleteUser(id: EntityID) async throws
 }
 
 extension APIClient: UsersService {
@@ -68,5 +72,29 @@ extension APIClient: UsersService {
     /// `POST /api/users/{id}/password`: the account's sessions end; the password is never kept.
     public func setUserPassword(id: EntityID, password: String) async throws -> AccountUser {
         try await send(AccountUser.self, .post, "/api/users/\(Self.enc(id))/password", body: UserPasswordSet(password: password))
+    }
+
+    public func inviteUser(id: EntityID) async throws -> UserWithInvite {
+        try await send(UserWithInvite.self, .post, "/api/users/\(Self.enc(id))/invite")
+    }
+
+    public func deleteUser(id: EntityID) async throws {
+        _ = try await data(for: try await makeRequest(.delete, "/api/users/\(Self.enc(id))"))
+    }
+}
+
+/// The two fixed roles (the owner, on the Mac): what Admin and customer accounts may do.
+public protocol RolesService: Sendable {
+    func roles() async throws -> [Role]
+    func updateRole(id: EntityID, permissions: RolePermissions) async throws -> Role
+}
+
+extension APIClient: RolesService {
+    public func roles() async throws -> [Role] {
+        try await get(RoleList.self, "/api/roles").items
+    }
+
+    public func updateRole(id: EntityID, permissions: RolePermissions) async throws -> Role {
+        try await send(Role.self, .patch, "/api/roles/\(Self.enc(id))", body: RoleUpdate(permissions: permissions))
     }
 }

@@ -197,7 +197,7 @@ describe("settings catalog", () => {
     expect(sectionGroups().map((g) => g.map((s) => s.title))).toEqual([
       ["Yapay zekâ", "Kullanım"],
       ["Genel", "Görünüm", "Bildirimler"],
-      ["Markalar", "Kullanıcılar", "Hesaplar", "Yayın"],
+      ["Markalar", "Kullanıcılar ve roller", "Hesaplar", "Yayın"],
       ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hesap", "Hesap", "Hakkında"],
     ]);
     // The owner (and the Mac itself) has one "Hesap": this computer's Google account (Gelişmiş
@@ -206,7 +206,7 @@ describe("settings catalog", () => {
     expect(owner.map((g) => g.map((s) => s.title))).toEqual([
       ["Yapay zekâ", "Kullanım"],
       ["Genel", "Görünüm", "Bildirimler"],
-      ["Markalar", "Kullanıcılar", "Hesaplar", "Yayın"],
+      ["Markalar", "Kullanıcılar ve roller", "Hesaplar", "Yayın"],
       ["Cihazlar", "Gelişmiş", "Worker anahtarları", "Hesap", "Hakkında"],
     ]);
     expect(owner.flat().find((s) => s.title === "Hesap")?.id).toBe("google");

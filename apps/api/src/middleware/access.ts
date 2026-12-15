@@ -1,7 +1,11 @@
 import {
   AUTH_REAUTH_WINDOW_MS,
+  allows,
   DEFAULT_TENANT_ID,
   OAUTH_CALLBACK_PATHS,
+  permissionOfRequest,
+  ROLE_FORBIDDEN_MESSAGE,
+  type RolePermissions,
   SESSION_TOKEN_PREFIX,
   type UserRole,
 } from "@studio/contract";
@@ -148,6 +152,8 @@ export type Principal =
       sessionId: string;
       /** When the password was last checked on this session (ms), for cloud step-up. */
       reauthAt: number | null;
+      /** What the account's role allows (contract roles.ts); null for the owner. */
+      permissions: RolePermissions | null;
     };
 
 /** Set by the LAN gateway on every request it forwards. */
@@ -297,6 +303,17 @@ export function userMayReach(principal: UserPrincipal, path: string, method = "G
   // Admins: further checked against ADMIN_ROUTES with their brands (`adminGate`).
   if (isAdminSession(principal)) return true;
   return isClientSession(principal) && clientMayReach(method, path);
+}
+
+/**
+ * ROLES (0190): an Admin or customer session may do only what its role allows, area by area
+ * (contract `permissionOfRequest`); the brand scope still applies on top. The owner: everything.
+ */
+export function roleAllows(principal: UserPrincipal, method: string, path: string): boolean {
+  if (principal.permissions === null || principal.tenantId !== DEFAULT_TENANT_ID) return true;
+  if (principal.role === "owner") return true;
+  const need = permissionOfRequest(principal.role, method, path);
+  return need === null || allows(principal.permissions, need.area, need.action);
 }
 
 /** Hostnames (as `URL.hostname` spells them) that can only mean this Mac. */
@@ -549,6 +566,9 @@ export const accessControl: MiddlewareHandler<AppEnv> = async (c, next) => {
       ),
       403,
     );
+  }
+  if (principal.kind === "user" && !roleAllows(principal, c.req.method, c.req.path)) {
+    return c.json(errorBody("forbidden", ROLE_FORBIDDEN_MESSAGE), 403);
   }
   c.set("principal", principal);
   if (cloud) {

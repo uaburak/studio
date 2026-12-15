@@ -82,8 +82,7 @@ import { SeriesTab } from "./series-tab.tsx";
 import { SkillsSection } from "./skills-section.tsx";
 import { SpecialDaysSection } from "./special-days-section.tsx";
 import { TemplatesTab } from "./templates-tab.tsx";
-import { canSeeUsersTab } from "./users-data.ts";
-import { BrandCapSection, UsersTab } from "./users-tab.tsx";
+import { BrandCapSection } from "./users-tab.tsx";
 
 /**
  * The brand's page, one question a section: who the brand is (Marka), how it writes (Yazım), how
@@ -110,7 +109,7 @@ const TAB_INTRO: Record<BrandTab, string> = {
   products: "",
   rules: "Ajanın uyduğu talimatlar ve her üretimden sonra çalışan denetimler.",
   days: "Planda ve takvimde hangi özel günler yer alır.",
-  access: "Bağlı hesaplar, kullanıcılar ve bütçe.",
+  access: "Bağlı hesaplar ve bütçe.",
 };
 
 /** The sections this account sees (all of them; Erişim hides its users list by permission). */
@@ -195,9 +194,7 @@ function BrandPageBody({ brand, tab: asked }: { brand: Brand; tab: BrandTab }) {
           {tab === "products" && <ProductsTab brand={brand} />}
           {tab === "rules" && <RulesTab brand={brand} />}
           {tab === "days" && <SpecialDaysSection brand={brand} />}
-          {tab === "access" && (
-            <AccessTab brand={brand} lines={card.platforms} users={canSeeUsersTab(access)} />
-          )}
+          {tab === "access" && <AccessTab brand={brand} lines={card.platforms} />}
         </div>
       </div>
     </div>
@@ -1460,11 +1457,9 @@ function SamplesTab({ brand }: { brand: Brand }) {
 function AccessTab({
   brand,
   lines,
-  users,
 }: {
   brand: Brand;
   lines: ReturnType<typeof brandCard>["platforms"];
-  users: boolean;
 }) {
   return (
     <div className="flex flex-col gap-8">
@@ -1507,7 +1502,6 @@ function AccessTab({
           ))}
         </div>
       </KitSection>
-      {users && <UsersTab brand={brand} />}
       <KitSection title="Bütçe">
         <BrandCapSection brandId={brand.id} />
       </KitSection>

@@ -56,6 +56,69 @@ private final class FakeBrandUsers: BrandUsersService, @unchecked Sendable {
     }
 }
 
+/// A stand-in for every account (`/api/users`): Murat is a customer of two brands.
+private final class FakeRoles: RolesService, @unchecked Sendable {
+    private let lock = NSLock()
+    var roles: [Role] = [
+        Role(id: "role-admin", name: "Admin", kind: .member, system: true,
+             permissions: ["posts": PermissionAction.allCases, "plans": PermissionAction.allCases], createdAt: .now, updatedAt: .now),
+        Role(id: "role-client", name: "Müşteri", kind: .client, system: true,
+             permissions: ["posts": [.view, .edit, .publish]], createdAt: .now, updatedAt: .now),
+    ]
+    private(set) var saved: [EntityID: RolePermissions] = [:]
+
+    func roles() async throws -> [Role] { roles }
+    func updateRole(id: EntityID, permissions: RolePermissions) async throws -> Role {
+        lock.withLock { saved[id] = permissions }
+        guard let index = roles.firstIndex(where: { $0.id == id }) else { throw StudioAPIError.invalidConfiguration("yok") }
+        roles[index].permissions = permissions
+        return roles[index]
+    }
+}
+
+private final class FakeUsers: UsersService, @unchecked Sendable {
+    private let lock = NSLock()
+    var users: [AccountUser] = [
+        AccountUser(id: "ece", tenantId: "t", email: nil, username: "ece", name: "Ece", role: .member, brandIds: ["mtm"], createdAt: .now, updatedAt: .now),
+        AccountUser(id: "murat", tenantId: "t", email: "murat@ornek.com", name: "Murat", role: .client, brandIds: ["mtm", "partner"], createdAt: .now, updatedAt: .now),
+        AccountUser(id: "pelin", tenantId: "t", email: nil, username: "pelin", name: "Pelin", role: .client, brandIds: ["partner"], createdAt: .now, updatedAt: .now),
+        AccountUser(id: "sahip", tenantId: "t", email: "sahip@ornek.com", name: "Sahip", role: .owner, createdAt: .now, updatedAt: .now),
+    ]
+    private(set) var calls: [String] = []
+
+    private func note(_ call: String) { lock.withLock { calls.append(call) } }
+
+    func users() async throws -> [AccountUser] { note("list"); return users }
+    func createUser(_ input: UserCreate) async throws -> UserCreated {
+        note("create-\(input.role.rawValue)-\(input.password == nil ? "invite" : "password")")
+        let user = AccountUser(id: "new", tenantId: "t", email: input.email, username: input.username, name: input.name, role: input.role,
+                               status: input.password == nil ? .invited : .active, brandIds: input.brandIds, createdAt: .now, updatedAt: .now)
+        return UserCreated(user: user, invite: input.password == nil ? FakeBrandUsers.invite : nil)
+    }
+    func updateUser(id: EntityID, _ input: UserUpdate) async throws -> AccountUser {
+        if let role = input.role { note("update-role-\(role.rawValue)") }
+        if let brandIds = input.brandIds { note("update-brands-\(brandIds.joined(separator: ","))") }
+        guard let index = users.firstIndex(where: { $0.id == id }) else { throw StudioAPIError.invalidConfiguration("yok") }
+        if let role = input.role { users[index].role = role }
+        if let brandIds = input.brandIds { users[index].brandIds = brandIds }
+        if let disabled = input.disabled { users[index].status = disabled ? .disabled : .active }
+        if let username = input.username { users[index].username = username }
+        return users[index]
+    }
+    func setUserPassword(id: EntityID, password: String) async throws -> AccountUser {
+        note("password-\(id)")
+        return users.first { $0.id == id }!
+    }
+    func inviteUser(id: EntityID) async throws -> UserWithInvite {
+        note("invite-\(id)")
+        return UserWithInvite(user: users.first { $0.id == id }!, invite: FakeBrandUsers.invite)
+    }
+    func deleteUser(id: EntityID) async throws {
+        note("delete-\(id)")
+        users.removeAll { $0.id == id }
+    }
+}
+
 /// A stand-in for the agency's side of customer conversations.
 private final class FakeAgencyChat: AgencyClientChatService, @unchecked Sendable {
     private let lock = NSLock()
@@ -281,96 +344,106 @@ struct IOSRoleTests {
         #expect(screen.inviteStage == .code)
     }
 
-    // MARK: Brand users
+    // MARK: Brand users (read only) and Kullanıcılar ve Yetkiler
 
-    @Test func ownerAddsAdminsAndCustomersAndChangesRoles() async throws {
+    @Test func ownerSeesTheBrandsPeopleAndTheCapAnAdminOnlyTheCap() async throws {
         let fake = FakeBrandUsers()
-        let access = BrandAccessModel(brandId: "b1", service: fake, surface: .owner, canCreateAccounts: true)
-        await access.load()
-        #expect(access.users.count == 2)
-        #expect(access.spend?.monthlyCapUsd == 50)
-        #expect(access.surface.addableBrandUserRoles == [.member, .client])
-        let admin = try await access.add(name: "Ece", email: "ECE@ajans.com ", role: .member)
-        #expect(admin.invite.token == FakeBrandUsers.invite.token)
-        #expect(admin.user.email == "ece@ajans.com")
-        try await access.changeRole(access.users[1], to: .member)
-        #expect(fake.calls.contains("role-member"))
-        try await access.setCap("75,5")
+        let owner = BrandAccessModel(brandId: "b1", service: fake, surface: .owner, canCreateAccounts: true)
+        await owner.load()
+        #expect(owner.users.count == 2)
+        #expect(owner.spend?.monthlyCapUsd == 50)
+        try await owner.setCap("75,5")
         #expect(fake.calls.contains("cap-75.5"))
-        try await access.setCap("")
+        try await owner.setCap("")
         #expect(fake.calls.contains("cap-nil"))
-        await #expect(throws: StudioAPIError.self) { try await access.setCap("çok") }
-        try await access.remove(access.users[0])
-        #expect(access.users.count == 2, "the new admin and the customer stay")
-    }
+        await #expect(throws: StudioAPIError.self) { try await owner.setCap("çok") }
 
-    @Test func usernameAccountsAndPasswordsOnlyWhileWorkingWithTheMac() async throws {
-        let fake = FakeBrandUsers()
-        let access = BrandAccessModel(brandId: "b1", service: fake, surface: .owner, canCreateAccounts: true)
-        await access.load()
-        await #expect(throws: StudioAPIError.self) { _ = try await access.add(name: "Burak", username: "Şeker1", password: "1234567s", role: .client) }
-        await #expect(throws: StudioAPIError.self) { _ = try await access.add(name: "Burak", username: "Burak1", password: "1234567", role: .client) }
-        #expect(!fake.calls.contains("add-client-password"), "refused before any request")
-        let user = try await access.add(name: "Burak", username: " Burak1 ", password: "1234567s", role: .client)
-        #expect(fake.calls.contains("add-client-password"))
-        #expect(user.username == "Burak1" && user.email == nil && user.status == .active)
-        #expect(access.users.contains { $0.id == user.id })
-        try await access.setPassword(access.users[1], password: "yeni-parola")
-        #expect(fake.calls.contains("password-u-client"))
-        await #expect(throws: StudioAPIError.self) { try await access.setPassword(access.users[1], password: "kisa") }
-
-        // In the cloud (or not working with the Mac): nothing is created, no password is set.
-        let cloud = BrandAccessModel(brandId: "b1", service: fake, surface: .owner)
-        await #expect(throws: StudioAPIError.self) { _ = try await cloud.add(name: "Can", username: "Can1", password: "1234567s", role: .client) }
-        await #expect(throws: StudioAPIError.self) { _ = try await cloud.add(name: "Can", email: "can@ornek.com", role: .client) }
-        await #expect(throws: StudioAPIError.self) { try await cloud.setPassword(access.users[0], password: "yeni-parola") }
-    }
-
-    @Test func adminManagesOnlyCustomersAndOnlySeesTheCap() async throws {
-        let fake = FakeBrandUsers()
+        let adminFake = FakeBrandUsers()
         let surface = RoleSurface(access: ClientTestKit.adminAccess)
-        let access = BrandAccessModel(brandId: "b1", service: fake, surface: surface, canCreateAccounts: true)
-        await access.load()
-        #expect(surface.addableBrandUserRoles == [.client])
-        await #expect(throws: StudioAPIError.self) { _ = try await access.add(name: "Ece", email: "ece@ajans.com", role: .member) }
-        #expect(!fake.calls.contains("add-member"), "refused before any request")
-        _ = try await access.add(name: "Can", email: "can@musteri.com", role: .client)
-        #expect(fake.calls.contains("add-client"))
-        await #expect(throws: StudioAPIError.self) { try await access.changeRole(access.users[1], to: .member) }
-        await #expect(throws: StudioAPIError.self) { try await access.setCap("10") }
-        #expect(access.spend != nil, "an Admin sees the cap")
-        #expect(!surface.canManage(access.users[0]), "an Admin's row has no actions")
-        #expect(surface.canManage(access.users[1]))
+        let admin = BrandAccessModel(brandId: "b1", service: adminFake, surface: surface, canCreateAccounts: true)
+        await admin.load()
+        #expect(!surface.canSeeBrandUsers)
+        #expect(admin.users.isEmpty)
+        #expect(!adminFake.calls.contains("list"), "an Admin does not even ask for the list")
+        #expect(admin.spend != nil, "an Admin sees the cap")
+        await #expect(throws: StudioAPIError.self) { try await admin.setCap("10") }
     }
 
-    @Test func theBrandPageHasAUsersTab() async throws {
+    @Test func theBrandPageHasNoUsersTab() {
+        #expect(!BrandTab.allCases.map(\.title).contains("Kullanıcılar"), "accounts are managed in Kullanıcılar ve Yetkiler only")
+    }
+
+    @Test func kullanicilarVeYetkilerFiltersAndCreatesForTheBrand() async throws {
         let app = await ownerOnTheMacApp()
-        let fake = FakeBrandUsers()
-        app.brandUsersOverride = fake
+        let fake = FakeUsers()
+        app.canCreateAccountsOverride = true
+        app.usersOverride = fake
         await app.load()
-        let brandId = try #require(app.brands.first?.id)
-        #expect(BrandTab.allCases.last == .users)
-        #expect(BrandTab.users.title == "Kullanıcılar")
-        let page = BrandProfileViewController(app: app, brandId: brandId, tab: .users)
-        let window = ClientTestKit.host(UINavigationController(rootViewController: page))
-        defer { window.isHidden = true }
-        await ClientTestKit.settle(0.6)
-        #expect(page.accessModel?.users.count == 2)
-        page.renderAgain()
-        let shown = texts(in: page.view).joined(separator: "\n")
-        #expect(shown.contains("Kullanıcılar · 2"))
-        #expect(shown.contains("Ece"))
-        #expect(shown.contains("Davet bekliyor"))
-        let accessModel = try #require(page.accessModel)
-        let menu = try #require(page.userMenu(fake.users[1], access: accessModel))
-        let titles = IOSClientTests.titles(menu)
-        #expect(titles.contains("Yeniden davet et"))
-        #expect(titles.contains("Rol"))
-        #expect(titles.contains("Markadan çıkar…"))
+        let screen = SettingsUsersViewController(app: app, brandId: "partner")
+        await screen.refresh()
+        #expect(screen.users.count == 4)
+        #expect(screen.shownUsers.map(\.id) == ["murat", "pelin", "sahip"], "Partner Agro's people and the super admin")
+        #expect(screen.newAccountBrandId == "partner")
+        screen.create(UserCreate(name: "Deniz", email: "deniz@ornek.com", role: .client, brandIds: ["partner"]))
+        await ClientTestKit.settle(0.3)
+        #expect(fake.calls.contains("create-client-invite"))
+    }
+
+    @Test func anAccountGetsMoreBrandsAnotherRoleAndIsNeverACustomerWithoutABrand() async throws {
+        let app = await ownerOnTheMacApp()
+        let fake = FakeUsers()
+        app.canCreateAccountsOverride = true
+        app.usersOverride = fake
+        var changed = 0
+        let murat = fake.users[1]
+        let page = SettingsUserDetailViewController(app: app, user: murat) { changed += 1 }
+        page.loadViewIfNeeded()
+        #expect(page.rowTitles.contains("Rol"))
+        #expect(page.rowTitles.contains("Yeni davet kodu"), "an e-mail account can be re-invited")
+        #expect(page.rowTitles.contains("Hesabı sil…"))
+        page.save(role: .client, brandIds: ["mtm"])
+        await ClientTestKit.settle(0.3)
+        #expect(fake.calls.contains("update-brands-mtm"))
+        #expect(page.user.brandIds == ["mtm"])
+        page.save(role: .client, brandIds: [])
+        await ClientTestKit.settle(0.2)
+        #expect(!fake.calls.contains("update-brands-"), "refused before any request")
+        page.save(role: .member, brandIds: ["mtm"])
+        await ClientTestKit.settle(0.3)
+        #expect(fake.calls.contains("update-role-member"))
+        #expect(changed >= 2)
+        page.reinvite()
+        await ClientTestKit.settle(0.3)
+        #expect(fake.calls.contains("invite-murat"))
+        // A super admin's account: read only here.
+        let owner = SettingsUserDetailViewController(app: app, user: fake.users[3]) {}
+        owner.loadViewIfNeeded()
+        #expect(!owner.rowTitles.contains("Hesabı sil…"))
+    }
+
+    @Test func rolesPermissionsAreSwitchesOnTheSameScreenSavedAtOnce() async throws {
+        let app = await ownerOnTheMacApp()
+        let roles = FakeRoles()
+        app.canCreateAccountsOverride = true
+        app.usersOverride = FakeUsers()
+        app.rolesOverride = roles
+        await app.load()
+        let screen = SettingsUsersViewController(app: app)
+        screen.loadViewIfNeeded()
+        await screen.refresh()
+        #expect(screen.sections.map(\.header).contains("Admin yetkileri"))
+        #expect(screen.sections.map(\.header).contains("Müşteri yetkileri"))
+        let rows = screen.sections.flatMap(\.rows)
+        #expect(rows.contains { $0.id == "member.brand" })
+        #expect(!rows.contains { $0.id == "client.brand" }, "customers have no brand settings")
+        screen.setPermission(.member, try #require(SimplePermission.all.first { $0.id == "posts.publish" }), on: false)
+        await ClientTestKit.settle(0.3)
+        #expect(roles.saved["role-admin"]?["posts"] == [.view, .create, .edit, .delete])
+        #expect(screen.roles.first { $0.kind == .member }.map { Permissions.allows($0.permissions, "posts", .publish) } == false)
     }
 
     @Test func inviteSheetOffersCopyShareAndAQRCode() {
-        let sheet = InviteSheetViewController(user: BrandUser(id: "u", email: "can@musteri.com", name: "Can", role: .client), invite: FakeBrandUsers.invite)
+        let sheet = InviteSheetViewController(name: "Can", roleLabel: "Müşteri", invite: FakeBrandUsers.invite)
         sheet.loadViewIfNeeded()
         let words = texts(in: sheet.view)
         #expect(words.contains(FakeBrandUsers.invite.token))

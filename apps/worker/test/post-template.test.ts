@@ -1228,17 +1228,18 @@ describe("ürün postu şablonu: bütün iş (content.generate, engine wecra)", 
     // The layers (bottom first) as the Figma skeleton names them.
     // The frame's fills first (the picture's tint, the fade over it), then the layers.
     expect(calls[0]?.tool).toBe("update_nodes");
-    const dressed = (calls[0]?.args.updates as { nodeId: string; fills: unknown[] }[])[0];
+    const dressed = ((calls[0]?.args.updates ?? []) as { nodeId: string; fills: unknown[] }[])[0];
     expect(dressed?.nodeId).toBe("7:1");
     expect(dressed?.fills[0]).toBe(POST_PICTURE_PLACEHOLDER);
     expect(dressed?.fills[1]).toMatchObject({ type: "GRADIENT_LINEAR" });
     const created = calls[1];
     expect(created?.tool).toBe("create_nodes");
     expect(created?.args.parentId).toBe("7:1");
-    const made = [null, null, ...(created?.args.nodes as Record<string, unknown>[])] as Record<
-      string,
-      unknown
-    >[];
+    const made = [
+      null,
+      null,
+      ...((created?.args.nodes ?? []) as Record<string, unknown>[]),
+    ] as Record<string, unknown>[];
     expect(made.slice(2).map((n) => n.name)).toEqual(["Product name", "Product type", "Footer"]);
     expect(made[2]).toMatchObject({ characters: "SETT KALSİYUM BOR KOMPLEKS", fills: "#FFFFFF" });
     const footer = ((made[4]?.children ?? []) as Record<string, unknown>[]).map((c) => c.image);

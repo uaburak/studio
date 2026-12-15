@@ -4,23 +4,23 @@
 // adapter, nothing to edit), the sign-in screen (two tabs, the invite flow) and customer
 // conversations on the agency's side (the reply composer, the waiting badge).
 
-import type {
-  ApiClient,
-  AuthMe,
-  BrandAiSpend,
-  BrandUser,
-  ClientContent,
-  ClientContentSummary,
-  ClientMessage,
-  Conversation,
-  User,
+import {
+  type ApiClient,
+  type AuthMe,
+  type BrandAiSpend,
+  type ClientContent,
+  type ClientContentSummary,
+  type ClientMessage,
+  type Conversation,
+  fullPermissions,
+  type Role,
+  type User,
 } from "@studio/contract";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DetailSlot } from "../../src/renderer/features/brand/detail-slot.tsx";
 import type { CloudBridge } from "../../src/shared/cloud-ipc.ts";
 import type { DesktopSettings, HostSnapshot } from "../../src/shared/ipc.ts";
 
@@ -58,8 +58,12 @@ import {
 import { AccessProvider, jobsScopeFor } from "../../src/renderer/features/access/use-access.tsx";
 import { AccountsSection } from "../../src/renderer/features/accounts/accounts-section.tsx";
 import BrandsPage from "../../src/renderer/features/brand/brands-page.tsx";
-import { parseCap, spendLine } from "../../src/renderer/features/brand/users-data.ts";
-import { BrandCapSection, UsersTab } from "../../src/renderer/features/brand/users-tab.tsx";
+import {
+  canSeeUsersTab,
+  parseCap,
+  spendLine,
+} from "../../src/renderer/features/brand/users-data.ts";
+import { BrandCapSection } from "../../src/renderer/features/brand/users-tab.tsx";
 import { clientCard } from "../../src/renderer/features/client/adapter.ts";
 import { ClientShell } from "../../src/renderer/features/client/client-app.tsx";
 import {
@@ -70,15 +74,14 @@ import type { ClientPortalApi } from "../../src/renderer/features/client/portal-
 import { AgencyReplyComposer } from "../../src/renderer/features/client-chat/agency-reply.tsx";
 import { waitingIds } from "../../src/renderer/features/client-chat/owner-client-chats.ts";
 import { AuthScreen } from "../../src/renderer/features/cloud/auth-screen.tsx";
-import { ReauthDialog } from "../../src/renderer/features/cloud/prompts.tsx";
-import { requestReauth, useCloudPrompts } from "../../src/renderer/features/cloud/store.ts";
+import { useCloudPrompts } from "../../src/renderer/features/cloud/store.ts";
 import {
   CLOUD_HIDDEN_SECTIONS,
   WEB_HIDDEN_SECTIONS,
 } from "../../src/renderer/features/settings/catalog.ts";
-import { UsersSection } from "../../src/renderer/features/settings/sections/users.tsx";
+import { filterUsers, UsersSection } from "../../src/renderer/features/settings/sections/users.tsx";
 import { SettingsSheet } from "../../src/renderer/features/settings/settings-sheet.tsx";
-import { ApiContext, createStudioClient, setAssetSource } from "../../src/renderer/lib/api.ts";
+import { ApiContext, setAssetSource } from "../../src/renderer/lib/api.ts";
 import {
   createFallbackBridge,
   fallbackSettings,
@@ -165,10 +168,7 @@ const OWNER: Access = accessOf(
   ]),
   "owner",
 );
-const ADMIN: Access = accessOf(
-  me("member", ["studio", "brand.clients.manage", "brand.spend.read"]),
-  "member",
-);
+const ADMIN: Access = accessOf(me("member", ["studio", "brand.spend.read"]), "member");
 
 const brand = {
   id: "b1",
@@ -179,41 +179,6 @@ const brand = {
   createdAt: T,
   updatedAt: T,
 };
-
-function brandUser(over: Partial<BrandUser> = {}): BrandUser {
-  return {
-    id: "u2",
-    tenantId: "00000000-0000-7000-8000-000000000001",
-    email: "cem@example.com",
-    name: "Cem",
-    role: "client",
-    status: "invited",
-    brandIds: ["b1"],
-    createdAt: T,
-    updatedAt: T,
-    roleLabel: "Müşteri",
-    ...over,
-  };
-}
-
-/** The users with the right panel's Ayrıntılar beside them, where a user's details open. */
-const usersWithPanel = (
-  <>
-    <UsersTab brand={brand as never} />
-    <DetailSlot />
-  </>
-);
-
-/** `name`'s row (its role and state are in it). */
-async function openUser(list: HTMLElement, name: string): Promise<HTMLElement> {
-  return within(list).getByText(name).closest("li") as HTMLElement;
-}
-
-/** Picks `action` from the "…" menu of a user's row. */
-async function userAction(row: HTMLElement, action: string | RegExp) {
-  await userEvent.click(within(row).getByRole("button", { name: /işlemleri$/ }));
-  await userEvent.click(await screen.findByRole("menuitem", { name: action }));
-}
 
 function wrap(ui: ReactNode, api: unknown, access: Access = OWNER) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -282,245 +247,18 @@ describe("access", () => {
   });
 });
 
-// --- Marka → Kullanıcılar -----------------------------------------------------------------------
+// --- Marka → Erişim: no users section ---------------------------------------------------------
 
-describe("the brand's users tab", () => {
-  function usersApi(over: Record<string, unknown> = {}) {
-    return {
-      brandUsers: {
-        list: vi.fn(async () => ({
-          items: [
-            brandUser(),
-            brandUser({
-              id: "u3",
-              name: "Ece",
-              email: "ece@example.com",
-              role: "member",
-              status: "active",
-              roleLabel: "Admin",
-            }),
-          ],
-        })),
-        create: vi.fn(async (_b: string, input: { name: string; email: string; role: string }) => ({
-          user: brandUser({ id: "u9", name: input.name, email: input.email }),
-          invite: { token: TOKEN, expiresAt: "2026-11-30T07:00:00.000Z" },
-        })),
-        invite: vi.fn(async () => ({
-          user: brandUser(),
-          invite: { token: TOKEN, expiresAt: "2026-11-30T07:00:00.000Z" },
-        })),
-        update: vi.fn(async () => brandUser({ role: "member", roleLabel: "Admin" })),
-        remove: vi.fn(async () => undefined),
-        ...over,
-      },
-    };
-  }
-
-  it("lists name, e-mail, role and state; the owner changes roles and adds Admins", async () => {
-    state.host = localHost();
-    const api = usersApi();
-    wrap(usersWithPanel, api, OWNER);
-    const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    const cem = await openUser(list, "Cem");
-    expect(within(cem).getByText("cem@example.com")).toBeInTheDocument();
-    expect(within(cem).getByText("Davet bekliyor")).toBeInTheDocument();
-    await userEvent.click(within(cem).getByRole("button", { name: "Cem rolü" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Admin" }));
-    expect(api.brandUsers.update).toHaveBeenCalledWith("b1", "u2", { role: "member" });
-    await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
-    const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
-    expect(within(dialog).getByRole("radio", { name: "Admin" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("radio", { name: "Müşteri" })).toBeInTheDocument();
-  });
-
-  it("an Admin adds customers only, changes no roles and manages no Admins", async () => {
-    state.host = localHost();
-    const api = usersApi();
-    wrap(usersWithPanel, api, ADMIN);
-    const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    expect(within(list).queryByLabelText("Cem rolü")).toBeNull();
-    const ece = await openUser(list, "Ece");
-    expect(within(ece).queryByRole("button", { name: "Markadan çıkar" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
-    const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
-    expect(within(dialog).queryByRole("radio", { name: "Admin" })).toBeNull();
-    expect(within(dialog).getByText("Rol: Müşteri")).toBeInTheDocument();
-  });
-
-  it("adds with a username and a password by default: active at once, no invite code", async () => {
-    state.host = localHost();
-    const api = usersApi({
-      create: vi.fn(async (_b: string, input: { name: string; username: string }) => ({
-        user: brandUser({
-          id: "u9",
-          name: input.name,
-          email: null,
-          username: input.username,
-          status: "active",
-        }),
-        invite: null,
-      })),
-    });
-    wrap(usersWithPanel, api, ADMIN);
-    await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
-    const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
-    expect(within(dialog).getByRole("radio", { name: "Kullanıcı adı ve parola" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    await userEvent.type(within(dialog).getByLabelText("Ad"), "Burak");
-    await userEvent.type(within(dialog).getByLabelText("Kullanıcı adı"), "Şeker1");
-    await userEvent.type(within(dialog).getByLabelText("Parola"), "1234567");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Hesabı aç" }));
-    expect(within(dialog).getByRole("alert")).toHaveTextContent("Türkçe karakter");
-    await userEvent.clear(within(dialog).getByLabelText("Kullanıcı adı"));
-    await userEvent.type(within(dialog).getByLabelText("Kullanıcı adı"), "Burak1");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Hesabı aç" }));
-    expect(within(dialog).getByRole("alert")).toHaveTextContent("en az 8 karakter");
-    await userEvent.type(within(dialog).getByLabelText("Parola"), "s");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Hesabı aç" }));
-    expect(api.brandUsers.create).toHaveBeenCalledWith("b1", {
-      name: "Burak",
-      username: "Burak1",
-      password: "1234567s",
-      role: "client",
-    });
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Kullanıcı ekle" })).toBeNull(),
-    );
-    expect(screen.queryByRole("dialog", { name: "Davet kodu" })).toBeNull();
-    expect(useAppStore.getState().toasts.at(-1)?.message).toMatch(/Hesap açıldı: Burak1/);
-  });
-
-  it("sets a new password from the row; in cloud mode adding and passwords are not offered", async () => {
-    state.host = localHost();
-    const setPassword = vi.fn(async () => undefined);
-    const api = usersApi({ setPassword });
-    const view = wrap(usersWithPanel, api, OWNER);
-    const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    const cem = await openUser(list, "Cem");
-    await userAction(cem, "Parola belirle");
-    const dialog = screen.getByRole("dialog", { name: "Parola belirle" });
-    await userEvent.type(within(dialog).getByLabelText("Yeni parola"), "yeni-parola");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Kaydet" }));
-    await waitFor(() =>
-      expect(setPassword).toHaveBeenCalledWith("b1", "u2", { password: "yeni-parola" }),
-    );
-    view.unmount();
-
-    state.host = cloudHost();
-    wrap(usersWithPanel, usersApi(), OWNER);
-    const cloudList = await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    expect(screen.queryByRole("button", { name: "Kullanıcı ekle" })).toBeNull();
-    const cloudCem = await openUser(cloudList, "Cem");
-    await userEvent.click(within(cloudCem).getByRole("button", { name: /işlemleri$/ }));
-    expect(await screen.findByRole("menuitem", { name: /davet/ })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Parola belirle" })).toBeNull();
-  });
-
-  it("adding by e-mail shows the one-time code with copy, a QR code and its expiry", async () => {
-    state.host = localHost();
-    const api = usersApi();
-    const writeText = vi.fn(async () => undefined);
-    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-    wrap(usersWithPanel, api, ADMIN);
-    await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    await userEvent.click(screen.getByRole("button", { name: "Kullanıcı ekle" }));
-    const dialog = screen.getByRole("dialog", { name: "Kullanıcı ekle" });
-    await userEvent.click(within(dialog).getByRole("radio", { name: "E-posta daveti" }));
-    await userEvent.type(within(dialog).getByLabelText("Ad"), "Deniz");
-    await userEvent.type(within(dialog).getByLabelText("E-posta"), "deniz@example.com");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Ekle ve davet et" }));
-    expect(api.brandUsers.create).toHaveBeenCalledWith("b1", {
-      name: "Deniz",
-      email: "deniz@example.com",
-      role: "client",
-    });
-    const invite = await screen.findByRole("dialog", { name: "Davet kodu" });
-    expect(invite.querySelector("[data-invite-code]")?.textContent).toBe(TOKEN);
-    expect(within(invite).getByRole("img", { name: "Davet karekodu" })).toBeInTheDocument();
-    expect(within(invite).getByText(/Son geçerlilik: 30 Kas/)).toBeInTheDocument();
-    await userEvent.click(within(invite).getByRole("button", { name: "Kopyala" }));
-    expect(writeText).toHaveBeenCalledWith(TOKEN);
-  });
-
-  it("removing from the brand asks first", async () => {
-    const api = usersApi();
-    wrap(usersWithPanel, api, OWNER);
-    const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    const cem = await openUser(list, "Cem");
-    await userAction(cem, "Markadan çıkar");
-    expect(api.brandUsers.remove).not.toHaveBeenCalled();
-    const ask = screen.getByRole("dialog", { name: "Markadan çıkarılsın mı?" });
-    expect(ask).toHaveTextContent("Cem artık MTM Agro markasını göremez");
-    await userEvent.click(within(ask).getByRole("button", { name: "Markadan çıkar" }));
-    await waitFor(() => expect(api.brandUsers.remove).toHaveBeenCalledWith("b1", "u2"));
-  });
-
-  it("a reauth_required new invite asks the password, then goes again and shows the code", async () => {
-    const json = (status: number, body: unknown) =>
-      new Response(JSON.stringify(body), {
-        status,
-        headers: { "content-type": "application/json" },
-      });
-    const calls: string[] = [];
-    let invites = 0;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const path = new URL(String(input), "http://x").pathname;
-        calls.push(`${init?.method ?? "GET"} ${path}`);
-        if (path === "/api/brands/b1/users") return json(200, { items: [brandUser()] });
-        if (path === "/api/brands/b1/users/u2/invite") {
-          invites += 1;
-          return invites === 1
-            ? json(403, { error: { code: "reauth_required", message: "Parolanı yeniden gir." } })
-            : json(200, {
-                user: brandUser(),
-                invite: { token: TOKEN, expiresAt: "2026-11-30T07:00:00.000Z" },
-              });
-        }
-        if (path === "/api/auth/reauth") {
-          return json(200, { reauthenticatedAt: T, validUntil: T });
-        }
-        return json(404, { error: { code: "not_found", message: "yok" } });
-      }),
-    );
-    const api = createStudioClient(() => null, {
-      cloudUrl: () => CLOUD,
-      reauth: requestReauth,
-    });
-    wrap(
-      <>
-        <UsersTab brand={brand as never} />
-        <DetailSlot />
-        <ReauthDialog />
-      </>,
-      api,
-      ADMIN,
-    );
-    const list = await screen.findByRole("list", { name: "Marka kullanıcıları" });
-    const cem = await openUser(list, "Cem");
-    await userAction(cem, "Yeniden davet");
-    const ask = await screen.findByRole("dialog", { name: "Parolanı tekrar gir" });
-    await userEvent.type(within(ask).getByLabelText("Parola"), "parola-uzun-1");
-    await userEvent.click(within(ask).getByRole("button", { name: "Onayla" }));
-    const invite = await screen.findByRole("dialog", { name: "Davet kodu" });
-    expect(invite.querySelector("[data-invite-code]")?.textContent).toBe(TOKEN);
-    expect(calls).toEqual([
-      "GET /api/brands/b1/users",
-      "POST /api/brands/b1/users/u2/invite",
-      "POST /api/auth/reauth",
-      "POST /api/brands/b1/users/u2/invite",
-      "GET /api/brands/b1/users",
-    ]);
+describe("the brand page's Erişim", () => {
+  it("has no users section: accounts are managed in Kullanıcılar ve roller only", () => {
+    expect(canSeeUsersTab(OWNER)).toBe(true);
+    expect(canSeeUsersTab(ADMIN)).toBe(false);
   });
 });
 
 // --- Ayarlar → Kullanıcılar ---------------------------------------------------------------------
 
-describe("Ayarlar → Kullanıcılar (the owner on the Mac)", () => {
+describe("Ayarlar → Kullanıcılar ve roller (the owner on the Mac)", () => {
   const account = (over: Partial<User> = {}): User => ({
     id: "u1",
     tenantId: "00000000-0000-7000-8000-000000000001",
@@ -534,6 +272,27 @@ describe("Ayarlar → Kullanıcılar (the owner on the Mac)", () => {
     updatedAt: T,
     ...over,
   });
+  const role = (over: Partial<Role> = {}): Role => ({
+    id: "role-admin",
+    name: "Admin",
+    description: "",
+    kind: "member",
+    system: true,
+    permissions: fullPermissions("member"),
+    userCount: 1,
+    createdAt: T,
+    updatedAt: T,
+    ...over,
+  });
+  const ROLES = [
+    role(),
+    role({
+      id: "role-client",
+      name: "Müşteri",
+      kind: "client",
+      permissions: fullPermissions("client"),
+    }),
+  ];
 
   function usersApi(over: Record<string, unknown> = {}) {
     return {
@@ -556,10 +315,27 @@ describe("Ayarlar → Kullanıcılar (the owner on the Mac)", () => {
         })),
         update: vi.fn(async () => account()),
         setPassword: vi.fn(async () => account()),
+        invite: vi.fn(async () => ({
+          user: account({ id: "u2", name: "Eski Hesap", role: "client" }),
+          invite: { token: TOKEN, expiresAt: "2026-11-30T07:00:00.000Z" },
+        })),
+        delete: vi.fn(async () => undefined),
         ...over,
+      },
+      roles: {
+        list: vi.fn(async () => ({ items: ROLES })),
+        update: vi.fn(async (id: string, input: { permissions: Role["permissions"] }) => ({
+          ...(ROLES.find((r) => r.id === id) ?? role()),
+          permissions: input.permissions,
+        })),
       },
     };
   }
+
+  const pickRole = async (scope: HTMLElement, name: string) => {
+    await userEvent.click(within(scope).getByRole("button", { name: "Rol" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name }));
+  };
 
   it("is the owner's, on the Mac only: hidden for an Admin, in cloud mode and on the web", () => {
     expect(hiddenSections(ADMIN).has("users")).toBe(true);
@@ -571,27 +347,71 @@ describe("Ayarlar → Kullanıcılar (the owner on the Mac)", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("lists accounts with their sign-in names and creates one with a username and a password", async () => {
+  it("one page: the accounts table, then one permissions table", async () => {
     state.host = localHost();
     const api = usersApi();
     wrap(<UsersSection />, api, OWNER);
-    const pane = await screen.findByRole("region", { name: "Kullanıcılar" });
-    await within(pane).findByText("Burak");
-    const row = (id: string) => pane.querySelector(`[data-settings-row="user:${id}"]`);
+    const table = await screen.findByRole("table", { name: "Kullanıcılar" });
+    await within(table).findByText("Burak");
+    const row = (id: string) => table.querySelector(`[data-settings-row="user:${id}"]`);
     expect(row("u1")?.textContent).toContain("Burak1");
     expect(row("u1")?.textContent).toContain("MTM Agro");
     expect(row("u1")?.textContent).toContain("Admin");
-    expect(row("u2")?.textContent).toContain("eski@example.com");
+    expect(row("u2")?.textContent).toContain("Müşteri");
 
-    await userEvent.click(within(pane).getByRole("button", { name: "Hesap oluştur" }));
+    const permissions = await screen.findByRole("table", { name: "Yetkiler" });
+    const header = within(permissions)
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent);
+    expect(header).toEqual(["Yetki", "Süper admin", "Admin", "Müşteri"]);
+    // Süper admin: always everything.
+    const owner = within(permissions).getByRole("checkbox", {
+      name: "Süper admin: Onaylama, zamanlama, yayınlama",
+    });
+    expect(owner).toBeChecked();
+    expect(owner).toBeDisabled();
+    // A permission a role does not have: "—".
+    const brandRow = permissions.querySelector('[data-permission="brand"]');
+    expect(brandRow?.textContent).toContain("—");
+    expect(
+      within(permissions).queryByRole("checkbox", { name: "Müşteri: Marka ayarları" }),
+    ).toBeNull();
+    // A tick is saved at once.
+    const publish = await within(permissions).findByRole("checkbox", {
+      name: "Admin: Onaylama, zamanlama, yayınlama",
+    });
+    expect(publish).toBeChecked();
+    await userEvent.click(publish);
+    await waitFor(() =>
+      expect(api.roles.update).toHaveBeenCalledWith("role-admin", {
+        permissions: expect.objectContaining({ posts: ["view", "create", "edit", "delete"] }),
+      }),
+    );
+    await waitFor(() => expect(publish).not.toBeChecked());
+    await userEvent.click(
+      within(permissions).getByRole("checkbox", { name: "Müşteri: Değişiklik isteme" }),
+    );
+    await waitFor(() =>
+      expect(api.roles.update).toHaveBeenLastCalledWith("role-client", {
+        permissions: expect.objectContaining({ posts: ["view", "publish"] }),
+      }),
+    );
+  });
+
+  it("creates an account with a username and a password", async () => {
+    state.host = localHost();
+    const api = usersApi();
+    wrap(<UsersSection />, api, OWNER);
+    await screen.findByRole("table", { name: "Kullanıcılar" });
+    await userEvent.click(screen.getByRole("button", { name: "Yeni kullanıcı" }));
     const dialog = screen.getByRole("dialog", { name: "Hesap oluştur" });
     await userEvent.type(within(dialog).getByLabelText("Ad"), "Burak");
     await userEvent.type(within(dialog).getByLabelText("Kullanıcı adı"), "Burak1");
     await userEvent.type(within(dialog).getByLabelText("Parola"), "1234567s");
-    await userEvent.click(within(dialog).getByRole("radio", { name: "Müşteri" }));
+    await pickRole(dialog, "Müşteri");
     await userEvent.click(within(dialog).getByRole("button", { name: "Oluştur" }));
     expect(within(dialog).getByRole("alert")).toHaveTextContent("en az bir markaya");
-    await userEvent.click(within(dialog).getByRole("checkbox"));
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "MTM Agro" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Oluştur" }));
     expect(api.users.create).toHaveBeenCalledWith({
       name: "Burak",
@@ -607,8 +427,7 @@ describe("Ayarlar → Kullanıcılar (the owner on the Mac)", () => {
     state.host = localHost();
     const api = usersApi();
     wrap(<UsersSection />, api, OWNER);
-    const pane = await screen.findByRole("region", { name: "Kullanıcılar" });
-    await userEvent.click(await within(pane).findByRole("button", { name: "Eski Hesap: düzenle" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Eski Hesap: düzenle" }));
     const dialog = screen.getByRole("dialog", { name: "Eski Hesap" });
     await userEvent.type(within(dialog).getByLabelText("Kullanıcı adı"), "eski.hesap");
     await userEvent.click(within(dialog).getByRole("button", { name: "Kaydet" }));
@@ -626,6 +445,103 @@ describe("Ayarlar → Kullanıcılar (the owner on the Mac)", () => {
     );
     await userEvent.click(within(dialog).getByRole("button", { name: "Devre dışı bırak" }));
     await waitFor(() => expect(api.users.update).toHaveBeenCalledWith("u2", { disabled: true }));
+  });
+
+  it("narrows the list to a brand, a role or a search", () => {
+    const partner = { ...brand, id: "b2", name: "Partner Agro", slug: "partner-agro" };
+    const all = [
+      account(),
+      account({ id: "u2", name: "Murat", role: "client", brandIds: ["b1", "b2"] }),
+      account({ id: "u3", name: "Pelin", role: "client", brandIds: ["b2"] }),
+      account({ id: "u4", name: "Sahip", role: "owner", brandIds: [] }),
+    ];
+    const brands = [brand, partner] as never[];
+    const ids = (f: Parameters<typeof filterUsers>[2]) =>
+      filterUsers(all, brands, f).map((u) => u.id);
+    expect(ids({ query: "", brandId: null, role: null })).toEqual(["u1", "u2", "u3", "u4"]);
+    // A super admin sees every brand, so it stays in every brand's list.
+    expect(ids({ query: "", brandId: "b2", role: null })).toEqual(["u2", "u3", "u4"]);
+    expect(ids({ query: "", brandId: "b2", role: "client" })).toEqual(["u2", "u3"]);
+    expect(ids({ query: "", brandId: null, role: "member" })).toEqual(["u1"]);
+    expect(ids({ query: "partner", brandId: null, role: null })).toEqual(["u2", "u3"]);
+    expect(ids({ query: "pelin", brandId: null, role: null })).toEqual(["u3"]);
+  });
+
+  it("invites by e-mail and shows the one-time code", async () => {
+    state.host = localHost();
+    const api = usersApi({
+      create: vi.fn(async (input: { name: string; email: string }) => ({
+        user: account({ id: "u9", name: input.name, email: input.email, username: null }),
+        invite: { token: TOKEN, expiresAt: "2026-11-30T07:00:00.000Z" },
+      })),
+    });
+    wrap(<UsersSection />, api, OWNER);
+    await screen.findByRole("table", { name: "Kullanıcılar" });
+    await userEvent.click(screen.getByRole("button", { name: "Yeni kullanıcı" }));
+    const dialog = screen.getByRole("dialog", { name: "Hesap oluştur" });
+    await userEvent.click(within(dialog).getByRole("radio", { name: "E-posta daveti" }));
+    await userEvent.type(within(dialog).getByLabelText("Ad"), "Murat");
+    await userEvent.type(within(dialog).getByLabelText("E-posta"), "murat@example.com");
+    await pickRole(dialog, "Müşteri");
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "MTM Agro" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Davet oluştur" }));
+    await waitFor(() =>
+      expect(api.users.create).toHaveBeenCalledWith({
+        name: "Murat",
+        email: "murat@example.com",
+        role: "client",
+        brandIds: ["b1"],
+      }),
+    );
+    const invite = await screen.findByRole("dialog", { name: "Davet kodu" });
+    expect(invite.querySelector("[data-invite-code]")?.textContent).toBe(TOKEN);
+  });
+
+  it("gives an account more brands and another role, a new invite, and deletes it", async () => {
+    state.host = localHost();
+    const partner = { ...brand, id: "b2", name: "Partner Agro", slug: "partner-agro" };
+    state.brands = [brand, partner];
+    const api = usersApi();
+    wrap(<UsersSection />, api, OWNER);
+    await userEvent.click(await screen.findByRole("button", { name: "Eski Hesap: düzenle" }));
+    const dialog = screen.getByRole("dialog", { name: "Eski Hesap" });
+    const save = within(dialog).getByRole("button", { name: "Yetkileri kaydet" });
+    expect(save).toBeDisabled();
+    // A customer of both brands (the client panel switches between them).
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "Partner Agro" }));
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(api.users.update).toHaveBeenCalledWith("u2", { brandIds: ["b1", "b2"] }),
+    );
+    // A customer never without a brand (the list still has it on MTM Agro alone).
+    await waitFor(() =>
+      expect(within(dialog).getByRole("checkbox", { name: "Partner Agro" })).not.toBeChecked(),
+    );
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "MTM Agro" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Yetkileri kaydet" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("en az bir markaya");
+    // Admin of MTM Agro instead.
+    await pickRole(dialog, "Admin");
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "MTM Agro" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Yetkileri kaydet" }));
+    await waitFor(() =>
+      expect(api.users.update).toHaveBeenCalledWith("u2", { role: "member", brandIds: ["b1"] }),
+    );
+    // An e-mail account: a new invite code.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Yeni davet kodu" }));
+    await waitFor(() => expect(api.users.invite).toHaveBeenCalledWith("u2"));
+    await screen.findByRole("dialog", { name: "Davet kodu" });
+    await userEvent.click(
+      within(screen.getByRole("dialog", { name: "Davet kodu" })).getByRole("button", {
+        name: "Tamam",
+      }),
+    );
+    // Deleting asks first.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Hesabı sil" }));
+    const confirm = await screen.findByRole("dialog", { name: "Hesap silinsin mi?" });
+    await userEvent.click(within(confirm).getByRole("button", { name: "Hesabı sil" }));
+    await waitFor(() => expect(api.users.delete).toHaveBeenCalledWith("u2"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Eski Hesap" })).toBeNull());
   });
 });
 

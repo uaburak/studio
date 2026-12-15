@@ -11,6 +11,8 @@ import {
   normalizeLoginIdentifier,
   normalizeUsername,
   placeholderEmail,
+  type RoleKind,
+  type RolePermissions,
   SESSION_TOKEN_PREFIX,
   SESSION_TOKEN_RE,
   type SessionPlatform,
@@ -25,6 +27,7 @@ import { randomToken, sha256Hex } from "./crypto.ts";
 import { conflict } from "./errors.ts";
 import { newId } from "./ids.ts";
 import { hashPassword } from "./passwords.ts";
+import { resolveRole } from "./roles.ts";
 
 /*
  * Accounts, sessions and invites (paket 1.1). Carried over from the customer panel branch
@@ -218,7 +221,8 @@ const ROLE_CAPABILITIES: Record<UserRole, AccessCapability[]> = {
     "brand.spend.read",
     "brand.spend.cap",
   ],
-  member: ["studio", "brand.clients.manage", "brand.spend.read"],
+  // Since 2026-12-14 the owner alone manages accounts (Kullanıcılar ve Yetkiler).
+  member: ["studio", "brand.spend.read"],
   client: ["client"],
 };
 
@@ -238,12 +242,17 @@ export async function accessInfo(db: Db, row: UserRow, brandIds: string[]): Prom
           .from(brands)
           .where(and(inArray(brands.id, brandIds), eq(brands.tenantId, row.tenantId)))
           .orderBy(asc(brands.createdAt), asc(brands.id));
+  const role =
+    owner || !defaultTenant
+      ? null
+      : await resolveRole(db, row.role as RoleKind, row.roleId, row.tenantId);
   return {
     role: row.role,
     roleLabel: USER_ROLE_LABELS[row.role],
     allBrands: owner && defaultTenant,
     brands: named,
     capabilities: defaultTenant ? [...ROLE_CAPABILITIES[row.role]] : [],
+    ...(role ? { permissions: role.permissions, roleName: role.name } : {}),
   };
 }
 
@@ -257,6 +266,8 @@ export interface ResolvedSession {
   sessionId: string;
   /** When the password was last checked on this session (ms; null: never recorded). */
   reauthAt: number | null;
+  /** What the account's role allows (roles.ts); null for the owner (everything). */
+  permissions: RolePermissions | null;
 }
 
 /**
@@ -297,6 +308,11 @@ export async function resolveSession(
     brandIds: row.user.role === "owner" ? "all" : await brandIdsOf(db, row.user.id),
     sessionId: row.session.id,
     reauthAt: row.session.reauthedAt ? row.session.reauthedAt.getTime() : null,
+    permissions:
+      row.user.role === "owner"
+        ? null
+        : (await resolveRole(db, row.user.role as RoleKind, row.user.roleId, row.user.tenantId))
+            .permissions,
   };
 }
 

@@ -535,17 +535,17 @@ describe("an admin's own brand", () => {
     expect(me.access.roleLabel).toBe("Admin");
     expect(me.access.allBrands).toBe(false);
     expect(me.access.brands).toEqual([{ id: w.a.id, name: "Kuzenin markası" }]);
-    expect(me.access.capabilities).toContain("brand.clients.manage");
+    expect(me.access.capabilities).not.toContain("brand.clients.manage");
     expect(me.access.capabilities).not.toContain("owner.settings");
     expect(me.access.capabilities).not.toContain("brand.admins.manage");
   });
 });
 
 describe("brand users", () => {
-  it("lets an admin add, re-invite and remove customers of its brand, never admins", async () => {
+  it("lets an admin read its brand's list only: every change is the owner's", async () => {
     const w = await world();
     const h = w.admin.headers();
-    // The owner adds a second admin to brand A through the brand's users tab.
+    // The owner adds an admin and a customer to brand A.
     const second = await call<BrandUserWithInvite>("POST", `/api/brands/${w.a.id}/users`, LOCAL, {
       name: "İkinci admin",
       email: `${uniq("admin")}@example.com`,
@@ -553,27 +553,7 @@ describe("brand users", () => {
     });
     expect(second.status, JSON.stringify(second.body)).toBe(201);
     expect(second.body.user.roleLabel).toBe("Admin");
-    // The admin may not add admins, nor anyone to another brand.
-    expectCode(
-      await call("POST", `/api/brands/${w.a.id}/users`, h, {
-        name: "x",
-        email: `${uniq("x")}@example.com`,
-        role: "member",
-      }),
-      403,
-      "forbidden",
-    );
-    expectCode(
-      await call("POST", `/api/brands/${w.b.id}/users`, h, {
-        name: "x",
-        email: `${uniq("x")}@example.com`,
-        role: "client",
-      }),
-      404,
-      "not_found",
-    );
-    // A customer of its own brand.
-    const client = await call<BrandUserWithInvite>("POST", `/api/brands/${w.a.id}/users`, h, {
+    const client = await call<BrandUserWithInvite>("POST", `/api/brands/${w.a.id}/users`, LOCAL, {
       name: "Müşteri Ayşe",
       email: `${uniq("ayse")}@example.com`,
       role: "client",
@@ -581,6 +561,18 @@ describe("brand users", () => {
     expect(client.status, JSON.stringify(client.body)).toBe(201);
     expect(client.body.invite.token.startsWith("sui_")).toBe(true);
     expect(client.body.user.brandIds).toEqual([w.a.id]);
+    // The admin adds no one: no customer, no admin.
+    for (const role of ["client", "member"]) {
+      expectCode(
+        await call("POST", `/api/brands/${w.a.id}/users`, h, {
+          name: "x",
+          email: `${uniq("x")}@example.com`,
+          role,
+        }),
+        403,
+        "forbidden",
+      );
+    }
     // The list: only brand A's admins and customers, other brands' ids hidden.
     const shared = await account("client", [w.a.id, w.b.id]);
     const list = BrandUserList.parse((await call("GET", `/api/brands/${w.a.id}/users`, h)).body);
@@ -590,38 +582,36 @@ describe("brand users", () => {
     expect(names).toContain(shared.user.id);
     for (const u of list.items) expect(u.brandIds.every((b) => b === w.a.id)).toBe(true);
     expectCode(await call("GET", `/api/brands/${w.b.id}/users`, h), 404, "not_found");
-    // Role changes are the owner's; admins are not the admin's to manage.
+    // Role, re-invite, password, removal: refused to the admin, even for its own customer.
+    const own = client.body.user.id;
     expectCode(
-      await call("PATCH", `/api/brands/${w.a.id}/users/${client.body.user.id}`, h, {
-        role: "member",
+      await call("PATCH", `/api/brands/${w.a.id}/users/${own}`, h, { role: "member" }),
+      403,
+      "forbidden",
+    );
+    expectCode(
+      await call("POST", `/api/brands/${w.a.id}/users/${own}/invite`, h),
+      403,
+      "forbidden",
+    );
+    expectCode(
+      await call("POST", `/api/brands/${w.a.id}/users/${own}/password`, h, {
+        password: "yeni-parola-1",
       }),
       403,
       "forbidden",
     );
-    expectCode(
-      await call("DELETE", `/api/brands/${w.a.id}/users/${second.body.user.id}`, h),
-      403,
-      "forbidden",
-    );
-    // Re-invite: its own customer yes; a customer that also belongs to brand B no.
+    expectCode(await call("DELETE", `/api/brands/${w.a.id}/users/${own}`, h), 403, "forbidden");
+    // The owner re-invites, removes and changes roles.
     const again = await call<BrandUserWithInvite>(
       "POST",
-      `/api/brands/${w.a.id}/users/${client.body.user.id}/invite`,
-      h,
+      `/api/brands/${w.a.id}/users/${own}/invite`,
+      LOCAL,
     );
     expect(again.status, JSON.stringify(again.body)).toBe(201);
-    expectCode(
-      await call("POST", `/api/brands/${w.a.id}/users/${shared.user.id}/invite`, h),
-      403,
-      "forbidden",
-    );
-    // Remove: the customer leaves brand A (and, without brands, is disabled).
-    expect(
-      (await call("DELETE", `/api/brands/${w.a.id}/users/${client.body.user.id}`, h)).status,
-    ).toBe(204);
+    expect((await call("DELETE", `/api/brands/${w.a.id}/users/${own}`, LOCAL)).status).toBe(204);
     const after = BrandUserList.parse((await call("GET", `/api/brands/${w.a.id}/users`, h)).body);
-    expect(after.items.map((u) => u.id)).not.toContain(client.body.user.id);
-    // The owner changes a role from the tab.
+    expect(after.items.map((u) => u.id)).not.toContain(own);
     const promoted = await call<{ role: string }>(
       "PATCH",
       `/api/brands/${w.a.id}/users/${shared.user.id}`,
@@ -632,31 +622,15 @@ describe("brand users", () => {
     expect(promoted.body.role).toBe("member");
   });
 
-  it("asks an admin for a recent password before re-invites and removals", async () => {
+  it("keeps /api/users the owner's: an admin can neither list nor change accounts", async () => {
     const w = await world();
-    const client = await call<BrandUserWithInvite>(
-      "POST",
-      `/api/brands/${w.a.id}/users`,
-      w.admin.headers(),
-      { name: "Müşteri", email: `${uniq("m")}@example.com`, role: "client" },
-    );
-    expect(client.status).toBe(201);
-    await env.DB.prepare("update user_sessions set reauthed_at = ? where user_id = ?")
-      .bind(Date.now() - 24 * 3600_000, w.admin.user.id)
-      .run();
+    const h = w.admin.headers();
+    expectCode(await call("GET", "/api/users", h), 403, "forbidden");
+    const customer = await account("client", [w.a.id]);
     expectCode(
-      await call(
-        "POST",
-        `/api/brands/${w.a.id}/users/${client.body.user.id}/invite`,
-        w.admin.headers(),
-      ),
+      await call("PATCH", `/api/users/${customer.user.id}`, h, { brandIds: [w.a.id, w.b.id] }),
       403,
-      "reauth_required",
-    );
-    expectCode(
-      await call("DELETE", `/api/brands/${w.a.id}/users/${client.body.user.id}`, w.admin.headers()),
-      403,
-      "reauth_required",
+      "forbidden",
     );
   });
 });

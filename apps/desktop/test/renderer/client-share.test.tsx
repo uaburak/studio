@@ -291,7 +291,9 @@ describe("the board", () => {
     const dialog = await screen.findByRole("dialog", { name: /müşteriye gönderilsin/ });
     // No customer account in the brand: said, but sending still works.
     expect(
-      await within(dialog).findByText(/Bu markada müşteri yok; Kullanıcılar sekmesinden ekle/),
+      await within(dialog).findByText(
+        /Bu markada müşteri yok; Ayarlar → Kullanıcılar ve roller'den ekle/,
+      ),
     ).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("radio", { name: "Bilgi için" }));
     await userEvent.type(

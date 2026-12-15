@@ -45,6 +45,8 @@ export const AUDIT_ACTIONS = [
   "user.self_delete",
   /** An account taken off one brand (marka → Kullanıcılar → Kaldır). */
   "user.brand_remove",
+  /** Roles and permissions (0190, "Roller ve yetkiler"). */
+  "role.update",
   "device.pair",
   "device.revoke",
   "publishing.cloud_set",
@@ -79,6 +81,7 @@ export const AuditEntityType = z
     "schedule",
     "social_account",
     "user",
+    "role",
     "device",
     "publishing",
     "ai_key",

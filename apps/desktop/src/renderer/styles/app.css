@@ -635,7 +635,9 @@ html[data-lightbox-open] :is(.glass, [class*="backdrop-blur"]):not([data-lightbo
    no such element exists here (no bar box, no blur band); the page runs under the status bar. */
 :root[data-doc-scroll] .mobile-page-floating > header {
   position: static;
+  /* biome-ignore lint/complexity/noImportantStyles: wins over the header's own utility classes */
   height: 0 !important;
+  /* biome-ignore lint/complexity/noImportantStyles: wins over the header's own utility classes */
   padding: 0 !important;
   overflow: visible;
 }
@@ -701,10 +703,12 @@ html[data-lightbox-open] :is(.glass, [class*="backdrop-blur"]):not([data-lightbo
     transform 280ms var(--ease-out),
     border-radius 280ms var(--ease-out);
 }
+/* biome-ignore lint/style/noDescendingSpecificity: the drawer's own rules, apart from the page's */
 .mobile-drawer {
   visibility: hidden;
   transition: visibility 0s linear 280ms;
 }
+/* biome-ignore lint/style/noDescendingSpecificity: the drawer's own rules, apart from the page's */
 [data-drawer-open] > .mobile-drawer {
   visibility: visible;
   transition-delay: 0s;

@@ -756,6 +756,15 @@ final class IOSAppModel {
         return client
     }
 
+    @ObservationIgnored var rolesOverride: (any RolesService)?
+
+    /// Roles and permissions (Ayarlar → Roller ve yetkiler): the owner on the Mac only.
+    var rolesService: (any RolesService)? {
+        if let rolesOverride { return rolesOverride }
+        guard canCreateAccounts, dataService is RemoteStudioDataService else { return nil }
+        return client
+    }
+
     /// Where a video streams from: the customer's media route, else the asset's content.
     func mediaContentURL(_ assetId: EntityID) throws(StudioAPIError) -> URL {
         clientModel != nil ? try client.clientMediaURL(assetId) : try client.assetContentURL(assetId)

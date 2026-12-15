@@ -270,6 +270,22 @@ public struct UserCreate: Codable, Sendable, Equatable {
         self.brandIds = role == .owner ? [] : brandIds
     }
 
+    /// An account invited by e-mail: no password until the invite (shown once) is accepted.
+    public init(name: String, email: String, role: UserRole, brandIds: [EntityID] = []) {
+        self.name = name
+        self.username = nil
+        self.email = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.password = nil
+        self.role = role
+        self.brandIds = role == .owner ? [] : brandIds
+    }
+
+    /// Why the e-mail invite form cannot be sent yet (nil: it can).
+    public static func problem(name: String, email: String, role: UserRole, brandIds: [EntityID]) -> String? {
+        if let problem = BrandUserCreate.problem(name: name, email: email) { return problem }
+        return UserAccess.brandsProblem(role: role, brandIds: brandIds)
+    }
+
     /// Why the form cannot be sent yet (nil: it can).
     public static func problem(name: String, username: String, password: String, role: UserRole, brandIds: [EntityID]) -> String? {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -286,10 +302,61 @@ public struct UserCreate: Codable, Sendable, Equatable {
 public struct UserUpdate: Codable, Sendable, Equatable {
     public var username: String?
     public var disabled: Bool?
+    /// The account's role (the same on every brand it has).
+    public var role: UserRole?
+    /// Replaces the account's brands (left out: unchanged).
+    public var brandIds: [EntityID]?
 
-    public init(username: String? = nil, disabled: Bool? = nil) {
+    public init(username: String? = nil, disabled: Bool? = nil, role: UserRole? = nil, brandIds: [EntityID]? = nil) {
         self.username = username
         self.disabled = disabled
+        self.role = role
+        self.brandIds = brandIds
+    }
+}
+
+/// `UserWithInvite`: a new invite of an account (also a password reset), shown once.
+public struct UserWithInvite: Codable, Sendable, Equatable {
+    public var user: AccountUser
+    public var invite: InviteIssued
+
+    public init(user: AccountUser, invite: InviteIssued) {
+        self.user = user
+        self.invite = invite
+    }
+}
+
+/// Kullanıcılar ve roller (2026-12-14): an account's role and brands, given in one place by the
+/// owner. One role per account; a customer belongs to at least one brand and may have several
+/// (the client panel switches between them); a super admin has every brand.
+public enum UserAccess {
+    /// A customer never without a brand.
+    public static func brandsProblem(role: UserRole, brandIds: [EntityID]) -> String? {
+        role == .client && brandIds.isEmpty ? "Müşteri hesabı en az bir markaya bağlı olmalı." : nil
+    }
+
+    /// `brandIds` with `brandId` turned on or off (order kept, no duplicates).
+    public static func toggled(_ brandIds: [EntityID], _ brandId: EntityID, on: Bool) -> [EntityID] {
+        on ? (brandIds.contains(brandId) ? brandIds : brandIds + [brandId]) : brandIds.filter { $0 != brandId }
+    }
+
+    /// The change to send for a new role / brand set (nil: nothing changed). A super admin's
+    /// brands are not sent (it has every brand).
+    public static func update(from user: AccountUser, role: UserRole, brandIds: [EntityID]) -> UserUpdate? {
+        let roleChanged = role != user.role
+        let brandsChanged = role != .owner && Set(brandIds) != Set(user.brandIds)
+        guard roleChanged || brandsChanged else { return nil }
+        return UserUpdate(role: roleChanged ? role : nil, brandIds: role == .owner ? nil : brandIds)
+    }
+
+    /// The accounts shown for a brand filter (nil: all) and a role filter (nil: all); a super
+    /// admin sees every brand, so it stays in every brand's list.
+    public static func filter(_ users: [AccountUser], brandId: EntityID?, role: UserRole?) -> [AccountUser] {
+        users.filter { user in
+            if let role, user.role != role { return false }
+            if let brandId, user.role != .owner, !user.brandIds.contains(brandId) { return false }
+            return true
+        }
     }
 }
 

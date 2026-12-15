@@ -2,7 +2,6 @@ import { createRoute, z } from "@hono/zod-openapi";
 import {
   AiSpendQuery,
   ApiErrorBody,
-  AUTH_REAUTH_WINDOW_MS,
   BrandAiCapPut,
   BrandAiSpend,
   BrandUser,
@@ -44,24 +43,22 @@ import { closeAccountStreams } from "./jobs.ts";
 /*
  * A brand's users (marka ayrıntısı → "Kullanıcılar") and its AI cap (2026-11-27).
  *
- *   GET    /api/brands/{id}/users                  owner, or an Admin of the brand
- *   POST   /api/brands/{id}/users                  owner: Admin or Müşteri; Admin: Müşteri only
- *   PATCH  /api/brands/{id}/users/{userId}         role change: owner only (Admin ↔ Müşteri)
- *   DELETE /api/brands/{id}/users/{userId}         takes the account off the brand; an account
- *                                                  left without brands is disabled
- *   POST   /api/brands/{id}/users/{userId}/invite  new one-time invite (also a password reset)
- *   POST   /api/brands/{id}/users/{userId}/password  set a new password (same rules as invite)
+ *   GET    /api/brands/{id}/users                  owner, or an Admin of the brand (read only)
+ *   POST   /api/brands/{id}/users                  owner only: Admin or Müşteri
+ *   PATCH  /api/brands/{id}/users/{userId}         owner only: role change (Admin ↔ Müşteri)
+ *   DELETE /api/brands/{id}/users/{userId}         owner only: takes the account off the brand;
+ *                                                  an account left without brands is disabled
+ *   POST   /api/brands/{id}/users/{userId}/invite  owner only: new one-time invite (password reset)
+ *   POST   /api/brands/{id}/users/{userId}/password  owner only: set a new password
  *   GET    /api/brands/{id}/ai-spend               owner, or an Admin of the brand (read only)
  *   PUT    /api/brands/{id}/ai-cap                 owner only
  *
- * An Admin manages CUSTOMERS of its own brands only: never another admin, never the owner, never
- * a role. Re-inviting a customer (whoever accepts takes the account over) is refused when the
- * customer also belongs to a brand outside the admin's brands. The lists show another account's
- * brands only as far as the caller may see them. Sensitive steps (re-invite, remove) need a recent
- * password check: cloud mode for the owner (`sensitiveGate`, as /api/users), both modes for an
- * Admin (`403 reauth_required`, then POST /api/auth/reauth).
- *
- * The owner's own /api/users stays as it was (every account, every brand).
+ * Since 2026-12-14 accounts and their brands are managed in one place, the owner's "Kullanıcılar
+ * ve Yetkiler" (/api/users): an Admin no longer adds, re-invites or removes customers. The Admin
+ * still reads the brand's list (the client-share dialog asks whether the brand has a customer),
+ * with another account's brands shown only as far as the Admin may see them. Sensitive steps
+ * (re-invite, new password, remove) need a recent password check in cloud mode (`sensitiveGate`,
+ * as /api/users).
  *
  * Since 2026-12-04 an account is usually added with a username and a password (`active` at once,
  * no invite); the invite (e-mail) stays as the other way.
@@ -85,6 +82,16 @@ function actorOf(c: Context<AppEnv>): Actor {
   }
   throw new ApiProblem("forbidden", "Bu işlemi yalnızca sahip ya da markanın admini yapabilir.");
 }
+
+/** Writing a brand's accounts: the owner only ("Kullanıcılar ve Yetkiler"). */
+function ownerActor(c: Context<AppEnv>): Actor {
+  const actor = actorOf(c);
+  if (actor.kind !== "owner") throw new ApiProblem("forbidden", OWNER_ONLY_MESSAGE);
+  return actor;
+}
+
+const OWNER_ONLY_MESSAGE =
+  "Kullanıcıları ve yetkilerini yalnızca süper admin yönetir (Ayarlar → Kullanıcılar ve Yetkiler).";
 
 function notFoundUser(): ApiProblem {
   return new ApiProblem("not_found", "Kullanıcı bulunamadı.");
@@ -135,50 +142,11 @@ async function oneView(db: Db, row: UserRow, actor: Actor) {
   return view(user, actor);
 }
 
-/** Admins manage customers only (never another admin or the owner). */
-function assertManageable(actor: Actor, target: UserRow): void {
-  if (actor.kind === "admin" && target.role !== "client") {
-    throw new ApiProblem(
-      "forbidden",
-      "Admin yalnızca müşteri hesaplarını yönetebilir; adminleri süper admin yönetir.",
-    );
-  }
-}
-
-/**
- * Re-invite / new password (whoever holds it takes the account over): an Admin only for customers
- * whose every brand is one of the admin's.
- */
-async function assertAdminOwnsAllBrands(db: Db, actor: Actor, userId: string): Promise<void> {
-  if (actor.kind !== "admin") return;
-  const theirs = await brandIdsOf(db, userId);
-  if (theirs.some((b) => !actor.brandIds.includes(b))) {
-    throw new ApiProblem(
-      "forbidden",
-      "Bu müşteri başka markalara da bağlı; bunu yalnızca süper admin yapabilir.",
-    );
-  }
-}
-
 /** Re-invite / new password / remove: a recent password check (see the header). */
-function stepUpRefused(c: Context<AppEnv>, actor: Actor, now = Date.now()) {
-  const principal = c.get("principal") as Principal | undefined;
-  if (actor.kind === "owner") {
-    if (!isCloud(c.env)) return null;
-    const gate = sensitiveGate(c.env, principal);
-    return gate.ok ? null : c.json(errorBody(gate.code, gate.message), 403);
-  }
-  const reauthAt = principal?.kind === "user" ? principal.reauthAt : null;
-  if (reauthAt === null || now - reauthAt > AUTH_REAUTH_WINDOW_MS) {
-    return c.json(
-      errorBody(
-        "reauth_required",
-        "Bu işlem için parolanızı yeniden girin (POST /api/auth/reauth).",
-      ),
-      403,
-    );
-  }
-  return null;
+function stepUpRefused(c: Context<AppEnv>) {
+  if (!isCloud(c.env)) return null;
+  const gate = sensitiveGate(c.env, c.get("principal") as Principal | undefined);
+  return gate.ok ? null : c.json(errorBody(gate.code, gate.message), 403);
 }
 
 brandUserRoutes.openapi(
@@ -220,10 +188,9 @@ brandUserRoutes.openapi(
     method: "post",
     path: "/api/brands/{id}/users",
     tags,
-    summary: "Add an Admin or a customer to the brand (username and password, or an invite)",
+    summary: "Add an Admin or a customer to the brand (owner only)",
     description:
-      "The owner adds `member` (Admin) or `client` (Müşteri); an Admin of the brand adds customers " +
-      "only. With `password` (and a `username` or an `email`) the account is `active` at once and " +
+      "The owner adds `member` (Admin) or `client` (Müşteri); an Admin: 403. With `password` (and a `username` or an `email`) the account is `active` at once and " +
       "`invite` is null. Without one it needs an `email` and is created without a password; the " +
       "invite token (`sui_…`, single use) is returned only here. A taken e-mail or username (any " +
       "case): 409.",
@@ -237,15 +204,9 @@ brandUserRoutes.openapi(
     },
   }),
   async (c) => {
-    const actor = actorOf(c);
+    const actor = ownerActor(c);
     const { id: brandId } = c.req.valid("param");
     const input = c.req.valid("json");
-    if (actor.kind === "admin" && input.role !== "client") {
-      throw new ApiProblem(
-        "forbidden",
-        "Admin yalnızca müşteri ekleyebilir; yeni admini süper admin ekler.",
-      );
-    }
     const db = createDb(c.env.DB);
     await requireBrandRow(db, actor, brandId);
     const now = Date.now();
@@ -253,9 +214,7 @@ brandUserRoutes.openapi(
     const values = await newAccountRow(db, userId, input, now);
     const actorRow = await auditActor(db, c.get("principal"));
     // A password now: active at once. Otherwise the invite sets it (e-mail accounts only).
-    const invite = values.passwordHash
-      ? null
-      : await newInvite(db, userId, actor.kind === "admin" ? actor.userId : null, now);
+    const invite = values.passwordHash ? null : await newInvite(db, userId, null, now);
     await db.batch([
       db.insert(users).values(values),
       db.insert(userBrands).values({ userId, brandId, createdAt: new Date(now) }),
@@ -309,15 +268,12 @@ brandUserRoutes.openapi(
     },
   }),
   async (c) => {
-    const actor = actorOf(c);
+    const actor = ownerActor(c);
     const { id: brandId, userId } = c.req.valid("param");
     const input = c.req.valid("json");
     const db = createDb(c.env.DB);
     await requireBrandRow(db, actor, brandId);
     const current = await requireBrandUser(db, brandId, userId);
-    if (actor.kind !== "owner") {
-      throw new ApiProblem("forbidden", "Rolü yalnızca süper admin (sahip) değiştirebilir.");
-    }
     if (input.role !== current.role) {
       const now = new Date();
       const actorRow = await auditActor(db, c.get("principal"));
@@ -349,23 +305,21 @@ brandUserRoutes.openapi(
     method: "delete",
     path: "/api/brands/{id}/users/{userId}",
     tags,
-    summary: "Take an account off the brand",
+    summary: "Take an account off the brand (owner only)",
     description:
       "Removes the account's link to this brand. An account left without any brand is disabled " +
       "(its sessions end, its open invites stop working); the owner can delete it for good in " +
-      "/api/users. An Admin removes customers only. Needs a recent password check (403 " +
-      "`reauth_required`).",
+      "/api/users. Owner only; cloud mode: a recent password check (403 `reauth_required`).",
     request: { params: BrandUserParams },
     responses: { 204: { description: "Removed." }, 403: forbidden, 404: errors[404] },
   }),
   async (c) => {
-    const actor = actorOf(c);
+    const actor = ownerActor(c);
     const { id: brandId, userId } = c.req.valid("param");
     const db = createDb(c.env.DB);
     await requireBrandRow(db, actor, brandId);
     const current = await requireBrandUser(db, brandId, userId);
-    assertManageable(actor, current);
-    const refused = stepUpRefused(c, actor);
+    const refused = stepUpRefused(c);
     if (refused) return refused;
     const now = Date.now();
     const remaining = (await brandIdsOf(db, userId)).filter((b) => b !== brandId);
@@ -409,11 +363,11 @@ brandUserRoutes.openapi(
     method: "post",
     path: "/api/brands/{id}/users/{userId}/invite",
     tags,
-    summary: "New one-time invite for an account of the brand (also a password reset)",
+    summary: "New one-time invite for an account of the brand (owner only)",
     description:
       "Earlier unused invites stop working; accepting sets a new password and ends the account's " +
-      "sessions. An Admin re-invites customers only, and only customers whose every brand is one " +
-      "of the admin's. Needs a recent password check (403 `reauth_required`). Disabled account: 409.",
+      "sessions. Owner only; cloud mode: a recent password check (403 `reauth_required`). " +
+      "Disabled account: 409.",
     request: { params: BrandUserParams },
     responses: {
       201: json(BrandUserWithInvite, "The invite."),
@@ -423,17 +377,15 @@ brandUserRoutes.openapi(
     },
   }),
   async (c) => {
-    const actor = actorOf(c);
+    const actor = ownerActor(c);
     const { id: brandId, userId } = c.req.valid("param");
     const db = createDb(c.env.DB);
     await requireBrandRow(db, actor, brandId);
     const current = await requireBrandUser(db, brandId, userId);
-    assertManageable(actor, current);
-    await assertAdminOwnsAllBrands(db, actor, userId);
-    const refused = stepUpRefused(c, actor);
+    const refused = stepUpRefused(c);
     if (refused) return refused;
     if (current.disabledAt) throw conflict("Hesap devre dışı; önce etkinleştirilmesi gerekir.");
-    const invite = await newInvite(db, userId, actor.kind === "admin" ? actor.userId : null);
+    const invite = await newInvite(db, userId, null);
     const actorRow = await auditActor(db, c.get("principal"));
     await db.batch([
       invite.retire,
@@ -461,10 +413,9 @@ brandUserRoutes.openapi(
     method: "post",
     path: "/api/brands/{id}/users/{userId}/password",
     tags,
-    summary: "Set a new password for an account of the brand",
+    summary: "Set a new password for an account of the brand (owner only)",
     description:
-      "The same rules as a new invite: an Admin sets customers' passwords only, and only of " +
-      "customers whose every brand is one of the admin's; a recent password check (403 " +
+      "The same rules as a new invite: owner only; cloud mode: a recent password check (403 " +
       "`reauth_required`); a disabled account: 409. The account becomes `active`, its sessions end " +
       "and its open invites stop working. The password is never returned or recorded.",
     request: { params: BrandUserParams, body: jsonBody(UserPasswordSet) },
@@ -477,15 +428,13 @@ brandUserRoutes.openapi(
     },
   }),
   async (c) => {
-    const actor = actorOf(c);
+    const actor = ownerActor(c);
     const { id: brandId, userId } = c.req.valid("param");
     const { password } = c.req.valid("json");
     const db = createDb(c.env.DB);
     await requireBrandRow(db, actor, brandId);
     const current = await requireBrandUser(db, brandId, userId);
-    assertManageable(actor, current);
-    await assertAdminOwnsAllBrands(db, actor, userId);
-    const refused = stepUpRefused(c, actor);
+    const refused = stepUpRefused(c);
     if (refused) return refused;
     if (current.disabledAt) throw conflict("Hesap devre dışı; önce etkinleştirilmesi gerekir.");
     const now = Date.now();

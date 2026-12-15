@@ -49,9 +49,10 @@ export const SECTIONS: SectionInfo[] = [
   { id: "brands", title: "Markalar", group: 2, keywords: "marka brand" },
   {
     id: "users",
-    title: "Kullanıcılar",
+    title: "Kullanıcılar ve roller",
     group: 2,
-    keywords: "kullanıcı adı hesap oluştur parola şifre admin müşteri süper",
+    keywords:
+      "kullanıcı adı hesap oluştur parola şifre admin müşteri süper yetki rol marka davet atama",
   },
   {
     id: "accounts",
@@ -546,13 +547,13 @@ export const ITEMS = {
     "Seçtiğin yedek şu anki verilerin yerine geçer. Şu anki veriler önce ayrıca saklanır.",
     "yedek geri yükle restore",
   ),
-  // Kullanıcılar (the owner, on the Mac)
+  // Kullanıcılar ve roller (the owner, on the Mac)
   newUser: item(
     "users.new",
     "users",
     "Yeni hesap",
-    "Kullanıcı adı ve parolayla hemen açılır; davet ya da e-posta gerekmez.",
-    "hesap oluştur ekle kullanıcı adı parola şifre",
+    "Kullanıcı adı ve parolayla hemen açılır ya da e-postaya davet kodu verilir. Markaları ve rolü burada atanır.",
+    "hesap oluştur ekle kullanıcı adı parola şifre davet yetki marka rol",
   ),
   // Worker anahtarları (the owner)
   newWorkerToken: item(

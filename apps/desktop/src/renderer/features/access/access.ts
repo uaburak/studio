@@ -66,7 +66,7 @@ export const LOCAL_ACCESS: Access = {
 /** What a role may do before `/me` answers (or from an older server without `access`). */
 function fallbackCapabilities(role: UserRole): AccessCapability[] {
   if (role === "owner") return [...OWNER_CAPABILITIES];
-  if (role === "member") return ["studio", "brand.clients.manage", "brand.spend.read"];
+  if (role === "member") return ["studio", "brand.spend.read"];
   return ["client"];
 }
 

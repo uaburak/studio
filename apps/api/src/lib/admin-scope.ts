@@ -1,4 +1,11 @@
-import { CLIENT_RUN_HEADER, DEFAULT_TENANT_ID, OAUTH_CALLBACK_PATHS } from "@studio/contract";
+import {
+  allows,
+  CLIENT_RUN_HEADER,
+  DEFAULT_TENANT_ID,
+  OAUTH_CALLBACK_PATHS,
+  permissionOfRequest,
+  ROLE_FORBIDDEN_MESSAGE,
+} from "@studio/contract";
 import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import type { Context, MiddlewareHandler } from "hono";
@@ -6,6 +13,7 @@ import { createDb, type Db } from "../db/client.ts";
 import { agentRuns, conversations, userBrands, users } from "../db/schema.ts";
 import type { Principal, UserPrincipal } from "../middleware/access.ts";
 import { ApiProblem, errorBody } from "./errors.ts";
+import { resolveRole } from "./roles.ts";
 import type { AppEnv } from "./router.ts";
 
 /*
@@ -357,6 +365,9 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   { method: "DELETE", path: "/api/assets/{id}", rule: p({ id: "asset" }) },
   { method: "POST", path: "/api/assets/{id}/restore", rule: p({ id: "asset" }) },
   { method: "GET", path: "/api/assets/{id}/thumbnail", rule: p({ id: "asset" }) },
+  // --- roles and permissions: the owner's ------------------------------------------------------
+  { method: "GET", path: "/api/roles", rule: OWNER },
+  { method: "PATCH", path: "/api/roles/{id}", rule: OWNER },
   // --- audit log --------------------------------------------------------------------------------
   { method: "GET", path: "/api/audit-log", rule: OWNER },
   // --- brand data -------------------------------------------------------------------------------
@@ -1072,6 +1083,21 @@ export const runScopeGuard: MiddlewareHandler<AppEnv> = async (c, next) => {
       errorBody(verdict.status === 404 ? "not_found" : "forbidden", verdict.message),
       verdict.status,
     );
+  }
+  // The run acts for the Admin: what their role does not allow, the agent cannot do either.
+  const need = permissionOfRequest("member", c.req.method, c.req.path);
+  if (need) {
+    const [holder] = await db
+      .select({ roleId: users.roleId, tenantId: users.tenantId })
+      .from(users)
+      .where(eq(users.id, scope.scopeUserId))
+      .limit(1);
+    const role = holder
+      ? await resolveRole(db, "member", holder.roleId, holder.tenantId)
+      : { permissions: {} };
+    if (!allows(role.permissions, need.area, need.action)) {
+      return c.json(errorBody("forbidden", ROLE_FORBIDDEN_MESSAGE), 403);
+    }
   }
   c.set("brandScope", scope.brandIds);
   c.set("scopeUserId", scope.scopeUserId);

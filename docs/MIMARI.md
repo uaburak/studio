@@ -210,7 +210,7 @@ yeniden deneme, iptal). Türler (`packages/contract/src/job.ts`):
 | `content.check`               | Üretim kontrolleri (taşma, güvenli alan, kontrast, yasaklı kelime, marka uyumu…) ve düzeltme                                             |
 | `image.generate`              | Yapay zekâ görseli (Gemini / OpenAI); ürün etiketi korumalı birleştirme ve doğrulama (U9)                                                |
 | `image.layers`                | "Katmanlara ayır": bir görsel Nano Banana 3 ile tam tuval katmanlara ayrılır, her katman ayrı asset (URETIM-RESIM.md)                    |
-| `image.edit`                  | "Alanı düzelt": görselin maskeli alanı Nano Banana 3 ile istemden yeniden çizilir, sonuç tek asset (URETIM-RESIM.md)                      |
+| `image.edit`                  | "Alanı düzelt": görselin maskeli alanı Nano Banana 3 ile istemden yeniden çizilir, sonuç tek asset (URETIM-RESIM.md)                     |
 | `media.analyze`               | Yüklenen görselleri Mac'te Apple Vision ile etiketleme: etiket, yazı, renk, benzerlik (N12)                                              |
 | `brand.analyze`               | Marka kiti ve örneklerden marka profili                                                                                                  |
 | `brand.skill_draft`           | Geçmiş postlardan marka skill taslağı                                                                                                    |

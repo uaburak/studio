@@ -104,8 +104,7 @@ struct RoleSurfaceTests {
         #expect(surface.settingsAreas(cloud: false).contains(.devices))
         #expect(surface.canCreateBrand)
         #expect(surface.canConnectSocialAccounts)
-        #expect(surface.addableBrandUserRoles == [.member, .client])
-        #expect(surface.canChangeBrandUserRole)
+        #expect(surface.canSeeBrandUsers)
         #expect(surface.canSetBrandCap)
         #expect(surface.allows(brandId: "anything"))
     }
@@ -122,16 +121,11 @@ struct RoleSurfaceTests {
         #expect(areas.contains(.socialAccounts))
         #expect(!surface.canCreateBrand)
         #expect(!surface.canConnectSocialAccounts)
-        #expect(surface.addableBrandUserRoles == [.client])
-        #expect(!surface.canChangeBrandUserRole)
+        #expect(!surface.canSeeBrandUsers, "accounts are the owner's alone (Kullanıcılar ve Yetkiler)")
         #expect(surface.canReadBrandSpend)
         #expect(!surface.canSetBrandCap)
         #expect(surface.allows(brandId: "b1"))
         #expect(!surface.allows(brandId: "b2"))
-        let customer = BrandUser(id: "u5", email: "c@d.com", name: "Can", role: .client)
-        let admin = BrandUser(id: "u6", email: "e@f.com", name: "Ece", role: .member)
-        #expect(surface.canManage(customer))
-        #expect(!surface.canManage(admin))
     }
 
     @Test func clientGetsTheCustomerMenu() throws {
@@ -140,8 +134,7 @@ struct RoleSurfaceTests {
         #expect(!surface.hasAgentChat)
         #expect(surface.hasClientChat)
         #expect(surface.drawerSections == [.profile, .approvals, .calendar, .results, .uploads])
-        #expect(!surface.canManageBrandUsers)
-        #expect(surface.addableBrandUserRoles.isEmpty)
+        #expect(!surface.canSeeBrandUsers)
         #expect(!surface.canReadBrandSpend)
         #expect(PostGalleryPermissions.for(surface) == .client)
         #expect(!PostGalleryPermissions.client.contains(.edit))
@@ -299,5 +292,72 @@ struct ClientGalleryTests {
         var old = detail
         old.version = 2
         #expect(ClientPostMapping.card(reel, detail: old).client?.hasSlides == false)
+    }
+}
+
+@Suite("Kullanıcılar ve Yetkiler: one role, many brands")
+struct UserAccessTests {
+    private func user(_ id: String, _ role: UserRole, _ brands: [EntityID]) -> AccountUser {
+        AccountUser(id: id, tenantId: "t", email: nil, username: id, name: id, role: role, brandIds: brands, createdAt: .now, updatedAt: .now)
+    }
+
+    @Test func aCustomerOfTwoBrandsAndNeverOfNone() throws {
+        let murat = user("murat", .client, ["mtm"])
+        let both = UserAccess.toggled(murat.brandIds, "partner", on: true)
+        #expect(both == ["mtm", "partner"])
+        #expect(UserAccess.toggled(both, "partner", on: true) == both, "no duplicates")
+        #expect(UserAccess.update(from: murat, role: .client, brandIds: both) == UserUpdate(brandIds: ["mtm", "partner"]))
+        #expect(UserAccess.update(from: murat, role: .client, brandIds: ["mtm"]) == nil, "nothing changed")
+        #expect(UserAccess.brandsProblem(role: .client, brandIds: []) != nil)
+        #expect(UserAccess.brandsProblem(role: .member, brandIds: []) == nil)
+        // Becoming an Admin of one brand; a super admin's brands are never sent.
+        #expect(UserAccess.update(from: murat, role: .member, brandIds: ["mtm"]) == UserUpdate(role: .member, brandIds: ["mtm"]))
+        #expect(UserAccess.update(from: murat, role: .owner, brandIds: ["mtm"]) == UserUpdate(role: .owner))
+        let body = String(decoding: try JSONEncoder().encode(UserUpdate(brandIds: ["mtm"])), as: UTF8.self)
+        #expect(body == #"{"brandIds":["mtm"]}"#, "only what changed goes")
+    }
+
+    @Test func filtersByBrandAndRoleWithTheSuperAdminInEveryBrand() {
+        let all = [user("ece", .member, ["mtm"]), user("murat", .client, ["mtm", "partner"]), user("pelin", .client, ["partner"]), user("sahip", .owner, [])]
+        #expect(UserAccess.filter(all, brandId: nil, role: nil).map(\.id) == ["ece", "murat", "pelin", "sahip"])
+        #expect(UserAccess.filter(all, brandId: "partner", role: nil).map(\.id) == ["murat", "pelin", "sahip"])
+        #expect(UserAccess.filter(all, brandId: "partner", role: .client).map(\.id) == ["murat", "pelin"])
+    }
+
+    @Test func permissionRowsTickAndClearEveryActionTheyCover() throws {
+        let full: RolePermissions = [
+            "posts": PermissionAction.allCases, "plans": PermissionAction.allCases,
+        ]
+        let publish = try #require(SimplePermission.all.first { $0.id == "posts.publish" })
+        let brand = try #require(SimplePermission.all.first { $0.id == "brand" })
+        #expect(Permissions.allowed(full, kind: .member, publish) == true)
+        let off = Permissions.set(full, kind: .member, publish, on: false)
+        #expect(off["posts"] == [.view, .create, .edit, .delete])
+        #expect(Permissions.allowed(off, kind: .member, publish) == false)
+        #expect(Permissions.allowed(off, kind: .client, brand) == nil, "a row the customer lacks")
+        let back = Permissions.set(off, kind: .member, publish, on: true)
+        #expect(Permissions.allowed(back, kind: .member, publish) == true)
+        let body = String(decoding: try JSONEncoder().encode(RoleUpdate(permissions: ["posts": [.view]])), as: UTF8.self)
+        #expect(body == #"{"permissions":{"posts":["view"]}}"#)
+    }
+
+    @Test func aRoleDecodesUnknownActionsAway() throws {
+        let json = #"{"id":"role-client","name":"Müşteri","description":"","kind":"client","system":true,"permissions":{"posts":["view","future"]},"userCount":2,"createdAt":"2026-12-14T10:00:00.000Z","updatedAt":"2026-12-14T10:00:00.000Z"}"#
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { d in
+            let text = try d.singleValueContainer().decode(String.self)
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return f.date(from: text) ?? .now
+        }
+        let role = try decoder.decode(Role.self, from: Data(json.utf8))
+        #expect(role.permissions["posts"] == [.view])
+    }
+
+    @Test func invitesByEmail() {
+        let input = UserCreate(name: "Murat", email: " Murat@Ornek.com ", role: .client, brandIds: ["mtm", "partner"])
+        #expect(input.email == "murat@ornek.com" && input.password == nil && input.username == nil)
+        #expect(UserCreate.problem(name: "Murat", email: "murat@ornek.com", role: .client, brandIds: []) != nil)
+        #expect(UserCreate.problem(name: "Murat", email: "murat@ornek.com", role: .client, brandIds: ["mtm"]) == nil)
     }
 }

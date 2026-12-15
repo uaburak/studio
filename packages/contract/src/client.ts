@@ -363,6 +363,7 @@ import {
   WorkerPublishingConfig,
   type WorkerPublishingSyncReport,
 } from "./publishing.ts";
+import { Role, RoleList, type RoleUpdate } from "./roles.ts";
 import {
   PublishLogList,
   type PublishLogListQuery,
@@ -1766,6 +1767,13 @@ export function createApiClient(options: ApiClientOptions = {}) {
       delete: async (id: string, init?: RequestInit): Promise<void> => {
         await send(`/api/users/${enc(id)}`, { method: "DELETE", init });
       },
+    },
+
+    /** The two fixed roles (owner): what Admin and customer accounts may do. */
+    roles: {
+      list: (init?: RequestInit) => call(RoleList, "/api/roles", { init }),
+      update: (id: string, input: RoleUpdate, init?: RequestInit) =>
+        call(Role, `/api/roles/${enc(id)}`, { method: "PATCH", json: input, init }),
     },
 
     /**

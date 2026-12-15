@@ -1910,12 +1910,39 @@ export const users = sqliteTable(
      * sides (cloud-apply.ts): a reset on the Mac reaches the cloud, a change in the cloud stays.
      */
     passwordSetAt: integer("password_set_at", { mode: "timestamp_ms" }),
+    /** The account's role (0190, "Roller ve yetkiler"); null = its side's built-in role. */
+    roleId: text("role_id").references((): AnySQLiteColumn => roles.id, { onDelete: "set null" }),
   },
   (t) => [
     uniqueIndex("users_email_unique").on(t.email),
     uniqueIndex("users_username_unique").on(sql`lower(${t.username})`),
     index("users_tenant_idx").on(t.tenantId, t.id),
     check("users_role_check", oneOf(t.role, ENUMS.userRole)),
+  ],
+);
+
+/**
+ * Roles of the agency (`member`) or customer (`client`) side (0190): `permissions` is JSON text,
+ * area id → allowed actions (contract roles.ts). The built-in ones (`system`) are never deleted.
+ */
+export const roles = sqliteTable(
+  "roles",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    name: text("name").notNull(),
+    description: text("description").notNull().default(""),
+    kind: text("kind", { enum: ["member", "client"] }).notNull(),
+    system: integer("system", { mode: "boolean" }).notNull().default(false),
+    permissions: text("permissions").notNull().default("{}"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("roles_tenant_idx").on(t.tenantId, t.kind),
+    check("roles_kind_check", oneOf(t.kind, ["member", "client"])),
   ],
 );
 

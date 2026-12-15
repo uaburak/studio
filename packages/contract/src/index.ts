@@ -48,6 +48,7 @@ export * from "./protocol.ts";
 export * from "./publish-details.ts";
 export * from "./publishing.ts";
 export * from "./reel.ts";
+export * from "./roles.ts";
 export * from "./schedule.ts";
 export * from "./series-profile.ts";
 export * from "./similarity.ts";

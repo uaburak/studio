@@ -328,18 +328,17 @@ describe("the brand tab with usernames", () => {
     return { headers: () => ({ ...lan(), ...bearer(session.body.token) }) };
   }
 
-  it("adds an active customer with a username; an Admin adds customers of its brand only", async () => {
+  it("adds an active customer with a username (owner); an Admin adds no one", async () => {
     const brand = await createBrand({ name: "Marka" });
-    const other = await createBrand({ name: "Başka" });
     const admin = await adminOf(brand.id);
 
     const name = username("Musteri");
-    const added = await call<BrandUserCreated>(
-      "POST",
-      `/api/brands/${brand.id}/users`,
-      admin.headers(),
-      { name: "Müşteri", username: name, password: PASSWORD, role: "client" },
-    );
+    const added = await call<BrandUserCreated>("POST", `/api/brands/${brand.id}/users`, LOCAL, {
+      name: "Müşteri",
+      username: name,
+      password: PASSWORD,
+      role: "client",
+    });
     expect(added.status, JSON.stringify(added.body)).toBe(201);
     expect(added.body.invite).toBeNull();
     expect(added.body.user).toMatchObject({
@@ -351,26 +350,16 @@ describe("the brand tab with usernames", () => {
     });
     expect((await signIn(name.toLowerCase())).status).toBe(200);
 
-    // Admins add no admins, and nothing to a brand that is not theirs.
+    // Accounts are the owner's alone (Kullanıcılar ve Yetkiler): an Admin adds no customer.
     expectCode(
       await call("POST", `/api/brands/${brand.id}/users`, admin.headers(), {
-        name: "Admin 2",
-        username: username(),
-        password: PASSWORD,
-        role: "member",
-      }),
-      403,
-      "forbidden",
-    );
-    expectCode(
-      await call("POST", `/api/brands/${other.id}/users`, admin.headers(), {
         name: "X",
         username: username(),
         password: PASSWORD,
         role: "client",
       }),
-      404,
-      "not_found",
+      403,
+      "forbidden",
     );
     // A taken username: 409 here too.
     expectCode(
@@ -392,25 +381,24 @@ describe("the brand tab with usernames", () => {
     expect(invited.status).toBe(201);
     expect(invited.body.invite?.token).toMatch(/^sui_/);
 
-    // The Admin sets its customer's password; not one that also belongs to another brand.
-    const reset = await call<BrandUser>(
-      "POST",
-      `/api/brands/${brand.id}/users/${added.body.user.id}/password`,
-      admin.headers(),
-      { password: "yeni-parola" },
-    );
-    expect(reset.status, JSON.stringify(reset.body)).toBe(200);
-    expect((await signIn(name, "yeni-parola")).status).toBe(200);
-    const shared = await createWithPassword({ role: "client", brandIds: [brand.id, other.id] });
+    // The owner sets the customer's password; the Admin may not.
     expectCode(
       await call(
         "POST",
-        `/api/brands/${brand.id}/users/${shared.user.id}/password`,
+        `/api/brands/${brand.id}/users/${added.body.user.id}/password`,
         admin.headers(),
         { password: "yeni-parola" },
       ),
       403,
       "forbidden",
     );
+    const reset = await call<BrandUser>(
+      "POST",
+      `/api/brands/${brand.id}/users/${added.body.user.id}/password`,
+      LOCAL,
+      { password: "yeni-parola" },
+    );
+    expect(reset.status, JSON.stringify(reset.body)).toBe(200);
+    expect((await signIn(name, "yeni-parola")).status).toBe(200);
   });
 });

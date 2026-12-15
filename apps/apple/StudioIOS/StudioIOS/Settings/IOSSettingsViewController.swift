@@ -103,9 +103,10 @@ final class IOSSettingsViewController: SettingsTableViewController {
 
         let needsAttention = app.accounts.contains { $0.status == .needsReauth || $0.tokenHealth == .invalid || $0.tokenHealth == .expiringSoon }
         let publishingValue: String? = store.publishing.map { $0.mode == .cloud ? "Bulut" : "Bu Mac" }
-        // Accounts belong to the Mac: Kullanıcılar only while the phone works with it.
+        // Accounts belong to the Mac: Kullanıcılar ve Yetkiler only for the owner while the phone
+        // works with it (usersService).
         let users: [SettingsRow] = app.usersService == nil ? [] : [
-            .navigate("Kullanıcılar", detail: "Kullanıcı adı ve parolayla hesap aç, parola belirle", icon: "person.2.badge.key") { [weak self] in
+            .navigate(SettingsUsersViewController.title, detail: "Hesap aç, marka ve rol ata; rollerin yetkileri", icon: "person.2.badge.key") { [weak self] in
                 guard let self else { return }
                 self.push(SettingsUsersViewController(app: self.app))
             },

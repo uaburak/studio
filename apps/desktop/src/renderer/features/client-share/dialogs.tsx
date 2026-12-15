@@ -208,8 +208,8 @@ function SendDialog() {
         </label>
         {missing.length > 0 && (
           <p role="status" className="text-footnote text-accent-text">
-            Bu markada müşteri yok; Kullanıcılar sekmesinden ekle. Yine de gönderebilirsin, müşteri
-            eklenince görür.
+            Bu markada müşteri yok; Ayarlar → Kullanıcılar ve roller'den ekle. Yine de
+            gönderebilirsin, müşteri eklenince görür.
           </p>
         )}
         {sending && sending.skipped.length > 0 && (
