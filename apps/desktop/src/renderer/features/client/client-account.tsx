@@ -258,25 +258,22 @@ export function ClientAccountMobile({ go }: { go(page: ClientPage): void }) {
           </div>
         </div>
 
-        {brands.length > 0 && (
-          <>
-            {brands.map((b) => (
-              <Row
-                key={b.id}
-                icon={<BrandAvatar name={b.name} logoAssetId={b.logoAssetId ?? null} size={28} />}
-                label={b.name}
-                trailing={
-                  b.id === brandId && brands.length > 1 ? (
-                    <IconCheck size={20} className="shrink-0 text-accent" />
-                  ) : null
-                }
-                onClick={() => {
-                  if (b.id !== brandId) setBrand(b.id);
-                }}
-              />
-            ))}
-          </>
-        )}
+        {brands.length > 0 &&
+          brands.map((b) => (
+            <Row
+              key={b.id}
+              icon={<BrandAvatar name={b.name} logoAssetId={b.logoAssetId ?? null} size={28} />}
+              label={b.name}
+              trailing={
+                b.id === brandId && brands.length > 1 ? (
+                  <IconCheck size={20} className="shrink-0 text-accent" />
+                ) : null
+              }
+              onClick={() => {
+                if (b.id !== brandId) setBrand(b.id);
+              }}
+            />
+          ))}
 
         <div aria-hidden className="h-4" />
         <Row
