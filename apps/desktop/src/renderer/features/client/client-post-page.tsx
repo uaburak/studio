@@ -1,15 +1,15 @@
 // The customer's post, Instagram's "Gönderi" page (2026-12-14): opened from the Profil grid,
 // "Onay bekleyenler" and Takvim in place of the page (no image viewer, no dialog). From the top:
 // "‹ Gönderi", the brand's avatar and name with the post's state, the slides (a carousel swipes,
-// dots under it; a reel plays), the action row (Onayla / Revize iste when the post waits for the
-// customer, the comment button), the caption under the brand's name ("… devamı", hashtags in
+// dots under it; a reel plays), the caption in full under the brand's name (hashtags in
 // blue), the date, the agency's note, the conversation as comments and "Yorum ekle…" at the
-// bottom: a note to the agency, or the change request after "Revize iste".
+// bottom: a note to the agency, or the change request after "Revize iste". Onayla / Revize iste
+// (when the post waits for the customer) span the bottom in equal halves (2026-12-15).
 import type { ClientContent, ClientFeedback } from "@studio/contract";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Spinner } from "../../components/ui/controls.tsx";
-import { InstaChevronLeft, InstaComment } from "../../components/ui/insta-icons.tsx";
+import { InstaChevronLeft } from "../../components/ui/insta-icons.tsx";
 import { assetUrl, describeError } from "../../lib/api.ts";
 import { thumbUrl } from "../../lib/thumbnail.ts";
 import { useWebLayout } from "../../lib/web-layout.ts";
@@ -109,6 +109,31 @@ const DAY_YEAR = new Intl.DateTimeFormat("tr-TR", {
 export function postDate(iso: string, now = new Date()): string {
   const date = new Date(iso);
   return date.getFullYear() === now.getFullYear() ? DAY.format(date) : DAY_YEAR.format(date);
+}
+
+/** Instagram's short age: "şimdi", "5dk", "4s", "2g", "3h"; older than four weeks, the date. */
+export function shortAge(iso: string, now = new Date()): string {
+  const minutes = Math.floor((now.getTime() - new Date(iso).getTime()) / 60_000);
+  if (minutes < 1) return "şimdi";
+  if (minutes < 60) return `${minutes}dk`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}s`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}g`;
+  const weeks = Math.floor(days / 7);
+  return weeks <= 4 ? `${weeks}h` : postDate(iso, now);
+}
+
+/** A round initial for a comment's writer (no picture of people here). */
+function Initial({ name }: { name: string }) {
+  return (
+    <span
+      aria-hidden
+      className="flex size-8 shrink-0 items-center justify-center rounded-full bg-control text-footnote font-semibold text-fg"
+    >
+      {(name || "?").charAt(0).toLocaleUpperCase("tr-TR")}
+    </span>
+  );
 }
 
 // --- the slides -----------------------------------------------------------------------------------
@@ -211,30 +236,35 @@ function Slides({ post }: { post: ClientContent }) {
 
 // --- comments -------------------------------------------------------------------------------------
 
+/** One comment as Instagram lays it out: the round picture, the name with the text, the age under. */
 function Comment({ item }: { item: ClientFeedback }) {
   const kind = feedbackKindText(item);
-  const who = item.author.kind === "agency" ? `${item.author.name} · Ajans` : item.author.name;
+  // Where Instagram has "beğenme · Yanıtla": the writer's title.
+  const title = item.author.kind === "agency" ? "Ajans" : "Müşteri";
   return (
-    <li className="flex flex-col gap-0.5 py-1.5">
-      <p className="selectable text-body text-fg">
-        <span className="font-semibold">{who}</span>
-        {item.body ? (
-          <>
-            {" "}
-            <span className="whitespace-pre-wrap">{item.body}</span>
-          </>
-        ) : null}
-      </p>
-      <span className="text-caption text-fg-3">
-        {[
-          postDate(item.createdAt),
-          clientTime(item.createdAt),
-          kind,
-          item.slideIndex !== null ? `${item.slideIndex + 1}. kare` : "",
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      </span>
+    <li className="flex gap-3 py-2">
+      <Initial name={item.author.name} />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <p className="selectable text-body break-words text-fg">
+          <span className="font-semibold">{item.author.name}</span>
+          {item.body ? (
+            <>
+              {" "}
+              <span className="whitespace-pre-wrap">{item.body}</span>
+            </>
+          ) : null}
+        </p>
+        <span className="text-caption font-semibold text-fg-3">
+          {[
+            shortAge(item.createdAt),
+            title,
+            kind,
+            item.slideIndex !== null ? `${item.slideIndex + 1}. kare` : "",
+          ]
+            .filter(Boolean)
+            .join("  ·  ")}
+        </span>
+      </div>
     </li>
   );
 }
@@ -246,7 +276,7 @@ type ComposeMode = "note" | "revise";
 export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
   const { api, brandId, brands, setNav } = useClient();
   const access = useAccess();
-  // A phone: the shell's bar shows "‹ Gönderi" in place of the drawer's button.
+  // A phone: the top bar shows "‹ Gönderi", as Instagram's.
   const phone = useWebLayout() === "mobile";
   // A phone scrolls the document: back on the grid, it is where it was.
   useEffect(() => {
@@ -274,7 +304,6 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
   });
   const [text, setText] = useState("");
   const [mode, setMode] = useState<ComposeMode>("note");
-  const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -291,7 +320,6 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
     }
     setText("");
     setMode("note");
-    setExpanded(false);
     setError(null);
   }, [id, phone]);
 
@@ -363,10 +391,44 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
   const send = () => (mode === "revise" ? sendRevise() : sendNote());
 
   const look = post ? CLIENT_STATE[post.state] : null;
+  const decide = can.approve || can.revise;
+  // Onayla / Revize iste: equal halves across the bottom. A phone keeps them in a fixed bar in the
+  // page's colour just above the tab bar; elsewhere they sit above the composer.
+  const actions = decide && (
+    <div
+      data-post-actions=""
+      className={
+        phone
+          ? "fixed inset-x-0 bottom-[var(--mobile-tabs-h,0px)] z-[4] border-t border-hairline bg-page px-3 py-2"
+          : "shrink-0 border-t border-hairline bg-page px-3 pt-2"
+      }
+    >
+      <div className="mx-auto flex w-full max-w-[470px] gap-2">
+        {can.approve && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void approve()}
+            className="h-11 min-w-0 flex-1 rounded-full bg-accent text-body font-semibold text-on-accent transition-opacity disabled:opacity-50"
+          >
+            Onayla
+          </button>
+        )}
+        {can.revise && (
+          <button
+            type="button"
+            disabled={busy}
+            aria-pressed={mode === "revise"}
+            onClick={askRevise}
+            className="h-11 min-w-0 flex-1 rounded-full bg-control text-body font-semibold text-fg transition-colors hover:bg-control-hover disabled:opacity-50 aria-pressed:shadow-[inset_0_0_0_1.5px_var(--accent-default)]"
+          >
+            Revize iste
+          </button>
+        )}
+      </div>
+    </div>
+  );
   const caption = post?.caption.trim() ?? "";
-  const long = caption.length > 125 || caption.split("\n").length > 2;
-  const shownCaption =
-    long && !expanded ? `${caption.split("\n").slice(0, 2).join("\n").slice(0, 125)}` : caption;
   const date = post ? (post.publishedAt ?? post.scheduledAt ?? post.sharedAt) : null;
   const comments = feedback.data ?? [];
 
@@ -385,7 +447,6 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
         >
           <InstaChevronLeft size={22} />
         </button>
-        <h1 className="flex-1 pr-9 text-center text-body font-semibold text-fg">Gönderi</h1>
       </header>
       {/* A phone: the page scrolls under the shell's floating bar (styles/app.css .mobile-page). */}
       <div ref={scroller} className="scroll-area min-h-0 flex-1">
@@ -404,55 +465,26 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
               {look && <StateLabel state={look.state} text={stateLabel(post)} />}
             </div>
             <Slides post={post} />
-            <div className={post.slides.length > 1 ? "pt-3" : ""}>
-              <div className="flex min-h-12 items-center gap-2 px-3 pt-1">
-                {can.approve && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void approve()}
-                    className="h-8 rounded-[8px] bg-accent px-4 text-body font-semibold text-on-accent transition-opacity disabled:opacity-50"
-                  >
-                    Onayla
-                  </button>
-                )}
-                {can.revise && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    aria-pressed={mode === "revise"}
-                    onClick={askRevise}
-                    className="h-8 rounded-[8px] bg-control px-4 text-body font-semibold text-fg transition-colors hover:bg-control-hover disabled:opacity-50 aria-pressed:shadow-[inset_0_0_0_1.5px_var(--accent-default)]"
-                  >
-                    Revize iste
-                  </button>
-                )}
-                <button
-                  type="button"
-                  aria-label="Yorum yaz"
-                  onClick={() => input.current?.focus()}
-                  className="flex size-9 items-center justify-center rounded-full text-fg hover:bg-control"
-                >
-                  <InstaComment size={24} />
-                </button>
-                <span className="flex-1" />
-                <span className="text-caption text-fg-3">{`Sürüm ${post.version}`}</span>
-              </div>
-            </div>
+            {/* Room for the carousel's dots (they hang 24 px under the slides). */}
+            <div className={post.slides.length > 1 ? "h-8" : "h-2"} />
             <div className="flex flex-col gap-1 px-3">
-              {caption && (
-                <p className="selectable text-body whitespace-pre-wrap text-fg">
-                  <span className="font-semibold">{name}</span> <CaptionText text={shownCaption} />
-                  {long && !expanded && (
-                    <>
-                      {"… "}
-                      <button type="button" onClick={() => setExpanded(true)} className="text-fg-3">
-                        devamı
-                      </button>
-                    </>
+              {/* The caption in full (no "devamı"), laid out like the comments under it. */}
+              <div className="flex gap-3 py-2">
+                <BrandAvatar name={name} logoAssetId={brand?.logoAssetId ?? null} size={32} />
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  {caption && (
+                    <p className="selectable text-body break-words whitespace-pre-wrap text-fg">
+                      <span className="font-semibold">{name}</span> <CaptionText text={caption} />
+                    </p>
                   )}
-                </p>
-              )}
+                  {!caption && <p className="text-body font-semibold text-fg">{name}</p>}
+                  <span className="text-caption font-semibold text-fg-3">
+                    {[date ? shortAge(date) : "", `Sürüm ${post.version}`]
+                      .filter(Boolean)
+                      .join("  ·  ")}
+                  </span>
+                </div>
+              </div>
               {post.schedules.length > 0 && (
                 <ul className="text-footnote text-fg-2">
                   {post.schedules.map((s) => (
@@ -475,7 +507,6 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
                   ))}
                 </ul>
               )}
-              {date && <p className="text-caption text-fg-3">{postDate(date)}</p>}
               {post.message && (
                 <div className="mt-2 rounded-[10px] bg-field px-3 py-2 text-body text-fg">
                   <div className="text-footnote text-fg-3">Ajansın notu</div>
@@ -483,7 +514,7 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
                 </div>
               )}
               {comments.length > 0 && (
-                <section aria-label="Yorumlar" className="mt-2 border-t border-hairline pt-2">
+                <section aria-label="Yorumlar" className="mt-3 border-t border-hairline pt-2">
                   <ul>
                     {comments.map((f) => (
                       <Comment key={f.id} item={f} />
@@ -495,9 +526,17 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
           </article>
         )}
       </div>
+      {post && !phone && actions}
       {post && (
-        <div data-mobile-foot="" className="shrink-0 border-t border-hairline bg-page">
-          <div className="mx-auto flex w-full max-w-[470px] flex-col gap-1 px-3 py-2">
+        <div
+          data-mobile-foot=""
+          className="shrink-0 border-t border-hairline bg-page"
+          // A phone: the document's end clears the fixed Onayla / Revize iste bar, no more.
+          style={
+            phone && decide ? { paddingBottom: "calc(var(--mobile-bottom) + 61px)" } : undefined
+          }
+        >
+          <div className="mx-auto flex w-full max-w-[470px] flex-col gap-1.5 px-3 py-3">
             {mode === "revise" && (
               <div className="flex items-center gap-2 text-footnote text-fg-2">
                 <span>Revize isteği: neyin değişmesini istediğini yaz.</span>
@@ -511,42 +550,45 @@ export function ClientPostPage({ id, onBack }: { id: string; onBack(): void }) {
                 {error}
               </p>
             )}
-            <div className="flex items-end gap-2">
+            <div className="flex items-end gap-2.5">
               <span className="mb-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-footnote font-semibold text-on-accent">
                 {(access.name || "M").charAt(0).toLocaleUpperCase("tr-TR")}
               </span>
-              <textarea
-                ref={input}
-                aria-label={mode === "revise" ? "Revize isteği" : "Yorum"}
-                placeholder={mode === "revise" ? "Neyin değişmesini istiyorsun?" : "Yorum ekle…"}
-                rows={1}
-                value={text}
-                onChange={(e) => {
-                  setText(e.target.value);
-                  const el = e.target;
-                  el.style.height = "auto";
-                  el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    if (text.trim() && !busy) void send();
-                  }
-                }}
-                className="selectable max-h-[120px] min-h-10 flex-1 resize-none bg-transparent py-2.5 text-body text-fg outline-none placeholder:text-fg-3"
-              />
-              <button
-                type="button"
-                disabled={busy || !text.trim()}
-                onClick={() => void send()}
-                className="mb-1 h-8 px-1 text-body font-semibold text-[#4f8ef7] disabled:opacity-40"
-              >
-                {mode === "revise" ? "Gönder" : "Paylaş"}
-              </button>
+              <div className="flex min-h-10 min-w-0 flex-1 items-end rounded-[20px] border border-hairline bg-field pr-1 pl-4">
+                <textarea
+                  ref={input}
+                  aria-label={mode === "revise" ? "Revize isteği" : "Yorum"}
+                  placeholder={mode === "revise" ? "Neyin değişmesini istiyorsun?" : "Yorum ekle…"}
+                  rows={1}
+                  value={text}
+                  onChange={(e) => {
+                    setText(e.target.value);
+                    const el = e.target;
+                    el.style.height = "auto";
+                    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      if (text.trim() && !busy) void send();
+                    }
+                  }}
+                  className="selectable max-h-[120px] min-h-[38px] min-w-0 flex-1 resize-none bg-transparent py-2 text-body text-fg outline-none placeholder:text-fg-3"
+                />
+                <button
+                  type="button"
+                  disabled={busy || !text.trim()}
+                  onClick={() => void send()}
+                  className="h-[38px] shrink-0 px-3 text-body font-semibold text-[#4f8ef7] disabled:opacity-40"
+                >
+                  {mode === "revise" ? "Gönder" : "Paylaş"}
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
+      {post && phone && actions}
     </div>
   );
 }

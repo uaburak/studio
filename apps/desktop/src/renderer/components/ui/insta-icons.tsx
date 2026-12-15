@@ -1,7 +1,7 @@
 // Instagram's own icons (24 × 24, from the Wecra "instagram icons" frame), drawn in the current
 // text colour: the profile's tabs (grid, Reels, stories), like / liked, comment, share, download,
 // options, close and back.
-import type { SVGProps } from "react";
+import type { ReactNode, SVGProps } from "react";
 
 export type InstaIconProps = Omit<SVGProps<SVGSVGElement>, "children"> & { size?: number };
 
@@ -200,6 +200,146 @@ export function InstaCarousel(props: InstaIconProps) {
         },
         {
           d: "M3.5 7.5V18C3.5 19.3807 4.6193 20.5 6 20.5H16.5V21.5H6C4.067 21.5 2.5 19.933 2.5 18V7.5H3.5Z",
+        },
+      ]}
+    />
+  );
+}
+
+// --- the customer's tab bar (2026-12-15): today's Instagram, rounded 2 px outlines that fill when
+// chosen ---
+
+function TabGlyph({
+  size = 26,
+  active = false,
+  children,
+  ...props
+}: InstaIconProps & { active?: boolean; children: ReactNode }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={active ? "currentColor" : "none"}
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      {...props}
+    >
+      {children}
+    </svg>
+  );
+}
+
+const HOME_IG =
+  "m21.762 8.786-7-6.68a3.994 3.994 0 0 0-5.524 0l-7 6.681A4.017 4.017 0 0 0 1 11.68V19c0 2.206 1.794 4 4 4h3.005a1 1 0 0 0 1-1v-7.003a2.997 2.997 0 0 1 5.994 0V22a1 1 0 0 0 1 1H19c2.206 0 4-1.794 4-4v-7.32a4.02 4.02 0 0 0-1.238-2.894Z";
+
+const HOME_IG_OUTLINE =
+  "m21.762 8.786-7-6.68C13.266.68 10.734.68 9.238 2.106l-7 6.681A4.017 4.017 0 0 0 1 11.68V20c0 1.654 1.346 3 3 3h5.005a1 1 0 0 0 1-1L10 15c0-1.103.897-2 2-2 1.09 0 1.98.877 2 1.962L13.999 22a1 1 0 0 0 1 1H20c1.654 0 3-1.346 3-3v-8.32a4.021 4.021 0 0 0-1.238-2.894ZM21 20a1 1 0 0 1-1 1h-4.001L16 15c0-2.206-1.794-4-4-4s-4 1.794-4 4l.005 6H4a1 1 0 0 1-1-1v-8.32c0-.543.226-1.07.62-1.447l7-6.68c.747-.714 2.013-.714 2.76 0l7 6.68c.394.376.62.904.62 1.448V20Z";
+
+/** Ana sayfa (the profile): the home icons Burak handed over (2026-12-15), filled when chosen. */
+export function TabHome({ active, ...props }: InstaIconProps & { active?: boolean }) {
+  return (
+    <svg
+      width={props.size ?? 26}
+      height={props.size ?? 26}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      focusable="false"
+      {...props}
+    >
+      <path d={active ? HOME_IG : HOME_IG_OUTLINE} />
+    </svg>
+  );
+}
+
+/** Takvim: a calendar page; chosen, its head is filled. */
+export function TabCalendar({ active, ...props }: InstaIconProps & { active?: boolean }) {
+  return (
+    <TabGlyph {...props}>
+      <rect x="3" y="4.5" width="18" height="16.5" rx="4" />
+      {active ? (
+        <path d="M7 4.5h10a4 4 0 0 1 4 4V10H3V8.5a4 4 0 0 1 4-4Z" fill="currentColor" />
+      ) : (
+        <path d="M3 10h18" />
+      )}
+      <path d="M8 2.5v4M16 2.5v4" />
+    </TabGlyph>
+  );
+}
+
+/** Onay bekleyenler: the heart (the app's approval heart). */
+export function TabApprove({ active, ...props }: InstaIconProps & { active?: boolean }) {
+  return (
+    <TabGlyph active={active} {...props}>
+      <path d="M12 20.3c-.3 0-.6-.1-.8-.3C7.4 17.1 3 13.6 3 9.1 3 6.3 5.2 4 8 4c1.6 0 3 .8 4 2 1-1.2 2.4-2 4-2 2.8 0 5 2.3 5 5.1 0 4.5-4.4 8-8.2 10.9-.2.2-.5.3-.8.3Z" />
+    </TabGlyph>
+  );
+}
+
+/** Sohbet: the messages icon Burak handed over (2026-12-15); chosen, filled with its line cut out. */
+export function TabMessages({ active, ...props }: InstaIconProps & { active?: boolean }) {
+  return (
+    <TabGlyph active={active} {...props}>
+      <path d="M13.973 20.046 21.77 6.928C22.8 5.195 21.55 3 19.535 3H4.466C2.138 3 .984 5.825 2.646 7.456l4.842 4.752 1.723 7.121c.548 2.266 3.571 2.721 4.762.717Z" />
+      <line
+        x1="7.488"
+        x2="15.515"
+        y1="12.208"
+        y2="7.641"
+        fill="none"
+        stroke={active ? "var(--bg-page)" : "currentColor"}
+      />
+    </TabGlyph>
+  );
+}
+
+/** Instagram's lock (16 px, Hesap's Şifre row). */
+export function InstaLock(props: InstaIconProps) {
+  return (
+    <svg
+      width={props.size ?? 16}
+      height={props.size ?? 16}
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      aria-hidden="true"
+      focusable="false"
+      {...props}
+    >
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M11 6.5H5C4.7239 6.5 4.5 6.7239 4.5 7V12.5001C4.5 12.7762 4.7239 13.0001 5 13.0001H11C11.2761 13.0001 11.5 12.7762 11.5 12.5001V7C11.5 6.7239 11.2761 6.5 11 6.5ZM5 5C3.8954 5 3 5.8954 3 7V12.5001C3 13.6046 3.8954 14.5001 5 14.5001H11C12.1046 14.5001 13 13.6046 13 12.5001V7C13 5.8954 12.1046 5 11 5H5ZM9.6677 4.4035C9.6677 3.5121 8.9211 2.7894 8 2.7894C7.0789 2.7894 6.3323 3.5121 6.3323 4.4035V5.8553C6.3323 6.2114 6.034 6.5 5.6661 6.5C5.2982 6.5 5 6.2114 5 5.8553V4.4035C5 2.8 6.3431 1.5 8 1.5C9.6569 1.5 11 2.8 11 4.4035V5.8553C11 6.2114 10.7018 6.5 10.3339 6.5C9.966 6.5 9.6677 6.2114 9.6677 5.8553V4.4035Z"
+      />
+    </svg>
+  );
+}
+
+/** Instagram's chevron right and plus (24 px). */
+export function InstaChevronRight(props: InstaIconProps) {
+  return (
+    <Glyph
+      {...props}
+      paths={[
+        {
+          d: "M17.7071 11.312C18.0976 11.7025 18.0976 12.3356 17.7071 12.7262C17.6726 12.7606 17.6363 12.7921 17.5984 12.8205C17.5716 12.8554 17.5423 12.889 17.5103 12.921L10.7072 19.726C10.3167 20.1166 9.6836 20.1167 9.293 19.7263C8.9024 19.3358 8.9023 18.7026 9.2928 18.312L15.5849 12.0181L9.0238 5.4571C8.6333 5.0666 8.6333 4.4334 9.0238 4.0429C9.4144 3.6524 10.0475 3.6524 10.438 4.0429L17.7071 11.312Z",
+        },
+      ]}
+    />
+  );
+}
+
+export function InstaPlus(props: InstaIconProps) {
+  return (
+    <Glyph
+      {...props}
+      paths={[
+        {
+          d: "M12 3C11.4477 3 11 3.4477 11 4V11H4C3.4477 11 3 11.4477 3 12C3 12.5523 3.4477 13 4 13H11V20C11 20.5523 11.4477 21 12 21C12.5523 21 13 20.5523 13 20V13H20C20.5523 13 21 12.5523 21 12C21 11.4477 20.5523 11 20 11H13V4C13 3.4477 12.5523 3 12 3Z",
         },
       ]}
     />

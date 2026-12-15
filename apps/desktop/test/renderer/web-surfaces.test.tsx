@@ -357,7 +357,7 @@ describe("a phone: the iPhone's layout", () => {
     expect(within(sheet).getByRole("button", { name: "Yayını iptal et" })).toBeInTheDocument();
   });
 
-  it("the customer gets the drawer with the iPhone's pages, Sonuçlar and Malzeme gönder", async () => {
+  it("the customer gets Instagram's tab bar; Sonuçlar and Malzeme gönder open from Ayarlar", async () => {
     stubScreen("mobile");
     const cloud = fakeCloud("client", (c) => {
       const path = c.path.split("?")[0];
@@ -381,24 +381,27 @@ describe("a phone: the iPhone's layout", () => {
     await waitFor(() =>
       expect(view.container.querySelector('[data-surface="client-mobile"]')).not.toBeNull(),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Kenar çubuğunu aç" }));
-    const drawer = screen.getByRole("complementary", { name: "Kenar çubuğu" });
-    const nav = within(within(drawer).getByRole("navigation", { name: "Bölümler" }));
-    for (const name of ["Profil", "Onay bekleyenler", "Takvim", "Sonuçlar", "Malzeme gönder"]) {
-      expect(nav.getByRole("button", { name })).toBeInTheDocument();
-    }
-    expect(nav.getByText("Sohbetler")).toBeInTheDocument();
-    expect(within(drawer).getByRole("button", { name: /Yeni sohbet/ })).toBeInTheDocument();
-    expect(within(drawer).getByRole("button", { name: "Hesap" })).toBeInTheDocument();
+    // Instagram's tab bar: Profil, Onay bekleyenler, Sohbet, Takvim and Ayarlar (the brand's logo).
+    const tabs = within(screen.getByRole("navigation", { name: "Bölümler" }));
+    expect(tabs.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Profil",
+      "Onay bekleyenler",
+      "Sohbet",
+      "Takvim",
+      "Ayarlar",
+    ]);
+    expect(screen.queryByRole("button", { name: "Kenar çubuğunu aç" })).toBeNull();
 
-    await userEvent.click(nav.getByRole("button", { name: "Sonuçlar" }));
+    // Sonuçlar and Malzeme gönder open from Ayarlar.
+    await userEvent.click(tabs.getByRole("button", { name: "Ayarlar" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Sonuçlar/ }));
     expect(await screen.findByText("1.200")).toBeInTheDocument();
     // A total no post reported.
     expect(screen.getByText("—")).toBeInTheDocument();
     expect(cloud.calls.some((c) => c.path.startsWith("/api/client/performance?"))).toBe(true);
 
-    await userEvent.click(screen.getByRole("button", { name: "Kenar çubuğunu aç" }));
-    await userEvent.click(nav.getByRole("button", { name: "Malzeme gönder" }));
+    await userEvent.click(screen.getByRole("button", { name: "Geri" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Malzeme gönder/ }));
     expect(await screen.findByText("Henüz bir şey gönderilmedi.")).toBeInTheDocument();
 
     // Only the customer's own routes.

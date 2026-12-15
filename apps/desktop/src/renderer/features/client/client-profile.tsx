@@ -52,6 +52,12 @@ export function useClientContents() {
 export function useOpenedPost(): [string | null, (id: string) => void, () => void] {
   const { brandId } = useClient();
   const [opened, setOpened] = useState<string | null>(null);
+  // A post's entry left in the history by an earlier visit (a reload) opens nothing.
+  useEffect(() => {
+    if ((window.history.state as { clientPost?: unknown } | null)?.clientPost) {
+      window.history.replaceState(null, "");
+    }
+  }, []);
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
       const id = (e.state as { clientPost?: unknown } | null)?.clientPost;
@@ -213,7 +219,8 @@ function ProfileTabs({
   onChange(tab: ProfileTab): void;
   counts: Record<ProfileTab, number>;
 }) {
-  const tabs = PROFILE_TABS.filter((t) => t.id !== "stories" || counts.stories > 0);
+  // Gönderiler, Reels and Hikâyeler always, like Instagram; an empty one says so.
+  const tabs = PROFILE_TABS;
   return (
     <div
       role="tablist"

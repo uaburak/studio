@@ -41,6 +41,8 @@ export {
   LayoutGrid as IconGrid,
   Link as IconLink,
   List as IconList,
+  Lock as IconLock,
+  LogOut as IconLogOut,
   Maximize2 as IconMaximize,
   MessageSquare as IconChat,
   MessageSquarePlus as IconAddToChat,

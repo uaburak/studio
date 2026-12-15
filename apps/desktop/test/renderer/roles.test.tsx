@@ -841,7 +841,8 @@ describe("the customer app", () => {
     const grid = await screen.findByRole("list", { name: "Postlar" });
     await userEvent.click(within(grid).getByRole("button", { name: /Postu önizle: Hasat/ }));
     // A page in place of the grid, never the image viewer or a dialog.
-    expect(await screen.findByRole("heading", { name: "Gönderi" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Geri" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Gönderi" })).toBeNull();
     expect(useAppStore.getState().lightbox).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
     const post = await screen.findByRole("article", { name: "Hasat kampanyası" });
